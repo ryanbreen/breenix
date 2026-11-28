@@ -303,6 +303,14 @@ def _members(root, workspace):
     return members
 
 
+def test_features(crate):
+    """The features a crate's [[test]] targets declare they require; a bare cargo test skips them."""
+    features = set()
+    for target in _manifest(crate / "Cargo.toml").get("test", []):
+        features.update(target.get("required-features", []))
+    return sorted(features)
+
+
 def _workspace_root(root, crate):
     """The nearest enclosing directory whose manifest declares a workspace: the Cargo lock holder."""
     for directory in [crate, *crate.parents]:
@@ -419,8 +427,10 @@ def discover(root=ROOT):
         if rel in EXCLUDED:
             exclusions.append((group, rel, EXCLUDED[rel]))
             continue
-        checks.append(Check(id=f"{group}:{rel}", group=group, argv=["cargo", "test", "--manifest-path", f"{rel}/Cargo.toml"],
-                            timeout=2400, lock=f"cargo:{_workspace_root(root, crate)}"))
+        features = test_features(crate)
+        argv = ["cargo", "test", "--manifest-path", f"{rel}/Cargo.toml"] + (["--features", ",".join(features)] if features else [])
+        checks.append(Check(id=f"{group}:{rel}", group=group, argv=argv, timeout=2400,
+                            lock=f"cargo:{_workspace_root(root, crate)}"))
 
     # swift
     for package in _walk(root, "tools", "Package.swift"):
