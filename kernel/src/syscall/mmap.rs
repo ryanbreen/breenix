@@ -521,8 +521,8 @@ fn file_mapping(
     if kind != 2 && prot.contains(Protection::WRITE) && !may_write {
         return Err(EACCES as u64);
     }
-    let handle = file.open.node.clone();
-    Ok((descriptor.clone(), handle, may_write))
+    let snapshot = descriptor.try_snapshot().map_err(|error| error as u64)?;
+    Ok((snapshot, file.open.node.clone(), may_write))
 }
 
 /// Populate through a transfer lease, then register under filesystem exclusion

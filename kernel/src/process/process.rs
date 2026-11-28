@@ -546,6 +546,10 @@ pub fn next_exec_id() -> u64 {
 impl Process {
     /// Create a new process
     pub fn new(id: ProcessId, name: String, entry_point: VirtAddr) -> Self {
+        Self::with_fd_table(id, name, entry_point, FdTable::new())
+    }
+
+    fn with_fd_table(id: ProcessId, name: String, entry_point: VirtAddr, fd_table: FdTable) -> Self {
         Process {
             reaper: ReaperState::new_process(),
             limits: super::limits::Limits::new(),
@@ -592,7 +596,7 @@ impl Process {
             mmap_pending: alloc::vec::Vec::new(),
             mmap_gaps: None,
             signals: SignalState::default(),
-            fd_table: FdTable::new(),
+            fd_table,
             pending_fifo_opens: Vec::new(),
             group_exit_code: None,
             itimers: alloc::sync::Arc::new(crate::signal::IntervalTimers::default()),
@@ -619,8 +623,14 @@ impl Process {
     }
 
     /// Create a fork child without inheriting the parent's subreaper setting.
-    pub fn fork_child(id: ProcessId, name: String, entry_point: VirtAddr, parent: &Self) -> Self {
-        let mut child = Self::new(id, name, entry_point);
+    pub fn fork_child(
+        id: ProcessId,
+        name: String,
+        entry_point: VirtAddr,
+        parent: &Self,
+        fd_table: FdTable,
+    ) -> Self {
+        let mut child = Self::with_fd_table(id, name, entry_point, fd_table);
         child.reaper = parent.reaper.fork_child();
         child.forked_without_exec = true;
         child

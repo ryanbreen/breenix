@@ -124,7 +124,8 @@ fn production_constructors_exec_and_ancestor_selection() {
         item(PROCESS, "pub fn select_child_reaper"),
     ].join("\n");
     let new = item(process_impl, "pub fn new(");
-    let allocation = item(new, "Process {");
+    let with_fd_table = item(process_impl, "fn with_fd_table(");
+    let allocation = item(with_fd_table, "Process {");
     let fields = allocation.lines().filter(|line| {
         ["reaper:", "forked_without_exec:", "has_exec:"].iter()
             .any(|field| line.trim_start().starts_with(field))
@@ -132,15 +133,17 @@ fn production_constructors_exec_and_ancestor_selection() {
     assert_eq!(fields.lines().count(), 3);
     // Project only unrelated row fields out of the literal. Keep the production
     // reaper and image-lifetime initializers, fork constructor and exec method.
-    let new = new.replace(allocation, &format!("Process {{\n{fields}\n}}"))
-        .replacen('{', "{ let _ = (id, name, entry_point);", 1);
-    let methods = [new, item(process_impl, "pub fn fork_child(").to_owned(),
-        item(process_impl, "pub fn note_exec(").to_owned()].join("\n");
+    let with_fd_table = with_fd_table.replace(allocation, &format!("Process {{\n{fields}\n}}"))
+        .replacen('{', "{ let _ = (id, name, entry_point, fd_table);", 1);
+    let methods = [new, &with_fd_table, item(process_impl, "pub fn fork_child("),
+        item(process_impl, "pub fn note_exec(")].join("\n");
     run_production(format!(r#"
 extern crate alloc;
 type ProcessId = u64;
 type String = alloc::string::String;
 type VirtAddr = u64;
+struct FdTable;
+impl FdTable {{ fn new() -> Self {{ Self }} }}
 {pieces}
 struct Process {{ reaper: ReaperState, forked_without_exec: bool, has_exec: bool }}
 impl Process {{
@@ -151,7 +154,7 @@ fn lifecycle() {{
     let mut parent = Process::new(10, String::new(), 0);
     assert!(!parent.reaper.is_subreaper());
     parent.reaper.set_subreaper(true);
-    let child = Process::fork_child(11, String::new(), 0, &parent);
+    let child = Process::fork_child(11, String::new(), 0, &parent, FdTable);
     assert!(child.forked_without_exec);
     assert!(!child.reaper.is_subreaper());
     assert!(parent.reaper.is_subreaper());

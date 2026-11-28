@@ -1,6 +1,7 @@
 """Run VM cleanup against real raw/VMDK images and verify the recorded verdict."""
 import json
 import os
+import runpy
 from pathlib import Path
 import re
 import shutil
@@ -9,6 +10,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+ALLOWANCE = runpy.run_path(str(ROOT / "scripts/suite-verdict.py"))["memory_reclaim_allowance_pages"]()
 
 
 class VmSuiteDiskTest(unittest.TestCase):
@@ -39,7 +41,7 @@ class VmSuiteDiskTest(unittest.TestCase):
                                       'SUITE disk CASE writes/sync PASS ms=1\n'
                                       'SUITE disk DONE passed=1 failed=0 skipped=0 total=1\n'
                                       f'SUITE disk MEMORY after free=990 heap_free_kb=496 {owners}\n'
-                                      'SUITE disk MEMORY reclaimed=PASS free_before=1000 free_after=990 allowance=64\n')
+                                      f'SUITE disk MEMORY reclaimed=PASS free_before=1000 free_after=990 allowance={ALLOWANCE}\n')
                     files = root / 'files'
                     files.mkdir()
                     (files / 'written').write_bytes((b'B' if outcome == 'wrong-bytes' else b'A') * 64)

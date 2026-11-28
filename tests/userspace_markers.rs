@@ -135,6 +135,9 @@ fn userspace_stage_markers_do_not_occur_in_kernel_source() {
 
     let mut violations = Vec::new();
     for path in files(&root.join("kernel/src")) {
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+            continue;
+        }
         let source = fs::read_to_string(&path).unwrap();
         for (line, text) in source.lines().enumerate() {
             for marker in &markers {

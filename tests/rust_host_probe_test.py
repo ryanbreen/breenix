@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Build both arches with build.sh --rust-host before running these checks.
-
-The ARM sequence check also needs the seed from create_ext2_disk.sh --arch aarch64.
-"""
+"""Check Rust-host builds and staging. The ARM image check needs an ext2 seed."""
 import hashlib
 import importlib.util
 import json
@@ -14,6 +11,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+
+from host_check_inputs import require_paths
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('rust_host_stage', ROOT / 'scripts/rust_host_stage.py')
@@ -31,7 +31,7 @@ class StartupProbeTest(unittest.TestCase):
         sequence = ','.join(suites)
         elfs = ROOT / 'userspace/programs/aarch64'
         seed = ROOT / 'target/ext2-aarch64.img'
-        self.assertTrue(seed.is_file(), 'run scripts/create_ext2_disk.sh --arch aarch64 first')
+        require_paths(self, seed, elfs / 'suite-rust-host.elf')
 
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / 'sequence.img'
@@ -74,19 +74,39 @@ class StartupProbeTest(unittest.TestCase):
                     '641a09f91a4a48c8fad03a45411ab8e714f1612914175abae70e74d09b92427f',
                 )
 
+    def test_build_diagnostics_fail_before_inspecting_stale_elfs(self):
+        probe = StartupProbeTest('test_arm_rust_host_build_matches_sequence_elf')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            hosted = root / 'hosted'
+            for elf in (root / 'userspace/programs/aarch64/suite-rust-host.elf',
+                        hosted / 'aarch64-breenix-hosted/release/suite-rust-host'):
+                elf.parent.mkdir(parents=True)
+                elf.write_bytes(b'old matching artifacts')
+
+            for status, diagnostic in ((1, 'fixture build error'), (0, '  warning[E0000]: fixture')):
+                with self.subTest(status=status), patch.multiple(__name__, ROOT=root, HOSTED=hosted), \
+                     patch.object(probe, 'elf_headers', side_effect=AssertionError('stale ELF inspected')), \
+                     patch.object(subprocess, 'run') as run:
+                    run.side_effect = [subprocess.CompletedProcess([], 0, '')] * 2 + [
+                        subprocess.CompletedProcess([], status, diagnostic),
+                    ]
+                    with self.assertRaisesRegex(AssertionError, re.escape(diagnostic.strip())):
+                        probe.test_arm_rust_host_build_matches_sequence_elf()
+                    self.assertEqual([call.args[0][1:] for call in run.call_args_list], [
+                        ['--arch', 'aarch64'], ['--arch', 'aarch64', '--rust-host'],
+                        ['--arch', 'x86_64', '--rust-host'],
+                    ])
+
     def test_arm_rust_host_build_matches_sequence_elf(self):
-        build = ROOT / 'userspace/programs/build.sh'
         for args in (('--arch', 'aarch64'), ('--arch', 'aarch64', '--rust-host'),
                      ('--arch', 'x86_64', '--rust-host')):
-            result = subprocess.run([build, *args], cwd=ROOT, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIsNone(re.search(r'(?im)^\s*warning(?:\[|:)', result.stdout), result.stdout)
+            self.assert_clean_build(*args)
 
         release = HOSTED / 'aarch64-breenix-hosted/release'
         suite = release / 'suite-rust-host'
-        self.assertEqual((ROOT / 'userspace/programs/aarch64/suite-rust-host.elf').read_bytes(),
-                         suite.read_bytes())
+        installed = ROOT / 'userspace/programs/aarch64/suite-rust-host.elf'
+        self.assertEqual(installed.read_bytes(), suite.read_bytes())
         x86_release = HOSTED / 'x86_64-breenix-hosted/release'
         for name in ('suite-rust-host', 'rust-host-startup-probe', 'rust-host-process-probe',
                      'rust-host-unwind-probe'):
@@ -118,6 +138,13 @@ class StartupProbeTest(unittest.TestCase):
                                             f'PT_TLS p_align={align} must be zero or a power of two')
                             self.assertLessEqual(tls['Offset'] + tls['FileSize'], elf.stat().st_size)
 
+    def assert_clean_build(self, *args):
+        result = subprocess.run([ROOT / 'userspace/programs/build.sh', *args], cwd=ROOT,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        details = f"build.sh {' '.join(args)}\n{result.stdout}"
+        self.assertEqual(result.returncode, 0, details)
+        self.assertNotRegex(result.stdout, r'(?im)^\s*warning(?:\[|:)', details)
+
     def elf_headers(self, elf):
         [report] = json.loads(subprocess.check_output([
             READELF, '--elf-output-style=JSON', '--file-header', '--program-headers', elf,
@@ -130,6 +157,7 @@ class StartupProbeTest(unittest.TestCase):
         for arch in ('x86_64', 'aarch64'):
             with self.subTest(arch=arch):
                 elf = HOSTED / f'{arch}-breenix-hosted/release/rust-host-unwind-probe'
+                require_paths(self, elf)
                 [report] = json.loads(subprocess.check_output([
                     READELF, '--elf-output-style=JSON', '--program-headers', '--symbols', elf,
                 ]))
@@ -195,7 +223,7 @@ class StartupProbeTest(unittest.TestCase):
                 process_probe = release / 'rust-host-process-probe'
                 unwind_probe = release / 'rust-host-unwind-probe'
                 for elf in (probe, suite, process_probe, unwind_probe):
-                    self.assertTrue(elf.is_file(), f'missing hosted build output: {elf}')
+                    require_paths(self, elf)
                     [report] = json.loads(subprocess.check_output([
                         READELF, '--elf-output-style=JSON', '--file-header', '--program-headers',
                         '--sections', '--symbols', elf,

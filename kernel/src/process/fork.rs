@@ -428,9 +428,7 @@ pub fn copy_stack_contents(
 /// This function copies all process state that a child should inherit from its parent
 /// according to POSIX fork() semantics:
 ///
-/// - **File descriptors**: Child inherits all open FDs with shared file positions.
-///   The FdTable::clone() handles incrementing reference counts for pipes and other
-///   shared resources, ensuring proper cleanup when either process closes an FD.
+/// The caller supplies the child's descriptor table before copying this state.
 ///
 /// - **Signal handlers**: Child inherits parent's signal handlers and signal mask.
 ///   Pending signals are NOT inherited (child starts with empty pending set per POSIX).
@@ -448,41 +446,32 @@ pub fn copy_stack_contents(
 ///
 /// Note: Memory (pages, heap bounds) and stack are copied separately by copy_user_pages()
 /// and copy_stack_contents() before this function is called.
-pub fn copy_process_state(
-    parent_process: &Process,
-    child_process: &mut Process,
-) -> Result<(), &'static str> {
+pub fn copy_process_state(parent_process: &Process, child_process: &mut Process) {
     // NOTE: No logging — called from fork under PM lock (interrupts disabled on ARM64).
 
-    // 1. Copy file descriptor table (clone increments pipe/PTY refcounts)
     child_process.limits = parent_process.limits.inherit();
     if let Some(thread) = child_process.main_thread.as_mut() {
         thread.resource_limits = Some(child_process.limits.clone());
     }
-    // A CLONE_FILES child already holds the parent's own table.
-    if !child_process.fd_table.is_same_table(&parent_process.fd_table) {
-        child_process.fd_table = parent_process.fd_table.clone_for_fork();
-    }
-
-    // 2. Copy signal state (handlers and mask, NOT pending signals)
+    // Copy signal state (handlers and mask, NOT pending signals).
     child_process.signals = parent_process.signals.fork();
     if let Some(thread) = child_process.main_thread.as_mut() {
         thread.signals = child_process.signals.thread.clone();
     }
 
-    // 3. Verify/correct process group and session IDs
+    // Verify/correct process group and session IDs.
     if child_process.pgid != parent_process.pgid {
         child_process.pgid = parent_process.pgid;
     }
     crate::tty::ctty::inherit(child_process, parent_process);
 
-    // 4. Copy the credentials and nice value (the umask travels with the
+    // Copy the credentials and nice value (the umask travels with the
     // working directory). CPU time is not inherited: the child's account and
     // its children's time start from 0.
     child_process.cred = parent_process.cred.clone();
     child_process.nice = parent_process.nice;
 
-    // 5. The scheduling policy (#1320). Under SCHED_RESET_ON_FORK the child
+    // The scheduling policy (#1320). Under SCHED_RESET_ON_FORK the child
     // starts with SCHED_OTHER in place of a real-time policy and with no
     // negative nice value.
     if let Some(parent_sched) = parent_process.main_thread.as_ref().map(|thread| thread.sched) {
@@ -493,8 +482,6 @@ pub fn copy_process_state(
             child_process.nice = child_process.nice.max(0);
         }
     }
-
-    Ok(())
 }
 
 /// Copy page table contents from parent to child (legacy wrapper)

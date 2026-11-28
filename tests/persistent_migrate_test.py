@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the migrator's copy and read-back comparison on temporary trees."""
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPT = b"[migrate] manifests equal\n"
 MTIME = 1_234_567_890_123_456_789
+# APFS can allocate across small gaps on sync. Use an interior gap large
+# enough to remain visible after the production copy is synced and reopened.
+SPARSE_END = 32 * 1024 * 1024
 
 
 class PersistentMigration(unittest.TestCase):
@@ -54,7 +58,10 @@ class PersistentMigration(unittest.TestCase):
             os.mkfifo(shared / "run/pipe", 0o640)
             (shared / "tmp").chmod(0o1777)
             os.utime(shared / "tmp", ns=(MTIME, MTIME))
-            (root / "ext2-home/sparse").write_bytes(b"a" + bytes(1024 * 1024) + b"b")
+            with (root / "ext2-home/sparse").open("wb") as sparse:
+                sparse.write(b"a")
+                sparse.seek(SPARSE_END)
+                sparse.write(b"b")
         return generation
 
     def test_copy_preserves_layout_metadata_hard_links_and_holes(self):
@@ -86,9 +93,27 @@ class PersistentMigration(unittest.TestCase):
             self.assertEqual((root / "generation/usr/share/factory/etc/policy").read_text(), "factory")
             self.assertTrue(stat.S_ISFIFO((shared / "run/pipe").lstat().st_mode))
             self.assertEqual((shared / "tmp").stat().st_mtime_ns, MTIME)
-            sparse = (root / "home/sparse").stat()
-            self.assertEqual(sparse.st_size, 1024 * 1024 + 2)
-            self.assertLess(sparse.st_blocks * 512, sparse.st_size)
+            with (root / "home/sparse").open("rb") as copied:
+                size = SPARSE_END + 1
+                self.assertEqual(os.fstat(copied.fileno()).st_size, size)
+                self.assertEqual(copied.read(1), b"a")
+                copied.seek(size - 1)
+                self.assertEqual(copied.read(), b"b")
+                with self.subTest("sparse extent"):
+                    if not hasattr(os, "SEEK_HOLE") or not hasattr(os, "SEEK_DATA"):
+                        self.skipTest("host lacks SEEK_HOLE/SEEK_DATA")
+                    try:
+                        hole = os.lseek(copied.fileno(), 0, os.SEEK_HOLE)
+                        if hole == size:
+                            self.fail("the copied file's interior hole was not retained")
+                        data = os.lseek(copied.fileno(), hole, os.SEEK_DATA)
+                    except OSError as error:
+                        if error.errno not in (errno.EINVAL, errno.ENOTSUP):
+                            raise
+                        self.skipTest(f"host filesystem does not support SEEK_HOLE/SEEK_DATA: {error}")
+                    self.assertLessEqual(hole, size // 2)
+                    self.assertGreater(data, size // 2)
+                    self.assertLess(data, size)
 
     def test_planted_mismatch_exits_nonzero_without_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:

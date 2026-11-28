@@ -13,85 +13,73 @@
     "elfcheck": "4301ad02d2a56fb1489f740e2b5f687e8f1fdc56"
   },
   "inputs": {
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libaddr2line-ba37975f7d8adf35.rlib": {
-      "size": 494212,
-      "sha256": "387b1c26d25ebe5b833827bc01bb161b459a9f58367aad057ba6bb686b8df04d"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/liballoc-a055be916a781b3e.rlib": {
+      "size": 6532850,
+      "sha256": "8bd76bb7a1f225f68798ef51636b08657537097c9e028382025d07924fde3a50"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libadler2-dd423baddc1d50ec.rlib": {
-      "size": 28902,
-      "sha256": "cc71d7a921a703070cee4804fb12681d6a361b93a69ebedaeb007fdb0667ea4f"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libcfg_if-41b86280e53bc889.rlib": {
+      "size": 9502,
+      "sha256": "1a18c0af77e6b9b7a11c9c55e5ffe0d008c8fd600cc16ef68a666c898e9d8bfb"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/liballoc-1161479d64262814.rlib": {
-      "size": 6821134,
-      "sha256": "cfd96588055d0852054609bfc9fe7088588989ecbb9bea4df6fa79a2b2c64e65"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libcompiler_builtins-e0a3f65e56c496ed.rlib": {
+      "size": 1411424,
+      "sha256": "e05de77dc8ae70bca9e70acc36f82d98a53fc06f9793f41de138cf7c5144a1dc"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libcfg_if-11010efc6058d911.rlib": {
-      "size": 9726,
-      "sha256": "6fa04125312db1c3759aba890be458c0b523a1435eadeecc5bba1b59bf0430f8"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libcore-e686f6a239cac1ab.rlib": {
+      "size": 56812740,
+      "sha256": "2c7e91c42c0a548bfaf7b49df9c3fe7d5da8f6913f24e48c0f5c98455710b794"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libcompiler_builtins-96c412bbf464e3d2.rlib": {
-      "size": 1908576,
-      "sha256": "f0df057c02e5ee952642fd45d961c736fec8decf27ce4e42fc63fc9f1e9c9f2f"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libhashbrown-3ca425891f250763.rlib": {
+      "size": 1395532,
+      "sha256": "67a036ce6bc4456368a55979204d3c7bee5f301014fba3b0d471b4e259e58ae3"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libcore-5b00ff3053f7705b.rlib": {
-      "size": 57656714,
-      "sha256": "a4f70275b14ea875b4a2d83e87be6a6804c3646a4acd9034dbcf30b08ed4875c"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/liblibc-487ed0ee88815ccb.rlib": {
+      "size": 991354,
+      "sha256": "1192d82fb8926b9825b140df086182a2c5e602daa55bc4d6cf94bcbba6943410"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libgimli-35cfc4a2e7e86fd2.rlib": {
-      "size": 6038074,
-      "sha256": "390fac8000cfe974d7b66a4d485cb94476dcd6cc05d2db5e2556a1ff68dd9372"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_abort-b8ff04451d630bfa.rlib": {
+      "size": 9656,
+      "sha256": "8ab04913baeb0b4b548b257989a13a8454803104c44537ee045ab5539e755dd8"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libhashbrown-8dcd519fb7da6f51.rlib": {
-      "size": 1440068,
-      "sha256": "434d60ddf4ed9cd7b2ca5a73268a7179af368f24cb2ca7e738c6bb584d6e746f"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_unwind-f7818e9ad358389c.rlib": {
+      "size": 18314,
+      "sha256": "7d5e25c9e2c05814da065a2d695a897ea9667c8852422e0837e803c9759119b0"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/liblibc-9636e9f58f5c6436.rlib": {
-      "size": 937570,
-      "sha256": "e5c5d3890a11077d61fca130730be5e4f451141ec270492035b985ca0e5195e2"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libproc_macro-9debac722ca87ec4.rlib": {
+      "size": 2418228,
+      "sha256": "f089bf389f1ebd0cb4a6221ed78fb193a730c297deeaeb4f8ef843f505990872"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libmemchr-12a0ceda651a8dd9.rlib": {
-      "size": 1463786,
-      "sha256": "3975a83388094fd4d8b41b5692e8809012545d92f0922f12b96013950b28c63a"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_demangle-3c45b1f8e805db0b.rlib": {
+      "size": 333738,
+      "sha256": "58fc9e134f3f0b9bc21a469d4fd938f5036ba4808e3808c5638e92ff595adae0"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libminiz_oxide-14f58b3b3e778d83.rlib": {
-      "size": 234298,
-      "sha256": "dce70b404f860ea7905efe5d33328c8f5eb6533a5bc7d564cf9c3c0c445708a6"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_literal_escaper-1b630deee7b7a5ac.rlib": {
+      "size": 83528,
+      "sha256": "4c8c7766d18089d464ddf3244c7aa1149eb54d22e3cf21cc3d5338caf7ef9cb3"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libobject-dc264dd034f976fb.rlib": {
-      "size": 8745958,
-      "sha256": "8ad79185dcb42b0889399cebbbf1cae43d573d9608ce223ddf9833f2bedd075e"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_alloc-7dda9d3beaf20856.rlib": {
+      "size": 5876,
+      "sha256": "9df31f10c49fb9479a911efc4cea3e2763aa8c4f852ea37f6959d973b455405a"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_abort-4915d6c5fd85623e.rlib": {
-      "size": 9992,
-      "sha256": "3022cf5e7ef90c0403f9fb63ae0f6c02a864566fcd7c8ecca3feef22bcafbd8e"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_core-309615144b9a4c49.rlib": {
+      "size": 9282,
+      "sha256": "c06545aa5105c1830be80451a92783f3ecd4044ab7cee69547067efecb7ec0bf"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_unwind-c876b439e8fea62b.rlib": {
-      "size": 18978,
-      "sha256": "2eee3e85e444e1175cb1a9a6ac8ef9140ca8325a04cd972b5796f39450ffc9c3"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_std-48988359f5f5077e.rlib": {
+      "size": 10232,
+      "sha256": "82586269b18b1531dcb36e06704fa5949ce4ee0857eb7f68d26187735f407ae9"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_demangle-65c78af9312cb81f.rlib": {
-      "size": 336140,
-      "sha256": "bf6679314b5abc5a4e5cbb89f95a991d3eb5f5e6138eb9c2da4dea21b102714d"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libstd-122b5f21cbf68b66.rlib": {
+      "size": 10044378,
+      "sha256": "9c63c4b2efe8e2b75259478b62629ef38488c26f9fd24771f0d65b3923844a4d"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_alloc-7ade61cdb4713159.rlib": {
-      "size": 6108,
-      "sha256": "e8a6e4fea05f063ae921679d2ea02b0dd74012374df8cd56d9b89b5b2d5a8d1a"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libstd_detect-b5c20498b2eb9824.rlib": {
+      "size": 538040,
+      "sha256": "377af1de5b8a9e6b6ed20793937d7c6396eb139e59ad86d0ac0adf6d8b03da51"
     },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_core-1a46c4e57e8e3ea0.rlib": {
-      "size": 9514,
-      "sha256": "139d40c736f1de78d6561e7b7133ac8dd61afad4d41c152a2c1687b1bd553535"
-    },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libstd-d5c991d6609a6050.rlib": {
-      "size": 11618328,
-      "sha256": "c2ceb0c16c33565de5f40a3de7aece66a3c343f57785a99d18388c380603df79"
-    },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libstd_detect-ec720b3dd175b489.rlib": {
-      "size": 541504,
-      "sha256": "c1859948a7d62faac8c3a4bc5a46469722c370cfcb629d165449ba8d78c7fb46"
-    },
-    "sysroot/lib/rustlib/x86_64-breenix/lib/libunwind-20e4e418da0d602f.rlib": {
-      "size": 26966,
-      "sha256": "d3cc7a0ce06e14da201682e68720857055f877e9b82c5d9153f62e0a8bb70155"
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libunwind-30369739733c3064.rlib": {
+      "size": 26742,
+      "sha256": "66915b17d80130ea7f034845c5629d273ad913976db2bebab942f0e0cce64c16"
     },
     "sysroot/lib/rustlib/x86_64-breenix-hosted/lib/libaddr2line-08f4d3b2e2fc561a.rlib": {
       "size": 474796,
@@ -178,12 +166,12 @@
       "sha256": "38f171cfe64cc98f7d1b3e247916a6205158e9c024cafa7288fb3738b23e1a07"
     },
     "targets/x86_64-breenix.json": {
-      "size": 505,
-      "sha256": "052045da45c438f9b3616ad4af2ae961cc4e43e2ef986c31945d80aaf34803ec"
+      "size": 462,
+      "sha256": "45352ffa715b651cb90667a3cec668f16165f7db93d1987e923410df0434d135"
     },
     "lib/tools/libc.a": {
-      "size": 2637588,
-      "sha256": "76083cd7083565f1fe4d1dc78534f086816779f3e5461c86dfac83c92f9c8400"
+      "size": 2752772,
+      "sha256": "6d5738ba980dbf87d9bc84265803f8b98a8f836457ef836f293440d19eb9252a"
     },
     "lib/tools/linker.ld": {
       "size": 1187,
@@ -199,7 +187,7 @@
     },
     "host-bld": {
       "size": 688160,
-      "sha256": "febbd39ff4a8675e9c624f1a654a377a086a931fbde4bf4b18d5f71903126ef1"
+      "sha256": "68c595b485c7c79d00e7940e4347351ab9c75bef81ddb0d7cc4736d7a6303392"
     }
   },
   "packages": [
@@ -215,32 +203,32 @@
   "comparison": "two distinct source and target roots; byte-for-byte equality",
   "outputs": {
     "bas": {
-      "size": 640304,
-      "sha256": "9b8a84365c535804a02851658e374b17a95027c1fbab8c02270c8d58b0a1db71"
+      "size": 442456,
+      "sha256": "fa42080fc6852fdfef59052ec897c822ae3aff0c77466539482606eef09968fe"
     },
     "bld": {
-      "size": 698704,
-      "sha256": "a9533e241e68142fdac0e92e00f48e83d7cdfd76c24595f8610724dd11da4de7"
+      "size": 506080,
+      "sha256": "071a5bc0d9cb322f63d97dfcaf2ed4e551937884154d7c2827b2f7c60bdec05b"
     },
     "bar": {
-      "size": 418392,
-      "sha256": "1a83bbd297c8db5465618e3e42b33a0d7763fa669853320d3778414b964fb612"
+      "size": 229192,
+      "sha256": "a5e2ca02a9c6ef5f60b0b14d83ca3fbd32ec02ed7087f40603d60c0981c889da"
     },
     "bnm": {
-      "size": 418744,
-      "sha256": "01089c00492ca17fe03067606274c3fa893d8301a90eee00c84098f0fcdaf1f0"
+      "size": 228936,
+      "sha256": "c99a984605ecbb4f8786f21d9befa79728ab29c1bef16ceec4e687369ddece89"
     },
     "bmake": {
-      "size": 843632,
-      "sha256": "84d47b8a50e009828dec127af53b63a82d2df869cb7c1f574eec7f420f60be87"
+      "size": 650664,
+      "sha256": "a11cddf3214c8e18d29e816b01af24e408744e48fad7b4061064415ddb3f3e47"
     },
     "bcc": {
-      "size": 1538400,
-      "sha256": "be872009add2b87da7b4ce366018b62bea9bef2ab204dc85bcfe5a2cba860262"
+      "size": 1403504,
+      "sha256": "ad9f6482c50b9a3b9e29908c0e19c417482c4e88451f63d7ee8a70d0bf5f0aba"
     },
     "libbobj.rlib": {
-      "size": 332936,
-      "sha256": "2ad4bd32ed51d0c5a75ca27851f02f3e04dc303e02d720ef2c27d5db0664697b"
+      "size": 331040,
+      "sha256": "4a30075f8563d8ca4f08fb78748a13ca494eb4d49be07a74085a578ee56a73a4"
     }
   },
   "compiler_identity": "rustc 1.90.0-dev (a763a7dd7 2026-11-24)\nbinary: rustc\ncommit-hash: a763a7dd70cc6bc97736aca5eabaf867b36477bf\ncommit-date: 2026-11-24\nhost: aarch64-apple-darwin\nrelease: 1.90.0-dev\nLLVM version: 20.1.7",

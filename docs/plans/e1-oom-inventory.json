@@ -2562,6 +2562,30 @@
    ]
   },
   {
+   "file": "kernel/src/ipc/fd.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Descriptor path bytes, copy storage, and duplication",
+   "functions": [
+    "FdKind::prepare_path",
+    "FdKind::try_snapshot",
+    "FdSlots::try_empty_initial",
+    "FdTable::prepare_copy",
+    "FdTable::try_empty",
+    "FdTable::try_from_inner",
+    "FdTable::unshare",
+    "FdTableInner::copy_entries",
+    "FdTableInner::dup2",
+    "FdTableInner::dup_at_least",
+    "FileDescriptor::counted_clone",
+    "FileDescriptor::try_counted_copies",
+    "FileDescriptor::try_snapshot",
+    "FileDescriptor::try_snapshots"
+   ]
+  },
+  {
    "file": "kernel/src/ipc/fifo.rs",
    "owner": "E1-17",
    "error": "ENOMEM or ENOSPC per the call's man page",
@@ -2580,6 +2604,17 @@
    "functions": [
     "Delivery::new",
     "open"
+   ]
+  },
+  {
+   "file": "kernel/src/ipc/mqueue/calls.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Message-queue target descriptor snapshot",
+   "functions": [
+    "target"
    ]
   },
   {
@@ -3004,6 +3039,17 @@
    ]
   },
   {
+   "file": "kernel/src/memory/slab.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Fixed-size descriptor slab array only",
+   "functions": [
+    "SlabBox::try_heap_from_fn"
+   ]
+  },
+  {
    "file": "kernel/src/memory/stack.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
@@ -3153,6 +3199,17 @@
    ]
   },
   {
+   "file": "kernel/src/process/fork.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before child thread creation or descriptor table publication",
+   "status": "converted",
+   "scope": "Descriptor table copy moved to the fork completion callers",
+   "functions": [
+    "copy_process_state"
+   ]
+  },
+  {
    "file": "kernel/src/process/limits.rs",
    "owner": "E1-13",
    "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
@@ -3195,13 +3252,31 @@
    ]
   },
   {
+   "file": "kernel/src/process/manager.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before child thread creation or exec address-space transfer and close-on-exec",
+   "status": "converted",
+   "scope": "Descriptor table preparation only",
+   "functions": [
+    "ProcessManager::begin_fork",
+    "ProcessManager::complete_fork",
+    "ProcessManager::complete_fork_aarch64",
+    "ProcessManager::exec_process",
+    "ProcessManager::exec_process_with_argv",
+    "ProcessManager::fork_process_with_context",
+    "ProcessManager::fork_process_with_page_table",
+    "ProcessManager::prepare_fork_fds"
+   ]
+  },
+  {
    "file": "kernel/src/process/process.rs",
    "owner": "E1-13",
    "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
    "rollback": "before the process, thread or signal is published",
    "functions": [
     "Process::add_child",
-    "Process::new",
+    "Process::with_fd_table",
     "Process::push_vma",
     "ReaperState::new_process",
     "cmdline_of"
@@ -3352,6 +3427,18 @@
   },
   {
    "file": "kernel/src/socket/unix.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before taking rights references or consuming queued data",
+   "status": "converted",
+   "scope": "Counted rights snapshot from the inbound queue",
+   "functions": [
+    "UnixSock::receive_with",
+    "clone_rights"
+   ]
+  },
+  {
+   "file": "kernel/src/socket/unix.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on send; a counted drop on receive",
    "rollback": "before the segment is queued",
@@ -3361,7 +3448,6 @@
     "UnixSock::receive_with",
     "UnixSock::register_writer",
     "UnixSock::sendmsg",
-    "clone_rights",
     "copy_name"
    ]
   },
@@ -3407,10 +3493,32 @@
    ]
   },
   {
+   "file": "kernel/src/syscall/blocking_io_oracle.rs",
+   "owner": "E1-14a",
+   "error": "No allocation in the witness lookup",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Descriptor kind copy removed from the boot-only witness",
+   "functions": [
+    "query"
+   ]
+  },
+  {
    "file": "kernel/src/syscall/clone.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
    "rollback": "before any user-visible effect of the call",
+   "functions": [
+    "sys_clone_thread"
+   ]
+  },
+  {
+   "file": "kernel/src/syscall/clone.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before allocating child resources or publishing the descriptor table",
+   "status": "converted",
+   "scope": "Descriptor table preparation only",
    "functions": [
     "sys_clone_thread"
    ]
@@ -3438,11 +3546,13 @@
   },
   {
    "file": "kernel/src/syscall/epoll.rs",
-   "owner": "E1-14",
+   "owner": "E1-14a",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
-   "reason": "Epoll descriptor snapshots require the fallible open-description clone owned by E1-14.",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Descriptor snapshots",
    "functions": [
+    "current_entry",
     "resolve"
    ]
   },
@@ -3484,6 +3594,18 @@
    ]
   },
   {
+   "file": "kernel/src/syscall/fs.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Descriptor snapshots",
+   "functions": [
+    "sys_fstat",
+    "sys_fstatfs"
+   ]
+  },
+  {
    "file": "kernel/src/syscall/futex.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
@@ -3512,7 +3634,6 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "copy_string_from_user",
-    "dup_to",
     "read_pipe",
     "read_positional_file",
     "sys_fork_with_parent_context",
@@ -3522,12 +3643,48 @@
    ]
   },
   {
+   "file": "kernel/src/syscall/handlers.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Descriptor duplication and status snapshot",
+   "functions": [
+    "dup_to",
+    "sys_fcntl"
+   ]
+  },
+  {
+   "file": "kernel/src/syscall/ioctl.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Descriptor kind snapshot",
+   "functions": [
+    "fd_state",
+    "get_fd_state"
+   ]
+  },
+  {
    "file": "kernel/src/syscall/iovec.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "gather",
+    "sys_writev"
+   ]
+  },
+  {
+   "file": "kernel/src/syscall/iovec.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Descriptor snapshot error propagation",
+   "functions": [
+    "sys_readv",
     "sys_writev"
    ]
   },
@@ -3578,6 +3735,17 @@
    ]
   },
   {
+   "file": "kernel/src/syscall/metadata.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Descriptor snapshot",
+   "functions": [
+    "descriptor_entry"
+   ]
+  },
+  {
    "file": "kernel/src/syscall/mmap.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
@@ -3586,6 +3754,17 @@
     "sys_mprotect",
     "sys_msync",
     "unmap_range"
+   ]
+  },
+  {
+   "file": "kernel/src/syscall/mmap.rs",
+   "owner": "E1-14a",
+   "error": "ENOMEM",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Descriptor snapshot",
+   "functions": [
+    "file_mapping"
    ]
   },
   {
@@ -3610,10 +3789,11 @@
   },
   {
    "file": "kernel/src/syscall/multiplex.rs",
-   "owner": "E1-14",
+   "owner": "E1-14a",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
-   "reason": "Poll and select descriptor snapshots require the fallible open-description clone owned by E1-14.",
+   "rollback": "before the snapshot takes references or installs entries",
+   "status": "converted",
+   "scope": "Poll and select descriptor snapshots",
    "functions": [
     "snapshots"
    ]
@@ -3660,12 +3840,13 @@
   },
   {
    "file": "kernel/src/syscall/socket.rs",
-   "owner": "E1-14",
+   "owner": "E1-14a",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
-   "reason": "SCM_RIGHTS needs the E1-14 fallible open-description clone before it takes any endpoint references.",
+   "rollback": "before taking rights references or queueing the message",
+   "status": "converted",
+   "scope": "Sendmsg rights copy",
    "functions": [
-    "clone_send_rights"
+    "read_rights"
    ]
   },
   {

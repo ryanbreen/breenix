@@ -14,6 +14,8 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'metal'))
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'rust-host'))
+import e6_toolchain
 from metal_root import require_e2fsprogs
 from userspace_generation import require_legacy
 
@@ -154,25 +156,25 @@ def stage_dynamic(image, selection, artifacts):
     return stage_files(image, ['/lib', prefix], entries)
 
 
-def rustc_fixture_entries(artifacts, sysroot, targets, k5, *, arch='x86_64'):
+def rustc_fixture_entries(artifacts, sysroot, targets, k5, e6, *, arch='x86_64'):
     driver = k5['hosted_link']['driver']
     yield 'bin/rustc', artifacts / 'rustc', '0755', k5['hosted_rustc_sha256']
     yield f'lib/{driver}', artifacts / driver, '0755', k5['hosted_driver_sha256']
-    files = k5['sysroot']['files_sha256']
+    # The tool target is the E6 capture built by the K5 Mac twin (records e6/<arch>.json).
+    files = e6_toolchain.sysroot_pins(e6, arch)
     # The suites compile for the tool target. Resolving rustc's own hosted
     # target needs its JSON, so stage both specs with the tool target rlibs.
     tool_target = f'{arch}-breenix'
     relative = f'lib/rustlib/{tool_target}/lib'
     archives = sorted((sysroot / relative).glob('*.rlib'))
-    if not archives or {str(p.relative_to(sysroot)) for p in archives} != {
-            name for name in files if name.startswith(relative + '/') }:
-        raise ValueError('tool target sysroot differs from K5 build record')
+    if not archives or {str(p.relative_to(sysroot)) for p in archives} != set(files):
+        raise ValueError('tool target sysroot differs from the E6 toolchain record')
     for source in archives:
         name = str(source.relative_to(sysroot))
         yield f'sysroot/{name}', source, '0444', files[name]
     for target in (tool_target, f'{tool_target}-hosted'):
-        name = f'{target}.json'
-        yield f'targets/{name}', targets / name, '0444', None
+        name = f'targets/{target}.json'
+        yield name, targets / f'{target}.json', '0444', e6['targets'][name]
 
 
 def verify_hosted_libc(kd, records, k5, rustc, cargo, *, arch='x86_64'):
@@ -333,22 +335,24 @@ def stage_files(image, directories, entries, extra_headroom=0, *, align_to_block
     return expected
 
 
-def rust_link_fixture_entries(artifacts, fixture, k6, *, tools_only=False):
+def rust_link_fixture_entries(artifacts, fixture, k6, *, tools_only=False, e6=None):
     build = json.loads((artifacts / 'build.json').read_text())['files_sha256']
     if not tools_only:
         yield '/sbin/suite-rust-link', artifacts / 'suite-rust-link', '0755', build['suite-rust-link']
     yield 'bin/bld', artifacts / 'bld', '0755', build['bld']
     if tools_only:
-        yield from tool_target_link_inputs(fixture, k6)
+        # The hosted toolchain links the E6 tool target; fixture is its capture.
+        yield from tool_target_link_inputs(fixture, e6)
     else:
         for name, record in k6['inputs'].items():
             yield name, fixture / name, '0444', record['sha256']
 
 
-def tool_target_link_inputs(fixture, k6):
+def tool_target_link_inputs(capture, e6):
+    inputs = e6_toolchain.tool_inputs(e6)
     for name in ('linker.ld', 'libc.a'):
         relative = f'lib/tools/{name}'
-        yield f'lib/{name}', fixture / relative, '0444', k6['inputs'][relative]['sha256']
+        yield f'lib/{name}', capture / relative, '0444', inputs[relative]['sha256']
 
 
 def stage_rust_link(image, arch, artifacts, fixture, records):
@@ -412,10 +416,11 @@ def stage_rust_link(image, arch, artifacts, fixture, records):
     return staged
 
 
-def stage_hosted_toolchain(image, suites, release, artifacts, rust_link, sysroot, fixture, kd,
+def stage_hosted_toolchain(image, suites, release, artifacts, rust_link, sysroot, capture, kd,
                            cargo, records, k5, kd_record, already_staged, *, arch='x86_64'):
     entries, expected = hosted_runtime_entries(kd, kd_record, already_staged)
-    files = list(rustc_fixture_entries(artifacts, sysroot, ROOT, k5, arch=arch))
+    e6 = json.loads((records / f'e6/{arch}.json').read_text())
+    files = list(rustc_fixture_entries(artifacts, sysroot, ROOT, k5, e6, arch=arch))
     self_host = 'self-host' in suites
     if cargo is not None:
         k6 = json.loads((records / f'k6/{arch}.json').read_text())
@@ -427,9 +432,9 @@ def stage_hosted_toolchain(image, suites, release, artifacts, rust_link, sysroot
         if arch == 'aarch64' and k7['libc_sha256'] != kd_record['libc.so']:
             raise ValueError('ARM K7 and hosted libc build records disagree')
         if self_host:
-            files.extend(tool_target_link_inputs(fixture, k6))
+            files.extend(tool_target_link_inputs(capture, e6))
         else:
-            files.extend(rust_link_fixture_entries(rust_link, fixture, k6, tools_only=True))
+            files.extend(rust_link_fixture_entries(rust_link, capture, k6, tools_only=True, e6=e6))
         files.append(('bin/cargo', cargo, '0755', k7['cargo_sha256']))
         digests = k7['fixture_sha256']
         files = [(name, source, mode, digest or digests[name])
@@ -512,13 +517,15 @@ def main():
     cargo_needed = bool({'cargo', 'd1', 'self-host'}.intersection(suites))
     hosted_toolchain = 'rustc' in suites or cargo_needed
     if hosted_toolchain:
-        sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', cache / 'sysroot'))
+        # The E6 tool target capture (scripts/rust-host/e6_toolchain.py) and its sysroot.
+        capture = Path(os.environ.get('BREENIX_E6_TOOLCHAIN', e6_toolchain.default_capture(args.arch)))
+        sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', capture / 'sysroot'))
         k7_stage = Path(os.environ.get('BREENIX_K7_STAGE', cache / 'k7/stage1'))
         if args.arch == 'aarch64':
             k7_stage /= 'aarch64'
         k5 = json.loads((records / f'k5/{args.arch}.json').read_text())
         cargo = k7_stage / 'bin/cargo' if cargo_needed else None
-        require_legacy(args.image, release, kd, sysroot, rustc, rust_link, fixture, cargo)
+        require_legacy(args.image, release, kd, sysroot, capture, rustc, rust_link, fixture, cargo)
         kd_record = verify_hosted_libc(kd, records, k5, rustc, cargo, arch=args.arch)
 
     staged = stage_cxx_runtime(args.image, args.suite, release / 'suite-cxx-runtime',
@@ -531,7 +538,7 @@ def main():
         staged.update(stage_rust_link(args.image, args.arch, rust_link, fixture, records))
     if hosted_toolchain:
         staged.update(stage_hosted_toolchain(args.image, suites, release, rustc, rust_link,
-                                              sysroot, fixture, kd, cargo, records, k5, kd_record,
+                                              sysroot, capture, kd, cargo, records, k5, kd_record,
                                               staged, arch=args.arch))
     stage(args.image, args.suite, release / 'suite-rust-host',
           release / 'rust-host-startup-probe', release / 'rust-host-process-probe',

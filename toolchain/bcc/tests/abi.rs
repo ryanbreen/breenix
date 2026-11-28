@@ -29,6 +29,14 @@ fn x87_return_roundtrip() {
 fn run_harness(script: &str, args: &[&str]) {
     let toolchain = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let bcc = Path::new(env!("CARGO_BIN_EXE_bcc"));
+    if script != "records.py" {
+        for pin in ["BREENIX_TOOLCHAIN_CLANG", "BREENIX_TOOLCHAIN_CLANG_SHA256"] {
+            if std::env::var_os(pin).is_none_or(|value| value.is_empty()) {
+                eprintln!("SKIP: {script} needs {pin}");
+                return;
+            }
+        }
+    }
     let mut python = if cfg!(target_os = "macos") {
         let mut command = Command::new("arch");
         command.args(["-x86_64", "/usr/bin/python3"]);

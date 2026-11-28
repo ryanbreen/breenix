@@ -293,7 +293,9 @@ impl UnixSock {
                             };
                         }
                         if !front.rights.is_empty() {
-                            msg.rights = clone_rights(&front.rights)?;
+                            msg.rights = crate::ipc::fd::FileDescriptor::try_counted_copies(
+                                front.rights.iter().map(Ok),
+                            )?;
                         }
                         msg.data.extend_from_slice(&front.bytes()[..take]);
                         n += take;
@@ -932,17 +934,6 @@ impl ProtoOps for UnixSock {
         }
         drop(old);
     }
-}
-
-fn clone_rights(
-    rights: &[crate::ipc::fd::FileDescriptor],
-) -> Result<Vec<crate::ipc::fd::FileDescriptor>, i32> {
-    let mut result = Vec::new();
-    result.try_reserve_exact(rights.len()).map_err(|_| ENOMEM)?;
-    for fd in rights {
-        result.push(fd.counted_clone());
-    }
-    Ok(result)
 }
 
 /// Every name comes from a 108-byte sockaddr, but its owned copy can still fail.

@@ -24,10 +24,13 @@ fn main() {
     } else {
         format!("{arch}-breenix")
     };
-    let archive = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"))
-        .join(format!(
+    // A staged sysroot names its own archive; the default build uses libc's target directory.
+    println!("cargo:rerun-if-env-changed=BREENIX_LIBC_ARCHIVE");
+    let archive = env::var_os("BREENIX_LIBC_ARCHIVE").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory")).join(format!(
             "../../libs/libbreenix-libc/target/{libc_target}/release/libc.a"
-        ));
+        ))
+    });
     println!("cargo:rerun-if-changed={}", archive.display());
     if hosted {
         println!("cargo:rerun-if-changed=target/hosted/bunwind/{target}/release/libbunwind.a");
@@ -49,12 +52,14 @@ fn main() {
         "realpath", "fdopendir", "unlinkat",
     ];
     println!("cargo:rustc-check-cfg=cfg(libc_has, values(any()))");
-    if let Ok(bytes) = fs::read(&archive) {
-        for name in archive_symbols(&bytes) {
-            let wanted = PREFIXES.iter().any(|p| name.starts_with(p)) || OTHERS.contains(&name.as_str());
-            if wanted && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                println!("cargo:rustc-cfg=libc_has=\"{name}\"");
-            }
+    // The programs this crate builds link this archive, so a missing one is a build error,
+    // rather than a build that treats each probed function as absent.
+    let bytes = fs::read(&archive)
+        .unwrap_or_else(|error| panic!("cannot read libc archive {}: {error}", archive.display()));
+    for name in archive_symbols(&bytes) {
+        let wanted = PREFIXES.iter().any(|p| name.starts_with(p)) || OTHERS.contains(&name.as_str());
+        if wanted && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            println!("cargo:rustc-cfg=libc_has=\"{name}\"");
         }
     }
 }

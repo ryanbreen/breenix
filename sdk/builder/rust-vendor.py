@@ -5,7 +5,8 @@
 
 Copies SOURCE (libs/libbreenix) to VENDOR/libbreenix-<version>/ with a normalized
 manifest: the `suite` upload-auditing feature and the separately compiled suite harness
-source files are dropped, and so is the crate's own `[workspace]` table, so the package
+source files are dropped along with integration test targets and the crate's own
+`[workspace]` table, so the package
 resolves offline from the SDK alone. Every other dependency must be an in-tree path
 crate (gpu-abi, the syscall 416 layouts libbreenix shares with the kernel): each is
 vendored the same way as VENDOR/<name>-<version>/, with its own path dependencies, and
@@ -51,11 +52,11 @@ def package_field(manifest, field):
 
 
 def normalize_manifest(text, source, vendor, dropped):
-    """The manifest with `[workspace]` and comments removed, `dropped` features and
+    """The manifest without workspace or integration test tables, `dropped` features and
     dependencies removed, and each path dependency vendored and named by version."""
     kept = []
     for header, lines in sections(text):
-        if header == '[workspace]':
+        if header in ('[workspace]', '[[test]]'):
             continue
         lines = [l for l in lines if not l.lstrip().startswith('#')]
         if header == '[features]':

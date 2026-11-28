@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,7 @@ class IncrementalTests(unittest.TestCase):
             shutil.copyfile(ROOT / 'userspace/programs/build.rs', project / 'build.rs')
             linker = project / 'linker.ld'
             linker.write_text('/* initial script */\n')
+            (project / 'linker-hosted.ld').write_text('/* hosted script */\n')
             # Supply the separately built archive the real build script tracks.
             archive = root / 'libs/libbreenix-libc/target/aarch64-breenix/release/libc.a'
             host = subprocess.check_output(['rustc', '-vV'], text=True)
@@ -38,20 +40,24 @@ class IncrementalTests(unittest.TestCase):
             for key in ('RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR'):
                 env.pop(key, None)
             def build():
-                result = subprocess.run(['cargo', 'build', '--offline'], cwd=project, env=env,
+                result = subprocess.run(['cargo', 'build', '--offline', '--message-format=json'], cwd=project, env=env,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertNotIn('warning:', result.stderr)
-            build()
-            executable = project / 'target/debug/freshness-fixture'
-            first = executable.stat().st_mtime_ns
-            build()
-            self.assertEqual(executable.stat().st_mtime_ns, first)
+                messages = [json.loads(line) for line in result.stdout.splitlines()]
+                self.assertFalse(any(message['reason'] == 'compiler-message'
+                                     and message['message']['level'] == 'warning' for message in messages))
+                binaries = [message for message in messages if message['reason'] == 'compiler-artifact'
+                            and message.get('executable')]
+                self.assertEqual(len(binaries), 1)
+                return binaries[0]['fresh']
+            self.assertFalse(build())
+            self.assertTrue(build())
             linker.write_text('/* changed linker input only */\n')
-            # Keep the edit newer even on coarse-timestamp filesystems.
-            os.utime(linker, ns=(first + 2_000_000_000, first + 2_000_000_000))
-            build()
-            self.assertNotEqual(executable.stat().st_mtime_ns, first)
+            # Cargo records the build start time. Even a slow compile must
+            # finish before the isolated fixture's modified input timestamp.
+            edited = time.time_ns() + 2_000_000_000
+            os.utime(linker, ns=(edited, edited))
+            self.assertFalse(build())
 
     def test_install_validation_rejects_removed_target_despite_stale_executable(self):
         source = (ROOT / 'userspace/programs/build.sh').read_text()
