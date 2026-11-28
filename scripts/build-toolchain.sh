@@ -36,6 +36,10 @@ if [ -n "$archive" ]; then
     legacy_inputs+=("$archive")
 fi
 python3 "$root/scripts/userspace_generation.py" legacy "${legacy_inputs[@]}"
+# The bundle ships the E6 headers; a supplied archive must be the E6 libc.
+if [ -n "$archive" ]; then
+    python3 "$root/scripts/userspace_generation.py" e6-libc "$archive"
+fi
 clang=${BREENIX_TOOLCHAIN_CLANG:?set the pinned absolute Clang path}
 lld=${BREENIX_TOOLCHAIN_LLD:?set the pinned absolute lld path}
 clang_pin=${BREENIX_TOOLCHAIN_CLANG_SHA256:?set the Clang executable SHA-256}

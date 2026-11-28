@@ -28,7 +28,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from userspace_generation import require_legacy
+from userspace_generation import require_e6_libc, require_legacy
 
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = '.userspace-manifest.json'
@@ -40,8 +40,6 @@ C_BUILD = ('scripts/breenix-cc', 'scripts/libc-symbol-audit.py', 'scripts/libc-c
            'x86_64-breenix-c.json', 'vendor/busybox/patches',
            'vendor/busybox/required-applets', 'scripts/install-libc-busybox.sh')
 E6_TARGETS = 'toolchain/targets/e6'
-# Defined only by the E6 libc (libs/libbreenix-libc/src/startup_auxv.rs).
-E6_LIBC_SYMBOL = '__breenix_init_auxv'
 
 
 def elf_dir(arch):
@@ -77,24 +75,6 @@ def inventory(arch):
     return {path.name: digest(path) for path in inputs}
 
 
-def archive_symbols(data):
-    """Names in a GNU ar archive's symbol index: a big-endian count, the member offsets, the names."""
-    if not data.startswith(b'!<arch>\n') or len(data) < 68:
-        return set()
-    header = data[8:68]
-    width = {b'/': 4, b'/SYM64/': 8}.get(header[:16].rstrip())
-    try:
-        size = int(header[48:58])
-    except ValueError:
-        return set()
-    body = data[68:68 + size]
-    if width is None or len(body) < width:
-        return set()
-    count = int.from_bytes(body[:width], 'big')
-    names = body[width + count * width:].split(b'\0')[:count]
-    return {name.decode(errors='replace') for name in names}
-
-
 def target_names(arch):
     return [f'{arch}-breenix', f'{arch}-breenix-hosted', *(['x86_64-breenix-c'] if arch == 'x86_64' else [])]
 
@@ -126,9 +106,7 @@ def generation(arch, recorded=None):
             continue
         if not path.is_file():
             raise ValueError(f'missing libc input {name}')
-        data = path.read_bytes()
-        if E6_LIBC_SYMBOL not in archive_symbols(data):
-            raise ValueError(f'{name} is not an E6 libc archive (no {E6_LIBC_SYMBOL})')
+        data = require_e6_libc(name, path.read_bytes())
         archives[name] = hashlib.sha256(data).hexdigest()
     return {'name': 'e6', 'targets': targets, 'libc': archives}
 

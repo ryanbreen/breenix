@@ -15,7 +15,7 @@ import tomllib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "metal"))
 from metal_root import require_e2fsprogs
-from userspace_generation import require_legacy
+from userspace_generation import require_e6_libc, require_legacy
 
 ROOT = Path(__file__).resolve().parents[1]
 DEV = Path("opt/breenix-dev/25.2")
@@ -248,6 +248,8 @@ def seal(bundle, commit, arch, tool_record, milestone=None):
     if not COMMIT.fullmatch(commit):
         raise ValueError("invalid toolchain build commit")
     tree = bundle / "root"
+    # The bundle carries the E6 headers, so its static libc must be E6's.
+    require_e6_libc(tree / DEV / "lib/libc.a")
     files = payload(tree)
     assembly = kernel_assembly_record(tree, files, arch, milestone)
     # Check both header roots independently of the copy into the guest root.
