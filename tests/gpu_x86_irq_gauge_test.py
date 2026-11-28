@@ -10,11 +10,49 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from gt710_gr_live_unwind_test import item
 
 
+def irq_mutex_source():
+    """IrqSafeMutex as the kernel builds it since E2.6a: sync::IrqSpinLock
+    (kernel/src/sync/lock_core.rs) over IrqState (kernel/src/sync/mod.rs).
+    KernelCpu's mask and restore forward to IrqState; the binding below does
+    the same, and leaves the depth alone, which the gauge does not read."""
+    sync = (ROOT / 'kernel/src/sync/mod.rs').read_text()
+    core = (ROOT / 'kernel/src/sync/lock_core.rs').read_text()
+    core = '\n'.join(line for line in core.splitlines() if not line.startswith('//!'))
+    text = '\n'.join([
+        '#[allow(dead_code)] pub mod validator {',
+        ' #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum Kind { Spin, IrqSpin, Sleep }',
+        '}',
+        '#[allow(dead_code)] pub mod lock_core {', core, '}',
+        item(sync, 'pub struct IrqState {'),
+        item(sync, 'impl IrqState {'),
+        HOST_LOCK_CPU,
+    ])
+    # Comments go: the fixtures substitute placeholder words such as CPU.
+    return '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('//'))
+
+
+HOST_LOCK_CPU = r'''
+pub struct KernelCpu;
+impl lock_core::LockCpu for KernelCpu {
+ type Mask=IrqState;
+ fn depth_ready()->bool{false}
+ fn raise(){}
+ fn lower(){}
+ fn lower_masked(){}
+ #[track_caller] fn mask()->IrqState{IrqState::save_and_mask()}
+ fn restore(mask:&IrqState){mask.restore();}
+ fn acquired(_:&lock_core::Class,_:validator::Kind,_:&'static core::panic::Location<'static>){}
+ fn released(_:&lock_core::Class,_:validator::Kind){}
+}
+pub type IrqSafeMutex<T>=lock_core::IrqSpinLock<T,KernelCpu>;
+'''
+
+
 class X86Gauge(unittest.TestCase):
     def test_production_provider_times_gpu_scopes_inside_x86_syscall_mask(self):
         cpu = item((ROOT / 'kernel/src/arch_impl/x86_64/cpu.rs').read_text(), '    fn without_interrupts<')
         provider = (ROOT / 'kernel/src/tracing/providers/gpu.rs').read_text()
-        mutex = (ROOT / 'kernel/src/irq_safe_mutex.rs').read_text().replace('use spin::', 'use crate::spin::')
+        mutex = irq_mutex_source()
         mutex = mutex.replace('target_arch = "aarch64"', 'any()').replace('target_arch = "x86_64"', 'all()')
         fixture = r'''
 extern crate alloc;
@@ -63,13 +101,6 @@ mod x86_64 {pub mod instructions {pub mod interrupts {
   let result=f();if enabled{unsafe{crate::arch_enable_interrupts();}}result
  }
 }}}
-mod spin {
- pub type MutexGuard<'a,T>=std::sync::MutexGuard<'a,T>;
- pub struct Mutex<T>(std::sync::Mutex<T>);
- impl<T> Mutex<T>{pub const fn new(v:T)->Self{Self(std::sync::Mutex::new(v))}
-  pub fn lock(&self)->MutexGuard<'_,T>{self.0.lock().unwrap()}
-  pub fn try_lock(&self)->Option<MutexGuard<'_,T>>{self.0.try_lock().ok()}}
-}
 mod irq_mutex {MUTEX}
 struct Cpu;
 impl Cpu {fn interrupts_enabled()->bool{arch_interrupts_enabled()} CPU}
@@ -134,7 +165,7 @@ fn maximum()->u64{GPU_IRQ_MASKED_MAX_US.per_cpu[0].value.load(Ordering::Relaxed)
 
     def test_nested_masks_and_mutex_restoration_record_the_outer_interval(self):
         cpu = item((ROOT / 'kernel/src/arch_impl/x86_64/cpu.rs').read_text(), '    fn without_interrupts<')
-        mutex = (ROOT / 'kernel/src/irq_safe_mutex.rs').read_text().replace('use spin::', 'use crate::spin::')
+        mutex = irq_mutex_source()
         # Exercise the x86 branch even when this host is ARM.
         mutex = mutex.replace('#[cfg(target_arch = "aarch64")]', '#[cfg(any())]')
         mutex = mutex.replace('#[cfg(target_arch = "x86_64")]', '#[cfg(all())]')
@@ -155,13 +186,6 @@ mod x86_64 {pub mod instructions {pub mod interrupts {
   let r=f();if enabled{unsafe{crate::arch_enable_interrupts();}}r
  }
 }}}
-mod spin {
- pub type MutexGuard<'a,T>=std::sync::MutexGuard<'a,T>;
- pub struct Mutex<T>(std::sync::Mutex<T>);
- impl<T> Mutex<T>{pub const fn new(v:T)->Self{Self(std::sync::Mutex::new(v))}
-  pub fn lock(&self)->MutexGuard<'_,T>{self.0.lock().unwrap()}
-  pub fn try_lock(&self)->Option<MutexGuard<'_,T>>{self.0.try_lock().ok()}}
-}
 mod irq_mutex { MUTEX }
 struct Cpu;
 impl Cpu {fn interrupts_enabled()->bool{arch_interrupts_enabled()} CPU}
