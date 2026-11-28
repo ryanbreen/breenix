@@ -608,6 +608,8 @@ def run_one(check, root, results, env):
             log.write(f"host-checks: cannot start: {error}\n")
             code = 127
         else:
+            with _RUNNING_LOCK:
+                _RUNNING.add(process.pid)
             try:
                 code = process.wait(timeout=check.timeout)
             except subprocess.TimeoutExpired:
@@ -620,6 +622,8 @@ def run_one(check, root, results, env):
                     code = process.wait()
             # The check's own process group: anything still in it was started by this check.
             leftovers = _signal_group(process.pid, signal.SIGKILL)
+            with _RUNNING_LOCK:
+                _RUNNING.discard(process.pid)
     duration = time.time() - started
     text = log_path.read_text(errors="replace")
     status = "timeout" if timed_out else ("pass" if code == 0 else "fail")
@@ -644,6 +648,41 @@ def _signal_group(pgid, sig):
         return False
 
 
+# Rough seconds per check, used only to start the longest serial chains first.
+COST = {"kernel-x86": 200, "kernel-arm64": 200, "kernel-arm64-bas": 400, "inputs": 600, "rust-root-tests": 4,
+        "swift": 300, "rust-toolchain": 120, "rust-userland": 120, "rust-crates": 90, "rust-host-crates": 90,
+        "rust-root-units": 60}
+_RUNNING = set()
+_RUNNING_LOCK = threading.Lock()
+
+
+def _cost(check):
+    return 900 if not check.counted else COST.get(check.group, 5)
+
+
+def _priority_order(pending):
+    """Pending checks, the longest remaining serial chain (by estimated cost) first, then discovery order."""
+    chain = {}
+    for check in pending:
+        if check.lock:
+            chain[check.lock] = chain.get(check.lock, 0) + _cost(check)
+    ranked = sorted(enumerate(pending), key=lambda item: (-(chain[item[1].lock] if item[1].lock else _cost(item[1])), item[0]))
+    return [check for _, check in ranked]
+
+
+def stop_running(signum=None, frame=None):
+    """Stop every running check's process group (each one this runner started), then exit."""
+    with _RUNNING_LOCK:
+        groups = list(_RUNNING)
+    for pgid in groups:
+        _signal_group(pgid, signal.SIGTERM)
+    if signum is not None:
+        time.sleep(2)
+        for pgid in groups:
+            _signal_group(pgid, signal.SIGKILL)
+        os._exit(128 + signum)
+
+
 def run_checks(checks, root, results, jobs, progress=None):
     results = Path(results)
     results.mkdir(parents=True, exist_ok=True)
@@ -657,7 +696,7 @@ def run_checks(checks, root, results, jobs, progress=None):
         futures = {}
         while pending or futures:
             with lock:
-                for check in list(pending):
+                for check in _priority_order(pending):
                     if len(futures) >= jobs:
                         break
                     if check.lock and check.lock in running_locks:
@@ -858,6 +897,8 @@ def main(argv=None):
 
         def progress(record, count, total):
             print(f"[{count}/{total}] {record['status']:7} {record['seconds']:8.1f}s {record['id']}", flush=True)
+        signal.signal(signal.SIGTERM, stop_running)
+        signal.signal(signal.SIGINT, stop_running)
         outcomes = run_checks(chosen, ROOT, results, args.jobs, progress)
         status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT,
                                 capture_output=True, text=True).stdout.splitlines()
