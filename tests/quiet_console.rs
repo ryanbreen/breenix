@@ -7,6 +7,14 @@ fn arch_interrupts_enabled() -> bool {
     true
 }
 fn arch_halt_with_interrupts() {}
+mod input {
+    pub mod host {
+        pub mod diagnostics {
+            pub fn report_failure() {}
+        }
+    }
+}
+
 mod time {
     pub fn get_ticks() -> u64 {
         0
@@ -134,6 +142,9 @@ impl std::fmt::Display for Level {
 #[allow(dead_code)]
 #[path = "../kernel/src/console/grid.rs"]
 mod grid;
+#[allow(dead_code)]
+#[path = "../kernel/src/console/status.rs"]
+pub mod status;
 #[allow(dead_code)]
 #[path = "../kernel/src/console/raster.rs"]
 mod raster;

@@ -111,6 +111,15 @@
    ]
   },
   {
+   "file": "kernel/src/block/cache.rs",
+   "owner": "E1-18",
+   "error": "a failed byte reservation leaves the cache cold; the Arc and cache-map allocations are still infallible",
+   "rollback": "the unused reservation drops before the cache entry is installed",
+   "functions": [
+    "BufferCache::adopt_clean"
+   ]
+  },
+  {
    "file": "kernel/src/block/cache_report.rs",
    "owner": "E1-18",
    "error": "an I/O error to the request",
@@ -352,6 +361,7 @@
    "rollback": "before the request is submitted; no partial request",
    "functions": [
     "report_first_sectors",
+    "spawn_completion_poller",
     "start_completion_pollers"
    ]
   },
@@ -552,7 +562,11 @@
    "rollback": "before the process, thread or signal is published",
    "functions": [
     "Headers::append_image_regions",
+    "Headers::cache_plan",
+    "Headers::load_image",
     "Headers::read",
+    "KernelImage::map_file",
+    "KernelImage::zero",
     "MappedElf::with_interpreter",
     "map_interpreted_arm_page",
     "read_interpreter_path",
@@ -657,6 +671,29 @@
     "CachedNodeStore::read_node",
     "CachedNodeStore::with_device",
     "DecodedNodes::insert"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/node_cache.rs",
+   "owner": "E1-15",
+   "error": "ReadCause::Allocation, propagated as ENOMEM",
+   "rollback": "the deferred or verified node is held for the read pass only; no on-disk edit has begun",
+   "functions": [
+    "DecodedNodes::defer",
+    "Held::hold",
+    "Held::hold_raw",
+    "NodeFetcher::get",
+    "NodeFetcher::read_node",
+    "Wanted::append"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/node_cache.rs",
+   "owner": "E1-15",
+   "error": "a failed raw-byte reservation is a cache miss",
+   "rollback": "the held raw copy stays available for another pass",
+   "functions": [
+    "Held::bytes"
    ]
   },
   {
@@ -820,6 +857,51 @@
     "ReplayLog::reserve",
     "SharedLedger::reserve",
     "WritableOwner::claim"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "a failed reservation leaves the generation unpinned or the root unmarked",
+   "functions": [
+    "DeviceMounts::pin",
+    "DeviceMounts::select"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "the pass has yet to write this batch to the caller; earlier batches may have been delivered",
+   "functions": [
+    "BreenFs::readdir_in_passes"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM, via BlockError::OutOfMemory when the deferral queue cannot grow",
+   "rollback": "the I/O attempt keeps its staging or fill buffers private; failing the attempt does not publish a generation",
+   "functions": [
+    "BreenFs::edit_pages",
+    "BreenFs::stage",
+    "BreenFs::tail_backed",
+    "Fills::fetch",
+    "PassFills::want",
+    "StagedFills::want",
+    "read_run"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM, via BlockError::OutOfMemory when the deferral queue cannot grow",
+   "rollback": "failed fill setup or fetch leaves the batch frames private and releases any borrowed bounce buffer",
+   "functions": [
+    "BouncePool::take",
+    "FrameDeferral::want",
+    "FrameFills::fetch"
    ]
   },
   {
@@ -1131,6 +1213,7 @@
     "generate_cowinfo",
     "generate_cpuinfo",
     "generate_frames",
+    "generate_interrupts",
     "generate_meminfo",
     "generate_pid_cmdline",
     "generate_pid_dir",
@@ -2629,7 +2712,8 @@
     "InitLaunch::new",
     "init_scheduler",
     "launch_init_from_elf",
-    "load_test_binaries_from_ext2"
+    "load_test_binaries_from_ext2",
+    "start_init_from_elf"
    ]
   },
   {
@@ -2666,6 +2750,7 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "Binding::fork",
+    "ExecImage::populate",
     "MapInner::add_holes",
     "MapInner::poison",
     "MapState::prepare_write",
@@ -2678,10 +2763,22 @@
     "fork_vmas",
     "isolate",
     "populate",
+    "populate_through",
     "protect",
     "revoke_entry",
     "unmap",
     "writeback_buffer"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM",
+   "rollback": "a failed fill drops the unmerged batch and returns its leased frames before the map publishes them",
+   "functions": [
+    "FillBatch::new",
+    "FrameVec::whole_pages",
+    "fill_by_reads"
    ]
   },
   {
@@ -2913,12 +3010,24 @@
     "TcpConnection::queue_tx",
     "TcpConnection::receive_payload",
     "build_tcp_packet",
+    "handle_syn_for_listener",
     "proc_net_tcp",
     "tcp_bind_port",
+    "tcp_connect",
     "tcp_listen",
     "tcp_register_recv_waiter",
     "try_build_offload_segment",
     "try_build_segment"
+   ]
+  },
+  {
+   "file": "kernel/src/net/tcp/buckets.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on send; a counted drop on receive",
+   "rollback": "before the segment is queued",
+   "functions": [
+    "Buckets::push_reserved",
+    "Buckets::try_reserve_one"
    ]
   },
   {

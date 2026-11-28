@@ -1882,10 +1882,15 @@ fn metal_stream_is_independent_and_resolves_its_measures() {
     // `KERNEL PANIC: <message>` and `panic location: ...` rather than Rust's `panicked at`,
     // so the metal stream also matches that banner (9d9eb34d).
     assert_eq!(boot["fatal"], serde_json::json!([
-        "panicked at kernel/src/|KERNEL PANIC[:!]", "!!! SOFT LOCKUP DETECTED !!!"]));
+        "panicked at kernel/src/|KERNEL PANIC[:!]",
+        "!!! SOFT LOCKUP DETECTED !!!",
+        "^BREENIX_ROOT_MOUNT_FATAL errno=[0-9]+$",
+    ]));
     let x86_panic = fs::read_to_string(root.join("kernel/src/main.rs")).unwrap();
     assert!(x86_panic.contains(r#"serial_println!("KERNEL PANIC: {}", info.message());"#),
         "the x86 panic banner changed; update the metal fatal pattern with it");
+    assert!(x86_panic.contains(r#"BREENIX_ROOT_MOUNT_FATAL errno={}"#),
+        "the root mount fatal record changed; update the metal fatal pattern with it");
 }
 
 #[test]
