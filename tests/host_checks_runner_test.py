@@ -174,6 +174,15 @@ class SchedulingTests(unittest.TestCase):
         self.assertIn("g:qemu\tqemu-system-aarch64\t-M virt", guard)
         self.assertIn("g:ssh\tssh\texample.invalid true", guard)
 
+    def test_a_full_run_reports_only_its_own_checks(self):
+        hc.record_environment(self.results, {"head": "first"}, selective=False, ids=["g:old"])
+        hc.run_checks([self.sleeper("old", seconds=0, code=1)], self.root, self.results, jobs=1)
+        hc.record_environment(self.results, {"head": "second"}, selective=True, ids=["g:old"])
+        hc.record_environment(self.results, {"head": "second"}, selective=False, ids=["g:new"])
+        hc.run_checks([self.sleeper("new", seconds=0)], self.root, self.results, jobs=1)
+        self.assertEqual(set(hc.load_records(self.results)), {"g:new"})
+        self.assertFalse((self.results / "reruns.jsonl").exists())
+
 
 class SelectionAndReportTests(unittest.TestCase):
     def checks(self):

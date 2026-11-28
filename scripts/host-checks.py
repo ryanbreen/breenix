@@ -789,14 +789,28 @@ def run_checks(checks, root, results, jobs, progress=None):
     return outcomes
 
 
+RUN_FILES = ("environment.json", "reruns.jsonl", "guard.log", "worktree-status-before.txt", "worktree-status.txt")
+
+
+def clear_previous_run(results):
+    """Remove what an earlier run wrote into results, so a full run counts only its own checks."""
+    for path in Path(results).glob("*/*"):
+        if path.is_file() and path.suffix in (".json", ".log") and path.parent.name != "guard-bin":
+            path.unlink()
+    for name in RUN_FILES:
+        (Path(results) / name).unlink(missing_ok=True)
+
+
 def record_environment(results, environment, selective, ids):
-    """A full run writes environment.json; a selective rerun into the same results appends to reruns.jsonl."""
+    """A full run clears the previous run's records and writes environment.json; a selective
+    rerun into the same results appends to reruns.jsonl."""
     results = Path(results)
     results.mkdir(parents=True, exist_ok=True)
     if selective and (results / "environment.json").exists():
         with open(results / "reruns.jsonl", "a") as log:
             log.write(json.dumps(dict(environment, checks=ids)) + "\n")
     else:
+        clear_previous_run(results)
         (results / "environment.json").write_text(json.dumps(environment, indent=1) + "\n")
 
 
