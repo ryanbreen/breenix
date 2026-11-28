@@ -53,5 +53,40 @@ class ReplayRecords(unittest.TestCase):
         self.assertEqual({name for name in staged if not name.endswith('-hosted.json')}, set(recorded))
 
 
+class CaptureLibc(unittest.TestCase):
+    """A fresh capture copies libc.a into the tool target only when it is the E6 archive."""
+
+    def test_capture_takes_only_an_e6_libc_archive(self):
+        import hashlib
+        from unittest import mock
+        import tempfile
+        sys.path.insert(0, str(ROOT / 'tests'))
+        from e6_release_inventory_test import MARKER, gnu_archive
+        for arch in ('x86_64', 'aarch64'):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as temp:
+                repo = Path(temp)
+                twin = repo / 'rustc'
+                twin.write_bytes(b'twin')
+                (repo / 'records/k5').mkdir(parents=True)
+                (repo / f'records/k5/{arch}.json').write_text(
+                    json.dumps({'mac_rustc_sha256': hashlib.sha256(b'twin').hexdigest()}))
+                (repo / 'targets').mkdir()
+                for name in e6_toolchain.target_files(arch):
+                    for where in (repo, repo / 'targets'):
+                        (where / name).write_text('{}')
+                libc = repo / f'libs/libbreenix-libc/target/{arch}-breenix/release/libc.a'
+                libc.parent.mkdir(parents=True)
+                with mock.patch.multiple(e6_toolchain, ROOT=repo, RECORDS=repo / 'records',
+                                         TARGETS=repo / 'targets'):
+                    libc.write_bytes(gnu_archive('memcpy'))
+                    with self.assertRaisesRegex(ValueError, 'not an E6 libc archive'):
+                        e6_toolchain.capture(arch, twin, repo / 'out')
+                    # An E6 archive passes the libc check; this fixture has no Rust fork next.
+                    libc.write_bytes(gnu_archive(MARKER, 'memcpy'))
+                    with self.assertRaises(FileNotFoundError):
+                        e6_toolchain.capture(arch, twin, repo / 'out')
+                self.assertFalse((repo / 'out').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
