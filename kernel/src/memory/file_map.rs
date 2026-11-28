@@ -2794,7 +2794,8 @@ fn queue_window(
 /// `POSIX_FADV_WILLNEED` over pages `[first, first + count)` of `node`
 /// (8.1): queue the range to the readahead worker as windows of at most
 /// `readahead_max` pages, up to one stream's share of the budget, and drop
-/// the rest of it, as a hint may be. Returns the windows queued. A
+/// the rest of it, as a hint may be. The share bounds the pages examined as
+/// well as those queued. Returns the windows queued. A
 /// MappedOnly file (6.5) keeps the synchronous population of at most
 /// `readahead_max` pages it had before.
 pub(crate) fn advise_willneed(node: &Arc<VNode>, first: u64, count: u64) -> usize {
@@ -2810,8 +2811,17 @@ pub(crate) fn advise_willneed(node: &Arc<VNode>, first: u64, count: u64) -> usiz
     let size = node.map.state.inner.lock().mapped_size;
     let end = first.saturating_add(count).min(pages(size));
     let mut used = Cost::default();
+    // What the windows examined would cost, queued or not: a window whose
+    // pages are resident, Holes or another window's counts against the share
+    // too, so the scan stops at the share and not at EOF.
+    let mut examined = Cost::default();
     let mut queued = 0;
     for window in readahead::windows(first, end.saturating_sub(first), max) {
+        let cost = readahead_cost(u64::from(window.size));
+        if !readahead::fits_share(examined, cost, share) {
+            break;
+        }
+        examined = readahead::add(examined, cost);
         #[cfg(test)]
         fill_window::scan(u64::from(window.size));
         match queue_window(node, window.start, window.end(), readahead::NO_TRIGGER, &mut used, share, limit) {
