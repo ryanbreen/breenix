@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+from host_check_inputs import require_paths
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,15 +33,16 @@ def sha256(path):
 
 class CargoImageStageTest(unittest.TestCase):
     def require_built_file(self, path):
-        if not path.exists():
-            self.skipTest(f'missing staged build input: {path}')
+        require_paths(self, path)
 
     def hosted_runtime(self, arch):
         default = PROGRAMS / 'kd'
         if arch == 'aarch64':
             default /= arch
         kd = Path(os.environ.get('BREENIX_KD_BUILD_DIR', default))
-        self.require_built_file(kd / ('ld-breenix.so' if arch == 'aarch64' else 'build.json'))
+        require_paths(self, kd / 'ld-breenix.so', kd / 'libc.so')
+        if arch == 'x86_64':
+            self.require_built_file(kd / 'build.json')
         return kd
 
     def test_arm_cargo_image_matches_records_and_size(self):

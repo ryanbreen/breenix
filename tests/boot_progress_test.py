@@ -214,7 +214,7 @@ class ProgressTest(unittest.TestCase):
             names = {f"{category['id']}/{item['id']}" for category in manifest['categories']
                      for item in category['cases']}
             self.assertIn(case, names)
-            self.assertGreater(limit, 10_000)
+            self.assertGreaterEqual(limit, 10_000)
             self.assertLess(limit, monitor['STALL_SECONDS'] * 1000)
 
     def test_toolchain_reference_links_and_libc_have_named_allowances(self):

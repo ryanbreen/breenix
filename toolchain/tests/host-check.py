@@ -118,14 +118,11 @@ def run(script):
         for arch in ("x86_64", "aarch64"):
             subprocess.run(["bash", programs / "build.sh", "--arch", arch, "--kd-loader"],
                            cwd=ROOT, check=True)
-        if not os.environ.get("BREENIX_KD_LIBC"):
-            subprocess.run(["bash", programs / "build.sh", "--arch", "x86_64", "--kd-libc"],
-                           cwd=ROOT, check=True)
         _, lld = llvm_tools()
         env = dict(os.environ)
         env.setdefault("BREENIX_TOOLCHAIN_LLD", str(lld))
-        return subprocess.call(["cargo", "test", "--locked", "--manifest-path", "libs/ld-breenix/Cargo.toml"],
-                               cwd=ROOT, env=env)
+        return subprocess.call(["cargo", "test", "--locked", "--manifest-path", "libs/ld-breenix/Cargo.toml",
+                                "--", "--show-output"], cwd=ROOT, env=env)
 
     if script.startswith("cargo:"):
         name = script.removeprefix("cargo:")
@@ -188,8 +185,10 @@ def run(script):
             clang, lld = llvm_tools()
             args = ["--clang", clang, "--lld", lld, "--ar", tool("llvm-ar")]
         case "tests/libc_host_test.py":
-            subprocess.run(["bash", programs / "build.sh", "--arch", "x86_64", "--kd-libc"], cwd=ROOT, check=True)
-            args = [target / "kd/libc-pic.a"]
+            kd = Path(os.environ.get("BREENIX_KD_BUILD_DIR", target / "kd"))
+            archive = kd / "libc-pic.a"
+            existing(archive)
+            args = [archive]
         case "tests/toolchain_bundle_test.py" | "tests/bld_allocation_budget.py":
             bundle = Path(os.environ.get("TOOLCHAIN_X86_BUNDLE", ROOT / "target/toolchain-x86_64"))
             existing(bundle / "root/opt/breenix-dev/25.2/lib/libc.a")
