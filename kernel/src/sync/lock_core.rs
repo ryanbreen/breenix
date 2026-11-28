@@ -88,6 +88,9 @@ pub trait LockCpu {
     fn mask() -> Self::Mask;
     /// Restore the interrupt state `mask` saved.
     fn restore(mask: &Self::Mask);
+    /// Check a guard's saved state before restoring it after release.
+    #[inline(always)]
+    fn check_irq_restore(_class: &Class, _mask: &Self::Mask) {}
     /// The validator: `class` was acquired at `site` (§4.2). A no-op where
     /// the validator does not run.
     fn acquired(class: &Class, kind: Kind, site: &'static Location<'static>);
@@ -135,7 +138,7 @@ fn raise<C: LockCpu>() -> bool {
 
 /// A guard stays on the CPU that took it: its release lowers that CPU's depth
 /// and restores that CPU's mask. This marker keeps guards from being sent.
-type NotSend = PhantomData<*const ()>;
+pub(super) type NotSend = PhantomData<*const ()>;
 
 // ------------------------------------------------------------------ SpinLock
 
@@ -326,6 +329,7 @@ impl<T, C: LockCpu> Drop for IrqSpinLockGuard<'_, T, C> {
         if self.raised {
             C::lower_masked();
         }
+        C::check_irq_restore(&self.lock.class, &self.mask);
         C::restore(&self.mask);
     }
 }
