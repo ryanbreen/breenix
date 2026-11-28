@@ -1,8 +1,26 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 std::thread_local! { static LEFT: Cell<Option<usize>> = const { Cell::new(None) }; }
+std::thread_local! {
+    static FD_COPY_SOURCE: Cell<Option<(
+        *const spin::Mutex<crate::fifo::FifoEntry>,
+        *const std::sync::Weak<crate::fd::OpenFileDescription>,
+    )>> = const { Cell::new(None) };
+    static FD_COPY_EARLY_REFERENCE: Cell<bool> = const { Cell::new(false) };
+}
 struct TestAllocator;
 fn allowed() -> bool {
+    let _ = FD_COPY_SOURCE.try_with(|source| {
+        if let Some((fifo, description)) = source.get() {
+            // SAFETY: the sweep keeps both values live until it clears this
+            // thread's pointers, including on unwind.
+            let (fifo, description) = unsafe { (&*fifo, &*description) };
+            let state = fifo.lock();
+            if (state.readers, state.writers) != (1, 1) || description.strong_count() != 1 {
+                FD_COPY_EARLY_REFERENCE.set(true);
+            }
+        }
+    });
     LEFT.try_with(|left| match left.get() {
         None => true,
         Some(0) => false,
@@ -240,4 +258,133 @@ fn namespace_record_mutation_does_not_allocate_names() {
     assert!(with_budget(0, || crate::ext2::dir::is_directory_empty(
         &data
     )));
+}
+
+#[test]
+fn fd_snapshot_allocation_sweep() {
+    const CHILD: &str = "BREENIX_FD_SNAPSHOT_SWEEP_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "allocation::fd_snapshot_allocation_sweep",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "snapshot sweep exited with {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        return;
+    }
+
+    use crate::fd::{FdKind, FdTable};
+    use crate::fifo::{open_fifo_readwrite, FifoEntry, FifoOpenResult};
+    use std::sync::Arc;
+
+    // The pre-conversion method returns () or aborts on allocation failure.
+    // Accept its successful return shape so this check runs against both trees.
+    trait CopyResult {
+        fn result(self) -> Result<(), i32>;
+    }
+    impl CopyResult for () {
+        fn result(self) -> Result<(), i32> {
+            Ok(())
+        }
+    }
+    impl CopyResult for Result<(), i32> {
+        fn result(self) -> Result<(), i32> {
+            self
+        }
+    }
+
+    // Exercise both initial slots and a table that grew to a higher fd.
+    for high_fd in [false, true] {
+        let fifo = Arc::new(spin::Mutex::new(FifoEntry::new()));
+        let FifoOpenResult::Ready(pipe) = open_fifo_readwrite(&fifo) else {
+            panic!("could not open FIFO");
+        };
+        let mut original = FdTable::empty();
+        let path = "/tmp/snapshot-fifo";
+        let first = original
+            .alloc(FdKind::FifoReadWrite(path.into(), pipe, fifo.clone()))
+            .unwrap();
+        if high_fd {
+            original.set_limit(1024);
+        }
+        let dir = original
+            .alloc_at_least(
+                if high_fd { 300 } else { 1 },
+                FdKind::ProcfsDirectory {
+                    path: "/proc".into(),
+                    position: 7,
+                    owner: (1, 2),
+                },
+            )
+            .unwrap();
+        let description = original.get(first).unwrap().description_ref();
+        let counts = || {
+            let state = fifo.lock();
+            (state.readers, state.writers)
+        };
+
+        let mut failures = 0;
+        loop {
+            assert!(failures < 16, "snapshot never completed");
+            let mut copy = original.share();
+            struct StopObserving;
+            impl Drop for StopObserving {
+                fn drop(&mut self) {
+                    FD_COPY_SOURCE.set(None);
+                }
+            }
+            FD_COPY_SOURCE.set(Some((Arc::as_ptr(&fifo), &description)));
+            let observation = StopObserving;
+            let answer = with_budget(failures, || copy.unshare()).result();
+            drop(observation);
+            assert!(
+                !FD_COPY_EARLY_REFERENCE.replace(false),
+                "allocation followed reference acquisition"
+            );
+            assert_eq!(original.open_fd_count(), 2);
+            assert!(original.get(first).unwrap().refers_to(&description));
+            match answer {
+                Err(12) => {
+                    assert!(copy.is_same_table(&original));
+                    assert_eq!(counts(), (1, 1));
+                    assert_eq!(description.strong_count(), 1);
+                    failures += 1;
+                }
+                Ok(()) => {
+                    assert!(!copy.is_same_table(&original));
+                    assert_eq!(copy.open_fd_count(), 2);
+                    let first = copy.get(first).unwrap();
+                    assert!(first.refers_to(&description));
+                    assert!(matches!(&first.kind, FdKind::FifoReadWrite(name, ..) if name == path));
+                    assert!(matches!(
+                        &copy.get(dir).unwrap().kind,
+                        FdKind::ProcfsDirectory { path, position: 7, owner: (1, 2) } if path == "/proc"
+                    ));
+                    assert_eq!(counts(), (2, 2));
+                    drop(copy);
+                    assert_eq!(counts(), (1, 1));
+                    assert_eq!(description.strong_count(), 1);
+                    break;
+                }
+                Err(error) => panic!("unexpected snapshot error {error}"),
+            }
+        }
+        assert!(
+            failures >= 4,
+            "expected table, handle and both path allocations"
+        );
+        eprintln!("exercised {failures} allocation failures (grown table: {high_fd})");
+        drop(original);
+        assert_eq!(counts(), (0, 0));
+    }
 }
