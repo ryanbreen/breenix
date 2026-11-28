@@ -314,7 +314,7 @@ mod tests {
     use core::mem::ManuallyDrop;
     #[test]
     fn leaked_cpu_image_and_selected_palette_rows_are_refused_before_upload() {
-        let context = ManuallyDrop::new(Context { handle: 0, words: Vec::new(), clips: Vec::new(), bounds: [0; 4] });
+        let context = ManuallyDrop::new(Context { handle: 0, words: Vec::new(), handed: core::cell::Cell::new(false), clips: Vec::new(), bounds: [0; 4] });
         let rendered = alloc::vec![17, 34, 51, 255].leak();
         assert_eq!(fixture_upload(DeclaredFixture::table(rendered), &context, 0, [0, 0, 1, 1], 4,
             gpu::abi::upload_source::B8G8R8A8), Err(-gpu::abi::errno::EINVAL));
@@ -325,7 +325,7 @@ mod tests {
     }
     #[test]
     fn split_preserves_overlap_order_and_half_open_edges() {
-        let mut c=ManuallyDrop::new(Context { handle:0,words:Vec::new(),clips:Vec::new(),bounds:[0,0,16,16] });
+        let mut c=ManuallyDrop::new(Context { handle:0,words:Vec::new(),handed:core::cell::Cell::new(false),clips:Vec::new(),bounds:[0,0,16,16] });
         let instances:Vec<_>=[[0,0,4,4],[4,0,8,4],[3,0,5,4],[8,0,10,4]].into_iter()
             .map(|rect|Instance {rect,params:[0;16]}).collect();
         c.draw(pipeline::OVER,0,1,0,0,&instances);
@@ -338,7 +338,7 @@ mod tests {
     }
     #[test]
     fn text_sized_disjoint_batch_remains_one_draw() {
-        let mut c=ManuallyDrop::new(Context {handle:0,words:Vec::new(),clips:Vec::new(),bounds:[0,0,16384,4]});
+        let mut c=ManuallyDrop::new(Context {handle:0,words:Vec::new(),handed:core::cell::Cell::new(false),clips:Vec::new(),bounds:[0,0,16384,4]});
         let instances:Vec<_>=(0..65536).map(|n|Instance {rect:[n%16384,n/16384,n%16384+1,n/16384+1],params:[0;16]}).collect();
         c.draw(pipeline::OVER,0,1,0,0,&instances);
         assert_eq!(c.words[9],65536);
