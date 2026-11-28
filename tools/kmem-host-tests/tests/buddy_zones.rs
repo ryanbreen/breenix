@@ -474,6 +474,46 @@ fn with_each_frame_allocated_the_request_fails_after_reclaim() {
     world.check(&caches);
 }
 
+/// The slow path (7.2): with `DMA32` at its `min`, a shrinker that frees a
+/// pair of buddy frames leaves them in this CPU's page cache, below its
+/// `high`. The retry after reclaim still finds them, for a one-frame DMA
+/// run (`alloc_run_or_reclaim`, the path of `dma::alloc`) and for an order-1
+/// block (`allocate_or_reclaim`, the path of `alloc_pages`).
+#[test]
+fn frames_a_shrinker_frees_into_a_page_cache_serve_the_retry() {
+    for block in [false, true] {
+        let world = one_zone(1024, Mobility::Movable);
+        let caches = Caches::new(1, [8, 8]);
+        let mut taken = Vec::new();
+        while let Some(pfn) = world.zones.zone(DMA32).alloc(&world.map, 0, Mobility::Movable, Ctx::Normal, false) {
+            world.claim(pfn);
+            taken.push(pfn);
+        }
+        let min = world.zones.zone(DMA32).marks().min;
+        assert_eq!(world.zones.zone(DMA32).free_frames(), min);
+        let pair = *taken.iter().find(|&&pfn| pfn % 2 == 0 && taken.contains(&(pfn + 1))).expect("two buddy frames taken");
+        let mut runs = 0;
+        let reclaim = || {
+            runs += 1;
+            world.give(&caches, Some(0), pair);
+            world.give(&caches, Some(0), pair + 1);
+            2
+        };
+        let found = if block {
+            allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), (Want::Dma32, 1, Mobility::Movable, Ctx::Normal), reclaim)
+        } else {
+            page_cache_cpu::alloc_run_or_reclaim(&world.map, &world.zones, &caches, Some(0), Want::Dma32, 1, reclaim)
+        };
+        let (pfn, zone) = found.unwrap_or_else(|error| panic!("block {block}: the retry missed the reclaimed frames: {error:?}"));
+        assert_eq!((zone, runs), (DMA32, 1), "block {block}");
+        let frames = if block { 2 } else { 1 };
+        for frame in pfn..pfn + frames {
+            world.claim(frame);
+        }
+        world.check(&caches);
+    }
+}
+
 /// A claimed block of order 2 from the zone.
 fn claimed_block(world: &World) -> BlockLease {
     let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 2, Mobility::Unmovable).unwrap();

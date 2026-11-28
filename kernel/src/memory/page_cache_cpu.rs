@@ -237,6 +237,27 @@ pub fn drain_cpus(map: &FrameMetaMap, zones: &impl ZoneLocks, caches: &impl Cach
     moved
 }
 
+/// `count` exactly contiguous frames from the zones `want` allows (5.6),
+/// with the slow path of 7.2: on a miss drain each CPU's page cache, run
+/// `reclaim`, and try once more.
+pub fn alloc_run_or_reclaim(
+    map: &FrameMetaMap,
+    zones: &impl ZoneLocks,
+    caches: &impl CacheSlots,
+    cpu: Option<usize>,
+    want: Want,
+    count: u64,
+    reclaim: impl FnOnce() -> usize,
+) -> Result<(u64, usize), AllocError> {
+    let attempt = || zone::alloc_run(map, zones, want, count, Ctx::Normal);
+    if let Ok(found) = attempt() {
+        return Ok(found);
+    }
+    drain_cpus(map, zones, caches, cpu, Ctx::Normal);
+    reclaim();
+    attempt()
+}
+
 /// One allocation of 2^order frames with the slow path of 7.2 for frames:
 /// try once; on a miss drain this CPU's cache and then the others'
 /// (`drain_cpus`), then, for a `Normal` request, run `reclaim` (the

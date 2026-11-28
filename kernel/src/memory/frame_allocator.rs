@@ -657,18 +657,13 @@ pub fn allocate_frame() -> Option<PhysFrame> {
 fn allocate_run(count: usize, limit: Want, site: u16, owner: u8) -> Option<u64> {
     let meta = frame_meta()?;
     let count = count as u64;
-    let attempt = || zone::alloc_run(meta, &KernelZones, limit, count, Ctx::Normal);
-    let (base, zone) = match crate::arch_without_interrupts(attempt) {
-        Ok(found) => found,
-        Err(_) => {
-            crate::arch_without_interrupts(|| {
-                let cpu = super::kmem::named_cpu();
-                page_cache_cpu::drain_cpus(meta, &KernelZones, &KernelCaches, cpu, Ctx::Normal)
-            });
-            super::heap::reclaim_frames(count as usize);
-            crate::arch_without_interrupts(attempt).ok()?
-        }
-    };
+    let (base, zone) = crate::arch_without_interrupts(|| {
+        let cpu = super::kmem::named_cpu();
+        page_cache_cpu::alloc_run_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, limit, count, || {
+            super::heap::reclaim_frames(count as usize)
+        })
+    })
+    .ok()?;
     for index in 0..count {
         if let Err(error) = meta.claim(base + index, site, owner) {
             count_refused_claim(error);
