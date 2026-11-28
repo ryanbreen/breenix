@@ -214,7 +214,7 @@ class SelectionAndReportTests(unittest.TestCase):
             self.records(directory)
             report = hc.build_report(self.checks(), [("python-tests", "tests/x.py", "helper")],
                                      hc.load_records(directory), {"head": "abc"})
-        self.assertIn("| python-tests | 2 | 1 | 1 | 0 | 0 | 1 |", report)
+        self.assertIn("| python-tests | 2 | 1 | 1 | 0 | 0 | 0 | 1 |", report)
         # Quoted tool output sits in a fenced block, which claim-lint does not read as claims.
         self.assertIn("```text\ntwo  exit 101  build\n    error[E0425]: boom\n```", report)
         self.assertIn("| `boot_tests` | 101 | 1 | 1 | gate.sh |", report)
@@ -241,7 +241,7 @@ class SelectionAndReportTests(unittest.TestCase):
         records = {"python-tests:a": {"id": "python-tests:a", "group": "python-tests", "status": "pass"},
                    "python-tests:gone": {"id": "python-tests:gone", "group": "python-tests", "status": "pass", "counted": True}}
         report = hc.build_report(checks, [], records, {"head": "h"})
-        self.assertIn("| python-tests | 2 | 2 | 0 | 0 | 0 | 0 |", report)
+        self.assertIn("| python-tests | 2 | 2 | 0 | 0 | 0 | 0 | 0 |", report)
         self.assertIn("`python-tests:gone`", report)
 
     def test_splice_replaces_only_the_generated_section(self):

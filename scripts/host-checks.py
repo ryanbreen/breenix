@@ -125,7 +125,6 @@ KERNEL_PROFILES = {
         ("boot_tests,resume_pc_foreign_oracle", "docker/qemu/run-aarch64-refusal-drain-gate.sh"),
         ("boot_tests,capture_lockup_oracle", "scripts/run-lockup-capture-oracle.sh"),
         ("arm_a_609", "docker/qemu/run-aarch64-arma609-arm.sh"),
-        ("boot_tests,coreproof", "docker/qemu/run-coreproof-gate.sh with no component selected"),
         ("boot_tests,coreproof,coreproof_component_a", "docker/qemu/run-coreproof-gate.sh"),
         ("boot_tests,coreproof,coreproof_component_c", "docker/qemu/run-coreproof-gate.sh"),
         ("boot_tests,coreproof,coreproof_component_h", "docker/qemu/run-coreproof-gate.sh"),
@@ -143,8 +142,37 @@ KERNEL_PROFILES = {
     ],
 }
 
-# Kernel features named in the build scripts' text that no script builds as a profile.
+# Ruling DEV-60(16). Dependencies such as boot_tests and capture_selftest are enabled
+# by the feature definitions. Coreproof mutations additionally need a component driver.
+KERNEL_PROFILES["x86"] += [
+    (feature, "DEV-60(16), x86 interrupt fault case") for feature in (
+        "test_divide_by_zero", "test_invalid_opcode", "test_page_fault",
+    )
+]
+KERNEL_PROFILES["arm64"] += [
+    (feature, "DEV-60(16), ARM64 oracle or fault profile") for feature in (
+        "force_cpu_accounting_delay", "force_reclaim_queue_contention",
+        "force_exit_report_reap_race", "usb_pointer_replay",
+        "force_eret_dispatch_596", "ret_zero_pc_oracle", "ret_zero_pc_oracle_exec",
+        "ret_stack_pc_oracle", "ret_floor_oracle", "resume_pc_el1_oracle",
+        "eret_zero_pc_oracle", "resume_pc_el0_kernel_oracle", "resume_pc_el0_tid_oracle",
+        "resume_pc_el0_frame_oracle", "resume_pc_oracle_disarm", "lr_poison_oracle",
+        "capture_selftest_tiny_budget", "capture_selftest_cut_in_record",
+        "capture_selftest_cut_at_terminator", "receipt_drop_test",
+    )
+]
+KERNEL_PROFILES["arm64"] += [
+    (f"coreproof_component_{component},coreproof_mut_{mutation}", "DEV-60(16), coreproof mutation")
+    for component, mutation in (
+        ("a", "block_departure"), ("c", "cpu_identity"), ("a", "reclaim_bracket"),
+        ("h", "pending_next"), ("a", "futex_section"), ("c", "masked_lock"),
+        ("c", "masked_lock_bare"), ("h", "outgoing_fallback_requeue"),
+    )
+]
+
+# Features that are not standalone build profiles.
 FEATURES_NOT_BUILT = {
+    "capture_selftest_budget_mutation": "selector with no byte budget of its own; built by each of the three budget variants",
     "test_userspace": "named only as a file name (test_userspace.rs) in scripts/kmem-oom-inventory-fill.py",
     "ec0_fault_inject": "named only in a comment of scripts/check-fs-fault-seams.sh",
     "external_test_bins": "built only together with testing, in the profiles above",
@@ -152,9 +180,6 @@ FEATURES_NOT_BUILT = {
 
 # Python files under the check locations that are not run as checks, with the reason.
 EXCLUDED = {
-    "tests/a3_qemu_blob_cache_test.py": "clean-room: reads QEMU implementation source and headers (DEV-56(2c))",
-    "tests/a3_qemu_egl_init_test.py": "clean-room: reads QEMU implementation source and headers (DEV-56(2c))",
-    "tests/a3_qemu_renderer_test.py": "clean-room: reads QEMU implementation source (DEV-56(2c))",
     "tests/busybox_diff_test.py": "clean-room: extracts BusyBox's diff.c from the vendored archive and splices its text into a host program (DEV-56(2c))",
     "tests/gt710_synthetic.py": "helper module imported by the gt710_memx tests",
     "tests/vigil_record_fixture.py": "helper module imported by the Vigil record tests",
@@ -164,6 +189,7 @@ EXCLUDED = {
     "toolchain/tests/busybox_sh/audit.py": "takes a mode and two directories; driven by toolchain/tests/busybox_sh/check_receipts.sh",
     "toolchain/tests/bcc/aggregates.py": "takes a case list; driven by toolchain/tests/bcc/c17_corpus.py",
     "tests/persistent_install/paired_image.py": "helper driven by tests/persistent_install/paired_image.rs",
+    "libs/libbreenix-libc": "no host Cargo test entry point; exercised through the tests/libc_* harnesses",
     "libs/libc/ctest": "the vendored rust-lang libc crate's header-test generator; tests the host platform's C library, not Breenix's",
     "libs/libc/ctest-test": "the vendored rust-lang libc crate's header-test generator; tests the host platform's C library, not Breenix's",
     "libs/libc/libc-test": "the vendored rust-lang libc crate's binding test against the host's C headers; tests macOS's C library, not Breenix's",
@@ -462,9 +488,10 @@ def discover(root=ROOT):
     # kernel profiles
     for features, source in KERNEL_PROFILES["x86"]:
         checks.append(kernel_check("kernel-x86", features, source))
+    kernel_features = _manifest(root / "kernel/Cargo.toml")["features"]
     for features, source in KERNEL_PROFILES["arm64"]:
         check = kernel_check("kernel-arm64", features, source)
-        if "boot_tests" in features.split(",") or any(f in features for f in ("arm_a_609", "coreproof")):
+        if "boot_tests" in enabled_features(features, kernel_features):
             check.after = ["inputs:arm64-test-programs"]
         checks.append(check)
     checks.append(kernel_check("kernel-arm64-bas", "", "toolchain/kernel-assembly milestone (BREENIX_KERNEL_ASSEMBLER=bas)"))
@@ -481,12 +508,24 @@ def kernel_check(group, features, source):
                  lock=f"cargo:{group}", note=source)
 
 
+def enabled_features(profile, definitions):
+    pending = profile.split(",") if profile else []
+    enabled = set()
+    while pending:
+        feature = pending.pop()
+        if feature not in enabled:
+            enabled.add(feature)
+            pending.extend(f for f in definitions.get(feature, []) if f in definitions)
+    return enabled
+
+
 def uncovered_features(root=ROOT):
     """Kernel features the build scripts name that no profile here builds."""
     root = Path(root)
     text = (root / "kernel/Cargo.toml").read_text()
     features = tomllib.loads(text).get("features", {})
-    built = {f for profiles in KERNEL_PROFILES.values() for profile, _ in profiles for f in profile.split(",") if f}
+    built = set().union(*(enabled_features(profile, features)
+                          for profiles in KERNEL_PROFILES.values() for profile, _ in profiles))
     sources = []
     for base in ("scripts", "docker", "xtask/src", "src"):
         for path in _walk(root, base, "*"):
@@ -630,7 +669,7 @@ def load_records(results, checks=None):
             continue
         log = path.with_suffix(".log")
         check = by_id.get(data["id"])
-        if check and data.get("status") != "pass" and log.exists():
+        if check and data.get("status") in ("fail", "timeout") and log.exists():
             text = log.read_text(errors="replace")
             data["stage"] = failure_stage(check, text)
             data["diagnostic"] = first_diagnostic(text)
@@ -710,13 +749,14 @@ def run_one(check, root, results, env):
                 _RUNNING.discard(process.pid)
     duration = time.time() - started
     text = log_path.read_text(errors="replace")
-    status = "timeout" if timed_out else ("pass" if code == 0 else "fail")
+    skip = next((line for line in text.splitlines() if line.startswith("SKIP: ")), "") if code == 77 else ""
+    status = "timeout" if timed_out else ("skip" if skip else "pass" if code == 0 else "fail")
     record = {
         "id": check.id, "group": check.group, "command": check.command(), "argv": check.argv, "cwd": check.cwd,
         "exit": code, "status": status, "seconds": round(duration, 2), "started": round(started, 3),
         "ended": round(started + duration, 3), "counted": check.counted, "note": check.note,
-        "stage": failure_stage(check, text) if status != "pass" else "",
-        "diagnostic": first_diagnostic(text) if status != "pass" else "",
+        "stage": failure_stage(check, text) if status in ("fail", "timeout") else "",
+        "diagnostic": skip or (first_diagnostic(text) if status in ("fail", "timeout") else ""),
         "warnings": warnings_in(text) if check.group.startswith("kernel") else [],
         "leftover_processes": leftovers, "log": log_path.name,
     }
@@ -869,15 +909,15 @@ def build_report(checks, exclusions, records, environment, guard_lines=(), pollu
         out.append(f"Rerun at `{rerun.get('head', 'unknown')}` ({rerun.get('at', '')}): "
                    + ", ".join(f"`{i}`" for i in rerun.get("checks", [])) + ".")
     out.append("")
-    out.append("| Group | Checks | Passed | Failed | Timed out | Not run | Excluded |")
-    out.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
-    totals = [0] * 6
+    out.append("| Group | Checks | Passed | Failed | Timed out | Skipped | Not run | Excluded |")
+    out.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    totals = [0] * 7
     for group in GROUPS:
         members = [c for c in checks if c.group == group and c.counted]
         if not members and not any(e[0] == group for e in exclusions):
             continue
         status = [records.get(c.id, {}).get("status") for c in members]
-        row = [len(members), status.count("pass"), status.count("fail"), status.count("timeout"),
+        row = [len(members), status.count("pass"), status.count("fail"), status.count("timeout"), status.count("skip"),
                sum(1 for s in status if s is None), sum(1 for e in exclusions if e[0] == group)]
         totals = [a + b for a, b in zip(totals, row)]
         out.append(f"| {group} | " + " | ".join(str(v) for v in row) + " |")
@@ -921,7 +961,7 @@ def build_report(checks, exclusions, records, environment, guard_lines=(), pollu
 
     for group in GROUPS:
         failed = [(c, records[c.id]) for c in checks if c.group == group and c.id in records
-                  and records[c.id]["status"] != "pass" and c.counted]
+                  and records[c.id]["status"] in ("fail", "timeout") and c.counted]
         if not failed:
             continue
         out.append(f"### {group} failures ({len(failed)})")
@@ -944,6 +984,12 @@ def build_report(checks, exclusions, records, environment, guard_lines=(), pollu
             out.append(f"{c.id} ({len(r['cases'])})")
             out.extend(f"    {name}" for name in r["cases"])
         out.append("```")
+        out.append("")
+
+    skipped = [r for r in records.values() if r["status"] == "skip"]
+    if skipped:
+        out.extend(["### Skipped checks", ""])
+        out.extend(f"- `{r['id']}`: {_md(r['diagnostic'])}" for r in sorted(skipped, key=lambda r: r["id"]))
         out.append("")
 
     if exclusions:
@@ -1044,7 +1090,8 @@ def main(argv=None):
         record_environment(results, environment_record(ROOT, args.jobs), selective, [c.id for c in chosen])
 
         def progress(record, count, total):
-            print(f"[{count}/{total}] {record['status']:7} {record['seconds']:8.1f}s {record['id']}", flush=True)
+            print(f"[{count}/{total}] {record['status']:7} {record['seconds']:8.1f}s {record['id']}"
+                  + (f" ({record['diagnostic']})" if record["status"] == "skip" else ""), flush=True)
         signal.signal(signal.SIGTERM, stop_running)
         signal.signal(signal.SIGINT, stop_running)
         before = results / "worktree-status-before.txt"
@@ -1054,8 +1101,10 @@ def main(argv=None):
         outcomes = run_checks(chosen, ROOT, results, args.jobs, progress)
         (results / "worktree-status.txt").write_text("".join(line + "\n" for line in git_status(ROOT)))
         counted = [r for r in outcomes.values() if r["counted"]]
-        bad = [r for r in counted if r["status"] != "pass"]
-        print(f"host-checks: {len(counted) - len(bad)} passed, {len(bad)} did not pass, results in {results}")
+        bad = sum(r["status"] in ("fail", "timeout") for r in counted)
+        skipped = sum(r["status"] == "skip" for r in counted)
+        print(f"host-checks: {len(counted) - bad - skipped} passed, {bad} did not pass, "
+              f"{skipped} skipped, results in {results}")
         return 1 if bad else 0
     records = load_records(results, checks)
     environment = json.loads((results / "environment.json").read_text()) if (results / "environment.json").exists() else {}
