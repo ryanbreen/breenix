@@ -1,10 +1,16 @@
 //! Production clock policy (K8). Hardware mechanisms live in the shared C3-C5 helpers.
+pub const CLOCK_FAILURE_PREFIX: &str = "GT710 clock startup failed: ";
+#[cfg(test)]
 extern crate alloc;
-use alloc::{format, string::String};
 
-pub fn core_decision(full: bool, status: &str) -> Result<(), String> {
-    if full || status == "post-option" { Ok(()) }
-    else { Err(format!("GT710 clock startup failed: {status}")) }
+pub fn clock_failure(full: bool, status: &str) -> Option<&str> {
+    (!full && status != "post-option").then_some(status)
+}
+
+#[cfg(test)]
+pub fn core_decision(full: bool, status: &str) -> Result<(), self::alloc::string::String> {
+    clock_failure(full, status)
+        .map_or(Ok(()), |detail| Err(alloc::format!("{CLOCK_FAILURE_PREFIX}{detail}")))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage { Sensor, Pmu, Ram, MemoryIntermediate, MemoryTarget, Gpc, Verify }

@@ -1,6 +1,7 @@
 //! Host runner for the production ext2 storage modules and their unit tests.
 //! Run with `cargo test --manifest-path tools/ext2-host-tests/Cargo.toml`.
 #![cfg(test)]
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../../../kernel/src/boot/intent.rs"]
 pub mod intent;

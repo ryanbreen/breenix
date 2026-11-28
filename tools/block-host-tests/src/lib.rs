@@ -1,4 +1,5 @@
 //! Host execution of the shared block cache, with a recording synchronous device.
+#![feature(allocator_api)]
 extern crate alloc;
 
 // Host fixture for the BlockDevice surface used by cache.rs, following ext2-host-tests.
