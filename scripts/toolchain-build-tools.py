@@ -81,8 +81,10 @@ def arm_guest_link_inputs(target_dir, archive, linker):
 
 
 def build_guest_tools(arch, work, dev, clang, cargo, env, rustc_record):
-    library = Path(env.get("BREENIX_RUST_FORK_LIBRARY", ROOT / "rust-fork/library")).resolve()
-    subprocess.run([str(ROOT / "scripts/rust-fork.sh"), "verify"], env=env, check=True)
+    # E6 std: the verified snapshot of the pin with the repository's overlay.
+    library = Path(subprocess.check_output([str(ROOT / "scripts/rust-fork.sh"), "e6-library"],
+                                           env=env, text=True).strip()).resolve()
+    env = dict(env, BREENIX_RUST_FORK_LIBRARY=str(library))
     fork = tomllib.loads((ROOT / "rust-fork.toml").read_text())["commit"]
     snapshot = library.parent / ".rust-fork-snapshot.json"
     actual_fork = (json.loads(snapshot.read_text())["commit"] if snapshot.is_file() else
