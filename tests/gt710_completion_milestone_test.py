@@ -26,7 +26,8 @@ class CompletionMilestone(unittest.TestCase):
                 target = d / 'definition' / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(ROOT / name, target)
-            for name, value in {'run.json': dict(mode='suite', suite='console', disk='root'),
+            for name, value in {'run.json': dict(mode='suite', suite='console', disk='root',
+                                                build=dict(profile='production', commit='a'*40, features=[])),
                                 'gt710-' + category + '.json': dict(milestone='metal-gt710/' + category)}.items():
                 (d / name).write_text(json.dumps(value))
             for name, value in {'serial.txt': '', 'events.jsonl': '', 'commit': 'a'*40,

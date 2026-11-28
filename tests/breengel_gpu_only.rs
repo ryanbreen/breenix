@@ -11,7 +11,7 @@ use syn::{visit::{self,Visit},Expr,ExprCall,ExprMethodCall,ItemFn,ImplItemFn,Ite
 const EXCEPTIONS: &[(&str, &str, &str)] = &[("libs/libbreenix/src/suite_stage.rs", "upload_fixture", "B36/B40")];
 
 #[derive(Default)]
-struct Uploads { bgl:bool, texture:bool, permitted:bool, exception:Option<&'static str>, excepted:bool, used:usize, aliases:HashSet<String>, violations:Vec<String> }
+struct Uploads { bgl:bool, texture:bool, permitted:bool, exception:Option<&'static str>, excepted:bool, used:usize, probe_artifacts: bool, aliases:HashSet<String>, violations:Vec<String> }
 impl Uploads {
     fn function(&mut self,name:&str,signature:&syn::Signature,body:&syn::Block){
         let (old,old_excepted)=(self.permitted,self.excepted);
@@ -50,7 +50,12 @@ impl<'ast> Visit<'ast> for Uploads {
                 }
                 let mut leaks = Leaks(false); leaks.visit_expr(arg); leaks.0
             }) { self.violations.push("leaked CPU data declared as a fixture".into()); }
-            let name=last.ident.to_string();if self.aliases.contains(&name){self.upload("upload");}else{self.upload(&name);}
+            let name=last.ident.to_string();
+            let artifact_transfer = self.probe_artifacts && p.qself.is_none() && p.path.segments.len() == 2
+                && p.path.segments[0].ident == "gt710_artifacts" && name == "upload";
+            if !artifact_transfer {
+                if self.aliases.contains(&name){self.upload("upload");}else{self.upload(&name);}
+            }
             if name.starts_with("syscall") && !self.bgl && e.args.iter().any(|a|match a {
                 Expr::Lit(l)=>matches!(&l.lit,syn::Lit::Int(n) if n.base10_parse::<u64>().is_ok_and(|v|v==416)),
                 Expr::Path(p)=>p.path.segments.last().is_some_and(|s|s.ident=="SYS_GPU"),_=>false,
@@ -61,11 +66,14 @@ impl<'ast> Visit<'ast> for Uploads {
 }
 fn refuse(source:&str,bgl:bool)->Vec<String>{refuse_except(source,bgl,None)}
 fn refuse_except(source:&str,bgl:bool,exception:Option<&'static str>)->Vec<String>{
+    upload_violations(source, bgl, exception, false)
+}
+fn upload_violations(source:&str,bgl:bool,exception:Option<&'static str>,probe_artifacts:bool)->Vec<String>{
     fn aliases(tree:&UseTree,out:&mut HashSet<String>){match tree{
         UseTree::Path(p)=>aliases(&p.tree,out),UseTree::Group(g)=>for t in &g.items{aliases(t,out)},
         UseTree::Rename(r) if matches!(r.ident.to_string().as_str(),"upload"|"upload_raw")=>{out.insert(r.rename.to_string());},_=>{}
     }}
-    let ast=syn::parse_file(source).expect("owned Rust source must parse");let mut v=Uploads{bgl,exception,..Uploads::default()};
+    let ast=syn::parse_file(source).expect("owned Rust source must parse");let mut v=Uploads{bgl,exception,probe_artifacts,..Uploads::default()};
     struct Imports<'a>(&'a mut HashSet<String>);impl<'ast> Visit<'ast> for Imports<'_>{fn visit_item_use(&mut self,u:&'ast syn::ItemUse){aliases(&u.tree,self.0);}}
     Imports(&mut v.aliases).visit_file(&ast);v.visit_file(&ast);v.violations
 }
@@ -86,6 +94,9 @@ fn planted_raw_pixel_library_and_renamed_upload_are_refused(){
     assert!(refuse_except("impl Gpu {fn show(&mut self) {gpu::upload(f);}}",false,Some("show")).is_empty());
     assert!(!refuse_except("impl Gpu {fn show(&mut self) {gpu::upload(f);gpu::upload(g);}}",false,Some("show")).is_empty());
     assert!(!refuse_except("fn present() {gpu::upload(f);}",false,Some("show")).is_empty());
+    let report = "fn present() { gt710_artifacts::upload(); gpu::upload(f); }";
+    assert_eq!(upload_violations(report, false, None, true).len(), 1);
+    assert_eq!(upload_violations(report, false, None, false).len(), 2);
 }
 /// The stage's upload function is reached only as a failing case's failure artifacts:
 /// `upload_fixture` is called only by `artifacts`, and `artifacts` only by `record`, inside a
@@ -241,11 +252,16 @@ fn production_dependencies_and_upload_sites_are_gpu_only(){
             let relative=path.strip_prefix(root).unwrap().to_string_lossy();
             if relative.contains("/suite_") {continue;}
             let source=fs::read_to_string(&path).unwrap();
+            if source.contains("from_judged_record") {
+                bad.push(format!("{relative}: suite-only judged picture decoder"));
+            }
             // Only suite binaries' expectation code may name the CPU reference.
             if source.contains("libgfx_ref") || (krate == "userspace/programs" && reference_uses(&source, &installed_names)) {bad.push(format!("{relative}: uses libgfx_ref outside a suite"));}
             // The core's own device implementation and libbreenix's syscall wrapper are not API consumers.
             if relative.contains("_test") || relative.ends_with("/gpu_exec_probe.rs") || relative.ends_with("/gpu_fault_acceptance.rs"){continue;}
-            for reason in refuse(&source,krate=="libs/bgl") {bad.push(format!("{relative}: {reason}"));}
+            // probe emits C1 and display evidence through the HTTP artifact producer.
+            let probe_artifacts = relative == "userspace/programs/src/probe.rs";
+            for reason in upload_violations(&source,krate=="libs/bgl",None,probe_artifacts) {bad.push(format!("{relative}: {reason}"));}
         }
     }
     // libbreenix's suite runner, its stage included, calls BGL's upload only at a listed
@@ -256,7 +272,11 @@ fn production_dependencies_and_upload_sites_are_gpu_only(){
         let relative=path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
         if relative=="libs/libbreenix/src/gpu.rs" || relative.starts_with("libs/libbreenix/src/gpu/") {continue;}
         let exception=EXCEPTIONS.iter().find(|(file,_,_)|*file==relative).map(|(_,function,_)|*function);
-        for reason in refuse_except(&fs::read_to_string(&path).unwrap(),false,exception) {bad.push(format!("{relative}: {reason}"));}
+        let source = fs::read_to_string(&path).unwrap();
+        if relative != "libs/libbreenix/src/suite_intent.rs" && source.contains("from_judged_record") {
+            bad.push(format!("{relative}: suite-only judged picture decoder"));
+        }
+        for reason in refuse_except(&source,false,exception) {bad.push(format!("{relative}: {reason}"));}
     }
     assert!(bad.is_empty(),"gpu-raster enforcement; gpu-apps/gpu-display consumers still require migration:\n{}",bad.join("\n"));
 }
@@ -288,18 +308,33 @@ fn cpu_glyph_rasterization_is_reference_only() {
     assert!(watcher.contains("libgfx::ttf_font::{CachedFont, Font}"), "gpu-text: FontWatcher needs the GPU cache");
 }
 
-fn encoder_reachable(manifest: &Path, visited: &mut HashSet<PathBuf>) -> bool {
+fn encoder_reachable(manifest: &Path, suite_artifacts: bool, visited: &mut HashSet<(PathBuf, bool)>) -> bool {
     let manifest = manifest.canonicalize().expect("local crate manifest");
-    if !visited.insert(manifest.clone()) { return false; }
+    if !visited.insert((manifest.clone(), suite_artifacts)) { return false; }
     let text = fs::read_to_string(&manifest).unwrap();
     let doc: toml::Value = text.parse().unwrap();
     if doc["package"]["name"].as_str() == Some("libimg-encode") { return true; }
-    fn dependencies(doc: &toml::Value, base: &Path, visited: &mut HashSet<PathBuf>) -> bool {
+    // The only optional encoder edge allowed in this graph is libuitest's
+    // suite feature. Treat an unexpected default or a second feature path
+    // to that edge as reachable.
+    let suite_only = !suite_artifacts
+        && doc["package"]["name"].as_str() == Some("libuitest")
+        && doc.get("features").and_then(toml::Value::as_table).is_some_and(|features| {
+            features.len() == 1
+                && matches!(features.get("suite-artifacts").and_then(toml::Value::as_array),
+                    Some(items) if items.len() == 1 && items[0].as_str() == Some("dep:libimg-encode"))
+        });
+    fn dependencies(doc: &toml::Value, base: &Path, suite_only: bool, visited: &mut HashSet<(PathBuf, bool)>) -> bool {
         for kind in ["dependencies", "build-dependencies"] {
             if let Some(deps) = doc.get(kind).and_then(toml::Value::as_table) {
-                for dep in deps.values() {
+                for (name, dep) in deps {
+                    if suite_only && kind == "dependencies" && name == "libimg-encode"
+                        && dep.get("optional").and_then(toml::Value::as_bool) == Some(true)
+                    {
+                        continue;
+                    }
                     if let Some(path) = dep.get("path").and_then(toml::Value::as_str) {
-                        if encoder_reachable(&base.join(path).join("Cargo.toml"), visited) { return true; }
+                        if encoder_reachable(&base.join(path).join("Cargo.toml"), selects_suite_artifacts(dep), visited) { return true; }
                     }
                 }
             }
@@ -307,11 +342,15 @@ fn encoder_reachable(manifest: &Path, visited: &mut HashSet<PathBuf>) -> bool {
         false
     }
     let base = manifest.parent().unwrap();
-    dependencies(&doc, base, visited) || doc.get("target").and_then(toml::Value::as_table)
-        .is_some_and(|targets| targets.values().any(|target| dependencies(target, base, visited)))
+    dependencies(&doc, base, suite_only, visited) || doc.get("target").and_then(toml::Value::as_table)
+        .is_some_and(|targets| targets.values().any(|target| dependencies(target, base, false, visited)))
+}
+fn selects_suite_artifacts(dependency: &toml::Value) -> bool {
+    dependency.get("features").and_then(toml::Value::as_array)
+        .is_some_and(|features| features.iter().any(|item| item.as_str() == Some("suite-artifacts")))
 }
 /// The path dependencies of a manifest other than those naming `except`, by manifest path.
-fn path_dependencies_except(manifest: &Path, except: &str) -> Vec<PathBuf> {
+fn path_dependencies_except(manifest: &Path, except: &str) -> Vec<(PathBuf, bool)> {
     let doc: toml::Value = fs::read_to_string(manifest).unwrap().parse().unwrap();
     let base = manifest.parent().unwrap();
     let mut out = Vec::new();
@@ -319,7 +358,9 @@ fn path_dependencies_except(manifest: &Path, except: &str) -> Vec<PathBuf> {
         for (key, dep) in doc.get(kind).and_then(toml::Value::as_table).into_iter().flatten() {
             let package = dep.get("package").and_then(toml::Value::as_str).unwrap_or(key);
             if package.replace('_', "-") == except { continue; }
-            if let Some(path) = dep.get("path").and_then(toml::Value::as_str) { out.push(base.join(path).join("Cargo.toml")); }
+            if let Some(path) = dep.get("path").and_then(toml::Value::as_str) {
+                out.push((base.join(path).join("Cargo.toml"), selects_suite_artifacts(dep)));
+            }
         }
     };
     collect(&doc);
@@ -333,17 +374,25 @@ fn png_encoder_is_unreachable_from_upload_capable_crates() {
     let decoder = fs::read_to_string(root.join("libs/libimg/src/png/mod.rs")).unwrap();
     assert!(!decoder.contains("fn encode("), "gpu-text: encoder remains in the upload decoder crate");
     for krate in ["kernel", "libs/bgl", "libs/libgfx", "libs/libbui", "libs/libicon", "libs/breengel", "libs/libbreenix"] {
-        assert!(!encoder_reachable(&root.join(krate).join("Cargo.toml"), &mut HashSet::new()),
+        assert!(!encoder_reachable(&root.join(krate).join("Cargo.toml"), false, &mut HashSet::new()),
             "{krate}: PNG encoder reachable through production dependencies");
     }
     // Ruling B26: the suites share userspace/programs' manifest with the installed programs, so
     // its direct encoder dependency is the suites' expectation allowance, as libgfx-ref's is.
     // No other dependency may reach the encoder, and no source outside a suite may name it.
     let programs = root.join("userspace/programs/Cargo.toml");
-    for dependency in path_dependencies_except(&programs, "libimg-encode") {
-        assert!(!encoder_reachable(&dependency, &mut HashSet::new()),
+    for (dependency, suite_artifacts) in path_dependencies_except(&programs, "libimg-encode") {
+        assert!(!encoder_reachable(&dependency, suite_artifacts, &mut HashSet::new()),
             "userspace/programs: PNG encoder reachable through {}", dependency.display());
     }
+    let ui = root.join("libs/libuitest/Cargo.toml");
+    assert!(encoder_reachable(&ui, true, &mut HashSet::new()), "suite artifact producers require the PNG encoder");
+    let doc: toml::Value = fs::read_to_string(&programs).unwrap().parse().unwrap();
+    let features = doc["features"].as_table().unwrap();
+    let enabling: Vec<_> = features.iter().filter(|(_, values)| values.as_array().is_some_and(|values|
+        values.iter().any(|name| name.as_str().is_some_and(|name| name == "ui-suite-artifacts" || name.ends_with("/suite-artifacts")))))
+        .map(|(name, _)| name.as_str()).collect();
+    assert_eq!(enabling, ["ui-suite-artifacts"]);
     let names = package_names(&fs::read_to_string(&programs).unwrap(), "libimg-encode");
     let mut paths = Vec::new(); files(&root.join("userspace/programs/src"), &mut paths);
     for path in paths {

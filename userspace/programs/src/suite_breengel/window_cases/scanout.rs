@@ -19,7 +19,7 @@ pub(crate) const SCANOUT: &[Case] = &[
     pictured!("fault-outside-damage", "Corruption written outside any damage is found by comparing the full destination", scanout_fault_outside_damage),
     pictured!("boundary-stated", "The record states what lies outside the guest's view for this backend", scanout_boundary_stated),
     pictured!("present-flip", "Every flip records its actual target and completed present fence", scanout_present_flip),
-    pictured!("hidpi-mode", "The complete the advertised scale-2 mode scanout is read back and changes in its final row are observed", scanout_hidpi_mode),
+    pictured!("hidpi-mode", "The complete scale-2 scanout is read back and changes in its final row are observed", scanout_hidpi_mode),
 ];
 
 // ---------------------------------------------------------------------------------------
@@ -41,26 +41,9 @@ fn one_window(seed: u32) -> Result<(Helper, W, Placed, u64), breenix_suite::suit
     Ok((k, w, p, serial))
 }
 
-fn readback_raw() -> Result<(i64, Vec<u8>, [u8; 1024]),String> {
-    let (width,height)=screen_size().map_err(|e|format!("{e:?}"))?;
-    let mut px = vec![0u8; width * height * 4];
-    let mut rec = [0u8; 1024];
-    let mut rb = abi::Readback::default();
-    rb.dst = px.as_mut_ptr() as u64;
-    rb.dst_len = px.len() as u64;
-    rb.record = rec.as_mut_ptr() as u64;
-    rb.record_len = 1024;
-    let deadline = libbreenix::time::now_monotonic().map_err(|e| e.to_string())?
-        .as_nanos() as u64 + 1_000_000_000;
-    let mut r = call(op::SCANOUT_READBACK, &mut rb);
-    if r == -(EAGAIN as i64) {
-        r = match libuitest::capture::readback_until(&mut rb, deadline) {
-            Ok(()) => 0,
-            Err(libbreenix::error::Error::Os(errno)) => -(errno as i64),
-        };
-    }
-    Ok((r, px, rec))
-}
+#[path = "scanout_readback.rs"]
+mod readback;
+use readback::readback_raw;
 
 // gpu-display: §2.2/R4 replaces fb_info with MODES and full physical-size GPU readback.
 fn scanout_mode_set() -> CaseResult {

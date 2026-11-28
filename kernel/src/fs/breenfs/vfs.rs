@@ -341,7 +341,8 @@ const ENODATA: i32 = 61;
 
 // Shared across cache/wait implementations and both boot and explicit mounts.
 // Admission releases the registry lock before recovery I/O.
-static WRITABLE_OWNERS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static WRITABLE_OWNERS: crate::irq_safe_mutex::IrqSafeMutex<Vec<usize>> =
+    crate::irq_safe_mutex::IrqSafeMutex::new(Vec::new());
 
 // The short registry lock protects weak device references, not device I/O.
 static MOUNTED_DEVICES: Mutex<Vec<Weak<DeviceMounts>>> = Mutex::new(Vec::new());

@@ -10,11 +10,13 @@ import re
 import runpy
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests.rust_link_image_stage_test import RECORDS, ROOT, STAGE, read_json
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rust_link_image_stage_test import RECORDS, ROOT, STAGE, read_json
 
 PREFIX = '/usr/libexec/breenix/rustc'
 # The hosted toolchain's tool target is the E6 capture (scripts/rust-host/e6_toolchain.py).
@@ -31,6 +33,18 @@ def sha256(path):
 
 
 class CargoImageStageTest(unittest.TestCase):
+    def require_built_file(self, path):
+        if not path.exists():
+            self.skipTest(f'missing staged build input: {path}')
+
+    def hosted_runtime(self, arch):
+        default = PROGRAMS / 'kd'
+        if arch == 'aarch64':
+            default /= arch
+        kd = Path(os.environ.get('BREENIX_KD_BUILD_DIR', default))
+        self.require_built_file(kd / ('ld-breenix.so' if arch == 'aarch64' else 'build.json'))
+        return kd
+
     def test_arm_cargo_image_matches_records_and_size(self):
         self.check_arm_image('cargo')
 
@@ -81,10 +95,10 @@ class CargoImageStageTest(unittest.TestCase):
                 self.assertIn(f'hosted {suite} staging requires x86-64', stderr.getvalue())
 
     def check_arm_image(self, selection):
+        kd = self.hosted_runtime('aarch64')
         mke2fs, debugfs, dumpe2fs = STAGE.require_e2fsprogs('mke2fs', 'debugfs', 'dumpe2fs')
         k5 = read_json(RECORDS / 'k5/aarch64.json')
         k7 = read_json(RECORDS / 'k7/aarch64.json')
-        kd = Path(os.environ.get('BREENIX_KD_BUILD_DIR', PROGRAMS / 'kd/aarch64'))
         release = PROGRAMS / 'hosted/aarch64-breenix-hosted/release'
         rust_link = PROGRAMS / 'rust-link/aarch64'
         with tempfile.TemporaryDirectory() as temporary:
@@ -163,6 +177,7 @@ class CargoImageStageTest(unittest.TestCase):
         self.assertEqual(imports - exports, set())
 
     def test_combined_selection_stages_one_toolchain(self):
+        self.hosted_runtime('x86_64')
         mke2fs, = STAGE.require_e2fsprogs('mke2fs')
         k5 = read_json(RECORDS / 'k5/x86_64.json')
         k7 = read_json(RECORDS / 'k7/x86_64.json')
@@ -200,6 +215,7 @@ class CargoImageStageTest(unittest.TestCase):
                              'D1 copied the shared toolchain')
 
     def test_d1_stages_both_target_specs(self):
+        self.hosted_runtime('x86_64')
         mke2fs, = STAGE.require_e2fsprogs('mke2fs')
         pins = read_json(RECORDS / 'e6/x86_64.json')['targets']
         with tempfile.TemporaryDirectory() as temporary:
@@ -223,8 +239,8 @@ class CargoImageStageTest(unittest.TestCase):
                     self.assertEqual(hashlib.sha256(spec).hexdigest(), pins[name])
 
     def test_rustc_and_cargo_share_hosted_libc(self):
+        kd = self.hosted_runtime('x86_64')
         mke2fs, debugfs = STAGE.require_e2fsprogs('mke2fs', 'debugfs')
-        kd = Path(os.environ.get('BREENIX_KD_BUILD_DIR', PROGRAMS / 'kd'))
         k5 = read_json(RECORDS / 'k5/x86_64.json')
         k7 = read_json(RECORDS / 'k7/x86_64.json')
         with tempfile.TemporaryDirectory() as temporary:
@@ -252,15 +268,16 @@ class CargoImageStageTest(unittest.TestCase):
             self.assertEqual(staged[f'{PREFIX}/bin/cargo'], k7['cargo_sha256'])
 
     def test_cargo_image_matches_records_and_size(self):
+        kd = self.hosted_runtime('x86_64')
+        suite = PROGRAMS / 'hosted/x86_64-breenix-hosted/release/suite-cargo'
+        self.require_built_file(suite)
         mke2fs, debugfs, dumpe2fs = STAGE.require_e2fsprogs('mke2fs', 'debugfs', 'dumpe2fs')
         cache = Path(os.environ.get('BREENIX_RUSTC_PORT_BUILDS', ROOT / 'build/rustc-port'))
         capture = E6_CAPTURE['x86_64']
         sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', capture / 'sysroot'))
         k7_stage = Path(os.environ.get('BREENIX_K7_STAGE', cache / 'k7/stage1'))
-        kd = Path(os.environ.get('BREENIX_KD_BUILD_DIR', PROGRAMS / 'kd'))
         rustc = PROGRAMS / 'rustc/x86_64'
         rust_link = PROGRAMS / 'rust-link/x86_64'
-        suite = PROGRAMS / 'hosted/x86_64-breenix-hosted/release/suite-cargo'
         k5 = read_json(RECORDS / 'k5/x86_64.json')
         e6 = read_json(RECORDS / 'e6/x86_64.json')
         k7 = read_json(RECORDS / 'k7/x86_64.json')
@@ -322,4 +339,4 @@ class CargoImageStageTest(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    unittest.main(verbosity=2)

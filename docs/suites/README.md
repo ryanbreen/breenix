@@ -142,6 +142,10 @@ SUITE <id> CASE <category>/<case> SKIP msg=<why>
 SUITE <id> DONE passed=<p> failed=<f> skipped=<s> total=<n>
 ```
 
+If setup fails, the process emits one `SUITE <id> SETUP FAIL reason=<escaped reason>`
+line and exits before START or any CASE. The ARM64 QEMU watcher and native VM
+waiter report the failure when they receive the complete line.
+
 A paced BreenGL START appends ` pace_ms=<positive unsigned 32-bit milliseconds>`
 after any `only=` selection. It identifies a watch profile; CASE measurements and
 DONE acceptance stay the same. Other suites do not accept or apply this field.

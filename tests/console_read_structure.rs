@@ -2,6 +2,8 @@
 use std::fs;
 #[path = "blocking_fd_eagain_structure.rs"]
 mod parser;
+#[path = "../kernel/src/ipc/fd_flags.rs"]
+mod fd_flags;
 fn read(path: &str) -> String {
     fs::read_to_string(format!("{}/{}", env!("CARGO_MANIFEST_DIR"), path)).unwrap()
 }
@@ -68,7 +70,11 @@ fn device_modes_poll_and_non_sleeping_device_api() {
         .split("fnhandle_devpts_open(")
         .next()
         .unwrap();
-    assert_eq!(opens.matches("FileDescriptor::try_opened(").count(), 2);
+    // Besides the two Device arms (ordinary devices and the VT behind
+    // /dev/tty), /dev/ufs opens its endpoint as an IPC descriptor.
+    assert_eq!(opens.matches("FileDescriptor::try_opened(").count(), 3);
+    assert!(opens.contains("FileDescriptor::try_opened(FdKind::Ipc(object),flags)"));
+    assert!(opens.contains("install_descriptor(&mutprocess.fd_table,reserved,entry)"));
     assert_eq!(
         opens
             .matches("FileDescriptor::try_opened(FdKind::Device(device.device_type),flags)")
@@ -111,7 +117,9 @@ fn device_modes_poll_and_non_sleeping_device_api() {
         .split("pubfnstatus_flags(")
         .next()
         .unwrap();
-    assert!(opened.contains("open_flags&status_flags::O_CLOEXEC!=0{flags::FD_CLOEXEC}"));
+    assert!(opened.contains("letflags=super::fd_flags::from_open_flags(open_flags);"));
+    assert_eq!(fd_flags::from_open_flags(fd_flags::O_CLOEXEC), fd_flags::FD_CLOEXEC);
+    assert_eq!(fd_flags::from_open_flags(0), 0);
     assert!(opened.contains("(open_flags&SETTABLE_STATUS_FLAGS)"));
     assert!(fd.contains(
         "constSETTABLE_STATUS_FLAGS:u32=status_flags::O_APPEND|status_flags::O_NONBLOCK;"

@@ -129,6 +129,7 @@ mod window {
 }
 mod screen {
     type Snapshot = Result<(Vec<u32>, u64), String>;
+    // CHECKPOINT_CRC
     // END_CHECKPOINT
     pub(super) fn snapshot() -> Snapshot {
         super::device(|d| if d.owner { Ok((d.targets[&d.bound].clone(), d.bound)) } else { Err("no-case-scanout".into()) })

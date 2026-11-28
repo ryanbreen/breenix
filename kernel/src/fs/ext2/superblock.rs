@@ -203,7 +203,7 @@ impl Ext2Superblock {
         // Read existing blocks first
         let mut buffer = [0u8; 4096];
         for i in 0..blocks_needed {
-            device.read_block(
+            device.read_block_for_update(
                 (start_block + i) as u64,
                 &mut buffer[i * device_block_size..(i + 1) * device_block_size],
             )?;

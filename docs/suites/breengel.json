@@ -1662,7 +1662,7 @@
         },
         {
           "id": "overflow",
-          "title": "A full ring reports how many events were lost instead of dropping them silently"
+          "title": "A full ring refuses input without loss and delivers compositor-written Overflow"
         },
         {
           "id": "wait-timeout",
@@ -1708,7 +1708,7 @@
       "cases": [
         {
           "id": "mode-set",
-          "title": "GPU MODES and full readback agree on 2560x1600 at scale 2",
+          "title": "GPU MODES and full readback agree on the advertised scale-2 mode at scale 2",
           "expect": "A 200x120 mosaic rectangle at (320,200) on black (#000000), with blue horizontal ramps, green vertical ramps and red diagonal flecks; its upper-left pixel is very dark green (#011D0D), with no text."
         },
         {
@@ -1790,7 +1790,7 @@
         },
         {
           "id": "hidpi-mode",
-          "title": "The complete 2560x1600 scanout is read back and changes in its final row are observed",
+          "title": "The complete scale-2 scanout is read back and changes in its final row are observed",
           "expect": "A black (#000000) 2560x1600 screen with one coloured row at y=1599, beginning green (#33C797), with blue varying across the row and red flecks; no text."
         }
       ]

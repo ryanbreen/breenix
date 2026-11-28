@@ -4,8 +4,19 @@
 #![allow(dead_code)]
 use std::sync::{atomic::{AtomicBool, AtomicUsize, Ordering}, Mutex};
 
-#[path = "../../../../kernel/src/input/mod.rs"]
-mod input;
+#[path = "../../../../kernel/src/input/keyboard.rs"]
+mod keyboard;
+#[path = "../../../../kernel/src/input/event.rs"]
+pub mod input_event;
+#[path = "../input_diagnostics.rs"]
+mod input_diagnostics;
+mod input {
+    pub use crate::input_diagnostics::host;
+    pub use crate::input_event as event;
+    pub use crate::keyboard::{has_pending_super_tap, poll_modifier_state, report_key, take_super_tap_count, Device};
+    pub(crate) use crate::keyboard::DEVICES;
+}
+use input_event as event;
 #[path = "../../../../kernel/src/console/keymap.rs"]
 mod keymap;
 #[path = "../../../../kernel/src/console/keys.rs"]
@@ -16,35 +27,6 @@ mod keyboard_input;
 mod input_source;
 pub use input_source::InputSource;
 use console::{splash, vt};
-
-#[cfg(target_arch = "aarch64")]
-#[path = "../../../../kernel/src/drivers/hid_boot/pointer.rs"]
-pub mod hid_pointer;
-#[cfg(target_arch = "aarch64")]
-mod drivers {
-    pub mod hid_boot {
-        pub use crate::hid_pointer as pointer;
-    }
-}
-#[cfg(target_arch = "aarch64")]
-mod graphics {
-    pub mod arm64_fb {
-        pub struct FramebufferInfo {
-            pub width: usize,
-            pub height: usize,
-        }
-        // The keyboard harness has no firmware framebuffer.
-        pub static FB_INFO_CACHE: std::sync::OnceLock<FramebufferInfo> = std::sync::OnceLock::new();
-    }
-}
-#[cfg(target_arch = "aarch64")]
-mod syscall {
-    pub mod graphics {
-        // There is no compositor thread in this keyboard harness.
-        pub fn wake_compositor_if_waiting() {}
-        pub fn wake_compositor_for_input() {}
-    }
-}
 
 mod tty {
     pub use crate::InputSource;

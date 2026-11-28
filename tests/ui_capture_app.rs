@@ -1,8 +1,10 @@
 //! Run the controlled app's production worker/command path with host render boundaries.
+extern crate alloc;
 extern crate self as breengel;
 extern crate self as libbreenix;
 extern crate self as libgfx;
 extern crate self as libuitest;
+#[path = "../libs/libbui/src/tree.rs"] pub mod tree;
 #[path = "../libs/libuitest/src/capture_marker.rs"] pub mod capture_marker;
 #[path = "../userspace/programs/src/uitest_capture_app.rs"] mod app;
 #[path = "../userspace/programs/src/uitest_app_support.rs"] mod support;
@@ -62,6 +64,11 @@ impl Window {
     }
     pub fn surface(&mut self)->Result<&mut Surface,String> {Ok(&mut self.surface)}
     pub fn write_tree(&mut self, bytes:&[u8])->Result<(),String> {self.tree=bytes.to_vec();Ok(())}
+    pub fn set_tree(&mut self, tree: tree::Tree) {
+        self.tree.resize(4096, 0);
+        let size = tree.write(&mut self.tree).unwrap();
+        self.tree.truncate(size);
+    }
     pub fn commit(&mut self,_:&[window::abi::Rect])->Result<Committed,String> {
         self.commit+=1;
         let g=capture_marker::decode(&self.surface.pixels[..32]).unwrap();

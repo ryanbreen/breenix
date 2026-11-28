@@ -302,13 +302,18 @@ fn final_upload() {
     }
 }
 
-fn main() {
+fn prepare() -> Result<(), String> {
     #[cfg(target_arch="x86_64")]
     {
-        gt710_heap::prepare(SUITE.categories.iter().map(|c| c.cases.len()).sum()).expect("native heap store allocation");
+        gt710_heap::prepare(SUITE.categories.iter().map(|c| c.cases.len()).sum())?;
         // G12 keeps startup in its original slot, before suite entry.
         let _ = libbreenix::gpu::caps();
-        gt710_artifacts::upload().expect("native display artifact upload");
+        gt710_artifacts::upload()?;
     }
+    Ok(())
+}
+
+fn main() {
+    SUITE.setup(prepare);
     SUITE.run()
 }

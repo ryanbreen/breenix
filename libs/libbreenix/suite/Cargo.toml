@@ -21,10 +21,14 @@ screen-capture = { path = "../../screen-capture" }
 libbreenix = { path = "..", features = ["std", "suite"] }
 libgfx-ref = { path = "../../libgfx-ref" }
 libpixcheck = { path = "../../libpixcheck" }
+libimg = { path = "../../libimg" }
+bgl = { path = "../../bgl" }
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 libgfx = { path = "../../libgfx" }
-bgl = { path = "../../bgl" }
 
 [dev-dependencies]
 gpu-abi = { path = "../../gpu-abi", features = ["alloc"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

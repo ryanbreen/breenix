@@ -59,6 +59,7 @@ libs/*
 !libs/gpu-abi/**
 !libs/libbreenix/
 !libs/libbreenix/**
+/libs/libbreenix/suite/Cargo.lock
 !libs/breenix_std/
 !libs/breenix_std/**
 !libs/libbreenix-libc/

@@ -263,26 +263,26 @@ fn final_upload() {
     println!("GT710_BREENGL_TOTAL bytes={bytes} uploads={uploads} picture_bytes={} pictures={count} unique={}", pictures.bytes, pictures.unique);
 }
 
-fn main() {
+fn prepare() -> Result<(), String> {
     #[cfg(target_arch = "x86_64")]
     {
-        evidence(gt710_allocs::prepare());
+        gt710_allocs::prepare()?;
         gt710_cpu::prepare();
-        evidence(gt710_heap::prepare(SUITE.categories.iter().map(|c| c.cases.len()).sum()));
-        evidence(NATIVE_PICTURES.lock().expect("native picture store lock").prepare());
+        gt710_heap::prepare(SUITE.categories.iter().map(|c| c.cases.len()).sum())?;
+        NATIVE_PICTURES.lock().map_err(|_| "native picture store lock")?.prepare()?;
         let _ = libbreenix::gpu::caps();
-        evidence(gt710_artifacts::upload());
+        gt710_artifacts::upload()?;
     }
     breenix_suite::suite::set_painter(Box::new(stage_painter::StagePainter::new()));
     if let Err(error) = prepare_raster_audit() {
-        std::env::set_var("BREENIX_RASTER_AUDIT_ERROR",error);
+        std::env::set_var("BREENIX_RASTER_AUDIT_ERROR", error);
     }
-    // The suite exercises scale-2 mechanics; the kernel and console default
-    // remain the preferred scale-1 mode when this display owner exits.
-    if let Err(error)=show::scale2_mode() {
-        eprintln!("BreenGL scale-2 display setup failed: {error:?}");
-        std::process::exit(1);
-    }
+    // The suite exercises scale-2 mechanics. On exit the display owner releases the mode.
+    show::scale2_mode().map(|_| ()).map_err(|error| format!("scale-2 display setup: {error:?}"))
+}
+
+fn main() {
+    SUITE.setup(prepare);
     SUITE.run()
 }
 

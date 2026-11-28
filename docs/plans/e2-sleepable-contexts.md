@@ -1596,6 +1596,30 @@ The builder resolved these details against the code. Each has one sentence of re
   ARM64 boot can reach them, and x86 QEMU is not used. The x86 evidence is the coordinator's next R240 kernel-only
   flash through the one-reboot path.
 
+#### DEV-61: the AHCI driver's locks move ahead of E2.6b (ruling DEV-39(2))
+
+The R240 trial kernel c2e39f77 stalled before init. Its NMI RIP, symbolized against a rebuild at metal-build's clone
+path, is the spin loop on `PORT_IO_LOCK[0]` in `begin_port_io`. There `boot_storage`, braked and pinned to CPU 0,
+spun behind the watchdog feeder, which is pinned to CPU 0 at depth 0. The feeder had been preempted holding the raw
+lock between `setup_cmd_slot0`'s release of `PORT_POLL` and its PxIE restore, so its finished command raised no
+interrupt and its own timeout could not run. This is #1394's class (§4.1). The lane resolved these details against
+the code:
+
+- **The driver migrates now.** `PORT_IO_LOCK`, `AHCI_CONTROLLER` and `PORT_DMA` become `sync::SpinLock` ahead of
+  E2.6b's subsystem order, and `drivers/ahci/mod.rs` leaves the raw allowlist, because E2.6b has not landed and
+  DEV-61(2a) holds x86 flashes of main until this lane's.
+- **No separate PxIE bracket.** `setup_cmd_slot0` has four runtime callers. Read, write and flush hold
+  `PORT_IO_LOCK` across the gap, and IDENTIFY after a reset holds `AHCI_CONTROLLER`. Attach-time IDENTIFY runs
+  braked on x86 and in early boot on ARM64. A depth guard of its own would repeat what those callers already hold.
+- **`setup_identify` takes the caller's context.** `own_command_io` reads the depth these locks raise, so its
+  callers classify before taking any AHCI lock instead of inside `setup_identify`.
+- **The overdue scan is x86's.** DEV-61(2b) asks that a command its waiter does not retire still time out. The scan
+  runs on an unpinned kernel thread that x86 starts at attach, once the scheduler dispatches. ARM64 attaches in
+  early boot and is not this lane's target (DEV-31), so the scan is compiled for x86 only.
+- **The scan retires only what the HBA has finished.** A command still running is reported, as
+  `AHCI_COMMAND_OVERDUE`, and stays armed, because AHCI 1.3.1 6.2.2.1's stop and reset need a context that may wait
+  for the port, which is the owner's.
+
 ### E2.8: the address space off PROCESS_MANAGER
 
 - **Scope.** §5.1.

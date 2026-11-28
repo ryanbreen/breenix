@@ -177,4 +177,8 @@ fn prompt_limit_fails_once_and_departed_clients_leave_no_work() {
     assert_eq!(queue.prompt_result(7, 2, PromptCheck::Empty, 2), None);
     queue.presented(3);
     assert!(!queue.check_prompt(7, 3));
+    queue.request(9, 100);
+    assert!(queue.check_prompt(9, 1));
+    assert_eq!(queue.prompt_result(9, 1, PromptCheck::Failed, 200), Some(Err(())));
+    assert_eq!(queue.prompt_result(9, 1, PromptCheck::Failed, 200), None);
 }

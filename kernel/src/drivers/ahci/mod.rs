@@ -19,7 +19,14 @@
 #![allow(dead_code)]
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use spin::{Mutex, MutexGuard};
+// The driver's locks raise the preemption depth while held (DEV-61): a
+// holder cannot be switched out while a thread braked on its CPU spins on
+// the lock, as the watchdog feeder was on the R240 with boot_storage
+// spinning behind it.
+use crate::sync::{SpinLock, SpinLockGuard};
+
+/// A port's slot-0 ownership section, from `begin_port_io` to `end_port_io`.
+type PortIoGuard = SpinLockGuard<'static, ()>;
 
 use crate::task::completion::{Completion, WaitStage};
 
@@ -241,7 +248,7 @@ const PORT_REG_SIZE: usize = 0x80;
 static AHCI_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Global AHCI controller state.
-static AHCI_CONTROLLER: Mutex<Option<AhciController>> = Mutex::new(None);
+static AHCI_CONTROLLER: SpinLock<Option<AhciController>> = SpinLock::new(None);
 
 /// Virtual base address of the AHCI ABAR (for use in interrupt handler).
 /// 0 = driver not yet initialised.
@@ -357,7 +364,12 @@ static AHCI_TIMEOUT_TRACE_DUMPED: AtomicBool = AtomicBool::new(false);
 ///
 /// Unlike `AHCI_CONTROLLER` (which guards the controller struct) this lock is
 /// granular to a single port, allowing future multi-port parallelism.
-static PORT_IO_LOCK: [Mutex<()>; MAX_PORTS] = [const { Mutex::new(()) }; MAX_PORTS];
+///
+/// Its holder cannot be preempted. That also covers `setup_cmd_slot0`'s gap
+/// between releasing `PORT_POLL` and restoring PxIE, where a tick held off
+/// by the masked section is taken: an issuer switched out there leaves the
+/// port's completion interrupt disabled (the R240 stall, DEV-61).
+static PORT_IO_LOCK: [SpinLock<()>; MAX_PORTS] = [const { SpinLock::new(()) }; MAX_PORTS];
 
 #[inline]
 fn next_cmd_num() -> u32 {
@@ -411,7 +423,7 @@ static PORT_IO_WAITERS: [crate::task::waitqueue::WaitQueueHead; MAX_PORTS] =
 fn begin_port_io(
     port: usize,
     read: bool,
-) -> Result<(MutexGuard<'static, ()>, IoContext), (AhciReadError, u64)> {
+) -> Result<(PortIoGuard, IoContext), (AhciReadError, u64)> {
     let deadline = {
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         (secs * 1_000_000_000 + nanos).saturating_add(AHCI_TIMEOUT_SECS * 1_000_000_000)
@@ -450,6 +462,9 @@ fn begin_port_io(
             drop(guard);
             return Err((AhciReadError::CompletionNotReady, owner));
         }
+        // The overdue scan reads the start before the owner it belongs to.
+        let (secs, nanos) = crate::time::get_monotonic_time_ns();
+        PORT_OWNED_SINCE_NS[port].store(secs * 1_000_000_000 + nanos, Ordering::Release);
         PORT_IO_OWNER[port].store(io_tid().unwrap_or(OWNER_WITHOUT_TID), Ordering::Release);
         if PORT_RECOVERY[port].load(Ordering::Acquire) == PORT_READY {
             return Ok((guard, io));
@@ -499,7 +514,7 @@ fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(
 }
 
 #[inline]
-fn end_port_io(port: usize, port_guard: MutexGuard<'static, ()>) {
+fn end_port_io(port: usize, port_guard: PortIoGuard) {
     PORT_IO_OWNER[port].store(0, Ordering::Release);
     drop(port_guard);
     PORT_IO_WAITERS[port].wake_up_one();
@@ -813,8 +828,8 @@ const AHCI_MAX_CONCURRENT: usize = 4;
 /// rather than by port number: a controller may implement any of its 32 ports.
 /// These are page-aligned for DMA safety.
 const MAX_DMA_PORTS: usize = 4;
-static PORT_DMA: Mutex<[Option<&'static mut PortDmaMem>; MAX_DMA_PORTS]> =
-    Mutex::new([const { None }; MAX_DMA_PORTS]);
+static PORT_DMA: SpinLock<[Option<&'static mut PortDmaMem>; MAX_DMA_PORTS]> =
+    SpinLock::new([const { None }; MAX_DMA_PORTS]);
 
 // We use a static array for DMA memory so we know the physical addresses.
 #[repr(C, align(4096))]
@@ -1086,6 +1101,8 @@ fn recover_stopped_port(abar: u64, port: usize, state: u8) -> Result<(), &'stati
 
 /// The recovery state keeps admission closed while this command runs.
 fn revalidate_after_reset(abar: u64, port: usize) -> Result<(), &'static str> {
+    // Classified before the controller lock, which raises the depth.
+    let io = own_command_io();
     let (expected, token) = {
         let controller = AHCI_CONTROLLER.lock();
         let Some(controller) = controller.as_ref() else {
@@ -1094,7 +1111,7 @@ fn revalidate_after_reset(abar: u64, port: usize) -> Result<(), &'static str> {
         };
         let attached = controller.ports[port].as_ref().ok_or("AHCI: no attached port")?;
         let expected = attached.geometry.ok_or("AHCI: no attached disk geometry")?;
-        (expected, controller.setup_identify(port, attached.dma_index)?)
+        (expected, controller.setup_identify(port, attached.dma_index, io?)?)
     };
     // Use the same completion receipt without recursively recovering an
     // IDENTIFY failure while the port is already recovering.
@@ -1254,6 +1271,182 @@ fn record_lost_notification(port: usize, cmd_num: u32, regs: TimeoutRegisters) {
         "AHCI_LOST_NOTIFICATION port={port} token={cmd_num} CI={:#x} IS={:#x} TFD={:#x} HBA_IS={:#x}",
         regs.ci, regs.port_is, regs.tfd, regs.hba_is,
     ));
+}
+
+// =============================================================================
+// Overdue commands (DEV-61(2b))
+// =============================================================================
+//
+// Before DEV-61 a command's deadline was its waiter's own wait. On the R240
+// the waiter (tid 26, behind a thread spinning on its CPU) could not run,
+// and its finished command stayed unretired and unreported for 460 s. The scan
+// below runs on a kernel thread of its own, off the waiter's CPU, once a
+// second: it retires an armed command the HBA has finished, as the interrupt
+// handler would, once the waiter's deadline and a grace have passed; it
+// reports a command still running, whose stop and reset stay with its owner
+// (AHCI 1.3.1, 6.2.2.1), because only the owner may wait for the port; and it
+// reports an owner that has held the port for three deadlines.
+
+/// How long past its waiter's deadline an armed command may stay unretired
+/// before the scan takes it: the waiter's own timeout acts first.
+#[cfg(target_arch = "x86_64")]
+const OVERDUE_GRACE_NS: u64 = 1_000_000_000;
+/// A port owned this long is reported: a command's wait, the stop and reset,
+/// and the IDENTIFY after it each take up to `AHCI_TIMEOUT_SECS`.
+#[cfg(target_arch = "x86_64")]
+const OWNER_STALL_NS: u64 = 3 * AHCI_TIMEOUT_SECS * 1_000_000_000;
+
+/// When each port's armed command was issued (monotonic ns).
+static PORT_ARMED_AT_NS: [AtomicU64; MAX_PORTS] = [const { AtomicU64::new(0) }; MAX_PORTS];
+/// When each port's owner took it, written before the owner is published.
+static PORT_OWNED_SINCE_NS: [AtomicU64; MAX_PORTS] = [const { AtomicU64::new(0) }; MAX_PORTS];
+/// The last token reported overdue, so each is reported once. Set only after
+/// its notice posts: a record still holding its last line refuses a new one,
+/// and the next pass tries again. Only the scan's one thread writes these.
+#[cfg(target_arch = "x86_64")]
+static PORT_OVERDUE_REPORTED: [AtomicU32; MAX_PORTS] = [const { AtomicU32::new(0) }; MAX_PORTS];
+/// The last ownership (by its start) reported stalled, set as above.
+#[cfg(target_arch = "x86_64")]
+static PORT_STALL_REPORTED: [AtomicU64; MAX_PORTS] = [const { AtomicU64::new(0) }; MAX_PORTS];
+#[cfg(target_arch = "x86_64")]
+static OVERDUE_NOTICES: [crate::log_notice::Record; MAX_PORTS] =
+    [const { crate::log_notice::Record::new() }; MAX_PORTS];
+#[cfg(target_arch = "x86_64")]
+static STALL_NOTICES: [crate::log_notice::Record; MAX_PORTS] =
+    [const { crate::log_notice::Record::new() }; MAX_PORTS];
+
+#[cfg(target_arch = "x86_64")]
+fn monotonic_ns() -> u64 {
+    let (secs, nanos) = crate::time::get_monotonic_time_ns();
+    secs.saturating_mul(1_000_000_000).saturating_add(nanos)
+}
+
+/// One pass of the overdue scan at `now_ns`. Returns how many commands it
+/// retired. Lock-free but for `PORT_POLL`, which it only tries: the ISR or
+/// the waiter's timeout holding it has the command in hand.
+#[cfg(target_arch = "x86_64")]
+fn retire_overdue_commands(now_ns: u64) -> u32 {
+    let abar = AHCI_ABAR.load(Ordering::Acquire);
+    if abar == 0 {
+        return 0;
+    }
+    let implemented = AHCI_PORTS_IMPLEMENTED.load(Ordering::Relaxed);
+    let mut retired = 0;
+    for port in 0..MAX_PORTS {
+        if implemented & (1 << port) == 0 {
+            continue;
+        }
+        report_stalled_owner(port, now_ns);
+        let cmd_num = PORT_ACTIVE_CMD_NUM[port].load(Ordering::Acquire);
+        if cmd_num == 0 {
+            continue;
+        }
+        let armed_at = PORT_ARMED_AT_NS[port].load(Ordering::Acquire);
+        let due = armed_at
+            .saturating_add(AHCI_TIMEOUT_SECS * 1_000_000_000)
+            .saturating_add(OVERDUE_GRACE_NS);
+        if now_ns < due {
+            continue;
+        }
+        let Some(status_guard) = PORT_POLL[port].try_lock() else {
+            continue;
+        };
+        // Issue publishes the token, its time and the active bit under this
+        // lock, so the token read before it names this command only if it is
+        // still the armed one.
+        if PORT_ACTIVE_CMD_NUM[port].load(Ordering::Acquire) != cmd_num
+            || PORT_ARMED_AT_NS[port].load(Ordering::Acquire) != armed_at
+            || PORT_ACTIVE_MASK[port].load(Ordering::Acquire) & 1 == 0
+        {
+            continue;
+        }
+        let ci = port_read(abar, port, PORT_CI);
+        let port_is = port_read(abar, port, PORT_IS);
+        let tfd = port_read(abar, port, PORT_TFD);
+        if slot0_can_retire(ci, port_is, tfd) {
+            let regs = TimeoutRegisters {
+                ci,
+                port_is,
+                tfd,
+                hba_is: hba_read(abar, HBA_IS),
+                acked_errors: PORT_ACKED_ERRORS[port].load(Ordering::Relaxed),
+            };
+            // As the interrupt handler retires it: keep the status for the
+            // waiter's receipt, acknowledge it, then publish the token.
+            save_command_errors(port, port_is, tfd);
+            ack_port_interrupt(abar, port, port_is);
+            PORT_ACTIVE_MASK[port].fetch_and(!1, Ordering::AcqRel);
+            PORT_ACTIVE_CMD_NUM[port].store(0, Ordering::Release);
+            AHCI_COMPLETIONS[port][0].complete(cmd_num);
+            drop(status_guard);
+            record_lost_notification(port, cmd_num, regs);
+            retired += 1;
+        } else {
+            drop(status_guard);
+            if PORT_OVERDUE_REPORTED[port].load(Ordering::Relaxed) != cmd_num
+                && OVERDUE_NOTICES[port].post_again(format_args!(
+                    "AHCI_COMMAND_OVERDUE port={port} token={cmd_num} age_ms={} CI={ci:#x} TFD={tfd:#x}",
+                    now_ns.saturating_sub(armed_at) / 1_000_000,
+                ))
+            {
+                PORT_OVERDUE_REPORTED[port].store(cmd_num, Ordering::Relaxed);
+            }
+        }
+    }
+    retired
+}
+
+/// Report, once per ownership, an owner that has held `port` for
+/// `OWNER_STALL_NS`.
+#[cfg(target_arch = "x86_64")]
+fn report_stalled_owner(port: usize, now_ns: u64) {
+    let owner = PORT_IO_OWNER[port].load(Ordering::Acquire);
+    if owner == 0 {
+        return;
+    }
+    // Written before the owner it belongs to, so it is at least as new.
+    let since = PORT_OWNED_SINCE_NS[port].load(Ordering::Acquire);
+    if since == 0 || now_ns < since.saturating_add(OWNER_STALL_NS) {
+        return;
+    }
+    if PORT_STALL_REPORTED[port].load(Ordering::Relaxed) != since
+        && STALL_NOTICES[port].post_again(format_args!(
+            "AHCI_PORT_OWNER_STALLED port={port} owner={owner} age_ms={} token={}",
+            now_ns.saturating_sub(since) / 1_000_000,
+            PORT_ACTIVE_CMD_NUM[port].load(Ordering::Acquire),
+        ))
+    {
+        PORT_STALL_REPORTED[port].store(since, Ordering::Relaxed);
+    }
+}
+
+/// Start the overdue scan's kernel thread, once, after the controller is
+/// published. It is not pinned, so a CPU held by another thread does not
+/// hold it too.
+#[cfg(target_arch = "x86_64")]
+fn start_overdue_scan() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if crate::task::kthread::kthread_run(overdue_scan, "ahci-overdue").is_err() {
+        crate::serial_println!("[ahci] overdue command scan could not start");
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn overdue_scan() {
+    use crate::task::{scheduler, thread::ThreadState};
+    let Some(tid) = scheduler::current_thread_id() else { return };
+    loop {
+        let wake_at = monotonic_ns().saturating_add(1_000_000_000);
+        scheduler::with_current(|scheduler| scheduler.block_current_for_timer(wake_at));
+        scheduler::yield_current();
+        while scheduler::thread_state(tid) == Some(ThreadState::BlockedOnTimer) {
+            crate::arch_halt_with_interrupts();
+        }
+        retire_overdue_commands(monotonic_ns());
+    }
 }
 
 /// The block I/O caller rule (design §6) for a command the driver issues
@@ -2095,6 +2288,9 @@ impl AhciController {
         if scheduler_running {
             AHCI_LAST_ARMED_PORT.store(port as u32, Ordering::Relaxed);
             AHCI_LAST_ARMED_CMD.store(cmd_num, Ordering::Relaxed);
+            // The overdue scan's clock for this command, before its token.
+            let (secs, nanos) = crate::time::get_monotonic_time_ns();
+            PORT_ARMED_AT_NS[port].store(secs * 1_000_000_000 + nanos, Ordering::Release);
             PORT_ACTIVE_CMD_NUM[port].store(cmd_num, Ordering::Release);
         }
         // Track early polling too, so an ISR that acknowledges PxIS can
@@ -2642,12 +2838,14 @@ fn finish_identify(dma_index: usize) -> Result<(geometry::Identify, bool, bool),
 impl AhciController {
     fn identify_device(&self, port: usize, dma_index: usize) -> Result<(geometry::Identify, bool, bool), &'static str> {
         ensure_port_ready(self.abar_virt, port)?;
-        let token = self.setup_identify(port, dma_index)?;
+        let token = self.setup_identify(port, dma_index, own_command_io()?)?;
         wait_cmd_slot0(token)?;
         finish_identify(dma_index)
     }
 
-    fn setup_identify(&self, port: usize, dma_index: usize) -> Result<CmdToken, &'static str> {
+    /// `io` is the caller's context, classified before it took any AHCI lock:
+    /// those locks raise the preemption depth, which the classification reads.
+    fn setup_identify(&self, port: usize, dma_index: usize, io: IoContext) -> Result<CmdToken, &'static str> {
         self.wait_ready(port)?;
         let mut dma_lock = PORT_DMA.lock();
         let dma = dma_lock[dma_index].as_mut().ok_or("AHCI: no DMA memory")?;
@@ -2687,7 +2885,7 @@ impl AhciController {
 
         drop(dma_lock);
 
-        self.setup_cmd_slot0(port, dma_index, IDENTIFY_BYTES as u32, own_command_io()?)
+        self.setup_cmd_slot0(port, dma_index, IDENTIFY_BYTES as u32, io)
     }
 
     /// Set up a multi-sector read DMA command and issue PORT_CI.
@@ -3807,6 +4005,9 @@ pub fn init() -> Result<usize, &'static str> {
     *AHCI_CONTROLLER.lock() = Some(controller);
     AHCI_INITIALIZED.store(true, Ordering::Release);
     crate::drivers::device_class::storage_initialized("ahci", sata_device_count());
+    // x86 attaches on boot_storage, after the scheduler dispatches.
+    #[cfg(target_arch = "x86_64")]
+    start_overdue_scan();
 
     #[cfg(target_arch = "x86_64")]
     for index in 0..sata_count {

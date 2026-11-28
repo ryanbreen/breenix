@@ -3,6 +3,24 @@ use libuitest::{App, input::Modifier};
 #[path = "guskit_expect.rs"] pub(super) mod guskit_expect;
 use guskit_expect::Expected;
 #[path = "../guskit/save_wait.rs"] mod save_wait;
+#[path = "guskit_save_flow.rs"] mod save_flow;
+
+impl save_flow::SaveFlow for App {
+    fn key_wait_node(
+        &mut self, code: u16, modifiers: &[Modifier], node: &str,
+        predicate: fn(&serde_json::Value) -> bool,
+    ) -> Result<(), String> {
+        App::key_wait_node(self, code, modifiers, node, predicate)
+    }
+
+    fn key(&mut self, code: u16, modifiers: &[Modifier]) -> Result<(), String> {
+        App::key(self, code, modifiers)
+    }
+
+    fn wait_node(&mut self, node: &str, predicate: fn(&serde_json::Value) -> bool) -> Result<(), String> {
+        App::wait_node(self, node, predicate)
+    }
+}
 
 fn launch() -> Result<App, String> {
     App::launch(&[b"/usr/bin/guskit", b"--canvas", b"200x120"], "Gus Kit")
@@ -467,17 +485,11 @@ pub fn smb_share_gone() -> CaseResult {
         Ok(())
     });
     phase("interrupted-save-begin");
-    let key_result = t.key_wait_node(31, &[Modifier::Ctrl], "status", |v|
-        v["dirty"] == true && v["message"].as_str().is_some_and(|s| !s.is_empty() && s != "Saved"));
-    if key_result.is_ok() { phase("ui-status"); }
-    watcher.join().map_err(|_| "save interruption watcher panicked")??;
-    phase("watcher-done");
-    restart.0 = None;
-    key_result?;
-    // The save-result commit is now visible; a fresh tool key must still be
-    // processed within the normal input deadline.
-    t.key(25, &[])?;
-    t.wait_node("status", |v| v["tool"] == "pencil" && v["dirty"] == true)?;
+    save_flow::finish(&mut t,
+        || watcher.join().map_err(|_| "save interruption watcher panicked")?,
+        || restart.0 = None,
+        phase,
+    )?;
     // tests/atomic_file.rs exercises faults at each save step; this is the app path.
     if std::fs::read(&file).map_err(|e| e.to_string())? != before { return Err("failed save changed drawing".into()); }
     if directory_names(&dir)? != names { return Err("failed save changed directory entries".into()); }

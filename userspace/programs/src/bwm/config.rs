@@ -118,15 +118,3 @@ pub(super) fn monotonic_ms() -> Option<u64> {
 }
 
 // ─── Main ────────────────────────────────────────────────────────────────────
-
-/// How many composed frames a client's first-frame check may find it had committed again
-/// before that check is reported failed.
-pub(super) const CHECK_MOVED_LIMIT: u32 = 200;
-
-/// Report a complete scanout comparison for a newly shown or resized client.
-pub(super) fn report_check(id: u64, result: &Result<u64, CheckError>) {
-    match result {
-        Ok(pixels) => print!("[bwm] composited client frame: window {} on screen, {} pixels exact\n", id, pixels),
-        Err(CheckError::Moved(e)) | Err(CheckError::Failed(e)) => print!("[bwm] client frame check FAILED: window {}: {}\n", id, e),
-    }
-}

@@ -11,6 +11,8 @@
 //!   Ctrl+Minus   — decrease font size
 //!   Shift+PgUp/PgDn — scroll history by a page; wheel scrolls three rows
 
+#[path = "bterm/redraw.rs"]
+mod redraw;
 #[path = "bterm/selection.rs"]
 mod selection;
 
@@ -681,7 +683,7 @@ fn main() {
         let tree_readers = win.tree_reader_count() != 0;
         let tree_reader_attached = tree_readers && !had_tree_readers;
         had_tree_readers = tree_readers;
-        let need_redraw = any_dirty || event_count != 0 || font_changed || first_frame || tree_reader_attached;
+        let need_redraw = redraw::needed(any_dirty, event_count, font_changed, first_frame, tree_reader_attached);
         first_frame = false;
 
         if need_redraw {

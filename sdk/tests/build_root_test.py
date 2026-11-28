@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts'))
 BUILD_SDK = (ROOT / 'scripts/build-sdk.sh').read_text()
 BOOTSTRAP = BUILD_SDK.split("<<'PYBASE'\n", 1)[1].split('\nPYBASE', 1)[0]
 LOCAL_PATH_SCAN = BUILD_SDK.split('LOCAL_PATH_SCAN="$(cat <<\'PY\'\n', 1)[1].split('\nPY\n', 1)[0]
