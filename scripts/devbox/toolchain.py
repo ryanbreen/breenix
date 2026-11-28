@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rust_host_stage import (ROOT, hosted_runtime_entries, rustc_fixture_entries,
+from rust_host_stage import (ROOT, e6_toolchain, hosted_runtime_entries, rustc_fixture_entries,
                              sha256, tool_target_link_inputs, verify_hosted_elf)
 from userspace_generation import require_legacy
 
@@ -78,18 +78,18 @@ def stage(out, records, *, artifacts, sysroot, targets, fixture, cargo, bld, kd)
             or (k6['rustc_sha256'], k6['rustc_commit']) !=
             (k5['mac_rustc_sha256'], k5['fork_commit'])):
         raise ValueError('K6 and K7 compiler identities differ from K5')
-    entries = list(rustc_fixture_entries(artifacts, sysroot, targets, k5))
-    entries.extend(tool_target_link_inputs(fixture, k6))
-    devbox = read_json(records / f'devbox-{ARCH}.json')
+    # The tool target, its link inputs, bld and the runtime are the E6 capture
+    # (scripts/rust-host/e6_toolchain.py, toolchain/rust-host/e6/x86_64.json).
+    # The compiler, its driver and Cargo keep their K5 and K7 pins.
+    e6 = read_json(records / 'e6' / f'{ARCH}.json')
+    entries = list(rustc_fixture_entries(artifacts, sysroot, targets, k5, e6))
+    entries.extend(tool_target_link_inputs(fixture, e6))
     entries.extend([
         ('bin/cargo', cargo, '0755', k7['cargo_sha256']),
-        ('bin/bld', bld / 'bld', '0755', devbox['bld']),
+        ('bin/bld', bld / 'bld', '0755', e6['bld']),
     ])
 
-    runtime_pins = {
-        'ld-breenix.so': devbox['ld-breenix.so'],
-        'libc.so': read_json(records / f'hosted-libc-{ARCH}.json')['sha256'],
-    }
+    runtime_pins = dict(e6['runtime'])
     runtime_entries, runtime_digests = hosted_runtime_entries(kd, runtime_pins, {})
     require_legacy(*(source for _, source, _, _ in entries))
     require_legacy(*(source for _, source, _ in runtime_entries))
@@ -162,8 +162,9 @@ def main():
     staging.add_argument('--out', type=Path, required=True)
     programs = ROOT / 'userspace/programs/target'
     cache = Path.home() / 'Library/Caches/breenix-e25'
-    fixture = input_path('BREENIX_K6_FIXTURE', cache / 'k6/fixture')
-    staging.add_argument('--fixture', type=Path, default=fixture)
+    fixture = input_path('BREENIX_E6_TOOLCHAIN', e6_toolchain.default_capture(ARCH))
+    staging.add_argument('--fixture', type=Path, default=fixture,
+                         help='E6 tool target capture with lib/tools/{libc.a,linker.ld}')
     staging.add_argument('--sysroot', type=Path, default=input_path(
         'BREENIX_K5_SYSROOT', fixture / 'sysroot'))
     staging.add_argument('--artifacts', type=Path, default=programs / 'rustc' / ARCH,
