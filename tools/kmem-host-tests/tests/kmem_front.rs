@@ -3,6 +3,14 @@
 //! One simulated CPU drives the front. Other CPUs exist only as holders of a
 //! lock under a fixed schedule (`sim::SimLock`), so the interleavings are
 //! fixed, and the tests use neither threads nor time.
+//!
+//! E1-9 retired the fixed heap these tests first drove. Requests above a
+//! page now go to the span and vmap layers, which a `heap_index` heap behind
+//! a simulated lock stands in for here (`Arena` as `Large`), and the same
+//! properties are checked of that path: one scan relieves a full layer, an
+//! interrupt-context or `Atomic` request makes one `try_lock` and runs no
+//! shrinker, a `NoReclaim` request runs 0 shrinkers, a shrinker's own request is
+//! `Atomic`, and a held shrinker lock is skipped.
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell};
 use std::ptr::NonNull;
@@ -19,7 +27,7 @@ mod kmem_core;
 mod sim;
 
 use heap_index::Heap;
-use kmem_core::{AllocError, Cpu, Ctx, Front, Miss, Pool, Reclaim, ReclaimCtx, Registry, Shrinker, Small, Stats};
+use kmem_core::{AllocError, Cpu, Ctx, Front, Large, Miss, Pool, Reclaim, ReclaimCtx, Registry, Shrinker, Small, Stats};
 use sim::SimLock;
 
 const ARENA_BYTES: usize = 64 * 1024;
@@ -64,8 +72,40 @@ impl Pool for Arena {
     }
 }
 
-/// These tests drive the fixed-heap path, so their front has a small-object
-/// layer that serves no request (`slab_magazine.rs` drives that layer).
+/// The span and vmap layers as one `heap_index` heap: a request that may not
+/// wait takes the lock with one `try_lock`, and a held lock is `Refused`, as
+/// the kernel's layers report it; a heap with no extent is `NoFrames`.
+impl Large for Arena {
+    fn take(&self, layout: Layout, ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
+        let mut heap = if ctx.may_wait() { self.lock.lock() } else { self.lock.try_lock().ok_or(AllocError::Refused)? };
+        heap.allocate(layout).0.ok_or(AllocError::NO_FRAME)
+    }
+
+    fn contains(&self, ptr: NonNull<u8>) -> bool {
+        Pool::contains(self, ptr)
+    }
+
+    unsafe fn give(&self, ptr: NonNull<u8>, _layout: Layout) {
+        unsafe { self.lock.lock().deallocate(ptr) }
+    }
+
+    unsafe fn resize(&self, ptr: NonNull<u8>, layout: Layout, new_size: usize, ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
+        if unsafe { self.lock.lock().resize_in_place(ptr, new_size) } {
+            return Ok(ptr);
+        }
+        let new_layout = Layout::from_size_align(new_size, layout.align()).unwrap();
+        let new_ptr = Large::take(self, new_layout, ctx)?;
+        unsafe {
+            std::ptr::copy_nonoverlapping(ptr.as_ptr(), new_ptr.as_ptr(), layout.size().min(new_size));
+            self.lock.lock().deallocate(ptr);
+        }
+        Ok(new_ptr)
+    }
+}
+
+/// These tests drive the path above a page, so their front has a
+/// small-object layer that serves no request (`slab_magazine.rs` drives that
+/// layer).
 struct NoSmall;
 
 impl Small for NoSmall {
@@ -210,7 +250,7 @@ struct Request {
 /// The front under test.
 fn allocate(world: &'static World, request: Request) -> Result<NonNull<u8>, AllocError> {
     let front = Front {
-        main: &world.main,
+        large: &world.main,
         reserve: &world.reserve,
         small: &NoSmall,
         shrinkers: &world.shrinkers,
@@ -241,10 +281,12 @@ fn an_interrupt_request_never_waits_for_a_held_heap_lock() {
     assert_eq!(world.main.lock.waits(), 0, "an interrupt-context request waited on the heap lock");
     assert_eq!(world.main.lock.try_locks(), 1, "an interrupt-context request makes one try_lock");
     assert_eq!(world.scans.get(), 0, "an interrupt-context request ran a shrinker");
-    // With the heap lock busy it is served from the reserve.
+    // With the layer's lock busy it is served from the reserve. The kernel's
+    // layers count the busy lock as a refusal themselves (`STATS.refuse`).
     assert!(ptr.is_ok(), "the reserve did not serve an interrupt-context request");
     assert!(world.reserve.lock.lock().used() > 0, "the request did not come from the reserve");
-    assert_eq!(world.stats.refused[ATOMIC].load(Ordering::Relaxed), 1);
+    assert_eq!(world.stats.slow[ATOMIC].load(Ordering::Relaxed), 1, "the request did not run as Atomic");
+    assert_eq!(world.stats.reserve_hits.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -261,7 +303,7 @@ fn an_atomic_request_the_reserve_cannot_serve_fails_without_waiting() {
     let world = World::full();
     let big = Layout::from_size_align(RESERVE_BYTES, 8).unwrap();
     let result = allocate(world, Request { layout: big, ctx: Ctx::Atomic, in_interrupt: false });
-    assert_eq!(result, Err(AllocError::HeapExhausted));
+    assert_eq!(result, Err(AllocError::NO_FRAME));
     assert_eq!(world.scans.get(), 0);
 }
 
@@ -269,7 +311,7 @@ fn an_atomic_request_the_reserve_cannot_serve_fails_without_waiting() {
 fn a_noreclaim_request_runs_no_shrinker() {
     let world = World::full();
     let result = allocate(world, Request { layout: page(), ctx: Ctx::NoReclaim, in_interrupt: false });
-    assert_eq!(result, Err(AllocError::HeapExhausted));
+    assert_eq!(result, Err(AllocError::NO_FRAME));
     assert_eq!(world.scans.get(), 0, "a NoReclaim request ran a shrinker");
     assert_eq!(world.reserve.lock.try_locks(), 0, "a NoReclaim request used the reserve");
 }
@@ -294,7 +336,7 @@ fn a_shrinker_whose_lock_is_held_is_skipped_without_waiting() {
     // The caller itself holds the cache's lock while it allocates.
     world.cache_lock.hold_elsewhere(None);
     let result = allocate(world, Request { layout: page(), ctx: Ctx::Normal, in_interrupt: false });
-    assert_eq!(result, Err(AllocError::HeapExhausted));
+    assert_eq!(result, Err(AllocError::NO_FRAME));
     assert_eq!(world.scans.get(), 1);
     assert_eq!((world.cache_lock.try_locks(), world.cache_lock.waits()), (1, 0));
 }
@@ -349,7 +391,7 @@ fn a_block_with_free_space_after_it_is_resized_in_place() {
     let main = Arena::new(ARENA_BYTES);
     let reserve = Arena::new(RESERVE_BYTES);
     let (shrinkers, reclaim, stats) = (Registry::new(), Reclaim::new(), Stats::new());
-    let front = Front { main: &main, reserve: &reserve, small: &NoSmall, shrinkers: &shrinkers, reclaim: &reclaim, stats: &stats };
+    let front = Front { large: &main, reserve: &reserve, small: &NoSmall, shrinkers: &shrinkers, reclaim: &reclaim, stats: &stats };
     let cpu = SimCpu { interrupt: false };
     let layout = Layout::from_size_align(8192, 8).unwrap();
     let ptr = front.allocate(layout, Ctx::Normal, &cpu).unwrap();

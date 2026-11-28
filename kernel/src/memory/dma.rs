@@ -82,6 +82,19 @@ pub fn bus_address(virt: *const u8, len: usize) -> Result<u64, DmaError> {
     core_impl::bus_address(&KernelSpace, virt as u64, len as u64)
 }
 
+/// The device address of driver memory at `virt`: a static of the kernel
+/// image or memory from `dma::alloc`, whose pages the direct map and the
+/// image hold in one run, so the page at `virt` names the rest. This
+/// replaces the drivers' private `virt_to_phys` helpers (5.6). Heap memory
+/// is neither since E1-9: a span or vmap address, or one outside RAM and the
+/// image, panics here with `bus_address`'s reason, at the call that would
+/// have given the device another buffer's memory.
+#[track_caller]
+pub fn bus_of(virt: u64) -> u64 {
+    bus_address(virt as *const u8, 1)
+        .unwrap_or_else(|error| panic!("dma: {virt:#x} is not DMA memory: {error:?}"))
+}
+
 /// The value a legacy VirtIO queue register takes for a queue at bus
 /// address `bus` (`dma_core::page_number_32`). A driver fails its
 /// initialization on an error rather than program another page.
@@ -90,8 +103,7 @@ pub fn queue_page_number(bus: u64) -> Result<u32, &'static str> {
 }
 
 /// The device addresses a buffer may use (5.6): below 4 GiB for a device
-/// that addresses 32 bits, or anywhere. `Low` is the heap's request
-/// (`zone::HEAP_FRAMES`), which a device with a 32-bit limit must not use.
+/// that addresses 32 bits, or anywhere.
 pub use super::zone::Want as Limit;
 
 /// Physically contiguous, zeroed memory for a device (5.6), from

@@ -634,8 +634,11 @@ mod tests {
 
     #[test]
     fn test_kernel_heap_rejected() {
+        // A block above a page, which the span window holds (E1-9).
+        let block = alloc::vec![0u64; 1024];
+        assert!(validate_user_ptr_read(block.as_ptr()).is_err());
         assert!(
-            validate_user_ptr_read(crate::memory::heap::heap_start() as *const u64).is_err()
+            validate_user_ptr_read(crate::memory::heap::HEAP_REGION_START as *const u64).is_err()
         );
     }
 

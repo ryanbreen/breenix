@@ -1,7 +1,7 @@
 use super::{build, intersect, Emit, RangeError, RangeSet, RangeStorage};
 use arm64_boot_contract::{
     hw_config::{accepts_version, HardwareConfigV7, UefiMapHandoff},
-    phys_memory::{direct_map_ram_window, fdt, kernel_heap_size, KernelPools, PhysRange, KERNEL_POOL_ALIGN, PAGE_SIZE},
+    phys_memory::{direct_map_ram_window, fdt, KernelPools, PhysRange, KERNEL_POOL_ALIGN, PAGE_SIZE},
     uefi_map::{self, Descriptor, MetaError, BOOT_MAP_MEMORY_TYPE, CONVENTIONAL},
 };
 use core::ptr::NonNull;
@@ -356,18 +356,14 @@ fn sweep(
     Ok(())
 }
 
+/// Carve the kernel-stack pool, `stack_bytes` below `below`, out of
+/// `ranges`. The heap takes no reservation (E1-9): its layers take frames
+/// from the pool as they grow.
 pub fn place_kernel_pools(
     ranges: &mut RangeSet,
     stack_bytes: u64,
     below: u64,
 ) -> Result<KernelPools, RangeError> {
-    let heap = ranges.carve(
-        kernel_heap_size(ranges.iter().map(|range| {
-            range.end.min(below).saturating_sub(range.start)
-        }).sum()),
-        KERNEL_POOL_ALIGN,
-        below,
-    )?;
     let stacks = ranges.carve(stack_bytes, KERNEL_POOL_ALIGN, below)?;
-    Ok(KernelPools { heap, stacks })
+    Ok(KernelPools { stacks })
 }

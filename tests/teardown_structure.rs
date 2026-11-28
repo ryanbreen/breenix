@@ -6919,7 +6919,7 @@ fn validate_frame_ledger_boot_order(sources: &[(String, String)]) -> Result<(), 
         .find("frame_allocator::init(memory_regions);")
         .ok_or(())?;
     if x86_metadata > memory_init.find("process_memory::init_kernel_page_table();").ok_or(())?
-        || x86_metadata > memory_init.rfind("heap::init(&mapper)").ok_or(())?
+        || x86_metadata > memory_init.rfind("heap::init()").ok_or(())?
         || memory_init[..x86_metadata].contains("ProcessPageTable::new(")
     {
         return Err(());

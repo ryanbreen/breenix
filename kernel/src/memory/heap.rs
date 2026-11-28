@@ -1,198 +1,79 @@
-#[cfg(not(target_arch = "x86_64"))]
-use crate::memory::arch_stub::{OffsetPageTable, VirtAddr};
+//! The kernel's `GlobalAlloc` (E1 plan, 6.1 and 6.6; PR E1-9). E1-9 retired
+//! the fixed heap: requests up to a page go to the slab caches and their
+//! per-CPU magazines (`kmem.rs`), larger ones to the span arenas and vmap
+//! allocations (`large.rs`), each backed by frames from the buddy, so the
+//! heap grows and shrinks with RAM. A free is routed by the pointer's
+//! address. An `Atomic` request that misses may use the emergency reserve,
+//! a `heap_index` pool with its own lock.
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use spin::Mutex;
 
-use super::kmem;
-
 use super::heap_index::Heap;
+use super::kmem;
 
 #[path = "heap_case.rs"]
 mod case;
 pub(crate) use case::{sys_heap_case, PR_HEAP_CASE};
+pub(super) use case::{CaseCounts, CaseTotals, LockWait};
 
-struct Inner {
-    heap: Heap,
-    counts: case::Counts,
-}
-
-impl Inner {
-    #[inline(always)]
-    fn run<R>(
-        &mut self,
-        mut wait: case::LockWait,
-        operation: impl FnOnce(&mut Heap) -> (R, u32),
-    ) -> R {
-        wait.acquired();
-        let (result, walk) = operation(&mut self.heap);
-        self.counts.record(&self.heap, wait, walk);
-        result
-    }
-}
+/// The lowest address heap memory has on ARM64, where slab pages are in the
+/// high-half direct map and the span and vmap windows above it (TTBR1), and
+/// the lowest kernel-half address on x86-64, below the windows' PML4 slots
+/// (257 and up). No user address reaches either.
 #[cfg(target_arch = "x86_64")]
-use x86_64::structures::paging::{Mapper, OffsetPageTable, Page, PageTableFlags, Size4KiB};
-#[cfg(target_arch = "x86_64")]
-use x86_64::VirtAddr;
-
-#[cfg(target_arch = "x86_64")]
-pub const HEAP_START: u64 = 0x_4444_4444_0000;
-
-/// x86 retains its existing heap reservation.
-#[cfg(target_arch = "x86_64")]
-pub const HEAP_SIZE: u64 = 64 * 1024 * 1024;
-
-/// The lowest address the kernel heap can start at: on ARM64 it is somewhere
-/// in the high-half direct map, which no user address reaches.
-#[cfg(target_arch = "x86_64")]
-pub const HEAP_REGION_START: u64 = HEAP_START;
+pub const HEAP_REGION_START: u64 = super::layout::KERNEL_HIGHER_HALF_BASE;
 #[cfg(target_arch = "aarch64")]
 pub const HEAP_REGION_START: u64 = crate::arch_impl::aarch64::constants::HHDM_BASE;
 
-// ARM64: the heap lives in the high-half direct map (TTBR1), because TTBR0 is
-// switched to process page tables. Where, and how large, comes from the
-// memory map: the frame pool carves it out of the RAM the firmware describes
-// (`platform_config::kernel_pools`, sized by `phys_memory::kernel_heap_size`),
-// so its pages are not in the pool the frame allocator hands out.
-#[cfg(target_arch = "aarch64")]
-static HEAP_BASE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-#[cfg(target_arch = "aarch64")]
-static HEAP_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-
-/// The kernel heap's first address (0 on ARM64 before `init`).
-pub fn heap_start() -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    return HEAP_START;
-    #[cfg(target_arch = "aarch64")]
-    return HEAP_BASE.load(Ordering::Relaxed);
-}
-
-/// The kernel heap's size in bytes (0 on ARM64 before `init`).
-pub fn heap_size() -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    return HEAP_SIZE;
-    #[cfg(target_arch = "aarch64")]
-    return HEAP_BYTES.load(Ordering::Relaxed);
-}
-
-/// IRQ-safe wrapper around the kernel's size-indexed allocator.
-///
-/// On both architectures, every hold of the inner heap mutex masks local
-/// interrupts and restores the exact prior interrupt state after the heap
-/// operation.  AArch64 masks IRQ and FIQ in DAIF; x86_64 masks the local IF flag
-/// via `arch_without_interrupts`, which delegates to
-/// `x86_64::instructions::interrupts::without_interrupts`, around the identical
-/// inner allocator call.  The scheduler may grow or drop a queue while holding
-/// its mutex, so scheduler -> heap is an existing lock-order edge.  Masking
-/// interrupts here prevents a task that already owns the heap mutex from being
-/// interrupted and adding the reverse heap -> scheduler edge on exception return.
-///
-/// Keep the masked region limited to one inner heap operation.  In particular,
-/// never acquire another lock, allocate, or format output while the inner heap
-/// mutex is held.
-///
-/// On aarch64 a caller that runs with interrupts enabled waits for a busy heap
-/// with them enabled, and masks them only to take the mutex and for its own
-/// operation, so this CPU does not wait out another CPU's heap operation with
-/// its interrupts masked (`gpu_irq_masked_max_us`, #2003).  A caller that
-/// already masked interrupts may hold an interrupt-safe lock, so it keeps
-/// waiting masked.
-struct IrqSafeLockedHeap {
-    inner: Mutex<Inner>,
+/// The emergency reserve: a `heap_index` pool over frames taken at `init`,
+/// behind a mutex of its own, which the refill paths do not take. Each hold
+/// masks local interrupts and restores the exact prior state after the one
+/// operation; do not acquire another lock, allocate, or format output while
+/// holding it.
+struct ReservePool {
+    heap: Mutex<Heap>,
     /// The pool's address range, set once at `init`.
     start: AtomicUsize,
     end: AtomicUsize,
 }
 
-impl IrqSafeLockedHeap {
+impl ReservePool {
     const fn empty() -> Self {
-        Self {
-            inner: Mutex::new(Inner {
-                heap: Heap::empty(),
-                counts: case::Counts::new(),
-            }),
-            start: AtomicUsize::new(0),
-            end: AtomicUsize::new(0),
-        }
+        Self { heap: Mutex::new(Heap::empty()), start: AtomicUsize::new(0), end: AtomicUsize::new(0) }
     }
 
-    /// One heap operation if the mutex is free now, with interrupts masked
-    /// for the hold, as `with_inner` holds it.
-    #[inline(always)]
-    fn try_inner<R>(&self, operation: impl FnOnce(&mut Heap) -> (R, u32)) -> Option<R> {
+    fn with<R>(&self, wait: bool, operation: impl FnOnce(&mut Heap) -> R) -> Option<R> {
         crate::arch_without_interrupts(|| {
-            self.inner
-                .try_lock()
-                .map(|mut inner| inner.run(case::LockWait::new(), operation))
+            if wait {
+                Some(operation(&mut self.heap.lock()))
+            } else {
+                self.heap.try_lock().map(|mut heap| operation(&mut heap))
+            }
         })
     }
 
-    #[inline(always)]
-    fn with_inner<R>(&self, operation: impl FnOnce(&mut Heap) -> (R, u32)) -> R {
-        let mut wait = case::LockWait::new();
-        #[cfg(target_arch = "aarch64")]
-        if crate::arch_interrupts_enabled() {
-            let mut operation = Some(operation);
-            loop {
-                let mut acquired = Some(wait);
-                let done = crate::arch_without_interrupts(|| {
-                    self.inner.try_lock().map(|mut inner| {
-                        inner.run(acquired.take().unwrap(), operation.take().unwrap())
-                    })
-                });
-                if let Some(result) = done {
-                    return result;
-                }
-                wait = acquired.unwrap();
-                wait.contended();
-                while self.inner.is_locked() {
-                    core::hint::spin_loop();
-                }
-            }
-        }
-        crate::arch_without_interrupts(|| {
-            if wait.active() {
-                if let Some(mut inner) = self.inner.try_lock() {
-                    return inner.run(wait, operation);
-                }
-                wait.contended();
-            }
-            self.inner.lock().run(wait, operation)
-        })
+    /// # Safety
+    ///
+    /// `[bottom, bottom + bytes)` is mapped, writable and this pool's alone.
+    unsafe fn init(&self, bottom: *mut u8, bytes: usize) {
+        self.with(true, |heap| unsafe { heap.init(bottom, bytes) });
+        self.start.store(bottom as usize, Ordering::Relaxed);
+        self.end.store(bottom as usize + bytes, Ordering::Relaxed);
     }
 
-    unsafe fn init(&self, heap_bottom: *mut u8, heap_size: usize) {
-        self.with_inner(|heap| unsafe {
-            heap.init(heap_bottom, heap_size);
-            ((), 0)
-        });
-        self.start.store(heap_bottom as usize, Ordering::Relaxed);
-        self.end.store(heap_bottom as usize + heap_size, Ordering::Relaxed);
+    /// The pool's free bytes and largest free extent, if its lock is free now.
+    fn shape(&self) -> Option<(usize, u32)> {
+        self.with(false, |heap| (heap.free(), heap.free_shape().1))
     }
 }
 
-/// The most bytes in use at once since boot in the main heap (the reserve is
-/// not counted), as the allocator counts them, including block headers and
-/// alignment padding.
-static HIGH_WATER: AtomicUsize = AtomicUsize::new(0);
-
-impl kmem::Pool for IrqSafeLockedHeap {
+impl kmem::Pool for ReservePool {
     fn take(&self, layout: Layout, wait: bool) -> Result<NonNull<u8>, kmem::Miss> {
-        let operation = |heap: &mut Heap| {
-            let (ptr, walk) = heap.allocate(layout);
-            let used = heap.used();
-            if ptr.is_some() && used > HIGH_WATER.load(Ordering::Relaxed) {
-                HIGH_WATER.store(used, Ordering::Relaxed);
-            }
-            (ptr, walk)
-        };
-        let ptr = if wait {
-            self.with_inner(operation)
-        } else {
-            self.try_inner(operation).ok_or(kmem::Miss::Busy)?
-        };
-        ptr.ok_or(kmem::Miss::Exhausted)
+        self.with(wait, |heap| heap.allocate(layout).0)
+            .ok_or(kmem::Miss::Busy)?
+            .ok_or(kmem::Miss::Exhausted)
     }
 
     fn contains(&self, ptr: NonNull<u8>) -> bool {
@@ -201,39 +82,51 @@ impl kmem::Pool for IrqSafeLockedHeap {
     }
 
     unsafe fn give(&self, ptr: NonNull<u8>) {
-        self.with_inner(|heap| unsafe {
-            heap.deallocate(ptr);
-            ((), 0)
-        });
+        self.with(true, |heap| unsafe { heap.deallocate(ptr) });
     }
 
     unsafe fn resize(&self, ptr: NonNull<u8>, new_size: usize) -> bool {
-        self.with_inner(|heap| unsafe {
-            let resized = heap.resize_in_place(ptr, new_size);
-            let used = heap.used();
-            if resized && used > HIGH_WATER.load(Ordering::Relaxed) {
-                HIGH_WATER.store(used, Ordering::Relaxed);
-            }
-            (resized, 0)
-        })
+        self.with(true, |heap| unsafe { heap.resize_in_place(ptr, new_size) }).unwrap_or(false)
     }
 }
 
-/// The kernel's allocator: requests up to a page go to the slab caches and
-/// their per-CPU magazines (E1-6), larger ones to the fixed kernel heap
-/// until E1-9. At the heap's top is the emergency reserve that only `Atomic`
-/// requests use (5.3). The heap and the reserve each have their own mutex,
-/// so an interrupt handler that finds the heap's mutex held still has the
-/// reserve.
+/// The span arenas and vmap allocations as the front reaches them.
+struct KernelLarge;
+
+impl kmem::Large for KernelLarge {
+    fn take(&self, layout: Layout, ctx: kmem::Ctx) -> Result<NonNull<u8>, kmem::AllocError> {
+        super::large::allocate(layout, ctx)
+    }
+
+    fn contains(&self, ptr: NonNull<u8>) -> bool {
+        super::large::contains(ptr)
+    }
+
+    unsafe fn give(&self, ptr: NonNull<u8>, layout: Layout) {
+        unsafe { super::large::deallocate(ptr, layout) }
+    }
+
+    unsafe fn resize(
+        &self,
+        ptr: NonNull<u8>,
+        layout: Layout,
+        new_size: usize,
+        ctx: kmem::Ctx,
+    ) -> Result<NonNull<u8>, kmem::AllocError> {
+        unsafe { super::large::reallocate(ptr, layout, new_size, ctx) }
+    }
+}
+
+/// The kernel's allocator: the routed front over the slab layer, the span
+/// and vmap layers and the emergency reserve.
 struct KernelHeap {
-    main: IrqSafeLockedHeap,
-    reserve: IrqSafeLockedHeap,
+    reserve: ReservePool,
 }
 
 impl KernelHeap {
-    fn front(&self) -> kmem::Front<'_, IrqSafeLockedHeap, IrqSafeLockedHeap, kmem::KernelSmall> {
+    fn front(&self) -> kmem::Front<'_, KernelLarge, ReservePool, kmem::KernelSmall> {
         kmem::Front {
-            main: &self.main,
+            large: &KernelLarge,
             reserve: &self.reserve,
             small: &kmem::KernelSmall,
             shrinkers: &kmem::SHRINKERS,
@@ -288,115 +181,41 @@ unsafe impl GlobalAlloc for KernelHeap {
     }
 }
 
-/// Global allocator over the boot-reserved kernel heap.
 #[global_allocator]
-static ALLOCATOR: KernelHeap = KernelHeap {
-    main: IrqSafeLockedHeap::empty(),
-    reserve: IrqSafeLockedHeap::empty(),
-};
+static ALLOCATOR: KernelHeap = KernelHeap { reserve: ReservePool::empty() };
 
-/// Initialize the heap allocator
-pub fn init(mapper: &OffsetPageTable<'static>) -> Result<(), &'static str> {
-    #[cfg(target_arch = "x86_64")]
-    let (heap_base, heap_size) = (HEAP_START, HEAP_SIZE);
-    #[cfg(target_arch = "aarch64")]
-    let (heap_base, heap_size) = {
-        let pools = crate::platform_config::kernel_pools().ok_or("no heap placed in RAM")?;
-        let base = crate::arch_impl::aarch64::constants::HHDM_BASE + pools.heap.start;
-        HEAP_BASE.store(base, Ordering::Relaxed);
-        HEAP_BYTES.store(pools.heap.len(), Ordering::Relaxed);
-        (base, pools.heap.len())
-    };
-    let heap_start = VirtAddr::new(heap_base);
-    let heap_end = heap_start + heap_size;
-
-    // On x86_64, we need to map heap pages. On ARM64, boot.S sets up a direct map
-    // so HEAP_START is already backed by physical memory.
-    #[cfg(target_arch = "x86_64")]
-    {
-        let heap_start_page = Page::<Size4KiB>::containing_address(heap_start);
-        let heap_end_page = Page::<Size4KiB>::containing_address(heap_end - 1u64);
-
-        log::info!(
-            "Mapping heap pages from {:?} to {:?}",
-            heap_start_page,
-            heap_end_page
-        );
-
-        for page in Page::range_inclusive(heap_start_page, heap_end_page) {
-            let frame = crate::memory::frame_allocator::allocate_heap_frame().ok_or("out of memory")?;
-
-            let frame_phys = frame.start_address().as_u64();
-            if frame_phys > 0xFFFF_FFFF {
-                log::error!(
-                    "HEAP: Allocated frame {:#x} > 4GB - DMA will fail!",
-                    frame_phys
-                );
-            }
-
-            let flags = PageTableFlags::PRESENT | PageTableFlags::WRITABLE;
-
-            unsafe {
-                let locked_mapper = mapper as *const _ as *mut OffsetPageTable<'static>;
-                let mut frame_allocator = crate::memory::frame_allocator::GlobalFrameAllocator;
-
-                (*locked_mapper)
-                    .map_to(page, frame, flags, &mut frame_allocator)
-                    .map_err(|_| "failed to map heap page")?
-                    .flush();
-            }
-        }
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    {
-        // ARM64: the direct map covers the heap's RAM; no page mapping needed.
-        let _ = (mapper, heap_end);
-        log::info!("ARM64 heap using direct-mapped region at {:#x}", heap_base);
-    }
-
-    // The reserve is the top of the region, so the main heap starts where it
-    // did and the region as a whole is unchanged.
-    let reserve_bytes = (kmem::reserve_frames(heap_size as usize / 4096) * 4096) as u64;
-    let main_bytes = heap_size - reserve_bytes;
-    unsafe {
-        ALLOCATOR.main.init(heap_base as *mut u8, main_bytes as usize);
-        ALLOCATOR
-            .reserve
-            .init((heap_base + main_bytes) as *mut u8, reserve_bytes as usize);
-    }
-
+/// Set up the heap: the emergency reserve, from one run of frames sized
+/// from the RAM the zones manage (`kmem::reserve_frames`), and the slab
+/// layer's shrinker. Requests up to a page work from the frame allocator's
+/// start; larger ones need the kernel VA windows, which the caller opens
+/// next with `kva::init` and `large::init`, before any request above a page.
+pub fn init() -> Result<(), &'static str> {
+    let managed = super::frame_allocator::memory_stats().managed_frames;
+    let frames = kmem::reserve_frames(managed);
+    let base = super::frame_allocator::allocate_heap_run(frames).ok_or("no frames for the emergency reserve")?;
+    let offset = super::direct_map_offset().ok_or("no direct map for the emergency reserve")?;
+    let bottom = (offset + base * 4096) as *mut u8;
+    // SAFETY: the run's frames were just claimed for the reserve and are
+    // reached through the direct map, which covers usable RAM (4.4).
+    unsafe { ALLOCATOR.reserve.init(bottom, frames * 4096) };
+    kmem::note_heap_frames(frames as isize);
     kmem::init_slab_layer();
-
     log::info!(
-        "Heap initialized at {:#x} with size {} KiB ({} KiB emergency reserve)",
-        heap_base,
-        heap_size / 1024,
-        reserve_bytes / 1024
+        "Heap initialized from frames: slab caches, span arenas and vmap, with a {} KiB emergency reserve",
+        frames * 4
     );
-
     Ok(())
 }
 
-/// Bytes free in the kernel heap, its emergency reserve included. Physical
-/// frames are not heap and are counted by the frame allocator instead.
-pub fn free_bytes() -> usize {
-    ALLOCATOR.main.with_inner(|heap| (heap.free(), 0))
-        + ALLOCATOR.reserve.with_inner(|heap| (heap.free(), 0))
+/// The emergency reserve's free bytes, for `kmem::heap_stats`, waiting for
+/// its lock with interrupts masked.
+pub(super) fn reserve_free_bytes() -> usize {
+    ALLOCATOR.reserve.with(true, |heap| heap.free()).unwrap_or(0)
 }
 
-/// The most bytes the kernel heap has had in use at once since boot.
-pub fn high_water_bytes() -> usize {
-    HIGH_WATER.load(Ordering::Relaxed)
-}
-
-/// The pool's free bytes, free extents and largest extent, if its mutex is
-/// free now.
-fn pool_shape(pool: &IrqSafeLockedHeap) -> Option<(usize, u32, u32)> {
-    let guard = pool.inner.try_lock()?;
-    let free = guard.heap.free();
-    let (extents, largest) = guard.heap.free_shape();
-    Some((free, extents, largest))
+/// The emergency reserve's size in bytes.
+pub(super) fn reserve_bytes() -> usize {
+    ALLOCATOR.reserve.end.load(Ordering::Relaxed) - ALLOCATOR.reserve.start.load(Ordering::Relaxed)
 }
 
 /// Print the failing allocation, the slow path's state and, on x86-64, its
@@ -425,13 +244,13 @@ fn report_oom(layout: Layout) {
             },
         );
     }
-    writer.kv_dec("high_water", high_water_bytes() as u64);
-    if let Some((free, extents, largest)) = pool_shape(&ALLOCATOR.main) {
-        writer.kv_dec("free", free as u64);
-        writer.kv_dec("extents", u64::from(extents));
-        writer.kv_dec("largest", u64::from(largest));
-    }
-    if let Some((free, _, largest)) = pool_shape(&ALLOCATOR.reserve) {
+    let (frames, peak) = kmem::heap_frames();
+    writer.kv_dec("heap_frames", frames as u64);
+    writer.kv_dec("heap_peak_frames", peak as u64);
+    let (spans, vmap_blocks) = super::large::block_counts();
+    writer.kv_dec("spans", spans);
+    writer.kv_dec("vmap_blocks", vmap_blocks);
+    if let Some((free, largest)) = ALLOCATOR.reserve.shape() {
         writer.kv_dec("reserve_free", free as u64);
         writer.kv_dec("reserve_largest", u64::from(largest));
     }

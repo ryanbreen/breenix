@@ -39,10 +39,13 @@ mod tlb_request;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/memory/vmap.rs"]
 mod vmap;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/slab_cache.rs"]
+mod slab_cache;
 #[path = "kmem_front/sim.rs"]
 mod sim;
 
-use kmem_core::{AllocError, Cpu, Drain, Front, Layer, Miss, Pool, Reclaim, ReclaimCtx, Registry, Shrinker, Small, Stats};
+use kmem_core::{AllocError, Cpu, Ctx, Drain, Front, Large, Layer, Miss, Pool, Reclaim, ReclaimCtx, Registry, Shrinker, Small, Stats};
 use kva_extent::Allocation;
 use kva_map::{Format, TableMemory, TablePages, Walk, X86};
 use kva_window::{Placement, Window, WindowId};
@@ -415,6 +418,22 @@ impl Pool for NoPool {
     }
 }
 
+/// Span and vmap layers with no memory.
+struct NoLarge;
+
+impl Large for NoLarge {
+    fn take(&self, _: Layout, _: Ctx) -> Result<NonNull<u8>, AllocError> {
+        Err(AllocError::NO_FRAME)
+    }
+    fn contains(&self, _: NonNull<u8>) -> bool {
+        false
+    }
+    unsafe fn give(&self, _: NonNull<u8>, _: Layout) {}
+    unsafe fn resize(&self, _: NonNull<u8>, _: Layout, _: usize, _: Ctx) -> Result<NonNull<u8>, AllocError> {
+        Err(AllocError::NO_FRAME)
+    }
+}
+
 /// A slab layer with no magazines to drain.
 struct NoSmall;
 
@@ -483,7 +502,7 @@ fn the_slow_path_unmaps_each_cpus_kept_span_and_frees_its_frames_after_the_flush
         let (shrinkers, reclaim, stats) = (Registry::new(), Reclaim::new(), Stats::new());
         shrinkers.register_drain(&SPAN_DRAIN);
         shrinkers.register(&PENDING);
-        let front = Front { main: &NoPool, reserve: &NoPool, small: &NoSmall, shrinkers: &shrinkers, reclaim: &reclaim, stats: &stats };
+        let front = Front { large: &NoLarge, reserve: &NoPool, small: &NoSmall, shrinkers: &shrinkers, reclaim: &reclaim, stats: &stats };
         let freed = front.reclaim_frames(1, &SimCpu);
         if held {
             assert_eq!((freed, p.arenas[1].waits()), (0, 0), "a held arena lock was waited for or its span taken");
@@ -833,9 +852,15 @@ struct HostLayers {
 
 impl HostLayers {
     fn new(fail_at: Option<usize>) -> Self {
+        Self::with_vmap_frames(fail_at, 4096)
+    }
+
+    /// The fixture's frames are not reused after a flush offers them back,
+    /// so a run of many vmap blocks asks for more of them.
+    fn with_vmap_frames(fail_at: Option<usize>, vmap_frames: usize) -> Self {
         HostLayers {
             spans: World::new(WindowId::Span, 320, 1024),
-            vmaps: World::new(WindowId::Vmap, 321, 4096),
+            vmaps: World::new(WindowId::Vmap, 321, vmap_frames),
             arena: SpanArena::new(0),
             span_bases: HashSet::new(),
             blocks: HashMap::new(),
@@ -1022,4 +1047,172 @@ fn the_self_check_holds_one_span_and_frees_its_blocks_on_each_failure() {
         peak <= 512 + 16 && leaks.is_empty(),
         "the check held {peak} data frames at once (bound 528); failed requests left blocks live, as (request, blocks): {leaks:?}"
     );
+}
+
+/// The slab layer as the routed front reaches it (6.1 row 1): whether it
+/// serves a layout is the kernel's own `slab_cache::class_of`, and its
+/// objects are host blocks, counted.
+#[derive(Default)]
+struct HostSmall {
+    taken: Cell<usize>,
+    given: Cell<usize>,
+}
+
+impl Small for HostSmall {
+    fn serves(&self, layout: Layout) -> bool {
+        slab_cache::class_of(layout.size(), layout.align()).is_some()
+    }
+    fn take(&self, layout: Layout, _: bool) -> Result<NonNull<u8>, Miss> {
+        self.taken.set(self.taken.get() + 1);
+        NonNull::new(unsafe { std::alloc::alloc(layout) }).ok_or(Miss::Exhausted)
+    }
+    unsafe fn give(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.given.set(self.given.get() + 1);
+        unsafe { std::alloc::dealloc(ptr.as_ptr(), layout) }
+    }
+    fn same_object(&self, old: Layout, new: Layout) -> bool {
+        let class = slab_cache::class_of(old.size(), old.align());
+        class.is_some() && class == slab_cache::class_of(new.size(), new.align())
+    }
+    fn drain_own(&self, _: bool) {}
+    fn drain(&self, _: usize) -> bool {
+        true
+    }
+    fn cpus(&self) -> usize {
+        1
+    }
+    fn release_freed(&self, _: usize) -> usize {
+        0
+    }
+}
+
+/// The span and vmap layers as the routed front reaches them (6.1 rows 2
+/// and 3): `HostLayers`, the kernel's span arena and vmap code over the
+/// simulated windows, counted.
+struct HostLarge {
+    layers: RefCell<HostLayers>,
+    taken: Cell<usize>,
+}
+
+impl Large for HostLarge {
+    fn take(&self, layout: Layout, _: Ctx) -> Result<NonNull<u8>, AllocError> {
+        use large_check::Layers;
+        self.taken.set(self.taken.get() + 1);
+        self.layers.borrow_mut().allocate(layout).ok_or(AllocError::NO_FRAME)
+    }
+    fn contains(&self, ptr: NonNull<u8>) -> bool {
+        use large_check::Layers;
+        self.layers.borrow().place(ptr) != large_check::Place::Elsewhere
+    }
+    unsafe fn give(&self, ptr: NonNull<u8>, layout: Layout) {
+        use large_check::Layers;
+        unsafe { self.layers.borrow_mut().deallocate(ptr, layout) }
+    }
+    unsafe fn resize(&self, ptr: NonNull<u8>, layout: Layout, new_size: usize, _: Ctx) -> Result<NonNull<u8>, AllocError> {
+        use large_check::Layers;
+        unsafe { self.layers.borrow_mut().reallocate(ptr, layout, new_size) }.ok_or(AllocError::NO_FRAME)
+    }
+}
+
+/// The routed front (6.1, 6.6) over the host layers, with no reserve.
+struct Routed {
+    small: HostSmall,
+    large: HostLarge,
+    shrinkers: Registry,
+    reclaim: Reclaim,
+    stats: Stats,
+}
+
+impl Routed {
+    fn new() -> Routed {
+        Routed {
+            small: HostSmall::default(),
+            large: HostLarge { layers: RefCell::new(HostLayers::with_vmap_frames(None, 8192)), taken: Cell::new(0) },
+            shrinkers: Registry::new(),
+            reclaim: Reclaim::new(),
+            stats: Stats::new(),
+        }
+    }
+
+    fn front(&self) -> Front<'_, HostLarge, NoPool, HostSmall> {
+        Front { large: &self.large, reserve: &NoPool, small: &self.small, shrinkers: &self.shrinkers, reclaim: &self.reclaim, stats: &self.stats }
+    }
+
+    /// The layer the block at `ptr` lies in.
+    fn place(&self, ptr: NonNull<u8>) -> Option<Layer> {
+        use large_check::Layers;
+        match self.large.layers.borrow().place(ptr) {
+            large_check::Place::Span => Some(Layer::Span),
+            large_check::Place::Vmap => Some(Layer::Vmap),
+            large_check::Place::Elsewhere => None,
+        }
+    }
+}
+
+/// Routing through the front (plan E1-9, "Tests"; 6.1): for each size in
+/// {1, 16, 4096, 4097, 512 KiB, 512 KiB + 1, 4 MiB} and each alignment in
+/// {1, 16, 4096, 8192, 2 MiB, 1 GiB}, `GlobalAlloc`'s front gives the
+/// request to exactly one layer, the one 6.1's table names, and the block it
+/// returns meets the alignment. Its free goes back to that layer. The old
+/// front sends each request above a page to the fixed heap and has no span
+/// or vmap layer to give it to, so it does not build against this test.
+#[test]
+fn the_routed_front_gives_each_layout_to_one_layer_and_meets_its_alignment() {
+    let sizes = [1, 16, 4096, 4097, 512 << 10, (512 << 10) + 1, 4 << 20];
+    let aligns = [1, 16, 4096, 8192, 2 << 20, 1 << 30];
+    let routed = Routed::new();
+    let front = routed.front();
+    for &size in &sizes {
+        for &align in &aligns {
+            let layout = Layout::from_size_align(size, align).unwrap();
+            let before = (routed.small.taken.get(), routed.large.taken.get());
+            let ptr = front.allocate(layout, Ctx::Normal, &SimCpu).unwrap_or_else(|e| panic!("({size}, {align}): {e:?}"));
+            let reached = (routed.small.taken.get() - before.0, routed.large.taken.get() - before.1);
+            let layer = kmem_core::route(layout, 1 << 30).unwrap();
+            match layer {
+                Layer::Slab => assert_eq!(reached, (1, 0), "({size}, {align}) did not reach the slab layer alone"),
+                _ => {
+                    assert_eq!(reached, (0, 1), "({size}, {align}) did not reach the larger layers alone");
+                    assert_eq!(routed.place(ptr), Some(layer), "({size}, {align}) is not in the {layer:?} window");
+                }
+            }
+            assert_eq!(ptr.as_ptr() as usize % align, 0, "({size}, {align}) is misaligned");
+            let given = routed.small.given.get();
+            unsafe { front.deallocate(ptr, layout) };
+            assert_eq!(routed.small.given.get() - given, usize::from(layer == Layer::Slab), "({size}, {align}) was freed to another layer");
+        }
+    }
+    let layers = routed.large.layers.borrow();
+    assert!(layers.live.is_empty() && layers.blocks.is_empty(), "a larger block outlived its free");
+}
+
+/// Cross-layer `realloc` (plan E1-9, "Tests"; 6.1, 6.6): a 1 MiB vmap block
+/// shrunk in place to 300 KiB keeps its address, and its free with the new
+/// layout goes to vmap, which holds it, though a fresh 300 KiB request
+/// routes to a span arena: the front frees by address. A free whose layout
+/// disagrees with the block's record panics with both sizes.
+#[test]
+fn a_vmap_block_shrunk_in_place_is_freed_to_vmap_with_its_new_layout() {
+    let routed = Routed::new();
+    let front = routed.front();
+    let big = Layout::from_size_align(1 << 20, 8).unwrap();
+    let ptr = front.allocate(big, Ctx::Normal, &SimCpu).unwrap();
+    assert_eq!(routed.place(ptr), Some(Layer::Vmap));
+    let shrunk = unsafe { front.reallocate(ptr, big, 300 << 10, &SimCpu) }.unwrap();
+    assert_eq!(shrunk, ptr, "the shrink moved the block");
+    let small = Layout::from_size_align(300 << 10, 8).unwrap();
+    assert_eq!(kmem_core::route(small, 1 << 30), Ok(Layer::Span), "a layout-routed free would go to a span arena");
+    unsafe { front.deallocate(shrunk, small) };
+    {
+        let layers = routed.large.layers.borrow();
+        assert!(layers.blocks.is_empty() && layers.live.is_empty(), "the shrunk block was not freed to vmap");
+        assert_eq!(layers.arena.spans(), 0, "the free reached a span arena");
+    }
+
+    let ptr = front.allocate(big, Ctx::Normal, &SimCpu).unwrap();
+    let wrong = Layout::from_size_align(2 << 20, 8).unwrap();
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe { front.deallocate(ptr, wrong) }))
+        .expect_err("a free with a layout the block's record disagrees with was taken");
+    let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(message.contains("1048576") && message.contains("2097152"), "the panic does not name both sizes: {message}");
 }

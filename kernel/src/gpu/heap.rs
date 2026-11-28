@@ -4,8 +4,13 @@ use super::*;
 pub(crate) fn record() -> Result<Vec<u8>, i32> {
     let mut words = [0u64; abi::heap_trace::WORDS];
     words[0] = 1;
-    words[1] = crate::memory::heap::free_bytes() as u64;
-    words[2] = crate::memory::heap::high_water_bytes() as u64;
+    // The heap grows from the zones' frames (E1-9): its free bytes are the
+    // managed frames' less its live blocks, its total the managed frames,
+    // and its high water the most frames its layers have held.
+    let heap = crate::memory::kmem::heap_stats();
+    let managed = crate::memory::frame_allocator::memory_stats().managed_frames as u64 * 4096;
+    words[1] = managed.saturating_sub(heap.live_bytes as u64);
+    words[2] = heap.peak_frames as u64 * 4096;
     let frames = crate::memory::frame_allocator::heap_footprint();
     words[3..6].copy_from_slice(&frames.map(|n| n as u64));
     let cpu = dma::cpu_heap_footprint();
@@ -35,7 +40,7 @@ pub(crate) fn record() -> Result<Vec<u8>, i32> {
     words[26] = native[7] as u64;
     let console = crate::console::heap_footprint();
     words[27..29].copy_from_slice(&console.map(|n| n as u64));
-    words[29] = crate::memory::heap::heap_size();
+    words[29] = managed;
     // Detailed latency collection additionally requires an explicit boot option.
     crate::gk208::timing::enable();
     words[32..].copy_from_slice(&crate::gk208::cost::snapshot());
