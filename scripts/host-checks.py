@@ -789,6 +789,17 @@ def run_checks(checks, root, results, jobs, progress=None):
     return outcomes
 
 
+def record_environment(results, environment, selective, ids):
+    """A full run writes environment.json; a selective rerun into the same results appends to reruns.jsonl."""
+    results = Path(results)
+    results.mkdir(parents=True, exist_ok=True)
+    if selective and (results / "environment.json").exists():
+        with open(results / "reruns.jsonl", "a") as log:
+            log.write(json.dumps(dict(environment, checks=ids)) + "\n")
+    else:
+        (results / "environment.json").write_text(json.dumps(environment, indent=1) + "\n")
+
+
 def environment_record(root, jobs):
     def version(argv):
         try:
@@ -811,11 +822,14 @@ def _md(text):
     return str(text).replace("|", "\\|").replace("\n", " ")
 
 
-def build_report(checks, exclusions, records, environment, guard_lines=(), pollution=()):
+def build_report(checks, exclusions, records, environment, guard_lines=(), pollution=(), reruns=()):
     out = []
     head = environment.get("head", "unknown")
     out.append(f"Results at `{head}` ({environment.get('host', '')}; {environment.get('rustc', '')}; "
                f"Python {environment.get('python', '')}; {environment.get('jobs', '?')} jobs; run started {environment.get('at', '')}).")
+    for rerun in reruns:
+        out.append(f"Rerun at `{rerun.get('head', 'unknown')}` ({rerun.get('at', '')}): "
+                   + ", ".join(f"`{i}`" for i in rerun.get("checks", [])) + ".")
     out.append("")
     out.append("| Group | Checks | Passed | Failed | Timed out | Not run | Excluded |")
     out.append("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
@@ -977,9 +991,8 @@ def main(argv=None):
                 for c in chosen:
                     print(f"{c.id}\t{c.command()}")
             return 0
-        environment = environment_record(ROOT, args.jobs)
-        results.mkdir(parents=True, exist_ok=True)
-        (results / "environment.json").write_text(json.dumps(environment, indent=1) + "\n")
+        selective = bool(args.group or args.check or args.failed)
+        record_environment(results, environment_record(ROOT, args.jobs), selective, [c.id for c in chosen])
 
         def progress(record, count, total):
             print(f"[{count}/{total}] {record['status']:7} {record['seconds']:8.1f}s {record['id']}", flush=True)
@@ -1002,7 +1015,8 @@ def main(argv=None):
         path = results / name
         return path.read_text().splitlines() if path.exists() else []
     pollution = new_pollution(lines("worktree-status-before.txt"), lines("worktree-status.txt"))
-    generated = build_report(checks, exclusions, records, environment, guard, pollution)
+    reruns = [json.loads(line) for line in lines("reruns.jsonl") if line.strip()]
+    generated = build_report(checks, exclusions, records, environment, guard, pollution, reruns)
     if args.inventory:
         path = Path(args.inventory)
         path.write_text(splice(path.read_text() if path.exists() else "", generated))
