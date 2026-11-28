@@ -306,14 +306,18 @@ pub fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::resource::ctx_create(tag, ctx).map(Request::Gk208),
-        backend::SVGA3D_DX => svga::ctx_create(tag, ctx).map(Request::Svga), backend::VIRGL => Some(Request::Virgl(virgl::ctx_create(tag, ctx))), _ => None }
+        backend::SVGA3D_DX => svga::ctx_create(tag, ctx).map(Request::Svga),
+        _ => None,
+    }
 }
 
 pub fn ctx_destroy(tag: Tag, ctx: u32) -> Option<Request> {
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::resource::ctx_destroy(tag, ctx).map(Request::Gk208),
-        backend::SVGA3D_DX => Some(Request::Svga(svga::ctx_destroy(tag, ctx))), backend::VIRGL => Some(Request::Virgl(virgl::ctx_destroy(tag, ctx))), _ => None }
+        backend::SVGA3D_DX => Some(Request::Svga(svga::ctx_destroy(tag, ctx))),
+        _ => None,
+    }
 }
 
 pub fn ctx_attach(tag: Tag, ctx: u32, resource: u32) -> Option<Request> {
@@ -359,7 +363,7 @@ pub fn resource_unref(tag: Tag, id: u32, backing: Option<Arc<Pages>>) -> Option<
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::resource::resource_unref(tag, id, backing).map(Request::Gk208),
-        backend::SVGA3D_DX => Some(Request::Svga(svga::resource_unref(tag, id, backing))), backend::VIRGL => Some(Request::Virgl(virgl::resource_unref(tag, id, backing))), _ => None }
+        backend::SVGA3D_DX => Some(Request::Svga(svga::resource_unref(tag, id, backing))), _ => None }
 }
 
 /// An upload of the box `(x, y, w, h)` of resource `id`'s backing (at `offset`, `stride`

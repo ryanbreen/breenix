@@ -2212,7 +2212,7 @@ E1-8 implementation decisions (DEV-39(2)):
 - ARM64: `place_kernel_pools` keeps only the stack pool. On the rig that returns about 64 MiB of a 512 MiB
   VM to the frame pool, less what the heap actually uses.
 - Tests (host):
-  - Check first: an 8 KiB heap buffer under the routed heap is a span address backed by two
+  - An 8 KiB heap buffer that starts 64 bytes into its first span page is backed by three
     non-adjacent frames. The drivers' private translation, extracted unchanged (`ahci/mod.rs:118`,
     `platform_config::kernel_va_to_ipa` on ARM64 and the physical-memory offset on x86; 8 more copies in
     virtio list the same way), returns an address for it with no error. That address is not the first
@@ -2285,6 +2285,15 @@ E1-9 implementation decisions (DEV-39(2)):
   for requests above a page; the report adds up the arenas whose lock is free and names the busy ones.
 - `KernelPools` keeps only the stack pool; `kernel_heap_size`, `KERNEL_HEAP_MIN` and `KERNEL_HEAP_MAX` go, and the
   boot contract's and `boot_ranges`' carve tests check the stack pool alone.
+
+E1-9 review follow-up (DEV-39(2)):
+
+- Reserve the VirGL UNREF command's two DMA frames, a backlog slot, and its receipt at resource
+  creation so retirement can use the existing queue and keep the backing pinned through the device's
+  reply or a confirmed reset even when the buddy refuses more frames. DMA or queue-space refusal
+  during reservation returns ENOMEM before the device resource is created.
+- Carry the buddy's typed error through span and vmap backing and window metadata allocation so the
+  OOM record shows the last zone tried and the failed order when available.
 
 ### E1-10: kernel stacks from the buddy
 

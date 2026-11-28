@@ -112,21 +112,21 @@ impl Queue {
 
     /// Chain `segs` and make it available; returns its head, or `None` without side
     /// effects when there are not enough free descriptors. The caller notifies.
-    pub fn add(&mut self, segs: &[Segment]) -> Option<u16> {
-        if segs.is_empty() || segs.len() > self.free.len() {
+    pub fn add(&mut self, segs: impl ExactSizeIterator<Item = Segment>) -> Option<u16> {
+        let count = segs.len();
+        let free = self.free.len();
+        if count == 0 || count > free {
             return None;
         }
-        let ids: Vec<u16> = (0..segs.len())
-            .map(|_| self.free.pop().unwrap_or(0))
-            .collect();
+        let head = self.free[free - 1];
         let _access = crate::gpu::panic::Access::enter();
         let base = self.desc.page_va(0);
-        for (i, seg) in segs.iter().enumerate() {
-            let id = ids[i] as usize;
+        for (i, seg) in segs.enumerate() {
+            let id = self.free[free - 1 - i] as usize;
             let mut flags = if seg.write { DESC_F_WRITE } else { 0 };
-            let next = if i + 1 < segs.len() {
+            let next = if i + 1 < count {
                 flags |= DESC_F_NEXT;
-                ids[i + 1]
+                self.free[free - 2 - i]
             } else {
                 0
             };
@@ -139,8 +139,8 @@ impl Queue {
                 core::ptr::write_volatile((d + 14) as *mut u16, next);
             }
         }
-        let head = ids[0];
-        self.chain[head as usize] = segs.len() as u16;
+        self.free.truncate(free - count);
+        self.chain[head as usize] = count as u16;
         let ring_slot = (self.next_avail % self.size) as u64;
         let avail = self.avail.page_va(0);
         // SAFETY: the avail ring page is owned; ring_slot < size.

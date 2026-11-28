@@ -235,6 +235,14 @@ fn report_oom(layout: Layout) {
     writer.kv_dec("align", layout.align() as u64);
     if let Some((cause, ctx)) = kmem::STATS.last_failure() {
         writer.kv_text("cause", cause.name());
+        if let kmem::AllocError::NoFrames { zone, order } = cause {
+            writer.kv_text("zone", match usize::from(zone) {
+                super::zone::DMA32 => "dma32",
+                super::zone::NORMAL => "normal",
+                _ => "unknown",
+            });
+            writer.kv_dec("order", u64::from(order));
+        }
         writer.kv_text(
             "ctx",
             match ctx {

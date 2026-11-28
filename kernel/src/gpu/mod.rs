@@ -349,6 +349,8 @@ struct Ctx {
     /// A submission is being prepared.
     busy: bool,
     device_alive: bool,
+    /// VirGL reserves CTX_DESTROY and its receipt before sending CTX_CREATE.
+    destroy: Option<(u64, virgl::Request)>,
     issued: u32,
     done_upto: u32,
     early: BTreeSet<u32>,
@@ -521,6 +523,8 @@ struct Res {
     size: u64,
     pitch: u32,
     backing: Arc<Pages>,
+    /// VirGL reserves the command and its receipt before creating the device resource.
+    unref: Option<(u64, virgl::Request)>,
     /// The reset epoch it was created in.
     epoch: u64,
     generation: u64,
@@ -606,6 +610,9 @@ struct Core {
     /// Requests not yet in the control queue, in order, with the reset epoch they were
     /// queued in.
     backlog: VecDeque<(u64, Request)>,
+    /// Unused retirement reservations for VirGL resources and contexts. The backlog's free capacity
+    /// covers these slots even when ordinary requests are admitted.
+    retirement_slots: usize,
     /// Counts reset decisions.
     epoch: u64,
     next_ctx: u32,
@@ -851,6 +858,7 @@ impl Core {
             syncs: BTreeMap::new(),
             done: BTreeMap::new(),
             backlog: VecDeque::new(),
+            retirement_slots: 0,
             epoch: 0,
             next_ctx: 1,
             next_res: 0x100,
@@ -1140,12 +1148,30 @@ impl Core {
         }
     }
 
-    fn insert_res(&mut self, id: u32, r: Res) {
-        #[cfg(target_arch = "x86_64")]
-        r.backing.identify("core-resource", id, 0);
-        if self.resources.insert(id, r).is_none() {
-            gauge(&GPU_RESOURCES, 1);
+    fn insert_res(&mut self, id: u32, r: Res, unref: Option<virgl::Request>) -> Result<(), i64> {
+        self.insert_resources([(id, r, unref)])
+    }
+
+    /// Reserve the backlog space for this batch before publishing its resources.
+    fn insert_resources<const N: usize>(&mut self, resources: [(u32, Res, Option<virgl::Request>); N]) -> Result<(), i64> {
+        let slots = resources.iter().filter(|(_, _, unref)| unref.is_some()).count();
+        if slots != 0 {
+            self.reserve_backlog(slots)?;
+            self.retirement_slots += slots;
         }
+        for (id, mut r, unref) in resources {
+            if let Some(req) = unref {
+                let serial = self.serial();
+                self.background_receipt(serial);
+                r.unref = Some((serial, req));
+            }
+            #[cfg(target_arch = "x86_64")]
+            r.backing.identify("core-resource", id, 0);
+            if self.resources.insert(id, r).is_none() {
+                gauge(&GPU_RESOURCES, 1);
+            }
+        }
+        Ok(())
     }
 
     fn insert_ctx(&mut self, id: u32, x: Ctx) {
@@ -1178,6 +1204,12 @@ impl Core {
 
     // -----------------------------------------------------------------------------------
     // Requests.
+
+    /// Keep admission of ordinary work from using space reserved for retirement.
+    fn reserve_backlog(&mut self, count: usize) -> Result<(), i64> {
+        let extra = self.retirement_slots.checked_add(count).ok_or(ENOMEM)?;
+        self.backlog.try_reserve(extra).map_err(|_| ENOMEM)
+    }
 
     /// Whether a request can be queued: a device is up or coming back from a reset, and
     /// the request's chain fits its control queue.
@@ -1249,17 +1281,35 @@ impl Core {
             self.unsendable(req);
             return None;
         }
-        if self.backlog.try_reserve(1).is_err() {
+        if self.reserve_backlog(1).is_err() {
             self.unsendable(req);
             return None;
         }
         let serial = self.serial();
         req.set_tag(Tag::Sync(serial));
+        self.background_receipt(serial);
+        self.backlog.push_back((epoch.min(self.epoch), req));
+        self.flush();
+        Some(serial)
+    }
+
+    fn background_receipt(&mut self, serial: u64) {
         self.syncs.insert(serial, SyncReq {
             ctx: 0, sent_ns: None, upload: None, created: None, holds: Vec::new(), reading: Vec::new(),
             abandoned: true, failed: false, why: 0, warm: None,
         });
-        self.backlog.push_back((epoch.min(self.epoch), req));
+    }
+
+    /// Consume an already reserved backlog entry and receipt for a VirGL retirement.
+    fn queue_retirement(&mut self, epoch: u64, serial: u64, req: virgl::Request) -> Option<u64> {
+        self.retirement_slots -= 1;
+        let req = Request::Virgl(req);
+        if !self.can_queue(&req) {
+            self.syncs.remove(&serial);
+            self.unsendable(req);
+            return None;
+        }
+        self.backlog.push_back((epoch, req));
         self.flush();
         Some(serial)
     }
@@ -1297,7 +1347,7 @@ impl Core {
         let mut readers = Vec::new();
         held.try_reserve_exact(holds.len()).map_err(|_| ENOMEM)?;
         readers.try_reserve_exact(reading.len()).map_err(|_| ENOMEM)?;
-        self.backlog.try_reserve(1).map_err(|_| ENOMEM)?;
+        self.reserve_backlog(1)?;
         held.extend_from_slice(holds);
         readers.extend_from_slice(reading);
         for id in holds {
@@ -1822,6 +1872,15 @@ impl Core {
         }
         let r = self.resources.remove(&id)?;
         gauge(&GPU_RESOURCES, -1);
+        if let Some((serial, req)) = r.unref {
+            if r.lost {
+                self.retirement_slots -= 1;
+                self.syncs.remove(&serial);
+                return None;
+            }
+            let req = virgl::resource_unref(req, serial, id, r.backing);
+            return self.queue_retirement(r.epoch, serial, req);
+        }
         // Backing owns its charges, including through other CPU or device holds.
         if r.lost {
             // A confirmed reset ended the device's use of it.
@@ -1854,7 +1913,11 @@ impl Core {
         }
         let dropped = c.dropped;
         if destroy {
-            if let Some(req) = dev::ctx_destroy(Tag::Background, id) { self.background(req); }
+            if let Some((serial, req)) = c.destroy.take() {
+                let _ = self.queue_retirement(self.epoch, serial, req);
+            } else if let Some(req) = dev::ctx_destroy(Tag::Background, id) {
+                self.background(req);
+            }
         }
         if dropped {
             // Native contexts are logical registry entries. A reset cleared
@@ -2040,6 +2103,12 @@ impl Core {
             c.state = CtxState::Reset;
             c.device_alive = false;
             c.depth = None;
+            // Release unused reservations here. Queued destroys retire with
+            // the other requests from the old epoch.
+            if let Some((serial, _)) = c.destroy.take() {
+                self.retirement_slots -= 1;
+                self.syncs.remove(&serial);
+            }
         }
         while let Some(serial) = self.subs.iter().find(|(_, s)| !s.published).map(|(&k, _)| k) {
             self.publish(serial, fence_status::DEVICE_RESET, 0);
@@ -2074,6 +2143,10 @@ impl Core {
         for id in old {
             if let Some(r) = self.resources.get_mut(&id) {
                 r.lost = true;
+                if let Some((serial, _)) = r.unref.take() {
+                    self.retirement_slots -= 1;
+                    self.syncs.remove(&serial);
+                }
             }
             self.free_if_unused(id);
         }
@@ -3352,6 +3425,15 @@ impl Drop for CreationGuard {
     }
 }
 
+/// Allocate the DMA storage outside the GPU core lock: the buddy may reclaim.
+fn reserve_unref() -> Result<Option<virgl::Request>, i64> {
+    if dev::backend() == abi::backend::VIRGL {
+        virgl::reserve_resource_unref().map(Some).ok_or(ENOMEM)
+    } else {
+        Ok(None)
+    }
+}
+
 /// A new resource record: no handle yet, nothing written.
 #[allow(clippy::too_many_arguments)]
 fn new_res(owner: u64, kind_: u32, format_: u32, width: u32, height: u32, size: u64, pitch: u32, backing: Arc<Pages>, epoch: u64) -> Res {
@@ -3365,6 +3447,7 @@ fn new_res(owner: u64, kind_: u32, format_: u32, width: u32, height: u32, size: 
         size,
         pitch,
         backing,
+        unref: None,
         epoch,
         generation: 0,
         last: None,
@@ -3498,6 +3581,7 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
     // Reserve the context and its internal resources.
     let vb_pages = Arc::new(Pages::new(encode::VERTEX_BUFFER_BYTES as usize / PAGE).ok_or(ENOMEM)?);
     let scratch_pages = Arc::new(Pages::new(1).ok_or(ENOMEM)?);
+    let (vb_unref, scratch_unref, texture_unref) = (reserve_unref()?, reserve_unref()?, reserve_unref()?);
     let (id, vb, scratch, scratch_texture) = with_core(|c| {
         let p = c.proc_mut(tgid);
         if p.contexts.len() >= limits::CONTEXTS {
@@ -3512,49 +3596,27 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
         let scratch_texture = c.next_res + 2;
         c.next_res += 3;
         let epoch = c.epoch;
-        c.insert_res(
-            vb,
-            new_res(
-                0,
-                kind::BUFFER,
-                format::B8G8R8A8,
-                0,
-                0,
-                encode::VERTEX_BUFFER_BYTES as u64,
-                256,
-                vb_pages.clone(),
-                epoch,
+        c.insert_resources([
+            (
+                vb,
+                new_res(
+                    0, kind::BUFFER, format::B8G8R8A8, 0, 0, encode::VERTEX_BUFFER_BYTES as u64,
+                    256, vb_pages.clone(), epoch,
+                ),
+                vb_unref,
             ),
-        );
-        c.insert_res(
-            scratch,
-            new_res(
-                0,
-                kind::TARGET,
-                format::B8G8R8A8,
-                1,
-                1,
-                0,
-                256,
-                scratch_pages.clone(),
-                epoch,
+            (
+                scratch,
+                new_res(0, kind::TARGET, format::B8G8R8A8, 1, 1, 0, 256, scratch_pages.clone(), epoch),
+                scratch_unref,
             ),
-        );
-        // Device-only: no transfer names it, so it has no guest backing.
-        c.insert_res(
-            scratch_texture,
-            new_res(
-                0,
-                kind::TEXTURE,
-                format::B8G8R8A8,
-                1,
-                1,
-                0,
-                256,
-                Arc::new(Pages::none()),
-                epoch,
+            (
+                // Device-only: no transfer names it, so it has no guest backing.
+                scratch_texture,
+                new_res(0, kind::TEXTURE, format::B8G8R8A8, 1, 1, 0, 256, Arc::new(Pages::none()), epoch),
+                texture_unref,
             ),
-        );
+        ])?;
         // No device object exists until its creation acknowledgement arrives.
         // A killed creator must not queue UNREF for the unsent suffix.
         for rid in [vb, scratch, scratch_texture] {
@@ -3570,6 +3632,7 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
                 dropped: false,
                 busy: false,
                 device_alive: false,
+                destroy: None,
                 issued: 0,
                 done_upto: 0,
                 early: BTreeSet::new(),
@@ -3666,14 +3729,18 @@ fn create_internal_resource(ctx: u32, resource: u32, build: impl FnOnce(Tag) -> 
 /// 1.4.1, program warm-up).
 fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<Pages>, scratch_pages: &Arc<Pages>) -> Result<(), i64> {
     let [vb, scratch, scratch_texture] = internal;
-    // Counted as alive from the request on, so a failed creation queues CTX_DESTROY
-    // behind it whatever the device made of it.
-    with_core(|c| {
-        if let Some(ctx) = c.contexts.get_mut(&id) {
-            ctx.device_alive = true;
-        }
-    });
-    exec_ok(|t| dev::ctx_create(t, id), id, &[])?;
+    if dev::backend() == abi::backend::VIRGL {
+        create_virgl_context(id)?;
+    } else {
+        // Counted as alive from the request on, so a failed creation queues
+        // the native destroy behind it whatever the device made of it.
+        with_core(|c| {
+            if let Some(ctx) = c.contexts.get_mut(&id) {
+                ctx.device_alive = true;
+            }
+        });
+        exec_ok(|t| dev::ctx_create(t, id), id, &[])?;
+    }
     if dev::is_svga() {
         let cid = svga::cid_of(id).ok_or(EIO)?;
         with_core(|c| {
@@ -3787,6 +3854,31 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
         }).ok_or(ENODEV)??;
     }
     Ok(())
+}
+
+fn create_virgl_context(id: u32) -> Result<(), i64> {
+    // Allocate the DMA buffers outside the core lock, before publishing either command.
+    let (serial, receipt) = with_core(|c| (c.serial(), c.serial())).ok_or(ENODEV)?;
+    let destroy = virgl::reserve_ctx_destroy(Tag::Sync(receipt), id).ok_or(ENOMEM)?;
+    let create = virgl::ctx_create(Tag::Sync(serial), id).ok_or(ENOMEM)?;
+    with_core(|c| {
+        if !c.contexts.get(&id).is_some_and(|ctx| ctx.state == CtxState::Creating) {
+            return Err(EIO);
+        }
+        // Queue CREATE while leaving room for the future DESTROY. Both the
+        // reservation and the live bit are installed before the first flush.
+        c.reserve_backlog(2)?;
+        c.queue_sync(serial, Request::Virgl(create), id, &[], &[], None)?;
+        c.background_receipt(receipt);
+        c.retirement_slots += 1;
+        let ctx = c.contexts.get_mut(&id).unwrap();
+        ctx.destroy = Some((receipt, destroy));
+        ctx.device_alive = true;
+        c.flush();
+        Ok(())
+    }).ok_or(ENODEV)??;
+    let done = await_sync(serial).map_err(|(errno, _)| errno)?;
+    if dev::ok(done.answer) { Ok(()) } else { Err(EIO) }
 }
 
 fn op_context_destroy(arg: u64, len: u64) -> Result<u64, i64> {
@@ -3907,6 +3999,7 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
     }).ok_or(ENODEV)??;
     pages.charge_quota(quota_charge);
     let pages = Arc::new(pages);
+    let unref = reserve_unref()?;
     let width = if a.kind == kind::BUFFER { a.size as u32 } else { a.width };
     let height = if a.kind == kind::BUFFER { 1 } else { a.height };
     // The record exists, held by its creation and without a handle, from before the
@@ -3915,8 +4008,8 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
         let mut r = new_res(tgid, a.kind, a.format, a.width, a.height, a.size, pitch, pages.clone(), c.epoch);
         r.scanout = a.flags & abi::resource_flag::SCANOUT != 0;
         r.holds = 1;
-        c.insert_res(id, r);
-    });
+        c.insert_res(id, r, unref)
+    }).ok_or(ENODEV)??;
     let scanout = a.flags & abi::resource_flag::SCANOUT != 0;
     let mut outcome = exec_ok(|t| dev::resource_create(t, id, a.kind, a.format, width, height, scanout), 0, &[])
         .map(drop);
@@ -5231,7 +5324,11 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         if let Chunks::Gk208(chunks) = &chunks {
             let count = chunks.len().checked_add(1).ok_or(ENOMEM)?;
             reqs.try_reserve_exact(count).map_err(|_| ENOMEM)?;
-            c.backlog.try_reserve(count).map_err(|_| ENOMEM)?;
+            c.reserve_backlog(count)?;
+        }
+        if let Chunks::Virgl(chunks) = &chunks {
+            // Preserve teardown slots before consuming submission test controls.
+            c.reserve_backlog(chunks.len().max(1) + 1)?;
         }
         // Test point 27, `device-error`: the chunks are followed by a fenced command of a
         // type VirtIO does not define, which the device can only refuse, and that command
@@ -5446,6 +5543,7 @@ fn private_vertex_storage(tgid: u64, ctx: u32, capacity: u32, holds: u32, ranges
     let charge = Charge::new(tgid, capacity as u64, true)?;
     let mut backing = Pages::none();
     backing.charge_copy(charge);
+    let unref = reserve_unref()?;
     with_core(|c| {
         if !c.contexts.get(&ctx).is_some_and(|x| x.state == CtxState::Live && !x.dropped) { return Err(EIO); }
         let rid = c.next_res;
@@ -5454,7 +5552,7 @@ fn private_vertex_storage(tgid: u64, ctx: u32, capacity: u32, holds: u32, ranges
         r.dropped = true;
         r.lost = true;
         r.holds = holds;
-        c.insert_res(rid, r);
+        c.insert_res(rid, r, unref)?;
         if let Some(ranges) = ranges {
             let old = c.contexts.get_mut(&ctx).ok_or(EIO)?.vertex_arena.replace(VertexArena { id: rid, ready: false, accepted: false, ranges });
             if let Some(old) = old { c.unhold(old.id); }
@@ -5494,6 +5592,7 @@ fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i
     let bytes = (w as u64 * 4).next_multiple_of(256).checked_mul(h as u64).ok_or(ENOMEM)?;
     let charge = Charge::new(tgid, bytes.div_ceil(PAGE as u64) * PAGE as u64, true)?;
     let mut backing = Pages::none(); backing.charge_copy(charge);
+    let unref = reserve_unref()?;
     with_core(|c| {
         let context = c.contexts.get(&ctx).ok_or(EIO)?;
         if context.state != CtxState::Live || context.dropped { return Err(EIO); }
@@ -5501,7 +5600,7 @@ fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i
         let rid = c.next_res; c.next_res += 1;
         let mut r = new_res(0, kind::TEXTURE, format::B8G8R8A8, w, h, 0, 0, Arc::new(backing), c.epoch);
         r.dropped = true; r.lost = true; r.holds = 2;
-        c.insert_res(rid, r);
+        c.insert_res(rid, r, unref)?;
         c.contexts.get_mut(&ctx).ok_or(EIO)?.private_scratch.push(PrivateScratch { id: rid, class, accepted: false });
         Ok(rid)
     }).ok_or(ENODEV)?
