@@ -28,6 +28,8 @@ HEALTH = 'test "$(sudo -n /bin/readlink /proc/1/exe)" = /sbin/init && cat /run/b
 DEADLINE = 600
 MAX_IMAGE = 512 * 1024 * 1024
 MANIFEST_MAX = {1: 255, 2: 512}
+RUST = '/opt/breenix/rust'
+TOOLCHAIN_ID = re.compile(r'x86_64-[0-9a-f]{8}-[0-9a-f]{8}')
 
 
 def retained_roots(slots, attempts, booted):
@@ -496,6 +498,42 @@ def invoke_paired(guest, tool_path, guard, *args):
     return result.stdout.decode().strip()
 
 
+def install_toolchain(guest, guard, version):
+    """Put the staged devbox version the paired root selects into shared /opt/breenix/rust.
+
+    paired verify reads <id>/MANIFEST.json there (docs/metal/paired-generations.md 4.5).
+    A missing version is uploaded once; one already there must match the staged files
+    and is never overwritten.
+    """
+    toolchain_id = version.name
+    if not TOOLCHAIN_ID.fullmatch(toolchain_id):
+        raise ValueError(f'BREENIX_E6_DEVBOX does not name a staged version: {version}')
+    manifest = json.loads((version / 'MANIFEST.json').read_text())
+    if manifest.get('id') != toolchain_id:
+        raise ValueError(f'{version}/MANIFEST.json does not identify {toolchain_id}')
+    place = f'{RUST}/{toolchain_id}'
+    expected = {f'{place}/{name}': facts['sha256'] for name, facts in manifest['files'].items()}
+    expected[f'{place}/MANIFEST.json'] = hashlib.sha256((version / 'MANIFEST.json').read_bytes()).hexdigest()
+
+    def installed():
+        result = guest(guard + 'sudo -n /bin/sha256sum ' + shlex.join(sorted(expected)), timeout=120)
+        found = {}
+        for line in result.stdout.decode(errors='replace').splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                found[parts[1]] = parts[0]
+        return result.returncode == 0 and found == expected
+
+    if guest(guard + 'test -e ' + shlex.quote(place)).returncode == 0:
+        if not installed():
+            raise ValueError(f'{place} differs from the staged version; it is not overwritten')
+        return toolchain_id
+    guest.upload(version, place)
+    if not installed():
+        raise ValueError(f'{place} differs from the staged version after the upload')
+    return toolchain_id
+
+
 def stage_objects(operation, guest, id, have):
     if any(not re.fullmatch(r'(?:[0-9a-f]{2})+', row) for row in have.splitlines()):
         raise ValueError('invalid paired have receipt')
@@ -581,6 +619,10 @@ def run_paired(runner, args):
                 paired = lambda *words: invoke_paired(guest, tool_path, guard, *words)
                 if guest(guard + f'sudo -n mkdir -p -m 700 {GUEST} {GUEST}/tools {GUEST}/tools/{tool_sha} {GUEST}/{id}').returncode:
                     raise ValueError('could not prepare paired deploy directories')
+                devbox = os.environ.get('BREENIX_E6_DEVBOX')
+                if devbox:
+                    installed = install_toolchain(guest, guard, Path(devbox))
+                    print(f'[metal-run] toolchain {installed} is in {RUST}', flush=True)
                 reboot_requested = False
                 arming = False
 

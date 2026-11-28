@@ -36,7 +36,13 @@ userspace inventory. Include the version's matching runtime from
 `"${out%/*}/runtime/$id"` under `/lib`. `scripts/devbox/toolchain.py release
 --version "$out/$id" --image ext2.img` writes both into a root, and
 `scripts/metal/metal-build` runs it when `BREENIX_E6_DEVBOX` names the
-version. The paired deploy refuses an E6 root without them. The paired installer validates the
+version. The paired deploy refuses an E6 root without them. For the R240,
+copy `"$out/$id"` and `"${out%/*}/runtime/$id"` to the boot host with the
+same layout and set `BREENIX_E6_DEVBOX` to the copied `<out>/<id>` for
+`metal-run install-persistent --paired`. metal-run carries the manifest and
+runtime into its build container, and uploads the version to
+`/opt/breenix/rust/$id` when the box lacks it; a version already there must
+match the staged files. The paired installer validates the
 version's manifest and the generation's runtime before publishing and again
 after the trial boots.
 

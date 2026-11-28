@@ -586,7 +586,7 @@ class FlashPathTest(unittest.TestCase):
     def test_paired_deploy_installs_the_selected_toolchain_version_once(self):
         # paired verify reads /opt/breenix/rust/<id>/MANIFEST.json for the version the
         # draft selects, so the version must be in shared /opt before staging. A version
-        # already there is checked and never overwritten.
+        # already there is checked and not overwritten.
         tools = Path(__file__).resolve().parents[1] / 'scripts/metal'
         sys.path.insert(0, str(tools))
         self.addCleanup(sys.path.remove, str(tools))

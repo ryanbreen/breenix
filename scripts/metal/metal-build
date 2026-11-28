@@ -31,7 +31,8 @@ For hosted rustc, Cargo, D1 and self-host, set BREENIX_HOSTED_LIBC to the pinned
 For Cargo, D1 and self-host, set BREENIX_K7_STAGE to the retained hosted Cargo.
 D1 uses the pinned hosted runtime and retained K6 fixture, and requires a Mac prebuilt.
 Self-host uses the same hosted artifacts and the toolchain bundle's corpus in the Mac prebuilt.
-For a paired E6 deploy, set BREENIX_E6_DEVBOX to the staged devbox version (<out>/<id>, scripts/devbox):
+For a paired E6 deploy, set BREENIX_E6_DEVBOX to the staged devbox version (<out>/<id>, scripts/devbox;
+metal-run install-persistent --paired carries it into the build container):
 ext2.img then carries its /usr/lib/breenix/rust-current selection and /lib runtime.
 Exit 0 on success; 3 when the guard refuses the commit.
 """

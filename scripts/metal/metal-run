@@ -710,6 +710,33 @@ def stub_sources(stub):
         str(path.relative_to(stub)) for path in (stub / 'src').rglob('*.rs'))
 
 
+DEVBOX_ID = re.compile(r'x86_64-[0-9a-f]{8}-[0-9a-f]{8}')
+
+
+def push_devbox(env, tools, version):
+    """Copy a staged devbox version's MANIFEST.json and runtime into the build container.
+
+    scripts/devbox/toolchain.py lays a version out as <out>/<id> with its runtime in
+    <out>/../runtime/<id>; the copy keeps that layout and the runtime's modes.
+    """
+    toolchain_id = version.name
+    if not DEVBOX_ID.fullmatch(toolchain_id):
+        raise ValueError(f'BREENIX_E6_DEVBOX does not name a staged version: {version}')
+    manifest = json.loads((version / 'MANIFEST.json').read_text())
+    if manifest.get('id') != toolchain_id:
+        raise ValueError(f'{version}/MANIFEST.json does not identify {toolchain_id}')
+    remote = f'{tools}/devbox/toolchain/{toolchain_id}'
+    runtime = f'{tools}/devbox/runtime/{toolchain_id}'
+    in_build(env, 'mkdir', '-p', remote, runtime, check=True)
+    incus('file', 'push', str(version / 'MANIFEST.json'), f"{env['BUILD_INSTANCE']}{remote}/MANIFEST.json",
+          check=True)
+    for name, facts in sorted(manifest['runtime'].items()):
+        source = version.parent.parent / 'runtime' / toolchain_id / Path(name).name
+        incus('file', 'push', '--mode', facts['mode'], str(source),
+              f"{env['BUILD_INSTANCE']}{runtime}/{source.name}", check=True)
+    return remote
+
+
 def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=False, smb_helper=False,
           migration=False, milestone=None, kernel_only=False, live=False, paired_tools=False, replace_manager=False):
     """Detached: build in the metal build container, stream the inputs into the boot's stage folder, signal the driver."""
@@ -753,6 +780,14 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
         incus('file', 'push', str(stub / name), f"{env['BUILD_INSTANCE']}{target}", check=True)
     started = time.time()
     pin_environment = []
+    devbox = os.environ.get('BREENIX_E6_DEVBOX')
+    if devbox and live and not paired_tools and not kernel_only:
+        # incus exec passes no environment, so the paired root's build gets a copy of the
+        # staged version's MANIFEST.json and runtime (scripts/devbox/toolchain.py release).
+        try:
+            pin_environment.append('BREENIX_E6_DEVBOX=' + push_devbox(env, tools, Path(devbox)))
+        except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:
+            return failed(f'the staged devbox version could not be carried: {error}')
     if 'toolchain' in (suite or '').split(','):
         for name in ('CLANG', 'CLANG_SHA256', 'LLD', 'LLD_SHA256'):
             key_name = f'BREENIX_TOOLCHAIN_{name}'

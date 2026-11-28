@@ -492,5 +492,13 @@ These record where PR 4 resolved a detail differently from the steps above.
 - **The paired root carries the devbox selection.** `scripts/devbox/toolchain.py
   release` writes a staged version's `rust-current` and `/lib` runtime into the
   root (metal-build `BREENIX_E6_DEVBOX`), and the paired deploy refuses an E6
-  root without them (section 4.5 of the paired-generations design). The version
-  directory is installed in `/opt/breenix/rust` before the deploy.
+  root without them (section 4.5 of the paired-generations design).
+- **The paired deploy carries and installs the staged version.** With
+  `BREENIX_E6_DEVBOX` set on the boot host, `metal-run install-persistent
+  --paired` pushes the version's `MANIFEST.json` and runtime into the build
+  container for metal-build, and before staging uploads the version to
+  `/opt/breenix/rust/<id>` when the box lacks it; a version already there must
+  match the staged files and is not overwritten. Reason: `incus exec` passes no
+  environment to metal-build, and `paired verify` reads the selected version's
+  manifest from shared `/opt`, so a separate manual install was a step the
+  deploy depended on but did not check.
