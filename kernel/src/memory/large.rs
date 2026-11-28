@@ -194,9 +194,12 @@ impl Frames {
     fn take(count: u64) -> Result<Frames, AllocError> {
         let mut frames = Frames { head: 0, count: 0 };
         while frames.count < count {
-            let Some(frame) = frame_allocator::allocate_frame_for(FrameOwner::Other) else {
-                frames.give_back();
-                return Err(AllocError::NO_FRAME);
+            let frame = match frame_allocator::try_allocate_frame_for(FrameOwner::Other) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    frames.give_back();
+                    return Err(error);
+                }
             };
             let pa = frame.start_address().as_u64();
             // SAFETY: a new frame, which the direct map covers.

@@ -385,6 +385,9 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
             }
             return Some(Err(EIO));
         }
+        if c.reserve_backlog(2).is_err() {
+            return Some(Err(ENOMEM));
+        }
         let serial = c.serial();
         let fence = c.device_fence();
         let bind = dev::set_scanout(Tag::Submit { ctx: ctx_id, serial, last: false }, ctx_id, id, width, height);

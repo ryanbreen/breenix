@@ -1168,7 +1168,12 @@ fn the_routed_front_gives_each_layout_to_one_layer_and_meets_its_alignment() {
             let before = (routed.small.taken.get(), routed.large.taken.get());
             let ptr = front.allocate(layout, Ctx::Normal, &SimCpu).unwrap_or_else(|e| panic!("({size}, {align}): {e:?}"));
             let reached = (routed.small.taken.get() - before.0, routed.large.taken.get() - before.1);
-            let layer = kmem_core::route(layout, 1 << 30).unwrap();
+            // Independent oracle from the three rows of plan §6.1.
+            let layer = match (size, align) {
+                (..=4096, ..=4096) => Layer::Slab,
+                (..=524_288, ..=4096) => Layer::Span,
+                _ => Layer::Vmap,
+            };
             match layer {
                 Layer::Slab => assert_eq!(reached, (1, 0), "({size}, {align}) did not reach the slab layer alone"),
                 _ => {

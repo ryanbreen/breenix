@@ -16,7 +16,7 @@ pub(crate) struct Command {
 }
 impl Command {
     pub(crate) fn new(request: Request) -> Self {
-        let segments = request.segments();
+        let segments = request.segments().collect();
         Self { request, segments }
     }
     /// Only the terminal owner patches these preallocated command pages, before send.
