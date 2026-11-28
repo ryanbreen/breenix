@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Build both arches with build.sh --rust-host before running these checks.
-
-The ARM sequence check also needs the seed from create_ext2_disk.sh --arch aarch64.
-"""
+"""Check Rust-host builds and staging. The ARM image check needs an ext2 seed."""
 import hashlib
 import importlib.util
 import json
@@ -102,10 +99,13 @@ class StartupProbeTest(unittest.TestCase):
                     ])
 
     def test_arm_rust_host_build_matches_sequence_elf(self):
+        for args in (('--arch', 'aarch64'), ('--arch', 'aarch64', '--rust-host'),
+                     ('--arch', 'x86_64', '--rust-host')):
+            self.assert_clean_build(*args)
+
         release = HOSTED / 'aarch64-breenix-hosted/release'
         suite = release / 'suite-rust-host'
         installed = ROOT / 'userspace/programs/aarch64/suite-rust-host.elf'
-        require_paths(self, installed, suite)
         self.assertEqual(installed.read_bytes(), suite.read_bytes())
         x86_release = HOSTED / 'x86_64-breenix-hosted/release'
         for name in ('suite-rust-host', 'rust-host-startup-probe', 'rust-host-process-probe',
@@ -137,6 +137,13 @@ class StartupProbeTest(unittest.TestCase):
                             self.assertTrue(align == 0 or (align > 0 and (align & (align - 1)) == 0),
                                             f'PT_TLS p_align={align} must be zero or a power of two')
                             self.assertLessEqual(tls['Offset'] + tls['FileSize'], elf.stat().st_size)
+
+    def assert_clean_build(self, *args):
+        result = subprocess.run([ROOT / 'userspace/programs/build.sh', *args], cwd=ROOT,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        details = f"build.sh {' '.join(args)}\n{result.stdout}"
+        self.assertEqual(result.returncode, 0, details)
+        self.assertNotRegex(result.stdout, r'(?im)^\s*warning(?:\[|:)', details)
 
     def elf_headers(self, elf):
         [report] = json.loads(subprocess.check_output([
