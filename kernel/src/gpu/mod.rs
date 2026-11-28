@@ -563,6 +563,27 @@ struct Composition {
     pub windows: Vec<[u64; 4]>,
 }
 
+/// Startup failures carry their context and detail in fixed storage. Both
+/// strings are static, so updating the last failure needs no allocation.
+#[derive(Clone, Copy)]
+pub(crate) struct CoreFailure {
+    pub(crate) prefix: &'static str,
+    pub(crate) detail: &'static str,
+}
+
+impl From<&'static str> for CoreFailure {
+    fn from(detail: &'static str) -> Self {
+        Self { prefix: "", detail }
+    }
+}
+
+impl core::fmt::Display for CoreFailure {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.prefix)?;
+        f.write_str(self.detail)
+    }
+}
+
 struct Core {
     dev: Option<Device>,
     display: display::State,
@@ -572,7 +593,7 @@ struct Core {
     /// was queued for it: none of their memory is ever released.
     wedged: Option<(Device, Vec<Request>)>,
     status: u32,
-    reason: &'static str,
+    reason: CoreFailure,
     /// Each profile capability the device has, indexed by capability id.
     have: [bool; capability::LAST as usize + 1],
     caps: abi::Caps,
@@ -663,7 +684,7 @@ pub fn init() {
         }
         Err(e) => {
             core.status = abi::status::NO_DEVICE;
-            core.reason = e;
+            core.reason = e.into();
             crate::serial_println!("[gpu] no GPU core device: {}", e);
         }
     }
@@ -772,20 +793,20 @@ pub fn init_vmware() {
             match error {
                 svga::Error::NoDevice => {
                     core.status = abi::status::NO_DEVICE;
-                    core.reason = "no SVGA3 PCI device";
+                    core.reason = "no SVGA3 PCI device".into();
                 }
                 svga::Error::Missing(id) => {
                     core.status = abi::status::MISSING_CAPABILITY;
                     core.caps.missing = id;
-                    core.reason = capability::name(id);
+                    core.reason = capability::name(id).into();
                 }
                 svga::Error::Unsupported(what) => {
                     core.status = abi::status::DEVICE_FAILED;
-                    core.reason = what;
+                    core.reason = what.into();
                 }
                 _ => {
                     core.status = abi::status::DEVICE_FAILED;
-                    core.reason = "SVGA3 initialization failed";
+                    core.reason = "SVGA3 initialization failed".into();
                 }
             }
         }
@@ -820,7 +841,7 @@ impl Core {
             queue_size: 0,
             wedged: None,
             status: abi::status::NO_DEVICE,
-            reason: "no GPU core backend",
+            reason: "no GPU core backend".into(),
             have: [false; capability::LAST as usize + 1],
             caps,
             procs: BTreeMap::new(),
@@ -939,10 +960,10 @@ impl Core {
             }
         }
         self.status = abi::status::ADMITTED;
-        self.reason = "";
+        self.reason = "".into();
         if let Some(missing) = self.first_missing(None) {
             self.status = abi::status::MISSING_CAPABILITY;
-            self.reason = capability::name(missing);
+            self.reason = capability::name(missing).into();
         }
     }
 
@@ -1003,10 +1024,10 @@ impl Core {
         self.have[capability::REGION_COPY as usize] = true;
         self.have[capability::TARGET_SIZE as usize] = side >= 2560;
         self.status = abi::status::ADMITTED;
-        self.reason = "";
+        self.reason = "".into();
         if let Some(missing) = self.first_missing(None) {
             self.status = abi::status::MISSING_CAPABILITY;
-            self.reason = capability::name(missing);
+            self.reason = capability::name(missing).into();
         }
     }
 
@@ -1061,25 +1082,19 @@ impl Core {
         c.status = abi::status::ADMITTED;
         c.missing = capability::NONE;
         c.reason = [0; 64];
-        let text: &[u8] = match self.admission() {
-            Ok(()) => b"",
-            Err((status, missing)) => {
-                c.status = status;
-                c.missing = missing;
-                if status == abi::status::MISSING_CAPABILITY {
-                    let name = capability::name(missing).as_bytes();
-                    let n = name.len().min(55);
-                    c.reason[..8].copy_from_slice(b"missing ");
-                    c.reason[8..8 + n].copy_from_slice(&name[..n]);
-                    &[]
-                } else {
-                    self.reason.as_bytes()
-                }
-            }
-        };
-        if !text.is_empty() {
-            let n = text.len().min(63);
-            c.reason[..n].copy_from_slice(&text[..n]);
+        if let Err((status, missing)) = self.admission() {
+            c.status = status;
+            c.missing = missing;
+            let (prefix, detail) = if status == abi::status::MISSING_CAPABILITY {
+                ("missing ", capability::name(missing))
+            } else {
+                (self.reason.prefix, self.reason.detail)
+            };
+            // The ABI reserves the last byte for the terminator.
+            let first = prefix.len().min(63);
+            let rest = detail.len().min(63 - first);
+            c.reason[..first].copy_from_slice(&prefix.as_bytes()[..first]);
+            c.reason[first..first + rest].copy_from_slice(&detail.as_bytes()[..rest]);
         }
         c
     }
@@ -2072,7 +2087,7 @@ impl Core {
             Err(e) => {
                 drop(dev);
                 self.status = abi::status::DEVICE_FAILED;
-                self.reason = e;
+                self.reason = e.into();
                 while let Some((_, req)) = self.backlog.pop_front() {
                     self.ended(req);
                 }
@@ -2097,7 +2112,7 @@ impl Core {
         self.wedged = Some((dev, queued));
         self.resetting = false;
         self.status = abi::status::DEVICE_FAILED;
-        self.reason = "GPU device reset did not complete";
+        self.reason = "GPU device reset did not complete".into();
         for s in self.syncs.values_mut() {
             if !s.failed {
                 s.failed = true;
@@ -2883,7 +2898,7 @@ fn reset_device(tid: u64) {
                     let epoch = c.epoch;
                     c.backlog.extend(held.into_iter().map(|r| (epoch, r)));
                     c.reset_failed(dev);
-                    c.reason = error;
+                    c.reason = error.into();
                 });
                 return;
             }
@@ -2916,7 +2931,7 @@ fn recover_native_fault() -> bool {
         }
         Err(error) => {
             c.reset_failed(dev);
-            c.reason = error;
+            c.reason = error.into();
         }
     });
     true
@@ -3295,7 +3310,7 @@ fn native_caps_startup() -> Result<(), i64> {
         }, "kgpustart").is_err() {
             with_core(|c| {
                 c.status = abi::status::DEVICE_FAILED;
-                c.reason = "native startup worker unavailable";
+                c.reason = "native startup worker unavailable".into();
             });
             NATIVE_STARTING.store(false, Ordering::Release);
             notify();

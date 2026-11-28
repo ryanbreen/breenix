@@ -26,6 +26,7 @@
 //! MIT nouveau v6.8 clk/gk104.c, fb/ramgk104.c, pmu/{gt215,memx}.c;
 //! notices and the per-file audited source revisions remain in the shared helpers.
 use super::{Registers, c2, clock, memx, modeset, native, production_policy as policy, production_rom};
+use crate::gpu::CoreFailure;
 use policy::{Stage, Startup};
 use alloc::{format,string::String,vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -39,16 +40,19 @@ static TRIPPED: AtomicBool = AtomicBool::new(false);
 static HALTED: AtomicBool = AtomicBool::new(false);
 pub(super) fn halted()->bool {HALTED.load(Ordering::Acquire)}
 static ARMED: AtomicBool = AtomicBool::new(false);
-static CORE_DECISION: super::lock::Mutex<Result<(), &'static str>> =
-    super::lock::Mutex::new(Err("GT710 clock startup failed: not initialized"));
+static CORE_DECISION: super::lock::Mutex<Result<(), CoreFailure>> =
+    super::lock::Mutex::new(Err(CoreFailure {
+        prefix: policy::CLOCK_FAILURE_PREFIX,
+        detail: "not initialized",
+    }));
 
 fn publish_outcome(full: bool, status: &'static str) {
-    let decision = policy::core_decision(full, status)
-        .map_err(|reason| &*alloc::boxed::Box::leak(reason.into_boxed_str()));
+    let decision = policy::clock_failure(full, status)
+        .map_or(Ok(()), |detail| Err(CoreFailure { prefix: policy::CLOCK_FAILURE_PREFIX, detail }));
     *CORE_DECISION.lock() = decision;
 }
 
-pub(super) fn core_decision() -> Result<(), &'static str> { *CORE_DECISION.lock() }
+pub(super) fn core_decision() -> Result<(), CoreFailure> { *CORE_DECISION.lock() }
 
 fn now_ns() -> u64 {
     let (s,n) = crate::time::get_monotonic_time_ns();
