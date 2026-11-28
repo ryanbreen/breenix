@@ -849,7 +849,12 @@ fi
 if [[ -f "$OUTPUT_FILE" ]]; then
     python3 "$SCRIPT_DIR/check-layout.py" "$OUTPUT_FILE" --table "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
     mv -f "$OUTPUT_FILE" "$SEED_FILE"
-    cp "$SEED_FILE" "$TESTDATA_FILE"
+    # metal-build packs from testdata/: copy beside it, then rename, so an
+    # interrupted copy leaves the previous seed in place.
+    TESTDATA_PARTIAL="$(dirname "$TESTDATA_FILE")/.$(basename "$TESTDATA_FILE").partial"
+    rm -f "$TESTDATA_PARTIAL"
+    cp "$SEED_FILE" "$TESTDATA_PARTIAL"
+    mv -f "$TESTDATA_PARTIAL" "$TESTDATA_FILE"
     SIZE=$(ls -lh "$SEED_FILE" | awk '{print $5}')
     echo ""
     echo "ext2 disk created and copied to testdata/:"

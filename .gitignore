@@ -116,6 +116,8 @@ coverage/
 *.qcow2
 *.img
 ovmf/
+# create_ext2_disk.sh's private copy before it renames the testdata seed.
+/testdata/.*.partial
 
 **/target/*
 scripts/__pycache__
