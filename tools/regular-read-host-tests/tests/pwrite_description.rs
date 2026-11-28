@@ -11,13 +11,15 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 #[test]
 fn a_close_during_pwrite_keeps_write_access_until_the_write_returns() {
     let arm = format!(
-        "pub fn sys_pwrite64{}\npub(super) fn write_positional_file{}",
+        "fn copy_from_user{}\npub fn sys_pwrite64{}\npub(super) fn write_positional_file{}",
+        between(HANDLERS, "fn copy_from_user", "#[cfg(target_arch = \"x86_64\")]"),
         between(HANDLERS, "pub fn sys_pwrite64", "/// Write one range without using O_APPEND"),
         HANDLERS.split_once("pub(super) fn write_positional_file").unwrap().1,
     );
     let fixture = include_str!("fixtures/pwrite_description.rs").replace("// PWRITE64", &arm);
-    let temporary = std::env::temp_dir().join(format!("breenix-pwrite-description-{}", std::process::id()));
-    fs::create_dir(&temporary).unwrap();
+    let temporary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("target/breenix-pwrite-description-{}", std::process::id()));
+    fs::create_dir_all(&temporary).unwrap();
     let source = temporary.join("fixture.rs");
     let binary = temporary.join("fixture");
     fs::write(&source, fixture).unwrap();

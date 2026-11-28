@@ -5,6 +5,31 @@
 // docs/plans/e3-page-cache.md 10.3), was released before the write finished.
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
+use std::alloc::{GlobalAlloc, Layout, System};
+
+struct Heap;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+unsafe impl GlobalAlloc for Heap {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let refuse = FAIL_AT.try_with(|fail_at| {
+            if let Some(remaining) = fail_at.get() {
+                ATTEMPTS.with(|count| count.set(count.get() + 1));
+                fail_at.set(remaining.checked_sub(1));
+                remaining == 0
+            } else {
+                false
+            }
+        }).unwrap_or(false);
+        if refuse { std::ptr::null_mut() } else { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout);
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SyscallResult { Ok(u64), Err(u64) }
@@ -13,6 +38,16 @@ thread_local! {
     static TABLE: RefCell<Option<ipc::fd::FileDescriptor>> = const { RefCell::new(None) };
     static WRITER_RELEASED: Cell<bool> = const { Cell::new(false) };
     static RELEASED_DURING_WRITE: Cell<Option<bool>> = const { Cell::new(None) };
+    static FAIL_AT: Cell<Option<usize>> = const { Cell::new(None) };
+    static ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+}
+
+mod memory {
+    pub mod layout {
+        pub fn is_valid_user_range(ptr: u64, len: usize) -> bool {
+            ptr != 0 && ptr.checked_add(len as u64).is_some()
+        }
+    }
 }
 
 mod fs {
@@ -122,6 +157,13 @@ mod syscall {
             crate::TABLE.with(|table| table.borrow().clone().ok_or(super::errno::EBADF as u64))
         }
     }
+    pub mod userptr {
+        pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
+            // Each test supplies a live, separate, len-byte input buffer.
+            unsafe { std::ptr::copy_nonoverlapping(src as *const u8, dst, len); }
+            Ok(())
+        }
+    }
     pub mod resource {
         pub fn current_fsize() -> u64 { u64::MAX }
         pub fn write_length(_: u64, count: usize, _: u64) -> Result<usize, u64> { Ok(count) }
@@ -129,10 +171,6 @@ mod syscall {
     }
     pub mod handlers {
         use super::SyscallResult;
-        fn copy_from_user(user_ptr: u64, len: usize) -> Result<Vec<u8>, &'static str> {
-            // SAFETY: the test passes a live buffer of `len` bytes.
-            Ok(unsafe { std::slice::from_raw_parts(user_ptr as *const u8, len) }.to_vec())
-        }
         fn validate_fd_for_degenerate_transfer(_: i32, _: bool) -> Result<(), u64> { Ok(()) }
         // PWRITE64
     }
@@ -167,4 +205,35 @@ fn a_close_during_pwrite_keeps_write_access_until_the_write_returns() {
         "the description's write access ended before its pwrite64 reached the file, so an exec could share the file's pages in between",
     );
     assert!(WRITER_RELEASED.with(Cell::get), "the last reference did not release write access");
+}
+
+#[test]
+fn pwrite_staging_oom_precedes_backend_io() {
+    let write = |fail_at| {
+        let open = fs::vfs::file::OpenFile {
+            fs: Arc::new(ClosingBackend),
+            node: Arc::new(fs::vfs::VNode),
+        };
+        let entry = ipc::fd::FileDescriptor::new(ipc::FdKind::RegularFile(Arc::new(ipc::fd::RegularFile { open })));
+        TABLE.with(|table| *table.borrow_mut() = Some(entry));
+        RELEASED_DURING_WRITE.with(|seen| seen.set(None));
+        WRITER_RELEASED.with(|released| released.set(false));
+        let buffer = [0x5a_u8; 16];
+        ATTEMPTS.with(|count| count.set(0));
+        FAIL_AT.with(|failure| failure.set(Some(fail_at)));
+        let result = syscall::handlers::sys_pwrite64(3, buffer.as_ptr() as u64, buffer.len() as u64, 64);
+        FAIL_AT.with(|failure| failure.set(None));
+        let attempted = ATTEMPTS.with(Cell::get);
+        let called = RELEASED_DURING_WRITE.with(Cell::get).is_some();
+        (result, attempted, called)
+    };
+    let (result, allocations, called) = write(usize::MAX);
+    assert_eq!(result, SyscallResult::Ok(16));
+    assert!(called && allocations > 0);
+    for n in 0..allocations {
+        let (result, _, called) = write(n);
+        assert_eq!(result, SyscallResult::Err(12), "allocation {n}");
+        assert!(!called, "allocation {n} reached the backend");
+    }
+    assert_eq!(write(usize::MAX).0, SyscallResult::Ok(16));
 }

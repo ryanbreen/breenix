@@ -394,6 +394,23 @@ fn inventory() -> Value {
     serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+fn e1_11_file(file: &str) -> bool {
+    ["syscall/", "time/", "random/", "interrupts/"].iter().any(|dir| {
+        file.strip_prefix("kernel/src/").is_some_and(|path| path.starts_with(dir))
+    }) && !matches!(file, "kernel/src/syscall/mmap.rs" | "kernel/src/syscall/memory.rs" | "kernel/src/syscall/signal.rs")
+}
+
+#[test]
+fn e1_11_has_no_infallible_runtime_allocations() {
+    let scan = scan_kernel();
+    let sites: Vec<_> = scan.sites
+        .iter()
+        .filter(|((file, _), _)| e1_11_file(file))
+        .map(|((file, function), line)| format!("{file}:{line} {function}"))
+        .collect();
+    assert!(sites.is_empty(), "E1-11 allocation sites:\n{}", sites.join("\n"));
+}
+
 #[test]
 fn every_runtime_allocation_site_has_an_owner() {
     let scan = scan_kernel();
