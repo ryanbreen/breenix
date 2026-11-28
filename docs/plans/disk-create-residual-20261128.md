@@ -47,8 +47,12 @@ takes and maps 256 frames (`kernel/src/memory/large.rs:433–435`).
 Dropping it unmaps and flushes the range before returning the frames on
 ARM64 (`kernel/src/memory/kva.rs:420–443,475–501`). The reserve was
 already present before E1-9 and became expensive after its routing change.
-The saved E1-9 series around that change measured create at 0.945 s before
-and 1.434 s after.
+The saved E1-9 series measured five create samples on each side.
+
+| E1-9 | Saved Breenix series ID | Create median and range |
+| --- | --- | ---: |
+| Before | `e1-9-before-c071520d-20261128-breenix` | 0.945 s (0.898–0.987) |
+| After | `e1-9-after-504e59f1-20261128-breenix` | 1.434 s (1.394–1.465) |
 
 | Candidate | Create-path source reading |
 | --- | --- |
@@ -81,4 +85,13 @@ BreenFS mount. It counts requests above the 512 KiB span limit on the
 publication thread and verifies the file bytes after sync.
 
 The check-first commit `02857fc19` records eight vmap-sized allocations
-for eight creates on the old code.
+for eight creates on the old code. The multi-page host check measures the
+largest allocation while draining two adjacent pages and verifies that the
+writer receives their bytes in one run.
+
+## Create recovery
+
+Create now sits within round 1's spread. The saved full rig at `35e9cce0`
+(`disk-create-after-20261128-breenix`) measured a 0.929 s median and
+0.925–0.993 s range. Round 1 (`e6-4-after-89310a49-20261128-breenix`)
+measured 0.885 s with a 0.863–0.947 s range. Both series have five samples.

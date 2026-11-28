@@ -2,7 +2,10 @@
 //! Clean pages belong to the buffer cache (E24 coordinator ledger line 2).
 use super::preempt::preemption_point;
 use super::format::BLOCK_SIZE;
-use crate::{fs::errno::Errno, syscall::errno::ENOMEM};
+use crate::{
+    fs::errno::Errno,
+    syscall::errno::{EIO, ENOMEM},
+};
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 
 #[cfg(test)]
@@ -206,7 +209,9 @@ impl DirtyPages {
             run.extend_from_slice(&page);
             drop(page);
             for _ in 0..following {
-                let (_, page) = self.pages.pop_first().expect("counted dirty page");
+                let Some((_, page)) = self.pages.pop_first() else {
+                    return Err(Errno(EIO));
+                };
                 #[cfg(test)]
                 measurement::drained();
                 run.extend_from_slice(&page);
