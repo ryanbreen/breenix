@@ -1428,6 +1428,11 @@ page outcomes.
   lost the pin race and passes again without fetching. Node reads keep their existing generation pin and cache
   rules. The I7 guard and the four DEV-53 exceptions retain their existing
   scope.
+- A read-only pass can stop in `observe_publication` because the newer
+  view's metadata is cold, before the operation's own pass and its restart
+  run. The data runs the operation still holds then belong to the previous
+  view, so `passes` fetches data only when the operation ran in that pass.
+  The next pass that runs restarts from the last pass that wrote the buffer.
 
 ### E2.6: lock types and the validator
 

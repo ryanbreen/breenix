@@ -3164,12 +3164,17 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.inner.decoded.begin_pass(core::mem::take(&mut held));
             // A read-only mount answers from the writer's newest publication,
             // the only generation its pass can pin in time (review M2).
-            let result = if self.inner.writable { Ok(()) } else { self.observe_publication(&mut state) }
-                .and_then(|()| op.pass(self, &mut state));
+            let opened = if self.inner.writable { Ok(()) } else { self.observe_publication(&mut state) };
+            // The operation's data runs are this pass's only if it ran. A pass
+            // that stopped opening a newer view leaves the previous pass's
+            // runs recorded; that view may not name them, so they are not read.
+            let ran = opened.is_ok();
+            let result = opened.and_then(|()| op.pass(self, &mut state));
+            let wants_data = ran && op.wants_data();
             let (wanted, kept) = self.inner.decoded.end_pass();
             held = kept;
             let touches = state.pass_touches.take().unwrap_or_default();
-            if wanted.is_empty() && !op.wants_data() {
+            if wanted.is_empty() && !wants_data {
                 if result.is_err() || touched || touches.is_empty() {
                     return result;
                 }
@@ -3214,7 +3219,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             if let Some(fetcher) = fetcher {
                 self.fetch_nodes(&fetcher, &wanted, &mut held)?;
             }
-            op.fetch_data(self)?;
+            if wants_data {
+                op.fetch_data(self)?;
+            }
             drop(observed);
             drop(pin);
             passes += 1;
