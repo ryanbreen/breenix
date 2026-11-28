@@ -111,6 +111,15 @@
    ]
   },
   {
+   "file": "kernel/src/block/cache.rs",
+   "owner": "E1-18",
+   "error": "a failed byte reservation leaves the cache cold; the Arc and cache-map allocations are still infallible",
+   "rollback": "the unused reservation drops before the cache entry is installed",
+   "functions": [
+    "BufferCache::adopt_clean"
+   ]
+  },
+  {
    "file": "kernel/src/block/cache_report.rs",
    "owner": "E1-18",
    "error": "an I/O error to the request",
@@ -665,6 +674,29 @@
    ]
   },
   {
+   "file": "kernel/src/fs/breenfs/node_cache.rs",
+   "owner": "E1-15",
+   "error": "ReadCause::Allocation, propagated as ENOMEM",
+   "rollback": "the deferred or verified node is held for the read pass only; no on-disk edit has begun",
+   "functions": [
+    "DecodedNodes::defer",
+    "Held::hold",
+    "Held::hold_raw",
+    "NodeFetcher::get",
+    "NodeFetcher::read_node",
+    "Wanted::append"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/node_cache.rs",
+   "owner": "E1-15",
+   "error": "a failed raw-byte reservation is a cache miss",
+   "rollback": "the held raw copy stays available for another pass",
+   "functions": [
+    "Held::bytes"
+   ]
+  },
+  {
    "file": "kernel/src/fs/breenfs/ops.rs",
    "owner": "E1-15",
    "error": "ENOMEM",
@@ -825,6 +857,40 @@
     "ReplayLog::reserve",
     "SharedLedger::reserve",
     "WritableOwner::claim"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "a failed reservation leaves the generation unpinned or the root unmarked",
+   "functions": [
+    "DeviceMounts::pin",
+    "DeviceMounts::select"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "the pass has yet to write this batch to the caller; earlier batches may have been delivered",
+   "functions": [
+    "BreenFs::readdir_in_passes"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM, via BlockError::OutOfMemory when the deferral queue cannot grow",
+   "rollback": "the I/O attempt keeps its staging or fill buffers private; failing the attempt does not publish a generation",
+   "functions": [
+    "BreenFs::edit_pages",
+    "BreenFs::stage",
+    "BreenFs::tail_backed",
+    "Fills::fetch",
+    "PassFills::want",
+    "StagedFills::want",
+    "read_run"
    ]
   },
   {
