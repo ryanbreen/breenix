@@ -119,6 +119,39 @@ class PairedFlashTest(unittest.TestCase):
         self.assertIn('/var/lib/accounts/pending', guard)
         self.assertTrue(guard.endswith(' && '))
 
+    def test_an_e6_pair_carries_its_toolchain_selection_and_runtime(self):
+        # An E6 root (create_ext2_disk.sh's generation record) without the selection and the
+        # runtime would boot E6 programs beside the old toolchain and /lib (DEV-55, 4.5).
+        import metal_root
+        mke2fs, = metal_root.require_e2fsprogs('mke2fs')
+        e6 = {'usr/lib/breenix/userspace-generation.json': b'{"arch": "x86_64", "generation": {"name": "e6"}}\n'}
+        selection = {'usr/lib/breenix/rust-current': b'x86_64-a763a7dd-911c2af6\n',
+                     'lib/ld-breenix.so': b'\x7fELF loader', 'lib/libc.so': b'\x7fELF libc'}
+        cases = [('legacy', {}, None), ('e6 complete', {**e6, **selection}, None),
+                 ('e6 without selection', {**e6, **{k: v for k, v in selection.items() if 'rust' not in k}},
+                  'usr/lib/breenix/rust-current'),
+                 ('e6 without runtime', {**e6, 'usr/lib/breenix/rust-current': selection[
+                     'usr/lib/breenix/rust-current']}, 'lib/libc.so')]
+        for name, files, missing in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as root:
+                tree, inputs, stage = (Path(root) / part for part in ('tree', 'inputs', 'stage'))
+                for part in (inputs, stage):
+                    part.mkdir()
+                (tree / 'sbin').mkdir(parents=True)
+                (tree / 'sbin/init').write_bytes(b'\x7fELF init')
+                for path, data in files.items():
+                    (tree / path).parent.mkdir(parents=True, exist_ok=True)
+                    (tree / path).write_bytes(data)
+                subprocess.run([mke2fs, '-q', '-t', 'ext2', '-d', str(tree), str(inputs / 'ext2.img'), '4M'],
+                               check=True)
+                if missing is None:
+                    self.flash['prepare_inventory'](stage, inputs)
+                    self.assertTrue((stage / 'inventory.tsv').is_file())
+                else:
+                    with self.assertRaisesRegex(ValueError, 'toolchain selection and runtime.*' + missing):
+                        self.flash['prepare_inventory'](stage, inputs)
+                    self.assertFalse((stage / 'inventory.tsv').exists())
+
     def test_prepare_seals_the_new_root_for_both_manager_versions(self):
         globals_ = self.flash['prepare'].__globals__
         import metal_image
