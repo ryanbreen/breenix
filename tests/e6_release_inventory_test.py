@@ -94,6 +94,17 @@ class ReleaseInventory(unittest.TestCase):
         self.archives[0].write_bytes(gnu_archive(MARKER, 'memcpy', 'memmove'))
         self.assert_refused(self.tool('check'), 'x86_64-breenix/release/libc.a')
 
+    def test_pack_without_the_build_outputs_uses_the_recorded_archives(self):
+        # The metal gate mounts libc's target directory only while build.sh runs, then
+        # packs from the same tree. The archives were verified when the manifest was written.
+        self.assertEqual(self.write().returncode, 0)
+        shutil.rmtree(self.repo / 'libs/libbreenix-libc/target')
+        result = self.tool('check')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # An expected ELF is still required, and the targets are still checked.
+        (self.elfs / 'bsh.elf').unlink()
+        self.assert_refused(self.tool('check'), 'bsh.elf')
+
     def test_legacy_target_is_refused(self):
         spec = self.repo / 'x86_64-breenix.json'
         legacy = json.loads(spec.read_text())
