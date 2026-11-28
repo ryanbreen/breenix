@@ -168,6 +168,39 @@ fn willneed_over_a_warm_file_scans_at_most_its_share() {
     assert!(scanned <= 64, "a share of 64 frames examined {scanned} warm pages");
 }
 
+/// Successive WILLNEED hints hold at most the budget's limit resident: the
+/// pages a filled window left in the cache stay charged until the worker
+/// retires them, oldest first, to fit a later window. Eight hints of 64 pages
+/// each over a 512-page file, under a limit of 256 frames, leave at most 256
+/// pages cached after each one, and the newest hint's pages are still cached,
+/// so its population reads nothing. Red on the tree before this check's fix,
+/// where a filled window released its whole charge while its clean,
+/// unmapped pages stayed cached, which no eviction pass was asked to retire:
+/// the cached pages grew 64 at a time, to 320 after the fifth hint.
+#[test]
+fn successive_willneed_hints_hold_at_most_the_limit_resident() {
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, shadow) = layout(&disk, 0x59, &[(0, 512)]);
+    let blocks = data_blocks(&extents);
+    let fs = observer(&disk, 3_405_009);
+    let node = fs.open(ino).unwrap();
+    // An eighth of the free frames is the limit: 256 frames. A quarter of
+    // that, 64, is one call's share.
+    set_readahead_free(8 * 256, 1 << 30);
+    for call in 0..8u64 {
+        assert_eq!(advise_willneed(&node, call * 64, 64) as u64, 64 / u64::from(readahead_max()), "hint {call}'s windows");
+        drain();
+        let cached = node.map.cache_counts().0;
+        assert!(cached <= 256, "after hint {call}, {cached} readahead pages are cached under a limit of 256");
+    }
+    disk.take_reads();
+    let population = populate(&node, 448, 64).unwrap_or_else(|_| panic!("the population failed"));
+    drop(population);
+    assert!(data_reads(disk.take_reads(), &blocks).is_empty(), "the newest hint's pages were retired");
+    let mapped = map_bytes(&node, shadow.len() as u64).unwrap();
+    assert!(mapped == shadow, "the file's bytes after the hints differ");
+}
+
 /// What a reader thread reports to the thread running the worker.
 enum Reader {
     Parked,
