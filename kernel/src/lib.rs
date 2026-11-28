@@ -169,6 +169,17 @@ pub mod test_framework;
 // this pilot; saying so here is cheaper than a build that fails for whoever
 // first types `--features coreproof` on the x86 target.
 // ---------------------------------------------------------------------------
+#[cfg(all(
+    feature = "coreproof",
+    target_arch = "aarch64",
+    not(any(
+        feature = "coreproof_component_a",
+        feature = "coreproof_component_c",
+        feature = "coreproof_component_h"
+    ))
+))]
+compile_error!("coreproof requires a component feature: coreproof_component_a, coreproof_component_c, or coreproof_component_h");
+
 #[cfg(all(feature = "coreproof", target_arch = "aarch64"))]
 pub mod proof;
 

@@ -70,6 +70,10 @@ pub mod process {{
         MANAGER.lock().unwrap()
     }}
 }}
+pub mod memory {{ pub mod heap {{
+    pub const PR_HEAP_CASE: u64 = 0x4252_000a;
+    pub fn sys_heap_case(_: u64) -> crate::syscall::SyscallResult {{ panic!("unexpected heap case") }}
+}} }}
 pub mod syscall {{
     #[derive(Debug, PartialEq)]
     pub enum SyscallResult {{ Ok(u64), Err(u64) }}
@@ -212,8 +216,7 @@ fn fork_paths_use_the_child_constructor_and_exec_keeps_state() {
     }
     let reparent = item(MANAGER, "fn reparent_children_to_init(");
     assert!(reparent.contains("select_child_reaper("));
-    assert!(reparent.contains("!row.is_terminated() && !row.exit_started"));
-    assert!(reparent.contains("row.reaper.is_subreaper()"));
+    assert!(reparent.contains("self.processes.reaper_ancestor(&pid)"));
     assert!(reparent.contains("process.parent = Some(reaper)"));
     assert!(reparent.contains("live_row_mut(&reaper)"));
 }

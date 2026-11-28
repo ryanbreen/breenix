@@ -104,7 +104,23 @@ pub mod instructions { pub mod interrupts {
     pub fn disable() { crate::IRQ_MASKED.store(true,crate::Ordering::Relaxed); }
     pub fn enable_and_hlt() { panic!("syscall wait must not use idle's halt"); }
 } }
+mod arch_impl {
+    pub mod x86_64 {
+        #[path = "@ROOT@/kernel/src/arch_impl/x86_64/breakpoint.rs"]
+        pub mod breakpoint;
+    }
+}
+
 mod task {
+    pub mod park {
+        pub enum IoContext { Sleepable, EarlyBoot }
+        #[derive(PartialEq)]
+        pub enum ParkContext { Sleepable }
+        pub fn context() -> ParkContext { ParkContext::Sleepable }
+        pub fn io_context() -> Result<IoContext, ()> { Ok(IoContext::Sleepable) }
+        pub fn release_baseline() { crate::per_cpu::preempt_enable(); }
+        pub fn retake_baseline(_: ()) { crate::per_cpu::preempt_disable(); }
+    }
     #[path = "@ROOT@/kernel/src/task/completion.rs"] pub mod completion;
     pub mod thread {
         #[derive(Clone,Copy,Debug,PartialEq)] pub enum ThreadState { Running, BlockedOnIO }

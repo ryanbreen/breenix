@@ -9,6 +9,12 @@ with tempfile.TemporaryDirectory(prefix='libc-stdlib-host-') as tmp:
     sources = ROOT / 'libs/libbreenix-libc/src/stdlib'
     for name in ('malloc', 'exit', 'rand', 'alloc_cache'):
         text = (sources / (name + '.rs')).read_text().replace('#[no_mangle]', '').replace('_Exit', 'exit_now')
+        if name == 'exit':
+            # The ELF startup symbol belongs to the guest link. A host
+            # harness exercises the Rust handler path with its own startup.
+            start = text.index('core::arch::global_asm!(')
+            end = text.index('\n);', start) + len('\n);')
+            text = text[:start] + text[end:]
         (directory / (name + '.rs')).write_text(text)
     string_source = (ROOT / 'libs/libbreenix-libc/src/string/mod.rs').read_text()
     start = string_source.index('pub unsafe extern "C" fn strerror_l')
@@ -17,7 +23,16 @@ with tempfile.TemporaryDirectory(prefix='libc-stdlib-host-') as tmp:
     source = r'''
 #![deny(warnings)]
 include!("__MALLOC_HOST__");
-mod pthread { pub(crate) use crate::set_errno; }
+mod pthread {
+    pub(crate) use crate::set_errno;
+    pub unsafe fn run_current_cxa_destructors() {}
+}
+mod crt {
+    pub fn fini_array() -> &'static [crate::lifecycle::ArrayEntry] { &[] }
+}
+#[allow(dead_code)] // Process entry points are not used in the allocation and exit host cases.
+#[path="__LIFECYCLE__"]
+mod lifecycle;
 mod string {
     #[allow(dead_code)] // Other error/signal APIs are outside this focused harness.
     #[path="__ERRTEXT__"] mod errtext;
@@ -190,7 +205,7 @@ fn concurrent_48bit_initialization_and_generation() {
     })).collect();
     for t in threads { t.join().unwrap(); }
 }
-'''.replace('__TMP__', str(directory)).replace('__MALLOC_HOST__', str(ROOT / 'tests/fixtures/libc_malloc_host.rs')).replace('__ERRTEXT__', str(ROOT / 'libs/libbreenix-libc/src/string/errtext.rs')).replace('__STRERROR_L__', strerror_l)
+'''.replace('__TMP__', str(directory)).replace('__MALLOC_HOST__', str(ROOT / 'tests/fixtures/libc_malloc_host.rs')).replace('__ERRTEXT__', str(ROOT / 'libs/libbreenix-libc/src/string/errtext.rs')).replace('__STRERROR_L__', strerror_l).replace('__LIFECYCLE__', str(ROOT / 'libs/libbreenix-libc/src/lifecycle.rs'))
     source += r'''
 #[test]
 fn strerror_l_has_immutable_terminated_thread_safe_text() {

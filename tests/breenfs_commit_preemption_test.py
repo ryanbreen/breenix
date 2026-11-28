@@ -31,7 +31,7 @@ LOOPS = {
         'materialize': ('while steps < MATERIALIZE_STEPS', 'while steps < MATERIALIZE_STEPS'),
     },
     'dirty.rs': {'write_runs': ('while let Some((first, page)) = self.pages.pop_first()',)},
-    'txn.rs': {'settle': ('while let Some(change) = self.deferred.pop_front()',)},
+    'txn.rs': {'settle_changes': ('loop',)},
     'commit.rs': {
         'wake': ('for waiter in &self.waiters',),
         'prepare': ('for (chunk, crc) in bytes.chunks_exact(BLOCK_SIZE).zip(r.crcs)',
@@ -39,7 +39,7 @@ LOOPS = {
         'write_cached': ('for (&addr, bytes) in self.nodes.iter().chain(self.data.iter())',
                          'for (i, bytes) in bytes.chunks_exact(sector).enumerate()'),
     },
-    'ops.rs': {'prepare_commit': (), 'reclaim_orphans': ('for ino in candidates',)},
+    'ops.rs': {'prepare_commit': (), 'reclaim_orphans': ()},
     'recover.rs': {'space_items': ('while let Some((ptr, limit)) = todo.pop()',)},
 }
 
@@ -81,7 +81,11 @@ class CommitPreemption(unittest.TestCase):
     def test_space_range_preempts_while_walking_and_collecting_items(self):
         space = strip_comments((BREENFS / 'space.rs').read_text())
         btree = strip_comments((BREENFS / 'btree.rs').read_text())
-        self.assertIn('btree::range(store, root,', function(space, 'range'))
+        promotion = function(space, 'promote')
+        self.assert_point_at_boundary(promotion,
+            re.escape('btree::visit_range(base, root, pending_key(0), pending_key(u64::MAX), &mut |key, bytes|') + r'\s*\{')
+        self.assert_point_at_boundary(promotion,
+            re.escape('for (&start, &length) in &released.runs') + r'\s*\{')
         self.assertIn('range_limit(store, root, lower, upper, usize::MAX)', function(btree, 'range'))
         self.assertIn(
             'visit_range_ordered(store, root, lower, upper, false, visit)',
@@ -123,6 +127,12 @@ class CommitPreemption(unittest.TestCase):
                         pattern = re.escape(loop) + r'\s*\{\s*preemption_point\(\);'
                         self.assertRegex(code, pattern)
                         code = re.sub(pattern, '', code, count=1)
+        txn = strip_comments((BREENFS / 'txn.rs').read_text())
+        self.assertIn('self.settle_changes()', function(txn, 'settle'))
+        ops = strip_comments((BREENFS / 'ops.rs').read_text())
+        self.assert_point_at_boundary(function(ops, 'reclaim_orphans'),
+            re.escape('while let Some(&ino) = self.orphan_work.range(cursor..).next() {')
+            + r'\s*' + re.escape('cursor = ino.checked_add(1).ok_or(Error::EIO)?;'))
         dirty = (BREENFS / 'dirty.rs').read_text()
         self.assertIn(f'run.len() < {MAX_WORK_ITEMS_PER_POINT} * BLOCK_SIZE', dirty)
         commit = strip_comments((BREENFS / 'commit.rs').read_text())
@@ -153,8 +163,11 @@ class CommitPreemption(unittest.TestCase):
         # E2.2: the BreenFS waits and AHCI admission park through the park
         # contract (task::park), which releases exactly the caller's baseline
         # for the switch and takes it back.
-        for file, name in [('mount_lock.rs', 'park'), ('commit_signal.rs', 'wait')]:
-            code = function(strip_comments((BREENFS / file).read_text()), name)
+        mount = strip_comments((BREENFS / 'mount_lock.rs').read_text())
+        self.assertIn('self.inner.lock_interruptible()', function(mount, 'lock_interruptible'))
+        for path, name in [(ROOT / 'kernel/src/sync/sleep_lock.rs', 'park'),
+                           (BREENFS / 'commit_signal.rs', 'wait')]:
+            code = function(strip_comments(path.read_text()), name)
             self.assertIn('park::wait(', code)
             self.assertNotRegex(code, r'\bpreempt_(?:enable|disable)\(')
         waitqueue = (ROOT / 'kernel/src/task/waitqueue.rs').read_text()
@@ -173,7 +186,7 @@ class CommitPreemption(unittest.TestCase):
         release = re.escape('let released = super::park::release_for_sleep();')
         switch = re.escape('switch_while_blocked();')
         retake = re.escape('super::park::retake_after_sleep(released);')
-        park = strip_comments((ROOT / 'kernel/src/task/park.rs').read_text())
+        park = strip_comments((ROOT / 'kernel/src/task/park_sleep_release.rs').read_text())
         self.assertRegex(function(park, 'release_for_sleep'),
                          re.escape('let held = depth() != 0;') + r'\s*' + re.escape('if held {') + r'\s*'
                          + re.escape('crate::per_cpu::preempt_enable();'))
@@ -216,13 +229,13 @@ class CommitPreemption(unittest.TestCase):
             assert_switch_keeps_count(switching.replace('halt_blocked_current();', 'crate::per_cpu::preempt_enable();'))
         # Ruling 488 retains the driver's existing sleepable entry contract.
         ahci = (ROOT / 'kernel/src/drivers/ahci/mod.rs').read_text()
-        self.assertIn('crate::task::park::wait(', function(strip_comments(ahci), 'begin_port_io'))
+        self.assertIn('park::wait(', function(strip_comments(ahci), 'park_for_port'))
         completion = (ROOT / 'kernel/src/task/completion.rs').read_text()
-        self.assertIn('crate::task::park::release_for_sleep()', completion)
-        self.assertIn('crate::task::park::retake_after_sleep(released)', completion)
+        self.assertIn('crate::task::park::release_baseline()', completion)
+        self.assertIn('crate::task::park::retake_baseline(released)', completion)
         self.assertIn('schedule_from_kernel()', completion)
         mmio = (ROOT / 'kernel/src/drivers/virtio/block_mmio.rs').read_text()
-        self.assertIn('schedule_current_wait()', mmio)
+        self.assertIn('park::wait(', function(strip_comments(mmio), 'wait_for_slot'))
 
 
 if __name__ == '__main__':

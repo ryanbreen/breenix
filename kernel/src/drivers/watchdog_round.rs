@@ -21,6 +21,17 @@ pub fn feed<T: Transport>(transport: &mut T, health: impl FnOnce() -> Result<(),
     Ok(rearm)
 }
 
+/// If the probe starved at admission, another completed command on the
+/// same device proves progress for this round.
+#[cfg(any(test, target_arch = "x86_64"))]
+pub fn allow_progress_on_admission_timeout<E: PartialEq>(
+    result: Result<(), E>,
+    timeout: E,
+    progressed: impl FnOnce() -> bool,
+) -> Result<(), E> {
+    if result == Err(timeout) && progressed() { Ok(()) } else { result }
+}
+
 #[cfg(not(test))]
 pub fn wait(ms: u64) -> Result<(), &'static str> {
     use crate::task::{scheduler, thread::ThreadState};
@@ -48,19 +59,10 @@ pub fn wait(ms: u64) -> Result<(), &'static str> {
 }
 #[cfg(not(test))]
 pub fn health() -> Result<(), &'static str> {
-    // ARM filesystem waits release and restore one preemption level around
-    // their inline context switch, as they do for syscall-initiated I/O.
+    // ARM retains a preemption level around the health check. Register it
+    // as the thread's sleepable baseline so disk I/O can release it to park.
     #[cfg(target_arch = "aarch64")]
-    struct IoContext;
-    #[cfg(target_arch = "aarch64")]
-    impl Drop for IoContext {
-        fn drop(&mut self) { crate::per_cpu_aarch64::preempt_enable(); }
-    }
-    #[cfg(target_arch = "aarch64")]
-    let _io_context = {
-        crate::per_cpu_aarch64::preempt_disable();
-        IoContext
-    };
+    let _io_context = crate::task::park::Braked::new();
     crate::fs::vfs::root_filesystem()
         .and_then(|fs| fs.check_live()).map_err(|_| "root metadata invalid")
 }

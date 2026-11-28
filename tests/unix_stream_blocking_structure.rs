@@ -180,7 +180,7 @@ fn close_notifications_leave_pm_without_the_isr_buffer() {
         );
     }
     let boundary = compact(&function(
-        &read("kernel/src/task/process_task.rs"),
+        &read("kernel/src/task/reclaim_drain.rs"),
         "reclaim_deferred_process_resources",
     ));
     for drain in ["drain_release_queue()"] {

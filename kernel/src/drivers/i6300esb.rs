@@ -134,36 +134,11 @@ impl<B: Bus> Transport for Watchdog<B> {
 
 #[cfg(all(target_arch = "aarch64", not(test)))]
 mod hardware {
-    use super::{Bus, Watchdog};
-    use crate::drivers::pci;
+    use super::Bus;
 
     pub struct MmioBus {
-        config: usize,
-        bar0: usize,
-    }
-
-    /// Call after PCI enumeration and assign_bars, once for the feeding thread.
-    /// Discovery leaves the timer disabled until the policy's first healthy round.
-    pub fn discover() -> Result<Watchdog<MmioBus>, &'static str> {
-        if !crate::platform_config::is_qemu() || crate::platform_config::pci_ecam_base() == 0 {
-            return Err("i6300esb requires QEMU PCI");
-        }
-        let device = pci::find_device(0x8086, 0x25ab).ok_or("i6300esb absent")?;
-        let bar = &device.bars[0];
-        if bar.is_io || bar.address == 0 || bar.size < 0x10 {
-            return Err("i6300esb BAR0 not assigned");
-        }
-        device.enable_memory_space();
-        // BAR0 uses the low Device window in the HHDM.
-        const HHDM: u64 = 0xffff_0000_0000_0000;
-        let config = crate::platform_config::pci_ecam_virt_base()
-            + ((u64::from(device.bus) << 20)
-                | (u64::from(device.device) << 15)
-                | (u64::from(device.function) << 12));
-        Ok(Watchdog::new(MmioBus {
-            config: config as usize,
-            bar0: (HHDM + bar.address) as usize,
-        }))
+        pub(super) config: usize,
+        pub(super) bar0: usize,
     }
 
     // These registers require 16-bit CONFIG and 8-bit LOCK transactions.
@@ -245,7 +220,14 @@ mod hardware {
 }
 
 #[cfg(all(target_arch = "aarch64", not(test)))]
-pub use hardware::{discover, MmioBus};
+pub use hardware::MmioBus;
+#[cfg(all(target_arch = "aarch64", not(test)))]
+use crate::drivers::pci;
+#[cfg(all(target_arch = "aarch64", not(test)))]
+#[path = "i6300esb_discover.rs"]
+mod probe;
+#[cfg(all(target_arch = "aarch64", not(test)))]
+pub use probe::discover;
 
 #[cfg(all(target_arch = "aarch64", not(any(test, feature = "testing", feature = "boot_tests"))))]
 mod feeder {

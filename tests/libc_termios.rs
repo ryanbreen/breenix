@@ -18,8 +18,10 @@ mod syscall {
     pub mod nr {
         pub const CLOSE: u64 = 57;
         pub const IOCTL: u64 = 29;
+        pub const VHANGUP: u64 = 58;
     }
     pub mod raw {
+        pub unsafe fn syscall0(_: u64) -> u64 { 0 }
         pub unsafe fn syscall1(_: u64, _: u64) -> u64 {
             0
         }

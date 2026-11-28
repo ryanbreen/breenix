@@ -1,0 +1,173 @@
+// Stand in for the privileged UART and the scheduler; include the ARM queue unchanged.
+#![allow(dead_code)] // Production APIs unrelated to the TX queue.
+extern crate self as log;
+extern crate self as spin;
+
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Mutex as StdMutex, MutexGuard,
+};
+
+#[derive(Clone, Copy)]
+pub enum Level {
+    Info,
+    Warn,
+}
+pub struct Mutex<T>(StdMutex<T>);
+impl<T> Mutex<T> {
+    pub const fn new(value: T) -> Self {
+        Self(StdMutex::new(value))
+    }
+    pub fn lock(&self) -> MutexGuard<'_, T> {
+        self.0.lock().unwrap()
+    }
+}
+#[macro_export]
+macro_rules! serial_println {
+    ($($arg:tt)*) => { panic!($($arg)*) };
+}
+
+#[path = "../../kernel/src/serial_line.rs"]
+mod serial_line;
+
+pub static IRQ_ENABLED: AtomicBool = AtomicBool::new(false);
+pub fn arch_interrupts_enabled() -> bool {
+    IRQ_ENABLED.load(Ordering::Relaxed)
+}
+fn arch_halt_while_blocked() {
+    unreachable!()
+}
+
+mod serial_writer {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Writer {
+        Kernel,
+        Tty,
+    }
+    pub fn drain_terminal() {}
+}
+mod uart_owner {
+    use super::*;
+    use crate::{serial_line::Uart, serial_writer::Writer};
+    use std::sync::mpsc::{Receiver, Sender};
+    use std::time::Duration;
+
+    pub enum Kind {
+        Plain,
+        Record,
+        Line,
+    }
+    pub trait Port {
+        fn mask_interrupts() -> u64;
+        fn restore_interrupts(saved: u64);
+    }
+    impl Port for Uart {
+        fn mask_interrupts() -> u64 {
+            0
+        }
+        fn restore_interrupts(_: u64) {}
+    }
+    pub static UART: StdMutex<()> = StdMutex::new(());
+    pub static WIRE: StdMutex<Vec<u8>> = StdMutex::new(Vec::new());
+    pub static ATTEMPT: StdMutex<Option<Sender<()>>> = StdMutex::new(None);
+    pub static STALLED: StdMutex<Option<Sender<()>>> = StdMutex::new(None);
+    pub static RESUME: StdMutex<Option<Receiver<()>>> = StdMutex::new(None);
+    pub static SKIP: AtomicBool = AtomicBool::new(false);
+    pub static ORDERED: AtomicUsize = AtomicUsize::new(0);
+
+    pub struct Ownership<P>(
+        Option<MutexGuard<'static, ()>>,
+        core::marker::PhantomData<P>,
+    );
+    impl<P> Ownership<P> {
+        pub fn acquire() -> Self {
+            Self(None, core::marker::PhantomData)
+        }
+        pub fn try_acquire() -> Option<Self> {
+            unreachable!()
+        }
+        pub fn acquire_ordered() -> Self {
+            ORDERED.fetch_add(1, Ordering::Relaxed);
+            if let Some(tx) = ATTEMPT.lock().unwrap().take() {
+                tx.send(()).unwrap();
+            }
+            let owner = (!SKIP.load(Ordering::Relaxed)).then(|| UART.lock().unwrap());
+            Self(owner, core::marker::PhantomData)
+        }
+    }
+    pub fn capture_only<P>(_: core::fmt::Arguments) {
+        unreachable!()
+    }
+    pub fn write<P, const TEE: bool>(_: Writer, bytes: &[u8], _: Kind, _: &mut Ownership<P>) {
+        for &byte in bytes {
+            WIRE.lock().unwrap().push(byte);
+            if bytes == b"\r\n" && byte == b'\r' {
+                STALLED.lock().unwrap().take().unwrap().send(()).unwrap();
+                RESUME
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+            }
+        }
+    }
+}
+mod per_cpu {
+    pub fn is_initialized() -> bool {
+        true
+    }
+    pub fn in_interrupt() -> bool {
+        false
+    }
+}
+mod output_accounting {
+    pub fn count(_: usize, _: bool) {}
+}
+mod tracing {
+    pub mod providers {
+        pub mod output {
+            pub fn count_unattributed(_: u64) {}
+        }
+    }
+}
+mod console {
+    pub fn log_bytes_at(_: super::Level, _: &[u8]) {}
+}
+mod log_notice {
+    pub fn pending() -> bool {
+        false
+    }
+    pub fn take(_: impl FnMut(&[u8])) {
+        unreachable!()
+    }
+}
+mod task {
+    pub mod scheduler {
+        pub struct Scheduler;
+        impl Scheduler {
+            pub fn block_current_for_io_with_timeout(&mut self, _: Option<u64>) {
+                unreachable!()
+            }
+            pub fn unblock(&mut self, _: u64) {
+                unreachable!()
+            }
+        }
+        pub fn current_thread_id() -> Option<u64> {
+            unreachable!()
+        }
+        pub fn wake_thread_any_context(_: u64) {}
+        pub fn with_scheduler(_: impl FnOnce(&mut Scheduler)) {
+            unreachable!()
+        }
+        pub fn yield_current() {
+            std::thread::yield_now();
+        }
+    }
+    pub mod kthread {
+        pub fn kthread_run(_: fn(), _: &str) -> Result<(), &'static str> {
+            unreachable!()
+        }
+    }
+}

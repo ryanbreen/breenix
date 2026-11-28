@@ -1,23 +1,27 @@
-//! Link to a host libbreenix built with the std feature. Compile without
-//! --test so the unrelated legacy installer test module is not included.
+//! Reconcile selected factory defaults after replacing the live /usr tree.
+#[cfg(not(test))]
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/persistent_install.rs"]
 mod installer;
 
+#[cfg(not(test))]
 use libbreenix::etc_reconcile::reconcile_selected;
+#[cfg(not(test))]
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
+#[cfg(not(test))]
 struct Scratch(PathBuf);
 
+#[cfg(not(test))]
 impl Drop for Scratch {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).unwrap();
     }
 }
 
+#[cfg(not(test))]
 fn main() {
-    let path = std::env::temp_dir().join(format!("replace-usr-reconcile-{}", std::process::id()));
-    fs::create_dir(&path).unwrap();
+    let path = PathBuf::from(std::env::args_os().nth(1).expect("empty fixture directory"));
     let scratch = Scratch(path);
     let source = scratch.0.join("image");
     let target = scratch.0.join("installed");
@@ -51,4 +55,13 @@ fn main() {
     assert_eq!(fs::read(target.join(factory).join(services)).unwrap(), original);
     assert!(!target.join("usr/share/retired").exists());
     assert_eq!(fs::read(target.join("usr/share/replacement")).unwrap(), b"new data");
+}
+
+#[cfg(test)]
+#[path = "fixtures/run_standalone.rs"]
+mod standalone;
+
+#[test]
+fn installer_fixture() {
+    standalone::run("tests/metal_replace_usr_reconcile.rs", &[&[]], true);
 }

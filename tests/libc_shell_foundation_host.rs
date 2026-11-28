@@ -1,11 +1,19 @@
 //! Focused host harness: compile the foundation implementations unchanged with
 //! scripted syscall responses and an in-memory procfs/resolver configuration.
+extern crate libbreenix as production_libbreenix;
 extern crate self as libbreenix;
+pub use production_libbreenix::{auxv, signal};
+
+mod crt {
+    pub fn auxv_entry(_: u64) -> Option<u64> { None }
+}
 use std::{
     cell::{Cell, RefCell, UnsafeCell},
     collections::HashMap,
     ffi::CStr,
 };
+// The included module supports the E6 libc configuration, which this host target does not select.
+#[allow(unexpected_cfgs)]
 #[path = "../libs/libbreenix-libc/src/conf.rs"]
 mod conf;
 #[path = "../libs/libbreenix-libc/src/inet.rs"]

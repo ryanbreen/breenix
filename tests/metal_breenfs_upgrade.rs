@@ -1,3 +1,8 @@
+extern crate self as metal_efi;
+#[path = "fixtures/metal_efi_host.rs"]
+mod firmware;
+pub use firmware::*;
+
 #[allow(dead_code)]
 #[path = "../scripts/metal/efi-stub/src/suite_disk.rs"]
 mod suite_disk;

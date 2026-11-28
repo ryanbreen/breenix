@@ -46,8 +46,6 @@ def tree(base, mmio=0x10000000, captured=None):
 
 class QemuPciEcamTest(unittest.TestCase):
     def test_watchdog_discovery_uses_the_mapped_config_address(self):
-        source = (ROOT / 'kernel/src/drivers/i6300esb.rs').read_text()
-        discover = source.split('    pub fn discover(', 1)[1].split('\n    }', 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             harness = directory / 'watchdog.rs'
@@ -57,7 +55,11 @@ mod platform_config {
     pub fn pci_ecam_base() -> u64 { 0x40_1000_0000 }
     pub fn pci_ecam_virt_base() -> u64 { 0xffff_dfff_f000_0000 }
 }
+#[allow(dead_code)]
+#[path = "@ROOT@/kernel/src/drivers/pci_ecam.rs"]
+mod ecam;
 mod pci {
+    pub(crate) use super::ecam::address as ecam_address;
     pub struct Bar { pub is_io: bool, pub address: u64, pub size: u64 }
     pub struct Device { pub bus: u8, pub device: u8, pub function: u8, pub bars: [Bar; 1] }
     impl Device {
@@ -76,25 +78,21 @@ struct Watchdog<T>(T);
 impl<T> Watchdog<T> {
     fn new(bus: T) -> Self { Self(bus) }
 }
-fn discover(''' + discover + '''
-}
+#[path = "@ROOT@/kernel/src/drivers/i6300esb_discover.rs"]
+mod probe;
 fn main() {
-    let Watchdog(bus) = discover().unwrap();
+    let Watchdog(bus) = probe::discover().unwrap();
     assert_eq!(bus.config, platform_config::pci_ecam_virt_base() as usize + 0x12_9000,
                "watchdog config address for 01:05.1 must use the mapped ECAM window");
     assert_eq!(bus.bar0, 0xffff_0000_1000_1000);
 }
-''')
+'''.replace('@ROOT@', str(ROOT)))
             binary = directory / 'watchdog'
             subprocess.run(['rustc', '--edition=2021', '-D', 'warnings', str(harness),
                             '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
     def test_config_reads_and_writes_use_the_mapped_address(self):
-        source = (ROOT / 'kernel/src/drivers/pci.rs').read_text()
-        functions = []
-        for name in ('pci_read_config_dword', 'pci_write_config_dword'):
-            functions.append(source.split('#[cfg(target_arch = "aarch64")]\npub(crate) fn ' + name, 1)[1].split('\n}', 1)[0])
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             harness = directory / 'access.rs'
@@ -106,9 +104,9 @@ mod platform_config {
     pub fn pci_ecam_base() -> u64 { PHYS.load(Ordering::Relaxed) }
     pub fn pci_ecam_virt_base() -> u64 { VIRT.load(Ordering::Relaxed) }
 }
-pub(crate) fn pci_read_config_dword''' + functions[0] + '\n}\n' +
-                               'pub(crate) fn pci_write_config_dword' + functions[1] + '''
-}
+#[path = "@ROOT@/kernel/src/drivers/pci_ecam.rs"]
+mod ecam;
+use ecam::{pci_read_config_dword, pci_write_config_dword};
 fn main() {
     let mut mapped = vec![0u32; 1024];
     let mut decoy = vec![0u32; 1024];
@@ -120,14 +118,12 @@ fn main() {
     assert_eq!(mapped[5], 0x87654321);
     assert_eq!(decoy[5], 0);
 }
-''')
+'''.replace('@ROOT@', str(ROOT)))
             binary = directory / 'access'
             subprocess.run(['rustc', '--edition=2021', '-C', 'overflow-checks=no', str(harness), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
     def test_setup_uses_advertised_windows_and_falls_back_only_without_a_node(self):
-        source = (ROOT / 'kernel/src/platform_config.rs').read_text()
-        setup = source.split('pub fn init_qemu_pci() {', 1)[1].split('\n}', 1)[0]
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             harness = directory / 'setup.rs'
@@ -136,6 +132,7 @@ use std::sync::{atomic::{AtomicU64, Ordering}, OnceLock};
 #[path = "''' + str(ROOT / 'libs/arm64-boot-contract/src/phys_memory.rs') + '''"]
 pub mod phys_memory;
 pub use phys_memory::{fdt, FdtError};
+pub const LINKED_RAM_START: u64 = 0x4000_0000;
 static DTB: OnceLock<Vec<u8>> = OnceLock::new();
 pub fn qemu_dtb() -> Result<&'static [u8], FdtError> { Ok(DTB.get().unwrap()) }
 fn map_qemu_ecam(base: u64, size: u64) -> Option<u64> {
@@ -149,16 +146,17 @@ static PCI_MMIO_BASE: AtomicU64 = AtomicU64::new(0);
 static PCI_MMIO_SIZE: AtomicU64 = AtomicU64::new(0);
 static PCI_BUS_START: AtomicU64 = AtomicU64::new(0);
 static PCI_BUS_END: AtomicU64 = AtomicU64::new(0);
-fn init_qemu_pci() {''' + setup + '''
-}
+#[path = "@ROOT@/kernel/src/platform_qemu_pci.rs"]
+mod config;
+fn active_boot_pa_limit() -> u64 { 1 << 40 }
 fn main() {
     DTB.set(std::fs::read(std::env::args().nth(1).unwrap()).unwrap()).unwrap();
-    init_qemu_pci();
+    config::init_qemu_pci();
     println!("{:x} {:x} {:x} {:x} {:x}", PCI_ECAM_BASE.load(Ordering::Relaxed),
              PCI_ECAM_SIZE.load(Ordering::Relaxed), PCI_MMIO_BASE.load(Ordering::Relaxed),
              PCI_MMIO_SIZE.load(Ordering::Relaxed), PCI_ECAM_VIRT.load(Ordering::Relaxed));
 }
-''')
+'''.replace('@ROOT@', str(ROOT)))
             binary = directory / 'setup'
             subprocess.run(['rustc', '--edition=2021', str(harness), '-o', str(binary)], check=True)
             for base, expected in ((0x4010000000, '4010000000 10000000 20000000 1000000'),

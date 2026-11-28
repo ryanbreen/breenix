@@ -1,10 +1,13 @@
 //! Compile with rustc and pass an empty temporary directory.
+#[cfg(not(test))]
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/persistent_install.rs"]
 mod installer;
 
+#[cfg(not(test))]
 use std::{fs, os::unix::fs::{symlink, MetadataExt}, path::Path};
 
+#[cfg(not(test))]
 fn main() {
     let scratch = std::env::args_os().nth(1).unwrap();
     let source = Path::new(&scratch).join("image");
@@ -37,6 +40,7 @@ fn main() {
     paired_selection_survives(Path::new(&scratch));
 }
 
+#[cfg(not(test))]
 fn paired_selection_survives(scratch: &Path) {
     let source = scratch.join("paired-image");
     let target = scratch.join("paired-root");
@@ -65,4 +69,13 @@ fn paired_selection_survives(scratch: &Path) {
         assert_eq!(target.join(runtime_dir).join("incoming").exists(), incoming);
         assert!(!target.join(runtime_dir).join("retired").exists());
     }
+}
+
+#[cfg(test)]
+#[path = "fixtures/run_standalone.rs"]
+mod standalone;
+
+#[test]
+fn installer_fixture() {
+    standalone::run("tests/metal_replace_usr_host.rs", &[&[]], false);
 }
