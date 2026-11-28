@@ -3,6 +3,9 @@
 #![cfg(test)]
 #![feature(allocator_api)]
 
+#[path = "input_diagnostics.rs"]
+mod input;
+
 #[path = "../../../kernel/src/console/boxdraw.rs"]
 mod boxdraw;
 #[path = "../../../kernel/src/console/grid.rs"]
