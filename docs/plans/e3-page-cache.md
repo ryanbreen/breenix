@@ -2539,8 +2539,8 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   with BreenFS on the default fill as well (today's reads through the transfer), and the next commit adds
   BreenFS's fill, so the red results are today's behaviour through the same checks.
 - **E3-5, `max` before E4 (8.1).** `readahead_max` is the block layer's one request (`RUN_BYTES`, 64 KiB)
-  times a queue depth of 1, so 16 pages, and it does not halve under pressure, because no `BlockDevice`
-  reports a transfer or a depth before E4 and no zone pressure flag exists before E1's watermarks; so
+  times a queue depth of 1, so 16 pages (8 while a zone's pressure flag, E1-8's, is set), because no
+  `BlockDevice` reports a transfer or a depth before E4; so
   population fills in 16-page batches again, where E3-4 filled each run whole.
 - **E3-5, Filling before E3-6 (8.1, 8.2).** A queued window's claim (`Claim::filling`) holds no frame:
   the worker allocates a window's frames when it starts it, because before E3-6 a cache page has no

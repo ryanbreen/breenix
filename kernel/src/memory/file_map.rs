@@ -2635,9 +2635,10 @@ impl ReadaheadQueue {
 
 /// The largest window, in pages (8.1): the device's maximum transfer times
 /// its queue depth. Before E4 the block layer's one request (`RUN_BYTES`) is
-/// the transfer and the depth is 1.
+/// the transfer and the depth is 1. It halves while a zone's pressure flag
+/// is set (E1 5.3).
 pub(crate) fn readahead_max() -> u32 {
-    readahead::max_window((crate::block::cache::RUN_BYTES as u64 / PAGE_SIZE) as u32, 1, false)
+    readahead::max_window((crate::block::cache::RUN_BYTES as u64 / PAGE_SIZE) as u32, 1, readahead_pressure())
 }
 
 /// What a window of `pages` pages holds while queued or running: its frames,
@@ -2899,8 +2900,12 @@ fn wake_window_waiters() {
 /// free memory.
 fn readahead_free() -> (u64, u64) {
     let stats = super::frame_allocator::memory_stats();
-    let used = stats.allocated_frames.saturating_sub(stats.free_list_frames) as u64;
-    ((stats.total_bytes / PAGE_SIZE).saturating_sub(used), super::heap::free_bytes() as u64)
+    (stats.free_frames as u64, super::heap::free_bytes() as u64)
+}
+
+/// A zone's pressure flag is set (E1 5.3): readahead windows halve.
+fn readahead_pressure() -> bool {
+    super::frame_allocator::zone_stats().iter().any(|zone| zone.pressure)
 }
 
 /// Park until `held` is false: `Ok(true)`. A context that may not park, or

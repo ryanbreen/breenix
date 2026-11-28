@@ -116,6 +116,7 @@ fn readahead_free() -> (u64, u64) {
     READAHEAD_FREE.with(core::cell::Cell::get)
 }
 fn start_readahead_worker() -> bool { true }
+fn readahead_pressure() -> bool { false }
 fn wake_readahead_worker() {}
 fn wake_window_waiters() {}
 fn wait_for_windows(held: impl Fn() -> bool) -> Result<bool, Errno> {
