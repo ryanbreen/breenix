@@ -242,7 +242,9 @@ class UiStep(unittest.TestCase):
         self.boot['suite'] = None
         (self.path / 'run.json').write_text(json.dumps(self.boot))
         path.write_text(original + 'DISPATCH_STRAND_CENSUS save_no_t')
-        with patch.dict(API['step_capture'].__globals__, {'completed_suite_capture': lambda *args: {'boot': self.boot, 'serial': path.read_text()}}):
+        with patch.dict(API['step_capture'].__globals__, {
+                'completed_suite_capture': lambda directory, sha, suite, *, only:
+                {'boot': self.boot, 'serial': path.read_text()}}):
             with self.assertRaisesRegex(ValueError, 'incomplete or fatal WM capture'):
                 API['step_capture'](self.path, SHA, 1, 'ui-testing', 'gt710-step-22-', 7)
         self.boot['suites'] = ['ui-testing']

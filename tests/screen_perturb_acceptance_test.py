@@ -9,6 +9,8 @@ import struct
 import unittest
 from unittest.mock import patch
 
+from gt710_synthetic import screen_checkpoints
+
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = 'a' * 40
 SHA = 'a' * 64
@@ -237,7 +239,9 @@ class PerturbationAcceptance(unittest.TestCase):
         for suite, serial, boot in [('gpu', transcript(all_pass=True), gpu_boot()),
                                      ('breengel', composition_capture(), breengel_boot())]:
             boot = dict(boot, screenProof=True)
-            serial = serial.replace(f'SUITE {suite} START cases=', f'SUITE {suite} START cases=', 1)
+            serial = ''.join(line for line in serial.splitlines(keepends=True)
+                             if not line.startswith(f'SUITE {suite} SCREEN '))
+            serial = screen_checkpoints(serial, suite, proof=True)
             start = next(line for line in serial.splitlines() if line.startswith(f'SUITE {suite} START '))
             serial = serial.replace(start, start + ' screen_proof=on', 1)
             case = next(line.split()[3] for line in serial.splitlines() if line.startswith(f'SUITE {suite} CASE '))

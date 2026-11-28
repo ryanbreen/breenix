@@ -40,11 +40,13 @@ fn main(){
  normal.paint(&mut frame,&native,0..1024);
  assert!(frame[..994*1280*4].iter().all(|&b|b==0xa5));
  assert!(frame[1000*1280*4..].iter().all(|&b|b==0xa5));
- for (x,rgb) in [(108,[26,112,77]),(683,[12,19,31]),(685,[48,67,96]),(1261,[12,19,31])] {
+ assert_eq!(normal.colour(125,994),None);
+ assert_eq!(&frame[(994*1280+125)*4..(994*1280+125)*4+3], &[0xa5;3]);
+ for (x,rgb) in [(126,[26,112,77]),(693,[12,19,31]),(694,[48,67,96]),(1261,[12,19,31])] {
   assert_eq!(&frame[(994*1280+x)*4..(994*1280+x)*4+3],&rgb);
   assert_eq!(normal.colour(x,994),Some(rgb));
  }
- assert_eq!(dropped.colour(108,994),Some([48,67,96]));
+ assert_eq!(dropped.colour(126,994),Some([48,67,96]));
 }
 '''.replace('STATUS', str(ROOT / 'kernel/src/console/status.rs')).replace('RIBBON', str(ROOT / 'kernel/src/console/ribbon.rs'))
 with tempfile.TemporaryDirectory() as tmp:

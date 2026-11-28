@@ -1,22 +1,17 @@
-"""G27 BreenGL display dispatch keeps G20 GPU coverage and exact latch checks."""
+"""G27 BreenGL display dispatch keeps the GPU catalogue and exact latch checks."""
 from pathlib import Path
 import runpy
 import unittest
 
+from gt710_runtime_catalogue_test import API as NATIVE, BOARD_TEXT, row, text
+
 ROOT=Path(__file__).resolve().parents[1]
 API=runpy.run_path(str(ROOT/'scripts/screen-proof-acceptance.py'))
-FIXTURES=runpy.run_path(str(ROOT/'tests/gt710_display_evidence_test.py'))
-NATIVE=FIXTURES['API']
-row=FIXTURES['row']
-text=FIXTURES['text']
 
 class BreenGLRuntimeDisplay(unittest.TestCase):
     def check(self, rows, suite='breengel'):
-        native=dict(NATIVE)
-        native['board_inventory']=lambda serial: {}
-        native['native_raster']=lambda board: dict(width=1280,height=1024)
         check = API['check_breengel_runtime_display'] if suite=='breengel' else API['check_runtime_display']
-        return check(text(rows),native)
+        return check(BOARD_TEXT + text(rows), NATIVE)
 
     def test_g27_mode_one_is_accepted_and_other_inventories_refused(self):
         self.assertTrue(self.check([row(1)]))
@@ -26,9 +21,9 @@ class BreenGLRuntimeDisplay(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'evidence storage failed'):
             API['check_breengel_runtime_display']('GT710_DISPLAY_EVIDENCE_ERROR\n'+text([row(1)]),{})
 
-    def test_gpu_dispatch_still_requires_both_g20_modes(self):
-        self.assertTrue(self.check([row(0),row(1)],'gpu'))
-        for rows in [[row(0)],[row(1)],[]]:
+    def test_gpu_dispatch_requires_every_edid_catalogue_mode(self):
+        self.assertTrue(self.check([row(0),row(1),row(2)],'gpu'))
+        for rows in [[row(0),row(1)],[row(0),row(2)],[row(1),row(2)],[]]:
             with self.subTest(rows=rows),self.assertRaises(ValueError):
                 self.check(rows,'gpu')
 

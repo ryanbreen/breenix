@@ -40,11 +40,13 @@ fn main(){
  assert_eq!((a.modes[0].width,a.modes[0].height,a.modes[0].scale),(1280,800,1));
  assert_eq!((a.modes[1].width,a.modes[1].height,a.modes[1].scale),(2560,1600,2));
  assert_eq!((a.handoff,a.firmware_writes_after_handoff),(1,0));
- assert_eq!((a.console_resource,a.scanout_resource),(0xffff_ffff,0xffff_ffff));assert_eq!(a.binding_known,1);
+ // 56d409ac requires published shared-core bindings and removes the
+ // native reserved ID substitution from MODES.
+ assert_eq!((a.console_resource,a.scanout_resource),(0,0));assert_eq!(a.binding_known,0);
  // READBACK(0) and the core expose a client viewing-copy identity.
  a.scanout_resource=731;a.binding_known=1;
  console::describe(&mut a);
- assert_eq!(a.console_resource,0xffff_ffff);
+ assert_eq!(a.console_resource,0);
  assert_eq!(a.scanout_resource,731,"MODES overwrote the completed client view identity");
  assert_eq!(a.binding_known,1);
  // A restored shared-core console has a real device ID of its own.
@@ -52,11 +54,11 @@ fn main(){
  console::describe(&mut a);
  assert_eq!((a.console_resource,a.scanout_resource),(732,732),
      "MODES replaced the restored core console identity with the native reservation");
- // An allocated core screen alone is not a binding: the native console is
- // still the fallback after a completed native repaint clears the client view.
+ // An allocated core screen alone is not a published binding.
  a.scanout_resource=0;
  console::describe(&mut a);
- assert_eq!((a.console_resource,a.scanout_resource),(0xffff_ffff,0xffff_ffff));
+ assert_eq!((a.console_resource,a.scanout_resource),(732,0));
+ assert_eq!(a.binding_known,0);
 }
 '''.replace("// DESCRIBE",function)
         priority=["taskpolicy","-b"] if sys.platform=="darwin" else []
