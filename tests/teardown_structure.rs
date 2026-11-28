@@ -14515,7 +14515,11 @@ fn kernel_stack_release_validator_rejects_unsafe_mutations() {
 
 #[test]
 fn arm64_stack_bitmap_is_irqsafe_by_type_and_release_order() {
-    let irq_safe_mutex = repo_text("kernel/src/irq_safe_mutex.rs");
+    // Since E2.6a IrqSafeMutex is sync::IrqSpinLock: the type and its guard
+    // live in sync/lock_core.rs, the interrupt-state save and restore in
+    // sync/mod.rs (IrqState, bound as KernelCpu::mask and ::restore).
+    let lock_core = repo_text("kernel/src/sync/lock_core.rs");
+    let sync_binding = repo_text("kernel/src/sync/mod.rs");
     let kernel_stack = repo_text("kernel/src/memory/kernel_stack.rs");
     let mask = code_mask(&kernel_stack);
     let module_offset = code_offsets(&kernel_stack, &mask, "mod aarch64")
@@ -14557,15 +14561,15 @@ fn arm64_stack_bitmap_is_irqsafe_by_type_and_release_order() {
         "a bare spin::Mutex-typed bitmap must have no lock acquisition sites"
     );
 
-    let irq_mutex_mask = code_mask(&irq_safe_mutex);
-    let guard_drop = rendered_item_spans(&item_spans(&irq_safe_mutex, &irq_mutex_mask))
+    let lock_core_mask = code_mask(&lock_core);
+    let guard_drop = rendered_item_spans(&item_spans(&lock_core, &lock_core_mask))
         .into_iter()
         .find(|(_, _, path)| {
-            path.contains("impl<T> Drop for IrqSafeMutexGuard") && path.ends_with("::fn drop")
+            path.contains("impl<T, C: LockCpu> Drop for IrqSpinLockGuard") && path.ends_with("::fn drop")
         })
-        .map(|(open, close, _)| &irq_safe_mutex[open..=close])
-        .expect("IrqSafeMutexGuard Drop body");
-    let release = call_offsets(guard_drop, &code_mask(guard_drop), "drop");
+        .map(|(open, close, _)| &lock_core[open..=close])
+        .expect("IrqSpinLockGuard Drop body");
+    let release = method_call_offsets(guard_drop, &code_mask(guard_drop), "unlock");
     assert_eq!(release.len(), 1, "guard Drop must explicitly release once");
     let restore = call_offsets(guard_drop, &code_mask(guard_drop), "restore")
         .into_iter()
@@ -14575,29 +14579,36 @@ fn arm64_stack_bitmap_is_irqsafe_by_type_and_release_order() {
         release[0] < restore,
         "the inner mutex guard must be released before DAIF is restored"
     );
-    let restore_state = function_body(&irq_safe_mutex, "restore");
+    let restore_state = function_body(&sync_binding, "restore");
     assert!(
         restore_state.contains("msr daif, {}"),
         "the aarch64 restore path must restore the saved DAIF"
     );
+    assert!(
+        function_body(&sync_binding, "mask").contains("IrqState::save_and_mask()"),
+        "the kernel's lock mask must be IrqState::save_and_mask"
+    );
 
-    let save_and_mask = function_body(&irq_safe_mutex, "save_and_mask");
+    let save_and_mask = function_body(&sync_binding, "save_and_mask");
     let save = save_and_mask.find("mrs {}, daif").expect("lock saves DAIF");
     let mask_irq = save_and_mask
         .find("msr daifset, #3")
         .expect("lock masks IRQ and FIQ before acquisition");
-    let acquire = function_body(&irq_safe_mutex, "lock");
+    let irq_impl = lock_core
+        .find("impl<T, C: LockCpu> IrqSpinLock<T, C>")
+        .expect("IrqSpinLock implementation");
+    let acquire = function_body(&lock_core[irq_impl..], "lock");
     assert!(
         save < mask_irq,
         "DAIF save must precede IRQ and FIQ masking"
     );
     assert!(
-        acquire.find("save_and_mask").expect("interrupt-state acquisition")
-            < code_offsets(&acquire, &code_mask(&acquire), "inner.lock")
+        acquire.find("C::mask()").expect("interrupt-state acquisition")
+            < code_offsets(&acquire, &code_mask(&acquire), "raw.lock")
                 .into_iter()
                 .next()
-                .expect("inner mutex acquisition"),
-        "DAIF save and IRQ/FIQ masking must precede the inner mutex acquisition"
+                .expect("inner lock acquisition"),
+        "DAIF save and IRQ/FIQ masking must precede the inner lock acquisition"
     );
 }
 
@@ -14610,7 +14621,7 @@ fn drop_body_static_locks_are_irqsafe_by_derived_census() {
     let irq_mutex_definitions: usize = sources
         .iter()
         .map(|(_, source)| {
-            code_offsets(source, &code_mask(source), "struct IrqSafeMutex<T>").len()
+            code_offsets(source, &code_mask(source), "struct IrqSpinLock<T, C: LockCpu>").len()
         })
         .sum();
     let irq_guard_definitions: usize = sources
@@ -14619,7 +14630,7 @@ fn drop_body_static_locks_are_irqsafe_by_derived_census() {
             code_offsets(
                 source,
                 &code_mask(source),
-                "struct IrqSafeMutexGuard<'a, T>",
+                "struct IrqSpinLockGuard<'a, T, C: LockCpu>",
             )
             .len()
         })
@@ -14629,38 +14640,44 @@ fn drop_body_static_locks_are_irqsafe_by_derived_census() {
         (1, 1),
         "the irqsave invariant must have exactly one mutex and guard type"
     );
+    // Since E2.6a IrqSafeMutex is sync::IrqSpinLock under its earlier name.
+    assert!(
+        source(&sources, "kernel/src/irq_safe_mutex.rs")
+            .contains("crate::sync::{IrqSpinLock as IrqSafeMutex, IrqSpinLockGuard as IrqSafeMutexGuard}"),
+        "IrqSafeMutex must be sync::IrqSpinLock"
+    );
 
-    let irq_safe_mutex = source(&sources, "kernel/src/irq_safe_mutex.rs");
-    let irq_mutex_impl = irq_safe_mutex
-        .find("impl<T> IrqSafeMutex<T>")
-        .expect("IrqSafeMutex implementation");
-    let lock = function_body(&irq_safe_mutex[irq_mutex_impl..], "lock");
-    let save_and_mask = call_offsets(lock, &code_mask(lock), "save_and_mask");
+    let lock_core = source(&sources, "kernel/src/sync/lock_core.rs");
+    let irq_mutex_impl = lock_core
+        .find("impl<T, C: LockCpu> IrqSpinLock<T, C>")
+        .expect("IrqSpinLock implementation");
+    let lock = function_body(&lock_core[irq_mutex_impl..], "lock");
+    let save_and_mask = call_offsets(lock, &code_mask(lock), "mask");
     let inner_lock = method_call_offsets(lock, &code_mask(lock), "lock");
     assert_eq!(
         (save_and_mask.len(), inner_lock.len()),
         (1, 1),
-        "IrqSafeMutex::lock must mask once and acquire its inner mutex once"
+        "IrqSpinLock::lock must mask once and acquire its inner lock once"
     );
     assert!(
         save_and_mask[0] < inner_lock[0],
-        "IrqSafeMutex::lock must mask interrupts before the inner acquisition"
+        "IrqSpinLock::lock must mask interrupts before the inner acquisition"
     );
 
-    let irq_guard_drop = irq_safe_mutex
-        .find("impl<T> Drop for IrqSafeMutexGuard")
-        .map(|offset| function_body(&irq_safe_mutex[offset..], "drop"))
-        .expect("IrqSafeMutexGuard Drop implementation");
-    let release = call_offsets(irq_guard_drop, &code_mask(irq_guard_drop), "drop");
+    let irq_guard_drop = lock_core
+        .find("impl<T, C: LockCpu> Drop for IrqSpinLockGuard")
+        .map(|offset| function_body(&lock_core[offset..], "drop"))
+        .expect("IrqSpinLockGuard Drop implementation");
+    let release = method_call_offsets(irq_guard_drop, &code_mask(irq_guard_drop), "unlock");
     let restore = call_offsets(irq_guard_drop, &code_mask(irq_guard_drop), "restore");
     assert_eq!(
         (release.len(), restore.len()),
         (1, 1),
-        "IrqSafeMutexGuard::drop must release once and restore once"
+        "IrqSpinLockGuard::drop must release once and restore once"
     );
     assert!(
         release[0] < restore[0],
-        "IrqSafeMutexGuard must release the inner guard before restoring interrupts"
+        "IrqSpinLockGuard must release the inner lock before restoring interrupts"
     );
 
     let synthetic = with_synthetic_source(
