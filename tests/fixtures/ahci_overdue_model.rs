@@ -19,12 +19,14 @@ struct Device {
     hba_is: u32,
     completed: Vec<(usize, u32)>,
     notices: Vec<String>,
+    /// The model's notice records still hold lines the drain has not written out.
+    records_busy: bool,
 }
 
 thread_local! {
     static MODEL: RefCell<Device> = const { RefCell::new(Device {
         port_is: [0; MAX_PORTS], ci: [0; MAX_PORTS], tfd: [0x50; MAX_PORTS], ie: [0; MAX_PORTS],
-        hba_is: 0, completed: Vec::new(), notices: Vec::new(),
+        hba_is: 0, completed: Vec::new(), notices: Vec::new(), records_busy: false,
     }) };
 }
 
@@ -48,9 +50,16 @@ impl Lock {
 
 struct Notice;
 impl Notice {
+    /// As `log_notice::Record::post_again`: a record whose last line is
+    /// still waiting refuses the new one.
     fn post_again(&self, args: std::fmt::Arguments<'_>) -> bool {
-        MODEL.with_borrow_mut(|device| device.notices.push(args.to_string()));
-        true
+        MODEL.with_borrow_mut(|device| {
+            if device.records_busy {
+                return false;
+            }
+            device.notices.push(args.to_string());
+            true
+        })
     }
 }
 
@@ -106,7 +115,7 @@ fn reset() {
     MODEL.with_borrow_mut(|device| {
         *device = Device {
             port_is: [0; MAX_PORTS], ci: [0; MAX_PORTS], tfd: [0x50; MAX_PORTS], ie: [0; MAX_PORTS],
-            hba_is: 0, completed: Vec::new(), notices: Vec::new(),
+            hba_is: 0, completed: Vec::new(), notices: Vec::new(), records_busy: false,
         };
     });
 }
@@ -217,4 +226,28 @@ fn a_newer_command_is_not_taken_for_the_overdue_one() {
     assert_eq!(retire_overdue_commands(due()), 0);
     assert_eq!(PORT_ACTIVE_CMD_NUM[0].load(Ordering::Acquire), TOKEN + 1);
     assert!(MODEL.with_borrow(|device| device.completed.is_empty()));
+}
+
+#[test]
+fn a_report_its_busy_record_refuses_is_posted_on_a_later_pass() {
+    arm_lost_completion();
+    MODEL.with_borrow_mut(|device| {
+        device.ci[0] = 1;
+        device.port_is[0] = 0;
+        device.tfd[0] = 0xd0;
+    });
+    PORT_IO_OWNER[0].store(26, Ordering::Release);
+    PORT_OWNED_SINCE_NS[0].store(ARMED_AT, Ordering::Release);
+    let stalled_at = ARMED_AT + OWNER_STALL_NS;
+    // The drain has not yet written out the records' last lines.
+    MODEL.with_borrow_mut(|device| device.records_busy = true);
+    assert_eq!(retire_overdue_commands(stalled_at), 0);
+    assert!(notices().is_empty());
+    MODEL.with_borrow_mut(|device| device.records_busy = false);
+    assert_eq!(retire_overdue_commands(stalled_at + SECOND), 0);
+    assert_eq!(retire_overdue_commands(stalled_at + 2 * SECOND), 0);
+    let reports = notices();
+    assert_eq!(reports.len(), 2, "{reports:?}");
+    assert!(reports[0].starts_with("AHCI_PORT_OWNER_STALLED port=0 owner=26 age_ms=16000"), "{reports:?}");
+    assert!(reports[1].starts_with("AHCI_COMMAND_OVERDUE port=0 token=78701 age_ms=16000 "), "{reports:?}");
 }
