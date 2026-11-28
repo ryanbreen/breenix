@@ -25,7 +25,7 @@ fn input_driver_callers_are_mapped_and_registration_is_shared() {
     for required in ["kernel/src/drivers/xhci/keyboard.rs", "kernel/src/drivers/xhci/pointer.rs", "kernel/src/drivers/virtio/input_mmio.rs"] {
         assert!(callers.contains(required), "missing hardware registration or reporting: {required}");
     }
-    for row in ["xhci-hid-boot-keyboard", "xhci-hid-pointer", "virtio-input", "absolute device pending Q1"] {
+    for row in ["xhci-hid-boot-keyboard", "xhci-hid-pointer", "virtio-input"] {
         assert!(map.contains(row), "missing coverage row: {row}");
     }
     let hardware = fs::read_to_string(root.join("kernel/src/input/hardware.rs")).unwrap();

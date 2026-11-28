@@ -1,0 +1,359 @@
+//! Exercise the retained painter with CPU surfaces at its GPU boundary.
+use libbui::Theme;
+use ::libgfx::color::Color;
+use libgfx::surface::Rect as Clip;
+use std::cell::Cell;
+
+#[allow(dead_code)] // The painter uses pixel regions and runs, beside the app's editing API.
+#[path = "../../../userspace/programs/src/guskit/canvas.rs"]
+mod canvas;
+use canvas::{Canvas, Point, Radius};
+
+#[allow(dead_code)] // The host exercises scale-one painting, not window creation.
+#[path = "../../../userspace/programs/src/guskit/dimensions.rs"]
+mod dimensions;
+#[allow(dead_code)] // Interaction uses the same layout as painting.
+#[path = "../../../userspace/programs/src/guskit/layout.rs"]
+mod layout;
+#[allow(dead_code)] // Tree publication shares the production integer HSV functions.
+#[path = "../../../userspace/programs/src/guskit/node.rs"]
+mod node;
+use layout::Layout;
+#[path = "../../../userspace/programs/src/guskit/paint.rs"]
+mod paint;
+#[allow(dead_code)] // Modal interaction itself is outside the pixel/submission checks.
+#[path = "../../../userspace/programs/src/guskit/session_dialog.rs"]
+mod session_dialog;
+
+thread_local! {
+    static PRIMITIVES: Cell<usize> = const { Cell::new(0) };
+    static BLITS: Cell<usize> = const { Cell::new(0) };
+    static PIXELS: Cell<usize> = const { Cell::new(0) };
+}
+
+struct Surface {
+    width: usize,
+    height: usize,
+    pixels: Vec<Color>,
+    clips: Vec<Clip>,
+}
+
+impl Surface {
+    fn new(width: usize, height: usize, _: libgfx::surface::Format) -> Result<Self, String> {
+        Ok(Self {
+            width,
+            height,
+            pixels: vec![Color::WHITE; width * height],
+            clips: Vec::new(),
+        })
+    }
+
+    fn width(&self) -> usize {
+        self.width
+    }
+    fn height(&self) -> usize {
+        self.height
+    }
+    fn batch<R>(&mut self, draw: impl FnOnce(&mut Self) -> R) -> R {
+        draw(self)
+    }
+    fn wait(&self) -> Result<(), String> {
+        Ok(())
+    }
+    fn push_clip(&mut self, clip: Clip) {
+        self.clips.push(clip);
+    }
+    fn pop_clip(&mut self) {
+        self.clips.pop().expect("clip stack underflow");
+    }
+
+    fn store(&mut self, x: i32, y: i32, color: Color) {
+        if x >= 0
+            && y >= 0
+            && (x as usize) < self.width
+            && (y as usize) < self.height
+            && self
+                .clips
+                .iter()
+                .all(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        {
+            self.pixels[y as usize * self.width + x as usize] = color;
+        }
+    }
+
+    fn clear(&mut self, color: Color) {
+        PRIMITIVES.with(|n| n.set(n.get() + 1));
+        if self.clips.is_empty() {
+            self.pixels.fill(color);
+        } else {
+            for y in 0..self.height {
+                for x in 0..self.width {
+                    self.store(x as i32, y as i32, color);
+                }
+            }
+        }
+    }
+
+    fn put_pixel(&mut self, x: usize, y: usize, color: Color) {
+        PRIMITIVES.with(|n| n.set(n.get() + 1));
+        PIXELS.with(|n| n.set(n.get() + 1));
+        self.store(x as i32, y as i32, color);
+    }
+}
+
+mod libgfx {
+    pub use ::libgfx::surface;
+    pub mod blit {
+        use crate::{Surface, BLITS, PRIMITIVES};
+
+        pub fn blit(dst: &mut Surface, src: &Surface, x: i32, y: i32) {
+            blit_scaled(dst, src, x, y, 1);
+        }
+
+        pub fn blit_scaled(dst: &mut Surface, src: &Surface, x: i32, y: i32, scale: i32) {
+            PRIMITIVES.with(|n| n.set(n.get() + 1));
+            BLITS.with(|n| n.set(n.get() + 1));
+            for sy in 0..src.height {
+                for sx in 0..src.width {
+                    let color = src.pixels[sy * src.width + sx];
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            dst.store(
+                                x + sx as i32 * scale + dx,
+                                y + sy as i32 * scale + dy,
+                                color,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+mod shapes {
+    use super::{Color, Surface, PRIMITIVES};
+
+    pub fn fill_rect(surface: &mut Surface, x: i32, y: i32, w: i32, h: i32, color: Color) {
+        PRIMITIVES.with(|n| n.set(n.get() + 1));
+        for py in y..y + h {
+            for px in x..x + w {
+                surface.store(px, py, color);
+            }
+        }
+    }
+}
+
+struct CachedFont;
+fn draw_label(
+    _: &mut Surface,
+    _: Option<&mut CachedFont>,
+    _: f32,
+    _: &str,
+    _: i32,
+    _: i32,
+    _: Clip,
+) {
+}
+struct MenuBar;
+impl MenuBar {
+    fn draw(&self, _: &mut Surface, _: &Theme) {}
+}
+struct Picker;
+impl Picker {
+    fn draw(&self, _: &mut Surface, _: &Theme) {}
+}
+struct TextField;
+impl TextField {
+    fn draw(&self, _: &mut Surface, _: &Theme) {}
+}
+struct SessionDialog {
+    mode: session_dialog::Mode,
+    model: session_dialog::Dialog,
+    address: TextField,
+    name: TextField,
+}
+
+const LABELS: [&[u8]; 7] = [b"Pen", b"Brsh", b"Line", b"Rect", b"Circ", b"Fill", b"Ers"];
+const WIDTH: usize = 800;
+const HEIGHT: usize = 424;
+struct App {
+    layout: Layout,
+    damage: Option<Clip>,
+    width: usize,
+    height: usize,
+    tool: usize,
+    size: usize,
+    hue: u16,
+    sat: u8,
+    val: u8,
+    selected_color: Option<[u8; 3]>,
+    recent: [[u8; 3]; 8],
+    image: Canvas,
+    stroke: Option<Vec<Point>>,
+    palette: Option<(u16, Surface)>,
+    canvas_surface: Option<(Canvas, Surface)>,
+    picker: Option<Picker>,
+    session_dialog: Option<SessionDialog>,
+    message: String,
+    confirm: bool,
+}
+
+impl App {
+    fn new(image: Canvas) -> Self {
+        Self {
+            layout: Layout::new(1),
+            damage: None,
+            width: WIDTH,
+            height: HEIGHT,
+            tool: 0,
+            size: 0,
+            hue: 0,
+            sat: 0,
+            val: 0,
+            selected_color: None,
+            recent: [[0; 3]; 8],
+            image,
+            stroke: None,
+            palette: None,
+            canvas_surface: None,
+            picker: None,
+            session_dialog: None,
+            message: String::new(),
+            confirm: false,
+        }
+    }
+
+    fn canvas(&self) -> &Canvas {
+        &self.image
+    }
+    fn status(&self) -> &str {
+        &self.message
+    }
+}
+
+fn window() -> Surface {
+    Surface::new(
+        WIDTH,
+        HEIGHT + dimensions::CANVAS_TOP,
+        libgfx::surface::Format::BGRX,
+    )
+    .unwrap()
+}
+fn render(surface: &mut Surface, app: &mut App) {
+    paint::render(surface, app, &MenuBar, &mut None, 14.0).unwrap();
+}
+
+fn assert_canvas(surface: &Surface, canvas: &Canvas) {
+    for (y, row) in canvas.pixels().chunks_exact(WIDTH * 3).enumerate() {
+        for (x, rgb) in row.chunks_exact(3).enumerate() {
+            assert_eq!(
+                surface.pixels[(y + dimensions::CANVAS_TOP) * WIDTH + x],
+                Color::rgb(rgb[0], rgb[1], rgb[2]),
+                "canvas pixel ({x},{y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn canvas_redraw_keeps_primitive_and_copy_bounds() {
+    let mut image = Canvas::new(WIDTH, HEIGHT);
+    let mut seed = 1u32;
+    for pixel in image.pixels_mut().chunks_exact_mut(3) {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        pixel.copy_from_slice(&seed.to_le_bytes()[..3]);
+    }
+    let mut app = App::new(image);
+    let mut surface = window();
+    render(&mut surface, &mut app);
+    assert!(
+        PRIMITIVES.with(Cell::get) > 300_000,
+        "fixture must exercise a busy image"
+    );
+
+    app.stroke = Some(vec![(200, 200)]);
+    render(&mut surface, &mut app);
+    app.stroke.as_mut().unwrap().push((201, 200));
+    PRIMITIVES.with(|n| n.set(0));
+    BLITS.with(|n| n.set(0));
+    render(&mut surface, &mut app);
+
+    let emitted = PRIMITIVES.with(Cell::get);
+    assert!(
+        emitted <= 32,
+        "pointer movement emitted {emitted} primitives"
+    );
+    assert_eq!(
+        BLITS.with(Cell::get),
+        2,
+        "one picker copy and one canvas copy"
+    );
+    let expected = app
+        .canvas()
+        .preview(app.stroke.as_ref().unwrap(), |canvas, points| {
+            app.draw_stroke(canvas, points)
+        });
+    assert_canvas(&surface, &expected);
+
+    app.stroke = None;
+    render(&mut surface, &mut app);
+    assert_canvas(&surface, app.canvas());
+}
+
+#[test]
+fn picker_pixels_and_reuse_cover_every_bar_and_square_pixel() {
+    let mut app = App::new(Canvas::new(WIDTH, HEIGHT));
+    let mut surface = window();
+    assert!(app.palette.is_none());
+
+    // Independent integer HSV formula for pixel-by-pixel verification.
+    let rgb = |h: u16, s: u32, v: u32| {
+        let h = u32::from(h % 360);
+        let f = (h % 60) * 6;
+        let p = v * (255 - s) / 255;
+        let q = v * (255 - s * f / 360) / 255;
+        let t = v * (255 - s * (360 - f) / 360) / 255;
+        let [r, g, b] = match h / 60 {
+            0 => [v, t, p],
+            1 => [q, v, p],
+            2 => [p, v, t],
+            3 => [p, q, v],
+            4 => [t, p, v],
+            _ => [v, p, q],
+        };
+        Color::rgb(r as u8, g as u8, b as u8)
+    };
+    for hue in [0, 120, 241] {
+        app.hue = hue;
+        render(&mut surface, &mut app);
+        surface.wait().unwrap();
+        for y in 58..76 {
+            for x in 0..780 {
+                assert_eq!(
+                    surface.pixels[y * WIDTH + x],
+                    rgb((x * 360 / 780) as u16, 255, 255)
+                );
+            }
+        }
+        for y in 0..100 {
+            for x in 0..100 {
+                assert_eq!(
+                    surface.pixels[(y + 76) * WIDTH + x],
+                    rgb(hue, (x * 255 / 100) as u32, ((99 - y) * 255 / 100) as u32)
+                );
+            }
+        }
+        let saved = surface.pixels.clone();
+        PIXELS.with(|n| n.set(0));
+        render(&mut surface, &mut app);
+        assert_eq!(surface.pixels, saved, "cached redraw changed the picture");
+        assert_eq!(
+            PIXELS.with(Cell::get),
+            0,
+            "unchanged picker was rasterized before the input commit"
+        );
+    }
+}

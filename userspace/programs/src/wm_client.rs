@@ -1,6 +1,8 @@
 //! Independent GPU client for the window-manager suite. No compositor policy lives here.
 #[path = "wm_suite/protocol.rs"]
 mod protocol;
+#[path = "wm_suite/client_input.rs"]
+mod client_input;
 
 use libbreenix::window;
 use protocol::*;
@@ -53,8 +55,7 @@ fn run(commands: &mut File, replies: &mut File) -> Result<(), String> {
                 return Err("client event log overflow".into());
             }
             for e in &batch[..n] {
-                events.push(*e);
-                processed = libbreenix::input::abi::advance_watermark(processed, e.serial);
+                client_input::record(&mut events, &mut processed, *e);
                 if e.kind == abi::event_kind::RESIZE_REQUESTED && !refuse {
                     let r = window::resize(c.id, e.width, e.height)
                         .map_err(|e| format!("owner RESIZE: {e}"))?;

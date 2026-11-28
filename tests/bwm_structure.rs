@@ -101,7 +101,14 @@ fn pointer_ranges_come_from_the_shared_input_descriptor() {
 fn restricted_grabs_follow_compositor_claims() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let bwm = fs::read_to_string(root.join("userspace/programs/src/bwm.rs")).unwrap();
-    assert!(bwm.find("session::claim()").unwrap() < bwm.find("input::Stream::new()").unwrap());
+    let claim = bwm.find("scope.spawn(session::claim)").unwrap();
+    let await_claim = bwm.find("match claim.join()").unwrap();
+    let grab = bwm.find("input::Stream::new()").unwrap();
+    assert!(claim < await_claim && await_claim < grab);
+    let claim_result = &bwm[await_claim..bwm[await_claim..].find("clock.participate()").unwrap() + await_claim];
+    assert!(claim_result.contains("Ok(epoch)"));
+    assert!(claim_result.contains("Err(e)"));
+    assert!(claim_result.contains("process::exit(1)"));
     let input = fs::read_to_string(root.join("userspace/programs/src/bwm/input.rs")).unwrap();
     assert!(input.contains("input_device_selection"));
     assert!(input.contains("BREENIX_INPUT_DEVICES"));

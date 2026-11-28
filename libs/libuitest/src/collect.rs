@@ -9,6 +9,11 @@ pub struct Evidence {
     pub arena: Option<Arena>,
     held: BTreeMap<u64, abi::WinInfo>,
 }
+pub(super) struct EvidencePaths<'a> {
+    pub(super) root: &'a Path,
+    pub(super) input: &'a Path,
+    pub(super) composites: &'a Path,
+}
 fn registry() -> Result<Vec<abi::WinInfo>, String> {
     let mut rows = vec![abi::WinInfo::default(); 64];
     loop {
@@ -55,12 +60,21 @@ impl Evidence {
     }
     pub fn holds(&self, id: u64) -> bool { self.held.contains_key(&id) }
     pub fn collect(&mut self, suite: &str, case: &str, trigger: Trigger, stderr: &[(u64, u64, Vec<u8>)]) -> String {
+        self.collect_with_paths(suite, case, trigger, stderr, &EvidencePaths {
+            root: Path::new("/var/uitest"),
+            input: Path::new("/proc/breenix/input-ledger"),
+            composites: Path::new("/proc/breenix/composites"),
+        })
+    }
+    pub(super) fn collect_with_paths(&mut self, suite: &str, case: &str, trigger: Trigger,
+        stderr: &[(u64, u64, Vec<u8>)], paths: &EvidencePaths<'_>,
+    ) -> String {
         let mut screen = "none:unavailable";
         let mut windows = 0;
         let mut remnants = 0;
         let mut notes = format!("trigger={}\n", trigger.name());
         let result = (|| -> Result<(), String> {
-            let mut store = Store::open(Path::new("/var/uitest"), suite, case)?;
+            let mut store = Store::open(paths.root, suite, case)?;
             let current = self.arena.as_ref().map(Arena::reopen).transpose()?;
             let slots = current.as_ref().map(|arena| [Slot::Screen, Slot::Frame, Slot::Tree].map(|slot| arena.read(slot)));
             let failure_screen = slots.as_ref().is_some_and(|s| matches!(&s[0], Ok(SlotRead::Final { record, bytes }) if valid_screen(record, bytes)));
@@ -78,9 +92,9 @@ impl Evidence {
                 store.write(if failure_screen { "screen-at-collection.record" } else { "screen.record" }, &observation)?;
                 screen = "at-collection";
             } else { notes.push_str(&format!("screen=readback-error:{rc:?}\n")); }
-            for (name, source) in [("input.log", "/proc/breenix/input-ledger"), ("composites.log", "/proc/breenix/composites")] {
+            for (name, source) in [("input.log", paths.input), ("composites.log", paths.composites)] {
                 if store.contains(name) { continue; }
-                store.write(name, &std::fs::read(source).map_err(|e| format!("{source}: {e}"))?)?;
+                store.write(name, &std::fs::read(source).map_err(|e| format!("{}: {e}", source.display()))?)?;
             }
             if let Some(slots) = slots {
                 for ((slot, name), snapshot) in [(Slot::Screen, "screen"), (Slot::Frame, "frame"), (Slot::Tree, "tree")].into_iter().zip(slots) {

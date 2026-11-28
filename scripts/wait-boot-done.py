@@ -21,6 +21,7 @@ BootProgress = runpy.run_path(str(Path(__file__).with_name("boot_progress.py")))
 ROOT = Path(__file__).resolve().parents[1]
 FATAL = json.loads((ROOT / "docs/boot-path.json").read_text())["fatal"] + ["KERNEL PANIC:"]
 test_report_completion = runpy.run_path(str(ROOT / "scripts/test-report-verdict.py"))["completion"]
+setup_failure = runpy.run_path(str(ROOT / "scripts/suite-verdict.py"))["setup_failure"]
 # Failed checks are scored after collection. Only these indicate a dead kernel in suite mode.
 SUITE_DEATH = re.compile(r"panicked at kernel/src/|KERNEL PANIC[:!]|!!! SOFT LOCKUP DETECTED !!!|"
                          r"\[(?:DATA|INSTRUCTION)_ABORT\].*from_el0=0|memory allocation of \d+ bytes failed|allocation error:")
@@ -42,10 +43,13 @@ def completion(serial, mode, suite, only=None, *, allow_failed_cases=False):
         return None
     if mode == "tests":
         return test_report_completion(serial, ROOT)
-    if mode == "suite" and "," in suite:
-        # Several suites: the boot is done once the last has handed off (docs/suites/README.md).
-        done = [line for line in lines if re.fullmatch(r"SUITE_SEQUENCE DONE suites=\d+", line)]
-        return (True, done[0]) if done else None
+    if mode == "suite":
+        if failure := setup_failure(lines, suite.split(",")):
+            return False, failure
+        if "," in suite:
+            # Several suites: the boot is done once the last has handed off (docs/suites/README.md).
+            done = [line for line in lines if re.fullmatch(r"SUITE_SEQUENCE DONE suites=\d+", line)]
+            return (True, done[0]) if done else None
     prefix = "PROBE DONE " if mode == "probe" else f"SUITE {suite} DONE "
     done = [line for line in lines if line.startswith(prefix)]
     if not done:
@@ -118,7 +122,8 @@ def main():
             return 0 if ok and clock_ok else 1
         if result is not None:
             ok, reason = result
-            if args.mode == "suite" and args.only and not reason.startswith("fatal kernel output:"):
+            if (args.mode == "suite" and args.only and not reason.startswith("fatal kernel output:")
+                    and not setup_failure((reason,), (args.suite,))):
                 if done_at is None:
                     done_at = time.monotonic()
                 if time.monotonic() - done_at < 2 + hold:

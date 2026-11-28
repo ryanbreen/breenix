@@ -7,6 +7,7 @@ name = "libimg"
 version = "0.1.0"
 dependencies = [
  "libimg-encode",
+ "libpixcheck",
 ]
 
 [[package]]
@@ -15,3 +16,7 @@ version = "0.1.0"
 dependencies = [
  "libimg",
 ]
+
+[[package]]
+name = "libpixcheck"
+version = "0.1.0"

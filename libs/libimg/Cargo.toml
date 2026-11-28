@@ -10,6 +10,7 @@ description = "Image format encoding for Breenix userspace"
 crate-type = ["rlib"]
 
 [dependencies]
+libpixcheck = { path = "../libpixcheck" }
 
 [dev-dependencies]
 libimg-encode = { path = "../libimg-encode" }
