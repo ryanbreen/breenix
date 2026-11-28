@@ -42,6 +42,17 @@ pub enum DmaError {
     /// The page at `offset` bytes into the range does not follow the one
     /// before it in the device's address space.
     Discontiguous { offset: u64 },
+    /// The address does not fit the device register that must hold it.
+    BeyondRegister,
+}
+
+/// The 4 KiB page number of bus address `bus` for a 32-bit page-number
+/// register: the legacy VirtIO PCI queue address and the VirtIO MMIO v1
+/// `QueuePFN` with a 4 KiB guest page (virtio 1.0, 4.1.4.8 and 4.2.4). The
+/// register reaches 16 TiB; an address at or above it is `BeyondRegister`
+/// rather than a truncated page.
+pub fn page_number_32(bus: u64) -> Result<u32, DmaError> {
+    u32::try_from(bus / PAGE).map_err(|_| DmaError::BeyondRegister)
 }
 
 /// The kernel image's memory as its linker symbols bound it: the loaded

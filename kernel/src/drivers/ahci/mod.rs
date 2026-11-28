@@ -33,6 +33,8 @@ mod identify;
 #[cfg(target_arch = "x86_64")]
 mod timeout_msi;
 #[cfg(target_arch = "x86_64")]
+mod port_dma;
+#[cfg(target_arch = "x86_64")]
 pub(crate) use timeout_msi::record_lapic_sample;
 
 static COMMAND_HISTORY: [CommandRing; MAX_PORTS] = [const { CommandRing::new() }; MAX_PORTS];
@@ -1882,25 +1884,36 @@ impl AhciController {
         {
             // Allocate RAM through the direct map rather than translating the PIE
             // kernel's static .dma section. allocate_contiguous_frames supplies the run.
-            const PAGES: usize = core::mem::size_of::<PortDmaMem>() / 4096;
-            let mut frames = [None; PAGES];
-            let frame =
-                crate::memory::frame_allocator::allocate_contiguous_frames(PAGES, &mut frames)?;
-            let phys = frame.start_address().as_u64();
-            if hba_read(abar, HBA_CAP) & (1 << 31) == 0
-                && phys + core::mem::size_of::<PortDmaMem>() as u64 > (1u64 << 32)
-            {
-                crate::serial_println!(
-                    "[ahci] Port {}: DMA at {:#x} exceeds controller's 32-bit address limit",
-                    port_num,
-                    phys
-                );
-                for frame in frames.into_iter().flatten() {
-                    crate::memory::frame_allocator::deallocate_frame(frame);
-                }
+            // dma::alloc gives the run zeroed, below 4 GiB unless CAP.S64A
+            // is set (AHCI 1.3.1, 3.1.1), with its CPU and bus addresses.
+            use crate::memory::dma;
+            let bytes = core::mem::size_of::<PortDmaMem>() as u64;
+            let mut buffer = None;
+            let placed = port_dma::place(
+                hba_read(abar, HBA_CAP),
+                bytes,
+                |frames, below_4g| {
+                    let limit = if below_4g { dma::Limit::Dma32 } else { dma::Limit::Any };
+                    let run = dma::alloc(frames * 4096, limit)?;
+                    let phys = run.bus();
+                    buffer = Some(run);
+                    Some(phys)
+                },
+                |phys, _| {
+                    crate::serial_println!(
+                        "[ahci] Port {}: DMA at {:#x} exceeds controller's 32-bit address limit",
+                        port_num,
+                        phys
+                    );
+                },
+            );
+            let Some(buffer) = buffer else { return None };
+            if placed.is_none() {
+                buffer.free();
                 return None;
             }
-            let virt = phys + crate::memory::physical_memory_offset().as_u64();
+            let (virt, _) = buffer.leak();
+            let virt = virt as u64;
             PORT_DMA.lock()[dma_index] = Some(unsafe { &mut *(virt as *mut PortDmaMem) });
         }
 

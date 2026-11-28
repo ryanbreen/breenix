@@ -101,7 +101,7 @@ pub fn init_mmio() -> Result<(), &'static str> {
         let phys = queue_phys();
         if version == 1 {
             device.set_queue_align(LEGACY_ALIGN as u32);
-            device.set_queue_pfn((phys / 4096) as u32);
+            device.set_queue_pfn(crate::memory::dma::queue_page_number(phys)?);
         } else {
             device.set_queue_desc(phys);
             device.set_queue_avail(phys + QueueMemory::AVAIL_OFFSET);
