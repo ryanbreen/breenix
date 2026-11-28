@@ -666,8 +666,8 @@ pub fn initialize_clocks() {
 }
 
 /// Serialize first-use native startup with the existing allocator/CE owner.
-pub(crate) fn initialize_core() -> Result<(), &'static str> {
-    if thermal_halted() {return Err("GPU thermal critical stop");}
+pub(crate) fn initialize_core() -> Result<(), crate::gpu::CoreFailure> {
+    if thermal_halted() {return Err("GPU thermal critical stop".into());}
     #[cfg(not(feature = "gt710_clock_probe"))]
     production::core_decision()?;
     let result = ce::initialize_core();
@@ -678,7 +678,7 @@ pub(crate) fn initialize_core() -> Result<(), &'static str> {
     // Keep the measured startup row with bulk evidence, only its digest on serial.
     bulk::line(row.trim_end_matches('\n').into())?;
     crate::serial_println!("{}", core_record::startup_anchor(row.as_bytes()));
-    result
+    result.map_err(Into::into)
 }
 
 use gr::shaders;

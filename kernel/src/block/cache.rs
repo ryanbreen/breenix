@@ -8,7 +8,6 @@
 //! The kernel wait provider and system-wide instance live in cache_kernel.rs.
 
 use crate::block::{BlockDevice, BlockError};
-use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Deref;
@@ -133,9 +132,8 @@ const MIN_BYTES: usize = 4 * 1024 * 1024;
 // The heap now grows from frames, so that reason no longer holds; E3 sizes
 // the cache from RAM, and E1 keeps the budget unchanged (E1 plan, section 8).
 const MAX_BYTES: usize = 64 * 1024 * 1024 / 8;
-/// Conservative per-snapshot allowance for Arc/Buffer, both BTreeMap indexes,
-/// their sparsely occupied nodes, and allocator alignment. Detached pins keep
-/// this charge too; index removal therefore cannot prematurely free the budget.
+/// Conservative per-snapshot allowance for Arc/Buffer, cache index capacity
+/// and allocator alignment. Detached pins keep the charge until they drop.
 pub const BUFFER_OVERHEAD: usize = 1280;
 /// The most bytes one coalesced device call carries (E24 ledger 368, #3040).
 /// submit and read_blocks join LBA-contiguous blocks into runs of at most this
@@ -174,10 +172,20 @@ impl Deref for Buffer {
     }
 }
 
+impl Buffer {
+    fn try_snapshot(bytes: &[u8], charge: Charge) -> Result<Arc<Self>, BlockError> {
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(bytes.len()).map_err(|_| BlockError::OutOfMemory)?;
+        copy.extend_from_slice(bytes);
+        Arc::try_new(Self { bytes: copy, charge }).map_err(|_| BlockError::OutOfMemory)
+    }
+}
+
 enum BufferState {
     Clean {
         buffer: Arc<Buffer>,
-        used: u64,
+        older: Option<Key>,
+        newer: Option<Key>,
     },
     Dirty {
         buffer: Arc<Buffer>,
@@ -193,12 +201,58 @@ struct Entry {
     waiters: usize,
 }
 
+// A bounded, ordered index with a fallible capacity check before insertion.
+// Lookups and range starts are binary searches. Insertion and removal move the
+// suffix, so the hot cache-hit path only adjusts the LRU links in place.
+struct Index<K, V>(Vec<(K, V)>);
+
+impl<K: Ord, V> Index<K, V> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        let index = self.0.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        Some(&self.0[index].1)
+    }
+
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        let index = self.0.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        Some(&mut self.0[index].1)
+    }
+
+    fn remove(&mut self, key: &K) -> Option<V> {
+        let index = self.0.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        Some(self.0.remove(index).1)
+    }
+
+    fn reserve_entry(&mut self) -> Result<(), BlockError> {
+        self.0.try_reserve(1).map_err(|_| BlockError::OutOfMemory)
+    }
+
+    fn insert_reserved(&mut self, key: K, value: V) {
+        assert!(self.0.len() < self.0.capacity(), "reserved cache index slot");
+        let index = self.0.binary_search_by(|(k, _)| k.cmp(&key))
+            .expect_err("new cache key");
+        self.0.insert(index, (key, value));
+    }
+
+    fn lower_bound(&self, bound: core::ops::Bound<K>) -> usize {
+        use core::ops::Bound::{Excluded, Included, Unbounded};
+        match bound {
+            Included(key) => self.0.partition_point(|(k, _)| *k < key),
+            Excluded(key) => self.0.partition_point(|(k, _)| *k <= key),
+            Unbounded => 0,
+        }
+    }
+}
+
 struct State {
-    buffers: BTreeMap<Key, Entry>,
+    buffers: Index<Key, Entry>,
     next_generation: u64,
-    lru: BTreeMap<u64, Key>,
-    recency: u64,
-    devices: BTreeMap<usize, Queue>,
+    oldest: Option<Key>,
+    newest: Option<Key>,
+    devices: Index<usize, Queue>,
     sequence: u64,
     counters: Counters,
 }
@@ -206,28 +260,74 @@ struct State {
 impl State {
     fn remove(&mut self, key: Key) {
         if let Some(Entry {
-            status: BufferState::Clean { used, .. },
+            status: BufferState::Clean { older, newer, .. },
             ..
         }) = self.buffers.remove(&key)
         {
-            self.lru.remove(&used);
+            self.unlink(older, newer);
+        }
+    }
+
+    fn unlink(&mut self, older: Option<Key>, newer: Option<Key>) {
+        if let Some(key) = older {
+            let BufferState::Clean { newer: link, .. } = &mut self.buffers.get_mut(&key).unwrap().status
+                else { unreachable!("LRU links only clean entries") };
+            *link = newer;
+        } else {
+            self.oldest = newer;
+        }
+        if let Some(key) = newer {
+            let BufferState::Clean { older: link, .. } = &mut self.buffers.get_mut(&key).unwrap().status
+                else { unreachable!("LRU links only clean entries") };
+            *link = older;
+        } else {
+            self.newest = older;
+        }
+    }
+
+    fn link_newest(&mut self, key: Key) {
+        let BufferState::Clean { older, newer, .. } = &mut self.buffers.get_mut(&key).unwrap().status
+            else { unreachable!("LRU links only clean entries") };
+        *older = self.newest;
+        *newer = None;
+        if let Some(previous) = self.newest.replace(key) {
+            let BufferState::Clean { newer, .. } = &mut self.buffers.get_mut(&previous).unwrap().status
+                else { unreachable!("LRU links only clean entries") };
+            *newer = Some(key);
+        } else {
+            self.oldest = Some(key);
         }
     }
 
     fn touch(&mut self, key: Key) {
-        if let Some(Entry {
-            status: BufferState::Clean { used, .. },
-            ..
-        }) = self.buffers.get_mut(&key)
-        {
-            self.lru.remove(used);
-            self.recency = self
-                .recency
-                .checked_add(1)
-                .expect("cache recency exhausted");
-            *used = self.recency;
-            self.lru.insert(*used, key);
+        if self.newest == Some(key) {
+            return;
         }
+        if let Some(&Entry {
+            status: BufferState::Clean { older, newer, .. },
+            ..
+        }) = self.buffers.get(&key)
+        {
+            self.unlink(older, newer);
+            self.link_newest(key);
+        }
+    }
+
+    fn publish_clean(&mut self, key: Key, buffer: Arc<Buffer>) {
+        self.buffers.get_mut(&key).expect("admitted cache request").status =
+            BufferState::Clean { buffer, older: None, newer: None };
+        self.link_newest(key);
+    }
+
+    fn reclaimable(&self, key: Key) -> (Option<Key>, Option<usize>) {
+        let Entry { status: BufferState::Clean { buffer, newer, .. }, waiters, .. } =
+            self.buffers.get(&key).expect("LRU key")
+        else {
+            unreachable!("LRU links only clean entries");
+        };
+        let size = (*waiters == 0 && Arc::strong_count(buffer) == 1)
+            .then_some(buffer.charge.size);
+        (*newer, size)
     }
 
     fn reserve(
@@ -241,15 +341,14 @@ impl State {
             return None;
         }
         while resident.load(Ordering::Relaxed) > bound - size {
-            let victim = self
-                .lru
-                .values()
-                .find(|key| {
-                    matches!(self.buffers.get(key), Some(Entry {
-                        status: BufferState::Clean { buffer, .. }, waiters: 0, ..
-                    }) if Arc::strong_count(buffer) == 1)
-                })
-                .copied()?;
+            let mut victim = self.oldest?;
+            loop {
+                let (newer, size) = self.reclaimable(victim);
+                if size.is_some() {
+                    break;
+                }
+                victim = newer?;
+            }
             self.remove(victim);
         }
         resident.fetch_add(size, Ordering::Relaxed);
@@ -263,27 +362,18 @@ impl State {
     /// charged bytes reach `target_frames` frames, visiting at most
     /// `target_frames + SHRINK_BATCH` entries. Returns the whole frames given back.
     fn shrink(&mut self, target_frames: usize) -> usize {
-        use core::ops::Bound::{Excluded, Unbounded};
         let goal = target_frames.saturating_mul(FRAME_BYTES);
         let budget = target_frames.saturating_add(SHRINK_BATCH);
-        let (mut freed, mut visits, mut after) = (0, 0, None);
+        let (mut freed, mut visits, mut next) = (0, 0, self.oldest);
         while freed < goal && visits < budget {
-            let next = match after {
-                None => self.lru.iter().next(),
-                Some(used) => self.lru.range((Excluded(used), Unbounded)).next(),
-            };
-            let Some((&used, &key)) = next else {
+            let Some(key) = next else {
                 break;
             };
-            after = Some(used);
+            let (newer, size) = self.reclaimable(key);
+            next = newer;
             visits += 1;
             #[cfg(test)] measurement::shrink_visit();
-            let unpinned = match self.buffers.get(&key) {
-                Some(Entry { status: BufferState::Clean { buffer, .. }, waiters: 0, .. })
-                    if Arc::strong_count(buffer) == 1 => Some(buffer.charge.size),
-                _ => None,
-            };
-            if let Some(size) = unpinned {
+            if let Some(size) = size {
                 freed += size;
                 self.remove(key);
             }
@@ -330,11 +420,11 @@ impl<W: Wait> BufferCache<W> {
     pub fn with_capacity(wait: W, bound: usize) -> Self {
         Self {
             state: Mutex::new(State {
-                buffers: BTreeMap::new(),
+                buffers: Index::new(),
                 next_generation: 0,
-                lru: BTreeMap::new(),
-                recency: 0,
-                devices: BTreeMap::new(),
+                oldest: None,
+                newest: None,
+                devices: Index::new(),
                 sequence: 0,
                 counters: Counters::default(),
             }),
@@ -403,30 +493,25 @@ impl<W: Wait> BufferCache<W> {
         self.count(|c| &mut c.device_reads);
         let key = (device.identity(), block);
         let charge = self.with(|state| {
-            if state.buffers.contains_key(&key) {
+            if state.buffers.get(&key).is_some() {
                 return None;
             }
             state.reserve(bytes.len(), self.bound, &self.resident)
         });
         let Some(charge) = charge else { return };
-        let mut copy = Vec::new();
-        if copy.try_reserve_exact(bytes.len()).is_err() {
-            return;
-        }
-        copy.extend_from_slice(bytes);
-        let buffer = Arc::new(Buffer { bytes: copy, charge });
+        let Ok(buffer) = Buffer::try_snapshot(bytes, charge) else { return };
         self.with(|state| {
-            if state.buffers.contains_key(&key) {
+            if state.buffers.get(&key).is_some() || state.buffers.reserve_entry().is_err() {
                 return;
             }
             state.next_generation = state.next_generation.checked_add(1).expect("cache generation exhausted");
             let generation = state.next_generation;
-            state.buffers.insert(key, Entry {
-                status: BufferState::Clean { buffer, used: 0 },
+            state.buffers.insert_reserved(key, Entry {
+                status: BufferState::InFlight,
                 generation,
                 waiters: 0,
             });
-            state.touch(key);
+            state.publish_clean(key, buffer);
         });
     }
 
@@ -448,7 +533,8 @@ impl<W: Wait> BufferCache<W> {
         use core::ops::Bound::{Excluded, Unbounded};
         let mut start = Unbounded;
         while let Some((key, holder)) = self.with(|state| {
-            state.buffers.range((start, Unbounded)).find_map(|(&key, entry)| {
+            let first = state.buffers.lower_bound(start);
+            state.buffers.0[first..].iter().find_map(|&(key, ref entry)| {
                 if let BufferState::Dirty { group, .. } = &entry.status {
                     if !group.requested.swap(true, Ordering::Relaxed) {
                         return Some((key, group.clone()));
@@ -469,23 +555,27 @@ impl<W: Wait> BufferCache<W> {
         crate::arch_without_interrupts(|| f(&mut self.state.lock()))
     }
 
-    fn enter(&self, device: usize) -> Admission<'_, W> {
+    fn enter(&self, device: usize) -> Result<Admission<'_, W>, BlockError> {
         let ticket = self.with(|state| {
-            let queue = state.devices.entry(device).or_default();
+            if state.devices.get(&device).is_none() {
+                state.devices.reserve_entry()?;
+                state.devices.insert_reserved(device, Queue::default());
+            }
+            let queue = state.devices.get_mut(&device).unwrap();
             let ticket = queue.next;
             queue.next = queue
                 .next
                 .checked_add(1)
                 .expect("block cache ticket exhausted");
-            ticket
-        });
+            Ok::<_, BlockError>(ticket)
+        })?;
         loop {
             let observed = self.wait.generation();
-            if self.with(|state| state.devices[&device].completed == ticket) {
-                return Admission {
+            if self.with(|state| state.devices.get(&device).unwrap().completed == ticket) {
+                return Ok(Admission {
                     cache: self,
                     device,
-                };
+                });
             }
             self.wait.wait(observed);
         }
@@ -554,15 +644,18 @@ impl<W: Wait> BufferCache<W> {
         Ok(size)
     }
 
-    fn begin(&self, key: Key, size: usize) -> Option<Charge> {
+    fn begin(&self, key: Key, size: usize) -> Result<Option<Charge>, BlockError> {
         self.with(|state| {
             state.remove(key);
-            let charge = state.reserve(size, self.bound, &self.resident)?;
+            let Some(charge) = state.reserve(size, self.bound, &self.resident) else {
+                return Ok(None);
+            };
+            state.buffers.reserve_entry()?;
             state.next_generation = state
                 .next_generation
                 .checked_add(1)
                 .expect("cache generation exhausted");
-            state.buffers.insert(
+            state.buffers.insert_reserved(
                 key,
                 Entry {
                     status: BufferState::InFlight,
@@ -570,48 +663,37 @@ impl<W: Wait> BufferCache<W> {
                     waiters: 0,
                 },
             );
-            Some(charge)
+            Ok(Some(charge))
         })
     }
 
-    // Admission still serializes the device when pressure prevents retaining a
-    // copy. A completed read/write can succeed without a cache allocation.
+    // Admission still serializes the device when the cache budget prevents
+    // retaining a copy. A reserved entry becomes visible only with a snapshot.
     fn finish(
         &self,
         key: Key,
         bytes: &[u8],
         charge: Option<Charge>,
         result: Result<(), BlockError>,
-    ) {
+    ) -> Result<(), BlockError> {
         // No reservation means uncached I/O: do not allocate an index entry or
         // a snapshot. Device admission still serializes the operation.
-        let Some(charge) = charge else { return };
-        let mut copy = Vec::new();
-        let buffer =
-            if result.is_ok() && copy.try_reserve_exact(bytes.len()).is_ok() {
-                copy.extend_from_slice(bytes);
-                Some(Arc::new(Buffer {
-                    bytes: copy,
-                    charge,
-                }))
-            } else {
-                None
-            };
+        let Some(charge) = charge else { return result };
+        let buffer = result.and_then(|()| Buffer::try_snapshot(bytes, charge));
         self.with(|state| {
-            let entry = state.buffers.get_mut(&key).expect("admitted cache request");
             match buffer {
-                Some(buffer) => {
-                    entry.status = BufferState::Clean { buffer, used: 0 };
-                    state.touch(key);
+                Ok(buffer) => {
+                    state.publish_clean(key, buffer);
+                    Ok(())
                 }
-                None => {
+                Err(error) => {
                     // A failed request publishes no bytes, including on verify
                     // refusal. A later queued reader must issue its own read.
-                    entry.status = BufferState::Failed;
                     state.remove(key);
+                    Err(error)
                 }
             }
-        });
+        })
     }
 
     /// Read a native device block, or its clean copy.
@@ -650,11 +732,11 @@ impl<W: Wait> BufferCache<W> {
         }
         let identity = device.identity();
         let limit = Self::run_limit(size);
-        let admission = self.enter(identity);
+        let admission = self.enter(identity)?;
         let mut pressure = false;
         let mut result = Ok(());
         let mut i = 0;
-        while i < count {
+        'read: while i < count {
             // Copy the resident prefix, then measure the miss run behind it.
             let scan = self.with(|state| {
                 let mut hits = 0;
@@ -717,9 +799,13 @@ impl<W: Wait> BufferCache<W> {
             }
             for k in 0..misses {
                 let key = (identity, block + k as u64);
-                let charge = self.begin(key, size);
-                pressure |= charge.is_none();
-                self.finish(key, &bytes[(i + k) * size..][..size], charge, Ok(()));
+                if let Err(error) = self.begin(key, size).and_then(|charge| {
+                    pressure |= charge.is_none();
+                    self.finish(key, &bytes[(i + k) * size..][..size], charge, Ok(()))
+                }) {
+                    result = Err(error);
+                    break 'read;
+                }
             }
             i += misses;
         }
@@ -740,6 +826,28 @@ impl<W: Wait> BufferCache<W> {
         bytes: &mut [u8],
         verify: impl FnOnce(&[u8]) -> bool,
     ) -> Result<(), BlockError> {
+        self.read_block(device, block, bytes, true, verify)
+    }
+
+    /// Preserve device admission and resident hits without allocating a
+    /// snapshot. Ext2 uses this for the sector merge after write preparation.
+    pub fn read_for_update(
+        &self,
+        device: &dyn BlockDevice,
+        block: u64,
+        bytes: &mut [u8],
+    ) -> Result<(), BlockError> {
+        self.read_block(device, block, bytes, false, |_| true)
+    }
+
+    fn read_block(
+        &self,
+        device: &dyn BlockDevice,
+        block: u64,
+        bytes: &mut [u8],
+        retain: bool,
+        verify: impl FnOnce(&[u8]) -> bool,
+    ) -> Result<(), BlockError> {
         let size = Self::size(device, block, bytes.len())?;
         let key = (device.identity(), block);
         // Pin this key while queued, including the InFlight -> Clean handoff.
@@ -751,7 +859,19 @@ impl<W: Wait> BufferCache<W> {
                 entry.generation
             })
         });
-        let _admission = self.enter(key.0);
+        let admission = match self.enter(key.0) {
+            Ok(admission) => admission,
+            Err(error) => {
+                self.with(|state| {
+                    if let Some(entry) = state.buffers.get_mut(&key) {
+                        if generation == Some(entry.generation) {
+                            entry.waiters -= 1;
+                        }
+                    }
+                });
+                return Err(error);
+            }
+        };
         let hit = self.with(|state| {
             if let Some(entry) = state.buffers.get_mut(&key) {
                 if generation == Some(entry.generation) {
@@ -773,7 +893,7 @@ impl<W: Wait> BufferCache<W> {
             return Ok(());
         }
         self.count(|c| &mut c.misses);
-        let charge = self.begin(key, size);
+        let charge = if retain { self.begin(key, size)? } else { None };
         let result = device.read_block(block, &mut bytes[..size]);
         self.count(|c| &mut c.device_reads);
         // Only completed device reads reach verification. Return the original
@@ -785,9 +905,9 @@ impl<W: Wait> BufferCache<W> {
                 Err(BlockError::IoError)
             }
         });
-        let pressure = charge.is_none();
-        self.finish(key, &bytes[..size], charge, result);
-        drop(_admission);
+        let pressure = retain && charge.is_none();
+        let result = self.finish(key, &bytes[..size], charge, result);
+        drop(admission);
         if pressure {
             self.request_commits();
         }
@@ -807,7 +927,7 @@ impl<W: Wait> BufferCache<W> {
     ) -> Result<(), BlockError> {
         let size = Self::size(device, block, bytes.len())?;
         let key = (device.identity(), block);
-        let admission = self.enter(key.0);
+        let admission = self.enter(key.0)?;
         let (result, pressure) = match group {
             WriteGroup::WriteThrough => {
                 // A different writer cannot discard an unsubmitted transaction.
@@ -822,10 +942,11 @@ impl<W: Wait> BufferCache<W> {
                 }) {
                     return Err(BlockError::IoError);
                 }
-                let charge = self.begin(key, size);
+                let charge = self.begin(key, size).unwrap_or(None);
                 let pressure = charge.is_none();
                 let result = self.device_write(device, block, 1, &bytes[..size]);
-                self.finish(key, &bytes[..size], charge, result);
+                // An optional cache copy cannot make a completed media write fail.
+                let _ = self.finish(key, &bytes[..size], charge, result);
                 (result, pressure)
             }
             WriteGroup::Hold(group) => {
@@ -875,24 +996,21 @@ impl<W: Wait> BufferCache<W> {
         // Evict before allocating the new payload, including for Hold writes.
         let charge = self.with(|state| state.reserve(bytes.len(), self.bound, &self.resident))
             .ok_or(BlockError::OutOfMemory)?;
-        let mut copy = Vec::new();
-        copy.try_reserve_exact(bytes.len())
-            .map_err(|_| BlockError::OutOfMemory)?;
-        copy.extend_from_slice(bytes);
+        let buffer = Buffer::try_snapshot(bytes, charge)?;
         self.with(|state| {
+            if state.buffers.get(&key).is_none() {
+                state.buffers.reserve_entry()?;
+            }
             state.remove(key);
             state.next_generation = state
                 .next_generation
                 .checked_add(1)
                 .expect("cache generation exhausted");
-            state.buffers.insert(
+            state.buffers.insert_reserved(
                 key,
                 Entry {
                     status: BufferState::Dirty {
-                        buffer: Arc::new(Buffer {
-                            bytes: copy,
-                            charge,
-                        }),
+                        buffer,
                         group,
                     },
                     generation: state.next_generation,
@@ -917,7 +1035,7 @@ impl<W: Wait> BufferCache<W> {
             WriteGroup::Hold(group) if group.device == device.identity() => group,
             _ => return Err(BlockError::IoError),
         };
-        let _admission = self.enter(device.identity());
+        let _admission = self.enter(device.identity())?;
         let assisted_error = *group.assisted_error.lock();
         if let Some(error) = assisted_error {
             return Err(error);
@@ -933,7 +1051,7 @@ impl<W: Wait> BufferCache<W> {
         let observed = self.wait.generation();
         let (ready, in_flight) = self.with(|state| {
             let mut in_flight = false;
-            for (&(device, _), entry) in &state.buffers {
+            for &((device, _), ref entry) in &state.buffers.0 {
                 if device == identity {
                     continue;
                 }
@@ -976,6 +1094,7 @@ impl<W: Wait> BufferCache<W> {
             let mut buffers = Vec::new();
             let count = state
                 .buffers
+                .0
                 .iter()
                 .filter(|(key, entry)| key.0 == group.device && belongs(entry))
                 .count();
@@ -989,10 +1108,10 @@ impl<W: Wait> BufferCache<W> {
                     .try_reserve_exact(count.min(limit) * size)
                     .map_err(|_| BlockError::OutOfMemory)?;
             }
-            for (&key, entry) in state.buffers.iter_mut() {
+            for (key, entry) in &mut state.buffers.0 {
                 if key.0 == group.device && belongs(entry) {
                     if let BufferState::Dirty { buffer, .. } = &entry.status {
-                        buffers.push((key, buffer.clone()));
+                        buffers.push((*key, buffer.clone()));
                     }
                     entry.status = BufferState::InFlight;
                 }
@@ -1043,12 +1162,14 @@ impl<W: Wait> BufferCache<W> {
         let mut start = (identity, 0);
         loop {
             let next = self.with(|state| {
-                let (&key, entry) = state.buffers.range_mut(start..=(identity, u64::MAX))
+                let first = state.buffers.lower_bound(core::ops::Bound::Included(start));
+                let (key, entry) = state.buffers.0[first..].iter_mut()
+                    .take_while(|(key, _)| key.0 == identity)
                     .find(|(_, entry)| belongs(entry))?;
                 let BufferState::Dirty { buffer, .. } =
                     core::mem::replace(&mut entry.status, BufferState::InFlight)
                 else { unreachable!("selected dirty buffer") };
-                Some((key, buffer))
+                Some((*key, buffer))
             });
             let Some(next) = next else { break };
             let block = next.0.1;
@@ -1071,12 +1192,10 @@ impl<W: Wait> BufferCache<W> {
     fn finish_submitted(&self, buffers: &[(Key, Arc<Buffer>)], result: Result<(), BlockError>) {
         self.with(|state| {
             for (key, buffer) in buffers {
-                let entry = state.buffers.get_mut(key).expect("submitted cache buffer");
                 if result.is_ok() {
-                    entry.status = BufferState::Clean { buffer: buffer.clone(), used: 0 };
-                    state.touch(*key);
+                    state.publish_clean(*key, buffer.clone());
                 } else {
-                    entry.status = BufferState::Failed;
+                    state.buffers.get_mut(key).expect("submitted cache buffer").status = BufferState::Failed;
                 }
             }
         });
@@ -1116,11 +1235,14 @@ impl<W: Wait> BufferCache<W> {
             return Err(BlockError::OutOfBounds);
         }
         let identity = device.identity();
-        let admission = self.enter(identity);
+        let admission = self.enter(identity)?;
         self.with(|state| {
             let end = start + count as u64;
-            let keys = (identity, start)..(identity, end);
-            if state.buffers.range(keys).any(|(_, entry)| matches!(entry.status, BufferState::Dirty { .. })) {
+            let first = state.buffers.lower_bound(core::ops::Bound::Included((identity, start)));
+            if state.buffers.0[first..].iter()
+                .take_while(|(key, _)| *key < (identity, end))
+                .any(|(_, entry)| matches!(entry.status, BufferState::Dirty { .. }))
+            {
                 return Err(BlockError::IoError);
             }
             for block in start..end {
@@ -1133,9 +1255,9 @@ impl<W: Wait> BufferCache<W> {
         if retain {
             for (i, sector) in bytes.chunks_exact(size).enumerate() {
                 let key = (identity, start + i as u64);
-                let charge = self.begin(key, size);
+                let charge = self.begin(key, size).unwrap_or(None);
                 pressure |= charge.is_none();
-                self.finish(key, sector, charge, Ok(()));
+                let _ = self.finish(key, sector, charge, Ok(()));
             }
         }
         drop(admission);
@@ -1148,7 +1270,7 @@ impl<W: Wait> BufferCache<W> {
     /// Reserve the barrier before draining earlier requests, then wait for the
     /// synchronous device flush. Admission drops on errors as well as success.
     pub fn flush(&self, device: &dyn BlockDevice) -> Result<(), BlockError> {
-        let _admission = self.enter(device.identity());
+        let _admission = self.enter(device.identity())?;
         let result = device.flush();
         self.count(|c| &mut c.flushes);
         result
@@ -1162,8 +1284,10 @@ impl<W: Wait> BufferCache<W> {
         self.with(|state| {
             use core::ops::Bound::{Excluded, Included};
             let mut lower = Included((identity, 0));
-            let upper = Included((identity, u64::MAX));
-            while let Some((&key, entry)) = state.buffers.range((lower, upper)).next() {
+            loop {
+                let index = state.buffers.lower_bound(lower);
+                let Some(&(key, ref entry)) = state.buffers.0.get(index) else { break };
+                if key.0 != identity { break; }
                 #[cfg(test)] measurement::discard_visit();
                 let clean = matches!(entry.status, BufferState::Clean { .. });
                 lower = Excluded(key);
