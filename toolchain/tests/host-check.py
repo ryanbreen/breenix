@@ -59,10 +59,11 @@ def cargo_bins():
                    check=True)
 
 
-def build_libc(target):
-    archive = LIBC / "target" / target / "release/libc.a"
-    subprocess.run(["cargo", "build", "--release", "--locked", "--target", ROOT / f"{target}.json"],
-                   cwd=LIBC, check=True)
+def build_libc(target, env=None, target_dir=LIBC / "target"):
+    archive = target_dir / target / "release/libc.a"
+    subprocess.run(["cargo", "build", "--release", "--locked", "--target", ROOT / f"{target}.json",
+                    "--target-dir", target_dir],
+                   cwd=LIBC, env=env, check=True)
     return archive
 
 
@@ -71,7 +72,7 @@ def arm64_test_programs(programs):
     library = Path(os.environ.get("BREENIX_RUST_FORK_LIBRARY", ROOT / "rust-fork/library")).resolve()
     existing(library / "std/Cargo.toml")
     subprocess.run(["bash", ROOT / "scripts/rust-fork.sh", "verify"], cwd=ROOT, check=True)
-    archive = build_libc("aarch64-breenix")
+    archive = build_libc("aarch64-breenix", target_dir=ROOT / "target/host-checks/arm64-test-libc")
     clang, _ = llvm_tools()
     subprocess.run([sys.executable, ROOT / "scripts/libc-clean-archive.py",
                     "--archive", archive, "--tool-dir", clang.parent], cwd=ROOT, check=True)
@@ -95,10 +96,23 @@ def arm64_test_programs(programs):
         scratch.replace(staged / f"{name}.elf")
 
 
-def build_brt(target):
-    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "brt", "--features", "exports",
-                    "--target", ROOT / f"{target}.json", "-Z", "build-std=core,compiler_builtins",
-                    "--target-dir", TOOLCHAIN / "target"], cwd=TOOLCHAIN, check=True)
+def e6_runtime_env():
+    library = Path(os.environ.get("BREENIX_RUST_FORK_LIBRARY", ROOT / "rust-fork/library"))
+    existing(library / "core/Cargo.toml")
+    snapshot = subprocess.check_output(
+        ["bash", ROOT / "scripts/rust-fork.sh", "e6-library"], cwd=ROOT, text=True,
+    ).strip()
+    pin = tomllib.loads((ROOT / "rust-fork.toml").read_text())["commit"]
+    return dict(os.environ, __CARGO_TESTS_ONLY_SRC_ROOT=snapshot,
+                CARGO_ENCODED_RUSTFLAGS=f"-C\x1fmetadata=breenix_std_{pin}")
+
+
+def build_brt(target, env):
+    # Match the bundle producer. Only ARM64 uses brt's compiler-runtime exports.
+    exports = ["--features", "exports"] if target == "aarch64-breenix" else []
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "brt", "--lib", *exports,
+                    "--target", ROOT / f"{target}.json", "-Z", "build-std=core",
+                    "--target-dir", TOOLCHAIN / "target"], cwd=TOOLCHAIN, env=env, check=True)
     return TOOLCHAIN / "target" / target / "release/libbrt.a"
 
 
@@ -135,10 +149,11 @@ def run(script):
         name = script.removeprefix("cargo:")
         cargo_bins()
         if name == "bcc":
-            build_libc("x86_64-breenix-c")
-            build_libc("aarch64-breenix")
-            build_brt("x86_64-breenix")
-            build_brt("aarch64-breenix")
+            env = e6_runtime_env()
+            build_libc("x86_64-breenix-c", env)
+            build_libc("aarch64-breenix", env)
+            build_brt("x86_64-breenix", env)
+            build_brt("aarch64-breenix", env)
         if name == "bmake" and all(os.environ.get(pin) for pin in PINNED_CLANG):
             build_libc("x86_64-breenix-c")
             build_libc("aarch64-breenix")
@@ -185,12 +200,14 @@ def run(script):
             cargo_bins()
             args = ["--bin-dir", BIN, "--libc", build_libc("x86_64-breenix-c")]
         case "toolchain/tests/libc-suite/run.py":
-            brt = Path(os.environ["BREENIX_TOOLCHAIN_BRT"]) if os.environ.get("BREENIX_TOOLCHAIN_BRT") else build_brt("x86_64-breenix-c")
+            env = e6_runtime_env()
+            configured_brt = os.environ.get("BREENIX_TOOLCHAIN_BRT")
+            brt = Path(configured_brt) if configured_brt else build_brt("x86_64-breenix", env)
             existing(brt)
             cargo_bins()
-            args = ["--tools", BIN, "--libc", build_libc("x86_64-breenix-c"),
-                    "--brt", brt, "--arm-libc", build_libc("aarch64-breenix"),
-                    "--arm-brt", build_brt("aarch64-breenix"), "--llvm-nm", tool("llvm-nm")]
+            args = ["--tools", BIN, "--libc", build_libc("x86_64-breenix-c", env),
+                    "--brt", brt, "--arm-libc", build_libc("aarch64-breenix", env),
+                    "--arm-brt", build_brt("aarch64-breenix", env), "--llvm-nm", tool("llvm-nm")]
         case "tests/toolchain_sysroot_test.py":
             clang, lld = llvm_tools()
             args = ["--clang", clang, "--lld", lld, "--ar", tool("llvm-ar")]
