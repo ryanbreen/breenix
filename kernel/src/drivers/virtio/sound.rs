@@ -6,10 +6,10 @@
 use super::queue::Virtqueue;
 use super::VirtioDevice;
 use crate::drivers::pci::Device as PciDevice;
+use crate::sync::IrqSpinLock;
 use crate::task::completion::Completion;
 use alloc::sync::Arc;
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
-use spin::Mutex;
 
 const SOUND_COMPLETION_TIMEOUT_NS: u64 = 5_000_000_000;
 const SOUND_EARLY_COMPLETION_TIMEOUT_NS: u64 = 100_000_000_000;
@@ -281,8 +281,10 @@ struct DmaBuffers {
 /// VirtIO sound device driver
 struct VirtioSoundDevice {
     device: VirtioDevice,
-    ctrl_queue: Mutex<Virtqueue>,
-    tx_queue: Mutex<Virtqueue>,
+    /// The interrupt handler drains both queues, so their holders mask
+    /// interrupts: an IrqSpinLock each.
+    ctrl_queue: IrqSpinLock<Virtqueue>,
+    tx_queue: IrqSpinLock<Virtqueue>,
     ctrl_gate: SoundRequestGate,
     tx_gate: SoundRequestGate,
     ctrl_completion: SoundQueueCompletion,
@@ -354,8 +356,8 @@ impl VirtioSoundDevice {
 
         Ok(VirtioSoundDevice {
             device,
-            ctrl_queue: Mutex::new(ctrl_queue),
-            tx_queue: Mutex::new(tx_queue),
+            ctrl_queue: IrqSpinLock::new(ctrl_queue),
+            tx_queue: IrqSpinLock::new(tx_queue),
             ctrl_gate: SoundRequestGate::new(),
             tx_gate: SoundRequestGate::new(),
             ctrl_completion: SoundQueueCompletion::new(),
@@ -660,8 +662,9 @@ impl VirtioSoundDevice {
     }
 }
 
-// Global sound device
-static SOUND_DEVICE: Mutex<Option<Arc<VirtioSoundDevice>>> = Mutex::new(None);
+// Global sound device. The IRQ 10/11 handler looks it up, so its holders mask
+// interrupts.
+static SOUND_DEVICE: IrqSpinLock<Option<Arc<VirtioSoundDevice>>> = IrqSpinLock::new(None);
 
 /// Initialize the VirtIO sound driver
 pub fn init() -> Result<(), &'static str> {

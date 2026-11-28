@@ -153,6 +153,8 @@ fn raw_lock_files() -> BTreeSet<String> {
 
 /// The files that still use raw spin locks at E2.6a, by path under
 /// `kernel/src/`. E2.6b onward removes entries as each subsystem migrates.
+/// E2.7 removed `keyboard.rs` and `drivers/virtio/sound.rs`, whose locks
+/// x86 interrupt handlers take (the ISR inventory below).
 const ALLOWLIST: &[&str] = &[
     "arch_impl/x86_64/ioapic.rs",
     "block/cache.rs",
@@ -179,7 +181,6 @@ const ALLOWLIST: &[&str] = &[
     "drivers/virtio/input_mmio.rs",
     "drivers/virtio/net_legacy.rs",
     "drivers/virtio/rng.rs",
-    "drivers/virtio/sound.rs",
     "drivers/xhci/pointer.rs",
     "drivers/xhci/suite_replay.rs",
     "fs/breenfs/node_cache.rs",
@@ -229,7 +230,6 @@ const ALLOWLIST: &[&str] = &[
     "ipc/fifo.rs",
     "ipc/pipe.rs",
     "ipc/stdin.rs",
-    "keyboard.rs",
     "logger.rs",
     "main_aarch64.rs",
     "memory/file_map.rs",
