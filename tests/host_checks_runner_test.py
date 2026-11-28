@@ -74,6 +74,18 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(hc.failure_stage(check, "error[E0432]: unresolved import\n"), "build")
         self.assertEqual(hc.failure_stage(check, "test result: FAILED. 1 passed; 1 failed\n"), "test")
         self.assertEqual(hc.failure_stage(hc.Check(id="g:y", group="g", argv=["python3"]), "error[E1]: x"), "")
+        panic = "thread 'a' panicked at t.rs:1:1:\nboom\nerror: test failed, to rerun pass `--test t`\n"
+        self.assertEqual(hc.failure_stage(check, panic), "test")
+
+    def test_report_rederives_the_diagnostic_from_the_log(self):
+        with tempfile.TemporaryDirectory() as directory:
+            check = hc.Check(id="g:x", group="python-tests", argv=["cargo", "test"])
+            log, data = hc.record_paths(directory, check)
+            log.parent.mkdir(parents=True)
+            log.write_text("$ cargo test\nthread 'a' panicked at t.rs:1:1:\nboom\nerror: test failed, to rerun\n")
+            data.write_text(json.dumps({"id": "g:x", "status": "fail", "exit": 101, "stage": "build", "diagnostic": "stale"}))
+            record = hc.load_records(directory, [check])["g:x"]
+        self.assertEqual((record["stage"], record["diagnostic"]), ("test", "panicked at t.rs:1:1: boom"))
 
     def test_kernel_warnings_ignore_cargo_notes(self):
         log = "warning: unused import: `x`\nwarning: build failed, waiting for other jobs to finish...\nwarning: unused import: `x`\n"
