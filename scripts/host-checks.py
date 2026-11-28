@@ -823,6 +823,13 @@ def _md(text):
 
 
 def build_report(checks, exclusions, records, environment, guard_lines=(), pollution=(), reruns=()):
+    # A record whose check the tree no longer has (main deleted the file after the run) still
+    # describes the run: count it in its group and name it below.
+    known = {c.id for c in checks}
+    gone = [r for i, r in sorted(records.items())
+            if i not in known and r.get("group") in GROUPS and r.get("counted", True)]
+    checks = list(checks) + [Check(id=r["id"], group=r["group"], argv=r.get("argv") or ["?"], note="left the tree")
+                             for r in gone]
     out = []
     head = environment.get("head", "unknown")
     out.append(f"Results at `{head}` ({environment.get('host', '')}; {environment.get('rustc', '')}; "
@@ -924,6 +931,12 @@ def build_report(checks, exclusions, records, environment, guard_lines=(), pollu
         out.append("### Files the run left in the worktree")
         out.append("")
         out.extend(["```text", *pollution, "```", ""])
+    if gone:
+        out.append("### Run records for checks that have since left the tree")
+        out.append("")
+        for r in gone:
+            out.append(f"- `{r['id']}`: {r.get('status', '?')}")
+        out.append("")
     leftover = [c.id for c in checks if records.get(c.id, {}).get("leftover_processes")]
     if leftover:
         out.append("Checks that left processes in their process group (stopped by the runner): "
