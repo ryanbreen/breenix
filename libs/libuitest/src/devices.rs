@@ -50,6 +50,6 @@ impl InputState {
     }
 }
 
-#[cfg(target_os = "breenix")]
+#[cfg(all(target_os = "breenix", feature = "suite-artifacts"))]
 #[path = "devices_runtime.rs"]
 pub(crate) mod runtime;

@@ -56,6 +56,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     caps: Vec::new(),
     effects: Vec::new(),
 });
+static FIXTURE: Mutex<()> = Mutex::new(());
 pub use breenix_sys::{errno, error};
 pub mod ui_clock {
     pub fn now_ns() -> u64 {
@@ -204,6 +205,7 @@ fn owner(owner: u32, composites: u64) {
 }
 #[test]
 fn production_backend() {
+    let _fixture = FIXTURE.lock().unwrap();
     use runtime::Devices;
     let mut pair = Devices::create().unwrap();
     assert!(!pair.text("λ🙂").unwrap());
@@ -293,5 +295,6 @@ fn production_backend() {
 
 #[test]
 fn terminal_source_does_not_wait_for_future_settle_ack() {
+    let _fixture = FIXTURE.lock().unwrap();
     assert_eq!(pointer_live::wait_pointer_idle(17), Ok(()));
 }

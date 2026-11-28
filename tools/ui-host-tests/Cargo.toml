@@ -65,7 +65,7 @@ path = "../../libs/libuitest"
 features = ["suite-artifacts"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))', 'cfg(feature, values("suite-artifacts"))'] }
 
 [[test]]
 name = "guskit_argv"
