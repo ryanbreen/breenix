@@ -105,17 +105,10 @@ pub(super) fn is_vmware() -> bool {
     }
 }
 
-/// Only direct-map frame addresses, or the ARM direct-mapped heap, enter here.
+/// Only direct-map frame addresses and `dma::alloc` memory enter here; heap
+/// memory is not DMA memory (E1-9), and `dma::bus_of` panics on it.
 pub(super) fn device_addr(va: u64) -> u64 {
-    #[cfg(target_arch = "aarch64")]
-    {
-        crate::platform_config::kernel_va_to_ipa(va)
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        va.checked_sub(crate::memory::physical_memory_offset().as_u64())
-            .expect("GPU DMA outside direct map")
-    }
+    crate::memory::dma::bus_of(va)
 }
 
 #[cfg(target_arch = "aarch64")]

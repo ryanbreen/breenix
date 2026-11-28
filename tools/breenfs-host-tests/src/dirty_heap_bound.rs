@@ -13,9 +13,10 @@ use std::cell::Cell;
 use std::sync::Mutex as HostMutex;
 
 const MIB: usize = 1024 * 1024;
-// The smallest kernel heap is 64 MiB (x86-64 HEAP_SIZE and the ARM64 QEMU
-// heap, memory/heap.rs). Three eighths of it: one eighth each for dirty data,
-// the buffer cache's own budget (design 1.2) and transaction copies and nodes.
+// The smallest kernel heap was 64 MiB until E1-9 retired the fixed heap; the
+// BreenFS budgets keep its sizes until E3 sizes them from RAM. Three eighths
+// of it: one eighth each for dirty data, the buffer cache's own budget
+// (design 1.2) and transaction copies and nodes.
 const PEAK_BOUND: usize = 3 * 64 * MIB / 8;
 // After a durable fsync no generation's private data may stay resident. The
 // bound is a third of the 3 MiB the release check commits.

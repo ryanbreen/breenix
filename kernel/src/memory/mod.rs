@@ -86,13 +86,16 @@ pub fn init_physical_memory_offset_aarch64() {
     );
 }
 
-/// Initialize the ARM64 kernel heap (mapped virtual pages + global allocator)
+/// Initialize the ARM64 page-table mapper and the kernel heap's frame-backed
+/// layers. Requests above a page need the kernel VA windows, which the
+/// caller opens next (`kva::init`, `large::init`).
 #[cfg(target_arch = "aarch64")]
 pub fn init_aarch64_heap() {
     log::info!("ARM64: Initializing heap allocator...");
     let phys_offset = physical_memory_offset();
-    let mapper = unsafe { paging::init(phys_offset) };
-    heap::init(&mapper).expect("ARM64 heap initialization failed");
+    // SAFETY: the direct map at `phys_offset` covers the live tables.
+    unsafe { paging::init(phys_offset) };
+    heap::init().expect("boot: kernel heap");
 }
 
 /// Next available MMIO virtual address
@@ -153,22 +156,41 @@ pub fn init(physical_memory_offset: VirtAddr, memory_regions: &'static MemoryReg
     }
 
     // Initialize the mapper on the permanent master root.
-    #[cfg(target_arch = "x86_64")]
-    let mapper = unsafe { paging::init(physical_memory_offset) };
-    #[cfg(not(target_arch = "x86_64"))]
-    let mapper = unsafe { paging::init(physical_memory_offset) };
+    // SAFETY: the direct map at `physical_memory_offset` covers the tables.
+    unsafe { paging::init(physical_memory_offset) };
 
-    // Initialize heap
-    #[cfg(target_arch = "x86_64")]
-    {
-        log::info!("Initializing heap allocator...");
-        heap::init(&mapper).expect("heap initialization failed");
+    // The heap's layers come from frames (E1-9). Requests above a page need
+    // the kernel VA windows, so they open before anything else allocates.
+    log::info!("Initializing heap allocator...");
+    heap::init().expect("boot: kernel heap");
+
+    // Kernel VA windows (E1 plan 6.5), in PML4 slots of their own.
+    let placements = kva::init().unwrap_or_else(|error| panic!("boot: kernel VA windows: {:?}", error));
+    for window in placements.iter() {
+        log::info!(
+            "Kernel VA window {}: base={:#x} bytes={:#x} slots={}..{}",
+            window.id.name(), window.base, window.bytes,
+            window.first_slot, window.first_slot + window.slots,
+        );
     }
-    #[cfg(target_arch = "aarch64")]
-    {
-        log::info!("Initializing heap allocator...");
-        heap::init(&mapper).expect("heap initialization failed");
+    match kva::self_check() {
+        Ok(check) => log::info!(
+            "Kernel VA windows self-check passed: mappings={} table_pages={}",
+            check.mappings, check.table_pages,
+        ),
+        Err(reason) => log::error!("Kernel VA windows self-check FAILED: {}", reason),
     }
+    // Span arenas and vmap allocations (E1 plan 6.4, 6.5), which serve the
+    // heap's requests above a page.
+    large::init();
+    match large::self_check() {
+        Ok(check) => log::info!(
+            "Span and vmap self-check passed: spans={} vmap_moves={}",
+            check.spans, check.vmap_moves,
+        ),
+        Err(reason) => log::error!("Span and vmap self-check FAILED: {}", reason),
+    }
+
     // Initialize stack allocation system
     log::info!("Initializing stack allocation system...");
     stack::init();
@@ -183,37 +205,6 @@ pub fn init(physical_memory_offset: VirtAddr, memory_regions: &'static MemoryReg
     // secondary CPU's per-CPU init finds its IST stacks already present.
     let _emergency_stacks = per_cpu_stack::init_per_cpu_stacks(crate::task::scheduler::MAX_CPUS)
         .expect("Failed to initialize per-CPU stacks");
-
-    // Kernel VA windows (E1 plan 6.5), in PML4 slots of their own.
-    match kva::init() {
-        Ok(placements) => {
-            for window in placements.iter() {
-                log::info!(
-                    "Kernel VA window {}: base={:#x} bytes={:#x} slots={}..{}",
-                    window.id.name(), window.base, window.bytes,
-                    window.first_slot, window.first_slot + window.slots,
-                );
-            }
-            match kva::self_check() {
-                Ok(check) => log::info!(
-                    "Kernel VA windows self-check passed: mappings={} table_pages={}",
-                    check.mappings, check.table_pages,
-                ),
-                Err(reason) => log::error!("Kernel VA windows self-check FAILED: {}", reason),
-            }
-            // Span arenas and vmap allocations (E1 plan 6.4, 6.5): only this
-            // check uses them until E1-9 routes the heap to them.
-            large::init();
-            match large::self_check() {
-                Ok(check) => log::info!(
-                    "Span and vmap self-check passed: spans={} vmap_moves={}",
-                    check.spans, check.vmap_moves,
-                ),
-                Err(reason) => log::error!("Span and vmap self-check FAILED: {}", reason),
-            }
-        }
-        Err(error) => log::error!("Kernel VA windows unavailable: {:?}", error),
-    }
 
     log::info!("Memory management initialized");
 

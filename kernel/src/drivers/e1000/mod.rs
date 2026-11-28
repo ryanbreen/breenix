@@ -120,26 +120,28 @@ fn delay_us(us: u32) {
     }
 }
 
-/// One frame from the frame allocator: its device address and its direct-map
-/// address.
+/// One page for the device: its device address, its direct-map address,
+/// and, for a page from `dma::alloc`, its frame's physical address, which
+/// `release` gives back (0 for a static page, which stays).
 #[derive(Clone, Copy)]
 struct Page {
     phys: u64,
     virt: usize,
+    frame: u64,
 }
 
 impl Page {
-    const NONE: Self = Self { phys: 0, virt: 0 };
+    const NONE: Self = Self { phys: 0, virt: 0, frame: 0 };
 
     fn allocate() -> Result<Self, &'static str> {
         // The descriptors' buffer addresses and the ring bases (TDBAL/TDBAH,
         // RDBAL/RDBAH) are 64 bits, so the page may be anywhere.
         let page = crate::memory::dma::alloc(PAGE, crate::memory::dma::Limit::Any)
             .ok_or("e1000: out of DMA frames")?;
-        let phys = page.bus();
+        let (phys, frame) = (page.bus(), page.phys());
         let (virt, _) = page.leak();
         clean(virt as usize, PAGE);
-        Ok(Self { phys, virt: virt as usize })
+        Ok(Self { phys, virt: virt as usize, frame })
     }
 
     fn release(self) {
@@ -147,9 +149,8 @@ impl Page {
         use crate::memory::arch_stub::{PhysAddr, PhysFrame};
         #[cfg(target_arch = "x86_64")]
         use x86_64::{structures::paging::PhysFrame, PhysAddr};
-        if self.virt != 0 {
-            let pa = self.virt as u64 - crate::memory::physical_memory_offset().as_u64();
-            crate::memory::frame_allocator::deallocate_frame(PhysFrame::containing_address(PhysAddr::new(pa)));
+        if self.frame != 0 {
+            crate::memory::frame_allocator::deallocate_frame(PhysFrame::containing_address(PhysAddr::new(self.frame)));
         }
     }
 }
@@ -176,8 +177,8 @@ fn ring_page() -> Result<Page, &'static str> {
     // zeroed the section, and the device has not been given its address yet.
     unsafe { core::ptr::write_bytes(virt as *mut u8, 0, PAGE) };
     dma_barrier();
-    let phys = crate::platform_config::kernel_va_to_ipa(virt as u64);
-    Ok(Page { phys, virt })
+    let phys = crate::memory::dma::bus_address(virt as *const u8, PAGE).map_err(|_| "e1000: ring page is not DMA memory")?;
+    Ok(Page { phys, virt, frame: 0 })
 }
 
 #[cfg(target_arch = "x86_64")]

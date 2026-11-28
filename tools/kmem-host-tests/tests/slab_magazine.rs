@@ -24,7 +24,7 @@ mod magazine;
 mod slab_cache;
 
 use heap_index::Heap;
-use kmem_core::{cpu_of_base, AllocError, Cpu, Ctx, Front, Miss, Pool, Reclaim, ReclaimCtx, Registry, Shrinker, Small, Stats};
+use kmem_core::{cpu_of_base, AllocError, Cpu, Ctx, Front, Large, Miss, Pool, Reclaim, ReclaimCtx, Registry, Shrinker, Small, Stats};
 use magazine::{CpuCaches, Kmem, UPDATE_MS};
 use slab_cache::{class_of, Backing, Short, Slab, CLASSES, CLASS_COUNT, PAGE};
 
@@ -67,6 +67,30 @@ impl Pool for Arena {
 
     unsafe fn resize(&self, ptr: NonNull<u8>, new_size: usize) -> bool {
         unsafe { self.locked().resize_in_place(ptr, new_size) }
+    }
+}
+
+/// The layers above a page as one heap whose lock counts acquisitions, as
+/// the reserve's does: the shared lock these tests count against.
+impl Large for Arena {
+    fn take(&self, layout: Layout, _ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
+        self.locked().allocate(layout).0.ok_or(AllocError::NO_FRAME)
+    }
+
+    fn contains(&self, ptr: NonNull<u8>) -> bool {
+        Pool::contains(self, ptr)
+    }
+
+    unsafe fn give(&self, ptr: NonNull<u8>, _layout: Layout) {
+        unsafe { self.locked().deallocate(ptr) }
+    }
+
+    unsafe fn resize(&self, ptr: NonNull<u8>, _layout: Layout, new_size: usize, _ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
+        if unsafe { self.locked().resize_in_place(ptr, new_size) } {
+            Ok(ptr)
+        } else {
+            Err(AllocError::NO_FRAME)
+        }
     }
 }
 
@@ -295,7 +319,7 @@ impl World {
     fn try_alloc_on(&self, layout: Layout, interrupt: bool) -> Result<NonNull<u8>, AllocError> {
         let small = SimSmall { kmem: &self.kmem, cpu: self.cpu.get(), remote_drains: self.remote_drains.get() };
         let front = Front {
-            main: &self.main,
+            large: &self.main,
             reserve: &self.reserve,
             small: &small,
             shrinkers: &self.shrinkers,
@@ -309,7 +333,7 @@ impl World {
     fn reclaim_frames(&self, frames: usize, interrupt: bool) -> usize {
         let small = SimSmall { kmem: &self.kmem, cpu: self.cpu.get(), remote_drains: self.remote_drains.get() };
         let front = Front {
-            main: &self.main,
+            large: &self.main,
             reserve: &self.reserve,
             small: &small,
             shrinkers: &self.shrinkers,
@@ -326,7 +350,7 @@ impl World {
     fn free(&self, ptr: NonNull<u8>, layout: Layout) {
         let small = SimSmall { kmem: &self.kmem, cpu: self.cpu.get(), remote_drains: true };
         let front = Front {
-            main: &self.main,
+            large: &self.main,
             reserve: &self.reserve,
             small: &small,
             shrinkers: &self.shrinkers,
@@ -682,7 +706,7 @@ fn an_interrupt_request_does_not_wait_for_the_frame_lock() {
     let object = world.try_alloc_in_interrupt(layout).expect("the emergency reserve meets it");
     assert_eq!(world.kmem.backing().frame_waits.get(), 0, "the request waited for the frame lock");
     assert_eq!(world.kmem.shared_waiting() - before, 0, "the request waited for a slab-layer lock");
-    assert!(world.reserve.contains(object), "the reserve did not meet the request");
+    assert!(Pool::contains(&world.reserve, object), "the reserve did not meet the request");
     world.free(object, layout);
 }
 
