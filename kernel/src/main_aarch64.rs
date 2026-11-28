@@ -700,40 +700,39 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     );
     kernel::memory::frame_allocator::init_aarch64(&frame_pool.ranges, frame_metadata);
     kernel::memory::init_aarch64_heap();
+    // Kernel VA windows (E1 plan 6.5) in TTBR1 L0 entries of their own. The
+    // heap's requests above a page come from them (E1-9), so they open before
+    // anything else allocates.
+    let placements = kernel::memory::kva::init()
+        .unwrap_or_else(|error| panic!("boot: kernel VA windows: {:?}", error));
+    for window in placements.iter() {
+        serial_println!(
+            "[boot] Kernel VA window {}: base={:#x} bytes={:#x} slots={}..{}",
+            window.id.name(), window.base, window.bytes,
+            window.first_slot, window.first_slot + window.slots,
+        );
+    }
+    match kernel::memory::kva::self_check() {
+        Ok(check) => serial_println!(
+            "[boot] Kernel VA windows self-check passed: mappings={} table_pages={}",
+            check.mappings, check.table_pages,
+        ),
+        Err(reason) => serial_println!("[boot] Kernel VA windows self-check FAILED: {}", reason),
+    }
+    // Span arenas and vmap allocations (E1 plan 6.4, 6.5), which serve the
+    // heap's requests above a page.
+    kernel::memory::large::init();
+    match kernel::memory::large::self_check() {
+        Ok(check) => serial_println!(
+            "[boot] Span and vmap self-check passed: spans={} vmap_moves={}",
+            check.spans, check.vmap_moves,
+        ),
+        Err(reason) => serial_println!("[boot] Span and vmap self-check FAILED: {}", reason),
+    }
     // Per-address-space ASIDs: chooses 8 or 16 bits and sets TCR_EL1 before
     // any process exists and before secondaries copy CPU 0's TCR_EL1.
     kernel::arch_impl::aarch64::ttbr0::init_asids();
     kernel::memory::kernel_stack::init();
-    // Kernel VA windows (E1 plan 6.5) in TTBR1 L0 entries of their own.
-    match kernel::memory::kva::init() {
-        Ok(placements) => {
-            for window in placements.iter() {
-                serial_println!(
-                    "[boot] Kernel VA window {}: base={:#x} bytes={:#x} slots={}..{}",
-                    window.id.name(), window.base, window.bytes,
-                    window.first_slot, window.first_slot + window.slots,
-                );
-            }
-            match kernel::memory::kva::self_check() {
-                Ok(check) => serial_println!(
-                    "[boot] Kernel VA windows self-check passed: mappings={} table_pages={}",
-                    check.mappings, check.table_pages,
-                ),
-                Err(reason) => serial_println!("[boot] Kernel VA windows self-check FAILED: {}", reason),
-            }
-            // Span arenas and vmap allocations (E1 plan 6.4, 6.5): only this
-            // check uses them until E1-9 routes the heap to them.
-            kernel::memory::large::init();
-            match kernel::memory::large::self_check() {
-                Ok(check) => serial_println!(
-                    "[boot] Span and vmap self-check passed: spans={} vmap_moves={}",
-                    check.spans, check.vmap_moves,
-                ),
-                Err(reason) => serial_println!("[boot] Span and vmap self-check FAILED: {}", reason),
-            }
-        }
-        Err(error) => serial_println!("[boot] Kernel VA windows unavailable: {:?}", error),
-    }
     serial_println!("[boot] Memory management ready");
     splash::stage(Stage::MemoryReady);
 

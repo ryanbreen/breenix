@@ -8,7 +8,7 @@
 //!
 //! E1-9 (plan 5.6, 6.1): the heap is no longer DMA memory, so each device
 //! address in the device directories comes from `dma::bus_address` or a
-//! `DmaBuffer`, never from a private translation of a kernel address.
+//! `DmaBuffer`, not from a private translation of a kernel address.
 use std::path::{Path, PathBuf};
 
 #[allow(dead_code)]
@@ -143,8 +143,8 @@ fn legacy_queue_page_numbers_refuse_queues_beyond_16_tib() {
 /// The code under `kernel/src`'s device directories that turns a kernel
 /// address into a device address by itself: a private `virt_to_phys`, a
 /// subtraction of the direct map's offset, or `kernel_va_to_ipa`. Each is
-/// right only for direct-map and image memory, and says nothing when given
-/// anything else.
+/// right only for direct-map and image memory, and reports no error when
+/// given other memory.
 const PRIVATE_TRANSLATIONS: [&str; 4] = [
     "fnvirt_to_phys(",
     "-crate::memory::physical_memory_offset()",

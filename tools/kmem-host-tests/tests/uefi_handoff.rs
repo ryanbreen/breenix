@@ -833,7 +833,7 @@ fn fdt_uses_all_memory_tuples_and_stays_inside_the_storage_window() {
 }
 
 #[test]
-fn heap_and_stack_carves_remove_their_runs_from_the_pool() {
+fn the_stack_carve_removes_its_run_from_the_pool() {
     let memory = Memory::default();
     let mut pool = boot_ranges::from_x86(
         &memory,
@@ -843,15 +843,11 @@ fn heap_and_stack_carves_remove_their_runs_from_the_pool() {
     let limit = 0x5f00_0000;
     let initial = pool.total_bytes();
     let pools = boot_ranges::place_kernel_pools(&mut pool, 32 << 20, limit).unwrap();
-    assert_eq!(pools.heap, PhysRange::new(limit - (64 << 20), limit));
-    assert_eq!(
-        pools.stacks,
-        PhysRange::new(limit - (96 << 20), limit - (64 << 20))
-    );
-    assert_eq!(initial - pool.total_bytes(), 96 << 20);
+    assert_eq!(pools.stacks, PhysRange::new(limit - (32 << 20), limit));
+    assert_eq!(initial - pool.total_bytes(), 32 << 20, "no heap is carved (E1-9)");
     assert!(pool
         .iter()
-        .all(|range| range.end <= pools.stacks.start || range.start >= pools.heap.end));
+        .all(|range| range.end <= pools.stacks.start || range.start >= pools.stacks.end));
 }
 
 #[test]

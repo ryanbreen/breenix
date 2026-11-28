@@ -54,19 +54,8 @@ static DEVICE: Mutex<Option<Device>> = Mutex::new(None);
 /// Set when a device returns a malformed request; it is not asked again.
 static FAILED: AtomicBool = AtomicBool::new(false);
 
-/// Physical address of a kernel static: statics live in the HHDM on QEMU and
-/// are identity-mapped where the loader maps the kernel at its physical address.
-fn virt_to_phys(addr: u64) -> u64 {
-    const HHDM_BASE: u64 = 0xFFFF_0000_0000_0000;
-    if addr >= HHDM_BASE {
-        addr - HHDM_BASE
-    } else {
-        addr
-    }
-}
-
 fn queue_phys() -> u64 {
-    virt_to_phys(&raw const QUEUE as u64)
+    crate::memory::dma::bus_of(&raw const QUEUE as u64)
 }
 
 /// Set up the first virtio-mmio entropy device (QEMU's virtio-rng-device).
@@ -172,7 +161,7 @@ pub fn read(out: &mut [u8]) -> usize {
     };
     // SAFETY: the queue and buffer are used only under DEVICE's lock, held here.
     let (queue, buffer) = unsafe { (&mut *(&raw mut QUEUE), &mut *(&raw mut BUFFER)) };
-    let buffer_phys = virt_to_phys(buffer.0.as_ptr() as u64);
+    let buffer_phys = crate::memory::dma::bus_of(buffer.0.as_ptr() as u64);
     if device.queue.offer(queue, buffer_phys, REQUEST_BYTES as u32) {
         device.transport.notify();
     }

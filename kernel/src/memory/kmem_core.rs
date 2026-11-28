@@ -4,8 +4,9 @@
 //! (`memory/kmem.rs`); `tools/kmem-host-tests` supplies simulated ones.
 //!
 //! Requests up to a page go to the slab caches and their per-CPU magazines
-//! (E1-6), with the remote drains of 7.2 step 2. Until E1-9 larger requests
-//! go to the fixed kernel heap, and both layers share its emergency reserve.
+//! (E1-6), with the remote drains of 7.2 step 2. Larger requests go to the
+//! span arenas and vmap allocations (E1-7, routed in E1-9), and both share
+//! an emergency reserve that `Atomic` requests reach without a refill lock.
 //! The layers E1-7 and E1-8 add (per-CPU page caches, span and vmap growth,
 //! the pending-unmap flush) bring their own steps of the context table, and
 //! each checks the context the same way.
@@ -76,12 +77,8 @@ impl Ctx {
 /// Why an allocation failed (7.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AllocError {
-    /// The fixed heap had no extent for the request after the slow path.
-    /// E1-9 retires the fixed heap, and this cause becomes `NoFrames` or
-    /// `NoVa` of the layer that failed.
-    HeapExhausted,
     /// The context may not take the step the request needed: an `Atomic`
-    /// request found the heap lock busy and the reserve could not serve it,
+    /// request found a refill lock busy and the reserve could not serve it,
     /// or asked a kernel VA window to map pages or flush.
     Refused,
     /// The kernel VA window numbered `window` (`kva_window::WindowId`) has
@@ -102,16 +99,16 @@ impl AllocError {
 
     pub fn name(self) -> &'static str {
         match self {
-            AllocError::HeapExhausted => "heap_exhausted",
             AllocError::Refused => "refused",
             AllocError::NoVa { .. } => "no_va",
             AllocError::NoFrames { .. } => "no_frames",
         }
     }
 
+    /// The cause as one word for `Stats`. Code 1 was the retired fixed
+    /// heap's `HeapExhausted` and is not reused.
     fn code(self) -> u64 {
         match self {
-            AllocError::HeapExhausted => 1,
             AllocError::Refused => 2,
             AllocError::NoVa { window } => 3 | u64::from(window) << 8,
             AllocError::NoFrames { zone, order } => 4 | u64::from(zone) << 8 | u64::from(order) << 16,
@@ -120,7 +117,6 @@ impl AllocError {
 
     fn from_code(code: u64) -> Option<AllocError> {
         Some(match code & 0xff {
-            1 => AllocError::HeapExhausted,
             2 => AllocError::Refused,
             3 => AllocError::NoVa { window: (code >> 8) as u8 },
             4 => AllocError::NoFrames { zone: (code >> 8) as u8, order: (code >> 16) as u8 },
@@ -138,7 +134,34 @@ pub enum Miss {
     Exhausted,
 }
 
-/// One locked pool: the fixed heap, or its emergency reserve.
+/// The span arenas and vmap allocations (6.1 rows 2 and 3) as the front
+/// reaches them. Each request takes the steps its context allows (6.6): an
+/// `Atomic` one takes each lock with `try_lock` and does not map pages.
+pub trait Large {
+    /// One block for `layout`, which routes past the slab layer.
+    fn take(&self, layout: Layout, ctx: Ctx) -> Result<NonNull<u8>, AllocError>;
+    /// Whether `ptr` lies in the span or vmap window.
+    fn contains(&self, ptr: NonNull<u8>) -> bool;
+    /// Free a block `take` or `resize` gave, last sized for `layout`. A
+    /// layout that disagrees with the layer's record of the block panics
+    /// with both values (6.1).
+    ///
+    /// # Safety
+    ///
+    /// `ptr` came from `take` or `resize` and is not freed twice.
+    unsafe fn give(&self, ptr: NonNull<u8>, layout: Layout);
+    /// The block at `ptr`, last sized for `layout`, as a block of `new_size`
+    /// bytes: in place where its layer allows, otherwise moved within these
+    /// layers with its bytes, so `give` frees the result.
+    ///
+    /// # Safety
+    ///
+    /// As for `give`; `new_size` rounded up to `layout.align()` does not
+    /// overflow `isize`.
+    unsafe fn resize(&self, ptr: NonNull<u8>, layout: Layout, new_size: usize, ctx: Ctx) -> Result<NonNull<u8>, AllocError>;
+}
+
+/// One locked pool: the emergency reserve.
 pub trait Pool {
     /// One allocation. With `wait` false the pool's lock is taken with one
     /// `try_lock`, and a held lock is `Miss::Busy`.
@@ -433,10 +456,11 @@ pub fn cpu_of_base(base: u64, first: u64, stride: u64, count: usize) -> Option<u
     (index < count).then_some(index)
 }
 
-/// The emergency reserve's size for a heap of `heap_frames` frames: half of
-/// 5.3's `min` for a zone of that size.
-pub fn reserve_frames(heap_frames: usize) -> usize {
-    (heap_frames / 1024).max(128).min(heap_frames / 16) / 2
+/// The emergency reserve's size for `frames` frames of RAM: half of 5.3's
+/// `min` for a zone of that size, the share of memory an `Atomic` request
+/// may use. It scales with RAM, as the watermarks do.
+pub fn reserve_frames(frames: usize) -> usize {
+    (frames / 1024).max(128).min(frames / 16) / 2
 }
 
 /// The largest request the slab layer serves (6.1 row 1).
@@ -525,9 +549,11 @@ pub trait Small {
 }
 
 /// The allocator's front (6.1, 6.6, 7.2): requests up to a page go to the
-/// small-object layer, larger ones to the fixed heap until E1-9.
-pub struct Front<'a, M: Pool, R: Pool, S: Small> {
-    pub main: &'a M,
+/// small-object layer, larger ones to the span arenas and vmap. An `Atomic`
+/// request that misses in either may use the emergency reserve, which has a
+/// lock of its own.
+pub struct Front<'a, L: Large, R: Pool, S: Small> {
+    pub large: &'a L,
     pub reserve: &'a R,
     pub small: &'a S,
     pub shrinkers: &'a Registry,
@@ -535,7 +561,7 @@ pub struct Front<'a, M: Pool, R: Pool, S: Small> {
     pub stats: &'a Stats,
 }
 
-impl<M: Pool, R: Pool, S: Small> Front<'_, M, R, S> {
+impl<L: Large, R: Pool, S: Small> Front<'_, L, R, S> {
     /// Allocate `layout` in `requested`, lowered for `cpu`'s state.
     pub fn allocate<C: Cpu>(
         &self,
@@ -608,54 +634,56 @@ impl<M: Pool, R: Pool, S: Small> Front<'_, M, R, S> {
             .map_err(|_| self.stats.fail(layout, ctx, AllocError::NO_FRAME))
     }
 
-    /// A request above a page, on the fixed heap.
-    ///
-    /// The first attempt takes the heap lock with `try_lock` in each context,
-    /// so an uncontended request reads no per-CPU state. After a miss:
-    /// - `Normal` and `NoReclaim` wait for a busy lock and try again;
-    /// - `Atomic` takes no other step on the heap and tries the reserve;
-    /// - `Normal` on an exhausted heap runs the shrinkers with interrupts
-    ///   masked, holding no pool lock, and retries once.
+    /// A request above a page, for the span arenas or vmap (6.1 rows 2 and
+    /// 3), in the context it is lowered to. The layers take the steps that
+    /// context allows (6.6) and count the ones it refuses. After a miss:
+    /// - `Atomic` has taken each lock with `try_lock` and not mapped pages, and
+    ///   tries the emergency reserve;
+    /// - a request the layers refused for its own reason fails;
+    /// - `Normal` and `NoReclaim` run 7.2's drains, `Normal` also the
+    ///   shrinkers, and retry once.
     fn allocate_large<C: Cpu>(
         &self,
         layout: Layout,
         requested: Ctx,
         cpu: &C,
     ) -> Result<NonNull<u8>, AllocError> {
-        let miss = match self.main.take(layout, false) {
-            Ok(ptr) => return Ok(ptr),
-            Err(miss) => miss,
-        };
         let ctx = requested.lowered(cpu.in_interrupt(), self.reclaim.held_by(cpu.id()));
-        add(&self.stats.slow[ctx.index()], 1);
-        let miss = match miss {
-            Miss::Busy if ctx.may_wait() => match self.main.take(layout, true) {
-                Ok(ptr) => return Ok(ptr),
-                Err(miss) => miss,
-            },
-            miss => miss,
+        let error = match self.large.take(layout, ctx) {
+            Ok(ptr) => return Ok(ptr),
+            Err(error) => error,
         };
+        add(&self.stats.slow[ctx.index()], 1);
         if ctx.may_use_reserve() {
-            if miss == Miss::Busy {
-                add(&self.stats.refused[ctx.index()], 1);
-            }
             return match self.reserve.take(layout, false) {
                 Ok(ptr) => {
                     add(&self.stats.reserve_hits, 1);
                     Ok(ptr)
                 }
-                Err(_) if miss == Miss::Busy => Err(self.stats.fail(layout, ctx, AllocError::Refused)),
-                Err(_) => Err(self.stats.fail(layout, ctx, AllocError::HeapExhausted)),
+                Err(_) => Err(self.stats.fail(layout, ctx, error)),
             };
         }
-        if !ctx.may_shrink() {
-            add(&self.stats.refused[ctx.index()], 1);
-            return Err(self.stats.fail(layout, ctx, AllocError::HeapExhausted));
+        if error == AllocError::Refused {
+            return Err(self.stats.fail(layout, ctx, error));
         }
-        self.reclaim(layout, cpu);
-        self.main
-            .take(layout, true)
-            .map_err(|_| self.stats.fail(layout, ctx, AllocError::HeapExhausted))
+        self.relieve(layout, ctx, cpu);
+        self.large.take(layout, ctx).map_err(|error| self.stats.fail(layout, ctx, error))
+    }
+
+    /// 7.2 steps 1 to 4 for a request above a page that may wait: drain this
+    /// CPU's magazines and, with `try_lock`, each other CPU's and the layers'
+    /// per-CPU frames; then, in `Normal`, the shrinkers.
+    fn relieve<C: Cpu>(&self, layout: Layout, ctx: Ctx, cpu: &C) {
+        self.small.drain_own(true);
+        for other in 0..self.small.cpus() {
+            self.small.drain(other);
+        }
+        self.shrinkers.drain_cpus();
+        if ctx.may_shrink() {
+            self.reclaim(layout, cpu);
+        } else {
+            add(&self.stats.refused[ctx.index()], 1);
+        }
     }
 
     /// 7.2 for `frames` frames asked for outside this front: a page fault's
@@ -709,18 +737,20 @@ impl<M: Pool, R: Pool, S: Small> Front<'_, M, R, S> {
         }
     }
 
-    /// Free `ptr`, allocated for `layout`, to the layer that holds it,
-    /// chosen by its address (6.1): the reserve, the heap, or else the slab
-    /// layer, which checks `layout` against the slab's class.
+    /// Free `ptr`, last sized for `layout`, to the layer that holds it,
+    /// chosen by its address (6.1): the reserve, the span or vmap window, or
+    /// else the slab layer. Each layer checks `layout` against its own record
+    /// of the block: the slab's class, the span block's size, the vmap
+    /// block's size.
     ///
     /// # Safety
     ///
-    /// `ptr` came from `allocate` and is not freed twice.
+    /// `ptr` came from `allocate` or `reallocate` and is not freed twice.
     pub unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
         if self.reserve.contains(ptr) {
             unsafe { self.reserve.give(ptr) }
-        } else if self.main.contains(ptr) {
-            unsafe { self.main.give(ptr) }
+        } else if self.large.contains(ptr) {
+            unsafe { self.large.give(ptr, layout) }
         } else {
             unsafe { self.small.give(ptr, layout) }
         }
@@ -729,18 +759,26 @@ impl<M: Pool, R: Pool, S: Small> Front<'_, M, R, S> {
     /// Whether `ptr`, allocated for `old`, can keep its place as a block of
     /// `new`: a slab object whose class serves both (6.6).
     pub fn resizes_in_place(&self, ptr: NonNull<u8>, old: Layout, new: Layout) -> bool {
-        !self.reserve.contains(ptr) && !self.main.contains(ptr) && self.small.same_object(old, new)
+        !self.reserve.contains(ptr) && !self.large.contains(ptr) && self.small.same_object(old, new)
     }
 
-    /// `GlobalAlloc::realloc`: `ptr`, allocated for `layout`, as a block of
-    /// `new_size` bytes with the same alignment. A block that keeps its place
-    /// is returned as is; otherwise a new block is allocated in `Normal`, the
-    /// bytes both sizes hold are copied, and the old block is freed.
+    /// `GlobalAlloc::realloc`: `ptr`, last sized for `layout`, as a block of
+    /// `new_size` bytes with the same alignment (6.6). A slab object whose
+    /// class serves both sizes is returned as is. A span or vmap block stays
+    /// in those layers, in place where its layer allows and otherwise moved
+    /// there, and records its new size, so a later free with the new layout
+    /// finds it; a request that may wait runs 7.2's drains and retries once,
+    /// and an `Atomic` one that the layers cannot serve takes a new block,
+    /// which may come from the emergency reserve. A reserve block resizes in
+    /// place where it can. Otherwise a new block is allocated in `Normal`,
+    /// lowered as `allocate` lowers it, the bytes both sizes hold are copied,
+    /// and the old block is freed.
     ///
     /// # Safety
     ///
-    /// `ptr` came from `allocate` for `layout`, is not freed twice, and
-    /// `new_size` rounded up to `layout.align()` does not overflow `isize`.
+    /// `ptr` came from `allocate` or `reallocate` for `layout`, is not freed
+    /// twice, and `new_size` rounded up to `layout.align()` does not overflow
+    /// `isize`.
     pub unsafe fn reallocate<C: Cpu>(
         &self,
         ptr: NonNull<u8>,
@@ -752,17 +790,26 @@ impl<M: Pool, R: Pool, S: Small> Front<'_, M, R, S> {
         if self.resizes_in_place(ptr, layout, new_layout) {
             return Ok(ptr);
         }
+        if self.large.contains(ptr) {
+            let ctx = Ctx::Normal.lowered(cpu.in_interrupt(), self.reclaim.held_by(cpu.id()));
+            // A failed resize leaves the block as it was, so it can be retried.
+            let error = match unsafe { self.large.resize(ptr, layout, new_size, ctx) } {
+                Ok(resized) => return Ok(resized),
+                Err(error) => error,
+            };
+            add(&self.stats.slow[ctx.index()], 1);
+            if ctx.may_wait() && error != AllocError::Refused {
+                self.relieve(new_layout, ctx, cpu);
+                return unsafe { self.large.resize(ptr, layout, new_size, ctx) }
+                    .map_err(|error| self.stats.fail(new_layout, ctx, error));
+            }
+            // `Atomic`, or a layout the layers refused: a new block, which
+            // for `Atomic` may come from the emergency reserve, below.
+        }
         // A heap_index block grows into a free block after it, or gives its
-        // tail back, in place (6.4, 6.6). It stays in its pool, whose free
+        // tail back, in place (6.4, 6.6). It stays in the reserve, whose free
         // takes any layout.
-        let resized = if self.main.contains(ptr) {
-            unsafe { self.main.resize(ptr, new_size) }
-        } else if self.reserve.contains(ptr) {
-            unsafe { self.reserve.resize(ptr, new_size) }
-        } else {
-            false
-        };
-        if resized {
+        if self.reserve.contains(ptr) && unsafe { self.reserve.resize(ptr, new_size) } {
             return Ok(ptr);
         }
         let new_ptr = self.allocate(new_layout, Ctx::Normal, cpu)?;

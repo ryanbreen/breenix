@@ -256,8 +256,9 @@ impl Display {
     }
 }
 
-/// The physical address of kernel memory at `virt`, through the direct map.
+/// The device address of the driver's static backing at `virt`, as the
+/// virtio-gpu driver gave it to the device (`dma::bus_of`).
 #[cfg(target_arch = "aarch64")]
 fn phys_of(virt: *const u8) -> u64 {
-    virt as u64 - crate::memory::physical_memory_offset().as_u64()
+    crate::memory::dma::bus_of(virt as u64)
 }

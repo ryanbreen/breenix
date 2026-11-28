@@ -548,10 +548,12 @@ const _: () = assert!(
     "x86_64 kernel PIE candidate base 0x10000000000 (PML4[2]) must be refused"
 );
 
-// Both arches: kernel heap start must never validate as a user address.
-// (On aarch64 the heap lives in the TTBR1-only region and a userspace
-// pointer can never reach it through TTBR0 at all; this assertion still
-// documents and locks the invariant at the shared-predicate level.)
+// Both arches: the kernel heap's lowest address must not validate as a
+// user address. (Its larger blocks are in the kernel VA windows of the
+// kernel half on both arches, and on aarch64 its slab pages are in the
+// TTBR1-only direct map, which a userspace pointer cannot reach through
+// TTBR0 at all; this assertion still documents and locks the invariant at
+// the shared-predicate level.)
 const _: () = assert!(
     !is_valid_user_range(crate::memory::heap::HEAP_REGION_START, 1),
     "kernel heap start must be refused"
