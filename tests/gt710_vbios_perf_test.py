@@ -52,6 +52,7 @@ def synthetic_rom():
     for i, (pstate, gpc, mem) in enumerate([(15, 202, 540), (5, 810, 405), (0, 1908, 900)]):
         off = 0x106 + i * 28
         rom[off] = pstate
+        rom[off + 2] = 0x12 + i
         for sub, mhz in enumerate([gpc, 777, 666, mem]):
             # Mask the high two bits; padding is deliberately nonzero.
             rom[off+12+sub*4:off+16+sub*4] = (0xc000 | mhz).to_bytes(2, 'little') + b'\xa5\x5a'
@@ -85,6 +86,8 @@ fn rom()->Vec<u8> { vec![ROM] }
     let r=rom(); let t=perf::decode(&r).unwrap();
     assert_eq!((t.bit_version,t.offset),(2,256));
     assert_eq!(t.raw,&r[256..346]);
+    assert_eq!(t.levels.iter().map(|level| level.voltage_id).collect::<Vec<_>>(),
+               vec![0x12, 0x13, 0x14]);
     assert!(perf::record(Ok(&t),Ok(810000),Ok(405000)).contains("matched-clocks"));
     assert!(perf::record(Err("bit-p-missing"),Ok(0),Ok(0)).contains("bit-p-missing"));
     assert_eq!(t.levels.iter().map(|l|(l.pstate,l.gpc_khz,l.core_khz,l.memory_khz)).collect::<Vec<_>>(),

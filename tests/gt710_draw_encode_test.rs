@@ -316,6 +316,34 @@ fn compact_frame_preserves_payload_and_every_live_address() {
 }
 
 #[test]
+fn native_requests_batch_ten_thousand_rectangles_without_losing_packets() {
+    let mut words = Vec::new();
+    stream::encode::begin(&mut words, 1);
+    for colour in 0..100 {
+        stream::encode::draw(&mut words, pipeline::SOLID,
+                             0xff000000 | colour, &[[0, 0, 16, 16]; 100]);
+    }
+    let view = View(format::B8G8R8A8);
+    let base = 0x3_0000_0000;
+    let mut unbatched = encode::translate_resident(words.as_slice(), &view).unwrap();
+    unbatched.compact().unwrap();
+    unbatched.relocate(base).unwrap();
+    let mut batched = encode::translate_resident(words.as_slice(), &view).unwrap();
+    batched.compact().unwrap();
+    batched.batch_draws(1400).unwrap();
+    batched.relocate(base).unwrap();
+    assert_eq!(batched.probe_mask, 0);
+    assert!(batched.chunks.len() < unbatched.chunks.len());
+    assert!(batched.chunks.iter().all(|chunk| chunk.words.len() <= 1400));
+    let draw_packets = |frame: &encode::Frame| -> Vec<_> {
+        frame.chunks.iter().flat_map(|chunk| packets(&chunk.words))
+            .filter(|(method, _)| *method != 0x17bc).collect()
+    };
+    assert_eq!(draw_packets(&batched), draw_packets(&unbatched));
+    assert_eq!(&batched.data[..], &unbatched.data[..]);
+}
+
+#[test]
 fn frame_code_binding_uses_only_the_retained_channel_catalogue() {
     let target = encode::Target { id: 1, address: 0x800000, width: 1, height: 1,
         format: format::B8G8R8A8, tile_mode: 0 };
