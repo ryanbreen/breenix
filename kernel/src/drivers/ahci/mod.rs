@@ -1300,10 +1300,12 @@ const OWNER_STALL_NS: u64 = 3 * AHCI_TIMEOUT_SECS * 1_000_000_000;
 static PORT_ARMED_AT_NS: [AtomicU64; MAX_PORTS] = [const { AtomicU64::new(0) }; MAX_PORTS];
 /// When each port's owner took it, written before the owner is published.
 static PORT_OWNED_SINCE_NS: [AtomicU64; MAX_PORTS] = [const { AtomicU64::new(0) }; MAX_PORTS];
-/// The last token reported overdue, so each is reported once.
+/// The last token reported overdue, so each is reported once. Set only after
+/// its notice posts: a record still holding its last line refuses a new one,
+/// and the next pass tries again. Only the scan's one thread writes these.
 #[cfg(target_arch = "x86_64")]
 static PORT_OVERDUE_REPORTED: [AtomicU32; MAX_PORTS] = [const { AtomicU32::new(0) }; MAX_PORTS];
-/// The last ownership (by its start) reported stalled.
+/// The last ownership (by its start) reported stalled, set as above.
 #[cfg(target_arch = "x86_64")]
 static PORT_STALL_REPORTED: [AtomicU64; MAX_PORTS] = [const { AtomicU64::new(0) }; MAX_PORTS];
 #[cfg(target_arch = "x86_64")]
@@ -1381,11 +1383,13 @@ fn retire_overdue_commands(now_ns: u64) -> u32 {
             retired += 1;
         } else {
             drop(status_guard);
-            if PORT_OVERDUE_REPORTED[port].swap(cmd_num, Ordering::Relaxed) != cmd_num {
-                OVERDUE_NOTICES[port].post_again(format_args!(
+            if PORT_OVERDUE_REPORTED[port].load(Ordering::Relaxed) != cmd_num
+                && OVERDUE_NOTICES[port].post_again(format_args!(
                     "AHCI_COMMAND_OVERDUE port={port} token={cmd_num} age_ms={} CI={ci:#x} TFD={tfd:#x}",
                     now_ns.saturating_sub(armed_at) / 1_000_000,
-                ));
+                ))
+            {
+                PORT_OVERDUE_REPORTED[port].store(cmd_num, Ordering::Relaxed);
             }
         }
     }
@@ -1405,12 +1409,14 @@ fn report_stalled_owner(port: usize, now_ns: u64) {
     if since == 0 || now_ns < since.saturating_add(OWNER_STALL_NS) {
         return;
     }
-    if PORT_STALL_REPORTED[port].swap(since, Ordering::Relaxed) != since {
-        STALL_NOTICES[port].post_again(format_args!(
+    if PORT_STALL_REPORTED[port].load(Ordering::Relaxed) != since
+        && STALL_NOTICES[port].post_again(format_args!(
             "AHCI_PORT_OWNER_STALLED port={port} owner={owner} age_ms={} token={}",
             now_ns.saturating_sub(since) / 1_000_000,
             PORT_ACTIVE_CMD_NUM[port].load(Ordering::Acquire),
-        ));
+        ))
+    {
+        PORT_STALL_REPORTED[port].store(since, Ordering::Relaxed);
     }
 }
 
