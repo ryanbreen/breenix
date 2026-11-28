@@ -57,7 +57,8 @@ def fingerprint(arch):
     listed = subprocess.check_output(
         ['git', '-C', str(ROOT), 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
          '--', 'userspace', 'libs', 'rust-toolchain.toml', f'{arch}-breenix.json',
-         f'{arch}-breenix-hosted.json', E6_TARGETS, 'toolchain/corpus/cases', *C_BUILD])
+         f'{arch}-breenix-hosted.json', f'{E6_TARGETS}/*.json', f'{E6_TARGETS}/*.patch',
+         'toolchain/corpus/cases', *C_BUILD])
     names = {os.fsdecode(name) for name in listed.split(b'\0') if name}
     names.update(name for name in LOCKFILES if (ROOT / name).is_file())
     result = hashlib.sha256(f'breenix-userspace-v1\0{arch}\0'.encode())
