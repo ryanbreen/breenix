@@ -188,7 +188,8 @@ def run(script):
             existing(brt)
             cargo_bins()
             args = ["--tools", BIN, "--libc", build_libc("x86_64-breenix-c"),
-                    "--brt", brt, "--llvm-nm", tool("llvm-nm")]
+                    "--brt", brt, "--arm-libc", build_libc("aarch64-breenix"),
+                    "--arm-brt", build_brt("aarch64-breenix"), "--llvm-nm", tool("llvm-nm")]
         case "tests/toolchain_sysroot_test.py":
             clang, lld = llvm_tools()
             args = ["--clang", clang, "--lld", lld, "--ar", tool("llvm-ar")]
