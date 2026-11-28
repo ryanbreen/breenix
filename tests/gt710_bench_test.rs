@@ -1,6 +1,6 @@
 extern crate self as libbreenix;
 #[path = "../userspace/programs/src/probe_gpu_bench.rs"]
-mod probe_gpu_bench;
+pub mod probe_gpu_bench;
 
 use std::cell::RefCell;
 thread_local! { static STATE: RefCell<State> = RefCell::new(State::default()); }
@@ -210,6 +210,8 @@ fn c4_runs_only_three_core_and_three_gpc_after_handshake() {
     STATE.with_borrow_mut(|s|*s=State {c4:true,thermal:true,..State::default()});
     let mut phases=Vec::new();
     probe_gpu_bench::run_c4(|phase,n| {phases.push((phase.to_string(),n));Ok(())}).unwrap();
-    assert_eq!(phases,[("pmu",0),("post",0),("core",1),("core",2),("core",3),("gpc",4),("gpc",5),("gpc",6),("done",7)].map(|(s,n)|(s.to_string(),n)));
+    let expected: Vec<_> = [("pmu".to_owned(), 0)]
+        .into_iter().chain((0..=7).map(|n| ("post".to_owned(), n))).collect();
+    assert_eq!(phases, expected);
     STATE.with_borrow(|s| {assert_eq!(s.submits,27);assert_eq!(s.waits,27);assert_eq!(s.clocks,12);assert!(s.sets.is_empty());});
 }

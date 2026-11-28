@@ -45,10 +45,13 @@ class Profiles(unittest.TestCase):
                 build = dict(commit=CORE['SHA'], profile=profile, features=features)
                 (inputs / 'build.json').write_text(json.dumps(build))
                 (path / 'run.json').write_text('{"id":"fixture"}')
-                driver = object.__new__(BOOT['Driver'])
+                args = SimpleNamespace(id='20261030T000001Z-metal', payload='image',
+                                       mode='default', inject=None, commit=CORE['SHA'],
+                                       gt710_category=category)
+                with patch.object(BOOT['m'], 'load_site', return_value={}), \
+                     patch.object(BOOT['m'], 'STATE', path / 'state'):
+                    driver = BOOT['Driver'](args)
                 driver.dir = driver.stage = path
-                driver.args = SimpleNamespace(payload='image', mode='default', inject=None,
-                                              commit=CORE['SHA'], gt710_category=category)
                 driver.delivery = {}
                 driver.phase = lambda *a: None
                 def delivered(*args, **kwargs):
@@ -108,10 +111,10 @@ fn main() { assert!(suite_requested(), "explicit core default boot must run the 
                          ['--features', 'gt710_core_probe'])
         self.assertEqual(BOOT['kernel_profile'](args), (['gt710_core_probe'], 'gpu-core'))
         for suites in ['console', 'gpu', 'console,gpu', 'gt710', 'all']:
-            with self.subTest(suites=suites), self.assertRaisesRegex(ValueError, 'core.*default'):
+            with self.subTest(suites=suites), self.assertRaisesRegex(ValueError, 'gt710 diagnostic needs a default/probe boot'):
                 RUN['kernel_features']('suite', suites, None, 'core')
             args.mode, args.suite = 'suite', suites
-            with self.subTest(driver=suites), self.assertRaisesRegex(ValueError, 'core.*default'):
+            with self.subTest(driver=suites), self.assertRaisesRegex(ValueError, 'gt710 diagnostic needs a default/probe boot'):
                 BOOT['kernel_profile'](args)
 
     def test_suite_scorers_require_production_profile(self):

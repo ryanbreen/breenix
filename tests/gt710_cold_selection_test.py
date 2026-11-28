@@ -27,8 +27,9 @@ class ColdSelection(unittest.TestCase):
             'PASS files-io: SUITE files-io DONE passed=219 failed=0 skipped=0 total=219; files-io MEMORY reclaimed=PASS free_before=1000 free_after=1000 allowance=48; raw disk checks passed=5\n'
             'FAIL: 1 of 2 suites passed\n')
         (self.path/'suite-verdict.txt').write_text(self.verdict)
-        self.text = text.replace(f'DONE passed={len(SELECTED)} failed={len(NAMES)-len(SELECTED)}',
-                                 f'DONE passed={len(NAMES)} failed=0')
+        self.text = (text.replace(f'DONE passed={len(SELECTED)} failed={len(NAMES)-len(SELECTED)}',
+                                  f'DONE passed={len(NAMES)} failed=0')
+                     + 'SUITE_SEQUENCE READY files-io\nSUITE_SEQUENCE DONE suites=2\n')
         (self.path / 'serial.txt').write_text(self.text)
         self.events = [dict(event='final-marker'), dict(event='power-off', off=True),
             dict(event='closed', status=1, endedBy='driver'),
@@ -48,6 +49,8 @@ class ColdSelection(unittest.TestCase):
         self.assertEqual(API['record_wm_capture'](self.path, SHA, 7), 0)
         for name, contents in originals.items():
             self.assertEqual((self.path/name).read_bytes(), contents)
+        (self.path/'serial.txt').write_text(self.text.replace('SUITE_SEQUENCE DONE suites=2\n', ''))
+        self.assertEqual(API['record_wm_capture'](self.path, SHA, 7), 1)
         bad = self.text.replace(f'CASE {NAMES[0]} PASS ms=1', f'CASE {NAMES[0]} FAIL ms=1 msg=planted')
         bad = bad.replace(f'DONE passed={len(NAMES)} failed=0', f'DONE passed={len(NAMES)-1} failed=1')
         (self.path/'serial.txt').write_text(bad)
@@ -78,6 +81,9 @@ class ColdSelection(unittest.TestCase):
         boot=json.loads((self.path/'run.json').read_text())
         boot['suites']=['console','window-manager']
         (self.path/'run.json').write_text(json.dumps(boot))
+        (self.path/'serial.txt').write_text(
+            'SUITE_SEQUENCE READY console\n'
+            + self.text.replace('SUITE_SEQUENCE READY files-io\n', ''))
         root=Path(__file__).resolve().parents[1]
         shutil.copyfile(root/'docs/suites/console.json',self.path/'definition/docs/suites/console.json')
         wm=self.verdict.splitlines()[0]
