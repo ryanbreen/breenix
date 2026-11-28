@@ -624,9 +624,8 @@ fn allocate_for_site(site: u16, owner: u8, class: Mobility) -> Option<FrameLease
 /// With `wait` false it waits for no lock (E1 plan 6.6), and a held lock with
 /// no frame elsewhere is `SlabFrameMiss::Busy`.
 ///
-/// Slab pages come from `DMA32`: until E1-9 moves heap buffers handed to
-/// devices to `dma::alloc`, heap memory must stay where the boot frontier
-/// put it, below 4 GiB.
+/// Slab pages come from `zone::HEAP_FRAMES`: `DMA32` while it has room
+/// above `min`, then `NORMAL`.
 #[track_caller]
 pub(crate) fn allocate_slab_frame(wait: bool) -> Result<PhysFrame, SlabFrameMiss> {
     let ctx = if wait { Ctx::NoReclaim } else { Ctx::Atomic };
@@ -635,8 +634,8 @@ pub(crate) fn allocate_slab_frame(wait: bool) -> Result<PhysFrame, SlabFrameMiss
         .map_err(|error| if error == AllocError::Refused { SlabFrameMiss::Busy } else { SlabFrameMiss::Exhausted })
 }
 
-/// A frame for the fixed kernel heap's own mapping (x86), from `DMA32` for
-/// the reason `allocate_slab_frame` gives.
+/// A frame for the fixed kernel heap's own mapping (x86), from
+/// `zone::HEAP_FRAMES` as slab pages are.
 #[cfg(target_arch = "x86_64")]
 #[track_caller]
 pub(crate) fn allocate_heap_frame() -> Option<PhysFrame> {
