@@ -1546,8 +1546,20 @@ impl MapState {
     /// population's claim on the file whole, so it fills its pages again
     /// from the new view (docs/plans/e3-page-cache.md 6.1a). Does not
     /// allocate.
+    ///
+    /// Population fills no known Hole, so the Holes that no binding covers
+    /// and no claim holds, recorded from the old view, are dropped too: a
+    /// later population fills those pages from the new view. A bound or
+    /// claimed Hole stays, as a bound resident page does, until E3-6 drops
+    /// an observer's clean pages on adoption (4.2).
     pub(crate) fn mark_populations(&self) {
-        self.state.inner.lock().mark_populating(0, u64::MAX);
+        let mut inner = self.state.inner.lock();
+        inner.mark_populating(0, u64::MAX);
+        let MapInner { holes, bindings, populating, .. } = &mut *inner;
+        holes.retain(|index| {
+            bindings.iter().any(|rec| rec.covers(index))
+                || populating.iter().any(|claim| claim.first <= index && index < claim.last)
+        });
     }
 
     /// After a successful write of `bytes` at `offset`: the cache takes the
@@ -2179,8 +2191,9 @@ pub(crate) fn populate(
 
 /// Claim pages `[first, first + count)` and fill the absent ones through the
 /// file's `FileSystem::fill`, with the transfer `file`, which the caller
-/// holds (exec holds its image's). Each maximal run of absent pages is one
-/// fill batch of fresh frames; the fill holds no map lock, and the map lock
+/// holds (exec holds its image's). Each maximal run of absent pages, neither
+/// resident nor a known Hole, is one fill batch of fresh frames; the fill
+/// holds no map lock, and the map lock
 /// publishes its Data pages as cache pages and its Hole pages as Holes
 /// (docs/plans/e3-page-cache.md 6.1-6.2).
 ///
@@ -2214,6 +2227,9 @@ pub(crate) fn populate_through(
         map: map.clone(),
         id,
     };
+    // A resident page or a known Hole needs no fill: a Hole's bytes read as
+    // 00, and the mutations that change them drop it and mark the claim.
+    let known = |inner: &MapInner, index: u64| inner.pages.contains(index) || inner.holes.contains(index);
     let mut range = (first, end);
     loop {
         let (size, last, wanted) = {
@@ -2221,7 +2237,7 @@ pub(crate) fn populate_through(
             let size = inner.mapped_size;
             let last = range.1.min(pages(size));
             let wanted = (range.0..last)
-                .filter(|index| !inner.pages.contains(*index))
+                .filter(|index| !known(&inner, *index))
                 .count();
             (size, last, wanted)
         };
@@ -2237,11 +2253,11 @@ pub(crate) fn populate_through(
             let (low, high) = {
                 let inner = map.state.inner.lock();
                 let mut low = index;
-                while low < last && inner.pages.contains(low) {
+                while low < last && known(&inner, low) {
                     low += 1;
                 }
                 let mut high = low;
-                while high < last && !inner.pages.contains(high) {
+                while high < last && !known(&inner, high) {
                     high += 1;
                 }
                 (low, high)
