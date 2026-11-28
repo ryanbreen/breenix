@@ -114,5 +114,43 @@ class ReleaseInventory(unittest.TestCase):
         self.assert_refused(self.write(), 'x86_64-breenix.json')
 
 
+class BundleLibc(unittest.TestCase):
+    """A toolchain bundle carries the E6 headers, so its libc.a must be the E6 archive."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+
+    def archive(self, *names):
+        path = self.temp / f'libc-{len(names)}.a'
+        path.write_bytes(gnu_archive(*names))
+        return path
+
+    def test_seal_refuses_a_legacy_libc_archive(self):
+        for names, refused in (((MARKER, 'memcpy'), False), (('memcpy',), True)):
+            bundle = self.temp / f'bundle-{refused}'
+            libc = bundle / 'root/opt/breenix-dev/25.2/lib/libc.a'
+            libc.parent.mkdir(parents=True)
+            libc.write_bytes(gnu_archive(*names))
+            sealed = subprocess.run(['python3', str(ROOT / 'scripts/toolchain-image.py'), 'seal', str(bundle),
+                                     '0' * 40, 'x86_64', '--tool-record', str(self.temp / 'tools.json')],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(sealed.returncode, 0)
+            self.assertEqual('not an E6 libc archive' in sealed.stderr, refused, sealed.stderr)
+
+    def test_bundle_builder_refuses_an_unmarked_libc_before_building(self):
+        for names, refused in (((MARKER, 'memcpy'), False), (('memcpy',), True)):
+            env = {key: value for key, value in __import__('os').environ.items()
+                   if not key.startswith('BREENIX_TOOLCHAIN_')}
+            built = subprocess.run([str(ROOT / 'scripts/build-toolchain.sh'), '--arch', 'x86_64',
+                                    '--output', str(self.temp / f'out-{refused}'),
+                                    '--libc', str(self.archive(*names))],
+                                   capture_output=True, text=True, env=env)
+            self.assertNotEqual(built.returncode, 0)
+            self.assertEqual('not an E6 libc archive' in built.stderr, refused, built.stderr)
+            self.assertFalse((self.temp / f'out-{refused}').exists())
+
+
 if __name__ == '__main__':
     unittest.main()
