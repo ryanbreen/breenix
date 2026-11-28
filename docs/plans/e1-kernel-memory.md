@@ -2234,6 +2234,58 @@ E1-8 implementation decisions (DEV-39(2)):
   `:335`); for the 262 MB driver those are multi-megabyte contiguous reservations, which become vmap
   allocations that grow in place instead of copying. `process.fork-exec` may move a little.
 
+E1-9 implementation decisions (DEV-39(2)):
+
+- E1-4's emergency reserve stays: a `heap_index` pool with its own mutex, now one run of frames taken from the
+  buddy at heap init, sized `reserve_frames` of the managed frames (half of 5.3's `min` for a zone of RAM's size:
+  256 KiB on the 512 MiB rig, 4 MiB at 8 GiB). Without it an `Atomic` request whose magazine, page cache, zone or
+  arena lock is busy fails while its caller is still infallible, which is E1-4's reason; the zones' own
+  half-of-`min` reserve is behind the zone lock.
+- An `Atomic` request above a page takes each arena lock with `try_lock` and maps no span or vmap pages (6.6), then
+  tries the reserve.
+- The front lowers a request above a page to its context before the first attempt instead of trying it as
+  `Atomic` first, because the span and vmap layers count each step a context refuses in `kmem::STATS`, so an
+  `Atomic` first attempt would count a refusal at each span growth. Those layers count their own refusals, and
+  the front does not count them again.
+- A larger-layer `Refused` in a context that may wait fails without the slow path: the layer refused the layout
+  itself (a row-1 layout, or a span that cannot hold it), which reclaim does not change.
+- A span or vmap block's `realloc` stays in those layers, and one that fails in a context that may wait runs
+  7.2's drains, the shrinkers in `Normal`, and retries once; a failed resize leaves the block as it was (E1-7).
+  An `Atomic` one the layers cannot serve moves to a new block, which may come from the reserve.
+- Spans keep their 512 order-0 frames. 6.4's order-9 backing under one 2 MiB leaf is not done here: the window's
+  reclaim returns a span's frames one at a time with `deallocate_frame`, and E1-8 refuses a per-frame return
+  inside an allocated block, so it needs a block return in the window's flush path, which E12's superpages need
+  as well.
+- The drivers' 8 private `virt_to_phys` helpers (AHCI and 7 virtio drivers), e1000's ring and frame
+  translations, the GPU core's `device_addr` and the virtio console's `phys_of` go. Each calls `dma::bus_of`, a
+  wrapper over `dma::bus_address` for the page at the address that panics with the refusal, because each of
+  them translates a static or a `dma::alloc` run by construction, and an address that is neither would have
+  pointed the device at other memory. e1000 keeps each page's frame address, so its `release` needs no
+  translation.
+- The one heap buffer handed to a device was ARM64's `gpu::dma::DmaBox`, a cache-line-aligned heap block. It
+  becomes a `dma::alloc` run of whole frames, still admitted by `arch_rules::device_span`. AHCI's, e1000's and the
+  virtio drivers' DMA memory was already statics or `dma::alloc` runs (E1-8).
+- The check-first test's red is a structural scan of `drivers/`, `gpu/` and `console/` for private translations
+  (21 on the old tree). The design's semantic case (a private translation gives the 8 KiB span buffer an address
+  with no error, `bus_address` refuses it) runs beside it and passes on both trees, since `bus_address` landed
+  in E1-7. The routing and cross-layer `realloc` tests drive the routed front over E1-7's host span and vmap
+  layers, and their red on the old tree is a build failure, because the old front has no larger layer.
+- `zone::HEAP_FRAMES` and `Want::Low` go: slab pages take `Want::Any`, `NORMAL` first, since heap memory is not DMA
+  memory. E1-8's host test of the x86 fixed heap's 16,384 frames goes with them.
+- `AllocError::HeapExhausted` goes, and its stats code 1 is not reused.
+- `kva::init` and `large::init` move to just after `heap::init` on both architectures, before the first request
+  above a page; a window that cannot open is a boot panic, `boot: kernel VA windows`, since such requests have no
+  other layer.
+- `kmem::heap_stats()` gives the heap's live bytes (slab objects out of the magazines, span blocks with their
+  headers, vmap blocks as sized, reserve blocks), the frames its layers hold and their high water.
+  `/proc/meminfo`'s `KernelHeapFree` is the managed frames' bytes less the live bytes, so it falls and rises with
+  the heap as it did on the fixed heap without counting other users' memory; `KernelHeapPeak` is the high water
+  in frames. The console's terminal measure and the GPU heap trace read the same.
+- The suite-case heap counts (`PR_HEAP_CASE`) move to the span arenas' locks, which replaced the fixed heap's lock
+  for requests above a page; the report adds up the arenas whose lock is free and names the busy ones.
+- `KernelPools` keeps only the stack pool; `kernel_heap_size`, `KERNEL_HEAP_MIN` and `KERNEL_HEAP_MAX` go, and the
+  boot contract's and `boot_ranges`' carve tests check the stack pool alone.
+
 ### E1-10: kernel stacks from the buddy
 
 - Change:

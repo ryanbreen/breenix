@@ -10,7 +10,7 @@
 //! `magazine.rs`.
 use core::alloc::Layout;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 use super::magazine::{CpuCaches, Kmem};
 use super::slab_cache::{class_of, Backing, Short, Slab, SlabCache, CLASSES, CLASS_COUNT};
@@ -18,7 +18,7 @@ use super::slab_cache::{class_of, Backing, Short, Slab, SlabCache, CLASSES, CLAS
 #[path = "kmem_core.rs"]
 pub(super) mod core_impl;
 pub use core_impl::{moved_layer, route, AllocError, Ctx, Drain, Layer, ReclaimCtx, Shrinker};
-pub(super) use core_impl::{reserve_frames, Cpu, Front, Miss, Pool, Reclaim, Registry, Small, Stats};
+pub(super) use core_impl::{reserve_frames, Cpu, Front, Large, Miss, Pool, Reclaim, Registry, Small, Stats};
 
 pub(super) static SHRINKERS: Registry = Registry::new();
 pub(super) static RECLAIM: Reclaim = Reclaim::new();
@@ -30,6 +30,55 @@ static FAULT_OUT_OF_MEMORY: AtomicU64 = AtomicU64::new(0);
 /// path because their slot or their block could not be had.
 static CPUS_REGISTERED: AtomicU64 = AtomicU64::new(0);
 static CPUS_UNREGISTERED: AtomicU64 = AtomicU64::new(0);
+
+/// Frames the heap's layers hold now (slab pages, span and vmap frames and
+/// the emergency reserve), and the most they have held at once. They change
+/// when a layer takes or gives back a frame, not on each object.
+static HEAP_FRAMES: AtomicUsize = AtomicUsize::new(0);
+static HEAP_PEAK_FRAMES: AtomicUsize = AtomicUsize::new(0);
+
+/// Count `delta` frames a heap layer took (positive) or gave back.
+pub(super) fn note_heap_frames(delta: isize) {
+    if delta >= 0 {
+        let now = HEAP_FRAMES.fetch_add(delta as usize, Ordering::Relaxed) + delta as usize;
+        HEAP_PEAK_FRAMES.fetch_max(now, Ordering::Relaxed);
+    } else {
+        HEAP_FRAMES.fetch_sub(delta.unsigned_abs(), Ordering::Relaxed);
+    }
+}
+
+/// The frames the heap holds now and at most since boot.
+pub fn heap_frames() -> (usize, usize) {
+    (HEAP_FRAMES.load(Ordering::Relaxed), HEAP_PEAK_FRAMES.load(Ordering::Relaxed))
+}
+
+/// The heap's size, as `kmem::stats()` of the plan's 6.6 gives it to
+/// `/proc/meminfo`, the console and the GPU core's heap trace.
+#[derive(Clone, Copy, Debug)]
+pub struct HeapStats {
+    /// Bytes the heap's live blocks hold: slab objects handed out and not in
+    /// a magazine, span blocks with their headers, vmap blocks as sized,
+    /// and the emergency reserve's blocks.
+    pub live_bytes: usize,
+    /// Frames the heap's layers hold, free space inside them included.
+    pub frames: usize,
+    /// The most frames they have held at once.
+    pub peak_frames: usize,
+}
+
+/// The heap's size now. The slab counts read each CPU's magazines with
+/// `try_lock`, so rounds in a busy CPU's magazines count as live.
+pub fn heap_stats() -> HeapStats {
+    let slab: usize = (0..CLASS_COUNT)
+        .map(|class| {
+            let stats = class_stats(class);
+            stats.slabs.objects.saturating_sub(stats.depot_rounds + stats.cpu_rounds) * CLASSES[class]
+        })
+        .sum();
+    let reserve = super::heap::reserve_bytes().saturating_sub(super::heap::reserve_free_bytes());
+    let (frames, peak_frames) = heap_frames();
+    HeapStats { live_bytes: slab + super::large::live_bytes() + reserve, frames, peak_frames }
+}
 
 /// Add a reclaim hook. Shrinkers run in cost order from the allocator's slow
 /// path, and must follow `Shrinker`'s rules.
@@ -116,12 +165,14 @@ impl Backing for KernelPages {
             SlabFrameMiss::Busy => Short::Busy,
             SlabFrameMiss::Exhausted => Short::NoPage,
         })?;
+        note_heap_frames(1);
         NonNull::new((offset + frame.start_address().as_u64()) as *mut u8).ok_or(Short::NoPage)
     }
 
     fn give_page(&self, page: NonNull<u8>) {
         if let Some(frame) = frame_of(page) {
             super::frame_allocator::deallocate_slab_frame(frame);
+            note_heap_frames(-1);
         }
     }
 
@@ -318,13 +369,18 @@ pub fn note_fault_out_of_memory() {
 }
 
 /// Lines `write_stats` writes, for a reader that reserves its buffer first:
-/// 18 allocator and slab lines, a row per class, the kernel windows' 14 and
-/// the span and vmap layers' 4.
-pub const STATS_LINES: usize = 18 + CLASS_COUNT + 14 + 4;
+/// 3 heap lines, 18 allocator and slab lines, a row per class, the kernel
+/// windows' 14 and the span and vmap layers' 5.
+pub const STATS_LINES: usize = 3 + 18 + CLASS_COUNT + 14 + 5;
 
-/// The slow path's counts, and a row per size class, as `name value` lines.
+/// The heap's size, the slow path's counts, and a row per size class, as
+/// `name value` lines.
 pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+    let heap = heap_stats();
+    writeln!(out, "heap_live_bytes {}", heap.live_bytes)?;
+    writeln!(out, "heap_frames {}", heap.frames)?;
+    writeln!(out, "heap_peak_frames {}", heap.peak_frames)?;
     for (index, ctx) in ["normal", "noreclaim", "atomic"].iter().enumerate() {
         writeln!(out, "alloc_slow_{ctx} {}", load(&STATS.slow[index]))?;
         writeln!(out, "alloc_refused_{ctx} {}", load(&STATS.refused[index]))?;

@@ -5,9 +5,10 @@
 //! include; this file supplies the locks, the windows (`kva.rs`) and the
 //! frames.
 //!
-//! In E1-7 `GlobalAlloc` does not route here yet: only `self_check` does,
-//! and E1-9 routes requests above a page (6.1). The fixed heap still serves
-//! them until then, so no device buffer changes here.
+//! `GlobalAlloc` routes each request above a page here (6.1; E1-9), so these
+//! layers hold the kernel heap's larger blocks. Their pages are order-0
+//! frames in no particular order, so a block is not DMA memory:
+//! `dma::bus_address` refuses both windows.
 //!
 //! - Each CPU the firmware describes has a span arena, installed with the
 //!   magazine slot table (5.4a), and a CPU that cannot name itself, or has
@@ -26,6 +27,7 @@ use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 
 use super::frame_allocator::{self, FrameOwner};
+use super::heap::{CaseCounts, CaseTotals, LockWait};
 use super::kmem::{self, AllocError, Ctx, Layer};
 use super::kva::{self, WindowId};
 use super::kva_extent::Allocation;
@@ -35,11 +37,26 @@ use super::vmap::{self, Block, Space, PAGE};
 
 type SpanArena = Arena<Allocation>;
 
+/// One arena and its counts for an active suite case (`heap_case.rs`),
+/// under the arena's lock.
+struct Locked {
+    arena: SpanArena,
+    case: CaseCounts,
+}
+
+impl Locked {
+    const fn new(id: usize) -> Self {
+        Self { arena: Arena::new(id), case: CaseCounts::new() }
+    }
+}
+
+type ArenaLock = Mutex<Locked>;
+
 /// The arena number of the shared arena, in its spans' records.
 const SHARED: usize = usize::MAX;
-static SHARED_ARENA: Mutex<SpanArena> = Mutex::new(Arena::new(SHARED));
+static SHARED_ARENA: ArenaLock = Mutex::new(Locked::new(SHARED));
 /// The per-CPU arenas, one per described CPU, installed once.
-static ARENAS: AtomicPtr<Mutex<SpanArena>> = AtomicPtr::new(core::ptr::null_mut());
+static ARENAS: AtomicPtr<ArenaLock> = AtomicPtr::new(core::ptr::null_mut());
 static ARENA_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 /// Spans and vmap allocations made and given back, for `/proc/breenix/kmem`.
@@ -47,6 +64,11 @@ static SPANS_MAPPED: AtomicU64 = AtomicU64::new(0);
 static SPANS_UNMAPPED: AtomicU64 = AtomicU64::new(0);
 static VMAP_LIVE: AtomicU64 = AtomicU64::new(0);
 static VMAP_MOVES: AtomicU64 = AtomicU64::new(0);
+/// The live vmap blocks' sizes, as their callers asked for them.
+static VMAP_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Span frames per span.
+const SPAN_FRAMES: isize = (SPAN_BYTES / 4096) as isize;
 
 static SPAN_DRAIN: kmem::Drain = kmem::Drain::new("span-empty", drain_retained);
 
@@ -59,24 +81,30 @@ pub fn init() {
 /// (5.4a), from the shared path. With no table, each CPU uses the shared
 /// arena, which is correct and slower.
 pub(super) fn init_cpu_arenas(cpus: usize) {
-    let Ok(layout) = Layout::array::<Mutex<SpanArena>>(cpus) else { return };
+    let Ok(layout) = Layout::array::<ArenaLock>(cpus) else { return };
     if cpus == 0 {
         return;
     }
     let Ok(table) = kmem::try_alloc(layout, Ctx::Normal) else { return };
-    let table = table.cast::<Mutex<SpanArena>>().as_ptr();
+    let table = table.cast::<ArenaLock>().as_ptr();
     // SAFETY: the block holds `cpus` arenas, and no code frees it.
     unsafe {
         for cpu in 0..cpus {
-            table.add(cpu).write(Mutex::new(Arena::new(cpu)));
+            table.add(cpu).write(Mutex::new(Locked::new(cpu)));
         }
     }
     ARENA_COUNT.store(cpus, Ordering::Relaxed);
     ARENAS.store(table, Ordering::Release);
 }
 
+/// The installed arena ids, the shared one last.
+fn arena_ids() -> impl Iterator<Item = usize> {
+    let count = if ARENAS.load(Ordering::Acquire).is_null() { 0 } else { ARENA_COUNT.load(Ordering::Relaxed) };
+    (0..count).chain(core::iter::once(SHARED))
+}
+
 /// Arena `id`, the shared one for an id with no per-CPU arena.
-fn arena(id: usize) -> &'static Mutex<SpanArena> {
+fn arena(id: usize) -> &'static ArenaLock {
     let table = ARENAS.load(Ordering::Acquire);
     if table.is_null() || id >= ARENA_COUNT.load(Ordering::Relaxed) {
         return &SHARED_ARENA;
@@ -95,16 +123,59 @@ fn local_arena() -> usize {
 }
 
 /// Run `f` on arena `id` with this CPU's interrupts masked. `wait` false
-/// takes the lock with one `try_lock`, and a busy lock gives an empty `Option`.
+/// takes the lock with one `try_lock`, and a busy lock gives an empty
+/// `Option`. While a suite case is active, the wait for the lock and the
+/// `heap_index` walk of `f`'s allocation are counted (`heap_case.rs`).
 fn with_arena<R>(id: usize, wait: bool, f: impl FnOnce(&mut SpanArena) -> R) -> Option<R> {
     crate::arch_without_interrupts(|| {
         let mutex = arena(id);
-        if wait {
-            Some(f(&mut mutex.lock()))
-        } else {
-            mutex.try_lock().map(|mut arena| f(&mut arena))
-        }
+        let mut timed = LockWait::new();
+        let mut locked = match mutex.try_lock() {
+            Some(locked) => locked,
+            None if wait => {
+                timed.contended();
+                mutex.lock()
+            }
+            None => return None,
+        };
+        timed.acquired();
+        let result = f(&mut locked.arena);
+        let walk = locked.arena.take_walk();
+        locked.case.record(timed, walk);
+        Some(result)
     })
+}
+
+/// The span arenas' counts for suite case `epoch`, from each arena whose
+/// lock is free now (`heap_case.rs`).
+pub(super) fn case_totals(epoch: u64) -> CaseTotals {
+    let mut totals = CaseTotals::default();
+    for id in arena_ids() {
+        let counted = crate::arch_without_interrupts(|| {
+            let locked = arena(id).try_lock()?;
+            locked.case.add_to(epoch, locked.arena.spans(), locked.arena.largest_free(), &mut totals);
+            Some(())
+        });
+        if counted.is_none() {
+            totals.busy += 1;
+        }
+    }
+    totals
+}
+
+/// The bytes the span arenas' blocks and the vmap blocks hold, as their
+/// callers sized them (span blocks with `heap_index`'s headers), for
+/// `kmem::heap_stats`. Each arena's lock is waited for with interrupts
+/// masked.
+pub(super) fn live_bytes() -> usize {
+    let spans: usize = arena_ids().map(|id| with_arena(id, true, |arena| arena.used_bytes()).unwrap_or(0)).sum();
+    spans + VMAP_BYTES.load(Ordering::Relaxed) as usize
+}
+
+/// The spans mapped now and the live vmap blocks, for the OOM record.
+pub(super) fn block_counts() -> (u64, u64) {
+    let spans = SPANS_MAPPED.load(Ordering::Relaxed).saturating_sub(SPANS_UNMAPPED.load(Ordering::Relaxed));
+    (spans, VMAP_LIVE.load(Ordering::Relaxed))
 }
 
 /// A list of frames threaded through their own first word, through the
@@ -154,8 +225,9 @@ impl Frames {
 }
 
 /// Map a new span: 2 MiB of the span window, backed by 512 order-0 frames
-/// mapped 4 KiB at a time (6.4; a single 2 MiB block once E1-8's buddy can
-/// give one).
+/// mapped 4 KiB at a time (6.4). The window's flush gives a span's frames
+/// back one at a time, so an order-9 block under one 2 MiB leaf would need
+/// a block return there; the plan's E1-9 decisions record why that waits.
 fn map_span(ctx: Ctx) -> Result<Unmapped<Allocation>, AllocError> {
     let span = SPAN_BYTES as u64;
     let allocation = kva::reserve(WindowId::Span, span, span, ctx)?;
@@ -172,6 +244,7 @@ fn map_span(ctx: Ctx) -> Result<Unmapped<Allocation>, AllocError> {
         return Err(error);
     }
     SPANS_MAPPED.fetch_add(1, Ordering::Relaxed);
+    kmem::note_heap_frames(SPAN_FRAMES);
     // SAFETY: the span window hands out 2 MiB-aligned spans.
     let base = unsafe { NonNull::new_unchecked(allocation.start as *mut u8) };
     Ok(Unmapped { base, token: allocation })
@@ -180,6 +253,7 @@ fn map_span(ctx: Ctx) -> Result<Unmapped<Allocation>, AllocError> {
 /// Give a span back to the span window; its frames return after the flush.
 fn unmap_span(span: Unmapped<Allocation>, ctx: Ctx) {
     SPANS_UNMAPPED.fetch_add(1, Ordering::Relaxed);
+    kmem::note_heap_frames(-SPAN_FRAMES);
     kva::release(WindowId::Span, span.token, ctx);
 }
 
@@ -187,15 +261,15 @@ fn unmap_span(span: Unmapped<Allocation>, ctx: Ctx) {
 /// span window, with `try_lock` on the arena and the window, so a busy one
 /// is skipped. Returns the frames free now.
 fn drain_retained() -> usize {
-    let count = if ARENAS.load(Ordering::Acquire).is_null() { 0 } else { ARENA_COUNT.load(Ordering::Relaxed) };
     let mut freed = 0;
-    for id in (0..count).chain(core::iter::once(SHARED)) {
+    for id in arena_ids() {
         freed += with_arena(id, false, |arena| {
             let Some(span) = arena.take_retained() else { return 0 };
             let base = span.base;
             match kva::try_release(WindowId::Span, span.token) {
                 Ok(frames) => {
                     SPANS_UNMAPPED.fetch_add(1, Ordering::Relaxed);
+                    kmem::note_heap_frames(-SPAN_FRAMES);
                     frames
                 }
                 Err(token) => {
@@ -418,6 +492,8 @@ fn vmap_allocate(layout: Layout, ctx: Ctx) -> Result<NonNull<u8>, AllocError> {
         .expect("a vmap block's first page maps a tracked frame")
         .set_vmap_record(record.as_ptr() as u64);
     VMAP_LIVE.fetch_add(1, Ordering::Relaxed);
+    VMAP_BYTES.fetch_add(block.size as u64, Ordering::Relaxed);
+    kmem::note_heap_frames((block.mapped / PAGE) as isize);
     // SAFETY: window VA lies in the kernel half, so it is not 0.
     Ok(unsafe { NonNull::new_unchecked(block.allocation.start as *mut u8) })
 }
@@ -431,6 +507,8 @@ unsafe fn vmap_free(ptr: NonNull<u8>, layout: Layout) {
     }
     vmap::free(&mut KernelVmap { ctx: Ctx::Normal }, block);
     VMAP_LIVE.fetch_sub(1, Ordering::Relaxed);
+    VMAP_BYTES.fetch_sub(block.size as u64, Ordering::Relaxed);
+    kmem::note_heap_frames(-((block.mapped / PAGE) as isize));
     // SAFETY: the record was allocated in `vmap_allocate` for this layout.
     unsafe { alloc::alloc::dealloc(record.as_ptr().cast(), Layout::new::<Block>()) };
 }
@@ -439,10 +517,14 @@ unsafe fn vmap_resize(ptr: NonNull<u8>, layout: Layout, new_size: usize, ctx: Ct
     let record = vmap_record(ptr, layout.size());
     // SAFETY: as in `vmap_free`.
     let mut block = unsafe { record.as_ptr().read() };
+    let (size, mapped) = (block.size, block.mapped);
     let resized = vmap::resize(&mut KernelVmap { ctx }, &mut block, new_size);
     // The first frame moves with the pages, so its entry still names the record.
     // SAFETY: as above.
     unsafe { record.as_ptr().write(block) };
+    VMAP_BYTES.fetch_add(block.size as u64, Ordering::Relaxed);
+    VMAP_BYTES.fetch_sub(size as u64, Ordering::Relaxed);
+    kmem::note_heap_frames((block.mapped / PAGE) as isize - (mapped / PAGE) as isize);
     if resized? == vmap::Resized::Moved {
         VMAP_MOVES.fetch_add(1, Ordering::Relaxed);
     }
@@ -531,5 +613,6 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     writeln!(out, "span_spans_mapped {}", SPANS_MAPPED.load(Ordering::Relaxed))?;
     writeln!(out, "span_spans_unmapped {}", SPANS_UNMAPPED.load(Ordering::Relaxed))?;
     writeln!(out, "vmap_live {}", VMAP_LIVE.load(Ordering::Relaxed))?;
+    writeln!(out, "vmap_bytes {}", VMAP_BYTES.load(Ordering::Relaxed))?;
     writeln!(out, "vmap_moves {}", VMAP_MOVES.load(Ordering::Relaxed))
 }

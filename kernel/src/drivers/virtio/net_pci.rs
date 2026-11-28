@@ -365,11 +365,6 @@ fn reg_write_u32(bar0: u64, offset: usize, val: u32) {
     unsafe { write_volatile((bar0 + offset as u64) as *mut u32, val) }
 }
 
-#[inline(always)]
-fn virt_to_phys(addr: u64) -> u64 {
-    addr - crate::memory::physical_memory_offset().as_u64()
-}
-
 /// Get the GIC INTID for the VirtIO PCI net interrupt, if MSI is enabled.
 pub fn get_irq() -> Option<u32> {
     let irq = NET_PCI_IRQ.load(Ordering::Relaxed);
@@ -822,7 +817,7 @@ fn setup_legacy_queue(
     }
 
     // Legacy VirtIO: set queue PFN (physical page frame number)
-    let queue_phys = virt_to_phys(queue_virt_addr);
+    let queue_phys = crate::memory::dma::bus_of(queue_virt_addr);
     let queue_pfn = crate::memory::dma::queue_page_number(queue_phys)?;
     reg_write_u32(bar0_virt, REG_QUEUE_PFN, queue_pfn);
 
@@ -867,10 +862,10 @@ fn release_tx_slot(idx: usize) {
 /// Get the physical address of an RX buffer by index
 fn rx_buffer_phys(idx: usize) -> u64 {
     match idx {
-        0 => virt_to_phys(&raw const PCI_RX_BUFFER_0 as u64),
-        1 => virt_to_phys(&raw const PCI_RX_BUFFER_1 as u64),
-        2 => virt_to_phys(&raw const PCI_RX_BUFFER_2 as u64),
-        3 => virt_to_phys(&raw const PCI_RX_BUFFER_3 as u64),
+        0 => crate::memory::dma::bus_of(&raw const PCI_RX_BUFFER_0 as u64),
+        1 => crate::memory::dma::bus_of(&raw const PCI_RX_BUFFER_1 as u64),
+        2 => crate::memory::dma::bus_of(&raw const PCI_RX_BUFFER_2 as u64),
+        3 => crate::memory::dma::bus_of(&raw const PCI_RX_BUFFER_3 as u64),
         _ => 0,
     }
 }
@@ -972,7 +967,7 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
         core::ptr::copy_nonoverlapping(data.as_ptr(), (*tx_ptr).data.as_mut_ptr(), data.len());
     }
 
-    let tx_phys = virt_to_phys(tx_ptr as u64);
+    let tx_phys = crate::memory::dma::bus_of(tx_ptr as u64);
     let total_len = core::mem::size_of::<VirtioNetHdr>() + data.len();
 
     unsafe {

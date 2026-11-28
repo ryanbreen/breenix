@@ -1,12 +1,11 @@
 //! Owned guest DMA storage for the shared GPU core.
 //!
-//! Small ARM command buffers retain the direct-mapped heap allocation. On x86,
-//! small buffers own contiguous frames checked against the native DMA policy.
-//! Page-list resources own individually checked frames on x86. Device holders
-//! retain either form until completion or confirmed reset ends DMA ownership.
+//! Small ARM command buffers own a `dma::alloc` run: the heap is not DMA
+//! memory (E1-9). On x86, small buffers own contiguous frames checked against
+//! the native DMA policy. Page-list resources own individually checked frames
+//! on x86. Device holders retain either form until completion or confirmed
+//! reset ends DMA ownership.
 
-#[cfg(target_arch = "aarch64")]
-use alloc::alloc::{alloc_zeroed, dealloc, Layout};
 use alloc::sync::Arc;
 use core::ptr::NonNull;
 use alloc::vec::Vec;
@@ -19,7 +18,7 @@ use crate::memory::frame_allocator;
 
 pub const PAGE: usize = 4096;
 
-/// Device address of a direct-map frame, or ARM direct-mapped heap storage.
+/// Device address of a direct-map frame or `dma::alloc` storage.
 #[inline]
 pub fn device_addr(virt: u64) -> u64 {
     super::arch::device_addr(virt)
@@ -32,14 +31,12 @@ fn frame_va(frame: &PhysFrame) -> u64 {
 }
 
 pub use crate::gpu_cache::{clean, invalidate};
-#[cfg(target_arch = "aarch64")]
-use crate::gpu_cache::dcache_line;
 
 /// A small, physically contiguous, zeroed buffer for command headers and responses.
 pub struct DmaBox {
     bytes: NonNull<u8>,
     #[cfg(target_arch = "aarch64")]
-    layout: Layout,
+    buffer: Option<crate::memory::dma::DmaBuffer>,
     #[cfg(target_arch = "x86_64")]
     _frames: FrameRun,
     address: u64,
@@ -51,9 +48,11 @@ unsafe impl Send for DmaBox {}
 
 impl Drop for DmaBox {
     fn drop(&mut self) {
-        // SAFETY: the original allocator and layout; DMA ownership ended before Drop.
+        // DMA ownership ended before Drop.
         #[cfg(target_arch = "aarch64")]
-        unsafe { dealloc(self.bytes.as_ptr(), self.layout) };
+        if let Some(buffer) = self.buffer.take() {
+            buffer.free();
+        }
     }
 }
 
@@ -68,22 +67,24 @@ impl DmaBox {
     pub fn try_new(len: usize) -> Option<DmaBox> {
         #[cfg(target_arch = "aarch64")]
         {
-            let line = (dcache_line() as usize).max(64);
-            let size = len.max(1).checked_next_multiple_of(line)?;
-            let layout = Layout::from_size_align(size, line).ok()?;
-            // SAFETY: nonzero, cache-line-exclusive allocation, owned until Drop.
-            let bytes = NonNull::new(unsafe { alloc_zeroed(layout) })?;
-            let mut buffer = DmaBox { bytes, layout, len, address: 0 };
+            // Whole zeroed frames, so the buffer shares no cache line with
+            // other memory. The virtio GPU's addresses are 64 bits.
+            let run = crate::memory::dma::alloc(len.max(1), crate::memory::dma::Limit::Any)?;
+            let size = run.len();
+            let Some(bytes) = NonNull::new(run.virt()) else {
+                run.free();
+                return None;
+            };
+            // From here a failed admission frees the run through Drop.
+            let mut buffer = DmaBox { bytes, buffer: Some(run), len, address: 0 };
             let va = buffer.va();
-            let offset = va as usize % PAGE;
-            let count = offset.checked_add(size)?.div_ceil(PAGE);
             let mut addresses = Vec::new();
-            addresses.try_reserve_exact(count).ok()?;
-            for i in 0..count {
-                addresses.push(device_addr((va & !(PAGE as u64 - 1)) + (i * PAGE) as u64));
+            addresses.try_reserve_exact(size / PAGE).ok()?;
+            for i in 0..size / PAGE {
+                addresses.push(device_addr(va + (i * PAGE) as u64));
             }
             buffer.address = super::arch_rules::device_span(
-                super::arch_rules::Architecture::Arm64, &addresses, offset, size, &[],
+                super::arch_rules::Architecture::Arm64, &addresses, 0, size, &[],
             ).ok()?;
             Some(buffer)
         }

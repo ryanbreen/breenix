@@ -129,9 +129,9 @@ struct Queue {
 }
 
 const MIN_BYTES: usize = 4 * 1024 * 1024;
-// claim-lint:ok: kernel/src/memory/heap.rs HEAP_SIZE (x86) and libs/arm64-boot-contract/src/phys_memory.rs KERNEL_HEAP_MIN (ARM64).
-// Every supported kernel has at least a 64 MiB heap. Cache allocations share
-// that heap with the rest of the kernel, irrespective of physical RAM size.
+// One eighth of the 64 MiB fixed heap the kernel had until E1-9 retired it.
+// The heap now grows from frames, so that reason no longer holds; E3 sizes
+// the cache from RAM, and E1 keeps the budget unchanged (E1 plan, section 8).
 const MAX_BYTES: usize = 64 * 1024 * 1024 / 8;
 /// Conservative per-snapshot allowance for Arc/Buffer, both BTreeMap indexes,
 /// their sparsely occupied nodes, and allocator alignment. Detached pins keep
