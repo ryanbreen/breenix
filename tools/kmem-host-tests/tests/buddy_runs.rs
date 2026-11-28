@@ -2,31 +2,38 @@
 //! frame allocator can hand a device once the boot frontier has passed.
 #![allow(dead_code)]
 
-#[path = "../../../kernel/src/memory/contiguous.rs"]
-mod contiguous;
+// The tests use the range set and the x86 builder, not the ARM64 map readers.
+#[allow(dead_code, unused_imports)]
+#[path = "../../../kernel/src/memory/boot_ranges.rs"]
+mod boot_ranges;
+#[path = "../../../kernel/src/memory/buddy.rs"]
+mod buddy;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/frame_meta.rs"]
+mod frame_meta;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/heap_index.rs"]
+mod heap_index;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/kmem_core.rs"]
+mod kmem_core;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/page_cache_cpu.rs"]
+mod page_cache_cpu;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/zone.rs"]
+mod zone;
+#[path = "buddy/world.rs"]
+mod world;
 
-use std::sync::atomic::AtomicUsize;
+use buddy::Mobility;
+use kmem_core::Ctx;
+use world::{Rng, World};
+use zone::DMA32;
 
 const MIB: u64 = 1 << 20;
 const PAGE: u64 = 4096;
-
-/// A fixed-seed xorshift generator, so each run makes the same choices.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn shuffle<T>(&mut self, items: &mut [T]) {
-        for i in (1..items.len()).rev() {
-            items.swap(i, (self.next() % (i as u64 + 1)) as usize);
-        }
-    }
-}
+const GIB: u64 = 1 << 30;
 
 /// The frame allocator a device's run comes from.
 trait Frames {
@@ -38,69 +45,54 @@ trait Frames {
     fn run(&mut self, count: usize) -> Option<u64>;
 }
 
-/// The allocator as it is at f52fd83c: a sequential frontier over the usable
-/// frames, a LIFO list of returned frames, and `contiguous::allocate`, which
-/// takes a run only at the frontier.
-struct Frontier {
-    base: u64,
-    frames: usize,
-    frontier: AtomicUsize,
-    free_list: Vec<u64>,
-}
+/// The pure buddy of one zone, with no watermark: the layer below the zone.
+struct Pure(World);
 
-impl Frames for Frontier {
+impl Frames for Pure {
     fn one(&mut self) -> Option<u64> {
-        if let Some(pfn) = self.free_list.pop() {
-            return Some(pfn);
-        }
-        let n = self.frontier.load(std::sync::atomic::Ordering::SeqCst);
-        (n < self.frames).then(|| {
-            self.frontier.store(n + 1, std::sync::atomic::Ordering::SeqCst);
-            self.base + n as u64
-        })
+        let pfn = self.0.zones.zone(DMA32).buddy.alloc(&self.0.map, 0, Mobility::Movable)?;
+        self.0.claim(pfn);
+        Some(pfn)
     }
 
     fn free(&mut self, pfn: u64) {
-        self.free_list.push(pfn);
+        let generation = self.0.map.current_generation(pfn);
+        assert_eq!(self.0.map.retire(pfn, generation), frame_meta::ReturnOutcome::Returned);
+        self.0.zones.zone(DMA32).buddy.free(&self.0.map, pfn, 0);
     }
 
     fn run(&mut self, count: usize) -> Option<u64> {
-        let mut out = vec![None; count];
-        let (base, frames) = (self.base, self.frames);
-        let mut released = Vec::new();
-        let first = contiguous::allocate(
-            count,
-            &mut out,
-            &self.frontier,
-            |n| (n < frames).then(|| (base + n as u64) * PAGE),
-            |frame| frame,
-            |_, _| true,
-            |_| true,
-            |frame| released.push(frame / PAGE),
-        );
-        self.free_list.extend(released);
-        first.map(|frame| frame / PAGE)
+        let base = self.0.zones.zone(DMA32).buddy.take_run(&self.0.map, count as u64, Mobility::Unmovable)?;
+        for pfn in base..base + count as u64 {
+            self.0.claim(pfn);
+        }
+        Some(base)
     }
 }
 
-/// The allocator under test, over `frames` usable frames from pfn `base`.
+/// The allocator under test, over the usable frames of `[base, base +
+/// frames)` less the frame metadata carved from them.
 fn subject(base: u64, frames: usize) -> impl Frames {
-    Frontier { base, frames, frontier: AtomicUsize::new(0), free_list: Vec::new() }
+    let world = World::new(&[(base * PAGE, (base + frames as u64) * PAGE)]);
+    world.seed_all(DMA32, Mobility::Movable);
+    Pure(world)
 }
 
 /// Plan 11 (E1-8), check first: once the frontier has reached the end of a
 /// 64 MiB map, a 2 MiB run must still come back when 512 naturally aligned
 /// frames are returned in a random order. The frontier allocator cannot:
 /// its only source of runs is the frontier, which is at the end. The case
-/// runs below the zone layer, with no watermark (the zone case is in
-/// `buddy_zones.rs`).
+/// runs below the zone layer, with no watermark.
 #[test]
 fn a_2mib_run_returns_after_the_frontier_passes_seed_e1080001() {
     let base = 1 << 18; // 1 GiB, as on the ARM64 rig
     let frames = (64 * MIB / PAGE) as usize;
     let mut allocator = subject(base, frames);
-    let taken: Vec<u64> = (0..frames).map(|_| allocator.one().expect("the map has a frame")).collect();
-    assert!(allocator.one().is_none(), "the whole map is allocated");
+    let mut taken = Vec::new();
+    while let Some(pfn) = allocator.one() {
+        taken.push(pfn);
+    }
+    assert!(taken.len() > frames - 256, "the map less its metadata is allocated");
 
     let run_start = base + 7 * 512;
     let mut back: Vec<u64> = taken.iter().copied().filter(|&pfn| (run_start..run_start + 512).contains(&pfn)).collect();
@@ -111,4 +103,36 @@ fn a_2mib_run_returns_after_the_frontier_passes_seed_e1080001() {
     }
 
     assert_eq!(allocator.run(512), Some(run_start), "the 512 returned frames are one aligned 2 MiB run");
+}
+
+/// The same 2 MiB run through the zone layer, with `min` frames also freed
+/// elsewhere in the zone: it succeeds within the watermark, with no slow
+/// path, and leaves exactly `min` free.
+#[test]
+fn the_2mib_run_through_the_zone_leaves_exactly_min_free_seed_e1080002() {
+    let world = World::new(&[(GIB, GIB + 64 * MIB)]);
+    world.seed_all(DMA32, Mobility::Movable);
+    world.seal(0);
+    let mut taken = Vec::new();
+    while let Some(pfn) = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable) {
+        world.claim(pfn);
+        taken.push(pfn);
+    }
+    let min = world.zones.zone(DMA32).marks().min;
+    let run_start = GIB / PAGE + 3 * 512;
+    let mut rng = Rng(0xe108_0002);
+    let mut back: Vec<u64> = taken.iter().copied().filter(|&pfn| (run_start..run_start + 512).contains(&pfn)).collect();
+    let mut elsewhere: Vec<u64> = taken.iter().copied().filter(|&pfn| pfn >= run_start + 4 * 512).collect();
+    rng.shuffle(&mut elsewhere);
+    back.extend(elsewhere.into_iter().take(min as usize));
+    rng.shuffle(&mut back);
+    for pfn in back {
+        let generation = world.map.current_generation(pfn);
+        assert_eq!(world.map.retire(pfn, generation), frame_meta::ReturnOutcome::Returned);
+        world.zones.zone(DMA32).free(&world.map, pfn, 0);
+    }
+
+    let run = world.zones.zone(DMA32).take_run(&world.map, 512, Mobility::Unmovable, Ctx::Normal, false);
+    assert_eq!(run, Some(run_start), "the run is taken within the watermark");
+    assert_eq!(world.zones.zone(DMA32).free_frames(), min, "the run leaves exactly min free");
 }

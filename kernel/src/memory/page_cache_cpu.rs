@@ -1,0 +1,267 @@
+//! Per-CPU page caches (E1 plan 5.4 and 5.4a), with no kernel dependencies;
+//! `tools/kmem-host-tests` compiles this file as is. This is the magazine
+//! idea of Bonwick and Adams 2001 applied to order-0 frames.
+//!
+//! Each CPU keeps, per zone and per mobility class, a list of free order-0
+//! frames threaded through their metadata and flagged `PCP_CACHED`, so the
+//! buddy does not merge them. An allocation pops its own class's list, and an
+//! empty list refills `batch` frames of that class under one zone-lock hold.
+//! A free goes to the list of the frame's pageblock class, not the class the
+//! caller names, and above `high` returns `batch` frames to the buddy. Each
+//! cache has its own lock, so any CPU can drain another's without an IPI.
+//!
+//! A CPU whose cache is not published, or that cannot name itself yet,
+//! takes the shared path: the zone lock for each frame (5.4a).
+use super::buddy::{Mobility, CLASSES};
+use super::frame_meta::{FrameMetaMap, PCP_CACHED};
+use super::kmem_core::{AllocError, Ctx};
+use super::zone::{self, Want, ZoneLocks, ZONES};
+
+const NONE: u64 = u64::MAX;
+
+/// `batch` for a zone of `frames` frames shared by `cpus` CPUs:
+/// clamp(frames / (1024 × CPUs), 8, 64).
+pub fn batch_for(frames: u64, cpus: usize) -> u32 {
+    (frames / (1024 * cpus.max(1) as u64)).clamp(8, 64) as u32
+}
+
+#[derive(Clone, Copy)]
+struct List {
+    head: u64,
+    len: u32,
+}
+
+/// One CPU's cached frames.
+pub struct PageCache {
+    lists: [[List; CLASSES]; ZONES],
+    batch: [u32; ZONES],
+}
+
+impl PageCache {
+    /// A cache with `batch` per zone (`batch_for`); `high` is 4 × `batch`
+    /// per list.
+    pub const fn new(batch: [u32; ZONES]) -> Self {
+        Self { lists: [[List { head: NONE, len: 0 }; CLASSES]; ZONES], batch }
+    }
+
+    pub fn batch(&self, zone: usize) -> u32 {
+        self.batch[zone]
+    }
+
+    pub fn high(&self, zone: usize) -> u32 {
+        4 * self.batch[zone]
+    }
+
+    pub fn len(&self, zone: usize, class: Mobility) -> u32 {
+        self.lists[zone][class as usize].len
+    }
+
+    /// Frames cached in `zone`, over its three lists.
+    pub fn zone_frames(&self, zone: usize) -> u64 {
+        self.lists[zone].iter().map(|list| u64::from(list.len)).sum()
+    }
+
+    fn pop(&mut self, map: &FrameMetaMap, zone: usize, class: Mobility) -> Option<u64> {
+        let list = &mut self.lists[zone][class as usize];
+        if list.head == NONE {
+            return None;
+        }
+        let pfn = list.head;
+        let meta = map.entry(pfn)?;
+        list.head = meta.link_next();
+        list.len -= 1;
+        meta.set_flags(0, class as u8);
+        meta.set_order(0);
+        meta.clear_links();
+        Some(pfn)
+    }
+
+    fn put(&mut self, map: &FrameMetaMap, zone: usize, class: Mobility, pfn: u64) {
+        let Some(meta) = map.entry(pfn) else { return };
+        let list = &mut self.lists[zone][class as usize];
+        meta.set_flags(PCP_CACHED, class as u8);
+        meta.set_order(0);
+        meta.set_link_next(list.head);
+        list.head = pfn;
+        list.len += 1;
+    }
+
+    /// Take `count` frames off one list, for the buddy.
+    fn take(&mut self, map: &FrameMetaMap, zone: usize, class: Mobility, count: u32, out: &mut impl FnMut(u64)) -> u32 {
+        let mut taken = 0;
+        while taken < count {
+            let Some(pfn) = self.pop(map, zone, class) else { break };
+            out(pfn);
+            taken += 1;
+        }
+        taken
+    }
+}
+
+/// The CPUs' caches as the allocator reaches them.
+pub trait CacheSlots {
+    /// The slots, one per CPU the firmware describes.
+    fn count(&self) -> usize;
+    /// Run `f` on CPU `cpu`'s cache under that cache's lock, with this
+    /// CPU's interrupts masked. `None` when the slot is not published, or,
+    /// with `wait` false, when the lock is busy (one `try_lock`).
+    fn with<R>(&self, cpu: usize, wait: bool, f: impl FnOnce(&mut PageCache) -> R) -> Option<R>;
+}
+
+/// Pop a frame of `class` from `zone`'s list, refilling `batch` frames of
+/// that class from the buddy under one zone-lock hold when it is empty. The
+/// refill stops at the zone's `min`: an `Atomic` request's emergency reserve
+/// is for its own frame, not for a batch (`allocate` takes that frame from
+/// the zone directly).
+fn take(cache: &mut PageCache, map: &FrameMetaMap, zones: &impl ZoneLocks, zone: usize, class: Mobility, ctx: Ctx) -> Option<u64> {
+    if let Some(pfn) = cache.pop(map, zone, class) {
+        return Some(pfn);
+    }
+    let batch = cache.batch(zone);
+    zones.with(zone, ctx.may_wait(), |z| {
+        for _ in 0..batch {
+            match z.alloc(map, 0, class, Ctx::Normal, false) {
+                Some(pfn) => cache.put(map, zone, class, pfn),
+                None => break,
+            }
+        }
+    })?;
+    cache.pop(map, zone, class)
+}
+
+/// One order-0 frame for `class` on CPU `cpu` (or the shared path for
+/// `None`), with no slow path. A `NORMAL` request pops its CPU's `NORMAL`
+/// list; its fallback to `DMA32` takes one frame from the zone directly, so
+/// the fallback reserve is checked for each frame. The frame is left free in
+/// its state word with order 0, for the caller to claim.
+pub fn allocate(
+    map: &FrameMetaMap,
+    zones: &impl ZoneLocks,
+    caches: &impl CacheSlots,
+    cpu: Option<usize>,
+    want: Want,
+    class: Mobility,
+    ctx: Ctx,
+) -> Result<u64, AllocError> {
+    let (tried, count) = zone::order(zones, want);
+    for &(zone, fallback) in &tried[..count] {
+        if !zones.exists(zone) {
+            continue;
+        }
+        if !fallback {
+            if let Some(Some(pfn)) = cpu.and_then(|cpu| caches.with(cpu, true, |cache| take(cache, map, zones, zone, class, ctx))) {
+                return Ok(pfn);
+            }
+        }
+        if let Some(Some(pfn)) = zones.with(zone, ctx.may_wait(), |z| z.alloc(map, 0, class, ctx, fallback)) {
+            return Ok(pfn);
+        }
+    }
+    Err(zone::no_frames(zones, want, 0))
+}
+
+/// Return an order-0 frame, free in its state word, to CPU `cpu`'s list of
+/// its pageblock's class, or to the buddy for `None` or an unpublished slot.
+/// Above `high` the list gives `batch` frames back under one zone-lock hold;
+/// with `wait` false that lock is taken with `try_lock`, and a busy zone
+/// leaves the list long until the next free.
+pub fn free(map: &FrameMetaMap, zones: &impl ZoneLocks, caches: &impl CacheSlots, cpu: Option<usize>, pfn: u64, wait: bool) {
+    let Some(meta) = map.entry(pfn) else { return };
+    let (zone, class) = (meta.zone() as usize, Mobility::from_u8(meta.block_class()));
+    let cached = cpu.and_then(|cpu| {
+        caches.with(cpu, true, |cache| {
+            cache.put(map, zone, class, pfn);
+            if cache.len(zone, class) > cache.high(zone) {
+                let batch = cache.batch(zone);
+                give_back(cache, map, zones, zone, class, batch, wait);
+            }
+        })
+    });
+    if cached.is_none() {
+        meta.set_flags(0, class as u8);
+        free_to_zone(map, zones, zone, pfn);
+    }
+}
+
+/// Give a frame to its zone's buddy, waiting for the zone lock: a frame
+/// whose return has moved it to free must reach a list.
+fn free_to_zone(map: &FrameMetaMap, zones: &impl ZoneLocks, zone: usize, pfn: u64) {
+    zones.with(zone, true, |z| z.free(map, pfn, 0));
+}
+
+/// Move up to `count` frames of one list to the buddy, under one zone-lock
+/// hold. Returns the frames moved.
+fn give_back(cache: &mut PageCache, map: &FrameMetaMap, zones: &impl ZoneLocks, zone: usize, class: Mobility, count: u32, wait: bool) -> u64 {
+    zones
+        .with(zone, wait, |z| u64::from(cache.take(map, zone, class, count, &mut |pfn| z.free(map, pfn, 0))))
+        .unwrap_or(0)
+}
+
+/// Empty a cache into the buddy, one zone-lock hold per list. Returns the
+/// frames moved.
+pub fn drain(cache: &mut PageCache, map: &FrameMetaMap, zones: &impl ZoneLocks, wait: bool) -> u64 {
+    let mut moved = 0;
+    for zone in 0..ZONES {
+        for class in Mobility::ALL {
+            let len = cache.len(zone, class);
+            if len != 0 {
+                moved += give_back(cache, map, zones, zone, class, len, wait);
+            }
+        }
+    }
+    moved
+}
+
+/// 7.2 steps 1 and 2 for the page caches: drain CPU `own`'s cache, waiting
+/// for its lock when `ctx` may wait, then, unless `ctx` is `Atomic`, each
+/// other CPU's under that CPU's lock taken with `try_lock`, skipping a CPU
+/// in its fast path rather than waiting for it. Returns the frames moved.
+pub fn drain_cpus(map: &FrameMetaMap, zones: &impl ZoneLocks, caches: &impl CacheSlots, own: Option<usize>, ctx: Ctx) -> u64 {
+    let wait = ctx.may_wait();
+    let mut moved = own.and_then(|cpu| caches.with(cpu, wait, |cache| drain(cache, map, zones, wait))).unwrap_or(0);
+    if ctx == Ctx::Atomic {
+        return moved;
+    }
+    for cpu in (0..caches.count()).filter(|&cpu| Some(cpu) != own) {
+        moved += caches.with(cpu, false, |cache| drain(cache, map, zones, true)).unwrap_or(0);
+    }
+    moved
+}
+
+/// One allocation of 2^order frames with the slow path of 7.2 for frames:
+/// try once; on a miss drain this CPU's cache and then the others'
+/// (`drain_cpus`), then, for a `Normal` request, run `reclaim` (the
+/// shrinkers, 7.2 steps 3 and 4); and try once more if any frame came
+/// back. Order 0 uses the page caches; larger orders use the zones
+/// directly. `NoReclaim` skips `reclaim`; `Atomic` drains only its own
+/// cache, with `try_lock`, and its retry may use the emergency reserve.
+pub fn allocate_or_reclaim(
+    map: &FrameMetaMap,
+    zones: &impl ZoneLocks,
+    caches: &impl CacheSlots,
+    cpu: Option<usize>,
+    request: (Want, u8, Mobility, Ctx),
+    reclaim: impl FnOnce() -> usize,
+) -> Result<(u64, usize), AllocError> {
+    let (want, order, class, ctx) = request;
+    let attempt = || -> Result<(u64, usize), AllocError> {
+        if order == 0 {
+            let pfn = allocate(map, zones, caches, cpu, want, class, ctx)?;
+            Ok((pfn, map.entry(pfn).map_or(0, |meta| meta.zone() as usize)))
+        } else {
+            zone::alloc_block(map, zones, want, order, class, ctx)
+        }
+    };
+    let error = match attempt() {
+        Ok(found) => return Ok(found),
+        Err(error) => error,
+    };
+    let mut freed = drain_cpus(map, zones, caches, cpu, ctx);
+    if ctx.may_shrink() {
+        freed += reclaim() as u64;
+    }
+    if freed == 0 {
+        return Err(error);
+    }
+    attempt()
+}

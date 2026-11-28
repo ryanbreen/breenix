@@ -14,10 +14,14 @@ mod boot_ranges;
 #[allow(dead_code)]
 #[path = "../../../kernel/src/memory/frame_meta.rs"]
 mod frame_meta;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/buddy.rs"]
+mod buddy;
 #[path = "frame_meta/old_ledger.rs"]
 mod old_ledger;
 
-use frame_meta::{ClaimError, Decref, FrameMetaMap, FreeList, ReturnOutcome};
+use buddy::{Buddy, Mobility};
+use frame_meta::{ClaimError, Decref, FrameMetaMap, ReturnOutcome};
 
 const PAGE: u64 = 4096;
 
@@ -116,45 +120,36 @@ trait Subject {
     fn refcount(&self, frame: u64) -> u32;
 }
 
-/// The new metadata with the kernel's glue: a LIFO free list in front of the
-/// sequential frontier, and a candidate the metadata refuses is skipped.
+/// The new metadata with E1-8's glue: frames from the buddy allocator
+/// seeded with each usable range, and a candidate the metadata refuses is
+/// skipped. `returned` counts the returned frames not yet handed out again,
+/// what the old free list held.
 struct NewMeta<'a> {
     set: &'a RangeSet,
     map: FrameMetaMap,
-    free: FreeList,
-    frontier: usize,
+    buddy: Buddy,
+    returned: usize,
 }
 
 impl NewMeta<'_> {
-    /// `BootInfoFrameAllocator::get_usable_frame`.
-    fn usable_frame(&self, n: usize) -> Option<u64> {
-        let mut count = 0;
-        for range in self.set.iter() {
-            let frames = ((range.end - range.start) / PAGE) as usize;
-            if count + frames > n {
-                return Some(range.start + (n - count) as u64 * PAGE);
-            }
-            count += frames;
-        }
-        None
-    }
-
-    fn candidate(&mut self) -> Option<u64> {
-        if let Some(pfn) = self.free.pop(&self.map) {
-            return Some(pfn * PAGE);
-        }
-        let frame = self.usable_frame(self.frontier)?;
-        self.frontier += 1;
-        Some(frame)
+    /// A usable frame that no allocation has handed out yet, at or past
+    /// the `n`th usable frame from the top, for a never-allocated return.
+    fn never_allocated(&self, n: usize) -> Option<u64> {
+        let frames: Vec<u64> = self.set.iter().flat_map(|range| range.start / PAGE..range.end / PAGE).collect();
+        frames.iter().rev().skip(n).copied().find(|&pfn| self.map.entry(pfn).is_some_and(|meta| meta.state() == frame_meta::ST_NEVER)).map(|pfn| pfn * PAGE)
     }
 }
 
 impl Subject for NewMeta<'_> {
     fn allocate(&mut self) -> Option<(u64, u32)> {
         loop {
-            let frame = self.candidate()?;
-            match self.map.claim(frame / PAGE, 1, 0) {
-                Ok(generation) => return Some((frame, generation)),
+            let pfn = self.buddy.alloc(&self.map, 0, Mobility::Movable)?;
+            let reused = self.map.entry(pfn).is_some_and(|meta| meta.state() == frame_meta::ST_FREE);
+            match self.map.claim(pfn, 1, 0) {
+                Ok(generation) => {
+                    self.returned -= usize::from(reused);
+                    return Some((pfn * PAGE, generation));
+                }
                 Err(ClaimError::Allocated | ClaimError::LiveLeaf | ClaimError::Untracked) => {}
             }
         }
@@ -169,7 +164,8 @@ impl Subject for NewMeta<'_> {
     fn ret(&mut self, frame: u64, generation: u32) -> Outcome {
         let outcome = self.map.retire(frame / PAGE, generation);
         if outcome == ReturnOutcome::Returned {
-            assert!(self.free.push(&self.map, frame / PAGE));
+            self.buddy.free(&self.map, frame / PAGE, 0);
+            self.returned += 1;
         }
         match outcome {
             ReturnOutcome::Returned => Outcome::Returned,
@@ -182,7 +178,7 @@ impl Subject for NewMeta<'_> {
     }
 
     fn free_list_len(&self) -> usize {
-        self.free.len()
+        self.returned
     }
 
     fn reserved_capacity(&self) -> Option<usize> {
@@ -210,7 +206,16 @@ impl Subject for NewMeta<'_> {
 }
 
 fn new_meta<'a>(set: &'a RangeSet, map: FrameMetaMap) -> NewMeta<'a> {
-    NewMeta { set, map, free: FreeList::new(), frontier: 0 }
+    seeded(set, map)
+}
+
+/// The metadata with each usable range seeded into one buddy.
+fn seeded<'a>(set: &'a RangeSet, map: FrameMetaMap) -> NewMeta<'a> {
+    let mut buddy = Buddy::new(0);
+    for range in set.iter() {
+        buddy.seed(&map, range.start / PAGE, range.end / PAGE, Mobility::Movable);
+    }
+    NewMeta { set, map, buddy, returned: 0 }
 }
 
 impl Subject for old_ledger::OldLedger<'_> {
@@ -268,7 +273,7 @@ impl Subject for old_ledger::OldLedger<'_> {
 /// The implementation the check-first tests judge.
 fn subject<'a>(set: &'a mut RangeSet, memory: &Memory) -> Result<impl Subject + 'a, ()> {
     let map = frame_meta::build(set, memory).map_err(|_| ())?;
-    Ok(NewMeta { set, map, free: FreeList::new(), frontier: 0 })
+    Ok(seeded(set, map))
 }
 
 const SMALL: [(u64, u64); 2] = [(0x10_0000, 0x40_0000), (0x100_0000, 0x180_0000)];
@@ -316,9 +321,13 @@ impl Rng {
 
 /// One fixed sequence of claims, returns, stale and double returns,
 /// never-allocated and untracked returns, and leaf references, run against the
-/// extracted old ledger and the new metadata over the same usable frames.
-/// Each step must give both the same frame, generation, outcome and count,
-/// and a frame's generation must only increase.
+/// extracted old ledger and the new metadata with frames from the buddy
+/// (E1-8), over the same usable frames. The buddy hands frames out in another
+/// order than the old frontier, so each side keeps its own leases and each
+/// step picks the same position in both. Returns, live-leaf and untracked
+/// refusals must agree; a stale or double return and the count of returned
+/// frames must match each side's own history; and a frame's generation must
+/// only increase.
 #[test]
 fn lease_refusals_match_the_old_ledger_seed_5eede103() {
     let memory = Memory::new(&SMALL);
@@ -335,81 +344,114 @@ fn lease_refusals_match_the_old_ledger_seed_5eede103() {
     assert!(set.iter().all(|range| !untracked.iter().any(|&frame| (range.start..range.end).contains(&frame))));
 
     let mut rng = Rng(0x5eed_e103);
-    let mut live: Vec<(u64, u32)> = Vec::new();
-    let mut retired: Vec<(u64, u32)> = Vec::new();
-    let mut newest = std::collections::HashMap::<u64, u32>::new();
+    // Each entry is the old side's lease, then the new side's.
+    let mut live: Vec<[(u64, u32); 2]> = Vec::new();
+    let mut retired: Vec<[(u64, u32); 2]> = Vec::new();
+    let mut newest = [std::collections::HashMap::<u64, u32>::new(), std::collections::HashMap::new()];
+    let mut old_frontier = 0usize;
     let mut steps = [0usize; 8];
     for step in 0..6000 {
         let op = rng.below(8);
         let ran = match op {
             0 | 1 if live.len() < 48 => {
-                let (a, b) = (old.allocate(), new.allocate());
-                assert_eq!(a, b, "step {step}: allocation");
-                let (frame, generation) = a.expect("allocation");
-                let previous = newest.insert(frame, generation).unwrap_or(0);
-                assert!(generation > previous, "step {step}: generation went back");
-                live.push((frame, generation));
+                let (a, b) = (old.allocate().expect("allocation"), new.allocate().expect("allocation"));
+                for (side, (frame, generation)) in [a, b].into_iter().enumerate() {
+                    let previous = newest[side].insert(frame, generation).unwrap_or(0);
+                    assert!(generation > previous, "step {step}: generation went back");
+                }
+                old_frontier = old_frontier.max(old_ledger_frontier(set, a.0));
+                live.push([a, b]);
                 true
             }
             2 | 3 if !live.is_empty() => {
-                let (frame, generation) = live.swap_remove(rng.below(live.len()));
-                assert_eq!(old.ret(frame, generation), new.ret(frame, generation), "step {step}");
-                retired.push((frame, generation));
+                let [a, b] = live.swap_remove(rng.below(live.len()));
+                assert_eq!(old.ret(a.0, a.1), new.ret(b.0, b.1), "step {step}");
+                retired.push([a, b]);
                 true
             }
             4 if !retired.is_empty() => {
-                let (frame, generation) = retired[rng.below(retired.len())];
-                let outcome = old.ret(frame, generation);
-                assert!(matches!(outcome, Outcome::Stale | Outcome::Double), "step {step}: {outcome:?}");
-                assert_eq!(outcome, new.ret(frame, generation), "step {step}");
+                // Stale once the frame was handed out again under a newer
+                // generation, a double release while it is still free: each
+                // side by its own history.
+                let [a, b] = retired[rng.below(retired.len())];
+                for (side, (frame, generation)) in [a, b].into_iter().enumerate() {
+                    let expected = if newest[side][&frame] == generation { Outcome::Double } else { Outcome::Stale };
+                    let outcome = if side == 0 { old.ret(frame, generation) } else { new.ret(frame, generation) };
+                    assert_eq!(outcome, expected, "step {step}: side {side}");
+                }
                 true
             }
             5 => {
-                let frame = if rng.below(2) == 0 {
-                    untracked[rng.below(untracked.len())]
+                let (a, b) = if rng.below(2) == 0 {
+                    let frame = untracked[rng.below(untracked.len())];
+                    (frame, frame)
                 } else {
-                    new.usable_frame(new.frontier + 1 + rng.below(32)).unwrap()
+                    let ahead = 1 + rng.below(32);
+                    (usable_frame(set, old_frontier + ahead).unwrap(), new.never_allocated(ahead).unwrap())
                 };
-                let generation = old.generation(frame);
-                assert_eq!(generation, new.generation(frame), "step {step}");
-                let outcome = old.ret(frame, generation);
+                let generation = old.generation(a);
+                assert_eq!(generation, new.generation(b), "step {step}");
+                let outcome = old.ret(a, generation);
                 assert!(matches!(outcome, Outcome::Untracked | Outcome::Never), "step {step}: {outcome:?}");
-                assert_eq!(outcome, new.ret(frame, generation), "step {step}");
-                assert_eq!(old.acquire_leaf(frame), new.acquire_leaf(frame), "step {step}");
-                assert_eq!(old.refcount(frame), new.refcount(frame), "step {step}");
+                assert_eq!(outcome, new.ret(b, generation), "step {step}");
+                assert_eq!(old.acquire_leaf(a), new.acquire_leaf(b), "step {step}");
+                assert_eq!(old.refcount(a), new.refcount(b), "step {step}");
                 true
             }
             6 if !live.is_empty() => {
-                let (frame, generation) = live[rng.below(live.len())];
-                assert_eq!(old.acquire_leaf(frame), Ok(false), "step {step}");
-                assert_eq!(new.acquire_leaf(frame), Ok(false), "step {step}");
-                assert_eq!(old.refcount(frame), new.refcount(frame), "step {step}");
-                let outcome = old.ret(frame, generation);
+                let [a, b] = live[rng.below(live.len())];
+                assert_eq!(old.acquire_leaf(a.0), Ok(false), "step {step}");
+                assert_eq!(new.acquire_leaf(b.0), Ok(false), "step {step}");
+                assert_eq!(old.refcount(a.0), new.refcount(b.0), "step {step}");
+                let outcome = old.ret(a.0, a.1);
                 assert_eq!(outcome, Outcome::LiveLeaf, "step {step}");
-                assert_eq!(outcome, new.ret(frame, generation), "step {step}");
-                assert_eq!(old.decref(frame), new.decref(frame), "step {step}");
-                assert_eq!(old.decref(frame), new.decref(frame), "step {step}: decref past zero");
+                assert_eq!(outcome, new.ret(b.0, b.1), "step {step}");
+                assert_eq!(old.decref(a.0), new.decref(b.0), "step {step}");
+                assert_eq!(old.decref(a.0), new.decref(b.0), "step {step}: decref past zero");
                 true
             }
             7 if !retired.is_empty() => {
-                // Free, or allocated again under a newer generation.
-                let (frame, _) = retired[rng.below(retired.len())];
-                let acquired = old.acquire_leaf(frame);
-                assert_eq!(acquired, new.acquire_leaf(frame), "step {step}");
-                assert_eq!(old.refcount(frame), new.refcount(frame), "step {step}");
-                if acquired.is_ok() {
-                    assert_eq!(old.decref(frame), new.decref(frame), "step {step}");
+                // Free, or allocated again under a newer generation. The two
+                // sides reuse frames in another order, so each side's own
+                // state decides, and only a refused acquire must agree.
+                let [a, b] = retired[rng.below(retired.len())];
+                for (frame, side) in [(a.0, 0), (b.0, 1)] {
+                    let acquired = if side == 0 { old.acquire_leaf(frame) } else { new.acquire_leaf(frame) };
+                    let live_now = live.iter().any(|lease| lease[side].0 == frame);
+                    assert_eq!(acquired.is_ok(), live_now, "step {step}: side {side}");
+                    if acquired.is_ok() {
+                        assert!(if side == 0 { old.decref(frame) } else { new.decref(frame) }, "step {step}");
+                    }
                 }
                 true
             }
             _ => false,
         };
         steps[op] += usize::from(ran);
-        assert_eq!(old.free_list_len(), new.free_list_len(), "step {step}: free list");
+        // Each side records each return: its returned frames not handed out
+        // again are those its own leases say are retired and not live.
+        for side in 0..2 {
+            let mut waiting: Vec<u64> = retired.iter().map(|lease| lease[side].0).filter(|frame| !live.iter().any(|l| l[side].0 == *frame)).collect();
+            waiting.sort_unstable();
+            waiting.dedup();
+            let len = if side == 0 { old.free_list_len() } else { new.free_list_len() };
+            assert_eq!(len, waiting.len(), "step {step}: side {side}'s returned frames");
+        }
     }
     // Each of the 8 kinds of step ran more than 300 times, and frames were reused.
     assert!(steps.iter().all(|&count| count > 300), "{steps:?}");
-    assert!(newest.values().any(|&generation| generation > 2));
+    assert!(newest.iter().all(|side| side.values().any(|&generation| generation > 2)));
+}
+
+/// The `n`th usable frame in address order (`BootInfoFrameAllocator`'s
+/// `get_usable_frame`, the old ledger's frontier order).
+fn usable_frame(set: &RangeSet, n: usize) -> Option<u64> {
+    set.iter().flat_map(|range| (range.start..range.end).step_by(PAGE as usize)).nth(n)
+}
+
+/// One past the old frontier's position of `frame`.
+fn old_ledger_frontier(set: &RangeSet, frame: u64) -> usize {
+    set.iter().flat_map(|range| (range.start..range.end).step_by(PAGE as usize)).position(|f| f == frame).unwrap() + 1
 }
 
 /// A usable frame resolves to exactly one entry, and a frame that is
