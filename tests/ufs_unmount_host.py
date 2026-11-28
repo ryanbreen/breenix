@@ -6,13 +6,6 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-source = (ROOT / "kernel/src/fs/ufs/mod.rs").read_text()
-start = source.index("    let mount = {", source.index("fn umount("))
-end = source.index("\n}\n", start)
-body = source[start:end]
-flags_start = source.index("    if flags", source.index("fn umount("))
-flags_end = source.index("    let raw", flags_start)
-flags_check = source[flags_start:flags_end]
 daemon = (ROOT / "userspace/programs/src/smbfsd.rs").read_text()
 reply_start = daemon.index("        let written = loop {")
 reply_end = daemon.index("        if written != n", reply_start)
@@ -60,11 +53,12 @@ struct Pin(Arc<AtomicBool>);
 impl Drop for Pin { fn drop(&mut self) { self.0.store(true, Ordering::SeqCst); } }
 struct Mount { id: u64, state: Mutex<State>, woken: AtomicBool }
 impl Mount { fn wake(&self) { self.woken.store(true, Ordering::SeqCst); } }
-struct Point { target: fs::namei::Target }
+#[path = "@ROOT@/kernel/src/fs/ufs/detach.rs"]
+mod detach;
 static MOUNTS: Mutex<Vec<Arc<Mount>>> = Mutex(StdMutex::new(Vec::new()));
-fn unmount(point: Point, flags: u64) -> Result<(), u64> {
-    FLAGS_CHECK
-    BODY
+fn unmount(target: fs::namei::Target, flags: u64) -> Result<(), u64> {
+    detach::validate_flags(flags)?;
+    detach::mounted(target, flags)
 }
 struct Dev(i32);
 impl Dev {
@@ -97,7 +91,7 @@ fn detach_succeeds_with_a_live_open_file_and_wakes_the_daemon() {
     entry.custody = Some(Arc::new(Pin(unpinned.clone())));
     fs::vfs::mount::TABLE.lock().insert(entry).unwrap();
     let held = fs::vfs::mount::TABLE.lock().pin(9).unwrap();
-    let point = || Point { target: fs::namei::Target::User { mount: 9, node: 1 } };
+    let point = || fs::namei::Target::User { mount: 9, node: 1 };
     assert_eq!(unmount(point(), 0), Err(EBUSY as u64));
     assert_eq!(unmount(point(), 4), Err(EINVAL as u64));
     assert_eq!(MOUNTS.lock().len(), 1);
@@ -120,7 +114,7 @@ fn detach_succeeds_with_a_live_open_file_and_wakes_the_daemon() {
     assert!(mount.woken.load(Ordering::SeqCst));
     }
 }
-'''.replace("@ROOT@", str(ROOT)).replace("BODY", body).replace("REPLY", reply).replace("FLAGS_CHECK", flags_check)
+'''.replace("@ROOT@", str(ROOT)).replace("REPLY", reply)
 with tempfile.TemporaryDirectory(prefix="breenix-ufs-unmount-") as temporary:
     path = Path(temporary)
     test = path / "check.rs"

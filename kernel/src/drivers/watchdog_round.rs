@@ -21,6 +21,17 @@ pub fn feed<T: Transport>(transport: &mut T, health: impl FnOnce() -> Result<(),
     Ok(rearm)
 }
 
+/// If the probe starved at admission, another completed command on the
+/// same device proves progress for this round.
+#[cfg(any(test, target_arch = "x86_64"))]
+pub fn allow_progress_on_admission_timeout<E: PartialEq>(
+    result: Result<(), E>,
+    timeout: E,
+    progressed: impl FnOnce() -> bool,
+) -> Result<(), E> {
+    if result == Err(timeout) && progressed() { Ok(()) } else { result }
+}
+
 #[cfg(not(test))]
 pub fn wait(ms: u64) -> Result<(), &'static str> {
     use crate::task::{scheduler, thread::ThreadState};

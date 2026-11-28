@@ -672,29 +672,6 @@ pub(crate) fn pci_read_config_dword(bus: u8, device: u8, function: u8, offset: u
     }
 }
 
-/// Read a 32-bit value from PCI configuration space via ECAM.
-///
-/// ECAM maps each device's 4KB config space into contiguous physical memory:
-///   address = ECAM_BASE + (bus << 20) | (device << 15) | (function << 12) | offset
-///
-/// Returns 0xFFFFFFFF if no PCI ECAM is configured (no PCI bus available).
-#[cfg(target_arch = "aarch64")]
-pub(crate) fn pci_read_config_dword(bus: u8, device: u8, function: u8, offset: u8) -> u32 {
-    let ecam_base = crate::platform_config::pci_ecam_base();
-    if ecam_base == 0 {
-        return 0xFFFF_FFFF; // No PCI
-    }
-
-    let addr = crate::platform_config::pci_ecam_virt_base()
-        + (((bus as u64) << 20)
-            | ((device as u64) << 15)
-            | ((function as u64) << 12)
-            | ((offset & 0xFC) as u64));
-
-    let virt = addr as *const u32;
-    unsafe { core::ptr::read_volatile(virt) }
-}
-
 /// Write a 32-bit value to PCI configuration space
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn pci_write_config_dword(bus: u8, device: u8, function: u8, offset: u8, value: u32) {
@@ -713,23 +690,11 @@ pub(crate) fn pci_write_config_dword(bus: u8, device: u8, function: u8, offset: 
     }
 }
 
-/// Write a 32-bit value to PCI configuration space via ECAM (ARM64).
 #[cfg(target_arch = "aarch64")]
-pub(crate) fn pci_write_config_dword(bus: u8, device: u8, function: u8, offset: u8, value: u32) {
-    let ecam_base = crate::platform_config::pci_ecam_base();
-    if ecam_base == 0 {
-        return; // No PCI
-    }
-
-    let addr = crate::platform_config::pci_ecam_virt_base()
-        + (((bus as u64) << 20)
-            | ((device as u64) << 15)
-            | ((function as u64) << 12)
-            | ((offset & 0xFC) as u64));
-
-    let virt = addr as *mut u32;
-    unsafe { core::ptr::write_volatile(virt, value) }
-}
+#[path = "pci_ecam.rs"]
+mod ecam;
+#[cfg(target_arch = "aarch64")]
+pub(crate) use ecam::{address as ecam_address, pci_read_config_dword, pci_write_config_dword};
 
 /// Read a 16-bit value from PCI configuration space
 #[allow(dead_code)] // Used by Device methods, which are part of public API

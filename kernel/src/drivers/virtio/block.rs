@@ -18,7 +18,7 @@
 //! - geometry (at offset 16): Disk geometry
 
 
-use super::blk_config;
+use super::{blk_config, blk_wait};
 use super::blk_queue::{
     self, request_type, Admission, BlkQueue, ChainStorage, Desc, DmaMemory, Drain, RangeTable,
     RequestError, RingMemory, SubmitError, MAX_CHAINS, MAX_SEGMENTS,
@@ -690,23 +690,18 @@ impl VirtioBlockDevice {
     /// abandoned past the bootstrap limit rather than spinning the boot CPU
     /// forever.
     fn wait_for_completion(&self, slot: usize, token: u32, request: u32, io: IoContext) -> Result<(), &'static str> {
-        let started_ns = monotonic_now_ns();
-        let sleeps = io == IoContext::Sleepable;
-        loop {
-            match self.completions[slot].completion.wait_timeout_uninterruptible(token, BLOCK_WAIT_SLICE_NS) {
-                Ok(true) => return Ok(()),
-                Ok(false) => {}
-                Err(_) => return Err(NOT_SLEEPABLE_ERROR),
-            }
-            if self.device.has_failed() {
-                return Err("Block device failed with a request outstanding");
-            }
-            let waited_ns = monotonic_now_ns().saturating_sub(started_ns);
-            if !sleeps && waited_ns >= BLOCK_BOOTSTRAP_WAIT_LIMIT_NS {
-                return Err("Block request not completed during early boot");
-            }
-            report_slow_request(self, request, waited_ns);
-        }
+        blk_wait::wait_for_request(
+            io == IoContext::Sleepable,
+            BLOCK_BOOTSTRAP_WAIT_LIMIT_NS,
+            monotonic_now_ns,
+            || self.completions[slot].completion.wait_timeout_uninterruptible(token, BLOCK_WAIT_SLICE_NS),
+            || self.device.has_failed(),
+            |waited_ns| report_slow_request(self, request, waited_ns),
+        ).map_err(|error| match error {
+            blk_wait::WaitError::Refused => NOT_SLEEPABLE_ERROR,
+            blk_wait::WaitError::DeviceFailed => "Block device failed with a request outstanding",
+            blk_wait::WaitError::BootstrapDeadline => "Block request not completed during early boot",
+        })
     }
 
     /// Whether something will complete the admitted caller's commands
