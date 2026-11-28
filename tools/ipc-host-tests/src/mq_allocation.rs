@@ -7,7 +7,7 @@ use crate::ipc::object::IpcFile;
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::mq_store::{self as store, Channel, MqAttr, NameTable, Usage};
 use crate::process::{self, Dirs, Ids, Manager, Process};
-use crate::syscall::errno::{EACCES, EEXIST, EINVAL, EMFILE, ENOENT, ENOMEM, EPERM, ESRCH};
+use crate::syscall::errno::{EACCES, EEXIST, EINVAL, ENOENT, ENOMEM, EPERM, ESRCH};
 use crate::task::waitqueue::WaitQueueHead;
 use std::sync::{
     atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering},
@@ -28,10 +28,16 @@ mod admission {
     include!(concat!(env!("OUT_DIR"), "/mq_admission.rs"));
 
     impl IpcFile for MqFile {
-        fn as_any(&self) -> &dyn core::any::Any { self }
+        fn as_any(&self) -> &dyn core::any::Any {
+            self
+        }
         fn fill_stat(&self, _: &mut crate::syscall::fs::Stat) {}
-        fn read(&self, _: u64, _: usize) -> Result<u64, u64> { unreachable!() }
-        fn write(&self, _: &[u8], _: bool) -> Result<u64, u64> { unreachable!() }
+        fn read(&self, _: u64, _: usize) -> Result<u64, u64> {
+            unreachable!()
+        }
+        fn write(&self, _: &[u8], _: bool) -> Result<u64, u64> {
+            unreachable!()
+        }
     }
 
     #[test]
@@ -43,13 +49,21 @@ mod admission {
             *MQ_NAMES.lock() = NameTable::new();
             *MQ_USAGE.lock() = Usage::new();
             let p = Process {
-                cred: Ids { uid: 42, gid: 42, euid: 0, egid: 0, groups: Arc::new(Vec::new()) },
+                cred: Ids {
+                    uid: 42,
+                    gid: 42,
+                    euid: 0,
+                    egid: 0,
+                    groups: Arc::new(Vec::new()),
+                },
                 cwd: Dirs { umask: 0 },
                 limits: process::limits::Limits,
                 fd_table: crate::fd::FdTable::empty(),
             };
             process::MANAGER.set(Some(Manager(p)));
-            let opened = with_budget(n, || calls::open_descriptor(name, O_CREAT | O_EXCL | O_RDWR, 0o600, None, O_RDWR));
+            let opened = with_budget(n, || {
+                calls::open_descriptor(name, O_CREAT | O_EXCL | O_RDWR, 0o600, None, O_RDWR)
+            });
             match opened {
                 Err(error) => {
                     if MQ_NAMES.lock().get(name).is_some() {
@@ -63,7 +77,8 @@ mod admission {
                         let fd = m.0.fd_table.try_reserve_slot().unwrap();
                         assert_eq!(fd, 0);
                         m.0.fd_table.release_reserved(fd);
-                    }).unwrap();
+                    })
+                    .unwrap();
                     if error != ENOMEM as u64 {
                         violations.push((n, "wrong errno", error));
                     }
@@ -80,6 +95,9 @@ mod admission {
             }
         }
         assert!(violations.is_empty(), "{violations:?}");
-        assert!((5..16).contains(&failures), "failed allocations before success: {failures}");
+        assert!(
+            (5..16).contains(&failures),
+            "failed allocations before success: {failures}"
+        );
     }
 }

@@ -90,17 +90,12 @@ impl PipeBuffer {
         self.inode
     }
 
-    /// Create a new pipe buffer
-    pub fn new() -> Self {
-        let mut pipe = Self::new_zero_refs();
+    /// Allocate an anonymous pipe with both endpoints.
+    pub fn try_new() -> Result<Self, i32> {
+        let mut pipe = Self::try_new_zero_refs()?;
         pipe.readers = 1;
         pipe.writers = 1;
-        pipe
-    }
-
-    /// FIFO buffers acquire their first references through open, not creation.
-    pub fn new_zero_refs() -> Self {
-        Self::try_new_zero_refs().expect("pipe buffer allocation")
+        Ok(pipe)
     }
 
     /// Allocate a FIFO buffer and its writer queue with ENOMEM on exhaustion.
@@ -282,13 +277,7 @@ impl PipeBuffer {
         (self.rx_changes, self.tx_changes)
     }
 
-    /// Register a thread as waiting to read from this pipe
-    pub fn add_read_waiter(&mut self, tid: u64) {
-        if !self.read_waiters.contains(&tid) {
-            self.read_waiters.push(tid);
-        }
-    }
-
+    /// Register a thread as waiting to read from this pipe.
     pub fn try_add_read_waiter(&mut self, tid: u64) -> Result<(), i32> {
         if !self.read_waiters.contains(&tid) {
             self.read_waiters.try_reserve(1).map_err(|_| 12)?;
@@ -333,12 +322,6 @@ impl PipeBuffer {
     }
 }
 
-impl Default for PipeBuffer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Create a new pipe
 ///
 /// Returns (read_buffer, write_buffer) where both point to the same underlying buffer
@@ -347,9 +330,7 @@ pub fn create_pipe() -> Result<(
     alloc::sync::Arc<spin::Mutex<PipeBuffer>>,
     alloc::sync::Arc<spin::Mutex<PipeBuffer>>,
 ), i32> {
-    let mut pipe = PipeBuffer::try_new_zero_refs()?;
-    pipe.readers = 1;
-    pipe.writers = 1;
+    let pipe = PipeBuffer::try_new()?;
     let buffer = alloc::sync::Arc::try_new(spin::Mutex::new(pipe)).map_err(|_| 12)?;
     Ok((buffer.clone(), buffer))
 }

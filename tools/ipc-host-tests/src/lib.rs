@@ -728,7 +728,7 @@ fn inode_aliases_share_runtime_and_recreated_names_do_not() {
 
 #[test]
 fn pipe_atomic_writes_partial_reads_eof_and_broken_pipe() {
-    let mut pipe = pipe::PipeBuffer::new();
+    let mut pipe = pipe::PipeBuffer::try_new().expect("fixture pipe buffer");
     assert_eq!(
         pipe.write(&vec![7; pipe::PIPE_BUF_SIZE - 1]),
         Ok(pipe::PIPE_BUF_SIZE - 1)
@@ -867,14 +867,14 @@ mod fifo_times;
 
 #[test]
 fn anonymous_pipe_inode_is_stable_for_all_references_and_distinct_per_pipe() {
-    let pipe = std::sync::Arc::new(spin::Mutex::new(pipe::PipeBuffer::new()));
+    let pipe = std::sync::Arc::new(spin::Mutex::new(pipe::PipeBuffer::try_new().expect("fixture pipe buffer")));
     let sent = pipe.clone();
     let received = sent.clone();
     let inode = pipe.lock().inode();
     assert_ne!(inode, 0);
     assert_eq!(pipe.lock().inode(), inode);
     assert_eq!(received.lock().inode(), inode);
-    assert_ne!(pipe::PipeBuffer::new().inode(), inode);
+    assert_ne!(pipe::PipeBuffer::try_new().expect("fixture pipe buffer").inode(), inode);
 }
 
 // Use production descriptor and slab code. The host has no named kernel

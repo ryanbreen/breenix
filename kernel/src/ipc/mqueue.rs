@@ -39,7 +39,7 @@ pub use self::calls::{
 };
 
 use self::store::{Channel, MqAttr, NameTable, Sent, Usage, WaitList};
-use super::fd::{status_flags, FileDescriptor};
+use super::fd::{status_flags, FdKind, FileDescriptor};
 use super::object::IpcFile;
 use super::wait::{wait_on, IpcDeadline, WaitEnd};
 use crate::fs::permissions::Credentials;
@@ -115,7 +115,7 @@ impl Delivery {
         let mut msg = Vec::new();
         msg.try_reserve_exact(NOTIFY_COOKIE_LEN).map_err(|_| ENOMEM as u64)?;
         msg.extend_from_slice(cookie);
-        channel.inner.lock().chan.msgs.reserve()?;
+        channel.inner.lock().chan.msgs.try_reserve_notification()?;
         Ok(Self { channel, cookie: Some(msg) })
     }
 
@@ -525,18 +525,23 @@ pub(crate) struct Creator {
     pub limit: u64,
 }
 
-/// mq_open of `name` (checked, without its slash) with `oflag`, as `cred`:
-/// the queue, created with `mode` and `attr` and charged to `creator` when
-/// O_CREAT finds no queue of that name.
-pub(crate) fn open(
+/// Prepare the descriptor for `name` (checked, without its slash). A new
+/// queue is linked only after the descriptor and the queue are ready.
+fn open(
     name: &[u8],
     oflag: u32,
     mode: u32,
     attr: Option<MqAttr>,
     cred: &Credentials,
     creator: Creator,
-) -> Result<Arc<MessageQueue>, u64> {
+    fd_oflag: u32,
+) -> Result<FileDescriptor, u64> {
     let wanted = wanted_access(oflag)?;
+    let descriptor = |queue| {
+        let file: Arc<dyn IpcFile> =
+            Arc::try_new(MqFile::new(queue)).map_err(|_| ENOMEM as u64)?;
+        FileDescriptor::try_opened(FdKind::Ipc(file), fd_oflag)
+    };
     let mut names = MQ_NAMES.lock();
     if let Some(queue) = names.get(name) {
         if oflag & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL {
@@ -549,7 +554,7 @@ pub(crate) fn open(
         if !cred.may(crate::fs::attrs::InodeAttrs::new(mode, uid, gid), wanted) {
             return Err(EACCES as u64);
         }
-        return Ok(queue.clone());
+        return descriptor(queue.clone());
     }
     if oflag & O_CREAT == 0 {
         return Err(ENOENT as u64);
@@ -561,8 +566,9 @@ pub(crate) fn open(
     // From here a failure drops the queue, whose Drop releases the charge.
     let queue = MessageQueue::new(maxmsg, msgsize, mode & 0o777 & !cred.umask, cred.euid, cred.egid, charge);
     let queue = Arc::try_new(queue).map_err(|_| ENOMEM as u64)?;
-    names.insert(name, queue.clone()).map_err(|(errno, _)| errno)?;
-    Ok(queue)
+    let entry = descriptor(queue.clone())?;
+    names.insert(name, queue).map_err(|(errno, _)| errno)?;
+    Ok(entry)
 }
 
 /// mq_unlink of `name` as `cred`: only the queue's owner or root may remove

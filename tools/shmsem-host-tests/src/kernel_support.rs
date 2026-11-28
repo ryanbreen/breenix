@@ -212,17 +212,16 @@ pub mod fd {
         entries: Vec<Option<FileDescriptor>>,
     }
     impl FdTable {
-        pub fn reserve_slot(&mut self) -> Option<i32> {
-            self.try_reserve_slot().ok()
-        }
         pub fn try_reserve_slot(&mut self) -> Result<i32, i32> {
             self.entries.try_reserve(1).map_err(|_| 12)?;
             let fd = self.entries.len() as i32 + 1;
             self.entries.push(None);
             Ok(fd)
         }
-        pub fn install_reserved(&mut self, fd: i32, desc: FileDescriptor) -> Result<i32, i32> {
-            let entry = self.entries.get_mut(fd as usize - 1).ok_or(9)?;
+        pub fn install_held(&mut self, fd: i32, desc: FileDescriptor) -> Result<i32, FileDescriptor> {
+            let Some(entry @ None) = self.entries.get_mut(fd as usize - 1) else {
+                return Err(desc);
+            };
             *entry = Some(desc);
             Ok(fd)
         }

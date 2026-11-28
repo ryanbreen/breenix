@@ -42,7 +42,7 @@ pub(crate) fn resolve_page(
             return if table.resolve_cow_write(address, 0) {
                 FaultOutcome::Resolved
             } else {
-                FaultOutcome::Signal(crate::signal::constants::SIGKILL)
+                out_of_memory()
             };
         }
         return FaultOutcome::Resolved;
@@ -59,17 +59,22 @@ pub(crate) fn resolve_page(
     let mapped = table.map_page(page, frame, flags).is_ok();
     crate::ipc::shmem::release_frame(frame);
     if !mapped {
-        return FaultOutcome::Signal(crate::signal::constants::SIGKILL);
+        return out_of_memory();
     }
     if vma.flags.contains(MmapFlags::PRIVATE)
         && matches!(access, Access::Write)
         && !table.resolve_cow_write(address, 0)
     {
-        return FaultOutcome::Signal(crate::signal::constants::SIGKILL);
+        return out_of_memory();
     }
 
     crate::syscall::memory_common::flush_new_mapping(page.start_address());
     FaultOutcome::Resolved
+}
+
+fn out_of_memory() -> FaultOutcome {
+    crate::memory::kmem::note_fault_out_of_memory();
+    FaultOutcome::OutOfMemory
 }
 
 fn permitted(prot: Protection, access: Access) -> bool {

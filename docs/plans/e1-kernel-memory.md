@@ -2462,6 +2462,28 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   covers the socket-visible errno and receive FIN behavior because that harness already runs the
   production TCP connection and both send and receive entry points.
 
+#### E1-17 decisions (DEV-39(2), DEV-68)
+
+- The remaining scalar pipe read caller uses the existing fallible waiter API before blocking because
+  an allocation failure must reach the reader before it can sleep without a waiter.
+- POSIX queue creation prepares the descriptor before linking the name because descriptor allocation can
+  fail after the queue itself has been built, and queue drop returns its charge in that case.
+- POSIX queues and shared memory use typed descriptor reservation and held-slot installation because
+  a descriptor limit is EMFILE and an allocation refusal is ENOMEM, and installation needs no allocation.
+- Shared-memory creation allocates the name and object only after finding the name absent, and truncates
+  only existing objects because a newly linked object already starts empty.
+- Shared-memory writes prepare and commit a page at a time because allocation failure must preserve EOF
+  on the first failed chunk and report only the committed prefix after partial progress.
+- SysV undo sharing reserves room for both task entries because failure inserting the child's row should
+  leave the parent's prior undo state intact.
+- Shared-memory mapping and CoW allocation failures use the existing counted OutOfMemory result and
+  its SIGKILL delivery because these faults have no syscall errno to return.
+- IPC retains ENOSPC for queue and identifier limits and uses ENOMEM for allocator failures. See
+  [mq_open(3)](https://man7.org/linux/man-pages/man3/mq_open.3.html),
+  [msgget(2)](https://man7.org/linux/man-pages/man2/msgget.2.html),
+  [semget(2)](https://man7.org/linux/man-pages/man2/semget.2.html) and
+  [shmget(2)](https://man7.org/linux/man-pages/man2/shmget.2.html).
+
 ### E1-21: the compile-time end state
 
 - Change:

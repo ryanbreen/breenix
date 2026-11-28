@@ -10,7 +10,7 @@ use crate::fs::devfs::entries::MQUEUE_DIRECTORY_INO;
 use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{FdKind, FileDescriptor};
 use crate::ipc::object::IpcFile;
-use crate::syscall::errno::{EACCES, EFAULT, EINVAL, EISDIR, EMFILE, ENOENT, ENOMEM, ENOTDIR, ESRCH};
+use crate::syscall::errno::{EACCES, EFAULT, EINVAL, EISDIR, ENOENT, ENOMEM, ENOTDIR, ESRCH};
 use crate::syscall::fs::{Stat, O_DIRECTORY, O_TRUNC};
 use crate::syscall::SyscallResult;
 use alloc::sync::Arc;
@@ -94,8 +94,8 @@ fn open_directory(flags: u32) -> Result<u64, u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH as u64)?;
     crate::process::with_process_manager(|manager| {
         let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH as u64)?;
-        let slot = process.fd_table.reserve_slot().ok_or(EMFILE as u64)?;
-        process.fd_table.install_reserved(slot, descriptor).map(|fd| fd as u64).map_err(|_| EMFILE as u64)
+        let slot = process.fd_table.try_reserve_slot().map_err(|e| e as u64)?;
+        process.fd_table.install_held(slot, descriptor).map(|fd| fd as u64).map_err(|_| ESRCH as u64)
     })
     .ok_or(ESRCH as u64)?
 }

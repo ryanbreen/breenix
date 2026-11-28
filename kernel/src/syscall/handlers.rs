@@ -880,7 +880,9 @@ fn read_pipe(
                 // Register as waiter BEFORE setting blocked state (race condition fix)
                 {
                     let mut pipe = pipe_buffer_clone.lock();
-                    pipe.add_read_waiter(thread_id);
+                    if let Err(e) = pipe.try_add_read_waiter(thread_id) {
+                        return SyscallResult::Err(e as u64);
+                    }
                 }
 
                 // Block the thread

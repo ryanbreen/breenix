@@ -340,6 +340,9 @@ pub mod host_fork_copy;
 pub mod host_vma;
 pub use memory::file_map;
 pub mod memory {
+    pub mod kmem {
+        pub fn note_fault_out_of_memory() {}
+    }
     pub use crate::host_fork_copy as fork_copy;
     #[cfg(target_arch = "aarch64")]
     pub use arch_stub::{Page, PageTableFlags as Flags, Size4KiB, VirtAddr as Addr};
@@ -446,6 +449,15 @@ pub mod memory {
             NotFile,
             Resolved,
             Signal(u32),
+            OutOfMemory,
+        }
+        impl FaultOutcome {
+            pub fn delivered(self) -> Self {
+                match self {
+                    Self::OutOfMemory => Self::Signal(crate::signal::constants::SIGKILL),
+                    other => other,
+                }
+            }
         }
         #[derive(Debug)]
         pub struct Binding;
@@ -1733,7 +1745,11 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
     p.vmas[0].prot = Protection::from_bits(3).unwrap();
     FAIL_COW_ALLOC.with(|f| f.set(true));
     assert_eq!(
-        object::resolve_page(table, &p.vmas, base, Access::Write),
+        {
+            let outcome = object::resolve_page(table, &p.vmas, base, Access::Write);
+            assert!(matches!(outcome, FaultOutcome::OutOfMemory));
+            outcome.delivered()
+        },
         FaultOutcome::Signal(9)
     );
     assert_eq!(

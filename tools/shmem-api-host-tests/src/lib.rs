@@ -307,6 +307,10 @@ pub mod syscall {
             if crate::FAIL_PAGE.with(|f| f.replace(false)) {
                 return None;
             }
+            if let Some(frames) = crate::PREPARED_FRAMES.take() {
+                assert_eq!(frames.len(), count);
+                return Some(frames);
+            }
             Some(
                 (0..count)
                     .map(|_| crate::memory::frame_allocator::allocate_frame())
@@ -336,6 +340,9 @@ pub mod host_fork_copy;
 pub mod host_vma;
 pub use memory::file_map;
 pub mod memory {
+    pub mod kmem {
+        pub fn note_fault_out_of_memory() {}
+    }
     pub use crate::host_fork_copy as fork_copy;
     #[cfg(target_arch = "aarch64")]
     pub use arch_stub::{Page, PageTableFlags as Flags, Size4KiB, VirtAddr as Addr};
@@ -445,6 +452,15 @@ pub mod memory {
             NotFile,
             Resolved,
             Signal(u32),
+            OutOfMemory,
+        }
+        impl FaultOutcome {
+            pub fn delivered(self) -> Self {
+                match self {
+                    Self::OutOfMemory => Self::Signal(crate::signal::constants::SIGKILL),
+                    other => other,
+                }
+            }
         }
         #[derive(Debug)]
         pub struct Binding;
@@ -488,6 +504,9 @@ pub mod memory {
             assert!(*refs > 0);
             *refs -= 1;
             *refs == 0
+        }
+        pub fn is_allocated(frame: Frame) -> bool {
+            FRAMES.lock().unwrap().contains_key(&frame.start_address().as_u64())
         }
         pub fn refs(frame: Frame) -> u32 {
             FRAMES
@@ -617,7 +636,10 @@ fn eof_rounds_to_pages_and_invalid_resize_leaves_size_unchanged() {
     assert_eq!(obj.size(), 1);
 }
 
-thread_local! { static FAIL_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    static FAIL_PAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PREPARED_FRAMES: std::cell::Cell<Option<Vec<memory::Frame>>> = const { std::cell::Cell::new(None) };
+}
 #[test]
 fn large_sparse_resize_and_failed_first_touch_are_fallible() {
     let object = object::ShmObject::new(0, 0o600, 1, 2).unwrap();
@@ -1116,7 +1138,11 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
     p.vmas[0].prot = Protection::from_bits(3).unwrap();
     FAIL_COW_ALLOC.with(|f| f.set(true));
     assert_eq!(
-        object::resolve_page(table, &p.vmas, base, Access::Write),
+        {
+            let outcome = object::resolve_page(table, &p.vmas, base, Access::Write);
+            assert!(matches!(outcome, FaultOutcome::OutOfMemory));
+            outcome.delivered()
+        },
         FaultOutcome::Signal(9)
     );
     assert_eq!(
@@ -1507,6 +1533,18 @@ fn shared_memory_write_oom_preserves_eof_and_reports_only_committed_bytes() {
     file.fill_stat(&mut stat);
     assert_eq!(stat.st_size, 0);
     assert_eq!(file.seek(0, 1), Ok(0));
+
+    for n in 0..2 {
+        let frame = memory::frame_allocator::allocate_frame();
+        PREPARED_FRAMES.set(Some(vec![frame]));
+        let (result, injected) = fail_alloc::fail_nth(n, || file.write(b"x", false));
+        assert!(injected);
+        assert_eq!(result, Err(12));
+        assert!(!memory::frame_allocator::is_allocated(frame));
+        file.fill_stat(&mut stat);
+        assert_eq!(stat.st_size, 0);
+        assert_eq!(file.seek(0, 1), Ok(0));
+    }
 
     file.truncate(4096).unwrap();
     assert_eq!(file.write(b"x", false), Ok(1));

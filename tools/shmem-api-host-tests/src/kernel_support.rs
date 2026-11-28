@@ -213,11 +213,11 @@ pub mod fd {
         next: i32,
     }
     impl FdTable {
-        pub fn reserve_slot(&mut self) -> Option<i32> {
+        pub fn try_reserve_slot(&mut self) -> Result<i32, i32> {
             self.next += 1;
-            Some(self.next)
+            Ok(self.next)
         }
-        pub fn install_reserved(&mut self, fd: i32, desc: FileDescriptor) -> Result<i32, i32> {
+        pub fn install_held(&mut self, fd: i32, desc: FileDescriptor) -> Result<i32, FileDescriptor> {
             self.entries.insert(fd, desc);
             Ok(fd)
         }
