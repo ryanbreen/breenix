@@ -442,8 +442,21 @@ impl<T> PageVec<T> {
     fn merge_reserved(&mut self, mut new: Vec<(u64, T)>) {
         new.retain(|(index, _)| !self.contains(*index));
         debug_assert!(self.spare() >= new.len());
+        let (Some(&(low, _)), Some(&(high, _))) = (new.first(), new.last()) else {
+            return;
+        };
+        // A fill batch is one run of absent pages, so no entry lies between
+        // its ends: it rotates into place in the time of the entries after it,
+        // and population merges each batch (8.1) without sorting the vector.
+        let slot = self.lower_bound(low);
+        let between = self.entries.get(slot).is_some_and(|(index, _)| *index <= high);
+        let count = new.len();
         self.entries.append(&mut new);
-        self.entries.sort_unstable_by_key(|(index, _)| *index);
+        if between {
+            self.entries.sort_unstable_by_key(|(index, _)| *index);
+        } else {
+            self.entries[slot..].rotate_right(count);
+        }
     }
 }
 
@@ -2438,23 +2451,20 @@ fn fill_claimed(
     };
     let mut range = (first, end);
     loop {
-        let (size, last, wanted) = {
+        let (size, last) = {
             let inner = map.state.inner.lock();
             let size = inner.mapped_size;
-            let last = range.1.min(pages(size));
-            let wanted = (range.0..last)
-                .filter(|index| !known(&inner, *index) && !windowed(&inner, *index, others))
-                .count();
-            (size, last, wanted)
+            (size, range.1.min(pages(size)))
         };
-        let mut read = Vec::new();
-        read.try_reserve(wanted).map_err(|_| MapError::NoMemory)?;
-        let mut holes: Vec<(u64, ())> = Vec::new();
-        // Each run of consecutive pages the fills failed with one errno, as
-        // `[low, high)`, in increasing order.
-        let mut failed: Vec<(u64, u64, Errno)> = Vec::new();
         // The span of the pages left to other windows, for a demand to wait on.
         let mut deferred: Option<(u64, u64)> = None;
+        // The union of the marks this round's merges took.
+        let mut stale: Option<(u64, u64)> = None;
+        let join = |stale: &mut Option<(u64, u64)>, mark: Option<(u64, u64)>| {
+            if let Some((a, b)) = mark {
+                *stale = Some(stale.map_or((a, b), |(c, d)| (a.min(c), b.max(d))));
+            }
+        };
         let mut index = range.0;
         while index < last {
             // A run of absent pages, at most `max` of them: one fill batch.
@@ -2484,9 +2494,14 @@ fn fill_claimed(
             FILLS.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
             fill_window::filled(low);
-            if read.capacity() - read.len() < batch.len() {
-                read.try_reserve(batch.len()).map_err(|_| MapError::NoMemory)?;
-            }
+            // This batch's pages, published by its own merge before the next
+            // batch is claimed (8.1, "one cap").
+            let mut read = Vec::new();
+            read.try_reserve(batch.len()).map_err(|_| MapError::NoMemory)?;
+            let mut holes: Vec<(u64, ())> = Vec::new();
+            // Each run of consecutive pages the fill failed with one errno,
+            // as `[low, high)`, in increasing order.
+            let mut failed: Vec<(u64, u64, Errno)> = Vec::new();
             for (page, frame, outcome) in batch.into_pages() {
                 match outcome {
                     FillPage::Data => {
@@ -2513,61 +2528,12 @@ fn fill_claimed(
                 }
                 FILL_PAGES.fetch_add(1, Ordering::Relaxed);
             }
+            join(&mut stale, merge_batch(map, id, read, holes, &failed)?);
             index = high;
         }
-        #[cfg(test)]
-        fill_window::held(read.len() as u64);
-        let mut inner = map.state.inner.lock();
-        let stale = inner
-            .populating
-            .iter_mut()
-            .find(|claim| claim.id == id)
-            .and_then(|claim| claim.stale.take());
-        let marked = |index: u64| stale.is_some_and(|(low, high)| low <= index && index < high);
-        // A failed run the mark does not cover fails the population with its
-        // own errno; the lowest such run's, when several are. The mark is one
-        // range, so it covers a run exactly when it covers both its ends.
-        if let Some(&(_, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
-            return Err(MapError::Io(errno));
-        }
-        let valid = pages(inner.mapped_size);
-        let discarded = read.iter().map(|(index, _)| *index).chain(holes.iter().map(|(index, _)| *index))
-            .filter(|index| marked(*index))
-            .count() as u64;
-        FILL_DISCARDED.fetch_add(discarded, Ordering::Relaxed);
-        #[cfg(test)]
-        fill_window::discard(discarded);
-        // A page that became resident while this round filled (a fault on a
-        // Hole, or `prepare_write`'s frame for a claimed page) is the cache's
-        // own: the mutation hooks keep it, so this round's copy is dropped.
-        read.retain(|(index, _)| {
-            !marked(*index) && *index < valid && !inner.pages.contains(*index)
-        });
-        holes.retain(|(index, _)| {
-            !marked(*index) && *index < valid && !inner.pages.contains(*index) && !inner.holes.contains(*index)
-        });
-        inner
-            .pages
-            .try_reserve(read.len())
-            .map_err(|_| MapError::NoMemory)?;
-        inner
-            .holes
-            .try_reserve(holes.len())
-            .map_err(|_| MapError::NoMemory)?;
-        for (index, _) in &read {
-            inner.poisoned.remove(*index);
-            inner.holes.remove(*index);
-        }
-        for (index, _) in &holes {
-            inner.poisoned.remove(*index);
-        }
-        inner.pages.merge_reserved(read);
-        inner.holes.merge_reserved(holes);
-        map.state.resident.store(
-            !inner.pages.is_empty() || !inner.poisoned.is_empty(),
-            Ordering::Release,
-        );
-        drop(inner);
+        // A mutation after the last merge (a Hole it dropped) marks the claim
+        // too; this round's last look takes that mark.
+        join(&mut stale, merge_batch(map, id, Vec::new(), Vec::new(), &[])?);
         range = match (stale, deferred) {
             (None, None) => return Ok(()),
             (Some(marked), None) => marked,
@@ -2583,6 +2549,74 @@ fn fill_claimed(
             }
         }
     }
+}
+
+/// Publish one fill batch of the claim `id` (`fill_claimed`): its Data pages
+/// `read` as cache pages, its `holes` as Holes, under the map lock. Takes and
+/// returns the claim's mark: a mutation changed the marked pages since the
+/// last merge, so this batch's copies of them are discarded and the caller
+/// fills them again. A `failed` run the mark does not cover fails the
+/// population with its errno.
+fn merge_batch(
+    map: &MapState,
+    id: u64,
+    mut read: Vec<(u64, CachePage)>,
+    mut holes: Vec<(u64, ())>,
+    failed: &[(u64, u64, Errno)],
+) -> Result<Option<(u64, u64)>, MapError> {
+    #[cfg(test)]
+    fill_window::held(read.len() as u64);
+    let mut inner = map.state.inner.lock();
+    let stale = inner
+        .populating
+        .iter_mut()
+        .find(|claim| claim.id == id)
+        .and_then(|claim| claim.stale.take());
+    let marked = |index: u64| stale.is_some_and(|(low, high)| low <= index && index < high);
+    // A failed run the mark does not cover fails the population with its
+    // own errno; the lowest such run's, when several are. The mark is one
+    // range, so it covers a run exactly when it covers both its ends.
+    if let Some(&(_, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
+        return Err(MapError::Io(errno));
+    }
+    let valid = pages(inner.mapped_size);
+    let discarded = read.iter().map(|(index, _)| *index).chain(holes.iter().map(|(index, _)| *index))
+        .filter(|index| marked(*index))
+        .count() as u64;
+    FILL_DISCARDED.fetch_add(discarded, Ordering::Relaxed);
+    #[cfg(test)]
+    fill_window::discard(discarded);
+    // A page that became resident while this batch filled (a fault on a
+    // Hole, or `prepare_write`'s frame for a claimed page) is the cache's
+    // own: the mutation hooks keep it, so this batch's copy is dropped.
+    read.retain(|(index, _)| {
+        !marked(*index) && *index < valid && !inner.pages.contains(*index)
+    });
+    holes.retain(|(index, _)| {
+        !marked(*index) && *index < valid && !inner.pages.contains(*index) && !inner.holes.contains(*index)
+    });
+    inner
+        .pages
+        .try_reserve(read.len())
+        .map_err(|_| MapError::NoMemory)?;
+    inner
+        .holes
+        .try_reserve(holes.len())
+        .map_err(|_| MapError::NoMemory)?;
+    for (index, _) in &read {
+        inner.poisoned.remove(*index);
+        inner.holes.remove(*index);
+    }
+    for (index, _) in &holes {
+        inner.poisoned.remove(*index);
+    }
+    inner.pages.merge_reserved(read);
+    inner.holes.merge_reserved(holes);
+    map.state.resident.store(
+        !inner.pages.is_empty() || !inner.poisoned.is_empty(),
+        Ordering::Release,
+    );
+    Ok(stale)
 }
 
 /// Wait until no other readahead window's claim holds a page of

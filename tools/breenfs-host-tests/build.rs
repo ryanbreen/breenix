@@ -51,6 +51,7 @@ fn main() {
         "fn claim_pages(",
         "#[derive(Clone, Copy, PartialEq, Eq)]\nenum Others",
         "fn fill_claimed(",
+        "fn merge_batch(",
         "fn await_windows(",
         // The readahead worker's queue, its budget and its passes (E3-5).
         "pub(crate) struct ReadaheadJob",
