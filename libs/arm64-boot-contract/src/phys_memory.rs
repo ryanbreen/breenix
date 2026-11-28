@@ -282,40 +282,6 @@ pub fn frame_pool_from_fdt(
 
 pub use fdt::FdtError;
 
-/// Alignment of the kernel-stack pool: one L2 block.
-pub const KERNEL_POOL_ALIGN: u64 = 2 << 20;
-
-/// Where the kernel-stack pool lives, in physical memory. The kernel heap
-/// has no reservation of its own: its layers take frames from the pool as
-/// they grow (E1-9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KernelPools {
-    pub stacks: PhysRange,
-}
-
-/// The lowest `KERNEL_POOL_ALIGN`-aligned run of `size` bytes inside one
-/// range of `pool`.
-#[cfg(test)]
-fn first_fit(pool: &RangeSet, size: u64) -> Option<PhysRange> {
-    pool.as_slice().iter().find_map(|range| {
-        let start = range.start.checked_add(KERNEL_POOL_ALIGN - 1)? & !(KERNEL_POOL_ALIGN - 1);
-        let end = start.checked_add(size)?;
-        (end <= range.end).then_some(PhysRange::new(start, end))
-    })
-}
-
-/// Carve a `stack_bytes` kernel-stack pool out of `pool`, the lowest aligned
-/// run that fits, and take it out of it. `pool` is what the frame allocator
-/// may hand out, so what this returns is RAM the firmware described that no
-/// other kernel range covers. When it does not fit it leaves `pool` as it
-/// was.
-#[cfg(test)]
-pub fn place_kernel_pools(pool: &mut RangeSet, stack_bytes: u64) -> Option<KernelPools> {
-    let stacks = first_fit(pool, stack_bytes)?;
-    pool.subtract(stacks);
-    Some(KernelPools { stacks })
-}
-
 /// A reader for the parts of a flattened device tree (Devicetree
 /// Specification v0.4, chapter 5) that describe physical memory and PCI hosts.
 pub mod fdt {
@@ -1061,62 +1027,5 @@ mod tests {
         let mut t = Fdt::new();
         t.begin("").end().token(7);
         assert_eq!(regions(&t.build()), Err(FdtError::BadToken));
-    }
-
-    const MIB: u64 = 1 << 20;
-    const STACKS: u64 = 32 * MIB;
-
-    fn set(ranges: &[PhysRange]) -> RangeSet {
-        let mut out = RangeSet::new();
-        for &range in ranges {
-            out.insert(range);
-        }
-        out
-    }
-
-    fn inside(pool: &RangeSet, range: PhysRange) -> bool {
-        pool.as_slice().iter().any(|r| r.start <= range.start && range.end <= r.end)
-    }
-
-    /// QEMU virt with 512 MiB: the pool the device tree leaves once the image,
-    /// boot stacks and DMA block are out. The kernel-stack pool comes from
-    /// it, 2 MiB aligned, and leaves the pool; no heap is carved (E1-9), so
-    /// the rest stays in the pool.
-    #[test]
-    fn kernel_pools_come_from_the_memory_map() {
-        let mut pool = set(&[r(0x4400_0000, 0x5000_0000), r(0x5020_0000, 0x6000_0000)]);
-        let before = pool;
-        let pools = place_kernel_pools(&mut pool, STACKS).expect("512 MiB holds the stack pool");
-        assert_eq!(pools.stacks.len(), STACKS);
-        assert_eq!(pools.stacks.start % KERNEL_POOL_ALIGN, 0);
-        assert!(inside(&before, pools.stacks), "{:x?} is not RAM the map describes", pools.stacks);
-        assert!(!inside(&pool, PhysRange::new(pools.stacks.start, pools.stacks.start + PAGE_SIZE)));
-        assert_eq!(pool.total_bytes(), before.total_bytes() - STACKS);
-        // Lowest fit first.
-        assert_eq!(pools.stacks, r(0x4400_0000, 0x4600_0000));
-    }
-
-    /// A map whose low ranges are too small, unaligned or split places the
-    /// pool in the first range that holds it whole.
-    #[test]
-    fn kernel_pools_skip_ranges_that_cannot_hold_them() {
-        let mut pool = set(&[
-            r(0x4400_0000, 0x4500_0000), // 16 MiB: too small
-            r(0x4560_1000, 0x4760_0000), // 32 MiB, unaligned start: 30 MiB from 0x4580_0000
-            r(0x8000_0000, 0x8c00_0000), // 192 MiB
-        ]);
-        let pools = place_kernel_pools(&mut pool, STACKS).expect("the map holds the pool");
-        assert_eq!(pools.stacks.start, 0x8000_0000, "16 MiB and an unaligned 32 MiB cannot hold 32 MiB");
-        assert_eq!(pools.stacks.start % KERNEL_POOL_ALIGN, 0);
-    }
-
-    /// A map with no room says so instead of placing a pool over memory it
-    /// does not describe.
-    #[test]
-    fn kernel_pools_refuse_a_map_without_room() {
-        let mut pool = set(&[r(0x4400_0000, 0x4500_0000), r(0x4a00_0000, 0x4b00_0000)]);
-        let before = pool;
-        assert_eq!(place_kernel_pools(&mut pool, STACKS), None);
-        assert_eq!(pool.as_slice(), before.as_slice(), "a refused placement takes nothing");
     }
 }

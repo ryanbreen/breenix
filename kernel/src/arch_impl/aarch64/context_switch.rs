@@ -225,7 +225,7 @@ fn resume_pc_source_name(id: u64) -> &'static str {
 fn resume_pc_class(addr: u64) -> usize {
     if resume_pc_is_dispatchable(addr) {
         0
-    } else if crate::memory::kernel_stack::addr_in_kernel_stack_pool(addr) {
+    } else if crate::memory::kernel_stack::addr_in_kernel_stack_window(addr) {
         1
     } else if (0x1000..0xFFFF_0000_0000_0000).contains(&addr) {
         2
@@ -810,7 +810,7 @@ pub fn drain_asm_resume_pc_refusals() {
                     drain_slot.map(|slot| slot as i64).unwrap_or(-1),
                     u64::from(on_refused_stack),
                     victim_stack_top,
-                    u64::from(crate::memory::kernel_stack::addr_in_kernel_stack_pool(drain_sp)),
+                    u64::from(crate::memory::kernel_stack::addr_in_kernel_stack_window(drain_sp)),
                     u64::from(on_victim_stack),
                     u64::from(record_sp_on_victim_stack),
                     u64::from(named_live),
@@ -1255,10 +1255,14 @@ fn trace_eret_resume(thread: &Thread) {
         return;
     }
 
-    let slot20 = if thread.context.sp >= 0x20 {
-        unsafe { core::ptr::read_volatile((thread.context.sp + 0x20) as *const u64) }
-    } else {
-        0
+    // A user thread that has not run yet saves its stack's top as its SP, and
+    // the word 0x20 above a top is the next slot's guard page (E1-10).
+    let slot_addr = thread.context.sp.wrapping_add(0x20);
+    let slot20 = match thread.kernel_stack_top {
+        Some(top) if crate::memory::kernel_stack::stack_holds_word(top.as_u64(), slot_addr) => {
+            unsafe { core::ptr::read_volatile(slot_addr as *const u64) }
+        }
+        _ => 0,
     };
 
     crate::tracing::record_event(
@@ -2030,7 +2034,7 @@ fn record_save_skew(
     if cpu_id >= crate::arch_impl::aarch64::constants::MAX_CPUS {
         return;
     }
-    let sp_reused = crate::memory::kernel_stack::is_in_reused_kstack_region_aarch64(frame_sp);
+    let sp_reused = crate::memory::kernel_stack::is_kernel_stack_va(frame_sp);
     SAVE_SKEW_OLD_ID[cpu_id].store(old_id, Ordering::Relaxed);
     SAVE_SKEW_IS_OLD_IDLE[cpu_id].store(is_old_idle as u64, Ordering::Relaxed);
     SAVE_SKEW_CPU_STATE_TID[cpu_id].store(cpu_state_tid, Ordering::Relaxed);
@@ -2612,23 +2616,15 @@ static ERET_ANOMALY_SPSR: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_
 static LAST_DISPATCHED_TID: [AtomicU64; crate::arch_impl::aarch64::constants::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::arch_impl::aarch64::constants::MAX_CPUS];
 
-const LAST_DISPATCHED_SLOT_BITS: u32 = 9;
+// Kernel-stack slots have no fixed limit (E1-10: the stack window is sized
+// from RAM), so the canary records slots below 2^24 - 1, 16 Mi stacks, and
+// code 0 (no slot) for a higher one; the tid keeps the other 40 bits.
+const LAST_DISPATCHED_SLOT_BITS: u32 = 24;
 const LAST_DISPATCHED_SLOT_MASK: u64 = (1 << LAST_DISPATCHED_SLOT_BITS) - 1;
-const _: () = assert!(
-    crate::memory::kernel_stack::ARM64_MAX_KERNEL_STACKS
-        <= LAST_DISPATCHED_SLOT_MASK as usize
-);
 
 #[inline(always)]
 fn reusable_kstack_slot_for_address(address: u64) -> Option<usize> {
-    use crate::memory::kernel_stack::{
-        arm64_kernel_stack_base, arm64_kernel_stack_end, ARM64_STACK_SLOT_SIZE,
-    };
-
-    if address < arm64_kernel_stack_base() || address >= arm64_kernel_stack_end() {
-        return None;
-    }
-    Some(((address - arm64_kernel_stack_base()) / ARM64_STACK_SLOT_SIZE) as usize)
+    crate::memory::kernel_stack::kernel_stack_slot_of(address)
 }
 
 #[inline(always)]
@@ -2650,6 +2646,7 @@ fn stamp_last_dispatched_tid_for_stack(cpu_id: usize, tid: u64, stack_address: u
     debug_assert!(tid <= (u64::MAX >> LAST_DISPATCHED_SLOT_BITS));
     let slot_code = reusable_kstack_slot_for_address(stack_address)
         .map(|slot| slot as u64 + 1)
+        .filter(|code| *code <= LAST_DISPATCHED_SLOT_MASK)
         .unwrap_or(0);
     let encoded = (tid << LAST_DISPATCHED_SLOT_BITS) | slot_code;
     LAST_DISPATCHED_TID[cpu_id].store(encoded, Ordering::Release);

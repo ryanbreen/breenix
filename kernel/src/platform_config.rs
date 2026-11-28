@@ -8,7 +8,7 @@
 /// to override these with ACPI-discovered addresses.
 
 #[cfg(target_arch = "aarch64")]
-use arm64_boot_contract::phys_memory::{boot_pa_limit, fdt, FdtError, KernelPools, PhysRange, DIRECT_MAP_RAM_END};
+use arm64_boot_contract::phys_memory::{boot_pa_limit, fdt, FdtError, PhysRange};
 #[cfg(target_arch = "aarch64")]
 use crate::memory::boot_ranges::{self, BootMemory, MapError, MapStats, ProbeError, RamWindow, RangeSet, RangeStorage};
 #[cfg(target_arch = "aarch64")]
@@ -109,9 +109,9 @@ static FIRMWARE_CPU_COUNT: AtomicU64 = AtomicU64::new(0);
 // SMP stacks:     0x4300_0000 - 0x4400_0000 (16 MB, 8 CPUs × 2 MB each)
 // DMA (NC):       0x5000_0000 - 0x501F_FFFF (2 MB, Non-Cacheable for xHCI;
 //                 both boot paths map this one L2 block non-cacheable)
-// The kernel-stack pool is not fixed: `with_kernel_pools` carves it out of
-// the RAM the firmware describes. The rest is the frame pool, which the
-// kernel heap's layers also take their frames from (E1-9).
+// The rest of the RAM the firmware describes is the frame pool, which the
+// kernel heap's layers (E1-9) and the kernel stacks (E1-10) take their
+// frames from.
 
 /// The kernel's fixed physical ranges at a RAM base of 0x4000_0000: the DTB,
 /// image, boot stacks and per-CPU stacks below, and the DMA block above.
@@ -121,38 +121,19 @@ const KERNEL_FIXED_RANGES: [PhysRange; 2] = [
     PhysRange::new(0x5000_0000, 0x5020_0000),
 ];
 
-/// Where the kernel-stack pool was placed, in physical memory.
+/// The frame pool over `ranges` (free RAM the firmware describes): the
+/// direct map extended over it, then its frame metadata. No range is carved
+/// for the kernel heap (E1-9) or the kernel stacks (E1-10): both take their
+/// frames from this pool as they grow.
 #[cfg(target_arch = "aarch64")]
-static KERNEL_POOLS: spin::Once<KernelPools> = spin::Once::new();
-
-/// The kernel-stack pool placement, once a frame pool exists.
-#[cfg(target_arch = "aarch64")]
-pub fn kernel_pools() -> Option<&'static KernelPools> {
-    KERNEL_POOLS.get()
-}
-
-/// Take the kernel-stack pool out of `ranges` (free RAM inside the direct
-/// map) and record where it went. Without room for it, no frame pool is
-/// safe to hand out either.
-#[cfg(target_arch = "aarch64")]
-fn with_kernel_pools(mut ranges: RangeSet, source: FramePoolSource, stats: MapStats) -> FramePool {
-    match boot_ranges::place_kernel_pools(
-        &mut ranges, crate::memory::kernel_stack::ARM64_KERNEL_STACK_POOL_SIZE, DIRECT_MAP_RAM_END,
-    ) {
-        Ok(pools) => {
-            // Keep the existing low pools out of the table carve so a
-            // direct-map shortfall still leaves a bootable low-memory pool.
-            let direct_map = arm64_direct_map::extend(
-                &mut ranges, &LiveBootMemory, &LiveBootMemory, ttbr1_root(),
-            );
-            // The extended direct map now covers the pages the set holds,
-            // so the metadata may come from any of them (E1 plan 4.4).
-            let metadata = crate::memory::frame_meta::build(&mut ranges, &LiveBootMemory);
-            KERNEL_POOLS.call_once(|| pools);
-            FramePool { ranges, source, stats, direct_map, metadata }
-        }
-        Err(error) => unavailable_pool(MapError::Ranges(error)),
-    }
+fn frame_pool_over(mut ranges: RangeSet, source: FramePoolSource, stats: MapStats) -> FramePool {
+    let direct_map = arm64_direct_map::extend(
+        &mut ranges, &LiveBootMemory, &LiveBootMemory, ttbr1_root(),
+    );
+    // The extended direct map now covers the pages the set holds, so the
+    // metadata may come from any of them (E1 plan 4.4).
+    let metadata = crate::memory::frame_meta::build(&mut ranges, &LiveBootMemory);
+    FramePool { ranges, source, stats, direct_map, metadata }
 }
 
 #[cfg(target_arch = "aarch64")]
@@ -367,7 +348,7 @@ fn frame_pool_from_qemu_dtb() -> Result<(RangeSet, MapStats), MapError> {
 #[cfg(target_arch = "aarch64")]
 pub fn frame_pool() -> &'static FramePool {
     FRAME_POOL.call_once(|| match frame_pool_from_qemu_dtb() {
-        Ok((ranges, stats)) => with_kernel_pools(ranges, FramePoolSource::DeviceTree, stats),
+        Ok((ranges, stats)) => frame_pool_over(ranges, FramePoolSource::DeviceTree, stats),
         Err(error) => unavailable_pool(error),
     })
 }
@@ -938,7 +919,7 @@ pub fn init_from_parallels(config: &HardwareConfigV7, map: Option<UefiMapHandoff
                 } else {
                     FramePoolSource::UefiMemoryMap
                 };
-                with_kernel_pools(ranges, source, stats)
+                frame_pool_over(ranges, source, stats)
             }
             Err(error) => unavailable_pool(error),
         }
