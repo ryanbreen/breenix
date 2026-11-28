@@ -144,6 +144,30 @@ fn a_data_population_publishes_each_batch_before_the_next() {
     assert!(0 < held && held <= max, "the population held {held} unpublished frames at one merge, max {max}");
 }
 
+/// A WILLNEED over a warm file examines no more pages than the call's share
+/// could queue: windows that need no fill count against the share as well,
+/// so a zero budget examines 0 pages and a share of 64 frames at most 64, of
+/// a 1,024-page file the cache holds. Red on the tree before this check's fix,
+/// where only queued windows counted, so both hints scanned the 1,024 pages
+/// to EOF.
+#[test]
+fn willneed_over_a_warm_file_scans_at_most_its_share() {
+    let disk = Arc::new(Disk::new());
+    let (ino, _, _) = layout(&disk, 0x58, &[(0, 1024)]);
+    let fs = observer(&disk, 3_405_008);
+    let node = fs.open(ino).unwrap();
+    let _warm = populate(&node, 0, 1024).unwrap_or_else(|_| panic!("the population failed"));
+    set_readahead_free(0, 0);
+    fill_window::take_scanned();
+    assert_eq!(advise_willneed(&node, 0, 1024), 0, "windows queued under a zero budget");
+    assert_eq!(fill_window::take_scanned(), 0, "pages a zero budget's WILLNEED examined");
+    // An eighth of the free frames, a quarter of that per call: 64 frames.
+    set_readahead_free(8 * 4 * 64, 1 << 30);
+    assert_eq!(advise_willneed(&node, 0, 1024), 0, "windows queued over a warm file");
+    let scanned = fill_window::take_scanned();
+    assert!(scanned <= 64, "a share of 64 frames examined {scanned} warm pages");
+}
+
 /// What a reader thread reports to the thread running the worker.
 enum Reader {
     Parked,

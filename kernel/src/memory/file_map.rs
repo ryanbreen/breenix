@@ -2189,6 +2189,14 @@ pub mod fill_window {
         static WAITS: Cell<u64> = const { Cell::new(0) };
         static DROPPED: Cell<u64> = const { Cell::new(0) };
         static HELD: Cell<u64> = const { Cell::new(0) };
+        static SCANNED: Cell<u64> = const { Cell::new(0) };
+    }
+    /// The pages this thread's WILLNEED hints examined since the last call.
+    pub fn take_scanned() -> u64 {
+        SCANNED.with(|scanned| scanned.replace(0))
+    }
+    pub(super) fn scan(pages: u64) {
+        SCANNED.with(|scanned| scanned.set(scanned.get() + pages));
     }
     /// The most Data frames this thread's fills held unpublished at one merge
     /// since the last call.
@@ -2804,6 +2812,8 @@ pub(crate) fn advise_willneed(node: &Arc<VNode>, first: u64, count: u64) -> usiz
     let mut used = Cost::default();
     let mut queued = 0;
     for window in readahead::windows(first, end.saturating_sub(first), max) {
+        #[cfg(test)]
+        fill_window::scan(u64::from(window.size));
         match queue_window(node, window.start, window.end(), readahead::NO_TRIGGER, &mut used, share, limit) {
             Queued::Window => queued += 1,
             Queued::Nothing => {}
