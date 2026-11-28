@@ -156,6 +156,8 @@ logs/
 # BREENIX_RUST_FORK_LIBRARY at <fork>/library, or create this symlink locally.
 /rust-fork
 /rust-fork-hosted
+/rust-fork-e6
+/rust-fork-e6-hosted
 
 # Run Inspector (tools/breenix-runs): SwiftPM build products and the bundled app.
 tools/breenix-runs/.build/
