@@ -102,20 +102,20 @@ impl Arguments {
         // libbreenix's no-argv convenience call uses the pathname as argv[0].
         if argv == 0 {
             args.argv.try_reserve(1).map_err(|_| ENOMEM as u64)?;
-            let range = args.append(path.as_ref())?;
-            args.argv.push(range);
+            let range = args.append_arg(path.as_ref())?;
+            super::staging::push_reserved(&mut args.argv, range);
         }
         args.check_size()?;
         Ok(args)
     }
 
-    fn append(&mut self, value: &[u8]) -> Result<Range<usize>, u64> {
+    fn append_arg(&mut self, value: &[u8]) -> Result<Range<usize>, u64> {
         let start = self.bytes.len();
         self.bytes
             .try_reserve(value.len() + 1)
             .map_err(|_| ENOMEM as u64)?;
-        self.bytes.extend_from_slice(value);
-        self.bytes.push(0);
+        super::staging::append_bytes(&mut self.bytes, value);
+        super::staging::push_reserved(&mut self.bytes, 0);
         Ok(start..self.bytes.len())
     }
 
@@ -138,8 +138,12 @@ impl Arguments {
             .map_err(|_| ENOMEM as u64)?;
         envp.try_reserve_exact(self.envp.len())
             .map_err(|_| ENOMEM as u64)?;
-        argv.extend(self.argv.iter().map(|range| &self.bytes[range.clone()]));
-        envp.extend(self.envp.iter().map(|range| &self.bytes[range.clone()]));
+        for range in &self.argv {
+            super::staging::push_reserved(&mut argv, &self.bytes[range.clone()]);
+        }
+        for range in &self.envp {
+            super::staging::push_reserved(&mut envp, &self.bytes[range.clone()]);
+        }
         Ok((argv, envp))
     }
 
@@ -153,21 +157,21 @@ impl Arguments {
             .envp
             .try_reserve_exact(self.envp.len())
             .map_err(|_| ENOMEM as u64)?;
-        let range = expanded.append(interpreter)?;
-        expanded.argv.push(range);
+        let range = expanded.append_arg(interpreter)?;
+        super::staging::push_reserved(&mut expanded.argv, range);
         if !optional.is_empty() {
-            let range = expanded.append(optional)?;
-            expanded.argv.push(range);
+            let range = expanded.append_arg(optional)?;
+            super::staging::push_reserved(&mut expanded.argv, range);
         }
-        let range = expanded.append(path)?;
-        expanded.argv.push(range);
+        let range = expanded.append_arg(path)?;
+        super::staging::push_reserved(&mut expanded.argv, range);
         for range in self.argv.iter().skip(1) {
-            let range = expanded.append(&self.bytes[range.start..range.end - 1])?;
-            expanded.argv.push(range);
+            let range = expanded.append_arg(&self.bytes[range.start..range.end - 1])?;
+            super::staging::push_reserved(&mut expanded.argv, range);
         }
         for range in &self.envp {
-            let range = expanded.append(&self.bytes[range.start..range.end - 1])?;
-            expanded.envp.push(range);
+            let range = expanded.append_arg(&self.bytes[range.start..range.end - 1])?;
+            super::staging::push_reserved(&mut expanded.envp, range);
         }
         expanded.check_size()?;
         *self = expanded;
@@ -208,7 +212,7 @@ fn copy_vector(
                 .position(|&byte| byte == 0)
                 .map_or(count, |end| end + 1);
             bytes.try_reserve(length).map_err(|_| ENOMEM as u64)?;
-            bytes.extend_from_slice(&chunk[..length]);
+            super::staging::append_bytes(bytes, &chunk[..length]);
             *budget -= length;
             if bytes.last() == Some(&0) {
                 break;
@@ -216,34 +220,21 @@ fn copy_vector(
             address = address.checked_add(length as u64).ok_or(EFAULT as u64)?;
         }
         strings.try_reserve(1).map_err(|_| ENOMEM as u64)?;
-        strings.push(start..bytes.len());
+        super::staging::push_reserved(&mut strings, start..bytes.len());
         vector = vector.checked_add(8).ok_or(EFAULT as u64)?;
     }
 }
 
 pub(crate) fn copy_string(value: &str) -> Result<String, u64> {
-    let mut result = String::new();
-    result
-        .try_reserve_exact(value.len())
-        .map_err(|_| ENOMEM as u64)?;
-    result.push_str(value);
-    Ok(result)
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(value.len()).map_err(|_| ENOMEM as u64)?;
+    super::staging::append_bytes(&mut bytes, value.as_bytes());
+    // SAFETY: bytes is a copy of an existing str.
+    Ok(unsafe { String::from_utf8_unchecked(bytes) })
 }
 
 pub(crate) fn try_box<T>(value: T) -> Result<Box<T>, &'static str> {
-    let layout = core::alloc::Layout::new::<T>();
-    if layout.size() == 0 {
-        return Ok(Box::new(value));
-    }
-    // SAFETY: allocate storage for T, initialize it once, then transfer ownership.
-    unsafe {
-        let pointer = alloc::alloc::alloc(layout) as *mut T;
-        if pointer.is_null() {
-            return Err("exec allocation failed");
-        }
-        pointer.write(value);
-        Ok(Box::from_raw(pointer))
-    }
+    Box::try_new(value).map_err(|_| "exec allocation failed")
 }
 
 /// Whether a SIGKILL is pending for the calling thread's process. An exec or
@@ -270,20 +261,25 @@ pub(crate) fn caller_killed() -> bool {
 /// A pathname as display text, such as a process name: invalid UTF-8 becomes
 /// U+FFFD. The resolver and interpreter arguments keep the raw bytes.
 pub(crate) fn display_path(mut path: &[u8]) -> Result<String, u64> {
-    let mut text = String::new();
-    text.try_reserve_exact(path.len().checked_mul(3).ok_or(ENOMEM as u64)?).map_err(|_| ENOMEM as u64)?;
+    let mut text = Vec::new();
+    text.try_reserve_exact(path.len().checked_mul(3).ok_or(ENOMEM as u64)?)
+        .map_err(|_| ENOMEM as u64)?;
     while !path.is_empty() {
         match core::str::from_utf8(path) {
-            Ok(valid) => { text.push_str(valid); break; }
+            Ok(valid) => {
+                super::staging::append_bytes(&mut text, valid.as_bytes());
+                break;
+            }
             Err(error) => {
                 let valid = error.valid_up_to();
-                text.push_str(core::str::from_utf8(&path[..valid]).map_err(|_| EFAULT as u64)?);
-                text.push('\u{fffd}');
+                super::staging::append_bytes(&mut text, &path[..valid]);
+                super::staging::append_bytes(&mut text, "\u{fffd}".as_bytes());
                 path = &path[valid + error.error_len().unwrap_or(path.len() - valid)..];
             }
         }
     }
-    Ok(text)
+    // SAFETY: the buffer contains valid spans and UTF-8 replacement characters.
+    Ok(unsafe { String::from_utf8_unchecked(text) })
 }
 
 /// Build the first convenience-ABI candidate: /bin for a bare name,
@@ -297,14 +293,14 @@ fn convenience_path(path: Vec<u8>) -> Result<Vec<u8>, u64> {
     } else {
         let mut base = Vec::new();
         base.try_reserve_exact(4).map_err(|_| ENOMEM as u64)?;
-        base.extend_from_slice(b"/bin");
+        super::staging::append_bytes(&mut base, b"/bin");
         base
     };
     let mut resolved = Vec::new();
     resolved.try_reserve_exact(base.len() + 1 + path.len()).map_err(|_| ENOMEM as u64)?;
-    resolved.extend_from_slice(&base);
-    if !base.ends_with(b"/") { resolved.push(b'/'); }
-    resolved.extend_from_slice(&path);
+    super::staging::append_bytes(&mut resolved, &base);
+    if !base.ends_with(b"/") { super::staging::push_reserved(&mut resolved, b'/'); }
+    super::staging::append_bytes(&mut resolved, &path);
     Ok(resolved)
 }
 
@@ -320,7 +316,7 @@ pub(crate) fn read_image<I>(
     let input = path.as_ref();
     let mut path = Vec::new();
     path.try_reserve_exact(input.len()).map_err(|_| ENOMEM as u64)?;
-    path.extend_from_slice(input);
+    super::staging::append_bytes(&mut path, input);
     for depth in 0..=5 {
         let bare = !path.contains(&b'/');
         path = convenience_path(path)?;
@@ -330,8 +326,8 @@ pub(crate) fn read_image<I>(
         if bare && matches!(&image, Err(errno) if *errno == ENOENT) {
             let mut candidate = Vec::new();
             candidate.try_reserve_exact(4 + path.len()).map_err(|_| ENOMEM as u64)?;
-            candidate.extend_from_slice(b"/usr");
-            candidate.extend_from_slice(&path);
+            super::staging::append_bytes(&mut candidate, b"/usr");
+            super::staging::append_bytes(&mut candidate, &path);
             path = candidate;
             image = read(&path);
         }
@@ -346,7 +342,7 @@ pub(crate) fn read_image<I>(
                 let end = data.iter().position(|&b| b == b'\n').unwrap_or(data.len());
                 let mut line = Vec::new();
                 line.try_reserve_exact(end - 2).map_err(|_| ENOMEM as u64)?;
-                line.extend_from_slice(&data[2..end]);
+                super::staging::append_bytes(&mut line, &data[2..end]);
                 line
             }
             Image::Script(line) => line,
@@ -363,7 +359,7 @@ pub(crate) fn read_image<I>(
         args.interpreter(interpreter, optional, &path)?;
         path.clear();
         path.try_reserve(interpreter.len()).map_err(|_| ENOMEM as u64)?;
-        path.extend_from_slice(interpreter);
+        super::staging::append_bytes(&mut path, interpreter);
     }
     Err(ELOOP as u64)
 }

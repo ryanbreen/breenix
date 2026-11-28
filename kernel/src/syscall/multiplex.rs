@@ -1,6 +1,6 @@
 //! Shared poll/select waits. User buffers are copied before parking, and no
 //! process-manager guard survives a readiness check or a scheduler operation.
-use super::{userptr, SyscallResult};
+use super::{errno::ENOMEM, userptr, SyscallResult};
 use crate::ipc::{
     fd::{FdKind, FileDescriptor, MAX_FDS},
     pipe::PipeBuffer,
@@ -51,26 +51,24 @@ impl WaitSet {
         }
     }
 
-    fn add(&mut self, source: Source) {
-        if self.sources.try_reserve(1).is_ok() {
-            self.sources.push(source);
-        } else {
-            self.notified = false;
-        }
+    fn add(&mut self, source: Source) -> Result<(), u64> {
+        self.sources.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+        super::staging::push_reserved(&mut self.sources, source);
+        Ok(())
     }
 
     /// Sleep on what wakes `entry` for `wanted` (poll events).
-    pub(super) fn watch(&mut self, entry: &FileDescriptor, wanted: i16) {
+    pub(super) fn watch(&mut self, entry: &FileDescriptor, wanted: i16) -> Result<(), u64> {
         let mut watched = false;
         if wanted & (events::POLLIN | events::POLLPRI | events::POLLRDHUP) != 0 {
             match &entry.kind {
                 FdKind::PipeRead(pipe) | FdKind::FifoRead(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _) => {
-                    self.add(Source::PipeReader(pipe.clone()));
+                    self.add(Source::PipeReader(pipe.clone()))?;
                     watched = true;
                 }
                 FdKind::Ipc(object) => {
                     if let Some(queue) = object.poll_queue() {
-                        self.add(Source::Queue(queue));
+                        self.add(Source::Queue(queue))?;
                         watched = true;
                     }
                 }
@@ -81,7 +79,7 @@ impl WaitSet {
             match &entry.kind {
                 FdKind::PipeWrite(pipe) | FdKind::FifoWrite(_, pipe, _) | FdKind::FifoReadWrite(_, pipe, _) => {
                     let queue = pipe.lock().write_waiters.clone();
-                    self.add(Source::Queue(queue));
+                    self.add(Source::Queue(queue))?;
                     watched = true;
                 }
                 _ => {}
@@ -91,16 +89,17 @@ impl WaitSet {
             // A socket whose protocol publishes through notify() wakes the
             // wait; one that still wakes by thread id keeps the rescan.
             FdKind::Socket(socket) if socket.notifies() => {
-                self.add(Source::Socket(socket.clone()));
+                self.add(Source::Socket(socket.clone()))?;
             }
             _ if watched => {}
             _ => self.notified = false,
         }
+        Ok(())
     }
 
     /// Sleep on `queue` as well.
-    pub(super) fn watch_queue(&mut self, queue: Arc<WaitQueueHead>) {
-        self.add(Source::Queue(queue));
+    pub(super) fn watch_queue(&mut self, queue: Arc<WaitQueueHead>) -> Result<(), u64> {
+        self.add(Source::Queue(queue))
     }
 
     /// Put this thread on every source's waiters. False when one could not
@@ -155,12 +154,15 @@ impl WaitSet {
         };
         // Registered before the publication too, so the queues have room
         // and the second registration only replaces a waiter a wake took.
-        let registered = self.register();
+        if !self.register() {
+            self.unregister();
+            return Err(ENOMEM as u64);
+        }
         crate::task::scheduler::with_current(|s| {
             s.block_current_for_io_with_timeout((wake != u64::MAX).then_some(wake));
         });
-        let registered = self.register() && registered;
-        // A source that could not take the waiter is rescanned at once.
+        let registered = self.register();
+        // A failed second registration is unwound without parking.
         let already_ready = !registered || ready();
         // A descriptor deadline must not wait for the regular scheduler tick.
         // Preemption is disabled until the blocked state and one-shot are armed.
@@ -199,6 +201,9 @@ impl WaitSet {
         self.unregister();
         #[cfg(target_arch = "aarch64")]
         super::handlers::poll_ensure_address_space();
+        if !registered {
+            return Err(ENOMEM as u64);
+        }
         if interrupted {
             Err(4)
         } else {
@@ -279,7 +284,7 @@ fn wait(fds: &mut [PollFd], timeout: Option<u64>, select: bool) -> Result<u64, u
         let mut waits = WaitSet::new(tid);
         for (f, entry) in fds.iter().zip(&entries) {
             if let (true, Some(entry)) = (f.fd >= 0, entry) {
-                waits.watch(entry, f.events);
+                waits.watch(entry, f.events)?;
             }
         }
         let ret = waits.park(deadline, || {
@@ -323,13 +328,20 @@ fn poll_wait(ptr: u64, nfds: u64, timeout: Option<u64>) -> Result<u64, u64> {
     if nfds > descriptor_limit()? {
         return Err(22);
     }
-    let mut fds = alloc::vec![PollFd::default(); nfds as usize];
+    let mut fds = Vec::new();
+    fds.try_reserve_exact(nfds as usize).map_err(|_| ENOMEM as u64)?;
+    for _ in 0..nfds {
+        super::staging::push_reserved(&mut fds, PollFd::default());
+    }
     userptr::read_user_bytes(
         fds.as_mut_ptr() as *mut u8,
         ptr,
         fds.len() * core::mem::size_of::<PollFd>(),
     )?;
     let ret = wait(&mut fds, timeout, false);
+    if ret == Err(ENOMEM as u64) {
+        return ret;
+    }
     userptr::write_user_bytes(
         ptr,
         fds.as_ptr() as *const u8,
@@ -440,7 +452,8 @@ fn select_wait(nfds: i32, ptrs: [u64; 3], timeout: Option<u64>) -> Result<u64, u
             }
         }
         if events != 0 {
-            fds.push(PollFd {
+            fds.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+            super::staging::push_reserved(&mut fds, PollFd {
                 fd: fd as i32,
                 events,
                 revents: 0,

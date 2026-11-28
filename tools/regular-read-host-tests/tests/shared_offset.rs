@@ -61,6 +61,10 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
     let fixture = include_str!("fixtures/shared_offset.rs")
         .replace("// SLEEP_MUTEX", &gate)
         .replace(
+            "STAGING_PATH",
+            &format!("{:?}", kernel.join("syscall/staging.rs")),
+        )
+        .replace(
             "IOVEC_RANGE_PATH",
             &format!("{:?}", kernel.join("syscall/iovec_range.rs")),
         )

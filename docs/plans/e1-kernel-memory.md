@@ -2402,6 +2402,27 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - x86-64 and ARM64: the same on both.
 - Boot: not needed. A fallible API has the same success path, and the sweeps settle the failure paths.
 
+#### E1-11 decisions (DEV-39(2), DEV-64)
+
+- Memory advice and placement helpers remain with E1-12 because their effects are VMA, page-table and frame
+  custody changes. Non-descriptor clone construction remains with E1-13 because it prepares and publishes a
+  child process and scheduler thread. The private descriptor copy already uses E1-14a.
+- The jitter source and firmware RTC stay optional at boot because startup already handles their absence.
+  The syscall EFER update is a register bit operation. The interrupt entry and handler audit found no
+  in-scope allocations to relocate.
+- Sendmsg keeps its control staging separate from the E1-14a counted copy so that the syscall can parse the
+  bounded descriptor-number array before acquiring references.
+- Recvmsg prepares its descriptor slots in the protocol's pre-copy callback, since AF_UNIX still owns
+  the queued message there. A stream WAITALL with room for ancillary data may reserve slots before
+  it first copies plain data, because a later chunk can carry rights after those bytes have been delivered.
+- Futex ordered indexes use caller-reserved vector capacity because the current keys need ordered lookup
+  and the standard tree cannot reserve an insertion before the user-word change or waiter wake.
+- PI futexes reserve one grant slot per blocked waiter and one owner slot per contended key at wait
+  admission because unlock and owner-death handoff must still complete when the heap is exhausted.
+- The E1-11 guard includes the x86 interrupt root and scans for infallible allocation APIs.
+  The host recvmsg fixture injects slot failure at the syscall boundary, where EMFILE and ENOMEM
+  must produce different observable results.
+
 #### E1-14a decisions (DEV-39(2), DEV-63, DEV-64)
 
 - E1-14a moves `sendmsg` rights, poll/select and epoll lookups, non-sharing `clone`, table copying, and `metadata::descriptor_entry` ahead of the remaining E1-11 conversions because those paths depend on the same descriptor copy boundary.

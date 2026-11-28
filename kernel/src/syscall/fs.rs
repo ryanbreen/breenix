@@ -402,16 +402,15 @@ struct ReservedSlot {
 }
 
 impl ReservedSlot {
-    /// None when the table is full or cannot grow.
-    fn take() -> Option<Self> {
-        let thread_id = crate::task::scheduler::current_thread_id()?;
+    /// Distinguish a full table from allocation failure.
+    fn take() -> Result<Self, u64> {
+        let thread_id = crate::task::scheduler::current_thread_id().ok_or(3u64)?;
         let fd = crate::process::with_process_manager(|manager| {
-            manager
-                .find_process_by_thread_mut(thread_id)
-                .and_then(|(_, process)| process.fd_table.reserve_slot())
+            let (_, process) = manager.find_process_by_thread_mut(thread_id).ok_or(3u64)?;
+            process.fd_table.try_reserve_slot().map_err(|errno| errno as u64)
         })
-        .flatten()?;
-        Some(Self { thread_id, fd })
+        .ok_or(3u64)??;
+        Ok(Self { thread_id, fd })
     }
 
     /// Install `entry` in the held slot of `table`, the calling thread's,
@@ -462,10 +461,10 @@ pub fn sys_open(pathname: u64, flags: u32, mode: u32) -> SyscallResult {
     sys_open_from(AT_FDCWD, pathname, flags, mode)
 }
 fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallResult {
-    use super::errno::{EACCES, EEXIST, EISDIR, ELOOP, EMFILE, ENOENT, ENOTDIR};
+    use super::errno::{EACCES, EEXIST, EISDIR, ELOOP, ENOENT, ENOTDIR};
     use crate::fs::namei::Target;
     use crate::ipc::fd::FileDescriptor;
-    use crate::fs::{errno::Errno, vfs::{names, NodeKind, file::OpenFile}};
+    use crate::fs::{errno::Errno, vfs::{names, FileSystem, NodeKind, file::OpenFile}};
 
     let want_creat = (flags & O_CREAT) != 0;
     let want_excl = (flags & O_EXCL) != 0;
@@ -514,19 +513,20 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
         if let Target::User { mount, node, parent } = resolved.target {
             // Reserve before creating/truncating, with no PM guard across daemon I/O.
             let reserved = match ReservedSlot::take() {
-                Some(slot) => slot,
-                None => return SyscallResult::Err(EMFILE as u64),
+                Ok(slot) => slot,
+                Err(errno) => return SyscallResult::Err(errno),
             };
             if node == 0 && resolved.trailing_slash { return SyscallResult::Err(ENOENT as u64); }
             let name = resolved.path.rsplit(|b| *b == b'/').find(|n| !n.is_empty()).unwrap_or(&[]);
+            let prepared = match FileDescriptor::prepare_open(flags) {
+                Ok(entry) => entry,
+                Err(errno) => return SyscallResult::Err(errno),
+            };
             let file = match crate::fs::ufs::file::UfsFile::open(mount, node, parent, name, flags, mode, &cred) {
                 Ok(file) => file,
                 Err(e) => return SyscallResult::Err(e),
             };
-            let entry = match FileDescriptor::try_opened(FdKind::Ipc(file), flags) {
-                Ok(entry) => entry,
-                Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
-            };
+            let entry = prepared.finish(FdKind::Ipc(file));
             let tid = reserved.thread_id;
             let mut reserved = Some(reserved);
             let result = crate::process::with_process_manager(|manager| {
@@ -535,7 +535,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             }).flatten();
             return match result {
                 Some(Ok(fd)) => SyscallResult::Ok(fd as u64),
-                _ => SyscallResult::Err(EMFILE as u64),
+                Some(Err(errno)) => SyscallResult::Err(errno as u64),
+                None => SyscallResult::Err(3),
             };
         }
 
@@ -546,8 +547,8 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             || flags & O_TRUNC != 0;
         let reserved = if needs_write {
             match ReservedSlot::take() {
-                Some(slot) => Some(slot),
-                None => return SyscallResult::Err(EMFILE as u64),
+                Ok(slot) => Some(slot),
+                Err(errno) => return SyscallResult::Err(errno),
             }
         } else { None };
 
@@ -591,7 +592,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 Ok(entry) => entry,
                 Err(error) => return SyscallResult::Err(error as u64),
             };
-            return handle_fifo_open(path, flags, entry, mount_flags);
+            return handle_fifo_open(path, flags, entry, mount_flags, reserved);
         }
         if matches!(attrs.kind, NodeKind::CharDevice | NodeKind::BlockDevice | NodeKind::Socket) {
             if attrs.kind != NodeKind::CharDevice { return SyscallResult::Err(6); }
@@ -607,7 +608,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             Err(error) => return SyscallResult::Err(error.into()),
         };
         if is_reg && flags & O_TRUNC != 0 {
-            if let Err(error) = fs.resize(&node, 0, cred.euid != 0, &|_| Ok(())) {
+            if let Err(error) = FileSystem::resize(fs.as_ref(), &node, 0, cred.euid != 0, &|_| Ok(())) {
                 return SyscallResult::Err(error.into());
             }
         }
@@ -629,7 +630,8 @@ fn sys_open_install(reserved: Option<ReservedSlot>, entry: crate::ipc::fd::FileD
     }).flatten();
     match result {
         Some(Ok(fd)) => SyscallResult::Ok(fd as u64),
-        _ => SyscallResult::Err(super::errno::EMFILE as u64),
+        Some(Err(errno)) => SyscallResult::Err(errno as u64),
+        None => SyscallResult::Err(3),
     }
 }
 
@@ -1050,15 +1052,16 @@ fn align_up_8(value: usize) -> usize {
 /// getdents64 builds its records here and copies them out with
 /// `write_user_bytes`, so an unmapped, read-only or not-yet-grown user page
 /// is EFAULT or a demand fault rather than a kernel store into user memory.
-fn push_dirent64(records: &mut alloc::vec::Vec<u8>, ino: u64, next: i64, d_type: u8, name: &[u8]) {
+fn push_dirent64(records: &mut alloc::vec::Vec<u8>, ino: u64, next: i64, d_type: u8, name: &[u8]) -> Result<(), crate::fs::errno::Errno> {
     let reclen = align_up_8(DIRENT64_HEADER_SIZE + name.len() + 1);
-    let start = records.len();
-    records.extend_from_slice(&ino.to_ne_bytes());
-    records.extend_from_slice(&next.to_ne_bytes());
-    records.extend_from_slice(&(reclen as u16).to_ne_bytes());
-    records.push(d_type);
-    records.extend_from_slice(name);
-    records.resize(start + reclen, 0);
+    records.try_reserve(reclen).map_err(|_| crate::fs::errno::Errno(super::errno::ENOMEM))?;
+    super::staging::append_bytes(records, &ino.to_ne_bytes());
+    super::staging::append_bytes(records, &next.to_ne_bytes());
+    super::staging::append_bytes(records, &(reclen as u16).to_ne_bytes());
+    super::staging::push_reserved(records, d_type);
+    super::staging::append_bytes(records, name);
+    super::staging::zero_extend(records, reclen - DIRENT64_HEADER_SIZE - name.len());
+    Ok(())
 }
 
 /// Copy the records `push_dirent64` built to the user buffer at `dirp`.
@@ -1153,18 +1156,14 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     }
 
     // Handle ProcfsDirectory specially
-    if let FdKind::ProcfsDirectory { path, position, .. } = &fd_entry.kind {
-        let dir_path = path.clone();
-        let start_position = *position;
+    if matches!(fd_entry.kind, FdKind::ProcfsDirectory { .. }) {
+        let (path, position) = match fd_entry.kind.try_snapshot() {
+            Ok(FdKind::ProcfsDirectory { path, position, .. }) => (path, position),
+            Ok(_) => unreachable!("snapshot preserves the descriptor kind"),
+            Err(errno) => return SyscallResult::Err(errno as u64),
+        };
         drop(manager_guard);
-        return handle_procfs_getdents64(
-            fd,
-            dirp,
-            count as usize,
-            &dir_path,
-            start_position,
-            thread_id,
-        );
+        return handle_procfs_getdents64(fd, dirp, count as usize, &path, position, thread_id);
     }
 
     // Must be a directory fd
@@ -1197,19 +1196,19 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
                 Ok(false)
             };
         }
-        records.try_reserve(reclen).map_err(|_| crate::fs::errno::Errno(super::errno::ENOMEM))?;
         push_dirent64(
             &mut records,
             entry.ino,
             next_cookie as i64,
             node_kind_to_dt(entry.kind),
             &entry.name,
-        );
+        )?;
         new_position = next_cookie;
         Ok(true)
     });
     match traversal {
         Ok(position) => new_position = position,
+        Err(errno) if errno.0 == super::errno::ENOMEM => return SyscallResult::Err(errno.into()),
         // Once records are available, return those bytes and resume after them.
         Err(_) if !records.is_empty() => {},
         Err(errno) => return SyscallResult::Err(errno.into()),
@@ -2050,11 +2049,10 @@ fn handle_procfs_open(path: &str, flags: u32) -> SyscallResult {
     };
 
     if is_directory {
-        let mut dir_path = alloc::string::String::new();
-        if dir_path.try_reserve_exact(normalized.len()).is_err() {
-            return SyscallResult::Err(super::errno::ENOMEM as u64);
-        }
-        dir_path.push_str(normalized);
+        let dir_path = match super::exec::copy_string(normalized) {
+            Ok(path) => path,
+            Err(errno) => return SyscallResult::Err(errno),
+        };
         let fd_kind = FdKind::ProcfsDirectory {
             path: dir_path,
             position: 0,
@@ -2172,7 +2170,7 @@ fn handle_devfs_open(
     namespace_node: Option<crate::ipc::fd::MountedNode>,
     reserved: Option<ReservedSlot>,
 ) -> SyscallResult {
-    use super::errno::{EMFILE, ENOENT};
+    use super::errno::ENOENT;
     use crate::fs::devfs;
     use crate::ipc::fd::FileDescriptor;
 
@@ -2295,7 +2293,7 @@ fn handle_devfs_open(
                 };
                 match install_descriptor(&mut process.fd_table, reserved, fd_kind) {
                     Ok(fd) => SyscallResult::Ok(fd as u64),
-                    Err(_) => SyscallResult::Err(EMFILE as u64),
+                    Err(errno) => SyscallResult::Err(errno as u64),
                 }
             }
             _ => SyscallResult::Err(6), // ENXIO
@@ -2335,10 +2333,7 @@ fn handle_devfs_open(
             );
             SyscallResult::Ok(fd as u64)
         }
-        Err(_) => {
-            log::error!("handle_devfs_open: too many open files");
-            SyscallResult::Err(EMFILE as u64)
-        }
+        Err(errno) => SyscallResult::Err(errno as u64),
     }
 }
 
@@ -2368,7 +2363,7 @@ fn fill_pty_slave_stat(stat: &mut Stat, pair: &crate::tty::pty::PtyPair) {
 /// # Returns
 /// File descriptor on success, negative errno on failure
 fn handle_devpts_open(pty_name: &str, flags: u32, reserved: Option<ReservedSlot>) -> SyscallResult {
-    use super::errno::{EMFILE, ENOENT};
+    use super::errno::ENOENT;
     use crate::fs::devptsfs;
     use crate::ipc::fd::FileDescriptor;
 
@@ -2396,6 +2391,11 @@ fn handle_devpts_open(pty_name: &str, flags: u32, reserved: Option<ReservedSlot>
         return SyscallResult::Err(3); // ESRCH
     };
 
+    let prepared = match FileDescriptor::prepare_open(flags) {
+        Ok(prepared) => prepared,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+
     // Hold a descriptor slot first, so that once the slave reference is
     // taken the install cannot fail. Then take the reference (EACCES for the
     // owner and mode grantpt set, EIO for a locked pair or a closed master),
@@ -2403,9 +2403,9 @@ fn handle_devpts_open(pty_name: &str, flags: u32, reserved: Option<ReservedSlot>
     // O_NONBLOCK reads non-blocking.
     let slot = match reserved {
         Some(slot) => Slot::Reserved(slot),
-        None => match process.fd_table.reserve_slot() {
-            Some(fd) => Slot::Taken(fd),
-            None => return SyscallResult::Err(EMFILE as u64),
+        None => match process.fd_table.try_reserve_slot() {
+            Ok(fd) => Slot::Taken(fd),
+            Err(errno) => return SyscallResult::Err(errno as u64),
         },
     };
     let pair = match crate::tty::pty::open_slave(pty_num, flags, &cred) {
@@ -2415,15 +2415,7 @@ fn handle_devpts_open(pty_name: &str, flags: u32, reserved: Option<ReservedSlot>
             return SyscallResult::Err(e as u64);
         }
     };
-    let entry = match FileDescriptor::try_opened(FdKind::PtySlave(pair.clone()), flags) {
-        Ok(entry) => entry,
-        Err(e) => {
-            slot.give_back(&mut process.fd_table);
-            drop(manager_guard);
-            crate::tty::pty::close_slave_ref(&pair);
-            return SyscallResult::Err(e);
-        }
-    };
+    let entry = prepared.finish(FdKind::PtySlave(pair.clone()));
     let fd = slot.install(&mut process.fd_table, entry);
     pair.mark_slave_opened();
     drop(manager_guard);
@@ -2520,7 +2512,10 @@ fn open_input(
     }
     let object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile> = match injector {
         Some(injector) => crate::input::stream::InputFile::open(injector),
-        None => alloc::sync::Arc::new(crate::fs::devfs::input::Directory::default()),
+        None => match alloc::sync::Arc::try_new(crate::fs::devfs::input::Directory::default()) {
+            Ok(directory) => directory,
+            Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+        },
     };
     let entry = match FileDescriptor::try_opened(FdKind::Ipc(object), flags) {
         Ok(entry) => entry.with_inode(namespace_node), Err(e) => return SyscallResult::Err(e),
@@ -2552,7 +2547,10 @@ fn open_vcs(
         Ok(_) => return SyscallResult::Err(EACCES as u64),
         Err(errno) => return SyscallResult::Err(errno),
     }
-    let object = alloc::sync::Arc::new(crate::console::vcs::VcsFile::new(vt, attributes));
+    let object = match alloc::sync::Arc::try_new(crate::console::vcs::VcsFile::new(vt, attributes)) {
+        Ok(object) => object,
+        Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+    };
     let entry = match FileDescriptor::try_opened(FdKind::Ipc(object), flags) {
         Ok(entry) => entry.with_inode(namespace_node),
         Err(e) => return SyscallResult::Err(e),
@@ -2582,7 +2580,6 @@ fn open_tty_slave(
     namespace_node: Option<crate::ipc::fd::MountedNode>,
     reserved: Option<ReservedSlot>,
 ) -> SyscallResult {
-    use super::errno::EMFILE;
     use crate::ipc::fd::FileDescriptor;
 
     let entry = match FileDescriptor::try_opened(FdKind::PtySlave(pair.clone()), flags) {
@@ -2591,9 +2588,9 @@ fn open_tty_slave(
     };
     let slot = match reserved {
         Some(slot) => Slot::Reserved(slot),
-        None => match process.fd_table.reserve_slot() {
-            Some(fd) => Slot::Taken(fd),
-            None => return SyscallResult::Err(EMFILE as u64),
+        None => match process.fd_table.try_reserve_slot() {
+            Ok(fd) => Slot::Taken(fd),
+            Err(errno) => return SyscallResult::Err(errno as u64),
         },
     };
     if let Err(e) = crate::tty::pty::reopen_slave(pair) {
@@ -2609,7 +2606,6 @@ fn open_tty_slave(
 ///
 /// Returns a directory fd that can be used with getdents64 to list PTY slaves.
 fn handle_devpts_directory_open(flags: u32) -> SyscallResult {
-    use super::errno::EMFILE;
     use crate::ipc::fd::FileDescriptor;
 
     log::debug!("handle_devpts_directory_open: opening /dev/pts directory");
@@ -2651,10 +2647,7 @@ fn handle_devpts_directory_open(flags: u32) -> SyscallResult {
             log::debug!("handle_devpts_directory_open: opened /dev/pts as fd {}", fd);
             SyscallResult::Ok(fd as u64)
         }
-        Err(_) => {
-            log::error!("handle_devpts_directory_open: too many open files");
-            SyscallResult::Err(EMFILE as u64)
-        }
+        Err(errno) => SyscallResult::Err(errno as u64),
     }
 }
 
@@ -2665,7 +2658,6 @@ fn handle_devpts_directory_open(flags: u32) -> SyscallResult {
 /// # Arguments
 /// * `_flags` - Open flags (O_DIRECTORY expected)
 fn handle_devfs_directory_open(flags: u32) -> SyscallResult {
-    use super::errno::EMFILE;
     use crate::ipc::fd::FileDescriptor;
 
     log::debug!("handle_devfs_directory_open: opening /dev directory");
@@ -2707,10 +2699,7 @@ fn handle_devfs_directory_open(flags: u32) -> SyscallResult {
             log::debug!("handle_devfs_directory_open: opened /dev as fd {}", fd);
             SyscallResult::Ok(fd as u64)
         }
-        Err(_) => {
-            log::error!("handle_devfs_directory_open: too many open files");
-            SyscallResult::Err(EMFILE as u64)
-        }
+        Err(errno) => SyscallResult::Err(errno as u64),
     }
 }
 
@@ -2735,12 +2724,6 @@ fn handle_devfs_getdents64(
     // Build entries: ".", "..", then each device
     // We treat position as entry index (0 = ".", 1 = "..", 2+ = devices)
     let mut records = alloc::vec::Vec::new();
-    if records
-        .try_reserve((devices.len() + 2) * align_up_8(DIRENT64_HEADER_SIZE + 256))
-        .is_err()
-    {
-        return SyscallResult::Err(12);
-    }
     let mut bytes_written = 0usize;
     let mut entry_index = 0u64;
     let mut new_position = start_position;
@@ -2765,13 +2748,15 @@ fn handle_devfs_getdents64(
             break;
         }
 
-        push_dirent64(
+        if let Err(errno) = push_dirent64(
             &mut records,
             *inode,
             (entry_index + 1) as i64,
             DT_DIR,
             name.as_bytes(),
-        );
+        ) {
+            return SyscallResult::Err(errno.into());
+        }
 
         bytes_written += reclen;
         entry_index += 1;
@@ -2793,13 +2778,15 @@ fn handle_devfs_getdents64(
             break;
         }
 
-        push_dirent64(
+        if let Err(errno) = push_dirent64(
             &mut records,
             device.ino,
             (entry_index + 1) as i64,
             device.kind,
             device_name.as_bytes(),
-        );
+        ) {
+            return SyscallResult::Err(errno.into());
+        }
 
         bytes_written += reclen;
         entry_index += 1;
@@ -2869,13 +2856,15 @@ fn handle_devpts_getdents64(
             break;
         }
 
-        push_dirent64(
+        if let Err(errno) = push_dirent64(
             &mut records,
             *inode,
             (entry_index + 1) as i64,
             *dtype,
             name.as_bytes(),
-        );
+        ) {
+            return SyscallResult::Err(errno.into());
+        }
 
         bytes_written += reclen;
         entry_index += 1;
@@ -2900,13 +2889,15 @@ fn handle_devpts_getdents64(
             break;
         }
 
-        push_dirent64(
+        if let Err(errno) = push_dirent64(
             &mut records,
             entry.inode,
             (entry_index + 1) as i64,
             DT_CHR,
             name,
-        );
+        ) {
+            return SyscallResult::Err(errno.into());
+        }
 
         bytes_written += reclen;
         entry_index += 1;
@@ -2961,8 +2952,6 @@ fn handle_procfs_getdents64(
             Ok(entries) => entries,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
         }
-    } else if dir_path == "/proc/trace" {
-        crate::fs::procfs::list_trace_entries()
     } else if dir_path == "/proc/net" {
         match crate::fs::procfs::list_net_entries() {
             Ok(entries) => entries,
@@ -2973,8 +2962,6 @@ fn handle_procfs_getdents64(
             Ok(entries) => entries,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
         }
-    } else if dir_path == "/proc/console" || (cfg!(target_arch = "x86_64") && dir_path == "/proc/fbcon") {
-        alloc::vec![String::from("check")]
     } else {
         Vec::new()
     };
@@ -2988,21 +2975,30 @@ fn handle_procfs_getdents64(
         &["cache"]
     } else if dir_path == "/proc/breenix" {
         &["testing", "ext2", "frames"]
+    } else if dir_path == "/proc/console" || (cfg!(target_arch = "x86_64") && dir_path == "/proc/fbcon") {
+        &["check"]
     } else {
         &[]
     };
-    let names = || [".", ".."].into_iter().chain(listed.iter().map(String::as_str)).chain(fixed.iter().copied());
+    let trace = if dir_path == "/proc/trace" {
+        match crate::fs::procfs::list_trace_entries() {
+            Ok(entries) => entries,
+            Err(errno) => return SyscallResult::Err(errno as u64),
+        }
+    } else {
+        Vec::new()
+    };
+    let names = [".", ".."].into_iter()
+        .chain(listed.iter().map(String::as_str))
+        .chain(trace)
+        .chain(fixed.iter().copied());
 
-    // The records are built in one buffer, no larger than the caller's.
-    let needed: usize = names().map(|name| align_up_8(DIRENT64_HEADER_SIZE + name.len() + 1)).sum();
+    // Stage all records before the copyout and directory position update.
     let mut records = alloc::vec::Vec::new();
-    if records.try_reserve_exact(needed.min(buffer_size)).is_err() {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
-    }
     let mut bytes_written = 0usize;
     let mut new_position = start_position;
 
-    for (entry_index, entry_name) in names().enumerate() {
+    for (entry_index, entry_name) in names.enumerate() {
         let entry_index = entry_index as u64;
         if entry_index < start_position {
             continue;
@@ -3024,13 +3020,15 @@ fn handle_procfs_getdents64(
             },
         };
 
-        push_dirent64(
+        if let Err(errno) = push_dirent64(
             &mut records,
             inode,
             (entry_index + 1) as i64,
             dtype,
             entry_name.as_bytes(),
-        );
+        ) {
+            return SyscallResult::Err(errno.into());
+        }
 
         bytes_written += reclen;
         new_position = entry_index + 1;
@@ -3099,7 +3097,7 @@ pub fn sys_getcwd(buf: u64, size: u64) -> SyscallResult {
         Err(errno) => return SyscallResult::Err(errno),
     };
     if bytes.try_reserve(1).is_err() { return SyscallResult::Err(super::errno::ENOMEM as u64); }
-    bytes.push(0);
+    super::staging::push_reserved(&mut bytes, 0);
 
     // Nothing is written unless the whole pathname and its NUL fit.
     if bytes.len() > size as usize {
@@ -3153,14 +3151,13 @@ pub fn sys_chdir(pathname: u64) -> SyscallResult {
 /// * EACCES - The caller may not search the directory
 pub fn sys_fchdir(fd: u64) -> SyscallResult {
     use crate::fs::namei::WorkingDir;
-    use alloc::string::String;
     let kind = match super::metadata::descriptor(fd as i32) {
         Ok(kind) => kind,
         Err(errno) => return SyscallResult::Err(errno),
     };
     let dir = match kind {
-        FdKind::DevfsDirectory { .. } => Ok(WorkingDir::Virtual(String::from("/dev"))),
-        FdKind::DevptsDirectory { .. } => Ok(WorkingDir::Virtual(String::from("/dev/pts"))),
+        FdKind::DevfsDirectory { .. } => super::exec::copy_string("/dev").map(WorkingDir::Virtual),
+        FdKind::DevptsDirectory { .. } => super::exec::copy_string("/dev/pts").map(WorkingDir::Virtual),
         FdKind::ProcfsDirectory { path, .. } => Ok(WorkingDir::Virtual(path)),
         kind => super::metadata::directory_of(kind),
     };
@@ -3222,6 +3219,7 @@ fn handle_fifo_open(
     flags: u32,
     entry: alloc::sync::Arc<spin::Mutex<crate::ipc::fifo::FifoEntry>>,
     mount_flags: crate::fs::attrs::MountFlags,
+    reserved: Option<ReservedSlot>,
 ) -> SyscallResult {
     use super::errno::EINTR;
     use crate::ipc::fd::status_flags;
@@ -3260,6 +3258,25 @@ fn handle_fifo_open(
         return SyscallResult::Err(EINTR as u64);
     };
 
+    let slot = match reserved.map_or_else(ReservedSlot::take, Ok) {
+        Ok(slot) => slot,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let prepared = match crate::ipc::fd::FileDescriptor::prepare_open(flags) {
+        Ok(prepared) => prepared,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    if !nonblock && access_mode != O_RDWR {
+        let ready = crate::process::with_process_manager(|manager| {
+            let (_, process) = manager.find_process_by_thread_mut(thread_id).ok_or(3u64)?;
+            process.pending_fifo_opens.try_reserve(1).map_err(|_| 12u64)
+        })
+        .unwrap_or(Err(3));
+        if let Err(errno) = ready {
+            return SyscallResult::Err(errno);
+        }
+    }
+
     // Attempt to open the FIFO
     let result = if access_mode == O_RDWR {
         open_fifo_readwrite(&entry)
@@ -3276,7 +3293,7 @@ fn handle_fifo_open(
                 entry,
                 for_write,
             };
-            let result = install_fifo_descriptor(path, flags, open, buffer, false, mount_flags);
+            let result = install_fifo_descriptor(path, flags, open, buffer, false, mount_flags, slot, prepared);
             drop(custody);
             result
         }
@@ -3290,11 +3307,9 @@ fn handle_fifo_open(
             });
             let recorded = crate::process::with_process_manager(|manager| {
                 let (_, process) = manager.find_process_by_thread_mut(thread_id).ok_or(3u64)?;
-                process
-                    .pending_fifo_opens
-                    .try_reserve(1)
-                    .map_err(|_| 12u64)?;
-                process.pending_fifo_opens.extend(open.take());
+                if let Some(open) = open.take() {
+                    super::staging::push_reserved(&mut process.pending_fifo_opens, open);
+                }
                 Ok::<(), u64>(())
             })
             .unwrap_or(Err(3));
@@ -3447,7 +3462,7 @@ fn handle_fifo_open(
                 entry,
                 for_write,
             };
-            install_fifo_descriptor(path, flags, open, buffer, true, mount_flags)
+            install_fifo_descriptor(path, flags, open, buffer, true, mount_flags, slot, prepared)
         }
         FifoOpenResult::Error(errno) => {
             // Refused before taking a reference.
@@ -3510,9 +3525,11 @@ fn install_fifo_descriptor(
     buffer: alloc::sync::Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>,
     recorded: bool,
     mount_flags: crate::fs::attrs::MountFlags,
+    slot: ReservedSlot,
+    prepared: crate::ipc::fd::PreparedOpen,
 ) -> SyscallResult {
     use super::errno::EINTR;
-    use crate::ipc::fd::{FdKind, FileDescriptor};
+    use crate::ipc::fd::FdKind;
     use alloc::string::String;
 
     enum Install {
@@ -3542,16 +3559,8 @@ fn install_fifo_descriptor(
     } else {
         FdKind::FifoRead(String::new(), buffer, open.entry.clone())
     };
-    let fd_entry = match FileDescriptor::try_opened(kind, flags) {
-        Ok(entry) => entry.on_mount(mount_flags),
-        Err(e) => {
-            if recorded {
-                return fail_pending_fifo_open(open.tid, &open.entry, e);
-            }
-            abandon_open_with_flags(&open, flags);
-            return SyscallResult::Err(e);
-        }
-    };
+    let fd_entry = prepared.finish(kind).on_mount(mount_flags);
+    let mut slot = Some(slot);
 
     let outcome = crate::process::with_process_manager(|manager| {
         let Some((_, process)) = manager.find_process_by_thread_mut(open.tid) else {
@@ -3564,7 +3573,7 @@ fn install_fifo_descriptor(
         {
             return Install::Released;
         }
-        match process.fd_table.alloc_with_entry(fd_entry) {
+        match slot.take().expect("held FIFO slot").install(&mut process.fd_table, fd_entry) {
             Ok(fd) => Install::Installed(fd),
             Err(e) => Install::Refused(e as u64),
         }
@@ -4363,7 +4372,7 @@ pub fn sys_ftruncate(fd: i32, length: i64) -> SyscallResult {
         super::resource::signal_fsize();
         return SyscallResult::Err(super::errno::EFBIG as u64);
     }
-    match fs.resize(&node, len, clear_setid, &|_| Ok(())) {
+    match crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, len, clear_setid, &|_| Ok(())) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
     }
@@ -4446,7 +4455,7 @@ pub fn sys_truncate(pathname: u64, length: i64) -> SyscallResult {
         }
         Ok(())
     };
-    let result = fs.resize(&node, length, !cred.privileged(), &check);
+    let result = crate::fs::vfs::FileSystem::resize(fs.as_ref(), &node, length, !cred.privileged(), &check);
     if exceeded.get() { super::resource::signal_fsize(); }
     match result {
         Ok(()) => SyscallResult::Ok(0),

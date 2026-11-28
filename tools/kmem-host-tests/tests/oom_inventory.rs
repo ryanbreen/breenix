@@ -354,6 +354,7 @@ fn scan_kernel() -> Scan {
 #[derive(Debug)]
 struct Row {
     file: String,
+    owner: String,
     functions: Vec<String>,
 }
 
@@ -383,7 +384,7 @@ fn rows(inventory: &Value) -> Result<Vec<Row>, String> {
         if functions.is_empty() || functions.iter().any(|f| f.trim().is_empty()) {
             return Err(format!("row {index} names no function: {row}"));
         }
-        out.push(Row { file, functions });
+        out.push(Row { file, owner, functions });
     }
     Ok(out)
 }
@@ -392,6 +393,36 @@ fn inventory() -> Value {
     let path = repo().join("docs/plans/e1-oom-inventory.json");
     let text = std::fs::read_to_string(&path).unwrap();
     serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn e1_11_file(file: &str) -> bool {
+    let Some(path) = file.strip_prefix("kernel/src/") else {
+        return false;
+    };
+    (path == "interrupts.rs"
+        || ["syscall/", "time/", "random/", "interrupts/"]
+            .iter()
+            .any(|dir| path.starts_with(dir)))
+        && !matches!(path, "syscall/mmap.rs" | "syscall/memory.rs" | "syscall/signal.rs")
+}
+
+#[test]
+fn e1_11_has_no_infallible_runtime_allocations() {
+    let rows = rows(&inventory()).unwrap();
+    let other_lanes: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| matches!(row.owner.as_str(), "E1-12" | "E1-13" | "E1-14"))
+        .flat_map(|row| row.functions.iter().map(move |f| (row.file.as_str(), f.as_str())))
+        .collect();
+    let scan = scan_kernel();
+    let sites: Vec<_> = scan.sites
+        .iter()
+        .filter(|((file, function), _)| {
+            e1_11_file(file) && !other_lanes.contains(&(file.as_str(), function.as_str()))
+        })
+        .map(|((file, function), line)| format!("{file}:{line} {function}"))
+        .collect();
+    assert!(sites.is_empty(), "E1-11 allocation sites:\n{}", sites.join("\n"));
 }
 
 #[test]

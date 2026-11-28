@@ -65,7 +65,7 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
                         return SyscallResult::Err(errno::EFAULT as u64);
                     };
                     match copy_from_user(address as *const u8) {
-                        Ok(byte) => gathered.push(byte),
+                        Ok(byte) => super::staging::push_reserved(&mut gathered, byte),
                         Err(error) => return SyscallResult::Err(error),
                     }
                 }
@@ -112,13 +112,8 @@ fn gather(vectors: &[IoVec], len: usize, allow_prefix: bool) -> Result<Vec<u8>, 
         data.try_reserve_exact(len).map_err(|_| errno::ENOMEM as u64)?;
     }
     for (addr, span) in vector_prefix(vectors, len) {
-        if data.try_reserve(span.len()).is_err() {
-            if allow_prefix && !data.is_empty() {
-                break;
-            }
-            return Err(errno::ENOMEM as u64);
-        }
-        data.resize(span.end, 0);
+        data.try_reserve(span.len()).map_err(|_| errno::ENOMEM as u64)?;
+        super::staging::zero_extend(&mut data, span.len());
         let start = span.start;
         let output = &mut data[span];
         if let Err(error) = read_user_bytes(output.as_mut_ptr(), addr, output.len()) {
