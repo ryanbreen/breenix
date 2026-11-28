@@ -21,7 +21,6 @@ def has_case_override(source, source_path=None):
             'suite_cargo.rs': 'cargo',
             'suite_d1.rs': 'd1',
             'suite_self_host.rs': 'self-host',
-            'suite_network_shares.rs': 'network-shares',
         }.get(source_path.name)
         if source_path.name == 'suite_runner_fixture.rs':
             # The fixture deliberately exercises custom deadlines without setting one on a real suite.
@@ -31,7 +30,7 @@ def has_case_override(source, source_path=None):
         if suite is not None:
             constructor = rf'(\bstatic\s+SUITE\s*:\s*Suite\s*=\s*suite\s*\(\s*"{suite}"[^;]*?\))'
             # Rulings 126 and 136: D1 and self-host leave 10 s beyond the longest Cargo window.
-            limit = {'d1': '610_000', 'self-host': '670_000', 'network-shares': '30_000'}.get(suite, '60_000')
+            limit = {'d1': '610_000', 'self-host': '670_000'}.get(suite, '60_000')
             deadline = rf'\s*\.\s*case_limit_ms\s*\(\s*{limit}\s*\)(?=\s*(?:\.with_case_observer\(\s*\w+\s*\))?\s*;)'
             source = re.sub(constructor + deadline, r'\1', source, count=1)
     return bool(re.search(r"\bcase_limit_ms\s*(?:[:=(])", source))
