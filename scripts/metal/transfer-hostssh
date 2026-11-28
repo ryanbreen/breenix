@@ -28,7 +28,8 @@ SSH = '/usr/bin/ssh'
 KEYSCAN = '/usr/bin/ssh-keyscan'
 KEYGEN = '/usr/bin/ssh-keygen'
 QEMU_HOST = '127.0.0.1'
-QEMU_PEER = '10.0.2.2'  # Guest-visible source of a localhost SLIRP forward.
+# QEMU user-mode gateway. See https://www.qemu.org/docs/master/system/devices/net.html#using-the-user-mode-network-stack
+QEMU_PEER = '10.0.2.2'
 
 
 def run(args, **kwargs):

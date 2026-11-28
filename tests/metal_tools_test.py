@@ -2987,6 +2987,9 @@ class PublicRepositoryTest(unittest.TestCase):
         paths.append(TOOLS.parents[1] / 'docs' / 'metal' / 'README.md')
         for path in paths:
             text = path.read_text(errors='replace')
+            if path == TOOLS / 'transfer-hostssh':
+                # QEMU's documented user-mode gateway is allowed at this named declaration only.
+                text = re.sub(r"^QEMU_PEER = '10\.0\.2\.2'$", "", text, flags=re.M)
             for match in re.finditer(r'\b\d{1,3}(?:\.\d{1,3}){3}\b', text):
                 self.assertIn(match.group(0), ('127.0.0.1', '0.0.0.0', '255.255.255.0'), f'{path.name}: {match.group(0)}')
             self.assertIsNone(re.search(r'([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', text), path.name)

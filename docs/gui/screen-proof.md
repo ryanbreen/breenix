@@ -47,9 +47,9 @@ This phase-one gate reports unapproved checkpoints. Picture approval, the galler
 Pass `--phase gallery` to the retained-capture gate for phase two, together with
 `--gpu-candidates <manifest.json>` and `--breengel-candidates <manifest.json>`.
 This mode retains the phase-one boot, commit, console time, suite, memory and
-native startup checks. In the ARM proof captures its checkpoint inventory adds an
+native startup checks. For the ARM captures its checkpoint inventory adds an
 `intent` for each CASE carrying a judged-picture digest; the native GPU capture is
-a production companion with end checkpoints only until native proof mode (U19). The two candidates manifests must contain the
+a production companion with end checkpoints only until U19. The two candidates manifests must contain the
 corresponding ARM boot's SCREEN pictures, with matching mode, binding, digest,
 boot and runtime commit; the approval importer's existing validator checks the
 manifest identity and PNG pixels. Separate ARM boot IDs are still required.
@@ -207,8 +207,8 @@ HTTP child. The restart path refuses an active lease.
 
 ### Fixed inputs for designed-live intent pictures (E22 U14, U14a, U14b)
 
-The seven entries in `suite_breengel/console_picture.rs::FIXED_INPUT_CASES` keep
-all their live case comparisons. Only the successful case's approval picture uses
+The seven entries in `suite_breengel/console_picture.rs::FIXED_INPUT_CASES` retain
+the live comparison for each case. Only the successful case's approval picture uses
 fixed renderer inputs; no mask, tolerance or alternate digest is admitted.
 
 The five stage restoration pictures use the production GPU `libgfx::stage::Stage` renderer and
@@ -235,7 +235,7 @@ body comes from serial output, and its heading from the clock and status model;
 `panel_kernel_screens` still checks the captured live frame with
 `kernel_restore::compare` before rendering this complete fixed input.
 
-Host tests pin all seven entries, vary the live clock, serial body and commit
+Host tests pin the seven entries, vary the live clock, serial body and commit
 inputs, retain the live comparison negatives, and export full fixed reference
 frames for candidate verification. E22 U16 permits approval on an exact
 mechanical match covering every Expect claim; vision is reserved for claims
