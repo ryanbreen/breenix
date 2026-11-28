@@ -6,7 +6,6 @@
 use super::queue::Virtqueue;
 use super::VirtioDevice;
 use crate::drivers::pci::Device as PciDevice;
-use crate::memory::frame_allocator;
 use crate::task::completion::Completion;
 use alloc::sync::Arc;
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
@@ -367,30 +366,13 @@ impl VirtioSoundDevice {
     }
 
     fn alloc_dma(size: usize) -> Result<(u64, u64), &'static str> {
-        // For buffers > 4KB, allocate multiple contiguous frames
-        let pages = (size + 4095) / 4096;
-        let first_frame =
-            frame_allocator::allocate_frame().ok_or("Failed to allocate DMA buffer")?;
-        let phys = first_frame.start_address().as_u64();
-        let phys_offset = crate::memory::physical_memory_offset();
-        let virt = phys + phys_offset.as_u64();
-
-        // Zero first page
-        unsafe {
-            core::ptr::write_bytes(virt as *mut u8, 0, 4096);
-        }
-
-        // Allocate additional pages if needed (they may not be contiguous, but for
-        // our simple use case we use only the first page worth of data at a time)
-        for _ in 1..pages {
-            let frame = frame_allocator::allocate_frame().ok_or("Failed to allocate DMA page")?;
-            let p = frame.start_address().as_u64() + phys_offset.as_u64();
-            unsafe {
-                core::ptr::write_bytes(p as *mut u8, 0, 4096);
-            }
-        }
-
-        Ok((phys, virt))
+        // One zeroed, physically contiguous run for the whole buffer. Its
+        // descriptor addresses are 64 bits (virtio 1.0, 2.4.5), so the run
+        // may be anywhere.
+        let buffer = crate::memory::dma::alloc(size.max(1), crate::memory::dma::Limit::Any)
+            .ok_or("Failed to allocate DMA buffer")?;
+        let (virt, bus) = buffer.leak();
+        Ok((bus, virt as u64))
     }
 
     fn send_ctrl_locked(

@@ -221,7 +221,7 @@ impl Pool {
     fn alloc(buffers: u16) -> Option<Pool> {
         let mut pool = Pool::EMPTY;
         for chunk in pool.chunks.iter_mut().take(usize::from(buffers).div_ceil(BUFS_PER_CHUNK)) {
-            *chunk = alloc_pages(CHUNK_PAGES, false)?;
+            *chunk = alloc_pages(CHUNK_PAGES)?;
         }
         Some(pool)
     }
@@ -233,20 +233,16 @@ impl Pool {
     }
 }
 
-/// `pages` contiguous frames as a direct-map address, filled with 0 bytes when `clear`.
-/// Kept for the device's lifetime.
-fn alloc_pages(pages: usize, clear: bool) -> Option<u64> {
-    let mut frames = [None; CHUNK_PAGES * 2];
-    if pages > frames.len() {
+/// `pages` contiguous, zeroed frames as a direct-map address (`dma::alloc`
+/// zeroes them), kept for the device's lifetime. The buffers' descriptor
+/// addresses are 64 bits (virtio 1.0,
+/// 2.4.5), so the run may be anywhere.
+fn alloc_pages(pages: usize) -> Option<u64> {
+    if pages > CHUNK_PAGES * 2 {
         return None;
     }
-    let base = crate::memory::frame_allocator::allocate_contiguous_frames(pages, crate::memory::zone::Want::Any, &mut frames)?;
-    let virt = base.start_address().as_u64() + crate::memory::physical_memory_offset().as_u64();
-    if clear {
-        // SAFETY: the frames were just claimed for this driver.
-        unsafe { core::ptr::write_bytes(virt as *mut u8, 0, pages * PAGE) };
-    }
-    Some(virt)
+    let run = crate::memory::dma::alloc(pages * PAGE, crate::memory::dma::Limit::Any)?;
+    Some(run.leak().0 as u64)
 }
 
 /// What the driver and device agreed (section 5.1.6).
@@ -722,8 +718,8 @@ fn setup_pair(device: &VirtioMmioDevice, version: u32, k: usize, depth: u16, neg
     }
     let dpb = if neg.separate_header { 2 } else { 1 };
     let (Some(rx_ring), Some(tx_ring)) = (
-        alloc_pages(Ring::pages(rx_depth), true),
-        alloc_pages(Ring::pages(tx_depth), true),
+        alloc_pages(Ring::pages(rx_depth)),
+        alloc_pages(Ring::pages(tx_depth)),
     ) else {
         return false;
     };
@@ -731,7 +727,7 @@ fn setup_pair(device: &VirtioMmioDevice, version: u32, k: usize, depth: u16, neg
         return false;
     };
     let staging = if staging_pages != 0 {
-        match alloc_pages(staging_pages, false) {
+        match alloc_pages(staging_pages) {
             Some(s) => s,
             None => return false,
         }
@@ -914,7 +910,7 @@ fn init_device(device: &mut VirtioMmioDevice) -> Result<([u8; 6], Negotiated, us
         let index = 2 * u32::from(device_pairs);
         let ctrl_depth = CTRL_DEPTH.min(queue_depth(device, index));
         if ctrl_depth >= 4 {
-            if let (Some(ring), Some(buf)) = (alloc_pages(Ring::pages(ctrl_depth), true), alloc_pages(1, true)) {
+            if let (Some(ring), Some(buf)) = (alloc_pages(Ring::pages(ctrl_depth)), alloc_pages(1)) {
                 let ring = Ring::at(ring, ctrl_depth);
                 place_queue(device, version, index, &ring);
                 ctrl = Some((index, CtrlState { ring, buf, avail_idx: 0, last_used: 0 }));

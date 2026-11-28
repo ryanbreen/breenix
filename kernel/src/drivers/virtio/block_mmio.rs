@@ -770,7 +770,7 @@ fn virt_to_phys(addr: u64) -> u64 {
 /// `frames` data frames per chain allocated one by one. A device that gets no
 /// frames runs one chain over its static page.
 fn chain_storage(device_index: usize, chains: usize, frames: usize, out: &mut [ChainStorage; MAX_CHAINS]) -> usize {
-    use crate::memory::frame_allocator::{allocate_frame, deallocate_frame};
+    use crate::memory::dma::{self, DmaBuffer, Limit};
     let (header_base, status_base, page) = unsafe {
         (
             (&raw const REQ_HEADERS[device_index]) as u64,
@@ -783,21 +783,25 @@ fn chain_storage(device_index: usize, chains: usize, frames: usize, out: &mut [C
         let mut storage = ChainStorage::EMPTY;
         storage.header = virt_to_phys(header_base + 16 * index as u64);
         storage.status = virt_to_phys(status_base + 16 * index as u64);
-        let mut taken = [None; CHAIN_FRAMES];
+        let mut taken: [Option<DmaBuffer>; CHAIN_FRAMES] = [const { None }; CHAIN_FRAMES];
         for count in 0..frames {
-            match allocate_frame() {
+            // Descriptor addresses are 64 bits (virtio 1.0, 2.4.5), so a
+            // data page may be anywhere. The queue addresses chain memory
+            // by physical address, as it does the static header and status.
+            match dma::alloc(4096, Limit::Any) {
                 Some(allocated) => {
-                    storage.frames[count] = allocated.start_address().as_u64();
+                    storage.frames[count] = allocated.phys();
                     taken[count] = Some(allocated);
                 }
                 None => {
                     // Chains carry equal bytes: a short one is
                     // given back rather than shrinking the others.
-                    taken.iter().flatten().for_each(|frame| deallocate_frame(*frame));
+                    taken.into_iter().flatten().for_each(DmaBuffer::free);
                     break 'chains;
                 }
             }
         }
+        taken.into_iter().flatten().for_each(|page| { page.leak(); });
         storage.frame_count = frames;
         *chain = storage;
         made += 1;

@@ -27,7 +27,6 @@ use super::pci_transport::VirtioPciDevice;
 use super::queue::{VirtqAvail, VirtqDesc, VirtqUsed, Virtqueue};
 use super::VirtioDevice;
 use crate::drivers::pci::Device as PciDevice;
-use crate::memory::frame_allocator;
 use crate::task::completion::Completion;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -584,21 +583,24 @@ impl VirtioBlockDevice {
         let mut storage = [ChainStorage::EMPTY; MAX_CHAINS];
         let mut made = 0;
         'chains: for (index, chain) in storage.iter_mut().enumerate().take(chains) {
-            let mut taken = [None; CHAIN_FRAMES];
+            let mut taken: [Option<crate::memory::dma::DmaBuffer>; CHAIN_FRAMES] = [const { None }; CHAIN_FRAMES];
             chain.header = control + 16 * index as u64;
             chain.status = control + 2048 + 16 * index as u64;
             for count in 0..frames {
-                match frame_allocator::allocate_frame() {
-                    Some(frame) => {
-                        chain.frames[count] = frame.start_address().as_u64();
-                        taken[count] = Some(frame);
+                // Descriptor addresses are 64 bits (virtio 1.0, 2.4.5), so a
+                // data page may be anywhere.
+                match crate::memory::dma::alloc(4096, crate::memory::dma::Limit::Any) {
+                    Some(page) => {
+                        chain.frames[count] = page.bus();
+                        taken[count] = Some(page);
                     }
                     None => {
-                        taken.iter().flatten().for_each(|frame| frame_allocator::deallocate_frame(*frame));
+                        taken.into_iter().flatten().for_each(crate::memory::dma::DmaBuffer::free);
                         break 'chains;
                     }
                 }
             }
+            taken.into_iter().flatten().for_each(|page| { page.leak(); });
             chain.frame_count = frames;
             made += 1;
         }
@@ -659,15 +661,13 @@ impl VirtioBlockDevice {
         )
     }
 
-    /// Allocate one zeroed DMA page, by physical address.
+    /// Allocate one zeroed DMA page, by device address: the request
+    /// headers and status bytes, which descriptors address with 64 bits
+    /// (virtio 1.0, 2.4.5), so the page may be anywhere.
     fn alloc_dma_page() -> Result<u64, &'static str> {
-        let frame = frame_allocator::allocate_frame().ok_or("Failed to allocate DMA buffer")?;
-        let phys = frame.start_address().as_u64();
-        let virt = phys + crate::memory::physical_memory_offset().as_u64();
-        unsafe {
-            core::ptr::write_bytes(virt as *mut u8, 0, 4096);
-        }
-        Ok(phys)
+        let page = crate::memory::dma::alloc(4096, crate::memory::dma::Limit::Any)
+            .ok_or("Failed to allocate DMA buffer")?;
+        Ok(page.leak().1)
     }
 
     fn next_completion_token(&self) -> u32 {

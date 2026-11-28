@@ -1884,32 +1884,36 @@ impl AhciController {
         {
             // Allocate RAM through the direct map rather than translating the PIE
             // kernel's static .dma section. allocate_contiguous_frames supplies the run.
-            const PAGES: usize = core::mem::size_of::<PortDmaMem>() / 4096;
+            // dma::alloc gives the run zeroed, below 4 GiB unless CAP.S64A
+            // is set (AHCI 1.3.1, 3.1.1), with its CPU and bus addresses.
+            use crate::memory::dma;
             let bytes = core::mem::size_of::<PortDmaMem>() as u64;
+            let mut buffer = None;
             let placed = port_dma::place(
                 hba_read(abar, HBA_CAP),
                 bytes,
                 |frames, below_4g| {
-                    let limit = if below_4g { crate::memory::zone::Want::Dma32 } else { crate::memory::zone::Want::Any };
-                    let mut run = [None; PAGES];
-                    crate::memory::frame_allocator::allocate_contiguous_frames(frames, limit, &mut run)
-                        .map(|frame| frame.start_address().as_u64())
+                    let limit = if below_4g { dma::Limit::Dma32 } else { dma::Limit::Any };
+                    let run = dma::alloc(frames * 4096, limit)?;
+                    let phys = run.bus();
+                    buffer = Some(run);
+                    Some(phys)
                 },
-                |phys, frames| {
+                |phys, _| {
                     crate::serial_println!(
                         "[ahci] Port {}: DMA at {:#x} exceeds controller's 32-bit address limit",
                         port_num,
                         phys
                     );
-                    for index in 0..frames as u64 {
-                        crate::memory::frame_allocator::deallocate_frame(x86_64::structures::paging::PhysFrame::containing_address(
-                            x86_64::PhysAddr::new(phys + index * 4096),
-                        ));
-                    }
                 },
             );
-            let phys = placed?;
-            let virt = phys + crate::memory::physical_memory_offset().as_u64();
+            let Some(buffer) = buffer else { return None };
+            if placed.is_none() {
+                buffer.free();
+                return None;
+            }
+            let (virt, _) = buffer.leak();
+            let virt = virt as u64;
             PORT_DMA.lock()[dma_index] = Some(unsafe { &mut *(virt as *mut PortDmaMem) });
         }
 

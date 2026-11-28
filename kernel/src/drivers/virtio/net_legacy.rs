@@ -77,11 +77,12 @@ impl Buffer {
 }
 
 fn alloc_buffer() -> Result<Buffer, &'static str> {
-    let frame = frame_allocator::allocate_frame().ok_or("VirtIO net: no frame for a buffer")?;
-    let phys = frame.start_address().as_u64();
-    let virt = (crate::memory::physical_memory_offset().as_u64() + phys) as *mut u8;
-    // SAFETY: the frame is exclusively owned and mapped by the direct map.
-    unsafe { core::ptr::write_bytes(virt, 0, 4096) };
+    // Descriptor addresses are 64 bits (virtio 1.0, 2.4.5), so a packet
+    // buffer may be anywhere; on x86 its bus address is its physical one,
+    // which `release` returns.
+    let page = crate::memory::dma::alloc(4096, crate::memory::dma::Limit::Any)
+        .ok_or("VirtIO net: no frame for a buffer")?;
+    let (virt, phys) = page.leak();
     Ok(Buffer { phys, virt })
 }
 

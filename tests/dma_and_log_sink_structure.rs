@@ -280,12 +280,13 @@ fn has_whole_framebuffer_clear(body: &str) -> bool {
 fn validate_virtqueue_source(source: &str) -> Result<(), &'static str> {
     let body = function_body(source, "new").ok_or("missing Virtqueue::new")?;
     let mask = code_mask(body);
-    if identifier_offsets(body, &mask, "allocate_contiguous_frames").is_empty() {
-        return Err("virtqueue ring is not allocated through allocate_contiguous_frames");
-    }
-    if !body.contains("return Err(\"VirtIO queue: allocator returned non-contiguous ring frames\")")
+    // E1-8: the ring is one `dma::alloc` run, physically contiguous by the
+    // allocator's construction (E1 plan 5.6), so the old non-contiguity arm
+    // has nothing left to catch; a run that cannot be had fails the queue.
+    if !body.contains("crate::memory::dma::alloc(num_pages * 4096, ")
+        || !body.contains(".ok_or(\"Failed to allocate contiguous frames for virtqueue\")?;")
     {
-        return Err("virtqueue non-contiguity arm does not return the required error");
+        return Err("virtqueue ring is not one dma::alloc run that fails closed");
     }
     if !identifier_offsets(body, &mask, "error").is_empty() || body.contains("Continue anyway") {
         return Err("virtqueue non-contiguity still logs and continues");

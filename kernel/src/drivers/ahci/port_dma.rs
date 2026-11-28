@@ -12,7 +12,8 @@ pub const CAP_S64A: u32 = 1 << 31;
 /// The first physical address of `bytes` of DMA memory for a port on an HBA
 /// whose capabilities are `cap`, or `None` to leave the port unattached.
 /// `alloc(frames, below_4g)` takes a physically contiguous run and gives its
-/// first physical address; `give_back(phys, frames)` returns one.
+/// first physical address; `give_back(phys, frames)` returns one. Without
+/// S64A the run is asked for below 4 GiB, and the address is checked again.
 pub fn place(
     cap: u32,
     bytes: u64,
@@ -20,7 +21,7 @@ pub fn place(
     give_back: impl FnOnce(u64, usize),
 ) -> Option<u64> {
     let frames = bytes.div_ceil(4096) as usize;
-    let phys = alloc(frames, false)?;
+    let phys = alloc(frames, cap & CAP_S64A == 0)?;
     if cap & CAP_S64A == 0 && phys + bytes > 1 << 32 {
         give_back(phys, frames);
         return None;

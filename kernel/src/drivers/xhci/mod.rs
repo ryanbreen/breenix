@@ -244,20 +244,18 @@ struct Dma {
 impl Dma {
     fn new(bytes: usize, address64: bool) -> Result<Self, &'static str> {
         let pages = (bytes + 4095) / 4096;
-        let mut frames = vec![None; pages];
-        let frame = crate::memory::frame_allocator::allocate_contiguous_frames(pages, crate::memory::zone::Want::Any, &mut frames)
-            .ok_or("no contiguous DMA frames")?;
-        let phys = frame.start_address().as_u64();
+        // xHCI 1.2, 5.3.6: without HCCPARAMS1.AC64 the controller uses only
+        // the low 32 bits of each address, so the run comes from DMA32. The
+        // frames' physical addresses are what this driver programs and
+        // returns, as before; dma::alloc zeroes them.
+        let limit = if address64 { crate::memory::dma::Limit::Any } else { crate::memory::dma::Limit::Dma32 };
+        let run = crate::memory::dma::alloc(pages * 4096, limit).ok_or("no contiguous DMA frames")?;
+        let phys = run.phys();
         if !address64 && phys + (pages * 4096) as u64 > 1u64 << 32 {
-            for frame in frames.into_iter().flatten() {
-                crate::memory::frame_allocator::deallocate_frame(frame);
-            }
+            run.free();
             return Err("controller requires DMA memory below 4 GiB");
         }
-        let virt = crate::memory::physical_memory_offset().as_u64() as usize + phys as usize;
-        unsafe {
-            core::ptr::write_bytes(virt as *mut u8, 0, pages * 4096);
-        }
+        let virt = run.leak().0 as usize;
         platform::clean(virt, pages * 4096);
         Ok(Self {
             phys,
