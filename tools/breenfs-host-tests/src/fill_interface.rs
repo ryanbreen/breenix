@@ -452,3 +452,35 @@ fn a_hole_merged_while_a_write_is_prepared_keeps_the_writes_bytes() {
     let at = first_difference(&loads, &want);
     assert!(at.is_none(), "the mapping differs at byte {at:?}: {:?}", at.map(|at| &loads[at]));
 }
+
+/// A read-only observer's population fills pages 0-2 of generation G (page 1
+/// a hole). Before it merges, the writer mount overwrites page 0, writes into
+/// page 1 and commits G+1, and a `read` on the observer adopts G+1. The
+/// observer's mapping then holds G+1's bytes. Red on the old tree: adoption
+/// changed the observer's view without marking its claims, so the merge
+/// published G's page 0 and page 1's Hole.
+#[test]
+fn an_observer_that_adopts_a_generation_during_a_fill_maps_the_new_bytes() {
+    let (disk, ino) = sparse_image(0x3c, &[(0, b'A'), (2, b'A')]);
+    let writer = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 3_404_009, 1).unwrap();
+    let written = writer.open(ino).unwrap();
+    let fs = observer(&disk, 3_404_010);
+    let node = fs.open(ino).unwrap();
+    let (live, file, mut pending) = (fs.clone(), node.clone(), true);
+    fill_window::on_filled(Some(Box::new(move |_| {
+        if core::mem::take(&mut pending) {
+            write_at(&writer, &written, 0, &[b'B'; 2 * BLOCK_SIZE]);
+            writer.fsync(&written, false).unwrap();
+            let mut byte = [0; 1];
+            assert_eq!(live.read(&file, 0, &mut byte), Ok(1));
+            assert_eq!(byte[0], b'B', "the observer's read did not adopt the new generation");
+        }
+    })));
+    let mapped = map_bytes(&node, 3 * BLOCK_SIZE as u64);
+    fill_window::on_filled(None);
+    let mut want = vec![b'B'; 3 * BLOCK_SIZE];
+    want[2 * BLOCK_SIZE..].fill(b'A');
+    let mapped = mapped.expect("population failed");
+    let at = first_difference(&mapped, &want);
+    assert!(at.is_none(), "the mapping differs at byte {at:?}: {:?}", at.map(|at| mapped[at]));
+}
