@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from host_check_inputs import require_paths
 
@@ -75,6 +76,30 @@ class StartupProbeTest(unittest.TestCase):
                     hashlib.file_digest(stream, 'sha256').hexdigest(),
                     '641a09f91a4a48c8fad03a45411ab8e714f1612914175abae70e74d09b92427f',
                 )
+
+    def test_build_diagnostics_fail_before_inspecting_stale_elfs(self):
+        probe = StartupProbeTest('test_arm_rust_host_build_matches_sequence_elf')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            hosted = root / 'hosted'
+            for elf in (root / 'userspace/programs/aarch64/suite-rust-host.elf',
+                        hosted / 'aarch64-breenix-hosted/release/suite-rust-host'):
+                elf.parent.mkdir(parents=True)
+                elf.write_bytes(b'old matching artifacts')
+
+            for status, diagnostic in ((1, 'fixture build error'), (0, '  warning[E0000]: fixture')):
+                with self.subTest(status=status), patch.multiple(__name__, ROOT=root, HOSTED=hosted), \
+                     patch.object(probe, 'elf_headers', side_effect=AssertionError('stale ELF inspected')), \
+                     patch.object(subprocess, 'run') as run:
+                    run.side_effect = [subprocess.CompletedProcess([], 0, '')] * 2 + [
+                        subprocess.CompletedProcess([], status, diagnostic),
+                    ]
+                    with self.assertRaisesRegex(AssertionError, re.escape(diagnostic.strip())):
+                        probe.test_arm_rust_host_build_matches_sequence_elf()
+                    self.assertEqual([call.args[0][1:] for call in run.call_args_list], [
+                        ['--arch', 'aarch64'], ['--arch', 'aarch64', '--rust-host'],
+                        ['--arch', 'x86_64', '--rust-host'],
+                    ])
 
     def test_arm_rust_host_build_matches_sequence_elf(self):
         release = HOSTED / 'aarch64-breenix-hosted/release'
