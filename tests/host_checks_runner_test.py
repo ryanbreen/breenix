@@ -198,6 +198,11 @@ class SelectionAndReportTests(unittest.TestCase):
         self.assertIn("| `boot_tests` | 101 | 1 | 1 | gate.sh |", report)
         self.assertIn("| python-tests | `tests/x.py` | helper |", report)
 
+    def test_pollution_is_what_the_run_added_outside_target(self):
+        before = [" M kept.lock", "?? old.txt"]
+        after = [" M kept.lock", "?? old.txt", "?? libs/x/Cargo.lock", " M libs/y/Cargo.lock", "?? target/z"]
+        self.assertEqual(hc.new_pollution(before, after), ["?? libs/x/Cargo.lock", " M libs/y/Cargo.lock"])
+
     def test_splice_replaces_only_the_generated_section(self):
         document = "intro\n\n" + hc.BEGIN + "\nold\n" + hc.END + "\nafter\n"
         once = hc.splice(document, "new\n")
