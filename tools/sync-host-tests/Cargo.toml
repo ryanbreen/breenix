@@ -1,0 +1,14 @@
+[package]
+name = "sync-host-tests"
+version = "0.1.0"
+edition = "2021"
+
+# Host checks of the kernel lock types and the lock validator (E2.6a). It
+# compiles kernel/src/sync/lock_core.rs, validator.rs and sleep_lock.rs
+# unchanged and drives them against a model CPU.
+# Run: cargo test --manifest-path tools/sync-host-tests/Cargo.toml
+
+[workspace]
+
+[lib]
+doctest = false

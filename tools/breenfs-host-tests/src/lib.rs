@@ -325,6 +325,21 @@ pub mod dirty;
 #[cfg(test)]
 #[path = "../../../kernel/src/fs/breenfs/mount_lock.rs"]
 mod mount_lock;
+/// The kernel's lock types (E2.6a), compiled unchanged: `MountLock` is a
+/// `sync::SleepLock`.
+#[cfg(test)]
+#[path = "../../../kernel/src/sync/lock_core.rs"]
+pub mod lock_core;
+#[cfg(test)]
+#[path = "../../../kernel/src/sync/validator.rs"]
+pub mod validator;
+#[cfg(test)]
+#[path = "../../../kernel/src/sync/sleep_lock.rs"]
+pub mod sleep_lock;
+#[cfg(test)]
+pub mod sync {
+    pub use crate::sleep_lock::{SleepGuard, SleepLock};
+}
 #[cfg(test)]
 #[path = "../../../kernel/src/fs/breenfs/vfs.rs"]
 pub mod vfs_adapter;

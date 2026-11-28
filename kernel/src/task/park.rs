@@ -47,12 +47,28 @@ pub(crate) struct ParkState {
     pub(crate) word: WaitWord,
     baseline: AtomicU32,
     baseline_irqs_masked: AtomicBool,
+    /// The sleeping locks this thread holds, for the lock validator (E2.6a,
+    /// `sync`). They move with the thread across a sleep.
+    #[cfg(feature = "testing")]
+    lock_held: crate::sync::validator::HeldStack,
 }
 
 impl ParkState {
     pub(crate) const fn new() -> Self {
-        Self { word: WaitWord::new(), baseline: AtomicU32::new(0), baseline_irqs_masked: AtomicBool::new(false) }
+        Self {
+            word: WaitWord::new(),
+            baseline: AtomicU32::new(0),
+            baseline_irqs_masked: AtomicBool::new(false),
+            #[cfg(feature = "testing")]
+            lock_held: crate::sync::validator::HeldStack::new(),
+        }
     }
+}
+
+/// The current thread's held sleeping locks, for the lock validator.
+#[cfg(feature = "testing")]
+pub(crate) fn current_lock_stack() -> Option<&'static crate::sync::validator::HeldStack> {
+    current_thread().map(|thread| &thread.park.lock_held)
 }
 
 fn current_thread() -> Option<&'static super::thread::Thread> {
@@ -361,7 +377,9 @@ pub fn wait(
     deadline_ns: Option<u64>,
     mode: WaitMode,
 ) -> Result<WaitEnd, ParkError> {
-    park_core::wait(&HOOKS, site(), queue.event_queue(), done, deadline_ns, mode)
+    let site = site();
+    crate::sync::note_park(site);
+    park_core::wait(&HOOKS, site, queue.event_queue(), done, deadline_ns, mode)
 }
 
 /// The most queues one [`wait_any`] waits on.
@@ -376,6 +394,7 @@ pub fn wait_any(
     mode: WaitMode,
 ) -> Result<WaitEnd, ParkError> {
     let site = site();
+    crate::sync::note_park(site);
     let Some(first) = queues.first() else {
         return Ok(WaitEnd::Condition);
     };

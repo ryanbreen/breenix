@@ -1442,6 +1442,56 @@ series is recorded at the PR's head on the same base; the PR body has both.
   that ARM64 takes before per-CPU init, and which locks those are is a property of the real boot order
   that the host tests do not see. So it gets one ARM64 QEMU boot with the standard boot test. <!-- claim-lint:ok: normative requirement of docs/plans/e2-sleepable-contexts.md under ruling DEV-37(2), not a measured result. -->
 
+#### E2.6a as built: deviations (ruling DEV-39(2))
+
+The builder resolved these details against the code. Each has one sentence of reason.
+
+- **The allowlist holds 126 files, by a different count.** The guard
+  (`tests/sync_lock_types_structure.rs`) blanks comments and strings and also reads `use spin::{..}`
+  groups. On this PR's base it found 127 files, and 6a removes `irq_safe_mutex.rs`. A textual grep sees
+  prose and misses grouped imports, so it is not what the ratchet should count.
+- **An `IrqSpinLock` release does not drain softirqs on x86.** It lowers its level through a new
+  `per_cpu::preempt_enable_no_softirq` (the Tier-2 file, in a commit of its own). Its section ran masked,
+  so no interrupt arrived inside it for `irq_exit()` to defer work from. Draining there would run handlers inside a caller's own
+  masked region at depth 0, for example under `arch_without_interrupts` in `task/process_task.rs`, where
+  an `IrqSafeMutex` release did not run them before. `SpinLock` keeps `preempt_enable`'s drain. ARM64's
+  `preempt_enable` does not drain.
+- **"Per-CPU state absent" is per CPU on ARM64.** `depth_ready` also requires this CPU's TPIDR_EL1,
+  because `PER_CPU_INITIALIZED` is one machine-wide flag and a secondary CPU installs its base later.
+  x86 loads its GS base in `cpu_init` before it takes a lock.
+- **A class is a construction site.** It is the `#[track_caller]` `Location` of the lock's `new`,
+  cached in the lock as an index, which gives "its static, or its type's field" with no annotation at the
+  31 `IrqSafeMutex` files. An edge from a class to itself is not recorded: nesting two locks of one site
+  (two sockets, two ports) is ordered by the caller, and the design names no nesting annotation.
+- **Held stacks.** Spinning locks go on a per-CPU stack, because they keep their holder on the CPU.
+  Sleeping locks go on a per-thread stack (`ParkState`, testing builds), because their holder may sleep
+  and move. Interrupt context does not consult the interrupted thread's stack, and NMI context is not
+  checked: an NMI can land inside the validator.
+- **"Taken with interrupts enabled" means held with them enabled.** An `IrqSpinLock` masks while held,
+  and taking one in an IRQ and in a thread is its purpose, so the IRQ-safety rule applies to `SpinLock`
+  and sleeping classes.
+- **A sleeping acquisition is a park.** Taking a `SleepLock` or `SleepRwLock` while a spinning lock is held
+  is flagged like `park::wait`, because §4.4's condition 4 is "a call that may park" and an uncontended
+  acquisition would otherwise hide it.
+- **Receipts.** `IrqUnsafe` and `SpinAcrossPark` are recorded once per class and a cycle once per edge,
+  in a ring of 64 (`sync::validator_receipts`). As with the park receipts, no kernel code reads them out
+  yet. <!-- claim-lint:ok: a grep of kernel/src finds 0 callers of park::receipts or sync::validator_receipts at this PR's head. -->
+- **The validator runs only with `feature = "testing"`.** Other builds keep the 16-byte class in each lock
+  and empty hooks.
+- **`MountLock` wraps `SleepLock`, not an alias.** BreenFS's edit custody (`protect_edit`) and the host
+  I7 instrumentation stay with the mount lock. The mount state and the `PublishToken` are separate
+  validator classes. `SleepRwLock` prefers a waiting writer, so a reader may not take it recursively.
+- **Kept checks moved with the code.** `tests/teardown_structure.rs` pinned `IrqSafeMutex`'s release and
+  mask order in `irq_safe_mutex.rs`. `tests/gpu_x86_irq_gauge_test.py` spliced that file into its
+  fixture. `tests/breenfs_mount_lock_test.py` pinned the park and release in `mount_lock.rs`. Each now
+  pins the same property where the code lives, in `sync/`, as §9 allows when a name changes.
+- **Left for 6b.** The x86-only `crate::spinlock::SpinLock`, which only its own preemption test uses,
+  is not a spin-crate lock and is not on the guard. It goes when 6b retires the raw types.
+- **The boot.** 6a converts `IrqSafeMutex`, which ARM64 takes before per-CPU init (the VirtIO network
+  queues), and raises the depth in the 31 files that use it. That is the boot-order property this
+  section gives the drivers PR a boot for, so 6a gets the one ARM64 QEMU boot with the standard boot
+  test instead.
+
 ### E2.7: x86 syscalls with interrupts enabled
 
 - **Scope.** §4.3. This is a Tier-1 edit to `syscall/handler.rs`: the interrupt enable after custody is

@@ -105,6 +105,17 @@ pub mod statfs_support;
 
 #[path = "breenfs.rs"]
 pub mod breenfs;
+/// The kernel's lock types (E2.6a), compiled unchanged: BreenFS's
+/// `MountLock` is a `sync::SleepLock`.
+#[path = "../../../kernel/src/sync/lock_core.rs"]
+pub mod lock_core;
+#[path = "../../../kernel/src/sync/validator.rs"]
+pub mod validator;
+#[path = "../../../kernel/src/sync/sleep_lock.rs"]
+pub mod sleep_lock;
+pub mod sync {
+    pub use crate::sleep_lock::{SleepGuard, SleepLock};
+}
 #[path = "../tests/read_conformance.rs"]
 mod read_conformance;
 #[path = "../tests/manifest_walk.rs"]
