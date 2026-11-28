@@ -2132,6 +2132,27 @@ pub mod fill_window {
         static DISCARDED: Cell<u64> = const { Cell::new(0) };
         static DATA: Cell<u64> = const { Cell::new(0) };
         static BATCH: Cell<u64> = const { Cell::new(0) };
+        static LARGEST: Cell<u64> = const { Cell::new(0) };
+        static WAIT: RefCell<Hook> = const { RefCell::new(None) };
+        static WAITS: Cell<u64> = const { Cell::new(0) };
+        static DROPPED: Cell<u64> = const { Cell::new(0) };
+    }
+    /// Run `hook(page)` when this thread's demand starts to wait on a
+    /// readahead window's claim on file page `page`.
+    pub fn on_wait(hook: Hook) {
+        WAIT.with(|slot| *slot.borrow_mut() = hook);
+    }
+    /// The waits this thread's demands made on windows' claims.
+    pub fn waits() -> u64 {
+        WAITS.with(Cell::get)
+    }
+    /// The queued windows this thread's worker passes dropped.
+    pub fn dropped() -> u64 {
+        DROPPED.with(Cell::get)
+    }
+    /// The most pages this thread handed to one fill since the last call.
+    pub fn take_largest_batch() -> u64 {
+        LARGEST.with(|largest| largest.replace(0))
     }
     /// Run `hook(page)` before each copy into the frame of file page `page`.
     pub fn on_copy(hook: Hook) {
@@ -2179,6 +2200,7 @@ pub mod fill_window {
     }
     pub(super) fn batch(pages: u64) {
         BATCH.with(|count| count.set(count.get() + pages));
+        LARGEST.with(|largest| largest.set(largest.get().max(pages)));
     }
     pub(super) fn discard(pages: u64) {
         DISCARDED.with(|count| count.set(count.get() + pages));
@@ -2385,6 +2407,41 @@ pub(crate) fn populate_through(
             Some(marked) => range = marked,
         }
     }
+}
+
+/// `POSIX_FADV_WILLNEED` over pages `[first, first + count)` of `node`:
+/// populate at most 16 of them now. Returns the windows queued to a
+/// readahead worker: 0, since there is no worker yet.
+pub(crate) fn advise_willneed(node: &Arc<VNode>, first: u64, count: u64) -> usize {
+    // Readahead is advisory. A cache miss or pressure cannot change the
+    // outcome of ordinary reads from the descriptor.
+    let _ = populate(node, first, count.min(16));
+    0
+}
+
+/// One step of a readahead worker. There is no queue yet: it returns false.
+#[cfg(test)]
+pub(crate) fn readahead_pass() -> bool {
+    false
+}
+
+/// The largest readahead window, in pages (docs/plans/e3-page-cache.md
+/// 8.1): the block layer's one request (`RUN_BYTES`) at queue depth 1.
+#[cfg(test)]
+pub(crate) fn readahead_max() -> u32 {
+    crate::memory::readahead::max_window((crate::block::cache::RUN_BYTES as u64 / PAGE_SIZE) as u32, 1, false)
+}
+
+/// What a window of `pages` pages would hold: its frames.
+#[cfg(test)]
+pub(crate) fn readahead_cost(pages: u64) -> crate::memory::readahead::Cost {
+    crate::memory::readahead::Cost { frames: pages, bytes: 0 }
+}
+
+/// What queued windows hold: 0 frames and 0 bytes, with no queue yet.
+#[cfg(test)]
+pub(crate) fn readahead_charged() -> crate::memory::readahead::Cost {
+    crate::memory::readahead::Cost::default()
 }
 
 /// A description open with write access, or a truncation in progress,

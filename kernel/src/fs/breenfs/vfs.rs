@@ -318,6 +318,10 @@ mod extent_runs;
 mod fill_interface;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/readahead_checks.rs"]
+mod readahead_checks;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/free_space.rs"]
 mod free_space;
 

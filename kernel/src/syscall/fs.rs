@@ -4250,9 +4250,7 @@ pub fn sys_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> SyscallResult
         const PAGE_SIZE: u64 = 4096;
         let first = offset as u64 / PAGE_SIZE;
         let last = if len == 0 { u64::MAX } else { (offset as u64 + len as u64).div_ceil(PAGE_SIZE) };
-        // Readahead is advisory. A cache miss or pressure cannot change the
-        // outcome of ordinary reads from this descriptor.
-        let _ = crate::memory::file_map::populate(node, first, (last - first).min(16));
+        crate::memory::file_map::advise_willneed(node, first, last - first);
     }
     SyscallResult::Ok(0)
 }

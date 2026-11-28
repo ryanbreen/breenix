@@ -89,6 +89,9 @@ struct CachePage {
     written: Option<WritebackReceipt>,
     icache_clean: bool,
 }
+/// Free frames and free heap bytes this thread's readahead hints see. No
+/// readahead budget reads them yet.
+pub fn set_readahead_free(_frames: u64, _bytes: u64) {}
 std::thread_local! {
     static ALLOCATION_HOOK: core::cell::RefCell<(usize, Option<Box<dyn FnMut(usize)>>)> =
         core::cell::RefCell::new((0, None));

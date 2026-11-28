@@ -46,6 +46,12 @@ fn main() {
         "impl core::ops::Deref for Population",
         "pub(crate) fn populate(",
         "pub(crate) fn populate_through(",
+        // The readahead hints and the worker's interface (E3-5).
+        "pub(crate) fn advise_willneed(",
+        "pub(crate) fn readahead_pass(",
+        "pub(crate) fn readahead_max(",
+        "pub(crate) fn readahead_cost(",
+        "pub(crate) fn readahead_charged(",
         // The fill interface (E3-4): batches of claimed frames, their
         // outcomes, the default fill through a transfer, and the host window.
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum FillPage",

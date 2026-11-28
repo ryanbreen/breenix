@@ -16,26 +16,26 @@ const RUN_BLOCKS: usize = crate::block::cache::RUN_BYTES / BLOCK_SIZE;
 const DISK_BLOCKS: u64 = 16384;
 const ROOT_DIR: u64 = 2;
 
-struct YieldWait;
+pub(super) struct YieldWait;
 impl Wait for YieldWait {
     fn generation(&self) -> u64 { 0 }
     fn wait(&self, _: u64) { std::thread::yield_now(); }
     fn wake_all(&self) {}
 }
-type Fs = BreenFs<YieldWait>;
+pub(super) type Fs = BreenFs<YieldWait>;
 
 /// A RAM disk of filesystem-block sectors that records each read request as
 /// (first block, block count). A request that reaches block `short` returns
 /// success having copied only the blocks before it. A request that reaches
 /// the block of `fail` fails with its error.
-struct Disk {
+pub(super) struct Disk {
     bytes: HostMutex<Vec<u8>>,
     reads: HostMutex<Vec<(u64, usize)>>,
     short: HostMutex<Option<u64>>,
     fail: HostMutex<Option<(u64, BlockError)>>,
 }
 impl Disk {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             bytes: HostMutex::new(vec![0; DISK_BLOCKS as usize * BLOCK_SIZE]),
             reads: HostMutex::new(Vec::new()),
@@ -43,7 +43,7 @@ impl Disk {
             fail: HostMutex::new(None),
         }
     }
-    fn take_reads(&self) -> Vec<(u64, usize)> {
+    pub(super) fn take_reads(&self) -> Vec<(u64, usize)> {
         core::mem::take(&mut *self.reads.lock().unwrap())
     }
 }
@@ -76,8 +76,8 @@ impl BlockDevice for Disk {
     fn flush(&self) -> Result<(), BlockError> { Ok(()) }
 }
 
-fn at(tick: i64) -> Time { Time { seconds: tick, nanos: 3 } }
-fn superblock(tag: u8) -> Superblock {
+pub(super) fn at(tick: i64) -> Time { Time { seconds: tick, nanos: 3 } }
+pub(super) fn superblock(tag: u8) -> Superblock {
     Superblock { fs_uuid: [tag; 16], generation: 1, slot: 1, total_blocks: DISK_BLOCKS,
         global_reserve: 1024, next_root_id: 2, ..Superblock::default() }
 }
@@ -95,7 +95,7 @@ fn commit<'d>(files: &mut Files<'d, DeviceStore<'d>>, disk: &'d Disk, committer:
 /// pages), each its own extent: one block of file `g` follows each chunk on
 /// the device, so no two of `f`'s extents are adjacent there. Returns `f`'s
 /// inode, its extents and its bytes.
-fn layout(disk: &Disk, tag: u8, chunks: &[(usize, usize)]) -> (u64, Vec<(Key, Extent)>, Vec<u8>) {
+pub(super) fn layout(disk: &Disk, tag: u8, chunks: &[(usize, usize)]) -> (u64, Vec<(Key, Extent)>, Vec<u8>) {
     let sb = superblock(tag);
     let mut committer = Committer::format(sb.clone());
     let mut files = Files::format(DeviceStore(disk), &sb).unwrap();
@@ -118,18 +118,18 @@ fn layout(disk: &Disk, tag: u8, chunks: &[(usize, usize)]) -> (u64, Vec<(Key, Ex
     let extents = Files::new(DeviceStore(disk), &durable, 1, false).unwrap().extents(f).unwrap();
     (f, extents, shadow)
 }
-fn observer(disk: &Arc<Disk>, id: usize) -> Arc<Fs> {
+pub(super) fn observer(disk: &Arc<Disk>, id: usize) -> Arc<Fs> {
     BreenFs::mount(disk.clone(), Arc::new(BufferCache::new(YieldWait)), id, 1).unwrap()
 }
 /// The device blocks of `extents`.
-fn data_blocks(extents: &[(Key, Extent)]) -> BTreeSet<u64> {
+pub(super) fn data_blocks(extents: &[(Key, Extent)]) -> BTreeSet<u64> {
     extents.iter()
         .flat_map(|(_, e)| (0..u64::from(e.num_blocks)).map(|i| e.phys_start + u64::from(e.extent_offset) + i))
         .collect()
 }
 /// The requests a clean read of the whole file needs: one per maximal run of
 /// blocks adjacent both in the file and on the device, split at RUN_BLOCKS.
-fn expected_requests(extents: &[(Key, Extent)]) -> usize {
+pub(super) fn expected_requests(extents: &[(Key, Extent)]) -> usize {
     let bs = BLOCK_SIZE as u64;
     let mut requests = 0;
     let mut run: Option<(u64, u64, usize)> = None;
@@ -146,7 +146,7 @@ fn expected_requests(extents: &[(Key, Extent)]) -> usize {
 }
 /// Populate `node`'s first `length` bytes, bind them and read them back
 /// through the binding.
-fn map_bytes(node: &Arc<VNode>, length: u64) -> Result<Vec<u8>, i32> {
+pub(super) fn map_bytes(node: &Arc<VNode>, length: u64) -> Result<Vec<u8>, i32> {
     let population = populate(node, 0, length.div_ceil(BLOCK_SIZE as u64)).map_err(|error| error.errno())?;
     let binding = bind_populated(node.clone(), &*population, length);
     Ok((0..length).map(|offset| binding.load(offset).unwrap()).collect())
