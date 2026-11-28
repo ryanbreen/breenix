@@ -1106,6 +1106,33 @@ pub fn preempt_enable() {
     // the actual context switch with proper register save/restore.
 }
 
+/// Release one preemption level without draining pending softirqs, for the
+/// release of a `sync::IrqSpinLock` (E2.6a). That section ran with interrupts
+/// masked, so no `irq_exit()` deferred work inside it, and the drain would
+/// run softirq handlers inside the caller's own masked region, where an
+/// `IrqSafeMutex` release ran none before E2.6a. The #672 underflow guard is
+/// the same as `preempt_enable()`'s.
+pub fn preempt_enable_no_softirq() {
+    debug_assert!(
+        PER_CPU_INITIALIZED.load(Ordering::Acquire),
+        "preempt_enable_no_softirq called before per-CPU initialization"
+    );
+    compiler_fence(Ordering::Acquire);
+    let count = hal_percpu::X86PerCpu::preempt_count();
+    if count & PREEMPT_MASK == 0 {
+        PREEMPT_UNDERFLOW_COUNT.fetch_add(1, Ordering::Relaxed);
+        crate::task::preempt_fault::underflow(count);
+        debug_assert!(
+            false,
+            "preempt_enable_no_softirq() underflow: PREEMPT bits already zero (unpaired release)"
+        );
+        compiler_fence(Ordering::Release);
+        return;
+    }
+    hal_percpu::X86PerCpu::preempt_enable();
+    compiler_fence(Ordering::Release);
+}
+
 /// Get current preempt count
 pub fn preempt_count() -> u32 {
     debug_assert!(
