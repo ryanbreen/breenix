@@ -1,0 +1,651 @@
+# Host-check fix plan, 2026-11-28
+
+Ruling DEV-56(2a) asks for the failures in
+[host-checks-inventory-20261128.md](host-checks-inventory-20261128.md) to be triaged into
+root-cause clusters, with a fix plan sized for up to four parallel fix lanes. This is that plan.
+It covers the 340 failing checks of the run at `7f9baa86` (main `3a4e00cb`). It changes no code a check tests:
+the code this PR adds is the runner and its test. DEV-56(2b) governs the fixes.
+
+## How the failures were clustered
+
+Each failure was assigned by its mechanism, read from three things:
+
+- the first diagnostic and failed cases the runner extracts from its log;
+- the source files the check reads (its own text names them);
+- the innermost repository frame of a Python traceback, which names the shared helper or
+  production script that raised.
+
+The names a compiler error cites were traced to the commit that introduced them
+(`git log -S --reverse` over `kernel/src`, `userspace` and `libs`). For a check that compiles a
+copy of production code, that commit is the moved code. The first diagnostic and traceback
+origin of 340 of the 340 failures were read. The 8 behavior-decision and 8 code-defect clusters were read
+in their code, and sample members of the large stale-harness clusters were traced to their source.
+Some smaller clusters (missing artifacts, host site files, the toolchain and launcher fixtures)
+were assigned from the diagnostics and origins alone. A fix lane confirms each member's cause
+before it changes that member: membership is the starting assignment, not a verdict.
+
+**The dominant cause is one harness style.** 280 of the 340 failures (26 clusters) are stale
+harnesses. Most of them copy production source into a temporary crate, by string index or
+`#[path]`, beside private stubs, or pin exact source text. Any refactor of the copied code breaks
+them one at a time. The E2 sleepable-context work broke a run of them in the last two days: park
+(70c0c43a), the block I/O caller rule (547f6c9d), the lock types (da23e79d) and E2.5's
+`GenerationPin` (72a7bd28). DEV-56(2b) already names the remedy: replace a copied-source harness
+with a check that drives the production code through a seam. Host-test crates exist for most
+areas: `tools/gpu-host-tests`, `tools/ui-host-tests`, `tools/breenfs-host-tests`, `tools/vfs-host-tests`
+and `tools/block-host-tests`. The `#[path]` seam tests in the root package are the other style
+DEV-56(2b) keeps; they break when a production file gains a module the stubs lack, which is cheap to repair.
+
+## Summary
+
+| Cluster | Kind | Lane | Size | Checks |
+| --- | --- | ---: | --- | ---: |
+| `ST-ROOT-AUTODISCOVERY` Root package compiles test files that another crate or harness owns | stale harness | 1 | M | 22 |
+| `ST-METAL-SCORE-IMPORT` `scripts/metal/metal_score.py` imports a sibling that run_path cannot find | stale harness | 1 | S | 10 |
+| `ST-PY-IMPORT-PATH` Python checks import in-tree modules without putting their directory on the path | stale harness | 1 | S | 6 |
+| `CD-SDK-VENDOR-TEST-PATHS` The SDK vendors libbreenix with its `[[test]]` paths into the repository | code defect | 1 | S | 1 |
+| `CD-CLAIM-LINT-DOC` `docs/gui/screen-proof.md` fails claim-lint | code defect | 1 | S | 1 |
+| `CD-GENERATED-STALE` A committed generated file is stale | code defect | 1 | S | 1 |
+| `ST-TREE-WALK-BINARY` A source scan reads binary fixtures as UTF-8 | stale harness | 1 | S | 1 |
+| `ST-SUITE-MANIFEST-COUNTS` Suite verdict fixtures disagree with the manifests' case counts | stale harness | 1 | S | 2 |
+| `ST-TIMESTAMP-RACE` An incremental-build check compares nanosecond timestamps | stale harness | 1 | S | 1 |
+| `IN-TOOL-ARGS` Runners that need tool paths have no zero-argument entry point | missing input | 1 | M | 18 |
+| `IN-TOOLCHAIN-PINS` Toolchain Cargo tests read unset pins and unbuilt sibling binaries | missing input | 1 | M | 7 |
+| `IN-ARTIFACTS` Checks read build outputs that no step of theirs produces | missing input | 1 | M | 10 |
+| `IN-RUST-FORK-LLVM` LLVM and C++ runtime checks read the Rust fork's llvm-project submodule | missing input | 1 | S | 2 |
+| `IN-HOST-SITE` Metal checks read the operator's private site files | missing input | 1 | S | 3 |
+| `IN-HOST-PRIVILEGE` A check needs an operation macOS refuses an unprivileged user | missing input | 1 | S | 1 |
+| `EP-NOSTD-CRATES` `libs/libbreenix-libc` has no host `cargo test` entry point | missing input | 1 | S | 1 |
+| `ST-LAUNCHER-FIXTURES` Launcher and image-script fixtures no longer match their scripts | stale harness | 1 | M | 7 |
+| `ST-METAL-TOOL-FIXTURES` Metal tool fixtures lag the paired-generation and console changes | stale harness | 1 | M | 8 |
+| `ST-TOOLCHAIN-HARNESS` Toolchain port checks assume staged K-series outputs or changed records | stale harness | 1 | M | 4 |
+| `DEC-PERSISTENT-SIZE` A copy check assumes the host filesystem stores holes sparsely | behavior decision | 1 | S | 1 |
+| `CD-OOM-INVENTORY-ROW` #3318 added an allocation site with no OOM inventory row | code defect | 4 | S | 1 |
+| `CD-RUSTFMT-DRIFT` Kernel files fail the rustfmt checks that guard them | code defect | 4 | S | 2 |
+| `CD-LOG-FORMAT` A kernel log prints a path as a byte array | code defect | 4 | S | 1 |
+| `ST-HOST-CRATE-MODULES` `tools/console-host-tests` lacks the `input` module `vt.rs` uses | stale harness | 4 | S | 1 |
+| `ST-ROOT-KERNEL-CENSUS` Kernel structure censuses no longer match the code they guard | stale harness | 4 | M | 9 |
+| `ST-ROOT-SEAM-STUBS` Kernel, libc and metal seam tests lack modules their production files now use | stale harness | 4 | M | 14 |
+| `ST-FS-SOURCE-COPIES` Filesystem harnesses compile copied BreenFS, ext2 and UFS slices | stale harness | 4 | M | 9 |
+| `ST-FS-TEXT-PINS` Filesystem checks pin moved text | stale harness | 4 | S | 6 |
+| `ST-FS-BEHAVIOR` Filesystem fixture checks fail | stale harness | 4 | S | 2 |
+| `ST-CORE-SOURCE-COPIES` Kernel-core Python harnesses compile copied slices | stale harness | 4 | M | 9 |
+| `DEC-TEARDOWN-CENSUS` Four teardown census cases wait on decisions 1-4 | behavior decision | 4 | S | 1 |
+| `DEC-BLOCK-CACHE-OOM` The block cache aborts under the ext2 FIFO OOM check | behavior decision | 4 | M | 1 |
+| `DEC-BARE-COREPROOF` `boot_tests,coreproof` with no component does not compile | behavior decision | 4 | S | 1 |
+| `DEC-X86-ENOSYS-FB` x86's ENOSYS stub set now includes the framebuffer calls | behavior decision | 4 | S | 1 |
+| `CD-GLOBAL-STEP-COUNTER` libgfx-ref's work counter is shared by parallel tests | code defect | 3 | S | 1 |
+| `ST-INCRATE-TESTS` In-crate tests lag their own crate | stale harness | 3 | S | 2 |
+| `ST-ROOT-UI-CENSUS` Root-package UI censuses and seams drifted | stale harness | 3 | M | 15 |
+| `CD-GUSKIT-SIGSYS` Guskit's native dispatch test dies on SIGSYS | code defect | 3 | M | 1 |
+| `ST-UI-SOURCE-COPIES` UI, bwm, Breengel and suite harnesses compile copied slices | stale harness | 3 | L | 36 |
+| `ST-UI-TEXT-PINS` UI checks pin source text that moved | stale harness | 3 | M | 10 |
+| `ST-UI-BEHAVIOR` UI behaviour checks whose expectation changed | stale harness | 3 | S | 2 |
+| `DEC-INPUT-COVERAGE-Q1` Input coverage still requires the absolute-device row W27 removed | obsolete test | 3 | S | 1 |
+| `DEC-ENCODER-REACH` The PNG encoder is reachable from userspace programs | behavior decision | 3 | S | 1 |
+| `DEC-HOST-PTY-SIGHUP` bterm's hang-up check on a macOS host | behavior decision | 3 | S | 1 |
+| `DEC-SUITE-SETUP` Suite setup failures before the case table | behavior decision | 3 | M | 1 |
+| `ST-SCREEN-CHECKPOINTS` Synthetic captures lack the approved screen checkpoints | stale harness | 2 | S | 8 |
+| `ST-GT710-SUITE-FIXTURES` Fixtures for `scripts/metal/gt710-suite` lag its capture format | stale harness | 2 | M | 8 |
+| `ST-GPU-SOURCE-COPIES` GT 710 and GPU harnesses compile slices of kernel source beside private stubs | stale harness | 2 | L | 56 |
+| `ST-GPU-TEXT-PINS` GPU checks pin source text that moved | stale harness | 2 | M | 19 |
+| `ST-GPU-BEHAVIOR` GPU behaviour checks whose fixtures or expectations drifted | stale harness | 2 | M | 13 |
+
+| Kind | Clusters | Checks |
+| --- | ---: | ---: |
+| stale harness | 26 | 280 |
+| missing input | 7 | 42 |
+| code defect | 8 | 9 |
+| behavior decision | 8 | 8 |
+| obsolete test | 1 | 1 |
+| **Total** | **50** | **340** |
+
+## Lanes and their order
+
+The four lanes can start together. Each owns the test files of its clusters' members (the member
+lists below) and the other files the table names, and these sets are disjoint. The name patterns
+in the table are the usual owner of a file; 8 members are exceptions and stay with the cluster
+that owns their cause:
+
+- lane 1 owns `tests/gt710_probe_routes_test.py`, `tests/libc_host_test.py`,
+  `tests/suite_resume_test.py`, `tests/suite_verdict_test.py` and `tests/ui_bundle_disk_test.py`;
+- lane 2 owns `tests/breengel_runtime_display_test.py`, `tests/breengel_x86_image_test.py` and
+  `tests/wm_pointer_removal_test.py`.
+
+Of the other 30 members whose names match another lane's pattern, 6 are the UI `*_structure.rs`
+files the table gives lane 3. The remaining 24 need no edit to the test file:
+`ST-METAL-SCORE-IMPORT` (10) is fixed in `scripts/metal/metal_score.py`, `ST-ROOT-AUTODISCOVERY`
+(13) in the root `Cargo.toml` alone, and `CD-CLAIM-LINT-DOC` (1) in `docs/gui/screen-proof.md`.
+
+| Lane | Owns | Starts with |
+| --- | --- | --- |
+| 1. Plumbing, inputs and entry points | the root `Cargo.toml`; `scripts/metal/metal_score.py`; `sdk/builder/rust-vendor.py`; `docs/gui/screen-proof.md`; `userspace/programs/src/suite_breengel/stage_boot_markers.in`; the committed and missing lockfiles under `libs/`; a toolchain host-check driver under `toolchain/tests/`; the tests in its clusters (toolchain, launcher, metal tool, SDK and suite-verdict tests) | `ST-ROOT-AUTODISCOVERY` and `ST-METAL-SCORE-IMPORT`, then `ST-PY-IMPORT-PATH`: three changes (one M, two S) that clear 38 checks |
+| 2. GPU and GT 710 | `tests/gt710_*`, `tests/gpu_*`, `tests/screen_*`, `tests/display_*`, `tests/desktop_gpu_*`, `tests/console_gpu_*`, `tests/ns7_*`, `tests/gt710_synthetic.py`, `tests/a3_qemu_*`, `tools/gpu-host-tests` | `ST-SCREEN-CHECKPOINTS` and `ST-GT710-SUITE-FIXTURES` (shared fixture builders), then the seam port |
+| 3. Desktop, UI and suites | `tests/bwm_*`, `ui_*`, `uitest_*`, `guskit_*`, `wm_*`, `window_*`, `breengel_*` (not `gt710_breengel_*`), `demo*`, `suite_*`, `smbfsd_*`; the root UI structure tests; `tools/ui-host-tests`; `libs/libgfx-ref`, `libs/libfont` (work counters), `libs/bgl`, `libs/libuitest`, `docs/gui/input.md` | `CD-GLOBAL-STEP-COUNTER`, `ST-INCRATE-TESTS`, then `ST-ROOT-UI-CENSUS` |
+| 4. Kernel core, filesystems and libc | `tests/*_structure.rs` other than UI ones; the root seam tests; `tests/breenfs_*`, `ext2_*`, `ufs_*`, `vfs_*`, `namei_*`, `watchdog_*`, `ahci_*`, `virtio_*`, `serial_*`, `libc_*`; `tools/console-host-tests`, `ipc-host-tests`, `kmem-host-tests`, `breenfs-host-tests`, `vfs-host-tests`, `tools/breenfs`; `docs/plans/e1-oom-inventory.json`; the kernel files its code defects name | `CD-OOM-INVENTORY-ROW`, `CD-RUSTFMT-DRIFT`, `CD-LOG-FORMAT`, `ST-HOST-CRATE-MODULES`: four small real defects |
+
+Two cross-lane edges, each settled by order:
+
+- **The root manifest.** Lane 1's `ST-ROOT-AUTODISCOVERY` edits only the root `Cargo.toml`
+  (`autotests = false` and an explicit `[[test]]` list of the root's own targets). It moves no
+  file, so the owning crates' manifests, which lanes 2 and 3 own, are untouched. Lanes 3 and 4 add
+  no root targets until it lands. It is the first item of lane 1.
+- **Kernel source.** Only lane 4 edits `kernel/src`. A lane 2 or lane 3 fix that finds a real kernel
+  defect files it for lane 4 with its deterministic check, or waits for lane 4 to finish its
+  current item.
+
+Order of value across the lanes:
+
+1. Lane 1's first three clusters (38 checks for one M and two S changes).
+2. Lane 4's real defects. `CD-OOM-INVENTORY-ROW` is a red that #3318 introduced, which DEV-56(2e)
+   says the introducing PR fixes. The rest are formatting, a byte-array log and a host-crate module.
+3. Lane 4's kernel censuses (`ST-ROOT-KERNEL-CENSUS`). They guard scheduler, AHCI, TTY IRQ and ASID
+   invariants, and some may be real regressions from the E1 and E2 work. They come before any
+   seam port.
+4. The seam ports in lanes 2, 3 and 4. They are mechanical and the largest by count.
+
+Each lane checks its work with `scripts/host-checks.py run --check ID` per member, then
+`run --group <its groups>` once at its final head. The lane is done when its clusters' members
+pass or are deleted or skipped under DEV-56(2b) with the reason in the commit.
+
+## Findings with no failing check
+
+- **`HY-LOCKFILES` (lane 1, S).** `libs/libicon/Cargo.lock` is stale. `libbreenix` gained
+  `input-abi` in c12c8e27 (2026-11-04), and any `cargo test` of libicon rewrites the lockfile. `libs/bgl`,
+  `libs/breengel`, `libs/libimg-encode` and `libs/libuitest` have no committed `Cargo.lock`, so each
+  run writes one. They are the 5 worktree changes the run left. Commit the 5 lockfiles. A
+  `--locked` host run would then catch the next drift.
+- **`CD-ARM64-STRESS-WARNINGS` (lane 4, S).** The ARM64 `kthread_stress_test` profile builds with 3
+  warnings in `kernel/src/main_aarch64.rs`: an unreachable statement, an assignment to `init_launch`
+  that is not read, and an unused `init_elf`. The zero-warning rule makes this a defect.
+- **`ST-OOM-ROWS-FOR-DELETED-FUNCTIONS` (lane 4, S).** `docs/plans/e1-oom-inventory.json` still names
+  `ProcessPageTable::custody_frames_for_gate` (line 2902), `launch_init_from_elf` (line 2714) and
+  `start_completion_pollers` (line 365). `git grep` finds 0 definitions of the three functions in
+  `kernel/src`. The `kmem-host-tests` checker accepts a row for a missing function; make it refuse
+  one (check-first), then delete the 3 rows (#3315 review, finding 5).
+- **`CD-TEARDOWN-FIXTURE-EXPECT` (lane 4, S).** The x86 boot-test fixtures in
+  `kernel/src/tracing/providers/teardown.rs` `.expect()` the fallible `Thread::new`, so an allocation
+  failure panics the boot instead of failing one test. `reclaim_busy_oracle.rs` turns the same case
+  into a `member_create_failed` verdict (#3315 review).
+- **`ST-ARM64-LAYOUT-DMA-SIZE` (lane 1, S).** `scripts/check-arm64-image-layout.py:55` reads the
+  generic `L2_BLOCK_SIZE` as the DMA size, which leaves the identifier branch on the next line dead.
+  It gives the same answer today but no longer derives the size from the DMA mapping (#3315 review).
+- **Unbuilt kernel features.** 32 of the 73 kernel features are named by 0 build scripts, so no
+  profile builds them (the inventory lists them). Decision 16.
+
+## Clean-room items (DEV-56(2c))
+
+- **`CR-QEMU-SOURCE` (lane 2, S): remove.** `tests/a3_qemu_blob_cache_test.py`,
+  `tests/a3_qemu_egl_init_test.py` (both f8b48d94) and `tests/a3_qemu_renderer_test.py` (fb129327)
+  read QEMU implementation source and headers from a patched build tree. DEV-56(2c) rules them
+  removed. Their behaviour (the GL blob cache, EGL initialisation and the renderer path the QEMU-GL
+  build carries) is rewritten from the virtio-gpu specification and our own observable outputs if
+  it matters; otherwise the removal commit says so. The runner already does not run them.
+- **`tests/busybox_diff_test.py`: decision 15.**
+- **The other BusyBox harnesses stay.** `libc_busybox_build_test.py` and
+  `libc_busybox_install_test.py` drive our build and install scripts with fake tools and read our
+  own scripts and their fixture files. `toolchain/tests/busybox_sh/*` builds BusyBox with our toolchain and runs the
+  binaries, which is the libc effort's acceptance. Of these 3, 0 read BusyBox source text.
+- **The repository-wide citation scan of DEV-29 Q1** is outside this plan.
+
+## Clusters by lane
+
+Each cluster gives its kind, its size (S is one small PR, M several or one large, L an effort), the checks it fails, the cause with the moved code where there is one, the fix, and its members as runner check ids. Clusters are in each lane's order of value.
+
+### Lane 1: plumbing, inputs and entry points (20 clusters, 107 checks)
+
+#### ST-ROOT-AUTODISCOVERY: Root package compiles test files that another crate or harness owns
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 22.
+- **Cause:** Cargo auto-discovers each top-level `tests/*.rs` as a root-package target. These files are `[[test]]` targets of `tools/ui-host-tests`, `tools/gpu-host-tests`, `libs/libbreenix` or `libs/screen-capture`, modules that `libs/libbreenix/src/suite.rs` includes, or fragments a Python harness compiles with its own `--extern` list. In the root package they lack their crates, cfg and generated inputs.
+- **Fix:** Set `autotests = false` in the root `Cargo.toml` with an explicit `[[test]]` list of the root's own targets, which excludes this cluster's members and any other file an owner names. Their owners keep running them. Moving the owned files under per-owner subdirectories is the cleaner end state, but it edits manifests lanes 2 and 3 own, so it waits until those lanes finish. In the same PR the runner takes the root targets from that `[[test]]` list instead of `tests/*.rs`.
+- **Members:** `rust-root-tests:atomic_fixed_picture_test`, `rust-root-tests:boot_ribbon_capture_test`, `rust-root-tests:bwm_core_input`, `rust-root-tests:console_fixed_picture_test`, `rust-root-tests:console_panel_vt_test`, `rust-root-tests:console_restore_test`, `rust-root-tests:gt710_bench_test`, `rust-root-tests:gt710_c2_test`, `rust-root-tests:gt710_coverage_cost_test`, `rust-root-tests:gt710_probe_encode_test`, `rust-root-tests:gt710_sampled_encode_test`, `rust-root-tests:gui_apps_shell_output`, `rust-root-tests:guskit_argv`, `rust-root-tests:guskit_collab`, `rust-root-tests:guskit_session_dialog`, `rust-root-tests:image_panel_test`, `rust-root-tests:libc-malloc-interim-cases`, `rust-root-tests:libc-string-words-cases`, `rust-root-tests:screen_capture_test`, `rust-root-tests:suite_intent_test`, `rust-root-tests:suite_screen_test`, `rust-root-tests:ui_canonical`
+
+#### ST-METAL-SCORE-IMPORT: `scripts/metal/metal_score.py` imports a sibling that run_path cannot find
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 10.
+- **Cause:** 92a0f1c5 (2026-11-21) added `from metal_persist import ...` to `metal_score.py`. Run as a script its directory is on `sys.path`; the GT 710 report tests load it with `runpy.run_path`, where it is not.
+- **Fix:** Have `metal_score.py` put its own directory on `sys.path` the way `metal-build` does (`TOOLS`), in one commit. 1 member, `gt710_alpha_report_test.py`, also fails 2 cases on missing screen checkpoints and clears only when `ST-SCREEN-CHECKPOINTS` lands too.
+- **Members:** `python-tests:tests/gt710_alpha_report_test.py`, `python-tests:tests/gt710_aperture_report_test.py`, `python-tests:tests/gt710_channel_report_test.py`, `python-tests:tests/gt710_context_milestone_test.py`, `python-tests:tests/gt710_contexts_report_test.py`, `python-tests:tests/gt710_inventory_report_test.py`, `python-tests:tests/gt710_isolation_report_test.py`, `python-tests:tests/gt710_lifetime_report_test.py`, `python-tests:tests/gt710_shapes_report_test.py`, `python-tests:tests/gt710_vm_report_test.py`
+
+#### ST-PY-IMPORT-PATH: Python checks import in-tree modules without putting their directory on the path
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 6.
+- **Cause:** The checks import `tests.<module>`, `userspace_generation`, `transfer_fixture`, `vm_site` or `metal_persist` from `scripts/`, `scripts/metal/` or the repository root. They pass only with a hand-set PYTHONPATH, which the #3315 inventory supplied and this runner does not.
+- **Fix:** Each check adds the directory it imports from, as the passing checks already do. `rust-root-tests:sdk_isolation` runs `sdk/tests/build_root_test.py` and clears with it.
+- **Members:** `python-sdk:sdk/tests/build_root_test.py`, `python-tests:tests/cargo_image_stage_test.py`, `python-tests:tests/qemu_desktop_stage_test.py`, `python-tests:tests/vm_candidate_test.py`, `rust-root-tests:sdk_isolation`, `shell-tests:tests/vm-persistent-test.sh`
+
+#### CD-SDK-VENDOR-TEST-PATHS: The SDK vendors libbreenix with its `[[test]]` paths into the repository
+
+- **Kind:** code defect. **Size:** S. **Checks:** 1.
+- **Cause:** `sdk/builder/rust-vendor.py` keeps the `[[test]]` tables whose `path = "../../tests/..."` point outside the vendored crate.
+- **Fix:** Drop `[[test]]` tables in the normalized manifest, as it already drops the suite harness sources.
+- **Members:** `python-sdk:sdk/tests/rust_vendor_test.py`
+
+#### CD-CLAIM-LINT-DOC: `docs/gui/screen-proof.md` fails claim-lint
+
+- **Kind:** code defect. **Size:** S. **Checks:** 1.
+- **Cause:** `tests/screen_proof_contract_check.sh` runs `scripts/claim-lint.py` on it; it reports 3 findings.
+- **Fix:** Reword or cite the 3 claims.
+- **Members:** `shell-tests:tests/screen_proof_contract_check.sh`
+
+#### CD-GENERATED-STALE: A committed generated file is stale
+
+- **Kind:** code defect. **Size:** S. **Checks:** 1.
+- **Cause:** `userspace/programs/src/suite_breengel/stage_boot_markers.in` no longer matches its generator.
+- **Fix:** Regenerate it with the command the check names and commit it.
+- **Members:** `python-tests:tests/gen_stage_boot_markers_test.py`
+
+#### ST-TREE-WALK-BINARY: A source scan reads binary fixtures as UTF-8
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 1.
+- **Cause:** `userspace_markers` reads each file under `kernel/src`; f3ceabdf (2026-10-28) added binary GK208 capability fixtures (`kernel/src/gpu/gk208/caps/*.bgra`, `*.inputs`).
+- **Fix:** Scan `*.rs` only.
+- **Members:** `rust-root-tests:userspace_markers`
+
+#### ST-SUITE-MANIFEST-COUNTS: Suite verdict fixtures disagree with the manifests' case counts
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 2.
+- **Cause:** The toolchain suite now lists 73 cases where the fixture serial starts 70; the disk suite's memory allowance changed.
+- **Fix:** Regenerate the fixture serials from the manifests.
+- **Members:** `python-tests:tests/suite_verdict_test.py`, `python-tests:tests/vm_suite_disk_test.py`
+
+#### ST-TIMESTAMP-RACE: An incremental-build check compares nanosecond timestamps
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 1.
+- **Cause:** `userspace_incremental_test.py` asserts an unchanged mtime that a rebuild in the same run rewrote.
+- **Fix:** Compare content digests, or isolate the build tree.
+- **Members:** `python-tests:tests/userspace_incremental_test.py`
+
+#### IN-TOOL-ARGS: Runners that need tool paths have no zero-argument entry point
+
+- **Kind:** missing input. **Size:** M. **Checks:** 18.
+- **Cause:** The toolchain runners and four tests/ scripts require `--bas`, `--bcc`, `--clang`, `--elfcheck`, a staged sysroot or similar, which only a driver supplies. Run alone they stop with a usage error, so no host run reaches them.
+- **Fix:** One toolchain host-check driver (`toolchain/tests/host-checks.sh` or a runner group) that builds the workspace binaries once and passes their paths, and for the pinned-clang and staged-sysroot inputs, skips loudly naming the missing input (DEV-56(2b)).
+- **Members:** `python-tests:tests/bld_allocation_budget.py`, `python-tests:tests/e6_abi_test.py`, `python-tests:tests/e6_runtime_test.py`, `python-tests:tests/libc_host_test.py`, `python-tests:tests/rust_host_libc_abi_test.py`, `python-tests:tests/rust_host_link_test.py`, `python-tests:tests/toolchain_bundle_test.py`, `python-tests:tests/toolchain_sysroot_test.py`, `python-toolchain:toolchain/tests/bar/run.py`, `python-toolchain:toolchain/tests/bas/run.py`, `python-toolchain:toolchain/tests/bcc/interop.py`, `python-toolchain:toolchain/tests/bcc/linux_dev.py`, `python-toolchain:toolchain/tests/bcc/records.py`, `python-toolchain:toolchain/tests/bcc/varargs.py`, `python-toolchain:toolchain/tests/bcc/x87.py`, `python-toolchain:toolchain/tests/bmake/project_host.py`, `python-toolchain:toolchain/tests/elfcheck/run.py`, `python-toolchain:toolchain/tests/libc-suite/run.py`
+
+#### IN-TOOLCHAIN-PINS: Toolchain Cargo tests read unset pins and unbuilt sibling binaries
+
+- **Kind:** missing input. **Size:** M. **Checks:** 7.
+- **Cause:** `bas`, `bmake` and the toolchain suite tests read `BREENIX_TOOLCHAIN_CLANG`, `_SHA256` or `TOOLCHAIN_ARM_BUNDLE` with `os.environ[...]`; `bcc` and `bld` tests run `toolchain/target/debug/bld` and `elfcheck`, which `cargo test -p <one package>` does not build; one `bld` case reads a host-`ar` archive as ELF members.
+- **Fix:** Build the sibling binaries from the test (Cargo's `CARGO_BIN_EXE_*` only covers its own package) or run the workspace as one `cargo test --workspace`; read the pins with a loud skip naming them.
+- **Members:** `python-tests:tests/toolchain_cc_corpus_test.py`, `python-tests:tests/toolchain_suite_linker_test.py`, `python-toolchain:toolchain/tests/bcc/c17_corpus.py`, `rust-toolchain:bas`, `rust-toolchain:bcc`, `rust-toolchain:bld`, `rust-toolchain:bmake`
+
+#### IN-ARTIFACTS: Checks read build outputs that no step of theirs produces
+
+- **Kind:** missing input. **Size:** M. **Checks:** 10.
+- **Cause:** Inputs such as `userspace/programs/target/kd/*.so`, an x86-64 userspace build, an ext2 session disk, `qemu-uefi`, LLVM readers on an ARM64 build, and the rust-host libc staging are read from the tree, not built.
+- **Fix:** Per DEV-56(2b): each check builds what it reads, or skips loudly naming the input; the runner can add an `inputs` step where a build is shared, as it does for the ARM64 test programs.
+- **Members:** `python-tests:tests/cargo_port_test.py`, `python-tests:tests/cxx_runtime_probe_test.py`, `python-tests:tests/gt710_probe_routes_test.py`, `python-tests:tests/i6300esb_mmio_test.py`, `python-tests:tests/k6_link_record_test.py`, `python-tests:tests/rust_host_probe_test.py`, `python-tests:tests/rust_link_image_stage_test.py`, `python-tests:tests/x86_qemu_policy_test.py`, `rust-crates:libs/ld-breenix`, `rust-root-tests:exec_segments`
+
+#### IN-RUST-FORK-LLVM: LLVM and C++ runtime checks read the Rust fork's llvm-project submodule
+
+- **Kind:** missing input. **Size:** S. **Checks:** 2.
+- **Cause:** `rust-fork.sh sync` checks out `library/` sparsely; `rust-fork/src/llvm-project` is absent from a synced worktree.
+- **Fix:** Read the pinned llvm-project commit from `rust-fork.toml` or the fork's tree object, or skip loudly.
+- **Members:** `python-tests:tests/cxx_runtime_test.py`, `python-tests:tests/llvm_port_test.py`
+
+#### IN-HOST-SITE: Metal checks read the operator's private site files
+
+- **Kind:** missing input. **Size:** S. **Checks:** 3.
+- **Cause:** They open `~/.config/breenix-metal/host.env` or `/var/lib/breenix-metal`, which a host-check machine need not have.
+- **Fix:** Inject the site through a fixture directory, as the passing metal checks do.
+- **Members:** `python-tests:tests/metal_persistent_test.py`, `python-tests:tests/metal_smb_test.py`, `python-tests:tests/suite_resume_test.py`
+
+#### IN-HOST-PRIVILEGE: A check needs an operation macOS refuses an unprivileged user
+
+- **Kind:** missing input. **Size:** S. **Checks:** 1.
+- **Cause:** `service_logs_recovery` gets EPERM (`Operation not permitted`) on this host.
+- **Fix:** Use a fixture that needs no privilege, or skip loudly on hosts that refuse it.
+- **Members:** `rust-root-tests:service_logs_recovery`
+
+#### EP-NOSTD-CRATES: `libs/libbreenix-libc` has no host `cargo test` entry point
+
+- **Kind:** missing input. **Size:** S. **Checks:** 1.
+- **Cause:** Its `.cargo/config.toml` targets Breenix and is not read through `--manifest-path`; on the host its `#[cfg(test)]` modules use `std` without `extern crate std`. Its behaviour is run by the `tests/libc_*` harnesses.
+- **Fix:** Either list it as not host-testable in the runner, with the harnesses that cover it, or give its test modules `extern crate std`. See decision 11.
+- **Members:** `rust-crates:libs/libbreenix-libc`
+
+#### ST-LAUNCHER-FIXTURES: Launcher and image-script fixtures no longer match their scripts
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 7.
+- **Cause:** These tests copy `run.sh`, `boot-interactive.sh`, `create_ext2_disk.sh` or the QEMU launch helpers into a temporary tree with fakes. The scripts gained inputs and steps (Vigil registration, UTC clock lines, the QoS launcher, a payload size variable) that the fixtures do not supply or expect.
+- **Fix:** Give each fixture the new inputs, or drive the script's own functions through a seam instead of copying it.
+- **Members:** `python-tests:tests/boot_interactive_qmp_test.py`, `python-tests:tests/boot_progress_test.py`, `python-tests:tests/networking_resolve_image_test.py`, `python-tests:tests/qemu_gl_test.py`, `python-tests:tests/qemu_ui_launch_test.py`, `python-tests:tests/stall_launchers_test.py`, `python-tests:tests/ui_bundle_disk_test.py`
+
+#### ST-METAL-TOOL-FIXTURES: Metal tool fixtures lag the paired-generation and console changes
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 8.
+- **Cause:** The metal_tools, console, persistent, remote-upgrade, server-target and SMB checks assert flows that 8984c68f and the paired-generation work changed. `test_tools_carry_no_site_values` flags QEMU's user-network gateway `10.0.2.2` in `transfer-hostssh` (decision 10).
+- **Fix:** Update each fixture to the current flow; settle decision 10 for the gateway constant.
+- **Members:** `python-tests:tests/init_bsshd_receipt_test.py`, `python-tests:tests/metal_breenfs_install_recovery_test.py`, `python-tests:tests/metal_console_test.py`, `python-tests:tests/metal_prebuilt_test.py`, `python-tests:tests/metal_tools_test.py`, `python-tests:tests/remote_upgrade_test.py`, `python-tests:tests/selfhost_mac_receipt.py`, `python-tests:tests/server_target_test.py`
+
+#### ST-TOOLCHAIN-HARNESS: Toolchain port checks assume staged K-series outputs or changed records
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 4.
+- **Cause:** The cargo, rustc, rust-link and K6 checks read pinned outputs and link records from earlier staging.
+- **Fix:** Re-derive each expectation from the producer, or move the check behind the staged input with a loud skip.
+- **Members:** `python-tests:tests/cargo_suite_test.py`, `python-tests:tests/rust_link_suite_test.py`, `python-tests:tests/rustc_port_test.py`, `python-tests:tests/toolchain_inventory_test.py`
+
+#### DEC-PERSISTENT-SIZE: A copy check assumes the host filesystem stores holes sparsely
+
+- **Kind:** behavior decision. **Size:** S. **Checks:** 1.
+- **Cause:** `persistent_migrate_test.py:91` asserts `st_blocks * 512 < st_size` for a sparse copy; on this host's APFS the copy reports 1052672 allocated bytes for 1048578.
+- **Fix:** See decision 14.
+- **Members:** `python-tests:tests/persistent_migrate_test.py`
+
+### Lane 2: GPU and GT 710 checks (5 clusters, 104 checks)
+
+#### ST-SCREEN-CHECKPOINTS: Synthetic captures lack the approved screen checkpoints
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 8.
+- **Cause:** `scripts/screen-verdict.py` raises `missing checkpoint` when a capture omits a checkpoint from `docs/suites/frames/checkpoints.json` (since 34654915 and 9b91ffd7). The GPU report fixtures omit them.
+- **Fix:** Have the synthetic capture builder emit each approved checkpoint, or mark the case unobservable as the format allows.
+- **Members:** `python-tests:tests/gt710_breengel_full_test.py`, `python-tests:tests/gt710_breengel_selection_test.py`, `python-tests:tests/gt710_clock_report_test.py`, `python-tests:tests/gt710_performance_report_test.py`, `python-tests:tests/gt710_presentation_selection_test.py`, `python-tests:tests/gt710_resources_report_test.py`, `python-tests:tests/screen_perturb_acceptance_test.py`, `python-tests:tests/screen_sor_crc_test.py`
+
+#### ST-GT710-SUITE-FIXTURES: Fixtures for `scripts/metal/gt710-suite` lag its capture format
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 8.
+- **Cause:** The suite now checks ancestry with real `git merge-base`, a step-capture callback signature, two-boot producer identity and one PCI record; the tests' synthetic captures predate them.
+- **Fix:** Update `tests/gt710_synthetic.py` and the fixtures it builds to the current format.
+- **Members:** `python-tests:tests/breengel_runtime_display_test.py`, `python-tests:tests/gt710_panic_capture_identity_test.py`, `python-tests:tests/gt710_panic_route_test.py`, `python-tests:tests/gt710_retained_verdict_test.py`, `python-tests:tests/gt710_two_boot_acceptance_test.py`, `python-tests:tests/gt710_ui_step_test.py`, `python-tests:tests/screen_acceptance_test.py`, `python-tests:tests/wm_pointer_removal_test.py`
+
+#### ST-GPU-SOURCE-COPIES: GT 710 and GPU harnesses compile slices of kernel source beside private stubs
+
+- **Kind:** stale harness. **Size:** L. **Checks:** 56.
+- **Cause:** Each test cuts a range out of `kernel/src/gpu/**` by string index and compiles it with its own inline stub modules. Production changes then break each one separately: the E2 park and block I/O rules (70c0c43a, 547f6c9d), lock types (da23e79d), `warm_required` (c48b19b9), `restore_accepted` (f595555b), `mode_phase`/`ModeAttempt` (29b86a7b, 6c84e012), `gpu_abi` (65993984), `cpu_reading` (89fe26f3), and the window interface and display-mode changes. Two slices (`gt710_bench`, `gt710_clock`) and `screen_lifecycle` now fail only `-D warnings`, keeping a helper the new body no longer calls.
+- **Fix:** DEV-56(2b): replace copied-source harnesses with checks that drive production code through a seam. `tools/gpu-host-tests` already builds GK208 modules on the host and passes; port each case there with one shared stub set, deleting the Python slice. Order by the subsystem the slice covers.
+- **Members:** `python-tests:tests/desktop_gpu_admission_test.py`, `python-tests:tests/display_consumer_admission_test.py`, `python-tests:tests/gpu_batch_wait_test.py`, `python-tests:tests/gpu_large_target_view_test.py`, `python-tests:tests/gpu_test_control_reset_test.py`, `python-tests:tests/gt710_artifact_memory_test.py`, `python-tests:tests/gt710_bar_flush_test.py`, `python-tests:tests/gt710_batch_progress_test.py`, `python-tests:tests/gt710_bench_test.py`, `python-tests:tests/gt710_c1_test.py`, `python-tests:tests/gt710_ce_pause_test.py`, `python-tests:tests/gt710_clock_test.py`, `python-tests:tests/gt710_console_backing_test.py`, `python-tests:tests/gt710_console_trace_lock_test.py`, `python-tests:tests/gt710_content_receipt_test.py`, `python-tests:tests/gt710_contexts_orchestration_test.py`, `python-tests:tests/gt710_core_adapter_test.py`, `python-tests:tests/gt710_core_ownership_test.py`, `python-tests:tests/gt710_crc_ordering_test.py`, `python-tests:tests/gt710_display_evidence_test.py`, `python-tests:tests/gt710_draw_submission_test.py`, `python-tests:tests/gt710_frame_retirement_test.py`, `python-tests:tests/gt710_gr_two_channel_test.py`, `python-tests:tests/gt710_icons_admission_test.py`, `python-tests:tests/gt710_logical_mode_path_test.py`, `python-tests:tests/gt710_native_install_test.py`, `python-tests:tests/gt710_native_update_test.py`, `python-tests:tests/gt710_output_perturb_test.py`, `python-tests:tests/gt710_panic_userd_test.py`, `python-tests:tests/gt710_preemption_test.py`, `python-tests:tests/gt710_present_miss_trace_test.py`, `python-tests:tests/gt710_present_retirement_test.py`, `python-tests:tests/gt710_probe_console_test.py`, `python-tests:tests/gt710_raster_phase_test.py`, `python-tests:tests/gt710_readback_fence_wait_test.py`, `python-tests:tests/gt710_reset_retirement_test.py`, `python-tests:tests/gt710_restart_state_test.py`, `python-tests:tests/gt710_retained_acceptance_test.py`, `python-tests:tests/gt710_runtime_upload_test.py`, `python-tests:tests/gt710_scanout_extent_test.py`, `python-tests:tests/gt710_session_present_failure_test.py`, `python-tests:tests/gt710_source_alias_test.py`, `python-tests:tests/gt710_stage_proc_test.py`, `python-tests:tests/gt710_stall_snapshot_test.py`, `python-tests:tests/gt710_submitted_receipt_test.py`, `python-tests:tests/gt710_trap_ack_capture_test.py`, `python-tests:tests/gt710_upload_cost_test.py`, `python-tests:tests/gt710_upload_lifetime_test.py`, `python-tests:tests/gt710_window_front_test.py`, `python-tests:tests/gt710_window_lifetime_test.py`, `python-tests:tests/gt710_worker_fence_wait_test.py`, `python-tests:tests/ns7_acceptance_test.py`, `python-tests:tests/screen_binding_test.py`, `python-tests:tests/screen_evidence_test.py`, `python-tests:tests/screen_lifecycle_test.py`, `python-tests:tests/screen_supervision_test.py`
+
+#### ST-GPU-TEXT-PINS: GPU checks pin source text that moved
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 19.
+- **Cause:** The checks assert exact source strings or slice between two markers (`substring not found`, `not found in`, an empty `max()`); the code was renamed or moved.
+- **Fix:** Fold each into the seam port above, or replace the pin with a behavioural assertion. Updating only the needle is not enough when the code's behaviour is what the check is for.
+- **Members:** `python-tests:tests/console_gpu_admission_test.py`, `python-tests:tests/console_gpu_owner_path_test.py`, `python-tests:tests/gpu_expect_test.py`, `python-tests:tests/gt710_ce_transfers_test.py`, `python-tests:tests/gt710_display_restore_test.py`, `python-tests:tests/gt710_fifo_present_test.py`, `python-tests:tests/gt710_latched_observation_test.py`, `python-tests:tests/gt710_observation_path_test.py`, `python-tests:tests/gt710_owner_mode_restore_test.py`, `python-tests:tests/gt710_present_acceptance_test.py`, `python-tests:tests/gt710_present_test.py`, `python-tests:tests/gt710_probe_startup_test.py`, `python-tests:tests/gt710_probe_window_test.py`, `python-tests:tests/gt710_readback_aperture_test.py`, `python-tests:tests/gt710_request_batch_test.py`, `python-tests:tests/gt710_reset_mode_test.py`, `python-tests:tests/gt710_runner_restore_test.py`, `python-tests:tests/gt710_stream_overflow_test.py`, `python-tests:tests/gt710_wm_fence_wait_test.py`
+
+#### ST-GPU-BEHAVIOR: GPU behaviour checks whose fixtures or expectations drifted
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 13.
+- **Cause:** Mode lists, selection scoring, verdict replay, coordinate conversion and profile records disagree with their fixtures. Each needs a code read to tell a fixture drift from a regression.
+- **Fix:** Read each against its code first; fix a regression check-first, otherwise update the fixture.
+- **Members:** `python-tests:tests/breengel_x86_image_test.py`, `python-tests:tests/gt710_breengel_evidence_test.py`, `python-tests:tests/gt710_cold_selection_test.py`, `python-tests:tests/gt710_completion_milestone_test.py`, `python-tests:tests/gt710_console_input_diagnostics_test.py`, `python-tests:tests/gt710_console_ribbon_test.py`, `python-tests:tests/gt710_coverage_cost_test.py`, `python-tests:tests/gt710_native_console_record_test.py`, `python-tests:tests/gt710_profile_test.py`, `python-tests:tests/gt710_quad_coordinates_test.py`, `python-tests:tests/gt710_vbios_perf_test.py`, `python-tests:tests/gt710_wm_step_test.py`, `rust-root-tests:gt710_modeset_test`
+
+### Lane 3: desktop, UI and suites (11 clusters, 71 checks)
+
+#### CD-GLOBAL-STEP-COUNTER: libgfx-ref's work counter is shared by parallel tests
+
+- **Kind:** code defect. **Size:** S. **Checks:** 1.
+- **Cause:** `libs/libgfx-ref/src/work.rs` (and `libs/libfont/src/work.rs`) count steps in one process-wide `AtomicU64`; Cargo runs tests on parallel threads, so a bound check sees another test's steps. `font_fonts` passes 8 of 8 with `--test-threads=1` and fails 2 of 8 without it.
+- **Fix:** Make the counter thread-local.
+- **Members:** `rust-crates:libs/libgfx-ref`
+
+#### ST-INCRATE-TESTS: In-crate tests lag their own crate
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 2.
+- **Cause:** `libs/bgl` test initializers lack the `handed` field ffe3b44d added; `scripts/metal/efi-stub` tests use `libbreenix`, which is not one of its dependencies.
+- **Fix:** Update the initializers; give efi-stub's test the dependency or drop the use.
+- **Members:** `rust-crates:libs/bgl`, `rust-crates:scripts/metal/efi-stub`
+
+#### ST-ROOT-UI-CENSUS: Root-package UI censuses and seams drifted
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 15.
+- **Cause:** Structure tests count or match bwm, window and input source shapes (`take_while(|e| w.ring.try_push(*e))` in two of them), and seam tests include production UI files whose module tree grew (`render_requirements` c48b19b9, `pace`, `hit_content`, `SessionHandle`, `breengel::tree` 802dd748). `libs/libbreenix --features std` fails in its `bwm_core_input` seam.
+- **Fix:** Re-derive each count from the code it guards and fix the seams' stubs; where a census only restates source text, replace it with a behavioural check.
+- **Members:** `rust-crates:libs/libbreenix`, `rust-root-tests:bwm_input_backlog_structure`, `rust-root-tests:bwm_launch_points`, `rust-root-tests:bwm_shutdown`, `rust-root-tests:bwm_structure`, `rust-root-tests:console_read_structure`, `rust-root-tests:init_desktop_structure`, `rust-root-tests:input_replay_worker`, `rust-root-tests:input_stream_structure`, `rust-root-tests:ui_capture_app`, `rust-root-tests:ui_captures`, `rust-root-tests:ui_click_target`, `rust-root-tests:ui_pointer_script`, `rust-root-tests:window_hit_test`, `rust-root-tests:window_input_backpressure_structure`
+
+#### CD-GUSKIT-SIGSYS: Guskit's native dispatch test dies on SIGSYS
+
+- **Kind:** code defect. **Size:** M. **Checks:** 1.
+- **Cause:** `tools/ui-host-tests` `guskit_dispatch` passive-input case aborts the binary with SIGSYS after its source checks pass (#3314).
+- **Fix:** Find the syscall the host build issues and route it through the host seam.
+- **Members:** `rust-host-crates:tools/ui-host-tests`
+
+#### ST-UI-SOURCE-COPIES: UI, bwm, Breengel and suite harnesses compile copied slices
+
+- **Kind:** stale harness. **Size:** L. **Checks:** 36.
+- **Cause:** Same mechanism as the GPU slices, over `userspace/programs/src/bwm`, `libs/breengel`, `libs/libuitest`, `libs/libbui` and the suites. Their stub crate lists lack `libbreenix`, `libuitest`, `breenix_suite`, `session_dialog` (eaf8166b) and modules such as `startup` (d8f06935) and `messages` (0fc12d5c).
+- **Fix:** Port each to `tools/ui-host-tests` with one shared stub set, deleting the slice.
+- **Members:** `python-tests:tests/bwm_check_storage_test.py`, `python-tests:tests/bwm_completed_frame_timing_test.py`, `python-tests:tests/bwm_input_buffer_test.py`, `python-tests:tests/bwm_memory_bound_test.py`, `python-tests:tests/bwm_prompt_report_test.py`, `python-tests:tests/demos_resize_geometry_test.py`, `python-tests:tests/guskit_canvas_redraw_test.py`, `python-tests:tests/guskit_picker_render_test.py`, `python-tests:tests/guskit_session_title_test.py`, `python-tests:tests/guskit_sharegone_order_test.py`, `python-tests:tests/input_watermark_order_test.py`, `python-tests:tests/smbfsd_idle_memory_test.py`, `python-tests:tests/stage_boundary_test.py`, `python-tests:tests/suite_outcome_memory_test.py`, `python-tests:tests/ui_canonical_test.py`, `python-tests:tests/ui_capture_test.py`, `python-tests:tests/ui_case_phases_test.py`, `python-tests:tests/ui_config_isolation_test.py`, `python-tests:tests/ui_control_watchdogs_test.py`, `python-tests:tests/ui_stored_frames_test.py`, `python-tests:tests/ui_teardown_trace_test.py`, `python-tests:tests/uitest_arena_test.py`, `python-tests:tests/uitest_capture_busy_test.py`, `python-tests:tests/uitest_collect_test.py`, `python-tests:tests/uitest_devices_runtime_test.py`, `python-tests:tests/uitest_fixture_creation_test.py`, `python-tests:tests/uitest_local_collect_test.py`, `python-tests:tests/uitest_ownership_runtime_test.py`, `python-tests:tests/uitest_pin_cache_test.py`, `python-tests:tests/uitest_startup_regression_test.py`, `python-tests:tests/uitest_startup_success_test.py`, `python-tests:tests/uitest_startup_trace_test.py`, `python-tests:tests/window_claim_end_test.py`, `python-tests:tests/window_pipeline_tail_test.py`, `python-tests:tests/wm_elapsed_test.py`, `python-tests:tests/wm_focus_release_test.py`
+
+#### ST-UI-TEXT-PINS: UI checks pin source text that moved
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 10.
+- **Cause:** As for the GPU text pins.
+- **Fix:** Fold into the seam port or replace with a behavioural assertion.
+- **Members:** `python-tests:tests/breengel_console_observation_test.py`, `python-tests:tests/breengel_inflight_screen_test.py`, `python-tests:tests/breengel_scale2_ownership_test.py`, `python-tests:tests/bwm_hold_deadline_test.py`, `python-tests:tests/demo_attach_probe_test.py`, `python-tests:tests/demo_review_test.py`, `python-tests:tests/loader_stack_reservation_test.py`, `python-tests:tests/suite_runner_roles_test.py`, `python-tests:tests/ui_app_control_test.py`, `python-tests:tests/vm_clock_verdict_test.py`
+
+#### ST-UI-BEHAVIOR: UI behaviour checks whose expectation changed
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 2.
+- **Cause:** Startup-failure and console-status checks expect outcomes the current code does not produce.
+- **Fix:** Read each against its code first.
+- **Members:** `python-tests:tests/bwm_startup_failure_test.py`, `python-tests:tests/x86_console_status_serial_test.py`
+
+#### DEC-INPUT-COVERAGE-Q1: Input coverage still requires the absolute-device row W27 removed
+
+- **Kind:** obsolete test (decision 13). **Size:** S. **Checks:** 1.
+- **Cause:** `tests/input_driver_coverage.rs:28` requires `absolute device pending Q1` in `docs/gui/input.md`; f9c6ad06 (2026-11-06) removed the absolute-pointer case under W27.
+- **Fix:** Obsolete assertion: drop that row requirement, citing W27, in its own commit. Listed as decision 13 because it removes a requirement.
+- **Members:** `rust-root-tests:input_driver_coverage`
+
+#### DEC-ENCODER-REACH: The PNG encoder is reachable from userspace programs
+
+- **Kind:** behavior decision. **Size:** S. **Checks:** 1.
+- **Cause:** See decision 7.
+- **Fix:** Rule, then fix.
+- **Members:** `rust-root-tests:breengel_gpu_only`
+
+#### DEC-HOST-PTY-SIGHUP: bterm's hang-up check on a macOS host
+
+- **Kind:** behavior decision. **Size:** S. **Checks:** 1.
+- **Cause:** See decision 9.
+- **Fix:** Rule, then fix.
+- **Members:** `rust-root-tests:bterm_session`
+
+#### DEC-SUITE-SETUP: Suite setup failures before the case table
+
+- **Kind:** behavior decision. **Size:** M. **Checks:** 1.
+- **Cause:** See decision 12.
+- **Fix:** Rule, then fix.
+- **Members:** `rust-root-tests:suite_manifests`
+
+### Lane 4: kernel core, filesystems and libc (14 clusters, 58 checks)
+
+#### CD-OOM-INVENTORY-ROW: #3318 added an allocation site with no OOM inventory row
+
+- **Kind:** code defect. **Size:** S. **Checks:** 1.
+- **Cause:** `kernel/src/sync/validator.rs:403` `Validator::acquire` (67312055, merged as 3a4e00cb) has no row in `docs/plans/e1-oom-inventory.json`; `kmem-host-tests` `every_runtime_allocation_site_has_an_owner` fails. Under DEV-56(2e) this belonged in #3318.
+- **Fix:** Add the row with its owner and failure behaviour.
+- **Members:** `rust-host-crates:tools/kmem-host-tests`
+
+#### CD-RUSTFMT-DRIFT: Kernel files fail the rustfmt checks that guard them
+
+- **Kind:** code defect. **Size:** S. **Checks:** 2.
+- **Cause:** `kernel/src/tracing/providers/teardown.rs` and `kernel/src/task/mod.rs` differ from `rustfmt --check`.
+- **Fix:** Format them in their own commit (`task/mod.rs` is not Tier 1 or 2).
+- **Members:** `rust-root-tests:softirq_deferral_structure`, `rust-root-tests:teardown_rustfmt_structure`
+
+#### CD-LOG-FORMAT: A kernel log prints a path as a byte array
+
+- **Kind:** code defect. **Size:** S. **Checks:** 1.
+- **Cause:** `console_fs_logging_test.py` finds `"sys_link: failed: {:?}", e` printing a path as bytes.
+- **Fix:** Print the path as text, as the other syscall logs do.
+- **Members:** `python-tests:tests/console_fs_logging_test.py`
+
+#### ST-HOST-CRATE-MODULES: `tools/console-host-tests` lacks the `input` module `vt.rs` uses
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 1.
+- **Cause:** `kernel/src/console/vt.rs:230` uses `crate::input::host::diagnostics` since 8d13629f (2026-11-14).
+- **Fix:** Add the module (or its host stub) to the host crate's tree.
+- **Members:** `rust-host-crates:tools/console-host-tests`
+
+#### ST-ROOT-KERNEL-CENSUS: Kernel structure censuses no longer match the code they guard
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 9.
+- **Cause:** Census and structure tests count call sites or match shapes: AHCI guard wedge calls (8, expecting 11), `inline_schedule_trampoline`'s null guard, `.scheduler_ptr`, `run_exec_smoke`, the ASID constructor, TTY input IRQ entries (2 of at least 4), the x86 boot_tests fork gate. Some are real invariant changes from the E1/E2 work.
+- **Fix:** Code-first per case: decide whether the code broke the invariant (fix check-first) or the census lags (re-derive it). A count is re-derived, not bumped.
+- **Members:** `rust-root-tests:block_request_lifetime_structure`, `rust-root-tests:completion_killable`, `rust-root-tests:context_restore_structure`, `rust-root-tests:coreproof_component_h_structure`, `rust-root-tests:exec_lock_order_structure`, `rust-root-tests:strand_handoff_structure`, `rust-root-tests:ttbr0_shadow_reconciliation_structure`, `rust-root-tests:tty_irq_pm_structure`, `rust-root-tests:x86_boot_tests_profile_structure`
+
+#### ST-ROOT-SEAM-STUBS: Kernel, libc and metal seam tests lack modules their production files now use
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 14.
+- **Cause:** These tests `#[path]`-include production files beside stub modules. The files now use `crate::task::park` (70c0c43a), `crate::memory`, `crate::live_flash` and `sha256`/`uefi` (efi-stub), `crt`, `raw::syscall0`, `log`, `alloc` or a second `extern crate` the stubs do not provide.
+- **Fix:** Add the stubs, or have the production module take the dependency as a parameter (a seam). These are the harness style DEV-56(2b) keeps.
+- **Members:** `rust-root-tests:completion_killable_runtime`, `rust-root-tests:dhcp_client`, `rust-root-tests:dispatch_strand_census_behavior`, `rust-root-tests:libc_alloc_cache`, `rust-root-tests:libc_shell_foundation_host`, `rust-root-tests:libc_termios`, `rust-root-tests:loopback_pump_structure`, `rust-root-tests:metal_breenfs_upgrade`, `rust-root-tests:metal_replace_usr_host`, `rust-root-tests:metal_replace_usr_reconcile`, `rust-root-tests:metal_slot_transaction`, `rust-root-tests:metal_userland_flash`, `rust-root-tests:subreaper_reparent`, `rust-root-tests:x86_madt_reader_bounds`
+
+#### ST-FS-SOURCE-COPIES: Filesystem harnesses compile copied BreenFS, ext2 and UFS slices
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 9.
+- **Cause:** They meet `PressureWait` (6b9ac16e), `GenerationPin` (72a7bd28, E2.5), `zero_file_tail` (def6aa59), `crate::block::BlockDevice` paths and `remount_read_only`. `tools/breenfs` includes `kernel/src/fs/breenfs/format.rs`, whose `#[cfg(test)] super::btree::measurement` hook has no `btree` in the tool crate.
+- **Fix:** Port to `tools/breenfs-host-tests`/`vfs-host-tests`; give `format.rs`'s hook a seam the tool crate can satisfy.
+- **Members:** `python-tests:tests/breenfs_wait_retry_test.py`, `python-tests:tests/ext2_create_io_test.py`, `python-tests:tests/ext2_orphan_bitmap_test.py`, `python-tests:tests/ext2_sparse_extension_test.py`, `python-tests:tests/namei_path_host.py`, `python-tests:tests/ufs_reclaim_host.py`, `python-tests:tests/ufs_unmount_host.py`, `python-tests:tests/watchdog_worker_test.py`, `rust-crates:tools/breenfs`
+
+#### ST-FS-TEXT-PINS: Filesystem checks pin moved text
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 6.
+- **Cause:** As above.
+- **Fix:** Port or replace.
+- **Members:** `python-tests:tests/breenfs_commit_preemption_test.py`, `python-tests:tests/breenfs_orphan_observation_test.py`, `python-tests:tests/ext2_mount_data_io_test.py`, `python-tests:tests/ext2_removal_pressure_test.py`, `python-tests:tests/libc_busybox_install_test.py`, `python-tests:tests/persistent_namespace_host.py`
+
+#### ST-FS-BEHAVIOR: Filesystem fixture checks fail
+
+- **Kind:** stale harness. **Size:** S. **Checks:** 2.
+- **Cause:** `breenfs_unmount_host` reports `existing UFS path changed`; the statfs fixture builder panics.
+- **Fix:** Read each against its code first.
+- **Members:** `python-tests:tests/breenfs_unmount_host.py`, `python-tests:tests/vfs_statfs_fixture_test.py`
+
+#### ST-CORE-SOURCE-COPIES: Kernel-core Python harnesses compile copied slices
+
+- **Kind:** stale harness. **Size:** M. **Checks:** 9.
+- **Cause:** Block, serial, canvas and libc slices meet the E2 block I/O rule (`IoContext`, `NOT_SLEEPABLE_ERROR`, `WaitBy`, 547f6c9d), `task::park` (70c0c43a), `crate::tracing` and `Ownership::acquire_ordered`.
+- **Fix:** Port to the matching `tools/*-host-tests` crate or a root seam test.
+- **Members:** `python-tests:tests/ahci_completion_timeout_test.py`, `python-tests:tests/canvas_wait_test.py`, `python-tests:tests/input_pressure_test.py`, `python-tests:tests/libc_stdlib_host.py`, `python-tests:tests/qemu_pci_ecam_test.py`, `python-tests:tests/serial_arm_order_test.py`, `python-tests:tests/serial_tx_drain_test.py`, `python-tests:tests/virtio_blk_pci_driver_test.py`, `python-tests:tests/virtio_block_timeout_test.py`
+
+#### DEC-TEARDOWN-CENSUS: Four teardown census cases wait on decisions 1-4
+
+- **Kind:** behavior decision. **Size:** S. **Checks:** 1.
+- **Cause:** See decisions 1-4.
+- **Fix:** Rule, then fix.
+- **Members:** `rust-root-tests:teardown_structure`
+
+#### DEC-BLOCK-CACHE-OOM: The block cache aborts under the ext2 FIFO OOM check
+
+- **Kind:** behavior decision. **Size:** M. **Checks:** 1.
+- **Cause:** See decision 5.
+- **Fix:** Rule, then fix.
+- **Members:** `rust-host-crates:tools/ipc-host-tests`
+
+#### DEC-BARE-COREPROOF: `boot_tests,coreproof` with no component does not compile
+
+- **Kind:** behavior decision. **Size:** S. **Checks:** 1.
+- **Cause:** See decision 6.
+- **Fix:** Rule, then fix.
+- **Members:** `kernel-arm64:boot_tests,coreproof`
+
+#### DEC-X86-ENOSYS-FB: x86's ENOSYS stub set now includes the framebuffer calls
+
+- **Kind:** behavior decision. **Size:** S. **Checks:** 1.
+- **Cause:** See decision 8.
+- **Fix:** Rule, then fix.
+- **Members:** `rust-root-tests:green_program_envelope_structure`
+
+## Behavior decisions for the coordinator
+
+Each one stops a fix lane until it is ruled. The six decisions in the #3315 inventory are items 1-5
+and 12 (its sixth, the staged-input probes, is now the `IN-TOOL-ARGS` and `IN-ARTIFACTS` clusters).
+Items 6-11 and 13-16 are new.
+
+1. **Reclamation at an ARM64 blocked handoff** (`teardown_structure`,
+   `external_schedule_from_kernel_calls_keep_reclamation_off_blocked_handoffs`). The census says
+   `external scheduler callers must immediately reclaim`. `kernel/src/task/waitqueue.rs:293`
+   `switch_while_blocked` deliberately runs no deferred reclamation: its comment says reclamation
+   takes locks, and the blocked state is already published with preemption released. The completion
+   wait does reclaim. *Recommendation:* keep reclamation off blocked handoffs, as the test's own name
+   says. Make the census recognise a blocked handoff by its published-blocked state and exempt it, and
+   check the completion wait against the same rule code-first.
+2. **Static locks taken in drop paths** (`drop_body_static_locks_are_irqsafe_by_derived_census`).
+   `impl Drop for WritableOwner` locks `WRITABLE_OWNERS` (`kernel/src/fs/breenfs/vfs.rs:340`, a bare
+   `Mutex<Vec<usize>>`). `kernel/src/fs/flock.rs:63-64` has the same pattern for `FILES` and
+   `DEFERRED`. *Recommendation:* #3318 added `sync::IrqSafeMutex` and the lock validator, so convert
+   the three to the IRQ-safe type. That adds an interrupt mask around each registry update and removes the class, rather
+   than an audit of the IRQ-masked paths that drop these objects.
+3. **Reparenting across retained tombstones** (`keyed_row_lookups_go_through_the_tombstone_predicates`).
+   `kernel/src/process/manager.rs:493` `reparent_children_to_init` walks ancestors with a raw keyed
+   lookup, so it follows a retained tombstone's parent link. The live-row predicate would end the
+   walk at the tombstone. *Recommendation:* let ancestry follow a tombstone's parent link (the
+   ancestry is a fact about the past) but not choose the tombstone as the reaper. Name that as its
+   own predicate the census accepts.
+4. **The GT 710 clock failure string** (`box_leak_box_new_census_is_empty_and_nonvacuous`).
+   `kernel/src/gpu/gk208/production.rs:47` leaks a boxed string per failed attempt
+   (`Box::leak(reason.into_boxed_str())`). *Recommendation:* carry the reason as a fixed enum or a
+   fixed-capacity buffer in the outcome record. The census stays empty and repeated attempts leak 0 bytes.
+5. **The block cache under allocation failure** (`ipc-host-tests`,
+   `allocation::ext2_fifo_oom_precedes_disk_changes`). `kernel/src/block/cache.rs:579` `finish`
+   allocates infallibly (`Arc::new`, LRU and snapshot entries) after a successful read. Under the
+   check's budget allocator it aborts the whole test binary (`memory allocation of 280 bytes
+   failed`, SIGABRT). *Recommendation:* make `finish`'s allocations fallible. On failure it returns
+   ENOMEM before publishing into the cache, so the read's data is dropped and the cache stays
+   consistent, as the E1 OOM inventory asks. Separately, make the host test's budget allocator
+   per-thread so one case's exhaustion cannot abort the others.
+6. **The bare `boot_tests,coreproof` profile** (`kernel-arm64:boot_tests,coreproof`). With no
+   `coreproof_component_*` feature, `kernel/src/proof/rng.rs:44` imports `SiteId` and the site list from
+   `sites`, which only a component defines. `docker/qemu/run-coreproof-gate.sh` refuses
+   a run without one: its component `case` exits with an error for any value but A, C or H.
+   *Recommendation:* add a `compile_error!` naming the missing component feature, and drop the bare
+   row from the runner's profile list, since it is not a buildable profile.
+7. **The PNG encoder reachable from userspace programs** (`breengel_gpu_only`). `libs/libuitest`
+   depends on `libimg-encode` (since d6fc5fd6, 2026-11-07), and
+   `userspace/programs` depends on `libuitest`. That makes the encoder reachable beyond ruling B26's
+   suite allowance. Three upload sites are also outside `Texture::from_decoded` and `fixture_upload`
+   (`userspace/programs/src/probe.rs`, twice, and `libs/libbreenix/src/suite_intent.rs`).
+   *Recommendation:* put libuitest's encoding behind a feature only the suites enable, so the guard
+   keeps its meaning. Route the three uploads through the two allowed constructors, or list them as
+   reviewed exceptions.
+8. **x86's ENOSYS stub set** (`green_program_envelope_structure`). `kernel/src/syscall/handler.rs:497-503`
+   dispatches `FbInfo`, `FbDraw` and `FbMmap` only in testing kernels, since 1508c9ee ("Preserve
+   framebuffer dispatch in testing kernels"). Production x86 kernels stub them as ENOSYS, and the
+   census pins the stub set at `[GetTime]`. *Recommendation:* if production x86 is meant to have no
+   framebuffer syscalls (the desktop draws through the GPU path), accept the 4-stub set and cite
+   1508c9ee in the census. Otherwise restore the dispatch.
+9. **bterm's hang-up check on a macOS host** (`bterm_session`). The test opens a host pty with
+   `setsid` and expects the shell to exit 73 on SIGHUP when the tab closes. It exits 0 on macOS.
+   *Recommendation:* assert the hang-up through bterm's own close path with a fake session (a
+   seam), not through the host kernel's pty semantics. Until then it is host-dependent, not a Breenix
+   result.
+10. **QEMU's user-network gateway in a metal tool** (`metal_tools_test.py`,
+    `test_tools_carry_no_site_values`). The check flags `10.0.2.2` in `scripts/metal/transfer-hostssh`.
+    That is QEMU's documented user-mode network gateway, not a site value. *Recommendation:*
+    allowlist the QEMU user-network constants by name, with a comment saying where they come from.
+    Keep refusing any other numeric address.
+11. **libbreenix-libc's host `cargo test`** (`rust-crates:libs/libbreenix-libc`). The crate defines a
+    panic handler and the C entry, and `tests/libc_termios.rs` says its unit tests cannot run in
+    their own crate. The `tests/libc_*` harnesses run them. *Recommendation:* list it as not
+    host-testable in the runner, naming those harnesses, rather than reshaping the crate.
+12. **Suite setup failures before the case table** (`suite_manifests`). The manifest check reports
+    `setup can panic` for the console and GPU suites, and an unproven setup `println` for BreenGL.
+    It also refuses `.with_case_observer(...)` in the d1 and self-host suites. *Recommendation:* a
+    setup failure prints one `SUITE <id> SETUP FAIL` record and exits before the table, so a setup
+    failure is an observable outcome. Teach the parser the case-observer form, which the suites use
+    on purpose.
+13. **Input coverage's absolute-device row** (`input_driver_coverage`, `DEC-INPUT-COVERAGE-Q1`).
+    `tests/input_driver_coverage.rs:28` requires the row `absolute device pending Q1` in
+    `docs/gui/input.md`. f9c6ad06 (2026-11-06) removed that case under W27. *Recommendation:* drop
+    the requirement, citing W27, in its own commit. That is an obsolete assertion, but it removes a
+    requirement, so it is listed here.
+14. **Sparse copies on the host filesystem** (`persistent_migrate_test.py:91`). The check asserts
+    `st_blocks * 512 < st_size` for a copied sparse file. On this host's APFS the copy reports
+    1,052,672 allocated bytes for a 1,048,578-byte file. *Recommendation:* assert the holes with
+    `SEEK_HOLE`/`SEEK_DATA`, which say where the data is, instead of the allocation size, which
+    the host filesystem rounds.
+15. **`tests/busybox_diff_test.py` (clean room).** It extracts BusyBox's `editors/diff.c` from the
+    vendored archive, applies `vendor/busybox/patches/diff-normal-format.patch`, cuts out the engine
+    and compiles it into a host program. That reads BusyBox source. *Recommendation:* delete it. The
+    patch's behaviour (normal-format diff output) can be checked by running the built BusyBox
+    `diff` binary as a black-box oracle against POSIX's description of the format, which DEV-56(2c)
+    allows.
+16. **32 unbuilt kernel features.** No build script names the ret, resume and eret PC oracles,
+    `lr_poison_oracle`, the 8 coreproof mutations, the 4 capture self-test budget mutations, the 3
+    `test_*` faults, `receipt_drop_test`, `usb_pointer_replay` or the 4 `force_*` knobs, so they
+    rot unseen. *Recommendation:* add each as a single-feature profile (with `boot_tests` where it
+    requires it) to the runner (32 more builds; this run's 57 kernel builds averaged 52 s), and delete any that
+    fail to build and have no owner.
