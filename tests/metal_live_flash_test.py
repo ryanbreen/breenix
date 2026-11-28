@@ -1,10 +1,13 @@
 import argparse
 import contextlib
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
 import runpy
+import shlex
 import subprocess
 import sys
 import threading
@@ -118,6 +121,39 @@ class PairedFlashTest(unittest.TestCase):
         self.assertIn('/run/breenix/boot-id', guard)
         self.assertIn('/var/lib/accounts/pending', guard)
         self.assertTrue(guard.endswith(' && '))
+
+    def test_an_e6_pair_carries_its_toolchain_selection_and_runtime(self):
+        # An E6 root (create_ext2_disk.sh's generation record) without the selection and the
+        # runtime would boot E6 programs beside the old toolchain and /lib (DEV-55, 4.5).
+        import metal_root
+        mke2fs, = metal_root.require_e2fsprogs('mke2fs')
+        e6 = {'usr/lib/breenix/userspace-generation.json': b'{"arch": "x86_64", "generation": {"name": "e6"}}\n'}
+        selection = {'usr/lib/breenix/rust-current': b'x86_64-a763a7dd-911c2af6\n',
+                     'lib/ld-breenix.so': b'\x7fELF loader', 'lib/libc.so': b'\x7fELF libc'}
+        cases = [('legacy', {}, None), ('e6 complete', {**e6, **selection}, None),
+                 ('e6 without selection', {**e6, **{k: v for k, v in selection.items() if 'rust' not in k}},
+                  'usr/lib/breenix/rust-current'),
+                 ('e6 without runtime', {**e6, 'usr/lib/breenix/rust-current': selection[
+                     'usr/lib/breenix/rust-current']}, 'lib/libc.so')]
+        for name, files, missing in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as root:
+                tree, inputs, stage = (Path(root) / part for part in ('tree', 'inputs', 'stage'))
+                for part in (inputs, stage):
+                    part.mkdir()
+                (tree / 'sbin').mkdir(parents=True)
+                (tree / 'sbin/init').write_bytes(b'\x7fELF init')
+                for path, data in files.items():
+                    (tree / path).parent.mkdir(parents=True, exist_ok=True)
+                    (tree / path).write_bytes(data)
+                subprocess.run([mke2fs, '-q', '-t', 'ext2', '-d', str(tree), str(inputs / 'ext2.img'), '4M'],
+                               check=True)
+                if missing is None:
+                    self.flash['prepare_inventory'](stage, inputs)
+                    self.assertTrue((stage / 'inventory.tsv').is_file())
+                else:
+                    with self.assertRaisesRegex(ValueError, 'toolchain selection and runtime.*' + missing):
+                        self.flash['prepare_inventory'](stage, inputs)
+                    self.assertFalse((stage / 'inventory.tsv').exists())
 
     def test_prepare_seals_the_new_root_for_both_manager_versions(self):
         globals_ = self.flash['prepare'].__globals__
@@ -471,6 +507,177 @@ class FlashPathTest(unittest.TestCase):
         stub = [path for path in pushed if 'efi-stub' in path.parts]
         self.assertIn('breenfs_siphash.rs', [path.name for path in stub])
         self.assertEqual([str(path) for path in pushed if not path.is_file()], [])
+
+    def test_stub_manifest_resolves_outside_a_checkout(self):
+        # metal-build compiles the stub from the copy metal-run pushes (stub_sources),
+        # outside a checkout, and cargo loads the manifest of each path dependency,
+        # dev-dependencies included. A path that leaves the stub directory stopped
+        # 6ad166f8's paired build at the stub: "failed to read /libs/libbreenix/Cargo.toml".
+        import tomllib
+        stub = Path(__file__).resolve().parents[1] / 'scripts/metal/efi-stub'
+        manifest = tomllib.loads((stub / 'Cargo.toml').read_text())
+        tables = [manifest] + list(manifest.get('target', {}).values())
+        outside = []
+        for table in tables:
+            for section in ('dependencies', 'dev-dependencies', 'build-dependencies'):
+                for name, spec in table.get(section, {}).items():
+                    if isinstance(spec, dict) and 'path' in spec:
+                        resolved = (stub / spec['path']).resolve()
+                        if not resolved.is_relative_to(stub.resolve()):
+                            outside.append(f'{section}.{name} = {spec["path"]}')
+        self.assertEqual(outside, [])
+
+    def staged_devbox(self, root, toolchain_id='x86_64-a763a7dd-911c2af6'):
+        # scripts/devbox/toolchain.py's layout: <out>/<id>/MANIFEST.json and the
+        # version's runtime copy in <out>/../runtime/<id>.
+        version = Path(root) / 'toolchain' / toolchain_id
+        runtime = Path(root) / 'runtime' / toolchain_id
+        (version / 'bin').mkdir(parents=True)
+        runtime.mkdir(parents=True)
+        files = {'bin/rustc': b'\x7fELF rustc', 'bin/cargo': b'\x7fELF cargo'}
+        rows = {}
+        for name, data in files.items():
+            (version / name).write_bytes(data)
+            rows[name] = dict(mode='0755', sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+        runtime_rows = {}
+        for name, data in (('ld-breenix.so', b'\x7fELF loader'), ('libc.so', b'\x7fELF libc')):
+            (runtime / name).write_bytes(data)
+            (runtime / name).chmod(0o755)
+            runtime_rows['/lib/' + name] = dict(mode='0755', sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+        manifest = dict(id=toolchain_id, fork_commit='a763a7dd' + '0' * 32, files=rows, runtime=runtime_rows)
+        (version / 'MANIFEST.json').write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n')
+        return version
+
+    def test_paired_root_build_carries_the_staged_devbox_version(self):
+        # metal-build writes an E6 root's toolchain selection and runtime only when
+        # BREENIX_E6_DEVBOX names a staged version it can read. It runs in the build
+        # container through incus exec, which passes no environment, so the paired
+        # deploy built a root without them and metal_live_flash refused it.
+        path = Path(__file__).resolve().parents[1] / 'scripts/metal/metal-run'
+        loader = importlib.machinery.SourceFileLoader('metal_run', str(path))
+        runner = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(runner)
+        env = dict(BUILD_ROOT='/fixture', BUILD_INSTANCE='builder', METAL_INSTANCE='service',
+                   BUILD_REPO='/repo', BUILD_RUST_FORK='/rust', BUILD_CACHE='/cache')
+        with tempfile.TemporaryDirectory() as root:
+            version = self.staged_devbox(root)
+            for paired_tools in (False, True):
+                with self.subTest(paired_tools=paired_tools):
+                    pushed, commands = [], []
+
+                    def incus(*words, **options):
+                        if words[:2] == ('file', 'push'):
+                            pushed.append(words[2:])
+                        return subprocess.CompletedProcess(words, 0)
+
+                    def in_build(env, *words, **options):
+                        commands.append(words)
+                        return subprocess.CompletedProcess(words, 0)
+
+                    done = lambda *words, **options: subprocess.CompletedProcess(words, 0)
+                    sender = Mock(stdout=Mock(), wait=Mock(return_value=0))
+                    with patch.dict(os.environ, BREENIX_E6_DEVBOX=str(version)), \
+                         patch.object(runner, 'host_env', return_value=env), \
+                         patch.object(runner, 'in_build', in_build), patch.object(runner, 'in_metal', done), \
+                         patch.object(runner, 'incus', incus), \
+                         patch.object(runner.subprocess, 'Popen', return_value=sender), \
+                         patch.object(runner.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
+                        self.assertEqual(runner.build('20261128T000000Z-metal', 'a' * 40, live=True,
+                                                      paired_tools=paired_tools), 0)
+                    tools = '/fixture/breenix-metal-20261128t000000z-metal-tools'
+                    remote = f'{tools}/devbox/toolchain/{version.name}'
+                    build = next(words for words in commands if f'{tools}/metal-build' in words)
+                    carried = [words[-1] for words in pushed if '/devbox/' in words[-1]]
+                    # When the deploy commit is the tools commit, run_paired makes one build,
+                    # with paired_tools set, and that build's root is the pair's root: f07c74d9's
+                    # deploy skipped the version there and prepare refused the root.
+                    self.assertEqual(sorted(carried), sorted([
+                        f'builder{remote}/MANIFEST.json',
+                        f'builder{tools}/devbox/runtime/{version.name}/ld-breenix.so',
+                        f'builder{tools}/devbox/runtime/{version.name}/libc.so']))
+                    # verify_retained_runtime checks each runtime file's mode as well as its digest.
+                    runtime = [words for words in pushed if '/devbox/runtime/' in words[-1]]
+                    self.assertTrue(all(words[:2] == ('--mode', '0755') for words in runtime), runtime)
+                    self.assertEqual(build[:2], ('env', f'BREENIX_E6_DEVBOX={remote}'))
+
+    def test_paired_deploy_installs_the_selected_toolchain_version_once(self):
+        # paired verify reads /opt/breenix/rust/<id>/MANIFEST.json for the version the
+        # draft selects, so the version must be in shared /opt before staging. A version
+        # already there is checked and not overwritten.
+        tools = Path(__file__).resolve().parents[1] / 'scripts/metal'
+        sys.path.insert(0, str(tools))
+        self.addCleanup(sys.path.remove, str(tools))
+        install = runpy.run_path(str(tools / 'metal_live_flash.py')).get('install_toolchain')
+        self.assertIsNotNone(install, 'metal_live_flash has no install_toolchain')
+        with tempfile.TemporaryDirectory() as root:
+            version = self.staged_devbox(root)
+            place = f'/opt/breenix/rust/{version.name}'
+            local = {f'{place}/{path.relative_to(version)}': path.read_bytes()
+                     for path in version.rglob('*') if path.is_file()}
+            guard = 'test "$(cat /run/breenix/boot-id)" = 1-2-3 && '
+            changed = dict(local, **{f'{place}/bin/cargo': b'other'})
+            for name, box, uploads in (('absent', {}, 1), ('present', dict(local), 0),
+                                       ('differs', changed, None), ('interrupted', {}, 'cut')):
+                with self.subTest(name):
+                    sent = []
+
+                    def under(prefix):
+                        return [path for path in box if path.startswith(prefix + '/')]
+
+                    def guest(script, timeout=12, **kwargs):
+                        self.assertTrue(script.startswith(guard), script)
+                        words = shlex.split(script[len(guard):])
+                        done = subprocess.CompletedProcess(words, 0, b'', b'')
+                        if words[:2] == ['test', '-e']:
+                            return subprocess.CompletedProcess(words, 0 if under(words[2]) else 1, b'', b'')
+                        if words[:3] == ['sudo', '-n', '/bin/sha256sum']:
+                            missing = [path for path in words[3:] if path not in box]
+                            out = ''.join(f'{hashlib.sha256(box[path]).hexdigest()}  {path}\n'
+                                          for path in words[3:] if path in box)
+                            return subprocess.CompletedProcess(words, 1 if missing else 0, out.encode(), b'')
+                        if words[:4] == ['sudo', '-n', '/bin/rm', '-rf'] and len(words) == 5:
+                            for path in under(words[4]):
+                                del box[path]
+                            return done
+                        if words[:3] == ['sudo', '-n', '/bin/mv'] and len(words) == 5:
+                            source, destination = words[3:]
+                            if under(destination) or not under(source):
+                                return subprocess.CompletedProcess(words, 1, b'', b'mv refused')
+                            for path in under(source):
+                                box[destination + path[len(source):]] = box.pop(path)
+                            return done
+                        raise AssertionError(f'unexpected guest command {script!r}')
+
+                    def upload(source, remote, cut=False):
+                        sent.append((Path(source), remote))
+                        files = sorted(path for path in Path(source).rglob('*') if path.is_file())
+                        for path in files[:1] if cut else files:
+                            box[f'{remote}/{path.relative_to(source)}'] = path.read_bytes()
+                        if cut:
+                            raise subprocess.CalledProcessError(255, 'bsync')
+
+                    guest.upload = upload
+                    if uploads is None:
+                        with self.assertRaisesRegex(ValueError, 'differs'):
+                            install(guest, guard, version)
+                        self.assertEqual(sent, [])
+                        continue
+                    if uploads == 'cut':
+                        # An upload that stops part way leaves the version's place empty,
+                        # and the next deploy replaces the partial copy.
+                        guest.upload = lambda source, remote: upload(source, remote, cut=True)
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            install(guest, guard, version)
+                        self.assertTrue(box)
+                        self.assertEqual(under(place), [])
+                        guest.upload = upload
+                        uploads = 2
+                    self.assertEqual(install(guest, guard, version), version.name)
+                    self.assertEqual([source for source, _ in sent], [version] * uploads)
+                    # Each upload goes to a private name beside the version, not to its place.
+                    self.assertTrue(all(remote != place and remote.startswith('/opt/breenix/rust/.')
+                                        for _, remote in sent), sent)
+                    self.assertEqual(box, local)
 
 
 if __name__ == '__main__':

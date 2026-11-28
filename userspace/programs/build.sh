@@ -205,6 +205,11 @@ fi
 # installer below copied the old ones.
 unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR
 
+# E6 std is the pinned library plus the repository's overlay (toolchain/targets/e6).
+# The builds below, and each nested invocation, take this verified snapshot.
+BREENIX_RUST_FORK_LIBRARY="$("$PROJECT_ROOT/scripts/rust-fork.sh" e6-library)" || exit 1
+export BREENIX_RUST_FORK_LIBRARY
+
 # Gate cache builds use a stable source name across private lane trees/Cargo homes.
 REMAP_FLAGS=""
 if [ "${BREENIX_USERSPACE_REMAP:-0}" = 1 ]; then
@@ -262,7 +267,7 @@ if [[ "$KD_LOADER" == 1 ]]; then
         cargo rustc --release --locked --manifest-path "$PROJECT_ROOT/libs/ld-breenix/Cargo.toml" \
         --target "$HOSTED_TARGET_JSON" --target-dir "$kd_dir/loader" \
         -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem \
-        --features interpreter --bin ld-breenix -- \
+        --features e6 --bin ld-breenix -- \
         -Clink-arg=-shared -Clink-arg=-Bsymbolic -Clink-arg=--no-undefined \
         "-Clink-arg=-T$PROJECT_ROOT/scripts/rust-host/kd-bases.ld" \
         -Clink-arg=--fatal-warnings -Clink-arg=--entry=_start -Clink-arg=-soname=ld-breenix.so
@@ -339,10 +344,12 @@ if [[ "$ARCH" == x86_64 ]]; then
 fi
 
 # Cargo's build-std freshness checks can miss edits in an external sysroot.
-# Include its verified commit in compiler metadata so a pin change rebuilds std.
+# Include its verified commit and overlay in compiler metadata so a pin or
+# overlay change rebuilds std.
 fork_commit() {
     if [ -f "$1/../.rust-fork-snapshot.json" ]; then
-        python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit"])' "$1/../.rust-fork-snapshot.json"
+        python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["commit"] + "-" + r["overlay"][:16])' \
+            "$1/../.rust-fork-snapshot.json"
     else
         git -C "$1/.." rev-parse HEAD
     fi
@@ -672,8 +679,9 @@ python3 "$PROJECT_ROOT/scripts/libc-clean-archive.py" \
     --archive "$LIBC_RELEASE_DIR/libc.a" --tool-dir "$LIBC_TOOLS"
 echo "  libbreenix-libc built successfully"
 
-# C programs link libc.a. aarch64's serves C as it is; x86_64's Rust build is
-# soft-float, so C gets a second build of the same crate with the SysV float ABI.
+# C programs link libc.a. aarch64's serves C as it is. On x86_64 the C driver and
+# hosted links name the x86_64-breenix-c archive; under E6 both x86 targets use the
+# same SysV float ABI (toolchain/targets/e6).
 if [[ "$ARCH" == "x86_64" ]]; then
     if ! (
         set -o pipefail
@@ -1188,5 +1196,7 @@ if [ $FAILED -gt 0 ]; then
     exit 1
 fi
 echo "========================================"
-# Prebuilt consumers verify the installed ELFs against this record.
-python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" write --arch "$ARCH"
+# Prebuilt consumers and the image builders verify the installed ELFs, the
+# producers' inventory and the E6 inputs against this record.
+# shellcheck disable=SC2086 # INSTALL_NAMES is a space-separated name list.
+python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" write --arch "$ARCH" --expected $INSTALL_NAMES

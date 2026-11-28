@@ -16,6 +16,9 @@ manager-manifest-version = 2
 name = "metal_efi"
 path = "src/lib.rs"
 bench = false
+# metal-build compiles the stub outside a checkout, so it takes no path dependency beyond
+# this folder. The shared sha256.rs examples import libbreenix and run as its doctests.
+doctest = false
 
 [[bin]]
 name = "metal-efi-stub"
@@ -32,10 +35,6 @@ bench = false
 [dependencies]
 # The kernel's screen console font (kernel/src/console/raster.rs), so the menu reads like the console.
 noto-sans-mono-bitmap = { version = "=0.3.2", default-features = false, features = ["size_20", "regular", "unicode-basic-latin"] }
-
-[dev-dependencies]
-# The shared SHA-256 examples import the public libbreenix API.
-libbreenix = { path = "../../../libs/libbreenix", features = ["std"] }
 
 [profile.dev]
 panic = "abort"

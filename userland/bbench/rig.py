@@ -1211,7 +1211,8 @@ def toolchain_build_env():
         raise ValueError(f"set {' and '.join(missing)} to the ARM K5 cache and the K7 stage "
                          "(userland/bbench/RIG.md, Inputs)")
     cache = Path(env["BREENIX_RUSTC_PORT_BUILDS"])
-    env.setdefault("BREENIX_K5_SYSROOT", str(cache / "sysroot"))
+    # The tool target's sysroot is the E6 capture rust_host_stage.py selects by default
+    # (scripts/rust-host/e6_toolchain.py), not the K5 cache's legacy sysroot.
     env.setdefault("BREENIX_KD_LIBC_INPUT",
                    env.get("BREENIX_HOSTED_LIBC") or str(cache / "shared-libc/libc.so"))
     env["BREENIX_TEST_SSH_KEY_DIR"] = str(BREENIX_KEY.parent)
