@@ -534,7 +534,7 @@ def failure_stage(check, text):
     """For a failed Cargo command, whether it failed to build or a test failed."""
     if check.argv[:1] != ["cargo"]:
         return ""
-    if re.search(r"^error(\[E\d+\])?: |^error: could not compile|failed to run custom build", text, re.M):
+    if re.search(r"^error(\[E\d+\])?: (?!test failed)|failed to run custom build", text, re.M):
         return "build"
     if "test result: FAILED" in text or "panicked at" in text or "error: test failed" in text:
         return "test"
@@ -562,15 +562,27 @@ def record_paths(results, check):
     return base.with_suffix(".log"), base.with_suffix(".json")
 
 
-def load_records(results):
+def load_records(results, checks=None):
+    """The latest record of each check. Given the checks, a failed record's stage and first
+    diagnostic are derived again from its saved log, so extraction fixes need no rerun."""
+    by_id = {c.id: c for c in checks or []}
     records = {}
     for path in Path(results).glob("*/*.json"):
         try:
             data = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if "id" in data:
-            records[data["id"]] = data
+        if "id" not in data:
+            continue
+        log = path.with_suffix(".log")
+        check = by_id.get(data["id"])
+        if check and data.get("status") != "pass" and log.exists():
+            text = log.read_text(errors="replace")
+            data["stage"] = failure_stage(check, text)
+            data["diagnostic"] = first_diagnostic(text)
+            if check.group.startswith("kernel"):
+                data["warnings"] = warnings_in(text)
+        records[data["id"]] = data
     return records
 
 
@@ -923,7 +935,7 @@ def main(argv=None):
         bad = [r for r in outcomes.values() if r["status"] != "pass" and r["counted"]]
         print(f"host-checks: {len(outcomes) - len(bad)} passed, {len(bad)} did not pass, results in {results}")
         return 1 if bad else 0
-    records = load_records(results)
+    records = load_records(results, checks)
     environment = json.loads((results / "environment.json").read_text()) if (results / "environment.json").exists() else {}
     guard = (results / "guard.log").read_text().splitlines() if (results / "guard.log").exists() else []
     pollution_file = results / "worktree-status.txt"
