@@ -2045,7 +2045,7 @@ impl FillBatch {
         });
     }
 
-    /// Forget every page's outcome, for a backend that fills the batch again
+    /// Forget the pages' outcomes, for a backend that fills the batch again
     /// from the start (BreenFS's no-wait passes): each page reads as
     /// `Error(EIO)` until reported again.
     pub fn forget_outcomes(&mut self) {

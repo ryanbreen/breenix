@@ -2339,9 +2339,9 @@ impl<W: Wait + 'static> PassOp<W> for ViewRead<'_> {
 /// into the batch's frames; a later pass that reaches the same run (file
 /// range, device blocks and checksums) keeps those bytes. Runs a pass did
 /// not reach are forgotten, because that pass may have written other bytes
-/// over them. A run whose read failed (`None` for its CRC, else the device's
-/// error) fails its pages in each later pass that reaches it, so the passes
-/// end.
+/// over them. A run whose read failed (its device error, or no error for a
+/// failed CRC) fails its pages in each later pass that reaches it, so the
+/// passes end.
 #[derive(Default)]
 struct FrameFills {
     done: Vec<(DeferredRun, bool)>,
