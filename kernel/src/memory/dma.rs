@@ -90,7 +90,8 @@ pub fn queue_page_number(bus: u64) -> Result<u32, &'static str> {
 }
 
 /// The device addresses a buffer may use (5.6): below 4 GiB for a device
-/// that addresses 32 bits, or anywhere.
+/// that addresses 32 bits, or anywhere. `Low` is the heap's request
+/// (`zone::HEAP_FRAMES`), which a device with a 32-bit limit must not use.
 pub use super::zone::Want as Limit;
 
 /// Physically contiguous, zeroed memory for a device (5.6), from
