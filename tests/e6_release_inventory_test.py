@@ -105,6 +105,21 @@ class ReleaseInventory(unittest.TestCase):
         (self.elfs / 'bsh.elf').unlink()
         self.assert_refused(self.tool('check'), 'bsh.elf')
 
+    def test_the_checked_generation_is_written_for_the_seed(self):
+        record = self.repo / 'record.json'
+        self.assert_refused(self.tool('check', '--generation-record', str(record)), 'no userspace manifest')
+        self.assertFalse(record.exists())
+        self.assertEqual(self.write().returncode, 0)
+        self.assertEqual(self.tool('check', '--generation-record', str(record)).returncode, 0)
+        manifest = json.loads((self.elfs / '.userspace-manifest.json').read_text())
+        self.assertEqual(json.loads(record.read_text()),
+                         {'arch': 'x86_64', 'generation': manifest['generation']})
+        # Both seed builders install it where suite staging reads it.
+        source = (ROOT / 'scripts/create_ext2_disk.sh').read_text()
+        self.assertIn('--generation-record "$GENERATION_RECORD"', source)
+        self.assertIn('cp /generation-record /mnt/ext2/' + SeedGeneration.RECORD, source)
+        self.assertIn('cp "$GENERATION_RECORD" "$MOUNT_DIR/' + SeedGeneration.RECORD + '"', source)
+
     def test_legacy_target_is_refused(self):
         spec = self.repo / 'x86_64-breenix.json'
         legacy = json.loads(spec.read_text())
@@ -150,6 +165,48 @@ class BundleLibc(unittest.TestCase):
             self.assertNotEqual(built.returncode, 0)
             self.assertEqual('not an E6 libc archive' in built.stderr, refused, built.stderr)
             self.assertFalse((self.temp / f'out-{refused}').exists())
+
+
+class SeedGeneration(unittest.TestCase):
+    """create_ext2_disk.sh records the generation the seed's userspace was linked in, and
+    suite staging installs an E6 toolchain bundle only into an E6 seed of its architecture."""
+    RECORD = 'usr/lib/breenix/userspace-generation.json'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        self.bundle = self.temp / 'bundle'
+        self.bundle.mkdir()
+
+    def seed(self, name, record):
+        tree = self.temp / f'{name}-tree'
+        (tree / 'sbin').mkdir(parents=True)
+        (tree / 'sbin/init').write_bytes(b'\x7fELF init')
+        if record is not None:
+            (tree / self.RECORD).parent.mkdir(parents=True)
+            (tree / self.RECORD).write_text(json.dumps(record))
+        image = self.temp / f'{name}.img'
+        mke2fs = shutil.which('mke2fs') or '/opt/homebrew/opt/e2fsprogs/sbin/mke2fs'
+        subprocess.run([mke2fs, '-q', '-t', 'ext2', '-d', str(tree), str(image), '4M'], check=True)
+        return image
+
+    def stage(self, image, arch='x86_64'):
+        return subprocess.run(['python3', str(ROOT / 'scripts/toolchain-image.py'), 'stage', str(image),
+                               str(self.temp / 'work.img'), '--arch', arch, '--suite', 'toolchain',
+                               '--toolchain-bundle', str(self.bundle)], capture_output=True, text=True)
+
+    def test_a_pre_e6_seed_is_refused_for_an_e6_bundle(self):
+        e6 = {'arch': 'x86_64', 'generation': {'name': 'e6', 'targets': {}, 'libc': {}}}
+        for name, record, arch, refused in (
+                ('e6', e6, 'x86_64', False),
+                ('legacy', None, 'x86_64', True),
+                ('other-name', {**e6, 'generation': {'name': 'legacy'}}, 'x86_64', True),
+                ('other-arch', e6, 'aarch64', True)):
+            staged = self.stage(self.seed(name, record), arch)
+            self.assertNotEqual(staged.returncode, 0)
+            self.assertEqual('not an E6 seed' in staged.stderr, refused, (name, staged.stderr))
+            self.assertFalse((self.temp / 'work.img').exists())
 
 
 if __name__ == '__main__':
