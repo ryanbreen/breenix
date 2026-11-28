@@ -253,10 +253,13 @@ class CargoPort(unittest.TestCase):
         for arch, machine in (('x86_64', 'Advanced Micro Devices X86-64'),
                               ('aarch64', 'AArch64')):
             with self.subTest(arch=arch):
-                messages = Path(os.environ.get(
-                    f'BREENIX_X1_CARGO_MESSAGES_{arch.upper()}',
-                    os.environ.get('BREENIX_X1_CARGO_MESSAGES',
-                                   run / 'bootstrap-x86-inventory.cargo.jsonl')))
+                if arch == 'aarch64':
+                    require_env(self, 'BREENIX_X1_CARGO_MESSAGES_AARCH64')
+                    messages = Path(os.environ['BREENIX_X1_CARGO_MESSAGES_AARCH64'])
+                else:
+                    messages = Path(os.environ.get('BREENIX_X1_CARGO_MESSAGES_X86_64',
+                                    os.environ.get('BREENIX_X1_CARGO_MESSAGES',
+                                                   run / 'bootstrap-x86-inventory.cargo.jsonl')))
                 require_paths(self, messages)
                 outputs = []
                 for line in messages.read_text().splitlines():
