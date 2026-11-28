@@ -238,6 +238,9 @@ class ForkStagingTests(unittest.TestCase):
         receipt.write_text(receipt.read_text().replace('"overlay": "', '"overlay": "0'))
         ran = self.stage(snapshot / 'library')
         self.assertNotEqual(ran.returncode, 0)
+        # build-sdk.sh's own snapshot check refuses it, not an earlier step.
+        self.assertIn(f'the Rust library snapshot at {snapshot.resolve()} does not hold the pin and '
+                      'the current E6 overlay', ran.stderr)
         self.assertFalse((self.temp / 'base' / ('0' * 40) / 'rust-fork/library/std').exists())
 
 
