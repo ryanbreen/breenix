@@ -238,8 +238,9 @@ fn a_failed_run_fails_only_its_own_pages() {
 
 /// Two fills of different files on one mount, as a fixed interleaving: fill
 /// A checks its first run and pauses before its first copy into a frame,
-/// then fill B starts. Before E2.5 B waits for A's mount exclusion; where the
-/// exclusion is free at that point, B runs there. Either way each mapping
+/// then fill B starts. A copies a run it read with the mount lock released
+/// (E2 design 7.2), so B runs there; where A's thread holds a MountLock
+/// guard at that point, B would wait for it, and runs after. Either way each mapping
 /// holds its own file's bytes: B did not reuse the bytes A was copying.
 /// The old tree staged each call's reads in a buffer of its own, so this
 /// guards the ownership the bounce pool keeps and is not red there.
@@ -261,13 +262,13 @@ fn two_fills_on_one_mount_never_share_a_bounce_buffer() {
     let (node_a, node_b) = (fs.open(a).unwrap(), fs.open(b).unwrap());
     let early: Rc<RefCell<Option<Vec<u8>>>> = Rc::new(RefCell::new(None));
     let (paused, waited) = (Rc::new(RefCell::new(false)), Rc::new(RefCell::new(false)));
-    let (live, other, seen, pause, wait) = (fs.clone(), node_b.clone(), early.clone(), paused.clone(), waited.clone());
+    let (other, seen, pause, wait) = (node_b.clone(), early.clone(), paused.clone(), waited.clone());
     let length = b_bytes.len() as u64;
     fill_window::on_copy(Some(Box::new(move |_| {
         if pause.replace(true) {
             return;
         }
-        if live.inner.state.is_held() {
+        if super::super::mount_lock::held_by_current_thread() != 0 {
             *wait.borrow_mut() = true;
         } else {
             *seen.borrow_mut() = Some(map_bytes(&other, length).unwrap());

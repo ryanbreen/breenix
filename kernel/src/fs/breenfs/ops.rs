@@ -290,6 +290,40 @@ impl ReadTarget for Bytes<'_> {
     }
 }
 
+/// One clean run of a read that a no-wait pass (E2 design 7.2) could not
+/// take from the device: file bytes `[lo, hi)` of the blocks starting at file
+/// offset `first`, which are device blocks from `phys`, checked against `crcs`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DeferredRun {
+    pub lo: u64,
+    pub hi: u64,
+    pub first: u64,
+    pub phys: u64,
+    pub crcs: Vec<u32>,
+}
+impl DeferredRun {
+    pub fn matches(&self, lo: u64, hi: u64, first: u64, phys: u64, crcs: &[u32]) -> bool {
+        self.lo == lo && self.hi == hi && self.first == first && self.phys == phys && self.crcs == crcs
+    }
+}
+
+/// How a no-wait pass reads clean runs: from memory only, recording the
+/// rest for a read with the mount lock released.
+pub(super) trait Deferral {
+    /// Put the run's wanted bytes in `out` (already there, or copied from a
+    /// staged read) if an earlier read with the lock released supplied them.
+    /// `out` is the target's run when it holds the run contiguously, else
+    /// empty: a deferral that copies into `out` is used only with a
+    /// contiguous target (`read_runs`), and a fill's (E3-4) placed the
+    /// bytes in its frames when it read them.
+    fn filled(&mut self, lo: u64, hi: u64, first: u64, phys: u64, crcs: &[u32], out: &mut [u8]) -> bool;
+    /// Copy `blocks` device blocks from `phys` into `bytes` when each is resident.
+    fn resident(&mut self, phys: u64, blocks: usize, bytes: &mut [u8]) -> bool;
+    /// Record a run to read with the lock released. An error is the run's
+    /// failure, which the read's target takes as a failed run.
+    fn want(&mut self, run: DeferredRun) -> Result<(), ReadError>;
+}
+
 /// One clean read: `target` takes file bytes from `base`, `len` of them.
 /// Bytes before `done` are final; a pending run of `blocks` device blocks
 /// from `phys` covers file bytes `[lo, hi)` of blocks starting at `first`.
@@ -307,6 +341,8 @@ struct Runs<'r> {
     crcs: [u32; RUN_BLOCKS],
     // Whole blocks for a run the target cannot take in place.
     staging: &'r mut Vec<u8>,
+    // A no-wait pass's deferral; without one, runs read through `device`.
+    deferral: Option<&'r mut dyn Deferral>,
 }
 /// Read `bytes.len()` bytes of whole blocks from block `phys` in one device
 /// request, and check each block against its REF checksum in `crcs`.
@@ -339,7 +375,7 @@ impl<'r> Runs<'r> {
     ) -> Self {
         Self {
             device, base, target, len, done: 0, first: 0, lo: 0, hi: 0, phys: 0, blocks: 0,
-            crcs: [0; RUN_BLOCKS], staging,
+            crcs: [0; RUN_BLOCKS], staging, deferral: None,
         }
     }
     /// Tell the target that `[done, at)` is a hole.
@@ -413,7 +449,10 @@ impl<'r> Runs<'r> {
     }
     /// Issue the pending run as one device request and check its blocks: in
     /// place when the target holds the run contiguously, else through
-    /// `staging`. A failed run goes to the target, which may go on.
+    /// `staging`. A failed run goes to the target, which may go on. With a
+    /// deferral (a no-wait pass), a run comes from an earlier read made with
+    /// the lock released, or from resident blocks, or is recorded for such a
+    /// read; the device is not read.
     fn flush(&mut self) -> Result<(), ReadError> {
         if self.blocks == 0 {
             return Ok(());
@@ -424,24 +463,65 @@ impl<'r> Runs<'r> {
         let skip = (self.lo - self.first) as usize;
         let take = (self.hi - self.lo) as usize;
         let crcs = &self.crcs[..blocks];
-        let mut direct = None;
-        if skip == 0 && take == length {
-            if let Some(bytes) = self.target.contiguous(at, length) {
-                direct = Some(read_checked(self.device, self.phys, bytes, crcs));
+        if let Some(deferral) = self.deferral.as_deref_mut() {
+            let filled = match self.target.contiguous(at, take) {
+                Some(out) => deferral.filled(self.lo, self.hi, self.first, self.phys, crcs, out),
+                None => deferral.filled(self.lo, self.hi, self.first, self.phys, crcs, &mut []),
+            };
+            if filled {
+                self.target.wrote(at, take);
+                self.done = at + take;
+                return Ok(());
             }
         }
-        let staged = direct.is_none();
-        let result = match direct {
-            Some(result) => result,
-            None => {
-                if self.staging.len() < length {
-                    self.staging
-                        .try_reserve_exact(length - self.staging.len())
-                        .map_err(|_| ReadError::Device(crate::block::BlockError::OutOfMemory))?;
-                    self.staging.resize(length, 0);
+        let (result, staged) = {
+            let direct = if skip == 0 && take == length { self.target.contiguous(at, length) } else { None };
+            let staged = direct.is_none();
+            let bytes = match direct {
+                Some(bytes) => bytes,
+                None => {
+                    if self.staging.len() < length {
+                        self.staging
+                            .try_reserve_exact(length - self.staging.len())
+                            .map_err(|_| ReadError::Device(crate::block::BlockError::OutOfMemory))?;
+                        self.staging.resize(length, 0);
+                    }
+                    &mut self.staging[..length]
                 }
-                read_checked(self.device, self.phys, &mut self.staging[..length], crcs)
+            };
+            let resident = self.deferral.as_deref_mut().map(|deferral| deferral.resident(self.phys, blocks, bytes));
+            let result = match resident {
+                Some(false) => None,
+                Some(true) => {
+                    let corrupt = bytes
+                        .chunks_exact(BLOCK_SIZE)
+                        .zip(crcs)
+                        .position(|(block, expected)| crc32c::checksum(block) != *expected);
+                    #[cfg(feature = "breenfs_corrupt_inject")]
+                    if let Some(n) = corrupt {
+                        crate::serial_println!(
+                            "\n[breenfs] corrupt-read block={} result=ReadError::Data", self.phys + n as u64);
+                    }
+                    Some(if corrupt.is_some() { Err(ReadError::Data) } else { Ok(()) })
+                }
+                None => Some(read_checked(self.device, self.phys, bytes, crcs)),
+            };
+            (result, staged)
+        };
+        let Some(result) = result else {
+            // The pass ends in NeedsIo; these bytes come from the read made
+            // with the lock released. A run the deferral refuses (its read
+            // failed) goes to the target as a failed run.
+            let mut owned = Vec::new();
+            owned.try_reserve_exact(crcs.len())
+                .map_err(|_| ReadError::Device(crate::block::BlockError::OutOfMemory))?;
+            owned.extend_from_slice(crcs);
+            let run = DeferredRun { lo: self.lo, hi: self.hi, first: self.first, phys: self.phys, crcs: owned };
+            if let Some(Err(error)) = self.deferral.as_deref_mut().map(|deferral| deferral.want(run)) {
+                self.target.failed(at, take, error)?;
             }
+            self.done = at + take;
+            return Ok(());
         };
         match result {
             Ok(()) if staged => self.target.copy_in(at, &self.staging[skip..skip + take]),
@@ -1005,6 +1085,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 && (root.source_root == id || !self.roots.contains_key(&root.source_root)))
     }
     pub fn root_pointer(&self) -> BlockPtr { self.root.root }
+    /// The view's read-only store.
+    pub fn store(&self) -> &S { self.txn.base() }
+    /// See `Transaction::set_reuse_bound` (E2 design 7.1).
+    pub fn set_reuse_bound(&mut self, bound: Arc<core::sync::atomic::AtomicU64>) {
+        self.txn.set_reuse_bound(bound);
+    }
     /// Project a pinned root through the same transaction's read paths. Open
     /// orphans in the writer's inode number space do not belong to this root.
     pub fn with_read_root<T>(
@@ -1780,13 +1866,31 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         buf: &mut [u8],
         holes: &mut dyn FnMut(u64, u64),
     ) -> Result<usize, ReadError> {
-        self.read_target(device, ino, offset, &mut Bytes { buf, base: offset, holes }, &mut Vec::new())
+        self.read_runs(device, ino, offset, buf, holes, None)
+    }
+    /// `read_verified_holes`, and for a no-wait pass (E2 design 7.2) with a
+    /// `deferral`: clean runs come from memory or the deferral, and the rest
+    /// are recorded with it. The caller's pass ends in NeedsIo when any run
+    /// was recorded.
+    pub(super) fn read_runs(
+        &self,
+        device: &dyn BlockDevice,
+        ino: u64,
+        offset: u64,
+        buf: &mut [u8],
+        holes: &mut dyn FnMut(u64, u64),
+        deferral: Option<&mut dyn Deferral>,
+    ) -> Result<usize, ReadError> {
+        let mut staging = Vec::new();
+        self.read_target(device, ino, offset, &mut Bytes { buf, base: offset, holes }, &mut staging, deferral)
     }
     /// Read file bytes at `offset` into `target`, at most to EOF, returning
     /// how many: one device request per run of blocks adjacent in the file
     /// and on the device, read in place when `target` holds the run
     /// contiguously and otherwise into `staging`, each block checked against
-    /// its REF CRC. Holes and failed runs go to `target` (E3-4's fill).
+    /// its REF CRC. Holes and failed runs go to `target` (E3-4's fill). With
+    /// a `deferral` (a no-wait pass, E2 design 7.2), clean runs come from
+    /// memory or the deferral, and the rest are recorded with it.
     pub(super) fn read_target(
         &self,
         device: &dyn BlockDevice,
@@ -1794,10 +1898,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         offset: u64,
         target: &mut dyn ReadTarget,
         staging: &mut Vec<u8>,
+        deferral: Option<&mut dyn Deferral>,
     ) -> Result<usize, ReadError> {
         let inode = self.regular(ino)?;
         let n = inode.size.saturating_sub(offset).min(target.len() as u64) as usize;
         let mut runs = Runs::new(device, offset, target, n, staging);
+        if let Some(deferral) = deferral {
+            runs.deferral = Some(deferral);
+        }
         if n != 0 {
             // A read holds its view's maps for its duration; a nested borrow
             // would read through the seek instead.
@@ -2127,12 +2235,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub(super) fn begin_preparation(&self) {
         self.txn.begin_preparation();
     }
-    pub fn prepare_commit(&mut self) -> Result<&mut Transaction<'a, S>, Error> {
+    /// `reuse_bound` is the device's oldest pinned generation, or `u64::MAX`
+    /// when no reader holds a pin (E2 design 7.1).
+    pub fn prepare_commit(&mut self, reuse_bound: u64) -> Result<&mut Transaction<'a, S>, Error> {
         preemption_point();
         self.require_writable()?;
         self.begin_preparation();
         self.reclaim_orphans()?;
-        self.txn.promote_pending()?;
+        self.txn.promote_pending(reuse_bound)?;
         self.txn.update_root(self.root_id, self.root.clone())?;
         self.changed_roots.insert(self.root_id);
         if let Some(default) = &self.default {
