@@ -151,6 +151,31 @@ mod tests {
     }
 
     #[test]
+    fn e1_16_receive_allocation_sweep() {
+        use socket::udp::{deliver, rx_alloc_drops, Delivery};
+
+        let _serial = serial();
+        for nth in 0..=3 {
+            let receiver = endpoint();
+            receiver.ops().bind(&receiver, &address(45309)).unwrap();
+            let offer = || deliver([127, 0, 0, 1], 45309, [127, 0, 0, 2], 5000, b"datagram");
+            let before = rx_alloc_drops();
+            let (result, failed) = crate::fail_alloc::fail_nth(nth, offer);
+            assert_eq!(result, Delivery::Taken);
+            if failed {
+                assert_eq!(rx_alloc_drops() - before, 1, "allocation {nth}");
+                assert_eq!(recv(&receiver, 16, 0).0, Err(errno::EAGAIN));
+                assert_eq!(offer(), Delivery::Taken);
+            } else {
+                assert_eq!(nth, 3, "lookup snapshot, payload, and queue slot");
+                assert_eq!(rx_alloc_drops(), before);
+            }
+            assert_eq!(recv(&receiver, 16, 0).1.data, b"datagram");
+            assert_eq!(recv(&receiver, 16, 0).0, Err(errno::EAGAIN));
+        }
+    }
+
+    #[test]
     fn dup_reference_keeps_binding_until_last_detached_release() {
         let _serial = serial();
         let a = endpoint();

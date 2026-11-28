@@ -19,6 +19,8 @@ extern crate alloc;
 #[path = "../../test-support/fail_alloc.rs"]
 mod fail_alloc;
 
+// The host drives the out-of-order queue; TCP owns the stream-drain methods.
+#[allow(dead_code)]
 #[path = "../../../kernel/src/net/tcp/receive.rs"]
 mod receive;
 
