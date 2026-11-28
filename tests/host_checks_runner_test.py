@@ -227,6 +227,14 @@ class SelectionAndReportTests(unittest.TestCase):
             report = hc.build_report([], [], {}, {"head": "full"}, reruns=reruns)
         self.assertIn("`later`", report)
 
+    def test_a_record_whose_check_left_the_tree_still_counts(self):
+        checks = [hc.Check(id="python-tests:a", group="python-tests", argv=["x"])]
+        records = {"python-tests:a": {"id": "python-tests:a", "group": "python-tests", "status": "pass"},
+                   "python-tests:gone": {"id": "python-tests:gone", "group": "python-tests", "status": "pass", "counted": True}}
+        report = hc.build_report(checks, [], records, {"head": "h"})
+        self.assertIn("| python-tests | 2 | 2 | 0 | 0 | 0 | 0 |", report)
+        self.assertIn("`python-tests:gone`", report)
+
     def test_splice_replaces_only_the_generated_section(self):
         document = "intro\n\n" + hc.BEGIN + "\nold\n" + hc.END + "\nafter\n"
         once = hc.splice(document, "new\n")
