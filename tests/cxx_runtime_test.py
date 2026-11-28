@@ -159,11 +159,13 @@ class CxxRuntimeTest(unittest.TestCase):
         import cxx_runtime
 
         llvm = cxx_runtime.default_llvm().resolve()
+        require_paths(self, llvm / 'llvm/CMakeLists.txt')
         runs = Path(os.environ.get('BREENIX_CXX_RUNTIME_BUILDS', ROOT / 'build/cxx-runtime'))
         for arch in ('x86_64', 'aarch64'):
             with self.subTest(arch=arch):
                 expected = json.loads((ROOT / f'toolchain/rust-host/k3/{arch}.json').read_text())
                 run = (runs / arch).resolve()
+                require_paths(self, run / 'record.json', run / 'build.log')
                 observed = json.loads((run / 'record.json').read_text())
                 self.assertEqual(observed['clang++'], expected['clang++'])
                 for stage in ('configure', 'build'):
@@ -208,6 +210,7 @@ class CxxRuntimeTest(unittest.TestCase):
         import cxx_runtime
 
         llvm = cxx_runtime.default_llvm()
+        require_paths(self, ROOT / 'rust-fork/.git', llvm / '.git')
         cxx_runtime.verify_llvm(ROOT, llvm)
         for arch in ('x86_64', 'aarch64'):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory() as temp:
@@ -222,6 +225,7 @@ class CxxRuntimeTest(unittest.TestCase):
                     rules = [line for line in ninja if line.startswith(f'build lib/{archive}:')]
                     self.assertEqual(len(rules), 1, rules)
                 self.assertFalse(list(build.rglob('*.so')))
+        require_paths(self, ROOT / 'rust-fork/.git', llvm / '.git')
         cxx_runtime.verify_llvm(ROOT, llvm)
 
     def test_cxx_runtime_symbols_resolve(self):

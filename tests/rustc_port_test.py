@@ -45,8 +45,7 @@ class RustcPort(unittest.TestCase):
         libc = stage / 'libc.so'
         crt = stage / 'breenix-crt.o'
         dso_handle = stage / 'hosted_dso_handle.o'
-        for path in (libc, crt, dso_handle):
-            self.assertTrue(path.is_file(), f'{path.name} is missing from --arch aarch64 --kd-libc')
+        require_paths(self, libc, crt, dso_handle)
 
         def readelf(path, *args):
             return subprocess.check_output([llvm / 'llvm-readelf', '-W', *args, path],
@@ -582,6 +581,7 @@ class RustcPort(unittest.TestCase):
         self.assertIn(route['answer'], ('documented', 'none'))
         self.assertTrue(route['citations'])
         pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
+        require_paths(self, ROOT / 'rust-fork/.git')
         for citation in route['citations']:
             self.assertEqual(set(citation), {'file', 'line', 'quote'})
             self.assertTrue(citation['file'] == 'bootstrap.example.toml' or
