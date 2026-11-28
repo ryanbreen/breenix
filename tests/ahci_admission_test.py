@@ -29,7 +29,9 @@ const PORT_READY: u8 = 0;
 static PORT_RECOVERY: [AtomicU8; 1] = [AtomicU8::new(PORT_READY)];
 static AHCI_ABAR: AtomicU64 = AtomicU64::new(0);
 fn ensure_port_ready(_: u64, _: usize) -> Result<(), &'static str> { panic!("unexpected recovery") }
-fn end_port_io(_: usize, _: MutexGuard<'static, ()>) { panic!("unexpected release") }
+// The driver's guard type for the port section (`sync::SpinLockGuard` there).
+type PortIoGuard = MutexGuard<'static, ()>;
+fn end_port_io(_: usize, _: PortIoGuard) { panic!("unexpected release") }
 static PORT_IO_OWNER: [AtomicU64; 1] = [AtomicU64::new(21)];
 static PORT_IO_LOCK: [PortLock; 1] = [PortLock(Mutex::new(()))];
 static PORT_IO_WAITERS: [task::waitqueue::Queue; 1] = [task::waitqueue::Queue];

@@ -19,7 +19,14 @@
 #![allow(dead_code)]
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
-use spin::{Mutex, MutexGuard};
+// The driver's locks raise the preemption depth while held (DEV-61): a
+// holder cannot be switched out while a thread braked on its CPU spins on
+// the lock, as the watchdog feeder was on the R240 with boot_storage
+// spinning behind it.
+use crate::sync::{SpinLock, SpinLockGuard};
+
+/// A port's slot-0 ownership section, from `begin_port_io` to `end_port_io`.
+type PortIoGuard = SpinLockGuard<'static, ()>;
 
 use crate::task::completion::{Completion, WaitStage};
 
@@ -241,7 +248,7 @@ const PORT_REG_SIZE: usize = 0x80;
 static AHCI_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 /// Global AHCI controller state.
-static AHCI_CONTROLLER: Mutex<Option<AhciController>> = Mutex::new(None);
+static AHCI_CONTROLLER: SpinLock<Option<AhciController>> = SpinLock::new(None);
 
 /// Virtual base address of the AHCI ABAR (for use in interrupt handler).
 /// 0 = driver not yet initialised.
@@ -357,7 +364,12 @@ static AHCI_TIMEOUT_TRACE_DUMPED: AtomicBool = AtomicBool::new(false);
 ///
 /// Unlike `AHCI_CONTROLLER` (which guards the controller struct) this lock is
 /// granular to a single port, allowing future multi-port parallelism.
-static PORT_IO_LOCK: [Mutex<()>; MAX_PORTS] = [const { Mutex::new(()) }; MAX_PORTS];
+///
+/// Its holder cannot be preempted. That also covers `setup_cmd_slot0`'s gap
+/// between releasing `PORT_POLL` and restoring PxIE, where a tick held off
+/// by the masked section is taken: an issuer switched out there leaves the
+/// port's completion interrupt disabled (the R240 stall, DEV-61).
+static PORT_IO_LOCK: [SpinLock<()>; MAX_PORTS] = [const { SpinLock::new(()) }; MAX_PORTS];
 
 #[inline]
 fn next_cmd_num() -> u32 {
@@ -411,7 +423,7 @@ static PORT_IO_WAITERS: [crate::task::waitqueue::WaitQueueHead; MAX_PORTS] =
 fn begin_port_io(
     port: usize,
     read: bool,
-) -> Result<(MutexGuard<'static, ()>, IoContext), (AhciReadError, u64)> {
+) -> Result<(PortIoGuard, IoContext), (AhciReadError, u64)> {
     let deadline = {
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         (secs * 1_000_000_000 + nanos).saturating_add(AHCI_TIMEOUT_SECS * 1_000_000_000)
@@ -499,7 +511,7 @@ fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(
 }
 
 #[inline]
-fn end_port_io(port: usize, port_guard: MutexGuard<'static, ()>) {
+fn end_port_io(port: usize, port_guard: PortIoGuard) {
     PORT_IO_OWNER[port].store(0, Ordering::Release);
     drop(port_guard);
     PORT_IO_WAITERS[port].wake_up_one();
@@ -813,8 +825,8 @@ const AHCI_MAX_CONCURRENT: usize = 4;
 /// rather than by port number: a controller may implement any of its 32 ports.
 /// These are page-aligned for DMA safety.
 const MAX_DMA_PORTS: usize = 4;
-static PORT_DMA: Mutex<[Option<&'static mut PortDmaMem>; MAX_DMA_PORTS]> =
-    Mutex::new([const { None }; MAX_DMA_PORTS]);
+static PORT_DMA: SpinLock<[Option<&'static mut PortDmaMem>; MAX_DMA_PORTS]> =
+    SpinLock::new([const { None }; MAX_DMA_PORTS]);
 
 // We use a static array for DMA memory so we know the physical addresses.
 #[repr(C, align(4096))]
@@ -1086,6 +1098,8 @@ fn recover_stopped_port(abar: u64, port: usize, state: u8) -> Result<(), &'stati
 
 /// The recovery state keeps admission closed while this command runs.
 fn revalidate_after_reset(abar: u64, port: usize) -> Result<(), &'static str> {
+    // Classified before the controller lock, which raises the depth.
+    let io = own_command_io();
     let (expected, token) = {
         let controller = AHCI_CONTROLLER.lock();
         let Some(controller) = controller.as_ref() else {
@@ -1094,7 +1108,7 @@ fn revalidate_after_reset(abar: u64, port: usize) -> Result<(), &'static str> {
         };
         let attached = controller.ports[port].as_ref().ok_or("AHCI: no attached port")?;
         let expected = attached.geometry.ok_or("AHCI: no attached disk geometry")?;
-        (expected, controller.setup_identify(port, attached.dma_index)?)
+        (expected, controller.setup_identify(port, attached.dma_index, io?)?)
     };
     // Use the same completion receipt without recursively recovering an
     // IDENTIFY failure while the port is already recovering.
@@ -2642,12 +2656,14 @@ fn finish_identify(dma_index: usize) -> Result<(geometry::Identify, bool, bool),
 impl AhciController {
     fn identify_device(&self, port: usize, dma_index: usize) -> Result<(geometry::Identify, bool, bool), &'static str> {
         ensure_port_ready(self.abar_virt, port)?;
-        let token = self.setup_identify(port, dma_index)?;
+        let token = self.setup_identify(port, dma_index, own_command_io()?)?;
         wait_cmd_slot0(token)?;
         finish_identify(dma_index)
     }
 
-    fn setup_identify(&self, port: usize, dma_index: usize) -> Result<CmdToken, &'static str> {
+    /// `io` is the caller's context, classified before it took any AHCI lock:
+    /// those locks raise the preemption depth, which the classification reads.
+    fn setup_identify(&self, port: usize, dma_index: usize, io: IoContext) -> Result<CmdToken, &'static str> {
         self.wait_ready(port)?;
         let mut dma_lock = PORT_DMA.lock();
         let dma = dma_lock[dma_index].as_mut().ok_or("AHCI: no DMA memory")?;
@@ -2687,7 +2703,7 @@ impl AhciController {
 
         drop(dma_lock);
 
-        self.setup_cmd_slot0(port, dma_index, IDENTIFY_BYTES as u32, own_command_io()?)
+        self.setup_cmd_slot0(port, dma_index, IDENTIFY_BYTES as u32, io)
     }
 
     /// Set up a multi-sector read DMA command and issue PORT_CI.
