@@ -2,6 +2,20 @@ use super::*;
 use crate::gpu::dma::refuse_frames;
 
 #[test]
+fn context_destroy_uses_storage_reserved_before_frame_refusal() {
+    let id = 19;
+    let retire = || ctx_destroy(Tag::Sync(2), id);
+    refuse_frames();
+    assert!(DmaBox::try_new(wire::HDR).is_none());
+
+    let request = retire();
+    assert_eq!(request.command_type(), cmd::CTX_DESTROY);
+    assert_eq!(request.hdr.u32_at(wire::HDR_CTX), id);
+    assert_eq!(request.tag, Tag::Sync(2));
+    assert_eq!(request.segment_count(), 2);
+}
+
+#[test]
 fn resource_unref_retires_backing_with_no_free_frames() {
     let queue = Queue::new(32).unwrap();
     let (desc, avail, used) = (queue.desc_addr(), queue.avail_addr(), queue.used_addr());
