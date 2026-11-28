@@ -73,6 +73,10 @@ fn run_fixture(kind: &str, filter: Option<&str>) {
             &format!("{:?}", kernel.join("syscall/regular_read.rs")),
         )
         .replace(
+            "READAHEAD_PATH",
+            &format!("{:?}", kernel.join("memory/readahead.rs")),
+        )
+        .replace(
             "// REGULAR_FILE",
             &format!(
                 "pub struct RegularFile {{{}}}",
