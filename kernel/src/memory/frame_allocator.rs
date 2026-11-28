@@ -630,7 +630,7 @@ fn allocate_for_site(site: u16, owner: u8, class: Mobility) -> Option<FrameLease
 #[track_caller]
 pub(crate) fn allocate_slab_frame(wait: bool) -> Result<PhysFrame, SlabFrameMiss> {
     let ctx = if wait { Ctx::NoReclaim } else { Ctx::Atomic };
-    allocate_claimed(frame_site(Location::caller()), 0, Mobility::Unmovable, Want::Dma32, ctx, false)
+    allocate_claimed(frame_site(Location::caller()), 0, Mobility::Unmovable, zone::HEAP_FRAMES, ctx, false)
         .map(FrameLease::frame)
         .map_err(|error| if error == AllocError::Refused { SlabFrameMiss::Busy } else { SlabFrameMiss::Exhausted })
 }
@@ -641,7 +641,7 @@ pub(crate) fn allocate_slab_frame(wait: bool) -> Result<PhysFrame, SlabFrameMiss
 #[track_caller]
 pub(crate) fn allocate_heap_frame() -> Option<PhysFrame> {
     let site = frame_site(Location::caller());
-    allocate_claimed(site, 0, site_class(site), Want::Dma32, frame_ctx(), true).ok().map(FrameLease::frame)
+    allocate_claimed(site, 0, site_class(site), zone::HEAP_FRAMES, frame_ctx(), true).ok().map(FrameLease::frame)
 }
 
 #[track_caller]

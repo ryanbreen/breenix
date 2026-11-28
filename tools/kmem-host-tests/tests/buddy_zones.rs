@@ -252,6 +252,42 @@ fn small_dma32_zones_stay_usable_under_a_large_normal_zone() {
     }
 }
 
+/// Heap frames (`zone::HEAP_FRAMES`): a machine whose `DMA32` zone is 64 MiB,
+/// under 128 MiB of `NORMAL`, gives the x86 fixed heap's 16,384 frames by
+/// the path `allocate_heap_frame` takes. `DMA32` is used first, down to its
+/// `min`, and `NORMAL` gives the rest, so the heap does not fail at boot
+/// while `NORMAL` has room.
+#[test]
+fn the_fixed_heap_fits_when_dma32_is_64_mib_and_normal_has_room() {
+    const HEAP: u64 = 16_384;
+    let world = World::new(&[(GIB, GIB + 196 * MIB)]);
+    let split = BASE + HEAP;
+    let runs: Vec<_> = world.set.iter().map(|r| (r.start / PAGE, r.end / PAGE)).collect();
+    for (start, end) in runs {
+        if start < split {
+            world.seed(DMA32, start, end.min(split), Mobility::Movable);
+        }
+        if end > split {
+            world.seed(NORMAL, start.max(split), end, Mobility::Movable);
+        }
+    }
+    let normal = world.zones.zone(NORMAL).buddy.present_frames();
+    world.seal(normal);
+    let dma32 = world.zones.zone(DMA32).buddy.present_frames();
+    let min = world.zones.zone(DMA32).marks().min;
+    let caches = Caches::new(1, [8, 8]);
+    let mut low = 0;
+    for taken in 0..HEAP {
+        let request = (zone::HEAP_FRAMES, 0, Mobility::Unmovable, Ctx::Normal);
+        let (pfn, zone) = allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || 0)
+            .unwrap_or_else(|error| panic!("heap frame {taken} of {HEAP}: {error:?}, {normal} NORMAL frames"));
+        world.claim(pfn);
+        low += u64::from(zone == DMA32);
+    }
+    assert_eq!(low, dma32 - min, "the heap takes DMA32 down to min first");
+    world.check(&caches);
+}
+
 /// Zones (5.2): a `DMA32` request does not get a `NORMAL` frame, even with
 /// `NORMAL` free; a `NORMAL` request prefers `NORMAL`.
 #[test]

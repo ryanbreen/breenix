@@ -33,6 +33,11 @@ pub enum Want {
     Any,
 }
 
+/// The zones kernel heap memory comes from: the x86 fixed heap's frames and
+/// slab pages. Heap buffers handed to devices move to `dma::alloc` in E1-9;
+/// until then heap memory stays below 4 GiB.
+pub const HEAP_FRAMES: Want = Want::Dma32;
+
 /// A zone's watermarks (5.3), in frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Watermarks {
