@@ -105,7 +105,8 @@ def build_guest_tools(arch, work, dev, clang, cargo, env, rustc_record):
         linker = target_dir / linker.name
     if arch == "x86_64":
         # The C reference corpus uses the SysV float ABI. Rust tools use the
-        # soft-float target and the matching libc.a, as userspace/build.sh does.
+        # ordinary target and its libc.a, as userspace/build.sh does; under E6
+        # that target has the same SysV float ABI.
         libc_target = ROOT / "target/toolchain-bundle/rust-libc"
         subprocess.run([
             *cargo, "--target", str(target_json), "--target-dir", str(libc_target),
