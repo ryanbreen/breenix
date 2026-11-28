@@ -784,11 +784,13 @@ mod aarch64 {
     use crate::irq_safe_mutex::IrqSafeMutex;
     use core::sync::atomic::Ordering;
 
+    use crate::memory::kstack_core;
+
     /// Size of the ARM64 kernel-stack pool (in the high-half direct map). Where
     /// it lives comes from the memory map: the frame pool carves it out of the
     /// RAM the firmware describes (`platform_config::kernel_pools`), and
     /// `init` records the address.
-    pub(crate) const ARM64_KERNEL_STACK_POOL_SIZE: u64 = 32 * 1024 * 1024;
+    pub(crate) const ARM64_KERNEL_STACK_POOL_SIZE: u64 = kstack_core::POOL_BYTES;
 
     /// The pool's first virtual address, 0 until `init`.
     static ARM64_KERNEL_STACK_POOL: core::sync::atomic::AtomicU64 =
@@ -810,18 +812,16 @@ mod aarch64 {
     }
 
     /// Stack size for ARM64 (64KB per stack)
-    const ARM64_KERNEL_STACK_SIZE: u64 = 64 * 1024;
+    const ARM64_KERNEL_STACK_SIZE: u64 = kstack_core::STACK_BYTES;
 
     /// Guard page size (4KB)
-    const ARM64_GUARD_PAGE_SIZE: u64 = 4 * 1024;
+    const ARM64_GUARD_PAGE_SIZE: u64 = kstack_core::GUARD_BYTES;
 
     /// Total slot size (stack + guard)
-    pub(crate) const ARM64_STACK_SLOT_SIZE: u64 = ARM64_KERNEL_STACK_SIZE + ARM64_GUARD_PAGE_SIZE;
+    pub(crate) const ARM64_STACK_SLOT_SIZE: u64 = kstack_core::SLOT_BYTES;
 
-    /// Bitmap to track allocated ARM64 stacks.
-    pub(crate) const ARM64_MAX_KERNEL_STACKS: usize =
-        (ARM64_KERNEL_STACK_POOL_SIZE / ARM64_STACK_SLOT_SIZE) as usize;
-    const ARM64_BITMAP_SIZE: usize = (ARM64_MAX_KERNEL_STACKS + 63) / 64;
+    /// Slots in the ARM64 pool.
+    pub(crate) const ARM64_MAX_KERNEL_STACKS: usize = kstack_core::MAX_STACKS;
 
     // CORE-PROOF MUTATION LEG `coreproof_mut_masked_lock_bare` (M7, #609,
     // rung 2): the bare-`spin::Mutex` half of the original #609 defect,
@@ -833,11 +833,11 @@ mod aarch64 {
     // DerefMut<Target = T>`, so every `.lock()` call site below is unaffected
     // by which arm is compiled.
     #[cfg(not(feature = "coreproof_mut_masked_lock_bare"))]
-    static ARM64_STACK_BITMAP: IrqSafeMutex<[u64; ARM64_BITMAP_SIZE]> =
-        IrqSafeMutex::new([0; ARM64_BITMAP_SIZE]);
+    static ARM64_STACK_BITMAP: IrqSafeMutex<kstack_core::Pool> =
+        IrqSafeMutex::new(kstack_core::Pool::new());
     #[cfg(feature = "coreproof_mut_masked_lock_bare")]
-    static ARM64_STACK_BITMAP: spin::Mutex<[u64; ARM64_BITMAP_SIZE]> =
-        spin::Mutex::new([0; ARM64_BITMAP_SIZE]);
+    static ARM64_STACK_BITMAP: spin::Mutex<kstack_core::Pool> =
+        spin::Mutex::new(kstack_core::Pool::new());
 
     /// A kernel stack allocation for ARM64
     #[derive(Debug)]
@@ -896,34 +896,8 @@ mod aarch64 {
     /// Uses a bitmap over a reserved high-half direct map region so fork-heavy
     /// userspace workloads can reuse stacks after waitpid reaps children.
     pub fn allocate_kernel_stack() -> Result<Aarch64KernelStack, &'static str> {
-        let mut bitmap = ARM64_STACK_BITMAP.lock();
-
-        let mut slot_index = None;
-        for (word_idx, word) in bitmap.iter_mut().enumerate() {
-            if *word == u64::MAX {
-                continue;
-            }
-
-            for bit_idx in 0..64 {
-                let global_idx = word_idx * 64 + bit_idx;
-                if global_idx >= ARM64_MAX_KERNEL_STACKS {
-                    break;
-                }
-
-                if (*word & (1u64 << bit_idx)) == 0 {
-                    *word |= 1u64 << bit_idx;
-                    slot_index = Some(global_idx);
-                    break;
-                }
-            }
-
-            if slot_index.is_some() {
-                break;
-            }
-        }
-
+        let slot_index = ARM64_STACK_BITMAP.lock().allocate();
         let index = slot_index.ok_or("ARM64 kernel stack pool exhausted")?;
-        drop(bitmap);
         // See the x86 arm: clearing on allocation keeps an ordinary return of a
         // reallocated slot from being misread as a double return (#646).
         #[cfg(feature = "boot_tests")]
@@ -983,14 +957,7 @@ mod aarch64 {
     }
 
     pub fn free_kernel_stack(index: usize) {
-        if index >= ARM64_MAX_KERNEL_STACKS {
-            return;
-        }
-
-        let mut bitmap = ARM64_STACK_BITMAP.lock();
-        let word_index = index / 64;
-        let bit_index = index % 64;
-        bitmap[word_index] &= !(1u64 << bit_index);
+        ARM64_STACK_BITMAP.lock().free(index);
     }
 
     /// True if `addr` lies within the bitmap-backed reusable kernel-stack region.

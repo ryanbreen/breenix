@@ -32,6 +32,8 @@ pub mod large;
 mod large_check;
 pub mod magazine;
 pub mod kernel_stack;
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod kstack_core;
 pub mod layout;
 pub mod lru;
 pub mod oom_score;
