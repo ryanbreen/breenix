@@ -198,14 +198,31 @@ class Check:
 
 # ---------------------------------------------------------------- discovery
 
+_TRACKED = {}
+
+
+def _tracked(root):
+    """Files git tracks under root, or None outside a repository. Untracked trees (the Rust
+    library snapshots rust-fork.sh makes, build outputs) hold no checks of this repository."""
+    key = Path(root).resolve()
+    if key not in _TRACKED:
+        result = subprocess.run(["git", "-C", str(key), "ls-files", "-z"], capture_output=True)
+        _TRACKED[key] = ({(key / name).as_posix() for name in result.stdout.decode().split("\0") if name}
+                         if result.returncode == 0 else None)
+    return _TRACKED[key]
+
+
 def _walk(root, base, pattern):
     start = root / base
     if not start.exists():
         return []
+    tracked = _tracked(root)
     found = []
     for path in sorted(start.rglob(pattern)):
         parts = path.relative_to(root).parts
         if any(part in SKIP_DIRS for part in parts[:-1]):
+            continue
+        if tracked is not None and path.resolve().as_posix() not in tracked:
             continue
         found.append(path)
     return found
