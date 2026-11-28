@@ -312,13 +312,13 @@ pub fn receipt_count(cpu: usize) -> u64 {
 
 // ----------------------------------------------------------------- baselines
 
-/// Syscall entry: the syscall brake is the thread's baseline. x86 syscalls
-/// run with interrupts masked (until design §4.3), so their baseline masks
-/// them.
+/// Syscall entry: the syscall brake is the thread's baseline. Syscalls run
+/// with interrupts enabled on both architectures (x86 since design §4.3), so
+/// a park with them masked inside a syscall is `IrqsMasked`.
 pub(crate) fn enter_syscall() {
     if let Some(thread) = current_thread() {
         thread.park.baseline.store(1, Ordering::Relaxed);
-        thread.park.baseline_irqs_masked.store(cfg!(target_arch = "x86_64"), Ordering::Relaxed);
+        thread.park.baseline_irqs_masked.store(false, Ordering::Relaxed);
     }
 }
 
