@@ -710,3 +710,7 @@ pub fn flush_rect(tag: Tag, ctx: u32, fence: u64, resource: u32, x: u32, y: u32,
         .field(0, x).field(4, y).field(8, width).field(12, height)
         .field(16, resource).field(20, 0)
 }
+
+#[cfg(test)]
+#[path = "../../../../tools/gpu-host-tests/tests/resource_unref/check.rs"]
+mod resource_unref_check;
