@@ -128,7 +128,7 @@ fn every_window_holds_at_most_max_pages() {
 /// pages publishes each batch before it fills the next, so its merges hold at
 /// most `max` unpublished frames at a time, and it maps the file's bytes. Red
 /// on the tree before this check's fix, which capped each fill at `max` but
-/// kept every batch's frames until one merge at the end of the range: 1,024
+/// kept the frames of each batch until one merge at the end of the range: 1,024
 /// frames here, 262,144 for a cold 1 GiB mapping.
 #[test]
 fn a_data_population_publishes_each_batch_before_the_next() {
@@ -146,7 +146,7 @@ fn a_data_population_publishes_each_batch_before_the_next() {
 
 /// A WILLNEED over a warm file examines no more pages than the call's share
 /// could queue: windows that need no fill count against the share as well,
-/// so a zero budget examines 0 pages and a share of 64 frames at most 64, of
+/// so a budget of 0 frames examines 0 pages and a share of 64 frames at most 64, of
 /// a 1,024-page file the cache holds. Red on the tree before this check's fix,
 /// where only queued windows counted, so both hints scanned the 1,024 pages
 /// to EOF.
@@ -173,9 +173,9 @@ fn willneed_over_a_warm_file_scans_at_most_its_share() {
 /// retires them, oldest first, to fit a later window. Eight hints of 64 pages
 /// each over a 512-page file, under a limit of 256 frames, leave at most 256
 /// pages cached after each one, and the newest hint's pages are still cached,
-/// so its population reads nothing. Red on the tree before this check's fix,
+/// so its population makes 0 device reads. Red on the tree before this check's fix,
 /// where a filled window released its whole charge while its clean,
-/// unmapped pages stayed cached, which no eviction pass was asked to retire:
+/// unmapped pages stayed cached, and no eviction pass was asked to retire them:
 /// the cached pages grew 64 at a time, to 320 after the fifth hint.
 #[test]
 fn successive_willneed_hints_hold_at_most_the_limit_resident() {

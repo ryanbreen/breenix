@@ -2872,10 +2872,10 @@ pub(crate) fn advise_dontneed(node: &VNode, first: u64, last: u64) {
 /// One step of the readahead worker (8.2). When the queued, running and
 /// resident windows hold more than free memory now allows, retire the
 /// oldest resident window, whose clean unmapped pages leave the cache, or,
-/// with none left, drop the newest queued window, which retires its claim
-/// and wakes its waiters; otherwise fill the oldest queued window, whose
-/// pages then stay charged as resident. Returns whether there was a window
-/// to retire, drop or fill.
+/// when the resident list is empty, drop the newest queued window, which
+/// retires its claim and wakes its waiters; otherwise fill the oldest queued
+/// window, whose pages then stay charged as resident. Returns whether there
+/// was a window to retire, drop or fill.
 pub(crate) fn readahead_pass() -> bool {
     enum Short {
         Retire(ResidentWindow),
