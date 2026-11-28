@@ -10,4 +10,23 @@ fn main() {
     let declarations = declarations.split_once("// End Linux IPC number constants.").unwrap().0;
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     std::fs::write(output.join("ipc_numbers.rs"), declarations).unwrap();
+
+    // Compile the flock registry and destructor without the syscall and scheduler.
+    let source = "../../kernel/src/fs/flock.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let text = std::fs::read_to_string(source).unwrap();
+    let registry = item_range(&text, "static FILES:", "static DEFERRED:");
+    let constructor = item_range(&text, "pub(crate) struct FileLocks", "    fn with_table");
+    let destructor = item_range(&text, "impl Drop for FileLocks", "/// Run wakes");
+    std::fs::write(
+        output.join("flock_registry.rs"),
+        format!("{registry}{constructor}}}\n{destructor}"),
+    )
+    .unwrap();
+}
+
+fn item_range<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
+    let start = text.find(start).expect(start);
+    let text = &text[start..];
+    &text[..text.find(end).expect(end)]
 }

@@ -47,6 +47,65 @@ fn with_budget<T>(n: usize, call: impl FnOnce() -> T) -> T {
     drop(reset);
     result
 }
+
+mod flock_registry {
+    use super::{with_budget, LEFT};
+    use crate::syscall::errno;
+    use crate::task::waitqueue::WaitQueueHead;
+    use spin::Mutex;
+    use std::marker::PhantomData;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Weak};
+
+    struct IrqSafeMutex<T>(Mutex<T>);
+
+    impl<T> IrqSafeMutex<T> {
+        const fn new(value: T) -> Self {
+            Self(Mutex::new(value))
+        }
+
+        fn lock(&self) -> spin::MutexGuard<'_, T> {
+            self.0.try_lock().unwrap_or_else(|| {
+                // Permit panic reporting after the injected allocation failure.
+                LEFT.set(None);
+                panic!("flock registry lock reentered after allocation failure");
+            })
+        }
+    }
+
+    #[derive(PartialEq, Eq)]
+    struct FileKey(u64);
+
+    struct OpenFileDescription;
+    struct LockTable<T>(PhantomData<T>);
+
+    impl<T> LockTable<T> {
+        fn new() -> Self {
+            Self(PhantomData)
+        }
+    }
+
+    // The extracted construction and drop code never reads the waiter fields.
+    #[allow(dead_code)]
+    mod production {
+        use super::*;
+        include!(concat!(env!("OUT_DIR"), "/flock_registry.rs"));
+
+        #[test]
+        fn flock_registry_arc_oom_returns_enolck_and_allows_retry() {
+            let result = with_budget(1, || FileLocks::for_key(Some(FileKey(1))));
+            assert_eq!(result.err(), Some(errno::ENOLCK));
+            assert!(FILES.lock().is_empty());
+
+            let first = FileLocks::for_key(Some(FileKey(1))).unwrap();
+            let second = FileLocks::for_key(Some(FileKey(1))).unwrap();
+            assert!(Arc::ptr_eq(&first, &second));
+            drop((first, second));
+            assert!(FILES.lock().is_empty());
+        }
+    }
+}
+
 #[test]
 fn fifo_open_oom_returns_enomem_without_endpoint_or_buffer_leaks() {
     for budget in 0..3 {
