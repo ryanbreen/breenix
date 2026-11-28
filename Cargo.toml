@@ -3,6 +3,7 @@
 name = "breenix"
 version = "0.1.0"
 edition = "2021"
+autotests = false
 
 # The x86 kernel is a target artifact in build-dependencies. Cargo otherwise
 # gives it the unoptimized build-dependency profile even for --release.
@@ -71,6 +72,1115 @@ test = false
 [[bin]]
 name = "qemu-bios"
 test = false
+
+# Root integration targets. Other crates and harnesses register their own
+# tests even when their source files live in this package's tests directory.
+[[test]]
+name = "aarch64_testing_profile_structure"
+
+[[test]]
+name = "ahci_identify_write_cache"
+
+[[test]]
+name = "arm64_asid_structure"
+
+[[test]]
+name = "arm64_dispatch_lock_structure"
+
+[[test]]
+name = "arm64_kernel_pools_structure"
+
+[[test]]
+name = "arm64_sp_frame_slot"
+
+[[test]]
+name = "arm_generation_intent"
+
+[[test]]
+name = "bcheck_catalog"
+
+[[test]]
+name = "bcheck_node"
+
+[[test]]
+name = "bcheck_runner"
+
+[[test]]
+name = "bcheck_verdict"
+
+[[test]]
+name = "bcm5720_carrier"
+
+[[test]]
+name = "bcm5720_connectivity_structure"
+
+[[test]]
+name = "bcm5720_phy"
+
+[[test]]
+name = "bfontpicker_conf"
+
+[[test]]
+name = "bfontpicker_meta"
+
+[[test]]
+name = "bfontpicker_node"
+
+[[test]]
+name = "bfontpicker_save"
+
+[[test]]
+name = "biconkit_input"
+
+[[test]]
+name = "blauncher_catalog"
+
+[[test]]
+name = "blauncher_dismiss"
+
+[[test]]
+name = "blauncher_launch"
+
+[[test]]
+name = "blauncher_query"
+
+[[test]]
+name = "block_cache_structure"
+
+[[test]]
+name = "block_io_caller_structure"
+
+[[test]]
+name = "block_request_lifetime_structure"
+
+[[test]]
+name = "blocking_fd_eagain_structure"
+
+[[test]]
+name = "blog_node"
+
+[[test]]
+name = "blog_tail"
+
+[[test]]
+name = "blog_view"
+
+[[test]]
+name = "blogd_guest_support"
+
+[[test]]
+name = "boot_stage_catalog_export"
+
+[[test]]
+name = "boot_target"
+
+[[test]]
+name = "bounce_fps"
+
+[[test]]
+name = "bounce_sim"
+
+[[test]]
+name = "breenfs_boot_formats_structure"
+
+[[test]]
+name = "breenfs_commit_faults"
+
+[[test]]
+name = "breenfs_mount_args"
+
+[[test]]
+name = "breenfs_name_structure"
+
+[[test]]
+name = "breenfs_power_cut_writer"
+
+[[test]]
+name = "breengel_backend_row_test"
+
+[[test]]
+name = "breengel_census_test"
+
+[[test]]
+name = "breengel_gpu_only"
+
+[[test]]
+name = "bssh_auth_close_structure"
+
+[[test]]
+name = "bterm_exit_row"
+
+[[test]]
+name = "bterm_keys"
+
+[[test]]
+name = "bterm_selection"
+
+[[test]]
+name = "bterm_session"
+
+[[test]]
+name = "bterm_terminal_node"
+
+[[test]]
+name = "bwm_adopt"
+
+[[test]]
+name = "bwm_children"
+
+[[test]]
+name = "bwm_clipboard"
+
+[[test]]
+name = "bwm_clipboard_server"
+
+[[test]]
+name = "bwm_clock_wake"
+
+[[test]]
+name = "bwm_close"
+
+[[test]]
+name = "bwm_display_settings"
+
+[[test]]
+name = "bwm_display_switch"
+
+[[test]]
+name = "bwm_frame_text"
+
+[[test]]
+name = "bwm_gesture"
+
+[[test]]
+name = "bwm_input_backlog_structure"
+
+[[test]]
+name = "bwm_latency_pacing"
+
+[[test]]
+name = "bwm_launch_points"
+
+[[test]]
+name = "bwm_pointer_frame"
+
+[[test]]
+name = "bwm_pointer_route"
+
+[[test]]
+name = "bwm_shutdown"
+
+[[test]]
+name = "bwm_stack"
+
+[[test]]
+name = "bwm_startup_structure"
+
+[[test]]
+name = "bwm_structure"
+
+[[test]]
+name = "bwm_wake"
+
+[[test]]
+name = "bwm_window_placement"
+
+[[test]]
+name = "capture_bxcap_schema_structure"
+
+[[test]]
+name = "capture_path_lock_free_structure"
+
+[[test]]
+name = "clockevent_deadline"
+
+[[test]]
+name = "completion_killable"
+
+[[test]]
+name = "completion_killable_runtime"
+
+[[test]]
+name = "compositor_tree_rights"
+
+[[test]]
+name = "console_boot_intent"
+
+[[test]]
+name = "console_input_activity"
+
+[[test]]
+name = "console_read_structure"
+
+[[test]]
+name = "console_reply_delivery"
+
+[[test]]
+name = "console_reply_lock"
+
+[[test]]
+name = "context_restore_structure"
+
+[[test]]
+name = "coreproof_component_h_structure"
+
+[[test]]
+name = "coreproof_coverage_structure"
+
+[[test]]
+name = "coreproof_mutation_register_structure"
+
+[[test]]
+name = "coreproof_production_clean"
+
+[[test]]
+name = "coreproof_sites_structure"
+
+[[test]]
+name = "critical_path_logging_census_structure"
+
+[[test]]
+name = "ctx_diag_ring_sample_structure"
+
+[[test]]
+name = "d1_runner"
+
+[[test]]
+name = "degenerate_transfer_fd_validation_structure"
+
+[[test]]
+name = "demo_status"
+
+[[test]]
+name = "determinism"
+
+[[test]]
+name = "devfs_disks"
+
+[[test]]
+name = "dhcp_client"
+
+[[test]]
+name = "dispatch_fact_census_structure"
+
+[[test]]
+name = "dispatch_path_lock_free_structure"
+
+[[test]]
+name = "dispatch_strand_census_behavior"
+
+[[test]]
+name = "dispatch_strand_census_structure"
+
+[[test]]
+name = "display_protocol_test"
+
+[[test]]
+name = "display_select_test"
+
+[[test]]
+name = "dma_and_log_sink_structure"
+
+[[test]]
+name = "dynamic_suite"
+
+[[test]]
+name = "e1000_model"
+
+[[test]]
+name = "e1000_wiring_structure"
+
+[[test]]
+name = "e4_block_protocol_geometry"
+
+[[test]]
+name = "e6_hwcaps"
+
+[[test]]
+name = "e6_xstate"
+
+[[test]]
+name = "entry_point_df_structure"
+
+[[test]]
+name = "evidence_reference_test"
+
+[[test]]
+name = "exec_lock_order_structure"
+
+[[test]]
+name = "exec_segments"
+
+[[test]]
+name = "exit_tally_structure"
+
+[[test]]
+name = "ext2_disk_size_structure"
+
+[[test]]
+name = "ext2_lock_structure"
+
+[[test]]
+name = "fcntl_pm_contention_gate_structure"
+
+[[test]]
+name = "file_map_binding_gate_structure"
+
+[[test]]
+name = "flock_table"
+
+[[test]]
+name = "flock_wait_structure"
+
+[[test]]
+name = "fork_lock_order_structure"
+
+[[test]]
+name = "fs_backend_boundary_structure"
+
+[[test]]
+name = "fs_fault_production_clean"
+
+[[test]]
+name = "gate_boot_facts_pipefail_structure"
+
+[[test]]
+name = "gate_boot_facts_structure"
+
+[[test]]
+name = "gate_capture_drain_structure"
+
+[[test]]
+name = "gate_qmp_backstop_structure"
+
+[[test]]
+name = "gate_structure_preflight_wiring_structure"
+
+[[test]]
+name = "gpu_arch_rules"
+
+[[test]]
+name = "gpu_completion"
+
+[[test]]
+name = "gpu_fault_reservation"
+
+[[test]]
+name = "gpu_firmware_writes"
+
+[[test]]
+name = "gpu_native_completion"
+
+[[test]]
+name = "gpu_observation"
+
+[[test]]
+name = "gpu_present_answers"
+
+[[test]]
+name = "gpu_shader_chunks"
+
+[[test]]
+name = "gpu_staging"
+
+[[test]]
+name = "gpu_svga"
+
+[[test]]
+name = "green_program_envelope_structure"
+
+[[test]]
+name = "gt710_allocator_test"
+
+[[test]]
+name = "gt710_aperture_test"
+
+[[test]]
+name = "gt710_batched_draws_test"
+
+[[test]]
+name = "gt710_blend_encode_test"
+
+[[test]]
+name = "gt710_board_test"
+
+[[test]]
+name = "gt710_c7_test"
+
+[[test]]
+name = "gt710_copy_test"
+
+[[test]]
+name = "gt710_ctxctl_test"
+
+[[test]]
+name = "gt710_ddc_test"
+
+[[test]]
+name = "gt710_draw_stream_test"
+
+[[test]]
+name = "gt710_edid_modes_test"
+
+[[test]]
+name = "gt710_edid_test"
+
+[[test]]
+name = "gt710_gr_channel_test"
+
+[[test]]
+name = "gt710_gr_topology_test"
+
+[[test]]
+name = "gt710_grctx_test"
+
+[[test]]
+name = "gt710_lifetime_test"
+
+[[test]]
+name = "gt710_logical_modes_test"
+
+[[test]]
+name = "gt710_memory_layout_test"
+
+[[test]]
+name = "gt710_memx_inputs_test"
+
+[[test]]
+name = "gt710_modeset_test"
+
+[[test]]
+name = "gt710_pramin_snapshot_test"
+
+[[test]]
+name = "gt710_present_gap"
+
+[[test]]
+name = "gt710_present_test"
+
+[[test]]
+name = "gt710_profile_state_test"
+
+[[test]]
+name = "gt710_queue_test"
+
+[[test]]
+name = "gt710_recovery_policy_test"
+
+[[test]]
+name = "gt710_resource_layout_test"
+
+[[test]]
+name = "gt710_retained_present_test"
+
+[[test]]
+name = "gt710_rom_test"
+
+[[test]]
+name = "gt710_shader_bind_test"
+
+[[test]]
+name = "gt710_shader_segment_test"
+
+[[test]]
+name = "gt710_shader_upload_test"
+
+[[test]]
+name = "gt710_transfer_test"
+
+[[test]]
+name = "gt710_vm_control_test"
+
+[[test]]
+name = "gt710_vm_test"
+
+[[test]]
+name = "guskit_canvas"
+
+[[test]]
+name = "guskit_files"
+
+[[test]]
+name = "guskit_node"
+
+[[test]]
+name = "i6300esb_test"
+
+[[test]]
+name = "init_bwm_environment"
+
+[[test]]
+name = "init_desktop_structure"
+
+[[test]]
+name = "input_driver_coverage"
+
+[[test]]
+name = "input_hardware"
+
+[[test]]
+name = "input_host_channel"
+
+[[test]]
+name = "input_host_runtime"
+
+[[test]]
+name = "input_modifier_fold"
+
+[[test]]
+name = "input_pointer_layout"
+
+[[test]]
+name = "input_replay_pointer"
+
+[[test]]
+name = "input_replay_runtime"
+
+[[test]]
+name = "input_replay_scope"
+
+[[test]]
+name = "input_replay_structure"
+
+[[test]]
+name = "input_replay_worker"
+
+[[test]]
+name = "input_stream_structure"
+
+[[test]]
+name = "input_synthetic_tag"
+
+[[test]]
+name = "ipv4_packets"
+
+[[test]]
+name = "irq_count_format"
+
+[[test]]
+name = "kernel_build_test"
+
+[[test]]
+name = "kernel_log_snapshot"
+
+[[test]]
+name = "kernel_no_neon_guard"
+
+[[test]]
+name = "kick_tick_host"
+
+[[test]]
+name = "launcher_smoke_xhci_evidence_structure"
+
+[[test]]
+name = "layout_setid"
+
+[[test]]
+name = "leaf_audit_cursor"
+
+[[test]]
+name = "libc_affinity_host"
+
+[[test]]
+name = "libc_alloc_cache"
+
+[[test]]
+name = "libc_cpuinfo_host"
+
+[[test]]
+name = "libc_directory_extension_host"
+
+[[test]]
+name = "libc_dl_host"
+
+[[test]]
+name = "libc_entropy_host"
+
+[[test]]
+name = "libc_files_host"
+
+[[test]]
+name = "libc_getcwd_host"
+
+[[test]]
+name = "libc_locale"
+
+[[test]]
+name = "libc_phdr_host"
+
+[[test]]
+name = "libc_pthread_primitives_test"
+
+[[test]]
+name = "libc_pwd_grp_libgen"
+
+[[test]]
+name = "libc_shell_foundation_host"
+
+[[test]]
+name = "libc_startup_host"
+
+[[test]]
+name = "libc_strmath"
+
+[[test]]
+name = "libc_syslog_host"
+
+[[test]]
+name = "libc_termios"
+
+[[test]]
+name = "libc_tls_host"
+
+[[test]]
+name = "libc_x2_io_host"
+
+[[test]]
+name = "loader_host"
+
+[[test]]
+name = "lockup_capture_guard_structure"
+
+[[test]]
+name = "log_capture_masked_structure"
+
+[[test]]
+name = "log_notice"
+
+[[test]]
+name = "loopback_pump_structure"
+
+[[test]]
+name = "masked_binary_load_structure"
+
+[[test]]
+name = "memory_lock_ranges"
+
+[[test]]
+name = "metal_breenfs_upgrade"
+
+[[test]]
+name = "metal_gpt_append"
+
+[[test]]
+name = "metal_replace_usr_host"
+
+[[test]]
+name = "metal_replace_usr_reconcile"
+
+[[test]]
+name = "metal_slot_transaction"
+
+[[test]]
+name = "metal_userland_flash"
+
+[[test]]
+name = "mmap_floor_structure"
+
+[[test]]
+name = "mqueue_store"
+
+[[test]]
+name = "net_lock_structure"
+
+[[test]]
+name = "net_rx_claim"
+
+[[test]]
+name = "parallels_capture_structure"
+
+[[test]]
+name = "parallels_kill_by_name_structure"
+
+[[test]]
+name = "park_contract_structure"
+
+[[test]]
+name = "particles_sim"
+
+[[test]]
+name = "percpu_stack_custody"
+
+[[test]]
+name = "persistent_boot_intent"
+
+[[test]]
+name = "persistent_boot_intent_refused"
+
+[[test]]
+name = "persistent_boot_intent_v3"
+
+[[test]]
+name = "persistent_kernel_units"
+
+[[test]]
+name = "pipe_fifo_blocking_structure"
+
+[[test]]
+name = "pm_reference"
+
+[[test]]
+name = "poll_tcp_gate_wiring_structure"
+
+[[test]]
+name = "preempt_bracket_structure"
+
+[[test]]
+name = "proc_status_vmpte"
+
+[[test]]
+name = "procfs_pid_path"
+
+[[test]]
+name = "procfs_pid_stat"
+
+[[test]]
+name = "procfs_receive_counters_host"
+
+[[test]]
+name = "qemu_host_lock_structure"
+
+[[test]]
+name = "qemu_kill_by_name_structure"
+
+[[test]]
+name = "repo_symlink_hygiene"
+
+[[test]]
+name = "ring_span_report_site_structure"
+
+[[test]]
+name = "ring_span_unfiltered_report_site_structure"
+
+[[test]]
+name = "root_freeze_mmap_structure"
+
+[[test]]
+name = "rtc_cmos_test"
+
+[[test]]
+name = "rtc_counter_test"
+
+[[test]]
+name = "run_inspector_import_structure"
+
+[[test]]
+name = "rust_host_suite"
+
+[[test]]
+name = "sdk_isolation"
+
+[[test]]
+name = "self_host_chain"
+
+[[test]]
+name = "self_host_tools"
+
+[[test]]
+name = "serial_line_atomicity_structure"
+
+[[test]]
+name = "serial_log_loss"
+
+[[test]]
+name = "shared_qemu"
+
+[[test]]
+name = "shared_qemu_cleanup"
+
+[[test]]
+name = "shared_qemu_harness_cleanup"
+
+[[test]]
+name = "sntp_client"
+
+[[test]]
+name = "softirq_deferral_structure"
+
+[[test]]
+name = "stack_bounds_tests"
+
+[[test]]
+name = "stack_growth"
+
+[[test]]
+name = "stage_line_pressure"
+
+[[test]]
+name = "stdin_buffer"
+
+[[test]]
+name = "strand_handoff_structure"
+
+[[test]]
+name = "structure_preflight_parallel_structure"
+
+[[test]]
+name = "subreaper_reparent"
+
+[[test]]
+name = "suite_cpu_progress"
+
+[[test]]
+name = "suite_descendants"
+
+[[test]]
+name = "suite_manifests"
+
+[[test]]
+name = "suite_prerequisites"
+
+[[test]]
+name = "suite_result_records"
+
+[[test]]
+name = "suite_toolchain"
+
+[[test]]
+name = "sync_lock_types_structure"
+
+[[test]]
+name = "syscall_entry_order_structure"
+
+[[test]]
+name = "syscall_return_register_structure"
+
+[[test]]
+name = "sysv_ipc_state"
+
+[[test]]
+name = "tcp_receive"
+
+[[test]]
+name = "teardown_rustfmt_structure"
+
+[[test]]
+name = "teardown_structure"
+
+[[test]]
+name = "terminal_edge_capture_structure"
+
+[[test]]
+name = "timer_overruns"
+
+[[test]]
+name = "timer_wake_dispatch_structure"
+
+[[test]]
+name = "trace_ring_depth_structure"
+
+[[test]]
+name = "tracing_provider_gate_structure"
+
+[[test]]
+name = "ttbr0_shadow_reconciliation_structure"
+
+[[test]]
+name = "tty_irq_fg_structure"
+
+[[test]]
+name = "tty_irq_pm_structure"
+
+[[test]]
+name = "tty_oracle_structure"
+
+[[test]]
+name = "uart_owner"
+
+[[test]]
+name = "udp_ports_lock_irq_structure"
+
+[[test]]
+name = "udp_socket_lock_irq_structure"
+
+[[test]]
+name = "ufs_cover"
+
+[[test]]
+name = "ufs_io_split"
+
+[[test]]
+name = "ufs_mount_args"
+
+[[test]]
+name = "ufs_mounts_line"
+
+[[test]]
+name = "ufs_node_gates"
+
+[[test]]
+name = "ufs_table"
+
+[[test]]
+name = "ui_capture_app"
+
+[[test]]
+name = "ui_capture_marker"
+
+[[test]]
+name = "ui_captures"
+
+[[test]]
+name = "ui_click_target"
+
+[[test]]
+name = "ui_clock_step"
+
+[[test]]
+name = "ui_clock_structure"
+
+[[test]]
+name = "ui_clock_timers"
+
+[[test]]
+name = "ui_compare"
+
+[[test]]
+name = "ui_frame_schema"
+
+[[test]]
+name = "ui_input_authority"
+
+[[test]]
+name = "ui_input_ledger"
+
+[[test]]
+name = "ui_keymap"
+
+[[test]]
+name = "ui_pointer_script"
+
+[[test]]
+name = "ui_structural_formula"
+
+[[test]]
+name = "ui_timer_dispatch"
+
+[[test]]
+name = "ui_tree_queries"
+
+[[test]]
+name = "ui_tree_readers"
+
+[[test]]
+name = "ui_widget_layout"
+
+[[test]]
+name = "uitest_app_test"
+
+[[test]]
+name = "uitest_control"
+
+[[test]]
+name = "uitest_devices"
+
+[[test]]
+name = "uitest_fixtures"
+
+[[test]]
+name = "uitest_outcome"
+
+[[test]]
+name = "uitest_ownership"
+
+[[test]]
+name = "uitest_session"
+
+[[test]]
+name = "uitest_wait_window"
+
+[[test]]
+name = "unix_stream_blocking_structure"
+
+[[test]]
+name = "userspace_markers"
+
+[[test]]
+name = "virtio_mmio_block_limit_structure"
+
+[[test]]
+name = "virtio_net_tx_hold"
+
+[[test]]
+name = "wait_epoch"
+
+[[test]]
+name = "watchdog_fault_intent"
+
+[[test]]
+name = "watchdog_progress"
+
+[[test]]
+name = "watchdog_round"
+
+[[test]]
+name = "window_damage_union"
+
+[[test]]
+name = "window_hit_test"
+
+[[test]]
+name = "window_input_backpressure_structure"
+
+[[test]]
+name = "window_reader_accounting"
+
+[[test]]
+name = "window_status_pages"
+
+[[test]]
+name = "wm_frame_rate"
+
+[[test]]
+name = "x86_boot_storage_structure"
+
+[[test]]
+name = "x86_boot_tests_profile_structure"
+
+[[test]]
+name = "x86_breakpoint"
+
+[[test]]
+name = "x86_gate_verdict_test"
+
+[[test]]
+name = "x86_ioapic_routing"
+
+[[test]]
+name = "x86_madt_reader_bounds"
+
+[[test]]
+name = "x86_msi_message"
+
+[[test]]
+name = "x86_pointer_syscall"
+
+[[test]]
+name = "x86_qemu_profiles_structure"
+
+[[test]]
+name = "x86_smp_enum_structure"
+
+[[test]]
+name = "x86_tick_bounds"
+
+[[test]]
+name = "x86_tsc_rate"
+
+[[test]]
+name = "x86_usb_pointer"
+
+[[test]]
+name = "xhci_arm64_wait_order_structure"
+
+[[test]]
+name = "xhci_fault_production_clean"
+
+[[test]]
+name = "xhci_recovery"
+
+[[test]]
+name = "xhci_wait_evidence"
 
 [workspace]
 exclude = ["libs/libicon", "libs/libimg", "libs/libimg-encode", "libs/libbreenix", "libs/screen-capture", "libs/libpixcheck", "libs/libgfx", "libs/libgfx-pixel", "libs/libgfx-ref", "libs/libfont", "libs/breenix-logo"]

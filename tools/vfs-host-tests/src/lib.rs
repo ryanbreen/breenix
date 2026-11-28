@@ -61,11 +61,15 @@ pub mod time;
 #[path = "../tests/vfs_host_tests.rs"]
 mod vfs_host_tests;
 
+// The readahead window and budget (E3-5), which the mapping entry points use.
+#[path = "../../../kernel/src/memory/readahead.rs"]
+pub mod page_readahead;
 // Share the pinned-frame fixture and production mapping entry points.
 pub mod memory {
     pub fn physical_memory_offset() -> HostOffset { HostOffset }
     pub struct HostOffset;
     impl HostOffset { pub fn as_u64(&self) -> u64 { 0 } }
+    pub use super::page_readahead as readahead;
     pub mod file_map { include!("../../breenfs-host-tests/src/mapping_support.rs"); }
 }
 
@@ -111,6 +115,10 @@ pub mod validator;
 pub mod sleep_lock;
 pub mod sync {
     pub use crate::sleep_lock::{SleepGuard, SleepLock};
+}
+pub mod irq_safe_mutex {
+    // Host tests run on OS threads and have no guest interrupts to mask.
+    pub type IrqSafeMutex<T> = spin::Mutex<T>;
 }
 #[path = "../tests/read_conformance.rs"]
 mod read_conformance;

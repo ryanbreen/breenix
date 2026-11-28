@@ -101,20 +101,28 @@
    "error": "an I/O error to the request",
    "rollback": "before the request is submitted; no partial request",
    "functions": [
-    "BufferCache::begin",
-    "BufferCache::finish",
-    "BufferCache::stage",
     "BufferCache::submit_admitted",
     "BufferCache::with_capacity",
-    "State::touch",
     "WriteGroup::hold"
    ]
   },
   {
    "file": "kernel/src/block/cache.rs",
    "owner": "E1-18",
-   "error": "a failed byte reservation leaves the cache cold; the Arc and cache-map allocations are still infallible",
-   "rollback": "the unused reservation drops before the cache entry is installed",
+   "error": "OutOfMemory for a refused read snapshot or index reservation",
+   "rollback": "before publishing a snapshot, the snapshot and its charge drop and the unfinished entry is removed",
+   "functions": [
+    "Buffer::try_snapshot",
+    "BufferCache::begin",
+    "BufferCache::stage",
+    "Index::insert_reserved"
+   ]
+  },
+  {
+   "file": "kernel/src/block/cache.rs",
+   "owner": "E1-18",
+   "error": "adopting a clean copy is optional when budget, bytes or index storage cannot be reserved",
+   "rollback": "the unused charge drops and no new index entry is installed",
    "functions": [
     "BufferCache::adopt_clean"
    ]
@@ -796,6 +804,24 @@
     "Transaction::update_root",
     "View::read_node",
     "outgoing"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "reuse is skipped if the pass cannot remember the resident run",
+   "rollback": "the pass keeps its existing run records",
+   "functions": [
+    "Fills::keep_resident"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "BlockError::OutOfMemory if reserving the requested run fails",
+   "rollback": "the run is not queued for I/O",
+   "functions": [
+    "Fills::want"
    ]
   },
   {
@@ -2191,6 +2217,25 @@
   {
    "file": "kernel/src/gpu/mod.rs",
    "owner": "E1-19",
+   "error": "ENOMEM for a refused resource or receipt allocation",
+   "rollback": "reserve the map entries before publishing the resource and its retirement receipt",
+   "functions": [
+    "Core::background_receipt",
+    "Core::insert_resources"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-19",
+   "error": "queue eligibility can refuse a request, and the backlog push uses pre-reserved storage",
+   "rollback": "on refusal the receipt is removed before the request can reach the device",
+   "functions": [
+    "Core::queue_retirement"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
    "rollback": "before the driver publishes the unit of work",
    "functions": [
@@ -2364,6 +2409,15 @@
     "src_tokens",
     "translate",
     "vertex"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/virgl/emergency.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM during emergency command construction",
+   "rollback": "before the command and its segment list are published to the emergency path",
+   "functions": [
+    "Command::new"
    ]
   },
   {
@@ -2741,6 +2795,35 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "build"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "MapError::NoMemory when claim or batch workspace reservation fails",
+   "rollback": "a refused claim is not published and a refused fill batch drops before its merge",
+   "functions": [
+    "claim_pages",
+    "fill_claimed"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "promotion reuses the slot just removed and does not allocate",
+   "rollback": "the promoted job keeps its existing claim and charge",
+   "functions": [
+    "ReadaheadQueue::promote"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "speculative readahead declines a window when the queue or resident list reservation fails",
+   "rollback": "release the charge and drop the unqueued claim or retire the unrecorded resident window",
+   "functions": [
+    "queue_window",
+    "readahead_pass"
    ]
   },
   {
@@ -3303,6 +3386,15 @@
    "rollback": "before the segment is queued",
    "functions": [
     "OwnerLease::reserve"
+   ]
+  },
+  {
+   "file": "kernel/src/sync/validator.rs",
+   "owner": "E1-20",
+   "error": "records HeldFull when the fixed validator stack has no slot",
+   "rollback": "HeldStack::push allocates no memory and restores its length on refusal",
+   "functions": [
+    "Validator::acquire"
    ]
   },
   {

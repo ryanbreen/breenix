@@ -318,6 +318,10 @@ mod extent_runs;
 mod fill_interface;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/readahead_checks.rs"]
+mod readahead_checks;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/free_space.rs"]
 mod free_space;
 
@@ -337,7 +341,8 @@ const ENODATA: i32 = 61;
 
 // Shared across cache/wait implementations and both boot and explicit mounts.
 // Admission releases the registry lock before recovery I/O.
-static WRITABLE_OWNERS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static WRITABLE_OWNERS: crate::irq_safe_mutex::IrqSafeMutex<Vec<usize>> =
+    crate::irq_safe_mutex::IrqSafeMutex::new(Vec::new());
 
 // The short registry lock protects weak device references, not device I/O.
 static MOUNTED_DEVICES: Mutex<Vec<Weak<DeviceMounts>>> = Mutex::new(Vec::new());
@@ -2093,30 +2098,56 @@ impl Drop for PublicationHold<'_> {
     }
 }
 
-/// Clean runs a read's passes recorded or already read (design 7.2). A run
-/// read with the lock released was copied straight into the caller's buffer;
-/// a later pass that reaches the same run (file range, device blocks and
-/// checksums) keeps those bytes. Runs a pass did not reach are forgotten,
-/// because that pass may have written other bytes over them.
+/// Clean runs a read or fill recorded or copied to its destination. A pass
+/// keeps the bytes when it reaches the same file range, blocks and checksums.
+/// The next pass drops the runs the previous pass did not reach, because that
+/// pass may have overwritten their bytes with another run, dirty data or a
+/// hole. That holds whether or not the pass fetched: a read-only pass that
+/// loses the pin race passes again without fetching.
 #[derive(Default)]
 struct Fills {
     done: Vec<(DeferredRun, bool)>,
+    reusable: usize,
     wanted: Vec<DeferredRun>,
 }
 impl Fills {
-    /// A pass begins: clear the reached marks and the recorded runs.
+    /// A pass begins: drop the runs the previous pass did not reach, clear
+    /// the reached marks and the recorded runs.
     fn restart(&mut self) {
+        self.done.retain(|(_, reached)| *reached);
+        self.reusable = self.done.len();
         for (_, reached) in &mut self.done {
             *reached = false;
         }
         self.wanted.clear();
     }
+    fn filled(&mut self, run: &DeferredRun) -> bool {
+        // Runs already copied in this pass precede the one being visited.
+        let Some((_, reached)) = self.done[..self.reusable].iter_mut().find(|(done, _)| done == run) else {
+            return false;
+        };
+        *reached = true;
+        true
+    }
+
+    fn keep_resident(&mut self, run: DeferredRun) {
+        // Reusing resident runs is optional when memory is tight.
+        if self.done.try_reserve(1).is_ok() {
+            self.done.push((run, true));
+        }
+    }
+
+    fn want(&mut self, run: DeferredRun) -> Result<(), ReadError> {
+        self.wanted.try_reserve(1).map_err(|_| ReadError::Device(BlockError::OutOfMemory))?;
+        self.wanted.push(run);
+        Ok(())
+    }
+
     /// Read the runs the pass recorded, with the lock released, straight
     /// into `buf`, which holds the file's bytes from `off`.
     fn fetch<W: Wait + 'static>(&mut self, fs: &BreenFs<W>, buf: &mut [u8], off: u64) -> Result<(), Errno> {
-        self.done.retain(|(_, reached)| *reached);
         let reader = fs.data_reader();
-        for run in core::mem::take(&mut self.wanted) {
+        for run in self.wanted.drain(..) {
             preemption_point();
             let blocks = read_run(&reader, &run)?;
             let skip = (run.lo - run.first) as usize;
@@ -2135,17 +2166,17 @@ struct PassFills<'f, W: Wait> {
     data: &'f DataBlocks,
 }
 impl<W: Wait> ops::Deferral for PassFills<'_, W> {
-    fn filled(&mut self, lo: u64, hi: u64, first: u64, phys: u64, crcs: &[u32], _: &mut [u8]) -> bool {
-        self.fills.done.iter_mut().find(|(run, _)| run.matches(lo, hi, first, phys, crcs))
-            .map(|(_, reached)| *reached = true).is_some()
+    fn filled(&mut self, run: &DeferredRun, _: &mut [u8]) -> bool {
+        self.fills.filled(run)
+    }
+    fn keep_resident(&mut self, run: DeferredRun) {
+        self.fills.keep_resident(run);
     }
     fn resident(&mut self, phys: u64, blocks: usize, bytes: &mut [u8]) -> bool {
         self.cache.read_resident(self.data, phys, blocks, bytes)
     }
     fn want(&mut self, run: DeferredRun) -> Result<(), ReadError> {
-        self.fills.wanted.try_reserve(1).map_err(|_| ReadError::Device(BlockError::OutOfMemory))?;
-        self.fills.wanted.push(run);
-        Ok(())
+        self.fills.want(run)
     }
 }
 
@@ -2172,9 +2203,10 @@ struct StagedFills<'f, W: Wait> {
     data: &'f DataBlocks,
 }
 impl<W: Wait> ops::Deferral for StagedFills<'_, W> {
-    fn filled(&mut self, lo: u64, hi: u64, first: u64, phys: u64, crcs: &[u32], out: &mut [u8]) -> bool {
-        let Some((_, bytes)) = self.staged.pages.iter()
-            .find(|(run, _)| run.matches(lo, hi, first, phys, crcs)) else { return false; };
+    fn filled(&mut self, run: &DeferredRun, out: &mut [u8]) -> bool {
+        let Some((_, bytes)) = self.staged.pages.iter().find(|(staged, _)| staged == run) else {
+            return false;
+        };
         out.copy_from_slice(bytes);
         true
     }
@@ -2192,8 +2224,8 @@ impl<W: Wait> ops::Deferral for StagedFills<'_, W> {
 /// the lock released, and check them against their REF checksums: a fill's
 /// run (E3-4), whose failure is its pages' outcome rather than the fill's.
 fn read_run_into(device: &dyn BlockDevice, run: &DeferredRun, blocks: &mut [u8]) -> Result<(), ReadError> {
-    device.read_blocks(run.phys, run.crcs.len(), blocks).map_err(ReadError::Device)?;
-    let corrupt = blocks.chunks_exact(BLOCK_SIZE).zip(&run.crcs)
+    device.read_blocks(run.phys, run.crcs().len(), blocks).map_err(ReadError::Device)?;
+    let corrupt = blocks.chunks_exact(BLOCK_SIZE).zip(run.crcs())
         .position(|(block, expected)| super::crc32c::checksum(block) != *expected);
     #[cfg(feature = "breenfs_corrupt_inject")]
     if let Some(n) = corrupt {
@@ -2208,12 +2240,12 @@ fn read_run_into(device: &dyn BlockDevice, run: &DeferredRun, blocks: &mut [u8])
 /// Read a deferred run's blocks with the lock released and check them
 /// against their REF checksums (design 7.2 step 2).
 fn read_run(device: &dyn BlockDevice, run: &DeferredRun) -> Result<Vec<u8>, Errno> {
-    let length = run.crcs.len() * BLOCK_SIZE;
+    let length = run.crcs().len() * BLOCK_SIZE;
     let mut blocks = Vec::new();
     blocks.try_reserve_exact(length).map_err(|_| Errno(ENOMEM))?;
     blocks.resize(length, 0);
-    device.read_blocks(run.phys, run.crcs.len(), &mut blocks).map_err(|error| read_cause_errno(error.into()))?;
-    let corrupt = blocks.chunks_exact(BLOCK_SIZE).zip(&run.crcs)
+    device.read_blocks(run.phys, run.crcs().len(), &mut blocks).map_err(|error| read_cause_errno(error.into()))?;
+    let corrupt = blocks.chunks_exact(BLOCK_SIZE).zip(run.crcs())
         .position(|(block, expected)| super::crc32c::checksum(block) != *expected);
     #[cfg(feature = "breenfs_corrupt_inject")]
     if let Some(n) = corrupt {
@@ -2344,27 +2376,18 @@ impl<W: Wait + 'static> PassOp<W> for ViewRead<'_> {
 /// passes end.
 #[derive(Default)]
 struct FrameFills {
-    done: Vec<(DeferredRun, bool)>,
+    runs: Fills,
     failed: Vec<(DeferredRun, Option<BlockError>)>,
-    wanted: Vec<DeferredRun>,
 }
 impl FrameFills {
-    /// A pass begins: clear the reached marks and the recorded runs.
-    fn restart(&mut self) {
-        for (_, reached) in &mut self.done {
-            *reached = false;
-        }
-        self.wanted.clear();
-    }
     /// Read the runs the pass recorded, with the lock released, from `data`
     /// into `bounce` and from there into `pages`' frames.
     fn fetch(&mut self, data: &DataBlocks, pages: &mut FillBatch, bounce: &mut Vec<u8>) -> Result<(), Errno> {
-        self.done.retain(|(_, reached)| *reached);
         let base = pages.first() * BLOCK_SIZE as u64;
         let len = pages.len() * BLOCK_SIZE;
-        for run in core::mem::take(&mut self.wanted) {
+        for run in self.runs.wanted.drain(..) {
             preemption_point();
-            let length = run.crcs.len() * BLOCK_SIZE;
+            let length = run.crcs().len() * BLOCK_SIZE;
             if bounce.len() < length {
                 bounce.try_reserve_exact(length - bounce.len()).map_err(|_| Errno(ENOMEM))?;
                 bounce.resize(length, 0);
@@ -2375,8 +2398,8 @@ impl FrameFills {
                     let take = (run.hi - run.lo) as usize;
                     let mut frames = Frames { pages: &mut *pages, from: 0, len };
                     ops::ReadTarget::copy_in(&mut frames, (run.lo - base) as usize, &bounce[skip..skip + take]);
-                    self.done.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
-                    self.done.push((run, true));
+                    self.runs.done.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+                    self.runs.done.push((run, true));
                 }
                 Err(error) => {
                     let cause = match error {
@@ -2397,9 +2420,11 @@ struct FrameDeferral<'f, W: Wait> {
     data: &'f DataBlocks,
 }
 impl<W: Wait> ops::Deferral for FrameDeferral<'_, W> {
-    fn filled(&mut self, lo: u64, hi: u64, first: u64, phys: u64, crcs: &[u32], _: &mut [u8]) -> bool {
-        self.fills.done.iter_mut().find(|(run, _)| run.matches(lo, hi, first, phys, crcs))
-            .map(|(_, reached)| *reached = true).is_some()
+    fn filled(&mut self, run: &DeferredRun, _: &mut [u8]) -> bool {
+        self.fills.runs.filled(run)
+    }
+    fn keep_resident(&mut self, run: DeferredRun) {
+        self.fills.runs.keep_resident(run);
     }
     fn resident(&mut self, phys: u64, blocks: usize, bytes: &mut [u8]) -> bool {
         self.cache.read_resident(self.data, phys, blocks, bytes)
@@ -2408,9 +2433,7 @@ impl<W: Wait> ops::Deferral for FrameDeferral<'_, W> {
         if let Some((_, cause)) = self.fills.failed.iter().find(|(failed, _)| *failed == run) {
             return Err(cause.map_or(ReadError::Data, ReadError::Device));
         }
-        self.fills.wanted.try_reserve(1).map_err(|_| ReadError::Device(BlockError::OutOfMemory))?;
-        self.fills.wanted.push(run);
-        Ok(())
+        self.fills.runs.want(run)
     }
 }
 
@@ -2432,7 +2455,7 @@ impl<W: Wait + 'static> PassOp<W> for FillOp<'_> {
     fn pass(&mut self, fs: &BreenFs<W>, state: &mut MountState<W>) -> Result<(), Errno> {
         let FillOp { ino, view, pages, bounce, fills } = self;
         let ino = *ino;
-        fills.restart();
+        fills.runs.restart();
         pages.forget_outcomes();
         let data = &*fs.inner.data;
         let mut deferral = FrameDeferral { fills, cache: fs.inner.cache.buffers(), data };
@@ -2479,7 +2502,7 @@ impl<W: Wait + 'static> PassOp<W> for FillOp<'_> {
         Ok(())
     }
     fn wants_data(&self) -> bool {
-        !self.fills.wanted.is_empty()
+        !self.fills.runs.wanted.is_empty()
     }
     fn fetch_data(&mut self, fs: &BreenFs<W>) -> Result<(), Errno> {
         self.fills.fetch(&fs.inner.data, self.pages, self.bounce)
@@ -3146,12 +3169,17 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.inner.decoded.begin_pass(core::mem::take(&mut held));
             // A read-only mount answers from the writer's newest publication,
             // the only generation its pass can pin in time (review M2).
-            let result = if self.inner.writable { Ok(()) } else { self.observe_publication(&mut state) }
-                .and_then(|()| op.pass(self, &mut state));
+            let opened = if self.inner.writable { Ok(()) } else { self.observe_publication(&mut state) };
+            // The operation's data runs are this pass's only if it ran. A pass
+            // that stopped opening a newer view leaves the previous pass's
+            // runs recorded; that view may not name them, so they are not read.
+            let ran = opened.is_ok();
+            let result = opened.and_then(|()| op.pass(self, &mut state));
+            let wants_data = ran && op.wants_data();
             let (wanted, kept) = self.inner.decoded.end_pass();
             held = kept;
             let touches = state.pass_touches.take().unwrap_or_default();
-            if wanted.is_empty() && !op.wants_data() {
+            if wanted.is_empty() && !wants_data {
                 if result.is_err() || touched || touches.is_empty() {
                     return result;
                 }
@@ -3189,12 +3217,16 @@ impl<W: Wait + 'static> BreenFs<W> {
             // an address the newer trees reuse (review M3 on #3310).
             let observed = state.observing.take()
                 .map(|sb| self.inner.cache.store(self.inner.device.clone(), &sb, &self.inner.decoded));
-            let fetcher = observed.as_ref().unwrap_or_else(|| state.files.files.store())
-                .fetcher(wanted.ceiling());
+            let fetcher = (!wanted.is_empty()).then(|| {
+                observed.as_ref().unwrap_or_else(|| state.files.files.store()).fetcher(wanted.ceiling())
+            });
             drop(state);
-            self.fetch_nodes(&fetcher, &wanted, &mut held)?;
-            op.fetch_data(self)?;
-            drop(fetcher);
+            if let Some(fetcher) = fetcher {
+                self.fetch_nodes(&fetcher, &wanted, &mut held)?;
+            }
+            if wants_data {
+                op.fetch_data(self)?;
+            }
             drop(observed);
             drop(pin);
             passes += 1;

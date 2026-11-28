@@ -1406,6 +1406,34 @@ under the guard.
 **bbench.** The before series is `e2-5-before-eee7edc9-20261128` (31 Breenix rows measured) and the after
 series is recorded at the PR's head on the same base; the PR body has both.
 
+#### E2.5 follow-up: reuse resident runs across passes
+
+A no-wait pass used to copy a resident run and discard its identity. If serving
+a cold run with the mount lock released evicted that resident run, the next pass
+requested it again. The host check warms the tail of a sparse file in a
+one-block cache, then reads from the cold start through the tail. The cold read
+evicts the tail after the first pass copies it, so the old code issues two
+device requests for a read with one cold run. The frame-fill check evicts a
+resident tail at the first copy into the frames and checks both requests and
+page outcomes.
+
+- **DEV-39(2) detail.** Keep the identity of a verified resident run along
+  with the runs read with the lock released, because the caller's buffer and
+  fill frames already own those bytes even after eviction.
+- Keep REF checksums inline in the run record because the 64 KiB device run
+  limit bounds their count and recording a resident run needs no extra allocation.
+- The retry checks the current file range, device blocks and REF checksums
+  before reusing the bytes. Each pass begins by discarding the runs the
+  previous pass did not reach, including on a read-only mount whose pass
+  lost the pin race and passes again without fetching. Node reads keep their existing generation pin and cache
+  rules. The I7 guard and the four DEV-53 exceptions retain their existing
+  scope.
+- A read-only pass can stop in `observe_publication` because the newer
+  view's metadata is cold, before the operation's own pass and its restart
+  run. The data runs the operation still holds then belong to the previous
+  view, so `passes` fetches data only when the operation ran in that pass.
+  The next pass that runs restarts from the last pass that wrote the buffer.
+
 ### E2.6: lock types and the validator
 
 - **6a.** `sync::{SpinLock, IrqSpinLock, SleepLock, SleepRwLock}`, with `IrqSafeMutex` and `MountLock`

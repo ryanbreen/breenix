@@ -90,14 +90,19 @@ impl Request {
     /// A command of `len` header bytes (the control header and the command's fields)
     /// with a response of `resp_len` bytes.
     fn new(tag: Tag, ty: u32, ctx: u32, fence: Option<u64>, len: usize, resp_len: usize) -> Request {
-        let mut hdr = DmaBox::new(len);
+        Self::try_new(tag, ty, ctx, fence, len, resp_len)
+            .expect("GPU DMA allocation or address admission failed")
+    }
+
+    fn try_new(tag: Tag, ty: u32, ctx: u32, fence: Option<u64>, len: usize, resp_len: usize) -> Option<Request> {
+        let mut hdr = DmaBox::try_new(len)?;
         hdr.put_u32(wire::HDR_TYPE, ty);
         if let Some(f) = fence {
             hdr.put_u32(wire::HDR_FLAGS, wire::FLAG_FENCE);
             hdr.put_u64(wire::HDR_FENCE, f);
         }
         hdr.put_u32(wire::HDR_CTX, ctx);
-        Request { tag, fence, hdr, payload: Payload::None, resp: DmaBox::new(resp_len), keep: None }
+        Some(Request { tag, fence, hdr, payload: Payload::None, resp: DmaBox::try_new(resp_len)?, keep: None })
     }
 
     fn field(mut self, at: usize, v: u32) -> Request {
@@ -111,40 +116,37 @@ impl Request {
     }
 
     /// The descriptor chain: header, payload pages, response.
-    fn segments(&self) -> Vec<Segment> {
-        let mut segs = alloc::vec![Segment { addr: self.hdr.addr(), len: self.hdr.len() as u32, write: false }];
-        match &self.payload {
-            Payload::None => {}
-            Payload::Words(w) => {
-                let mut left = w.len() * 4;
-                for i in 0..w.page_count() {
-                    let n = left.min(crate::gpu::dma::PAGE);
-                    if n == 0 {
-                        break;
-                    }
-                    segs.push(Segment { addr: w.page(i).page_addr(0), len: n as u32, write: false });
-                    left -= n;
-                }
+    fn segments(&self) -> impl ExactSizeIterator<Item = Segment> + '_ {
+        use crate::gpu::dma::PAGE;
+
+        let count = self.segment_count();
+        (0..count).map(move |i| {
+            if i == 0 {
+                return Segment { addr: self.hdr.addr(), len: self.hdr.len() as u32, write: false };
             }
-            Payload::Pages(p, len) => {
-                let mut left = *len;
-                for i in 0..p.count() {
-                    let n = left.min(crate::gpu::dma::PAGE);
-                    if n == 0 {
-                        break;
-                    }
-                    segs.push(Segment { addr: p.page_addr(i), len: n as u32, write: false });
-                    left -= n;
-                }
+            if i == count - 1 {
+                return Segment { addr: self.resp.addr(), len: self.resp.len() as u32, write: true };
             }
-        }
-        segs.push(Segment { addr: self.resp.addr(), len: self.resp.len() as u32, write: true });
-        segs
+            let page = i - 1;
+            let (addr, bytes) = match &self.payload {
+                Payload::None => unreachable!("request has no payload descriptors"),
+                Payload::Words(words) => (words.page(page).page_addr(0), words.len() * 4),
+                Payload::Pages(pages, len) => (pages.page_addr(page), *len),
+            };
+            Segment { addr, len: (bytes - page * PAGE).min(PAGE) as u32, write: false }
+        })
     }
 
     /// How many descriptors the request's chain uses.
     pub fn segment_count(&self) -> usize {
-        self.segments().len()
+        use crate::gpu::dma::PAGE;
+
+        let payload = match &self.payload {
+            Payload::None => 0,
+            Payload::Words(words) => (words.len() * 4).div_ceil(PAGE).min(words.page_count()),
+            Payload::Pages(pages, len) => len.div_ceil(PAGE).min(pages.count()),
+        };
+        2 + payload
     }
 
     fn publish(&self) {
@@ -398,8 +400,7 @@ impl Device {
     /// Make `req` available to the device, or give it back when the queue has no room.
     /// The caller notifies the device (section 4.1.4.4), through [`Device::doorbell`].
     pub fn send(&mut self, mut req: Request) -> Result<(), Request> {
-        let segs = req.segments();
-        if segs.len() > self.queue.free_count() {
+        if req.segment_count() > self.queue.free_count() {
             return Err(req);
         }
         // Preparation can finish in a different order from admission. The renderer
@@ -409,7 +410,7 @@ impl Device {
             req.hdr.put_u64(wire::HDR_FENCE, self.made + 1);
         }
         req.publish();
-        let Some(head) = self.queue.add(&segs) else { return Err(req) };
+        let Some(head) = self.queue.add(req.segments()) else { return Err(req) };
         self.inflight[head as usize] = Some(req);
         self.made += 1;
         self.made_at[head as usize] = self.made;
@@ -549,16 +550,17 @@ pub fn read_isr(isr: u64) -> u8 {
 
 /// CTX_CREATE (section 5.7.6.9): nlen, context_init (0: the device chooses the context
 /// type, here VirGL), debug_name[64].
-pub fn ctx_create(tag: Tag, ctx: u32) -> Request {
+pub(super) fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
     let name = b"breenix";
-    let mut r = Request::new(tag, cmd::CTX_CREATE, ctx, None, wire::HDR + 72, wire::HDR).field(0, name.len() as u32);
+    let mut r = Request::try_new(tag, cmd::CTX_CREATE, ctx, None, wire::HDR + 72, wire::HDR)?
+        .field(0, name.len() as u32);
     r.hdr.as_mut()[wire::HDR + 8..wire::HDR + 8 + name.len()].copy_from_slice(name);
-    r
+    Some(r)
 }
 
-/// CTX_DESTROY (section 5.7.6.9): the header alone, whose ctx_id names the context.
-pub fn ctx_destroy(tag: Tag, ctx: u32) -> Request {
-    Request::new(tag, cmd::CTX_DESTROY, ctx, None, wire::HDR, wire::HDR)
+/// Reserve CTX_DESTROY (section 5.7.6.9) before sending CTX_CREATE.
+pub(super) fn reserve_ctx_destroy(tag: Tag, ctx: u32) -> Option<Request> {
+    Request::try_new(tag, cmd::CTX_DESTROY, ctx, None, wire::HDR, wire::HDR)
 }
 
 /// CTX_ATTACH_RESOURCE: resource_id, padding (the interface header's
@@ -585,12 +587,15 @@ pub fn resource_create(tag: Tag, id: u32, target: u32, format: u32, bind: u32, w
         .field(40, 0)
 }
 
-/// RESOURCE_UNREF (section 5.7.6.8): resource_id, padding. The request keeps `backing`,
-/// which the device may use until it answers.
-pub fn resource_unref(tag: Tag, id: u32, backing: Option<Arc<Pages>>) -> Request {
-    let mut r = Request::new(tag, cmd::RESOURCE_UNREF, 0, None, wire::HDR + 8, wire::HDR).field(0, id);
-    r.keep = backing;
-    r
+/// Reserve RESOURCE_UNREF (section 5.7.6.8) before creating the device resource.
+pub(super) fn reserve_resource_unref() -> Option<Request> {
+    Request::try_new(Tag::Background, cmd::RESOURCE_UNREF, 0, None, wire::HDR + 8, wire::HDR)
+}
+
+pub(super) fn resource_unref(mut req: Request, serial: u64, id: u32, backing: Arc<Pages>) -> Request {
+    req.tag = Tag::Sync(serial);
+    req.keep = Some(backing);
+    req.field(0, id)
 }
 
 /// RESOURCE_ATTACH_BACKING (section 5.7.6.8): resource_id, nr_entries, then one
@@ -710,3 +715,7 @@ pub fn flush_rect(tag: Tag, ctx: u32, fence: u64, resource: u32, x: u32, y: u32,
         .field(0, x).field(4, y).field(8, width).field(12, height)
         .field(16, resource).field(20, 0)
 }
+
+#[cfg(test)]
+#[path = "../../../../tools/gpu-host-tests/tests/resource_unref/check.rs"]
+mod resource_unref_check;

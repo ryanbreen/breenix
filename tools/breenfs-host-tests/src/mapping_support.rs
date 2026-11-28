@@ -1,9 +1,12 @@
 // Pinned host frames for the production file_map writeback entry points.
 use crate::{
     errno::Errno,
-    vfs::{FileSystem, MappingIo, MappingRead, VNode},
+    memory::readahead::{self, Cost, Readahead},
+    vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode},
 };
-use alloc::{boxed::Box, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
+// The kernel's SpinLock raises the preemption depth, which the host does not model.
+use spin::Mutex as SpinLock;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 const PAGE_SIZE: u64 = 4096;
@@ -88,6 +91,39 @@ struct CachePage {
     gen: u64,
     written: Option<WritebackReceipt>,
     icache_clean: bool,
+    readahead: bool,
+}
+// The readahead worker's queue, its free-memory reading and its waits
+// (docs/plans/e3-page-cache.md 8.2). The queue and the budget it charges are
+// production (`ReadaheadQueue`); each test thread has its own, and a test
+// runs the worker's passes itself (`readahead_pass`). A host frame budget
+// stands for free memory. A demand's wait on a window's claim yields until
+// the claim ends, since the worker runs on another thread or later on this
+// one; host claims end without a wake.
+std::thread_local! {
+    static READAHEAD: core::cell::RefCell<ReadaheadQueue> =
+        const { core::cell::RefCell::new(ReadaheadQueue::new()) };
+    static READAHEAD_FREE: core::cell::Cell<(u64, u64)> = const { core::cell::Cell::new((1 << 20, 1 << 30)) };
+}
+fn with_readahead<R>(f: impl FnOnce(&mut ReadaheadQueue) -> R) -> R {
+    READAHEAD.with(|queue| f(&mut queue.borrow_mut()))
+}
+/// Free frames and free heap bytes this thread's worker passes and hints see.
+pub fn set_readahead_free(frames: u64, bytes: u64) {
+    READAHEAD_FREE.with(|free| free.set((frames, bytes)));
+}
+fn readahead_free() -> (u64, u64) {
+    READAHEAD_FREE.with(core::cell::Cell::get)
+}
+fn start_readahead_worker() -> bool { true }
+fn readahead_pressure() -> bool { false }
+fn wake_readahead_worker() {}
+fn wake_window_waiters() {}
+fn wait_for_windows(held: impl Fn() -> bool) -> Result<bool, Errno> {
+    while held() {
+        std::thread::yield_now();
+    }
+    Ok(true)
 }
 std::thread_local! {
     static ALLOCATION_HOOK: core::cell::RefCell<(usize, Option<Box<dyn FnMut(usize)>>)> =
@@ -118,7 +154,7 @@ impl CachePage {
         }
         let storage = Box::new([0; 4096]);
         Ok(Self { frame: PhysFrame(storage.as_ptr() as usize), _storage: storage,
-            dirty: false, gen: 0, written: None, icache_clean: false })
+            dirty: false, gen: 0, written: None, icache_clean: false, readahead: false })
     }
     fn ptr(&self) -> *mut u8 { self.frame.0 as *mut u8 }
     fn zero_from(&self, offset: u64) {
@@ -184,6 +220,7 @@ impl MapState {
                     gen: 1,
                     written: None,
                     icache_clean: false,
+                    readahead: false,
                 },
             ));
         }

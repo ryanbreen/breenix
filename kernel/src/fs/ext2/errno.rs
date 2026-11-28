@@ -149,6 +149,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "Path component not found"
         | "Source not found" => ENOENT,
         "No memory for allocation batch"
+        | "No memory for allocation bitmap"
         | "No memory for allocation plan"
         | "No memory for directory addressing"
         | "No memory for directory data"
@@ -163,6 +164,7 @@ pub(crate) fn classified(error: &str) -> Option<Errno> {
         | "No memory for inode filesystem"
         | "No memory for inode mapping state"
         | "No memory for inode pin"
+        | "No memory for inode read"
         | "No memory for mapped transfer"
         | "No memory for namespace image"
         | "No memory for new block"

@@ -2,8 +2,10 @@
 import json
 import re
 import runpy
+import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from metal_persist import BREENFS_ROLES, check_layout
 
 

@@ -91,13 +91,22 @@ impl TableMemory for KernelTables {
 }
 
 /// Page-table frames for window mappings.
-struct TableFrames;
+#[derive(Default)]
+struct TableFrames {
+    failure: Option<AllocError>,
+}
 
 impl TablePages for TableFrames {
     fn allocate(&mut self) -> Option<u64> {
-        let frame = super::frame_allocator::allocate_frame_for(
+        let frame = match super::frame_allocator::try_allocate_frame_for(
             super::frame_allocator::FrameOwner::PageTables,
-        )?;
+        ) {
+            Ok(frame) => frame,
+            Err(error) => {
+                self.failure = Some(error);
+                return None;
+            }
+        };
         TABLE_PAGES.fetch_add(1, Ordering::Relaxed);
         Some(frame.start_address().as_u64())
     }
@@ -195,10 +204,11 @@ pub fn init() -> Result<[Placement; 3], InitError> {
     #[cfg(target_arch = "aarch64")]
     for placement in placements.iter() {
         for slot in placement.first_slot..placement.first_slot + placement.slots {
-            let page = TableFrames.allocate().ok_or(InitError::NoFrames)?;
+            let mut pages = TableFrames::default();
+            let page = pages.allocate().ok_or(InitError::NoFrames)?;
             let (_, spare) = kva_map::install_table::<Fmt, _>(&KernelTables, root, slot, page);
             if let Some(page) = spare {
-                TableFrames.free(page);
+                pages.free(page);
             }
         }
     }
@@ -222,8 +232,7 @@ fn windows() -> Option<&'static Windows> {
 }
 
 fn add_node_page(window: &mut Window) -> Result<(), AllocError> {
-    let frame = super::frame_allocator::allocate_frame_for(super::frame_allocator::FrameOwner::Other)
-        .ok_or(AllocError::NO_FRAME)?;
+    let frame = super::frame_allocator::try_allocate_frame_for(super::frame_allocator::FrameOwner::Other)?;
     let memory = (super::physical_memory_offset().as_u64() + frame.start_address().as_u64()) as *mut u8;
     // SAFETY: a new frame, reached through the direct map, owned by this
     // window for the rest of the boot.
@@ -317,11 +326,11 @@ pub fn map_at(
         "kernel window mapping past its allocation"
     );
     let windows = windows().ok_or(AllocError::NO_FRAME)?;
-    let mut pages = TableFrames;
+    let mut pages = TableFrames::default();
     let va = allocation.start + offset;
     match kva_map::map_range::<Fmt, _>(&KernelTables, windows.root, va, len, 3, frame_at, &mut pages) {
         Ok(_) => Ok(()),
-        Err(MapError::NoTables { .. }) => Err(AllocError::NO_FRAME),
+        Err(MapError::NoTables { .. }) => Err(pages.failure.unwrap_or(AllocError::NO_FRAME)),
         Err(error) => panic!("kernel window mapping at {:#x}: {:?}", va, error),
     }
 }
@@ -362,10 +371,10 @@ pub fn remap(
         return Err(kmem::STATS.refuse(ctx));
     }
     let windows = windows().ok_or(AllocError::NO_FRAME)?;
-    let mut pages = TableFrames;
+    let mut pages = TableFrames::default();
     match kva_window::remap::<Fmt, _>(&KernelTables, windows.root, from, to, moved, frame_at, &mut pages) {
         Ok(_) => Ok(()),
-        Err(MapError::NoTables { .. }) => Err(AllocError::NO_FRAME),
+        Err(MapError::NoTables { .. }) => Err(pages.failure.unwrap_or(AllocError::NO_FRAME)),
         Err(error) => panic!("kernel window remap to {:#x}: {:?}", to.start, error),
     }
 }

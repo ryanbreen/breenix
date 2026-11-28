@@ -1406,7 +1406,6 @@ pub fn record_pt_frame_returned(pid: u64) {
     let _ = pid;
 }
 
-
 #[inline(always)]
 pub fn record_pt_root_retired(pid: u64) {
     crate::trace_count!(PT_ROOTS_RETIRED);
@@ -6373,7 +6372,8 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
                                 crate::task::thread::ThreadPrivilege::User,
                             );
                             #[cfg(target_arch = "x86_64")]
-                            let mut parent_thread = parent_thread.expect("x86 boot-test fixture thread");
+                            let mut parent_thread =
+                                parent_thread.expect("x86 boot-test fixture thread");
                             #[cfg(target_arch = "aarch64")]
                             let mut parent_thread = parent_thread;
                             parent_thread.owner_pid = Some(parent_pid.as_u64());
