@@ -249,13 +249,18 @@ class RustLinkImageStageTest(unittest.TestCase):
         expected['rustc'].update({f'/lib/{name}': sha for name, sha in shared.items()})
         compiler = fixture('rustc', rustc, 'rustc', f'{PREFIX}/rustc/bin/rustc', b'\x7fELFrustc')
         driver = fixture('rustc', rustc, 'driver.so', f'{PREFIX}/rustc/lib/driver.so', b'\x7fELFdriver')
-        archives = {}
+        tool_archives, targets = {}, {}
         for target in ('x86_64-breenix', 'x86_64-breenix-hosted'):
             rel = f'lib/rustlib/{target}/lib/libstd-probe.rlib'
-            archives[rel] = write(sysroot, rel, target.encode())
+            sha = write(sysroot, rel, target.encode())
             if target == 'x86_64-breenix':
-                expected['rustc'][f'{PREFIX}/rustc/sysroot/{rel}'] = archives[rel]
-            fixture('rustc', root, f'{target}.json', f'{PREFIX}/rustc/targets/{target}.json', b'{}')
+                tool_archives[f'sysroot/{rel}'] = sha
+                expected['rustc'][f'{PREFIX}/rustc/sysroot/{rel}'] = sha
+            name = f'targets/{target}.json'
+            targets[name] = fixture('rustc', root, f'{target}.json', f'{PREFIX}/rustc/{name}', b'{}')
+        write(root / 'toolchain/rust-host', 'e6/x86_64.json', json.dumps({
+            'files_sha256': tool_archives, 'targets': targets,
+        }).encode())
         for file, contents in (
             ('expect.json', b'{}'), ('hello.rs', b'fn main() {}'),
             ('type-error.rs', b'fn main() { let _: u32 = "wrong"; }'),
@@ -265,7 +270,6 @@ class RustLinkImageStageTest(unittest.TestCase):
         write(k5, 'x86_64.json', json.dumps({
             'hosted_rustc_sha256': compiler, 'hosted_driver_sha256': driver,
             'hosted_link': {'driver': 'driver.so', 'libc_sha256': shared['libc.so']},
-            'sysroot': {'files_sha256': archives},
         }).encode())
         for name in ('startup-probe', 'process-probe', 'unwind-probe'):
             fixture('rust-host', release, f'rust-host-{name}', f'{PREFIX}/rust-host/{name}', b'\x7fELF' + name.encode())
@@ -279,7 +283,7 @@ class RustLinkImageStageTest(unittest.TestCase):
                 # The staging fixture uses sentinel ELF bytes. Check which inputs
                 # reach the separate ELF validator as well as the installed digests.
                 with patch.object(STAGE, "verify_hosted_elf") as validate:
-                    staged = self.stage(root, image, selection)
+                    staged = self.stage(root, image, selection, BREENIX_K5_SYSROOT=str(sysroot))
                 if selection == "rustc":
                     validate.assert_called_once_with(kd / "libc.so", rustc / "rustc", rustc / "driver.so",
                                                      None, arch="x86_64", interpreter=None)

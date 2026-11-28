@@ -2218,6 +2218,7 @@ class DriverTest(StateTest):
         runner = (root / 'libs/libbreenix/src/suite.rs').read_text()
         shared = runner.split('pub const NAMED_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
         shared_cases = re.findall(r'\("toolchain", "busybox/([^"]+)", ([\d_]+)\)', shared)
+        self.assertEqual(len(shared_cases), 15)
         self.assertEqual(len({case for case, _ in shared_cases}), len(shared_cases))
         for _, limit in shared_cases:
             self.assertLessEqual(int(limit.replace('_', '')), 60_000)
@@ -3001,8 +3002,13 @@ class BuildSlotTest(unittest.TestCase):
 class PublicRepositoryTest(unittest.TestCase):
     def test_tools_carry_no_site_values(self):
         """Detect numeric IPv4, colon-form MAC and common home-path literals; names require human review."""
-        paths = [p for p in TOOLS.rglob('*') if p.is_file() and 'fixtures' not in p.parts and '__pycache__' not in p.parts]
-        paths.append(TOOLS.parents[1] / 'docs' / 'metal' / 'README.md')
+        root = TOOLS.parents[1]
+        tracked = subprocess.check_output(
+            ['git', 'ls-files', '-z', 'scripts/metal'], cwd=root, text=True,
+        )
+        paths = [root / name for name in tracked.split('\0')
+                 if name and 'fixtures' not in Path(name).parts]
+        paths.append(root / 'docs/metal/README.md')
         for path in paths:
             text = path.read_text(errors='replace')
             if path == TOOLS / 'transfer-hostssh':

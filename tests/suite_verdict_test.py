@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,13 +44,26 @@ EXPECTATIONS = {
 
 class ToolchainTargetVerdictTests(unittest.TestCase):
     def test_single_and_sequence_scorers_require_the_target_registry(self):
-        path = ROOT / "docs/suites/toolchain.json"
-        manifest = json.loads(path.read_text())
+        manifest = json.loads((ROOT / "docs/suites/toolchain.json").read_text())
         template = (FIXTURES / "all-pass.txt").read_text().replace("SUITE fixture", "SUITE toolchain")
         before = next(line for line in template.splitlines() if " MEMORY before " in line)
         after = [line for line in template.splitlines() if " MEMORY after " in line or " MEMORY reclaimed=" in line]
         with tempfile.TemporaryDirectory() as directory:
-            serial = Path(directory) / "serial.txt"
+            root = Path(directory)
+            # The live manifest registers the kernel assembler cases on both
+            # architectures. Keep an asymmetric case in this fixture so the
+            # two scorers must actually use the selected target's registry.
+            kernel_asm = next(category for category in manifest["categories"] if category["id"] == "kernel-asm")
+            kernel_asm["cases"][0]["targets"] = ["x86_64"]
+            path = root / "docs/suites/toolchain.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(manifest))
+            (root / "docs/efforts").symlink_to(ROOT / "docs/efforts", target_is_directory=True)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            (scripts / "suite-verdict.py").symlink_to(ROOT / "scripts/suite-verdict.py")
+            shutil.copyfile(ROOT / "scripts/suite-sequence.py", scripts / "suite-sequence.py")
+            serial = root / "serial.txt"
             for recorded_arch in ("aarch64", "x86_64"):
                 cases = [f'{category["id"]}/{case["id"]}' for category in manifest["categories"]
                          for case in category["cases"]
@@ -67,17 +81,14 @@ class ToolchainTargetVerdictTests(unittest.TestCase):
                     ("suite-verdict.py", [str(path)], "toolchain/busybox-on-box"),
                     ("suite-sequence.py", ["score", "toolchain"], "toolchain=toolchain/busybox-on-box"),
                 ):
-                    with self.subTest(arch=recorded_arch, scorer=scorer):
-                        command = [sys.executable, str(ROOT / "scripts" / scorer),
-                                   *args, str(serial), "--arch", recorded_arch, "--milestone", milestone]
-                        complete = serial.read_text()
-                        result = subprocess.run(command, capture_output=True, text=True)
-                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                        serial.write_text(complete.replace(f"START cases={count}", f"START cases={count - 1}"))
-                        result = subprocess.run(command, capture_output=True, text=True)
-                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                        self.assertIn("but the manifest lists", result.stdout)
-                        serial.write_text(complete)
+                    for arch in ("aarch64", "x86_64"):
+                        with self.subTest(recorded_arch=recorded_arch, scorer=scorer, arch=arch):
+                            result = subprocess.run([sys.executable, str(scripts / scorer),
+                                                     *args, str(serial), "--arch", arch, "--milestone", milestone],
+                                                    capture_output=True, text=True)
+                            self.assertEqual(result.returncode, int(arch != recorded_arch), result.stdout + result.stderr)
+                            if arch != recorded_arch:
+                                self.assertIn("but the manifest lists", result.stdout)
 
 
 class FilesystemRootVerdictTests(unittest.TestCase):
