@@ -187,13 +187,24 @@ class SeedPublication(unittest.TestCase):
         layout = source.index('check-layout.py" "$OUTPUT_FILE"')
         publish = source.index('mv -f "$OUTPUT_FILE" "$SEED_FILE"')
         self.assertLess(layout, publish)
-        self.assertLess(publish, source.index('cp "$SEED_FILE" "$TESTDATA_FILE"'))
+        # The metal builder packs from testdata/ext2.img: its copy goes through a partial
+        # file beside it and a rename, so an interrupted copy leaves the previous seed.
+        self.assertIn('TESTDATA_PARTIAL="$(dirname "$TESTDATA_FILE")/.$(basename "$TESTDATA_FILE").partial"',
+                      source)
+        copy = source.index('cp "$SEED_FILE" "$TESTDATA_PARTIAL"')
+        self.assertLess(publish, copy)
+        self.assertLess(copy, source.index('mv -f "$TESTDATA_PARTIAL" "$TESTDATA_FILE"'))
+        self.assertIn('/testdata/.*.partial', (ROOT / '.gitignore').read_text().splitlines())
         # SEED_FILE appears only in its assignment, the mv, the testdata copy and the size line.
         destinations = [line for line in lines if 'SEED_FILE' in line
                         and not line.lstrip().startswith(('#', 'echo', 'SEED_FILE=', 'OUTPUT_FILE='))]
         self.assertEqual(sorted(line.strip() for line in destinations),
-                         sorted(['mv -f "$OUTPUT_FILE" "$SEED_FILE"', 'cp "$SEED_FILE" "$TESTDATA_FILE"',
+                         sorted(['mv -f "$OUTPUT_FILE" "$SEED_FILE"', 'cp "$SEED_FILE" "$TESTDATA_PARTIAL"',
                                  'SIZE=$(ls -lh "$SEED_FILE" | awk \'{print $5}\')']))
+        # TESTDATA_FILE is written only by that rename.
+        writes = [line.strip() for line in lines if 'TESTDATA_FILE' in line
+                  and not line.lstrip().startswith(('#', 'echo', 'TESTDATA_FILE=', 'TESTDATA_PARTIAL='))]
+        self.assertEqual(writes, ['mv -f "$TESTDATA_PARTIAL" "$TESTDATA_FILE"'])
 
 
 class SeedGeneration(unittest.TestCase):
