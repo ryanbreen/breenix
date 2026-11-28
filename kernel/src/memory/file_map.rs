@@ -3036,10 +3036,13 @@ fn wake_window_waiters() {
 }
 
 /// Free frames and free kernel-heap bytes now, as `/proc/meminfo` counts
-/// free memory.
+/// free memory. The heap has no fixed size (E1-9), so its free bytes are
+/// `KernelHeapFree`'s: the managed frames' bytes less the heap's live bytes.
 fn readahead_free() -> (u64, u64) {
     let stats = super::frame_allocator::memory_stats();
-    (stats.free_frames as u64, super::heap::free_bytes() as u64)
+    let live = super::kmem::heap_stats().live_bytes;
+    let heap = (stats.managed_frames * PAGE_SIZE as usize).saturating_sub(live);
+    (stats.free_frames as u64, heap as u64)
 }
 
 /// A zone's pressure flag is set (E1 5.3): readahead windows halve.
