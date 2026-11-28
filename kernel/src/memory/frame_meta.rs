@@ -503,56 +503,82 @@ impl FrameMetaMap {
         if meta.state() == ST_ALLOCATED && (meta.flags() & TAIL != 0 || meta.order() != 0) {
             return ReturnOutcome::RefusedStale;
         }
-        loop {
-            let step = match self.free_begin(pfn, Some(generation)) {
-                Ok(step) => step,
-                Err(refused) => return refused,
-            };
-            if let Some(outcome) = self.free_finish(step) {
-                return outcome;
-            }
+        match self.free_begin(pfn, Some(generation)) {
+            Ok(step) => self.free_finish(step),
+            Err(refused) => refused,
         }
     }
 
-    /// A frame return's first step. With `generation`, `retire`'s checks:
-    /// the frame was allocated, at that generation, and is not free already.
+    /// A frame return's first step: the checks, then the state word moves
+    /// from allocated to free. With `generation`, `retire`'s checks: the
+    /// frame was allocated, at that generation, and is not free already.
     /// Without, `transition_block`'s: the frame is allocated. Either way a
     /// frame with mapping references is refused.
+    ///
+    /// The return and a mapping acquire each write their own word and then
+    /// read the other's, the four operations `SeqCst`: this step writes the state word
+    /// and `free_finish` reads `leaf_refs`; `leaf_count` writes `leaf_refs`
+    /// and `leaf_confirm` reads the state word. So at least one side sees the
+    /// other: the acquire backs out of a free frame, or the return finds the
+    /// reference and moves the frame back (the store-then-load pattern of Dekker's
+    /// mutual exclusion, Dijkstra EWD123, 1965; Lamport 1979 defines the
+    /// sequential-consistency order it needs).
     pub fn free_begin(&self, pfn: u64, generation: Option<u32>) -> Result<FreeStep, ReturnOutcome> {
         let meta = self.entry(pfn).ok_or(ReturnOutcome::RefusedUntracked)?;
-        let observed = meta.state_gen.load(Ordering::Acquire);
-        if let Some(generation) = generation {
-            if observed & STATE_MASK == ST_NEVER {
-                return Err(ReturnOutcome::RefusedNeverAllocated);
-            }
-            if observed >> 2 != generation {
+        loop {
+            let observed = meta.state_gen.load(Ordering::Acquire);
+            if let Some(generation) = generation {
+                if observed & STATE_MASK == ST_NEVER {
+                    return Err(ReturnOutcome::RefusedNeverAllocated);
+                }
+                if observed >> 2 != generation {
+                    return Err(ReturnOutcome::RefusedStale);
+                }
+                match observed & STATE_MASK {
+                    ST_ALLOCATED => {}
+                    ST_FREE => return Err(ReturnOutcome::RefusedDoubleRelease),
+                    _ => return Err(ReturnOutcome::RefusedUntracked),
+                }
+            } else if observed & STATE_MASK != ST_ALLOCATED {
                 return Err(ReturnOutcome::RefusedStale);
             }
-            match observed & STATE_MASK {
-                ST_ALLOCATED => {}
-                ST_FREE => return Err(ReturnOutcome::RefusedDoubleRelease),
-                _ => return Err(ReturnOutcome::RefusedUntracked),
+            if meta.leaf_refs.load(Ordering::Acquire) != 0 {
+                return Err(ReturnOutcome::RefusedLiveLeaf);
             }
-        } else if observed & STATE_MASK != ST_ALLOCATED {
-            return Err(ReturnOutcome::RefusedStale);
+            let free = (observed & !STATE_MASK) | ST_FREE;
+            if meta.state_gen.compare_exchange(observed, free, Ordering::SeqCst, Ordering::Acquire).is_ok() {
+                return Ok(FreeStep { pfn, observed });
+            }
         }
-        if meta.leaf_refs.load(Ordering::Acquire) != 0 {
-            return Err(ReturnOutcome::RefusedLiveLeaf);
-        }
-        Ok(FreeStep { pfn, observed })
     }
 
-    /// A frame return's second step: the frame moves to free. An empty result means
-    /// its state word changed after `free_begin`, which starts again.
-    pub fn free_finish(&self, step: FreeStep) -> Option<ReturnOutcome> {
+    /// A frame return's second step: re-read `leaf_refs` after the state
+    /// word moved. 0 references returns the frame. A reference an acquire
+    /// counted in between moves the frame back to its allocated word, with
+    /// its generation, and is read again: still counted, the return is
+    /// refused and the frame stays with its owner; backed out, the frame
+    /// moves to free again. A frame whose free word changed under it, which
+    /// only a claim of a frame on no list could do, is refused as stale and
+    /// leaks.
+    pub fn free_finish(&self, step: FreeStep) -> ReturnOutcome {
         let Some(meta) = self.entry(step.pfn) else {
-            return Some(ReturnOutcome::RefusedUntracked);
+            return ReturnOutcome::RefusedUntracked;
         };
         let free = (step.observed & !STATE_MASK) | ST_FREE;
-        meta.state_gen
-            .compare_exchange(step.observed, free, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
-            .map(|_| ReturnOutcome::Returned)
+        loop {
+            if meta.leaf_refs.load(Ordering::SeqCst) == 0 {
+                return ReturnOutcome::Returned;
+            }
+            if meta.state_gen.compare_exchange(free, step.observed, Ordering::SeqCst, Ordering::Acquire).is_err() {
+                return ReturnOutcome::RefusedStale;
+            }
+            if meta.leaf_refs.load(Ordering::SeqCst) != 0 {
+                return ReturnOutcome::RefusedLiveLeaf;
+            }
+            if meta.state_gen.compare_exchange(step.observed, free, Ordering::SeqCst, Ordering::Acquire).is_err() {
+                return ReturnOutcome::RefusedStale;
+            }
+        }
     }
 
     /// Derive one mapping reference from allocator state before its
@@ -588,28 +614,29 @@ impl FrameMetaMap {
             if refs == LEAF_EXTERNAL - 1 {
                 return Err("leaf mapping reference count exhausted");
             }
-            if meta
-                .leaf_refs
-                .compare_exchange(refs, refs + 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
+            if meta.leaf_refs.compare_exchange(refs, refs + 1, Ordering::SeqCst, Ordering::Acquire).is_ok() {
                 return Ok(LeafStep::Counted);
             }
         }
     }
 
-    /// `acquire_leaf`'s last step: re-check the state, and back a counted
-    /// reference out if a return moved the frame to free in between.
+    /// `acquire_leaf`'s last step: the state word must still be the exact
+    /// allocated word `leaf_observe` read, generation included. A return
+    /// that moved the frame to free, or a return and a new claim that gave
+    /// it to another owner, fails the acquire, and a counted reference is
+    /// backed out. An external mark is trusted only at the same generation.
     pub fn leaf_confirm(&self, ticket: LeafTicket, step: LeafStep) -> Result<LeafMappingClass, &'static str> {
         let meta = self.entry(ticket.pfn).ok_or("leaf frame lost its metadata")?;
-        if step == LeafStep::External {
-            return Ok(LeafMappingClass::External);
+        let same = meta.state_gen.load(Ordering::SeqCst) == ticket.observed;
+        match (step, same) {
+            (LeafStep::External, true) => Ok(LeafMappingClass::External),
+            (LeafStep::Counted, true) => Ok(LeafMappingClass::Owned),
+            (LeafStep::External, false) => Err("leaf frame changed allocator state during classification"),
+            (LeafStep::Counted, false) => {
+                meta.leaf_refs.fetch_sub(1, Ordering::AcqRel);
+                Err("leaf frame changed allocator state during classification")
+            }
         }
-        if meta.state() == ST_ALLOCATED {
-            return Ok(LeafMappingClass::Owned);
-        }
-        meta.leaf_refs.fetch_sub(1, Ordering::AcqRel);
-        Err("leaf frame changed allocator state during classification")
     }
 
     /// Release one mapping reference. Untracked, external and non-live
@@ -761,12 +788,9 @@ impl FrameMetaMap {
         let BlockLease { pfn, order, .. } = checked.lease;
         for index in 0..1u64 << order {
             let meta = self.entry(pfn + index).ok_or(ReturnOutcome::RefusedUntracked)?;
-            loop {
-                match self.free_finish(self.free_begin(pfn + index, None)?) {
-                    Some(ReturnOutcome::Returned) => break,
-                    Some(refused) => return Err(refused),
-                    None => {}
-                }
+            match self.free_finish(self.free_begin(pfn + index, None)?) {
+                ReturnOutcome::Returned => {}
+                refused => return Err(refused),
             }
             meta.set_flags(0, meta.class());
             meta.set_order(0);

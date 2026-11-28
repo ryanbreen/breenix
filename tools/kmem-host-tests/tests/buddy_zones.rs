@@ -522,7 +522,7 @@ fn a_mapping_racing_a_frame_return_has_one_winner_in_10_orders() {
                     }
                 } else if slot == second {
                     if let Some(step) = begun.take() {
-                        returned = Some(world.map.free_finish(step).expect("nothing else writes the state word"));
+                        returned = Some(world.map.free_finish(step));
                     }
                 } else {
                     mapper_steps += 1;
