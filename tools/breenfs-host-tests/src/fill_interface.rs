@@ -176,6 +176,68 @@ fn population_reads_each_run_once_and_leaves_no_data_in_the_block_cache() {
     assert_eq!(cached, 0, "population left {cached} file blocks in the block cache");
 }
 
+/// A cold first run evicts the resident last run while the mount lock is
+/// released. The retry must keep the verified bytes it already copied.
+#[test]
+fn a_cold_read_keeps_a_resident_run_evicted_during_retry() {
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, expected) = layout(&disk, 0x3a, &[(0, 1), (2, 1)]);
+    let cache = Arc::new(BufferCache::with_capacity(
+        YieldWait, BLOCK_SIZE + crate::block::cache::BUFFER_OVERHEAD,
+    ));
+    let fs = BreenFs::mount(disk.clone(), cache.clone(), 3_405_001, 1).unwrap();
+    let node = fs.open(ino).unwrap();
+    let phys = |n: usize| extents[n].1.phys_start + u64::from(extents[n].1.extent_offset);
+    let (cold, resident) = (phys(0), phys(1));
+    let mut bytes = vec![0; expected.len()];
+    assert_eq!(fs.read(&node, (2 * BLOCK_SIZE) as u64, &mut bytes[..BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    assert!(cache.pin(&*fs.inner.data, resident).is_some());
+    assert!(cache.pin(&*fs.inner.data, cold).is_none());
+    disk.take_reads();
+
+    assert_eq!(fs.read(&node, 0, &mut bytes), Ok(expected.len()));
+    assert!(bytes == expected, "the retry changed the file bytes");
+    let requests: Vec<_> = disk.take_reads().into_iter()
+        .filter(|&(block, _)| block == cold || block == resident).collect();
+    assert_eq!(requests, [(cold, 1)], "the retry fetched a run already copied");
+}
+
+/// Evict a fill's cached tail as the verified bytes go into its frames.
+/// The retry must report those pages without reading the tail again.
+#[test]
+fn a_cold_fill_keeps_a_resident_run_evicted_during_retry() {
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, expected) = layout(&disk, 0x3b, &[(0, 1), (2, 2)]);
+    let fs = observer(&disk, 3_405_002);
+    let node = fs.open(ino).unwrap();
+    let io = fs.mapping_io(&node).unwrap();
+    let cold = extents[0].1.phys_start + u64::from(extents[0].1.extent_offset);
+    let resident = extents[1].1.phys_start + u64::from(extents[1].1.extent_offset);
+    let mut tail = vec![0; 2 * BLOCK_SIZE];
+    assert_eq!(fs.read(&node, (2 * BLOCK_SIZE) as u64, &mut tail), Ok(tail.len()));
+    disk.take_reads();
+
+    let mount = fs.clone();
+    fill_window::on_copy(Some(Box::new(move |page| {
+        if page == 2 {
+            mount.inner.cache.buffers().discard_clean_range(&*mount.inner.data, resident, 2);
+        }
+    })));
+    let mut batch = FillBatch::new(0, expected.len() as u64, 4).unwrap();
+    let result = fs.fill(&node, &*io, &mut batch);
+    fill_window::on_copy(None);
+    result.unwrap();
+
+    use FillPage::{Data, Hole};
+    assert_eq!((0..4).map(|n| batch.outcome(n)).collect::<Vec<_>>(), [Data, Hole, Data, Data]);
+    for n in 0..4 {
+        assert!(batch.page_mut(n)[..] == expected[n * BLOCK_SIZE..(n + 1) * BLOCK_SIZE], "page {n}");
+    }
+    let blocks = data_blocks(&extents);
+    let requests: Vec<_> = disk.take_reads().into_iter().filter(|(block, _)| blocks.contains(block)).collect();
+    assert_eq!(requests, [(cold, 1)], "the retry fetched a run already copied into frames");
+}
+
 /// A sparse file's fill reports its hole pages as Hole and reads no device
 /// block for them: pages 0-1 and 6 are data and 2-5 are a hole. Red on the
 /// old tree, whose fill reported the hole pages as Data.
