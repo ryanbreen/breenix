@@ -14,8 +14,10 @@
 //! The lease rules are the generation ledger's, unchanged: a claim advances a
 //! 30-bit generation, a return must present it, and a refused return leaks the
 //! frame rather than risking two owners.
-//! claim-lint:ok: tools/kmem-host-tests/tests/frame_meta.rs lease_refusals_match_the_old_ledger_seed_5eede103. The free list is threaded through the
-//! entries, so a return needs no capacity and is always recorded.
+//! claim-lint:ok: tools/kmem-host-tests/tests/frame_meta.rs lease_refusals_match_the_old_ledger_seed_5eede103. The buddy's free lists are threaded through the
+//! entries (`buddy.rs`), so a return needs no capacity and is always recorded.
+//! Blocks of 2^n frames have their own lease, `BlockLease`, with a two-pass
+//! return and a split into per-frame leases (4.3).
 //!
 //! The module has no kernel dependency; the kernel side supplies the locks,
 //! the counters and the direct map (`frame_allocator.rs`).
@@ -635,15 +637,15 @@ impl FrameMetaMap {
     ///
     /// When frame `index` refuses its claim (it is live, mapped or
     /// untracked), the frames claimed before it are moved back to free with
-    /// their order cleared, and `Err(index)` is returned: the caller gives
+    /// their order cleared, and `Err((index, why))` is returned: the caller gives
     /// each frame but that one back to the buddy, and the refused one leaks.
-    pub fn claim_block(&self, pfn: u64, order: u8, site: u16, owner: u8, class: u8) -> Result<BlockLease, u64> {
+    pub fn claim_block(&self, pfn: u64, order: u8, site: u16, owner: u8, class: u8) -> Result<BlockLease, (u64, ClaimError)> {
         let frames = 1u64 << order;
         let mut generation = 0;
         for index in 0..frames {
             match self.claim(pfn + index, site, owner) {
                 Ok(claimed) => {
-                    let meta = self.entry(pfn + index).ok_or(index)?;
+                    let meta = self.entry(pfn + index).ok_or((index, ClaimError::Untracked))?;
                     if index == 0 {
                         generation = claimed;
                         meta.set_flags(0, class);
@@ -652,7 +654,7 @@ impl FrameMetaMap {
                     }
                     meta.set_order(order);
                 }
-                Err(_) => {
+                Err(error) => {
                     for back in 0..index {
                         if let Some(meta) = self.entry(pfn + back) {
                             meta.set_flags(0, class);
@@ -660,7 +662,7 @@ impl FrameMetaMap {
                             let _ = self.retire(pfn + back, meta.generation());
                         }
                     }
-                    return Err(index);
+                    return Err((index, error));
                 }
             }
         }
@@ -759,45 +761,6 @@ impl FrameMetaMap {
             each(lease.pfn + index, meta.generation());
         }
         Ok(())
-    }
-}
-
-/// The free frames, as a LIFO list threaded through their entries. The
-/// caller serializes access.
-pub struct FreeList {
-    head: u64,
-    len: usize,
-}
-
-impl FreeList {
-    pub const fn new() -> Self {
-        Self { head: NO_FRAME, len: 0 }
-    }
-
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Put a frame on the list. Fails only for a frame with no entry.
-    pub fn push(&mut self, map: &FrameMetaMap, pfn: u64) -> bool {
-        let Some(meta) = map.entry(pfn) else {
-            return false;
-        };
-        meta.next.store(self.head, Ordering::Relaxed);
-        self.head = pfn;
-        self.len += 1;
-        true
-    }
-
-    pub fn pop(&mut self, map: &FrameMetaMap) -> Option<u64> {
-        if self.head == NO_FRAME {
-            return None;
-        }
-        let pfn = self.head;
-        let meta = map.entry(pfn)?;
-        self.head = meta.next.swap(NO_FRAME, Ordering::Relaxed);
-        self.len -= 1;
-        Some(pfn)
     }
 }
 

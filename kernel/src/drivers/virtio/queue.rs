@@ -136,7 +136,7 @@ impl Virtqueue {
         // Allocate contiguous physical frames
         // IMPORTANT: VirtIO legacy requires physically contiguous memory for the queue
         let mut frames: [Option<PhysFrame>; 4] = [None; 4];
-        let base_frame = frame_allocator::allocate_contiguous_frames(num_pages, &mut frames)
+        let base_frame = frame_allocator::allocate_contiguous_frames(num_pages, crate::memory::zone::Want::Any, &mut frames)
             .ok_or("Failed to allocate contiguous frames for virtqueue")?;
 
         let base_address = base_frame.start_address().as_u64();

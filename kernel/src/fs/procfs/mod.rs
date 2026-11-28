@@ -1332,8 +1332,8 @@ fn generate_meminfo() -> String {
 
     let total_kb = stats.total_bytes / 1024;
     // Used frames = allocated minus those returned to the free list
-    let used_frames = if stats.allocated_frames > stats.free_list_frames {
-        stats.allocated_frames - stats.free_list_frames
+    let used_frames = if stats.managed_frames > stats.free_frames {
+        stats.managed_frames - stats.free_frames
     } else {
         0
     };
@@ -1390,7 +1390,28 @@ fn generate_meminfo() -> String {
         0u64,     // No vmalloc tracking
         crate::memory::heap::free_bytes() / 1024,
         crate::memory::heap::high_water_bytes() / 1024,
-    )
+    ) + &zone_meminfo()
+}
+
+/// `/proc/meminfo`'s per-zone lines (E1 plan 5.2): each zone's managed and
+/// free memory, the free counting frames on the buddy's lists and in the
+/// per-CPU page caches. A zone with no frames has no lines.
+fn zone_meminfo() -> String {
+    use core::fmt::Write;
+    let mut text = String::new();
+    for (zone, stats) in crate::memory::frame_allocator::zone_stats().iter().enumerate() {
+        if stats.present == 0 {
+            continue;
+        }
+        let name = if zone == crate::memory::zone::DMA32 { "DMA32" } else { "Normal" };
+        let _ = write!(
+            text,
+            "Zone{name}Total: {:>8} kB\nZone{name}Free:  {:>8} kB\n",
+            stats.present * 4,
+            (stats.free + stats.cached) * 4
+        );
+    }
+    text
 }
 
 /// Generate /proc/cpuinfo content

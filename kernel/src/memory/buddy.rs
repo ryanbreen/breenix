@@ -390,6 +390,34 @@ impl Buddy {
         None
     }
 
+    /// Take the free frame `pfn` out of the free block that holds it, freeing
+    /// the rest of the block again; false when no free block of this zone
+    /// holds it. The frame is left with no list flag and its state word
+    /// unchanged. The kernel's boot tests take a known frame with it.
+    pub fn take_frame(&mut self, map: &FrameMetaMap, pfn: u64) -> bool {
+        for order in 0..=MAX_ORDER {
+            let head = pfn & !((1u64 << order) - 1);
+            let Some(meta) = map.entry(head) else { continue };
+            if self.is_free_head(meta) && meta.order() == order {
+                let class = Mobility::from_u8(meta.class());
+                self.unlink(map, head);
+                self.free_range(map, head, pfn);
+                self.free_range(map, pfn + 1, head + (1 << order));
+                mark_run(map, pfn, 1, class);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether a free block of this zone holds `pfn`.
+    pub fn holds(&self, map: &FrameMetaMap, pfn: u64) -> bool {
+        (0..=MAX_ORDER).any(|order| {
+            let head = pfn & !((1u64 << order) - 1);
+            map.entry(head).is_some_and(|meta| self.is_free_head(meta) && meta.order() == order)
+        })
+    }
+
     /// Visit each free head: its pfn, order and class.
     pub fn for_each_free(&self, map: &FrameMetaMap, mut visit: impl FnMut(u64, u8, Mobility)) {
         for class in Mobility::ALL {

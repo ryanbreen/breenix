@@ -1,89 +1,46 @@
+//! The frame-custody gate over the buddy allocator, its zones and per-CPU
+//! page caches (E1-8). Each case tests the property the gate tested over
+//! the frontier and its LIFO list, in the new structure: a return is
+//! recorded on exactly one free list, a copied lease is stale once its frame
+//! is reused, untracked and never-allocated returns are told apart, a live
+//! frame put on a free list is refused rather than handed out, and a block
+//! lease returns whole or splits into frames.
 use super::*;
 use crate::test_framework::registry::TestResult;
+use crate::memory::frame_meta::{BUDDY_HEAD, PCP_CACHED, ST_NEVER};
 
-/// Take the free list's frames off it, in list order. The buffer is reserved
-/// before the list is held, so the hold makes no allocation.
-fn drain_free_list() -> Option<Vec<u64>> {
-    let meta = frame_meta()?;
-    loop {
-        let wanted = with_free_frames(|list| list.len()) + 64;
-        let mut frames = Vec::new();
-        frames.try_reserve_exact(wanted).ok()?;
-        let drained = with_free_frames(|list| {
-            if list.len() > frames.capacity() {
-                return false;
-            }
-            while let Some(frame) = list.pop(meta) {
-                frames.push(frame);
-            }
-            true
-        });
-        if drained {
-            return Some(frames);
-        }
-    }
-}
-
-/// Put drained frames back in their original order, less `except`.
-fn refill_free_list(frames: &[u64], except: Option<u64>) {
-    let Some(meta) = frame_meta() else {
-        return;
-    };
-    with_free_frames(|list| {
-        for &frame in frames.iter().rev() {
-            if Some(frame) != except {
-                list.push(meta, frame);
-            }
-        }
-    });
-}
-
+/// The frames free now: on the zones' lists and in the page caches.
 pub fn free_list_len_for_gate() -> usize {
-    with_free_frames(|list| list.len())
+    memory_stats().free_frames
 }
 
-fn free_frame_count(frame: PhysFrame) -> usize {
-    let Some(frames) = drain_free_list() else {
-        return usize::MAX;
+/// Whether `frame` is free on a list: in a page cache, or in a free block of
+/// its zone.
+fn listed_free(frame: PhysFrame) -> bool {
+    let (Some(meta), pfn) = (frame_meta(), pfn(frame)) else {
+        return false;
     };
-    let count = frames.iter().filter(|&&candidate| candidate == pfn(frame)).count();
-    refill_free_list(&frames, None);
-    count
+    let Some(entry) = meta.entry(pfn) else {
+        return false;
+    };
+    if entry.flags() & PCP_CACHED != 0 {
+        return true;
+    }
+    KernelZones.with(entry.zone() as usize, true, |z| z.buddy.holds(meta, pfn)).unwrap_or(false)
 }
 
-/// Put live frames at the head of the free list, as a corrupt return would.
-fn inject_live_candidates(frames: &[PhysFrame]) -> bool {
+/// Move every page cache's frames to the buddy, then take `frame` out of
+/// the free block that holds it, still free in its state word.
+fn take_free_frame(frame: PhysFrame) -> bool {
     let Some(meta) = frame_meta() else {
         return false;
     };
-    with_free_frames(|list| frames.iter().all(|&frame| list.push(meta, pfn(frame))))
-}
-
-/// Remove any injected candidate the allocator has not consumed.
-fn remove_candidates(frames: &[PhysFrame]) {
-    let Some(drained) = drain_free_list() else {
-        return;
-    };
-    let Some(meta) = frame_meta() else {
-        return;
-    };
-    with_free_frames(|list| {
-        for &frame in drained.iter().rev() {
-            if !frames.iter().any(|&injected| pfn(injected) == frame) {
-                list.push(meta, frame);
-            }
-        }
+    crate::arch_without_interrupts(|| {
+        page_cache_cpu::drain_cpus(meta, &KernelZones, &KernelCaches, crate::memory::kmem::named_cpu(), Ctx::Normal)
     });
-}
-
-fn take_free_frame(frame: PhysFrame) -> Option<FrameLease> {
-    let frames = drain_free_list()?;
-    let found = frames.contains(&pfn(frame));
-    refill_free_list(&frames, Some(pfn(frame)));
-    if !found {
-        return None;
-    }
-    claim_frame(frame, 0, 0)
+    let pfn = pfn(frame);
+    let zone = meta.entry(pfn).map_or(DMA32, |entry| entry.zone() as usize);
+    KernelZones.with(zone, true, |z| z.buddy.take_frame(meta, pfn)).unwrap_or(false)
 }
 
 /// The first frame above the highest usable range. This forces the
@@ -98,20 +55,20 @@ fn above_top_of_ram_frame() -> Option<PhysFrame> {
     Some(PhysFrame::containing_address(PhysAddr::new(aligned)))
 }
 
-/// Atomically consume one sequential ordinal without claiming its metadata.
-/// The successful frontier CAS makes the returned frame permanently never-issued,
-/// so exercising the production deallocation wrapper cannot race a live owner.
+/// Take a seeded frame that no allocation has handed out out of the buddy
+/// without claiming it. It stays never-issued and on no list for the rest of
+/// the boot, so exercising the production deallocation wrapper cannot race
+/// a live owner.
 fn reserve_never_allocated_frame() -> Option<PhysFrame> {
-    loop {
-        let index = NEXT_FREE_FRAME.load(Ordering::Acquire);
-        let frame = BootInfoFrameAllocator::get_usable_frame(index)?;
-        if NEXT_FREE_FRAME
-            .compare_exchange(index, index + 1, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
-        {
-            return Some(frame);
+    let meta = frame_meta()?;
+    let mut found = None;
+    meta.for_each(|pfn, entry| {
+        if found.is_none() && pfn * 4096 >= LOW_MEMORY_FLOOR && entry.state() == ST_NEVER && entry.flags() & (BUDDY_HEAD | PCP_CACHED) == BUDDY_HEAD {
+            found = Some(pfn);
         }
-    }
+    });
+    let frame = frame_at(found?);
+    take_free_frame(frame).then_some(frame)
 }
 
 fn stale_lease_fixture() -> Option<(FrameLease, FrameLease)> {
@@ -119,8 +76,12 @@ fn stale_lease_fixture() -> Option<(FrameLease, FrameLease)> {
     if return_lease(stale) != ReturnOutcome::Returned {
         return None;
     }
-    let current = take_free_frame(stale.frame)?;
-    if current.frame != stale.frame || current.generation == stale.generation {
+    if !take_free_frame(stale.frame) {
+        return None;
+    }
+    let generation = frame_meta()?.claim(pfn(stale.frame), 0, 0).ok()?;
+    let current = FrameLease { frame: stale.frame, generation };
+    if current.generation == stale.generation {
         return None;
     }
     Some((stale, current))
@@ -150,6 +111,24 @@ fn frame_state(frame: PhysFrame) -> Option<(u32, u32)> {
     Some((entry.state(), entry.generation()))
 }
 
+/// Put three live frames at the head of this CPU's page-cache list that the
+/// next allocation pops, as a corrupt return would, and allocate once on
+/// the same CPU: the allocation must refuse each and return a distinct
+/// frame. `None` when this CPU has no published cache.
+fn allocate_past_live_candidates(frames: &[PhysFrame; 3]) -> Option<Option<FrameLease>> {
+    let meta = frame_meta()?;
+    let zone = if KernelZones.exists(NORMAL) { NORMAL } else { DMA32 };
+    crate::arch_without_interrupts(|| {
+        let cpu = crate::memory::kmem::named_cpu()?;
+        KernelCaches.with(cpu, true, |cache| {
+            for &frame in frames {
+                cache.put(meta, zone, Mobility::Unmovable, pfn(frame));
+            }
+        })?;
+        Some(allocate_frame_leased())
+    })
+}
+
 pub fn frame_custody_refusal_gate_test() -> TestResult {
     let start = counters();
     if start != [0; 5] {
@@ -165,7 +144,7 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
     if return_lease(lease) != ReturnOutcome::Returned
         || return_lease(lease) != ReturnOutcome::RefusedDoubleRelease
         || free_list_len_for_gate() != free_before + 1
-        || free_frame_count(lease.frame) != 1
+        || !listed_free(lease.frame)
         || !healthy_round_trip()
     {
         return TestResult::Fail("A: double return or recovery was not exact");
@@ -202,6 +181,7 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
         Some(frame) => frame,
         None => return TestResult::Fail("C: no never-allocated frame available"),
     };
+    let free_before = free_list_len_for_gate();
     let before_never = counters();
     deallocate_frame(never_frame);
     if counters()[2] != before_never[2] + 1
@@ -211,7 +191,7 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
         return TestResult::Fail("C: refusal taxonomy or recovery was not exact");
     }
 
-    // D: three live frames put on the free list are each withheld before
+    // D: three live frames put on a free list are each withheld before
     // escaping, and the allocation still succeeds with a distinct frame.
     let mut live = [None; 3];
     for slot in live.iter_mut() {
@@ -227,13 +207,11 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
     let frames = live.map(FrameLease::frame);
     let live_before = frames.map(frame_state);
     let duplicate_before = counters()[4];
-    if !inject_live_candidates(&frames) {
-        remove_candidates(&frames);
+    let Some(replacement) = allocate_past_live_candidates(&frames) else {
         live.into_iter().for_each(|lease| { let _ = return_lease(lease); });
         return TestResult::Fail("D: duplicate fixture injection failed");
-    }
-    let replacement = allocate_frame_leased();
-    remove_candidates(&frames);
+    };
+    let still_listed = frames.iter().any(|&frame| frame_entry(frame).is_some_and(|entry| entry.flags() & PCP_CACHED != 0));
     let live_after = frames.map(frame_state);
     let replacement_is_distinct = replacement
         .as_ref()
@@ -241,9 +219,8 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
     let replacement_missing = replacement.is_none();
     let replacement_returned =
         replacement.is_none_or(|lease| return_lease(lease) == ReturnOutcome::Returned);
-    let live_returned = live
-        .into_iter()
-        .all(|lease| return_lease(lease) == ReturnOutcome::Returned);
+    let live_returned = !still_listed
+        && live.into_iter().all(|lease| return_lease(lease) == ReturnOutcome::Returned);
     if !replacement_returned || !live_returned {
         return TestResult::Fail("D: failure cleanup could not restore frame owners");
     }
@@ -261,6 +238,33 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
         return TestResult::Fail("D: healthy allocation failed after duplicate refusal");
     }
 
+    // E: a block lease returns whole, or splits into frames that return one
+    // at a time, with no refusal.
+    let free_before = free_list_len_for_gate();
+    let whole = match alloc_pages(2, Want::Any, Ctx::Normal) {
+        Ok(lease) => lease,
+        Err(_) => return TestResult::Fail("E: block allocation failed"),
+    };
+    if return_block(whole) != ReturnOutcome::Returned || free_list_len_for_gate() != free_before {
+        return TestResult::Fail("E: block return was not exact");
+    }
+    let split = match alloc_pages(2, Want::Any, Ctx::Normal) {
+        Ok(lease) => lease,
+        Err(_) => return TestResult::Fail("E: block allocation failed"),
+    };
+    let mut frames = [None; 4];
+    let mut index = 0;
+    let outcome = split_block(split, |lease| {
+        if index < frames.len() {
+            frames[index] = Some(lease);
+        }
+        index += 1;
+    });
+    let returned = frames.into_iter().flatten().filter(|&lease| return_lease(lease) == ReturnOutcome::Returned).count();
+    if outcome != ReturnOutcome::Returned || index != 4 || returned != 4 || free_list_len_for_gate() != free_before {
+        return TestResult::Fail("E: split block frames did not return one at a time");
+    }
+
     let end = counters();
     if end[0] != start[0] + 1
         || end[1] != start[1] + 1
@@ -268,7 +272,7 @@ pub fn frame_custody_refusal_gate_test() -> TestResult {
         || end[3] != start[3] + 1
         || end[4] != start[4] + 3
     {
-        return TestResult::Fail("A-D: refusal counter deltas were not exact");
+        return TestResult::Fail("A-E: refusal counter deltas were not exact");
     }
     TestResult::Pass
 }

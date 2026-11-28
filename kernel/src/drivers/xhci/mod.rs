@@ -245,7 +245,7 @@ impl Dma {
     fn new(bytes: usize, address64: bool) -> Result<Self, &'static str> {
         let pages = (bytes + 4095) / 4096;
         let mut frames = vec![None; pages];
-        let frame = crate::memory::frame_allocator::allocate_contiguous_frames(pages, &mut frames)
+        let frame = crate::memory::frame_allocator::allocate_contiguous_frames(pages, crate::memory::zone::Want::Any, &mut frames)
             .ok_or("no contiguous DMA frames")?;
         let phys = frame.start_address().as_u64();
         if !address64 && phys + (pages * 4096) as u64 > 1u64 << 32 {

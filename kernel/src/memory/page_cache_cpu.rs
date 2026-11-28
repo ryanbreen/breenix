@@ -76,7 +76,10 @@ impl PageCache {
         Some(pfn)
     }
 
-    fn put(&mut self, map: &FrameMetaMap, zone: usize, class: Mobility, pfn: u64) {
+    /// Put a free order-0 frame on the list of `zone` and `class`. The free
+    /// path calls it; the kernel's boot tests call it to put a live frame on a
+    /// list, as a corrupt return would, and check the allocation refuses it.
+    pub fn put(&mut self, map: &FrameMetaMap, zone: usize, class: Mobility, pfn: u64) {
         let Some(meta) = map.entry(pfn) else { return };
         let list = &mut self.lists[zone][class as usize];
         meta.set_flags(PCP_CACHED, class as u8);
@@ -144,6 +147,7 @@ pub fn allocate(
     ctx: Ctx,
 ) -> Result<u64, AllocError> {
     let (tried, count) = zone::order(zones, want);
+    let mut busy = false;
     for &(zone, fallback) in &tried[..count] {
         if !zones.exists(zone) {
             continue;
@@ -153,11 +157,15 @@ pub fn allocate(
                 return Ok(pfn);
             }
         }
-        if let Some(Some(pfn)) = zones.with(zone, ctx.may_wait(), |z| z.alloc(map, 0, class, ctx, fallback)) {
-            return Ok(pfn);
+        match zones.with(zone, ctx.may_wait(), |z| z.alloc(map, 0, class, ctx, fallback)) {
+            Some(Some(pfn)) => return Ok(pfn),
+            Some(None) => {}
+            None => busy = true,
         }
     }
-    Err(zone::no_frames(zones, want, 0))
+    // A zone whose lock an `Atomic` request could not take may still have
+    // frames: that is a refused step, not exhaustion.
+    Err(if busy { AllocError::Refused } else { zone::no_frames(zones, want, 0) })
 }
 
 /// Return an order-0 frame, free in its state word, to CPU `cpu`'s list of

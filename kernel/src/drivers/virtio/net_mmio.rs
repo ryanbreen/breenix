@@ -240,7 +240,7 @@ fn alloc_pages(pages: usize, clear: bool) -> Option<u64> {
     if pages > frames.len() {
         return None;
     }
-    let base = crate::memory::frame_allocator::allocate_contiguous_frames(pages, &mut frames)?;
+    let base = crate::memory::frame_allocator::allocate_contiguous_frames(pages, crate::memory::zone::Want::Any, &mut frames)?;
     let virt = base.start_address().as_u64() + crate::memory::physical_memory_offset().as_u64();
     if clear {
         // SAFETY: the frames were just claimed for this driver.

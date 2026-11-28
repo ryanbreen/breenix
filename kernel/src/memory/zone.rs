@@ -181,15 +181,19 @@ pub fn no_frames(zones: &impl ZoneLocks, want: Want, order: u8) -> AllocError {
 /// page cache (5.4a). An `Atomic` request takes each lock with `try_lock`.
 pub fn alloc_block(map: &FrameMetaMap, zones: &impl ZoneLocks, want: Want, order: u8, class: Mobility, ctx: Ctx) -> Result<(u64, usize), AllocError> {
     let (tried, count) = self::order(zones, want);
+    let mut busy = false;
     for &(zone, fallback) in &tried[..count] {
         if !zones.exists(zone) {
             continue;
         }
-        if let Some(Some(pfn)) = zones.with(zone, ctx.may_wait(), |z| z.alloc(map, order, class, ctx, fallback)) {
-            return Ok((pfn, zone));
+        match zones.with(zone, ctx.may_wait(), |z| z.alloc(map, order, class, ctx, fallback)) {
+            Some(Some(pfn)) => return Ok((pfn, zone)),
+            Some(None) => {}
+            None => busy = true,
         }
     }
-    Err(no_frames(zones, want, order))
+    // A busy lock an `Atomic` request may not wait for is a refused step.
+    Err(if busy { AllocError::Refused } else { no_frames(zones, want, order) })
 }
 
 /// `count` exactly contiguous frames from the zones `want` allows (5.6).

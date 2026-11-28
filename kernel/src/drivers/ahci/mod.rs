@@ -1885,7 +1885,7 @@ impl AhciController {
             const PAGES: usize = core::mem::size_of::<PortDmaMem>() / 4096;
             let mut frames = [None; PAGES];
             let frame =
-                crate::memory::frame_allocator::allocate_contiguous_frames(PAGES, &mut frames)?;
+                crate::memory::frame_allocator::allocate_contiguous_frames(PAGES, crate::memory::zone::Want::Any, &mut frames)?;
             let phys = frame.start_address().as_u64();
             if hba_read(abar, HBA_CAP) & (1 << 31) == 0
                 && phys + core::mem::size_of::<PortDmaMem>() as u64 > (1u64 << 32)

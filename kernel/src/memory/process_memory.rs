@@ -2825,7 +2825,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
 
         let used_before = {
             let stats = crate::memory::frame_allocator::memory_stats();
-            stats.allocated_frames.saturating_sub(
+            stats.managed_frames.saturating_sub(
                 crate::memory::frame_allocator::free_list_len_for_gate(),
             )
         };
@@ -2861,7 +2861,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
 
         let used_after = {
             let stats = crate::memory::frame_allocator::memory_stats();
-            stats.allocated_frames.saturating_sub(
+            stats.managed_frames.saturating_sub(
                 crate::memory::frame_allocator::free_list_len_for_gate(),
             )
         };
@@ -2897,7 +2897,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
         let used_before = {
             let stats = crate::memory::frame_allocator::memory_stats();
             stats
-                .allocated_frames
+                .managed_frames
                 .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate())
         };
         let leaf_recorded_before = teardown::LEAF_MAPPINGS_RECORDED.aggregate();
@@ -2943,7 +2943,7 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
         let used_after = {
             let stats = crate::memory::frame_allocator::memory_stats();
             stats
-                .allocated_frames
+                .managed_frames
                 .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate())
         };
         crate::serial_println!(

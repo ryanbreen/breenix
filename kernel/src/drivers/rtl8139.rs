@@ -166,7 +166,7 @@ pub fn init() -> Result<(), &'static str> {
     // Every buffer is allocated before the controller is told about any of
     // them, so a failure here frees memory the controller has never seen.
     let mut rx_frames = [None; RX_BUFFER_FRAMES];
-    let rx_base = frame_allocator::allocate_contiguous_frames(RX_BUFFER_FRAMES, &mut rx_frames)
+    let rx_base = frame_allocator::allocate_contiguous_frames(RX_BUFFER_FRAMES, crate::memory::zone::Want::Any, &mut rx_frames)
         .ok_or("RTL8139: no contiguous receive buffer")?;
     let mut tx_frames: [Option<PhysFrame>; TX_SLOTS] = [None; TX_SLOTS];
     let mut failure = None;
