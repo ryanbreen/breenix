@@ -12,6 +12,13 @@ use std::time::Duration;
 #[path = REGULAR_READ_PATH]
 mod regular_read;
 
+// The description's readahead state (RegularFile::readahead).
+#[allow(dead_code)] // The fixture only builds the state; it never reads ahead.
+mod memory {
+    #[path = READAHEAD_PATH]
+    pub mod readahead;
+}
+
 #[macro_export]
 macro_rules! debug {
     ($($arg:tt)*) => {{ let _ = format_args!($($arg)*); }};

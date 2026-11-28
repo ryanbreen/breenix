@@ -45,13 +45,27 @@ fn main() {
         "pub(crate) struct Population",
         "impl core::ops::Deref for Population",
         "pub(crate) fn populate(",
+        "pub(crate) fn populate_stream(",
+        "fn read_ahead(",
         "pub(crate) fn populate_through(",
-        // The readahead hints and the worker's interface (E3-5).
-        "pub(crate) fn advise_willneed(",
-        "pub(crate) fn readahead_pass(",
+        "fn claim_pages(",
+        "#[derive(Clone, Copy, PartialEq, Eq)]\nenum Others",
+        "fn fill_claimed(",
+        "fn await_windows(",
+        // The readahead worker's queue, its budget and its passes (E3-5).
+        "pub(crate) struct ReadaheadJob",
+        "pub(crate) struct ReadaheadQueue",
+        "impl ReadaheadQueue",
         "pub(crate) fn readahead_max(",
         "pub(crate) fn readahead_cost(",
+        "fn readahead_limit(",
         "pub(crate) fn readahead_charged(",
+        "enum Queued",
+        "fn queue_window(",
+        "pub(crate) fn advise_willneed(",
+        "pub(crate) fn advise_dontneed(",
+        "pub(crate) fn readahead_pass(",
+        "pub(crate) fn readahead_counts(",
         // The fill interface (E3-4): batches of claimed frames, their
         // outcomes, the default fill through a transfer, and the host window.
         "#[derive(Clone, Copy, Debug, PartialEq, Eq)]\npub enum FillPage",
@@ -101,6 +115,8 @@ fn main() {
     // The running-image refusal (E3-3) mmap reports as ETXTBSY is production too.
     for marker in ["static ABSENT_BOUND", "static EXEC_COPY_FALLBACKS", "static ETXTBSY_REFUSALS",
         "static FILLS", "static FILL_PAGES", "static FILL_ERRORS", "static FILL_DISCARDED",
+        "static READAHEAD_ISSUED", "static READAHEAD_FILLED", "static READAHEAD_DROPPED",
+        "static READAHEAD_WAITS", "static NEXT_CLAIM",
         "pub(crate) struct WriteOpen(", "struct ExecLoad(", "pub(crate) const TEXT_BUSY"] {
         let start = source.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
         let end = start + source[start..].find(";\n").unwrap();
