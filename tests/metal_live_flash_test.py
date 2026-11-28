@@ -588,11 +588,9 @@ class FlashPathTest(unittest.TestCase):
                     remote = f'{tools}/devbox/toolchain/{version.name}'
                     build = next(words for words in commands if f'{tools}/metal-build' in words)
                     carried = [words[-1] for words in pushed if '/devbox/' in words[-1]]
-                    if paired_tools:
-                        # The tools build makes the installer, not the root.
-                        self.assertEqual(carried, [])
-                        self.assertNotIn(f'BREENIX_E6_DEVBOX={remote}', build)
-                        continue
+                    # When the deploy commit is the tools commit, run_paired makes one build,
+                    # with paired_tools set, and that build's root is the pair's root: f07c74d9's
+                    # deploy skipped the version there and prepare refused the root.
                     self.assertEqual(sorted(carried), sorted([
                         f'builder{remote}/MANIFEST.json',
                         f'builder{tools}/devbox/runtime/{version.name}/ld-breenix.so',
