@@ -1192,5 +1192,7 @@ if [ $FAILED -gt 0 ]; then
     exit 1
 fi
 echo "========================================"
-# Prebuilt consumers verify the installed ELFs against this record.
-python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" write --arch "$ARCH"
+# Prebuilt consumers and the image builders verify the installed ELFs, the
+# producers' inventory and the E6 inputs against this record.
+# shellcheck disable=SC2086 # INSTALL_NAMES is a space-separated name list.
+python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" write --arch "$ARCH" --expected $INSTALL_NAMES

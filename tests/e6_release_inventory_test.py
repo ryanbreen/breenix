@@ -50,6 +50,8 @@ class ReleaseInventory(unittest.TestCase):
         (self.elfs / 'src/init.rs').write_text('fn main() {}\n')
         for name in ('init', 'bsh', 'libc-busybox'):
             (self.elfs / f'{name}.elf').write_bytes(b'\x7fELF ' + name.encode())
+        # As in the repository, build outputs are not sources.
+        (self.repo / '.gitignore').write_text('**/target/*\n')
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True)
 
     def tool(self, *args):

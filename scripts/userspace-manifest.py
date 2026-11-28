@@ -6,7 +6,14 @@ binary. A consumer that accepts prebuilt userspace (BREENIX_USERSPACE_PREBUILT=1
 checks it, so ELFs from older sources, a missing binary or an extra one are
 refused instead of packed.
 
-  userspace-manifest.py write --arch x86_64|aarch64
+The manifest also records the E6 generation the ELFs were linked in: the
+producers' expected inventory, the digests of the canonical target files, which
+must equal the E6 targets, and the digests of the libc archives, which must
+define the E6 startup symbol. write refuses an expected ELF that is missing, a
+legacy target or a legacy archive. check refuses the same, and an archive that
+changed after the ELFs were linked.
+
+  userspace-manifest.py write --arch x86_64|aarch64 --expected NAME...
   userspace-manifest.py check --arch x86_64|aarch64 [--disk IMAGE]
 
 --disk also refuses a disk image packed before the installed userspace last
@@ -32,6 +39,9 @@ C_BUILD = ('scripts/breenix-cc', 'scripts/libc-symbol-audit.py', 'scripts/libc-c
            'vendor/busybox/breenix-libc.config', 'vendor/busybox/busybox-1.37.0.tar.bz2',
            'x86_64-breenix-c.json', 'vendor/busybox/patches',
            'vendor/busybox/required-applets', 'scripts/install-libc-busybox.sh')
+E6_TARGETS = 'toolchain/targets/e6'
+# Defined only by the E6 libc (libs/libbreenix-libc/src/startup_auxv.rs).
+E6_LIBC_SYMBOL = '__breenix_init_auxv'
 
 
 def elf_dir(arch):
@@ -46,7 +56,8 @@ def digest(path):
 def fingerprint(arch):
     listed = subprocess.check_output(
         ['git', '-C', str(ROOT), 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
-         '--', 'userspace', 'libs', 'rust-toolchain.toml', f'{arch}-breenix.json', 'toolchain/corpus/cases', *C_BUILD])
+         '--', 'userspace', 'libs', 'rust-toolchain.toml', f'{arch}-breenix.json',
+         f'{arch}-breenix-hosted.json', E6_TARGETS, 'toolchain/corpus/cases', *C_BUILD])
     names = {os.fsdecode(name) for name in listed.split(b'\0') if name}
     names.update(name for name in LOCKFILES if (ROOT / name).is_file())
     result = hashlib.sha256(f'breenix-userspace-v1\0{arch}\0'.encode())
@@ -65,10 +76,67 @@ def inventory(arch):
     return {path.name: digest(path) for path in inputs}
 
 
-def write(arch):
+def archive_symbols(data):
+    """Names in a GNU ar archive's symbol index: a big-endian count, the member offsets, the names."""
+    if not data.startswith(b'!<arch>\n') or len(data) < 68:
+        return set()
+    header = data[8:68]
+    width = {b'/': 4, b'/SYM64/': 8}.get(header[:16].rstrip())
+    try:
+        size = int(header[48:58])
+    except ValueError:
+        return set()
+    body = data[68:68 + size]
+    if width is None or len(body) < width:
+        return set()
+    count = int.from_bytes(body[:width], 'big')
+    names = body[width + count * width:].split(b'\0')[:count]
+    return {name.decode(errors='replace') for name in names}
+
+
+def target_names(arch):
+    return [f'{arch}-breenix', f'{arch}-breenix-hosted', *(['x86_64-breenix-c'] if arch == 'x86_64' else [])]
+
+
+def libc_archives(arch):
+    # Rust programs link the ordinary archive. x86 C programs and BusyBox link the C target's.
+    return [f'libs/libbreenix-libc/target/{name}/release/libc.a'
+            for name in [f'{arch}-breenix', *(['x86_64-breenix-c'] if arch == 'x86_64' else [])]]
+
+
+def generation(arch):
+    """The E6 inputs of this checkout: refuse a legacy target or libc archive."""
+    targets = {}
+    for name in target_names(arch):
+        canonical, staged = ROOT / f'{name}.json', ROOT / E6_TARGETS / f'{name}.json'
+        if json.loads(canonical.read_text()) != json.loads(staged.read_text()):
+            raise ValueError(f'{canonical.name} is not the E6 target {staged.relative_to(ROOT)}')
+        targets[name] = digest(canonical)
+    archives = {}
+    for name in libc_archives(arch):
+        path = ROOT / name
+        if not path.is_file():
+            raise ValueError(f'missing libc input {name}')
+        data = path.read_bytes()
+        if E6_LIBC_SYMBOL not in archive_symbols(data):
+            raise ValueError(f'{name} is not an E6 libc archive (no {E6_LIBC_SYMBOL})')
+        archives[name] = hashlib.sha256(data).hexdigest()
+    return {'name': 'e6', 'targets': targets, 'libc': archives}
+
+
+def omitted(expected, elfs):
+    return sorted(f'{name}.elf' for name in expected if f'{name}.elf' not in elfs)
+
+
+def write(arch, expected):
+    expected = sorted(set(expected))
+    elfs = inventory(arch)
+    missing = omitted(expected, elfs)
+    if missing:
+        raise ValueError(f'expected {arch} ELFs are missing: {", ".join(missing)}')
+    text = json.dumps(dict(arch=arch, sources=fingerprint(arch), elfs=elfs, expected=expected,
+                           generation=generation(arch)), indent=1, sort_keys=True) + '\n'
     path = elf_dir(arch) / MANIFEST
-    text = json.dumps(dict(arch=arch, sources=fingerprint(arch), elfs=inventory(arch)),
-                      indent=1, sort_keys=True) + '\n'
     if not path.is_file() or path.read_text() != text:
         path.write_text(text)
     return 0
@@ -89,6 +157,17 @@ def check(arch, disk):
         names = sorted(name for name in recorded.keys() | actual.keys()
                        if recorded.get(name) != actual.get(name))
         return f'installed {arch} ELFs differ from the last build ({", ".join(names)}); {rebuild}'
+    missing = omitted(manifest.get('expected') or [], actual)
+    if 'expected' not in manifest or missing:
+        return f'the {arch} build omitted expected ELFs ({", ".join(missing) or "no inventory"}); {rebuild}'
+    current = generation(arch)
+    if manifest.get('generation') != current:
+        recorded = manifest.get('generation') or {}
+        names = sorted(name for kind in ('targets', 'libc')
+                       for name in recorded.get(kind, {}).keys() | current[kind].keys()
+                       if recorded.get(kind, {}).get(name) != current[kind].get(name))
+        return (f'E6 generation inputs changed after the {arch} ELFs were linked '
+                f'({", ".join(names) or "no generation record"}); {rebuild}')
     if disk is not None:
         require_legacy(disk)
         if not disk.is_file():
@@ -103,10 +182,14 @@ def main():
     parser.add_argument('operation', choices=('write', 'check'))
     parser.add_argument('--arch', choices=('x86_64', 'aarch64'), required=True)
     parser.add_argument('--disk', type=Path)
+    parser.add_argument('--expected', nargs='+', default=[],
+                        help='write: the ELF names (without .elf) the producers install')
     args = parser.parse_args()
+    if args.operation == 'write' and not args.expected:
+        parser.error('write needs the producers\' --expected inventory')
     try:
         if args.operation == 'write':
-            return write(args.arch)
+            return write(args.arch, args.expected)
         error = check(args.arch, args.disk)
     except ValueError as failure:
         error = str(failure)

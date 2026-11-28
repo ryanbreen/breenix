@@ -4,10 +4,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tests'))
+from e6_release_inventory_test import gnu_archive  # noqa: E402
 
 
 class ManifestTests(unittest.TestCase):
@@ -18,6 +21,15 @@ class ManifestTests(unittest.TestCase):
         (self.repo / 'scripts').mkdir()
         shutil.copy(ROOT / 'scripts/userspace-manifest.py', self.repo / 'scripts')
         shutil.copy(ROOT / 'scripts/userspace_generation.py', self.repo / 'scripts')
+        # The E6 generation inputs a manifest records (tests/e6_release_inventory_test.py).
+        shutil.copytree(ROOT / 'toolchain/targets/e6', self.repo / 'toolchain/targets/e6')
+        for name in ('x86_64-breenix', 'x86_64-breenix-c', 'x86_64-breenix-hosted'):
+            shutil.copy(ROOT / 'toolchain/targets/e6' / f'{name}.json', self.repo / f'{name}.json')
+        for name in ('x86_64-breenix', 'x86_64-breenix-c'):
+            archive = self.repo / f'libs/libbreenix-libc/target/{name}/release/libc.a'
+            archive.parent.mkdir(parents=True)
+            archive.write_bytes(gnu_archive('__breenix_init_auxv'))
+        (self.repo / '.gitignore').write_text('**/target/*\n')
         self.source = self.repo / 'userspace/programs/src/hello.rs'
         self.source.parent.mkdir(parents=True)
         self.source.write_text('fn main() {}\n')
@@ -28,6 +40,8 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(self.run_tool('write').returncode, 0)
 
     def run_tool(self, *args):
+        if args[:1] == ('write',):
+            args = (*args, '--expected', 'hello', 'libc-busybox')
         return subprocess.run(['python3', str(self.repo / 'scripts/userspace-manifest.py'), *args,
                                '--arch', 'x86_64'], capture_output=True, text=True)
 
