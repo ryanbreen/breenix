@@ -40,7 +40,8 @@ use core::{
 };
 
 /// A lock's validator class: the site that constructed it, so a static is its
-/// own class and a field of a type is one class for every instance (§4.2).
+/// own class and a field of a type is one class shared by its instances
+/// (§4.2).
 pub struct Class {
     site: &'static Location<'static>,
     /// The validator's index for this class, once registered; 0 before.
@@ -68,7 +69,7 @@ impl Class {
 }
 
 /// The CPU facts the spinning locks need, bound by the kernel and by the host
-/// model. All are about the current CPU.
+/// model. Each is about the current CPU.
 pub trait LockCpu {
     /// The saved interrupt state an `IrqSpinLock` restores.
     type Mask;

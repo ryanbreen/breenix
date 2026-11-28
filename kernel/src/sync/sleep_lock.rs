@@ -101,7 +101,7 @@ impl Parker {
 
     #[cfg(not(test))]
     fn wake(&self) {
-        // Every contender rechecks: a released reader-writer lock may admit
+        // Each registered contender rechecks: a released reader-writer lock may admit
         // several readers. The wake enters the scheduler, so a release must
         // not run under a lock the scheduler path takes (PROCESS_MANAGER).
         self.queue.wake_up();
@@ -237,7 +237,7 @@ impl<T> SleepLock<T> {
         self.parker.host.parks.load(Ordering::SeqCst)
     }
 
-    // Release first, then wake: nothing is held across the wake.
+    // Release first, then wake: the wake runs with this lock free.
     fn release(&self) {
         note_released(&self.class);
         self.held.store(false, Ordering::SeqCst);

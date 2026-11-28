@@ -46,7 +46,8 @@ impl<T> MountGuard<'_, T> {
 }
 
 impl<T> MountLock<T> {
-    /// A mount's state lock. Every mount lock is one validator class.
+    /// A mount's state lock. The mount locks share one validator class, this
+    /// constructor's call site.
     pub fn new(value: T) -> Self {
         Self {
             inner: SleepLock::new(value),
@@ -136,7 +137,7 @@ impl<T> DerefMut for MountGuard<'_, T> {
 }
 
 // Host checks: the guard leaves the I7 count before the exclusion is
-// released, as the Release event always has.
+// released, the order the Release event had before E2.6a.
 #[cfg(test)]
 impl<T> Drop for MountGuard<'_, T> {
     fn drop(&mut self) {

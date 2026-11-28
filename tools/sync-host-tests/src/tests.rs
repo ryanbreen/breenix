@@ -1,7 +1,7 @@
 //! E2.6a's checks (docs/plans/e2-sleepable-contexts.md §8, "E2.6: lock types
 //! and the validator"). Each drives the production lock types and validator.
-//! They guard mechanisms this PR adds, so none can be red on the tree before
-//! it: there the types and the validator do not exist.
+//! They guard mechanisms this PR adds, so they cannot be red on the tree
+//! before it: there the types and the validator do not exist.
 
 use crate::lock_core::Class;
 use crate::model::{self, Cpu, Event, IrqSpinLock, SpinLock};
@@ -246,8 +246,8 @@ fn a_guard_taken_before_per_cpu_init_and_dropped_after_leaves_the_depth() {
     let late_guard = late.lock();
     assert_eq!(model::with(|cpu| cpu.depth), 1);
 
-    // The early guards raised nothing, so they lower nothing (the model
-    // fails on an underflow), and the late guard's level stays its own.
+    // The early guards did not raise the depth, so they do not lower it (the
+    // model fails on an underflow), and the late guard's level stays its own.
     drop(early_spin);
     assert_eq!(model::with(|cpu| cpu.depth), 1);
     drop(late_guard);

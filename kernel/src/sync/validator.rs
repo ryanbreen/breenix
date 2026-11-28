@@ -18,10 +18,11 @@
 //!   where the context may park, at `park::wait` or at a sleeping lock's
 //!   acquisition, strands that CPU's contenders: [`Violation::SpinAcrossPark`].
 //!
-//! Each violation is a receipt in a fixed ring. Nothing here allocates,
-//! blocks or takes a lock, so it runs from any context.
+//! Each violation is a receipt in a fixed ring. The validator's code uses
+//! only atomics on fixed tables and does not allocate, block or take a
+//! lock, so it can run in interrupt context.
 //!
-//! An edge from a class to itself is not recorded. A class covers every lock
+//! An edge from a class to itself is not recorded. A class covers the locks
 //! built at one site, and nesting two of them (two sockets, two ports) is
 //! ordered by the caller, which the class cannot see.
 
@@ -29,7 +30,7 @@ use super::lock_core::Class;
 use core::panic::Location;
 use core::sync::atomic::{AtomicPtr, AtomicU16, AtomicU64, AtomicU8, Ordering};
 
-/// The most classes the tables hold. Class 0 means "none".
+/// The most classes the tables hold. Class 0 is the empty marker.
 pub const CLASSES: usize = 512;
 const WORDS: usize = CLASSES / 64;
 /// The most locks one context's [`HeldStack`] holds.
@@ -118,10 +119,11 @@ const HOLE: u16 = 0xffff;
 
 /// The locks one context holds, in acquisition order.
 ///
-/// Written only by its own context and by interrupts nested on top of it,
+/// Its writers are its own context and interrupts nested on top of it,
 /// whose acquisitions are released before they return. A push reserves its
 /// slot before it writes it, and only a hole is trimmed, never a reserved
 /// slot not yet written, so a nested push and release cannot lose an entry.
+/// claim-lint:ok: tools/sync-host-tests/src/tests.rs an_out_of_order_release_keeps_the_held_stack checks the trim.
 pub struct HeldStack {
     len: AtomicU8,
     entries: [AtomicU16; HELD_MAX],
@@ -148,7 +150,8 @@ impl HeldStack {
         true
     }
 
-    /// Remove the newest entry of class `id`. False when none is held here.
+    /// Remove the newest entry of class `id`. False when this stack holds
+    /// no entry of it.
     fn remove(&self, id: u16) -> bool {
         let len = (self.len.load(Ordering::Relaxed) as usize).min(HELD_MAX);
         let Some(index) = (0..len).rev().find(|&i| {
@@ -226,7 +229,7 @@ pub struct Acquisition {
     pub kind: Kind,
     /// Taken in hard IRQ context.
     pub hardirq: bool,
-    /// Held with interrupts enabled (never for an `IrqSpinLock`).
+    /// Held with interrupts enabled (false for an `IrqSpinLock`, which masks).
     pub irqs_on: bool,
     /// The call site, for receipts.
     pub site: u64,
@@ -288,8 +291,8 @@ impl Validator {
         }
     }
 
-    /// The class's index, registering it on first use. `None` when the
-    /// table is full.
+    /// `Some(index)` for the class, registering it on first use, or the
+    /// empty option once the table is full.
     pub fn class_id(&self, class: &Class) -> Option<u16> {
         let cached = class.cached_id();
         if cached != 0 {

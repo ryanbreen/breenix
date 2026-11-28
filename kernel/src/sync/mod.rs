@@ -14,7 +14,8 @@
 //!
 //! The types are `lock_core` and `sleep_lock`, bound here to the per-CPU
 //! preemption count and the interrupt mask ([`KernelCpu`]). Testing kernels
-//! also run the lock validator (`validator`, §4.2) on every acquisition.
+//! also run the lock validator (`validator`, §4.2) from the acquisition and
+//! release hooks.
 
 pub mod lock_core;
 pub mod sleep_lock;
