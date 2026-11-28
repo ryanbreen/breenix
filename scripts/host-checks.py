@@ -536,6 +536,21 @@ def first_diagnostic(text, limit=220):
     return _clip(tail[-1], limit) if tail else "(no output)"
 
 
+_CASE_PATTERNS = (re.compile(r"^test (\S+) \.\.\. FAILED$"), re.compile(r"^(?:FAIL|ERROR): \S+ \(([^)]+)\)$"),
+                  re.compile(r"^FAILED (\S+::\S+)"))
+
+
+def failed_cases(text):
+    """Names of the failed cases inside one command: Cargo tests, unittest cases, pytest node ids."""
+    cases = []
+    for line in text.splitlines():
+        for pattern in _CASE_PATTERNS:
+            match = pattern.match(line.strip())
+            if match and match.group(1) not in cases:
+                cases.append(match.group(1))
+    return cases
+
+
 def _clip(line, limit):
     line = re.sub(r"/(private/)?var/folders/[^ ]*?/T/", "$TMPDIR/", line)
     line = line.replace(str(ROOT) + "/", "")
@@ -592,6 +607,7 @@ def load_records(results, checks=None):
             text = log.read_text(errors="replace")
             data["stage"] = failure_stage(check, text)
             data["diagnostic"] = first_diagnostic(text)
+            data["cases"] = failed_cases(text)
             if check.group.startswith("kernel"):
                 data["warnings"] = warnings_in(text)
         records[data["id"]] = data
@@ -849,6 +865,14 @@ def build_report(checks, exclusions, records, environment, guard_lines=(), pollu
         for c, r in failed:
             exit_text = "timeout" if r["status"] == "timeout" else r["exit"]
             out.append(f"| `{c.id.split(':', 1)[1]}` | {exit_text} | {r.get('stage', '')} | {_md(r.get('diagnostic', ''))} |")
+        out.append("")
+
+    multi = [(c, records[c.id]) for c in checks if c.id in records and len(records[c.id].get("cases", [])) > 1]
+    if multi:
+        out.append("### Failed cases inside commands with more than one")
+        out.append("")
+        for c, r in multi:
+            out.append(f"- `{c.id}` ({len(r['cases'])}): " + ", ".join(f"`{_md(name)}`" for name in r["cases"]))
         out.append("")
 
     if exclusions:
