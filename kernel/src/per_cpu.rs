@@ -1108,10 +1108,10 @@ pub fn preempt_enable() {
 
 /// Release one preemption level without draining pending softirqs, for the
 /// release of a `sync::IrqSpinLock` (E2.6a). That section ran with interrupts
-/// masked, so no `irq_exit()` deferred work inside it, and the drain would
-/// run softirq handlers inside the caller's own masked region, where an
-/// `IrqSafeMutex` release ran none before E2.6a. The #672 underflow guard is
-/// the same as `preempt_enable()`'s.
+/// masked, so the work `irq_exit()` defers comes from outside it, and the drain
+/// would run softirq handlers inside the caller's own masked region, where an
+/// `IrqSafeMutex` release did not run them before E2.6a. The #672 underflow
+/// guard is the same as `preempt_enable()`'s.
 pub fn preempt_enable_no_softirq() {
     debug_assert!(
         PER_CPU_INITIALIZED.load(Ordering::Acquire),
