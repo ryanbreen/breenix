@@ -303,7 +303,8 @@ def python_check(root, group, path, timeout=900):
         argv = ["python3", "-m", "pytest", "-q", rel]
     else:
         argv = ["python3", rel]
-    return Check(id=f"{group}:{rel}", group=group, argv=argv, timeout=timeout, note=kind)
+    lock = "cargo:kernel-arm64" if rel == "tests/i6300esb_mmio_test.py" else None
+    return Check(id=f"{group}:{rel}", group=group, argv=argv, timeout=timeout, lock=lock, note=kind)
 
 
 def _python_group(root, group, paths, exclusions):

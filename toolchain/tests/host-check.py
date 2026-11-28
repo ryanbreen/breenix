@@ -84,7 +84,7 @@ def arm64_test_programs(programs):
                         f"-C metadata=breenix_std_{pin} -Dwarnings")
     out = programs / "target"
     names = ("simple_exit", "hello_time")
-    subprocess.run(["cargo", "build", "--locked", "--release", "--target", ROOT / "aarch64-breenix.json",
+    subprocess.run(["cargo", "build", "--release", "--target", ROOT / "aarch64-breenix.json",
                     "--target-dir", out, *(arg for name in names for arg in ("--bin", name))],
                    cwd=programs, env=env, check=True)
     staged = programs / "aarch64"
@@ -93,6 +93,13 @@ def arm64_test_programs(programs):
         scratch = staged / f".{name}.{os.getpid()}.elf"
         shutil.copyfile(out / "aarch64-breenix/release" / name, scratch)
         scratch.replace(staged / f"{name}.elf")
+
+
+def build_brt(target):
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "brt", "--features", "exports",
+                    "--target", ROOT / f"{target}.json", "-Z", "build-std=core,compiler_builtins",
+                    "--target-dir", TOOLCHAIN / "target"], cwd=TOOLCHAIN, check=True)
+    return TOOLCHAIN / "target" / target / "release/libbrt.a"
 
 
 def x86_python():
@@ -130,6 +137,7 @@ def run(script):
         if name == "bcc":
             build_libc("x86_64-breenix-c")
             build_libc("aarch64-breenix")
+            build_brt("aarch64-breenix")
         if name == "bmake" and all(os.environ.get(pin) for pin in PINNED_CLANG):
             build_libc("x86_64-breenix-c")
             build_libc("aarch64-breenix")
@@ -176,7 +184,7 @@ def run(script):
             cargo_bins()
             args = ["--bin-dir", BIN, "--libc", build_libc("x86_64-breenix-c")]
         case "toolchain/tests/libc-suite/run.py":
-            brt = Path(os.environ.get("BREENIX_TOOLCHAIN_BRT", TOOLCHAIN / "target/runtime/brt.o"))
+            brt = Path(os.environ["BREENIX_TOOLCHAIN_BRT"]) if os.environ.get("BREENIX_TOOLCHAIN_BRT") else build_brt("x86_64-breenix-c")
             existing(brt)
             cargo_bins()
             args = ["--tools", BIN, "--libc", build_libc("x86_64-breenix-c"),
