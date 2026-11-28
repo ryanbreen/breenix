@@ -225,8 +225,9 @@ class ToolchainStageTest(unittest.TestCase):
         subprocess.run([mke2fs, '-q', '-t', 'ext2', '-d', tree, image, '8M'], check=True)
 
         def release(version):
-            return subprocess.run([sys.executable, toolchain.__file__, 'release', '--version', version,
-                                   '--image', image], capture_output=True, check=False, timeout=60)
+            # The checked E6 record is this commit's (toolchain/rust-host/e6/x86_64.json).
+            with patch.object(toolchain, 'RECORDS', self.records, create=True):
+                return toolchain.release(version, image)
 
         def shown(path):
             return subprocess.run([debugfs, '-R', f'cat {path}', image], capture_output=True).stdout
@@ -238,17 +239,27 @@ class ToolchainStageTest(unittest.TestCase):
         retained.write_bytes(b'\x7fELF other libc')
         retained.chmod(0o755)
         before = image.read_bytes()
-        refused = release(self.out / toolchain_id)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn(b'staged runtime differs', refused.stderr)
+        with self.assertRaisesRegex(ValueError, 'staged runtime differs'):
+            release(self.out / toolchain_id)
         self.assertEqual(image.read_bytes(), before)
         retained.chmod(0o644)
         retained.write_bytes(original)
         retained.chmod(0o755)
 
-        done = release(self.out / toolchain_id)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(done.stdout, f'{toolchain_id}\n'.encode())
+        # A retained version staged from other pins (a pre-E6 tool target) is not this
+        # commit's E6 toolchain, though its own manifest and runtime agree.
+        e6 = json.loads((self.records / 'e6/x86_64.json').read_text())
+        legacy_libc = self.put(self.inputs['fixture'] / 'lib/tools/libc.a', b'legacy libc.a')
+        self.record(self.records / 'e6/x86_64.json', {
+            **e6, 'files_sha256': {**e6['files_sha256'], 'lib/tools/libc.a': legacy_libc}})
+        legacy_id = self.stage()
+        self.record(self.records / 'e6/x86_64.json', e6)
+        self.put(self.inputs['fixture'] / 'lib/tools/libc.a', b'libc.a')
+        with self.assertRaisesRegex(ValueError, "not this commit's E6 toolchain"):
+            release(self.out / legacy_id)
+        self.assertEqual(image.read_bytes(), before)
+
+        self.assertEqual(release(self.out / toolchain_id), toolchain_id)
         self.assertEqual(shown('/usr/lib/breenix/rust-current'), f'{toolchain_id}\n'.encode())
         for name in ('ld-breenix.so', 'libc.so'):
             self.assertEqual(hashlib.sha256(shown(f'/lib/{name}')).hexdigest(), self.runtime[name])
