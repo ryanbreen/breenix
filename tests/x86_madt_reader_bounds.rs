@@ -21,8 +21,10 @@
 //! boot. Those are boot properties, and `docker/qemu/run-x86-smp-enum-gate.sh`
 //! is their evidence.
 
+extern crate alloc;
+
 #[path = "../kernel/src/arch_impl/x86_64/acpi.rs"]
-mod acpi;
+pub mod acpi;
 
 use acpi::{read_madt, read_spcr_port, refusal_token, MadtCensus, MadtRefusal};
 
