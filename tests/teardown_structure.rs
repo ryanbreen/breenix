@@ -3421,6 +3421,7 @@ const PROCESS_ROW_MAP_READERS: &[&str] = &[
     "get",
     "get_mut",
     "live_row",
+    "reaper_ancestor",
     "live_row_mut",
     "row_including_tombstones_mut",
     "iter",
@@ -9308,6 +9309,21 @@ fn keyed_row_lookups_go_through_the_tombstone_predicates() {
         predicate_body(manager, "row_including_tombstones_mut")
             == Some("{self.get_mut(pid)}".to_owned()),
     );
+    check(
+        &mut failures,
+        "only the reparenting walk may read tombstones for ancestry",
+        predicate_body(manager, "reaper_ancestor")
+            == Some("{self.get(pid).map(|row|(row.parent,!row.is_terminated()&&!row.exit_started,row.reaper.is_subreaper(),))}".to_owned())
+            && tombstone_reports_terminated(source(&sources, "kernel/src/process/process.rs")),
+    );
+    record(
+        &mut failures,
+        "reaper ancestry lookup escaped its walk",
+        validate_census(
+            &census(&sources, |source, mask| method_call_offsets(source, mask, "reaper_ancestor")),
+            &[("kernel/src/process/manager.rs", "impl ProcessManager::fn reparent_children_to_init", 1)],
+        ),
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 
     // Anti-vacuity 1: a re-introduced raw lookup, written the way rustc would
@@ -14870,41 +14886,75 @@ fn deferred_reclamation_census_rejects_an_added_operation() {
     );
 }
 
+// These handoffs reach the scheduler with a published blocked state. The
+// first two test it on entry to the switch, and completion publishes it
+// itself after releasing the baseline.
+const BLOCKED_HANDOFFS: [(&str, &str, &str); 3] = [
+    ("kernel/src/lib.rs", "arch_halt_while_blocked", "if!wait_state.0{"),
+    ("kernel/src/task/waitqueue.rs", "switch_while_blocked", "if!current_still_blocked(){break;}"),
+    ("kernel/src/task/completion.rs", "sleep", "sched.block_current_for_io_with_timeout("),
+];
+
 fn validate_external_schedule_reclamation(sources: &[(String, String)]) -> Result<(), String> {
-    let mut schedule_sites = 0usize;
-    let mut paired_sites = 0usize;
-    let mut blocked_sites = 0usize;
+    for (path, name, state) in BLOCKED_HANDOFFS {
+        let body = function_body(source(sources, path), name);
+        let mask = code_mask(body);
+        let calls = call_offsets(body, &mask, "schedule_from_kernel");
+        if calls.len() != 1 || !normalized_code(&body[..calls[0]]).replace(' ', "").contains(state) {
+            return Err(format!("{name} must switch exactly once after its blocked-state check or publication"));
+        }
+        if !call_offsets(body, &mask, "run_deferred_reclamation").is_empty() {
+            return Err(format!("{name}: blocked waits must save before teardown"));
+        }
+    }
+
+    let mut paired_sites = 0;
     for (path, source) in sources {
         if path == "kernel/src/arch_impl/aarch64/context_switch.rs" {
             continue;
         }
         let mask = code_mask(source);
-        for call_offset in call_offsets(source, &mask, "schedule_from_kernel") {
-            // The blocked handoff saves its continuation before teardown can
-            // disable preemption; existing idle and task callers reclaim.
-            if path == "kernel/src/lib.rs" {
-                let blocked = function_body(source, "arch_halt_while_blocked");
-                let blocked_start = source.find(blocked).expect("blocked handoff body");
-                if !(blocked_start..blocked_start + blocked.len()).contains(&call_offset) {
-                    return Err("only the blocked handoff may omit reclamation".into());
+        for offset in call_offsets(source, &mask, "schedule_from_kernel") {
+            if BLOCKED_HANDOFFS.iter().any(|(file, name, _)| {
+                path == file && {
+                    let body = function_body(source, name);
+                    let start = source.find(body).expect("blocked handoff body");
+                    (start..start + body.len()).contains(&offset)
                 }
-                if !call_offsets(blocked, &code_mask(blocked), "run_deferred_reclamation").is_empty() {
-                    return Err("blocked waits must save before teardown".into());
-                }
-                blocked_sites += 1;
+            }) {
                 continue;
             }
-            schedule_sites += 1;
-            if call_is_immediately_preceded_by(source, &mask, call_offset, "run_deferred_reclamation") {
-                paired_sites += 1;
+            // BreenFS can still own sleepable mount exclusion at this yield.
+            // Reclaiming a process there can re-enter the same filesystem.
+            if path == "kernel/src/fs/breenfs/preempt.rs" {
+                let body = function_body(source, "schedule");
+                let start = source.find(body).expect("BreenFS schedule body");
+                if (start..start + body.len()).contains(&offset) {
+                    if !call_offsets(body, &code_mask(body), "run_deferred_reclamation").is_empty() {
+                        return Err("BreenFS must yield without reclaiming under mount exclusion".into());
+                    }
+                    continue;
+                }
             }
+            // Component C can inject a stimulus in the otherwise adjacent gap.
+            let cleaned = source.replace(
+                "#[cfg(feature = \"coreproof_component_c\")]\n    crate::proof_point!(PreDispatchMask);",
+                "",
+            );
+            let removed = source.len() - cleaned.len();
+            let offset = if removed > 0 && source.find("crate::proof_point!(PreDispatchMask);").unwrap() < offset {
+                offset - removed
+            } else {
+                offset
+            };
+            if !call_is_immediately_preceded_by(&cleaned, &code_mask(&cleaned), offset, "run_deferred_reclamation") {
+                return Err(format!("{path}: external scheduler callers must immediately reclaim unless blocked"));
+            }
+            paired_sites += 1;
         }
     }
-    if blocked_sites != 1 {
-        return Err(format!("expected one blocked handoff, found {blocked_sites}"));
-    }
-    if schedule_sites == 0 || schedule_sites != paired_sites {
-        return Err("external scheduler callers must immediately reclaim".into());
+    if paired_sites == 0 {
+        return Err("no non-blocked scheduler callers found".into());
     }
     Ok(())
 }
