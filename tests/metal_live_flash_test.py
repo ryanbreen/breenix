@@ -663,7 +663,7 @@ class FlashPathTest(unittest.TestCase):
                         self.assertEqual(sent, [])
                         continue
                     if uploads == 'cut':
-                        # An upload that stops part way leaves nothing at the version's place,
+                        # An upload that stops part way leaves the version's place empty,
                         # and the next deploy replaces the partial copy.
                         guest.upload = lambda source, remote: upload(source, remote, cut=True)
                         with self.assertRaises(subprocess.CalledProcessError):
@@ -674,7 +674,7 @@ class FlashPathTest(unittest.TestCase):
                         uploads = 2
                     self.assertEqual(install(guest, guard, version), version.name)
                     self.assertEqual([source for source, _ in sent], [version] * uploads)
-                    # The upload goes to a private name beside the version, never to its place.
+                    # Each upload goes to a private name beside the version, not to its place.
                     self.assertTrue(all(remote != place and remote.startswith('/opt/breenix/rust/.')
                                         for _, remote in sent), sent)
                     self.assertEqual(box, local)
