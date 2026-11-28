@@ -518,9 +518,17 @@ def first_diagnostic(text, limit=220):
     exceptions = [line.strip() for line in lines if _PY_EXC.match(line.strip())]
     if exceptions:
         return _clip(exceptions[0], limit)
+    signal_text = next((m.group(1) for m in (re.search(r"\((signal: [^)]*)\)", line) for line in lines) if m), "")
     for line in lines:
-        if line.lstrip().startswith("error: ") and "could not compile" not in line:
+        if re.match(r"^test \S+ \.\.\. FAILED$", line.strip()):
+            return _clip(line.strip() + (f" ({signal_text})" if signal_text else ""), limit)
+    for line in lines:
+        if "process didn't exit successfully" in line and signal_text:
             return _clip(line.strip(), limit)
+    for line in lines:
+        text = line.strip()
+        if text.startswith("error: ") and not text.startswith(("error: could not compile", "error: test failed")):
+            return _clip(text, limit)
     for line in lines:
         if _FAIL.match(line.strip()):
             return _clip(line.strip(), limit)
