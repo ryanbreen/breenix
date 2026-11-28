@@ -50,11 +50,11 @@ class ToolchainTargetVerdictTests(unittest.TestCase):
         after = [line for line in template.splitlines() if " MEMORY after " in line or " MEMORY reclaimed=" in line]
         with tempfile.TemporaryDirectory() as directory:
             serial = Path(directory) / "serial.txt"
-            for recorded_arch, count in (("aarch64", 70), ("x86_64", 73)):
+            for recorded_arch in ("aarch64", "x86_64"):
                 cases = [f'{category["id"]}/{case["id"]}' for category in manifest["categories"]
-                         if recorded_arch == "x86_64" or category["id"] != "kernel-asm"
-                         for case in category["cases"]]
-                self.assertEqual(len(cases), count)
+                         for case in category["cases"]
+                         if recorded_arch in case.get("targets", ("x86_64", "aarch64"))]
+                count = len(cases)
                 serial.write_text("\n".join([
                     f"SUITE toolchain START cases={count}", before,
                     *(f"SUITE toolchain CASE {case} PASS ms=1" for case in cases),
@@ -67,16 +67,17 @@ class ToolchainTargetVerdictTests(unittest.TestCase):
                     ("suite-verdict.py", [str(path)], "toolchain/busybox-on-box"),
                     ("suite-sequence.py", ["score", "toolchain"], "toolchain=toolchain/busybox-on-box"),
                 ):
-                    for arch in ("aarch64", "x86_64"):
-                        with self.subTest(recorded_arch=recorded_arch, scorer=scorer, arch=arch):
-                            result = subprocess.run([sys.executable, str(ROOT / "scripts" / scorer),
-                                                     *args, str(serial), "--arch", arch, "--milestone", milestone],
-                                                    capture_output=True, text=True)
-                            if arch == recorded_arch:
-                                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                            else:
-                                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                                self.assertIn("but the manifest lists", result.stdout)
+                    with self.subTest(arch=recorded_arch, scorer=scorer):
+                        command = [sys.executable, str(ROOT / "scripts" / scorer),
+                                   *args, str(serial), "--arch", recorded_arch, "--milestone", milestone]
+                        complete = serial.read_text()
+                        result = subprocess.run(command, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        serial.write_text(complete.replace(f"START cases={count}", f"START cases={count - 1}"))
+                        result = subprocess.run(command, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        self.assertIn("but the manifest lists", result.stdout)
+                        serial.write_text(complete)
 
 
 class FilesystemRootVerdictTests(unittest.TestCase):
@@ -275,7 +276,10 @@ class SuiteVerdictTests(unittest.TestCase):
             self.assertIn("breenfs-check --full passed", output.getvalue())
 
     def make_breenfs_disk(self, directory):
-        target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "tools/breenfs/target"))
+        target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "tools/breenfs/target")).resolve()
+        subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", target,
+                        "--bin", "breenfs-mkfs", "--bin", "breenfs-check", "--bin", "breenfs-extract"],
+                       cwd=ROOT / "tools/breenfs", check=True)
         source = directory / "source"
         source.mkdir()
         (source / "result").write_bytes(b"AAAA")

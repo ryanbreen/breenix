@@ -74,13 +74,17 @@ class BundleDisk(unittest.TestCase):
             # The QEMU watcher has already stopped its owned process before scoring.
             watcher = runpy.run_path(str(ROOT / 'scripts/watch-qemu.py'))
             clock = SimpleNamespace(verdict=lambda: (True, 'fixture clock'))
+            qemu_output = io.StringIO()
             with patch.dict(watcher['main'].__globals__, {
                     'ROOT': root, 'WallClockCheck': lambda _: clock,
                     'watch': lambda *args: 'done', 'stop': lambda _: None,
                     'subprocess': SimpleNamespace(Popen=lambda _: SimpleNamespace(returncode=0))}), \
                     patch.object(sys, 'argv', ['watch-qemu.py', '--serial', str(log), '--mode', 'suite',
-                                               '--suite', 'ui-testing', '--disk', str(disk), '--', 'fixture']):
-                self.assertEqual(watcher['main'](), 0)
+                                               '--suite', 'ui-testing', '--disk', str(disk), '--', 'fixture']), \
+                    contextlib.redirect_stdout(qemu_output):
+                self.assertEqual(watcher['main'](), 1)
+            self.assertIn('UI upload evidence invalid', qemu_output.getvalue())
+            self.assertIn('route.json', qemu_output.getvalue())
             waiter = runpy.run_path(str(ROOT / 'scripts/wait-boot-done.py'))
             clock.observe = lambda _: None
             output = io.StringIO()

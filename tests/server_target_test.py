@@ -125,8 +125,14 @@ class ServerTarget(unittest.TestCase):
                     return reply('4-5-6\n')
                 return reply()
             api = dict(HOST, QemuTarget=Machine)
+            real_run_path = runpy.run_path
+            def run_path(path, *args, **kwargs):
+                if Path(path).name == 'vm-artifacts.py':
+                    return {'continuation': lambda run_dir: self.assertEqual(run_dir, run)}
+                return real_run_path(path, *args, **kwargs)
             args = SimpleNamespace(run_dir=run, boot='baseline', sha=sha, branch='server/arm-watchdog')
-            with patch.dict(HOST['Probe'].__init__.__globals__, command=command), \
+            with patch.object(runpy, 'run_path', side_effect=run_path), \
+                 patch.dict(HOST['Probe'].__init__.__globals__, command=command), \
                  patch.object(Path, 'home', return_value=run), \
                  patch.object(helper['time'], 'time', return_value=250), \
                  patch.object(helper['subprocess'], 'run', return_value=reply()) as filing:
@@ -175,6 +181,9 @@ class ServerTarget(unittest.TestCase):
             seen.append(command[-1])
             return b'exact head source'
         def container(command, **kwargs):
+            if command[0] == 'git':
+                self.assertEqual(command[3:5], ['cat-file', '-e'])
+                return reply()
             self.assertEqual(command[1:4], ['run', '--rm', '--network'])
             self.assertIn('--cap-add=SYS_ADMIN', command)
             self.assertIn('unshare --mount --propagation private --', command[-1])
@@ -186,7 +195,7 @@ class ServerTarget(unittest.TestCase):
         with patch.object(helper['subprocess'], 'check_output', side_effect=source), \
              patch.object(helper['subprocess'], 'run', side_effect=container):
             driver.generation_proofs()
-        self.assertEqual(len(seen), 5)
+        self.assertEqual(len(seen), 7)
         self.assertTrue(all(value.startswith(driver.args.sha + ':') for value in seen))
         proofs = driver.results['generationProof']
         self.assertEqual(set(proofs), {'enospc', 'io', 'interruption', 'paired-rollback', 'reclamation', 'directory-aliases'})

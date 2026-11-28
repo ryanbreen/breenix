@@ -89,7 +89,7 @@ class BootInteractiveQmpTest(unittest.TestCase):
         # Like vigil-cli, registration makes the boot's folder under the home Vigil uses (STUB_BOOT_HOME).
         self.calls = self.root / "vigil-calls"
         self.executable(scripts / "vigil-record.sh",
-                        '#!/bin/sh\n[ "$1" = start ] || exit 0\necho start >> "$CALLS"\n'
+                        '#!/bin/sh\n[ "$1" = start ] || exit 0\nprintf "%s\\n" "${BREENIX_VIGIL_ONLY_CASE:-start}" >> "$CALLS"\n'
                         '[ -n "$STUB_VIGIL_ID" ] || exit 0\n'
                         f'for id in $(echo "$STUB_VIGIL_ID" | tr , " "); do [ -z "$STUB_BOOT_HOME" ] || mkdir -p "$STUB_BOOT_HOME/{BOOTS}/$id"; done\n'
                         'printf "%s" "$STUB_VIGIL_ID"\n')
@@ -660,10 +660,10 @@ mke2fs -q -t ext2 -F -d disk-root target/ext2-aarch64.img 8M
         self.assertNotIn("-qmp", argv)
         self.assertEqual(self.notices(output), [])
 
-    def test_a_single_case_run_is_not_registered_and_has_no_socket(self):
+    def test_a_single_case_run_registers_the_selection_and_uses_its_socket(self):
         argv, output = self.launch("--case", "dirs/rename", mode=("--mode", "suite", "--suite", "directories"))
-        self.assertFalse(self.calls.exists(), "a one-case run must not register with Vigil")
-        self.assertNotIn("-qmp", argv)
+        self.assertEqual(self.calls.read_text().splitlines(), ["dirs/rename"])
+        self.assertIn(f"unix:{self.vigil_home}{SOCKET_SUFFIX},server=on,wait=off", argv)
         self.assertIn("name=opt/breenix/case,string=dirs/rename", argv)
         self.assertEqual(self.notices(output), [])
 

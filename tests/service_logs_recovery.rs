@@ -3,10 +3,21 @@ use std::{fs, path::PathBuf, sync::atomic::{AtomicUsize, Ordering}};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 struct Fixture(PathBuf);
 impl Fixture {
-    fn new() -> Self {
+    fn new() -> Option<Self> {
         let path = std::env::temp_dir().join(format!("blogd-recovery-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir_all(&path).unwrap();
-        Self(path)
+        let fixture = Self(path);
+        let probe = fixture.0.join("owner-probe");
+        fs::File::create(&probe).unwrap();
+        match std::os::unix::fs::chown(&probe, Some(0), Some(4)) {
+            Ok(()) => fs::remove_file(probe).unwrap(),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("SKIP: service_logs_recovery requires fchown to root:adm (0:4): {error}");
+                return None;
+            }
+            Err(error) => panic!("service log ownership probe: {error}"),
+        }
+        Some(fixture)
     }
     fn follower(&self) -> KmsgFollower { KmsgFollower::restore(&self.0, &self.0.join("cursor"), "boot").unwrap() }
     fn content(&self) -> String { fs::read_to_string(self.0.join("kernel.log")).unwrap() }
@@ -18,7 +29,7 @@ fn snapshot(start: u64, bytes: &[u8]) -> String {
 #[test]
 fn recovers_unpublished_append_and_keeps_stopped_records() {
     use std::io::Write;
-    let f = Fixture::new();
+    let Some(f) = Fixture::new() else { return };
     f.follower().apply(&snapshot(0, b"one\n")).unwrap();
     let committed = f.content();
     fs::OpenOptions::new().append(true).open(f.0.join("kernel.log")).unwrap().write_all(b"[kernel] two\n").unwrap();
@@ -31,7 +42,7 @@ fn recovers_unpublished_append_and_keeps_stopped_records() {
 #[test]
 fn truncates_torn_line() {
     use std::io::Write;
-    let f = Fixture::new();
+    let Some(f) = Fixture::new() else { return };
     f.follower().apply(&snapshot(0, b"one\n")).unwrap();
     let committed = f.content();
     fs::OpenOptions::new().append(true).open(f.0.join("kernel.log")).unwrap().write_all(b"[kernel] tor").unwrap();
@@ -40,7 +51,7 @@ fn truncates_torn_line() {
 }
 #[test]
 fn recovers_interrupted_rotation() {
-    let f = Fixture::new();
+    let Some(f) = Fixture::new() else { return };
     let data = format!("{}\n", "a".repeat(1000)).repeat((LIMIT as usize / 1000) - 1);
     f.follower().apply(&snapshot(0, data.as_bytes())).unwrap();
     let committed = f.content();
@@ -55,7 +66,7 @@ fn recovers_interrupted_rotation() {
 }
 #[test]
 fn ring_overrun_is_reported() {
-    let f = Fixture::new();
+    let Some(f) = Fixture::new() else { return };
     f.follower().apply(&snapshot(10, b"new\n")).unwrap();
     let log = f.content();
     assert!(log.contains("reason=ring-overrun from=0 to=10"));
@@ -64,7 +75,7 @@ fn ring_overrun_is_reported() {
 
 #[test]
 fn failed_cursor_publish_rolls_back_real_rotation_and_restores_partial_input() {
-    let f = Fixture::new();
+    let Some(f) = Fixture::new() else { return };
     let data = format!("{}\n", "a".repeat(1000)).repeat((LIMIT as usize / 1010) - 1);
     let mut follower = f.follower();
     follower.apply(&snapshot(0, data.as_bytes())).unwrap();
@@ -93,7 +104,7 @@ fn failed_cursor_publish_rolls_back_real_rotation_and_restores_partial_input() {
 #[test]
 fn external_log_changes_do_not_strand_the_cursor() {
     for remove_pins in [false, true] {
-        let f = Fixture::new();
+        let Some(f) = Fixture::new() else { return };
         f.follower().apply(&snapshot(0, b"one\n")).unwrap();
         if remove_pins {
             fs::remove_dir_all(f.0.join(".kernel-log-cursor")).unwrap();

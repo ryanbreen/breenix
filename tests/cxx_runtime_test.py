@@ -6,6 +6,8 @@ import sys
 import subprocess
 import tempfile
 import unittest
+
+from host_check_inputs import require_paths, require_tools
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +26,9 @@ class CxxRuntimeTest(unittest.TestCase):
         builds = Path(os.environ.get('BREENIX_CXX_RUNTIME_BUILDS', ROOT / 'build/cxx-runtime'))
         for arch in ('x86_64', 'aarch64'):
             with self.subTest(arch=arch), tempfile.TemporaryDirectory(prefix='breenix-k3-ostream-') as temp:
+                lib = inputs / arch / 'lib'
+                require_paths(self, builds / arch / 'build/build.ninja', lib / 'libc++.a',
+                              lib / 'libc++abi.a', lib / 'libc.a', lib / 'compiler_builtins.rlib')
                 obj = Path(temp) / 'ostream.o'
                 elf = Path(temp) / 'ostream.elf'
                 subprocess.run(
@@ -53,11 +58,13 @@ class CxxRuntimeTest(unittest.TestCase):
         import cxx_runtime
 
         llvm = cxx_runtime.default_llvm()
+        require_paths(self, ROOT / 'rust-fork/.git', llvm / '.git')
         pin = cxx_runtime.verify_llvm(ROOT, llvm)
         runs = Path(os.environ.get('BREENIX_CXX_RUNTIME_BUILDS', ROOT / 'build/cxx-runtime'))
         for arch in ('x86_64', 'aarch64'):
             with self.subTest(arch=arch):
                 run = runs / arch
+                require_paths(self, run / 'record.json')
                 record = json.loads((run / 'record.json').read_text())
                 self.assertEqual(record['arch'], arch)
                 self.assertEqual(record['llvm_project'], pin)
@@ -91,6 +98,7 @@ class CxxRuntimeTest(unittest.TestCase):
         sources = [Path(path) for path in paths if path and '/constraints/' not in path
                    and path != 'toolchain/corpus/c-core/diagnostic.c']
         clang = os.environ.get('BREENIX_TOOLCHAIN_CLANG', '/opt/homebrew/opt/llvm/bin/clang')
+        require_tools(self, clang)
         resource = subprocess.check_output([clang, '-print-resource-dir'], text=True).strip()
         env = dict(os.environ)
         for name in ('CPATH', 'C_INCLUDE_PATH'):
@@ -233,7 +241,7 @@ class CxxRuntimeTest(unittest.TestCase):
                 archives = [lib / 'libc++.a', lib / 'libc++abi.a']
                 providers = archives + [lib / 'libc.a', lib / 'compiler_builtins.rlib']
                 for path in providers:
-                    self.assertTrue(path.is_file(), f'missing required archive: {path}')
+                    require_paths(self, path)
                 undefined = set().union(*(symbols(nm, path, '--undefined-only') for path in archives))
                 defined = set().union(*(symbols(nm, path, '--defined-only') for path in providers))
                 forbidden = {name for name in undefined if name.startswith('_Unwind_')

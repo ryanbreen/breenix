@@ -11,6 +11,8 @@ import sys
 import tempfile
 import tomllib
 import unittest
+
+from host_check_inputs import require_env, require_paths
 from unittest import mock
 from pathlib import Path
 
@@ -111,6 +113,7 @@ class RustcPort(unittest.TestCase):
 
     def test_arm_k5_pinned_inputs(self):
         fork = ROOT / 'rust-fork'
+        require_paths(self, fork / 'compiler/rustc/Cargo.toml', fork / 'src/llvm-project/llvm/CMakeLists.txt')
         pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['commit']
         self.assertEqual(git('rev-parse', 'HEAD', tree=fork), pin)
         self.assertTrue((fork / 'compiler/rustc/Cargo.toml').is_file(), 'fork compiler checkout missing')
@@ -183,7 +186,7 @@ class RustcPort(unittest.TestCase):
         record = json.loads((RECORDS.parent / 'k5/x86_64.json').read_text())
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
         rustc = stage / 'rustc'
-        self.assertTrue(rustc.is_file(), 'build the hosted twin with build.sh --rustc')
+        require_paths(self, rustc)
         drivers = list(stage.glob('librustc_driver-*.so'))
         self.assertEqual(len(drivers), 1, drivers)
         driver, = drivers
@@ -311,7 +314,7 @@ class RustcPort(unittest.TestCase):
         record = json.loads((RECORDS.parent / 'k5/aarch64.json').read_text())
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
         rustc = stage / 'rustc'
-        self.assertTrue(rustc.is_file(), 'build the hosted twin with build.sh --rustc')
+        require_paths(self, rustc)
         drivers = list(stage.glob('librustc_driver-*.so'))
         self.assertEqual(len(drivers), 1, drivers)
         driver, = drivers
@@ -532,6 +535,7 @@ class RustcPort(unittest.TestCase):
         self.assert_patch_preserves_registry_copy(ERRNO_PATCH, 'errno-0.3.12')
 
     def test_x2_driver_uses_breenix_errno_location(self):
+        require_env(self, "BREENIX_X2_STAGE")
         stage = Path(os.environ.get('BREENIX_X2_STAGE', Path.home() /
                                     'Library/Caches/breenix-e25/kd/x2/stage1'))
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
@@ -705,6 +709,7 @@ class RustcPort(unittest.TestCase):
         pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
         self.assertEqual(record['rust_commit'], pin)
         fork = ROOT / 'rust-fork'
+        require_paths(self, fork / 'compiler/rustc/Cargo.toml', fork / 'src/llvm-project/llvm/CMakeLists.txt')
         self.assertEqual(record['compiler_tree'], git('rev-parse', f'{pin}:compiler', tree=fork))
         self.assertEqual(record['compiler_tree'], git('rev-parse', f'{PIN}:compiler'))
         self.assertEqual(record['llvm_commit'],
@@ -754,6 +759,7 @@ class RustcPort(unittest.TestCase):
     def check_aarch64_x2_inventory(self, record, stage):
         llvm = Path(os.environ.get('BREENIX_X2_LLVM', '/opt/homebrew/opt/llvm@20/bin'))
         fork = ROOT / 'rust-fork'
+        require_paths(self, fork / 'compiler/rustc/Cargo.toml', fork / 'src/llvm-project/llvm/CMakeLists.txt')
         pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['hosted']['commit']
         self.assertEqual(record['rust_commit'], pin)
         self.assertEqual(record['compiler_tree'], git('rev-parse', f'{pin}:compiler', tree=fork))
@@ -891,6 +897,7 @@ class RustcPort(unittest.TestCase):
                     self.assertEqual(citation['text'], documented.strip())
 
     def test_aarch64_float_passing_recorded(self):
+        require_paths(self, Path(os.environ.get('BREENIX_RUST_FORK_LIBRARY', ROOT / 'rust-fork/library')) / 'Cargo.toml')
         record = self.x0_record(8)
         measured = subprocess.run(
             [sys.executable, str(ROOT / 'scripts/rust-host/x0.py'), 'measure-float'],

@@ -297,7 +297,7 @@ class PortableRootTest(unittest.TestCase):
             clone.mkdir()
             recipe = root / 'artifact-recipe.py'
             recipe.write_text("from pathlib import Path\nPath('passwd').write_text('fixture')\nraise SystemExit(1)\n")
-            args = SimpleNamespace(local=True, suite='transfer-fixture,users')
+            args = SimpleNamespace(local=True, stub=str(root / 'stub'), suite='transfer-fixture,users')
             previous_umask = os.umask(0o077)
             try:
                 with patch.object(builder, 'paths', return_value=(clone, out, scratch)), \

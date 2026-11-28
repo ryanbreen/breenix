@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+
+from host_check_inputs import require_paths
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +69,7 @@ class RustLinkImageStageTest(unittest.TestCase):
             return result
 
     def test_stage_rust_link_matches_records(self):
+        require_paths(self, FIXTURE / "links/bas/argv.json")
         image = self.image('rust-link.img')
         artifacts = self.root / 'userspace/programs/target/rust-link/x86_64'
         files = {name: write(artifacts, name, b'\x7fELF' + name.encode())
@@ -241,6 +244,8 @@ class RustLinkImageStageTest(unittest.TestCase):
         shared = {name: fixture('dynamic', kd, name, f'/lib/{name}', b'\x7fELF' + name.encode())
                   for name in ('ld-breenix.so', 'libc.so')}
         write(kd, 'build.json', json.dumps(shared).encode())
+        write(root / 'toolchain/rust-host', 'hosted-libc-x86_64.json',
+              json.dumps({'sha256': shared['libc.so']}).encode())
         expected['rustc'].update({f'/lib/{name}': sha for name, sha in shared.items()})
         compiler = fixture('rustc', rustc, 'rustc', f'{PREFIX}/rustc/bin/rustc', b'\x7fELFrustc')
         driver = fixture('rustc', rustc, 'driver.so', f'{PREFIX}/rustc/lib/driver.so', b'\x7fELFdriver')

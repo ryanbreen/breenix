@@ -64,9 +64,12 @@ class ResolverImageTests(unittest.TestCase):
     def test_docker_receives_one_complete_script_and_seeds(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)
-            for directory in ['scripts', 'userspace/programs/aarch64', 'fonts', 'target', 'stubs']:
+            for directory in ['scripts', 'userspace/programs/aarch64', 'fonts', 'target', 'stubs', 'docs/suites/frames', 'testdata']:
                 (repo / directory).mkdir(parents=True, exist_ok=True)
             shutil.copy2(SCRIPT, repo / 'scripts/create_ext2_disk.sh')
+            shutil.copy2(ROOT / 'docs/suites/frames/PROVENANCE.json', repo / 'docs/suites/frames')
+            # The Docker fixture only records argv, so its output has no filesystem to inspect.
+            (repo / 'scripts/check-layout.py').write_text('# layout is exercised by the disk read-back case\n')
             (repo / 'scripts/userspace-manifest.py').write_text('# fixture: manifest verified\n')
             shutil.copy2(ROOT / 'scripts/install-libc-busybox.sh', repo / 'scripts')
             (repo / 'vendor/busybox').mkdir(parents=True)

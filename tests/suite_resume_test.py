@@ -210,7 +210,9 @@ serial.write_text(''.join('SUITE '+s+' DONE passed=1 failed=0 skipped=0 total=1\
         metal = load_metal('metal-boot')
         args = SimpleNamespace(id='20261018T000000Z-metal', mode='suite', suite='smoke,crypto',
                                payload='image', inject=None)
-        with patch.object(metal.m, 'load_site', return_value={}):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(metal.m, 'STATE', Path(directory)), \
+                patch.object(metal.m, 'load_site', return_value={}):
             driver = metal.Driver(args)
         driver.event = driver.phase = Mock()
         driver.t0 = driver.kernel_started = 100

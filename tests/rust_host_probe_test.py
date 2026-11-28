@@ -15,6 +15,8 @@ import sys
 import tempfile
 import unittest
 
+from host_check_inputs import require_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('rust_host_stage', ROOT / 'scripts/rust_host_stage.py')
 STAGE = importlib.util.module_from_spec(SPEC)
@@ -31,7 +33,7 @@ class StartupProbeTest(unittest.TestCase):
         sequence = ','.join(suites)
         elfs = ROOT / 'userspace/programs/aarch64'
         seed = ROOT / 'target/ext2-aarch64.img'
-        self.assertTrue(seed.is_file(), 'run scripts/create_ext2_disk.sh --arch aarch64 first')
+        require_paths(self, seed, elfs / 'suite-rust-host.elf')
 
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / 'sequence.img'
@@ -75,6 +77,7 @@ class StartupProbeTest(unittest.TestCase):
                 )
 
     def test_arm_rust_host_build_matches_sequence_elf(self):
+        require_paths(self, Path(os.environ.get('BREENIX_RUST_FORK_LIBRARY', ROOT / 'rust-fork/library')) / 'Cargo.toml')
         build = ROOT / 'userspace/programs/build.sh'
         for args in (('--arch', 'aarch64'), ('--arch', 'aarch64', '--rust-host'),
                      ('--arch', 'x86_64', '--rust-host')):
@@ -130,6 +133,7 @@ class StartupProbeTest(unittest.TestCase):
         for arch in ('x86_64', 'aarch64'):
             with self.subTest(arch=arch):
                 elf = HOSTED / f'{arch}-breenix-hosted/release/rust-host-unwind-probe'
+                require_paths(self, elf)
                 [report] = json.loads(subprocess.check_output([
                     READELF, '--elf-output-style=JSON', '--program-headers', '--symbols', elf,
                 ]))
@@ -195,7 +199,7 @@ class StartupProbeTest(unittest.TestCase):
                 process_probe = release / 'rust-host-process-probe'
                 unwind_probe = release / 'rust-host-unwind-probe'
                 for elf in (probe, suite, process_probe, unwind_probe):
-                    self.assertTrue(elf.is_file(), f'missing hosted build output: {elf}')
+                    require_paths(self, elf)
                     [report] = json.loads(subprocess.check_output([
                         READELF, '--elf-output-style=JSON', '--file-header', '--program-headers',
                         '--sections', '--symbols', elf,

@@ -6,15 +6,25 @@ import shutil
 import subprocess
 import unittest
 
+from host_check_inputs import require_tools
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class WatchdogMmio(unittest.TestCase):
     def test_device_accesses_have_no_register_writeback(self):
-        kernel = Path(os.environ.get('BREENIX_ARM_KERNEL', ROOT / 'target/aarch64-breenix-kernel/release/kernel-aarch64'))
+        default_target = ROOT / 'target/host-checks/kernel-arm64'
+        kernel = Path(os.environ.get('BREENIX_ARM_KERNEL',
+                                     default_target / 'aarch64-breenix-kernel/release/kernel-aarch64'))
         llvm = Path('/opt/homebrew/opt/llvm/bin')
         nm = shutil.which('llvm-nm') or str(llvm / 'llvm-nm')
         objdump = shutil.which('llvm-objdump') or str(llvm / 'llvm-objdump')
+        require_tools(self, nm, objdump)
+        if 'BREENIX_ARM_KERNEL' not in os.environ and not kernel.is_file():
+            subprocess.run(['cargo', 'build', '--release', '--target', 'aarch64-breenix-kernel.json',
+                            '-Z', 'build-std=core,alloc', '-Z', 'build-std-features=compiler-builtins-mem',
+                            '-p', 'kernel', '--bin', 'kernel-aarch64', '--target-dir', default_target],
+                           cwd=ROOT, check=True)
         symbols = subprocess.check_output([nm, '-n', '-C', str(kernel)], text=True).splitlines()
         paths = [i for i, line in enumerate(symbols)
                  if 'kernel::drivers::watchdog_round::feed::' in line

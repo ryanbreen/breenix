@@ -1,6 +1,7 @@
 """Exercise production monitor exits and cleanup with synthetic serials."""
 import json
 import os
+import runpy
 from pathlib import Path
 import re
 import signal
@@ -11,6 +12,7 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+ALLOWANCE = runpy.run_path(str(ROOT / "scripts/suite-verdict.py"))["memory_reclaim_allowance_pages"]()
 INJECT = '''import runpy,sys
 script=sys.argv[1]; argv=sys.argv[2:]
 m=runpy.run_path(script); g=m['main'].__globals__
@@ -72,7 +74,7 @@ while True:time.sleep(.1)
                         + ''.join(f'SUITE smoke CASE {case} PASS ms=1\n' for case in cases))
                 text += 'SUITE smoke DONE passed=5 failed=0 skipped=0 total=5\n'
                 text += (f'SUITE smoke MEMORY after free=990 heap_free_kb=496 {owners}\n'
-                         'SUITE smoke MEMORY reclaimed=PASS free_before=1000 free_after=990 allowance=64\n')
+                         f'SUITE smoke MEMORY reclaimed=PASS free_before=1000 free_after=990 allowance={ALLOWANCE}\n')
                 started = time.time()
                 guest = subprocess.Popen([sys.executable, '-c', guest_code, str(serial), str(stopped), text])
                 controller = out / 'vmrun'

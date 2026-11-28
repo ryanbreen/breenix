@@ -122,6 +122,10 @@ class BootInteractiveGpuGlTest(unittest.TestCase):
         shutil.copyfile(ROOT / "scripts/boot-interactive.sh", scripts / "boot-interactive.sh")
         shutil.copyfile(CHECK, scripts / "check-host-renderer.py")
         shutil.copyfile(ROOT / "scripts/boot-commit.sh", scripts / "boot-commit.sh")
+        shutil.copy2(ROOT / "scripts/qemu-smb-forward.sh", scripts)
+        (scripts / "lib").mkdir()
+        shutil.copy2(ROOT / "scripts/lib/root-fs.sh", scripts / "lib")
+        self.executable(scripts / "write-boot-target.sh", "#!/bin/sh\nexit 0\n")
         (self.root / ".deployed-commit").write_text("a" * 40 + "\n")
         (scripts / "host-slots.sh").write_text("\n".join(
             f"{name}() {{ :; }}" for name in (

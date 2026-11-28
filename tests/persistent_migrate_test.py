@@ -12,6 +12,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 RECEIPT = b"[migrate] manifests equal\n"
 MTIME = 1_234_567_890_123_456_789
+# APFS can allocate across small gaps on sync. Use an interior gap large
+# enough to remain visible after the production copy is synced and reopened.
+SPARSE_END = 32 * 1024 * 1024
 
 
 class PersistentMigration(unittest.TestCase):
@@ -55,7 +58,10 @@ class PersistentMigration(unittest.TestCase):
             os.mkfifo(shared / "run/pipe", 0o640)
             (shared / "tmp").chmod(0o1777)
             os.utime(shared / "tmp", ns=(MTIME, MTIME))
-            (root / "ext2-home/sparse").write_bytes(b"a" + bytes(1024 * 1024) + b"b")
+            with (root / "ext2-home/sparse").open("wb") as sparse:
+                sparse.write(b"a")
+                sparse.seek(SPARSE_END)
+                sparse.write(b"b")
         return generation
 
     def test_copy_preserves_layout_metadata_hard_links_and_holes(self):
@@ -88,7 +94,7 @@ class PersistentMigration(unittest.TestCase):
             self.assertTrue(stat.S_ISFIFO((shared / "run/pipe").lstat().st_mode))
             self.assertEqual((shared / "tmp").stat().st_mtime_ns, MTIME)
             with (root / "home/sparse").open("rb") as copied:
-                size = 1024 * 1024 + 2
+                size = SPARSE_END + 1
                 self.assertEqual(os.fstat(copied.fileno()).st_size, size)
                 self.assertEqual(copied.read(1), b"a")
                 copied.seek(size - 1)

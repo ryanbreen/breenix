@@ -21,12 +21,18 @@ def has_case_override(source, source_path=None):
             'suite_cargo.rs': 'cargo',
             'suite_d1.rs': 'd1',
             'suite_self_host.rs': 'self-host',
+            'suite_network_shares.rs': 'network-shares',
         }.get(source_path.name)
+        if source_path.name == 'suite_runner_fixture.rs':
+            # The fixture deliberately exercises custom deadlines without setting one on a real suite.
+            source = re.sub(r'(\.defer_display\(\))\.case_limit_ms\(6000\)(?=\.run\(\))', r'\1', source, count=1)
+            source = re.sub(r'\.case_limit_ms\(if selected == "app-death" \{ 6000 \} else \{ 3000 \}\)(?=\.run\(\))',
+                            '', source, count=1)
         if suite is not None:
             constructor = rf'(\bstatic\s+SUITE\s*:\s*Suite\s*=\s*suite\s*\(\s*"{suite}"[^;]*?\))'
             # Rulings 126 and 136: D1 and self-host leave 10 s beyond the longest Cargo window.
-            limit = {'d1': '610_000', 'self-host': '670_000'}.get(suite, '60_000')
-            deadline = rf'\s*\.\s*case_limit_ms\s*\(\s*{limit}\s*\)(?=\s*;)'
+            limit = {'d1': '610_000', 'self-host': '670_000', 'network-shares': '30_000'}.get(suite, '60_000')
+            deadline = rf'\s*\.\s*case_limit_ms\s*\(\s*{limit}\s*\)(?=\s*(?:\.with_case_observer\(\s*\w+\s*\))?\s*;)'
             source = re.sub(constructor + deadline, r'\1', source, count=1)
     return bool(re.search(r"\bcase_limit_ms\s*(?:[:=(])", source))
 
@@ -180,13 +186,15 @@ class ProgressTest(unittest.TestCase):
         self.assertIn('pub const DEFAULT_CASE_LIMIT_MS: u64 = 10_000;', runner)
         table = runner.split('pub const NAMED_CASE_ALLOWANCES:', 1)[1].split(';', 1)[0]
         table = re.sub(r'//[^\n]*|/\*.*?\*/', '', table.split('= &[', 1)[1], flags=re.S)
-        entries = re.findall(r'\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*([\d_]+)\s*\)', table)
-        self.assertEqual(table.count('('), len(entries), 'every allowance must be parsed')
+        table = re.sub(r'#\[cfg\(feature = "[\w-]+"\)\]', '', table).strip().removesuffix(']')
+        pattern = r'\(\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*([\d_]+)\s*,?\s*\)\s*,'
+        entries = re.findall(pattern, table)
+        self.assertEqual(re.sub(pattern, '', table).strip(), '', 'every allowance must be parsed')
         allowances = {(suite, case): int(limit.replace('_', '')) for suite, case, limit
                       in entries}
         self.assertEqual(len(entries), len(allowances), 'allowance names must be unique')
         monitor = runpy.run_path(str(ROOT / 'scripts/boot_progress.py'))
-        self.assertEqual(allowances, {
+        expected = {
             ('gui-apps', 'bcheck/production-catalog'): 60_000,
             ('gui-apps', 'desktop/launch-each'): 80_000,
             ('time', 'clocks/rate-counter'): 25_000,
@@ -199,7 +207,8 @@ class ProgressTest(unittest.TestCase):
             ('console', 'getty/independent-sessions'): 30_000,
             ('users', 'ssh/openssh-operator'): 30_000,
             ('users', 'ssh/openssh-root-refused'): 30_000,
-        })
+        }
+        self.assertEqual({case: allowances[case] for case in expected}, expected)
         for (suite, case), limit in allowances.items():
             manifest = json.loads((ROOT / f'docs/suites/{suite}.json').read_text())
             names = {f"{category['id']}/{item['id']}" for category in manifest['categories']

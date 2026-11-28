@@ -238,5 +238,5 @@ body comes from serial output, and its heading from the clock and status model;
 Host tests pin the seven entries, vary the live clock, serial body and commit
 inputs, retain the live comparison negatives, and export full fixed reference
 frames for candidate verification. E22 U16 permits approval on an exact
-mechanical match covering every Expect claim; vision is reserved for claims
+mechanical match covering the full set of Expect claims; vision is reserved for claims
 that such a comparison cannot settle.

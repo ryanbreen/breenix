@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+from host_check_inputs import require_paths, require_tools
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
@@ -214,7 +216,7 @@ class LlvmPortTest(unittest.TestCase):
             for tool in ('llc', 'llvm-mc'):
                 with self.subTest(arch=arch, tool=tool):
                     elf = ROOT / 'userspace/programs/target/llvm' / arch / tool
-                    self.assertTrue(elf.is_file(), f'missing hosted ELF: {elf}')
+                    require_paths(self, elf)
                     [report] = json.loads(subprocess.check_output([
                         readelf, '--elf-output-style=JSON', '--file-header', '--sections',
                         '--program-headers', '--symbols', elf,
@@ -304,6 +306,7 @@ class LlvmPortTest(unittest.TestCase):
         import llvm_port
 
         llvm = llvm_port.default_llvm().resolve()
+        require_paths(self, ROOT / 'rust-fork/.git', llvm / '.git')
         pin = llvm_port.verify_llvm(ROOT, llvm)
         with tempfile.TemporaryDirectory(prefix='breenix-llvm-support-') as temp:
             source = llvm_port.prepare_support_source(llvm, Path(temp))
@@ -316,11 +319,13 @@ class LlvmPortTest(unittest.TestCase):
         import llvm_port
 
         llvm = llvm_port.default_llvm().resolve()
+        require_paths(self, ROOT / 'rust-fork/.git', llvm / '.git')
         pin = llvm_port.verify_llvm(ROOT, llvm)
         runs = Path(os.environ.get('BREENIX_LLVM_PORT_BUILDS', ROOT / 'build/llvm-port'))
         for arch, machine in (('x86_64', 62), ('aarch64', 183)):
             with self.subTest(arch=arch):
                 run = runs / arch
+                require_paths(self, run / 'record.json')
                 record = json.loads((run / 'record.json').read_text())
                 self.assertTrue(record.get('archives'), 'build record has no archive digests')
                 checked_in = json.loads((ROOT / f'toolchain/rust-host/k4/{arch}.json').read_text())
@@ -368,6 +373,7 @@ class LlvmPortTest(unittest.TestCase):
             with self.subTest(arch=arch):
                 run = (runs / arch).resolve()
                 expected = json.loads((ROOT / f'toolchain/rust-host/k4/{arch}.json').read_text())
+                require_paths(self, run / 'record.json')
                 record = json.loads((run / 'record.json').read_text())
                 self.assertTrue(expected.get('archives'), 'build record has no archive digests')
                 self.assertEqual(record['clang++'], expected['clang++'])
@@ -388,12 +394,14 @@ class LlvmPortTest(unittest.TestCase):
         import llvm_port
 
         llvm = llvm_port.default_llvm()
+        require_paths(self, ROOT / 'rust-fork/.git', llvm / '.git')
         pin = llvm_port.verify_llvm(ROOT, llvm)
         runs = Path(os.environ.get('BREENIX_LLVM_PORT_BUILDS', ROOT / 'build/llvm-port'))
         targets = llvm_port.bootstrap_targets(ROOT)
         for arch in ('x86_64', 'aarch64'):
             with self.subTest(arch=arch):
                 run = runs / arch
+                require_paths(self, run / 'record.json')
                 record = json.loads((run / 'record.json').read_text())
                 self.assertEqual(record['llvm_project'], pin)
                 self.assertEqual(record['targets'], targets)
