@@ -400,6 +400,6 @@ fn exec_populates_only_the_pages_its_loads_map() {
     assert_eq!(resident, 2, "exec populated the pages between its loads, which no load maps");
     assert_eq!(filled_bytes(before), 2 * PAGE as usize, "exec read the hole between its loads");
     // A fill of the gap reports its 255 pages as Holes, which hold no frame
-    // and are not Data, so count every page exec handed to a fill.
+    // and are not Data, so count the pages exec handed to fills.
     assert_eq!(fill_window::batch_pages() - handed, 2, "exec filled the hole between its loads");
 }
