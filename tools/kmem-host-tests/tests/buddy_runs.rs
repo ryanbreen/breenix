@@ -136,3 +136,38 @@ fn the_2mib_run_through_the_zone_leaves_exactly_min_free_seed_e1080002() {
     assert_eq!(run, Some(run_start), "the run is taken within the watermark");
     assert_eq!(world.zones.zone(DMA32).free_frames(), min, "the run leaves exactly min free");
 }
+
+/// Plan 11 (E1-8), check first: an exact run (5.6). The zone's free frames
+/// are an order-1 block at pfn 0x102 and an order-0 block at 0x104, with
+/// 0x101 and 0x105 allocated and no free order-2 block: 3 contiguous free
+/// frames, not inside one aligned 4-frame block. That is RTL8139's 3-frame
+/// receive buffer (`drivers/rtl8139.rs`, `RX_BUFFER_FRAMES`). A request
+/// rounded to order 2 finds no block and fails; the exact-run search
+/// returns 0x102-0x104 and leaves the rest of the zone as it was.
+#[test]
+fn three_free_frames_across_aligned_blocks_make_one_run() {
+    let world = World::new(&[(0x10_0000, 0x20_0000)]);
+    world.seed_all(DMA32, Mobility::Movable);
+    let mut taken = Vec::new();
+    while let Some(pfn) = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable) {
+        world.claim(pfn);
+        taken.push(pfn);
+    }
+    for pfn in [0x102, 0x103, 0x104] {
+        assert!(taken.contains(&pfn));
+        let generation = world.map.current_generation(pfn);
+        assert_eq!(world.map.retire(pfn, generation), frame_meta::ReturnOutcome::Returned);
+        world.zones.zone(DMA32).buddy.free(&world.map, pfn, 0);
+    }
+    let mut free = Vec::new();
+    world.zones.zone(DMA32).buddy.for_each_free(&world.map, |pfn, order, _| free.push((pfn, order)));
+    free.sort_unstable();
+    assert_eq!(free, [(0x102, 1), (0x104, 0)], "the fixture's free blocks");
+
+    let run = world.zones.zone(DMA32).buddy.take_run(&world.map, 3, Mobility::Unmovable);
+    assert_eq!(run, Some(0x102), "an exact 3-frame run");
+    assert_eq!(world.zones.zone(DMA32).buddy.free_frames(), 0, "the run took exactly 3 frames");
+    for pfn in taken.iter().copied().filter(|pfn| !(0x102..0x105).contains(pfn)) {
+        assert_eq!(world.map.entry(pfn).unwrap().state(), frame_meta::ST_ALLOCATED, "{pfn:#x} is unchanged");
+    }
+}
