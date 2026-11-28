@@ -6,14 +6,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'scripts'), str(ROOT / 'scripts/metal')]
 import metal_smb_test
 import metal_root
 import vm_site
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 class DesktopStageTest(unittest.TestCase):
