@@ -500,6 +500,9 @@ fn e1_16_send_allocation_sweep() {
         let mut completed = false;
         for nth in 0..8 {
             let (sender, receiver) = pair(kind);
+            // Initialize the host Mutex and Condvar before the kernel allocation sweep.
+            sender.common.notify();
+            receiver.common.notify();
             let file = Arc::new(());
             let mut msg = SendMsg {
                 data: b"with rights",

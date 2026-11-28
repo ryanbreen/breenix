@@ -137,7 +137,7 @@ fn e1_16_send_allocation_failure_precedes_queue_admission() {
     assert!(flow.sent().is_empty());
     assert_eq!(tcp_sendmsg(&flow.id, b"retry", false), Ok(5));
     assert_eq!(harness::data(&flow.sent()), [(before.send_next, 5)]);
-    tcp::tcp_close(&flow.id).unwrap();
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
 }
 
 
@@ -176,5 +176,5 @@ fn e1_16_receive_allocation_failure_drops_payload_and_fin_together() {
     tcp::handle_tcp(&ip, &segment);
     assert_eq!(flow.read(32), 15);
     assert_eq!(tcp::tcp_get_state(&flow.id), Some(TcpState::CloseWait));
-    tcp::tcp_close(&flow.id).unwrap();
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
 }
