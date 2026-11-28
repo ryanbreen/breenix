@@ -18,8 +18,10 @@ def run_host(test, code):
         (work / 'src').mkdir()
         (work / 'src/lib.rs').write_text(code)
         command = ['taskpolicy', '-b', 'cargo', 'test', '--offline', '--manifest-path', str(work / 'Cargo.toml')]
+        # Each generated fixture uses the same package name and version.
+        # Keep Cargo from reusing another fixture's compiled test binary.
         env = dict(os.environ, CARGO_BUILD_JOBS='4', RUSTFLAGS='-Dwarnings',
-                   CARGO_TARGET_DIR=str(Path(tempfile.gettempdir()) / 'guskit-review-host-target'))
+                   CARGO_TARGET_DIR=str(work / 'target'))
         result = subprocess.run(command, capture_output=True, text=True, env=env)
         test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

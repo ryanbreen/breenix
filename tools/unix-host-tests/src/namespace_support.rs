@@ -6,41 +6,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub mod irq_safe_mutex {
     pub type IrqSafeMutex<T> = spin::Mutex<T>;
 }
+#[path = "../../../kernel/src/fs/attrs.rs"]
+pub mod attrs;
+#[path = "../../../kernel/src/fs/errno.rs"]
+pub mod errno;
 pub mod fs {
-    pub mod ext2 {
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        pub enum FileType {
-            Socket,
-            Regular,
-        }
-        pub mod live_inode {
-            #[derive(Clone, Copy, PartialEq, Eq)]
-            pub struct MountPin {
-                pub mount_id: usize,
-            }
-            #[derive(Clone, Copy, PartialEq, Eq)]
-            pub struct FileKey {
-                pub inode: u32,
-            }
-            pub struct LiveInode {
-                pub mount: MountPin,
-                pub key: FileKey,
-            }
-            #[derive(Clone)]
-            pub struct FileHandle {
-                pub object: std::sync::Arc<LiveInode>,
-            }
-            impl FileHandle {
-                pub fn verify(
-                    &self,
-                    _fs: &super::super::super::HostFs,
-                ) -> Result<u32, &'static str> {
-                    Ok(self.object.key.inode)
-                }
-            }
-        }
-    }
+    pub use super::{attrs, errno};
+
     pub mod permissions {
+        use super::attrs::InodeAttrs;
         pub struct Credentials {
             pub umask: u32,
             pub euid: u32,
@@ -52,180 +26,187 @@ pub mod fs {
                     euid: 0,
                 })
             }
-            pub fn may(&self, node: &super::super::Node, wanted: u32) -> bool {
-                (node.mode >> 6) & wanted == wanted
+            pub fn may(&self, attrs: InodeAttrs, wanted: u32) -> bool {
+                (attrs.mode >> 6) & wanted == wanted
             }
         }
     }
     pub mod namei {
-        use super::ext2::{live_inode::FileHandle, FileType};
         #[derive(Clone, Copy)]
-        pub struct Mount;
-        impl Mount {
-            pub fn write(self) -> Result<super::super::HostGuard, u64> {
-                self.read()
-            }
-            pub fn read(self) -> Result<super::super::HostGuard, u64> {
-                Ok(super::super::HostGuard(super::super::FS.lock().unwrap()))
-            }
-        }
+        pub struct Mount(pub usize);
         pub enum Target {
-            Inode { mount: Mount, file_type: FileType },
-            Absent { mount: Mount },
-            Virtual,
+            Inode { mount: Mount, ino: u64 },
+            Absent,
         }
         #[derive(PartialEq)]
         pub enum Last {
             Name,
         }
         pub struct Resolved {
-            pub path: Vec<u8>,
+            pub name: Vec<u8>,
             pub last: Last,
             pub trailing_slash: bool,
             pub target: Target,
-            pub pin: Option<FileHandle>,
             pub virtual_absent: bool,
         }
         impl Resolved {
-            pub fn entry_dir(&self) -> Option<&FileHandle> {
-                self.pin.as_ref()
-            }
-            pub fn handle(&self) -> Option<&FileHandle> {
-                self.pin.as_ref()
+            pub fn final_name(&self) -> &[u8] {
+                &self.name
             }
         }
         pub fn resolve_socket_path(
             path: &[u8],
-            create: bool,
+            _create: bool,
             _cred: &super::permissions::Credentials,
         ) -> Result<Resolved, u64> {
-            super::super::metadata::resolve_bytes(path, create)
-        }
-        pub fn fs_errno(_error: &'static str) -> u64 {
-            5
+            super::super::metadata::resolve_bytes(path)
         }
     }
-}
+    pub mod vfs {
+        use super::super::{HostFs, FS, MOUNT};
+        use super::attrs::InodeAttrs;
+        use super::errno::Errno;
+        use std::sync::Arc;
 
-#[derive(Clone)]
-pub struct Node {
-    pub handle: fs::ext2::live_inode::FileHandle,
-    pub mode: u32,
-    pub i_links_count: u16,
-}
-impl Node { pub fn attrs(&self) -> &Self { self } }
-pub struct HostFs {
-    paths: BTreeMap<Vec<u8>, Node>,
-    next: u32,
-}
-pub struct HostGuard(MutexGuard<'static, HostFs>);
-impl HostGuard {
-    pub fn as_mut(&mut self) -> Option<&mut HostFs> {
-        Some(&mut self.0)
-    }
-    pub fn as_ref(&self) -> Option<&HostFs> {
-        Some(&self.0)
-    }
-}
-impl HostFs {
-    pub fn read_inode(&self, ino: u32) -> Result<Node, &'static str> {
-        if ino == 0 {
-            return Ok(Node {
-                handle: make_handle(0),
-                mode: 0o40777,
-                i_links_count: 2,
-            });
+        pub struct VNode {
+            pub mount: usize,
+            pub ino: u64,
+            pub incarnation: u64,
         }
-        self.paths
-            .values()
-            .find(|n| n.handle.object.key.inode == ino)
-            .cloned()
-            .ok_or("absent")
-    }
-}
-fn make_handle(inode: u32) -> fs::ext2::live_inode::FileHandle {
-    fs::ext2::live_inode::FileHandle {
-        object: Arc::new(fs::ext2::live_inode::LiveInode {
-            mount: fs::ext2::live_inode::MountPin { mount_id: 1 },
-            key: fs::ext2::live_inode::FileKey { inode },
-        }),
-    }
-}
-impl HostFs {
-    pub fn pin_loaded_inode(
-        &self,
-        ino: u32,
-        _size: u64,
-    ) -> Result<fs::ext2::live_inode::FileHandle, &'static str> {
-        Ok(self.read_inode(ino)?.handle)
-    }
-    pub fn create_node_prepared<R>(
-        &mut self,
-        _parent: u32,
-        name: &[u8],
-        mode: u16,
-        _uid: u32,
-        _gid: u32,
-        _dev: u32,
-        prepare: impl FnOnce(&mut Self, u32) -> Result<R, &'static str>,
-    ) -> Result<R, &'static str> {
-        if self.paths.contains_key(name) {
-            return Err("already exists");
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum NodeKind {
+            Socket,
+            Regular,
         }
-        let ino = self.next;
-        self.next += 1;
-        self.paths.insert(
-            name.to_vec(),
-            Node {
-                handle: make_handle(ino),
-                mode: mode as u32,
-                i_links_count: 1,
-            },
-        );
-        match prepare(self, ino) {
-            Ok(result) => Ok(result),
-            Err(e) => {
-                self.paths.remove(name);
-                Err(e)
+        pub struct Attrs {
+            pub kind: NodeKind,
+            pub attrs: InodeAttrs,
+            pub nlink: u64,
+        }
+        pub mod mount {
+            pub fn filesystem(id: usize) -> Result<&'static super::HostFs, super::Errno> {
+                assert_eq!(id, super::MOUNT);
+                Ok(&super::FS)
+            }
+        }
+        pub mod names {
+            use super::{Arc, Errno, HostFs, VNode, FS, MOUNT};
+            pub fn entry_dir(
+                resolved: &crate::fs::namei::Resolved,
+            ) -> Result<(&'static HostFs, Arc<VNode>, usize), Errno> {
+                assert!(matches!(resolved.target, crate::fs::namei::Target::Absent));
+                Ok((
+                    &FS,
+                    Arc::new(VNode {
+                        mount: MOUNT,
+                        ino: 0,
+                        incarnation: 0,
+                    }),
+                    MOUNT,
+                ))
             }
         }
     }
 }
-static FS: Mutex<HostFs> = Mutex::new(HostFs {
+
+use fs::vfs::{Attrs, NodeKind, VNode};
+use fs::{attrs::InodeAttrs, errno::Errno};
+
+const MOUNT: usize = 1;
+
+struct Node {
+    handle: Arc<VNode>,
+    mode: u32,
+    kind: NodeKind,
+}
+struct State {
+    paths: BTreeMap<Vec<u8>, Node>,
+    next: u64,
+}
+pub struct HostFs(Mutex<State>);
+impl HostFs {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+    pub fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno> {
+        self.lock()
+            .paths
+            .values()
+            .find(|node| node.handle.ino == ino)
+            .map(|node| node.handle.clone())
+            .ok_or(Errno(2))
+    }
+    pub fn getattr(&self, ino: u64) -> Result<Attrs, Errno> {
+        let state = self.lock();
+        let node = state
+            .paths
+            .values()
+            .find(|node| node.handle.ino == ino)
+            .ok_or(Errno(2))?;
+        Ok(Attrs {
+            kind: node.kind,
+            attrs: InodeAttrs::new(node.mode, 0, 0),
+            nlink: 1,
+        })
+    }
+    pub fn create_open(
+        &self,
+        parent: u64,
+        name: &[u8],
+        kind: NodeKind,
+        authorize: &dyn Fn(Attrs) -> Result<InodeAttrs, Errno>,
+        prepare: &mut dyn FnMut(Arc<VNode>) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        assert_eq!(parent, 0);
+        let mut state = self.lock();
+        if state.paths.contains_key(name) {
+            return Err(Errno(17));
+        }
+        let attrs = authorize(Attrs {
+            kind: NodeKind::Regular,
+            attrs: InodeAttrs::new(0o40777, 0, 0),
+            nlink: 2,
+        })?;
+        let ino = state.next;
+        state.next += 1;
+        let handle = Arc::new(VNode {
+            mount: MOUNT,
+            ino,
+            incarnation: 1,
+        });
+        prepare(handle.clone())?;
+        state.paths.insert(
+            name.to_vec(),
+            Node {
+                handle,
+                mode: attrs.mode,
+                kind,
+            },
+        );
+        Ok(())
+    }
+}
+static FS: HostFs = HostFs(Mutex::new(State {
     paths: BTreeMap::new(),
     next: 1,
-});
-pub mod at_path {
-    pub const AT_FDCWD: i32 = -100;
-}
+}));
+
 pub mod metadata {
     use super::*;
-    pub fn resolve_bytes(path: &[u8], create: bool) -> Result<fs::namei::Resolved, u64> {
-        let fs = FS.lock().unwrap();
-        // The shim uses the whole pathname as its final entry key, allowing
-        // tests to observe exactly which byte string the production NS passes.
-        let node = fs.paths.get(path.rsplit(|b| *b == b'/').next().unwrap());
-        Ok(fs::namei::Resolved {
-            path: path.rsplit(|b| *b == b'/').next().unwrap().to_vec(),
-            last: fs::namei::Last::Name,
+    pub fn resolve_bytes(path: &[u8]) -> Result<fs::namei::Resolved, u64> {
+        use fs::namei::{Last, Mount, Resolved, Target};
+        let state = FS.lock();
+        let name = path.rsplit(|byte| *byte == b'/').next().unwrap();
+        Ok(Resolved {
+            name: name.to_vec(),
+            last: Last::Name,
             trailing_slash: path.ends_with(b"/"),
-            target: match node {
-                Some(node) => fs::namei::Target::Inode {
-                    mount: fs::namei::Mount,
-                    file_type: if node.mode & 0o170000 == 0o140000 {
-                        fs::ext2::FileType::Socket
-                    } else {
-                        fs::ext2::FileType::Regular
-                    },
+            target: match state.paths.get(name) {
+                Some(node) => Target::Inode {
+                    mount: Mount(MOUNT),
+                    ino: node.handle.ino,
                 },
-                None => fs::namei::Target::Absent {
-                    mount: fs::namei::Mount,
-                },
-            },
-            pin: if create {
-                Some(make_handle(0))
-            } else {
-                node.map(|n| n.handle.clone())
+                None => Target::Absent,
             },
             virtual_absent: false,
         })
@@ -233,12 +214,14 @@ pub mod metadata {
 }
 pub mod fifo_policy {
     pub fn check_parent_access(
-        _inode: &super::Node,
-        _nlink: u64,
+        attrs: super::InodeAttrs,
+        nlink: u64,
         _cred: &super::fs::permissions::Credentials,
         _extra: Option<()>,
     ) -> Result<u32, u64> {
-        Ok(0)
+        assert!(attrs.is_dir());
+        assert_eq!(nlink, 2);
+        Ok(attrs.gid)
     }
     pub fn creation_mode(
         mode: u32,
@@ -247,37 +230,6 @@ pub mod fifo_policy {
         _dir: bool,
     ) -> u16 {
         (mode & !cred.umask) as u16
-    }
-}
-pub mod fifo {
-    use super::*;
-    pub fn mknodat_path(
-        _fd: i32,
-        path: &str,
-        mode: u32,
-        _dev: u64,
-    ) -> crate::syscall::SyscallResult {
-        let mut fs = FS.lock().unwrap();
-        if fs.paths.contains_key(path.as_bytes()) {
-            return crate::syscall::SyscallResult::Err(17);
-        }
-        let inode = fs.next;
-        fs.next += 1;
-        let handle = fs::ext2::live_inode::FileHandle {
-            object: Arc::new(fs::ext2::live_inode::LiveInode {
-                mount: fs::ext2::live_inode::MountPin { mount_id: 1 },
-                key: fs::ext2::live_inode::FileKey { inode },
-            }),
-        };
-        fs.paths.insert(
-            path.as_bytes()
-                .rsplit(|b| *b == b'/')
-                .next()
-                .unwrap()
-                .to_vec(),
-            Node { handle, mode, i_links_count: 1 },
-        );
-        crate::syscall::SyscallResult::Ok(0)
     }
 }
 
@@ -309,12 +261,7 @@ fn pathname_nodes_are_exclusive_persist_on_close_and_unlink_hides_binding() {
     bind_name(&path, Arc::downgrade(&a)).unwrap();
     assert_eq!(bind_name(&path, Arc::downgrade(&b)), Err(98));
     assert!(Arc::ptr_eq(&lookup(&path).unwrap(), &a));
-    let old = FS
-        .lock()
-        .unwrap()
-        .paths
-        .remove(b"ns-test-path".as_slice())
-        .unwrap();
+    let old = FS.lock().paths.remove(b"ns-test-path".as_slice()).unwrap();
     assert!(matches!(lookup(&path), Err(2)));
     bind_name(&path, Arc::downgrade(&b)).unwrap();
     assert!(Arc::ptr_eq(&lookup(&path).unwrap(), &b));
@@ -330,13 +277,19 @@ fn pathname_nodes_are_exclusive_persist_on_close_and_unlink_hides_binding() {
 fn ordinary_files_are_refused_and_socket_write_permission_is_checked() {
     use crate::{addr::UnixName, unix_ns::*};
     let path = UnixName::Path(b"/tmp/ns-test-regular".to_vec());
-    fifo::mknodat_path(-100, "/tmp/ns-test-regular", 0o100666, 0);
+    FS.create_open(
+        0,
+        b"ns-test-regular",
+        NodeKind::Regular,
+        &|_| Ok(InodeAttrs::new(0o100666, 0, 0)),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
     assert!(matches!(lookup(&path), Err(111)));
     let a = crate::protocol_support::make_socket(1);
     let path = UnixName::Path(b"/tmp/ns-test-readonly".to_vec());
     bind_name(&path, Arc::downgrade(&a)).unwrap();
     FS.lock()
-        .unwrap()
         .paths
         .get_mut(b"ns-test-readonly".as_slice())
         .unwrap()
@@ -356,12 +309,10 @@ fn relocated_release_removes_the_original_inode_pin() {
     socket.ops().bind(&socket, &name).unwrap();
     let inode = FS
         .lock()
-        .unwrap()
         .paths
         .get(b"ns-relocated".as_slice())
         .unwrap()
         .handle
-        .object
         .clone();
     assert_eq!(Arc::strong_count(&inode), 3); // filesystem, binding, observer
     let mut moved = Arc::try_unwrap(socket).ok().unwrap();
