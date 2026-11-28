@@ -43,7 +43,7 @@ pub(super) fn snapshot_vectors(
         let vector = read(address)?;
         let vector_length = isize::try_from(vector.iov_len).map_err(|_| EINVAL as u64)?;
         length = isize::checked_add(length, vector_length).ok_or(EINVAL as u64)?;
-        vectors.push(vector);
+        super::staging::push_reserved(&mut vectors, vector);
     }
     Ok((vectors, length as usize))
 }

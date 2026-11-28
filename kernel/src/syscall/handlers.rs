@@ -1600,8 +1600,6 @@ fn sys_fork_with_parent_context(
     parent_context: crate::task::thread::CpuContext,
     clone: super::clone::ForkClone,
 ) -> SyscallResult {
-    // Declared before PM guards: removed FD tables are destroyed after PM unlock.
-    let mut retired_rows = alloc::vec::Vec::new();
     use super::errno::{EINVAL, ENOMEM, ESRCH};
 
     let current_thread_id = match crate::task::scheduler::current_thread_id() {
@@ -1659,6 +1657,11 @@ fn sys_fork_with_parent_context(
     // The child's thread-index slot, held until it is published.
     let Some(_thread_slot) = crate::task::scheduler::reserve_thread_slot() else {
         return SyscallResult::Err(super::errno::EAGAIN as u64);
+    };
+
+    let scheduler_slot = match Box::<crate::task::thread::Thread>::try_new_uninit() {
+        Ok(slot) => slot,
+        Err(_) => return SyscallResult::Err(ENOMEM as u64),
     };
 
     // Window 2: take what the fork needs from the parent under the PM lock
@@ -1723,7 +1726,7 @@ fn sys_fork_with_parent_context(
                         (
                             thread_id,
                             tls_block,
-                            Box::new(thread.publish_to_scheduler()),
+                            Box::write(scheduler_slot, thread.publish_to_scheduler()),
                         )
                     })
                 }),
@@ -1743,14 +1746,17 @@ fn sys_fork_with_parent_context(
                 // `Ok` (set_main_thread, then the row insert) -- read it there;
                 // this arm is defense in depth, not a proof obligation, and is
                 // itself census-pinned in tests/teardown_structure.rs.
-                if let Some(ref mut manager) = *manager_guard {
+                let retired_row = if let Some(ref mut manager) = *manager_guard {
                     if let Some(parent) = manager.get_process_mut(parent_pid) {
                         parent.children.retain(|&pid| pid != child_pid);
                     }
                     manager.remove_from_ready_queue(child_pid);
-                    retired_rows.push(manager.remove_process(child_pid));
-                }
+                    manager.remove_process(child_pid)
+                } else {
+                    None
+                };
                 drop(manager_guard);
+                drop(retired_row);
                 log::error!(
                     "sys_fork: Child process {} has no main thread after a successful fork",
                     child_pid.as_u64()
@@ -2296,7 +2302,7 @@ pub fn sys_execv_with_frame(
 #[cfg(target_arch = "x86_64")]
 pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
     // Declared before PM guards: removed FD tables are destroyed after PM unlock.
-    let mut retired_rows = alloc::vec::Vec::new();
+    let mut retired_row = None;
     use super::errno::{EFAULT, ENOMEM, ESRCH};
 
     if path_ptr == 0 {
@@ -2311,9 +2317,12 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
     let program_path = program_path.as_str();
 
     // Spawn retains its separate 64-argument, 4096-byte per-string budget.
+    const MAX_ARGS: usize = 64;
     let mut argv_vec: Vec<Vec<u8>> = Vec::new();
+    if argv_vec.try_reserve_exact(if argv_ptr != 0 { MAX_ARGS } else { 1 }).is_err() {
+        return SyscallResult::Err(ENOMEM as u64);
+    }
     if argv_ptr != 0 {
-        const MAX_ARGS: usize = 64;
         const MAX_ARG_LEN: usize = 4096;
 
         for i in 0..MAX_ARGS {
@@ -2340,23 +2349,27 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
                 break;
             }
 
-            let arg_bytes = match copy_string_from_user(arg_ptr, MAX_ARG_LEN) {
+            let mut arg = match copy_string_from_user(arg_ptr, MAX_ARG_LEN) {
                 Ok(bytes) => bytes,
                 Err(errno) => return SyscallResult::Err(errno),
             };
-            let arg_len = arg_bytes
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(arg_bytes.len());
-            let mut arg = arg_bytes[..arg_len].to_vec();
-            arg.push(0);
-            argv_vec.push(arg);
+            let arg_len = arg.iter().position(|&b| b == 0).unwrap_or(arg.len());
+            arg.truncate(arg_len);
+            if arg.try_reserve(1).is_err() {
+                return SyscallResult::Err(ENOMEM as u64);
+            }
+            super::staging::push_reserved(&mut arg, 0);
+            super::staging::push_reserved(&mut argv_vec, arg);
         }
     }
     if argv_vec.is_empty() {
-        let mut arg0 = program_path.as_bytes().to_vec();
-        arg0.push(0);
-        argv_vec.push(arg0);
+        let mut arg = Vec::new();
+        if arg.try_reserve_exact(program_path.len() + 1).is_err() {
+            return SyscallResult::Err(ENOMEM as u64);
+        }
+        super::staging::append_bytes(&mut arg, program_path.as_bytes());
+        super::staging::push_reserved(&mut arg, 0);
+        super::staging::push_reserved(&mut argv_vec, arg);
     }
 
     // Resolve the /bin/ prefix inline (mirrors sys_spawn_aarch64's own inline
@@ -2365,11 +2378,16 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
     // #[cfg(feature = "testing")]-gated, and calling it here would make
     // sys_spawn silently ENOSYS-shaped in the zero-feature production build
     // while looking implemented (#713 anti-vacuity / precheck section 4.6).
-    let resolved_path = if program_path.contains('/') {
-        alloc::string::String::from(program_path)
-    } else {
-        alloc::format!("/bin/{}", program_path)
-    };
+    let mut resolved_path = alloc::string::String::new();
+    let prefix = if program_path.contains('/') { "" } else { "/bin/" };
+    if resolved_path.try_reserve_exact(prefix.len() + program_path.len()).is_err() {
+        return SyscallResult::Err(ENOMEM as u64);
+    }
+    // Both inputs are UTF-8, and the buffer holds their combined length.
+    unsafe {
+        super::staging::append_bytes(resolved_path.as_mut_vec(), prefix.as_bytes());
+        super::staging::append_bytes(resolved_path.as_mut_vec(), program_path.as_bytes());
+    }
 
     let (elf_vec, exe_path) = match crate::boot::init_image::read_program(&resolved_path) {
         Ok(image) => image,
@@ -2406,8 +2424,21 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
         .next()
         .unwrap_or(program_path)
         .trim_end_matches(".elf");
-    let process_name = alloc::string::String::from(short_name);
-    let argv_slices: Vec<&[u8]> = argv_vec.iter().map(|v| v.as_slice()).collect();
+    let process_name = match super::exec::copy_string(short_name) {
+        Ok(name) => name,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let mut argv_slices = Vec::new();
+    if argv_slices.try_reserve_exact(argv_vec.len()).is_err() {
+        return SyscallResult::Err(ENOMEM as u64);
+    }
+    for arg in &argv_vec {
+        super::staging::push_reserved(&mut argv_slices, arg.as_slice());
+    }
+    let scheduler_slot = match Box::<crate::task::thread::Thread>::try_new_uninit() {
+        Ok(slot) => slot,
+        Err(_) => return SyscallResult::Err(ENOMEM as u64),
+    };
 
     // The child's thread-index slot, held until it is published.
     let Some(_thread_slot) = crate::task::scheduler::reserve_thread_slot() else {
@@ -2460,14 +2491,14 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
                     process
                         .main_thread
                         .as_mut()
-                        .map(|main_thread| Box::new(main_thread.publish_to_scheduler()))
+                        .map(|main_thread| Box::write(scheduler_slot, main_thread.publish_to_scheduler()))
                 });
                 if thread.is_none() {
                     if let Some(parent) = manager.get_process_mut(parent_pid) {
                         parent.children.retain(|&pid| pid != child_pid);
                     }
                     manager.remove_from_ready_queue(child_pid);
-                    retired_rows.push(manager.remove_process(child_pid));
+                    retired_row = manager.remove_process(child_pid);
                 }
                 thread
             }
@@ -2475,7 +2506,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
         }
     };
     // #813: PM scope ended; release removed rows before further observations.
-    retired_rows.clear();
+    drop(retired_row);
 
     let scheduler_thread = match scheduler_thread {
         Some(thread) => thread,
@@ -3708,9 +3739,11 @@ fn change_credentials(
         }
         // Commit one process-wide identity under the same PM acquisition.
         // A clone cannot slip between the caller and sibling updates.
-        let peers = manager.thread_group_peers(pid);
-        for peer in peers.into_iter().chain(core::iter::once(pid)) {
-            if let Some(row) = manager.get_process_mut(peer) {
+        let group = caller.thread_group_id.unwrap_or(pid.as_u64());
+        for (peer, row) in manager.iter_processes_mut() {
+            if peer == pid
+                || (!row.is_terminated() && row.thread_group_id.unwrap_or(peer.as_u64()) == group)
+            {
                 row.cred = credentials.clone();
                 row.publish_identity();
             }

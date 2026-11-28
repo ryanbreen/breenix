@@ -13,8 +13,9 @@
 //! unlocking hands the futex to the highest-ranked waiter and drops what the
 //! unlocker had inherited through it.
 
-use super::SyscallResult;
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+use super::{errno::ENOMEM, staging::push_reserved, SyscallResult};
+use alloc::{collections::VecDeque, vec::Vec};
+use crate::memory::kmem::push_back_reserved;
 use spin::Mutex;
 
 use crate::task::thread::ThreadState;
@@ -77,18 +78,60 @@ struct PiState {
     waiters: alloc::vec::Vec<u64>,
 }
 
+/// An ordered index with capacity reserved before a futex state change.
+struct OrderedIndex<K, V>(Vec<(K, V)>);
+
+impl<K: Copy + Ord, V> OrderedIndex<K, V> {
+    const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn position(&self, key: &K) -> Result<usize, usize> {
+        self.0.binary_search_by_key(key, |&(key, _)| key)
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        self.position(key).ok().map(|index| &self.0[index].1)
+    }
+
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.position(key).ok().map(|index| &mut self.0[index].1)
+    }
+
+    fn prepare(&mut self, key: &K) -> Result<(), u64> {
+        if self.position(key).is_err() {
+            self.0.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+        }
+        Ok(())
+    }
+
+    fn publish(&mut self, key: K, value: V) {
+        match self.position(&key) {
+            Ok(index) => self.0[index].1 = value,
+            Err(index) => {
+                push_reserved(&mut self.0, (key, value));
+                self.0[index..].rotate_right(1);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &K) -> Option<V> {
+        self.position(key).ok().map(|index| self.0.remove(index).1)
+    }
+}
+
 /// Every futex wait queue, and the queue each waiting thread is on (a requeue
 /// moves a waiter from one to another); and every priority-inheritance futex
 /// with blocked threads, which one each blocked thread waits on, which ones
 /// each owner holds, and the waiters an unlock has handed one to that have not
 /// yet run.
 struct FutexTable {
-    queues: BTreeMap<FutexKey, VecDeque<Waiter>>,
-    queued_on: BTreeMap<u64, FutexKey>,
-    pi: BTreeMap<FutexKey, PiState>,
-    pi_waiting: BTreeMap<u64, FutexKey>,
-    pi_owned: BTreeMap<u64, alloc::vec::Vec<FutexKey>>,
-    pi_granted: BTreeSet<u64>,
+    queues: OrderedIndex<FutexKey, VecDeque<Waiter>>,
+    queued_on: OrderedIndex<u64, FutexKey>,
+    pi: OrderedIndex<FutexKey, PiState>,
+    pi_waiting: OrderedIndex<u64, FutexKey>,
+    pi_owned: OrderedIndex<(u64, FutexKey), ()>,
+    pi_granted: OrderedIndex<u64, ()>,
 }
 
 /// Thread `tid`'s scheduling rank, 0 when it is gone.
@@ -152,23 +195,23 @@ enum PiAttempt {
 impl FutexTable {
     const fn new() -> Self {
         Self {
-            queues: BTreeMap::new(),
-            queued_on: BTreeMap::new(),
-            pi: BTreeMap::new(),
-            pi_waiting: BTreeMap::new(),
-            pi_owned: BTreeMap::new(),
-            pi_granted: BTreeSet::new(),
+            queues: OrderedIndex::new(),
+            queued_on: OrderedIndex::new(),
+            pi: OrderedIndex::new(),
+            pi_waiting: OrderedIndex::new(),
+            pi_owned: OrderedIndex::new(),
+            pi_granted: OrderedIndex::new(),
         }
     }
 
     /// The rank `owner` inherits: the highest of the threads blocked on the
     /// priority-inheritance futexes it owns.
     fn inherited_rank(&self, owner: u64) -> u8 {
-        self.pi_owned
-            .get(&owner)
-            .into_iter()
-            .flatten()
-            .filter_map(|key| self.pi.get(key))
+        let start = self.pi_owned.0.partition_point(|&((tid, _), ())| tid < owner);
+        self.pi_owned.0[start..]
+            .iter()
+            .take_while(|((tid, _), ())| *tid == owner)
+            .filter_map(|((_, key), ())| self.pi.get(key))
             .flat_map(|state| state.waiters.iter())
             .map(|&tid| rank_of(tid))
             .max()
@@ -222,19 +265,7 @@ impl FutexTable {
     }
 
     fn disown(&mut self, owner: u64, key: FutexKey) {
-        if let Some(keys) = self.pi_owned.get_mut(&owner) {
-            keys.retain(|&owned| owned != key);
-            if keys.is_empty() {
-                self.pi_owned.remove(&owner);
-            }
-        }
-    }
-
-    fn own(&mut self, owner: u64, key: FutexKey) {
-        let keys = self.pi_owned.entry(owner).or_default();
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
+        self.pi_owned.remove(&(owner, key));
     }
 
     /// Take `tid` off the priority-inheritance futex it is blocked on, if
@@ -290,6 +321,11 @@ impl FutexTable {
                 None
             };
             if let Some(died) = died {
+                if others {
+                    if let Err(errno) = self.pi_owned.prepare(&(me, key)) {
+                        return PiAttempt::Failed(errno);
+                    }
+                }
                 let new = me as u32 | died | if others { FUTEX_WAITERS } else { 0 };
                 match exchange_word(uaddr, word, new) {
                     Ok(true) => {}
@@ -309,7 +345,7 @@ impl FutexTable {
                     if empty {
                         self.pi.remove(&key);
                     } else {
-                        self.own(me, key);
+                        self.pi_owned.publish((me, key), ());
                     }
                 }
                 if let Some(prev) = previous {
@@ -327,6 +363,29 @@ impl FutexTable {
             if deadline.reached() {
                 return PiAttempt::Failed(super::errno::ETIMEDOUT as u64);
             }
+            let prepared = (|| {
+                self.pi.prepare(&key)?;
+                self.pi_owned.prepare(&(owner, key))?;
+                self.pi_waiting.prepare(&me)?;
+                if let Some(state) = self.pi.get_mut(&key) {
+                    if state.owner != owner {
+                        return Err(super::errno::EINVAL as u64);
+                    }
+                    if !state.waiters.contains(&me) {
+                        state.waiters.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+                    }
+                    Ok(None)
+                } else {
+                    let mut waiters = Vec::new();
+                    waiters.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+                    push_reserved(&mut waiters, me);
+                    Ok(Some(PiState { owner, waiters }))
+                }
+            })();
+            let pending = match prepared {
+                Ok(pending) => pending,
+                Err(errno) => return PiAttempt::Failed(errno),
+            };
             if word & FUTEX_WAITERS == 0 {
                 match exchange_word(uaddr, word, word | FUTEX_WAITERS) {
                     Ok(true) => {}
@@ -334,23 +393,15 @@ impl FutexTable {
                     Err(e) => return PiAttempt::Failed(e),
                 }
             }
-            let state = self.pi.entry(key).or_insert_with(|| PiState {
-                owner,
-                waiters: alloc::vec::Vec::new(),
-            });
-            // The word names an owner other than the one the kernel handed
-            // it to: userspace wrote it behind the kernel's back.
-            if state.owner != owner {
-                if state.waiters.is_empty() {
-                    self.pi.remove(&key);
+            if let Some(state) = pending {
+                self.pi.publish(key, state);
+            } else if let Some(state) = self.pi.get_mut(&key) {
+                if !state.waiters.contains(&me) {
+                    push_reserved(&mut state.waiters, me);
                 }
-                return PiAttempt::Failed(super::errno::EINVAL as u64);
             }
-            if !state.waiters.contains(&me) {
-                state.waiters.push(me);
-            }
-            self.own(owner, key);
-            self.pi_waiting.insert(me, key);
+            self.pi_owned.publish((owner, key), ());
+            self.pi_waiting.publish(me, key);
             self.propagate(owner);
             let realtime = matches!(deadline, Deadline::Realtime(_));
             // Nothing wakes the waiters when a dying owner leaves its CPU:
@@ -399,12 +450,16 @@ impl FutexTable {
                 self.propagate(me);
                 return Ok(());
             };
+            self.pi_granted.prepare(&next)?;
+            if more {
+                self.pi_owned.prepare(&(next, key))?;
+            }
             let new = next as u32 | if more { FUTEX_WAITERS } else { 0 };
             if !exchange_word(uaddr, word, new)? {
                 continue;
             }
             self.pi_waiting.remove(&next);
-            self.pi_granted.insert(next);
+            self.pi_granted.publish(next, ());
             self.disown(me, key);
             if let Some(state) = self.pi.get_mut(&key) {
                 state.waiters.retain(|&tid| tid != next);
@@ -412,7 +467,7 @@ impl FutexTable {
                 if state.waiters.is_empty() {
                     self.pi.remove(&key);
                 } else {
-                    self.own(next, key);
+                    self.pi_owned.publish((next, key), ());
                 }
             }
             self.propagate(me);
@@ -422,9 +477,24 @@ impl FutexTable {
         }
     }
 
-    fn enqueue(&mut self, key: FutexKey, waiter: Waiter) {
-        self.queued_on.insert(waiter.tid, key);
-        self.queues.entry(key).or_default().push_back(waiter);
+    fn prepare_queue(&mut self, key: FutexKey, additional: usize) -> Result<(), u64> {
+        if let Some(queue) = self.queues.get_mut(&key) {
+            queue.try_reserve(additional).map_err(|_| ENOMEM as u64)?;
+        } else if additional != 0 {
+            self.queues.prepare(&key)?;
+            let mut queue = VecDeque::new();
+            queue.try_reserve(additional).map_err(|_| ENOMEM as u64)?;
+            self.queues.publish(key, queue);
+        }
+        Ok(())
+    }
+
+    fn enqueue(&mut self, key: FutexKey, waiter: Waiter) -> Result<(), u64> {
+        self.queued_on.prepare(&waiter.tid)?;
+        self.prepare_queue(key, 1)?;
+        self.queued_on.publish(waiter.tid, key);
+        push_back_reserved(self.queues.get_mut(&key).expect("prepared futex queue"), waiter);
+        Ok(())
     }
 
     /// Take `tid` off whichever queue it is on. Returns whether it was queued.
@@ -478,8 +548,8 @@ impl FutexTable {
             let Some(waiter) = self.queues.get_mut(&from).and_then(|queue| queue.pop_front()) else {
                 break;
             };
-            self.queued_on.insert(waiter.tid, to);
-            self.queues.entry(to).or_default().push_back(waiter);
+            self.queued_on.publish(waiter.tid, to);
+            push_back_reserved(self.queues.get_mut(&to).expect("prepared requeue destination"), waiter);
             moved += 1;
         }
         if self.queues.get(&from).is_some_and(|queue| queue.is_empty()) {
@@ -503,6 +573,8 @@ enum Prepared {
     Mismatch,
     /// The absolute deadline had already passed.
     Expired,
+    /// The wait queue could not be prepared.
+    NoMemory,
     /// The waiter was enqueued and its blocked state was published.
     Queued,
     /// The waiter could not be published and was removed again.
@@ -765,7 +837,7 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
     let result = loop {
         if crate::syscall::check_signals_for_eintr().is_some() {
             break with_table(|table| {
-                if table.pi_granted.remove(&me) {
+                if table.pi_granted.remove(&me).is_some() {
                     SyscallResult::Ok(0)
                 } else {
                     table.leave_pi(me);
@@ -784,7 +856,7 @@ fn futex_lock_pi(uaddr: u64, trylock: bool, deadline: Deadline, private: bool) -
             // Woken: handed the futex by its owner's unlock, by the deadline,
             // by CLOCK_REALTIME being set, or because the owner is gone.
             let outcome = with_table(|table| {
-                if table.pi_granted.remove(&me) {
+                if table.pi_granted.remove(&me).is_some() {
                     return Some(SyscallResult::Ok(0));
                 }
                 if deadline.reached() {
@@ -850,7 +922,9 @@ pub fn pi_thread_exit(tid: u64) {
             sched.pi_exited |= own_exit;
             sched.inherited = 0;
         });
-        for key in table.pi_owned.remove(&tid).unwrap_or_default() {
+        let start = table.pi_owned.0.partition_point(|&((owner, _), ())| owner < tid);
+        while table.pi_owned.0.get(start).is_some_and(|&((owner, _), ())| owner == tid) {
+            let ((_, key), ()) = table.pi_owned.0.remove(start);
             if let Some(state) = table.pi.get_mut(&key) {
                 state.owner = 0;
                 if let Some(next) = top_waiter(&state.waiters) {
@@ -910,7 +984,9 @@ fn futex_wait_until(
         if deadline.reached() {
             return Prepared::Expired;
         }
-        table.enqueue(key, Waiter { tid: thread_id, bitset });
+        if table.enqueue(key, Waiter { tid: thread_id, bitset }).is_err() {
+            return Prepared::NoMemory;
+        }
         let published = crate::task::scheduler::with_current(|sched| {
             if let Some(thread) = sched.current_thread_mut() {
                 thread.realtime_sleep = realtime;
@@ -926,6 +1002,7 @@ fn futex_wait_until(
         }
     });
     match prepared {
+        Prepared::NoMemory => return SyscallResult::Err(ENOMEM as u64),
         Prepared::Fault => return SyscallResult::Err(super::errno::EFAULT as u64),
         Prepared::Mismatch => return SyscallResult::Err(super::errno::EAGAIN as u64),
         Prepared::Expired => return SyscallResult::Err(super::errno::ETIMEDOUT as u64),
@@ -957,7 +1034,7 @@ fn futex_wait_until(
             // Woken: by a waker, which took this thread off its queue, by the
             // deadline, or by CLOCK_REALTIME being set.
             let outcome = with_table(|table| {
-                if !table.queued_on.contains_key(&thread_id) {
+                if table.queued_on.get(&thread_id).is_none() {
                     return Some(SyscallResult::Ok(0));
                 }
                 if deadline.reached() {
@@ -1033,6 +1110,13 @@ fn futex_requeue(
                 Ok(current) if current == expected => {}
                 Ok(_) => return SyscallResult::Err(super::errno::EAGAIN as u64),
                 Err(e) => return SyscallResult::Err(e),
+            }
+        }
+        if from != to {
+            let remaining = table.queues.get(&from).map_or(0, VecDeque::len)
+                .saturating_sub(nr_wake as usize);
+            if let Err(errno) = table.prepare_queue(to, remaining.min(nr_requeue as usize)) {
+                return SyscallResult::Err(errno);
             }
         }
         let woken = table.wake(from, nr_wake, FUTEX_BITSET_MATCH_ANY);
@@ -1224,13 +1308,15 @@ fn futex_wait(
         if !proceed {
             return Prepared::Mismatch;
         }
-        table.enqueue(
+        if table.enqueue(
             key,
             Waiter {
                 tid: thread_id,
                 bitset: FUTEX_BITSET_MATCH_ANY,
             },
-        );
+        ).is_err() {
+            return Prepared::NoMemory;
+        }
         let published = crate::task::scheduler::with_current(|sched| {
             sched.block_current_for_io_with_timeout(effective_wake_time_ns)
         })
@@ -1244,6 +1330,7 @@ fn futex_wait(
     });
 
     match prepare_outcome {
+        Prepared::NoMemory => SyscallResult::Err(ENOMEM as u64),
         // Not produced here: FUTEX_WAIT's deadline is relative, and a zero
         // timeout is a Mismatch with the value matching.
         Prepared::Expired => SyscallResult::Err(super::errno::ETIMEDOUT as u64),

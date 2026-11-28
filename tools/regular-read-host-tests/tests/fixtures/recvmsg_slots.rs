@@ -1,9 +1,19 @@
+extern crate alloc;
+#[allow(dead_code)] // This fixture only exercises descriptor-number staging.
+#[path = STAGING_PATH]
+mod staging;
+
 use std::cell::RefCell;
 
 const ENOMEM: i32 = 12;
 const EMFILE: i32 = 24;
 const EFAULT: i32 = 14;
 const CMSG_HDR: usize = 16;
+const SCM_MAX_FD: usize = 253;
+const MSG_WAITALL: u32 = 0x100;
+const MSG_PEEK: u32 = 2;
+const SOCK_STREAM: u16 = 1;
+const AF_UNIX: u16 = 1;
 const SOL_SOCKET: i32 = 1;
 const SCM_RIGHTS: i32 = 1;
 const MSG_CMSG_CLOEXEC: u32 = 1 << 30;
@@ -133,8 +143,12 @@ mod userptr {
 fn user(result: Result<(), u64>) -> Result<(), i32> {
     result.map_err(|e| e as i32)
 }
-fn socket_from_fd(_fd: i32) -> Result<((), u32), i32> {
-    Ok(((), 0))
+struct Socket {
+    family: u16,
+    kind: u16,
+}
+fn socket_from_fd(_fd: i32) -> Result<(Socket, u32), i32> {
+    Ok((Socket { family: AF_UNIX, kind: SOCK_STREAM }, 0))
 }
 fn is_nonblocking(_status: u32, _flags: u32) -> bool {
     false
@@ -154,13 +168,15 @@ fn write_from(_from: Option<&()>, _addr: u64, _len: u64) -> Result<(), i32> {
 }
 
 struct RecvMsg {
+    cap: usize,
     data: Vec<u8>,
     rights: Vec<FileDescriptor>,
     from: Option<()>,
     out_flags: u32,
 }
-fn new_recv(_cap: usize, _flags: u32, _nonblock: bool) -> RecvMsg {
+fn new_recv(cap: usize, _flags: u32, _nonblock: bool) -> RecvMsg {
     RecvMsg {
+        cap,
         data: vec![b'x'],
         rights: Vec::new(),
         from: None,
@@ -168,7 +184,7 @@ fn new_recv(_cap: usize, _flags: u32, _nonblock: bool) -> RecvMsg {
     }
 }
 fn receive(
-    _socket: &(),
+    _socket: &Socket,
     msg: &mut RecvMsg,
     deliver: &mut dyn FnMut(&mut RecvMsg) -> Result<(), i32>,
 ) -> Result<usize, i32> {

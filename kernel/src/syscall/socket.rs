@@ -11,7 +11,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::errno::{
-    EAFNOSUPPORT, EBADF, EFAULT, EINVAL, EMSGSIZE, ENOBUFS, ENOMEM, EOPNOTSUPP, EPIPE,
+    EAFNOSUPPORT, EBADF, EFAULT, EINVAL, EMFILE, EMSGSIZE, ENOBUFS, ENOMEM, EOPNOTSUPP, EPIPE,
     EPROTONOSUPPORT, ESOCKTNOSUPPORT, ESRCH,
 };
 use super::{userptr, SyscallResult};
@@ -47,6 +47,7 @@ const SOCKADDR_STORAGE: u32 = 128;
 const MSG_PEEK: u32 = 0x2;
 const MSG_CTRUNC: u32 = 0x8;
 const MSG_DONTWAIT: u32 = 0x40;
+const MSG_WAITALL: u32 = 0x100;
 const MSG_NOSIGNAL: u32 = 0x4000;
 const MSG_CMSG_CLOEXEC: u32 = 0x4000_0000;
 
@@ -111,19 +112,29 @@ fn with_table<R>(f: impl FnOnce(&mut FdTableInner) -> R) -> Result<R, i32> {
 /// Hold up to `count` free descriptor slots, stopping at the first that
 /// cannot be held. A call holds its slots before anything it cannot undo,
 /// and installs into them once nothing else can fail. The second value is
-/// why the slots stopped short (EMFILE, ENOMEM), 0 when all were held.
+/// why the slots stopped short (EMFILE), 0 when all were held. Allocation
+/// failure rolls back the entire prefix and returns ENOMEM.
 fn hold_prefix(count: usize) -> Result<(Vec<i32>, i32), i32> {
     let mut slots = Vec::new();
+    if count == 0 {
+        return Ok((slots, 0));
+    }
     slots.try_reserve_exact(count).map_err(|_| ENOMEM)?;
     let stopped = with_table(|table| {
         while slots.len() < count {
             match table.try_reserve_slot() {
-                Ok(fd) => slots.push(fd),
-                Err(errno) => return errno,
+                Ok(fd) => super::staging::push_reserved(&mut slots, fd),
+                Err(EMFILE) => return Ok(EMFILE),
+                Err(errno) => {
+                    for fd in slots.drain(..) {
+                        table.release_reserved(fd);
+                    }
+                    return Err(errno);
+                }
             }
         }
-        0
-    })?;
+        Ok(0)
+    })??;
     Ok((slots, stopped))
 }
 
@@ -139,6 +150,9 @@ fn hold(count: usize) -> Result<Vec<i32>, i32> {
 
 /// Give back held slots a call no longer needs.
 fn unhold(slots: &[i32]) {
+    if slots.is_empty() {
+        return;
+    }
     let _ = with_table(|table| {
         for fd in slots {
             table.release_reserved(*fd);
@@ -151,18 +165,22 @@ fn unhold(slots: &[i32]) {
 /// process is gone) is closed.
 fn install(slots: &[i32], entries: impl IntoIterator<Item = FileDescriptor>) {
     let mut entries = entries.into_iter();
+    let mut rejected = None;
     let _ = with_table(|table| {
-        for fd in slots {
+        for (index, fd) in slots.iter().enumerate() {
             let Some(entry) = entries.next() else {
                 break;
             };
             if let Err(entry) = table.install_held(*fd, entry) {
-                // Not reachable while the slot is held; keep the entry.
-                let _ = table.install_reserved(*fd, entry);
+                rejected = Some(entry);
+                for fd in &slots[index + 1..] {
+                    table.release_reserved(*fd);
+                }
+                break;
             }
         }
     });
-    discard_rights(entries);
+    discard_rights(rejected.into_iter().chain(entries));
 }
 
 fn socket_entry(socket: Arc<Socket>, cloexec: bool, nonblock: bool) -> Result<FileDescriptor, i32> {
@@ -382,15 +400,12 @@ pub fn sys_accept4(fd: u64, addr_ptr: u64, addrlen_ptr: u64, accept_flags: u64) 
         let accept_flags = accept_flags as u32;
         let (sk, status) = socket_from_fd(fd as i32)?;
         let nonblock = status & status_flags::O_NONBLOCK != 0;
-        // The slot is held before a connection is taken off the queue, so
-        // EMFILE leaves the connection queued, as on Linux.
+        // Prepare both the slot and its description before dequeuing a connection.
+        let prepared = FileDescriptor::prepare_open(status_flags::O_RDWR | accept_flags)
+            .map_err(|errno| errno as i32)?;
         let slots = hold(1)?;
         let accepted = sk.ops().accept(&sk, nonblock).and_then(|(socket, peer)| {
-            let entry = socket_entry(
-                socket,
-                accept_flags & SOCK_CLOEXEC != 0,
-                accept_flags & SOCK_NONBLOCK != 0,
-            )?;
+            let entry = prepared.finish(FdKind::Socket(socket));
             if addr_ptr != 0 {
                 // A peer address the caller cannot take fails the call, and
                 // the new socket goes with it.
@@ -534,18 +549,16 @@ fn send_all(
     flags: u32,
     nonblock: bool,
     mut dest: Option<SockAddr>,
-    mut rights: Vec<FileDescriptor>,
+    rights: impl FnOnce() -> Result<Vec<FileDescriptor>, i32>,
     mut fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
     if sk.kind != SOCK_STREAM && len > MAX_IO {
-        discard_rights(rights);
         return Err(EMSGSIZE);
     }
-    let Ok(mut piece) = super::handlers::regular_read::zeroed(len.min(MAX_IO)) else {
-        discard_rights(rights);
-        return Err(ENOMEM);
-    };
+    let mut piece = super::handlers::regular_read::zeroed(len.min(MAX_IO))
+        .map_err(|_| ENOMEM)?;
     let cred = send_cred(sk);
+    let mut rights = Some(rights);
     let mut sent = 0;
     loop {
         let take = (len - sent).min(MAX_IO);
@@ -556,12 +569,14 @@ fn send_all(
                 dest: dest.take(),
                 flags,
                 nonblock,
-                rights: core::mem::take(&mut rights),
+                rights: match rights.take() {
+                    Some(prepare) => prepare()?,
+                    None => Vec::new(),
+                },
                 cred,
             };
             send_once(sk, &mut msg)
         });
-        discard_rights(core::mem::take(&mut rights));
         match result {
             Ok(n) => {
                 sent += n;
@@ -646,7 +661,7 @@ fn new_recv(cap: usize, flags: u32, nonblock: bool) -> RecvMsg {
 /// for EPIPE. Called with PM released.
 pub(crate) fn socket_write(sk: &Arc<Socket>, data: &[u8], nonblock: bool) -> SyscallResult {
     to_result(
-        send_all(sk, data.len(), 0, nonblock, None, Vec::new(), |at, piece| {
+        send_all(sk, data.len(), 0, nonblock, None, || Ok(Vec::new()), |at, piece| {
             piece.copy_from_slice(&data[at..at + piece.len()]);
             Ok(())
         })
@@ -706,7 +721,7 @@ pub fn sys_sendto(
             flags,
             is_nonblocking(status, flags),
             dest,
-            Vec::new(),
+            || Ok(Vec::new()),
             |at, piece| {
                 user(userptr::read_user_bytes(
                     piece.as_mut_ptr(),
@@ -806,7 +821,7 @@ fn read_iovecs(ptr: u64, count: u64) -> Result<(Vec<IoVec>, usize), i32> {
             .checked_add(iov.len as usize)
             .filter(|t| *t <= isize::MAX as usize)
             .ok_or(EINVAL)?;
-        iovs.push(iov);
+        super::staging::push_reserved(&mut iovs, iov);
     }
     Ok((iovs, total))
 }
@@ -930,53 +945,33 @@ pub fn sys_sendmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
         } else {
             None
         };
-        let rights = read_rights(&sk, hdr.control, hdr.controllen)?;
         let sent = send_all(
             &sk,
             total,
             flags,
             is_nonblocking(status, flags),
             dest,
-            rights,
+            || read_rights(&sk, hdr.control, hdr.controllen),
             |at, piece| gather(&iovs, at, piece),
         )?;
         Ok(sent as u64)
     })())
 }
 
-/// Install received descriptors and describe them in one SCM_RIGHTS message
-/// in the caller's control buffer: as many as the buffer holds and the
-/// descriptor limit allows. As on Linux this never fails the receive: what
-/// cannot be installed or described is closed and the message is truncated
-/// (MSG_CTRUNC). Returns the control bytes used, whether it was truncated,
-/// and the descriptors installed. The numbers are written before anything
-/// is installed, so a control buffer the caller cannot take installs none.
+/// Describe and install the rights that fit the control buffer and the
+/// descriptor limit. The slots are already held, so this needs no memory.
 fn deliver_rights(
     rights: Vec<FileDescriptor>,
+    slots: Vec<i32>,
     control: u64,
     controllen: u64,
     cloexec: bool,
 ) -> (usize, bool, Vec<i32>) {
-    if rights.is_empty() {
-        return (0, false, Vec::new());
+    if slots.is_empty() {
+        let truncated = !rights.is_empty();
+        discard_rights(rights);
+        return (0, truncated, slots);
     }
-    let room = if control == 0 || (controllen as usize) < CMSG_HDR {
-        0
-    } else {
-        (controllen as usize - CMSG_HDR) / 4
-    };
-    let want = room.min(rights.len());
-    let slots = match hold_prefix(want) {
-        Ok((slots, _)) if !slots.is_empty() => slots,
-        Ok((slots, _)) => {
-            discard_rights(rights);
-            return (0, true, slots);
-        }
-        Err(_) => {
-            discard_rights(rights);
-            return (0, true, Vec::new());
-        }
-    };
     let fit = slots.len();
     let len = CMSG_HDR + fit * 4;
     let mut header = [0u8; CMSG_HDR];
@@ -1027,11 +1022,40 @@ pub fn sys_recvmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
             }
         }
         let mut msg = new_recv(total, flags, is_nonblocking(status, flags));
-        let received = receive(&sk, &mut msg, &mut |msg| scatter(&iovs, &msg.data));
+        let room = if hdr.control == 0 {
+            0
+        } else {
+            (hdr.controllen as usize).saturating_sub(CMSG_HDR) / core::mem::size_of::<i32>()
+        };
+        let unix_waitall = sk.family == AF_UNIX
+            && sk.kind == SOCK_STREAM
+            && flags & (MSG_PEEK | MSG_WAITALL) == MSG_WAITALL;
+        let mut slots = Vec::new();
+        let mut prepared = false;
+        let received = receive(&sk, &mut msg, &mut |msg| {
+            if !prepared {
+                // AF_UNIX commits queued bytes only after this callback.
+                // A stream WAITALL may copy again when later rights arrive.
+                // Hold room for those rights before the first payload copy.
+                let want = if unix_waitall
+                    && msg.rights.is_empty()
+                    && !msg.data.is_empty()
+                    && msg.data.len() < msg.cap
+                {
+                    room.min(SCM_MAX_FD)
+                } else {
+                    room.min(msg.rights.len())
+                };
+                (slots, _) = hold_prefix(want)?;
+                prepared = true;
+            }
+            scatter(&iovs, &msg.data)
+        });
         let rights = core::mem::take(&mut msg.rights);
         let received = match received {
             Ok(n) => n,
             Err(errno) => {
+                unhold(&slots);
                 discard_rights(rights);
                 return Err(errno);
             }
@@ -1043,11 +1067,16 @@ pub fn sys_recvmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
             user(userptr::copy_to_user(namelen_ptr as *mut u32, &0u32))
         };
         if let Err(errno) = named {
+            unhold(&slots);
             discard_rights(rights);
             return Err(errno);
         }
+        let used_slots = slots.len().min(rights.len());
+        unhold(&slots[used_slots..]);
+        slots.truncate(used_slots);
         let (used, truncated, installed) = deliver_rights(
             rights,
+            slots,
             hdr.control,
             hdr.controllen,
             flags & MSG_CMSG_CLOEXEC != 0,

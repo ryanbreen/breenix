@@ -2944,6 +2944,16 @@
    ]
   },
   {
+   "file": "kernel/src/memory/kmem.rs",
+   "owner": "E1-11",
+   "error": "ENOMEM",
+   "rollback": "the futex caller reserves queue capacity before a wake, move or enqueue",
+   "status": "converted",
+   "functions": [
+    "push_back_reserved"
+   ]
+  },
+  {
    "file": "kernel/src/memory/kmem_core.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
@@ -3307,7 +3317,8 @@
    "rollback": "before mixing any jitter samples",
    "functions": [
     "Jitter::new"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/serial.rs",
@@ -3490,7 +3501,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "sys_audio_write"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/blocking_io_oracle.rs",
@@ -3505,12 +3517,13 @@
   },
   {
    "file": "kernel/src/syscall/clone.rs",
-   "owner": "E1-11",
-   "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "owner": "E1-13",
+   "error": "EAGAIN or ENOMEM",
+   "rollback": "before publishing the child row or storing the TID",
    "functions": [
     "sys_clone_thread"
-   ]
+   ],
+   "reason": "E1-14a owns the converted descriptor-table preparation while E1-13 owns the remaining child and scheduler allocations."
   },
   {
    "file": "kernel/src/syscall/clone.rs",
@@ -3530,7 +3543,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "sys_close_range"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/epoll.rs",
@@ -3542,7 +3556,8 @@
     "EpollInstance::ctl",
     "EpollInstance::snapshot",
     "wait"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/epoll.rs",
@@ -3562,7 +3577,7 @@
    "error": "ENOMEM",
    "rollback": "before any user-visible effect of the call",
    "functions": [
-    "Arguments::append",
+    "Arguments::append_arg",
     "Arguments::copy_from_user",
     "Arguments::interpreter",
     "Arguments::slices",
@@ -3571,14 +3586,16 @@
     "copy_vector",
     "display_path",
     "read_image",
-    "try_box"
-   ]
+    "try_box",
+    "copy_string"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/fs.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before modifying a file, taking FIFO endpoint references, or copying records and advancing the directory position",
    "functions": [
     "handle_fifo_open",
     "handle_procfs_getdents64",
@@ -3590,8 +3607,11 @@
     "sys_ftruncate",
     "sys_getcwd",
     "sys_open_from",
-    "sys_truncate"
-   ]
+    "sys_truncate",
+    "ReservedSlot::take",
+    "sys_getdents64"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/fs.rs",
@@ -3609,14 +3629,16 @@
    "file": "kernel/src/syscall/futex.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before publishing a wait, changing the user word, or waking or moving waiters",
    "functions": [
     "FutexTable::enqueue",
-    "FutexTable::own",
     "FutexTable::pi_attempt",
     "FutexTable::pi_unlock",
-    "FutexTable::requeue"
-   ]
+    "FutexTable::prepare_queue",
+    "FutexTable::requeue",
+    "OrderedIndex::prepare"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/graphics.rs",
@@ -3625,7 +3647,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "fbmmap"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/handlers.rs",
@@ -3639,8 +3662,10 @@
     "sys_fork_with_parent_context",
     "sys_read",
     "sys_setgroups",
-    "sys_spawn"
-   ]
+    "sys_spawn",
+    "change_credentials"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/handlers.rs",
@@ -3674,7 +3699,8 @@
    "functions": [
     "gather",
     "sys_writev"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/iovec.rs",
@@ -3695,7 +3721,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "snapshot_vectors"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/memory.rs",
@@ -3708,20 +3735,21 @@
   },
   {
    "file": "kernel/src/syscall/memory_advice.rs",
-   "owner": "E1-11",
+   "owner": "E1-12",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before the VMA or page-table change is published",
    "functions": [
     "sys_madvise",
     "sys_mlock",
     "sys_mlockall"
-   ]
+   ],
+   "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls."
   },
   {
    "file": "kernel/src/syscall/memory_common.rs",
-   "owner": "E1-11",
+   "owner": "E1-12",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before the VMA or page-table change is published",
    "functions": [
     "MmapGaps::alloc_slot",
     "MmapGaps::cut",
@@ -3732,7 +3760,8 @@
     "place_below_hint",
     "reserve_placement",
     "unmap_reservation"
-   ]
+   ],
+   "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls."
   },
   {
    "file": "kernel/src/syscall/metadata.rs",
@@ -3769,12 +3798,13 @@
   },
   {
    "file": "kernel/src/syscall/mod.rs",
-   "owner": "E1-11",
-   "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "owner": "E1-4",
+   "error": "boot: EFER bit update needs no allocation",
+   "rollback": "none: set the syscall extension in a CPU-local register",
    "functions": [
     "init"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/multiplex.rs",
@@ -3785,7 +3815,8 @@
     "WaitSet::add",
     "poll_wait",
     "select_wait"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/multiplex.rs",
@@ -3805,7 +3836,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "power_token"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/regular_read.rs",
@@ -3814,7 +3846,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "read"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/signal.rs",
@@ -3830,13 +3863,16 @@
    "file": "kernel/src/syscall/socket.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before sending bytes, consuming a message, or copying any received payload",
    "functions": [
     "copy_in",
     "hold_prefix",
     "read_iovecs",
-    "send_all"
-   ]
+    "send_all",
+    "sys_recvmsg",
+    "read_rights"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/socket.rs",
@@ -3846,7 +3882,7 @@
    "status": "converted",
    "scope": "Sendmsg rights copy",
    "functions": [
-    "read_rights"
+    "clone_send_rights"
    ]
   },
   {
@@ -3856,7 +3892,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "copy_path_bytes_from_user"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/task/event_queue.rs",
@@ -4253,7 +4290,8 @@
    "rollback": "before publishing CLOCK; drop prepared frame leases",
    "functions": [
     "new_table"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/tls.rs",

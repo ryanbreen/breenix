@@ -899,9 +899,9 @@ pub fn list_task_entries(dir: &str) -> Option<Result<Vec<String>, i32>> {
 }
 
 /// List entries in the /proc/trace directory
-pub fn list_trace_entries() -> Vec<String> {
+pub fn list_trace_entries() -> Result<Vec<&'static str>, i32> {
     let procfs = PROCFS.lock();
-    procfs
+    let registered = procfs
         .entries
         .iter()
         .filter(|e| {
@@ -915,9 +915,13 @@ pub fn list_trace_entries() -> Vec<String> {
                     | ProcEntryType::TraceProviders
                     | ProcEntryType::TraceTeardownDir
             )
-        })
-        .map(|e| String::from(e.entry_type.name()))
-        .collect()
+        });
+    let mut names = Vec::new();
+    for entry in registered {
+        names.try_reserve(1).map_err(|_| 12)?;
+        names.push(entry.entry_type.name());
+    }
+    Ok(names)
 }
 
 /// List entries in the /proc/xhci directory
@@ -1063,7 +1067,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::TraceDir => {
             require(Operation::Trace)?;
             // Directory listing
-            let entries = list_trace_entries();
+            let entries = list_trace_entries().map_err(|errno| -errno)?;
             text(entries.join("\n") + "\n")
         }
         ProcEntryType::TraceEnable => require(Operation::Trace).and_then(|()| text(trace::generate_enable())),

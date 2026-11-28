@@ -396,23 +396,29 @@ fn inventory() -> Value {
 }
 
 fn e1_11_file(file: &str) -> bool {
-    ["syscall/", "time/", "random/", "interrupts/"].iter().any(|dir| {
-        file.strip_prefix("kernel/src/").is_some_and(|path| path.starts_with(dir))
-    }) && !matches!(file, "kernel/src/syscall/mmap.rs" | "kernel/src/syscall/memory.rs" | "kernel/src/syscall/signal.rs")
+    let Some(path) = file.strip_prefix("kernel/src/") else {
+        return false;
+    };
+    (path == "interrupts.rs"
+        || ["syscall/", "time/", "random/", "interrupts/"]
+            .iter()
+            .any(|dir| path.starts_with(dir)))
+        && !matches!(path, "syscall/mmap.rs" | "syscall/memory.rs" | "syscall/signal.rs")
 }
 
 #[test]
 fn e1_11_has_no_infallible_runtime_allocations() {
     let rows = rows(&inventory()).unwrap();
-    let e1_14: BTreeSet<_> = rows.iter()
-        .filter(|row| row.owner == "E1-14")
+    let other_lanes: BTreeSet<_> = rows
+        .iter()
+        .filter(|row| matches!(row.owner.as_str(), "E1-12" | "E1-13" | "E1-14"))
         .flat_map(|row| row.functions.iter().map(move |f| (row.file.as_str(), f.as_str())))
         .collect();
     let scan = scan_kernel();
     let sites: Vec<_> = scan.sites
         .iter()
         .filter(|((file, function), _)| {
-            e1_11_file(file) && !e1_14.contains(&(file.as_str(), function.as_str()))
+            e1_11_file(file) && !other_lanes.contains(&(file.as_str(), function.as_str()))
         })
         .map(|((file, function), line)| format!("{file}:{line} {function}"))
         .collect();

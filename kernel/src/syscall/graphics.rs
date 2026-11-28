@@ -258,6 +258,15 @@ fn fbmmap(width_out: u64) -> SyscallResult {
     let buf_size = (user_stride * height) as u64;
     let mapping_size = round_up_to_page(buf_size);
 
+    let page_count = (mapping_size / PAGE_SIZE) as usize;
+    let mut frames = alloc::vec::Vec::new();
+    let mut mapped_pages = alloc::vec::Vec::new();
+    if frames.try_reserve_exact(page_count).is_err()
+        || mapped_pages.try_reserve_exact(page_count).is_err()
+    {
+        return SyscallResult::Err(super::ErrorCode::OutOfMemory as u64);
+    }
+
     // Phase 1: Quick PM acquisition — reserve address range and check preconditions.
     // Release PM before the expensive frame allocation + zeroing.
     let (start_addr, end_addr) = {
@@ -294,7 +303,6 @@ fn fbmmap(width_out: u64) -> SyscallResult {
     let start_page = Page::<Size4KiB>::containing_address(VirtAddr::new(start_addr));
     let end_page = Page::<Size4KiB>::containing_address(VirtAddr::new(end_addr - 1));
 
-    let mut frames = alloc::vec::Vec::new();
     {
         let mut page = start_page;
         loop {
@@ -316,7 +324,7 @@ fn fbmmap(width_out: u64) -> SyscallResult {
                 core::ptr::write_bytes(virt_ptr, 0, PAGE_SIZE as usize);
             }
 
-            frames.push(frame);
+            super::staging::push_reserved(&mut frames, frame);
             if page >= end_page {
                 break;
             }
@@ -350,6 +358,13 @@ fn fbmmap(width_out: u64) -> SyscallResult {
     // no longer waiting either way.
     crate::syscall::memory_common::release_placement(process, start_addr, end_addr);
 
+    if process.vmas.try_reserve(1).is_err() {
+        for frame in frames {
+            crate::memory::frame_allocator::deallocate_frame(frame);
+        }
+        return SyscallResult::Err(super::ErrorCode::OutOfMemory as u64);
+    }
+
     let page_table = match process.page_table.as_mut() {
         Some(pt) => pt,
         None => {
@@ -362,7 +377,6 @@ fn fbmmap(width_out: u64) -> SyscallResult {
 
     let prot = Protection::from_bits_truncate(3);
     let page_flags = prot_to_page_flags(prot);
-    let mut mapped_pages = alloc::vec::Vec::new();
     let mut current_page = start_page;
 
     for frame in &frames {
@@ -376,7 +390,7 @@ fn fbmmap(width_out: u64) -> SyscallResult {
         }
 
         flush_new_mapping(current_page.start_address());
-        mapped_pages.push((current_page, *frame));
+        super::staging::push_reserved(&mut mapped_pages, (current_page, *frame));
 
         if current_page >= end_page {
             break;

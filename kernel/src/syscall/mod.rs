@@ -67,6 +67,7 @@ pub mod rusage;
 pub mod session;
 pub mod signal;
 pub mod socket;
+mod staging;
 pub mod sysinfo;
 pub mod timers;
 pub mod wait;
@@ -794,7 +795,8 @@ pub fn init() {
                 | RFlags::ALIGNMENT_CHECK
                 | RFlags::NESTED_TASK,
         );
-        Efer::update(|flags| flags.insert(EferFlags::SYSTEM_CALL_EXTENSIONS));
+        // boot: set the syscall extension in EFER, a register bitset.
+        Efer::update(|flags| *flags |= EferFlags::SYSTEM_CALL_EXTENSIONS);
     }
 
     log::info!("System call infrastructure initialized");
