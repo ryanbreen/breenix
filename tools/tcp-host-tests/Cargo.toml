@@ -15,3 +15,7 @@ log = "0.4"
 
 [lib]
 doctest = false
+
+[features]
+boot_tests = []
+btrt = []

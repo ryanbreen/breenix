@@ -48,15 +48,45 @@ impl Pending {
         self.spans.insert(0, span);
     }
 
-    /// Save only bytes not already covered by a span. Leave the older copy in
-    /// place across overlaps, and remember which block caused the current ACK.
-    pub fn insert(&mut self, mut seq: u32, mut payload: &[u8]) {
-        self.arrival = self.arrival.saturating_add(1);
+    /// Find the end of the data that can become contiguous with the incoming
+    /// segment. Adjacent saved spans can extend it beyond that segment.
+    pub fn contiguous_end(&self, mut end: u32) -> u32 {
+        for span in &self.spans {
+            if seq_lt(end, span.seq) {
+                break;
+            }
+            if seq_lt(end, span.end()) {
+                end = span.end();
+            }
+        }
+        end
+    }
+
+    /// Save the whole segment's uncovered bytes, or leave every existing span
+    /// and its SACK ordering alone. Arrival zero marks staged spans, which
+    /// stay private under the TCP lock until they get their SACK order.
+    pub fn insert(&mut self, seq: u32, payload: &[u8]) -> Result<(), ()> {
+        let arrival = self.arrival.saturating_add(1);
+        if self.stage_spans(seq, payload).is_err() {
+            self.spans.retain(|span| span.arrival != 0);
+            return Err(());
+        }
+        self.arrival = arrival;
+        let end = seq.wrapping_add(payload.len() as u32);
+        for span in self.spans.iter_mut().skip_while(|span| !seq_lt(seq, span.end())) {
+            if !seq_lt(span.seq, end) {
+                break;
+            }
+            span.arrival = arrival;
+        }
+        Ok(())
+    }
+
+    fn stage_spans(&mut self, mut seq: u32, mut payload: &[u8]) -> Result<(), ()> {
         let mut index = self.spans.partition_point(|span| !seq_lt(seq, span.end()));
         while !payload.is_empty() {
-            let uncovered = match self.spans.get_mut(index) {
+            let uncovered = match self.spans.get(index) {
                 Some(span) if !seq_lt(seq, span.seq) => {
-                    span.arrival = self.arrival;
                     let skip = payload.len().min(span.end().wrapping_sub(seq) as usize);
                     seq = seq.wrapping_add(skip as u32);
                     payload = &payload[skip..];
@@ -66,26 +96,19 @@ impl Pending {
                 Some(span) => payload.len().min(span.seq.wrapping_sub(seq) as usize),
                 None => payload.len(),
             };
-            if self.spans.len() == MAX_SPANS || self.spans.try_reserve(1).is_err() {
-                break;
+            if self.spans.len() == MAX_SPANS {
+                return Err(());
             }
+            self.spans.try_reserve(1).map_err(|_| ())?;
             let mut bytes = Vec::new();
-            if bytes.try_reserve_exact(uncovered).is_err() {
-                break;
-            }
+            bytes.try_reserve_exact(uncovered).map_err(|_| ())?;
             bytes.extend_from_slice(&payload[..uncovered]);
-            self.spans.insert(
-                index,
-                Span {
-                    seq,
-                    bytes,
-                    arrival: self.arrival,
-                },
-            );
+            self.spans.insert(index, Span { seq, bytes, arrival: 0 });
             seq = seq.wrapping_add(uncovered as u32);
             payload = &payload[uncovered..];
             index += 1;
         }
+        Ok(())
     }
 
     pub fn clear(&mut self) {

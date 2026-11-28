@@ -3102,8 +3102,8 @@
   {
    "file": "kernel/src/net/ethernet.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS at IP output",
+   "rollback": "Reserve frame and padding before device submission",
    "functions": [
     "EthernetFrame::build"
    ]
@@ -3111,18 +3111,17 @@
   {
    "file": "kernel/src/net/icmp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "Typed transmit error or counted receive reply drop",
+   "rollback": "Echo storage is reserved before encoding or handing a reply to IP",
    "functions": [
-    "IcmpPacket::build_echo",
-    "handle_icmp"
+    "IcmpPacket::build_echo"
    ]
   },
   {
    "file": "kernel/src/net/ipv4.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS",
+   "rollback": "Reserve the complete packet before passing it to any queue",
    "functions": [
     "Ipv4Packet::try_build"
    ]
@@ -3130,8 +3129,8 @@
   {
    "file": "kernel/src/net/mod.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS on send and counted ARP receive requeue drops",
+   "rollback": "Reserve the queue slot or stage the broadcast frame before publishing the packet",
    "functions": [
     "enqueue_arp_pending_packet",
     "enqueue_local_packet",
@@ -3141,10 +3140,9 @@
   {
    "file": "kernel/src/net/tcp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS on send, a counted receive admission drop, or ENOMEM for setup and proc reads",
+   "rollback": "Reserve send capacity before appending and receive capacity before publication",
    "functions": [
-    "ConnTable::push_reserved",
     "TcpConnection::publish_rx",
     "TcpConnection::queue_tx",
     "TcpConnection::receive_payload",
@@ -3162,8 +3160,8 @@
   {
    "file": "kernel/src/net/tcp/buckets.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM on control-plane setup or counted SYN drop",
+   "rollback": "Reserve both indexes before publishing any membership",
    "functions": [
     "Buckets::push_reserved",
     "Buckets::try_reserve_one"
@@ -3172,18 +3170,18 @@
   {
    "file": "kernel/src/net/tcp/receive.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "Counted TCP receive admission drop",
+   "rollback": "Discard staged spans on failure and reuse the removed slot when restoring a saved suffix",
    "functions": [
-    "Pending::insert",
-    "Pending::restore_front"
+    "Pending::restore_front",
+    "Pending::stage_spans"
    ]
   },
   {
    "file": "kernel/src/net/udp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS",
+   "rollback": "Reserve the complete datagram before passing it to IP",
    "functions": [
     "try_build_udp_packet"
    ]
@@ -3394,8 +3392,8 @@
   {
    "file": "kernel/src/socket/addr.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM for address copying",
+   "rollback": "Reserve the owned name before copying bytes",
    "functions": [
     "owned_name"
    ]
@@ -3403,8 +3401,8 @@
   {
    "file": "kernel/src/socket/object.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM for socket allocation or receive staging",
+   "rollback": "Reserve the release slot at socket construction and stash storage before changing the stash",
    "functions": [
     "Socket::drop",
     "SocketCommon::put_back",
@@ -3414,8 +3412,8 @@
   {
    "file": "kernel/src/socket/tcp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM for receive staging",
+   "rollback": "Reserve copy space before reading stream or urgent data",
    "functions": [
     "TcpSock::recvmsg",
     "recv_oob"
@@ -3424,12 +3422,10 @@
   {
    "file": "kernel/src/socket/udp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS on send, a counted receive allocation drop, or ENOMEM on receive copy",
+   "rollback": "Reserve the datagram and queue slot before charging the receive queue and reserve cork growth before appending",
    "functions": [
-    "UdpSock::bind",
     "UdpSock::enqueue",
-    "UdpSock::ensure_bound",
     "UdpSock::recvmsg",
     "UdpSock::reserve",
     "UdpSock::sendmsg",
@@ -3451,8 +3447,8 @@
   {
    "file": "kernel/src/socket/unix.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS on send or ENOMEM for endpoint and receive preparation",
+   "rollback": "Reserve before publishing a name, connection, waiter or new data and preserve E1-14a counted descriptor snapshots",
    "functions": [
     "UnixSock::autobind",
     "UnixSock::connect",
@@ -3465,8 +3461,8 @@
   {
    "file": "kernel/src/socket/unix_msg.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS at send or ENOMEM during connection setup",
+   "rollback": "Reserve payload and queue storage before linking a message and remove provisional graph edges on failure",
    "functions": [
     "PendingLink::new",
     "UnixMsg::new",
@@ -3479,8 +3475,8 @@
   {
    "file": "kernel/src/socket/unix_ns.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM",
+   "rollback": "Reserve the owner row before linking the namespace binding",
    "functions": [
     "OwnerLease::reserve"
    ]

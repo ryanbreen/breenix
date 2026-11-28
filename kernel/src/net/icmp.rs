@@ -3,8 +3,16 @@
 //! Implements ICMP echo (ping) request and reply (RFC 792).
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::ipv4::{self, Handled, Ipv4Packet, PROTOCOL_ICMP};
+use super::TxError;
+
+static RX_REPLY_DROPS: AtomicU64 = AtomicU64::new(0);
+
+pub fn rx_reply_drops() -> u64 {
+    RX_REPLY_DROPS.load(Ordering::Relaxed)
+}
 
 /// ICMP type: Echo Reply
 pub const ICMP_ECHO_REPLY: u8 = 0;
@@ -139,19 +147,25 @@ impl<'a> IcmpPacket<'a> {
         })
     }
 
-    /// Build an ICMP echo request packet
-    pub fn echo_request(identifier: u16, sequence: u16, payload: &[u8]) -> Vec<u8> {
+    /// Build an ICMP echo request packet.
+    pub fn try_echo_request(identifier: u16, sequence: u16, payload: &[u8]) -> Result<Vec<u8>, TxError> {
         Self::build_echo(ICMP_ECHO_REQUEST, identifier, sequence, payload)
     }
 
-    /// Build an ICMP echo reply packet
-    pub fn echo_reply(identifier: u16, sequence: u16, payload: &[u8]) -> Vec<u8> {
-        Self::build_echo(ICMP_ECHO_REPLY, identifier, sequence, payload)
+    #[cfg(test)]
+    pub fn echo_request(identifier: u16, sequence: u16, payload: &[u8]) -> Vec<u8> {
+        Self::try_echo_request(identifier, sequence, payload).expect("test: ICMP echo request")
     }
 
-    /// Build an ICMP echo packet (request or reply)
-    fn build_echo(icmp_type: u8, identifier: u16, sequence: u16, payload: &[u8]) -> Vec<u8> {
-        let mut packet = Vec::with_capacity(ICMP_HEADER_SIZE + payload.len());
+    fn build_echo(
+        icmp_type: u8,
+        identifier: u16,
+        sequence: u16,
+        payload: &[u8],
+    ) -> Result<Vec<u8>, TxError> {
+        let size = ICMP_HEADER_SIZE.checked_add(payload.len()).ok_or(TxError::MsgSize)?;
+        let mut packet = Vec::new();
+        packet.try_reserve_exact(size).map_err(|_| TxError::NoBufs)?;
 
         // Type
         packet.push(icmp_type);
@@ -171,7 +185,7 @@ impl<'a> IcmpPacket<'a> {
         packet[2] = (checksum >> 8) as u8;
         packet[3] = (checksum & 0xFF) as u8;
 
-        packet
+        Ok(packet)
     }
 }
 
@@ -182,26 +196,21 @@ pub fn handle_icmp(ip: &Ipv4Packet, icmp: &IcmpPacket) -> Handled {
     }
     match icmp.icmp_type {
         ICMP_ECHO_REQUEST => {
-            let mut reply = Vec::new();
-            if reply
-                .try_reserve_exact(ICMP_HEADER_SIZE + icmp.payload.len())
-                .is_err()
-            {
+            let Ok(reply) = IcmpPacket::build_echo(
+                ICMP_ECHO_REPLY, icmp.identifier, icmp.sequence, icmp.payload,
+            ) else {
+                RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
                 return Handled::Done;
-            }
-            reply.extend_from_slice(&[ICMP_ECHO_REPLY, 0, 0, 0]);
-            reply.extend_from_slice(&icmp.identifier.to_be_bytes());
-            reply.extend_from_slice(&icmp.sequence.to_be_bytes());
-            reply.extend_from_slice(icmp.payload);
-            let checksum = ipv4::internet_checksum(&reply);
-            reply[2..4].copy_from_slice(&checksum.to_be_bytes());
-            let _ = super::ip_output(
+            };
+            if let Err(TxError::NoBufs) = super::ip_output(
                 ip.dst_ip,
                 ip.src_ip,
                 PROTOCOL_ICMP,
                 ipv4::DEFAULT_TTL,
                 &reply,
-            );
+            ) {
+                RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
+            }
         }
         ICMP_ECHO_REPLY => {
             // Preserve the networking boot stage without taking the logger's
@@ -265,13 +274,15 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
     packet[len - 8..len].copy_from_slice(&l4[..8]);
     let checksum = ipv4::internet_checksum(&packet[..len]);
     packet[2..4].copy_from_slice(&checksum.to_be_bytes());
-    let _ = super::ip_output(
+    if let Err(TxError::NoBufs) = super::ip_output(
         ip.dst_ip,
         ip.src_ip,
         PROTOCOL_ICMP,
         ipv4::DEFAULT_TTL,
         &packet[..len],
-    );
+    ) {
+        RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Extract an original UDP flow from an ICMP error. RFC 792 quotations may be

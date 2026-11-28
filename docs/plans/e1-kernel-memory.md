@@ -2436,6 +2436,32 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - The blocking I/O witness now keeps only the socket or pipe handles it inspects, because copying full descriptor kinds there allocated unused FIFO names.
 - The fixed-size slab array copy becomes a fallible in-place initializer because the descriptor table was its caller and the array must stay off the kernel stack.
 
+#### E1-16 decisions (DEV-39(2), DEV-68)
+
+- TCP reports ENOBUFS at send-buffer admission and retries wire construction or output once bytes
+  are accepted, because a failed syscall must not invite the caller to resend bytes TCP owns.
+- A received TCP payload reserves its contiguous stream growth up front or stages every uncovered
+  SACK span before committing, because sequence numbers, an accompanying FIN and the urgent byte
+  must stay available for the peer to retransmit when memory runs out.
+- A passive SYN reserves its indexes and builds the reply before publishing a child, because
+  allocation refusal drops the input while a device transmit refusal still uses the retransmission timer.
+- IPv4 broadcast prepares the Ethernet frame before admitting its local copy, because loopback
+  acceptance makes a retry unsafe even if the device later refuses its copy.
+- UDP preserves a cork when an append cannot reserve space, because the prior MSG_MORE sends already
+  succeeded. Once a final append succeeds, the assembled cork is consumed by output as before.
+- Unix send preparation reports ENOBUFS or a previously accepted stream prefix, while the E1-14a
+  counted descriptor copy and user receive staging retain ENOMEM and preserve the original queue entry.
+- Runtime name queries use the existing fallible protocol method because an owned Unix name can need
+  memory. The UDP lock check follows that method and the infallible wrapper serves test fixtures.
+- TCP records receive admission drops in its existing stats file, and the network diagnostics
+  include UDP allocation drops, ICMP reply drops and ARP allocation drops during requeue, so
+  receive accounting stays within the lane's files.
+- Existing reserved vector and deque writes remain in the inventory with their reservation boundaries,
+  because their capacity is secured before the allocation-sensitive operation publishes state.
+- The net-host-tests sweep drives the real out-of-order span queue, and the TCP-specific host harness
+  covers the socket-visible errno and receive FIN behavior because that harness already runs the
+  production TCP connection and both send and receive entry points.
+
 ### E1-21: the compile-time end state
 
 - Change:

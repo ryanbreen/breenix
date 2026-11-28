@@ -318,11 +318,11 @@ pub trait ProtoOps: Send + Sync {
         Ok(received)
     }
     fn shutdown(&self, sk: &Arc<Socket>, how: u8) -> Result<(), i32>;
-    fn local_name(&self, sk: &Socket) -> SockAddr;
-    /// `local_name` for a protocol whose name may need memory: ENOMEM when
-    /// it cannot be copied.
-    fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32> {
-        Ok(self.local_name(sk))
+    /// The address, or ENOMEM when an owned name cannot be copied.
+    fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32>;
+    #[cfg(any(test, feature = "boot_tests", feature = "btrt"))]
+    fn local_name(&self, sk: &Socket) -> SockAddr {
+        self.try_local_name(sk).expect("test: local socket name")
     }
     /// ENOTCONN when there is no peer.
     fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32>;

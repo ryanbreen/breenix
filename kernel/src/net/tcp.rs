@@ -35,7 +35,7 @@
 //!
 //! Every table lives behind one lock, `TCP_CONNECTIONS`, and grows only through
 //! fallible reservations: a segment or call that finds no memory is dropped or
-//! fails with ENOMEM rather than panicking the kernel.
+//! fails with ENOBUFS before send admission.
 
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
@@ -61,13 +61,14 @@ use super::icmp::TcpMtuQuote;
 use super::ipv4::{Ipv4Packet, PROTOCOL_TCP};
 use crate::socket::object::Socket;
 use crate::syscall::errno::{
-    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENOMEM, ENOTCONN,
+    EADDRINUSE, EADDRNOTAVAIL, EAGAIN, ECONNREFUSED, ECONNRESET, EINVAL, ENOBUFS, ENOMEM, ENOTCONN,
     EPIPE, ETIMEDOUT,
 };
 
 static TCP_WAKE_REJECTED: AtomicU64 = AtomicU64::new(0);
 static RX_CHECKSUM_REJECTED: AtomicU64 = AtomicU64::new(0);
 static RX_OUTSIDE_WINDOW: AtomicU64 = AtomicU64::new(0);
+static RX_ADMISSION_DROPS: AtomicU64 = AtomicU64::new(0);
 static RX_GAP_SEGMENTS: AtomicU64 = AtomicU64::new(0);
 static RX_ACK_OUTPUT_FAILED: AtomicU64 = AtomicU64::new(0);
 /// Retransmission timeouts that sent again: a SYN, a SYN+ACK or unacknowledged data.
@@ -138,32 +139,6 @@ static TX_RETRY: AtomicBool = AtomicBool::new(false);
 
 pub fn tcp_wake_rejected() -> u64 {
     TCP_WAKE_REJECTED.load(Ordering::Relaxed)
-}
-
-/// Send a segment TCP builds while handling a received one: a SYN+ACK. A
-/// loopback destination goes through IP output, which queues it for loopback
-/// delivery. Otherwise it goes straight to the MAC the segment it answers came
-/// from, which needs no ARP lookup from inside RX processing. A device that
-/// cannot take a transmission during RX processing holds it in its driver
-/// (`drivers/virtio/tx_hold.rs`). A failed send is not retried here: the
-/// SYN+ACK's own retransmission timer, or the peer's SYN, sends it again.
-fn send_reply_segment(
-    src_ip: [u8; 4],
-    dst_ip: [u8; 4],
-    dst_mac: [u8; 6],
-    ttl: u8,
-    tcp_segment: &[u8],
-) {
-    let config = super::config();
-    let is_loopback = dst_ip == config.ip_addr || dst_ip[0] == 127;
-    let _ = if is_loopback {
-        super::send_ipv4_from(src_ip, dst_ip, PROTOCOL_TCP, ttl, tcp_segment)
-    } else {
-        let ip_packet =
-            super::ipv4::Ipv4Packet::try_build(src_ip, dst_ip, PROTOCOL_TCP, ttl, tcp_segment)
-                .unwrap_or_default();
-        super::send_ethernet(&dst_mac, super::ethernet::ETHERTYPE_IPV4, &ip_packet)
-    };
 }
 
 /// Run the output of each connection that holds unsent data or an unsent FIN.
@@ -657,6 +632,7 @@ impl SynOptions {
 }
 
 /// Build a TCP packet (header + payload)
+#[cfg(any(test, feature = "boot_tests", feature = "btrt"))]
 pub fn build_tcp_packet(
     src_port: u16,
     dst_port: u16,
@@ -669,7 +645,8 @@ pub fn build_tcp_packet(
     let header_len = TCP_HEADER_MIN_SIZE; // No options for now
     let data_offset = (header_len / 4) as u8;
 
-    let mut packet = Vec::with_capacity(header_len + payload.len());
+    let mut packet = Vec::new();
+    packet.try_reserve_exact(header_len + payload.len()).expect("test: TCP fixture packet");
 
     // Source port
     packet.extend_from_slice(&src_port.to_be_bytes());
@@ -722,6 +699,7 @@ pub fn tcp_checksum(src_ip: [u8; 4], dst_ip: [u8; 4], tcp_packet: &[u8]) -> u16 
 }
 
 /// Build a TCP packet with correct checksum
+#[cfg(any(test, feature = "boot_tests", feature = "btrt"))]
 pub fn build_tcp_packet_with_checksum(
     src_ip: [u8; 4],
     dst_ip: [u8; 4],
@@ -1077,13 +1055,14 @@ impl TcpConnection {
     /// segments carrying only flags reach several of the call sites, and a
     /// stamp moved by one of those would report a readiness no byte created.
     ///
-    /// Returns how many bytes went in: at most the free receive space, and fewer
-    /// when memory for them cannot be had.
-    pub fn publish_rx(&mut self, bytes: &[u8]) -> usize {
+    /// Returns how many bytes fit in the receive window; the caller reserves
+    /// the stream capacity before publishing any part of the segment.
+    fn publish_rx(&mut self, bytes: &[u8]) -> usize {
         let take = bytes.len().min(self.rcv_space().max(self.advertised_space()));
-        if take == 0 || self.rx_buffer.try_reserve(take).is_err() {
+        if take == 0 {
             return 0;
         }
+        debug_assert!(take <= self.rx_buffer.capacity() - self.rx_buffer.len());
         self.rx_buffer.extend(&bytes[..take]);
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         self.rx_publish_ns = secs.saturating_mul(1_000_000_000).saturating_add(nanos);
@@ -1399,13 +1378,13 @@ impl TcpConnection {
     }
 
     /// Queue as much of `data` as the send buffer takes: the count, 0 when the
-    /// buffer is full, ENOMEM when there is room but no memory for it.
+    /// buffer is full, ENOBUFS when there is room but no memory for it.
     fn queue_tx(&mut self, data: &[u8]) -> Result<usize, i32> {
         let take = data.len().min(self.tx_space());
         if take == 0 {
             return Ok(0);
         }
-        self.tx_buffer.try_reserve(take).map_err(|_| ENOMEM)?;
+        self.tx_buffer.try_reserve(take).map_err(|_| ENOBUFS)?;
         self.tx_buffer.extend(&data[..take]);
         Ok(take)
     }
@@ -2019,18 +1998,21 @@ impl TcpConnection {
 
     /// Append in-order bytes and any newly contiguous queued spans. When a
     /// retransmission overlaps queued data, keep the first copy we received.
-    fn receive_payload(&mut self, seq: u32, payload: &[u8]) -> u32 {
+    fn receive_payload(&mut self, seq: u32, payload: &[u8], fin: Option<u32>) -> Result<u32, ()> {
         let start = self.recv_next;
         if seq != start {
             RX_GAP_SEGMENTS.fetch_add(1, Ordering::Relaxed);
-            self.pending_rx.insert(seq, payload);
-            return 0;
+            self.pending_rx.insert(seq, payload)?;
+            return Ok(0);
         }
         let end = start.wrapping_add(payload.len() as u32);
+        let contiguous = self.pending_rx.contiguous_end(end).wrapping_sub(start) as usize;
+        let until_fin = fin.map_or(usize::MAX, |at| at.wrapping_sub(start) as usize);
+        let reserve = contiguous.min(until_fin).min(self.rcv_space().max(self.advertised_space()));
+        self.rx_buffer.try_reserve(reserve).map_err(|_| ())?;
         loop {
             let cursor = self.recv_next;
-            let until_fin = self.pending_rx.fin
-                .map_or(usize::MAX, |fin| fin.wrapping_sub(cursor) as usize);
+            let until_fin = fin.map_or(usize::MAX, |at| at.wrapping_sub(cursor) as usize);
             if until_fin == 0 {
                 break;
             }
@@ -2058,7 +2040,7 @@ impl TcpConnection {
                 break;
             }
         }
-        self.recv_next.wrapping_sub(start)
+        Ok(self.recv_next.wrapping_sub(start))
     }
 
     /// When the next keepalive probe is due, while SO_KEEPALIVE is on and the
@@ -2271,16 +2253,18 @@ impl ConnTable {
     }
 
     /// Both indexes must have room before a connection takes ownership of its port.
-    fn insert(&mut self, mut conn: TcpConnection) -> Result<(), i32> {
+    fn reserve_connection(&mut self) -> Result<(), i32> {
         #[cfg(test)]
         lookup_probe::reserve(lookup_probe::Index::Established)?;
         self.established.try_reserve_one()?;
-        self.reserve_binding()?;
+        self.reserve_binding()
+    }
+
+    fn insert_reserved(&mut self, mut conn: TcpConnection) {
         let id = conn.id;
         conn.arm_retransmit();
         self.established.push_reserved(&tuple_key(&id), conn);
         self.push_binding(id.local_port, BindOwner::Connection(id));
-        Ok(())
     }
 
     fn remove_at(&mut self, index: usize) {
@@ -2452,9 +2436,12 @@ pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
         ("fast_recoveries", &TX_FAST_RECOVERIES),
         ("offload_batches", &TX_OFFLOAD_BATCHES),
         ("offload_segments", &TX_OFFLOAD_SEGMENTS),
+        ("rx_admission_drops", &RX_ADMISSION_DROPS),
     ];
     let mut text = alloc::string::String::new();
-    text.try_reserve_exact(256).map_err(|_| ENOMEM)?;
+    // Each line is a key, ": ", up to 20 decimal digits, and a newline.
+    let size = counters.iter().map(|(name, _)| name.len() + 23).sum();
+    text.try_reserve_exact(size).map_err(|_| ENOMEM)?;
     for (name, counter) in counters {
         let _ = writeln!(text, "{name}: {}", counter.load(Ordering::Relaxed));
     }
@@ -2517,8 +2504,9 @@ pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
         tables.conns.reap(now_ms());
         let rows = tables.listeners.len() + tables.conns.len();
         let mut text = alloc::string::String::new();
-        // A row is at most 40 bytes; the header 36.
-        text.try_reserve_exact(48 + rows * 48).map_err(|_| ENOMEM)?;
+        // Leave room for every row, including a full-width decimal slot.
+        let size = rows.checked_mul(64).and_then(|n| n.checked_add(48)).ok_or(ENOMEM)?;
+        text.try_reserve_exact(size).map_err(|_| ENOMEM)?;
         text.push_str("  sl  local_address rem_address   st\n");
         let hex = |ip: [u8; 4]| u32::from_le_bytes(ip);
         let listening = tables.listeners.values().map(|l| (l.id.addr, l.id.port, [0; 4], 0, 0x0a));
@@ -3014,6 +3002,7 @@ fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, paylo
         }
     }
 
+    let urgent_before = (conn.rcv_up, conn.oob);
     // The urgent pointer names the byte before it (BSD's reading, which Linux
     // keeps). A newer urgent byte replaces one not yet read.
     if header.flags.urg && header.urgent_ptr != 0 && conn.may_receive_data() {
@@ -3042,9 +3031,9 @@ fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, paylo
     let fin = header.seq_num.wrapping_add(payload.len() as u32);
     // A FIN beyond the advertised window must be retransmitted with its byte
     // position in-window. An in-window FIN waits for any preceding hole.
-    if header.flags.fin && (fin.wrapping_sub(start) as usize) < window {
-        conn.pending_rx.fin.get_or_insert(fin);
-    }
+    let pending_fin = conn.pending_rx.fin.or_else(|| {
+        (header.flags.fin && (fin.wrapping_sub(start) as usize) < window).then_some(fin)
+    });
     let trim = if seq_lt(header.seq_num, start) {
         (start.wrapping_sub(header.seq_num) as usize).min(payload.len())
     } else {
@@ -3052,7 +3041,7 @@ fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, paylo
     };
     let seq = header.seq_num.wrapping_add(trim as u32);
     let offset = seq.wrapping_sub(start) as usize;
-    let right = conn.pending_rx.fin.map_or(window, |at| at.wrapping_sub(start) as usize);
+    let right = pending_fin.map_or(window, |at| at.wrapping_sub(start) as usize);
     let len = (payload.len() - trim).min(right.saturating_sub(offset));
     if len != 0 && conn.recv_shutdown && matches!(conn.state, TcpState::FinWait1 | TcpState::FinWait2) {
         // Data for an end that will never read it.
@@ -3061,10 +3050,19 @@ fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, paylo
         return;
     }
     let advanced = if len != 0 {
-        conn.receive_payload(seq, &payload[trim..trim + len])
+        match conn.receive_payload(seq, &payload[trim..trim + len], pending_fin) {
+            Ok(advanced) => advanced,
+            Err(()) => {
+                (conn.rcv_up, conn.oob) = urgent_before;
+                RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
+                conn.send_ack();
+                return;
+            }
+        }
     } else {
         0
     };
+    conn.pending_rx.fin = pending_fin;
     let reached_fin = conn.pending_rx.fin == Some(conn.recv_next);
     if reached_fin {
         conn.pending_rx.clear();
@@ -3171,16 +3169,24 @@ fn handle_syn_for_listener(
     let mut stack = [0; SYN_OPTION_CAPACITY];
     let options = syn_options(local_mss(src_ip), child.recv_shift, child.sack_permitted, &mut stack);
     let Some(syn_ack) = try_build_segment(&seg, options, [&[], &[]]) else {
+        RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     };
     // The SYN+ACK is outstanding until the final ACK comes; the child's timer
     // sends it again and eventually gives up on the child.
-    if tables.conns.insert(child).is_err() {
+    if tables.conns.reserve_connection().is_err() {
+        RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
     }
 
     let src_mac = super::current_packet_src_mac();
-    send_reply_segment(local_ip, src_ip, src_mac, seg.ttl, &syn_ack);
+    if super::try_send_syn_ack(local_ip, src_ip, src_mac, seg.ttl, &syn_ack).is_err() {
+        RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    // The table lock also covers output. An ACK cannot see the indexes before
+    // this reserved insertion, and allocation failure leaves no child behind.
+    tables.conns.insert_reserved(child);
 }
 
 /// Answer a segment no connection or listener takes with a reset
@@ -3287,7 +3293,8 @@ pub fn tcp_connect(
             conn.arm_retransmit();
             *old = conn;
         } else {
-            connections.insert(conn)?;
+            connections.reserve_connection()?;
+            connections.insert_reserved(conn);
         }
         connections.unbind(bind_addr, local_port);
         Ok(())
@@ -3413,7 +3420,7 @@ pub fn tcp_accept(id: ListenerId) -> Option<ConnectionId> {
 /// Queue `data` on a connection and send what the peer's window allows, the
 /// last byte urgent when `oob` (MSG_OOB). Never blocks: Ok with the count
 /// queued, which is short when the send buffer fills; EAGAIN when it takes
-/// nothing; ENOMEM when there is room but no memory; the pending reset errno
+/// nothing; ENOBUFS when there is room but no memory; the pending reset errno
 /// once, then EPIPE, after a reset or once sending has shut down (Linux's
 /// `sk_stream_error`); ENOTCONN before the handshake has finished.
 pub fn tcp_sendmsg(conn_id: &ConnectionId, data: &[u8], oob: bool) -> Result<usize, i32> {
@@ -3489,6 +3496,7 @@ pub fn tcp_send(conn_id: &ConnectionId, data: &[u8]) -> Result<usize, &'static s
         Ok(n) => Ok(n),
         Err(EPIPE) => Err("Connection shutdown for writing"),
         Err(EAGAIN) => Err("Send buffer full"),
+        Err(ENOBUFS) => Err("No buffer space available"),
         Err(_) => Err("Connection not established"),
     }
 }
