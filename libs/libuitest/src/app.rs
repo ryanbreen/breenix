@@ -19,6 +19,14 @@ pub fn drag_start(node: &libbui::tree::Node, from: (i32, i32)) -> Result<(i32, i
     Ok((i32::try_from(px).map_err(|_| "drag x outside pointer range")?,
         i32::try_from(py).map_err(|_| "drag y outside pointer range")?))
 }
+/// Choose a point just outside the content along bwm's right or bottom resize edge.
+pub fn resize_grip(info: &libbreenix::window::abi::WinInfo, bottom: bool) -> (i32, i32) {
+    if bottom {
+        (info.x + 80, info.y + info.height as i32 + 1)
+    } else {
+        (info.x + info.width as i32 + 1, info.y + 80)
+    }
+}
 pub fn deadline_expired(start: u64, now: u64) -> bool {
     now.saturating_sub(start) >= WATCHDOG_NS
 }
@@ -328,8 +336,7 @@ mod live {
                 let (current, wanted) = if bottom { (info.height, height) } else { (info.width, width) };
                 let delta = i32::try_from(i64::from(wanted) - i64::from(current)).map_err(|_| "resize delta outside pointer range")?;
                 if delta == 0 { continue; }
-                let from = if bottom { (info.x + 80, info.y + info.height as i32 + 1) }
-                    else { (info.x + info.width as i32 + 1, info.y + 80) };
+                let from = resize_grip(&info, bottom);
                 live.move_to(from)?;
                 let press = live.send_button(key::BUTTON_LEFT, true);
                 let result = (|| {
