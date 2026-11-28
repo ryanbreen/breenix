@@ -310,8 +310,24 @@ class CoverageTests(unittest.TestCase):
         swift = next(c for c in checks if c.id == "swift:tools/breenix-runs")
         self.assertEqual(swift.argv, ["make", "unit-test"])
         excluded = {path for _, path, _ in exclusions}
-        self.assertIn("tests/a3_qemu_renderer_test.py", excluded)
-        self.assertNotIn("python-tests:tests/a3_qemu_renderer_test.py", ids)
+        self.assertIn("tests/busybox_diff_test.py", excluded)
+        self.assertNotIn("python-tests:tests/busybox_diff_test.py", ids)
+        self.assertIn("libs/libbreenix-libc", excluded)
+        self.assertNotIn("rust-crates:libs/libbreenix-libc", ids)
+        for path in hc.EXCLUDED:
+            self.assertTrue((ROOT / path).exists(), f"stale exclusion: {path}")
+
+    def test_missing_input_is_reported_as_a_skip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            check = hc.Check(id="python-tests:fixture", group="python-tests",
+                             argv=[sys.executable, "-c",
+                                   "import sys; print('SKIP: missing fixture.elf'); sys.exit(77)"])
+            record = hc.run_one(check, ROOT, directory, dict(os.environ))
+            self.assertEqual(record["status"], "skip")
+            self.assertEqual(record["diagnostic"], "SKIP: missing fixture.elf")
+            report = hc.build_report([check], [], {check.id: record}, {})
+            self.assertIn("Skipped checks", report)
+            self.assertIn("missing fixture.elf", report)
 
 
 if __name__ == "__main__":
