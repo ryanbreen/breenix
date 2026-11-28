@@ -341,6 +341,11 @@ pub mod sync {
     pub use crate::sleep_lock::{SleepGuard, SleepLock};
 }
 #[cfg(test)]
+pub mod irq_safe_mutex {
+    // Host tests run on OS threads and have no guest interrupts to mask.
+    pub type IrqSafeMutex<T> = spin::Mutex<T>;
+}
+#[cfg(test)]
 #[path = "../../../kernel/src/fs/breenfs/vfs.rs"]
 pub mod vfs_adapter;
 #[cfg(test)]

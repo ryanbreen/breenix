@@ -8,6 +8,7 @@ use spin::Mutex;
 
 use super::flock_table::{Attempt, LockTable, Mode};
 use crate::ipc::fd::{FdKind, FileDescriptor, OpenFileDescription};
+use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::syscall::{errno, SyscallResult};
 use crate::task::thread::ThreadState;
 use crate::task::waitqueue::{schedule_current_wait, PrepareOutcome, WaitQueueHead};
@@ -60,8 +61,8 @@ impl FileKey {
 
 // Backends can return different VNodes for separate opens of the same inode.
 // Intern the wait queue and lock table by file identity, only for flock users.
-static FILES: Mutex<Vec<(FileKey, Weak<FileLocks>)>> = Mutex::new(Vec::new());
-static DEFERRED: Mutex<Option<Arc<FileLocks>>> = Mutex::new(None);
+static FILES: IrqSafeMutex<Vec<(FileKey, Weak<FileLocks>)>> = IrqSafeMutex::new(Vec::new());
+static DEFERRED: IrqSafeMutex<Option<Arc<FileLocks>>> = IrqSafeMutex::new(None);
 
 pub(crate) struct FileLocks {
     table: Mutex<LockTable<OpenFileDescription>>,
@@ -85,18 +86,16 @@ impl FileLocks {
 
     fn for_key(key: Option<FileKey>) -> Result<Arc<Self>, i32> {
         let Some(key) = key else { return Self::new(false) };
-        crate::arch_without_interrupts(|| {
-            let mut files = FILES.lock();
-            if let Some(file) = files.iter().find_map(|(id, file)| {
-                if *id == key { file.upgrade() } else { None }
-            }) {
-                return Ok(file);
-            }
-            files.try_reserve(1).map_err(|_| errno::ENOLCK)?;
-            let file = Self::new(true)?;
-            files.push((key, Arc::downgrade(&file)));
-            Ok(file)
-        })
+        let mut files = FILES.lock();
+        if let Some(file) = files.iter().find_map(|(id, file)| {
+            if *id == key { file.upgrade() } else { None }
+        }) {
+            return Ok(file);
+        }
+        files.try_reserve(1).map_err(|_| errno::ENOLCK)?;
+        let file = Self::new(true)?;
+        files.push((key, Arc::downgrade(&file)));
+        Ok(file)
     }
 
     fn with_table<R>(&self, f: impl FnOnce(&mut LockTable<OpenFileDescription>) -> R) -> R {
@@ -164,13 +163,11 @@ impl FileLocks {
             || crate::tracing::providers::teardown::scheduler_scope_active()
             || crate::per_cpu::in_interrupt()
         {
-            crate::arch_without_interrupts(|| {
-                let mut head = DEFERRED.lock();
-                if !self.deferred_queued.swap(true, Ordering::AcqRel) {
-                    *self.deferred_next.lock() = head.take();
-                    *head = Some(self.clone());
-                }
-            });
+            let mut head = DEFERRED.lock();
+            if !self.deferred_queued.swap(true, Ordering::AcqRel) {
+                *self.deferred_next.lock() = head.take();
+                *head = Some(self.clone());
+            }
         } else {
             self.waiters.wake_up();
         }
@@ -180,22 +177,20 @@ impl FileLocks {
 impl Drop for FileLocks {
     fn drop(&mut self) {
         if self.registered {
-            crate::arch_without_interrupts(|| {
-                let mut files = FILES.lock();
-                // Another opener may have interned a replacement for the key
-                // while this entry's last strong reference was dropping.
-                files.retain(|(_, file)| !core::ptr::eq(file.as_ptr(), self));
-                if files.is_empty() {
-                    *files = Vec::new();
-                }
-            });
+            let mut files = FILES.lock();
+            // Another opener may have interned a replacement for the key
+            // while this entry's last strong reference was dropping.
+            files.retain(|(_, file)| !core::ptr::eq(file.as_ptr(), self));
+            if files.is_empty() {
+                *files = Vec::new();
+            }
         }
     }
 }
 
 /// Run wakes from close paths that cannot take scheduler locks.
 pub(crate) fn wake_deferred() {
-    let mut next = crate::arch_without_interrupts(|| DEFERRED.lock().take());
+    let mut next = DEFERRED.lock().take();
     while let Some(file) = next {
         next = crate::arch_without_interrupts(|| file.deferred_next.lock().take());
         file.deferred_queued.store(false, Ordering::Release);
