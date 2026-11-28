@@ -311,13 +311,30 @@ pub enum LeafMappingClass {
     External,
 }
 
-/// What `leaf_increment` did.
+/// What `leaf_count` did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LeafStep {
     /// One reference was counted; `leaf_confirm` finishes the acquire.
     Counted,
     /// The frame is external memory; the count did not change.
     External,
+}
+
+/// A mapping acquire between its steps (`leaf_observe`, `leaf_count`,
+/// `leaf_confirm`): the frame and the allocated state word `leaf_observe` read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LeafTicket {
+    pfn: u64,
+    observed: u32,
+}
+
+/// A frame return between its two steps (`free_begin`, `free_finish`): the
+/// frame and the allocated state word the return started from. Neither
+/// `Copy` nor `Clone`, so each begin has one finish.
+#[derive(Debug)]
+pub struct FreeStep {
+    pfn: u64,
+    observed: u32,
 }
 
 /// The authority to return one allocated block of 2^order frames (4.3): the
@@ -487,51 +504,82 @@ impl FrameMetaMap {
             return ReturnOutcome::RefusedStale;
         }
         loop {
-            let observed = meta.state_gen.load(Ordering::Acquire);
-            if observed & STATE_MASK == ST_NEVER {
-                return ReturnOutcome::RefusedNeverAllocated;
-            }
-            if observed >> 2 != generation {
-                return ReturnOutcome::RefusedStale;
-            }
-            match observed & STATE_MASK {
-                ST_ALLOCATED => {
-                    if meta.leaf_refs.load(Ordering::Acquire) != 0 {
-                        return ReturnOutcome::RefusedLiveLeaf;
-                    }
-                    let free = (observed & !STATE_MASK) | ST_FREE;
-                    if meta
-                        .state_gen
-                        .compare_exchange(observed, free, Ordering::AcqRel, Ordering::Acquire)
-                        .is_ok()
-                    {
-                        return ReturnOutcome::Returned;
-                    }
-                }
-                ST_FREE => return ReturnOutcome::RefusedDoubleRelease,
-                _ => return ReturnOutcome::RefusedUntracked,
+            let step = match self.free_begin(pfn, Some(generation)) {
+                Ok(step) => step,
+                Err(refused) => return refused,
+            };
+            if let Some(outcome) = self.free_finish(step) {
+                return outcome;
             }
         }
+    }
+
+    /// A frame return's first step. With `generation`, `retire`'s checks:
+    /// the frame was allocated, at that generation, and is not free already.
+    /// Without, `transition_block`'s: the frame is allocated. Either way a
+    /// frame with mapping references is refused.
+    pub fn free_begin(&self, pfn: u64, generation: Option<u32>) -> Result<FreeStep, ReturnOutcome> {
+        let meta = self.entry(pfn).ok_or(ReturnOutcome::RefusedUntracked)?;
+        let observed = meta.state_gen.load(Ordering::Acquire);
+        if let Some(generation) = generation {
+            if observed & STATE_MASK == ST_NEVER {
+                return Err(ReturnOutcome::RefusedNeverAllocated);
+            }
+            if observed >> 2 != generation {
+                return Err(ReturnOutcome::RefusedStale);
+            }
+            match observed & STATE_MASK {
+                ST_ALLOCATED => {}
+                ST_FREE => return Err(ReturnOutcome::RefusedDoubleRelease),
+                _ => return Err(ReturnOutcome::RefusedUntracked),
+            }
+        } else if observed & STATE_MASK != ST_ALLOCATED {
+            return Err(ReturnOutcome::RefusedStale);
+        }
+        if meta.leaf_refs.load(Ordering::Acquire) != 0 {
+            return Err(ReturnOutcome::RefusedLiveLeaf);
+        }
+        Ok(FreeStep { pfn, observed })
+    }
+
+    /// A frame return's second step: the frame moves to free. An empty result means
+    /// its state word changed after `free_begin`, which starts again.
+    pub fn free_finish(&self, step: FreeStep) -> Option<ReturnOutcome> {
+        let Some(meta) = self.entry(step.pfn) else {
+            return Some(ReturnOutcome::RefusedUntracked);
+        };
+        let free = (step.observed & !STATE_MASK) | ST_FREE;
+        meta.state_gen
+            .compare_exchange(step.observed, free, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| ReturnOutcome::Returned)
     }
 
     /// Derive one mapping reference from allocator state before its
     /// descriptor is published. The caller rolls it back if mapping fails.
     pub fn acquire_leaf(&self, pfn: u64) -> Result<LeafMappingClass, &'static str> {
-        match self.leaf_increment(pfn)? {
-            LeafStep::External => Ok(LeafMappingClass::External),
-            LeafStep::Counted => self.leaf_confirm(pfn),
-        }
+        let ticket = self.leaf_observe(pfn)?;
+        let step = self.leaf_count(&ticket)?;
+        self.leaf_confirm(ticket, step)
     }
 
-    /// `acquire_leaf`'s first step: raise `leaf_refs` of a live frame. A
-    /// return that has not re-read the count yet sees this reference.
-    pub fn leaf_increment(&self, pfn: u64) -> Result<LeafStep, &'static str> {
+    /// `acquire_leaf`'s first step: the frame is allocated, and its state
+    /// word is recorded in the ticket.
+    pub fn leaf_observe(&self, pfn: u64) -> Result<LeafTicket, &'static str> {
         let Some(meta) = self.entry(pfn) else {
             return Err("leaf frame is neither allocator-owned nor registered external memory");
         };
-        if meta.state() != ST_ALLOCATED {
+        let observed = meta.state_gen.load(Ordering::Acquire);
+        if observed & STATE_MASK != ST_ALLOCATED {
             return Err("leaf frame is not allocator-owned and live");
         }
+        Ok(LeafTicket { pfn, observed })
+    }
+
+    /// `acquire_leaf`'s second step: raise `leaf_refs`, unless the frame is
+    /// external memory.
+    pub fn leaf_count(&self, ticket: &LeafTicket) -> Result<LeafStep, &'static str> {
+        let meta = self.entry(ticket.pfn).ok_or("leaf frame lost its metadata")?;
         loop {
             let refs = meta.leaf_refs.load(Ordering::Acquire);
             if refs == LEAF_EXTERNAL {
@@ -550,11 +598,13 @@ impl FrameMetaMap {
         }
     }
 
-    /// `acquire_leaf`'s second step, after `leaf_increment` counted a
-    /// reference: re-check the state, and back the reference out if a return
-    /// moved the frame to free in between.
-    pub fn leaf_confirm(&self, pfn: u64) -> Result<LeafMappingClass, &'static str> {
-        let meta = self.entry(pfn).ok_or("leaf frame lost its metadata")?;
+    /// `acquire_leaf`'s last step: re-check the state, and back a counted
+    /// reference out if a return moved the frame to free in between.
+    pub fn leaf_confirm(&self, ticket: LeafTicket, step: LeafStep) -> Result<LeafMappingClass, &'static str> {
+        let meta = self.entry(ticket.pfn).ok_or("leaf frame lost its metadata")?;
+        if step == LeafStep::External {
+            return Ok(LeafMappingClass::External);
+        }
         if meta.state() == ST_ALLOCATED {
             return Ok(LeafMappingClass::Owned);
         }
@@ -702,28 +752,20 @@ impl FrameMetaMap {
         Ok(CheckedBlock { lease })
     }
 
-    /// The second pass (4.3): each frame by `retire`'s per-frame rule,
-    /// re-reading `leaf_refs` and then moving allocated to free. A mapping
-    /// that raced the return either sees free and backs out
-    /// (`leaf_confirm`), or is seen by the re-read. On the first frame
-    /// refused the block leaks whole: the frames already moved stay free
-    /// with no list flag, so a later return of one is a double release and
-    /// 0 of them are reused. `Ok` gives the block for the buddy to insert.
+    /// The second pass (4.3): each frame by `retire`'s per-frame steps
+    /// (`free_begin`, `free_finish`). On the first frame refused the block
+    /// leaks whole: the frames already moved stay free with no list flag, so
+    /// a later return of one is a double release and 0 of them are reused.
+    /// `Ok` gives the block for the buddy to insert.
     pub fn transition_block(&self, checked: CheckedBlock) -> Result<(u64, u8), ReturnOutcome> {
         let BlockLease { pfn, order, .. } = checked.lease;
         for index in 0..1u64 << order {
             let meta = self.entry(pfn + index).ok_or(ReturnOutcome::RefusedUntracked)?;
             loop {
-                let observed = meta.state_gen.load(Ordering::Acquire);
-                if observed & STATE_MASK != ST_ALLOCATED {
-                    return Err(ReturnOutcome::RefusedStale);
-                }
-                if meta.leaf_refs.load(Ordering::Acquire) != 0 {
-                    return Err(ReturnOutcome::RefusedLiveLeaf);
-                }
-                let free = (observed & !STATE_MASK) | ST_FREE;
-                if meta.state_gen.compare_exchange(observed, free, Ordering::AcqRel, Ordering::Acquire).is_ok() {
-                    break;
+                match self.free_finish(self.free_begin(pfn + index, None)?) {
+                    Some(ReturnOutcome::Returned) => break,
+                    Some(refused) => return Err(refused),
+                    None => {}
                 }
             }
             meta.set_flags(0, meta.class());

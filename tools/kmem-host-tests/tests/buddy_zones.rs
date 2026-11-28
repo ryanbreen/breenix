@@ -473,9 +473,10 @@ fn a_mapping_racing_a_block_return_has_one_winner() {
     let lease = claimed_block(&world);
     let (pfn, tail) = (lease.pfn(), lease.pfn() + 2);
     let checked = world.map.check_block(lease).expect("nothing is mapped yet");
-    assert_eq!(world.map.leaf_increment(tail), Ok(LeafStep::Counted));
+    let ticket = world.map.leaf_observe(tail).expect("the tail is live");
+    assert_eq!(world.map.leaf_count(&ticket), Ok(LeafStep::Counted));
     assert_eq!(world.map.transition_block(checked), Err(ReturnOutcome::RefusedLiveLeaf), "the return sees the mapping");
-    assert_eq!(world.map.leaf_confirm(tail), Ok(LeafMappingClass::Owned), "the mapping wins");
+    assert_eq!(world.map.leaf_confirm(ticket, LeafStep::Counted), Ok(LeafMappingClass::Owned), "the mapping wins");
     assert_eq!(world.map.retire(pfn, world.map.current_generation(pfn)), ReturnOutcome::RefusedDoubleRelease, "a moved frame is not reused");
     // The two frames before the mapped one moved to free and leak with it.
     world.leaked.set(2);
@@ -489,10 +490,106 @@ fn a_mapping_racing_a_block_return_has_one_winner() {
     let (pfn, tail) = (lease.pfn(), lease.pfn() + 2);
     let checked = world.map.check_block(lease).unwrap();
     let (head, order) = world.map.transition_block(checked).expect("the return wins");
-    assert!(world.map.leaf_increment(tail).is_err(), "the acquire backs out of a free frame");
+    assert!(world.map.leaf_observe(tail).is_err(), "the acquire backs out of a free frame");
     assert_eq!(world.map.leaf_refs(tail), 0);
     world.zones.zone(DMA32).free(&world.map, head, order);
     assert_eq!(head, pfn);
+    world.check(&caches);
+}
+
+/// Frame returns (4.3, `retire` and each frame of `transition_block`): a
+/// mapping acquire (observe, count, confirm) against a return (begin,
+/// finish), in each of the 10 orders of those five steps. Exactly one side
+/// wins: a frame the mapper owns stays allocated at its generation with one
+/// reference, and a returned frame is free with 0 references.
+#[test]
+fn a_mapping_racing_a_frame_return_has_one_winner_in_10_orders() {
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    for first in 0..5 {
+        for second in first + 1..5 {
+            let order = format!("return steps at {first} and {second} of 5");
+            let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable).unwrap();
+            let generation = world.claim(pfn);
+            let (mut ticket, mut counted, mut mapper) = (None, None, None);
+            let (mut begun, mut returned) = (None, None);
+            let mut mapper_steps = 0;
+            for slot in 0..5 {
+                if slot == first {
+                    match world.map.free_begin(pfn, Some(generation)) {
+                        Ok(step) => begun = Some(step),
+                        Err(refused) => returned = Some(refused),
+                    }
+                } else if slot == second {
+                    if let Some(step) = begun.take() {
+                        returned = Some(world.map.free_finish(step).expect("nothing else writes the state word"));
+                    }
+                } else {
+                    mapper_steps += 1;
+                    match mapper_steps {
+                        1 => match world.map.leaf_observe(pfn) {
+                            Ok(observed) => ticket = Some(observed),
+                            Err(_) => mapper = Some(false),
+                        },
+                        2 => {
+                            if let Some(observed) = ticket.as_ref() {
+                                counted = Some(world.map.leaf_count(observed).expect("a count of a tracked frame"));
+                            }
+                        }
+                        _ => {
+                            if let (Some(observed), Some(step)) = (ticket.take(), counted) {
+                                mapper = Some(world.map.leaf_confirm(observed, step) == Ok(LeafMappingClass::Owned));
+                            }
+                        }
+                    }
+                }
+            }
+            let owned = mapper == Some(true);
+            let freed = returned == Some(ReturnOutcome::Returned);
+            assert!(owned != freed, "{order}: mapper owned {owned}, return {returned:?}");
+            let meta = world.map.entry(pfn).unwrap();
+            if owned {
+                assert_eq!((meta.state(), meta.generation(), meta.leaf_refs()), (ST_ALLOCATED, generation, 1), "{order}");
+                assert_eq!(world.map.decref_leaf(pfn), frame_meta::Decref::Last);
+                assert_eq!(world.map.retire(pfn, generation), ReturnOutcome::Returned);
+            } else {
+                assert_eq!((meta.state(), meta.leaf_refs()), (frame_meta::ST_FREE, 0), "{order}");
+            }
+            world.zones.zone(DMA32).free(&world.map, pfn, 0);
+        }
+    }
+    world.check(&caches);
+}
+
+/// A mapping acquire that observed a frame live, then stalled while the
+/// frame was returned and handed to a new owner, does not attach to the new
+/// allocation: its confirm fails and its count is backed out, whether the
+/// new owner keeps the frame counted or marks it external.
+#[test]
+fn a_delayed_acquire_does_not_attach_to_the_next_allocation() {
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    for external in [false, true] {
+        let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable).unwrap();
+        let first = world.claim(pfn);
+        let ticket = world.map.leaf_observe(pfn).expect("the frame is live");
+        assert_eq!(world.map.retire(pfn, first), ReturnOutcome::Returned);
+        let second = world.claim(pfn);
+        if external {
+            assert_eq!(world.map.mark_external(pfn), Ok(true));
+        }
+        let step = world.map.leaf_count(&ticket).expect("a count of a tracked frame");
+        assert!(world.map.leaf_confirm(ticket, step).is_err(), "external {external}: the stale acquire attached");
+        let meta = world.map.entry(pfn).unwrap();
+        assert_eq!((meta.state(), meta.generation()), (ST_ALLOCATED, second));
+        if external {
+            assert_eq!(meta.leaf_refs(), frame_meta::LEAF_EXTERNAL);
+            assert_eq!(world.map.clear_external(pfn), Ok(()));
+        }
+        assert_eq!(meta.leaf_refs(), 0, "external {external}: the stale count was not backed out");
+        assert_eq!(world.map.retire(pfn, second), ReturnOutcome::Returned);
+        world.zones.zone(DMA32).free(&world.map, pfn, 0);
+    }
     world.check(&caches);
 }
 
