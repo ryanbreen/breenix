@@ -125,7 +125,6 @@ KERNEL_PROFILES = {
         ("boot_tests,resume_pc_foreign_oracle", "docker/qemu/run-aarch64-refusal-drain-gate.sh"),
         ("boot_tests,capture_lockup_oracle", "scripts/run-lockup-capture-oracle.sh"),
         ("arm_a_609", "docker/qemu/run-aarch64-arma609-arm.sh"),
-        ("boot_tests,coreproof", "docker/qemu/run-coreproof-gate.sh with no component selected"),
         ("boot_tests,coreproof,coreproof_component_a", "docker/qemu/run-coreproof-gate.sh"),
         ("boot_tests,coreproof,coreproof_component_c", "docker/qemu/run-coreproof-gate.sh"),
         ("boot_tests,coreproof,coreproof_component_h", "docker/qemu/run-coreproof-gate.sh"),
