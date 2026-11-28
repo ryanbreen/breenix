@@ -1914,7 +1914,7 @@ fn map_retire_sentinels(
 fn frame_allocator_used_frames() -> usize {
     let stats = crate::memory::frame_allocator::memory_stats();
     stats
-        .allocated_frames
+        .managed_frames
         .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate())
 }
 

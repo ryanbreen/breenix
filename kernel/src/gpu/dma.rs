@@ -95,7 +95,7 @@ impl DmaBox {
             let mut frames = FrameRun { frames: Vec::new(), owner: None };
             frames.frames.try_reserve_exact(count).ok()?;
             frames.frames.resize(count, None);
-            let first = frame_allocator::allocate_contiguous_frames(count, &mut frames.frames)?;
+            let first = frame_allocator::allocate_contiguous_frames(count, crate::memory::zone::Want::Any, &mut frames.frames)?;
             let mut addresses = Vec::new();
             addresses.try_reserve_exact(count).ok()?;
             for f in &frames.frames {

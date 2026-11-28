@@ -188,11 +188,14 @@ impl VirtioDevice {
     pub fn get_queue_size(&self) -> u16 {
         self.read_u16(regs::QUEUE_SIZE)
     }
-    /// Set the physical address of the currently selected queue
-    /// Note: Address must be page-aligned and divided by 4096
-    pub fn set_queue_address(&self, phys_addr: u64) {
-        let page_num = (phys_addr / 4096) as u32;
+    /// Set the physical address of the currently selected queue, as its
+    /// 4 KiB page number (`dma::queue_page_number`), and return the page
+    /// number written. A queue the register cannot reach is an error, and
+    /// the register is not written.
+    pub fn set_queue_address(&self, phys_addr: u64) -> Result<u32, &'static str> {
+        let page_num = crate::memory::dma::queue_page_number(phys_addr)?;
         self.write_u32(regs::QUEUE_ADDRESS, page_num);
+        Ok(page_num)
     }
 
     /// Get the physical address of the currently selected queue
