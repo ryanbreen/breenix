@@ -326,6 +326,19 @@ def _package_name(crate):
     return _manifest(crate / "Cargo.toml").get("package", {}).get("name")
 
 
+GRAPHICS_DRIVER = "scripts/host-test-graphics.sh"
+
+
+def serial_test_crates(root):
+    """The crates scripts/host-test-graphics.sh tests one test at a time (its CRATES array):
+    their work counters are process-wide, so parallel test threads see each other's steps."""
+    path = Path(root) / GRAPHICS_DRIVER
+    if not path.exists():
+        return set()
+    block = re.search(r"^CRATES=\((.*?)^\)", path.read_text(), re.M | re.S)
+    return set(block.group(1).split()) if block else set()
+
+
 def discover(root=ROOT):
     """Return (checks, exclusions). Exclusions are (group, path, reason)."""
     root = Path(root)
@@ -410,6 +423,7 @@ def discover(root=ROOT):
     workspace_paths = {root.resolve()} | {c.resolve() for c in root_members}
     workspace_paths |= {c.resolve() for w in ("toolchain", "userland") for c in _members(root, w)}
     workspace_paths |= {(root / "toolchain").resolve(), (root / "userland").resolve()}
+    serial = serial_test_crates(root)
     fixtures = ("toolchain/corpus", "toolchain/rust-host", "toolchain/rt", "sdk/templates", "userspace/",
                 "scripts/fixtures", "tests/fixtures")
     for manifest in _walk(root, ".", "Cargo.toml"):
@@ -429,6 +443,8 @@ def discover(root=ROOT):
             continue
         features = test_features(crate)
         argv = ["cargo", "test", "--manifest-path", f"{rel}/Cargo.toml"] + (["--features", ",".join(features)] if features else [])
+        if rel in serial:
+            argv += ["--", "--test-threads=1"]
         checks.append(Check(id=f"{group}:{rel}", group=group, argv=argv, timeout=2400,
                             lock=f"cargo:{_workspace_root(root, crate)}"))
 

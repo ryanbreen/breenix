@@ -3,7 +3,10 @@
 Ruling DEV-56(2a) asks for the failures in
 [host-checks-inventory-20261128.md](host-checks-inventory-20261128.md) to be triaged into
 root-cause clusters, with a fix plan sized for up to four parallel fix lanes. This is that plan.
-It covers the 340 failing checks of the run at `7f9baa86` (main `3a4e00cb`). It changes no code a check tests:
+It covers the 339 failing checks of the run at `7f9baa86` (main `3a4e00cb`). That run counted 340:
+the runner then ran `libs/libgfx-ref`'s tests on parallel threads, which `scripts/host-test-graphics.sh`
+does not do (it passes `--test-threads=1`) because the graphics crates' work counters are process-wide. The runner now passes the
+same flag to that driver's crates, and the inventory's last rerun line records 8 of the 8 driver crates passing. It changes no code a check tests:
 the code this PR adds is the runner and its test. DEV-56(2b) governs the fixes.
 
 ## How the failures were clustered
@@ -18,13 +21,13 @@ Each failure was assigned by its mechanism, read from three things:
 The names a compiler error cites were traced to the commit that introduced them
 (`git log -S --reverse` over `kernel/src`, `userspace` and `libs`). For a check that compiles a
 copy of production code, that commit is the moved code. The first diagnostic and traceback
-origin of 340 of the 340 failures were read. The 8 behavior-decision and 8 code-defect clusters were read
+origin of 339 of the 339 failures were read. The 8 behavior-decision and 7 code-defect clusters were read
 in their code, and sample members of the large stale-harness clusters were traced to their source.
 Some smaller clusters (missing artifacts, host site files, the toolchain and launcher fixtures)
 were assigned from the diagnostics and origins alone. A fix lane confirms each member's cause
 before it changes that member: membership is the starting assignment, not a verdict.
 
-**The dominant cause is one harness style.** 280 of the 340 failures (26 clusters) are stale
+**The dominant cause is one harness style.** 280 of the 339 failures (26 clusters) are stale
 harnesses. Most of them copy production source into a temporary crate, by string index or
 `#[path]`, beside private stubs, or pin exact source text. Any refactor of the copied code breaks
 them one at a time. The E2 sleepable-context work broke a run of them in the last two days: park
@@ -73,7 +76,6 @@ DEV-56(2b) keeps; they break when a production file gains a module the stubs lac
 | `DEC-BLOCK-CACHE-OOM` The block cache aborts under the ext2 FIFO OOM check | behavior decision | 4 | M | 1 |
 | `DEC-BARE-COREPROOF` `boot_tests,coreproof` with no component does not compile | behavior decision | 4 | S | 1 |
 | `DEC-X86-ENOSYS-FB` x86's ENOSYS stub set now includes the framebuffer calls | behavior decision | 4 | S | 1 |
-| `CD-GLOBAL-STEP-COUNTER` libgfx-ref's work counter is shared by parallel tests | code defect | 3 | S | 1 |
 | `ST-INCRATE-TESTS` In-crate tests lag their own crate | stale harness | 3 | S | 2 |
 | `ST-ROOT-UI-CENSUS` Root-package UI censuses and seams drifted | stale harness | 3 | M | 15 |
 | `CD-GUSKIT-SIGSYS` Guskit's native dispatch test dies on SIGSYS | code defect | 3 | M | 1 |
@@ -94,10 +96,10 @@ DEV-56(2b) keeps; they break when a production file gains a module the stubs lac
 | --- | ---: | ---: |
 | stale harness | 26 | 280 |
 | missing input | 7 | 42 |
-| code defect | 8 | 9 |
+| code defect | 7 | 8 |
 | behavior decision | 8 | 8 |
 | obsolete test | 1 | 1 |
-| **Total** | **50** | **340** |
+| **Total** | **49** | **339** |
 
 ## Lanes and their order
 
@@ -120,7 +122,7 @@ files the table gives lane 3. The remaining 24 need no edit to the test file:
 | --- | --- | --- |
 | 1. Plumbing, inputs and entry points | the root `Cargo.toml`; `scripts/metal/metal_score.py`; `sdk/builder/rust-vendor.py`; `docs/gui/screen-proof.md`; `userspace/programs/src/suite_breengel/stage_boot_markers.in`; the committed and missing lockfiles under `libs/`; a toolchain host-check driver under `toolchain/tests/`; the tests in its clusters (toolchain, launcher, metal tool, SDK and suite-verdict tests) | `ST-ROOT-AUTODISCOVERY` and `ST-METAL-SCORE-IMPORT`, then `ST-PY-IMPORT-PATH`: three changes (one M, two S) that clear 38 checks |
 | 2. GPU and GT 710 | `tests/gt710_*`, `tests/gpu_*`, `tests/screen_*`, `tests/display_*`, `tests/desktop_gpu_*`, `tests/console_gpu_*`, `tests/ns7_*`, `tests/gt710_synthetic.py`, `tests/a3_qemu_*`, `tools/gpu-host-tests` | `ST-SCREEN-CHECKPOINTS` and `ST-GT710-SUITE-FIXTURES` (shared fixture builders), then the seam port |
-| 3. Desktop, UI and suites | `tests/bwm_*`, `ui_*`, `uitest_*`, `guskit_*`, `wm_*`, `window_*`, `breengel_*` (not `gt710_breengel_*`), `demo*`, `suite_*`, `smbfsd_*`; the root UI structure tests; `tools/ui-host-tests`; `libs/libgfx-ref`, `libs/libfont` (work counters), `libs/bgl`, `libs/libuitest`, `docs/gui/input.md` | `CD-GLOBAL-STEP-COUNTER`, `ST-INCRATE-TESTS`, then `ST-ROOT-UI-CENSUS` |
+| 3. Desktop, UI and suites | `tests/bwm_*`, `ui_*`, `uitest_*`, `guskit_*`, `wm_*`, `window_*`, `breengel_*` (not `gt710_breengel_*`), `demo*`, `suite_*`, `smbfsd_*`; the root UI structure tests; `tools/ui-host-tests`; `libs/bgl`, `libs/libuitest`, `docs/gui/input.md` | `ST-INCRATE-TESTS`, then `ST-ROOT-UI-CENSUS` |
 | 4. Kernel core, filesystems and libc | `tests/*_structure.rs` other than UI ones; the root seam tests; `tests/breenfs_*`, `ext2_*`, `ufs_*`, `vfs_*`, `namei_*`, `watchdog_*`, `ahci_*`, `virtio_*`, `serial_*`, `libc_*`; `tools/console-host-tests`, `ipc-host-tests`, `kmem-host-tests`, `breenfs-host-tests`, `vfs-host-tests`, `tools/breenfs`; `docs/plans/e1-oom-inventory.json`; the kernel files its code defects name | `CD-OOM-INVENTORY-ROW`, `CD-RUSTFMT-DRIFT`, `CD-LOG-FORMAT`, `ST-HOST-CRATE-MODULES`: four small real defects |
 
 Two cross-lane edges, each settled by order:
@@ -370,14 +372,7 @@ Each cluster gives its kind, its size (S is one small PR, M several or one large
 - **Fix:** Read each against its code first; fix a regression check-first, otherwise update the fixture.
 - **Members:** `python-tests:tests/breengel_x86_image_test.py`, `python-tests:tests/gt710_breengel_evidence_test.py`, `python-tests:tests/gt710_cold_selection_test.py`, `python-tests:tests/gt710_completion_milestone_test.py`, `python-tests:tests/gt710_console_input_diagnostics_test.py`, `python-tests:tests/gt710_console_ribbon_test.py`, `python-tests:tests/gt710_coverage_cost_test.py`, `python-tests:tests/gt710_native_console_record_test.py`, `python-tests:tests/gt710_profile_test.py`, `python-tests:tests/gt710_quad_coordinates_test.py`, `python-tests:tests/gt710_vbios_perf_test.py`, `python-tests:tests/gt710_wm_step_test.py`, `rust-root-tests:gt710_modeset_test`
 
-### Lane 3: desktop, UI and suites (11 clusters, 71 checks)
-
-#### CD-GLOBAL-STEP-COUNTER: libgfx-ref's work counter is shared by parallel tests
-
-- **Kind:** code defect. **Size:** S. **Checks:** 1.
-- **Cause:** `libs/libgfx-ref/src/work.rs` (and `libs/libfont/src/work.rs`) count steps in one process-wide `AtomicU64`; Cargo runs tests on parallel threads, so a bound check sees another test's steps. `font_fonts` passes 8 of 8 with `--test-threads=1` and fails 2 of 8 without it.
-- **Fix:** Make the counter thread-local.
-- **Members:** `rust-crates:libs/libgfx-ref`
+### Lane 3: desktop, UI and suites (10 clusters, 70 checks)
 
 #### ST-INCRATE-TESTS: In-crate tests lag their own crate
 

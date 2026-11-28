@@ -128,6 +128,7 @@ after a run.
 Results at `7f9baa86` (Darwin 27.0.0 arm64; rustc 1.90.0-nightly (706f244db 2025-06-23); Python 3.14.6; 10 jobs; run started 2026-11-28T13:40:53+00:00).
 Rerun at `8aa586dd` (2026-11-28T14:08:40+00:00): `python-tests:tests/host_checks_runner_test.py`, `swift:tools/breenix-runs`.
 Rerun at `a8951a2c` (2026-11-28T14:25:09+00:00): `rust-crates:libs/libbreenix`.
+Rerun at `49bb3907e6710ec93de79097cd0cd8d7b10e4531` (2026-11-28T15:07:38+00:00): `rust-crates:libs/breengel`, `rust-crates:libs/libbui`, `rust-crates:libs/libfont`, `rust-crates:libs/libgfx`, `rust-crates:libs/libgfx-ref`, `rust-crates:libs/libicon`, `rust-crates:libs/libimg`, `rust-crates:libs/libpixcheck`.
 
 | Group | Checks | Passed | Failed | Timed out | Not run | Excluded |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -139,17 +140,17 @@ Rerun at `a8951a2c` (2026-11-28T14:25:09+00:00): `rust-crates:libs/libbreenix`.
 | python-sdk | 5 | 3 | 2 | 0 | 0 | 0 |
 | python-tools | 1 | 1 | 0 | 0 | 0 | 0 |
 | shell-tests | 2 | 0 | 2 | 0 | 0 | 0 |
-| rust-root-tests | 432 | 360 | 72 | 0 | 0 | 0 |
+| rust-root-tests | 434 | 360 | 72 | 0 | 2 | 0 |
 | rust-root-units | 10 | 10 | 0 | 0 | 0 | 1 |
 | rust-host-crates | 29 | 25 | 4 | 0 | 0 | 0 |
-| rust-crates | 26 | 19 | 7 | 0 | 0 | 3 |
+| rust-crates | 26 | 20 | 6 | 0 | 0 | 3 |
 | rust-toolchain | 9 | 5 | 4 | 0 | 0 | 0 |
 | rust-userland | 6 | 6 | 0 | 0 | 0 | 0 |
 | swift | 1 | 1 | 0 | 0 | 0 | 0 |
 | kernel-x86 | 32 | 32 | 0 | 0 | 0 | 0 |
 | kernel-arm64 | 24 | 23 | 1 | 0 | 0 | 0 |
 | kernel-arm64-bas | 1 | 1 | 0 | 0 | 0 | 0 |
-| **Total** | **1416** | **1076** | **340** | **0** | **0** | **33** |
+| **Total** | **1418** | **1077** | **339** | **0** | **2** | **33** |
 
 Uncounted preparation commands:
 
@@ -922,7 +923,7 @@ tools/ui-host-tests  exit 101  test
     test tests::passive_events_acknowledge_without_repainting_and_strokes_still_preview ... FAILED (signal: 12, SIGSYS: bad system call)
 ```
 
-### rust-crates failures (7)
+### rust-crates failures (6)
 
 ```text
 libs/bgl  exit 101  build
@@ -933,8 +934,6 @@ libs/libbreenix  exit 101  build
     error[E0433]: failed to resolve: could not find `render_requirements` in the crate root
 libs/libbreenix-libc  exit 101  build
     error[E0433]: failed to resolve: use of unresolved module or unlinked crate `std`
-libs/libgfx-ref  exit 101  test
-    panicked at tests/font_fonts.rs:85:17: U+0048 at 24: 153914 > 94528
 scripts/metal/efi-stub  exit 101  build
     error[E0433]: failed to resolve: use of unresolved module or unlinked crate `libbreenix`
 tools/breenfs  exit 101  build
@@ -1243,9 +1242,6 @@ rust-crates:libs/ld-breenix (10)
     dtpmod64_gets_module_id
     two_dso_fixture_resolves_every_value
     executable_relocates_from_mapped_metadata
-rust-crates:libs/libgfx-ref (2)
-    ascii_at_every_tested_size_stays_within_the_bounds
-    the_independent_square_counts_its_span_fill
 ```
 
 ### Not run, with the reason

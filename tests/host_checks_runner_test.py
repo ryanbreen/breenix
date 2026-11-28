@@ -303,6 +303,10 @@ class CoverageTests(unittest.TestCase):
                          "rust-crates:tests/serial_rx_host", "rust-toolchain:bcc", "rust-userland:bsshd",
                          "python-scripts:scripts/test_claim_lint.py", "python-sdk:sdk/tests/image_test.py"):
             self.assertIn(expected, ids)
+        # The graphics driver runs these crates one test at a time; their work counters are process-wide.
+        graphics = next(c for c in checks if c.id == "rust-crates:libs/libgfx-ref")
+        self.assertEqual(graphics.argv[-2:], ["--", "--test-threads=1"])
+        self.assertIn("libs/libfont", hc.serial_test_crates(ROOT))
         swift = next(c for c in checks if c.id == "swift:tools/breenix-runs")
         self.assertEqual(swift.argv, ["make", "unit-test"])
         excluded = {path for _, path, _ in exclusions}
