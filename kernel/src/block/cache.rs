@@ -237,6 +237,9 @@ impl<K: Ord, V> Index<K, V> {
 // moves only directory records outside that leaf, and end churn uses the ends
 // of the deque. An eight-entry leaf fits in one slab object.
 const CACHE_LEAF_ENTRIES: usize = 8;
+// Leave insertion slack so a discard followed by an insert cannot immediately
+// split the merged leaf.
+const CACHE_LEAF_MERGE_LIMIT: usize = CACHE_LEAF_ENTRIES - 2;
 type CacheLeaf = Vec<(Key, Entry)>;
 
 struct BufferIndex {
@@ -282,11 +285,31 @@ impl BufferIndex {
         measurement::move_entries(leaf.len() - slot - 1);
         let (_, entry) = leaf.remove(slot);
         if leaf.is_empty() {
-            #[cfg(test)]
-            measurement::move_leaves(usize::min(page, self.leaves.len() - page - 1));
-            self.leaves.remove(page);
+            self.remove_leaf(page);
+        } else if leaf.len() <= CACHE_LEAF_MERGE_LIMIT / 2 {
+            let len = leaf.len();
+            if page > 0 && self.leaves[page - 1].len() + len <= CACHE_LEAF_MERGE_LIMIT {
+                self.merge_leaves(page - 1);
+            } else if self.leaves.get(page + 1)
+                .is_some_and(|right| len + right.len() <= CACHE_LEAF_MERGE_LIMIT)
+            {
+                self.merge_leaves(page);
+            }
         }
         Some(entry)
+    }
+
+    fn remove_leaf(&mut self, page: usize) -> CacheLeaf {
+        #[cfg(test)]
+        measurement::move_leaves(usize::min(page, self.leaves.len() - page - 1));
+        self.leaves.remove(page).expect("present cache leaf")
+    }
+
+    fn merge_leaves(&mut self, left: usize) {
+        let mut right = self.remove_leaf(left + 1);
+        #[cfg(test)]
+        measurement::move_entries(right.len());
+        self.leaves[left].append(&mut right);
     }
 
     fn reserve_leaf(&mut self) -> Result<CacheLeaf, BlockError> {
@@ -311,6 +334,11 @@ impl BufferIndex {
 
         if self.leaves[page][slot].0 == key {
             return Ok(Some(core::mem::replace(&mut self.leaves[page][slot].1, entry)));
+        }
+        // A key between leaves can use the preceding leaf's tail.
+        if slot == 0 && page > 0 && self.leaves[page - 1].len() < CACHE_LEAF_ENTRIES {
+            self.leaves[page - 1].push((key, entry));
+            return Ok(None);
         }
         if self.leaves[page].len() == CACHE_LEAF_ENTRIES {
             let split = CACHE_LEAF_ENTRIES / 2;

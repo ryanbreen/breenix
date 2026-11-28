@@ -25,9 +25,12 @@ superblock durability barriers. The ARM64 QEMU device is virtio-blk MMIO.
 | #3336 | Maps and retires buddy-backed kernel stacks for thread lifetimes. The isolated E1-10 series measured a 10.20 s sequential write. |
 | #3339 | Extracts the same virtio-blk wait-slice and bootstrap deadline policy. ARM64 completion saves the blocked continuation before deferred reclamation. The BreenFS probe change is x86-only. |
 
-The cumulative first-parent history also includes #3325, #3331, #3333 and
-#3335; none changes the disk path. #3328 merges the E6 userland used by the
-after runs and adjusts rig toolchain staging.
+The cumulative first-parent history also includes four merges outside the
+disk path (#3325, #3331, #3333 and #3335). #3328 merges the E6 userland used by the
+after runs and adjusts rig toolchain staging. The cache-only A/B holds those
+inputs fixed. Issue [#3342](https://github.com/ryanbreen/breenix/issues/3342)
+tracks their possible contribution to the residual create, stat and walk
+gaps and specifies a round-1 versus current-userland A/B on a fixed kernel.
 
 ## A/B prediction
 
@@ -83,6 +86,33 @@ DEV-39(2) detail: use eight-entry leaves in a deque to keep each leaf in a
 slab and avoid copying directory records when a streaming workload
 reclaims the first leaf or appends after the last.
 
-The acceptance run is `disk-rca-after-20261128` with the default case set.
-It must measure at least 31 Breenix rows and all seven disk ratios are
-compared with the round-1 column above.
+The original acceptance run, `disk-rca-after-20261128`, measured 31
+Breenix rows with the default case set. The PR records its seven disk
+ratios against round 1.
+
+## Review follow-up
+
+The original leaf implementation retained one-entry leaves until their
+last entry was removed. The tree diagnostic measured unlink at
+1.171–1.287 s (45.43×); the first PR head measured 1.424–1.669 s (58.25×).
+Both ranges cover five samples. The paired Linux medians were 27.72 ms
+and 27.05 ms respectively.
+
+DEV-39(2) detail: merge a leaf reduced to three entries or fewer with an
+adjacent leaf when their total fits in six entries, and prefer the preceding
+leaf's free tail for a key in a gap, because sparse directory entries increase
+search and removal work and two spare slots prevent an immediate split.
+
+The host check invalidates seven sectors in each of 32 leaves, then
+invalidates alternating survivors. It counts leaf occupancy and directory
+records shifted by deque insertions or removals, excluding deque capacity
+growth. The first PR head left 32 one-entry leaves and shifted 85 directory
+records in the second phase.
+
+For the review run, keep the same rig and the diagnostic's fsync then
+small-files order. Fsync establishes the preceding cache and disk state
+and also exercises held writes. With fewer sparse leaves and splits, the
+prediction is a lower unlink median than the first PR head, with the
+diagnostic's 1.171–1.287 s range as the comparison. The host check identifies
+the cost of sparse leaves in its fixture. The rig measures the net workload
+effect.
