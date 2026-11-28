@@ -867,6 +867,17 @@ def build_report(checks, exclusions, records, environment, guard_lines=(), pollu
     return "\n".join(out).rstrip() + "\n"
 
 
+def git_status(root):
+    return subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root,
+                          capture_output=True, text=True).stdout.splitlines()
+
+
+def new_pollution(before, after):
+    """Worktree changes a run made: status lines present after it and not before, outside target/."""
+    seen = set(before)
+    return [line for line in after if line not in seen and not line[3:].startswith("target/")]
+
+
 def splice(document, generated):
     if BEGIN in document and END in document:
         before = document.split(BEGIN, 1)[0]
@@ -928,19 +939,22 @@ def main(argv=None):
             print(f"[{count}/{total}] {record['status']:7} {record['seconds']:8.1f}s {record['id']}", flush=True)
         signal.signal(signal.SIGTERM, stop_running)
         signal.signal(signal.SIGINT, stop_running)
+        before = results / "worktree-status-before.txt"
+        if not before.exists():
+            # The first run into a results directory records the tree it started from; reruns keep it.
+            before.write_text("".join(line + "\n" for line in git_status(ROOT)))
         outcomes = run_checks(chosen, ROOT, results, args.jobs, progress)
-        status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ROOT,
-                                capture_output=True, text=True).stdout.splitlines()
-        (results / "worktree-status.txt").write_text("\n".join(status) + ("\n" if status else ""))
+        (results / "worktree-status.txt").write_text("".join(line + "\n" for line in git_status(ROOT)))
         bad = [r for r in outcomes.values() if r["status"] != "pass" and r["counted"]]
         print(f"host-checks: {len(outcomes) - len(bad)} passed, {len(bad)} did not pass, results in {results}")
         return 1 if bad else 0
     records = load_records(results, checks)
     environment = json.loads((results / "environment.json").read_text()) if (results / "environment.json").exists() else {}
     guard = (results / "guard.log").read_text().splitlines() if (results / "guard.log").exists() else []
-    pollution_file = results / "worktree-status.txt"
-    pollution = [line for line in (pollution_file.read_text().splitlines() if pollution_file.exists() else [])
-                 if not line[3:].startswith("target/")]
+    def lines(name):
+        path = results / name
+        return path.read_text().splitlines() if path.exists() else []
+    pollution = new_pollution(lines("worktree-status-before.txt"), lines("worktree-status.txt"))
     generated = build_report(checks, exclusions, records, environment, guard, pollution)
     if args.inventory:
         path = Path(args.inventory)
