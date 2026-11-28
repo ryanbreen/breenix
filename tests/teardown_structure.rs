@@ -10025,7 +10025,10 @@ fn phase_one_retirement_fence_and_lock_domains_are_structural() {
     assert!(process.contains("age_epoch_sum_at_park: u64"));
     assert!(process.contains("const PARK_AGE_BACKSTOP_EPOCHS: u64 = 64"));
 
-    let drain = function_body(process, "reclaim_deferred_process_resources");
+    let drain = function_body(
+        source(&sources, "kernel/src/task/reclaim_drain.rs"),
+        "reclaim_deferred_process_resources",
+    );
     assert_eq!(drain.matches("RECLAIM_PASS_ID").count(), 1);
     assert!(drain.contains(".fetch_add(1, Ordering::Relaxed)"));
     let cycle = function_body(process, "reclaim_deferred_process_resources_for_pass");
@@ -13444,7 +13447,7 @@ fn validate_reclaim_nesting_counter(process_task: &str, provider: &str) -> Resul
 fn benign_reclaim_nesting_has_a_distinct_counter() {
     assert_eq!(
         validate_reclaim_nesting_counter(
-            &repo_text("kernel/src/task/process_task.rs"),
+            &repo_text("kernel/src/task/reclaim_drain.rs"),
             &repo_text("kernel/src/tracing/providers/teardown.rs"),
         ),
         Ok(())
@@ -13527,7 +13530,11 @@ fn validate_reclaim_preempt_bracket(process_task: &str) -> Result<(), ()> {
 #[test]
 fn the_production_reclaim_claim_runs_with_preemption_disabled() {
     assert_eq!(
-        validate_reclaim_preempt_bracket(&repo_text("kernel/src/task/process_task.rs")),
+        validate_reclaim_preempt_bracket(&format!(
+            "{}\n{}",
+            repo_text("kernel/src/task/process_task.rs"),
+            repo_text("kernel/src/task/reclaim_drain.rs"),
+        )),
         Ok(())
     );
 }
