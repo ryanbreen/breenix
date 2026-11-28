@@ -213,6 +213,11 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     // see `KillCustody::enter_syscall`.
     let custody = crate::task::thread::KillCustody::enter_syscall();
 
+    // The frame is saved and custody is open, so the syscall runs with
+    // interrupts enabled, still under the brake (design §4.3). entry.asm masks
+    // them again before the reschedule check and the register restore.
+    x86_64::instructions::interrupts::enable();
+
     // Dispatch to the appropriate syscall handler
     // NOTE: No logging here! This is the hot path.
     let result = match SyscallNumber::from_u64(syscall_num) {
