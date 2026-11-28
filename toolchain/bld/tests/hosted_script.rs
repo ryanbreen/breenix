@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bobj::elf::{Elf, ProgramHeader, SectionHeader, PF_R, PF_W, PT_LOAD, PT_TLS, SHN_UNDEF};
 
@@ -14,11 +14,9 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("bld-hosted-{}-{nanos}", std::process::id()));
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("bld-hosted-{}-{sequence}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path.canonicalize().unwrap())
     }
