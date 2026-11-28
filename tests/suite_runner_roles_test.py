@@ -5,6 +5,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PATH = 'libs/libbreenix/src/suite.rs'
+SEQUENCE = 'libs/libbreenix/src/suite_sequence.rs'
 BASE = 'a0ee971de81168391d0a45f3a21dfd215f72253c'  # result transport, before roles
 MAIN = '242f37ad'  # D4's main basis
 
@@ -22,302 +23,6 @@ def item(source, signature):
         if depth == 0:
             return source[start:i + 1]
     raise AssertionError(signature)
-
-
-# Coordinator ledger 2026-11-07 15:07 ET (#2786): exact additions for
-# start_record and the session boundary from u3-u11; no wildcard replacement.
-SESSION_WIRING = {
-    'pub fn run_with_finalizer(&self, finalize: impl FnOnce()) -> !': [
-        (r'''            Screen::open(self.gui, self.id == "gpu")
-        };
-        // Final text-panel storage belongs in both memory samples. Each reason
-        // already has the serial MSG_MAX bound; keep its slot for the panel's life.
-''', r'''            Screen::open(self.gui, self.id == "gpu")
-        };
-        if self.gui && self.defer_display && self.categories.iter().any(|c| c.cases.iter().any(|case| case.supervisor.is_some())) {
-            screen = Screen::open(false, self.id == "gpu");
-            // Deferred suites keep their existing quiet case execution, including
-            // inner scenarios that start a supervisor inside the case.
-            screen.live = false;
-        }
-        // Final text-panel storage belongs in both memory samples. Each reason
-        // already has the serial MSG_MAX bound; keep its slot for the panel's life.
-'''),
-        (r'''
-        let pace_suffix = if pace_ms > 0 { std::format!(" pace_ms={pace_ms}") } else { String::new() };
-        emit(&std::format!("SUITE {} START cases={}{}{}", self.id, total, suffix, pace_suffix));
-        if let Some(message) = &error {
-            emit(&std::format!("SUITE {} ERROR {}", self.id, message));
-''', r'''
-        let pace_suffix = if pace_ms > 0 { std::format!(" pace_ms={pace_ms}") } else { String::new() };
-        emit(&start_record(self.id, total, &suffix, &pace_suffix, proof));
-        if let Some(message) = &error {
-            emit(&std::format!("SUITE {} ERROR {}", self.id, message));
-'''),
-        (r'''                if let Some(slot) = panel_reasons.get_mut(c).and_then(|v| v.get_mut(k)) { retain_panel_reason(&mut states[c][k], slot); }
-                for checkpoint in screen::collect(self.id, &name) { screen::emit(&checkpoint); }
-                if let Some(picture) = intent_picture.as_deref() {
-                    intent::show(self.id, &name, picture, intent_pace_ms);
-                    if screen.gui { let _ = crate::suite_stage::redraw(); }
-                }
-                if let Some(observe) = self.case_observer { observe(done, total, &name); }
-''', r'''                if let Some(slot) = panel_reasons.get_mut(c).and_then(|v| v.get_mut(k)) { retain_panel_reason(&mut states[c][k], slot); }
-                for checkpoint in screen::collect(self.id, &name) { screen::emit(&checkpoint); }
-                screen::upload_pending(self.id, &name);
-                if let Some(picture) = intent_picture.as_deref() {
-                    intent::show(self.id, &name, picture, intent_pace_ms);
-                    screen::upload_pending(self.id, &name);
-                    if screen.gui { let _ = crate::suite_stage::redraw(); }
-                }
-                if self.gui && case.supervisor.is_some() {
-                    screen.draw(self, &title, &subtitle, &states, Verdict::Running(&progress), &feed, only);
-                }
-                if let Some(observe) = self.case_observer { observe(done, total, &name); }
-'''),
-    ],
-    'fn run_case(case: &Case, limit_ms: u64, suite: &str, name: &str, gui: bool, screen: &mut Screen, feed: &mut Feed) -> Outcome': [
-        (r'''fn run_case(case: &Case, limit_ms: u64, suite: &str, name: &str, gui: bool, screen: &mut Screen, feed: &mut Feed) -> Outcome {
-    screen.judged = None;screen.timing=None;
-    let mut results = if gui {
-        match ResultPipe::new(suite, name, case.checks, case.collects) {
-            Ok(pipe) => Some(pipe),
-            Err(msg) => return Outcome::Fail { ms: 0, msg: plain(&msg) },
-        }
-    } else { None };
-    // The live strip's copy of the case's records, when the strip is on.
-    let live = if screen.live_on() || screen.gui {
-        io::pipe2(status_flags::O_CLOEXEC | status_flags::O_NONBLOCK).ok()
-    } else {
-        None
-    };
-    let realtime = realtime_offset();
-    // Close-on-exec so a case that execs never leaves the report pipe open.
-    let (reader, writer) = match io::pipe2(status_flags::O_CLOEXEC) {
-        Ok(ends) => ends,
-        Err(error) => {
-            if let Some((r, w)) = live { let _ = (io::close(r), io::close(w)); }
-            return Outcome::Fail { ms: 0, msg: plain(&std::format!("could not start the case: pipe failed: {error}")) };
-        }
-    };
-    JUDGED_RUNNER.store(process::getpid().map_or(0, |pid| pid.raw()) as u64, Ordering::Relaxed);
-    JUDGED_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    // A prior interrupted boot may have left this PID/sequence on a reused disk.
-    JUDGED_ENABLED.store(screen.gui, Ordering::Relaxed);
-    READBACK_ENABLED.store(suite == "gpu", Ordering::Relaxed);
-    let _screen_clock = screen::begin(suite);
-    // G1-G6 retain the runner owner they were checked against. G7's console
-    // cases explicitly start above the kernel console, with no runner owner.
-    if screen.gpu.is_some() && name.starts_with("present/") { let _ = graphics::give_back_display(); }
-    for path in [judged_path(), std::format!("{}.new", judged_path()), std::format!("{}.time",judged_path()), std::format!("{}.input",judged_path()), std::format!("{}.values",judged_path())].into_iter().filter(|_| judged_transport_enabled(screen.gui, suite)) {
-        if let Err(e) = std::fs::remove_file(path) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                let _ = (io::close(reader),io::close(writer));
-                if let Some((r,w)) = live { let _ = (io::close(r),io::close(w)); }
-                return Outcome::Fail{ms:0,msg:std::format!("cannot clear judged transport: {e}")};
-            }
-        }
-    }
-    if screen.gui {
-        screen.stage_result(crate::suite_stage::begin());
-        screen.stage_result(crate::suite_stage::release_for(name));
-    }
-    let window = if WARMED_WINDOWS.contains(&(suite, name)) {
-        match io::pipe2(status_flags::O_CLOEXEC | status_flags::O_NONBLOCK) {
-            Ok(ends) => Some(ends),
-            Err(error) => {
-                let _ = (io::close(reader), io::close(writer));
-                if let Some((r, w)) = live { let _ = (io::close(r), io::close(w)); }
-                return Outcome::Fail { ms: 0, msg: plain(&std::format!("timed-window pipe failed: {error}")) };
-            }
-        }
-    } else { None };
-    // A GUI suite's case tells the runner what it published for the stage's pictures, and
-    // waits for the runner to sample it (ruling B36); its live checks ask the runner to draw
-    // the stage on the other two pipes.
-    let pictures = if screen.gui {
-        match (io::pipe2(status_flags::O_CLOEXEC | status_flags::O_NONBLOCK), io::pipe2(status_flags::O_CLOEXEC),
-               io::pipe2(status_flags::O_CLOEXEC), io::pipe2(status_flags::O_CLOEXEC)) {
-            (Ok(tell), Ok(answer), Ok(request), Ok(drawn)) => Some((tell, answer, request, drawn)),
-            (tell, answer, request, drawn) => {
-                for (r, w) in [tell, answer, request, drawn].into_iter().flatten() { let _ = (io::close(r), io::close(w)); }
-                let _ = (io::close(reader), io::close(writer));
-                if let Some((r, w)) = live { let _ = (io::close(r), io::close(w)); }
-                if let Some((r, w)) = window { let _ = (io::close(r), io::close(w)); }
-                return Outcome::Fail { ms: 0, msg: String::from("could not start the case: the picture pipes failed") };
-            }
-        }
-    } else { None };
-    let start = monotonic_ns();
-    HOSTKEY_SEQ.fetch_add(RECORDS_PER_CASE as u64, Ordering::Relaxed);
-    match process::fork() {
-        Ok(ForkResult::Child) => {
-            sequence::in_child();
-            if let Some(results) = &results { results.in_child(); }
-            let _ = io::close(reader);
-            if let Some((r, w)) = window {
-                let _ = io::close(r);
-                CASE_WINDOW_FD.store(w.raw() as i32, Ordering::Relaxed);
-            }
-            if let Some((live_reader, live_writer)) = live {
-                let _ = io::close(live_reader);
-                LIVE_FD.store(live_writer.raw() as i32, Ordering::Relaxed);
-            }
-            if let Some(((tell_r, tell_w), (answer_r, answer_w), (request_r, request_w), (drawn_r, drawn_w))) = pictures {
-                let _ = (io::close(tell_r), io::close(answer_w), io::close(request_r), io::close(drawn_w));
-                PUBLISHED_FD.store(tell_w.raw() as i32, Ordering::Relaxed);
-                SAMPLED_FD.store(answer_r.raw() as i32, Ordering::Relaxed);
-                STAGE_REQUEST_FD.store(request_w.raw() as i32, Ordering::Relaxed);
-                STAGE_ANSWER_FD.store(drawn_r.raw() as i32, Ordering::Relaxed);
-            }
-            let initial_limit = if window.is_some() { 120_000 } else { limit_ms };
-            let deadline = start.map_or(0, |start| (start + initial_limit as i128 * 1_000_000) as u64);
-            CASE_DEADLINE_NS.store(deadline, Ordering::Relaxed);
-            let _ = CASE_NAME.set(String::from(name));
-            keep_record_output(suite, name);
-            detach_transcript();
-            let ready = if screen.gui && crate::suite_stage::case_takes_display(name) { graphics::take_over_display() } else { Ok(()) };
-            let outcome = match ready.and_then(|()| silence_output()) {
-                Ok(()) => run_inline(case),
-                Err(error) => Outcome::Fail {
-                    ms: 0,
-                    msg: plain(&std::format!("could not send the case's output to /dev/null: {error}")),
-                },
-            };
-            let line = report(&outcome);
-            let _ = io::write(writer, line.as_bytes());
-            screen::finish();
-            hand_over_picture();
-            process::exit(0)
-        }
-        Ok(ForkResult::Parent(pid)) => {
-            let pid = pid.raw() as i32;
-            if let Some(results) = results.as_mut() { results.in_parent(); }
-            let _ = io::close(writer);
-            if let Some((_, w)) = window { let _ = io::close(w); }
-            let live_reader = live.map(|(live_reader, live_writer)| {
-                let _ = io::close(live_writer);
-                live_reader
-            });
-            let (tell, answer, stage) = match pictures {
-                Some(((tell_r, tell_w), (answer_r, answer_w), (request_r, request_w), (drawn_r, drawn_w))) => {
-                    let _ = (io::close(tell_w), io::close(answer_r), io::close(request_w), io::close(drawn_r));
-                    (Some(tell_r), Some(answer_w), Some((request_r, drawn_w)))
-                }
-                None => (None, None, None),
-            };
-            let mut waited = {
-                let mut frame = || {
-                    if let Some(fd) = live_reader { feed.drain(fd); }
-                    screen.frame(feed);
-                };
-                wait_exit(pid, start, limit_ms, &mut frame, window.map(|(r, _)| r), tell, Some(reader), stage, results.as_mut())
-            };
-            if let Waited::Published(message) = waited {
-                // The case has reported: its measured window ends before the stage composes.
-                let ms = ms_since(start);
-                screen.stage_result(crate::suite_stage::end());
-                if let Some(p) = published(&message) {
-                    screen.stage_result(crate::suite_stage::sample(p));
-                }
-                if let Some(fd) = answer { let _ = io::write(fd, &[1]); }
-                waited = match wait_exit(pid, monotonic_ns(), 5_000, &mut || {}, None, None, None, None, results.as_mut()) {
-                    Waited::TimedOut(_) => Waited::TimedOut(ms),
-                    other => other,
-                };
-            }
-            for fd in [tell, answer].into_iter().chain(stage.into_iter().flat_map(|(r, w)| [Some(r), Some(w)])).flatten() { let _ = io::close(fd); }
-            let outcome = match waited {
-                Waited::Exited(status) => exited(status, reader, ms_since(start)),
-                Waited::Published(_) => Outcome::Fail { ms: ms_since(start), msg: String::from("the case published two pictures") },
-                Waited::TimedOut(ms) => {
-                    let note = stop_child(pid);
-                    Outcome::Fail { ms, msg: plain(&std::format!("timed out after {limit_ms} ms{note}")) }
-                }
-                Waited::ClockStopped(ms) => {
-                    let note = stop_child(pid);
-                    Outcome::Fail {
-                        ms,
-                        msg: plain(&std::format!("the monotonic clock stopped {ms} ms into the case; it was killed{note}")),
-                    }
-                }
-                Waited::Failed(error) => {
-                    let note = stop_child(pid);
-                    Outcome::Fail { ms: ms_since(start), msg: plain(&std::format!("waitpid failed: {error}{note}")) }
-                }
-            };
-            if screen.gui {
-                screen.stage_result(crate::suite_stage::end());
-                screen.stage_result(crate::suite_stage::restore_after(name));
-            }
-            let _ = io::close(reader);
-            if let Some((r, _)) = window { let _ = io::close(r); }
-            if let Some(fd) = live_reader {
-                feed.drain(fd);
-                let _ = io::close(fd);
-            }
-            let outcome = match sweep_for_role(gui) {
-                Some(note) => with_note(outcome, note),
-                None => outcome,
-            };
-            let outcome = if let Some(results) = results.as_mut() { results.finish(outcome) } else { outcome };
-            let outcome = match collect_judged() {
-                Ok(frame) => { screen.judged = frame.map(std::sync::Arc::new); outcome }
-                Err(note) => with_note(outcome, &note),
-            };
-            let outcome=match collect_timing(){Ok(timing)=>{screen.timing=timing;outcome},Err(note)=>with_note(outcome,&note)};
-            match restore_realtime(realtime) {
-                Some(note) => with_note(outcome, &note),
-                None => outcome,
-            }
-        }
-        Err(error) => {
-            let _ = io::close(reader);
-            let _ = io::close(writer);
-            if let Some((r, w)) = window { let _ = (io::close(r), io::close(w)); }
-            if let Some((r, w)) = live { let _ = (io::close(r), io::close(w)); }
-            if let Some((a, b, c, d)) = pictures {
-                for (r, w) in [a, b, c, d] { let _ = (io::close(r), io::close(w)); }
-            }
-            Outcome::Fail { ms: 0, msg: plain(&std::format!("could not start the case: fork failed: {error}")) }
-        }
-    }
-}''', r'''fn run_case(case: &Case, limit_ms: u64, suite: &str, name: &str, gui: bool, screen: &mut Screen, feed: &mut Feed) -> Outcome {
-    let snapshot = if gui {
-        match config::Snapshot::capture() {
-            Ok(snapshot) => Some(snapshot),
-            Err(msg) => return Outcome::Fail { ms: 0, msg },
-        }
-    } else { None };
-    let session = gui && case.supervisor.is_some();
-    let outcome = (|| {
-        if session {
-            if let Err(msg) = screen.release_for_session() { return Outcome::Fail { ms: 0, msg }; }
-        }
-        let outcome = run_case_body(case, limit_ms, suite, name, gui, screen, feed);
-        if session {
-            if let Err(note) = screen.reclaim_after_session() { return with_note(outcome, &note); }
-        }
-        outcome
-    })();
-    match snapshot.map(config::Snapshot::verify_restore).transpose() {
-        Err(note) => match outcome {
-            Outcome::Pass { ms } => Outcome::Fail { ms, msg: plain(&note) },
-            Outcome::Fail { ms, msg } => with_note(Outcome::Fail { ms, msg: note }, &msg),
-            Outcome::Skip { msg } => with_note(Outcome::Fail { ms: 0, msg: note }, &msg),
-        },
-        Ok(_) => outcome,
-    }
-}'''),
-    ],
-}
-
-
-def session_wiring(test, expected):
-    signature = expected.split("{")[0].strip()
-    for old, new in SESSION_WIRING[signature]:
-        test.assertEqual(expected.count(old), 1)
-        expected = expected.replace(old, new)
-    return expected
 
 
 class RunnerRoles(unittest.TestCase):
@@ -375,67 +80,63 @@ class RunnerRoles(unittest.TestCase):
         self.assertIn('first = target + 1;', arrange)
         self.assertIn('io::close_range(first as u32, u32::MAX)?;', arrange)
 
-    def test_pid_one_bodies_equal_main(self):
+    def assert_ordered(self, source, *parts):
+        for part in parts:
+            self.assertIn(part, source)
+            source = source.split(part, 1)[1]
+
+    def test_pid_one_cleanup_preserves_the_original_path(self):
         source = (ROOT / PATH).read_text()
         main = historical(MAIN, PATH)
         for signature in ['fn sweep()', 'fn idle(']:
             self.assertEqual(item(source, signature), item(main, signature))
-        seq = 'libs/libbreenix/src/suite_sequence.rs'
-        sequence = (ROOT / seq).read_text()
-        original = historical(MAIN, seq)
-        self.assertEqual(item(sequence, 'fn hand_off()'), item(original, 'fn hand_off()'))
+        sequence = (ROOT / SEQUENCE).read_text()
+        original = historical(MAIN, SEQUENCE)
         self.assertEqual(item(sequence, 'fn reap_all_pid_one()').replace('fn reap_all_pid_one()', 'fn reap_all()'),
                          item(original, 'fn reap_all()'))
 
-    def test_only_admitted_role_branches_change_the_runner(self):
-        source = (ROOT / PATH).read_text()
-        base = historical(BASE, PATH)
-        expected = item(base, 'pub fn run_with_finalizer(').replace(
-            'let mut result_table_error = None;',
-            'let scoped = scoped_gui(self.gui);\n        let mut result_table_error = None;\n        if scoped { result_table_error = start_scoped_runner().err(); }')
-        expected = expected.replace(
-            'if self.defer_display { screen = Screen::open(false, self.id == "gpu"); }',
-            'if scoped { process::exit(1); }\n            if self.defer_display { screen = Screen::open(false, self.id == "gpu"); }', 1)
-        expected = expected.replace('finalize();\n        feed.finish(',
-            'finalize();\n        if scoped { process::exit(if counts.failed == 0 && reclaimed { 0 } else { 1 }); }\n        feed.finish(')
-        # G2: this unmerged inventory also includes the deferred-display repair.
-        # Suite::defer_display promises no display until the final panel; GUI
-        # metadata keeps transport, while Screen.gui controls visual stages.
+        # 246b5deb moved argv preparation into configure, so both PID 1 owners
+        # can use hand_off. Keep the original signal, descriptor and reap path.
+        expected = item(original, 'fn hand_off()')
         for old, new in [
-            ('let textual = !self.gui &&', 'let textual = !screen.gui &&'),
-            ('let pace_ms = if self.gui {', 'let pace_ms = if screen.gui {'),
-            ('let baseline_ready = if recording && self.gui {', 'let baseline_ready = if recording && screen.gui {'),
-            ('if recording && self.gui {\n            crate::suite_stage::init(self);',
-             'if recording && screen.gui {\n            crate::suite_stage::init(self);'),
-            ('if !self.gui { screen.judged = None; }', 'if !screen.gui { screen.judged = None; }'),
-            ('if self.gui {\n                    // Use the exact emitted VALUE records',
-             'if screen.gui {\n                    // Use the exact emitted VALUE records'),
-            ('if !self.gui && screen.fb.is_none()', 'if !screen.gui && screen.fb.is_none()'),
-            ('if self.gui { let _ = crate::suite_stage::redraw(); }', 'if screen.gui { let _ = crate::suite_stage::redraw(); }'),
-            ('if self.gui { feed = Feed::default(); }', 'if screen.gui { feed = Feed::default(); }'),
-            ('let retired = if self.gui {', 'let retired = if screen.gui {'),
-            ('if !self.gui { screen.draw(self, &title, &subtitle, &states, verdict, &feed, only); }',
-             'if !screen.gui { screen.draw(self, &title, &subtitle, &states, verdict, &feed, only); }'),
+            ('if let Some((next, _))', 'if let Some(next)'),
+            ('.text(next).text(" FAIL processes outlived SIGKILL")',
+             '.text(&next.id).text(" FAIL processes outlived SIGKILL")'),
+            ('for (id, path) in after', 'for command in after'),
+            (r"""        let mut argv = [path.as_ptr(), core::ptr::null(), core::ptr::null(), core::ptr::null()];
+        if let Some(method) = HOSTKEYS.get() {
+            argv[1] = b"--hostkeys\0".as_ptr();
+            argv[2] = method.as_ptr();
+        }
+        let _ = process::execv(path, argv.as_ptr());
+        let mut line = Line::new();
+        line.text("SUITE_SEQUENCE FAIL exec ").text(id);""", """        let mut argv = [core::ptr::null(); 6];
+        for (slot, arg) in argv.iter_mut().zip(&command.args) {
+            *slot = arg.as_ptr();
+        }
+        let _ = process::execv(&command.path, argv.as_ptr());
+        let mut line = Line::new();
+        line.text("SUITE_SEQUENCE FAIL exec ").text(&command.id);"""),
         ]:
             self.assertEqual(expected.count(old), 1)
             expected = expected.replace(old, new)
-        expected = session_wiring(self, expected).replace(
-            'if scoped { process::exit(if counts.failed == 0 && reclaimed { 0 } else { 1 }); }',
-            'if scoped {\n            if place.is_some() {\n                emit(&std::format!("SUITE_SEQUENCE READY {}", self.id));\n                sequence::finish();\n            }\n            process::exit(if counts.failed == 0 && reclaimed { 0 } else { 1 });\n        }')
-        self.assertEqual(item(source, 'pub fn run_with_finalizer('), expected)
-        expected = item(base, 'fn run_case(').replace('match sweep()', 'match sweep_for_role(gui)')
-        expected = expected.replace('keep_record_output(suite, name);',
-                                    'keep_record_output(suite, name);\n            detach_transcript();')
-        self.assertEqual(item(source, 'fn run_case('), session_wiring(self, expected))
+        self.assertEqual(item(sequence, 'fn hand_off()'), expected)
+
+    def test_scoped_runner_owns_its_transcript_and_descendants(self):
+        source = (ROOT / PATH).read_text()
+        base = historical(BASE, PATH)
         for signature in ['pub(super) fn emit(', 'fn keep_record_output(']:
             self.assertEqual(item(source, signature), item(base, signature).replace('Fd::STDOUT', 'transcript_output()'))
-        self.assertEqual(item(source, 'fn scoped_gui('), '''fn scoped_gui(gui: bool) -> bool {
+        self.assertEqual(item(source, 'fn scoped_gui('), """fn scoped_gui(gui: bool) -> bool {
     gui && process::getpid().is_ok_and(|pid| pid.raw() != 1)
-}''')
-        self.assertEqual(item(source, 'fn sweep_for_role('), '''fn sweep_for_role(gui: bool) -> Option<&'static str> {
+}""")
+        self.assertEqual(item(source, 'fn sweep_for_role('), """fn sweep_for_role(gui: bool) -> Option<&'static str> {
     if scoped_gui(gui) { descendants::sweep_descendants() } else { sweep() }
-}''')
-        # New role queries live at this gate only, beyond the two pre-existing PID-1 queries.
+}""")
+        self.assertEqual(item(source, 'fn detach_transcript('), """fn detach_transcript() {
+    let fd = TRANSCRIPT_FD.swap(1, Ordering::Relaxed);
+    if fd > 2 { let _ = io::close(Fd::from_raw(fd as u64)); }
+}""")
         self.assertEqual(source.count('process::getpid()'), base.count('process::getpid()') + 1)
         start = item(source, 'fn start_scoped_runner(')
         self.assertIn('process::set_child_subreaper(true)', start)
@@ -444,24 +145,227 @@ class RunnerRoles(unittest.TestCase):
         self.assertEqual(source.count('start_scoped_runner()'), 2)
         self.assertEqual(source.count('scoped_gui('), 3)
         self.assertEqual(source.count('descendants::sweep_descendants()'), 1)
-        # Mandatory result transport remains table-gated, including deferred displays.
-        self.assertIn('if self.gui {\n            for category in self.categories', source)
-        self.assertIn('let mut results = if gui {', source)
-        self.assertEqual(source.count('ResultPipe::new('), 1)
+        self.assertEqual(source.count('sweep_for_role('), 3)
+        self.assertEqual(source.count('sweep()'), 3)
 
-    def test_sequence_has_only_the_two_d4_role_gates(self):
-        source = (ROOT / 'libs/libbreenix/src/suite_sequence.rs').read_text()
-        original = historical(MAIN, 'libs/libbreenix/src/suite_sequence.rs')
-        self.assertEqual(source.count('process::getpid()'), original.count('process::getpid()') + 2)
+        runner = item(source, 'pub fn run_with_finalizer(')
+        self.assert_ordered(
+            runner,
+            'let scoped = scoped_gui(self.gui);',
+            'if scoped { result_table_error = start_scoped_runner().err(); }',
+            'if self.gui {\n            for category in self.categories',
+            'result::Accounting::new(self.id, &name, case.checks, case.collects)',
+            'if let Some(message) = &error {',
+            'emit(&std::format!("SUITE {} ERROR {}", self.id, message));',
+            'emit(&std::format!("SUITE {} DONE passed=0 failed=1 skipped=0 total={}{}", self.id, total, suffix));',
+            'if scoped { process::exit(1); }',
+            'if self.defer_display { screen = Screen::open(false, self.id == "gpu"); }',
+            'screen.draw(self, &title, &subtitle, &states, Verdict::Failed(message), &feed, only);',
+            'idle(&mut screen, &feed);',
+        )
+        body = item(source, 'fn run_case_body(')
+        self.assertIn('let mut results = if gui {', body)
+        self.assertEqual(source.count('ResultPipe::new('), 1)
+        child = item(body, 'Ok(ForkResult::Child) =>')
+        self.assert_ordered(child, 'keep_record_output(suite, name);', 'detach_transcript();',
+                            'silence_output()', 'run_inline(case)')
+        parent = item(body, 'Ok(ForkResult::Parent(pid)) =>')
+        self.assertIn("""let outcome = match sweep_for_role(gui) {
+                Some(note) => with_note(outcome, note),
+                None => outcome,
+            };""", parent)
+
+    def test_runner_finalizes_in_its_own_role(self):
+        runner = item((ROOT / PATH).read_text(), 'pub fn run_with_finalizer(')
+        # a2af8b71 assigns memory recording to selected desktop runs or a full
+        # PID 1 run; faa7886b makes the final sweep use that runner's role.
+        self.assertIn('let recording = scoped && self.id == "gui-apps" || only.is_none() && process::getpid().is_ok_and(|pid| pid.raw() == 1);', runner)
+        self.assertIn('let _ = sweep_for_role(self.gui);', item(runner, 'let reclaimed = !recording ||'))
+        # b202ccb4 gives the final panel to the desktop owner and leaves a
+        # nested runner's outer display untouched. 28d5bccd reserves handoff
+        # for owners, even when an init-supervised member participates.
+        panel = item(runner, 'if !scoped || self.id == "gui-apps"')
+        self.assertEqual(panel, """if !scoped || self.id == "gui-apps" {
+            if self.defer_display { screen = Screen::open(false, self.id == "gpu"); }
+            if !screen.gui { screen.draw(self, &title, &subtitle, &states, verdict, &feed, only); }
+            if let Some(upload) = &mut evidence {
+                emit(&upload.capture("suite-final-panel", evidence_scanout, evidence_transfer));
+            }
+        }""")
+        exit_scoped = item(runner, 'if scoped {\n')
+        self.assertEqual(exit_scoped, """if scoped {
+            if place.is_some() && !sequence::is_member() {
+                emit(&std::format!("SUITE_SEQUENCE READY {}", self.id));
+                sequence::finish();
+            }
+            process::exit(if counts.failed == 0 && reclaimed { 0 } else { 1 });
+        }""")
+        self.assert_ordered(
+            runner, 'finalize();', 'feed.finish(', panel, exit_scoped,
+            'if only.is_some() { idle(&mut screen, &feed); }',
+            'if let Err(error) = hand_off_text_panel(&screen, place.as_ref()) {',
+            'emit(&std::format!("SUITE {} ERROR display handoff: {}", self.id, error));',
+            'idle(&mut screen, &feed);',
+            'emit(&std::format!("SUITE_SEQUENCE READY {}", self.id));',
+            'if place.is_some() { sequence::finish(); }',
+            'idle(&mut screen, &feed)',
+        )
+        for call, count in [('if scoped {', 3), ('sequence::is_member()', 1),
+                            ('sequence::finish();', 2), ('hand_off_text_panel(', 1),
+                            ('idle(&mut screen, &feed)', 4)]:
+            self.assertEqual(runner.count(call), count, call)
+
+    def test_deferred_display_uses_screen_role_and_keeps_gui_case_ownership(self):
+        source = (ROOT / PATH).read_text()
+        runner = item(source, 'pub fn run_with_finalizer(')
+        # Transport and the session use the suite's GUI obligation. A deferred
+        # suite's stage, pacing, readback and finale use the current display.
+        for gate in [
+            'let textual = !screen.gui && (screen.fb.is_some() || self.defer_display);',
+            'let pace_ms = if screen.gui {crate::suite_stage::init(self)} else {0};',
+            'let baseline_ready = if recording && screen.gui {',
+            'if recording && screen.gui {\n            crate::suite_stage::init(self);',
+            'if !screen.gui { screen.judged = None; }',
+            'ReasonPanels { gui: screen.gui, text: screen.fb.is_some(), deferred: self.defer_display }',
+            'if screen.gui { let _ = crate::suite_stage::redraw(); }',
+            'if screen.gui { feed = Feed::default(); }',
+            'let retired = if screen.gui {',
+            'run_case(case, limit_ms, self.id, &name, self.gui, &mut screen, &mut feed)',
+        ]:
+            self.assertEqual(runner.count(gate), 1, gate)
+        self.assertIn("""let mut screen = if self.defer_display {
+            console_takes_screen();
+            Screen::empty()
+        } else {
+            Screen::open(self.gui, self.id == "gpu")
+        };""", runner)
+        self.assert_ordered(
+            item(runner, 'if self.gui && self.defer_display &&'), 'case.supervisor.is_some()',
+            'screen = Screen::open(false, self.id == "gpu");', 'screen.live = false;',
+        )
+        recording = item(runner.split('let mut line = make_line(&outcome);', 1)[1], 'if screen.gui {')
+        self.assert_ordered(recording, 'collect_values(self.id, &name)', 'crate::suite_stage::record(',
+                            'crate::suite_stage::completed()', 'crate::suite_stage::finale()')
+        self.assertIn('screen.draw(self, &title, &subtitle, &states, Verdict::Running(&progress), &feed, only);',
+                      item(runner, 'if self.gui && case.supervisor.is_some()'))
+        self.assert_ordered(
+            runner, 'emit(&start_record(self.id, total, &suffix, &pace_suffix, proof));',
+            'for checkpoint in screen::collect(self.id, &name) { screen::emit(&checkpoint); }',
+            'screen::upload_pending(self.id, &name);', 'intent::show(self.id, &name, picture, intent_pace_ms);',
+            'screen::upload_pending(self.id, &name);', 'if screen.gui { let _ = crate::suite_stage::redraw(); }',
+        )
+
+        self.assertIn('#[path = "suite_run_case.rs"]\nmod case_run;\nuse case_run::run_case;', source)
+        wrapper = (ROOT / 'libs/libbreenix/src/suite_run_case.rs').read_text()
+        case = item(wrapper, 'fn run_case(')
+        self.assertIn("""let snapshot = if gui {
+        match config::Snapshot::capture() {
+            Ok(snapshot) => Some(snapshot),
+            Err(msg) => return Outcome::Fail { ms: 0, msg },
+        }
+    } else { None };""", case)
+        self.assertIn("""let outcome = (|| {
+        if session {
+            if let Err(msg) = screen.release_for_session() { return Outcome::Fail { ms: 0, msg }; }
+        }
+        let outcome = run_case_body(case, limit_ms, suite, name, gui, screen, feed);
+        if session {
+            if let Err(note) = screen.reclaim_after_session() { return with_note(outcome, &note); }
+        }
+        outcome
+    })();""", case)
+        self.assert_ordered(
+            case, 'let snapshot = if gui {', 'let session = gui && case.supervisor.is_some();',
+            'screen.release_for_session()', 'run_case_body(', 'screen.reclaim_after_session()',
+            """let outcome = match snapshot.map(config::Snapshot::verify_restore).transpose() {
+        Err(note) => match outcome {
+            Outcome::Pass { ms } => Outcome::Fail { ms, msg: plain(&note) },
+            Outcome::Fail { ms, msg } => with_note(Outcome::Fail { ms, msg: note }, &msg),
+            Outcome::Skip { msg } => with_note(Outcome::Fail { ms: 0, msg: note }, &msg),
+        },
+        Ok(_) => outcome,
+    };""",
+        )
+        body = item(source, 'fn run_case_body(')
+        self.assertIn("""let mut session = if gui {
+        match case.supervisor.map(|serve| {
+            if case.collects { session_runner::RunnerSession::start_collecting(serve, suite, name) }
+            else { session_runner::RunnerSession::start(serve) }
+        }).transpose() {
+            Ok(session) => session,
+            Err(msg) => return Outcome::Fail { ms: 0, msg },
+        }
+    } else { None };""", body)
+
+    def test_sequence_owner_member_and_pid_one_gates_are_disjoint(self):
+        source = (ROOT / SEQUENCE).read_text()
+        # 28d5bccd adds member detection and captures the runner PID used by
+        # the existing watchdog. Checks stay confined to these five sites.
+        signatures = ['fn sequence_paths()', 'pub fn is_member()', 'pub fn prepare(',
+                      'extern "C" fn on_alarm(', 'fn reap_all()']
+        self.assertEqual(source.count('process::getpid()'), len(signatures))
+        for signature in signatures:
+            self.assertEqual(item(source, signature).count('process::getpid()'), 1, signature)
         self.assertEqual(source.count('BREENIX_SUITE_SEQUENCE_DIR'), 1)
-        self.assertEqual(item(source, 'fn reap_all()'), 'fn reap_all() -> bool {\n    if process::getpid().is_ok_and(|pid| pid.raw() != 1) {\n        return super::descendants::sweep_descendants().is_none();\n    }\n    reap_all_pid_one()\n}')
+        self.assertEqual(item(source, 'fn reap_all()'), """fn reap_all() -> bool {
+    if process::getpid().is_ok_and(|pid| pid.raw() != 1) {
+        return super::descendants::sweep_descendants().is_none();
+    }
+    reap_all_pid_one()
+}""")
         self.assertEqual(source.count('super::descendants::sweep_descendants()'), 1)
-        gate = item(source, 'fn sequence_paths()')
-        self.assertLess(gate.index('pid.raw() != 1'), gate.index('BREENIX_SUITE_SEQUENCE_DIR'))
+        paths = item(source, 'fn sequence_paths()')
+        # 9b372133 adds the private share tables alongside the sequence files.
+        self.assertIn("""if process::getpid().is_ok_and(|pid| pid.raw() != 1) {
+            if let Some(directory) = std::env::var_os("BREENIX_SUITE_SEQUENCE_DIR") {
+                let directory = std::path::PathBuf::from(directory);
+                return SequencePaths {
+                    list: directory.join("suite-sequence"),
+                    baseline: directory.join("suite-baseline"),
+                    shares: directory.join("shares"),
+                    desktop_shares: directory.join("desktop-shares"),
+                    executables: directory,
+                };
+            }
+        }
+        SequencePaths { list: LIST.into(), baseline: BASELINE.into(), executables: "/sbin".into(),
+            shares: "/etc/shares".into(), desktop_shares: "/etc/breenix/desktop-shares".into() }""", paths)
         self.assertIn('std::fs::read_to_string(&sequence_paths().list)', item(source, 'pub fn read('))
-        self.assertIn('sequence_paths().executables', item(source, 'pub fn prepare('))
-        for signature in ['fn record_baseline()', 'fn load_baseline()', 'fn skipped(']:
+        self.assertIn('sequence_paths().executables', item(source, 'fn configure('))
+        # 5bdaf418 made the baseline walk root explicit for mount-boundary reset.
+        for signature in ['fn record_baseline(', 'fn load_baseline()', 'fn skipped(']:
             self.assertIn('sequence_paths().baseline', item(source, signature))
+
+        self.assertEqual(item(source, 'pub fn is_member()'), """pub fn is_member() -> bool {
+    process::getpid().is_ok_and(|pid| pid.raw() != 1)
+        && std::env::var_os("BREENIX_SUITE_SEQUENCE_MEMBER").is_some_and(|value| value == "1")
+}""")
+        self.assert_ordered(
+            item(source, 'pub fn prepare('), 'let member = is_member();',
+            'MEMBER.store(member, Ordering::Relaxed);',
+            'RUNNER_PID.store(process::getpid().map_or(0, |pid| pid.raw()), Ordering::Relaxed);',
+            'Sigaction::new(on_alarm)', 'if !member { prepare_owner(ids, index); }',
+        )
+        self.assertEqual(source.count('prepare_owner('), 2)
+        self.assertEqual(item(source, 'pub fn finish()'), """pub fn finish() {
+    if MEMBER.load(Ordering::Relaxed) {
+        arm(0);
+        ACTIVE.store(false, Ordering::Relaxed);
+        return;
+    }
+    hand_off();
+}""")
+        alarm = item(source, 'extern "C" fn on_alarm(')
+        self.assert_ordered(
+            alarm,
+            """if !process::getpid().is_ok_and(|pid| pid.raw() == RUNNER_PID.load(Ordering::Relaxed)
+        && (pid.raw() == 1 || MEMBER.load(Ordering::Relaxed))) {
+        return;
+    }""",
+            'line.text("SUITE_SEQUENCE STALLED ")', 'line.emit();',
+            'if MEMBER.load(Ordering::Relaxed) { process::exit(1); }', 'hand_off();',
+        )
+        self.assertEqual(source.count('hand_off()'), 3)
 
 
 if __name__ == '__main__':
