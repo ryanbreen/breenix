@@ -16,6 +16,8 @@ pub use client::RecordClient;
 
 // Only the syscall boundary is substituted; client and decoder are production code.
 #[path = "../libs/libbreenix/src/suite_result.rs"] pub mod result;
+// This harness uses the watchdog limit. The guest diagnostic hooks are inactive here.
+#[allow(dead_code)]
 #[path = "../libs/libbreenix/src/suite_control.rs"]
 pub mod control;
 pub mod suite {

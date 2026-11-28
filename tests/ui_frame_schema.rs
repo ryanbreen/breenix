@@ -14,6 +14,8 @@ pub use client::RecordClient;
 #[path = "ui_frames/formula_pattern.rs"] mod formula_pattern;
 #[path = "ui_frames/reference_cases.rs"] pub mod reference_cases;
 #[path = "../libs/libbreenix/src/suite_result.rs"] pub mod result;
+// This harness uses the watchdog limit. The guest diagnostic hooks are inactive here.
+#[allow(dead_code)]
 #[path = "../libs/libbreenix/src/suite_control.rs"]
 pub mod control;
 pub mod suite {
