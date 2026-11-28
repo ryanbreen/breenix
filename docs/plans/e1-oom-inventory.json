@@ -101,22 +101,19 @@
    "error": "an I/O error to the request",
    "rollback": "before the request is submitted; no partial request",
    "functions": [
-    "BufferCache::begin",
-    "BufferCache::finish",
-    "BufferCache::stage",
     "BufferCache::submit_admitted",
     "BufferCache::with_capacity",
-    "State::touch",
     "WriteGroup::hold"
    ]
   },
   {
    "file": "kernel/src/block/cache.rs",
    "owner": "E1-18",
-   "error": "a failed byte reservation leaves the cache cold; the Arc and cache-map allocations are still infallible",
-   "rollback": "the unused reservation drops before the cache entry is installed",
+   "error": "OutOfMemory for a refused read snapshot or index reservation",
+   "rollback": "before publishing a snapshot, the snapshot and its charge drop and the unfinished entry is removed",
    "functions": [
-    "BufferCache::adopt_clean"
+    "Buffer::try_snapshot",
+    "Index::insert_reserved"
    ]
   },
   {
