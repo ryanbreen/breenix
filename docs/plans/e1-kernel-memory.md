@@ -2381,6 +2381,7 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 | E1-11 | Syscall entry, user copies and staging buffers (`syscall/` except the files other rows name), `time/`, `random/`, `interrupts/` (interrupt handlers may not allocate; a site there moves to preallocated state) | `ENOMEM`, before any user-visible effect | `regular-read-host-tests` |
 | E1-12 | Memory syscalls and VMAs (`syscall/mmap.rs`, `syscall/memory.rs`, `memory/vma.rs`) and the rest of `memory/` | `ENOMEM`, before the VMA or page-table change is published | `pagetable-host-tests` |
 | E1-13 | Process and thread lifecycle: fork, clone, exec, spawn (`process/`, `task/`, `arch_impl/` runtime paths) and signals (`signal/`, `syscall/signal.rs`) | `EAGAIN` or `ENOMEM` per the call. `sigqueue` returns `EAGAIN` (POSIX: no resources to queue), before the signal is queued. Kernel-generated signals use per-thread preallocated slots and do not allocate | structural guard only |
+| E1-14a | Descriptor snapshots and table copies (`ipc/fd.rs` and callers across syscalls, process lifecycle and Unix sockets) | `ENOMEM` before the copy acquires endpoint references or installs descriptors | `ipc-host-tests` |
 | E1-14 | VFS and path walk (`fs/vfs`, `fs/namei.rs`, `ipc/fd.rs`) and the other in-memory filesystems and locks (`fs/devfs`, `fs/devptsfs`, `fs/ufs`, `fs/flock*.rs`, `fs/locks.rs`) | `ENOMEM`, before the dentry, fd or lock is published | `vfs-host-tests`, `resolve-host-tests` |
 | E1-15 | BreenFS and ext2 runtime (`fs/breenfs`, `fs/ext2`) | `ENOMEM` before any disk change, by the reservation rule | `breenfs-host-tests`, `ext2-host-tests` |
 | E1-16 | Network and sockets (`net/`, `socket/`) | `ENOBUFS` on send, before the segment is queued; counted drop on receive | `net-host-tests`, `udp-host-tests`, `unix-host-tests` |
@@ -2400,6 +2401,19 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 
 - x86-64 and ARM64: the same on both.
 - Boot: not needed. A fallible API has the same success path, and the sweeps settle the failure paths.
+
+#### E1-14a decisions (DEV-39(2), DEV-63, DEV-64)
+
+- E1-14a moves `sendmsg` rights, poll/select and epoll lookups, non-sharing `clone`, table copying, and `metadata::descriptor_entry` ahead of the remaining E1-11 conversions because those paths depend on the same descriptor copy boundary.
+- Prepare reserves the destination slots, shared-table allocation, batch storage and owned path bytes while borrowing the source, so publication can take references and fill the reserved storage without allocating.
+- Read-only snapshots share the open description and backing objects without incrementing logical pipe, FIFO or PTY open counts, because an in-flight lookup does not create a descriptor slot.
+- `dup`, `dup2`, `dup3` and `F_DUPFD*` join this conversion because each creates a counted entry, and the `dup2` replacement uses the single-entry close helper to avoid allocating after installation.
+- Ordinary fork prepares its inherited entries in the existing process-manager completion phase before creating the child thread, skipping `FD_CLOFORK` there, while shared clone keeps the original table and private clone preserves the flags and slots it copied before this change.
+- Exec makes a fallible private copy before address-space transfer or any close-on-exec removal, because the original table and staged image must remain in their existing custody if that copy fails.
+- Unix receive uses the same counted batch for queued rights because a failed snapshot must leave the queue's original references available for retry or `MSG_PEEK`; receiver slot installation remains in E1-11 under DEV-64.
+- Native `fstat`, `fstatfs`, `F_SETFL`, ioctl, file-backed mmap and message-queue target lookup use fallible snapshots because each retains descriptor state after its table lookup, and vectored I/O propagates snapshot `ENOMEM` before starting its transfer.
+- The blocking I/O witness now keeps only the socket or pipe handles it inspects, because copying full descriptor kinds there allocated unused FIFO names.
+- The fixed-size slab array copy becomes a fallible in-place initializer because the descriptor table was its caller and the array must stay off the kernel stack.
 
 ### E1-21: the compile-time end state
 

@@ -3014,7 +3014,10 @@ impl ProcessManager {
 
         // Create the child process with the same entry point
         let parent_row = self.processes.live_row(&parent_pid).ok_or("Parent process not found")?;
-        let mut child_process = Process::fork_child(child_pid, child_name.clone(), parent_entry_point, parent_row);
+        let child_fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "fork allocation failed")?;
+        let mut child_process = Process::fork_child(
+            child_pid, child_name.clone(), parent_entry_point, parent_row, child_fds,
+        );
         child_process.exe_path = parent_row.exe_path.clone();
         child_process.cmdline = parent_row.cmdline.clone();
         child_process.cmdline_area = parent_row.cmdline_area;
@@ -3164,11 +3167,17 @@ impl ProcessManager {
         // process group, session and working directory (POSIX), with the
         // parent's heap, mmap state, memory usage and stack bounds: its table
         // shares the parent's pages, grown stack pages included.
+        let child_fds = if clone.share_files {
+            parent.fd_table.share()
+        } else {
+            crate::ipc::fd::FdTable::try_empty().map_err(|_| "fork allocation failed")?
+        };
         let mut child_process = Process::fork_child(
             child_pid,
             crate::syscall::exec::copy_string(&parent.name).map_err(|_| "fork allocation failed")?,
             parent.entry_point,
             parent,
+            child_fds,
         );
         child_process.exe_path = parent.exe_path.clone();
         child_process.cmdline = parent.cmdline.clone();
@@ -3183,9 +3192,6 @@ impl ProcessManager {
         } else {
             parent.cwd.copy()
         };
-        if clone.share_files {
-            child_process.fd_table = parent.fd_table.share();
-        }
         child_process.clear_child_tid = clone.child_clear_tid;
         child_process.heap_start = address_space.heap_start;
         child_process.heap_end = address_space.heap_end;
@@ -3412,6 +3418,10 @@ impl ProcessManager {
         // NOTE: No logging in this function — runs under PM lock (interrupts disabled
         // on ARM64). Logger lock contention = permanent single-CPU deadlock.
 
+        let parent = self.processes.live_row(&parent_pid)
+            .ok_or("Parent process not found during state copy")?;
+        let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
+
         let child_stack_top = parent_thread.stack_top;
         crate::tracing::providers::process::trace_stack_map(child_pid.as_u64() as u32);
 
@@ -3512,14 +3522,10 @@ impl ProcessManager {
         // Set the child process's main thread (also transitions Creating → Ready)
         child_process.set_main_thread(child_thread);
 
-        // Copy all other process state (fd_table, signals, verify pgid/sid)
-        if let Some(parent) = self.processes.live_row(&parent_pid) {
-            if let Err(e) = super::fork::copy_process_state(parent, &mut child_process) {
-                return Err(e);
-            }
-        } else {
-            return Err("Parent process not found during state copy");
+        if let Some(table) = private_fds {
+            child_process.fd_table = table.publish();
         }
+        super::fork::copy_process_state(parent, &mut child_process);
 
         // Add the child to the parent's children list
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
@@ -3583,6 +3589,10 @@ impl ProcessManager {
         mut child_process: Process,
         memory: &mut Option<ForkChildMemory>,
     ) -> Result<ProcessId, &'static str> {
+        let parent = self.processes.live_row(&parent_pid)
+            .ok_or("Parent process not found during state copy")?;
+        let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
+
         // CoW fork: The child's stack pages are already shared via setup_cow_pages().
         // We use the parent's stack virtual addresses directly. When the child writes
         // to the stack, the CoW page fault handler will allocate private copies.
@@ -3691,19 +3701,13 @@ impl ProcessManager {
         // Set the child process's main thread (also transitions Creating → Ready)
         child_process.set_main_thread(child_thread);
 
-        // Copy all other process state (fd_table, signals, verify pgid/sid)
-        // This uses the centralized copy_process_state which handles:
-        // - File descriptor table cloning (with proper pipe refcount handling)
-        // - Signal state forking (handlers and mask, NOT pending signals)
-        // - Verification of pgid and sid inheritance
-        if let Some(parent) = self.processes.live_row(&parent_pid) {
-            child_process.exe_path = parent.exe_path.clone();
-            child_process.cmdline = parent.cmdline.clone();
-            child_process.cmdline_area = parent.cmdline_area;
-            super::fork::copy_process_state(parent, &mut child_process)?;
-        } else {
-            return Err("Parent process not found during state copy");
+        if let Some(table) = private_fds {
+            child_process.fd_table = table.publish();
         }
+        child_process.exe_path = parent.exe_path.clone();
+        child_process.cmdline = parent.cmdline.clone();
+        child_process.cmdline_area = parent.cmdline_area;
+        super::fork::copy_process_state(parent, &mut child_process);
 
         // Add the child to the parent's children list
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
@@ -3723,6 +3727,18 @@ impl ProcessManager {
         crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
 
         Ok(child_pid)
+    }
+
+    /// Prepare a private fork table before allocating the child's thread.
+    fn prepare_fork_fds<'a>(
+        parent: &'a Process,
+        child: &Process,
+    ) -> Result<Option<crate::ipc::fd::PreparedFdTable<'a>>, &'static str> {
+        if child.fd_table.is_same_table(&parent.fd_table) {
+            return Ok(None);
+        }
+        parent.fd_table.prepare_copy(true).map(Some)
+            .map_err(|_| "fork allocation failed")
     }
 
     /// Fork a process with optional userspace context override
@@ -3774,7 +3790,11 @@ impl ProcessManager {
         let parent_cwd = parent.cwd.copy();
 
         // Create the child process with the same entry point
-        let mut child_process = Process::fork_child(child_pid, child_name.clone(), parent.entry_point, parent);
+        let child_fds = parent.fd_table.prepare_copy(true)
+            .map_err(|_| "fork allocation failed")?.publish();
+        let mut child_process = Process::fork_child(
+            child_pid, child_name.clone(), parent.entry_point, parent, child_fds,
+        );
         child_process.exe_path = parent.exe_path.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
@@ -4018,7 +4038,7 @@ impl ProcessManager {
                 child_process.exe_path = parent.exe_path.clone();
                 child_process.cmdline = parent.cmdline.clone();
                 child_process.cmdline_area = parent.cmdline_area;
-                super::fork::copy_process_state(parent, &mut child_process)?;
+                super::fork::copy_process_state(parent, &mut child_process);
             }
 
             // Set the child thread as the main thread of the child process
@@ -4218,6 +4238,15 @@ impl ProcessManager {
             return Err(EXEC_GROUP_RUNNING);
         }
 
+        // A CLONE_FILES peer keeps the old table. Allocate the private
+        // table before transferring the old address space or closing fds.
+        self.processes
+            .live_row_mut(&pid)
+            .ok_or("Process not found")?
+            .fd_table
+            .unshare()
+            .map_err(|_| "exec allocation failed")?;
+
         // Rows still on the old address space that share no thread group with
         // this one (CLONE_VM only, vfork) keep it, and own it from here on.
         self.transfer_address_space(pid);
@@ -4281,10 +4310,6 @@ impl ProcessManager {
         process.vmas.clear();
         process.mmap_gaps = None;
         process.memory_locks.clear();
-        // A table this row shares with a thread that does not exec
-        // (CLONE_FILES) is copied first, so exec leaves that thread's
-        // descriptors alone.
-        process.fd_table.unshare();
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
         let ipc_close_pid = crate::ipc::object::close_owner(process.id, process.thread_group_id);
@@ -4684,6 +4709,15 @@ impl ProcessManager {
             .try_reserve(1)
             .map_err(|_| "exec allocation failed")?;
 
+        // A CLONE_FILES peer keeps the old table. Allocate the private
+        // table before transferring the old address space or closing fds.
+        self.processes
+            .live_row_mut(&pid)
+            .ok_or("Process not found")?
+            .fd_table
+            .unshare()
+            .map_err(|_| "exec allocation failed")?;
+
         let PreparedExecImage {
             new_page_table,
             loaded_elf,
@@ -4766,10 +4800,6 @@ impl ProcessManager {
         process.mmap_gaps = None;
         process.memory_locks.clear();
 
-        // A table this row shares with a thread that does not exec
-        // (CLONE_FILES) is copied first, so exec leaves that thread's
-        // descriptors alone.
-        process.fd_table.unshare();
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
         let ipc_close_pid = crate::ipc::object::close_owner(process.id, process.thread_group_id);
@@ -5127,6 +5157,15 @@ impl ProcessManager {
             .try_reserve(1)
             .map_err(|_| "exec allocation failed")?;
 
+        // A CLONE_FILES peer keeps the old table. Allocate the private
+        // table before transferring the old address space or closing fds.
+        self.processes
+            .live_row_mut(&pid)
+            .ok_or("Process not found")?
+            .fd_table
+            .unshare()
+            .map_err(|_| "exec allocation failed")?;
+
         let PreparedExecImage {
             new_page_table,
             loaded_elf,
@@ -5203,10 +5242,6 @@ impl ProcessManager {
         process.mmap_gaps = None;
         process.memory_locks.clear();
 
-        // A table this row shares with a thread that does not exec
-        // (CLONE_FILES) is copied first, so exec leaves that thread's
-        // descriptors alone.
-        process.fd_table.unshare();
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
         let ipc_close_pid = crate::ipc::object::close_owner(process.id, process.thread_group_id);
@@ -5487,6 +5522,15 @@ impl ProcessManager {
             return Err(EXEC_GROUP_RUNNING);
         }
 
+        // A CLONE_FILES peer keeps the old table. Allocate the private
+        // table before transferring the old address space or closing fds.
+        self.processes
+            .live_row_mut(&pid)
+            .ok_or("Process not found")?
+            .fd_table
+            .unshare()
+            .map_err(|_| "exec allocation failed")?;
+
         // Rows still on the old address space that share no thread group with
         // this one (CLONE_VM only, vfork) keep it, and own it from here on.
         self.transfer_address_space(pid);
@@ -5537,10 +5581,6 @@ impl ProcessManager {
         process.vmas.clear();
         process.mmap_gaps = None;
         process.memory_locks.clear();
-        // A table this row shares with a thread that does not exec
-        // (CLONE_FILES) is copied first, so exec leaves that thread's
-        // descriptors alone.
-        process.fd_table.unshare();
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
         let ipc_close_pid = crate::ipc::object::close_owner(process.id, process.thread_group_id);

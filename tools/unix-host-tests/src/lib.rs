@@ -30,7 +30,18 @@ pub mod ipc {
             pub kind: FdKind,
         }
         impl FileDescriptor {
-            pub fn counted_clone(&self) -> Self {
+            pub fn try_counted_copies<'a>(
+                entries: impl ExactSizeIterator<Item = Result<&'a Self, i32>>,
+            ) -> Result<Vec<Self>, i32> {
+                let mut result = Vec::new();
+                result.try_reserve_exact(entries.len()).map_err(|_| 12)?;
+                for entry in entries {
+                    result.push(entry?.copy());
+                }
+                Ok(result)
+            }
+
+            fn copy(&self) -> Self {
                 Self {
                     kind: match &self.kind {
                         FdKind::Socket(s) => FdKind::Socket(s.clone()),

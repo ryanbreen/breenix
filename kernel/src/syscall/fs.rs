@@ -798,7 +798,10 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
         };
 
         if fd_entry.namespace_node.is_some() {
-            FstatKind::Native(fd_entry.clone())
+            match fd_entry.try_snapshot() {
+                Ok(entry) => FstatKind::Native(entry),
+                Err(error) => return SyscallResult::Err(error as u64),
+            }
         } else {
             match &fd_entry.kind {
                 FdKind::Ipc(object) => FstatKind::Ipc(object.clone()),
@@ -4165,7 +4168,10 @@ pub fn sys_fstatfs(fd: i32, buf: u64) -> SyscallResult {
             .and_then(|m| m.find_process_by_thread(tid))
             .and_then(|(_, p)| p.fd_table.get(fd));
         match entry {
-            Some(e) => (e.namespace_node.clone(), e.kind.clone(), e.mount_flags),
+            Some(e) => match e.kind.try_snapshot() {
+                Ok(kind) => (e.namespace_node.clone(), kind, e.mount_flags),
+                Err(error) => return SyscallResult::Err(error as u64),
+            },
             None => return SyscallResult::Err(9),
         }
     };

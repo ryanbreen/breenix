@@ -62,8 +62,8 @@ struct Process {
 impl Process {
     fn is_tombstone(&self) -> bool { false }
     fn is_terminated(&self) -> bool { self.terminated }
-    fn fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self) -> Self {
-        Self { name, entry_point, ..Self::default() }
+    fn fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds) -> Self {
+        Self { name, entry_point, fd_table, ..Self::default() }
     }
 }
 #[derive(Default)]
@@ -74,7 +74,10 @@ impl Cwd {
 }
 #[derive(Default)]
 struct Fds(u64);
-impl Fds { fn share(&self) -> Self { Self(self.0) } }
+impl Fds {
+    fn share(&self) -> Self { Self(self.0) }
+    fn try_empty() -> Result<Self, i32> { Ok(Self::default()) }
+}
 #[derive(Default)]
 struct MemoryUsage { code_size: u64, heap_size: u64, stack_size: u64 }
 
@@ -133,9 +136,12 @@ mod syscall {
         pub fn copy_string(name: &str) -> Result<String, ()> { Ok(name.to_owned()) }
     }
 }
-mod ipc { pub mod sysv {
-    pub fn share_undo(_: crate::ProcessId, _: crate::ProcessId) -> Result<(), ()> { Ok(()) }
-} }
+mod ipc {
+    pub mod fd { pub(crate) type FdTable = crate::Fds; }
+    pub mod sysv {
+        pub fn share_undo(_: crate::ProcessId, _: crate::ProcessId) -> Result<(), ()> { Ok(()) }
+    }
+}
 mod tty { pub mod ctty {
     pub fn inherit(_: &mut crate::Process, _: &crate::Process) {}
 } }

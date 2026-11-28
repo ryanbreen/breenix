@@ -38,7 +38,30 @@ pub mod fs {
     pub mod ext2 {
         pub use crate::ext2::*;
     }
+    pub mod devfs {
+        #[derive(Clone, Copy, Debug)]
+        pub enum DeviceType {
+            Null,
+        }
+        impl DeviceType {
+            pub fn terminal(self) -> Option<u8> {
+                None
+            }
+        }
+    }
+    pub mod flock {
+        pub struct FileLocks;
+        impl FileLocks {
+            pub(crate) fn close(&self, _: *const crate::fd::OpenFileDescription) {}
+        }
+    }
+    pub mod locks {
+        pub fn release_closed(_: u64, _: &crate::fd::FdKind) {}
+    }
     pub mod vfs {
+        pub mod file {
+            pub struct OpenFile;
+        }
         pub struct VNode {
             pub mount: usize,
             pub ino: u64,
@@ -59,6 +82,10 @@ pub mod mqueue;
 pub mod sysv;
 
 pub mod ipc {
+    pub use crate::{fd, fd_flags, fifo, object, pipe};
+    pub mod sleep_mutex {
+        pub type SleepMutex<T> = spin::Mutex<T>;
+    }
     /// The message queue calls as `mqueue::dispatch` reaches them. Each records
     /// its name and arguments, so a test sees which call a number routes to and
     /// how its registers were narrowed to Linux's argument types.
@@ -156,6 +183,9 @@ pub mod ipc {
     }
 }
 pub mod syscall {
+    pub mod epoll {
+        pub struct EpollInstance;
+    }
     pub use crate::syscall_errno as errno;
     #[derive(Debug, PartialEq, Eq)]
     pub enum SyscallResult {
@@ -214,6 +244,9 @@ pub mod time {
 #[path = "../../../kernel/src/process/credentials.rs"]
 pub mod credentials;
 pub mod process {
+    pub fn process_manager_hold() -> u64 {
+        1
+    }
     use alloc::sync::Arc;
     #[derive(Clone, Copy, Debug)]
     pub struct ProcessId(pub u64);
@@ -264,6 +297,11 @@ pub mod test_control {
     }
 }
 pub mod task {
+    pub mod process_task {
+        pub fn close_extracted_fds(entries: Vec<(usize, crate::fd::FileDescriptor)>) {
+            assert!(entries.is_empty(), "fixture does not drive deferred close");
+        }
+    }
     pub mod thread {
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub enum ThreadState {
@@ -491,7 +529,7 @@ mod inode_index;
 pub mod dir_entries;
 
 #[path = "../../../kernel/src/ipc/fd_flags.rs"]
-mod fd_flags;
+pub mod fd_flags;
 #[test]
 fn interrupted_wait_preserves_the_original_restart_or_exit_errno() {
     let q = task::waitqueue::WaitQueueHead::new();
@@ -803,4 +841,109 @@ fn anonymous_pipe_inode_is_stable_for_all_references_and_distinct_per_pipe() {
     assert_eq!(pipe.lock().inode(), inode);
     assert_eq!(received.lock().inode(), inode);
     assert_ne!(pipe::PipeBuffer::new().inode(), inode);
+}
+
+// Use production descriptor and slab code. The host has no named kernel
+// cache, so initial tables exercise the production global-heap fallback.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/ipc/fd.rs"]
+pub mod fd;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/slab.rs"]
+pub mod fd_slab;
+use memory::{kmem, slab_cache};
+pub mod memory {
+    pub use crate::fd_slab as slab;
+    pub mod file_map {
+        pub struct WriteOpen;
+    }
+    pub mod readahead {
+        pub struct Readahead;
+    }
+    pub mod slab_cache {
+        pub const PAGE: usize = 4096;
+        pub struct SlabCache;
+        pub struct Stats {
+            pub slabs: usize,
+            pub per_slab: usize,
+            pub empty: usize,
+        }
+        impl SlabCache {
+            pub const fn new(_: &'static str, _: usize) -> Self {
+                Self
+            }
+            pub fn stats(&self) -> Stats {
+                unreachable!("no host named cache")
+            }
+        }
+    }
+    pub mod kmem {
+        use super::slab_cache::SlabCache;
+        use core::{alloc::Layout, ptr::NonNull};
+
+        pub enum Ctx {
+            Normal,
+        }
+        pub fn try_alloc(_: Layout, _: Ctx) -> Result<NonNull<u8>, ()> {
+            Err(())
+        }
+        pub fn named_take(_: &SlabCache) -> Option<NonNull<u8>> {
+            None
+        }
+        pub fn named_put(_: &SlabCache, _: NonNull<u8>) {
+            unreachable!("no host named cache")
+        }
+        pub fn named_release_empty(_: &SlabCache) -> usize {
+            unreachable!("no host named cache")
+        }
+    }
+}
+pub mod signal {
+    pub mod types {
+        #[derive(Clone)]
+        pub struct SignalTable;
+    }
+}
+pub mod sync {
+    pub type SpinLock<T> = spin::Mutex<T>;
+}
+pub mod socket {
+    pub mod object {
+        pub struct Socket {
+            pub family: i32,
+            pub kind: i32,
+        }
+    }
+}
+pub mod tty {
+    pub mod revoke {
+        pub fn now() -> u64 {
+            1
+        }
+        pub fn vt_revoked_since(_: u8, _: u64) -> bool {
+            false
+        }
+    }
+    pub mod pty {
+        use core::sync::atomic::AtomicUsize;
+
+        pub struct PtyPair {
+            pub pty_num: u32,
+            pub master_refcount: AtomicUsize,
+        }
+        impl PtyPair {
+            pub fn revoked_since(&self, _: u64) -> bool {
+                false
+            }
+            pub fn slave_open(&self) {
+                unreachable!("no host PTY")
+            }
+        }
+        pub fn close_master_ref(_: &PtyPair) {
+            unreachable!("no host PTY")
+        }
+        pub fn close_slave_ref(_: &PtyPair) {
+            unreachable!("no host PTY")
+        }
+    }
 }

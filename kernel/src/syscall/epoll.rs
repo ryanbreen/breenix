@@ -317,16 +317,12 @@ fn evaluate(interest: &Interest, file: &FileDescriptor) -> (Interest, u32) {
 /// under while that still refers to it, else the lowest that does. None for
 /// a file the caller no longer has open.
 fn resolve(snapshot: &[Interest]) -> Result<Vec<Option<FileDescriptor>>, i32> {
-    let mut files = Vec::new();
-    files
-        .try_reserve_exact(snapshot.len())
-        .map_err(|_| errno::ENOMEM)?;
     let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;
     let guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(errno::ESRCH)?;
     let (_, process) = manager.find_process_by_thread(tid).ok_or(errno::ESRCH)?;
-    for interest in snapshot {
-        let file = process
+    FileDescriptor::try_snapshots(snapshot.iter().map(|interest| {
+        process
             .fd_table
             .get(interest.fd)
             .filter(|entry| entry.refers_to(&interest.file))
@@ -336,10 +332,7 @@ fn resolve(snapshot: &[Interest]) -> Result<Vec<Option<FileDescriptor>>, i32> {
                     .find_description(&interest.file)
                     .map(|(_, entry)| entry)
             })
-            .cloned();
-        files.push(file);
-    }
-    Ok(files)
+    }))
 }
 
 // =============================================================================
@@ -351,7 +344,7 @@ fn current_entry(fd: i32) -> Result<FileDescriptor, i32> {
     let guard = crate::process::manager();
     let manager = guard.as_ref().ok_or(errno::ESRCH)?;
     let (_, process) = manager.find_process_by_thread(tid).ok_or(errno::ESRCH)?;
-    process.fd_table.get(fd).cloned().ok_or(errno::EBADF)
+    process.fd_table.get(fd).ok_or(errno::EBADF)?.try_snapshot()
 }
 
 /// The epoll instance `epfd` refers to: EBADF for no descriptor, EINVAL for

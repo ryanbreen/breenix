@@ -58,8 +58,8 @@ const ALLOCATING_MACROS: &[&str] = &["vec", "format"];
 /// The owners a row may name: E1-4 for boot sites, a conversion PR, or `test`
 /// for code built only with a test feature.
 const OWNERS: &[&str] = &[
-    "E1-4", "E1-11", "E1-12", "E1-13", "E1-14", "E1-15", "E1-16", "E1-17", "E1-18", "E1-19",
-    "E1-20", "test",
+    "E1-4", "E1-11", "E1-12", "E1-13", "E1-14", "E1-14a", "E1-15", "E1-16", "E1-17", "E1-18",
+    "E1-19", "E1-20", "test",
 ];
 
 fn repo() -> PathBuf {

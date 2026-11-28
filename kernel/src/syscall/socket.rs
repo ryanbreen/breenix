@@ -897,30 +897,13 @@ fn read_rights(sk: &Socket, control: u64, controllen: u64) -> Result<Vec<FileDes
     if fds.is_empty() {
         return Ok(Vec::new());
     }
-    let mut rights = Vec::new();
-    rights.try_reserve_exact(fds.len()).map_err(|_| ENOMEM)?;
     let tid = crate::task::scheduler::current_thread_id().ok_or(ESRCH)?;
-    let missing = {
-        let guard = crate::process::manager();
-        let manager = guard.as_ref().ok_or(ESRCH)?;
-        let (_, process) = manager.find_process_by_thread(tid).ok_or(ESRCH)?;
-        let mut missing = false;
-        for fd in &fds {
-            match process.fd_table.get(*fd) {
-                Some(entry) => rights.push(entry.counted_clone()),
-                None => {
-                    missing = true;
-                    break;
-                }
-            }
-        }
-        missing
-    };
-    if missing {
-        discard_rights(rights);
-        return Err(EBADF);
-    }
-    Ok(rights)
+    let guard = crate::process::manager();
+    let manager = guard.as_ref().ok_or(ESRCH)?;
+    let (_, process) = manager.find_process_by_thread(tid).ok_or(ESRCH)?;
+    FileDescriptor::try_counted_copies(
+        fds.into_iter().map(|fd| process.fd_table.get(fd).ok_or(EBADF)),
+    )
 }
 
 /// sendmsg(fd, msg, flags). A msg_namelen of 0 is no destination and one

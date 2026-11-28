@@ -73,7 +73,11 @@ fn query(fd: u64, arg: u64) -> Result<(), u64> {
         return Err(errno::EBADF as u64);
     }
     let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
-    let (buffer, kind) = {
+    enum Target {
+        Sockets(Arc<crate::socket::object::Socket>, Arc<crate::socket::object::Socket>),
+        Pipe(Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>, u64),
+    }
+    let target = {
         let guard = crate::process::manager();
         let manager = guard.as_ref().ok_or(errno::ESRCH as u64)?;
         let (caller_pid, caller) = manager
@@ -90,10 +94,27 @@ fn query(fd: u64, arg: u64) -> Result<(), u64> {
             .fd_table
             .get(witness.target_fd as i32)
             .ok_or(errno::EBADF as u64)?;
-        (own.kind.clone(), other.kind.clone())
+        match (&own.kind, &other.kind) {
+            (FdKind::Socket(own), FdKind::Socket(other)) => {
+                Target::Sockets(own.clone(), other.clone())
+            }
+            (own, other) => {
+                let (buffer, kind) = match own {
+                    FdKind::PipeWrite(buffer) => (buffer, 1),
+                    FdKind::FifoWrite(_, buffer, _) => (buffer, 2),
+                    _ => return Err(errno::EINVAL as u64),
+                };
+                match other {
+                    FdKind::PipeWrite(other) | FdKind::FifoWrite(_, other, _)
+                        if Arc::ptr_eq(buffer, other) => {}
+                    _ => return Err(errno::EPERM as u64),
+                }
+                Target::Pipe(buffer.clone(), kind)
+            }
+        }
     };
-    match (buffer, kind) {
-        (FdKind::Socket(own), FdKind::Socket(other)) => {
+    match target {
+        Target::Sockets(own, other) => {
             let (SocketProto::Unix(local), SocketProto::Unix(writer)) = (&own.proto, &other.proto)
             else {
                 return Err(errno::EINVAL as u64);
@@ -109,21 +130,7 @@ fn query(fd: u64, arg: u64) -> Result<(), u64> {
             witness.capacity = capacity;
             witness.atomic_limit = 0;
         }
-        (own, other) => {
-            let (buffer, kind) = match own {
-                FdKind::PipeWrite(buffer) => (buffer, 1),
-                FdKind::FifoWrite(_, buffer, _) => (buffer, 2),
-                _ => return Err(errno::EINVAL as u64),
-            };
-            let same = match &other {
-                FdKind::PipeWrite(other) | FdKind::FifoWrite(_, other, _) => {
-                    Arc::ptr_eq(&buffer, other)
-                }
-                _ => false,
-            };
-            if !same {
-                return Err(errno::EPERM as u64);
-            }
+        Target::Pipe(buffer, kind) => {
             witness.kind = kind;
             witness.identity = Arc::as_ptr(&buffer) as u64;
             let buffer = buffer.lock();

@@ -328,6 +328,21 @@ pub fn sys_clone_thread(
         return SyscallResult::Err(super::errno::EINVAL as u64);
     }
 
+    // Prepare a private table before allocating child resources (including
+    // TLS and SEM_UNDO). CLONE_FILES shares the existing table.
+    let parent_fds = &manager
+        .get_process(parent_pid)
+        .expect("parent remains present under PM during clone")
+        .fd_table;
+    let private_fds = if flags & CLONE_FILES != 0 {
+        None
+    } else {
+        match parent_fds.prepare_copy(false) {
+            Ok(copy) => Some(copy),
+            Err(error) => return SyscallResult::Err(error as u64),
+        }
+    };
+
     // Allocate child process ID
     let child_pid = manager.allocate_pid();
 
@@ -524,7 +539,11 @@ pub fn sys_clone_thread(
             }
         }
     };
-    let mut child_process = Process::fork_child(child_pid, child_name, entry_point, parent);
+    let child_fds = match private_fds {
+        Some(table) => table.publish(),
+        None => parent_fds.share(),
+    };
+    let mut child_process = Process::fork_child(child_pid, child_name, entry_point, parent, child_fds);
     child_process.forked_without_exec = flags & CLONE_THREAD == 0;
     child_process.limits = parent.limits.clone();
     child_process.cred = parent.cred.clone();
@@ -561,19 +580,6 @@ pub fn sys_clone_thread(
     // Threads of a process share its signal dispositions (sys_sigaction keeps
     // the group's copies in step) and start with the creator's signal mask.
     child_process.signals = parent_signals;
-
-    // CLONE_FILES: the thread shares its creator's descriptor table, so a
-    // descriptor either opens is the other's too (#1307). Without it the
-    // thread gets a copy, as fork does.
-    let parent_fds = &manager
-        .get_process(parent_pid)
-        .expect("parent remains present under PM during clone")
-        .fd_table;
-    child_process.fd_table = if flags & CLONE_FILES != 0 {
-        parent_fds.share()
-    } else {
-        parent_fds.clone()
-    };
 
     child_process.fd_table.set_limit(
         child_process
