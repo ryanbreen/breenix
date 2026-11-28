@@ -71,6 +71,13 @@ version = "0.1.0"
 [[package]]
 name = "libimg"
 version = "0.1.0"
+dependencies = [
+ "libpixcheck",
+]
+
+[[package]]
+name = "libpixcheck"
+version = "0.1.0"
 
 [[package]]
 name = "memchr"
