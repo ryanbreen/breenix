@@ -34,8 +34,8 @@ use kva_window::{Placement, Window, WindowId};
 
 const PAGE: u64 = 4096;
 const MIB: u64 = 1 << 20;
-/// ARM64's 64 KiB stacks and x86 production's 128 KiB ones.
-const ARM64_STACKS: Geometry = Geometry::new(64 << 10);
+/// ARM64's and x86 production's stacks, 128 KiB each.
+const ARM64_STACKS: Geometry = Geometry::new(128 << 10);
 const X86_STACKS: Geometry = Geometry::new(128 << 10);
 /// Frames are addresses from here up; only table pages have bytes.
 const FRAME_BASE: u64 = 1 << 32;
@@ -250,7 +250,7 @@ fn rig_allocator() -> impl FnMut() -> Option<usize> {
     move || kstack_core::allocate(&mut world, ARM64_STACKS).ok().map(|stack| stack.slot)
 }
 
-/// The thread limit is memory, not a pool: 1,000 stacks (64 MiB of a 512 MiB
+/// The thread limit is memory, not a pool: 1,000 stacks (125 MiB of a 512 MiB
 /// machine) are each given.
 #[test]
 fn a_thousand_kernel_stacks_fit_on_the_rig() {

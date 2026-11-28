@@ -2309,7 +2309,12 @@ E1-10 implementation decisions (DEV-39(2)):
 - The algorithm is a pure `memory/kstack_core.rs` over a `Space` (the window's VA, a block of frames, the release),
   which `tools/kmem-host-tests` drives over the real window code; the red commit extracts ARM64's bitmap into it
   unchanged.
-- A stack is one buddy block, of order 4 on ARM64 (64 KiB), 5 in x86 production (128 KiB) and 7 in x86 diagnostic
+- ARM64 stacks grow from 64 KiB to 128 KiB, x86 production's size. The bbench rig's production boot of the first
+  head faulted in a thread's guard page at 64 KiB plus about 4 KiB, on the process paths whose frames run 5 to
+  30 KiB (`sys_fork_aarch64`, `handle_thread_exit`, process-row B-tree node moves). The old pool's guard pages were
+  mapped direct-map memory, so that overrun had gone unseen. 64 KiB fitted the fixed pool, which is gone; cutting
+  those frames is process-manager work outside E1.
+- A stack is one buddy block, of order 5 on ARM64 and in x86 production (128 KiB) and 7 in x86 diagnostic
   builds (512 KiB). Its block lease is split into per-frame leases before it is mapped, because the window's flush
   gives frames back one at a time and E1-8 refuses a per-frame return inside an allocated block. A block return in
   the window's flush path is the one E1-9's decisions leave to E12. There is no page-at-a-time fallback: after the
@@ -2319,8 +2324,8 @@ E1-10 implementation decisions (DEV-39(2)):
   The boot-test cohort tables and the ARM64 dispatch diagnostics key on it. Live stacks' slots differ because their
   one-stride extents do not overlap. Each reservation is carved from the start of a free extent and each is one
   stride long, so stacks sit on that grid; `allocate` checks it and refuses a stack off it.
-- The stack window stays RAM rounded up to 1 GiB (E1-5). It runs out only once stacks hold 64/68 of it on ARM64 and
-  128/132 in x86 production, so frames end the stacks first; no resize is needed.
+- The stack window stays RAM rounded up to 1 GiB (E1-5). It runs out only once stacks hold 128/132 of it on ARM64 and
+  in x86 production, so frames end the stacks first; no resize is needed.
 - x86 stack leaves are now the window's global leaves. The old allocator mapped stacks non-global because a CR3
   load keeps global entries; the window flushes with E1-5's kernel-unmap kind (`invlpg`, or a CR4.PGE toggle),
   which removes them, and returns frames only after it.

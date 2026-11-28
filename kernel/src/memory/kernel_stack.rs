@@ -397,9 +397,16 @@ const KERNEL_STACK_SIZE: u64 = 512 * 1024;
 #[cfg(all(target_arch = "x86_64", not(any(feature = "interactive", feature = "testing", feature = "boot_tests"))))]
 const KERNEL_STACK_SIZE: u64 = 128 * 1024;
 
-/// Size of each ARM64 kernel stack (64 KiB).
+/// Size of each ARM64 kernel stack (128 KiB, as x86 production's).
+///
+/// 64 KiB fitted the fixed 32 MiB pool this replaced, whose guard pages were
+/// mapped direct-map memory, so an overrun of a stack's bottom went unseen.
+/// With the window's unmapped guards, the bbench rig's production boot
+/// faulted in `init_main`'s guard page at 64 KiB plus about 4 KiB: the
+/// process paths hold frames of 5 to 30 KiB each (`sys_fork_aarch64`,
+/// `handle_thread_exit`, process-row B-tree node moves).
 #[cfg(target_arch = "aarch64")]
-const KERNEL_STACK_SIZE: u64 = 64 * 1024;
+const KERNEL_STACK_SIZE: u64 = 128 * 1024;
 
 /// The kernel stacks' shape: one buddy block, a guard page below it.
 const GEOMETRY: Geometry = Geometry::new(KERNEL_STACK_SIZE);
@@ -562,7 +569,7 @@ pub(crate) fn is_kernel_stack_slot_live(stack_top: u64) -> bool {
     })
 }
 
-/// True when `sp` names a byte inside the 64 KiB stack whose top is `stack_top`.
+/// True when `sp` names a byte inside the kernel stack whose top is `stack_top`.
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn sp_within_kernel_stack(sp: u64, stack_top: u64) -> bool {
     let stack_bottom = stack_top.saturating_sub(KERNEL_STACK_SIZE);

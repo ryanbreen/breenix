@@ -3473,7 +3473,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
     // the processes leave no frames of their own, since their user stacks go
     // back with their page tables and exec builds no separate stack object
     // (#583). Both architectures add the leader thread's kernel stack, a
-    // buddy block of `KERNEL_STACK_PAGES` frames (E1-10): 16 on ARM64, 128
+    // buddy block of `KERNEL_STACK_PAGES` frames (E1-10): 32 on ARM64, 128
     // in x86's diagnostic builds.
     const EXPECTED_STACK_RESIDUAL_PRE_KSTACK_RELEASE: i64 =
         crate::memory::kernel_stack::KERNEL_STACK_PAGES as i64;
