@@ -7,6 +7,9 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/rust-fork.sh'
+OVERLAY = Path(__file__).resolve().parents[1] / 'toolchain/targets/e6/std-thread-stack-min.patch'
+# The context the E6 std overlay patches (library/std/src/sys/pal/unix/thread.rs).
+THREAD = 'unsafe fn min_stack_size(_: *const libc::pthread_attr_t) -> usize {\n    libc::PTHREAD_STACK_MIN\n}\n'
 
 class ForkPinTests(unittest.TestCase):
     def setUp(self):
@@ -16,6 +19,8 @@ class ForkPinTests(unittest.TestCase):
         (self.root / 'scripts').mkdir()
         (self.root / 'libs/libc').mkdir(parents=True)
         shutil.copy(SCRIPT, self.root / 'scripts/rust-fork.sh')
+        (self.root / 'toolchain/targets/e6').mkdir(parents=True)
+        shutil.copy(OVERLAY, self.root / 'toolchain/targets/e6')
         self.source = Path(self.temp.name) / 'source'
         self.source.mkdir()
         self.git('init', '-b', 'breenix-target')
@@ -23,6 +28,8 @@ class ForkPinTests(unittest.TestCase):
         self.git('config', 'user.name', 'Test')
         (self.source / 'library/std').mkdir(parents=True)
         (self.source / 'library/std/Cargo.toml').write_text('[package]\nname="std"\n')
+        (self.source / 'library/std/src/sys/pal/unix').mkdir(parents=True)
+        (self.source / 'library/std/src/sys/pal/unix/thread.rs').write_text(THREAD)
         (self.source / 'library/Cargo.toml').write_text('[patch.crates-io]\nlibc={path="../../libs/libc"}\n')
         (self.source / 'src').mkdir()
         (self.source / 'src/version').write_text('1.90.0\n')
@@ -86,6 +93,32 @@ class ForkPinTests(unittest.TestCase):
         self.assertEqual(self.verify().returncode, 0)
         (destination / 'library/std/Cargo.toml').write_text('changed')
         self.assertNotEqual(self.verify().returncode, 0)
+
+    def test_snapshot_carries_the_e6_std_overlay(self):
+        result = self.snapshot()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        library = self.root / 'gate-rust-fork/library'
+        self.assertIn('_SC_THREAD_STACK_MIN', (library / 'std/src/sys/pal/unix/thread.rs').read_text())
+        self.env['BREENIX_RUST_FORK_LIBRARY'] = str(library)
+        self.assertEqual(self.verify().returncode, 0, self.verify().stderr)
+        # A snapshot taken without the current overlay is refused, even though it is unmodified.
+        (self.root / 'toolchain/targets/e6/std-thread-stack-min.patch').write_bytes(OVERLAY.read_bytes() + b'\n')
+        result = self.verify()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('overlay', result.stderr)
+
+    def test_worktree_builds_take_an_overlaid_snapshot(self):
+        self.env.pop('BREENIX_RUST_FORK_LIBRARY', None)
+        result = self.verify('e6-library')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        library = Path(result.stdout.strip())
+        self.assertEqual(library.resolve(), (self.root / 'rust-fork-e6/library').resolve())
+        self.assertIn('_SC_THREAD_STACK_MIN', (library / 'std/src/sys/pal/unix/thread.rs').read_text())
+        # The worktree itself stays clean, and a second call reuses the same snapshot.
+        self.assertNotIn('_SC_THREAD_STACK_MIN', (self.root / 'rust-fork/library/std/src/sys/pal/unix/thread.rs').read_text())
+        stamp = (library.parent / '.rust-fork-snapshot.json').stat().st_mtime_ns
+        self.assertEqual(Path(self.verify('e6-library').stdout.strip()), library)
+        self.assertEqual((library.parent / '.rust-fork-snapshot.json').stat().st_mtime_ns, stamp)
 
     def test_clean_pin(self):
         self.assertEqual(self.verify().returncode, 0)

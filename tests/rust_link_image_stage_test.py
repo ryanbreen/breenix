@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+
+from host_check_inputs import require_paths
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,6 +69,7 @@ class RustLinkImageStageTest(unittest.TestCase):
             return result
 
     def test_stage_rust_link_matches_records(self):
+        require_paths(self, FIXTURE / "links/bas/argv.json")
         image = self.image('rust-link.img')
         artifacts = self.root / 'userspace/programs/target/rust-link/x86_64'
         files = {name: write(artifacts, name, b'\x7fELF' + name.encode())
@@ -241,19 +244,32 @@ class RustLinkImageStageTest(unittest.TestCase):
         shared = {name: fixture('dynamic', kd, name, f'/lib/{name}', b'\x7fELF' + name.encode())
                   for name in ('ld-breenix.so', 'libc.so')}
         write(kd, 'build.json', json.dumps(shared).encode())
+        write(root / 'toolchain/rust-host', 'hosted-libc-x86_64.json',
+              json.dumps({'sha256': shared['libc.so']}).encode())
         expected['rustc'].update({f'/lib/{name}': sha for name, sha in shared.items()})
         compiler = fixture('rustc', rustc, 'rustc', f'{PREFIX}/rustc/bin/rustc', b'\x7fELFrustc')
         driver = fixture('rustc', rustc, 'driver.so', f'{PREFIX}/rustc/lib/driver.so', b'\x7fELFdriver')
-        archives = {}
+        tool_archives, targets = {}, {}
         for target in ('x86_64-breenix', 'x86_64-breenix-hosted'):
             rel = f'lib/rustlib/{target}/lib/libstd-probe.rlib'
-            archives[rel] = fixture('rustc', sysroot, rel, f'{PREFIX}/rustc/sysroot/{rel}', target.encode())
-            fixture('rustc', root, f'{target}.json', f'{PREFIX}/rustc/targets/{target}.json', b'{}')
-        fixture('rustc', k5, 'corpus/hello.rs', f'{PREFIX}/rustc/corpus/hello.rs', b'fn main() {}')
+            sha = write(sysroot, rel, target.encode())
+            if target == 'x86_64-breenix':
+                tool_archives[f'sysroot/{rel}'] = sha
+                expected['rustc'][f'{PREFIX}/rustc/sysroot/{rel}'] = sha
+            name = f'targets/{target}.json'
+            targets[name] = fixture('rustc', root, f'{target}.json', f'{PREFIX}/rustc/{name}', b'{}')
+        write(root / 'toolchain/rust-host', 'e6/x86_64.json', json.dumps({
+            'files_sha256': tool_archives, 'targets': targets,
+        }).encode())
+        for file, contents in (
+            ('expect.json', b'{}'), ('hello.rs', b'fn main() {}'),
+            ('type-error.rs', b'fn main() { let _: u32 = "wrong"; }'),
+            ('uses-std.rs', b'fn main() { println!("fixture"); }'),
+        ):
+            fixture('rustc', k5, f'corpus/{file}', f'{PREFIX}/rustc/corpus/{file}', contents)
         write(k5, 'x86_64.json', json.dumps({
             'hosted_rustc_sha256': compiler, 'hosted_driver_sha256': driver,
             'hosted_link': {'driver': 'driver.so', 'libc_sha256': shared['libc.so']},
-            'sysroot': {'files_sha256': archives},
         }).encode())
         for name in ('startup-probe', 'process-probe', 'unwind-probe'):
             fixture('rust-host', release, f'rust-host-{name}', f'{PREFIX}/rust-host/{name}', b'\x7fELF' + name.encode())
@@ -264,7 +280,15 @@ class RustLinkImageStageTest(unittest.TestCase):
         for selection, files in expected.items():
             with self.subTest(selection=selection):
                 image = self.image(f'{selection}.img')
-                staged = self.stage(root, image, selection)
+                # The staging fixture uses sentinel ELF bytes. Check which inputs
+                # reach the separate ELF validator as well as the installed digests.
+                with patch.object(STAGE, "verify_hosted_elf") as validate:
+                    staged = self.stage(root, image, selection, BREENIX_K5_SYSROOT=str(sysroot))
+                if selection == "rustc":
+                    validate.assert_called_once_with(kd / "libc.so", rustc / "rustc", rustc / "driver.so",
+                                                     None, arch="x86_64", interpreter=None)
+                else:
+                    validate.assert_not_called()
                 self.assertEqual(staged, {} if selection == 'rust-host' else files)
                 for path, sha in files.items():
                     self.assertEqual(self.readback(image, path), sha)

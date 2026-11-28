@@ -24,10 +24,18 @@ image directories are empty at this stage.
 
 Staged recipes can use `scripts/userspace_generation.py verify-inputs ROOT
 TARGET FILE...` to verify output paths before linking. Release verification
-requires an expected install or image inventory from the publisher. PR 2
-supplies no complete E6 release. The SDK builder, image builders, metal
-packaging and devbox publisher still select the legacy generation and
-refuse inputs under a marked staging root.
+requires an expected install or image inventory from the publisher. The
+publishers refuse inputs under a marked staging root.
+
+Since E6 PR 4 the release is E6: the canonical target files carry these
+specifications, libc builds its `e6` features by default, and the Rust library
+snapshot carries `std-thread-stack-min.patch` (`scripts/rust-fork.sh snapshot`
+and `e6-library`). `scripts/userspace-manifest.py` records the producers'
+inventory and these targets' and libc archives' digests, and refuses to pack a
+legacy or incomplete generation. The hosted toolchain's tool target is the
+capture `scripts/rust-host/e6_toolchain.py` builds with the K5 Mac twin,
+pinned by `toolchain/rust-host/e6/<arch>.json`. See the E6 plan's PR 4
+deviations for how this differs from relinking in a staged root.
 
 The focused host probe uses the repo's C driver, the pinned Rust compiler
 and linker, and Unicorn 2.1.4 to execute the linked instruction fixtures.
@@ -48,5 +56,6 @@ Python package and `python3 tests/e6_publication_test.py` with e2fsprogs.
 | `build.rs`, `scripts/create_ext2_disk.sh` and `scripts/metal/metal-build` | Reconcile standalone and embedded builds, fallback init and recovery assets, both ext2 seeds, the testing disk and the optional suite, SDK and metal payloads. The ordinary image's actual install names come from `scripts/install-layout.sh` and `libs/libbreenix/src/layout.tsv`, plus the generated applet hard links. Include aliases and modes alongside the ELF digests from the userspace manifests. |
 
 The staged x86 ordinary and C specs use the existing hosted/C SSE and SSE2
-baseline. ARM64 ordinary and hosted omit `+strict-align`. The release path still uses the existing root target specifications and
-standalone copies.
+baseline. ARM64 ordinary and hosted omit `+strict-align`. The root target
+specifications and the two standalone copies in `userspace/programs` match
+them since PR 4.

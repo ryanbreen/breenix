@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from host_check_inputs import require_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = ROOT / "toolchain/rust-host/k6/x86_64.json"
 FIXTURE = ROOT / "build/rustc-port/k6/fixture"
@@ -64,6 +66,7 @@ class K6LinkRecord(unittest.TestCase):
         self.assertEqual(set(lines), {
             "bas", "bld", "bar", "bnm", "bcc", "bmake", "panic-abort", "catch-unwind",
         })
+        require_paths(self, fixture / "lib/tools/libc.a", fixture / "lib/hosted/libc.a")
         used = set()
         observed = set()
         bld = k6.bld_relocations() if arch == "x86_64" else k6.bld_relocations(arch)

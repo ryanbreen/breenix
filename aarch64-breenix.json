@@ -12,7 +12,7 @@
   "linker": "rust-lld",
   "panic-strategy": "abort",
   "disable-redzone": true,
-  "features": "+v8a,+strict-align",
+  "features": "+v8a",
   "max-atomic-width": 128,
   "relocation-model": "static",
   "code-model": "small",

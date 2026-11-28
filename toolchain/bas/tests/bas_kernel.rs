@@ -219,6 +219,12 @@ fn four_sources_match_nasm() {
 
 #[test]
 fn two_units_match_clang() {
+    for pin in ["BREENIX_TOOLCHAIN_CLANG", "BREENIX_TOOLCHAIN_CLANG_SHA256"] {
+        if std::env::var_os(pin).is_none_or(|value| value.is_empty()) {
+            eprintln!("SKIP: two_units_match_clang needs {pin}");
+            return;
+        }
+    }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = std::process::Command::new("python3")
         .current_dir(&root)

@@ -18,7 +18,9 @@ boot = existing.boot
 class ConsoleTest(unittest.TestCase):
     def driver(self):
         driver = object.__new__(boot.Driver)
-        driver.args = SimpleNamespace(mode='console')
+        driver.args = SimpleNamespace(mode='console', inject=None)
+        driver.migration_phase = None
+        driver.recovery_expected = None
         driver.site = {'CONSOLE_USER': 'root', 'CONSOLE_PASSWORD': 'fixture_password_only_12345', 'CONSOLE_IDENTITY_KEY': 'ab' * 32}
         driver.fatal_at = None
         driver.delivery = {}
@@ -71,7 +73,7 @@ class ConsoleTest(unittest.TestCase):
         loads = [call.kwargs['input'] for call in run.call_args_list if 'load-buffer' in call.args[0]]
         self.assertEqual(b''.join(loads), (line + '\r').encode())
         self.assertTrue(all(len(chunk) == 8 for chunk in loads[:-1]))
-        self.assertTrue(all(call.args == (0.01,) for call in pause.call_args_list))
+        self.assertTrue(all(call.args == (0.001,) for call in pause.call_args_list))
 
     def test_suite_replay_uses_the_paced_sol_transport(self):
         driver = self.driver()
@@ -233,7 +235,7 @@ class ConsoleTest(unittest.TestCase):
         runner = existing.load_script('metal-run')
         for mode, input_kind in [('console', None), ('default', 'sol')]:
             with self.assertRaisesRegex(SystemExit, 'console mode requires'):
-                runner.boot(SimpleNamespace(mode=mode, input=input_kind, suite=None))
+                runner.boot(runner.argument_parser().parse_args(['boot', '--mode', mode] + (['--input', input_kind] if input_kind else [])))
 
     def test_password_is_sent_on_stdin_and_redacted(self):
         driver = self.driver()
@@ -320,7 +322,7 @@ class ConsoleTest(unittest.TestCase):
             fixture.tearDown()
 
     def test_staged_shadow_permissions_and_target_and_malformed_hash_refusal(self):
-        helper = os.environ.get('CONSOLE_HASH_HELPER', str(Path(__file__).resolve().parents[1] / 'target/host-test-tools/sha512-crypt'))
+        helper = existing.console_hash_helper(Path(__file__).resolve().parents[1])
         prep_message = ('Missing or stale console hash helper: run scripts/build-host-test-tools.sh '
                         '(CONSOLE_HASH_HELPER may select an existing executable)')
         self.assertTrue(helper and Path(helper).is_file() and os.access(helper, os.X_OK),

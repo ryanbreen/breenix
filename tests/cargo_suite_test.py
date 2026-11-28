@@ -14,6 +14,8 @@ from threading import Thread
 import time
 import tomllib
 import unittest
+
+from host_check_inputs import require_env, require_paths
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,6 +139,7 @@ class CargoSuite(unittest.TestCase):
                     check(steps, expect[name], workspace, deadline, arch)
 
     def stage_twins(self, fixture, arch):
+        require_env(self, "BREENIX_K7_MAC_CARGO", "BREENIX_K7_MAC_STDLIB")
         k7 = read_json(K7 / f"{arch}.json")
         default_rustc = (CACHE / "ak5/build/aarch64-apple-darwin/stage1/bin/rustc"
                          if arch == "aarch64" else CACHE / "k5/twin/mac/bin/rustc")
@@ -157,6 +160,7 @@ class CargoSuite(unittest.TestCase):
         k6 = Path(os.environ.get("BREENIX_K6_AARCH64_FIXTURE", CACHE / "k6/aarch64"))
         libc = Path(os.environ.get("BREENIX_K7_LIBC", k6 / "lib/tools/libc.a" if arch == "aarch64" else ROOT / "libs/libbreenix-libc/target/x86_64-breenix/release/libc.a")).resolve()
 
+        require_paths(self, cargo, rustc, mac_std, sysroot, libc)
         self.assertEqual(digest(cargo), k7["mac_cargo_sha256"])
         self.assertEqual(digest(rustc), k7["k5_compiler_digests"]["mac_rustc_sha256"])
         self.assertTrue(sysroot.is_dir(), sysroot)

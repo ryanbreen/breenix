@@ -56,6 +56,12 @@ class Inventory(unittest.TestCase):
                     [bcc, '-fsyntax-only', '--target=x86_64', *flags, str(source)],
                     text=True, capture_output=True, timeout=10, check=False,
                 )
+                # The compiler gained these GNU constructs. The classifier
+                # still handles their historical diagnostics in the unit above.
+                if name in {'statement expression', 'typeof', 'attribute'}:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, '')
+                    continue
                 self.assertEqual(result.returncode, 1, result.stderr)
                 location = '<command-line>' if flags else f'{source}:1'
                 diagnostic = next(

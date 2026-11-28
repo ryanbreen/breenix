@@ -15,7 +15,7 @@ import tomllib
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "metal"))
 from metal_root import require_e2fsprogs
-from userspace_generation import require_legacy
+from userspace_generation import require_e6_libc, require_legacy
 
 ROOT = Path(__file__).resolve().parents[1]
 DEV = Path("opt/breenix-dev/25.2")
@@ -248,6 +248,8 @@ def seal(bundle, commit, arch, tool_record, milestone=None):
     if not COMMIT.fullmatch(commit):
         raise ValueError("invalid toolchain build commit")
     tree = bundle / "root"
+    # The bundle carries the E6 headers, so its static libc must be E6's.
+    require_e6_libc(tree / DEV / "lib/libc.a")
     files = payload(tree)
     assembly = kernel_assembly_record(tree, files, arch, milestone)
     # Check both header roots independently of the copy into the guest root.
@@ -405,6 +407,8 @@ def fixture_mode(path):
 
 def install(debugfs, image, bundle, arch, scratch, milestone=None):
     tree = bundle / "root"
+    # As at seal: a bundle sealed before seal checked its libc.a must not reach a suite image.
+    require_e6_libc(tree / DEV / "lib/libc.a")
     files = payload(tree)
     references = libc_references()
     record = json.loads((bundle / "build.json").read_text())
@@ -464,6 +468,26 @@ def install(debugfs, image, bundle, arch, scratch, milestone=None):
             raise ValueError(f"staged mode differs for /{path}")
 
 
+SEED_GENERATION = "usr/lib/breenix/userspace-generation.json"
+
+
+def require_e6_seed(debugfs, image, arch):
+    """The bundle is E6: refuse a seed whose userspace was not linked in E6 for this arch.
+
+    create_ext2_disk.sh installs the generation record that userspace-manifest.py checked.
+    """
+    shown = subprocess.run([debugfs, "-R", f"cat /{SEED_GENERATION}", str(image)],
+                           capture_output=True)
+    try:
+        record = json.loads(shown.stdout) if shown.stdout.strip() else None
+    except ValueError:
+        record = None
+    if (not isinstance(record, dict) or record.get("arch") != arch
+            or (record.get("generation") or {}).get("name") != "e6"):
+        raise ValueError(f"{image} is not an E6 seed for {arch} (/{SEED_GENERATION}); "
+                         "rebuild it with scripts/create_ext2_disk.sh")
+
+
 def stage(base, output, suites, bundle, arch, milestone=None):
     require_legacy(base, output, bundle, bundle / "root" if bundle is not None else None)
     base = base.resolve(strict=True)
@@ -486,6 +510,7 @@ def stage(base, output, suites, bundle, arch, milestone=None):
         if toolchain:
             if bundle is None:
                 raise ValueError("the toolchain suite needs --toolchain-bundle")
+            require_e6_seed(debugfs, base, arch)
             install(debugfs, image, bundle, arch, scratch, milestone)
         image.replace(output)
 

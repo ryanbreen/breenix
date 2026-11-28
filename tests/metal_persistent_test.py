@@ -9,6 +9,7 @@ import struct
 import sys
 import tempfile
 from types import SimpleNamespace
+import subprocess
 import unittest
 from unittest.mock import Mock, patch
 import uuid
@@ -86,6 +87,9 @@ class LabAnswerTest(existing.StateTest):
 
 class LayoutTest(existing.StateTest):
     def test_breenfs_layout_and_request(self):
+        tools = existing.TOOLS.parents[1] / "tools/breenfs"
+        subprocess.run(["cargo", "build", "--locked", "--bin", "breenfs-mkfs",
+                        "--bin", "breenfs-check", "--bin", "breenfs-extract"], cwd=tools, check=True)
         original = metal_persist.new_layout()
         self.assertEqual(metal_persist.check_layout(original), original)
         layout = metal_persist.add_breenfs_layout(original)
@@ -176,7 +180,7 @@ class LayoutTest(existing.StateTest):
             small = dict(layout, partitions=dict(layout['partitions'], esp=dict(layout['partitions']['esp'])))
             small['partitions']['esp']['last'] = small['partitions']['esp']['first'] + (512 << 20) // 512 - 1
             with patch.object(metal_persist, 'Request') as request:
-                with self.assertRaisesRegex(ValueError, 'CURRENT, PREVIOUS and NEXT'):
+                with self.assertRaisesRegex(ValueError, 'ESP cannot hold the retained and staged slots'):
                     metal_persist.upgrade_request(scratch, small, {}, slot, slot, {})
                 request.assert_not_called()
 
@@ -244,7 +248,7 @@ class LayoutTest(existing.StateTest):
         with tempfile.TemporaryDirectory() as scratch:
             layout = metal_persist.new_layout()
             files = dict.fromkeys(metal_persist.metal_image.ESP_FILES, Path(scratch) / 'unused')
-            def assemble(output, contents):
+            def assemble(output, contents, *, compact=False):
                 data = contents['ramdisk'].read_bytes()
                 self.assertEqual(data, metal_persist.intent('persistent', root=layout['partitions']['system']['guid'],
                     home=layout['partitions']['home']['guid'], userland='install-42'))
@@ -323,12 +327,17 @@ class DriverPersistentTest(unittest.TestCase):
     def test_default_flash_stages_only_kernel_slots(self):
         run = existing.load_script('metal-run')
         args = run.argument_parser().parse_args(['install-persistent', '--sha', 'a' * 40])
-        with patch.object(run, 'boot', return_value=1) as launch:
+        with patch.object(run, 'live_flash', return_value=1) as live, \
+                patch.object(run, 'boot') as launch:
             self.assertEqual(run.install_persistent(args), 1)
+        live.assert_called_once_with(args)
+        launch.assert_not_called()
+        recovery = run.argument_parser().parse_args(['install-persistent', '--recovery', '--sha', 'a' * 40])
+        with patch.object(run, 'boot', return_value=1) as launch:
+            self.assertEqual(run.install_persistent(recovery), 1)
         options = launch.call_args.args[0]
         self.assertTrue(options.kernel_only)
         self.assertIsNone(options.disk)
-        self.test_kernel_only_stages_next_with_current_userland_and_no_partition_extents()
 
     def test_kernel_only_stages_next_with_current_userland_and_no_partition_extents(self):
         d = self.driver
@@ -344,7 +353,7 @@ class DriverPersistentTest(unittest.TestCase):
         current = dict(commit='b' * 40, installedBy='another-flash', userland='live-generation')
         metal_persist.update_disk(layout=layout, slots={'current': current})
 
-        def assemble(path, files):
+        def assemble(path, files, *, compact=False):
             path.write_bytes(files['ramdisk'].read_bytes())
 
         with patch.object(boot.metal_image, 'extract_esp', return_value=esp), \
@@ -476,7 +485,7 @@ class DriverPersistentTest(unittest.TestCase):
         manager.write_bytes(b'manager')
         build = dict(manager=dict(sha256=boot.metal_image.sha256(manager)))
         esp = dict.fromkeys(boot.metal_image.ESP_FILES, manager)
-        def assemble(path, files):
+        def assemble(path, files, *, compact=False):
             path.write_bytes(files['ramdisk'].read_bytes())
             return path
         for version, record in persistent_disk_records().items():

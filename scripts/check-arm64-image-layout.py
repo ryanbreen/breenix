@@ -48,8 +48,11 @@ def layout(root):
     stride = number(rust_expr(constants, 'PERCPU_STACK_STRIDE'))
     count = number(rust_expr(constants, 'MAX_CPUS'))
     dma = number(rust_expr(loader, 'NC_DMA_BASE'))
-    dma_size_expr = rust_expr(loader, 'L2_BLOCK_SIZE')
-    dma_size = number(rust_expr(loader, dma_size_expr)) if re.fullmatch(r'[A-Za-z_]\w*', dma_size_expr) else number(dma_size_expr)
+    # The DMA mapping is one L2 entry at the index defined from NC_DMA_BASE.
+    stride_name = match(r'const\s+NC_L2_IDX\s*:\s*u64\s*=\s*'
+                        r'\(NC_DMA_BASE\s*-\s*0x[\da-fA-F_]+\)\s*/\s*(\w+)\s*;',
+                        loader, 'DMA L2 entry stride')[1]
+    dma_size = number(rust_expr(loader, stride_name))
     dma_link = number(match(r'\.dma\s*\(NOLOAD\)\s*:\s*AT\((0x[\da-fA-F_]+)\)', linker, 'linker DMA address')[1])
     if dma != dma_link:
         raise ValueError('linker and loader DMA addresses differ')

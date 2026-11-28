@@ -7,6 +7,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -214,7 +215,7 @@ class SelectionAndReportTests(unittest.TestCase):
             self.records(directory)
             report = hc.build_report(self.checks(), [("python-tests", "tests/x.py", "helper")],
                                      hc.load_records(directory), {"head": "abc"})
-        self.assertIn("| python-tests | 2 | 1 | 1 | 0 | 0 | 1 |", report)
+        self.assertIn("| python-tests | 2 | 1 | 1 | 0 | 0 | 0 | 1 |", report)
         # Quoted tool output sits in a fenced block, which claim-lint does not read as claims.
         self.assertIn("```text\ntwo  exit 101  build\n    error[E0425]: boom\n```", report)
         self.assertIn("| `boot_tests` | 101 | 1 | 1 | gate.sh |", report)
@@ -241,7 +242,7 @@ class SelectionAndReportTests(unittest.TestCase):
         records = {"python-tests:a": {"id": "python-tests:a", "group": "python-tests", "status": "pass"},
                    "python-tests:gone": {"id": "python-tests:gone", "group": "python-tests", "status": "pass", "counted": True}}
         report = hc.build_report(checks, [], records, {"head": "h"})
-        self.assertIn("| python-tests | 2 | 2 | 0 | 0 | 0 | 0 |", report)
+        self.assertIn("| python-tests | 2 | 2 | 0 | 0 | 0 | 0 | 0 |", report)
         self.assertIn("`python-tests:gone`", report)
 
     def test_splice_replaces_only_the_generated_section(self):
@@ -310,8 +311,36 @@ class CoverageTests(unittest.TestCase):
         swift = next(c for c in checks if c.id == "swift:tools/breenix-runs")
         self.assertEqual(swift.argv, ["make", "unit-test"])
         excluded = {path for _, path, _ in exclusions}
-        self.assertIn("tests/a3_qemu_renderer_test.py", excluded)
-        self.assertNotIn("python-tests:tests/a3_qemu_renderer_test.py", ids)
+        for name in ("blob_cache", "egl_init", "renderer"):
+            path = f"tests/a3_qemu_{name}_test.py"
+            self.assertNotIn(path, excluded)
+            self.assertNotIn(f"python-tests:{path}", ids)
+        self.assertIn("libs/libbreenix-libc", excluded)
+        self.assertNotIn("rust-crates:libs/libbreenix-libc", ids)
+        for path in hc.EXCLUDED:
+            self.assertTrue((ROOT / path).exists(), f"stale exclusion: {path}")
+
+    def test_discovery_reports_a_present_excluded_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture.py"
+            fixture.touch()
+            exclusions = []
+            with patch.dict(hc.EXCLUDED, {"fixture.py": "driven by a separate harness"}):
+                self.assertEqual(hc._python_group(root, "python-tests", [fixture], exclusions), [])
+            self.assertEqual(exclusions, [("python-tests", "fixture.py", "driven by a separate harness")])
+
+    def test_missing_input_is_reported_as_a_skip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            check = hc.Check(id="python-tests:fixture", group="python-tests",
+                             argv=[sys.executable, "-c",
+                                   "import sys; print('SKIP: missing fixture.elf'); sys.exit(77)"])
+            record = hc.run_one(check, ROOT, directory, dict(os.environ))
+            self.assertEqual(record["status"], "skip")
+            self.assertEqual(record["diagnostic"], "SKIP: missing fixture.elf")
+            report = hc.build_report([check], [], {check.id: record}, {})
+            self.assertIn("Skipped checks", report)
+            self.assertIn("missing fixture.elf", report)
 
 
 if __name__ == "__main__":

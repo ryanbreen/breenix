@@ -3,6 +3,7 @@
 from pathlib import Path
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -145,6 +146,102 @@ class LocalPathScanTests(unittest.TestCase):
                         self.assertNotEqual(self.build_sdk_scan(), 0)
                         self.assertEqual(self.suite_scan(), {home.encode(): [relative]})
                         target.unlink()
+
+
+FORK_STAGING = BUILD_SDK.split('# The pinned Rust library.\n', 1)[1].split('\nSDK_STAGE=', 1)[0]
+OVERLAY = ROOT / 'toolchain/targets/e6/std-thread-stack-min.patch'
+# The context the E6 std overlay patches (library/std/src/sys/pal/unix/thread.rs).
+THREAD = 'unsafe fn min_stack_size(_: *const libc::pthread_attr_t) -> usize {\n    libc::PTHREAD_STACK_MIN\n}\n'
+
+
+class ForkStagingTests(unittest.TestCase):
+    """sdk-suite runs build-sdk.sh in a clean clone and hands it the checkout's Rust library.
+    The build root must receive the pinned library with the E6 overlay, its libc patch
+    reaching the build root's libs/libc, whatever checkout the library sits beside."""
+
+    def git(self, where, *args):
+        return subprocess.run(['git', '-C', str(where), *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='breenix-sdk-fork-')
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(temp.name)
+        source = self.temp / 'rust'
+        (source / 'library/std/src/sys/pal/unix').mkdir(parents=True)
+        (source / 'library/std/Cargo.toml').write_text('[package]\nname="std"\n')
+        (source / 'library/std/src/sys/pal/unix/thread.rs').write_text(THREAD)
+        (source / 'library/Cargo.toml').write_text('[patch.crates-io]\nlibc={path="../../libs/libc"}\n')
+        (source / 'src').mkdir()
+        (source / 'src/version').write_text('1.90.0\n')
+        self.git(self.temp, 'init', '-q', '-b', 'breenix-target', str(source))
+        for key, value in (('user.email', 'test@example.com'), ('user.name', 'Test')):
+            self.git(source, 'config', key, value)
+        self.git(source, 'add', '.')
+        self.git(source, 'commit', '-q', '-m', 'library')
+        self.sha = self.git(source, 'rev-parse', 'HEAD')
+        self.source = source
+        # The developer checkout, with its Rust fork worktree beside libs/.
+        checkout = self.temp / 'checkout'
+        for name in ('scripts/rust-fork.sh', 'scripts/userspace_generation.py',
+                     'toolchain/targets/e6/std-thread-stack-min.patch'):
+            (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, checkout / name)
+        (checkout / 'libs/libc').mkdir(parents=True)
+        (checkout / 'libs/libc/Cargo.toml').write_text('[package]\nname="libc"\n')
+        (checkout / 'rust-fork.toml').write_text(
+            f'repo = "{source}"\nbranch = "breenix-target"\ncommit = "{self.sha}"\nrust = "1.90.0"\n')
+        (checkout / '.gitignore').write_text('/rust-fork\n/rust-fork-e6\n')
+        self.git(self.temp, 'init', '-q', str(checkout))
+        for key, value in (('user.email', 'test@example.com'), ('user.name', 'Test')):
+            self.git(checkout, 'config', key, value)
+        self.git(checkout, 'add', '.')
+        self.git(checkout, 'commit', '-q', '-m', 'checkout')
+        self.git(source, 'worktree', 'add', '-q', '--detach', str(checkout / 'rust-fork'), self.sha)
+        self.checkout = checkout
+        # sdk-suite's clean clone of the commit.
+        self.clone = self.temp / 'clone'
+        self.git(self.temp, 'clone', '-q', str(checkout), str(self.clone))
+
+    def stage(self, library):
+        script = 'die() { echo "build-sdk: $*" >&2; exit 1; }\n' + FORK_STAGING + '\n'
+        env = {name: value for name, value in os.environ.items() if not name.startswith('BREENIX_')}
+        env.update(CHECKOUT=str(self.clone), BASE=str(self.temp / 'base'), COMMIT='0' * 40, VERSION='0',
+                   SDK_TOOLCHAIN='pinned', FETCH='0', BREENIX_SDK_KEEP_BUILD='1',
+                   BREENIX_RUST_FORK_LIBRARY=str(library))
+        (self.temp / 'base').mkdir(exist_ok=True)
+        return subprocess.run(['bash', '-euo', 'pipefail', '-c', script], env=env, capture_output=True, text=True)
+
+    def assert_staged(self, ran):
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        root = self.temp / 'base' / ('0' * 40)
+        library = root / 'rust-fork/library'
+        self.assertIn('_SC_THREAD_STACK_MIN', (library / 'std/src/sys/pal/unix/thread.rs').read_text())
+        self.assertEqual((library / '../../libs/libc').resolve(), (root / 'libs/libc').resolve())
+
+    def test_a_clean_clone_stages_the_checkouts_worktree_library(self):
+        self.assert_staged(self.stage(self.checkout / 'rust-fork/library'))
+
+    def test_a_clean_clone_stages_an_overlaid_snapshot(self):
+        snapshot = self.temp / 'snapshot'
+        made = subprocess.run([str(self.checkout / 'scripts/rust-fork.sh'), 'snapshot', str(self.source),
+                               str(snapshot)], capture_output=True, text=True)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        self.assert_staged(self.stage(snapshot / 'library'))
+
+    def test_a_snapshot_without_the_current_overlay_is_refused(self):
+        snapshot = self.temp / 'snapshot'
+        made = subprocess.run([str(self.checkout / 'scripts/rust-fork.sh'), 'snapshot', str(self.source),
+                               str(snapshot)], capture_output=True, text=True)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        receipt = snapshot / '.rust-fork-snapshot.json'
+        receipt.write_text(receipt.read_text().replace('"overlay": "', '"overlay": "0'))
+        ran = self.stage(snapshot / 'library')
+        self.assertNotEqual(ran.returncode, 0)
+        # build-sdk.sh's own snapshot check refuses it, not an earlier step.
+        self.assertIn(f'the Rust library snapshot at {snapshot.resolve()} does not hold the pin and '
+                      'the current E6 overlay', ran.stderr)
+        self.assertFalse((self.temp / 'base' / ('0' * 40) / 'rust-fork/library/std').exists())
 
 
 if __name__ == '__main__':

@@ -10,10 +10,13 @@ OUT="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
 # Extract and populate on the container's Linux filesystem, keeping both the
 # raw names and hard-link identities intact rather than filtering the tree.
 if [ "$(uname -s)" = Darwin ]; then
-    container_image=$(docker build -q -t breenix-breenfs-root:local "$ROOT/docker/breenfs-root")
+    toolchain=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$ROOT/rust-toolchain.toml")
+    [ -n "$toolchain" ] || { echo 'rust-toolchain.toml names no channel' >&2; exit 2; }
+    container_image=$(docker build -q --build-arg "TOOLCHAIN=$toolchain" \
+        -t "breenix-breenfs-root:$toolchain" "$ROOT/docker/breenfs-root")
     build_volume=${BREENIX_ROOT_BUILD_VOLUME:-breenix-breenfs-root-build}
     exec docker run --rm --cpus 4 \
-        -e CARGO_BUILD_JOBS=4 -e CARGO_TARGET_DIR=/build -e RUSTUP_TOOLCHAIN=stable \
+        -e CARGO_BUILD_JOBS=4 -e CARGO_TARGET_DIR=/build -e "RUSTUP_TOOLCHAIN=$toolchain" \
         -v "$build_volume:/build" \
         -v "$ROOT:/src:ro" -v "$(dirname "$IMAGE"):/input:ro" \
         -v "$(dirname "$OUT"):/output" \

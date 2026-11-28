@@ -43,9 +43,12 @@ BREENIX_K7_STAGE=<K7 stage directory holding aarch64/bin/cargo> \
     scripts/bench-qemu-arm64.sh build-breenix
 ```
 
-`BREENIX_RUSTC_PORT_BUILDS` is the ARM K5 cache (`hosted/`, `sysroot/` and
+`BREENIX_RUSTC_PORT_BUILDS` is the ARM K5 cache (`hosted/` and
 `shared-libc/libc.so`); `BREENIX_K7_STAGE` holds the ARM K7 Cargo whose digest
-`toolchain/rust-host/k7/aarch64.json` pins. `build-breenix` runs the builds the
+`toolchain/rust-host/k7/aarch64.json` pins. The tool target's E6 sysroot and link
+inputs come from the capture `scripts/rust-host/e6_toolchain.py` makes with the
+K5 Mac twin (`BREENIX_E6_TOOLCHAIN`, by default
+`~/Library/Caches/breenix-e25/e6/aarch64`), pinned by `toolchain/rust-host/e6/aarch64.json`. `build-breenix` runs the builds the
 `rustc,cargo` suite boot runs (`scripts/boot-interactive.sh`):
 
 ```sh
