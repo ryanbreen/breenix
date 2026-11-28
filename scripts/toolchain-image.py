@@ -407,6 +407,8 @@ def fixture_mode(path):
 
 def install(debugfs, image, bundle, arch, scratch, milestone=None):
     tree = bundle / "root"
+    # As at seal: a bundle sealed before seal checked its libc.a must not reach a suite image.
+    require_e6_libc(tree / DEV / "lib/libc.a")
     files = payload(tree)
     references = libc_references()
     record = json.loads((bundle / "build.json").read_text())
