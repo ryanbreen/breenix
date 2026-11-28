@@ -124,6 +124,13 @@ fn superblock_of(tag: u8, total_blocks: u64) -> Superblock {
 /// run of mapped blocks that are adjacent both in the file and on the device,
 /// split at RUN_BLOCKS. Holes need no request.
 fn expected_requests(extents: &[(Key, Extent)], off: u64, end: u64) -> usize {
+    expected_requests_in(extents, off, end, u64::MAX)
+}
+
+/// `expected_requests`, with runs also split where a window of `window`
+/// pages from page 0 ends: population fills each such window before it
+/// claims the next (E3-5, docs/plans/e3-page-cache.md 8.1).
+fn expected_requests_in(extents: &[(Key, Extent)], off: u64, end: u64, window: u64) -> usize {
     let bs = BLOCK_SIZE as u64;
     if off >= end {
         return 0;
@@ -141,7 +148,9 @@ fn expected_requests(extents: &[(Key, Extent)], off: u64, end: u64) -> usize {
     let mut run: Option<(u64, u64, usize)> = None;
     for (l, p) in blocks {
         run = match run {
-            Some((pl, pp, len)) if l == pl + 1 && p == pp + 1 && len < RUN_BLOCKS => Some((l, p, len + 1)),
+            Some((pl, pp, len)) if l == pl + 1 && p == pp + 1 && len < RUN_BLOCKS && l % window != 0 => {
+                Some((l, p, len + 1))
+            }
             _ => { requests += 1; Some((l, p, 1)) }
         };
     }
@@ -353,9 +362,9 @@ fn extent_map_is_reused_until_the_inode_changes() {
 }
 
 /// mmap population of a fragmented file through a cold mount: one device
-/// request per contiguous run of the file, up to RUN_BLOCKS, where Phase
-/// 1.1's path split runs at windows of RUN_BLOCKS pages from the start and
-/// the path before it read one page per request (E3-4's fill).
+/// request per contiguous run of the file, up to RUN_BLOCKS and within one
+/// of population's fill windows of `readahead_max` pages (E3-5), where the
+/// path before E3-4's fill read one page per request.
 #[test]
 fn population_reads_runs_not_pages() {
     use crate::memory::file_map::{bind_populated, populate};
@@ -390,7 +399,8 @@ fn population_reads_runs_not_pages() {
         .collect();
     let size = shadow.len() as u64;
     let pages = size.div_ceil(BLOCK_SIZE as u64);
-    let want = expected_requests(&extents, 0, size);
+    let window = u64::from(crate::memory::file_map::readahead_max());
+    let want = expected_requests_in(&extents, 0, size, window);
     let observer = BreenFs::mount(disk.clone(), Arc::new(BufferCache::new(NoWait)), 91, 1).unwrap();
     let node = observer.open(a).unwrap();
     disk.take_reads();
