@@ -45,7 +45,7 @@ fn one_zone(frames: u64, class: Mobility) -> World {
     world
 }
 
-/// Take every frame of the zone straight from the buddy, claimed.
+/// Take the zone's free frames straight from the buddy until it has 0, claimed.
 fn take_all(world: &World, zone: usize) -> Vec<u64> {
     let mut taken = Vec::new();
     while let Some(pfn) = world.zones.zone(zone).buddy.alloc(&world.map, 0, Mobility::Movable) {
@@ -125,7 +125,7 @@ fn maximal_blocks(mut start: u64, end: u64) -> Vec<(u64, u8)> {
 }
 
 /// Fragmentation, first part: after allocating blocks of mixed orders
-/// until the zone is empty and freeing them all in a seeded random order,
+/// until the zone is empty and freeing each in a seeded random order,
 /// the free lists hold only the maximal blocks of the zone's range.
 #[test]
 fn freeing_everything_leaves_only_maximal_blocks_seed_e1080011() {
@@ -322,7 +322,7 @@ fn page_caches_move_batches_and_drain_remotely() {
     assert_eq!(caches.cache(0).len(DMA32, Mobility::Movable), 0);
     world.check(&caches);
 
-    // An unpublished CPU takes the zone directly and caches nothing.
+    // An unpublished CPU takes the zone directly and caches 0 frames.
     caches.publish(1, false);
     let before = holds(&world);
     let pfn = page_cache_cpu::allocate(&world.map, &world.zones, &caches, Some(1), Want::Any, Mobility::Movable, Ctx::Normal).unwrap();

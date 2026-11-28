@@ -4,7 +4,7 @@
 //! Zones are defined by device addressing: `DMA32` holds the frames whose
 //! device-visible address is below 4 GiB, `NORMAL` the rest. A `NORMAL`
 //! request falls back to `DMA32`, which keeps a fallback reserve against
-//! those requests only; a `DMA32` request never takes a `NORMAL` frame. When
+//! those requests only; a `DMA32` request takes only `DMA32` frames. When
 //! RAM ends below 4 GiB only `DMA32` exists, and `NORMAL` requests are served
 //! from it with no reserve.
 use super::buddy::{Buddy, Mobility};
@@ -156,7 +156,7 @@ pub trait ZoneLocks {
     /// Whether zone `id` was seeded with any frame.
     fn exists(&self, id: usize) -> bool;
     /// Run `f` on zone `id` under its lock. With `wait` false the lock is
-    /// taken with one `try_lock`, and a busy lock gives `None`.
+    /// taken with one `try_lock`, and a busy lock gives an empty result.
     fn with<R>(&self, id: usize, wait: bool, f: impl FnOnce(&mut Zone) -> R) -> Option<R>;
 }
 

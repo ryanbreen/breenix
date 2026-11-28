@@ -6719,7 +6719,7 @@ fn validate_frame_return_choke_point(
     // installation) names the page-cache slots, each under its lock with
     // interrupts masked. A frame reaches a list in this file only from
     // return_lease, after its Returned transition, through
-    // page_cache_cpu::free; or, never claimed, from the zone-seeding, run and
+    // page_cache_cpu::free; or, not yet claimed, from the zone-seeding, run and
     // block paths; or as a whole block after return_block's two passes.
     let allocator = source(sources, "kernel/src/memory/frame_allocator.rs");
     for (name, allowed) in [
@@ -6850,8 +6850,8 @@ fn validate_frame_ledger_hot_paths(sources: &[(String, String)]) -> Result<(), (
         }
     }
     // The metadata module is the lease rules, and the buddy, zones and page
-    // caches are the free lists (E1-8): none may log, format or touch the
-    // heap anywhere.
+    // caches are the free lists (E1-8): 0 of the 4 modules may log, format
+    // or touch the heap.
     for path in [
         "kernel/src/memory/frame_meta.rs",
         "kernel/src/memory/buddy.rs",

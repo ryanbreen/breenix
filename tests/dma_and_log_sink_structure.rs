@@ -282,7 +282,7 @@ fn validate_virtqueue_source(source: &str) -> Result<(), &'static str> {
     let mask = code_mask(body);
     // E1-8: the ring is one `dma::alloc` run, physically contiguous by the
     // allocator's construction (E1 plan 5.6), so the old non-contiguity arm
-    // has nothing left to catch; a run that cannot be had fails the queue.
+    // cannot fire; a run that cannot be had fails the queue.
     if !body.contains("crate::memory::dma::alloc(num_pages * 4096, ")
         || !body.contains(".ok_or(\"Failed to allocate contiguous frames for virtqueue\")?;")
     {

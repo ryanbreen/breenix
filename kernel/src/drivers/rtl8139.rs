@@ -158,8 +158,9 @@ pub fn init() -> Result<(), &'static str> {
         *byte = inb(io_base + IDR0 + offset as u16);
     }
 
-    // Every buffer is allocated before the controller is told about any of
-    // them, so a failure here frees memory the controller has never seen.
+    // The receive buffer and the 4 transmit buffers are allocated before the
+    // controller is told about any of them, so a failure here frees memory the
+    // controller has not been given.
     // RBSTART and TSAD0-3 are 32-bit registers, so each buffer comes from
     // DMA32; the receive buffer is exactly RX_BUFFER_FRAMES frames in one run.
     use crate::memory::dma::{self, DmaBuffer, Limit};

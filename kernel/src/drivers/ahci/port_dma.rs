@@ -10,7 +10,7 @@
 pub const CAP_S64A: u32 = 1 << 31;
 
 /// The first physical address of `bytes` of DMA memory for a port on an HBA
-/// whose capabilities are `cap`, or `None` to leave the port unattached.
+/// whose capabilities are `cap`; an empty result leaves the port unattached.
 /// `alloc(frames, below_4g)` takes a physically contiguous run and gives its
 /// first physical address; `give_back(phys, frames)` returns one. Without
 /// S64A the run is asked for below 4 GiB, and the address is checked again.

@@ -39,7 +39,7 @@ const GIB: u64 = 1 << 30;
 
 /// The frame allocator a device's run comes from.
 trait Frames {
-    /// One frame, or `None` when none is left.
+    /// One frame, if one is free.
     fn one(&mut self) -> Option<u64>;
     /// Return one frame.
     fn free(&mut self, pfn: u64);

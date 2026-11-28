@@ -29,7 +29,7 @@ fn listed_free(frame: PhysFrame) -> bool {
     KernelZones.with(entry.zone() as usize, true, |z| z.buddy.holds(meta, pfn)).unwrap_or(false)
 }
 
-/// Move every page cache's frames to the buddy, then take `frame` out of
+/// Move each published page cache's frames to the buddy, then take `frame` out of
 /// the free block that holds it, still free in its state word.
 fn take_free_frame(frame: PhysFrame) -> bool {
     let Some(meta) = frame_meta() else {
@@ -114,7 +114,7 @@ fn frame_state(frame: PhysFrame) -> Option<(u32, u32)> {
 /// Put three live frames at the head of this CPU's page-cache list that the
 /// next allocation pops, as a corrupt return would, and allocate once on
 /// the same CPU: the allocation must refuse each and return a distinct
-/// frame. `None` when this CPU has no published cache.
+/// frame. An empty result means this CPU has no published cache.
 fn allocate_past_live_candidates(frames: &[PhysFrame; 3]) -> Option<Option<FrameLease>> {
     let meta = frame_meta()?;
     let zone = if KernelZones.exists(NORMAL) { NORMAL } else { DMA32 };

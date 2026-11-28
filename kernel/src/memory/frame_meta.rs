@@ -316,7 +316,7 @@ pub enum LeafMappingClass {
 pub enum LeafStep {
     /// One reference was counted; `leaf_confirm` finishes the acquire.
     Counted,
-    /// The frame is external memory; nothing was counted.
+    /// The frame is external memory; the count did not change.
     External,
 }
 
@@ -352,7 +352,7 @@ impl BlockLease {
     }
 }
 
-/// A block return whose first pass found nothing to refuse (`check_block`);
+/// A block return whose first pass found 0 reasons to refuse (`check_block`);
 /// `transition_block` moves its frames.
 #[derive(Debug)]
 pub struct CheckedBlock {
@@ -708,7 +708,7 @@ impl FrameMetaMap {
     /// (`leaf_confirm`), or is seen by the re-read. On the first frame
     /// refused the block leaks whole: the frames already moved stay free
     /// with no list flag, so a later return of one is a double release and
-    /// none is reused. `Ok` gives the block for the buddy to insert.
+    /// 0 of them are reused. `Ok` gives the block for the buddy to insert.
     pub fn transition_block(&self, checked: CheckedBlock) -> Result<(u64, u8), ReturnOutcome> {
         let BlockLease { pfn, order, .. } = checked.lease;
         for index in 0..1u64 << order {

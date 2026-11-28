@@ -106,8 +106,8 @@ pub trait CacheSlots {
     /// The slots, one per CPU the firmware describes.
     fn count(&self) -> usize;
     /// Run `f` on CPU `cpu`'s cache under that cache's lock, with this
-    /// CPU's interrupts masked. `None` when the slot is not published, or,
-    /// with `wait` false, when the lock is busy (one `try_lock`).
+    /// CPU's interrupts masked. An empty result means the slot is not
+    /// published or, with `wait` false, the lock was busy (one `try_lock`).
     fn with<R>(&self, cpu: usize, wait: bool, f: impl FnOnce(&mut PageCache) -> R) -> Option<R>;
 }
 
@@ -132,8 +132,8 @@ fn take(cache: &mut PageCache, map: &FrameMetaMap, zones: &impl ZoneLocks, zone:
     cache.pop(map, zone, class)
 }
 
-/// One order-0 frame for `class` on CPU `cpu` (or the shared path for
-/// `None`), with no slow path. A `NORMAL` request pops its CPU's `NORMAL`
+/// One order-0 frame for `class` on CPU `cpu` (or the shared path when
+/// no CPU is named), with no slow path. A `NORMAL` request pops its CPU's `NORMAL`
 /// list; its fallback to `DMA32` takes one frame from the zone directly, so
 /// the fallback reserve is checked for each frame. The frame is left free in
 /// its state word with order 0, for the caller to claim.
@@ -169,7 +169,8 @@ pub fn allocate(
 }
 
 /// Return an order-0 frame, free in its state word, to CPU `cpu`'s list of
-/// its pageblock's class, or to the buddy for `None` or an unpublished slot.
+/// its pageblock's class, or to the buddy when no CPU is named or its slot
+/// is unpublished.
 /// Above `high` the list gives `batch` frames back under one zone-lock hold;
 /// with `wait` false that lock is taken with `try_lock`, and a busy zone
 /// leaves the list long until the next free.

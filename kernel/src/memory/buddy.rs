@@ -6,7 +6,7 @@
 //! buddy of its order until the buddy is not free.
 //!
 //! The free lists are doubly linked through the frames' metadata
-//! (`FrameMeta`'s two list words), never through the free pages, so a frame
+//! (`FrameMeta`'s two list words), not through the free pages, so a frame
 //! need not be mapped to be freed. A list per order and mobility class, and
 //! a bitmap of the non-empty orders per class, make an allocation one
 //! `trailing_zeros`. The caller holds the zone's lock for each operation.
@@ -65,7 +65,8 @@ impl Mobility {
 /// The free blocks of one zone.
 pub struct Buddy {
     zone: u8,
-    /// The first head of each class's list of each order, or `NONE`.
+    /// The first head of each class's list of each order; the `u64::MAX`
+    /// sentinel marks an empty list.
     heads: [[u64; ORDERS]; CLASSES],
     /// Bit n set when the class has a free block of order n.
     nonempty: [u32; CLASSES],
@@ -123,8 +124,8 @@ impl Buddy {
     /// Seed the usable frames `[start, end)`, which have metadata and lie
     /// in this zone, cut into the largest naturally aligned blocks that fit
     /// (5.1). Their pageblocks are tagged `class`. A seeded frame stays
-    /// `ST_NEVER` until its first claim, so a return of a frame never
-    /// handed out is still refused as never allocated.
+    /// `ST_NEVER` until its first claim, so a return of a frame not yet
+    /// handed out is still refused as `RefusedNeverAllocated`.
     pub fn seed(&mut self, map: &FrameMetaMap, start: u64, end: u64, class: Mobility) {
         for pfn in start..end {
             if let Some(meta) = map.entry(pfn) {
@@ -213,7 +214,7 @@ impl Buddy {
         }
     }
 
-    /// A free block of 2^order frames for `class`, or `None`. The head is
+    /// A free block of 2^order frames for `class`, if one is free. The head is
     /// left with the order and the class asked for, and no list flag; its
     /// frames are still free in their state words until the caller claims
     /// them (`FrameMetaMap::claim` or `claim_block`).
@@ -330,18 +331,18 @@ impl Buddy {
     }
 
     /// `count` physically contiguous free frames for `class`, exactly, not
-    /// rounded to a power of two (5.6). The first frame, or `None`. Each
+    /// rounded to a power of two (5.6): the first frame, if a run is free. Each
     /// frame is left with order 0 and the class asked for, and no list flag;
     /// the caller claims each one.
     ///
     /// Step 1 takes a block of order ceil(log2(count)) and frees the frames
-    /// past `count` at once. Step 2, when no block of that order or above is
-    /// free, looks for `count` frames made of adjacent free blocks of lower
+    /// past `count` at once. Step 2, when the zone has 0 free blocks of that
+    /// order or above, looks for `count` frames made of adjacent free blocks of lower
     /// orders: from each free head below that order it follows the frames
     /// after the block through their metadata while they are free heads of
     /// this zone, until `count` frames are covered. That is bounded by the
     /// free heads times `count`, and it takes the run's blocks in the one
-    /// lock hold of the call, or takes none of them.
+    /// lock hold of the call, or takes 0 of them.
     pub fn take_run(&mut self, map: &FrameMetaMap, count: u64, class: Mobility) -> Option<u64> {
         if count == 0 {
             return None;

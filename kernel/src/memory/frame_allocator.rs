@@ -305,8 +305,8 @@ pub(crate) fn register_cpu_page_cache() -> bool {
     })
 }
 
-/// 7.2 step 2 for the page caches, as a registered drain: every CPU's
-/// cache, each under its lock taken with `try_lock`.
+/// 7.2 step 2 for the page caches, as a registered drain: each CPU's
+/// cache in the slot table, under its lock taken with `try_lock`.
 fn drain_page_caches() -> usize {
     let Some(meta) = frame_meta() else { return 0 };
     page_cache_cpu::drain_cpus(meta, &KernelZones, &KernelCaches, None, Ctx::Normal) as usize
@@ -692,7 +692,7 @@ fn allocate_run(count: usize, limit: Want, site: u16, owner: u8) -> Option<u64> 
 /// lower orders make the run. Each frame is claimed in the metadata exactly
 /// as a single-frame allocation is, and is returned with `deallocate_frame`.
 ///
-/// Fail-closed: returns `None` rather than a run that is not contiguous. A
+/// Fail-closed: returns an empty result rather than a run that is not contiguous. A
 /// caller that cannot get real contiguity must fail its own initialization.
 /// Drivers use `dma::alloc`, which wraps this with the bus address.
 #[track_caller]

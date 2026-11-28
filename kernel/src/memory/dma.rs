@@ -140,8 +140,8 @@ impl DmaBuffer {
 /// `bytes` of physically contiguous, zeroed memory whose device addresses
 /// `limit` allows, rounded up to whole frames, with the CPU's and the
 /// device's address of it (5.6). The run is exact, not rounded to a power of
-/// two. `None` when no such run is free after the slow path; a driver then
-/// fails its own initialization.
+/// two. An empty result means the zones had no such run after the slow
+/// path; a driver then fails its own initialization.
 #[track_caller]
 pub fn alloc(bytes: usize, limit: Limit) -> Option<DmaBuffer> {
     let frames = bytes.div_ceil(4096);

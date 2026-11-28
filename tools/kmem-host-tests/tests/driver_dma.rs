@@ -1,4 +1,4 @@
-//! E1-8 (plan 5.6): every driver takes memory for a device through
+//! E1-8 (plan 5.6): each driver under `kernel/src/drivers` takes memory for a device through
 //! `dma::alloc`, with the address limit its controller reports. A driver
 //! that called the frame allocator itself would get frames from `NORMAL`,
 //! above 4 GiB, while `DMA32` still had room, and a 32-bit device would
