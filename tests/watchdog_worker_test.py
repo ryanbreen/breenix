@@ -183,70 +183,14 @@ fn an_expired_timer_is_reported_before_set_clears_the_flag() {
         self.assertLess(launch.index(call), launch.index('kernel::task::scheduler::spawn(init_thread);'))
 
     def test_timer_wait_switches_inline_and_health_io_can_sleep(self):
-        source = (ROOT / 'kernel/src/drivers/watchdog_round.rs').read_text()
-        source = source[source.index('#[cfg(not(test))]\npub fn wait'):]
-        source = source.replace('#[cfg(not(test))]', '')
-        harness = r'''
-use std::cell::Cell;
-thread_local! {
-    static PREEMPT: Cell<u32> = const { Cell::new(0) };
-    static BLOCKED: Cell<bool> = const { Cell::new(false) };
-    static SWITCHES: Cell<u32> = const { Cell::new(0) };
-}
-pub mod per_cpu_aarch64 {
-    pub fn preempt_disable() { super::PREEMPT.with(|v| v.set(v.get() + 1)); }
-    pub fn preempt_enable() { super::PREEMPT.with(|v| v.set(v.get() - 1)); }
-}
-pub mod time { pub fn get_monotonic_time_ns() -> (u64, u64) { (0, 0) } }
-pub mod task {
-    pub mod thread { #[derive(PartialEq)] pub enum ThreadState { BlockedOnTimer, Ready } }
-    pub mod scheduler {
-        use super::thread::ThreadState;
-        pub struct Scheduler;
-        impl Scheduler {
-            pub fn block_current_for_timer(&mut self, until: u64) {
-                assert_eq!(until, 20_000_000_000);
-                crate::BLOCKED.with(|v| v.set(true));
-            }
-        }
-        pub fn current_thread_id() -> Option<u64> { Some(1) }
-        pub fn with_current(f: impl FnOnce(&mut Scheduler)) { f(&mut Scheduler); }
-        pub fn yield_current() { panic!("ARM worker must switch inline"); }
-        pub fn check_and_clear_need_resched() -> bool { true }
-        pub fn schedule() {
-            crate::SWITCHES.with(|v| v.set(v.get() + 1));
-            crate::BLOCKED.with(|v| v.set(false));
-        }
-        pub fn thread_state(_: u64) -> Option<ThreadState> {
-            Some(if crate::BLOCKED.with(|v| v.get()) { ThreadState::BlockedOnTimer } else { ThreadState::Ready })
-        }
-    }
-}
-pub fn arch_halt_with_interrupts() { panic!("ARM worker must switch inline"); }
-pub mod fs { pub mod vfs {
-    pub struct Fs;
-    pub fn root_filesystem() -> Result<Fs, &'static str> { Ok(Fs) }
-    impl Fs {
-        pub fn check_live(&self) -> Result<(), &'static str> {
-            if crate::PREEMPT.with(|v| v.get()) != 1 { return Err("contended ARM I/O cannot sleep"); }
-            Ok(())
-        }
-    }
-} }
-#[test] fn timer_wait_gives_up_cpu() {
-    policy::wait(20_000).unwrap();
-    assert_eq!(SWITCHES.with(|v| v.get()), 1);
-}
-#[test] fn health_establishes_and_restores_sleepable_io() {
-    policy::health().unwrap();
-    assert_eq!(PREEMPT.with(|v| v.get()), 0);
-}
-'''
+        fixture = (ROOT / "tests/fixtures/watchdog_worker_arm.rs").read_text()
         with tempfile.TemporaryDirectory() as scratch:
-            path = Path(scratch)
-            (path / 'worker.rs').write_text(harness + '\nmod policy {\n' + source.replace('//!', '//') + '\n}\n')
-            subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings', str(path / 'worker.rs'), '-o', str(path / 'worker')], check=True, capture_output=True)
-            result = subprocess.run([str(path / 'worker')], capture_output=True, text=True)
+            source = Path(scratch) / "worker.rs"
+            binary = source.with_suffix("")
+            source.write_text(fixture.replace("@ROOT@", str(ROOT)))
+            subprocess.run(["rustc", "--edition=2021", "-Dwarnings", str(source), "-o", str(binary)],
+                           check=True, timeout=30)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
