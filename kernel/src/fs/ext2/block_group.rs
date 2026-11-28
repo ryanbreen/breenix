@@ -361,11 +361,11 @@ pub(super) fn claim<B: BlockDevice + ?Sized>(
         old.try_reserve_exact(size)
             .map_err(|_| "No memory for allocation plan")?;
         old.resize(size, 0);
-        read_ext2_block(device, bitmap, size, &mut old).map_err(|_| {
-            if inode {
-                "Failed to read inode bitmap"
-            } else {
-                "Failed to read block bitmap"
+        read_ext2_block(device, bitmap, size, &mut old).map_err(|error| {
+            match error {
+                BlockError::OutOfMemory => "No memory for allocation bitmap",
+                _ if inode => "Failed to read inode bitmap",
+                _ => "Failed to read block bitmap",
             }
         })?;
         let Some(bit) = first_free_bit(device, inode, &old, bits, first, lowest) else {

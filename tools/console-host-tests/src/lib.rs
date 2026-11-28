@@ -3,6 +3,9 @@
 #![cfg(test)]
 #![feature(allocator_api)]
 
+#[path = "input_diagnostics.rs"]
+mod input;
+
 #[path = "../../../kernel/src/console/boxdraw.rs"]
 mod boxdraw;
 #[path = "../../../kernel/src/console/grid.rs"]
@@ -12,7 +15,7 @@ mod pagewalk;
 #[path = "../../../kernel/src/console/status.rs"]
 pub mod status;
 #[path = "../../../kernel/src/console/raster.rs"]
-mod raster;
+pub mod raster;
 
 mod grid_tests {
     use super::grid::{Grid, BLANK, MAX_COLS, MAX_ROWS};

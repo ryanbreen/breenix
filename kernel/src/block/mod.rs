@@ -435,6 +435,12 @@ pub trait BlockDevice: Send + Sync {
     /// Returns `BlockError::IoError` if the read operation fails
     fn read_block(&self, block_num: u64, buf: &mut [u8]) -> Result<(), BlockError>;
 
+    /// Read a sector for a prepared read-modify-write. A caching adapter
+    /// must not require a new snapshot after the caller has started writing.
+    fn read_block_for_update(&self, block_num: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        self.read_block(block_num, buf)
+    }
+
     /// Read consecutive blocks into the provided buffer.
     ///
     /// The default implementation preserves compatibility for simple block

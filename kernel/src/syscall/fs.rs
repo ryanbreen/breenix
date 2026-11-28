@@ -1622,7 +1622,12 @@ fn sys_link_from(olddirfd: i32, oldpath: u64, newdirfd: i32, newpath: u64) -> Sy
             SyscallResult::Ok(0)
         }
         Err(e) => {
-            log::debug!("sys_link: failed: {:?}", e);
+            log::debug!(
+                "sys_link: {} -> {} failed: errno={}",
+                String::from_utf8_lossy(&new.path),
+                String::from_utf8_lossy(&old.path),
+                e.0
+            );
             SyscallResult::Err(e.into())
         }
     }
@@ -1811,7 +1816,12 @@ fn sys_symlink_from(target: u64, dirfd: i32, linkpath: u64) -> SyscallResult {
             SyscallResult::Ok(0)
         }
         Err(e) => {
-            log::debug!("sys_symlink: failed: {:?}", e);
+            log::debug!(
+                "sys_symlink: {} -> {} failed: errno={}",
+                String::from_utf8_lossy(&link.path),
+                String::from_utf8_lossy(&target_str),
+                e.0
+            );
             SyscallResult::Err(e.into())
         }
     }

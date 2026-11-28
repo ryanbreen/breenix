@@ -99,6 +99,15 @@ impl BlockDevice for MountDevice {
         }
     }
 
+    fn read_block_for_update(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        cache_kernel::assert_io_context();
+        self.span(block, 1, buf.len())?;
+        match self.cache {
+            Some(cache) => cache.read_for_update(self.inner.as_ref(), block, buf),
+            None => self.inner.read_block_for_update(block, buf),
+        }
+    }
+
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
         cache_kernel::assert_io_context();
         self.span(start, count, buf.len())?;

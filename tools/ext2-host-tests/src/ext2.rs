@@ -221,7 +221,10 @@ impl Ext2Fs {
             &self.superblock,
             &self.block_groups,
         )
-        .map_err(|_| "read")
+        .map_err(|error| match error {
+            crate::block::BlockError::OutOfMemory => "No memory for inode read",
+            _ => "read",
+        })
     }
     fn write_inode_disk(&self, ino: u32, inode: &Ext2Inode) -> Result<(), &'static str> {
         inode

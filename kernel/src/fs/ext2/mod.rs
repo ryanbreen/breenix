@@ -42,7 +42,7 @@ pub use superblock::*;
 mod format;
 pub use format::FORMAT;
 
-use crate::block::BlockDevice;
+use crate::block::{BlockDevice, BlockError};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use spin::RwLock;
@@ -551,7 +551,10 @@ impl Ext2Fs {
             &self.superblock,
             &self.block_groups,
         )
-        .map_err(|_| "Failed to read inode")?;
+        .map_err(|error| match error {
+            BlockError::OutOfMemory => "No memory for inode read",
+            _ => "Failed to read inode",
+        })?;
         if let Some(object) = self.live_inodes.get(inode_num) {
             object.overlay_times(&mut inode);
         }

@@ -486,7 +486,7 @@ impl Ext2Inode {
         let sector_end = (offset_in_ext2_block + 128).div_ceil(device_block_size);
         let mut block_buf = [0u8; 4096];
         for i in first_sector..sector_end {
-            device.read_block(
+            device.read_block_for_update(
                 (start_device_block + i) as u64,
                 &mut block_buf[i * device_block_size..(i + 1) * device_block_size],
             )?;
