@@ -359,7 +359,7 @@ pub fn resource_unref(tag: Tag, id: u32, backing: Option<Arc<Pages>>) -> Option<
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::resource::resource_unref(tag, id, backing).map(Request::Gk208),
-        backend::SVGA3D_DX => Some(Request::Svga(svga::resource_unref(tag, id, backing))), backend::VIRGL => Some(Request::Virgl(virgl::resource_unref(tag, id, backing))), _ => None }
+        backend::SVGA3D_DX => Some(Request::Svga(svga::resource_unref(tag, id, backing))), _ => None }
 }
 
 /// An upload of the box `(x, y, w, h)` of resource `id`'s backing (at `offset`, `stride`

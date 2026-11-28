@@ -184,16 +184,17 @@ pub(super) fn resource_with(
 ) -> Result<u32, i64> {
     let pitch = pitch_of(kind_, fmt, w);
     let backed = pages.count() > 0;
+    let unref = super::reserve_unref()?;
     let id = with_core(|c| {
         let id = c.next_res;
         c.next_res += 1;
         let mut r = new_res(0, kind_, fmt, w, h, 0, pitch, pages.clone(), c.epoch);
         r.scanout = scanout;
         r.holds = 1;
-        c.insert_res(id, r);
-        id
+        c.insert_res(id, r, unref)?;
+        Ok::<_, i64>(id)
     })
-    .ok_or(ENODEV)?;
+    .ok_or(ENODEV)??;
     let result = (|| {
         exec_ok(|t| dev::resource_create(t, id, kind_, fmt, w, h, scanout), 0, &[id])?;
         if backed {

@@ -26,10 +26,11 @@ fn resource_unref_retires_backing_with_no_free_frames() {
     let id = 73;
     let backing = Arc::new(Pages::new(1).unwrap());
     let pinned = Arc::downgrade(&backing);
+    let reserved = reserve_resource_unref().expect("resource creation reserves UNREF");
     refuse_frames();
     assert!(DmaBox::try_new(wire::HDR).is_none());
 
-    let req = resource_unref(Tag::Sync(1), id, Some(backing));
+    let req = resource_unref(reserved, 1, id, backing);
     assert!(dev.send(req).is_ok());
     assert!(
         pinned.upgrade().is_some(),

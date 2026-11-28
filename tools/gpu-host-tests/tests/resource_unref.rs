@@ -21,7 +21,7 @@ mod gpu {
     }
 
     pub mod dma {
-        use std::cell::Cell;
+        use std::cell::{Cell, UnsafeCell};
 
         pub const PAGE: usize = 4096;
         thread_local! {
@@ -35,15 +35,15 @@ mod gpu {
         pub fn clean(_: u64, _: usize) {}
         pub fn invalidate(_: u64, _: usize) {}
 
-        pub struct DmaBox(Box<[u64]>, usize);
+        pub struct DmaBox(Box<[UnsafeCell<u64>]>, usize);
         impl DmaBox {
-            pub fn new(len: usize) -> Self {
-                Self::try_new(len).expect("GPU DMA allocation or address admission failed")
-            }
-
             pub fn try_new(len: usize) -> Option<Self> {
-                (!FRAMES_REFUSED.get())
-                    .then(|| Self(vec![0; len.div_ceil(8)].into_boxed_slice(), len))
+                (!FRAMES_REFUSED.get()).then(|| {
+                    Self(
+                        (0..len.div_ceil(8)).map(|_| UnsafeCell::new(0)).collect(),
+                        len,
+                    )
+                })
             }
 
             #[cfg(target_arch = "aarch64")]
