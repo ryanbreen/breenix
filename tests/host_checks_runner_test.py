@@ -66,6 +66,11 @@ class DiagnosticTests(unittest.TestCase):
         log = "Traceback (most recent call last):\n  File \"x.py\", line 3\nAssertionError: 1 != 0\n"
         self.assertEqual(hc.first_diagnostic(log), "AssertionError: 1 != 0")
 
+    def test_failed_test_name_and_signal_beat_cargo_summary(self):
+        log = ("test a::ok ... ok\ntest a::stroke ... FAILED\nerror: test failed, to rerun pass `--test g`\n\n"
+               "Caused by:\n  process didn't exit successfully: `target/debug/deps/g-1` (signal: 12, SIGSYS: bad system call)\n")
+        self.assertEqual(hc.first_diagnostic(log), "test a::stroke ... FAILED (signal: 12, SIGSYS: bad system call)")
+
     def test_falls_back_to_last_line(self):
         self.assertEqual(hc.first_diagnostic("$ cmd\nsomething odd\n"), "something odd")
 
