@@ -277,16 +277,50 @@ pub mod process {
     pub struct Process {
         pub cred: Ids,
         pub cwd: Dirs,
+        pub limits: limits::Limits,
+        pub fd_table: crate::fd::FdTable,
     }
-    pub use crate::credentials;
-    pub struct Manager;
-    impl Manager {
-        pub fn find_process_by_thread(&self, _tid: u64) -> Option<(ProcessId, &Process)> {
-            None
+    pub mod limits {
+        pub const MSGQUEUE: u32 = 0;
+        pub struct Limits;
+        pub struct Limit {
+            pub soft: u64,
+        }
+        impl Limits {
+            pub fn get(&self, _: u32) -> Limit {
+                Limit { soft: u64::MAX }
+            }
         }
     }
+    pub use crate::credentials;
+    pub struct Manager(pub Process);
+    impl Manager {
+        pub fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Process)> {
+            (tid == 1).then_some((ProcessId(1), &self.0))
+        }
+        pub fn find_process_by_thread_mut(&mut self, tid: u64) -> Option<(ProcessId, &mut Process)> {
+            (tid == 1).then_some((ProcessId(1), &mut self.0))
+        }
+    }
+    thread_local! {
+        pub static MANAGER: std::cell::RefCell<Option<Manager>> = const { std::cell::RefCell::new(None) };
+    }
     pub fn manager() -> Option<Manager> {
-        None
+        MANAGER.with(|m| m.borrow().as_ref().map(|m| {
+            let ids = &m.0.cred;
+            Manager(Process {
+                cred: Ids {
+                    uid: ids.uid, gid: ids.gid, euid: ids.euid, egid: ids.egid,
+                    groups: ids.groups.clone(),
+                },
+                cwd: Dirs { umask: m.0.cwd.umask },
+                limits: limits::Limits,
+                fd_table: m.0.fd_table.share(),
+            })
+        }))
+    }
+    pub fn with_process_manager<R>(f: impl FnOnce(&mut Manager) -> R) -> Option<R> {
+        MANAGER.with(|m| m.borrow_mut().as_mut().map(f))
     }
 }
 /// No suite boot on the host: no test point is ever armed.
@@ -947,3 +981,7 @@ pub mod tty {
         }
     }
 }
+
+#[path = "../../../kernel/src/ipc/mqueue/store.rs"]
+pub mod mq_store;
+mod mq_allocation;

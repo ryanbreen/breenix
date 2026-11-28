@@ -2,6 +2,9 @@
 #![cfg(test)]
 #![feature(c_variadic)]
 #![feature(allocator_api)]
+
+#[path = "../../test-support/fail_alloc.rs"]
+mod fail_alloc;
 extern crate alloc;
 
 pub mod irq_safe_mutex {
@@ -2104,4 +2107,31 @@ fn waiter_metadata_does_not_change_public_value_or_overflow_capacity() {
         assert_eq!(sem_getvalue(s, &mut value), 0);
         assert_eq!(value, (SEM_VALUE_MAX - 1) as i32);
     }
+}
+
+#[test]
+fn shared_memory_creation_sweep_leaves_no_name_or_descriptor_on_enomem() {
+    use syscall::SyscallResult::{Err, Ok};
+    let path = "/dev/shm/oom-creation";
+    let mut errors = Vec::new();
+    let mut failures = 0;
+    for n in 0..12 {
+        let _fixture = kernel_fixture();
+        let (opened, injected) = fail_alloc::fail_nth(n, || object::open_path(path, 0o302, 0o600));
+        if !injected {
+            assert!(matches!(opened, Some(Ok(1))));
+            assert_eq!(object::unlink_path(path), Some(Ok(0)));
+            break;
+        }
+        assert_eq!(object::open_path(path, 2, 0), Some(Err(2)));
+        let m = process::manager();
+        let process = m.as_ref().unwrap().rows.get(&1).unwrap();
+        assert!(process.fd_table.get(1).is_none());
+        if opened != Some(Err(12)) {
+            errors.push((n, opened));
+        }
+        failures += 1;
+    }
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!((4..12).contains(&failures), "failed allocations before success: {failures}");
 }

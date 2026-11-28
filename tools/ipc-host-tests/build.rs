@@ -23,6 +23,23 @@ fn main() {
         format!("{registry}{constructor}}}\n{destructor}"),
     )
     .unwrap();
+
+    // Keep the queue admission and descriptor code together in this fixture.
+    let source = "../../kernel/src/ipc/mqueue.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let queue = std::fs::read_to_string(source).unwrap();
+    let source = "../../kernel/src/ipc/mqueue/calls.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let calls = std::fs::read_to_string(source).unwrap();
+    let globals = item_range(&queue, "pub static MQ_NAMES", "/// What fstat reports");
+    let types = item_range(&queue, "pub struct MqInner", "/// Which of a queue");
+    let constructor = item_range(&queue, "impl MessageQueue {", "    pub fn ino(");
+    let drop_impl = item_range(&queue, "impl Drop for MessageQueue", "/// Tell a registered process");
+    let open = item_range(&queue, "fn wanted_access", "/// A queue's status text");
+    let open_descriptor = item_range(&calls, "pub(super) fn open_descriptor", "/// mq_unlink(name)");
+    std::fs::write(output.join("mq_admission.rs"),
+        format!("{globals}{types}{constructor}}}\n{drop_impl}{open}mod calls {{\nuse super::*;\n{open_descriptor}}}"))
+        .unwrap();
 }
 
 fn item_range<'a>(text: &'a str, start: &str, end: &str) -> &'a str {

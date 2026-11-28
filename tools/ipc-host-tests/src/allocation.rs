@@ -52,7 +52,7 @@ unsafe impl GlobalAlloc for TestAllocator {
 }
 #[global_allocator]
 static ALLOCATOR: TestAllocator = TestAllocator;
-fn with_budget<T>(n: usize, call: impl FnOnce() -> T) -> T {
+pub(super) fn with_budget<T>(n: usize, call: impl FnOnce() -> T) -> T {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -387,4 +387,17 @@ fn fd_snapshot_allocation_sweep() {
         drop(original);
         assert_eq!(counts(), (0, 0));
     }
+}
+
+
+#[test]
+fn pipe_creation_reserves_both_ends_before_returning_them() {
+    for budget in 0..3 {
+        assert!(matches!(
+            with_budget(budget, crate::pipe::create_pipe),
+            Err(12)
+        ));
+    }
+    let (read, write) = with_budget(3, crate::pipe::create_pipe).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&read, &write));
 }

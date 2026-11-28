@@ -1,6 +1,9 @@
 //! Run the production shared-object and VMA logic with a host frame allocator.
 #![cfg(test)]
 #![feature(allocator_api)]
+
+#[path = "../../test-support/fail_alloc.rs"]
+mod fail_alloc;
 extern crate alloc;
 
 #[path = "../../../kernel/src/fs/attrs.rs"]
@@ -1487,4 +1490,41 @@ fn protection_replacement_preserves_activity_and_split_counts_vm_opens() {
     drop(middle);
     drop(suffix);
     assert_eq!(obj.attachments(), 0);
+}
+
+#[test]
+fn shared_memory_write_oom_preserves_eof_and_reports_only_committed_bytes() {
+    use syscall::SyscallResult::Ok as Success;
+    let _fixture = kernel_fixture();
+    let path = "/dev/shm/oom-write";
+    let fd = fd_number(object::open_path(path, 0o302, 0o600));
+    let file = ipc_file(fd);
+    assert_eq!(object::unlink_path(path), Some(Success(0)));
+    let mut stat = syscall::fs::Stat::default();
+
+    FAIL_PAGE.with(|fail| fail.set(true));
+    assert_eq!(file.write(b"x", false), Err(12));
+    file.fill_stat(&mut stat);
+    assert_eq!(stat.st_size, 0);
+    assert_eq!(file.seek(0, 1), Ok(0));
+
+    file.truncate(4096).unwrap();
+    assert_eq!(file.write(b"x", false), Ok(1));
+    assert_eq!(file.seek(4095, 0), Ok(4095));
+    FAIL_PAGE.with(|fail| fail.set(true));
+    assert_eq!(file.write(b"yz", false), Ok(1));
+    file.fill_stat(&mut stat);
+    assert_eq!(stat.st_size, 4096);
+    assert_eq!(file.seek(0, 1), Ok(4096));
+    assert_eq!(file.write(b"z", false), Ok(1));
+    file.fill_stat(&mut stat);
+    assert_eq!(stat.st_size, 4097);
+}
+
+#[test]
+fn shared_object_creation_reports_enomem_before_acquiring_backing() {
+    let (obj, injected) = fail_alloc::fail_nth(0, || object::ShmObject::new(4096, 0o600, 0, 0));
+    assert!(injected);
+    assert_eq!(obj.err(), Some(12));
+    assert_eq!(object::ShmObject::new(4096, 0o600, 0, 0).unwrap().size(), 4096);
 }
