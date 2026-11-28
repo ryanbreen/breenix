@@ -8,22 +8,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def function(path, name):
-    source = (ROOT / "kernel/src" / path).read_text()
-    start = source.index(f"fn {name}(")
-    opening = source.index("{", start)
-    depth = 1
-    for end in range(opening + 1, len(source)):
-        if source[end] == "{":
-            depth += 1
-        elif source[end] == "}":
-            depth -= 1
-            if depth == 0:
-                return source[start : end + 1]
-    raise AssertionError(f"{path}: unterminated {name}")
-
-
 HARNESS = r"""
+#![allow(dead_code)] // The descriptor paths share the production wait module.
+extern crate alloc;
+extern crate self as spin;
+pub struct Mutex<T>(std::sync::Mutex<T>);
+impl<T> Mutex<T> {
+    pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.lock().unwrap() }
+}
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -40,44 +32,20 @@ fn arch_halt_while_blocked() {
     WAITING.with(|waiting| waiting.set(false));
 }
 
-mod arch_impl {
-    pub mod current {
-        pub mod constants {
-            pub const PREEMPT_MASK: u32 = 0xff;
-        }
-    }
-}
-
 mod per_cpu {
-    use std::sync::atomic::{compiler_fence, AtomicBool, AtomicU64, Ordering};
-
-    static PER_CPU_INITIALIZED: AtomicBool = AtomicBool::new(true);
-    static PREEMPT_UNDERFLOW_COUNT: AtomicU64 = AtomicU64::new(0);
-    use crate::arch_impl::current::constants::PREEMPT_MASK;
-    fn run_pending_softirqs() {}
-    mod hal_percpu {
-        use std::cell::Cell;
-        thread_local! { static COUNT: Cell<u32> = const { Cell::new(0) }; }
-
-        pub struct X86PerCpu;
-        impl X86PerCpu {
-            pub fn preempt_count() -> u32 { COUNT.with(Cell::get) }
-            pub fn preempt_disable() { COUNT.with(|n| n.set(n.get() + 1)); }
-            pub fn preempt_enable() { COUNT.with(|n| n.set(n.get() - 1)); }
-        }
-    }
-
-    pub fn preempt_count() -> u32 { hal_percpu::X86PerCpu::preempt_count() }
-    pub fn underflows() -> u64 { PREEMPT_UNDERFLOW_COUNT.load(Ordering::Relaxed) }
-
-    pub @PREEMPT_ENABLE@
-    pub @PREEMPT_DISABLE@
+    thread_local! { static COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
+    pub fn preempt_count() -> u32 { COUNT.get() }
+    pub fn preempt_disable() { COUNT.set(COUNT.get() + 1); }
+    pub fn preempt_enable() { COUNT.set(COUNT.get().checked_sub(1).expect("preemption underflow")); }
 }
 
 mod task {
-    pub mod preempt_fault {
-        // preempt_enable() counts the release itself before posting the receipt.
-        pub fn underflow(_: u32) {}
+    pub mod park {
+        pub fn sleepable_braked() -> bool { unreachable!() }
+        fn depth() -> u32 { crate::per_cpu::preempt_count() }
+        #[path = "@ROOT@/kernel/src/task/park_sleep_release.rs"]
+        mod sleep_release;
+        pub(crate) use sleep_release::{release_for_sleep, retake_after_sleep};
     }
     pub mod thread {
         #[derive(PartialEq)]
@@ -105,6 +73,7 @@ mod task {
         #[derive(PartialEq)]
         #[allow(dead_code)]
         pub enum PrepareOutcome { Mismatch, PublishFailed, OutOfMemory, Queued }
+        pub fn schedule_current_wait() { unreachable!() }
         pub struct WaitQueueHead;
         impl WaitQueueHead {
             pub fn prepare_to_wait_checked(
@@ -124,10 +93,37 @@ mod task {
 mod time {
     pub fn get_monotonic_time_ns() -> (u64, u64) { (0, 0) }
 }
-mod drivers {
-    pub mod virtio {
-        pub mod gpu_pci {
-            pub fn presentation_pending() -> bool { false }
+mod ipc {
+    pub mod pipe {
+        use std::sync::Arc;
+        use crate::task::waitqueue::WaitQueueHead;
+        pub const PIPE_BUF: usize = 4096;
+        pub struct PipeBuffer { pub write_waiters: Arc<WaitQueueHead> }
+        pub enum WriteAttempt { BrokenPipe, WouldBlock }
+        impl PipeBuffer {
+            pub fn try_write(&mut self, _: &[u8], _: bool) -> Result<usize, WriteAttempt> { unreachable!() }
+            pub fn has_readers(&self) -> bool { unreachable!() }
+            pub fn has_write_space(&self, _: usize) -> bool { unreachable!() }
+        }
+    }
+    pub mod stdin {
+        use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};
+        pub static INPUT_READERS: WaitQueueHead = WaitQueueHead;
+        pub struct VtInput { pub readers: WaitQueueHead }
+        pub fn vt_input(_: usize) -> Option<VtInput> { unreachable!() }
+        pub fn read_or_prepare(_: &mut [u8], _: bool, _: &dyn Fn() -> bool)
+            -> Result<usize, PrepareOutcome> { unreachable!() }
+        impl VtInput {
+            pub fn read_or_prepare(&self, _: &mut [u8], _: bool, _: &dyn Fn() -> bool)
+                -> Result<usize, PrepareOutcome> { unreachable!() }
+        }
+    }
+}
+mod fs {
+    pub mod devfs {
+        pub struct DeviceType;
+        impl DeviceType {
+            pub fn terminal(&self) -> Option<usize> { unreachable!() }
         }
     }
 }
@@ -137,31 +133,37 @@ mod display {
 
 static PASS_ENDED: task::waitqueue::WaitQueueHead = task::waitqueue::WaitQueueHead;
 mod syscall {
-    mod errno { pub const ESRCH: i32 = 3; pub const ENOMEM: i32 = 12; }
-    pub fn check_signals_for_restartable_wait() -> Option<i32> { None }
-    pub mod blocking_io {
-        use super::errno;
-        use crate::task::{thread::ThreadState, waitqueue::{PrepareOutcome, WaitQueueHead}};
-        pub(crate) @WAIT_PREPARED@
+    mod errno {
+        pub const ESRCH: i32 = 3;
+        pub const EINTR: i32 = 4;
+        pub const ENXIO: i32 = 6;
+        pub const EAGAIN: i32 = 11;
+        pub const ENOMEM: i32 = 12;
+        pub const EPIPE: i32 = 32;
     }
+    pub enum SyscallResult { Ok(u64), Err(u64) }
+    pub mod signal { pub fn raise_sigpipe() { unreachable!() } }
+    pub fn fatal_signal_pending() -> bool { unreachable!() }
+    pub fn check_signals_for_restartable_wait() -> Option<i32> { None }
+    #[path = "@ROOT@/kernel/src/syscall/blocking_io.rs"]
+    pub mod blocking_io;
 }
 
-@CANVAS_WAIT@
+#[path = "@ROOT@/kernel/src/console/canvas_wait.rs"]
+mod canvas;
+use canvas::wait_until_not_presenting;
 
 fn busy_wait(entry_count: u32) {
     PRESENTING.store(true, Ordering::SeqCst);
     wait_until_not_presenting();
     let observed = per_cpu::preempt_count();
-    let underflows = per_cpu::underflows();
-    eprintln!("busy canvas: entry={entry_count}, return={observed}, underflows={underflows}");
     assert_eq!(observed, entry_count, "canvas wait must preserve the caller's preempt count");
-    assert_eq!(underflows, 0, "canvas wait must never release an unheld level");
     assert_eq!(PARK_COUNT.with(Cell::take), Some(entry_count.saturating_sub(1)));
 }
 
 fn main() {
     wait_until_not_presenting();
-    assert_eq!((per_cpu::preempt_count(), per_cpu::underflows()), (0, 0));
+    assert_eq!(per_cpu::preempt_count(), 0);
     assert_eq!(PARK_COUNT.with(Cell::get), None);
 
     per_cpu::preempt_disable();
@@ -178,12 +180,7 @@ fn main() {
 
 class CanvasWait(unittest.TestCase):
     def test_busy_wait_preserves_preemption(self):
-        source = (
-            HARNESS.replace("@CANVAS_WAIT@", function("console/mod.rs", "wait_until_not_presenting"))
-            .replace("@WAIT_PREPARED@", function("syscall/blocking_io.rs", "wait_prepared"))
-            .replace("@PREEMPT_ENABLE@", function("per_cpu.rs", "preempt_enable"))
-            .replace("@PREEMPT_DISABLE@", function("per_cpu.rs", "preempt_disable"))
-        )
+        source = HARNESS.replace("@ROOT@", str(ROOT))
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory) / "canvas_wait.rs"
             fixture.write_text(source)
