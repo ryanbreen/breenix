@@ -21,6 +21,7 @@ from userspace_generation import require_legacy
 
 ARCH = 'x86_64'
 TOOLCHAIN_ID = re.compile(r'x86_64-[0-9a-f]{8}-[0-9a-f]{8}')
+RECORDS = ROOT / 'toolchain/rust-host'
 
 
 def read_json(path):
@@ -154,6 +155,27 @@ def current_line(out, toolchain_id, installed_digests):
 SELECTION = '/usr/lib/breenix/rust-current'
 
 
+def require_e6_version(toolchain_id, files, runtime):
+    """Refuse a staged version whose tool target, bld or runtime is not this commit's E6 pins.
+
+    A manifest that matches its own ID and runtime says nothing about which pins it was staged
+    from, and an older version (a pre-E6 tool target) stays retained beside the current one.
+    """
+    e6 = read_json(RECORDS / 'e6' / f'{ARCH}.json')
+    pins = {f'sysroot/{name}': digest for name, digest in e6_toolchain.sysroot_pins(e6, ARCH).items()}
+    pins.update(e6['targets'])
+    pins.update({f'lib/{Path(name).name}': facts['sha256']
+                 for name, facts in e6_toolchain.tool_inputs(e6).items()})
+    pins['bin/bld'] = e6['bld']
+    rlibs = f'sysroot/{e6_toolchain.tool_sysroot(ARCH)}/'
+    if ({name for name in files if name.startswith(rlibs)} != {name for name in pins if name.startswith(rlibs)}
+            or any(files.get(name, {}).get('sha256') != digest for name, digest in pins.items())
+            or {name: facts['sha256'] for name, facts in runtime.items()}
+            != {f'/lib/{name}': digest for name, digest in e6['runtime'].items()}):
+        raise ValueError(f"{toolchain_id} is not this commit's E6 toolchain "
+                         f'(toolchain/rust-host/e6/{ARCH}.json); stage it again')
+
+
 def release(version, image):
     """Write a staged version's selection and runtime into a paired root image.
 
@@ -168,6 +190,7 @@ def release(version, image):
     if manifest.pop('id') != toolchain_id or manifest_id(manifest) != toolchain_id:
         raise ValueError(f'manifest does not match {toolchain_id}')
     runtime = manifest['runtime']
+    require_e6_version(toolchain_id, manifest['files'], runtime)
     directory = runtime_path(version.parent, toolchain_id)
     verify_retained_runtime(directory, runtime)
     with tempfile.TemporaryDirectory() as scratch:
@@ -213,7 +236,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == 'stage':
-            result = stage(args.out, ROOT / 'toolchain/rust-host', artifacts=args.artifacts,
+            result = stage(args.out, RECORDS, artifacts=args.artifacts,
                            sysroot=args.sysroot, targets=ROOT, fixture=args.fixture,
                            cargo=args.cargo, bld=args.bld, kd=args.kd)
         elif args.command == 'release':
