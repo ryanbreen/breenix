@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the migrator's copy and read-back comparison on temporary trees."""
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -86,9 +87,27 @@ class PersistentMigration(unittest.TestCase):
             self.assertEqual((root / "generation/usr/share/factory/etc/policy").read_text(), "factory")
             self.assertTrue(stat.S_ISFIFO((shared / "run/pipe").lstat().st_mode))
             self.assertEqual((shared / "tmp").stat().st_mtime_ns, MTIME)
-            sparse = (root / "home/sparse").stat()
-            self.assertEqual(sparse.st_size, 1024 * 1024 + 2)
-            self.assertLess(sparse.st_blocks * 512, sparse.st_size)
+            with (root / "home/sparse").open("rb") as copied:
+                size = 1024 * 1024 + 2
+                self.assertEqual(os.fstat(copied.fileno()).st_size, size)
+                self.assertEqual(copied.read(1), b"a")
+                copied.seek(size - 1)
+                self.assertEqual(copied.read(), b"b")
+                with self.subTest("sparse extent"):
+                    if not hasattr(os, "SEEK_HOLE") or not hasattr(os, "SEEK_DATA"):
+                        self.skipTest("host lacks SEEK_HOLE/SEEK_DATA")
+                    try:
+                        hole = os.lseek(copied.fileno(), 0, os.SEEK_HOLE)
+                        if hole == size:
+                            self.fail("the copied file's interior hole was not retained")
+                        data = os.lseek(copied.fileno(), hole, os.SEEK_DATA)
+                    except OSError as error:
+                        if error.errno not in (errno.EINVAL, errno.ENOTSUP):
+                            raise
+                        self.skipTest(f"host filesystem does not support SEEK_HOLE/SEEK_DATA: {error}")
+                    self.assertLessEqual(hole, size // 2)
+                    self.assertGreater(data, size // 2)
+                    self.assertLess(data, size)
 
     def test_planted_mismatch_exits_nonzero_without_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:
