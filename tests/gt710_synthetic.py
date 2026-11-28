@@ -13,6 +13,18 @@ RAMMAP=0x1000
 TARGET_CFG_FLAG=21+3*(18+2*10)+18+10+1
 
 
+def run_gpu_host_test(target, case=None):
+    command = ['cargo', 'test', '--manifest-path', str(ROOT / 'tools/gpu-host-tests/Cargo.toml'),
+               '--test', target]
+    if case is None:
+        subprocess.run(command, cwd=ROOT, check=True)
+        return
+    output = subprocess.check_output(command + ['--', '--exact', case], cwd=ROOT, text=True)
+    print(output, end='')
+    if f'test {case} ... ok' not in output.splitlines():
+        raise AssertionError(f'host test target {target} did not run {case}')
+
+
 def screen_checkpoints(serial, suite, *, proof=False):
     """Attach the approved mode and digest to each case in a synthetic transcript."""
     table = json.loads((ROOT / 'docs/suites/frames/screens.json').read_text())
