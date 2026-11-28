@@ -1,4 +1,5 @@
 #[path = "../libs/libuitest/src/messages.rs"] pub mod messages;
+extern crate libbreenix as breenix_sys;
 extern crate self as libbreenix;
 extern crate self as libgfx;
 #[path = "../libs/libuitest/src/arena.rs"] pub mod arena;
@@ -11,9 +12,44 @@ extern crate self as libgfx;
 #[path = "../libs/libuitest/src/outcome.rs"] pub mod outcome;
 pub use outcome::{FailureClass, ScenarioOutcome};
 #[path = "../libs/libbreenix/src/window.rs"] pub mod window;
-#[derive(Debug)] pub struct DeviceError;
-impl std::fmt::Display for DeviceError { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f,"device refused") } }
-pub mod error { pub use crate::DeviceError as Error; impl Error { pub fn from_syscall(value: i64) -> Result<u64, Self> { if value >= 0 { Ok(value as u64) } else { Err(Self) } } } }
+pub use breenix_sys::{errno, error};
+pub use breenix_sys::error::Error as DeviceError;
+
+pub mod types {
+    pub use breenix_sys::types::Fd;
+
+    pub struct OwnedFd(Fd);
+    impl OwnedFd {
+        pub fn new(fd: Fd) -> Self { Self(fd) }
+        pub fn fd(&self) -> Fd { self.0 }
+    }
+}
+
+pub mod io {
+    pub use breenix_sys::io::{poll_events, PollFd};
+    use crate::{error::Error, types::Fd};
+
+    pub fn read(fd: Fd, bytes: &mut [u8]) -> Result<usize, Error> {
+        assert_eq!(fd.raw(), 3);
+        assert_eq!(bytes.len(), 8);
+        bytes.fill(0);
+        Ok(bytes.len())
+    }
+
+    pub fn poll_ns(_: &mut [PollFd], _: Option<u64>) -> Result<usize, Error> {
+        panic!("the fixture supplies a completed scanout immediately")
+    }
+}
+
+pub mod time {
+    pub fn now_monotonic() -> Result<std::time::Duration, crate::DeviceError> {
+        Ok(std::time::Duration::ZERO)
+    }
+}
+
+pub mod settle {
+    pub const BOUND_NS: u64 = 2_000_000_000;
+}
 pub mod gpu {
     pub use gpu_abi as abi;
     pub struct Mode { pub width:u32, pub height:u32 }
@@ -36,6 +72,7 @@ pub mod surface {
 pub mod syscall { pub mod raw {
     pub unsafe fn syscall3(_: u64, op: u64, ptr: u64, _: u64) -> u64 {
         let mut state=crate::DEVICE.lock().unwrap();
+        if op == breengel_abi::op::PRESENTATION_FD as u64 { return 3; }
         if state.refuse { return (-5i64) as u64; }
         if op == breengel_abi::op::CAPTURE as u64 {
             let c=&mut *(ptr as *mut breengel_abi::Capture);
