@@ -503,7 +503,9 @@ def install_toolchain(guest, guard, version):
 
     paired verify reads <id>/MANIFEST.json there (docs/metal/paired-generations.md 4.5).
     A missing version is uploaded once; one already there must match the staged files
-    and is never overwritten.
+    and is never overwritten. The upload goes to a private name beside it and is renamed
+    into place only after its digests match, so an interrupted upload never leaves a
+    partial version at the place and the next deploy replaces the private copy.
     """
     toolchain_id = version.name
     if not TOOLCHAIN_ID.fullmatch(toolchain_id):
@@ -512,25 +514,31 @@ def install_toolchain(guest, guard, version):
     if manifest.get('id') != toolchain_id:
         raise ValueError(f'{version}/MANIFEST.json does not identify {toolchain_id}')
     place = f'{RUST}/{toolchain_id}'
-    expected = {f'{place}/{name}': facts['sha256'] for name, facts in manifest['files'].items()}
-    expected[f'{place}/MANIFEST.json'] = hashlib.sha256((version / 'MANIFEST.json').read_bytes()).hexdigest()
+    incoming = f'{RUST}/.incoming-{toolchain_id}'
+    expected = {name: facts['sha256'] for name, facts in manifest['files'].items()}
+    expected['MANIFEST.json'] = hashlib.sha256((version / 'MANIFEST.json').read_bytes()).hexdigest()
 
-    def installed():
-        result = guest(guard + 'sudo -n /bin/sha256sum ' + shlex.join(sorted(expected)), timeout=120)
+    def installed(directory):
+        paths = {f'{directory}/{name}': digest for name, digest in expected.items()}
+        result = guest(guard + 'sudo -n /bin/sha256sum ' + shlex.join(sorted(paths)), timeout=120)
         found = {}
         for line in result.stdout.decode(errors='replace').splitlines():
             parts = line.split(None, 1)
             if len(parts) == 2:
                 found[parts[1]] = parts[0]
-        return result.returncode == 0 and found == expected
+        return result.returncode == 0 and found == paths
 
     if guest(guard + 'test -e ' + shlex.quote(place)).returncode == 0:
-        if not installed():
+        if not installed(place):
             raise ValueError(f'{place} differs from the staged version; it is not overwritten')
         return toolchain_id
-    guest.upload(version, place)
-    if not installed():
-        raise ValueError(f'{place} differs from the staged version after the upload')
+    if guest(guard + 'sudo -n /bin/rm -rf ' + shlex.quote(incoming), timeout=120).returncode:
+        raise ValueError(f'could not clear {incoming}')
+    guest.upload(version, incoming)
+    if not installed(incoming):
+        raise ValueError(f'{incoming} differs from the staged version after the upload')
+    if guest(guard + 'sudo -n /bin/mv ' + shlex.join([incoming, place])).returncode or not installed(place):
+        raise ValueError(f'could not move the uploaded version into {place}')
     return toolchain_id
 
 
