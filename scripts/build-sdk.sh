@@ -112,9 +112,11 @@ SDK_LLVM_TOOLS="$RUST_SYSROOT/lib/rustlib/$HOST/bin"
 FORK_COMMIT="$(sed -n 's/^commit = "\([0-9a-f]\{40\}\)"$/\1/p' "$CHECKOUT/rust-fork.toml")"
 [ -n "$FORK_COMMIT" ] || die "rust-fork.toml pins no full commit"
 FORK_REPO="$(sed -n 's/^repo = "\(.*\)"$/\1/p' "$CHECKOUT/rust-fork.toml")"
-# E6 std is the pin plus the repository's overlay: take the verified overlaid snapshot.
-FORK_LIBRARY="$("$CHECKOUT/scripts/rust-fork.sh" e6-library)" ||
-    die "no pinned Rust library (set BREENIX_RUST_FORK_LIBRARY or run scripts/rust-fork.sh sync)"
+# E6 std is the pin plus the repository's overlay (toolchain/targets/e6). The library is
+# copied into the build root below and carries the overlay there; it may sit beside another
+# checkout (sdk-suite builds a clean clone with the checkout's library).
+FORK_LIBRARY="${BREENIX_RUST_FORK_LIBRARY:-$CHECKOUT/rust-fork/library}"
+OVERLAY="$CHECKOUT/toolchain/targets/e6/std-thread-stack-min.patch"
 python3 "$CHECKOUT/scripts/userspace_generation.py" legacy "$FORK_LIBRARY"
 [ -d "$FORK_LIBRARY" ] || die "no pinned Rust library at $FORK_LIBRARY (set BREENIX_RUST_FORK_LIBRARY or run scripts/rust-fork.sh sync)"
 FORK="$(cd "$FORK_LIBRARY/.." && pwd -P)"
@@ -145,16 +147,18 @@ git -C "$CHECKOUT" archive --format=tar HEAD $SOURCES | tar -xf - -C "$ROOT_DIR"
 # reaches this commit's libs/libc.
 mkdir -p "$ROOT_DIR/rust-fork"
 if [ -f "$FORK/.rust-fork-snapshot.json" ]; then
-    python3 - "$FORK" "$FORK_COMMIT" <<'PY' || die "the Rust library snapshot at $FORK does not hold the pin"
+    # A snapshot already carries the overlay (rust-fork.sh snapshot); it must be the current one.
+    python3 - "$FORK" "$FORK_COMMIT" "$OVERLAY" <<'PY' || die "the Rust library snapshot at $FORK does not hold the pin and the current E6 overlay"
 import hashlib, json, sys
 from pathlib import Path
-fork, pin = Path(sys.argv[1]), sys.argv[2]
+fork, pin, overlay = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
 meta = json.loads((fork / '.rust-fork-snapshot.json').read_text())
 digest = hashlib.sha256()
 for path in sorted(fork.rglob('*')):
     if path.is_file() and path.name != '.rust-fork-snapshot.json':
         digest.update(str(path.relative_to(fork)).encode() + b'\0' + path.read_bytes() + b'\0')
-sys.exit(0 if meta.get('commit') == pin and meta.get('digest') == digest.hexdigest() else 1)
+sys.exit(0 if meta.get('commit') == pin and meta.get('digest') == digest.hexdigest()
+         and meta.get('overlay') == hashlib.sha256(overlay.read_bytes()).hexdigest() else 1)
 PY
     cp -R "$FORK/library" "$ROOT_DIR/rust-fork/library"
 else
@@ -169,6 +173,8 @@ else
             die "the Rust fork's submodule $path lacks $sha; run scripts/rust-fork.sh sync"
         git -C "$FORK/$path" archive --format=tar --prefix="$path/" "$sha" | tar -xf - -C "$ROOT_DIR/rust-fork"
     done
+    (cd "$ROOT_DIR/rust-fork/library" && git apply --no-index "$OVERLAY") ||
+        die "the E6 std overlay does not apply to the Rust library at $FORK_COMMIT"
 fi
 
 SDK_STAGE="$ROOT_DIR/stage"
