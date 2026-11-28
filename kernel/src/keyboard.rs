@@ -1,13 +1,13 @@
 //! The PS/2 keyboard (i8042), x86-64: its interrupt handler hands each byte
 //! here, and the set-1 decoder turns it into key events for the input core.
 
-use spin::Mutex;
+use crate::sync::IrqSpinLock;
 
 mod set1;
 
 /// The keyboard's set-1 decoder. Only its interrupt handler takes it, after
-/// `init`.
-static DECODER: Mutex<set1::Decoder> = Mutex::new(set1::Decoder::new());
+/// `init`; an interrupt handler's lock is an IrqSpinLock.
+static DECODER: IrqSpinLock<set1::Decoder> = IrqSpinLock::new(set1::Decoder::new());
 
 /// Reset the decoder, before the keyboard interrupt is enabled.
 pub fn init() {
