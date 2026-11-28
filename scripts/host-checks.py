@@ -60,7 +60,7 @@ GROUPS = {
     "python-sdk": "Python tests in sdk/tests",
     "python-tools": "Python fixture harnesses under tools/",
     "shell-tests": "Shell checks in tests/",
-    "rust-root-tests": "Integration targets of the root package (tests/*.rs)",
+    "rust-root-tests": "Integration targets declared in the root Cargo.toml",
     "rust-root-units": "Unit and integration tests of the root workspace's other members",
     "rust-host-crates": "Kernel host-test crates (tools/*-host-tests)",
     "rust-crates": "Standalone crates with tests outside the three workspaces",
@@ -391,9 +391,10 @@ def discover(root=ROOT):
                        lock="cargo:root", counted=False,
                        note="builds the root package's test targets once; the target checks then report their own results")
     checks.append(root_build)
-    for path in sorted((root / "tests").glob("*.rs")):
-        checks.append(Check(id=f"rust-root-tests:{path.stem}", group="rust-root-tests",
-                            argv=["cargo", "test", "-p", "breenix", "--test", path.stem], timeout=1800,
+    root_tests = _manifest(root / "Cargo.toml")["test"]
+    for name in sorted(target["name"] for target in root_tests):
+        checks.append(Check(id=f"rust-root-tests:{name}", group="rust-root-tests",
+                            argv=["cargo", "test", "-p", "breenix", "--test", name], timeout=1800,
                             lock="cargo:root", after=[root_build.id]))
 
     # rust: root workspace members
