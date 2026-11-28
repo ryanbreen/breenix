@@ -237,9 +237,23 @@ pub fn drain_cpus(map: &FrameMetaMap, zones: &impl ZoneLocks, caches: &impl Cach
     moved
 }
 
+/// 7.2's slow path between two attempts: drain the page caches
+/// (`drain_cpus`), then, when `ctx` may shrink, run `reclaim` and drain
+/// again. A shrinker frees through the page caches, and a free below a
+/// list's `high` stays there, so without the second drain a retry that
+/// reads only the buddy (a run, a block, or a `NORMAL` request's fallback)
+/// misses the frames reclaim freed. Returns the frames moved or freed.
+fn release(map: &FrameMetaMap, zones: &impl ZoneLocks, caches: &impl CacheSlots, cpu: Option<usize>, ctx: Ctx, reclaim: impl FnOnce() -> usize) -> u64 {
+    let mut freed = drain_cpus(map, zones, caches, cpu, ctx);
+    if ctx.may_shrink() {
+        freed += reclaim() as u64;
+        drain_cpus(map, zones, caches, cpu, ctx);
+    }
+    freed
+}
+
 /// `count` exactly contiguous frames from the zones `want` allows (5.6),
-/// with the slow path of 7.2: on a miss drain each CPU's page cache, run
-/// `reclaim`, and try once more.
+/// with the slow path of 7.2: on a miss `release`, and try once more.
 pub fn alloc_run_or_reclaim(
     map: &FrameMetaMap,
     zones: &impl ZoneLocks,
@@ -253,16 +267,15 @@ pub fn alloc_run_or_reclaim(
     if let Ok(found) = attempt() {
         return Ok(found);
     }
-    drain_cpus(map, zones, caches, cpu, Ctx::Normal);
-    reclaim();
+    release(map, zones, caches, cpu, Ctx::Normal, reclaim);
     attempt()
 }
 
 /// One allocation of 2^order frames with the slow path of 7.2 for frames:
 /// try once; on a miss drain this CPU's cache and then the others'
 /// (`drain_cpus`), then, for a `Normal` request, run `reclaim` (the
-/// shrinkers, 7.2 steps 3 and 4); and try once more if any frame came
-/// back. Order 0 uses the page caches; larger orders use the zones
+/// shrinkers, 7.2 steps 3 and 4) and drain again (`release`); and try once
+/// more if any frame came back. Order 0 uses the page caches; larger orders use the zones
 /// directly. `NoReclaim` skips `reclaim`; `Atomic` drains only its own
 /// cache, with `try_lock`, and its retry may use the emergency reserve.
 pub fn allocate_or_reclaim(
@@ -286,11 +299,7 @@ pub fn allocate_or_reclaim(
         Ok(found) => return Ok(found),
         Err(error) => error,
     };
-    let mut freed = drain_cpus(map, zones, caches, cpu, ctx);
-    if ctx.may_shrink() {
-        freed += reclaim() as u64;
-    }
-    if freed == 0 {
+    if release(map, zones, caches, cpu, ctx, reclaim) == 0 {
         return Err(error);
     }
     attempt()
