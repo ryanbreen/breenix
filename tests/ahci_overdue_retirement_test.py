@@ -39,7 +39,8 @@ class OverdueRetirement(unittest.TestCase):
             r"AHCI_TIMEOUT_SECS|OVERDUE_GRACE_NS|OWNER_STALL_NS): [^=]+=[^;]+;",
             source,
         )
-        statics = [re.search(r"(?m)^static " + name + r": [^=]+=[^;]+;", source)[0] for name in STATICS]
+        # One line each; an array initializer holds a `;` of its own.
+        statics = [re.search(r"(?m)^static " + name + r": .*;$", source)[0] for name in STATICS]
         registers = "#[derive(Clone, Copy)]\n" + re.search(r"struct TimeoutRegisters \{[^}]+\}", source)[0]
         driver = "\n".join(constants + statics + [registers] + [function(source, name) for name in FUNCTIONS])
         # The scan is x86's; exercise it, and the helpers' x86 branches, on any build host.

@@ -33,6 +33,7 @@ fn ensure_port_ready(_: u64, _: usize) -> Result<(), &'static str> { panic!("une
 type PortIoGuard = MutexGuard<'static, ()>;
 fn end_port_io(_: usize, _: PortIoGuard) { panic!("unexpected release") }
 static PORT_IO_OWNER: [AtomicU64; 1] = [AtomicU64::new(21)];
+static PORT_OWNED_SINCE_NS: [AtomicU64; 1] = [AtomicU64::new(0)];
 static PORT_IO_LOCK: [PortLock; 1] = [PortLock(Mutex::new(()))];
 static PORT_IO_WAITERS: [task::waitqueue::Queue; 1] = [task::waitqueue::Queue];
 struct PortLock(Mutex<()>);

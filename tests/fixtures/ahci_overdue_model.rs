@@ -155,7 +155,7 @@ fn a_lost_completion_is_retired_once_its_deadline_passes() {
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert!(lost[0].starts_with("AHCI_LOST_NOTIFICATION port=0 token=78701 "), "{lost:?}");
 
-    // Retired once: a later pass finds nothing armed.
+    // Retired once: a later pass finds no armed command.
     assert_eq!(retire_overdue_commands(due() + 10 * SECOND), 0);
     assert_eq!(notices().len(), 1);
 }
