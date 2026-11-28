@@ -58,6 +58,8 @@ fn recovered_fill(fills:Result<String,String>,strict_startup:bool){let _=strict_
   catalog=json.loads((ROOT/'tools/breenix-runs/Sources/BreenixRuns/Resources/boot-stages-x86_64.json').read_text())
   specs={s['name']:s for s in catalog['stages']}
   lines=[(specs[s] if isinstance(s,str) else s)['marker'] for s in desktop['stages']['default']]
+  prompt_index=next(i for i,line in enumerate(lines) if line=='[bwm] terminal prompt read back:')
+  lines[prompt_index]+=' window 7, commit 3, 512 pixels exact, row 1 text '+json.dumps('bsh /> ')
   with tempfile.TemporaryDirectory() as directory:
    d=Path(directory)
    files={'run.json':{'disk':'root','mode':'default'},'definition/docs/metal/boot-path.json':dict(definition,milestones=[desktop]),'definition/tools/breenix-runs/Sources/BreenixRuns/Resources/boot-stages-x86_64.json':catalog}
@@ -66,6 +68,10 @@ fn recovered_fill(fills:Result<String,String>,strict_startup:bool){let _=strict_
    (d/'events.jsonl').write_text('')
    (d/'serial.txt').write_text('\n'.join(lines)+'\n')
    self.assertFalse(metal_score.falls_short(metal_score.score(d)))
+   invalid=list(lines)
+   invalid[prompt_index]=invalid[prompt_index].replace('bsh />', 'login:')
+   (d/'serial.txt').write_text('\n'.join(invalid)+'\n')
+   self.assertTrue(metal_score.falls_short(metal_score.score(d)), 'receipt marker without a shell prompt')
    for success,failure in [('first frame read back:','first frame check FAILED: pixel (2559,1599)'),('desktop fills the scanout:','desktop fill check FAILED: wrong scanout pixel')]:
     (d/'serial.txt').write_text('\n'.join(line.replace(success,failure) for line in lines)+'\n')
     self.assertTrue(metal_score.falls_short(metal_score.score(d)))

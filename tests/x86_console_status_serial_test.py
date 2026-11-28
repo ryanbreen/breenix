@@ -18,16 +18,25 @@ extern crate self as spin;
 pub struct Mutex<T>(std::sync::Mutex<T>);
 impl<T> Mutex<T> {
  pub const fn new(value:T)->Self {Self(std::sync::Mutex::new(value))}
+ pub fn lock(&self)->std::sync::MutexGuard<'_,T> {self.0.lock().unwrap()}
  pub fn try_lock(&self)->Option<std::sync::MutexGuard<'_,T>> {self.0.try_lock().ok()}
 }
 pub fn arch_interrupts_enabled()->bool {true}
+pub fn arch_without_interrupts<T>(work:impl FnOnce()->T)->T {work()}
+pub mod per_cpu {pub fn preempt_disable(){} pub fn preempt_enable(){}}
+pub mod task {pub mod scheduler {pub fn current_thread_id()->Option<u64>{Some(7)}}}
+pub mod serial {
+ pub fn write_bytes_atomic(_:super::serial_writer::Writer,_:&[u8]){unreachable!()}
+ pub fn write_terminal_emergency(_:&[u8]){unreachable!()}
+}
 pub mod time {
  pub static NOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1234);
+ pub fn get_monotonic_time()->u64 {NOW.load(core::sync::atomic::Ordering::Relaxed)}
  pub fn get_monotonic_time_ns()->(u64,u64) {let ms=NOW.load(core::sync::atomic::Ordering::Relaxed); (ms/1000,(ms%1000)*1_000_000)}
 }
 pub mod console {#[path="ROOT/kernel/src/console/status.rs"] pub mod status;}
-pub mod serial_writer { WRITER }
-pub mod log_buffer { LOG_BUFFER }
+#[path="ROOT/kernel/src/serial_writer.rs"] pub mod serial_writer;
+#[path="ROOT/kernel/src/log_buffer.rs"] pub mod log_buffer;
 #[path="ROOT/kernel/src/graphics/boot_producer.rs"] pub mod boot_producer;
 #[path="ROOT/kernel/src/graphics/boot_ribbon.rs"] pub mod boot_ribbon;
 fn main() {
@@ -52,24 +61,28 @@ fn main() {
  assert!(suite.heading(9000).unwrap().contains("1:01"),"DONE did not freeze elapsed");
  assert!(boot_ribbon::reached()[0]);
  let timed=boot_ribbon::serial_timed().unwrap();
- assert!(timed.contains("1234|SUITE console START cases=2"));
- assert!(timed.contains("62234|SUITE console DONE"));
+ assert_eq!(timed,concat!("1234|SUITE console START cases=2\r\n",
+  "1234|SUITE console CASE text/a PASS ms=1\r\n",
+  "1234|prompt\n",
+  "62234|SUITE console CASE text/b FAIL ms=1 msg=bad\r\n",
+  "62234|SUITE console DONE passed=1 failed=1 skipped=0 total=2\r\n"));
+ assert!(!timed.contains("forged"));
+ // The boot endpoint retains the exact serial prefix before the first
+ // suite. Complete suite rows travel through the timed endpoint above.
  let serial=boot_ribbon::serial().unwrap();
- assert!(serial.contains("SUITE console DONE"));
- assert!(!serial.contains("forged"));
- assert_eq!(serial,format!("{}\n[metal] kernel idle\n{}prompt\nSUITE console CASE text/b FAIL ms=1 msg=bad\r\nSUITE console DONE passed=1 failed=1 skipped=0 total=2\r\n", "x".repeat(8191),core::str::from_utf8(tty).unwrap()));
+ assert_eq!(serial,format!("{}\n[metal] kernel idle\n", "x".repeat(8191)));
  assert_eq!(log_buffer::read_all(),"[metal] kernel idle\n");
 }
 '''.replace('ROOT', str(ROOT))
-        fixture = fixture.replace('WRITER', '#[derive(Clone, Copy, PartialEq, Eq)]\n' + item((ROOT / 'kernel/src/serial_writer.rs').read_text(), 'pub enum Writer'))
-        log = (ROOT / 'kernel/src/log_buffer.rs').read_text()
-        fixture = fixture.replace('LOG_BUFFER', log.replace('#[cfg(target_arch = \"x86_64\")]', ''))
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
         with tempfile.TemporaryDirectory(prefix='x86-console-status-') as tmp:
             directory = Path(tmp)
             (directory / 'boot_ribbon.rs').write_text('&["[metal] kernel idle"]')
             (directory / 'check.rs').write_text(fixture)
+            # These host-compatible modules gate native capture on x86-64.
+            # Enable that branch when running their software fixture on ARM.
             subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings',
+                                      '-Aexplicit_builtin_cfgs_in_flags', '--cfg', 'target_arch="x86_64"',
                                       str(directory / 'check.rs'), '-o', str(directory / 'check')],
                            check=True, env=dict(os.environ, OUT_DIR=tmp, CARGO_BUILD_JOBS='4'))
             subprocess.run([str(directory / 'check')], check=True)

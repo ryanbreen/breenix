@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from ui_host_check import rustc_dependencies
+
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'userspace/programs/src'
 
@@ -36,19 +38,14 @@ pub fn draw_line(f:&mut Surface,_x:i32,_y:i32,_xx:i32,_yy:i32,_c:Color){f.emit()
 
 class Review(unittest.TestCase):
     def execute(self, code, test=True):
-        host = subprocess.check_output(['rustc', '-vV'], text=True).split('host: ')[1].splitlines()[0]
-        deps = ROOT / 'libs/libuitest/target' / host / 'debug/deps'
-        args = []
-        for name in ['breengel', 'serde_json']:
-            lib = max(deps.glob(f'lib{name}-*.rlib'), key=lambda p: p.stat().st_mtime)
-            args += ['--extern', f'{name}={lib}']
+        args = rustc_dependencies('breengel', 'serde_json') if test else []
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'test.rs').write_text(code)
             result = subprocess.run((['taskpolicy', '-b'] if sys.platform == 'darwin' else []) +
                                     ['rustc', '--edition=2021', '-Dwarnings',
                                      *(['--test'] if test else []), str(path / 'test.rs'),
-                                     '-L', f'dependency={deps}', *args, '-o', str(path / 'test')],
+                                     *args, '-o', str(path / 'test')],
                                     capture_output=True, text=True, env=dict(os.environ, CARGO_BUILD_JOBS='4'))
             self.assertEqual(result.returncode, 0, result.stderr)
             return subprocess.run([str(path / 'test')], capture_output=True, text=True)

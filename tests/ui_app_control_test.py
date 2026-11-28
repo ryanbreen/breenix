@@ -1,10 +1,12 @@
-"""Exercise production UI control bodies after the libuitest ui_app host build."""
+"""Exercise production UI control bodies with the staged UI host libraries."""
 from pathlib import Path
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from ui_host_check import rustc_dependencies
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -23,18 +25,13 @@ def function(path, name):
 
 class Controls(unittest.TestCase):
     def execute(self, source):
-        host = subprocess.check_output(['rustc', '-vV'], text=True).split('host: ')[1].splitlines()[0]
-        deps = ROOT / 'libs/libuitest/target' / host / 'debug/deps'
-        args = []
-        for name in ['breengel', 'serde_json']:
-            library = max(deps.glob(f'lib{name}-*.rlib'), key=lambda p: p.stat().st_mtime)
-            args += ['--extern', f'{name}={library}']
+        args = rustc_dependencies('breengel', 'serde_json')
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch)
             (path / 'test.rs').write_text(source)
             result = subprocess.run((['taskpolicy', '-b'] if sys.platform == 'darwin' else []) +
                                     ['rustc', '--edition=2021', '-Dwarnings', '--test', str(path / 'test.rs'),
-                                     '-L', f'dependency={deps}', *args, '-o', str(path / 'test')],
+                                     *args, '-o', str(path / 'test')],
                                     capture_output=True, text=True, env=dict(os.environ, CARGO_BUILD_JOBS='4'))
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(path / 'test')], capture_output=True, text=True)
@@ -42,8 +39,7 @@ class Controls(unittest.TestCase):
 
     def test_pointer_waits_and_capture_are_reported(self):
         pointer = 'libs/libuitest/src/pointer_live.rs'
-        control = (ROOT / 'libs/libbreenix/src/suite_control.rs').read_text().replace(
-            '//! Real-time hang watchdogs and fork-shared case diagnostics.', '')
+        control = ROOT / 'libs/libbreenix/src/suite_control.rs'
         self.execute(r"""
 #![allow(dead_code, unused_imports)]
 extern crate self as libbreenix;
@@ -51,7 +47,7 @@ pub mod time {
     pub struct Time; impl Time {pub fn as_nanos(&self)->u128{1_000_000}}
     pub fn now_monotonic()->Result<Time,&'static str>{Ok(Time)}
 }
-mod control {""" + control + r"""}
+""" + f'#[path = "{control}"] mod control;\n' + r"""
 use control::{Wait,Watchdog};
 use std::time::{Instant,Duration};
 #[derive(Clone)] struct Event {device:u32,kind:u16,code:u16,value:i32,serial:u64}
