@@ -2482,13 +2482,24 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-4, one batch per run of absent pages.** Population fills each maximal run of absent pages as one
   batch, with no 16-page window, because a window splits a device run that crosses it; the batch's
   frames are allocated before its fill, as population allocated its range's frames before its merge.
+  A page the Hole set already records is not absent and no batch covers it, because a Hole's bytes read
+  as 00 and a fill of it would only take a frame to drop (the review's known-Hole finding).
 - **E3-4, a Hole from a fill.** Population records the page in the Hole set and drops its frame (5.2), and
   exec gives a Hole page the cleared frame a fault gives it, or copies a Hole tail page as 00 bytes,
   because exec maps cache frames itself and before E3-4 the pages it populated were resident.
 - **E3-4, an error under a mark.** A page a fill reports as an error inside its claim's mark is filled
   again with the other marked pages instead of failing the population, because the mark says its bytes
   changed during the fill; outside a mark the population fails with that page's errno, as a short read
-  failed it before.
+  failed it before. Population keeps each failed run's errno and returns the lowest unmarked run's,
+  because a mark over one failed run does not explain another run's failure.
+- **E3-4, a write's preparation marks claims (6.1a).** Before E3-8, `prepare_write` marks the claims on
+  the write's pages as `commit_write` does, because a fill's Hole merged between the two holds no frame
+  for `commit_write` to copy into, and `commit_write`'s mark would come after that merge; the marked
+  fill reads again under BreenFS's exclusion, so after the write.
+- **E3-4, an observer's adoption (6.1a, 4.2).** `adopt_publication` marks each live file's claims
+  whole, as 6.1a says, and drops the Holes no binding covers and no claim holds, because population no
+  longer fills a known Hole; a bound or claimed Hole stays, as a bound resident page does, because
+  dropping an observer's clean pages on adoption is E3-6's (4.2).
 - **E3-4, a failed run (6.2).** A failed CRC or device read makes the pages of its run `Error`, as 6.2
   says, and the fill goes on with the next run; a one-block run is read in place into its frame, since
   the frame holds it contiguously, so only multi-block runs go through the bounce buffer.
@@ -2509,6 +2520,14 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   (`fill_window::on_filled`) rather than at the second 16-page run's first frame, and
   `population_reads_runs_not_pages` counts one request per run of the whole file, because population
   no longer reads in 16-page windows; each keeps the interleaving or shape it checked.
+  `exec_populates_only_the_pages_its_loads_map` also counts the pages exec hands to fills
+  (`fill_window::batch_pages`), because a fill of its sparse gap reports Holes, which neither its
+  resident count nor its Data count sees.
+- **E3-4, DEV-29(3) 0.1's second interleaving.** The planned check (a write of a data page between the
+  fill and its merge) is not red on the old tree, as the E3-4 entry allowed, so the review's two
+  schedules that are red there are checks too: a Hole merged while a write to it is prepared, driven on
+  two threads through `fill_window::on_commit`, and an observer that adopts a newer generation before
+  its fill merges.
 - **E3-4, the check commit.** It carries the interface, population through `fill` and the window seam,
   with BreenFS on the default fill as well (today's reads through the transfer), and the next commit adds
   BreenFS's fill, so the red results are today's behaviour through the same checks.
