@@ -358,7 +358,7 @@ echo 'vm-persistent watchdog fault checks passed'
 fi
 
 # Cold readers and the SSH collector run against disposable fixture files.
-for name in metal_image metal_persist metal_probe metal_root migrate_manifest; do
+for name in metal_image metal_persist metal_probe metal_root migrate_manifest transfer_fixture; do
     cp "$root/scripts/metal/$name.py" "$fixture/scripts/metal/"
 done
 run="$fixture/run"
