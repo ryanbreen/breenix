@@ -182,6 +182,8 @@ class ProgressTest(unittest.TestCase):
             if has_case_override(source.read_text(), source)
         )
         self.assertFalse(overrides, '\n'.join(overrides))
+
+    def test_named_case_allowances_match_suite_manifests(self):
         runner = (ROOT / 'libs/libbreenix/src/suite.rs').read_text()
         self.assertIn('pub const DEFAULT_CASE_LIMIT_MS: u64 = 10_000;', runner)
         table = runner.split('pub const NAMED_CASE_ALLOWANCES:', 1)[1].split(';', 1)[0]
@@ -208,7 +210,11 @@ class ProgressTest(unittest.TestCase):
             ('users', 'ssh/openssh-operator'): 30_000,
             ('users', 'ssh/openssh-root-refused'): 30_000,
         }
-        self.assertEqual({case: allowances[case] for case in expected}, expected)
+        # DriverTest pins the entire table. Keep exact expectations for these
+        # suites alongside the manifest and stall-budget checks.
+        checked_suites = {suite for suite, _ in expected}
+        self.assertEqual({case: limit for case, limit in allowances.items() if case[0] in checked_suites},
+                         expected)
         for (suite, case), limit in allowances.items():
             manifest = json.loads((ROOT / f'docs/suites/{suite}.json').read_text())
             names = {f"{category['id']}/{item['id']}" for category in manifest['categories']

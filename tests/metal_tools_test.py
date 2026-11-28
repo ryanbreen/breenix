@@ -2238,11 +2238,9 @@ class DriverTest(StateTest):
         root = TOOLS.parents[1]
         runner = (root / 'libs/libbreenix/src/suite.rs').read_text()
         shared = runner.split('pub const NAMED_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
-        shared_cases = re.findall(r'\("toolchain", "busybox/([^"]+)", ([\d_]+)\)', shared)
-        self.assertEqual(len(shared_cases), 15)
-        self.assertEqual(len({case for case, _ in shared_cases}), len(shared_cases))
-        for _, limit in shared_cases:
-            self.assertLessEqual(int(limit.replace('_', '')), 60_000)
+        self.assertEqual(hashlib.sha256(shared.encode()).hexdigest(),
+                         '7d13eeb7f255ef0f301d293a824d4cbcdb6025671a3334db524bd38ae434dd2d',
+                         'shared case allowance table changed')
         table = runner.split('pub const ARM_BUSYBOX_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
         entries = re.findall(r'\("([^"]+)", "([^"]+)", ([\d_]+)\)', table)
         manifest = json.loads((root / 'docs/suites/toolchain.json').read_text())
