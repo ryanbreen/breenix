@@ -101,6 +101,9 @@ pub mod object {
         pub fn notify(&self) {
             self.seq.fetch_add(1, Ordering::AcqRel);
         }
+        pub fn notify_writable(&self) {
+            self.notify();
+        }
         pub fn reuseaddr(&self) -> bool {
             self.reuse.load(Ordering::Acquire)
         }
@@ -111,6 +114,9 @@ pub mod object {
             self.rcvbuf.load(Ordering::Acquire)
         }
         pub fn rcv_deadline(&self) -> Option<u64> {
+            None
+        }
+        pub fn snd_deadline(&self) -> Option<u64> {
             None
         }
         /// IP_TTL is not modelled; every socket sends with the default.

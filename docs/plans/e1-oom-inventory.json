@@ -3423,7 +3423,7 @@
    "file": "kernel/src/socket/udp.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on send, a counted receive allocation drop, or ENOMEM on receive copy",
-   "rollback": "Reserve the datagram and queue slot before charging the receive queue and reserve cork growth before appending",
+   "rollback": "Reserve the datagram and queue slot before charging the receive queue, reserve cork growth before appending, and retain the accepted cork prefix if final output returns ENOBUFS",
    "functions": [
     "UdpSock::enqueue",
     "UdpSock::recvmsg",

@@ -44,7 +44,10 @@ enum SendPlan {
         dst_port: u16,
     },
     Buffered,
-    Flush(UdpCork),
+    Flush {
+        cork: UdpCork,
+        prefix_len: usize,
+    },
 }
 
 pub struct UdpState {
@@ -57,6 +60,7 @@ pub struct UdpState {
     rx: VecDeque<UdpPacket>,
     rx_bytes: usize,
     cork: Option<UdpCork>,
+    flushing_cork: bool,
 }
 impl UdpState {
     const fn new() -> Self {
@@ -69,6 +73,7 @@ impl UdpState {
             rx: VecDeque::new(),
             rx_bytes: 0,
             cork: None,
+            flushing_cork: false,
         }
     }
     fn local_ip(&self) -> [u8; 4] {
@@ -503,18 +508,9 @@ impl ProtoOps for UdpSock {
         if msg.data.len() > 65507 {
             return Err(EMSGSIZE);
         }
-        if sk.common.shut_wr() {
-            return Err(EPIPE);
-        }
-        let pending = sk.common.take_error();
-        if pending != 0 {
-            return Err(pending);
-        }
-        self.ensure_bound(sk)?;
-        let config = crate::net::config();
         // Resolve the peer, route and any existing cork in one state hold so
         // concurrent send/connect calls cannot append using a stale destination.
-        let plan = crate::socket::udp::with_locked_masked(self, |s| {
+        let plan = |s: &mut UdpState, config| {
             let dest = if let Some(cork) = &s.cork {
                 (cork.dst, cork.dst_port)
             } else {
@@ -546,7 +542,7 @@ impl ProtoOps for UdpSock {
             if crate::net::is_broadcast_addr_in(&config, dst) && !sk.common.broadcast() {
                 return Err(EACCES);
             }
-            let port = s.local.expect("autobound before send").1;
+            let port = s.local.ok_or(EADDRNOTAVAIL)?.1;
             let local = s.local_ip();
             let src = if local == ANY {
                 crate::net::source_ip_in(&config, dst)
@@ -577,6 +573,7 @@ impl ProtoOps for UdpSock {
                 s.cork = None;
                 return Err(EMSGSIZE);
             }
+            let prefix_len = cork.data.len();
             cork.data.try_reserve(msg.data.len()).map_err(|_| ENOBUFS)?;
             cork.data.extend_from_slice(msg.data);
             if msg.flags & MSG_MORE != 0 {
@@ -585,9 +582,34 @@ impl ProtoOps for UdpSock {
                 }
                 Ok(SendPlan::Buffered)
             } else {
-                Ok(SendPlan::Flush(s.cork.take().unwrap_or(fresh)))
+                // Keep the cork slot reserved while output owns its data.
+                // Disconnect can still clear the slot and discard the cork.
+                let cork = UdpCork {
+                    data: core::mem::take(&mut cork.data),
+                    ..*cork
+                };
+                s.flushing_cork = true;
+                Ok(SendPlan::Flush { cork, prefix_len })
             }
-        })?;
+        };
+        let check = || {
+            if sk.common.shut_wr() {
+                return Some(Err(EPIPE));
+            }
+            let pending = sk.common.take_error();
+            if pending != 0 {
+                return Some(Err(pending));
+            }
+            if let Err(error) = self.ensure_bound(sk) {
+                return Some(Err(error));
+            }
+            let config = crate::net::config();
+            crate::socket::udp::with_locked_masked(self, |s| {
+                (!s.flushing_cork).then(|| plan(s, config))
+            })
+        };
+        let plan = check()
+            .unwrap_or_else(|| wait_until(sk, msg.nonblock, sk.common.snd_deadline(), check))?;
         let (src, dst, src_port, dst_port, data) = match &plan {
             SendPlan::Buffered => return Ok(msg.data.len()),
             SendPlan::Immediate {
@@ -596,7 +618,7 @@ impl ProtoOps for UdpSock {
                 src_port,
                 dst_port,
             } => (*src, *dst, *src_port, *dst_port, msg.data),
-            SendPlan::Flush(cork) => (
+            SendPlan::Flush { cork, .. } => (
                 cork.src,
                 cork.dst,
                 cork.src_port,
@@ -604,16 +626,34 @@ impl ProtoOps for UdpSock {
                 cork.data.as_slice(),
             ),
         };
-        let packet = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)
-            .map_err(crate::net::TxError::errno)?;
-        crate::net::ip_output(
-            src,
-            dst,
-            crate::net::ipv4::PROTOCOL_UDP,
-            sk.common.ttl(),
-            &packet,
-        )
-        .map_err(crate::net::TxError::errno)?;
+        let result = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)
+            .and_then(|packet| {
+                crate::net::ip_output(
+                    src,
+                    dst,
+                    crate::net::ipv4::PROTOCOL_UDP,
+                    sk.common.ttl(),
+                    &packet,
+                )
+            })
+            .map_err(crate::net::TxError::errno);
+        if let SendPlan::Flush {
+            mut cork,
+            prefix_len,
+        } = plan
+        {
+            crate::socket::udp::with_locked_masked(self, |s| {
+                if result == Err(ENOBUFS) && s.cork.is_some() {
+                    cork.data.truncate(prefix_len);
+                    s.cork = Some(cork);
+                } else {
+                    s.cork = None;
+                }
+                s.flushing_cork = false;
+            });
+            sk.common.notify_writable();
+        }
+        result?;
         crate::net::drain_loopback_queue();
         Ok(msg.data.len())
     }
@@ -692,8 +732,10 @@ impl ProtoOps for UdpSock {
         })
     }
     fn poll(&self, sk: &Socket) -> u16 {
-        let readable = crate::socket::udp::with_locked_masked(self, |s| !s.rx.is_empty());
-        let mut bits = 4; // POLLOUT
+        let (readable, writable) = crate::socket::udp::with_locked_masked(self, |s| {
+            (!s.rx.is_empty(), !s.flushing_cork)
+        });
+        let mut bits = if writable { 4 } else { 0 }; // POLLOUT
         if readable || sk.common.shut_rd() {
             bits |= 1;
             if sk.common.shut_rd() {

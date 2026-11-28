@@ -2447,8 +2447,8 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   allocation refusal drops the input while a device transmit refusal still uses the retransmission timer.
 - IPv4 broadcast prepares the Ethernet frame before admitting its local copy, because loopback
   acceptance makes a retry unsafe even if the device later refuses its copy.
-- UDP preserves a cork when an append cannot reserve space, because the prior MSG_MORE sends already
-  succeeded. Once a final append succeeds, the assembled cork is consumed by output as before.
+- UDP retains the accepted MSG_MORE prefix on ENOBUFS from either a cork append or final output
+  because the failed call reports that it accepted none of the new bytes.
 - Unix send preparation reports ENOBUFS or a previously accepted stream prefix, while the E1-14a
   counted descriptor copy and user receive staging retain ENOMEM and preserve the original queue entry.
 - Runtime name queries use the existing fallible protocol method because an owned Unix name can need

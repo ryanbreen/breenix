@@ -289,8 +289,8 @@ fn poll_fd_udp_arm_uses_the_masked_primitive() {
 fn poll_fd_udp_arm_rule_is_not_vacuous() {
     assert!(!mutated_rule_holds(
         "poll",
-        "crate::socket::udp::with_locked_masked(self, |s| !s.rx.is_empty())",
-        "self.state.lock().has_data()",
+        "crate::socket::udp::with_locked_masked(self, |s| {\n            (!s.rx.is_empty(), !s.flushing_cork)\n        })",
+        "{ let s = self.state.lock(); (!s.rx.is_empty(), !s.flushing_cork) }",
     ));
 }
 
