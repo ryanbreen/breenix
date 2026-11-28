@@ -368,6 +368,80 @@ fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
     assert_eq!(requests, [(cold, 1), (resident, 1)], "the abandoned run was read, or the tail was not");
 }
 
+/// A read-only read records a cold run, then loses the pin to a newer
+/// publication that truncated the file to a hole and whose metadata the
+/// mount has not read. The pass that opens that publication stops for its
+/// metadata before the read runs, so the first pass's run is abandoned: the
+/// fetch must not read it under the newer pin. The obsolete block fails, so
+/// reading it turns the new view's hole into EIO. Red on 998cee6d.
+#[test]
+fn a_read_only_read_does_not_fetch_a_run_abandoned_for_cold_metadata() {
+    struct PublishCold<'a> {
+        read: ReadOp<'a>,
+        disk: &'a Disk,
+        before: Option<Superblock>,
+        abandoned: Option<u64>,
+    }
+
+    impl PassOp<YieldWait> for PublishCold<'_> {
+        type Output = usize;
+
+        fn pass(&mut self, fs: &Fs, state: &mut MountState<YieldWait>) -> Result<usize, Errno> {
+            let read = self.read.pass(fs, state)?;
+            let Some(before) = self.before.take() else { return Ok(read) };
+            let [run] = self.read.fills.wanted.as_slice() else {
+                panic!("the first pass must need one data run");
+            };
+            let phys = run.phys;
+            self.abandoned = Some(phys);
+            // A writer truncates the file to a hole and publishes. The
+            // fixture writes the new trees straight to the disk, bypassing
+            // the mount's caches, so the next pass must read them.
+            let bs = BLOCK_SIZE as u64;
+            let mut committer = Committer::new(before.clone());
+            let mut files = Files::new(DeviceStore(self.disk), &before, 1, true).unwrap();
+            files.truncate(self.disk, self.read.ino, 0, at(3)).unwrap();
+            files.truncate(self.disk, self.read.ino, bs, at(3)).unwrap();
+            let sb = files.fsync(self.disk, &mut committer).unwrap();
+            *fs.inner.mounted_root.device.published.lock() = Some(sb);
+            *self.disk.fail.lock().unwrap() = Some((phys, BlockError::IoError));
+            Ok(read)
+        }
+
+        fn wants_data(&self) -> bool {
+            <ReadOp<'_> as PassOp<YieldWait>>::wants_data(&self.read)
+        }
+
+        fn fetch_data(&mut self, fs: &Fs) -> Result<(), Errno> {
+            self.read.fetch_data(fs)
+        }
+    }
+
+    let disk = Arc::new(Disk::new());
+    let template = superblock(0x41);
+    let mut files = Files::format(DeviceStore(disk.as_ref()), &template).unwrap();
+    let ino = files.create(ROOT_DIR, b"f", 0o100644, at(1)).unwrap();
+    files.write(disk.as_ref(), ino, 0, &[b'A'; BLOCK_SIZE], at(2)).unwrap();
+    let first = files.fsync(disk.as_ref(), &mut Committer::format(template)).unwrap();
+
+    let fs = observer(&disk, 3_405_004);
+    let node = fs.open(ino).unwrap();
+    disk.take_reads();
+    let mut buf = [0xee; BLOCK_SIZE];
+    let mut op = PublishCold {
+        read: ReadOp { ino, off: 0, buf: &mut buf, map: &node.map, fills: Fills::default() },
+        disk: &disk,
+        before: Some(first),
+        abandoned: None,
+    };
+    let result = fs.passes(&mut op);
+    let abandoned = op.abandoned.expect("the first pass did not defer its run");
+    let requests: Vec<_> = disk.take_reads().into_iter().filter(|&(block, _)| block == abandoned).collect();
+    assert_eq!(requests, [], "the fetch read a run no pass of the newer view wanted");
+    assert_eq!(result, Ok(BLOCK_SIZE));
+    assert!(buf.iter().all(|&byte| byte == 0), "the newer view's hole did not read as zeros");
+}
+
 /// A sparse file's fill reports its hole pages as Hole and reads no device
 /// block for them: pages 0-1 and 6 are data and 2-5 are a hole. Red on the
 /// old tree, whose fill reported the hole pages as Data.
