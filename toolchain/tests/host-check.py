@@ -137,6 +137,7 @@ def run(script):
         if name == "bcc":
             build_libc("x86_64-breenix-c")
             build_libc("aarch64-breenix")
+            build_brt("x86_64-breenix")
             build_brt("aarch64-breenix")
         if name == "bmake" and all(os.environ.get(pin) for pin in PINNED_CLANG):
             build_libc("x86_64-breenix-c")
