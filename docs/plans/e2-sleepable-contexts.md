@@ -1492,6 +1492,22 @@ The builder resolved these details against the code. Each has one sentence of re
   section gives the drivers PR a boot for, so 6a gets the one ARM64 QEMU boot with the standard boot
   test instead.
 
+#### E2.6x review corrections (ruling DEV-39(2))
+
+- Sleeping guards are thread-bound because the acquiring thread owns the validator entry even if it
+  migrates to another CPU, and sharing a guard requires `T: Sync` because the guard exposes `&T`.
+- Blocking sleep acquisitions fail before the first attempt in hard IRQ because even an uncontended
+  fast path would otherwise allow a call that could deadlock on the interrupted holder.
+- Testing kernels record `IrqRestoreWhileHeld` before restoring an enabled interrupt state during
+  IRQ guard drop, so callers can locate violations of reverse drop order without changing the mask
+  protocol.
+
+`MountGuard` inherits the sleeping guard's bounds. `SleepRwLock` already requires `T: Send + Sync`
+to share the lock itself. `SpinLockGuard` and `IrqSpinLockGuard` already prohibit ownership transfer
+and require `T: Sync` for shared access. `IrqSafeMutexGuard` aliases `IrqSpinLockGuard`.
+The host checks in `tools/sync-host-tests` exercise the guard bounds, hard IRQ refusal, and the
+out-of-order release receipt.
+
 ### E2.7: x86 syscalls with interrupts enabled
 
 - **Scope.** §4.3. This is a Tier-1 edit to `syscall/handler.rs`: the interrupt enable after custody is
