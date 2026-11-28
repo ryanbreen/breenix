@@ -204,7 +204,9 @@ class CxxRuntimeTest(unittest.TestCase):
             self.assertNotIn('LIBCXX_ENABLE_RTTI', options)
             self.assertNotIn('LIBCXXABI_ENABLE_RTTI', options)
             self.assertIn(str(ROOT / 'libs/libbreenix-libc/include'), options['CMAKE_CXX_FLAGS'])
-        cxx_runtime.verify_llvm(ROOT, cxx_runtime.default_llvm())
+        llvm = cxx_runtime.default_llvm()
+        require_paths(self, ROOT / "rust-fork/.git", llvm / ".git")
+        cxx_runtime.verify_llvm(ROOT, llvm)
 
     def test_platform_module_static_only(self):
         import cxx_runtime
