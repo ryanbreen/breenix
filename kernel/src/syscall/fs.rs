@@ -379,6 +379,7 @@ fn prepare_open_descriptor(
             inode_num,
             mount_id,
             position: crate::ipc::sleep_mutex::SleepMutex::new(0),
+            readahead: crate::sync::SpinLock::new(crate::memory::readahead::Readahead::new()),
         }).map_err(|_| Errno(super::errno::ENOMEM))?)
     };
     let entry = FileDescriptor::try_opened(kind, flags).map(|entry| entry.on_mount(mount_flags))
@@ -4229,8 +4230,10 @@ fn is_pipe(kind: &FdKind) -> bool {
         | FdKind::FifoRead(..) | FdKind::FifoWrite(..) | FdKind::FifoReadWrite(..))
 }
 
-/// Accept POSIX file access hints. Read ahead at most 16 pages for WILLNEED;
-/// the standard leaves the use of the other hints to the filesystem policy.
+/// Accept POSIX file access hints (docs/plans/e3-page-cache.md 8.1).
+/// NORMAL, SEQUENTIAL and RANDOM set the description's readahead hint;
+/// WILLNEED queues the range to the readahead worker; DONTNEED drops the
+/// range's clean pages that no mapping covers. NOREUSE has no effect.
 pub fn sys_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> SyscallResult {
     use super::errno::{EINVAL, ESPIPE};
 
@@ -4244,15 +4247,24 @@ pub fn sys_fadvise(fd: i32, offset: i64, len: i64, advice: i32) -> SyscallResult
     if is_pipe(&entry.kind) {
         return SyscallResult::Err(ESPIPE as u64);
     }
-    const POSIX_FADV_WILLNEED: i32 = 3;
-    if let (POSIX_FADV_WILLNEED, FdKind::RegularFile(file)) = (advice, &entry.kind) {
+    use crate::memory::{file_map, readahead::Hint};
+    if let FdKind::RegularFile(file) = &entry.kind {
         let node = &file.open.node;
         const PAGE_SIZE: u64 = 4096;
         let first = offset as u64 / PAGE_SIZE;
         let last = if len == 0 { u64::MAX } else { (offset as u64 + len as u64).div_ceil(PAGE_SIZE) };
-        // Readahead is advisory. A cache miss or pressure cannot change the
-        // outcome of ordinary reads from this descriptor.
-        let _ = crate::memory::file_map::populate(node, first, (last - first).min(16));
+        // Advice is a hint: it does not change the outcome of a read or a
+        // mapping of this file, so it reports no error past here.
+        match advice {
+            0 => file.readahead.lock().set_hint(Hint::Normal),
+            1 => file.readahead.lock().set_hint(Hint::Random),
+            2 => file.readahead.lock().set_hint(Hint::Sequential),
+            3 => {
+                file_map::advise_willneed(node, first, last - first);
+            }
+            4 => file_map::advise_dontneed(node, first, last),
+            _ => {}
+        }
     }
     SyscallResult::Ok(0)
 }

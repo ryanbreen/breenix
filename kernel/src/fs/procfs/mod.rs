@@ -1114,7 +1114,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::PageCache => {
             use core::fmt::Write;
             let mut report = String::new();
-            report.try_reserve_exact(7 * 40).map_err(|_| -12)?;
+            report.try_reserve_exact(13 * 40).map_err(|_| -12)?;
             let _ = writeln!(report, "absent_bound {}", crate::memory::file_map::absent_bound());
             let _ = writeln!(report, "exec_copy_fallbacks {}", crate::memory::file_map::exec_copy_fallbacks());
             let _ = writeln!(report, "etxtbsy_refusals {}", crate::memory::file_map::etxtbsy_refusals());
@@ -1123,6 +1123,14 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             let _ = writeln!(report, "fill_pages {}", pages);
             let _ = writeln!(report, "fill_errors {}", errors);
             let _ = writeln!(report, "fill_discarded {}", discarded);
+            let [issued, filled, dropped, waits] = crate::memory::file_map::readahead_counts();
+            let _ = writeln!(report, "readahead_issued {}", issued);
+            let _ = writeln!(report, "readahead_filled {}", filled);
+            let _ = writeln!(report, "readahead_dropped {}", dropped);
+            let _ = writeln!(report, "readahead_waits {}", waits);
+            let charged = crate::memory::file_map::readahead_charged();
+            let _ = writeln!(report, "readahead_charged_frames {}", charged.frames);
+            let _ = writeln!(report, "readahead_charged_bytes {}", charged.bytes);
             text(report)
         }
         ProcEntryType::Kmem => {
