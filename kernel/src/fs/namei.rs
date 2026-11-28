@@ -45,6 +45,9 @@ static ROOT_CHANGED: AtomicBool = AtomicBool::new(false);
 
 #[path = "path_bytes.rs"]
 mod path_bytes;
+#[path = "namespace_walk.rs"]
+mod namespace_walk;
+use namespace_walk::{ancestry, namespace_root, top};
 use path_bytes::{copy_bytes, is_root, join, push_components, relative_path, text_path};
 pub use path_bytes::{NAME_MAX, PATH_MAX};
 
@@ -150,12 +153,7 @@ impl<P: AsRef<[u8]>> Resolved<P> {
     /// Whether the target is the root of a filesystem: `/`, `/home`, `/dev`
     /// or `/proc`.
     pub fn is_mount_point(&self) -> bool {
-        match self.target {
-            Target::Inode { mount, ino, .. } => mounts::is_mount_root(mount.0, ino),
-            Target::Virtual => mounts::path_is_mount(self.path.as_ref()),
-            Target::Absent { .. } => false,
-            Target::User { node, .. } => node == ufs_abi::payload::ROOT,
-        }
+        namespace_walk::is_mount_point(self.target, self.path.as_ref())
     }
 
 }
@@ -194,10 +192,6 @@ enum Node {
 
 type Frame = path_bytes::Frame<Node, Option<Arc<VNode>>>;
 
-fn namespace_root() -> Node {
-    let mount = Mount::root();
-    Node::Fs(mount, mount.root_inode())
-}
 fn entered_node(entered: mounts::Entered) -> Node {
     match entered {
         mounts::Entered::Fs(id, ino) => Node::Fs(Mount(id), ino),
@@ -205,11 +199,6 @@ fn entered_node(entered: mounts::Entered) -> Node {
         mounts::Entered::Virtual => Node::Virtual,
     }
 }
-
-fn top(stack: &[Frame]) -> Node {
-    stack.last().map_or(namespace_root(), |frame| frame.node)
-}
-
 
 fn copy_frames(frames: &[Frame]) -> Result<Vec<Frame>, u64> {
     let mut copy = Vec::new();
@@ -1011,42 +1000,4 @@ fn user_frames(mount: u64, mut node: u64) -> Result<Vec<Frame>, u64> {
     stack.try_reserve(children.len()).map_err(|_| 12u64)?;
     stack.extend(children.into_iter().rev());
     Ok(stack)
-}
-
-/// Walk `..` entries from directory `ino` up to its filesystem's root,
-/// naming each pinned directory by its parent's current entry. A concurrent
-/// rename that removes that entry returns ENOENT.
-fn ancestry(mount: Mount, mut node: Arc<VNode>) -> Result<Vec<Frame>, u64> {
-    let mut frames: Vec<Frame> = Vec::new();
-    let root = mount.root_inode();
-    let mut length = 0usize;
-    while node.ino != root {
-        if let Some(id) = mounts::bind_cover((mount.0, node.ino)) {
-            let bound = Mount(id);
-            let mut prefix = ancestry(bound, node)?;
-            prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
-            for mut frame in frames.into_iter().rev() {
-                if let Node::Fs(ref mut native, _) = frame.node { *native = bound; }
-                prefix.push(frame);
-            }
-            return Ok(prefix);
-        }
-        let (parent, name) = super::vfs::names::parent_name(&node)?;
-        length = length.saturating_add(name.len() + 1);
-        if length >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
-        frames.try_reserve(1).map_err(|_| 12u64)?;
-        frames.push(Frame { name, node: Node::Fs(mount, node.ino), pin: Some(node) });
-        node = parent;
-    }
-    if mount != Mount::root() {
-        let ((native, parent), name) = mounts::attachment(mount.0).ok_or(ENOENT as u64)?;
-        let mut prefix = ancestry(Mount(native), mounts::filesystem(native)?.open(parent)?)?;
-        prefix.try_reserve(1).map_err(|_| 12u64)?;
-        prefix.push(Frame { name, node: Node::Fs(mount, root), pin: Some(node) });
-        prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
-        prefix.extend(frames.into_iter().rev());
-        return Ok(prefix);
-    }
-    frames.reverse();
-    Ok(frames)
 }
