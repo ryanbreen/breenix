@@ -1480,6 +1480,13 @@ impl MapState {
     /// room `invalidate` needs if the write fails. A Hole's file bytes read
     /// as 00 (see the module invariant), so its cleared frame is already
     /// correct; past EOF no fault maps it.
+    ///
+    /// It also marks the populations' claims on the write's pages
+    /// (`mark_populating`): a population that merges a Hole for one of them
+    /// after this point would hold no frame for `commit_write` to copy
+    /// into, and `commit_write`'s own mark would come after that merge.
+    /// The marked population fills those pages again, under the
+    /// filesystem's exclusion for BreenFS, so after the write.
     pub(crate) fn prepare_write(&self, offset: u64, len: usize) -> Result<(), &'static str> {
         let end = offset.checked_add(len as u64).ok_or("File too large")?;
         let (first, last) = (offset / PAGE_SIZE, pages(end));
@@ -1489,6 +1496,7 @@ impl MapState {
             if inner.bindings.is_empty() && inner.populating.is_empty() {
                 return Ok(());
             }
+            inner.mark_populating(first, last);
             inner.reserve_poison(first, last)?;
             let valid = pages(inner.mapped_size);
             if last > valid {
