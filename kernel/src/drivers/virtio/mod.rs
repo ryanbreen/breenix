@@ -21,6 +21,7 @@
 #[cfg(target_arch = "x86_64")]
 pub mod block;
 pub mod blk_queue;
+mod blk_wait;
 mod blk_config;
 #[cfg(target_arch = "x86_64")]
 pub mod net_legacy;

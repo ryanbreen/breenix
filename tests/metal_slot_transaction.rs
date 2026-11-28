@@ -1,9 +1,10 @@
 //! Interrupt persisted operations in the manager's actual slot transaction and recover on startup.
-#[path = "../scripts/metal/efi-stub/src/slot_transaction.rs"]
-mod transaction;
+#[path = "fixtures/metal_efi_host.rs"]
+mod firmware;
+pub use firmware::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use transaction::{Store, begin, recover};
+use slot_transaction::{Store, begin, recover};
 
 struct Disk {
     files: RefCell<BTreeMap<String, Vec<u8>>>,

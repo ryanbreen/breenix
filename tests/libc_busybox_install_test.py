@@ -76,7 +76,8 @@ class BusyboxInstallTests(unittest.TestCase):
     def test_native_mount_cleanup_on_installer_failure(self):
         source = (ROOT / 'scripts/create_ext2_disk.sh').read_text()
         start = source.index('    MOUNT_DIR=$(mktemp -d)')
-        end = source.index('    # Copy remaining binaries', start)
+        installer = source.index('/install-libc-busybox.sh', start)
+        end = source.index('\n', installer)
         marker = self.root / 'unmounted'
         environment = dict(os.environ, SCRIPT_DIR=str(ROOT / 'scripts'),
                            PROJECT_ROOT=str(ROOT), USERSPACE_DIR=str(self.binaries),
@@ -85,9 +86,11 @@ class BusyboxInstallTests(unittest.TestCase):
         # Execute the native setup and installer with mount operations modeled.
         # The incomplete fixture applet list makes the real installer fail.
         result = subprocess.run(['bash', '-euc',
-            'mount() { :; }\numount() { printf "%s" "$1" > "$MARKER"; }\n' + source[start:end]],
+            'mount() { :; }\numount() { printf "%s" "$1" > "$MARKER"; }\n'
+            'remove_test_ssh_temp() { :; }\n' + source[start:end]],
             env=environment, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Required BusyBox applet not built:", result.stderr)
         self.assertTrue(marker.exists(), result.stderr)
         self.assertFalse(Path(marker.read_text()).exists())
 

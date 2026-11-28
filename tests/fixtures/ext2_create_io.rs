@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::{Arc, Mutex}};
-use block::{BlockDevice, BlockError};
-use fs::ext2::*;
+use crate::block::{BlockDevice, BlockError};
+use crate::ext2::*;
 
 #[derive(Default)]
 struct State {
@@ -73,12 +73,21 @@ fn fixture(groups: u32) -> (Ext2Fs, Arc<Mutex<State>>) {
     superblock.write_to(&disk).unwrap();
     Ext2BlockGroupDesc::write_table(&disk,&superblock,&descriptors).unwrap();
     reset(&state);
-    (Ext2Fs{device:Box::new(disk),superblock,block_groups:descriptors},state)
+    let mut fs = Ext2Fs::host_new(Box::new(Disk(state.clone())), superblock, descriptors);
+    // Count transfers at the filesystem's device seam. The separate host
+    // mount wrapper's own buffering is outside these counters.
+    fs.device = Box::new(disk);
+    (fs, state)
 }
-fn main() {
+#[test]
+fn create_writes_only_changed_counts_and_restores_after_error() {
     for groups in [1,39,257] {
+        crate::time::UNIX_TIME.set(1);
         let (mut fs,state)=fixture(groups);
         for past in 0..16 {
+            // Force each parent timestamp update to land, so this measures
+            // the full create plan even when creates run in one host tick.
+            crate::time::UNIX_TIME.set(past + 2);
             reset(&state);
             fs.create_node(2,format!("arena-{past}"),0o100600,0,0,0).unwrap();
             let s=state.lock().unwrap();
@@ -106,5 +115,32 @@ fn main() {
             }
             assert_eq!(fs.read_directory(&fs.read_inode(2).unwrap()).unwrap().len(),1024);
         }
+    }
+}
+
+#[test]
+fn extending_and_reading_holes_transfers_no_disk_blocks() {
+    let state = Arc::new(Mutex::new(State::default()));
+    let disk = Disk(state.clone());
+    let mut sb = Ext2Superblock::from_bytes(&[0; 1024]).unwrap();
+    sb.s_blocks_count = 512;
+    sb.s_log_block_size = 2;
+    let mut inode = Ext2Inode::new_regular_file(0o600, 0, 0);
+
+    for length in [4096, 33_832_960, 1 << 30] {
+        file::resize_file(&disk, &mut inode, &sb, length).unwrap();
+        assert_eq!(inode.size(), length);
+        let (blocks, pointers) = (inode.i_blocks, inode.i_block);
+        assert_eq!(blocks, 0, "extending EOF allocated data blocks");
+        assert_eq!(pointers, [0; 15]);
+        for offset in [0, (length / 2) & !4095, length - 4096] {
+            assert_eq!(
+                file::read_file_range(&disk, &inode, &sb, offset, 4096).unwrap(),
+                [0; 4096],
+                "reading a hole exposed disk bytes"
+            );
+        }
+        let io = state.lock().unwrap();
+        assert_eq!((io.reads, io.read_sectors, io.writes.len()), (0, 0, 0));
     }
 }

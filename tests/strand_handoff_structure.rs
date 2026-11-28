@@ -1897,10 +1897,10 @@ fn strand_handoff_structure_is_pinned_without_line_numbers() {
 
     let context_switch = repo_text(CONTEXT_SWITCH_PATH);
     let trampoline = function_body(&context_switch, "inline_schedule_trampoline");
-    let null_branch = braced_block_after(&trampoline, "if sched_ptr.is_null()");
+    let null_branch = braced_block_after(&trampoline, "\n    if !published");
     assert!(
         !code_occurrences(null_branch, "resolve_pending_next_locked(").is_empty(),
-        "null scheduler_ptr branch resolves the released pending handoff"
+        "retracted publication resolves the pending handoff"
     );
 
     assert!(
@@ -1923,7 +1923,7 @@ fn injection_stimulus_default_is_idle_gated_and_live_widening_is_cfg_only() {
         "inline_schedule_trampoline census must inspect code"
     );
 
-    let idle_loads = code_occurrences(trampoline, "cpu_state[cpu_id].idle_thread");
+    let idle_loads = code_occurrences(trampoline, "guard.idle_thread()");
     assert!(
         !idle_loads.is_empty(),
         "injection gate reads this CPU's idle_thread"
@@ -1996,7 +1996,7 @@ fn injection_stimulus_default_is_idle_gated_and_live_widening_is_cfg_only() {
     let fired_notes = code_occurrences(widened_fired, "note_live_outgoing_fired(");
     let recovery_owner_clears = code_occurrences(
         widened_fired,
-        "cpu_state[cpu_id].previous_thread = None",
+        "guard.state().previous_thread = None",
     );
     assert_eq!(
         fired_notes.len(),

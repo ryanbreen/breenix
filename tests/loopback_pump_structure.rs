@@ -4369,6 +4369,9 @@ struct Wake { cpu: std::sync::atomic::AtomicUsize }
 struct Thread { state: ThreadState, cpu_affinity: Option<CpuPin>, context: Context, run_start_ticks: u64, wake: Option<Wake> }
 impl Thread { fn id(&self) -> u64 { 7 } fn set_running(&mut self) {} }
 struct CpuState { last_schedule_ticks: u64, current_thread: Option<u64>, previous_thread: Option<u64>, pending_next: Option<u64> }
+// This fixture supplies the single-lock scheduler, without live per-CPU queues.
+mod rq { pub fn is_live<T>(_: &T) -> bool { false } }
+fn note_pinned_hold(_: u64, _: usize) { panic!("live run-queue path in legacy scheduler probe"); }
 mod scheduler {
 use super::*;
 struct Scheduler { per_cpu_queues: [VecDeque<u64>; MAX_CPUS], cpu_state: [CpuState; MAX_CPUS], thread: Thread }
@@ -4555,6 +4558,9 @@ mod tracing { pub mod output { pub struct Record; impl Record { pub fn new() -> 
 struct Thread { tid: u64, state: ThreadState, cpu_affinity: Option<CpuPin> }
 impl Thread { fn id(&self) -> u64 { self.tid } }
 #[derive(Default)] struct CpuState { current_thread: Option<u64>, previous_thread: Option<u64>, pending_next: Option<u64> }
+// This fixture supplies the single-lock scheduler, without live per-CPU queues.
+mod rq { pub fn is_live<T>(_: &T) -> bool { false } }
+fn note_pinned_hold(_: u64, _: usize) { panic!("live run-queue path in legacy scheduler probe"); }
 mod scheduler {
 use super::*;
 struct Scheduler { threads: Vec<Thread>, per_cpu_queues: [VecDeque<u64>; MAX_CPUS], cpu_state: [CpuState; MAX_CPUS] }

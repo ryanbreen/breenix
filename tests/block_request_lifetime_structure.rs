@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 /// The separately named xHCI console-readiness wait below is the only addition.
 /// Retiring the Linux-derived USB driver removed its command and transfer
 /// completion waits, so the population fell from 10 to 8.
+// AHCI, two NVMe waits, four virtio waits and the xHCI ready wait.
+// 77689dd3 removed the ninth wait with the unused legacy GPU driver.
 const DRIVER_COMPLETION_WAIT_POPULATION: usize = 8;
 const INTERRUPTIBLE_WAIT: &str = ".wait_timeout(";
 const UNINTERRUPTIBLE_WAIT: &str = ".wait_timeout_uninterruptible(";
@@ -304,7 +306,7 @@ fn driver_completion_wait_population_is_pinned() {
     .expect("the added wait is xhci::wait_console_ready only");
     assert_eq!(
         census.total(),
-        DRIVER_COMPLETION_WAIT_POPULATION + 1,
+        DRIVER_COMPLETION_WAIT_POPULATION,
         "completion-wait census changed across {discovered_files} discovered driver Rust files: {} interruptible + {} uninterruptible",
         census.interruptible,
         census.uninterruptible
@@ -452,7 +454,10 @@ const KEEP_LOCKED_IDENTIFIER: &str = "keep_locked";
 
 /// Adding a guard `wedge()` call site must force explicit review of every
 /// abandoned-request path rather than silently expanding the quarantine set.
-const DRIVER_GUARD_WEDGE_CALL_POPULATION: usize = 11;
+// One NVMe, two virtio-blk MMIO, one virtio-blk PCI and four sound
+// abandonments. The AHCI slot-zero retirement path now uses controller
+// recovery and quarantines the failed port instead of wedging a guard.
+const DRIVER_GUARD_WEDGE_CALL_POPULATION: usize = 8;
 
 /// Every `release_on_drop = false` assignment marks an arm that intentionally keeps a driver
 /// gate locked past guard drop. Each such arm MUST also latch `wedged` in the same method body
@@ -730,14 +735,23 @@ fn validate_gate_poison_source(label: &str, source: &str) -> Result<(), String> 
 
     let masked = masked_code(source);
     for gate_type in wedge_gate_types(source) {
-        let lock_reads_wedged = impl_bodies_for_type(&masked, &gate_type)
-            .into_iter()
-            .flat_map(|(start, end)| method_bodies(&masked, start, end, "lock"))
-            .any(|(start, end)| compact_code(&masked[start..end]).contains("self.wedged.load("));
-        if !lock_reads_wedged {
-            return Err(format!(
-                "{label}: gate {gate_type} has a wedge path but lock() never reads wedged"
-            ));
+        let gate_impls = impl_bodies_for_type(&masked, &gate_type);
+        // Multi-request virtio uses range admission instead of lock(). Both
+        // the initial admission and the wait loop refuse a wedged device.
+        let admission = if matches!(gate_type.as_str(), "BlockRequestGate" | "BlockMmioRequestGate") {
+            &["admit_claim", "wait_for_admission"][..]
+        } else {
+            &["lock"][..]
+        };
+        for method in admission {
+            let checks_wedge = gate_impls.iter().copied()
+                .flat_map(|(start, end)| method_bodies(&masked, start, end, method))
+                .any(|(start, end)| compact_code(&masked[start..end]).contains("self.wedged.load("));
+            if !checks_wedge {
+                return Err(format!(
+                    "{label}: gate {gate_type} has a wedge path but {method}() never reads wedged"
+                ));
+            }
         }
     }
 

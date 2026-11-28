@@ -6,11 +6,10 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-source = (ROOT / "kernel/src/task/process_task.rs").read_text()
-start = source.index("pub fn reclaim_deferred_process_resources() {")
-end = source.index("\n}", start) + 2
-production = source[start:end]
 harness = r'''
+#[path = "@ROOT@/kernel/src/task/reclaim_drain.rs"]
+mod reclaim_drain;
+use reclaim_drain::reclaim_deferred_process_resources;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 static RECLAIM_PASS_ID: AtomicU32 = AtomicU32::new(0);
 static RECLAIM_DRAIN_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -28,7 +27,11 @@ mod tracing { pub mod providers { pub mod teardown {
 } } }
 mod ipc { pub mod shmem { pub fn drain_signal_pages() {} } }
 mod socket { pub mod object { pub fn drain_release_queue() {} } }
-mod fs { pub mod ufs {
+mod fs {
+pub mod flock { pub fn wake_deferred() {
+    assert_ne!(crate::PREEMPT_DEPTH.load(crate::Ordering::Relaxed), 0);
+} }
+pub mod ufs {
     pub fn wake_deferred() {
         use crate::*;
         assert!(!DEFERRED_LOCK.swap(true, Ordering::Relaxed));
@@ -66,7 +69,7 @@ fn idle_queue_holder_cannot_be_preempted_by_fork() {
 with tempfile.TemporaryDirectory(prefix="breenix-ufs-reclaim-") as temporary:
     path = Path(temporary)
     test = path / "check.rs"
-    test.write_text(harness + "\n" + production)
+    test.write_text(harness.replace("@ROOT@", str(ROOT)))
     subprocess.run([os.environ.get("RUSTC", "rustc"), "--edition=2021", "-Dwarnings",
                     "--test", str(test), "-o", str(path / "check")], check=True)
     subprocess.run([str(path / "check")], check=True)

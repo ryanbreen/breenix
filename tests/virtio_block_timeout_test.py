@@ -1,81 +1,51 @@
 #!/usr/bin/env python3
-"""Run both virtio-blk wait implementations with a deterministic clock."""
+"""Run the production shared virtio-blk completion policy with a fixed clock."""
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import unittest
 
-from ahci_poller_race_test import function
-
 ROOT = Path(__file__).resolve().parents[1]
-HARNESS = """
-#![allow(dead_code)]
+HARNESS = r'''
 use std::cell::Cell;
 
-thread_local! {
-    static NOW: Cell<u64> = const { Cell::new(0) };
-    static SLEEPS: Cell<bool> = const { Cell::new(false) };
-}
-fn monotonic_now_ns() -> u64 { NOW.get() }
+#[path = "@WAIT@"]
+mod blk_wait;
 
-mod task {
-    pub mod completion {
-        pub fn wait_sleeps() -> bool { crate::SLEEPS.get() }
+fn main() {
+    const SECOND: u64 = 1_000_000_000;
+    for (sleepable, expected, seconds) in [
+        (false, Err(blk_wait::WaitError::BootstrapDeadline), 30),
+        (true, Ok(()), 31),
+    ] {
+        let now = Cell::new(0);
+        let result = blk_wait::wait_for_request(
+            sleepable,
+            30 * SECOND,
+            || now.get(),
+            || {
+                now.set(now.get() + SECOND);
+                Ok(now.get() >= 31 * SECOND)
+            },
+            || false,
+            |_| {},
+        );
+        assert_eq!(result, expected);
+        assert_eq!(now.get(), seconds * SECOND);
     }
 }
-
-struct Completion;
-impl Completion {
-    fn wait_timeout_uninterruptible(&self, _token: u32, ns: u64) -> Result<bool, ()> {
-        NOW.set(NOW.get() + ns);
-        // In this model the first used-ring notification arrives at 31 s.
-        Ok(NOW.get() >= 31_000_000_000)
-    }
-}
-
-struct BlockDeviceState;
-fn device_has_failed(_: &BlockDeviceState) -> bool { false }
-struct Transport;
-impl Transport { fn has_failed(&self) -> bool { false } }
-struct Waiter { completion: Completion, completions: [Slot; 1], device: Transport }
-struct Slot { completion: Completion }
-"""
+'''
 
 
 class VirtioBlockTimeout(unittest.TestCase):
-    def test_late_completion_only_times_out_when_wait_cannot_sleep(self):
-        for driver in ("block", "block_mmio"):
-            with self.subTest(driver=driver), tempfile.TemporaryDirectory() as directory:
-                source = (ROOT / f"kernel/src/drivers/virtio/{driver}.rs").read_text()
-                wait = function(source, "wait_for_completion").replace("crate::task", "task")
-                consts = re.findall(r"(?m)^const BLOCK_[A-Z_]+: u64 = [^;]+;", source)
-                mmio = driver == "block_mmio"
-                signature = "_: u32, _: u64" if mmio else "_: &Waiter, _: u32, _: u64"
-                # MMIO waits on its chain slot's completion; PCI names the slot.
-                args = "1, &BlockDeviceState, 0" if mmio else "0, 1, 0"
-                harness = HARNESS + "\n".join(consts) + f"""
-fn report_slow_request({signature}) {{}}
-impl Waiter {{ {wait} }}
-
-fn main() {{
-    let waiter = Waiter {{ completion: Completion, completions: [Slot {{ completion: Completion }}], device: Transport }};
-    assert!(waiter.wait_for_completion({args}).unwrap_err().contains("before the kernel could sleep"));
-    assert_eq!(monotonic_now_ns(), 30_000_000_000);
-
-    NOW.set(0);
-    SLEEPS.set(true);
-    assert_eq!(waiter.wait_for_completion({args}), Ok(()),
-        "a healthy device can complete after the bootstrap deadline when the caller can sleep");
-    assert_eq!(monotonic_now_ns(), 31_000_000_000);
-}}
-"""
-                path = Path(directory)
-                (path / "host.rs").write_text(harness)
-                subprocess.run(["rustc", "--edition=2021", "-A", "unused_imports",
-                                str(path / "host.rs"), "-o", str(path / "host")],
-                               check=True, timeout=30)
-                subprocess.run([str(path / "host")], check=True, timeout=10)
+    def test_late_completion_exceeds_only_the_early_boot_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "check.rs"
+            binary = Path(directory) / "check"
+            source.write_text(HARNESS.replace("@WAIT@", str(ROOT / "kernel/src/drivers/virtio/blk_wait.rs")))
+            subprocess.run(["rustc", "--edition=2021", "-Dwarnings", str(source), "-o", str(binary)],
+                           check=True, timeout=30)
+            subprocess.run([str(binary)], check=True, timeout=10)
 
 
 if __name__ == "__main__":

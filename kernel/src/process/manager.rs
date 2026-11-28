@@ -75,6 +75,7 @@ trait ProcessRowMap {
     fn live_row(&self, pid: &ProcessId) -> Option<&Process>;
     fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Process>;
     fn row_including_tombstones_mut(&mut self, pid: &ProcessId) -> Option<&mut Process>;
+    fn reaper_ancestor(&self, pid: &ProcessId) -> Option<(Option<ProcessId>, bool, bool)>;
 }
 
 impl ProcessRowMap for BTreeMap<ProcessId, Process> {
@@ -88,6 +89,15 @@ impl ProcessRowMap for BTreeMap<ProcessId, Process> {
 
     fn row_including_tombstones_mut(&mut self, pid: &ProcessId) -> Option<&mut Process> {
         self.get_mut(pid)
+    }
+
+    /// Retained rows preserve ancestry. A zombie or tombstone cannot adopt.
+    fn reaper_ancestor(&self, pid: &ProcessId) -> Option<(Option<ProcessId>, bool, bool)> {
+        self.get(pid).map(|row| (
+            row.parent,
+            !row.is_terminated() && !row.exit_started,
+            row.reaper.is_subreaper(),
+        ))
     }
 }
 
@@ -520,11 +530,7 @@ impl ProcessManager {
             parent,
             self.designated_init.filter(|init| *init != exiting),
             self.processes.len(),
-            |pid| self.processes.get(&pid).map(|row| (
-                row.parent,
-                !row.is_terminated() && !row.exit_started,
-                row.reaper.is_subreaper(),
-            )),
+            |pid| self.processes.reaper_ancestor(&pid),
         );
         let Some(reaper) = reaper else {
             crate::tracing::providers::teardown::record_init_reparent(children.len(), false);

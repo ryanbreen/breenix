@@ -1,11 +1,14 @@
 //! Standalone host regression for the metal installer. Compile this entry point
 //! directly with rustc.
+#[cfg(not(test))]
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/persistent_install.rs"]
 mod installer;
 
+#[cfg(not(test))]
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
+#[cfg(not(test))]
 fn image(root: &Path, name: &str) {
     fs::create_dir(root).unwrap();
     for dir in ["bin", "etc", "root"] {
@@ -14,6 +17,7 @@ fn image(root: &Path, name: &str) {
     fs::write(root.join("bin/payload"), name).unwrap();
 }
 
+#[cfg(not(test))]
 fn main() {
     let scratch = std::env::args_os().nth(1).expect("an empty fixture directory");
     let scratch = Path::new(&scratch);
@@ -57,6 +61,7 @@ fn main() {
     assert_eq!(fs::read(live.join("bin/payload")).unwrap(), b"delivered on the box");
 }
 
+#[cfg(not(test))]
 fn legacy_breenfs(scratch: &Path) {
     use installer::local::LocalFiles;
 
@@ -80,4 +85,13 @@ fn legacy_breenfs(scratch: &Path) {
     fs::write(current.join(".breenix-image"), b"BREENIX-IMAGE-1\0").unwrap();
     let with_baseline = LocalFiles::inspect(&current, &source, true, false, || panic!("the manifest takes precedence"));
     assert!(with_baseline.err().unwrap().contains("/bin/payload"));
+}
+
+#[cfg(test)]
+#[path = "fixtures/run_standalone.rs"]
+mod standalone;
+
+#[test]
+fn installer_fixture() {
+    standalone::run("tests/metal_userland_flash.rs", &[&[], &["legacy-breenfs"]], false);
 }

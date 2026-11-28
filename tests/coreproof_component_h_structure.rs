@@ -24,7 +24,7 @@ fn context_switch_source() -> String {
 #[test]
 fn inline_schedule_state_is_only_ever_read_via_a_consumed_swap() {
     let source = context_switch_source();
-    for field in ["scheduler_ptr", "should_requeue_old"] {
+    for field in ["published", "should_requeue_old"] {
         let marker = format!(".{field}");
         let offsets: Vec<_> = source
             .match_indices(&marker)

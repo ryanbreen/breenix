@@ -74,6 +74,7 @@ use std::sync::{Condvar, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 use core::ptr::{read_volatile, write_volatile};
 #[path = "@BLK_QUEUE@"] mod blk_queue;
+@BLK_WAIT@
 use blk_queue::*;
 
 const MAX_BLOCK_DEVICES: usize = 1;
@@ -510,7 +511,12 @@ class VirtioBlkMmioDriver(unittest.TestCase):
         engine = (ROOT / 'kernel/src/drivers/virtio/blk_queue.rs').read_text()
         # Heads before the slot tag reserve without one.
         reserve = 'reserve(token)' if 'pub fn reserve(&mut self, tag: u32)' in engine else 'reserve()'
-        harness = HARNESS.replace('@BLK_QUEUE@', str(ROOT / 'kernel/src/drivers/virtio/blk_queue.rs')).replace('@RESERVE@', reserve)
+        driver = ROOT / 'kernel/src/drivers/virtio'
+        wait = driver / 'blk_wait.rs'
+        wait_module = f'#[path = "{wait}"] mod blk_wait;' if 'blk_wait::' in source else ''
+        harness = (HARNESS.replace('@BLK_QUEUE@', str(driver / 'blk_queue.rs'))
+                   .replace('@BLK_WAIT@', wait_module)
+                   .replace('@RESERVE@', reserve))
         cls.tmp = tempfile.TemporaryDirectory()
         path = Path(cls.tmp.name)
         (path / 'model.rs').write_text(harness + '\n' + constants + '\n' + '\n\n'.join(parts))

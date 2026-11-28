@@ -18,7 +18,7 @@
 //! - geometry (at offset 16): Disk geometry
 
 
-use super::blk_config;
+use super::{blk_config, blk_wait};
 use super::blk_queue::{
     self, request_type, Admission, BlkQueue, ChainStorage, Desc, DmaMemory, Drain, RangeTable,
     RequestError, RingMemory, SubmitError, MAX_CHAINS, MAX_SEGMENTS,
@@ -490,6 +490,7 @@ pub struct VirtioBlockDevice {
 
 impl VirtioBlockDevice {
     /// Initialize a VirtIO block device from a PCI device
+    #[cfg(not(test))]
     pub fn new(pci_dev: &PciDevice) -> Result<Self, &'static str> {
         let requested = blk_config::SIZE_MAX | blk_config::SEG_MAX | blk_config::BLK_SIZE
             | blk_config::TOPOLOGY | u64::from(features::RO | features::FLUSH);
@@ -665,6 +666,7 @@ impl VirtioBlockDevice {
     /// Allocate one zeroed DMA page, by device address: the request
     /// headers and status bytes, which descriptors address with 64 bits
     /// (virtio 1.0, 2.4.5), so the page may be anywhere.
+    #[cfg(not(test))]
     fn alloc_dma_page() -> Result<u64, &'static str> {
         let page = crate::memory::dma::alloc(4096, crate::memory::dma::Limit::Any)
             .ok_or("Failed to allocate DMA buffer")?;
@@ -690,23 +692,18 @@ impl VirtioBlockDevice {
     /// abandoned past the bootstrap limit rather than spinning the boot CPU
     /// forever.
     fn wait_for_completion(&self, slot: usize, token: u32, request: u32, io: IoContext) -> Result<(), &'static str> {
-        let started_ns = monotonic_now_ns();
-        let sleeps = io == IoContext::Sleepable;
-        loop {
-            match self.completions[slot].completion.wait_timeout_uninterruptible(token, BLOCK_WAIT_SLICE_NS) {
-                Ok(true) => return Ok(()),
-                Ok(false) => {}
-                Err(_) => return Err(NOT_SLEEPABLE_ERROR),
-            }
-            if self.device.has_failed() {
-                return Err("Block device failed with a request outstanding");
-            }
-            let waited_ns = monotonic_now_ns().saturating_sub(started_ns);
-            if !sleeps && waited_ns >= BLOCK_BOOTSTRAP_WAIT_LIMIT_NS {
-                return Err("Block request not completed during early boot");
-            }
-            report_slow_request(self, request, waited_ns);
-        }
+        blk_wait::wait_for_request(
+            io == IoContext::Sleepable,
+            BLOCK_BOOTSTRAP_WAIT_LIMIT_NS,
+            monotonic_now_ns,
+            || self.completions[slot].completion.wait_timeout_uninterruptible(token, BLOCK_WAIT_SLICE_NS),
+            || self.device.has_failed(),
+            |waited_ns| report_slow_request(self, request, waited_ns),
+        ).map_err(|error| match error {
+            blk_wait::WaitError::Refused => NOT_SLEEPABLE_ERROR,
+            blk_wait::WaitError::DeviceFailed => "Block device failed with a request outstanding",
+            blk_wait::WaitError::BootstrapDeadline => "Block request not completed during early boot",
+        })
     }
 
     /// Whether something will complete the admitted caller's commands
@@ -1055,6 +1052,7 @@ fn with_block_devices<R>(f: impl FnOnce(&mut alloc::vec::Vec<Arc<VirtioBlockDevi
 /// Initialize the VirtIO block driver
 ///
 /// Finds and initializes all VirtIO block devices.
+#[cfg(not(test))]
 pub fn init() -> Result<(), &'static str> {
     let devices = crate::drivers::pci::find_virtio_block_devices();
 
@@ -1146,3 +1144,7 @@ pub fn test_read() -> Result<(), &'static str> {
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/fixtures/virtio_blk_pci_cases.rs"]
+pub(crate) mod host_cases;

@@ -24,6 +24,7 @@ class OrphanObservationTests(unittest.TestCase):
     def test_guest_pass_requires_no_orphan_or_inode_in_stopped_scratch(self):
         manifest = dict(id="filesystem", categories=[dict(id="write", cases=[dict(id="unlinked-open-file")])])
         serial = ("SUITE filesystem START cases=1 only=write/unlinked-open-file\n"
+                  "SUITE filesystem ROOT breenfs\n"
                   "SUITE filesystem VALUE write/unlinked-open-file orphan-inode=16\n"
                   "SUITE filesystem CASE write/unlinked-open-file PASS ms=1\n"
                   "SUITE filesystem DONE passed=1 failed=0 skipped=0 total=1 only=write/unlinked-open-file\n")

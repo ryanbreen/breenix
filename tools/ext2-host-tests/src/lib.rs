@@ -27,7 +27,15 @@ pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 pub mod time {
+    #[cfg(test)]
+    std::thread_local! {
+        pub(crate) static UNIX_TIME: core::cell::Cell<u64> = const { core::cell::Cell::new(1) };
+    }
+
     pub fn current_unix_time() -> u64 {
+        #[cfg(test)]
+        return UNIX_TIME.get();
+        #[cfg(not(test))]
         1
     }
 }
@@ -45,3 +53,7 @@ mod errno {
 }
 
 mod namespace;
+
+#[cfg(test)]
+#[path = "../../../tests/fixtures/ext2_create_io.rs"]
+mod create_io;

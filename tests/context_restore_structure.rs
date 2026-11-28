@@ -3576,19 +3576,19 @@ fn validate_inline_trampoline_repair(source: &str) -> Result<(), String> {
         .filter_map(|if_offset| {
             let (open, close) = braced_block_bounds(trampoline, &mask, if_offset)?;
             (normalized_predicate(&trampoline[if_offset + "if".len()..open])
-                == "sched_ptr.is_null()")
+                == "!published")
                 .then_some((open, close))
         })
         .collect();
     let &[(fallback_open, fallback_close)] = fallback_guards.as_slice() else {
         return Err(format!(
-            "inline_schedule_trampoline must have one top-level scheduler_ptr-null fallback guard, found {}",
+            "inline_schedule_trampoline must have one top-level unpublished-handoff fallback guard, found {}",
             fallback_guards.len()
         ));
     };
 
     let mut arms = vec![(
-        "scheduler_ptr-null fallback".to_string(),
+        "unpublished-handoff fallback".to_string(),
         &trampoline[fallback_open + 1..fallback_close],
     )];
     let mut cursor = fallback_close + 1;
@@ -3602,12 +3602,12 @@ fn validate_inline_trampoline_repair(source: &str) -> Result<(), String> {
             break;
         }
         let after_else = next_code(trampoline, &mask, else_offset + "else".len())
-            .ok_or_else(|| "unterminated scheduler_ptr-null fallback else".to_string())?;
+            .ok_or_else(|| "unterminated unpublished-handoff fallback else".to_string())?;
         if identifier_starts_at(trampoline, &mask, after_else, "if") {
             let (open, close) = braced_block_bounds(trampoline, &mask, after_else)
-                .ok_or_else(|| "scheduler_ptr-null fallback else-if has no body".to_string())?;
+                .ok_or_else(|| "unpublished-handoff fallback else-if has no body".to_string())?;
             arms.push((
-                format!("scheduler_ptr fallback branch {branch_number}"),
+                format!("unpublished-handoff fallback branch {branch_number}"),
                 &trampoline[open + 1..close],
             ));
             branch_number += 1;
@@ -3615,12 +3615,12 @@ fn validate_inline_trampoline_repair(source: &str) -> Result<(), String> {
             continue;
         }
         if bytes[after_else] != b'{' {
-            return Err("scheduler_ptr-null fallback else has no body".to_string());
+            return Err("unpublished-handoff fallback else has no body".to_string());
         }
         let (_, close) = braced_block_bounds(trampoline, &mask, after_else)
-            .ok_or_else(|| "scheduler_ptr-null fallback else has no body".to_string())?;
+            .ok_or_else(|| "unpublished-handoff fallback else has no body".to_string())?;
         arms.push((
-            "scheduler_ptr non-null else".to_string(),
+            "published-handoff else".to_string(),
             &trampoline[after_else + 1..close],
         ));
         cursor = close + 1;
@@ -3629,7 +3629,7 @@ fn validate_inline_trampoline_repair(source: &str) -> Result<(), String> {
     }
     if !has_final_else {
         arms.push((
-            "scheduler_ptr non-null fallthrough".to_string(),
+            "published-handoff fallthrough".to_string(),
             &trampoline[cursor..trampoline.len() - 1],
         ));
     }
@@ -4663,8 +4663,8 @@ fn inline_schedule_trampoline_retains_the_redundant_elr_guard() {
     assert!(validate_inline_trampoline_repair(&missing_normal_repair).is_err());
 
     let third_arm_without_repair = source.replacen(
-        "    }\n\n    let sched = unsafe { &mut *sched_ptr };",
-        "    } else if old_id == new_id {\n        core::hint::spin_loop();\n    }\n\n    let sched = unsafe { &mut *sched_ptr };",
+        "    }\n\n    let sched = &mut guard;",
+        "    } else if old_id == new_id {\n        core::hint::spin_loop();\n    }\n\n    let sched = &mut guard;",
         1,
     );
     assert_ne!(
@@ -5485,6 +5485,11 @@ fn lexical_blocks(source: &str, mask: &[bool]) -> Vec<LexicalBlock> {
 fn source_functions(source: &str, mask: &[bool], blocks: &[LexicalBlock]) -> Vec<SourceFunction> {
     let bytes = source.as_bytes();
     let mut functions = Vec::new();
+    let x86_items: Vec<_> = item_spans(source, mask).into_iter()
+        .filter(|(_, _, item)| item.starts_with("#[cfg(target_arch=x86_64)]")
+            || item.starts_with("#[cfg(all(target_arch=x86_64,"))
+        .collect();
+
 
     for fn_offset in identifier_offsets(source, mask, "fn") {
         let mut cursor = fn_offset + "fn".len();
@@ -5504,6 +5509,11 @@ fn source_functions(source: &str, mask: &[bool], blocks: &[LexicalBlock]) -> Vec
         let Some(block) = blocks.iter().find(|block| block.open == open) else {
             continue;
         };
+        // An x86-only module can contain a method named like an ARM64
+        // callee. Exclude its definitions from the ARM64 call graph.
+        if x86_items.iter().any(|(start, end, _)| *start <= open && block.close <= *end) {
+            continue;
+        }
         let header_start = (0..fn_offset)
             .rev()
             .find(|index| mask[*index] && matches!(bytes[*index], b';' | b'{' | b'}'))
@@ -6063,7 +6073,7 @@ fn fatal_scheduler_census_m_a_rejects_blocking_call_at_fixed_site() {
     let aarch64_sources = aarch64_sources_with_exception(&mutant);
     assert_eq!(
         validate_fatal_scheduler_accessor_census(&mutant, &scheduler_source, &aarch64_sources),
-        Err("+ kernel/src/arch_impl/aarch64/exception.rs :: fn handle_sync_exception => current_thread_id  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn current_thread_id => lock_scheduler  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn current_thread_id => with_scheduler_lock  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn with_scheduler_lock => lock_scheduler  (1 occurrences, expected none)".to_string())
+        Err("+ kernel/src/arch_impl/aarch64/exception.rs :: fn handle_sync_exception => current_thread_id  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn current_thread_id => with_scheduler_lock  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn with_scheduler_lock => lock_scheduler  (1 occurrences, expected none)".to_string())
     );
 }
 
@@ -6097,7 +6107,7 @@ fn fatal_scheduler_census_m_b_rejects_blocking_call_in_direct_fatal_callee() {
     let aarch64_sources = aarch64_sources_with_exception(&mutant);
     assert_eq!(
         validate_fatal_scheduler_accessor_census(&mutant, &scheduler_source, &aarch64_sources),
-        Err("+ kernel/src/arch_impl/aarch64/exception.rs :: fn dump_el1_fatal_frame_and_dispatch_trace => current_thread_id  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn current_thread_id => lock_scheduler  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn current_thread_id => with_scheduler_lock  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn with_scheduler_lock => lock_scheduler  (1 occurrences, expected none)".to_string())
+        Err("+ kernel/src/arch_impl/aarch64/exception.rs :: fn dump_el1_fatal_frame_and_dispatch_trace => current_thread_id  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn current_thread_id => with_scheduler_lock  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn with_scheduler_lock => lock_scheduler  (1 occurrences, expected none)".to_string())
     );
 }
 
@@ -6147,7 +6157,7 @@ fn fatal_scheduler_census_m_e_rejects_blocking_call_in_transitive_callee() {
     let aarch64_sources = aarch64_sources_with_exception(&exception_source);
     assert_eq!(
         validate_fatal_scheduler_accessor_census(&exception_source, &mutant, &aarch64_sources),
-        Err("+ kernel/src/task/scheduler.rs :: #[cfg(target_arch=aarch64)] fn dump_cpu_state_history_postmortem => current_thread_id  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn current_thread_id => lock_scheduler  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn current_thread_id => with_scheduler_lock  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn with_scheduler_lock => lock_scheduler  (1 occurrences, expected none)".to_string())
+        Err("+ kernel/src/task/scheduler.rs :: #[cfg(target_arch=aarch64)] fn dump_cpu_state_history_postmortem => current_thread_id  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn current_thread_id => with_scheduler_lock  (1 occurrences, expected none)\n+ kernel/src/task/scheduler.rs :: fn with_scheduler_lock => lock_scheduler  (1 occurrences, expected none)".to_string())
     );
 }
 
