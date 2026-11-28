@@ -392,11 +392,14 @@ fn exec_populates_only_the_pages_its_loads_map() {
     ], (far + PAGE) as usize);
     let (fs, node) = fixture_ranges(&bytes, &[0..PAGE as usize, far as usize..(far + PAGE) as usize]);
     let io = transfer(&node);
-    let before = fill_window::data_pages();
+    let (before, handed) = (fill_window::data_pages(), fill_window::batch_pages());
     let image = exec(fs.as_ref(), &node, &*io, &Cell::new(0));
     assert!(image.entries[&TEXT].cached && image.entries[&(TEXT + far)].cached);
     assert_eq!(image.bytes(TEXT + far), &bytes[far as usize..(far + PAGE) as usize]);
     let (resident, _, _) = node.map.cache_counts();
     assert_eq!(resident, 2, "exec populated the pages between its loads, which no load maps");
     assert_eq!(filled_bytes(before), 2 * PAGE as usize, "exec read the hole between its loads");
+    // A fill of the gap reports its 255 pages as Holes, which hold no frame
+    // and are not Data, so count every page exec handed to a fill.
+    assert_eq!(fill_window::batch_pages() - handed, 2, "exec filled the hole between its loads");
 }
