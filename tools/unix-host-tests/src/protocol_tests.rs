@@ -489,3 +489,47 @@ fn failed_receive_delivery_keeps_bytes_and_rights_queued() {
         assert_eq!(std::sync::Arc::strong_count(&file), 1);
     }
 }
+
+
+#[test]
+fn e1_16_send_allocation_sweep() {
+    use crate::ipc::fd::{FdKind, FileDescriptor};
+    use std::sync::Arc;
+
+    for kind in [1, 2, 5] {
+        let mut completed = false;
+        for nth in 0..8 {
+            let (sender, receiver) = pair(kind);
+            // Initialize the host Mutex and Condvar before the kernel allocation sweep.
+            sender.common.notify();
+            receiver.common.notify();
+            let file = Arc::new(());
+            let mut msg = SendMsg {
+                data: b"with rights",
+                dest: None,
+                flags: 0,
+                nonblock: true,
+                rights: vec![FileDescriptor { kind: FdKind::File(file.clone()) }],
+                cred: caller_ucred(),
+            };
+            let (result, failed) =
+                crate::fail_alloc::fail_nth(nth, || sender.ops().sendmsg(&sender, &mut msg));
+            if failed {
+                assert_eq!(result, Err(crate::syscall::errno::ENOBUFS));
+                assert!(matches!(receive(&receiver, 32, 0), Err(11)));
+                assert_eq!(Arc::strong_count(&file), 1, "failed send retained rights");
+                assert_eq!(send(&sender, b"retry"), Ok(5));
+                assert_eq!(receive(&receiver, 32, 0).unwrap().data, b"retry");
+            } else {
+                assert!(nth >= 2);
+                assert_eq!(result, Ok(11));
+                let received = receive(&receiver, 32, 0).unwrap();
+                assert_eq!(received.data, b"with rights");
+                assert_eq!(received.rights.len(), 1);
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "send never completed for socket type {kind}");
+    }
+}

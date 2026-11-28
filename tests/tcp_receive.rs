@@ -128,18 +128,18 @@ pub mod ipv4 {
         pub src_ip: [u8; 4],
         pub dst_ip: [u8; 4],
     }
-    impl Ipv4Packet {
-        pub fn try_build(_: [u8; 4], _: [u8; 4], _: u8, _: u8, _: &[u8]) -> Result<Vec<u8>, ()> {
-            unreachable!("test flows use loopback output")
-        }
-    }
 }
-pub mod ethernet {
-    pub const ETHERTYPE_IPV4: u16 = 0x0800;
+
+pub fn try_send_syn_ack(
+    src: [u8; 4],
+    dst: [u8; 4],
+    _: [u8; 6],
+    ttl: u8,
+    payload: &[u8],
+) -> Result<(), ()> {
+    send_ipv4_from(src, dst, ipv4::PROTOCOL_TCP, ttl, payload)
 }
-pub fn send_ethernet(_: &[u8; 6], _: u16, _: &[u8]) -> Result<(), ()> {
-    unreachable!("test flows use loopback output")
-}
+
 /// Loopback flows take no segmentation-offload batch.
 #[derive(Debug)]
 pub enum BatchError {

@@ -299,4 +299,6 @@ fn discarded_messages_close_rights_including_rejected_sends() {
     assert_eq!(std::sync::Arc::strong_count(&file), 1);
 }
 
+#[path = "../../test-support/fail_alloc.rs"]
+mod fail_alloc;
 mod protocol_tests;

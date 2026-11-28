@@ -120,3 +120,61 @@ mod offload_checks;
 mod window_checks;
 
 mod lookup_checks;
+
+#[path = "../../test-support/fail_alloc.rs"]
+mod fail_alloc;
+
+#[test]
+fn e1_16_send_allocation_failure_precedes_queue_admission() {
+    use net::tcp::{self, tcp_sendmsg};
+    let _serial = harness::lock(1_000);
+    let flow = harness::Flow::open(55460, 1460, false);
+    let before = flow.info();
+    let (result, failed) = fail_alloc::fail_nth(0, || tcp_sendmsg(&flow.id, b"first", false));
+    assert!(failed);
+    assert_eq!(result, Err(errno::ENOBUFS));
+    assert_eq!(flow.info(), before);
+    assert!(flow.sent().is_empty());
+    assert_eq!(tcp_sendmsg(&flow.id, b"retry", false), Ok(5));
+    assert_eq!(harness::data(&flow.sent()), [(before.send_next, 5)]);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+}
+
+
+#[test]
+fn e1_16_receive_allocation_failure_drops_payload_and_fin_together() {
+    use net::tcp::{self, TcpFlags, TcpState};
+    const COUNTER: &str = "rx_admission_drops";
+
+    let _serial = harness::lock(1_000);
+    let flow = harness::Flow::open(55461, 1460, false);
+    let mut flags = TcpFlags::ack();
+    flags.fin = true;
+    let segment = tcp::build_tcp_packet_with_checksum(
+        flow.id.remote_ip,
+        flow.id.local_ip,
+        flow.id.remote_port,
+        flow.id.local_port,
+        flow.peer_next(),
+        flow.info().send_unack,
+        flags,
+        65_535,
+        b"data before EOF",
+    );
+    let ip = net::ipv4::Ipv4Packet {
+        src_ip: flow.id.remote_ip,
+        dst_ip: flow.id.local_ip,
+        payload: &segment,
+    };
+    let before = harness::stat(COUNTER);
+    let (_, failed) = fail_alloc::fail_nth(0, || tcp::handle_tcp(&ip, &segment));
+    assert!(failed);
+    assert_eq!(harness::stat(COUNTER) - before, 1);
+    assert!(!tcp::tcp_has_data(&flow.id));
+    assert_eq!(tcp::tcp_get_state(&flow.id), Some(TcpState::Established));
+
+    tcp::handle_tcp(&ip, &segment);
+    assert_eq!(flow.read(32), 15);
+    assert_eq!(tcp::tcp_get_state(&flow.id), Some(TcpState::CloseWait));
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+}

@@ -391,6 +391,7 @@ impl ProtoOps for TcpSock {
                 }
                 // What went before an interruption, a timeout or a reset counts.
                 Err(_) if sent > 0 => return Ok(sent),
+                Err(errno::ENOMEM) => return Err(errno::ENOBUFS),
                 Err(error) => return Err(error),
             }
         }
@@ -471,8 +472,8 @@ impl ProtoOps for TcpSock {
         Ok(())
     }
 
-    fn local_name(&self, _sk: &Socket) -> SockAddr {
-        match self.state() {
+    fn try_local_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
+        Ok(match self.state() {
             TcpSockState::Unbound => SockAddr::Inet {
                 addr: [0; 4],
                 port: 0,
@@ -484,7 +485,7 @@ impl ProtoOps for TcpSock {
                 addr: conn.local_ip,
                 port: conn.local_port,
             },
-        }
+        })
     }
 
     fn peer_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {

@@ -2,6 +2,7 @@
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
 use super::addr::SockAddr;
@@ -43,7 +44,10 @@ enum SendPlan {
         dst_port: u16,
     },
     Buffered,
-    Flush(UdpCork),
+    Flush {
+        cork: UdpCork,
+        prefix_len: usize,
+    },
 }
 
 pub struct UdpState {
@@ -56,6 +60,7 @@ pub struct UdpState {
     rx: VecDeque<UdpPacket>,
     rx_bytes: usize,
     cork: Option<UdpCork>,
+    flushing_cork: bool,
 }
 impl UdpState {
     const fn new() -> Self {
@@ -68,6 +73,7 @@ impl UdpState {
             rx: VecDeque::new(),
             rx_bytes: 0,
             cork: None,
+            flushing_cork: false,
         }
     }
     fn local_ip(&self) -> [u8; 4] {
@@ -134,7 +140,7 @@ impl UdpSock {
         {
             return Ok(port);
         }
-        self.reserve(sk, ANY, 0, true)
+        Self::reserve(self, sk, ANY, 0, true)
     }
     fn reserve(
         &self,
@@ -213,6 +219,7 @@ impl UdpSock {
             }
             let mut owned = Vec::new();
             if owned.try_reserve_exact(data.len()).is_err() || state.rx.try_reserve(1).is_err() {
+                UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
             owned.extend_from_slice(data);
@@ -296,6 +303,12 @@ pub fn udp_ports_lookup_refused() -> u64 {
     UDP_PORTS_LOOKUP_REFUSED.load(core::sync::atomic::Ordering::Relaxed)
 }
 
+static UDP_RX_ALLOC_DROPS: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn rx_alloc_drops() -> u64 {
+    UDP_RX_ALLOC_DROPS.load(Ordering::Relaxed)
+}
+
 /// What `deliver` did with one datagram.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
@@ -321,7 +334,10 @@ fn receivers(dst: [u8; 4], port: u16) -> Result<Vec<Weak<Socket>>, Delivery> {
         };
         let mut out = Vec::new();
         let range = registry.range(port);
-        out.try_reserve(range.len()).map_err(|_| Delivery::Taken)?;
+        out.try_reserve(range.len()).map_err(|_| {
+            UDP_RX_ALLOC_DROPS.fetch_add(1, Ordering::Relaxed);
+            Delivery::Taken
+        })?;
         for binding in &registry.ports[range] {
             if binding.addr == ANY || binding.addr == dst {
                 out.push(binding.owner.clone());
@@ -443,7 +459,7 @@ impl ProtoOps for UdpSock {
         if crate::socket::udp::with_locked_masked(self, |s| s.local.is_some()) {
             return Err(EINVAL);
         }
-        self.reserve(sk, *addr, *port, false)?;
+        Self::reserve(self, sk, *addr, *port, false)?;
         sk.common.notify();
         Ok(())
     }
@@ -492,18 +508,9 @@ impl ProtoOps for UdpSock {
         if msg.data.len() > 65507 {
             return Err(EMSGSIZE);
         }
-        if sk.common.shut_wr() {
-            return Err(EPIPE);
-        }
-        let pending = sk.common.take_error();
-        if pending != 0 {
-            return Err(pending);
-        }
-        self.ensure_bound(sk)?;
-        let config = crate::net::config();
         // Resolve the peer, route and any existing cork in one state hold so
         // concurrent send/connect calls cannot append using a stale destination.
-        let plan = crate::socket::udp::with_locked_masked(self, |s| {
+        let plan = |s: &mut UdpState, config| {
             let dest = if let Some(cork) = &s.cork {
                 (cork.dst, cork.dst_port)
             } else {
@@ -535,7 +542,7 @@ impl ProtoOps for UdpSock {
             if crate::net::is_broadcast_addr_in(&config, dst) && !sk.common.broadcast() {
                 return Err(EACCES);
             }
-            let port = s.local.expect("autobound before send").1;
+            let port = s.local.ok_or(EADDRNOTAVAIL)?.1;
             let local = s.local_ip();
             let src = if local == ANY {
                 crate::net::source_ip_in(&config, dst)
@@ -553,26 +560,56 @@ impl ProtoOps for UdpSock {
                     dst_port: dest.1,
                 });
             }
-            let mut cork = s.cork.take().unwrap_or(UdpCork {
+            let mut fresh = UdpCork {
                 src,
                 dst,
                 src_port: port,
                 dst_port: dest.1,
                 data: Vec::new(),
-            });
+            };
+            let cork = s.cork.as_mut().unwrap_or(&mut fresh);
             // Linux discards an unfinished cork if the combined datagram overflows.
             if msg.data.len() > 65507 - cork.data.len() {
+                s.cork = None;
                 return Err(EMSGSIZE);
             }
+            let prefix_len = cork.data.len();
             cork.data.try_reserve(msg.data.len()).map_err(|_| ENOBUFS)?;
             cork.data.extend_from_slice(msg.data);
             if msg.flags & MSG_MORE != 0 {
-                s.cork = Some(cork);
+                if s.cork.is_none() {
+                    s.cork = Some(fresh);
+                }
                 Ok(SendPlan::Buffered)
             } else {
-                Ok(SendPlan::Flush(cork))
+                // Keep the cork slot reserved while output owns its data.
+                // Disconnect can still clear the slot and discard the cork.
+                let cork = UdpCork {
+                    data: core::mem::take(&mut cork.data),
+                    ..*cork
+                };
+                s.flushing_cork = true;
+                Ok(SendPlan::Flush { cork, prefix_len })
             }
-        })?;
+        };
+        let check = || {
+            if sk.common.shut_wr() {
+                return Some(Err(EPIPE));
+            }
+            let pending = sk.common.take_error();
+            if pending != 0 {
+                return Some(Err(pending));
+            }
+            if let Err(error) = self.ensure_bound(sk) {
+                return Some(Err(error));
+            }
+            let config = crate::net::config();
+            crate::socket::udp::with_locked_masked(self, |s| {
+                (!s.flushing_cork).then(|| plan(s, config))
+            })
+        };
+        let plan = check()
+            .unwrap_or_else(|| wait_until(sk, msg.nonblock, sk.common.snd_deadline(), check))?;
         let (src, dst, src_port, dst_port, data) = match &plan {
             SendPlan::Buffered => return Ok(msg.data.len()),
             SendPlan::Immediate {
@@ -581,7 +618,7 @@ impl ProtoOps for UdpSock {
                 src_port,
                 dst_port,
             } => (*src, *dst, *src_port, *dst_port, msg.data),
-            SendPlan::Flush(cork) => (
+            SendPlan::Flush { cork, .. } => (
                 cork.src,
                 cork.dst,
                 cork.src_port,
@@ -589,16 +626,34 @@ impl ProtoOps for UdpSock {
                 cork.data.as_slice(),
             ),
         };
-        let packet = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)
-            .map_err(crate::net::TxError::errno)?;
-        crate::net::ip_output(
-            src,
-            dst,
-            crate::net::ipv4::PROTOCOL_UDP,
-            sk.common.ttl(),
-            &packet,
-        )
-        .map_err(crate::net::TxError::errno)?;
+        let result = crate::net::udp::try_build_udp_packet(src, dst, src_port, dst_port, data)
+            .and_then(|packet| {
+                crate::net::ip_output(
+                    src,
+                    dst,
+                    crate::net::ipv4::PROTOCOL_UDP,
+                    sk.common.ttl(),
+                    &packet,
+                )
+            })
+            .map_err(crate::net::TxError::errno);
+        if let SendPlan::Flush {
+            mut cork,
+            prefix_len,
+        } = plan
+        {
+            crate::socket::udp::with_locked_masked(self, |s| {
+                if result == Err(ENOBUFS) && s.cork.is_some() {
+                    cork.data.truncate(prefix_len);
+                    s.cork = Some(cork);
+                } else {
+                    s.cork = None;
+                }
+                s.flushing_cork = false;
+            });
+            sk.common.notify_writable();
+        }
+        result?;
         crate::net::drain_loopback_queue();
         Ok(msg.data.len())
     }
@@ -663,11 +718,11 @@ impl ProtoOps for UdpSock {
             Err(ENOTCONN)
         }
     }
-    fn local_name(&self, _sk: &Socket) -> SockAddr {
-        crate::socket::udp::with_locked_masked(self, |s| SockAddr::Inet {
+    fn try_local_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
+        Ok(crate::socket::udp::with_locked_masked(self, |s| SockAddr::Inet {
             addr: s.local_ip(),
             port: s.local.map_or(0, |(_, p)| p),
-        })
+        }))
     }
     fn peer_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
         crate::socket::udp::with_locked_masked(self, |s| {
@@ -677,8 +732,10 @@ impl ProtoOps for UdpSock {
         })
     }
     fn poll(&self, sk: &Socket) -> u16 {
-        let readable = crate::socket::udp::with_locked_masked(self, |s| !s.rx.is_empty());
-        let mut bits = 4; // POLLOUT
+        let (readable, writable) = crate::socket::udp::with_locked_masked(self, |s| {
+            (!s.rx.is_empty(), !s.flushing_cork)
+        });
+        let mut bits = if writable { 4 } else { 0 }; // POLLOUT
         if readable || sk.common.shut_rd() {
             bits |= 1;
             if sk.common.shut_rd() {
