@@ -2228,8 +2228,9 @@ pub(crate) fn populate_through(
         let mut read = Vec::new();
         read.try_reserve(wanted).map_err(|_| MapError::NoMemory)?;
         let mut holes: Vec<(u64, ())> = Vec::new();
-        // The lowest and highest page the fills failed, and the lowest's errno.
-        let mut failed: Option<(u64, u64, Errno)> = None;
+        // Each run of consecutive pages the fills failed with one errno, as
+        // `[low, high)`, in increasing order.
+        let mut failed: Vec<(u64, u64, Errno)> = Vec::new();
         let mut index = range.0;
         while index < last {
             // A run of absent pages: one fill batch.
@@ -2273,10 +2274,13 @@ pub(crate) fn populate_through(
                     }
                     FillPage::Error(errno) => {
                         FILL_ERRORS.fetch_add(1, Ordering::Relaxed);
-                        failed = Some(match failed {
-                            None => (page, page, errno),
-                            Some((lowest, _, first_errno)) => (lowest, page, first_errno),
-                        });
+                        match failed.last_mut() {
+                            Some((_, high, last)) if *high == page && *last == errno => *high = page + 1,
+                            _ => {
+                                failed.try_reserve(1).map_err(|_| MapError::NoMemory)?;
+                                failed.push((page, page + 1, errno));
+                            }
+                        }
                         continue;
                     }
                 }
@@ -2291,12 +2295,11 @@ pub(crate) fn populate_through(
             .find(|claim| claim.id == id)
             .and_then(|claim| claim.stale.take());
         let marked = |index: u64| stale.is_some_and(|(low, high)| low <= index && index < high);
-        // The mark is one range: it covers the failed pages exactly when it
-        // covers the lowest and the highest of them.
-        if let Some((lowest, highest, errno)) = failed {
-            if !(marked(lowest) && marked(highest)) {
-                return Err(MapError::Io(errno));
-            }
+        // A failed run the mark does not cover fails the population with its
+        // own errno; the lowest such run's, when several are. The mark is one
+        // range, so it covers a run exactly when it covers both its ends.
+        if let Some(&(_, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
+            return Err(MapError::Io(errno));
         }
         let valid = pages(inner.mapped_size);
         let discarded = read.iter().map(|(index, _)| *index).chain(holes.iter().map(|(index, _)| *index))
