@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Supply host binaries and staged inputs to toolchain fixtures."""
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+TOOLCHAIN = ROOT / "toolchain"
+BIN = TOOLCHAIN / "target/debug"
+LIBC = ROOT / "libs/libbreenix-libc"
+PINNED_CLANG = ("BREENIX_TOOLCHAIN_CLANG", "BREENIX_TOOLCHAIN_CLANG_SHA256")
+PINNED_LINKER = ("BREENIX_TOOLCHAIN_LLD", "BREENIX_TOOLCHAIN_LLD_SHA256")
+
+
+def skip(reason):
+    print(f"SKIP: {reason}", file=sys.stderr)
+    raise SystemExit(77)
+
+
+def existing(*paths):
+    missing = [str(p) for p in paths if not Path(p).exists()]
+    if missing:
+        skip("missing " + ", ".join(missing))
+
+
+def pins(*names):
+    missing = [name for name in names if not os.environ.get(name)]
+    if missing:
+        skip("missing " + ", ".join(missing))
+
+
+def tool(name):
+    path = shutil.which(name)
+    if not path:
+        skip(f"missing {name} on PATH")
+    return Path(path).absolute()
+
+
+def llvm_tools():
+    clang = Path(os.environ.get("LLVM_CLANG", "/opt/homebrew/opt/llvm/bin/clang"))
+    if not clang.is_file():
+        clang = tool("clang")
+    lld = shutil.which("ld.lld")
+    if lld is None:
+        host = next(line.split(": ", 1)[1] for line in subprocess.check_output(
+            ["rustc", "-vV"], text=True).splitlines() if line.startswith("host: "))
+        sysroot = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+        lld = sysroot / f"lib/rustlib/{host}/bin/gcc-ld/ld.lld"
+        existing(lld)
+    return clang.absolute(), Path(lld).absolute()
+
+
+def cargo_bins():
+    subprocess.run(["cargo", "build", "--locked", "--workspace", "--bins"], cwd=TOOLCHAIN,
+                   check=True)
+
+
+def build_libc(target):
+    archive = LIBC / "target" / target / "release/libc.a"
+    subprocess.run(["cargo", "build", "--release", "--locked", "--target", ROOT / f"{target}.json"],
+                   cwd=LIBC, check=True)
+    return archive
+
+
+def x86_python():
+    if platform.machine() == "x86_64":
+        return [sys.executable]
+    if platform.system() != "Darwin":
+        skip("requires x86-64 process execution for the ELF ABI fixture")
+    command = ["/usr/bin/arch", "-x86_64", "/usr/bin/python3"]
+    if subprocess.run([*command, "-c", "import platform; assert platform.machine() == 'x86_64'"],
+                      capture_output=True).returncode:
+        skip("missing Rosetta x86-64 Python for the ELF ABI fixture")
+    return command
+
+
+def run(script):
+    programs = ROOT / "userspace/programs"
+    target = programs / "target"
+    prefix = [sys.executable]
+    if script == "loader":
+        for arch in ("x86_64", "aarch64"):
+            subprocess.run(["bash", programs / "build.sh", "--arch", arch, "--kd-loader"],
+                           cwd=ROOT, check=True)
+        _, lld = llvm_tools()
+        env = dict(os.environ)
+        env.setdefault("BREENIX_TOOLCHAIN_LLD", str(lld))
+        return subprocess.call(["cargo", "test", "--locked", "--manifest-path", "libs/ld-breenix/Cargo.toml"],
+                               cwd=ROOT, env=env)
+
+    if script.startswith("cargo:"):
+        name = script.removeprefix("cargo:")
+        cargo_bins()
+        if name == "bcc":
+            build_libc("x86_64-breenix-c")
+        if name == "bmake" and all(os.environ.get(pin) for pin in PINNED_CLANG):
+            build_libc("x86_64-breenix-c")
+            build_libc("aarch64-breenix")
+        return subprocess.call(["cargo", "test", "--locked", "-p", name, "--", "--show-output"], cwd=TOOLCHAIN)
+
+    match script:
+        case "toolchain/tests/bar/run.py":
+            clang, _ = llvm_tools()
+            cargo_bins()
+            args = ["--clang", clang, "--bar", BIN / "bar"]
+        case "toolchain/tests/bas/run.py":
+            cargo_bins()
+            args = ["--bas", BIN / "bas", "--elfcheck", BIN / "elfcheck"]
+        case "toolchain/tests/elfcheck/run.py":
+            clang, lld = llvm_tools()
+            cargo_bins()
+            args = ["--clang", clang, "--lld", lld, "--elfcheck", BIN / "elfcheck"]
+        case "toolchain/tests/bcc/records.py" | "toolchain/tests/bcc/varargs.py" | "toolchain/tests/bcc/x87.py":
+            prefix = x86_python()
+            if not script.endswith("records.py"):
+                pins(*PINNED_CLANG)
+            cargo_bins()
+            args = [BIN / name for name in ("bcc", "bas", "bld")]
+        case "toolchain/tests/bcc/interop.py":
+            prefix = x86_python()
+            probe = Path(os.environ.get("BREENIX_TOOLCHAIN_INTEROP_RUST", target / "x86_64-breenix/release/rust-interop.o"))
+            existing(probe)
+            cargo_bins()
+            args = ["--bcc", BIN / "bcc", "--bas", BIN / "bas", "--bld", BIN / "bld",
+                    "--rust", probe, "--libc", build_libc("x86_64-breenix-c")]
+        case "toolchain/tests/bcc/linux_dev.py":
+            if platform.system() != "Linux" or platform.machine() not in ("x86_64", "aarch64"):
+                skip("requires a native Linux x86-64 or ARM64 executor for the ELF fixtures")
+            arch = platform.machine()
+            runtime = Path(os.environ.get("BREENIX_TOOLCHAIN_LINUX_RUNTIME", ROOT / f"target/toolchain-linux/{arch}/runtime.o"))
+            existing(runtime)
+            cargo_bins()
+            args = ["--arch", arch, "--runtime", runtime, "--corpus",
+                    "--bcc", BIN / "bcc", "--bas", BIN / "bas", "--bld", BIN / "bld"]
+        case "toolchain/tests/bcc/c17_corpus.py":
+            pins(*PINNED_CLANG)
+            args = []
+        case "toolchain/tests/bmake/project_host.py":
+            cargo_bins()
+            args = ["--bin-dir", BIN, "--libc", build_libc("x86_64-breenix-c")]
+        case "toolchain/tests/libc-suite/run.py":
+            brt = Path(os.environ.get("BREENIX_TOOLCHAIN_BRT", TOOLCHAIN / "target/runtime/brt.o"))
+            existing(brt)
+            cargo_bins()
+            args = ["--tools", BIN, "--libc", build_libc("x86_64-breenix-c"),
+                    "--brt", brt, "--llvm-nm", tool("llvm-nm")]
+        case "tests/toolchain_sysroot_test.py":
+            clang, lld = llvm_tools()
+            args = ["--clang", clang, "--lld", lld, "--ar", tool("llvm-ar")]
+        case "tests/libc_host_test.py":
+            args = [build_libc("x86_64-breenix-c")]
+        case "tests/toolchain_bundle_test.py" | "tests/bld_allocation_budget.py":
+            bundle = Path(os.environ.get("TOOLCHAIN_X86_BUNDLE", ROOT / "target/toolchain-x86_64"))
+            existing(bundle / "root/opt/breenix-dev/25.2/lib/libc.a")
+            args = [bundle]
+            if script.endswith("bld_allocation_budget.py"):
+                args = [bundle / "root/usr/share/breenix/toolchain/objs",
+                        bundle / "root/opt/breenix-dev/25.2/lib/libc.a"]
+                existing(args[0])
+        case "tests/toolchain_inventory_test.py":
+            cargo_bins()
+            args = []
+        case "tests/toolchain_cc_corpus_test.py":
+            pins(*PINNED_CLANG, *PINNED_LINKER)
+            arch = os.environ.get("BREENIX_TOOLCHAIN_TEST_ARCH", "x86_64")
+            bins = programs / ("aarch64" if arch == "aarch64" else "")
+            existing(bins / "suite-toolchain.elf")
+            args = []
+        case "tests/toolchain_suite_linker_test.py":
+            pins("TOOLCHAIN_ARM_BUNDLE")
+            existing(Path(os.environ["TOOLCHAIN_ARM_BUNDLE"]) / "root")
+            cargo_bins()
+            os.environ.setdefault("TOOLCHAIN_HOST_TOOLS", str(BIN))
+            args = []
+        case "tests/e6_abi_test.py" | "tests/e6_runtime_test.py":
+            default = "target/e6" if script.endswith("abi_test.py") else "target/e6-runtime"
+            staged = Path(os.environ.get("BREENIX_E6_SYSROOT" if script.endswith("abi_test.py")
+                                         else "BREENIX_E6_RUNTIME", ROOT / default))
+            existing(*(staged / arch for arch in ("aarch64", "x86_64")))
+            args = [staged]
+        case "tests/rust_host_libc_abi_test.py":
+            for arch in ("x86_64", "aarch64"):
+                deps = target / f"hosted/{arch}-breenix-hosted/release/deps"
+                if not list(deps.glob("liblibc-*.rlib")):
+                    skip(f"missing {deps}/liblibc-*.rlib")
+            for arch in ("x86_64", "aarch64"):
+                deps = target / f"hosted/{arch}-breenix-hosted/release/deps"
+                subprocess.run([*prefix, script, arch, deps], cwd=ROOT, check=True)
+            return 0
+        case "tests/rust_host_link_test.py":
+            for arch in ("x86_64", "aarch64"):
+                subprocess.run([*prefix, script, "hosted_targets", "--arch", arch], cwd=ROOT, check=True)
+            for arch in ("x86_64", "aarch64"):
+                existing(target / f"hosted/{arch}-breenix-hosted/release/hosted_link_probe")
+            for arch in ("x86_64", "aarch64"):
+                subprocess.run([*prefix, script, "hosted_link_layout", "--arch", arch], cwd=ROOT, check=True)
+            return 0
+        case _:
+            raise ValueError(f"no toolchain host driver for {script}")
+    return subprocess.call([*prefix, script, *args], cwd=ROOT)
+
+
+if __name__ == "__main__":
+    sys.exit(run(sys.argv[1]))

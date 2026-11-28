@@ -7,6 +7,7 @@ import tempfile
 import textwrap
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -310,12 +311,24 @@ class CoverageTests(unittest.TestCase):
         swift = next(c for c in checks if c.id == "swift:tools/breenix-runs")
         self.assertEqual(swift.argv, ["make", "unit-test"])
         excluded = {path for _, path, _ in exclusions}
-        self.assertIn("tests/busybox_diff_test.py", excluded)
-        self.assertNotIn("python-tests:tests/busybox_diff_test.py", ids)
+        for name in ("blob_cache", "egl_init", "renderer"):
+            path = f"tests/a3_qemu_{name}_test.py"
+            self.assertNotIn(path, excluded)
+            self.assertNotIn(f"python-tests:{path}", ids)
         self.assertIn("libs/libbreenix-libc", excluded)
         self.assertNotIn("rust-crates:libs/libbreenix-libc", ids)
         for path in hc.EXCLUDED:
             self.assertTrue((ROOT / path).exists(), f"stale exclusion: {path}")
+
+    def test_discovery_reports_a_present_excluded_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fixture = root / "fixture.py"
+            fixture.touch()
+            exclusions = []
+            with patch.dict(hc.EXCLUDED, {"fixture.py": "driven by a separate harness"}):
+                self.assertEqual(hc._python_group(root, "python-tests", [fixture], exclusions), [])
+            self.assertEqual(exclusions, [("python-tests", "fixture.py", "driven by a separate harness")])
 
     def test_missing_input_is_reported_as_a_skip(self):
         with tempfile.TemporaryDirectory() as directory:
