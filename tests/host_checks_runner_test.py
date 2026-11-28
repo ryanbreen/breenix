@@ -1,0 +1,220 @@
+"""Behaviour of scripts/host-checks.py: discovery, diagnostics, scheduling, reruns and the report."""
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "scripts/host-checks.py"
+
+
+def load_runner():
+    spec = importlib.util.spec_from_file_location("host_checks", RUNNER)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["host_checks"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+hc = load_runner()
+
+
+class PythonKindTests(unittest.TestCase):
+    def kind(self, source):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "case.py"
+            path.write_text(textwrap.dedent(source))
+            return hc.python_kind(path)
+
+    def test_entry_point_wins(self):
+        self.assertEqual(self.kind("import unittest\nclass T(unittest.TestCase): pass\nif __name__ == '__main__':\n    unittest.main()\n"), "main")
+
+    def test_test_case_without_entry_point_runs_under_unittest(self):
+        self.assertEqual(self.kind("import unittest\nclass T(unittest.TestCase):\n    def test_x(self): pass\n"), "unittest")
+
+    def test_bare_test_functions_run_under_pytest(self):
+        self.assertEqual(self.kind("def test_x():\n    assert True\n"), "pytest")
+
+    def test_top_level_code_is_a_script(self):
+        self.assertEqual(self.kind("assert 1 + 1 == 2\n"), "script")
+
+    def test_command_for_each_kind(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "tests").mkdir()
+            (root / "tests/a.py").write_text("def test_x():\n    pass\n")
+            check = hc.python_check(root, "python-tests", root / "tests/a.py")
+            self.assertEqual(check.argv, ["python3", "-m", "pytest", "-q", "tests/a.py"])
+            self.assertEqual(check.id, "python-tests:tests/a.py")
+
+
+class DiagnosticTests(unittest.TestCase):
+    def test_rust_error_before_cargo_summary(self):
+        log = "   Compiling x\nerror[E0425]: cannot find function `f` in this scope\n --> a.rs:1\nerror: could not compile `x`\n"
+        self.assertEqual(hc.first_diagnostic(log), "error[E0425]: cannot find function `f` in this scope")
+
+    def test_panic_carries_its_message(self):
+        log = "running 1 test\nthread 'a::b' panicked at src/a.rs:9:5:\nassertion `left == right` failed\n"
+        self.assertEqual(hc.first_diagnostic(log), "panicked at src/a.rs:9:5: assertion `left == right` failed")
+
+    def test_python_exception(self):
+        log = "Traceback (most recent call last):\n  File \"x.py\", line 3\nAssertionError: 1 != 0\n"
+        self.assertEqual(hc.first_diagnostic(log), "AssertionError: 1 != 0")
+
+    def test_falls_back_to_last_line(self):
+        self.assertEqual(hc.first_diagnostic("$ cmd\nsomething odd\n"), "something odd")
+
+    def test_cargo_stage(self):
+        check = hc.Check(id="g:x", group="g", argv=["cargo", "test"])
+        self.assertEqual(hc.failure_stage(check, "error[E0432]: unresolved import\n"), "build")
+        self.assertEqual(hc.failure_stage(check, "test result: FAILED. 1 passed; 1 failed\n"), "test")
+        self.assertEqual(hc.failure_stage(hc.Check(id="g:y", group="g", argv=["python3"]), "error[E1]: x"), "")
+
+    def test_kernel_warnings_ignore_cargo_notes(self):
+        log = "warning: unused import: `x`\nwarning: build failed, waiting for other jobs to finish...\nwarning: unused import: `x`\n"
+        self.assertEqual(hc.warnings_in(log), ["warning: unused import: `x`"])
+
+
+class SchedulingTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.results = self.root / "results"
+        (self.root / "sleep.py").write_text("import sys, time\ntime.sleep(float(sys.argv[1]))\nsys.exit(int(sys.argv[2]))\n")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def sleeper(self, name, seconds=0.4, code=0, lock=None, after=(), timeout=60):
+        return hc.Check(id=f"g:{name}", group="g", argv=[sys.executable, "sleep.py", str(seconds), str(code)],
+                        lock=lock, after=list(after), timeout=timeout)
+
+    def test_a_shared_lock_never_overlaps_and_jobs_bound_concurrency(self):
+        checks = [self.sleeper("a", lock="x"), self.sleeper("b", lock="x"), self.sleeper("c"), self.sleeper("d"), self.sleeper("e")]
+        records = hc.run_checks(checks, self.root, self.results, jobs=2)
+        a, b = records["g:a"], records["g:b"]
+        self.assertTrue(a["ended"] <= b["started"] or b["ended"] <= a["started"])
+        spans = [(r["started"], r["ended"]) for r in records.values()]
+        for start, _ in spans:
+            self.assertLessEqual(sum(1 for s, e in spans if s <= start < e), 2)
+
+    def test_dependency_runs_first_and_status_is_recorded(self):
+        checks = [self.sleeper("late", after=["g:early"]), self.sleeper("early", code=3)]
+        records = hc.run_checks(checks, self.root, self.results, jobs=4)
+        self.assertGreaterEqual(records["g:late"]["started"], records["g:early"]["ended"])
+        self.assertEqual(records["g:early"]["status"], "fail")
+        self.assertEqual(records["g:early"]["exit"], 3)
+        log, data = hc.record_paths(self.results, checks[1])
+        self.assertTrue(log.read_text().startswith("$ "))
+        self.assertEqual(json.loads(data.read_text())["status"], "fail")
+
+    def test_timeout_stops_the_whole_process_group(self):
+        (self.root / "spawn.py").write_text(textwrap.dedent("""
+            import subprocess, sys, time
+            child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+            open('child.pid', 'w').write(str(child.pid))
+            time.sleep(60)
+        """))
+        check = hc.Check(id="g:hang", group="g", argv=[sys.executable, "spawn.py"], timeout=2)
+        record = hc.run_checks([check], self.root, self.results, jobs=1)["g:hang"]
+        self.assertEqual(record["status"], "timeout")
+        pid = int((self.root / "child.pid").read_text())
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_guard_refuses_boots_and_remote_hosts(self):
+        checks = [hc.Check(id="g:qemu", group="g", argv=["qemu-system-aarch64", "-M", "virt"]),
+                  hc.Check(id="g:ssh", group="g", argv=["ssh", "example.invalid", "true"])]
+        records = hc.run_checks(checks, self.root, self.results, jobs=2)
+        self.assertEqual({r["exit"] for r in records.values()}, {97})
+        guard = (self.results / "guard.log").read_text()
+        self.assertIn("g:qemu\tqemu-system-aarch64\t-M virt", guard)
+        self.assertIn("g:ssh\tssh\texample.invalid true", guard)
+
+
+class SelectionAndReportTests(unittest.TestCase):
+    def checks(self):
+        return [hc.Check(id="a:one", group="python-tests", argv=["x"]),
+                hc.Check(id="a:two", group="python-tests", argv=["x"], after=["b:prep"]),
+                hc.Check(id="b:prep", group="inputs", argv=["x"]),
+                hc.Check(id="k:boot_tests", group="kernel-arm64", argv=["cargo"], note="gate.sh")]
+
+    def records(self, directory):
+        records = {"a:one": "pass", "a:two": "fail", "b:prep": "pass", "k:boot_tests": "fail"}
+        for check in self.checks():
+            log, data = hc.record_paths(directory, check)
+            data.parent.mkdir(parents=True, exist_ok=True)
+            status = records[check.id]
+            data.write_text(json.dumps({"id": check.id, "status": status, "exit": 0 if status == "pass" else 101,
+                                        "diagnostic": "error[E0425]: boom" if status != "pass" else "",
+                                        "stage": "build", "warnings": ["warning: unused"], "seconds": 1}))
+
+    def test_group_check_failed_and_dependency_selection(self):
+        checks = self.checks()
+        self.assertEqual([c.id for c in hc.select(checks, groups=["inputs"])], ["b:prep"])
+        self.assertEqual([c.id for c in hc.select(checks, ids=["a:two"], with_deps=True)], ["a:two", "b:prep"])
+        with tempfile.TemporaryDirectory() as directory:
+            self.records(directory)
+            self.assertEqual([c.id for c in hc.select(checks, failed_only=True, results=directory)], ["a:two", "k:boot_tests"])
+
+    def test_report_counts_failures_and_profiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.records(directory)
+            report = hc.build_report(self.checks(), [("python-tests", "tests/x.py", "helper")],
+                                     hc.load_records(directory), {"head": "abc"})
+        self.assertIn("| python-tests | 2 | 1 | 1 | 0 | 0 | 1 |", report)
+        self.assertIn("| `two` | 101 | build | error[E0425]: boom |", report)
+        self.assertIn("| `boot_tests` | 101 | 1 | 1 | gate.sh |", report)
+        self.assertIn("| python-tests | `tests/x.py` | helper |", report)
+
+    def test_splice_replaces_only_the_generated_section(self):
+        document = "intro\n\n" + hc.BEGIN + "\nold\n" + hc.END + "\nafter\n"
+        once = hc.splice(document, "new\n")
+        self.assertEqual(once, "intro\n\n" + hc.BEGIN + "\n\nnew\n\n" + hc.END + "\nafter\n")
+        self.assertEqual(hc.splice(once, "new\n"), once)
+
+
+class CoverageTests(unittest.TestCase):
+    def test_a_feature_a_script_builds_needs_a_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "kernel").mkdir()
+            (root / "kernel/Cargo.toml").write_text("[package]\nname='kernel'\n[features]\nzz_named_probe = []\nzz_quiet_probe = []\n")
+            (root / "scripts").mkdir()
+            (root / "scripts/gate.sh").write_text("cargo build --features boot_tests,zz_named_probe\n")
+            self.assertEqual(hc.uncovered_features(root), ["zz_named_probe"])
+
+    def test_every_scripted_kernel_feature_has_a_profile(self):
+        self.assertEqual(hc.uncovered_features(ROOT), [])
+
+    def test_discovery_reaches_every_group(self):
+        checks, exclusions = hc.discover(ROOT)
+        groups = {c.group for c in checks}
+        self.assertEqual(groups, set(hc.GROUPS))
+        ids = {c.id for c in checks}
+        self.assertEqual(len(ids), len(checks))
+        for expected in ("kernel-arm64:boot_tests,capture_selftest", "kernel-x86:xhci_fault_inject",
+                         "kernel-arm64:boot_tests,percpu_stack_custody_oracle", "kernel-x86:disable_x86_prod_init",
+                         "kernel-x86:kthread_stress_test", "kernel-x86:vmnet", "kernel-arm64:gpu_fault_acceptance",
+                         "rust-crates:tests/serial_rx_host", "rust-toolchain:bcc", "rust-userland:bsshd",
+                         "python-scripts:scripts/test_claim_lint.py", "python-sdk:sdk/tests/image_test.py"):
+            self.assertIn(expected, ids)
+        excluded = {path for _, path, _ in exclusions}
+        self.assertIn("tests/a3_qemu_renderer_test.py", excluded)
+        self.assertNotIn("python-tests:tests/a3_qemu_renderer_test.py", ids)
+
+
+if __name__ == "__main__":
+    unittest.main()
