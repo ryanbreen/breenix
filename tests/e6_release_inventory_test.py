@@ -167,6 +167,35 @@ class BundleLibc(unittest.TestCase):
             self.assertFalse((self.temp / f'out-{refused}').exists())
 
 
+class SeedPublication(unittest.TestCase):
+    """create_ext2_disk.sh packs into a private partial file and replaces the published seed
+    only after the layout check passes, so a failed or interrupted pack leaves it in place."""
+
+    def test_the_published_seed_is_replaced_only_after_the_layout_check(self):
+        source = (ROOT / 'scripts/create_ext2_disk.sh').read_text()
+        lines = source.splitlines()
+        published = ('$TARGET_DIR/ext2-aarch64.img', '$TARGET_DIR/ext2.img')
+        for path in published:
+            self.assertIn(f'SEED_FILE="{path}"', source)
+        # Every packing step writes the partial file (OUTPUT_FILE), never SEED_FILE.
+        writers = [line for line in lines if any(step in line for step in (
+            'dd if=/dev/zero', 'mke2fs ', 'mount "', 'mount /work', 'ext2-owners.py'))]
+        self.assertTrue(writers)
+        for line in writers:
+            self.assertNotIn('SEED_FILE', line)
+        self.assertIn('OUTPUT_FILE="$TARGET_DIR/.$(basename "$SEED_FILE").partial"', source)
+        layout = source.index('check-layout.py" "$OUTPUT_FILE"')
+        publish = source.index('mv -f "$OUTPUT_FILE" "$SEED_FILE"')
+        self.assertLess(layout, publish)
+        self.assertLess(publish, source.index('cp "$SEED_FILE" "$TESTDATA_FILE"'))
+        # Nothing else names the published seed as a destination.
+        destinations = [line for line in lines if 'SEED_FILE' in line
+                        and not line.lstrip().startswith(('#', 'echo', 'SEED_FILE=', 'OUTPUT_FILE='))]
+        self.assertEqual(sorted(line.strip() for line in destinations),
+                         sorted(['mv -f "$OUTPUT_FILE" "$SEED_FILE"', 'cp "$SEED_FILE" "$TESTDATA_FILE"',
+                                 'SIZE=$(ls -lh "$SEED_FILE" | awk \'{print $5}\')']))
+
+
 class SeedGeneration(unittest.TestCase):
     """create_ext2_disk.sh records the generation the seed's userspace was linked in, and
     suite staging installs an E6 toolchain bundle only into an E6 seed of its architecture."""
