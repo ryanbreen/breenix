@@ -40,7 +40,7 @@ RECORDS = ROOT / 'toolchain/rust-host'
 TARGETS = ROOT / 'toolchain/targets/e6'
 OVERLAY = TARGETS / 'std-thread-stack-min.patch'
 DEFAULT_CAPTURE = Path.home() / 'Library/Caches/breenix-e25/e6'
-E6_LIBC_SYMBOL = '__breenix_init_auxv'
+from userspace_generation import require_e6_libc  # noqa: E402
 
 
 def sha256(path):
@@ -76,9 +76,10 @@ def capture(arch, twin, out):
         if (ROOT / name).read_bytes() != (TARGETS / name).read_bytes():
             raise ValueError(f'{name} is not the E6 target {TARGETS.relative_to(ROOT) / name}')
     libc = ROOT / f'libs/libbreenix-libc/target/{arch}-breenix/release/libc.a'
-    manifest = import_module('userspace-manifest')
-    if E6_LIBC_SYMBOL not in manifest.archive_symbols(libc.read_bytes()):
-        raise ValueError(f'{libc} is not an E6 libc archive; run userspace/programs/build.sh --arch {arch}')
+    try:
+        require_e6_libc(libc)
+    except ValueError as error:
+        raise ValueError(f'{error}; run userspace/programs/build.sh --arch {arch}') from None
     library = Path(subprocess.check_output([ROOT / 'scripts/rust-fork.sh', 'e6-library'], text=True).strip())
     if out.exists() or out.is_symlink():
         raise ValueError(f'capture already exists: {out}')
