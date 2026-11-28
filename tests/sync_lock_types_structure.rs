@@ -154,7 +154,11 @@ fn raw_lock_files() -> BTreeSet<String> {
 /// The files that still use raw spin locks at E2.6a, by path under
 /// `kernel/src/`. E2.6b onward removes entries as each subsystem migrates.
 /// E2.7 removed `keyboard.rs` and `drivers/virtio/sound.rs`, whose locks
-/// x86 interrupt handlers take (the ISR inventory below).
+/// x86 interrupt handlers take (the ISR inventory below). DEV-61 removed
+/// `drivers/ahci/mod.rs`: the R240 trial kernel c2e39f77 stalled before init
+/// because the watchdog feeder, pinned to CPU 0 at depth 0, was preempted
+/// while holding the raw `PORT_IO_LOCK`, and `boot_storage`, braked on the
+/// same CPU, spun on that lock for 460 s.
 const ALLOWLIST: &[&str] = &[
     "arch_impl/x86_64/ioapic.rs",
     "block/cache.rs",
@@ -169,7 +173,6 @@ const ALLOWLIST: &[&str] = &[
     "console/replies.rs",
     "console/splash.rs",
     "console/vcs.rs",
-    "drivers/ahci/mod.rs",
     "drivers/bcm5720/mod.rs",
     "drivers/e1000/mod.rs",
     "drivers/fw_cfg.rs",
@@ -235,7 +238,6 @@ const ALLOWLIST: &[&str] = &[
     "memory/file_map.rs",
     "memory/frame_allocator.rs",
     "memory/heap.rs",
-    "memory/kernel_stack.rs",
     "memory/kva.rs",
     "memory/large.rs",
     "memory/mod.rs",
