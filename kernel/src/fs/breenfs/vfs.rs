@@ -30,7 +30,7 @@ use crate::{
         BlockDevice, BlockError,
     },
     fs::{attrs::InodeAttrs, errno::Errno, vfs::*},
-    memory::file_map::{FillBatch, FillPage},
+    memory::file_map::{FillBatch, FillPage, MapState},
     syscall::errno::*,
 };
 use alloc::{
@@ -692,6 +692,14 @@ struct MountState<W: Wait + 'static> {
     mount: usize,
     closed: bool,
     nodes: BTreeMap<u64, NodeState>,
+    // The cache index (docs/plans/e3-page-cache.md 4.2): each opened file's
+    // cache by inode, kept while it holds pages after its last VNode goes,
+    // so a later open finds them. An entry leaves once its cache is idle
+    // with no VNode, when the inode loses its last link, at an observer's
+    // adoption of a newer generation, and at teardown.
+    caches: BTreeMap<u64, RetainedCache>,
+    // Where the next bounded sweep of `caches` for emptied entries starts.
+    cache_sweep: u64,
     events: Arc<NodeEvents>,
     retained_events: Events,
     retained_batches: u64,
@@ -741,6 +749,13 @@ struct MountState<W: Wait + 'static> {
     // Changes the booted tree admitted since this mount (3.3).
     root_epoch: u64,
     signal: Arc<CommitSignal>,
+}
+// The kept caches one share of the node notifications sweeps (`retain_open`).
+const CACHE_SWEEP: usize = 8;
+// One file incarnation's cache in the mount's cache index (4.2).
+struct RetainedCache {
+    incarnation: u64,
+    map: MapState,
 }
 // Mapping pins are held separately until cache retirement or stopped-service
 // teardown. Dirty pages are per generation, in MountState.dirty.
@@ -1347,6 +1362,7 @@ impl<W: Wait> MountState<W> {
         self.touches.retain(|&ino, _| !staged(ino));
         self.refresh.retain(|&ino| !staged(ino));
         self.inodes.retain(|ino| !staged(ino));
+        self.caches.retain(|&ino, _| !staged(ino));
         Ok(pins)
     }
     /// The open generation: one past the published, and one more while a
@@ -1533,14 +1549,63 @@ impl<W: Wait> MountState<W> {
                 break;
             }
             if times.pending() { self.touches.insert(times.ino, times.clone()); }
-            if !open && node.links == 0 { self.inodes.invalidate(times.ino); }
+            let unlinked = node.links == 0;
+            if !open && unlinked { self.inodes.invalidate(times.ino); }
+            if !open { self.release_cache(times.ino, unlinked); }
             self.prune_node(times.ino);
         }
         if batch.is_empty() {
             self.retained_batches += 1;
         }
         self.retained_events = batch;
+        // Caches reclaim emptied leave the index a few at a time.
+        self.cache_sweep = self.sweep_caches(self.cache_sweep, CACHE_SWEEP);
         result
+    }
+    /// The last VNode of `ino` went (4.2): its cache leaves the index when
+    /// the inode has no link left, since nothing can open it again, or when
+    /// the cache holds nothing a later open could use. Otherwise its pages
+    /// stay for the next open, until reclaim takes them.
+    /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs unlink_then_the_last_close_drops_every_page.
+    fn release_cache(&mut self, ino: u64, unlinked: bool) {
+        if self.caches.get(&ino).is_some_and(|kept| unlinked || kept.map.idle()) {
+            self.caches.remove(&ino);
+        }
+    }
+    /// After an unlink or a rename over `ino` with no VNode open: an inode
+    /// that lost its last link (or is gone) takes its kept cache with it.
+    /// The inode is read only for an inode whose cache is kept.
+    fn forget_unlinked_cache(&mut self, ino: u64) {
+        if !self.caches.contains_key(&ino) || self.nodes.get(&ino).is_some_and(|n| n.node.strong_count() != 0) {
+            return;
+        }
+        if self.files.inode(ino).map_or(true, |inode| inode.nlink == 0) {
+            self.caches.remove(&ino);
+        }
+    }
+    /// Drop the kept caches that no VNode holds and that hold nothing a
+    /// later open could use: reclaim emptied them. At most `CACHE_SWEEP`
+    /// entries are looked at, from `from` on; returns where the next sweep
+    /// starts. Allocates nothing.
+    /// claim-lint:ok: kernel/src/fs/breenfs/vfs.rs sweep_caches, MapState::idle and MapState::holders.
+    fn sweep_caches(&mut self, from: u64, budget: usize) -> u64 {
+        let mut next = 0;
+        let mut idle = [0u64; CACHE_SWEEP];
+        let mut count = 0;
+        for (&ino, kept) in self.caches.range(from..).take(budget.min(CACHE_SWEEP)) {
+            next = ino.saturating_add(1);
+            if kept.map.holders() == 1 && kept.map.idle() {
+                idle[count] = ino;
+                count += 1;
+            }
+        }
+        if self.caches.range(next..).next().is_none() {
+            next = 0;
+        }
+        for ino in &idle[..count] {
+            self.caches.remove(ino);
+        }
+        next
     }
     // A generation's pages are custody of that generation, not of NodeState:
     // keep the entry only while the open generation holds pages or a touch.
@@ -3042,6 +3107,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 mount,
                 closed: false,
                 nodes: BTreeMap::new(),
+                caches: BTreeMap::new(),
+                cache_sweep: 0,
                 events,
                 retained_events: Events::default(),
                 retained_batches: 0,
@@ -3337,6 +3404,16 @@ impl<W: Wait + 'static> BreenFs<W> {
                     node.map.mark_populations();
                 }
             }
+            // The pages read from the older view are not the new view's
+            // bytes (E3 plan 4.2): a kept cache no VNode holds goes whole,
+            // and an open file drops the clean pages no binding needs.
+            state.caches.retain(|_, kept| {
+                if kept.map.holders() == 1 {
+                    return false;
+                }
+                kept.map.drop_unbound_clean();
+                true
+            });
         }
         Ok(())
     }
@@ -3470,24 +3547,21 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         Ok(())
     }
-    fn new_node(&self, ino: u64, inode: Inode, epoch: u64) -> Result<Arc<VNode>, Errno> {
+    /// A VNode for `ino`, sharing `cached`, the cache its index kept, when
+    /// there is one (docs/plans/e3-page-cache.md 4.2).
+    fn new_node(&self, ino: u64, inode: Inode, epoch: u64, cached: Option<MapState>) -> Result<Arc<VNode>, Errno> {
         let fs = Arc::try_new(self.clone()).map_err(|_| Errno(ENOMEM))?;
         let pin = Arc::try_new(NodePin {
             mount: self.inner.clone(),
             touched: Arc::try_new(TouchedTimes::new(ino)).map_err(|_| Errno(ENOMEM))?,
         })
         .map_err(|_| Errno(ENOMEM))?;
-        Arc::try_new(VNode::new(
-            self.inner.id,
-            ino,
-            inode.created_generation,
-            inode.size,
-            attributes(ino, inode)?.times,
-            fs,
-            epoch,
-            pin,
-        )?)
-        .map_err(|_| Errno(ENOMEM))
+        let times = attributes(ino, inode)?.times;
+        let node = match cached {
+            Some(map) => VNode::with_map(self.inner.id, ino, inode.created_generation, inode.size, times, fs, map, pin)?,
+            None => VNode::new(self.inner.id, ino, inode.created_generation, inode.size, times, fs, epoch, pin)?,
+        };
+        Arc::try_new(node).map_err(|_| Errno(ENOMEM))
     }
     fn open_locked(&self, state: &mut MountState<W>, ino: u64) -> Result<Arc<VNode>, Errno> {
         let inode = state.inode(ino)?;
@@ -3500,7 +3574,23 @@ impl<W: Wait + 'static> BreenFs<W> {
         // While N is frozen this open is one of N+1's records: refuse it
         // with ENOMEM before any VNode exists if its page is refused.
         state.files.reserve(1).map_err(errno)?;
-        let node = self.new_node(ino, inode, state.durable.generation)?;
+        // The cache an earlier open of this incarnation left (4.2). An entry
+        // for an earlier incarnation of the inode number is stale.
+        let cached = match state.caches.get(&ino) {
+            Some(kept) if kept.incarnation == inode.created_generation => Some(kept.map.clone()),
+            Some(_) => {
+                state.caches.remove(&ino);
+                None
+            }
+            None => None,
+        };
+        let node = self.new_node(ino, inode, state.durable.generation, cached)?;
+        // Every write and resize since the cache was kept went through a
+        // VNode sharing it, so its size is the inode's; a cache that saw
+        // another size drops its unbound pages.
+        // claim-lint:ok: kernel/src/fs/breenfs/vfs.rs open_locked and new_node, the only BreenFS paths that make a VNode for a cache the index kept.
+        node.map.resync_unbound(inode.size);
+        state.caches.insert(ino, RetainedCache { incarnation: inode.created_generation, map: node.map.clone() });
         let entry = state.nodes.entry(ino).or_default();
         entry.node = Arc::downgrade(&node);
         entry.links = inode.nlink;
@@ -4087,7 +4177,12 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             more |= clean_left;
         }
-        if !node.map.nonempty() {
+        // Clean pages need no service pin on a healthy mount: the cache index
+        // keeps them (4.2). A failed mount discards an unobserved cache
+        // whole first, since its dirty pages can never be written back.
+        // claim-lint:ok: tools/breenfs-host-tests/src/metadata_failure.rs failed_mount_releases_clean_mapped_pages_after_final_unbind and failed_mount_releases_dirty_unobserved_pages_without_writeback.
+        let released = if state.failed { !node.map.nonempty() } else { !node.map.needs_service() };
+        if released {
             if let Some(entry) = state.nodes.get_mut(&node.ino) { entry.mapped = None; }
         }
         more
@@ -5145,13 +5240,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             state.closed = false;
             // A refused unmount can restart a stopped service with bindings.
             for entry in state.nodes.values_mut() {
-                if let Some(node) = entry.node.upgrade().filter(|node| entry.links != 0 && node.map.nonempty()) {
+                if let Some(node) = entry.node.upgrade().filter(|node| entry.links != 0 && node.map.needs_service()) {
                     entry.mapped = Some(node);
                 }
             }
         }
         #[cfg(not(test))]
         {
+            // Reclaim for the clean pages this mount's caches keep (E3 12.4).
+            crate::memory::file_map::start_page_daemon();
             let mount = Arc::downgrade(&self.inner);
             let signal = self.inner.signal.clone();
             if crate::task::kthread::kthread_run(
@@ -5244,7 +5341,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     for entry in state.nodes.values_mut() {
                         entry.mapped = None;
                     }
+                    // The kept caches hold this mount's filesystem (4.2).
+                    let kept = core::mem::take(&mut state.caches);
                     drop(state);
+                    drop(kept);
                     return teardown_result(name, result);
                 }
                 return Err(Errno(EBUSY));
@@ -5272,9 +5372,15 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // Drop service-owned VNodes before VFS checks external mount custody.
         // A live binding still owns its VNode; init_service re-pins it if the
         // caller refuses unmount and resumes this mount.
-        for entry in self.inner.state.lock().nodes.values_mut() {
-            entry.mapped = None;
-        }
+        let kept = {
+            let mut state = self.inner.state.lock();
+            for entry in state.nodes.values_mut() {
+                entry.mapped = None;
+            }
+            // The kept caches hold this mount's filesystem (4.2).
+            core::mem::take(&mut state.caches)
+        };
+        drop(kept);
         teardown_result(name, result)
     }
     fn report(
@@ -5683,7 +5789,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             None,
             now(),
             |ino, inode| {
-                let result = self.new_node(ino, inode, epoch).and_then(|node| {
+                let result = self.new_node(ino, inode, epoch, None).and_then(|node| {
                     prepare(node.clone())?;
                     prepared = Some((node, inode.nlink));
                     Ok(())
@@ -5700,6 +5806,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         let ino = state.finish_metadata(&[dir], grant, result)?;
         let (node, links) = prepared.ok_or(Errno(EIO))?;
+        // A new incarnation: any cache an earlier one of the number left is not its.
+        state.caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
         let entry = state.nodes.entry(ino).or_default();
         entry.node = Arc::downgrade(&node);
         entry.links = links;
@@ -5775,6 +5883,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         };
         state.finish_metadata(&[dir, victim], grant, result)?;
         let orphan = Self::take_orphan_cache_pin(&mut state, victim);
+        state.forget_unlinked_cache(victim);
         drop(state);
         drop(orphan);
         Ok(())
@@ -5824,6 +5933,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let result = state.files.rename(from_dir, from, to_dir, to, now());
         state.finish_metadata(&objects, grant, result)?;
         let orphan = replaced.and_then(|ino| Self::take_orphan_cache_pin(&mut state, ino));
+        if let Some(ino) = replaced {
+            state.forget_unlinked_cache(ino);
+        }
         drop(state);
         drop(orphan);
         Ok(())

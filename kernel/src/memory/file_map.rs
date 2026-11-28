@@ -7,6 +7,15 @@
 //! that runs after the disk has changed only removes entries, so no step
 //! there can fail for want of memory once the new size is on disk.
 //!
+//! The FileCache (docs/plans/e3-page-cache.md 4, E3-6): the pages are a radix
+//! tree of frames (`PageMap`), each frame's flags and LRU links in its frame
+//! metadata (4.4). A `Native` filesystem's cache keeps its clean pages after
+//! their bindings and VNodes go (its mount's cache index keeps the cache,
+//! 4.2); reclaim takes clean pages that no binding covers and no population
+//! claims, from the zones' LRU lists (12), through the page-cache shrinker
+//! and the page daemon. A `MappedOnly` filesystem's cache keeps today's
+//! eviction of unbound pages at unbind (6.5).
+//!
 //! Running images do not change (docs/plans/e3-page-cache.md 10.3): while an
 //! exec binding or an exec load exists (`deny_write`), a write-open, a
 //! truncation and a shared mapping with write authority are refused with
@@ -26,15 +35,17 @@
 //!
 //! Allocation: the hooks that run after the disk changes (commit, failed
 //! write invalidation, the EOF transition and revocation) use capacity the
-//! write or resize reserved before them. The cache, the Hole set and the
-//! poison set are sorted vectors for that reason: inserting into reserved
-//! capacity, draining a range and truncating do not allocate. The one
+//! write or resize reserved before them. The tree stores into nodes reserved
+//! before the change, and the Hole set and the poison set are sorted vectors
+//! for that reason: inserting into reserved capacity, draining a range and
+//! truncating do not allocate. The one
 //! exception is a growth that a filesystem did not prepare (ext2's
 //! preallocation): its transition tries to reserve the Hole room itself, and
 //! the pages it cannot record stay absent.
 //!
-//! Lock order: filesystem, PROCESS_MANAGER, VNode table, `MapState`,
-//! frame ledger and allocator. Signal-frame delivery also takes `MapState`
+//! Lock order: filesystem, PROCESS_MANAGER, VNode table, `MapState`, zone
+//! LRU lists, frame ledger and allocator; reclaim takes a `MapState` only
+//! with `try_lock`, after releasing the lists (12.3). Signal-frame delivery also takes `MapState`
 //! under PROCESS_MANAGER with interrupts masked. The VNode table may take
 //! `MapState` without PM.
 //! The exec/mmap binding gate is acquired after a transfer lease and before
@@ -45,11 +56,13 @@
 //! claim-lint:ok: Lock and fault contract in docs/fs/breenfs-design.md section 1.1.
 
 #[cfg(not(target_arch = "x86_64"))]
-use super::arch_stub::{Page, PageTableFlags, PhysFrame, Size4KiB, VirtAddr};
+use super::arch_stub::{Page, PageTableFlags, PhysAddr, PhysFrame, Size4KiB, VirtAddr};
 use crate::fs::errno::Errno;
 use crate::fs::vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode};
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}};
 use crate::memory::{
+    lru::{self, PageLinks},
+    page_tree::{Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag},
     process_memory::{ProcessPageTable, Revoked, COW_FLAG},
     readahead::{self, Cost, Readahead},
     vma::{MmapFlags, Protection, Vma},
@@ -64,7 +77,7 @@ use spin::Mutex;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
     structures::paging::{Page, PageTableFlags, PhysFrame, Size4KiB},
-    VirtAddr,
+    PhysAddr, VirtAddr,
 };
 
 const PAGE_SIZE: u64 = 4096;
@@ -260,7 +273,12 @@ pub struct MapState {
 }
 
 struct MapShared {
-    filesystem: Arc<dyn FileSystem>,
+    /// Weak, so a cache its mount's index keeps does not keep the mount
+    /// (docs/plans/e3-page-cache.md 4.2); each VNode holds its filesystem,
+    /// and a VNode that takes a kept cache over points it at its own.
+    filesystem: Mutex<Weak<dyn FileSystem>>,
+    /// The filesystem keeps clean pages after their bindings (`retains`).
+    native: bool,
     inner: Mutex<MapInner>,
     /// Exec copies exclude new mmap publication without holding the page-map lock.
     binding_gate: spin::RwLock<()>,
@@ -274,6 +292,17 @@ struct MapShared {
     disk_epoch: AtomicU64,
     disk_write_seq: AtomicU64,
     syncers: AtomicUsize,
+}
+
+impl MapShared {
+    /// Ask the filesystem service to run an eviction pass, while the
+    /// filesystem is still mounted.
+    fn request_eviction(&self) {
+        let filesystem = self.filesystem.lock().upgrade();
+        if let Some(filesystem) = filesystem {
+            filesystem.request_eviction();
+        }
+    }
 }
 
 enum GateHold<'a> {
@@ -305,7 +334,7 @@ struct MapInner {
     /// The EOF the bindings honour. Equal to the inode's published size
     /// except while a size transition is between publication and this update.
     mapped_size: u64,
-    pages: PageVec<CachePage>,
+    pages: PageMap,
     /// Hole entries: page indices an EOF extension made valid for a binding,
     /// which no write has reached since, so their file bytes read as 00. A
     /// Hole holds no frame; a fault gives it one.
@@ -377,14 +406,6 @@ impl<T> PageVec<T> {
         self.find(index).is_ok()
     }
 
-    fn get_mut(&mut self, index: u64) -> Option<&mut T> {
-        self.find(index).ok().map(|slot| &mut self.entries[slot].1)
-    }
-
-    fn get(&self, index: u64) -> Option<&T> {
-        self.find(index).ok().map(|slot| &self.entries[slot].1)
-    }
-
     /// Slot of the first entry at or after `index`.
     fn lower_bound(&self, index: u64) -> usize {
         self.entries.partition_point(|(key, _)| *key < index)
@@ -398,16 +419,6 @@ impl<T> PageVec<T> {
 
     fn spare(&self) -> usize {
         self.entries.capacity() - self.entries.len()
-    }
-
-    /// Insert, reserving room first; fails with the map unchanged. An index
-    /// already present keeps its value.
-    fn try_insert(&mut self, index: u64, value: T) -> Result<(), &'static str> {
-        if let Err(slot) = self.find(index) {
-            self.try_reserve(1)?;
-            self.entries.insert(slot, (index, value));
-        }
-        Ok(())
     }
 
     fn remove(&mut self, index: u64) -> Option<T> {
@@ -550,12 +561,6 @@ impl BindingRec {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct WritebackReceipt {
-    version: u64,
-    generation: Option<u64>,
-}
-
 pub(crate) struct CacheRetention {
     pub bindings: usize,
     pub dirty: usize,
@@ -567,40 +572,22 @@ pub(crate) struct CacheRetention {
 struct WritebackPage {
     index: u64,
     frame: PhysFrame,
-    version: u64,
+    version: u32,
     staged: Option<u64>,
 }
 
-/// One frame reference held by the cache or by a parked private copy.
+/// One frame reference held by the cache's tree, by a parked private copy,
+/// by a fill batch or by a reclaim scan's isolation (one leaf reference of
+/// the frame's; docs/plans/e3-page-cache.md 4.4).
 #[derive(Debug)]
 struct CachePage {
     frame: PhysFrame,
-    dirty: bool,
-    gen: u64,
-    /// The last snapshot taken without a writable binding. Transactional
-    /// backends also record the generation that owns its staged bytes.
-    written: Option<WritebackReceipt>,
-    /// ICACHE_CLEAN (docs/plans/e3-page-cache.md 10.4): the instruction cache
-    /// was made coherent with these bytes when the page was last mapped
-    /// executable, and they have not been written since.
-    icache_clean: bool,
-    /// READAHEAD (docs/plans/e3-page-cache.md 8.2): the first page past a
-    /// stream's demand in the window the worker filled; the stream's demand
-    /// that reaches it queues the stream's next window.
-    readahead: bool,
 }
 
 impl CachePage {
     fn retain(frame: PhysFrame) -> Result<Self, &'static str> {
         super::frame_allocator::acquire_leaf_mapping(frame)?;
-        Ok(Self {
-            frame,
-            dirty: false,
-            gen: 0,
-            written: None,
-            icache_clean: false,
-            readahead: false,
-        })
+        Ok(Self { frame })
     }
 
     fn allocate() -> Result<Self, &'static str> {
@@ -619,20 +606,18 @@ impl CachePage {
         }
     }
 
-    fn ptr(&self) -> *mut u8 {
-        (super::physical_memory_offset().as_u64() + self.frame.start_address().as_u64()) as *mut u8
+    /// The reference a tree held to `frame`, given back by its removal.
+    ///
+    /// # Safety
+    ///
+    /// The caller owns that reference: a store handed it to the tree
+    /// (`PageMap::insert_reserved`) and this removal took the entry out.
+    unsafe fn adopt(frame: PhysFrame) -> Self {
+        Self { frame }
     }
 
-    /// Zero the bytes at and after `offset` within the page.
-    fn zero_from(&self, offset: u64) {
-        // SAFETY: the cache owns a reference to the frame; offset < PAGE_SIZE.
-        unsafe {
-            core::ptr::write_bytes(
-                self.ptr().add(offset as usize),
-                0,
-                (PAGE_SIZE - offset) as usize,
-            )
-        };
+    fn ptr(&self) -> *mut u8 {
+        frame_ptr(self.frame)
     }
 }
 
@@ -640,6 +625,766 @@ impl Drop for CachePage {
     fn drop(&mut self) {
         if super::frame_metadata::frame_decref(self.frame) {
             super::frame_allocator::deallocate_leaf_frame(self.frame);
+        }
+    }
+}
+
+/// A cache frame's descriptor: its frame metadata entry, whose page-cache
+/// fields (docs/plans/e3-page-cache.md 4.4) name its owner and index and hold
+/// its page flags and LRU links.
+type Desc = super::frame_meta::FrameMeta;
+
+fn desc(frame: PhysFrame) -> &'static Desc {
+    super::frame_allocator::frame_desc(frame).expect("a cache frame has frame metadata")
+}
+
+fn frame_ptr(frame: PhysFrame) -> *mut u8 {
+    (super::physical_memory_offset().as_u64() + frame.start_address().as_u64()) as *mut u8
+}
+
+fn frame_pfn(frame: PhysFrame) -> u64 {
+    frame.start_address().as_u64() / PAGE_SIZE
+}
+
+fn frame_of(pfn: u64) -> PhysFrame {
+    PhysFrame::containing_address(PhysAddr::new(pfn * PAGE_SIZE))
+}
+
+/// The frame's leaf references: the cache's, its page-table entries' and
+/// a reclaim scan's isolation reference.
+fn frame_refs(frame: PhysFrame) -> u32 {
+    super::frame_metadata::frame_refcount(frame)
+}
+
+/// The zone whose LRU lists hold a cache page (12.1).
+fn page_zone(desc: &Desc) -> usize {
+    usize::from(desc.zone()).min(super::zone::ZONES - 1)
+}
+
+/// The zones' LRU lists of file pages, each behind its own lock, taken with
+/// interrupts masked (12.1). Nothing allocates, sleeps or takes another lock
+/// under one, so a reclaim scan in any allocation context may take it.
+/// claim-lint:ok: kernel/src/memory/file_map.rs lru_insert, lru_remove and reclaim, the with_lru callers.
+static LRUS: [crate::sync::IrqSpinLock<lru::Lru>; super::zone::ZONES] =
+    [crate::sync::IrqSpinLock::new(lru::Lru::new()), crate::sync::IrqSpinLock::new(lru::Lru::new())];
+/// Each zone's list lengths as the last lock hold left them, for the
+/// shrinker's count and `/proc/breenix/pagecache`.
+static LRU_LENGTHS: [[AtomicUsize; 2]; super::zone::ZONES] =
+    [[AtomicUsize::new(0), AtomicUsize::new(0)], [AtomicUsize::new(0), AtomicUsize::new(0)]];
+
+/// Run `f` on zone `zone`'s lists under their lock: waiting for it, or with
+/// `try_lock` when `wait` is false, returning `None` if it is busy.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_keeps_an_eager_mapping_before_its_first_touch.
+fn with_lru<R>(zone: usize, wait: bool, f: impl FnOnce(&mut lru::Lru) -> R) -> Option<R> {
+    let mut lists = if wait { LRUS[zone].lock() } else { LRUS[zone].try_lock()? };
+    let result = f(&mut lists);
+    LRU_LENGTHS[zone][0].store(lists.inactive_len(), Ordering::Relaxed);
+    LRU_LENGTHS[zone][1].store(lists.active_len(), Ordering::Relaxed);
+    Some(result)
+}
+
+/// The zones a reclaim pass scans.
+fn lru_zones() -> core::ops::Range<usize> {
+    0..super::zone::ZONES
+}
+
+/// Each zone's inactive and active list lengths.
+pub(crate) fn lru_lengths() -> [[usize; 2]; super::zone::ZONES] {
+    core::array::from_fn(|zone| core::array::from_fn(|list| LRU_LENGTHS[zone][list].load(Ordering::Relaxed)))
+}
+
+/// `PG_*`: a cache page's flags in its descriptor's `pflags`, above the LRU
+/// bits of `lru.rs`, which hold the low byte (docs/plans/e3-page-cache.md 4.4).
+/// Mapped stores not yet written back (the tree's DIRTY tag mirrors it).
+const PG_DIRTY: u32 = 1 << 8;
+/// ICACHE_CLEAN (10.4): the instruction cache was made coherent with these
+/// bytes when the page was last mapped executable, and they have not been
+/// written since.
+const PG_ICACHE_CLEAN: u32 = 1 << 9;
+/// READAHEAD (8.2): the first page past a stream's demand in the window the
+/// worker filled; the stream's demand that reaches it queues the next window.
+const PG_READAHEAD: u32 = 1 << 10;
+/// A writeback snapshot of the page's current version was staged, without a
+/// writable binding (the receipt today's mapped writeback keeps).
+const PG_RECEIPT: u32 = 1 << 11;
+/// The receipt names the generation that holds the staged bytes
+/// (`dirty_gen`).
+const PG_RECEIPT_GEN: u32 = 1 << 12;
+
+/// Pages the caches hold (`resident_pages` in `/proc/breenix/pagecache`).
+static RESIDENT_PAGES: AtomicU64 = AtomicU64::new(0);
+/// Reclaim's counts (16): pages its scans looked at, isolated and freed, and
+/// passes refused because a zone's lists were busy.
+static RECLAIM_SCANNED: AtomicU64 = AtomicU64::new(0);
+static RECLAIM_ISOLATED: AtomicU64 = AtomicU64::new(0);
+static RECLAIM_FREED: AtomicU64 = AtomicU64::new(0);
+static RECLAIM_BUSY: AtomicU64 = AtomicU64::new(0);
+
+/// `resident_pages` and reclaim's scanned, isolated, freed and busy counts.
+pub(crate) fn cache_counts() -> [u64; 5] {
+    [&RESIDENT_PAGES, &RECLAIM_SCANNED, &RECLAIM_ISOLATED, &RECLAIM_FREED, &RECLAIM_BUSY]
+        .map(|count| count.load(Ordering::Relaxed))
+}
+
+/// Tree nodes come from the kernel heap, which since E1-9 serves a layout of
+/// this size from its slab classes (docs/plans/e3-page-cache.md 4.3).
+struct CacheNodes;
+
+// SAFETY: every instance allocates from, and frees to, the one global
+// allocator, with the layout of one `Node`.
+// claim-lint:ok: kernel/src/memory/file_map.rs CacheNodes::alloc_node and free_node.
+unsafe impl NodeSource for CacheNodes {
+    fn alloc_node(&mut self) -> Option<core::ptr::NonNull<Node>> {
+        // SAFETY: a `Node` has a nonzero size.
+        core::ptr::NonNull::new(unsafe { alloc::alloc::alloc(core::alloc::Layout::new::<Node>()) }.cast())
+    }
+
+    unsafe fn free_node(&mut self, node: core::ptr::NonNull<Node>) {
+        // SAFETY: `alloc_node` allocated it with this layout.
+        unsafe { alloc::alloc::dealloc(node.as_ptr().cast(), core::alloc::Layout::new::<Node>()) }
+    }
+}
+
+/// The LRU links of cache pages, in their descriptors: the `use` words and
+/// the low byte of `pflags` (docs/plans/e3-page-cache.md 4.4, 12.1).
+struct DescLinks;
+
+impl PageLinks for DescLinks {
+    fn links(&self, page: u64) -> lru::Links {
+        let desc = desc(frame_of(page));
+        lru::Links { prev: desc.link_prev(), next: desc.link_next(), bits: desc.pflags() as u8 }
+    }
+
+    fn set_links(&mut self, page: u64, links: lru::Links) {
+        let desc = desc(frame_of(page));
+        desc.set_link_prev(links.prev);
+        desc.set_link_next(links.next);
+        let mut word = desc.pflags();
+        while let Err(seen) = desc.pflags_exchange(word, word & !0xff | u32::from(links.bits)) {
+            word = seen;
+        }
+    }
+
+    fn compare_exchange_bits(&self, page: u64, current: u8, new: u8) -> Result<(), u8> {
+        let desc = desc(frame_of(page));
+        let mut word = desc.pflags();
+        loop {
+            if word as u8 != current {
+                return Err(word as u8);
+            }
+            match desc.pflags_exchange(word, word & !0xff | u32::from(new)) {
+                Ok(_) => return Ok(()),
+                Err(seen) => word = seen,
+            }
+        }
+    }
+}
+
+/// A new cache page enters its zone's inactive list (12.1).
+fn lru_insert(frame: PhysFrame) {
+    let zone = page_zone(desc(frame));
+    let _ = with_lru(zone, true, |lists| lists.insert(&mut DescLinks, frame_pfn(frame)));
+}
+
+/// A page leaves its cache's tree: off its list, unless a reclaim scan has
+/// it isolated, which then takes it off (`reclaim`). Its descriptor stops
+/// naming the cache.
+fn lru_remove(frame: PhysFrame) {
+    let desc = desc(frame);
+    let pfn = frame_pfn(frame);
+    let isolated = with_lru(page_zone(desc), true, |lists| {
+        let bits = DescLinks.links(pfn).bits;
+        if bits & lru::ON_LRU != 0 {
+            let _ = lists.remove(&mut DescLinks, pfn);
+        }
+        bits & lru::ISOLATED != 0
+    })
+    .unwrap_or(false);
+    desc.set_cache(0, 0);
+    if !isolated {
+        desc.clear_links();
+    }
+}
+
+/// A lookup of a cache page for mapping sets `REFERENCED` (12.1).
+fn mark_referenced(frame: PhysFrame) {
+    lru::mark_referenced(&DescLinks, frame_pfn(frame));
+}
+
+/// A page in a cache's tree: its frame, whose descriptor holds its flags.
+#[derive(Clone, Copy, Debug)]
+struct PageRef {
+    frame: PhysFrame,
+}
+
+impl PageRef {
+    fn desc(self) -> &'static Desc {
+        desc(self.frame)
+    }
+
+    fn ptr(self) -> *mut u8 {
+        frame_ptr(self.frame)
+    }
+
+    fn dirty(self) -> bool {
+        self.desc().pflags() & PG_DIRTY != 0
+    }
+
+    fn has(self, flag: u32) -> bool {
+        self.desc().pflags() & flag != 0
+    }
+
+    fn set(self, flag: u32, on: bool) {
+        if on {
+            self.desc().pflags_set(flag);
+        } else {
+            self.desc().pflags_clear(flag);
+        }
+    }
+
+    /// Zero the bytes at and after `offset` within the page.
+    fn zero_from(self, offset: u64) {
+        // SAFETY: the cache owns a reference to the frame; offset < PAGE_SIZE.
+        unsafe {
+            core::ptr::write_bytes(self.ptr().add(offset as usize), 0, (PAGE_SIZE - offset) as usize)
+        };
+    }
+}
+
+/// Spare nodes past this many go back to the heap after a removal.
+const SPARE_NODES: usize = 64;
+
+/// The heap bytes one cached page's tree entry costs, for budgets: its
+/// share of a leaf node (4.3).
+const PAGE_ENTRY_BYTES: u64 = (core::mem::size_of::<Node>() / crate::memory::page_tree::SLOTS) as u64;
+
+/// A cache's frames by file page index (docs/plans/e3-page-cache.md 4.3,
+/// 4.4): a radix tree of page entries, whose DIRTY tag marks the pages that
+/// hold mapped stores not yet written back. The tree holds one reference to
+/// each frame (`CachePage`), and the frame's descriptor names this cache and
+/// the index while the tree holds it. Each frame in the tree is on its
+/// zone's LRU lists or isolated by a reclaim scan (12.1, 12.3).
+///
+/// Stores take nodes from `spare`, which `reserve` fills before anything
+/// changes, so the hooks that run after the disk changed allocate nothing.
+/// Removal frees no memory under the caller's lock beyond the nodes past
+/// `SPARE_NODES`.
+/// claim-lint:ok: kernel/src/memory/file_map.rs PageMap::reserve and insert_reserved; tools/pagecache-host-tests/tests/page_tree.rs a_run_reservation_covers_each_store_of_the_run_seed_e3060001.
+struct PageMap {
+    tree: PageTree<CacheNodes>,
+    spare: NodeList<CacheNodes>,
+    count: usize,
+    /// A weak reference to the owning `MapShared`, as `Weak::into_raw` made
+    /// it (0 until `MapState::new` sets it): each page's descriptor records
+    /// it so a reclaim scan can reach the cache (12.3).
+    owner: u64,
+}
+
+// SAFETY: the tree's and the spare list's nodes are owned by this map alone,
+// and reached only through it, which its owner keeps behind its map lock;
+// `owner` is an address.
+unsafe impl Send for PageMap {}
+
+impl core::fmt::Debug for PageMap {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PageMap").field("pages", &self.count).finish_non_exhaustive()
+    }
+}
+
+/// The pages of a `PageMap` in `[first, last)`, in index order.
+struct PageIter<'a> {
+    map: &'a PageMap,
+    next: u64,
+    last: u64,
+    tag: Option<Tag>,
+}
+
+impl Iterator for PageIter<'_> {
+    type Item = (u64, PageRef);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.next >= self.last {
+            return None;
+        }
+        let found = match self.tag {
+            Some(tag) => self.map.tree.next_tagged(self.next, tag),
+            None => self.map.tree.next_present(self.next),
+        };
+        match found {
+            Some((index, Slot::Page { pfn })) if index < self.last => {
+                self.next = index.saturating_add(1);
+                if index == u64::MAX {
+                    self.last = 0;
+                }
+                Some((index, PageRef { frame: frame_of(pfn) }))
+            }
+            _ => {
+                self.next = self.last;
+                None
+            }
+        }
+    }
+}
+
+impl PageMap {
+    const fn new() -> Self {
+        Self { tree: PageTree::new(), spare: NodeList::new(), count: 0, owner: 0 }
+    }
+
+    fn len(&self) -> usize {
+        self.count
+    }
+
+    fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    fn get(&self, index: u64) -> Option<PageRef> {
+        match self.tree.lookup(index) {
+            Slot::Page { pfn } => Some(PageRef { frame: frame_of(pfn) }),
+            _ => None,
+        }
+    }
+
+    fn contains(&self, index: u64) -> bool {
+        self.get(index).is_some()
+    }
+
+    /// The pages with index in `[first, last)`.
+    fn range(&self, first: u64, last: u64) -> PageIter<'_> {
+        PageIter { map: self, next: first, last, tag: None }
+    }
+
+    /// The dirty pages with index in `[first, last)`, through the DIRTY tag.
+    fn dirty(&self, first: u64, last: u64) -> PageIter<'_> {
+        PageIter { map: self, next: first, last, tag: Some(Tag::Dirty) }
+    }
+
+    fn any_dirty(&self) -> bool {
+        self.tree.any_tagged(Tag::Dirty)
+    }
+
+    fn keys(&self) -> impl Iterator<Item = u64> + '_ {
+        self.range(0, u64::MAX).map(|(index, _)| index)
+    }
+
+    /// Mark the page at `index` dirty or clean, and its DIRTY tag with it.
+    /// A clean page's writeback receipt goes too. Does not allocate.
+    fn set_dirty(&mut self, index: u64, dirty: bool) {
+        let Some(page) = self.get(index) else { return };
+        if dirty {
+            page.set(PG_DIRTY, true);
+            let _ = self.tree.set_tag(index, Tag::Dirty);
+        } else {
+            page.set(PG_DIRTY | PG_RECEIPT | PG_RECEIPT_GEN, false);
+            self.tree.clear_tag(index, Tag::Dirty);
+        }
+    }
+
+    /// Reserve the nodes that storing a page at each index of `[first,
+    /// last)` can take, so the stores cannot fail for want of memory.
+    fn reserve(&mut self, first: u64, last: u64) -> Result<(), &'static str> {
+        let need = self.tree.run_nodes(first, last);
+        if need > self.spare.len() {
+            self.spare
+                .fill_from(&mut CacheNodes, need - self.spare.len())
+                .map_err(|_| "Out of memory for file mapping")?;
+        }
+        Ok(())
+    }
+
+    /// Store `page` at `index` with reserved nodes, onto its zone's
+    /// inactive list (12.1). An index already present keeps its page, and
+    /// `page` is dropped. A short reservation gives `page` back.
+    fn insert_reserved(&mut self, index: u64, page: CachePage) -> Result<(), CachePage> {
+        if self.contains(index) {
+            return Ok(());
+        }
+        let Some(entry) = Entry::page(frame_pfn(page.frame)) else { return Err(page) };
+        // The descriptor names the cache before a scan can find the page.
+        desc(page.frame).set_cache(self.owner, index);
+        if self.tree.store(index, entry, &mut self.spare).is_err() {
+            desc(page.frame).set_cache(0, 0);
+            return Err(page);
+        }
+        let frame = page.frame;
+        // The tree holds the page's reference now (`CachePage::adopt`).
+        core::mem::forget(page);
+        self.count += 1;
+        RESIDENT_PAGES.fetch_add(1, Ordering::Relaxed);
+        lru_insert(frame);
+        Ok(())
+    }
+
+    /// Reserve, then store `page` at `index`; fails with the map unchanged.
+    /// An index already present keeps its page.
+    fn try_insert(&mut self, index: u64, page: CachePage) -> Result<(), &'static str> {
+        if self.contains(index) {
+            return Ok(());
+        }
+        self.reserve(index, index + 1)?;
+        self.insert_reserved(index, page).map_err(|_| "Out of memory for file mapping")
+    }
+
+    /// Store each of `new`, sorted and unique, with nodes `reserve` took for
+    /// their span. Indices already present keep their page.
+    fn merge_reserved(&mut self, new: Vec<(u64, CachePage)>) {
+        for (index, page) in new {
+            let refused = self.insert_reserved(index, page);
+            debug_assert!(refused.is_ok(), "a reserved store was refused");
+        }
+    }
+
+    /// Take the page at `index` out of the tree, returning the tree's
+    /// reference. `listed` is false for a page a reclaim scan isolated and
+    /// takes off the lists itself.
+    fn take(&mut self, index: u64, listed: bool) -> Option<CachePage> {
+        let Slot::Page { pfn } = self.tree.remove(index, &mut self.spare) else { return None };
+        self.count -= 1;
+        RESIDENT_PAGES.fetch_sub(1, Ordering::Relaxed);
+        if self.spare.len() > SPARE_NODES {
+            self.spare.release(&mut CacheNodes);
+        }
+        let frame = frame_of(pfn);
+        if listed {
+            lru_remove(frame);
+        } else {
+            desc(frame).set_cache(0, 0);
+        }
+        // SAFETY: the removal took the tree's reference to the frame.
+        Some(unsafe { CachePage::adopt(frame) })
+    }
+
+    fn remove(&mut self, index: u64) -> Option<CachePage> {
+        self.take(index, true)
+    }
+
+    /// Remove the pages at and after `index`. Allocates nothing.
+    /// claim-lint:ok: kernel/src/memory/file_map.rs PageMap::take, which removes with the tree's free list.
+    fn truncate_from(&mut self, index: u64) {
+        while let Some((at, _)) = self.range(index, u64::MAX).next() {
+            drop(self.remove(at));
+        }
+    }
+
+    /// Keep the pages `keep` accepts and remove the others.
+    fn retain(&mut self, keep: impl FnMut(u64, PageRef) -> bool) {
+        self.retain_range(0, u64::MAX, keep);
+    }
+
+    /// `retain` over the pages with index in `[first, last)`.
+    fn retain_range(&mut self, first: u64, last: u64, mut keep: impl FnMut(u64, PageRef) -> bool) {
+        let mut cursor = first;
+        while let Some((index, page)) = self.range(cursor, last).next() {
+            if !keep(index, page) {
+                drop(self.remove(index));
+            }
+            if index == u64::MAX {
+                return;
+            }
+            cursor = index + 1;
+        }
+    }
+}
+
+impl Drop for PageMap {
+    fn drop(&mut self) {
+        self.truncate_from(0);
+        self.spare.release(&mut CacheNodes);
+        if self.owner != 0 {
+            // SAFETY: `MapState::new` made `owner` with `Weak::into_raw`, and
+            // only this drop gives that reference back.
+            drop(unsafe { Weak::from_raw(self.owner as *const MapShared) });
+        }
+    }
+}
+
+/// The cache whose weak reference a page's descriptor records, if it still
+/// has an owner.
+///
+/// # Safety
+///
+/// `address` is 0 or a `PageMap::owner` whose map still holds that weak
+/// reference: a page of that map is on a list or isolated, and the map
+/// takes each of its pages off the lists before its drop gives the
+/// reference back.
+unsafe fn owner_of(address: u64) -> Option<Arc<MapShared>> {
+    if address == 0 {
+        return None;
+    }
+    // SAFETY: the caller's contract; the map keeps owning the reference, so
+    // it is borrowed and not released here.
+    let weak = core::mem::ManuallyDrop::new(unsafe { Weak::from_raw(address as *const MapShared) });
+    weak.upgrade()
+}
+
+/// The pages one reclaim scan isolates at a time (12.3).
+pub(crate) const RECLAIM_BATCH: usize = 32;
+
+/// What one reclaim call did (12.3, 12.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReclaimReport {
+    pub scanned: usize,
+    pub isolated: usize,
+    pub freed: usize,
+    /// A zone's lists were busy, and the call stopped (direct reclaim).
+    pub busy: bool,
+}
+
+/// An isolated page's custody during a scan: its cache, held so it is not
+/// freed meanwhile, the scan's own reference to the frame, and its index.
+struct Isolated {
+    owner: Arc<MapShared>,
+    /// `None` when the reference was refused, and the page went back.
+    /// claim-lint:ok: kernel/src/memory/file_map.rs reclaim, the isolation step.
+    page: Option<CachePage>,
+    index: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// Taken out of its tree, and off the lists for good.
+    Evicted,
+    /// Already out of its tree: off the lists for good.
+    Gone,
+    /// Back on a list: the active one for a page kept for its state (a
+    /// binding, a claim, dirty bytes or a mapping), so it does not hold the
+    /// inactive list; the inactive head for one whose cache was busy.
+    Keep { active: bool },
+}
+
+/// Whether reclaim may take the clean page at `index` out of its cache
+/// before E3-11 (docs/plans/e3-page-cache.md 12.2): clean, covered by no
+/// binding and no population claim (a fault cannot refill it yet), and
+/// mapped by no page-table entry: its leaf references are the tree's and
+/// the scan's.
+fn reclaimable(inner: &MapInner, index: u64, page: PageRef) -> bool {
+    !page.dirty()
+        && !inner.bound(index)
+        && !inner.populating.iter().any(|claim| claim.first <= index && index < claim.last)
+        && frame_refs(page.frame) == 2
+}
+
+/// Reclaim up to `target` clean, unmapped cache pages (12.2-12.4), and
+/// return what it did. Each zone's lists are scanned from the inactive tail
+/// in batches of `RECLAIM_BATCH`, and the call looks at no more than
+/// `target` pages plus one batch. With `wait` false (direct reclaim, from
+/// an allocation's slow path) a busy zone lock stops the call with `busy`
+/// set; the lists' lock is otherwise only ever held for list edits. A
+/// cache's map lock is only ever taken with `try_lock`, after the lists'
+/// lock is released, and a busy one keeps its page. Nothing here sleeps,
+/// does I/O or wakes a thread.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs the_shrinker_is_bounded_by_its_target_and_one_batch and reclaim_keeps_an_eager_mapping_before_its_first_touch.
+pub(crate) fn reclaim(target: usize, wait: bool) -> ReclaimReport {
+    let mut report = ReclaimReport::default();
+    let limit = target.saturating_add(RECLAIM_BATCH);
+    for zone in lru_zones() {
+        while report.freed < target && report.scanned < limit {
+            let budget = RECLAIM_BATCH.min(limit - report.scanned);
+            let mut batch = [0u64; RECLAIM_BATCH];
+            let mut held: [Option<Isolated>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
+            let isolated = with_lru(zone, wait, |lists| {
+                if lists.inactive_len() * 2 < lists.active_len() {
+                    lists.age_active(&mut DescLinks, budget);
+                }
+                let count = lists.scan_inactive(&mut DescLinks, budget, &mut batch[..budget]);
+                for (slot, &pfn) in batch[..count].iter().enumerate() {
+                    let frame = frame_of(pfn);
+                    let desc = desc(frame);
+                    // SAFETY: the page was on a list until this scan isolated
+                    // it under this lock, so its cache still holds the weak
+                    // reference its descriptor names (`owner_of`).
+                    match unsafe { owner_of(desc.cache()) } {
+                        // Its cache is being dropped and takes the page out
+                        // of its tree itself; it leaves the lists here.
+                        None => {
+                            let _ = lists.evicted(&mut DescLinks, pfn);
+                            desc.clear_links();
+                        }
+                        // The cache is dropped after this lock is released.
+                        Some(owner) => {
+                            let page = CachePage::retain(frame).ok();
+                            if page.is_none() {
+                                let _ = lists.putback(&mut DescLinks, pfn, false);
+                            }
+                            held[slot] = Some(Isolated { owner, page, index: desc.page_index() });
+                        }
+                    }
+                }
+                count
+            });
+            let Some(isolated) = isolated else {
+                report.busy = true;
+                RECLAIM_BUSY.fetch_add(1, Ordering::Relaxed);
+                return report;
+            };
+            report.scanned += budget;
+            report.isolated += isolated;
+            RECLAIM_SCANNED.fetch_add(budget as u64, Ordering::Relaxed);
+            RECLAIM_ISOLATED.fetch_add(isolated as u64, Ordering::Relaxed);
+            #[cfg(test)]
+            fill_window::isolated(isolated as u64);
+            let mut verdicts = [Verdict::Keep { active: false }; RECLAIM_BATCH];
+            let mut evicted: [Option<CachePage>; RECLAIM_BATCH] = [const { None }; RECLAIM_BATCH];
+            // The isolated pages whose scan reference was taken.
+            let scanned = |slot: usize, held: &[Option<Isolated>]| held[slot].as_ref().is_some_and(|c| c.page.is_some());
+            for slot in 0..isolated {
+                if !scanned(slot, &held) {
+                    continue;
+                }
+                let Some(custody) = &held[slot] else { continue };
+                let Some(mut inner) = custody.owner.inner.try_lock() else { continue };
+                let pfn = batch[slot];
+                verdicts[slot] = match inner.pages.get(custody.index) {
+                    Some(page) if frame_pfn(page.frame) == pfn => {
+                        if reclaimable(&inner, custody.index, page) {
+                            evicted[slot] = inner.pages.take(custody.index, false);
+                            custody.owner.resident.store(
+                                !inner.pages.is_empty() || !inner.poisoned.is_empty(),
+                                Ordering::Release,
+                            );
+                            Verdict::Evicted
+                        } else {
+                            Verdict::Keep { active: true }
+                        }
+                    }
+                    _ => Verdict::Gone,
+                };
+            }
+            let freed = verdicts[..isolated].iter().filter(|v| **v == Verdict::Evicted).count();
+            // The isolated pages go back, or off the lists for good, under
+            // the lock this call took once: it waits here even in direct
+            // reclaim, since its holders only edit lists, with interrupts
+            // masked, and a page left isolated would be lost to the lists.
+            let _ = with_lru(zone, true, |lists| {
+                for (slot, &pfn) in batch[..isolated].iter().enumerate() {
+                    if !scanned(slot, &held) {
+                        continue;
+                    }
+                    match verdicts[slot] {
+                        Verdict::Evicted | Verdict::Gone => {
+                            let _ = lists.evicted(&mut DescLinks, pfn);
+                        }
+                        Verdict::Keep { active } => {
+                            let _ = lists.putback(&mut DescLinks, pfn, active);
+                        }
+                    }
+                }
+            });
+            for (slot, &pfn) in batch[..isolated].iter().enumerate() {
+                if scanned(slot, &held) && matches!(verdicts[slot], Verdict::Evicted | Verdict::Gone) {
+                    desc(frame_of(pfn)).clear_links();
+                }
+            }
+            // The tree's references, then the scan's; then the caches.
+            drop(evicted);
+            drop(held);
+            report.freed += freed;
+            RECLAIM_FREED.fetch_add(freed as u64, Ordering::Relaxed);
+            if isolated == 0 && with_lru(zone, wait, |lists| lists.inactive_len() == 0).unwrap_or(true) {
+                break;
+            }
+        }
+    }
+    report
+}
+
+/// One page-daemon pass (12.4): reclaim `want` frames, waiting for the
+/// zones' list locks, in calls of at most one batch past what is left,
+/// until `want` are free or a call frees nothing.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page.
+pub(crate) fn page_daemon_pass(want: usize) -> ReclaimReport {
+    let mut total = ReclaimReport::default();
+    while total.freed < want {
+        let report = reclaim(want - total.freed, true);
+        total.scanned += report.scanned;
+        total.isolated += report.isolated;
+        total.freed += report.freed;
+        if report.freed == 0 {
+            break;
+        }
+    }
+    total
+}
+
+/// The page cache's shrinker in E1's registry (12.4): after the slab and
+/// span-arena shrinkers (10 and 20) and before the block cache (30).
+static PAGE_CACHE_SHRINKER: super::kmem::Shrinker =
+    super::kmem::Shrinker::new("page-cache", 25, shrinker_count, shrinker_scan);
+
+/// The pages on the zones' lists.
+fn shrinker_count() -> usize {
+    lru_lengths().iter().flatten().sum()
+}
+
+/// Direct reclaim (12.4): the scan with `try_lock` only, no sleep, no I/O.
+fn shrinker_scan(target: usize, _ctx: super::kmem::ReclaimCtx) -> usize {
+    reclaim(target, false).freed
+}
+
+const DAEMON_ABSENT: u8 = 0;
+const DAEMON_STARTING: u8 = 1;
+const DAEMON_RUNNING: u8 = 2;
+static PAGE_DAEMON: AtomicU8 = AtomicU8::new(DAEMON_ABSENT);
+static PAGE_DAEMON_WAKE: WaitQueueHead = WaitQueueHead::new();
+static PAGE_DAEMON_PASSES: AtomicU64 = AtomicU64::new(0);
+
+/// The page daemon's passes (`daemon_passes` in `/proc/breenix/pagecache`).
+pub(crate) fn page_daemon_passes() -> u64 {
+    PAGE_DAEMON_PASSES.load(Ordering::Relaxed)
+}
+
+/// How often the page daemon reads the zones' pressure flags.
+const DAEMON_PERIOD_NS: u64 = 200_000_000;
+
+/// Register the page cache's shrinker and start the page daemon, once,
+/// from a context that may start a kernel thread (a retaining filesystem's
+/// service start). A failed start is tried again by the next caller.
+pub(crate) fn start_page_daemon() {
+    if PAGE_DAEMON
+        .compare_exchange(DAEMON_ABSENT, DAEMON_STARTING, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    static REGISTERED: AtomicBool = AtomicBool::new(false);
+    if !REGISTERED.swap(true, Ordering::AcqRel) {
+        super::kmem::register_shrinker(&PAGE_CACHE_SHRINKER);
+    }
+    let started = crate::task::kthread::kthread_run(page_daemon, "pagedaemon").is_ok();
+    PAGE_DAEMON.store(if started { DAEMON_RUNNING } else { DAEMON_ABSENT }, Ordering::Release);
+}
+
+/// The frames that bring each zone under pressure back to its `high`
+/// watermark (E1 5.3), or 0 when no zone is under pressure.
+fn pressure_want() -> usize {
+    super::frame_allocator::zone_stats()
+        .iter()
+        .filter(|zone| zone.pressure)
+        .map(|zone| zone.high.saturating_sub(zone.free + zone.cached).max(RECLAIM_BATCH as u64) as usize)
+        .sum()
+}
+
+/// The page daemon (12.4): it reads the zones' pressure flags every
+/// `DAEMON_PERIOD_NS`, and while a zone is under pressure it reclaims
+/// clean, unmapped cache pages until the zones are back at `high` or a
+/// pass frees nothing. The allocator's slow path runs the shrinker itself
+/// for an allocation that misses, so the daemon only keeps ahead of it.
+/// claim-lint:ok: kernel/src/memory/file_map.rs page_daemon and pressure_want.
+fn page_daemon() {
+    loop {
+        let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+        let now = (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64);
+        let _ = crate::task::park::wait(
+            &PAGE_DAEMON_WAKE,
+            || pressure_want() != 0,
+            Some(now.saturating_add(DAEMON_PERIOD_NS)),
+            crate::task::park::WaitMode::Uninterruptible,
+        );
+        let want = pressure_want();
+        if want != 0 {
+            PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
+            page_daemon_pass(want);
         }
     }
 }
@@ -656,7 +1401,8 @@ pub struct Binding {
 impl Drop for Binding {
     fn drop(&mut self) {
         let map = &self.handle.map;
-        let (removed, cached) = {
+        let retains = map.retains();
+        let (removed, cached, last) = {
             let mut inner = map.state.inner.lock();
             let removed = inner
                 .bindings
@@ -666,11 +1412,31 @@ impl Drop for Binding {
             if removed.as_ref().is_some_and(BindingRec::writable_shared) {
                 inner.writable_shared -= 1;
             }
+            if retains {
+                // The clean pages stay cached after their last binding
+                // (docs/plans/e3-page-cache.md 4.2) until reclaim takes them.
+                // A Hole or a poisoned page no binding covers now is only
+                // known for the bindings' sake: it goes, in place.
+                inner.drop_unbound_holes();
+            }
             (
                 removed,
                 !inner.pages.is_empty() || !inner.holes.is_empty() || !inner.poisoned.is_empty(),
+                inner.bindings.is_empty(),
             )
         };
+        if retains {
+            // Dirty pages still go to the writeback service. After the last
+            // binding, the service's pass lets go of the VNode it pinned for
+            // the bindings (a failed mount's pass also discards the pages no
+            // one can observe any more).
+            map.request_writeback();
+            if last && cached {
+                self.handle.filesystem.request_eviction();
+            }
+            drop(removed);
+            return;
+        }
         // Pages this binding covered may now be unbound: ask the filesystem service
         // to retire them. Parked copies release their frames here, outside
         // the map lock.
@@ -734,10 +1500,10 @@ impl MapInner {
     /// without a fault.
     fn make_executable(&mut self, index: u64) {
         let stores = self.writable_shared != 0;
-        if let Some(page) = self.pages.get_mut(index) {
-            if stores || !page.icache_clean {
+        if let Some(page) = self.pages.get(index) {
+            if stores || !page.has(PG_ICACHE_CLEAN) {
                 sync_executable(page.frame);
-                page.icache_clean = !stores;
+                page.set(PG_ICACHE_CLEAN, !stores);
             }
         }
     }
@@ -814,7 +1580,7 @@ impl MapInner {
     fn new_holes(&self, first: u64, last: u64) -> usize {
         let mut wanted = 0usize;
         held_runs(&self.bindings, &self.populating, first, last, |low, high| {
-            let known = self.pages.range(low, high).len()
+            let known = self.pages.range(low, high).count()
                 + self.holes.range(low, high).len()
                 + self.poisoned.range(low, high).len();
             wanted += ((high - low) as usize).saturating_sub(known);
@@ -864,6 +1630,20 @@ impl MapInner {
         holes.entries.sort_unstable_by_key(|(index, _)| *index);
     }
 
+    /// Drop the Holes and poisoned pages that no binding covers and no
+    /// population claims: a retaining cache records them only for the
+    /// bindings' faults (5.3), and an unbound poisoned page is Absent, its
+    /// bytes read again when needed (5.1). Does not allocate.
+    fn drop_unbound_holes(&mut self) {
+        let MapInner { holes, poisoned, bindings, populating, .. } = self;
+        let held = |index: u64| {
+            bindings.iter().any(|rec| rec.covers(index))
+                || populating.iter().any(|claim| claim.first <= index && index < claim.last)
+        };
+        holes.retain(|index| held(index));
+        poisoned.retain(|index| held(index));
+    }
+
     /// Drop the Hole entries of `[first, last)`: their bytes are about to
     /// change, or have changed. Does not allocate.
     fn drop_holes(&mut self, first: u64, last: u64) {
@@ -901,7 +1681,7 @@ impl MapInner {
                     .binary_search_by_key(&index, |(key, _)| *key)
                     .is_ok();
                 if !present
-                    && !pages.get(index).is_some_and(|page| page.dirty)
+                    && !pages.get(index).is_some_and(|page| page.dirty())
                     && poisoned.spare() > 0
                 {
                     poisoned.entries.push((index, ()));
@@ -947,12 +1727,13 @@ impl MapState {
         durable_epoch: u64,
         filesystem: Arc<dyn FileSystem>,
     ) -> Result<Self, Errno> {
-        Ok(Self {
+        let map = Self {
             state: Arc::try_new(MapShared {
-                filesystem,
+                native: matches!(filesystem.cache_policy(), CachePolicy::Native),
+                filesystem: Mutex::new(Arc::downgrade(&filesystem)),
                 inner: Mutex::new(MapInner {
                     mapped_size: size,
-                    pages: PageVec::new(),
+                    pages: PageMap::new(),
                     holes: PageVec::new(),
                     poisoned: PageVec::new(),
                     bindings: Vec::new(),
@@ -975,7 +1756,9 @@ impl MapState {
                 syncers: AtomicUsize::new(0),
             })
             .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?,
-        })
+        };
+        map.state.inner.lock().pages.owner = Weak::into_raw(Arc::downgrade(&map.state)) as u64;
+        Ok(map)
     }
 
     /// Called under the mount write guard before I/O; failures retain custody.
@@ -1005,10 +1788,7 @@ impl MapState {
             !inner.pages.is_empty() || !inner.poisoned.is_empty(),
             Ordering::Release,
         );
-        self.state.dirty.store(
-            inner.pages.entries.iter().any(|(_, page)| page.dirty),
-            Ordering::Release,
-        );
+        self.state.dirty.store(inner.pages.any_dirty(), Ordering::Release);
     }
 
     pub(crate) fn nonempty(&self) -> bool {
@@ -1017,6 +1797,52 @@ impl MapState {
             || !inner.holes.is_empty()
             || !inner.poisoned.is_empty()
             || !inner.bindings.is_empty()
+    }
+
+    /// Whether the filesystem service still owes this cache work: bindings
+    /// to keep a VNode for, dirty pages to write back, or a pending
+    /// writeback or eviction request. Clean pages alone need no service:
+    /// they stay cached until reclaim takes them (docs/plans/e3-page-cache.md
+    /// 4.2, 12).
+    pub(crate) fn needs_service(&self) -> bool {
+        let inner = self.state.inner.lock();
+        !inner.bindings.is_empty()
+            || !inner.populating.is_empty()
+            || !inner.poisoned.is_empty()
+            || inner.pages.any_dirty()
+            || self.writeback_pending()
+            || self.eviction_pending()
+    }
+
+    /// Whether the cache holds nothing a later open could use: no page, Hole,
+    /// poisoned page, binding or population (a retained cache no VNode
+    /// holds leaves its mount's index then, 4.2).
+    /// claim-lint:ok: kernel/src/memory/file_map.rs MapState::idle and nonempty.
+    pub(crate) fn idle(&self) -> bool {
+        !self.nonempty() && self.state.inner.lock().populating.is_empty()
+    }
+
+    /// The references to this incarnation's cache: its index entry's, its
+    /// VNodes', and those of populations, exec loads and claims.
+    pub(crate) fn holders(&self) -> usize {
+        Arc::strong_count(&self.state)
+    }
+
+    /// An observer mount adopted a newer generation (4.2): drop the clean
+    /// pages and Holes that no binding covers and no population claims,
+    /// read from the older one. A bound page stays, as it does today, since
+    /// a fault cannot refill it before E3-11. Allocates nothing.
+    /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs an_observer_adopting_a_newer_generation_drops_its_clean_pages.
+    pub(crate) fn drop_unbound_clean(&self) {
+        let mut inner = self.state.inner.lock();
+        let MapInner { pages, holes, bindings, populating, .. } = &mut *inner;
+        let held = |index: u64| {
+            bindings.iter().any(|rec| rec.covers(index))
+                || populating.iter().any(|claim| claim.first <= index && index < claim.last)
+        };
+        holes.retain(|index| held(index));
+        pages.retain(|index, page| page.dirty() || held(index));
+        self.refresh(&inner);
     }
 
     pub(crate) fn cache_pages(&self) -> usize {
@@ -1030,11 +1856,11 @@ impl MapState {
             bindings: inner.bindings.len(), dirty: 0, staged: 0,
             first_generation: 0, last_generation: 0,
         };
-        for (_, page) in inner.pages.entries.iter().filter(|(_, page)| page.dirty) {
+        for (_, page) in inner.pages.dirty(0, u64::MAX) {
             report.dirty += 1;
-            if let Some(generation) = page.written.filter(|receipt| receipt.version == page.gen)
-                .and_then(|receipt| receipt.generation)
-            {
+            let receipt = page.desc().pflags();
+            if receipt & PG_RECEIPT != 0 && receipt & PG_RECEIPT_GEN != 0 {
+                let generation = page.desc().dirty_gen();
                 report.first_generation = if report.staged == 0 { generation }
                     else { report.first_generation.min(generation) };
                 report.last_generation = report.last_generation.max(generation);
@@ -1100,7 +1926,7 @@ impl MapState {
     pub(crate) fn may_change_exec_image(&self) -> bool {
         let inner = self.state.inner.lock();
         inner.bindings.iter().any(|rec| rec.shared && rec.may_write)
-            || inner.pages.entries.iter().any(|(_, page)| page.dirty)
+            || inner.pages.any_dirty()
     }
 
     /// Write access to this file, for an open with write access or a
@@ -1139,7 +1965,7 @@ impl MapState {
     pub(crate) fn request_writeback(&self) {
         if self.has_dirty() {
             self.requeue_writeback();
-            self.state.filesystem.request_eviction();
+            self.state.request_eviction();
         }
     }
 
@@ -1213,24 +2039,23 @@ impl MapState {
     ) -> Result<(Option<u64>, Option<u64>), Errno> {
         let file = handle.filesystem.mapping_io(handle)?;
         let (snapshot, writable) = {
-            let mut inner = self.state.inner.lock();
+            let inner = self.state.inner.lock();
             let writable = inner.writable_shared;
-            let low = inner.pages.lower_bound(first);
-            let high = inner.pages.lower_bound(last).max(low);
-            let pages = &mut inner.pages.entries[low..high];
-            let count = pages.iter().filter(|(_, page)| page.dirty).take(limit).count();
+            let count = inner.pages.dirty(first, last).take(limit).count();
             let mut snapshot = Vec::new();
             snapshot
                 .try_reserve(count)
                 .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?;
-            for (index, page) in pages.iter_mut().filter(|(_, page)| page.dirty).take(limit) {
-                let staged = page.written
-                    .filter(|receipt| writable == 0 && receipt.version == page.gen)
-                    .and_then(|receipt| receipt.generation);
+            for (index, page) in inner.pages.dirty(first, last).take(limit) {
+                // A receipt holds for the page's current version: a store
+                // fault since it was taken cleared it.
+                let flags = page.desc().pflags();
+                let staged = (writable == 0 && flags & PG_RECEIPT != 0 && flags & PG_RECEIPT_GEN != 0)
+                    .then(|| page.desc().dirty_gen());
                 if staged.is_none() {
-                    page.written = None;
+                    page.set(PG_RECEIPT | PG_RECEIPT_GEN, false);
                 }
-                snapshot.push(WritebackPage { index: *index, frame: page.frame, version: page.gen, staged });
+                snapshot.push(WritebackPage { index, frame: page.frame, version: page.desc().version(), staged });
             }
             (snapshot, writable)
         };
@@ -1280,12 +2105,16 @@ impl MapState {
                 file.staged_writeback_generation()
             };
             latest = latest.max(generation);
-            let mut inner = self.state.inner.lock();
+            let inner = self.state.inner.lock();
             if writable == 0 && inner.writable_shared == 0 {
                 for snapshot in run {
-                    if let Some(page) = inner.pages.get_mut(snapshot.index) {
-                        if page.frame == snapshot.frame && page.gen == snapshot.version {
-                            page.written = Some(WritebackReceipt { version: snapshot.version, generation });
+                    if let Some(page) = inner.pages.get(snapshot.index) {
+                        if page.frame == snapshot.frame && page.desc().version() == snapshot.version {
+                            // The receipt: this version's bytes are staged,
+                            // in `generation` when the backend names one.
+                            page.desc().set_dirty_gen(generation.unwrap_or(0));
+                            page.set(PG_RECEIPT_GEN, generation.is_some());
+                            page.set(PG_RECEIPT, true);
                         }
                     }
                 }
@@ -1326,17 +2155,17 @@ impl MapState {
         let mut inner = self.state.inner.lock();
         let mut deferred = false;
         if inner.writable_shared == 0 {
-            let low = inner.pages.lower_bound(first);
-            let high = inner.pages.lower_bound(last).max(low);
-            for (_, page) in &mut inner.pages.entries[low..high] {
-                if let Some(receipt) = page.written.filter(|receipt| receipt.version == page.gen && page.dirty) {
-                    if receipt.generation.is_some_and(|generation| generation > installed) {
+            let mut cursor = first;
+            while let Some((index, page)) = inner.pages.dirty(cursor, last).next() {
+                let flags = page.desc().pflags();
+                if flags & PG_RECEIPT != 0 {
+                    if flags & PG_RECEIPT_GEN != 0 && page.desc().dirty_gen() > installed {
                         deferred = true;
                     } else {
-                        page.dirty = false;
-                        page.written = None;
+                        inner.pages.set_dirty(index, false);
                     }
                 }
+                cursor = index + 1;
             }
         }
         if deferred {
@@ -1390,13 +2219,7 @@ impl MapState {
             if first == 0 {
                 inner.writeback_epoch = request;
             }
-            let count = inner
-                .pages
-                .range(first, u64::MAX)
-                .iter()
-                .filter(|(_, page)| page.dirty)
-                .take(*budget)
-                .count();
+            let count = inner.pages.dirty(first, u64::MAX).take(*budget).count();
             (first, count)
         };
         let mut bytes = writeback_buffer().map_err(|_| Errno(crate::syscall::errno::ENOMEM))?;
@@ -1407,11 +2230,7 @@ impl MapState {
         *budget -= count;
         let mut inner = self.state.inner.lock();
         let next = next.unwrap_or(u64::MAX);
-        let more = inner
-            .pages
-            .range(next, u64::MAX)
-            .iter()
-            .any(|(_, page)| page.dirty);
+        let more = inner.pages.dirty(next, u64::MAX).next().is_some();
         inner.writeback_cursor = if more { next } else { 0 };
         let epoch = inner.writeback_epoch;
         drop(inner);
@@ -1435,23 +2254,42 @@ impl MapState {
             if inner.mapped_size == size
                 || !inner.bindings.is_empty()
                 || !inner.populating.is_empty()
-                || inner.pages.entries.iter().any(|(_, page)| page.dirty)
+                || inner.pages.any_dirty()
             {
                 return;
             }
             inner.mapped_size = size;
             self.state.resident.store(false, Ordering::Release);
-            inner.poisoned = PageVec::new();
-            inner.holes = PageVec::new();
-            core::mem::replace(&mut inner.pages, PageVec::new())
+            inner.pages.truncate_from(0);
+            (core::mem::replace(&mut inner.poisoned, PageVec::new()), core::mem::replace(&mut inner.holes, PageVec::new()))
         };
         drop(stale);
     }
 
-    /// mmap failed after `populate`: pages it read, and Holes a growth
-    /// recorded for its claim, that no binding covers are left for the
+    /// Whether this cache keeps its clean pages after their bindings go
+    /// (docs/plans/e3-page-cache.md 4.2): a `Native` filesystem's does, and
+    /// reclaim takes them (12). A `MappedOnly` one keeps today's eviction
+    /// at unbind (6.5).
+    fn retains(&self) -> bool {
+        self.state.native
+    }
+
+    /// A new VNode takes this kept cache over (4.2): its eviction requests
+    /// go to that VNode's filesystem from now on.
+    pub(crate) fn adopt_filesystem(&self, filesystem: &Arc<dyn FileSystem>) {
+        *self.state.filesystem.lock() = Arc::downgrade(filesystem);
+    }
+
+    /// mmap failed after `populate`. A retaining cache keeps the pages it
+    /// read, and drops the Holes a growth recorded for its claim that no
+    /// binding covers. Otherwise those pages and Holes are left for the
     /// filesystem service to retire.
     pub(crate) fn abandon_population(&self) {
+        if self.retains() {
+            let mut inner = self.state.inner.lock();
+            inner.drop_unbound_holes();
+            return;
+        }
         let unbound = {
             let inner = self.state.inner.lock();
             let unbound = inner.pages.keys().chain(inner.holes.keys())
@@ -1460,7 +2298,7 @@ impl MapState {
         };
         if unbound {
             self.state.eviction_pending.store(true, Ordering::Release);
-            self.state.filesystem.request_eviction();
+            self.state.request_eviction();
         }
     }
 
@@ -1475,10 +2313,13 @@ impl MapState {
     pub(crate) fn discard_unobserved(&self, budget: &mut usize) -> bool {
         let mut inner = self.state.inner.lock();
         if !inner.bindings.is_empty() { return true; }
-        let count = inner.pages.len().min(*budget);
-        let keep = inner.pages.len() - count;
-        inner.pages.entries.truncate(keep);
+        let mut count = inner.pages.len().min(*budget);
         *budget -= count;
+        inner.pages.retain(|_, _| {
+            let keep = count == 0;
+            count = count.saturating_sub(1);
+            keep
+        });
         if inner.pages.is_empty() {
             inner.poisoned = PageVec::new();
             inner.holes = PageVec::new();
@@ -1512,17 +2353,14 @@ impl MapState {
         holes.retain(|index| !unbound(index));
         // Retired frames are released in place: the frame allocator follows
         // the map lock in the lock order.
-        pages.entries.retain(|(index, page)| {
-            if *budget == 0 || !unbound(*index) || page.dirty {
+        pages.retain(|index, page| {
+            if *budget == 0 || !unbound(index) || page.dirty() {
                 return true;
             }
             *budget -= 1;
             false
         });
-        let more = pages
-            .entries
-            .iter()
-            .any(|(index, page)| unbound(*index) && !page.dirty);
+        let more = pages.range(0, u64::MAX).any(|(index, page)| unbound(index) && !page.dirty());
         self.state.resident
             .store(!pages.is_empty() || !poisoned.is_empty(), Ordering::Release);
         // Dirty unbound pages still owe eviction after writeback. Preserve
@@ -1530,7 +2368,7 @@ impl MapState {
         // writeback owns rescheduling until those pages become clean. Pages
         // and Holes only a population holds stay pending; its drop requests
         // the pass.
-        let pending = pages.entries.iter().any(|(index, _)| unmapped(*index))
+        let pending = pages.keys().any(|index| unmapped(index))
             || holes.keys().any(|index| unmapped(index));
         self.state.eviction_pending.store(pending, Ordering::Release);
         more
@@ -1571,7 +2409,7 @@ impl MapState {
                 return Ok(());
             }
             if prepared.len() >= wanted {
-                inner.pages.try_reserve(wanted)?;
+                inner.pages.reserve(first, last)?;
                 // Faults may have given Holes frames while the lock was
                 // released, so the frames left over are released.
                 let mut filled = 0;
@@ -1638,10 +2476,8 @@ impl MapState {
         let mut inner = self.state.inner.lock();
         inner.mark_populating(offset / PAGE_SIZE, pages(end));
         inner.drop_holes(offset / PAGE_SIZE, pages(end));
-        let low = inner.pages.lower_bound(offset / PAGE_SIZE);
-        let high = inner.pages.lower_bound(pages(end)).max(low);
-        for (_, page) in &mut inner.pages.entries[low..high] {
-            page.icache_clean = false;
+        for (_, page) in inner.pages.range(offset / PAGE_SIZE, pages(end)) {
+            page.set(PG_ICACHE_CLEAN, false);
         }
         for (index, page) in inner.pages.range(offset / PAGE_SIZE, pages(end)) {
             let start = offset.max(index * PAGE_SIZE);
@@ -1655,7 +2491,7 @@ impl MapState {
                     (stop - start) as usize,
                 );
             }
-            inner.sync_if_executable(*index);
+            inner.sync_if_executable(index);
         }
     }
 
@@ -1691,15 +2527,14 @@ impl MapState {
                 !inner.pages.is_empty() || !inner.poisoned.is_empty(),
                 Ordering::Release,
             );
-            !inner.pages.range(first, last).is_empty()
+            inner.pages.range(first, last).next().is_some()
         };
         if cached {
             self.revoke(first, last, true);
             let mut inner = self.state.inner.lock();
             inner
                 .pages
-                .entries
-                .retain(|(index, page)| *index < first || *index >= last || page.dirty);
+                .retain(|index, page| index < first || index >= last || page.dirty());
             self.refresh(&inner);
         }
     }
@@ -1721,9 +2556,9 @@ impl MapState {
             inner.mapped_size = size;
             let boundary = old.min(size);
             if boundary % PAGE_SIZE != 0 {
-                if let Some(page) = inner.pages.get_mut(boundary / PAGE_SIZE) {
+                if let Some(page) = inner.pages.get(boundary / PAGE_SIZE) {
                     page.zero_from(boundary % PAGE_SIZE);
-                    page.icache_clean = false;
+                    page.set(PG_ICACHE_CLEAN, false);
                 }
                 inner.sync_if_executable(boundary / PAGE_SIZE);
             }
@@ -1871,7 +2706,7 @@ impl MapState {
                         from = page.start_address().as_u64() + PAGE_SIZE;
                         if aliases {
                             let index = rec.index(page.start_address().as_u64());
-                            if inner.pages.get(index).is_some_and(|page| page.dirty) {
+                            if inner.pages.get(index).is_some_and(|page| page.dirty()) {
                                 continue;
                             }
                             let mapped = pt.get_page_info(page).map(|(frame, _)| frame);
@@ -1974,7 +2809,7 @@ impl Drop for PageClaim {
         }
         // An eviction deferred for these pages may proceed now.
         if self.map.eviction_pending() {
-            self.map.state.filesystem.request_eviction();
+            self.map.state.request_eviction();
         }
     }
 }
@@ -2284,6 +3119,18 @@ pub mod fill_window {
     pub(super) fn data() {
         DATA.with(|count| count.set(count.get() + 1));
     }
+    std::thread_local! {
+        static ISOLATED: RefCell<Hook> = const { RefCell::new(None) };
+    }
+    /// Run `hook(pages)` when this thread's reclaim scan has isolated
+    /// `pages` pages, after it released the lists' lock and before it looks
+    /// at their caches.
+    pub fn on_isolated(hook: Hook) {
+        ISOLATED.with(|slot| *slot.borrow_mut() = hook);
+    }
+    pub(super) fn isolated(pages: u64) {
+        run(&ISOLATED, pages);
+    }
 }
 
 /// A population's transfer lease and its claim (`PageClaim`).
@@ -2334,7 +3181,7 @@ pub(crate) fn populate_stream(
         let inner = handle.map.state.inner.lock();
         let last = end.min(pages(inner.mapped_size));
         let miss = (first..last).find(|&index| !inner.pages.contains(index) && !inner.holes.contains(index));
-        let hit = (first..last).contains(&at) && inner.pages.get(at).is_some_and(|page| page.readahead);
+        let hit = (first..last).contains(&at) && inner.pages.get(at).is_some_and(|page| page.has(PG_READAHEAD));
         (miss, hit)
     };
     let population = populate(handle, first, count)?;
@@ -2357,8 +3204,8 @@ fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, 
                 })
             }
             (None, Some(at)) => {
-                if let Some(page) = node.map.state.inner.lock().pages.get_mut(at) {
-                    page.readahead = false;
+                if let Some(page) = node.map.state.inner.lock().pages.get(at) {
+                    page.set(PG_READAHEAD, false);
                 }
                 stream.on_async_hit(at, max)
             }
@@ -2483,6 +3330,13 @@ fn fill_claimed(
                     if others == Others::Wait && !known(&inner, low) {
                         deferred = Some(deferred.map_or((low, low + 1), |(a, _)| (a, low + 1)));
                     }
+                    // A page a population finds already resident is in use
+                    // again (12.1): a second mapping or exec of the file.
+                    // The faults that then map a population's own pages
+                    // are part of its first use, and set no bit.
+                    if let Some(page) = inner.pages.get(low) {
+                        mark_referenced(page.frame);
+                    }
                     low += 1;
                 }
                 let mut high = low;
@@ -2603,10 +3457,9 @@ fn merge_batch(
     holes.retain(|(index, _)| {
         !marked(*index) && *index < valid && !inner.pages.contains(*index) && !inner.holes.contains(*index)
     });
-    inner
-        .pages
-        .try_reserve(read.len())
-        .map_err(|_| MapError::NoMemory)?;
+    if let (Some(&(low, _)), Some(&(high, _))) = (read.first(), read.last()) {
+        inner.pages.reserve(low, high + 1).map_err(|_| MapError::NoMemory)?;
+    }
     inner
         .holes
         .try_reserve(holes.len())
@@ -2712,7 +3565,7 @@ pub(crate) fn readahead_max() -> u32 {
 /// reserves.
 pub(crate) fn readahead_cost(pages: u64) -> Cost {
     let record = core::mem::size_of::<ReadaheadJob>() + core::mem::size_of::<Claim>();
-    let entry = core::mem::size_of::<(u64, CachePage)>() as u64;
+    let entry = PAGE_ENTRY_BYTES;
     Cost { frames: pages, bytes: record as u64 + pages.saturating_mul(entry) }
 }
 
@@ -2865,7 +3718,7 @@ pub(crate) fn advise_dontneed(node: &VNode, first: u64, last: u64) {
     };
     holes.retain(|index| !unbound(index));
     poisoned.retain(|index| !unbound(index));
-    pages.entries.retain(|(index, page)| page.dirty || !unbound(*index));
+    pages.retain_range(first, last, |index, page| page.dirty() || !unbound(index));
     map.refresh(&inner);
 }
 
@@ -2919,8 +3772,8 @@ pub(crate) fn readahead_pass() -> bool {
         .and_then(|file| fill_claimed(&node, &*file, job.claim.id, job.first, job.last, Others::Skip));
     if filled.is_ok() {
         if job.trigger != readahead::NO_TRIGGER {
-            if let Some(page) = node.map.state.inner.lock().pages.get_mut(job.trigger) {
-                page.readahead = true;
+            if let Some(page) = node.map.state.inner.lock().pages.get(job.trigger) {
+                page.set(PG_READAHEAD, true);
             }
         }
         READAHEAD_FILLED.fetch_add(1, Ordering::Relaxed);
@@ -2964,7 +3817,7 @@ fn resident_cost(map: &MapState, first: u64, last: u64) -> Cost {
     let inner = map.state.inner.lock();
     let pages = (first..last).filter(|index| inner.pages.contains(*index)).count() as u64;
     let holes = (first..last).filter(|index| inner.holes.contains(*index)).count() as u64;
-    let page = core::mem::size_of::<(u64, CachePage)>() as u64;
+    let page = PAGE_ENTRY_BYTES;
     let hole = core::mem::size_of::<(u64, ())>() as u64;
     Cost { frames: pages, bytes: pages * page + holes * hole }
 }
@@ -3855,11 +4708,12 @@ pub(crate) fn resolve_page(
         inner.make_executable(index);
     }
     if shared && prot.contains(Protection::WRITE) {
-        let cached = inner.pages.get_mut(index).expect("resident file page");
-        cached.dirty = true;
-        cached.gen = cached.gen.wrapping_add(1);
+        let cached = inner.pages.get(index).expect("resident file page");
+        // A new version: a writeback receipt for the old one no longer holds.
+        cached.desc().bump_version();
         // Stores through this entry change the bytes without a fault.
-        cached.icache_clean = false;
+        cached.set(PG_ICACHE_CLEAN | PG_RECEIPT | PG_RECEIPT_GEN, false);
+        inner.pages.set_dirty(index, true);
         object.map.state.dirty.store(true, Ordering::Release);
     }
     if pt.map_page(page, frame, entry_flags(prot, shared)).is_err() {

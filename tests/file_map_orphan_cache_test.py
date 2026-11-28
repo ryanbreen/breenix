@@ -35,17 +35,25 @@ impl Drop for Page{fn drop(&mut self){self.released.set(self.released.get()+1);}
 struct PageVec<T>{entries:Vec<(u64,T)>}
 impl<T> PageVec<T>{
 fn new()->Self{Self{entries:vec![]}}
-fn len(&self)->usize{self.entries.len()}
 fn is_empty(&self)->bool{self.entries.is_empty()}
 }
-struct MapInner{pages:PageVec<Page>,holes:PageVec<()>,poisoned:PageVec<()>,bindings:Vec<u64>}
+// The FileCache's page tree (E3-6) as the methods the extracted code calls:
+// pages in index order, each removal releasing the tree's frame reference.
+struct PageMap{entries:Vec<(u64,Page)>}
+impl PageMap{
+fn len(&self)->usize{self.entries.len()}
+fn is_empty(&self)->bool{self.entries.is_empty()}
+fn any_dirty(&self)->bool{self.entries.iter().any(|(_,page)|page.dirty)}
+fn retain(&mut self,mut keep:impl FnMut(u64,&Page)->bool){self.entries.retain(|(index,page)|keep(*index,page));}
+}
+struct MapInner{pages:PageMap,holes:PageVec<()>,poisoned:PageVec<()>,bindings:Vec<u64>}
 struct State{inner:Lock<MapInner>,resident:AtomicBool,dirty:AtomicBool}
 struct Map{state:State}
 impl Map{METHODS}
 fn main(){
     let released=Rc::new(Cell::new(0));
     let map=Map{state:State{inner:Lock(Mutex::new(MapInner{
-        pages:PageVec{entries:(0..67).map(|i|(i,Page{dirty:i!=0,released:released.clone()})).collect()},
+        pages:PageMap{entries:(0..67).map(|i|(i,Page{dirty:i!=0,released:released.clone()})).collect()},
         holes:PageVec{entries:vec![(69,())]},poisoned:PageVec{entries:vec![(68,())]},bindings:vec![1]})),
         resident:AtomicBool::new(true),dirty:AtomicBool::new(true)}};
     let mut budget=64;assert!(map.discard_unobserved(&mut budget));

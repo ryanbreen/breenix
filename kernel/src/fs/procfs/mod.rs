@@ -1114,7 +1114,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::PageCache => {
             use core::fmt::Write;
             let mut report = String::new();
-            report.try_reserve_exact(13 * 40).map_err(|_| -12)?;
+            report.try_reserve_exact(24 * 40).map_err(|_| -12)?;
             let _ = writeln!(report, "absent_bound {}", crate::memory::file_map::absent_bound());
             let _ = writeln!(report, "exec_copy_fallbacks {}", crate::memory::file_map::exec_copy_fallbacks());
             let _ = writeln!(report, "etxtbsy_refusals {}", crate::memory::file_map::etxtbsy_refusals());
@@ -1131,6 +1131,19 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             let charged = crate::memory::file_map::readahead_charged();
             let _ = writeln!(report, "readahead_charged_frames {}", charged.frames);
             let _ = writeln!(report, "readahead_charged_bytes {}", charged.bytes);
+            // The FileCache and reclaim (docs/plans/e3-page-cache.md 16).
+            let [resident, scanned, isolated, freed, busy] = crate::memory::file_map::cache_counts();
+            let _ = writeln!(report, "resident_pages {}", resident);
+            for (zone, [inactive, active]) in crate::memory::file_map::lru_lengths().iter().enumerate() {
+                let name = crate::memory::zone::name(zone);
+                let _ = writeln!(report, "lru_{}_inactive {}", name, inactive);
+                let _ = writeln!(report, "lru_{}_active {}", name, active);
+            }
+            let _ = writeln!(report, "reclaim_scanned {}", scanned);
+            let _ = writeln!(report, "reclaim_isolated {}", isolated);
+            let _ = writeln!(report, "reclaim_freed {}", freed);
+            let _ = writeln!(report, "reclaim_busy {}", busy);
+            let _ = writeln!(report, "daemon_passes {}", crate::memory::file_map::page_daemon_passes());
             text(report)
         }
         ProcEntryType::Kmem => {

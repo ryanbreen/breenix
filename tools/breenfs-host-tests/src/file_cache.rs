@@ -4,8 +4,12 @@
 //! it holds pages, and only reclaim, truncation, the inode's last link and
 //! an observer's adoption of a newer generation take them out.
 use super::*;
-use super::fill_interface::{data_blocks, layout, map_bytes, Disk, YieldWait};
-use crate::memory::file_map::EVICT_BUDGET;
+use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock, Disk, YieldWait};
+use super::super::commit::DeviceStore;
+use crate::memory::file_map::{
+    bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, page_daemon_pass, populate,
+    reclaim, EVICT_BUDGET, RECLAIM_BATCH,
+};
 
 /// A 16 MiB file, the stand-in for the rustc driver (4,096 pages, 16 MiB).
 const DRIVER_PAGES: usize = 4096;
@@ -20,6 +24,23 @@ fn driver(tag: u8, id: usize) -> (Arc<Disk>, Arc<BreenFs<YieldWait>>, u64, Vec<u
     (disk, fs, ino, bytes, blocks)
 }
 
+/// Populate `node`'s first `length` bytes, bind them, and check three bytes
+/// of each page through the binding (its first, its eighth and its last)
+/// against `bytes`: each page of the fixture differs from the others there,
+/// and a page of 00 bytes fails. A full byte-by-byte load of 16 MiB through
+/// the host fault model costs about 10 s.
+fn map_sampled(node: &Arc<VNode>, bytes: &[u8]) -> bool {
+    let length = bytes.len() as u64;
+    let population = populate(node, 0, length.div_ceil(BLOCK_SIZE as u64)).unwrap_or_else(|_| panic!("population"));
+    let binding = bind_populated(node.clone(), &*population, length);
+    (0..length).step_by(BLOCK_SIZE).all(|page| {
+        [page, page + 7, page + BLOCK_SIZE as u64 - 1]
+            .into_iter()
+            .filter(|&offset| offset < length)
+            .all(|offset| binding.load(offset) == Ok(bytes[offset as usize]))
+    })
+}
+
 /// The device reads since the last call that touch the file's data blocks.
 fn data_reads(disk: &Disk, blocks: &BTreeSet<u64>) -> usize {
     disk.take_reads()
@@ -30,6 +51,7 @@ fn data_reads(disk: &Disk, blocks: &BTreeSet<u64>) -> usize {
 
 /// Run the filesystem service's passes, the eviction pass among them,
 /// until `node`'s cache asks for none.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs settle, bounded by DRIVER_PAGES / EVICT_BUDGET passes.
 fn settle(fs: &BreenFs<YieldWait>, node: &VNode) {
     for _ in 0..=DRIVER_PAGES / EVICT_BUDGET {
         fs.commit_due(0).unwrap();
@@ -46,15 +68,15 @@ fn settle(fs: &BreenFs<YieldWait>, node: &VNode) {
 /// retires every unbound clean page, so the second map read the file again;
 /// the check runs the pass itself, since without it the old tree would also
 /// read 0. This is the bimodal `rustc -vV` mechanism of audit R5.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs a_second_map_after_the_eviction_pass_reads_nothing, red at d64fee3d1 with 256 device requests.
 #[test]
 fn a_second_map_after_the_eviction_pass_reads_nothing() {
     let (disk, fs, ino, bytes, blocks) = driver(0x61, 3_406_001);
     let node = fs.open(ino).unwrap();
-    let length = bytes.len() as u64;
-    assert!(map_bytes(&node, length).expect("first map") == bytes, "the first map differs from the file");
+    assert!(map_sampled(&node, &bytes), "the first map differs from the file");
     settle(&fs, &node);
     let _ = data_reads(&disk, &blocks);
-    assert!(map_bytes(&node, length).expect("second map") == bytes, "the second map differs from the file");
+    assert!(map_sampled(&node, &bytes), "the second map differs from the file");
     assert_eq!(data_reads(&disk, &blocks), 0, "device reads of the second map");
 }
 
@@ -62,18 +84,254 @@ fn a_second_map_after_the_eviction_pass_reads_nothing() {
 /// and open it again: its pages are still cached, and a map of the new open
 /// reads nothing. Red on the old tree, which built a new cache for the new
 /// VNode, so the map read the file again.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs a_reopened_file_keeps_its_pages, red at d64fee3d1 with 0 of 4,096 pages cached.
 #[test]
 fn a_reopened_file_keeps_its_pages() {
     let (disk, fs, ino, bytes, blocks) = driver(0x62, 3_406_002);
-    let length = bytes.len() as u64;
     let node = fs.open(ino).unwrap();
-    assert!(map_bytes(&node, length).expect("first map") == bytes, "the first map differs from the file");
+    assert!(map_sampled(&node, &bytes), "the first map differs from the file");
     settle(&fs, &node);
     drop(node);
     fs.commit_due(0).unwrap();
     let _ = data_reads(&disk, &blocks);
     let node = fs.open(ino).unwrap();
     assert_eq!(node.map.cache_counts().0, DRIVER_PAGES, "pages cached for the reopened file");
-    assert!(map_bytes(&node, length).expect("map after reopen") == bytes, "the map after reopen differs");
+    assert!(map_sampled(&node, &bytes), "the map after reopen differs");
     assert_eq!(data_reads(&disk, &blocks), 0, "device reads of the map after reopen");
+}
+
+const ROOT_DIR: u64 = 2;
+
+/// A writable mount whose root holds `names`, file i of `pages[i]` pages,
+/// each page filled with its file's and page's own byte. Returns each
+/// file's inode and bytes.
+fn files(id: usize, names: &[&[u8]], pages: &[usize]) -> (Arc<BreenFs<YieldWait>>, Vec<(u64, Vec<u8>)>) {
+    let disk = Arc::new(Disk::new());
+    let sb = superblock(id as u8);
+    let mut formatted = Files::format(DeviceStore(disk.as_ref()), &sb).unwrap();
+    formatted.fsync(disk.as_ref(), &mut Committer::format(sb)).unwrap();
+    drop(formatted);
+    let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(YieldWait)), id, 1).unwrap();
+    let mut made = Vec::new();
+    for (n, (name, count)) in names.iter().zip(pages).enumerate() {
+        let ino = fs.create(ROOT_DIR, name, NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+        let node = fs.open(ino).unwrap();
+        let bytes: Vec<u8> = (0..count * BLOCK_SIZE).map(|i| (n * 37 + i / BLOCK_SIZE + 1) as u8).collect();
+        write_at(&fs, &node, 0, &bytes);
+        fs.fsync(&node, false).unwrap();
+        made.push((ino, bytes));
+    }
+    (fs, made)
+}
+fn write_at(fs: &BreenFs<YieldWait>, node: &VNode, offset: u64, bytes: &[u8]) {
+    let req = WriteReq { at: WriteAt::Offset(offset), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(node, req, bytes).unwrap().bytes, bytes.len());
+}
+fn unlink(fs: &BreenFs<YieldWait>, name: &[u8], ino: u64) {
+    fs.remove(ROOT_DIR, name, Remove {
+        directory: false, expected: ino, owner: 0, parent: fs.getattr(ROOT_DIR).unwrap().attrs,
+    }).unwrap();
+}
+/// Run a service pass, which releases the mapping pin a writable mount's
+/// published mapping took once its cache needs no service, then open and
+/// close `ino` twice, so the mount takes the node notifications a last close
+/// queued (`retain_open`).
+fn touch_open(fs: &BreenFs<YieldWait>, ino: u64) {
+    fs.commit_due(0).unwrap();
+    drop(fs.open(ino).unwrap());
+    drop(fs.open(ino).unwrap());
+}
+/// The pages of `node`'s cache.
+fn cached(node: &VNode) -> usize {
+    node.map.cache_counts().0
+}
+
+/// A file unlinked while open keeps its pages until its last close, and the
+/// last close drops the cache, its pages with it; a file unlinked while
+/// closed loses its kept cache at the unlink. The old tree dropped a closed
+/// file's pages at its last close too, so this guards that the cache index
+/// the PR adds lets go of them, and is not red there.
+#[test]
+fn unlink_then_the_last_close_drops_every_page() {
+    let (fs, made) = files(3_406_003, &[b"open", b"closed", b"other"], &[32, 32, 1]);
+    let (open, closed, other) = (made[0].0, made[1].0, made[2].0);
+    let length = 32 * BLOCK_SIZE as u64;
+    let node = fs.open(open).unwrap();
+    assert!(map_bytes(&node, length).unwrap() == made[0].1);
+    let open_cache = node.map.downgrade();
+    unlink(&fs, b"open", open);
+    touch_open(&fs, other);
+    assert_eq!(cached(&node), 32, "an open orphan's pages");
+    drop(node);
+    touch_open(&fs, other);
+    assert!(!open_cache.alive(), "the orphan's cache outlived its last close");
+
+    let node = fs.open(closed).unwrap();
+    assert!(map_bytes(&node, length).unwrap() == made[1].1);
+    let closed_cache = node.map.downgrade();
+    drop(node);
+    touch_open(&fs, other);
+    assert!(closed_cache.alive(), "a closed file's cache was not kept");
+    unlink(&fs, b"closed", closed);
+    assert!(!closed_cache.alive(), "a closed file's kept cache outlived its unlink");
+}
+
+/// An observer mount maps a file, whose pages then stay cached; a writer
+/// commits new bytes, and the observer adopts that generation at its next
+/// read. The open file's clean unbound pages go at the adoption, a closed
+/// file's kept cache goes whole, and the next map holds the new bytes. The
+/// adoption hook is new with the cache index, so this guards it.
+#[test]
+fn an_observer_adopting_a_newer_generation_drops_its_clean_pages() {
+    let disk = Arc::new(Disk::new());
+    let (ino, _, old) = layout(&disk, 0x63, &[(0, 8)]);
+    let length = old.len() as u64;
+    let writer = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 3_406_004, 1).unwrap();
+    let written = writer.open(ino).unwrap();
+    let fs = observer(&disk, 3_406_005);
+    let node = fs.open(ino).unwrap();
+    assert!(map_bytes(&node, length).unwrap() == old);
+    assert_eq!(cached(&node), 8, "the observer's kept pages");
+    let new = vec![b'N'; old.len()];
+    write_at(&writer, &written, 0, &new);
+    writer.fsync(&written, false).unwrap();
+    let mut byte = [0; 1];
+    assert_eq!(fs.read(&node, 0, &mut byte), Ok(1));
+    assert_eq!(byte[0], b'N', "the observer's read did not adopt the new generation");
+    assert_eq!(cached(&node), 0, "clean pages kept across the adoption");
+    assert!(map_bytes(&node, length).unwrap() == new, "the observer's map after the adoption");
+
+    let kept = node.map.downgrade();
+    drop(node);
+    let newer = vec![b'M'; old.len()];
+    write_at(&writer, &written, 0, &newer);
+    writer.fsync(&written, false).unwrap();
+    // The adoption comes from a read of another file, while no VNode holds f.
+    let other = fs.open(fs.lookup(ROOT_DIR, b"g").unwrap()).unwrap();
+    assert_eq!(fs.read(&other, 0, &mut byte), Ok(1));
+    assert!(!kept.alive(), "a closed file's kept cache survived the adoption");
+    let node = fs.open(ino).unwrap();
+    assert!(map_bytes(&node, length).unwrap() == newer, "the observer's map after a second adoption");
+}
+
+/// Under a page budget, a working set mapped twice survives a pass over a
+/// stream mapped once, the stream's pages go first, and reclaim never takes
+/// a page a binding covers, a page a population claims or a dirty page.
+/// Reclaim is new in this PR, so this guards it and cannot be red on the
+/// old tree.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page, this check's assertions.
+#[test]
+fn reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page() {
+    own_lru_pool();
+    let (fs, made) = files(3_406_006, &[b"work", b"stream", b"bound", b"claimed", b"dirty"], &[64, 256, 16, 16, 4]);
+    let open = |n: usize| fs.open(made[n].0).unwrap();
+    let length = |n: usize| made[n].1.len() as u64;
+    let (work, stream, bound, claimed, dirty) = (open(0), open(1), open(2), open(3), open(4));
+    assert!(map_bytes(&work, length(0)).unwrap() == made[0].1);
+    assert!(map_bytes(&stream, length(1)).unwrap() == made[1].1);
+    assert!(map_bytes(&work, length(0)).unwrap() == made[0].1);
+    let binding = bind_host(bound.clone(), length(2), false, false, true);
+    let population = populate(&claimed, 0, 16).unwrap_or_else(|_| panic!("population"));
+    let store = bind_host(dirty.clone(), length(4), true, true, true);
+    for page in 0..4 {
+        store.store(page * BLOCK_SIZE as u64, 0x5a).unwrap();
+    }
+    drop(store);
+    assert_eq!(dirty.map.cache_counts().1, 4, "the dirty pages");
+
+    let report = page_daemon_pass(256);
+    assert_eq!(report.freed, 256, "pages the pass freed: {report:?}");
+    assert_eq!((cached(&stream), cached(&work)), (0, 64), "the stream's and the working set's pages");
+
+    let report = page_daemon_pass(100_000);
+    assert_eq!(cached(&work), 0, "the working set once the stream was gone: {report:?}");
+    assert_eq!((cached(&bound), cached(&claimed), cached(&dirty)), (16, 16, 4), "kept pages: {report:?}");
+    assert_eq!(dirty.map.cache_counts().1, 4, "the dirty pages after reclaim");
+    drop((binding, population));
+}
+
+/// An eager mapping's pages before their first touch: a population whose
+/// binding is not published yet, then the published binding that nothing
+/// has faulted. The shrinker and the page daemon under a page budget keep
+/// them, so each fault maps the file's bytes and none is the absent-page
+/// SIGBUS (5.3). A covered page stands for an `mlock`ed one: before E3-11
+/// reclaim keeps each page a binding covers (12.2). Direct reclaim while
+/// another CPU holds the lists' lock reports no progress without waiting.
+/// Reclaim is new in this PR, so this guards it and is not red on the old
+/// tree.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_keeps_an_eager_mapping_before_its_first_touch, this check's assertions.
+#[test]
+fn reclaim_keeps_an_eager_mapping_before_its_first_touch() {
+    own_lru_pool();
+    let (fs, made) = files(3_406_007, &[b"eager"], &[128]);
+    let (ino, bytes) = (made[0].0, made[0].1.clone());
+    let length = bytes.len() as u64;
+    let node = fs.open(ino).unwrap();
+    let population = populate(&node, 0, 128).unwrap_or_else(|_| panic!("population"));
+    assert_eq!(reclaim(1000, false).freed, 0, "the shrinker freed a claimed page");
+    assert_eq!(page_daemon_pass(1000).freed, 0, "the daemon freed a claimed page");
+    let binding = bind_populated(node.clone(), &*population, length);
+    drop(population);
+    assert_eq!(reclaim(1000, false).freed, 0, "the shrinker freed a bound page");
+    assert_eq!(page_daemon_pass(1000).freed, 0, "the daemon freed a bound page");
+    let seen: Vec<u8> = (0..length).map(|offset| binding.load(offset).expect("a fault on an eager page")).collect();
+    assert!(seen == bytes, "the eager mapping's bytes");
+
+    drop(binding);
+    hold_lru_lock(true);
+    let waits = lru_waits();
+    let report = reclaim(64, false);
+    hold_lru_lock(false);
+    assert!(report.busy && report.freed == 0 && report.scanned == 0, "direct reclaim under a held lock: {report:?}");
+    assert_eq!(lru_waits(), waits, "direct reclaim waited for the lists' lock");
+}
+
+/// A cache that loses its last owner while a reclaim scan holds its pages
+/// isolated is freed only once the scan lets them go. The isolation is new
+/// in this PR, so this guards it and is not red on the old tree.
+#[test]
+fn a_cache_dropped_during_an_isolation_is_freed_after_it() {
+    own_lru_pool();
+    let (fs, made) = files(3_406_008, &[b"gone", b"other"], &[64, 1]);
+    let (gone, other) = (made[0].0, made[1].0);
+    let node = fs.open(gone).unwrap();
+    assert!(map_bytes(&node, made[0].1.len() as u64).unwrap() == made[0].1);
+    let cache = node.map.downgrade();
+    drop(node);
+    touch_open(&fs, other);
+    assert!(cache.alive(), "the closed file's cache was not kept");
+    let (remover, probe, during) = (fs.clone(), cache.clone(), Arc::new(std::sync::Mutex::new(None)));
+    let seen = during.clone();
+    fill_window::on_isolated(Some(Box::new(move |_| {
+        if seen.lock().unwrap().is_none() {
+            // The unlink drops the index's reference, the cache's last but
+            // the scan's.
+            unlink(&remover, b"gone", gone);
+            *seen.lock().unwrap() = Some(probe.alive());
+        }
+    })));
+    let report = reclaim(8, true);
+    fill_window::on_isolated(None);
+    assert_eq!(*during.lock().unwrap(), Some(true), "the cache was freed while its pages were isolated: {report:?}");
+    assert!(!cache.alive(), "the cache outlived the isolation");
+}
+
+/// The shrinker's work is bounded by its target plus one batch (E1 7.3):
+/// over 200 pages a binding covers, a target of 10 looks at no more than 10
+/// pages plus one batch and frees none. Its lock is taken with `try_lock`
+/// before anything is isolated, and a held lock stops it
+/// (`reclaim_keeps_an_eager_mapping_before_its_first_touch`). Reclaim is new
+/// in this PR, so this guards it and is not red on the old tree.
+/// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs the_shrinker_is_bounded_by_its_target_and_one_batch, this check's assertions.
+#[test]
+fn the_shrinker_is_bounded_by_its_target_and_one_batch() {
+    own_lru_pool();
+    let (fs, made) = files(3_406_009, &[b"held"], &[200]);
+    let node = fs.open(made[0].0).unwrap();
+    let binding = bind_host(node.clone(), made[0].1.len() as u64, false, false, true);
+    let report = reclaim(10, false);
+    assert!(report.scanned <= 10 + RECLAIM_BATCH, "pages looked at: {report:?}");
+    assert_eq!(report.freed, 0, "a bound page was freed: {report:?}");
+    assert_eq!(cached(&node), 200);
+    drop(binding);
 }

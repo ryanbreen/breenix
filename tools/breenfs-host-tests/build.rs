@@ -30,10 +30,35 @@ fn main() {
     let mut out = String::new();
     for marker in [
         "fn pages(",
-        "#[derive(Clone, Copy, Debug)]\nstruct WritebackReceipt",
         "struct WritebackPage",
         "struct PageVec<T>",
         "impl<T> PageVec<T>",
+        // The FileCache's pages (E3-6): the radix tree, the descriptor flags,
+        // the LRU links and the reclaim scan. Only the descriptor table, the
+        // frames and the LRU locks are host stand-ins.
+        "unsafe impl NodeSource for CacheNodes",
+        "impl PageLinks for DescLinks",
+        "fn lru_insert(",
+        "fn lru_remove(",
+        "fn mark_referenced(",
+        "#[derive(Clone, Copy, Debug)]\nstruct PageRef",
+        "impl PageRef",
+        "struct PageMap",
+        "unsafe impl Send for PageMap",
+        "impl core::fmt::Debug for PageMap",
+        "struct PageIter<'a>",
+        "impl Iterator for PageIter<'_>",
+        "impl PageMap",
+        "impl Drop for PageMap",
+        "unsafe fn owner_of(",
+        "#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]\npub(crate) struct ReclaimReport",
+        "struct Isolated",
+        "#[derive(Clone, Copy, PartialEq, Eq)]\nenum Verdict",
+        "fn reclaimable(",
+        "pub(crate) fn reclaim(",
+        "pub(crate) fn page_daemon_pass(",
+        "pub(crate) fn cache_counts(",
+        "impl MapShared",
         "fn bound_runs(",
         "fn held_runs(",
         // Population is production code; MappingIo is the host BreenFS transfer.
@@ -121,6 +146,11 @@ fn main() {
         "static FILLS", "static FILL_PAGES", "static FILL_ERRORS", "static FILL_DISCARDED",
         "static READAHEAD_ISSUED", "static READAHEAD_FILLED", "static READAHEAD_DROPPED",
         "static READAHEAD_WAITS", "static NEXT_CLAIM",
+        "const PG_DIRTY", "const PG_ICACHE_CLEAN", "const PG_READAHEAD", "const PG_RECEIPT:",
+        "const PG_RECEIPT_GEN", "static RESIDENT_PAGES", "static RECLAIM_SCANNED",
+        "static RECLAIM_ISOLATED", "static RECLAIM_FREED", "static RECLAIM_BUSY",
+        "struct CacheNodes;", "struct DescLinks;", "const SPARE_NODES", "const PAGE_ENTRY_BYTES",
+        "pub(crate) const RECLAIM_BATCH",
         "pub(crate) struct WriteOpen(", "struct ExecLoad(", "pub(crate) const TEXT_BUSY"] {
         let start = source.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
         let end = start + source[start..].find(";\n").unwrap();
@@ -130,7 +160,7 @@ fn main() {
     out.push_str(&item(&source, "pub(crate) fn absent_bound("));
     out.push('\n');
     out.push_str("impl MapInner {\n");
-    for marker in ["    fn bound(", "    fn deny_write(", "    fn writers(", "    fn refuse_text_busy(", "    fn make_executable(", "    fn gain_writable_shared(", "    fn mark_populating(", "    fn unbacked(", "    fn new_holes(", "    fn reserve_holes(", "    fn add_holes(", "    fn drop_holes(", "    fn reserve_poison(", "    fn poison(", "    fn fault_frame("] {
+    for marker in ["    fn bound(", "    fn deny_write(", "    fn writers(", "    fn refuse_text_busy(", "    fn make_executable(", "    fn gain_writable_shared(", "    fn mark_populating(", "    fn unbacked(", "    fn new_holes(", "    fn reserve_holes(", "    fn add_holes(", "    fn drop_unbound_holes(", "    fn drop_holes(", "    fn reserve_poison(", "    fn poison(", "    fn fault_frame("] {
         out.push_str(&item(&source, marker));
         out.push('\n');
     }
@@ -165,6 +195,13 @@ fn main() {
         "    pub(crate) fn refuse_text_busy(",
         "    pub(crate) fn has_dirty(",
         "    pub(crate) fn nonempty(",
+        "    pub(crate) fn needs_service(",
+        "    pub(crate) fn idle(",
+        "    pub(crate) fn holders(",
+        "    pub(crate) fn drop_unbound_clean(",
+        "    pub(crate) fn cache_pages(",
+        "    fn retains(",
+        "    pub(crate) fn adopt_filesystem(",
         "    pub(crate) fn request_writeback(",
         "    fn requeue_writeback(",
         "    pub(crate) fn writeback_pending(",

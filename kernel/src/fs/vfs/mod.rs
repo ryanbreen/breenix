@@ -94,6 +94,33 @@ impl VNode {
         })
     }
 
+    /// A VNode for an incarnation whose cache outlived its last VNode
+    /// (docs/plans/e3-page-cache.md 4.2): the mount's cache index kept `map`,
+    /// and the new VNode shares its pages.
+    pub fn with_map(
+        mount: usize,
+        ino: u64,
+        incarnation: u64,
+        size: u64,
+        times: NodeTimes,
+        filesystem: Arc<dyn FileSystem>,
+        map: MapState,
+        pin: Arc<dyn Any + Send + Sync>,
+    ) -> Result<Self, Errno> {
+        map.adopt_filesystem(&filesystem);
+        Ok(Self {
+            mount,
+            ino,
+            incarnation,
+            size: Arc::try_new(AtomicU64::new(size))
+                .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?,
+            map,
+            filesystem,
+            times: Mutex::new(times),
+            backend_pin: pin,
+        })
+    }
+
     /// Retain the backend observer while sharing the incarnation's cache.
     pub fn reopen(&self, times: NodeTimes, pin: Arc<dyn Any + Send + Sync>) -> Self {
         Self {

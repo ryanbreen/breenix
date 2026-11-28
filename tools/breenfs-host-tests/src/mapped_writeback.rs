@@ -273,9 +273,13 @@ fn minor_stopped_shutdown_retry_releases_mapping_pins() {
 
 // E24 coordinator ledger 531(v): healthy cache retirement after UI-style
 // shared stores, final munmap and close, crossing the 64-page service budget.
+// Since E3-6 the service writes the stores back and the clean pages stay
+// cached after the close (docs/plans/e3-page-cache.md 4.2); reclaim, not the
+// service, returns the cache to its baseline.
 #[test]
 fn healthy_cache_returns_to_baseline_after_unmap_and_close() {
-    use crate::memory::file_map::{bind_host, EVICT_BUDGET};
+    use crate::memory::file_map::{bind_host, own_lru_pool, page_daemon_pass, EVICT_BUDGET};
+    own_lru_pool();
     let (fs, disk, first) = fixture();
     fs.resize(&first, 64 * 4096, false, &|_| Ok(())).unwrap();
     let ino = fs.create(2, b"second", NewNode::Regular {
@@ -312,9 +316,12 @@ fn healthy_cache_returns_to_baseline_after_unmap_and_close() {
         assert_eq!(fs.read_only(), Ok(false));
     }
     assert!(maps.iter().all(|m| !m.has_dirty()), "settle left dirty pages");
-    assert_eq!(maps.iter().map(|m| m.cache_counts().0).sum::<usize>(), baseline,
-        "clean unbound pages survived service_mappings settle");
     assert!(weak.iter().all(|n| n.upgrade().is_none()), "NodeState.mapped kept a cache owner");
+    assert_eq!(maps.iter().map(|m| m.cache_counts().0).sum::<usize>(), 100,
+        "the clean pages were not kept after the close");
+    assert_eq!(page_daemon_pass(100).freed, 100, "reclaim of the kept clean pages");
+    assert_eq!(maps.iter().map(|m| m.cache_counts().0).sum::<usize>(), baseline,
+        "clean unbound pages survived reclaim");
     // Cache release must follow durable writeback, rather than discard stores.
     let observer = BreenFs::mount(disk, Arc::new(BufferCache::new(NoWait)), 73, 1).unwrap();
     for (ino, pages) in inos.into_iter().zip([64, 36]) {
@@ -337,7 +344,8 @@ fn healthy_cache_returns_to_baseline_after_unmap_and_close() {
 // capture does not record an eviction, so it does not establish this as its cause.
 #[test]
 fn populated_pages_survive_eviction_until_the_binding_is_published() {
-    use crate::memory::file_map::{bind_host, bind_populated, populate};
+    use crate::memory::file_map::{bind_host, bind_populated, own_lru_pool, page_daemon_pass, populate};
+    own_lru_pool();
     let (fs, _disk, node) = fixture();
     let bytes = expected(0x7f);
     let length = bytes.len() as u64;
@@ -345,25 +353,32 @@ fn populated_pages_survive_eviction_until_the_binding_is_published() {
     assert_eq!(fs.write(&node, req, &bytes).unwrap().bytes, bytes.len());
     fs.fsync(&node, false).unwrap();
     // An earlier process mapped the file and exited: its unmap leaves the
-    // cached pages unbound and asks the worker to retire them.
+    // cached pages unbound. Since E3-6 they stay cached, and reclaim, not
+    // an eviction pass the unmap requests, is what may retire them
+    // (docs/plans/e3-page-cache.md 12.2).
     drop(bind_host(node.clone(), length, false, false, true));
-    assert!(node.map.eviction_pending());
+    assert!(!node.map.eviction_pending());
+    assert_eq!(node.map.cache_counts().0 as u64, length / 4096, "the unbound pages were not kept");
     let Ok(population) = populate(&node, 0, length / 4096) else {
         panic!("population failed");
     };
-    // The worker's pass runs before the new binding is published.
+    // The worker's pass and a reclaim pass run before the new binding is
+    // published; the population's claim keeps its pages from both.
     fs.commit_due(0).unwrap();
+    assert_eq!(page_daemon_pass(1 << 20).freed, 0, "reclaim took a claimed page");
     let binding = bind_populated(node.clone(), &*population, length);
     let seen: Vec<u8> = (0..length).map(|offset| binding.load(offset).unwrap()).collect();
     let zero_pages = seen.chunks(4096).zip(bytes.chunks(4096))
         .filter(|(seen, want)| seen != want && seen.iter().all(|byte| *byte == 0)).count();
     assert!(seen == bytes, "the new mapping read {zero_pages} evicted pages as zeros");
-    // Once mapping and population are gone the pages are retired as before.
+    // Once mapping and population are gone the pages stay cached until
+    // reclaim takes them, which it then may.
     drop(binding);
     drop(population);
     for _ in 0..2 {
         fs.commit_due(0).unwrap();
     }
+    assert_eq!(page_daemon_pass(1 << 20).freed as u64, length / 4096, "reclaim of the unbound pages");
     assert_eq!(node.map.cache_counts(), (0, 0, 0), "a finished population kept its pages");
     fs.shutdown("population-eviction-cleanup", u64::MAX).unwrap();
 }
@@ -440,7 +455,8 @@ fn mapped_batch_fixture() -> (Arc<BreenFs<NoWait>>, Arc<Disk>, Vec<Arc<VNode>>) 
 // including passes crossing mapping boundaries; v's eviction repair stands.
 #[test]
 fn mapped_4004_pages_batch_publication_and_settle_within_page_budget() {
-    use crate::memory::file_map::{bind_host, EVICT_BUDGET};
+    use crate::memory::file_map::{bind_host, own_lru_pool, page_daemon_pass, EVICT_BUDGET};
+    own_lru_pool();
     const SHAPE: [usize; 8] = MAPPED_SHAPE;
     const TOTAL: usize = MAPPED_TOTAL;
     assert_eq!(SHAPE.iter().sum::<usize>(), TOTAL);
@@ -464,8 +480,10 @@ fn mapped_4004_pages_batch_publication_and_settle_within_page_budget() {
     drop(nodes); // Close all external VNode handles before settle.
     assert_eq!(counts(), (TOTAL, TOTAL, 0));
     measurement::take_work();
-    // Each page needs one writeback and one eviction, sharing EVICT_BUDGET.
-    let max_passes = (2 * TOTAL).div_ceil(EVICT_BUDGET);
+    // Each page needs one writeback within EVICT_BUDGET per pass. Since E3-6
+    // the written pages stay cached, clean (docs/plans/e3-page-cache.md 4.2),
+    // and reclaim returns the cache to its baseline afterwards.
+    let max_passes = TOTAL.div_ceil(EVICT_BUDGET);
     let mut publications = Vec::new();
     let mut remaining = counts();
     for pass in 1..=max_passes {
@@ -478,15 +496,18 @@ fn mapped_4004_pages_batch_publication_and_settle_within_page_budget() {
         eprintln!("mapped-batch pass={pass} publications={} resident={} dirty={} consumed={consumed}",
             work[2], remaining.0, remaining.1);
         assert!(consumed <= EVICT_BUDGET, "worker exceeded its shared page budget");
+        assert_eq!(remaining.0, TOTAL, "the service retired a cached page");
         assert_eq!(fs.read_only(), Ok(false), "healthy mount latched during settle");
-        if remaining == baseline { break; }
-        assert!(consumed > 0, "worker lost writeback/eviction progress");
+        if remaining.1 == 0 { break; }
+        assert!(consumed > 0, "worker lost writeback progress");
     }
     eprintln!("mapped-batch total={TOTAL} passes={} bound={max_passes} publications={} max_per_pass={} seconds={:.3}",
         publications.len(), publications.iter().sum::<u64>(), publications.iter().max().unwrap(),
         started.elapsed().as_secs_f64());
-    assert_eq!(remaining, baseline, "cache exceeded budget-derived settle bound");
+    assert_eq!(remaining, (TOTAL, 0, 0), "dirty pages exceeded the budget-derived settle bound");
     assert!(weak.iter().all(|node| node.upgrade().is_none()), "closed VNode retained by mapping registry");
+    assert_eq!(page_daemon_pass(TOTAL).freed, TOTAL, "reclaim of the settled clean pages");
+    assert_eq!(counts(), baseline, "clean pages survived reclaim");
     // Independent durable readback makes discarding dirty pages fail too.
     let observer = BreenFs::mount(disk, Arc::new(BufferCache::new(NoWait)), 85, 1).unwrap();
     for (index, (ino, pages)) in inos.into_iter().zip(SHAPE).enumerate() {
@@ -661,10 +682,11 @@ fn mapped_writeback_waits_for_install_without_self_waking() {
 
 #[test]
 fn clean_retirement_does_not_wake_a_create_waiting_for_install() {
-    use crate::memory::file_map::{bind_host, EVICT_BUDGET};
+    use crate::memory::file_map::{bind_host, own_lru_pool, page_daemon_pass, EVICT_BUDGET};
     use std::{cell::Cell, rc::Rc, sync::mpsc::channel, thread, time::Duration};
     use super::super::preempt::context::{self, Event};
 
+    own_lru_pool();
     let (fs, _, node) = fixture();
     let map = node.map.clone();
     let pages = EVICT_BUDGET + 3;
@@ -719,13 +741,19 @@ fn clean_retirement_does_not_wake_a_create_waiting_for_install() {
         context::observer(Some(Box::new(move |event| {
             let Event::CommitWait { epoch, .. } = event else { return };
             count.set(count.get() + 1);
+            // Since E3-6 a service pass retires no clean page (they stay
+            // cached, docs/plans/e3-page-cache.md 4.2), and reclaim, which
+            // takes them, uses no commit signal; neither wakes the create.
             while remaining_passes > 0 {
                 let (published, self_woke) = measurement::service_at(&worker, 0).unwrap();
                 remaining_passes -= 1;
                 assert!(!published);
-                let remaining_pages = if remaining_passes == 1 { 3 } else { 0 };
-                assert_eq!(map.cache_counts(), (remaining_pages, 0, 0));
-                assert_eq!(self_woke, remaining_passes == 1);
+                let kept = if remaining_passes == 1 { pages } else { 0 };
+                assert_eq!(map.cache_counts(), (kept, 0, 0));
+                assert!(!self_woke, "the service asked for another pass over clean pages");
+                if remaining_passes == 1 {
+                    assert_eq!(page_daemon_pass(pages).freed, pages, "reclaim of the clean pages");
+                }
                 assert_eq!(worker.inner.state.lock().durable.generation + 1, generation);
                 // The kernel's checked park declines to sleep when this
                 // epoch changes. Let the same create retry if that happens.
@@ -827,7 +855,8 @@ fn gui_reset_retires_exited_child_cache_during_pressure_freeze() {
 
 #[test]
 fn mapped_writeback_survives_each_pressure_freeze_cut() {
-    use crate::memory::file_map::{bind_host, EVICT_BUDGET};
+    use crate::memory::file_map::{bind_host, own_lru_pool, page_daemon_pass, EVICT_BUDGET};
+    own_lru_pool();
     let mut failures = Vec::new();
     for cut in [FreezeCut::AfterStaging, FreezeCut::BeforeInstall, FreezeCut::AfterInstall] {
         let (fs, disk, nodes) = mapped_batch_fixture();
@@ -863,14 +892,18 @@ fn mapped_writeback_survives_each_pressure_freeze_cut() {
         let expected_dirty = if installing_mapped_pages { MAPPED_TOTAL - EVICT_BUDGET } else { MAPPED_TOTAL };
         let expected_retry = if installing_mapped_pages { 0 } else { 4 };
         let mut passes = 1;
-        // Two budgets per page (snapshot, then eviction), plus one pass whose
-        // completion the in-flight pressure publication can put off.
-        let limit = (2 * MAPPED_TOTAL).div_ceil(EVICT_BUDGET) + 1;
-        while counts() != baseline && passes < limit {
+        // One budget per page (its snapshot), plus one pass whose completion
+        // the in-flight pressure publication can put off. Since E3-6 the
+        // written pages stay cached, clean (docs/plans/e3-page-cache.md 4.2),
+        // until reclaim takes them.
+        let limit = MAPPED_TOTAL.div_ceil(EVICT_BUDGET) + 1;
+        while counts().1 != 0 && passes < limit {
             fs.commit_due(0).unwrap();
             passes += 1;
         }
         let settled = counts();
+        let reclaimed = page_daemon_pass(MAPPED_TOTAL).freed;
+        let after_reclaim = counts();
         let pinned = weak.iter().filter(|node| node.upgrade().is_some()).count();
         let writes = disk.1.lock().unwrap();
         let missing = writes.iter().filter(|&&count| count == 0).count();
@@ -890,10 +923,12 @@ fn mapped_writeback_survives_each_pressure_freeze_cut() {
                 page_id += 1;
             }
         }
-        eprintln!("cut={cut:?} after_cut={after_cut:?} retry={retry} settled={settled:?} passes={passes}/{limit} pinned={pinned} missing={missing} repeated={repeated} mismatches={mismatches}");
+        eprintln!("cut={cut:?} after_cut={after_cut:?} retry={retry} settled={settled:?} reclaimed={reclaimed} passes={passes}/{limit} pinned={pinned} missing={missing} repeated={repeated} mismatches={mismatches}");
         if after_cut != (MAPPED_TOTAL, expected_dirty, 0)
             || retry != expected_retry
-            || settled != baseline
+            || settled != (MAPPED_TOTAL, 0, 0)
+            || reclaimed != MAPPED_TOTAL
+            || after_reclaim != baseline
             || pinned != 0
             || missing != 0
             || repeated != 0
@@ -912,7 +947,8 @@ fn mapped_writeback_survives_each_pressure_freeze_cut() {
 // supervisor and case share its inode until checkpoint replacement or RESET.
 #[test]
 fn reset_releases_surface_arenas_during_worker_publication() {
-    use crate::memory::file_map::{bind_host, EVICT_BUDGET};
+    use crate::memory::file_map::{bind_host, own_lru_pool, reclaim, EVICT_BUDGET};
+    own_lru_pool();
     use super::super::preempt::context::Event;
     use std::{sync::mpsc::channel, thread, time::Duration};
 
@@ -932,21 +968,23 @@ fn reset_releases_surface_arenas_during_worker_publication() {
         directory: false, expected: ino, owner: 0, parent: fs.getattr(2).unwrap().attrs,
     }).unwrap();
 
-    // Linked cache must obey the existing 64-page budget and keep its
-    // request until the last page goes, even without another binding drop.
+    // A linked file's clean pages stay cached after its last binding goes
+    // (docs/plans/e3-page-cache.md 4.2), and asks the service for no pass;
+    // reclaim takes them, at most the 64-page budget asked of it per call,
+    // until the last one goes.
     let linked = make(b"linked");
     let reader = bind_host(linked.clone(), (ARENA * BLOCK_SIZE) as u64, true, false, false);
     for page in 1..=SURFACE {
         assert_eq!(reader.load((page * BLOCK_SIZE) as u64), Ok(0));
     }
     drop(reader);
+    assert!(!linked.map.eviction_pending());
+    fs.commit_due(0).unwrap();
+    assert_eq!(linked.map.cache_counts(), (SURFACE, 0, 0), "the service retired a kept clean page");
     for pass in 1..=SURFACE.div_ceil(EVICT_BUDGET) {
-        assert!(linked.map.eviction_pending());
-        assert!(fs.inner.signal.mappings.load(Ordering::Acquire));
-        fs.commit_due(0).unwrap();
+        reclaim(EVICT_BUDGET, true);
         assert_eq!(linked.map.cache_counts(), (SURFACE.saturating_sub(pass * EVICT_BUDGET), 0, 0));
     }
-    assert!(!linked.map.eviction_pending());
     drop(linked);
 
     let mut at_reset = Vec::new();
