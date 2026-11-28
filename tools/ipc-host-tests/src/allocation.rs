@@ -85,7 +85,7 @@ mod flock_registry {
         }
     }
 
-    // The extracted construction and drop code never reads the waiter fields.
+    // The waiter fields belong to the production methods outside this fixture.
     #[allow(dead_code)]
     mod production {
         use super::*;

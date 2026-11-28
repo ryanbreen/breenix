@@ -73,11 +73,11 @@ pub(crate) struct FileLocks {
 }
 
 impl FileLocks {
-    fn new(registered: bool) -> Result<Arc<Self>, i32> {
+    fn new() -> Result<Arc<Self>, i32> {
         Arc::try_new(Self {
             table: Mutex::new(LockTable::new()),
             waiters: WaitQueueHead::new(),
-            registered,
+            registered: false,
             deferred_next: Mutex::new(None),
             deferred_queued: AtomicBool::new(false),
         })
@@ -85,7 +85,7 @@ impl FileLocks {
     }
 
     fn for_key(key: Option<FileKey>) -> Result<Arc<Self>, i32> {
-        let Some(key) = key else { return Self::new(false) };
+        let Some(key) = key else { return Self::new() };
         let mut files = FILES.lock();
         if let Some(file) = files.iter().find_map(|(id, file)| {
             if *id == key { file.upgrade() } else { None }
@@ -93,7 +93,10 @@ impl FileLocks {
             return Ok(file);
         }
         files.try_reserve(1).map_err(|_| errno::ENOLCK)?;
-        let file = Self::new(true)?;
+        let mut file = Self::new()?;
+        // Allocation failure drops an unregistered value without taking FILES.
+        // Mark the fresh Arc before creating its first weak reference.
+        Arc::get_mut(&mut file).unwrap().registered = true;
         files.push((key, Arc::downgrade(&file)));
         Ok(file)
     }
