@@ -16,15 +16,14 @@ class LoaderStackReservationTest(unittest.TestCase):
         handoff = source[source.index('fn main()'):source.index('fn reserve_loader_stack(')]
         call = handoff.index('if let Err(e) = reserve_loader_stack(ram_base_offset)')
         self.assertLess(call, handoff.index('kernel_load::load_kernel('))
-        self.assertLess(call, handoff.index('uefi::boot::exit_boot_services('))
+        self.assertLess(call, handoff.index('handoff::exit_and_encode('))
+        transition = (ROOT / 'parallels-loader/src/handoff.rs').read_text()
+        exit_and_encode = transition.split('pub unsafe fn exit_and_encode(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('uefi::boot::exit_boot_services(', exit_and_encode)
         code = re.sub(r'"(?:\\.|[^"\\])*"', '""', handoff[call:])
         self.assertRegex(code, r'reserve_loader_stack\(ram_base_offset\)\s*\{[^}]*halt\(\);')
-        contract = (ROOT / 'libs/arm64-boot-contract/src/lib.rs').read_text()
-        constants = '\n'.join(re.findall(r'pub const LOADER_BOOT_STACK_(?:BOTTOM|TOP)_PHYS: u64 = [^;]+;', contract))
         harness = r'''
 extern crate self as uefi;
-extern crate self as arm64_boot_contract;
-__CONSTANTS__
 pub type Result<T> = std::result::Result<T, &'static str>;
 pub mod mem { pub mod memory_map {
     #[derive(Debug, PartialEq)] pub struct MemoryType;
@@ -57,11 +56,16 @@ fn reserves_linked_and_relocated_stack_and_propagates_collision() {
         assert_eq!(reserve_loader_stack(offset), Err("owned by firmware"));
     }
 }
-'''.replace('__CONSTANTS__', constants).replace('__FUNCTION__', found.group())
+'''.replace('__FUNCTION__', found.group())
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / 'reservation.rs').write_text(harness)
+            contract = path / 'libarm64_boot_contract.rlib'
+            subprocess.run(['rustc', '--edition=2021', '--crate-name', 'arm64_boot_contract',
+                            '--crate-type', 'rlib', '-Dwarnings',
+                            str(ROOT / 'libs/arm64-boot-contract/src/lib.rs'), '-o', str(contract)], check=True)
             subprocess.run(['rustc', '--edition=2021', '--test', '-Dwarnings',
+                            '--extern', f'arm64_boot_contract={contract}',
                             str(path / 'reservation.rs'), '-o', str(path / 'reservation')], check=True)
             subprocess.run([str(path / 'reservation')], check=True)
 

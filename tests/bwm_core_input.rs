@@ -3,6 +3,13 @@
 #[allow(dead_code)]
 #[path = "../userspace/programs/src/bwm/session.rs"]
 mod session;
+// session also compiles its compositor setup and pacing adapters.
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bwm/render_requirements.rs"]
+mod render_requirements;
+#[allow(dead_code)]
+#[path = "../userspace/programs/src/bwm/pace.rs"]
+mod pace;
 #[path = "../userspace/programs/src/bwm/input_keys.rs"]
 mod input_keys;
 

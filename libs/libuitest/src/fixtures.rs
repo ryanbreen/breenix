@@ -47,6 +47,11 @@ fn pin_now_seconds() -> i64 {
         .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 fn checked(path: &Path, pin: &str) -> Result<(), String> {
+    checked_with(path, pin, pin_now_seconds, digest)
+}
+pub(super) fn checked_with(
+    path: &Path, pin: &str, now_seconds: impl FnOnce() -> i64, hash: impl FnOnce(&[u8]) -> String,
+) -> Result<(), String> {
     use std::io::Read;
     let mut file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -61,9 +66,9 @@ fn checked(path: &Path, pin: &str) -> Result<(), String> {
     file.read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let after = FileIdentity::of(&file.metadata().map_err(|e| e.to_string())?);
     if after != identity { return Err(format!("fixture changed during verification: {}", path.display())); }
-    let got = digest(&bytes);
+    let got = hash(&bytes);
     if got != pin { return Err(format!("fixture pin mismatch: {}", path.display())); }
-    if identity.stable_before(pin_now_seconds()) {
+    if identity.stable_before(now_seconds()) {
         // The runner primes immutable inputs before forking session supervisors.
         // Fresh per-case files remain independently read and checked.
         if cache.len() == 16 { cache.remove(0); }
@@ -79,6 +84,11 @@ pub fn verify_fonts(fonts: &Path) -> Result<(), String> {
 }
 /// The caller must supply a private session directory.
 pub fn prepare(root: &Path) -> Result<(), String> {
+    prepare_with(root, |path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)))
+}
+pub(super) fn prepare_with(
+    root: &Path, set_mode: impl Fn(&Path, u32) -> std::io::Result<()>,
+) -> Result<(), String> {
     // The supervisor prepares this tree before launching session children.
     // Create regular files at their final mode instead of writing then chmodding.
     unsafe extern "C" { fn umask(mask: u32) -> u32; }
@@ -95,7 +105,7 @@ pub fn prepare(root: &Path) -> Result<(), String> {
         for dir in ["", "etc", "home", "var", "var/log", "fixtures"] {
             let path = root.join(dir);
             fs::create_dir_all(&path)?;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+            set_mode(&path, 0o755)?;
         }
         for (name, contents) in [("etc/fonts.conf", FONT_CONFIG), ("etc/locale.conf", LOCALE),
             ("etc/hotkeys.conf", HOTKEY_CONFIG),

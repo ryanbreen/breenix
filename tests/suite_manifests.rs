@@ -466,6 +466,9 @@ impl<'ast> syn::visit::Visit<'ast> for SetupCheck<'ast> {
             if call.method == "unwrap" || call.method == "expect" {
                 self.errors.push("setup can panic".into());
             }
+            if call.method == "setup" {
+                self.errors.push("reported setup must be called on the suite table from main".into());
+            }
         }
         syn::visit::visit_expr(self, expr);
     }
@@ -498,6 +501,49 @@ impl<'ast> syn::visit::Visit<'ast> for SetupCheck<'ast> {
             self.active.remove(&name);
         }
     }
+}
+
+fn observer_method(method: &syn::ExprMethodCall) -> bool {
+    matches!(method.method.to_string().as_str(), "with_case_observer" | "with_judged_observer" | "with_finalizer")
+        && matches!(method.args.first(), Some(syn::Expr::Path(path)) if path.qself.is_none())
+        && method.args.len() == 1 && method.attrs.is_empty() && method.turbofish.is_none()
+}
+
+/// Recognize a target-specific decorator only if both arms return its input table.
+fn native_suite_argument<'a>(call: &'a syn::ExprCall, file: &syn::File) -> Option<&'a syn::Expr> {
+    let syn::Expr::Path(path) = &*call.func else { return None };
+    let name = path.path.get_ident()?;
+    let wrapper = file.items.iter().find_map(|item| match item {
+        syn::Item::Fn(function) if function.sig.ident == *name => Some(function),
+        _ => None,
+    })?;
+    if call.args.len() != 1 || wrapper.sig.constness.is_none() || !wrapper.attrs.is_empty() {
+        return None;
+    }
+    if wrapper.sig.inputs.len() != 1 { return None; }
+    let syn::FnArg::Typed(parameter) = wrapper.sig.inputs.first()? else { return None };
+    let syn::Pat::Ident(parameter) = &*parameter.pat else { return None };
+    let [syn::Stmt::Expr(syn::Expr::Block(native), None), syn::Stmt::Expr(syn::Expr::Block(other), None)] =
+        wrapper.block.stmts.as_slice() else { return None };
+    let [native_cfg] = native.attrs.as_slice() else { return None };
+    let [other_cfg] = other.attrs.as_slice() else { return None };
+    use quote::ToTokens;
+    let expected_native: syn::Attribute = syn::parse_quote!(#[cfg(target_arch = "x86_64")]);
+    let expected_other: syn::Attribute = syn::parse_quote!(#[cfg(not(target_arch = "x86_64"))]);
+    if native_cfg.to_token_stream().to_string() != expected_native.to_token_stream().to_string()
+        || other_cfg.to_token_stream().to_string() != expected_other.to_token_stream().to_string() {
+        return None;
+    }
+    let [syn::Stmt::Expr(decorated, None)] = native.block.stmts.as_slice() else { return None };
+    let mut decorated = decorated;
+    while let syn::Expr::MethodCall(method) = decorated {
+        if !observer_method(method) { return None; }
+        decorated = &method.receiver;
+    }
+    let [syn::Stmt::Expr(fallback, None)] = other.block.stmts.as_slice() else { return None };
+    let table = |expr: &syn::Expr| matches!(expr, syn::Expr::Path(path) if path.path.is_ident(&parameter.ident));
+    if !table(decorated) || !table(fallback) { return None; }
+    call.args.first()
 }
 
 /// The suite id, title and categories in the table the suite's `main` runs:
@@ -582,6 +628,21 @@ fn source_suite_files(files: &[(String, String)]) -> Result<(Entry, Vec<Category
     };
     let mut setup = SetupCheck { file: &file, active: HashSet::new(), errors: Vec::new(), in_main: true };
     for stmt in main.block.stmts.iter().take(main.block.stmts.len().saturating_sub(1)) {
+        if let syn::Stmt::Expr(syn::Expr::MethodCall(method), Some(_)) = stmt {
+            if method.method == "setup" && method.attrs.is_empty() && method.turbofish.is_none()
+                && matches!(&*method.receiver, syn::Expr::Path(path) if path.path.get_ident() == run_target.as_ref())
+                && run_target.is_some() && method.args.len() == 1 {
+                let argument = &method.args[0];
+                if matches!(argument, syn::Expr::Path(path) if path.path.get_ident().is_some_and(|name|
+                    file.items.iter().any(|item| matches!(item, syn::Item::Fn(f) if f.sig.ident == *name))))
+                    || matches!(argument, syn::Expr::Closure(_)) {
+                    setup.in_main = false;
+                    syn::visit::Visit::visit_expr(&mut setup, argument);
+                    setup.in_main = true;
+                    continue;
+                }
+            }
+        }
         syn::visit::Visit::visit_stmt(&mut setup, stmt);
     }
     if !setup.errors.is_empty() { return Err(table_error(&setup.errors.join("; "))); }
@@ -601,6 +662,9 @@ fn source_suite_files(files: &[(String, String)]) -> Result<(Entry, Vec<Category
         return Err(table_error(&format!("static {name} has attributes")));
     }
     let mut expr = &*table.expr;
+    if let syn::Expr::Call(call) = expr {
+        if let Some(argument) = native_suite_argument(call, file) { expr = argument; }
+    }
     // Builder flags that leave the table as it is: a case time limit, `gui` (the suite's
     // cases never skip, `gui_suites_never_skip`) and `defer_display`.
     // claim-lint:ok: tests/suite_manifests.rs gui_suites_never_skip enforces the no-skip rule.
@@ -608,6 +672,7 @@ fn source_suite_files(files: &[(String, String)]) -> Result<(Entry, Vec<Category
         let arity = match method.method.to_string().as_str() {
             "case_limit_ms" => 1,
             "gui" | "defer_display" => 0,
+            _ if observer_method(method) => 1,
             _ => usize::MAX,
         };
         if method.args.len() != arity || !method.attrs.is_empty() {
@@ -1955,6 +2020,24 @@ fn setup_is_silent_and_cannot_bypass_the_table() {
     assert!(source_suite(&format!("{table} fn prepare() -> Result<(), ()> {{ Ok(()) }} fn main() {{ let _ = prepare(); S.run() }}")).is_ok());
     for setup in ["return;", r#"println!("early");"#, "std::process::exit(0);", "let _ = prepare()?;", "prepare();"] {
         assert!(source_suite(&format!(r#"{table} fn prepare() {{ eprintln!("hidden"); }} fn main() {{ {setup} S.run() }}"#)).is_err(), "{setup}");
+    }
+}
+
+#[test]
+fn reported_setup_and_case_observation_preserve_the_table() {
+    let table = r#"static S: Suite = suite("d", "D", &[]).with_case_observer(observe);"#;
+    let prepare = r#"fn prepare() -> Result<(), String> { Err("input missing".into()) }"#;
+    let source = |body: &str| format!("{table} {prepare} fn main() {{ {body} }}");
+    let (suite, categories) = source_suite(&source("S.setup(prepare); S.run()")).unwrap();
+    assert_eq!(suite.id, "d");
+    assert!(categories.is_empty());
+    for body in [
+        "OTHER.setup(prepare); S.run()",
+        "S.setup(prepare); return; S.run()",
+        "S.setup(|| { std::process::exit(0); }); S.run()",
+        "S.setup(|| { panic!(); }); S.run()",
+    ] {
+        assert!(source_suite(&source(body)).is_err(), "{body}");
     }
 }
 

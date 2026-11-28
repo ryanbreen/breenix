@@ -179,12 +179,14 @@ fn attaching_a_desktop_reader_wakes_an_idle_compositor() {
     };
     let declaration = extract("pub struct LivePointer<'a>");
     let constructor = extract("pub fn new(session:");
+    let initialize = extract("fn with_session(session:");
     let fixture = format!(r#"
 use std::collections::BTreeMap;
 use std::sync::atomic::{{AtomicBool, Ordering}};
 static ATTACHED: AtomicBool = AtomicBool::new(false);
 static PUBLISHED: AtomicBool = AtomicBool::new(false);
 pub struct Session;
+enum SessionHandle<'a> {{ Borrowed(&'a mut Session) }}
 struct Event;
 struct Target;
 struct Delivery;
@@ -197,6 +199,7 @@ impl Reader {{ fn open(_: bool) -> Result<Self, String> {{ Ok(Self) }} }}
 {declaration}
 impl<'a> LivePointer<'a> {{
     {constructor}
+    {initialize}
     fn move_batch(&mut self, delta: (i32, i32), wanted: Option<u64>) -> Result<Option<Delivery>, String> {{
         assert_eq!(delta, (0, 0), "attachment must not move the pointer");
         assert_eq!(wanted, None);
@@ -209,7 +212,9 @@ fn main() {{
     let mut session = Session;
     let live = LivePointer::new(&mut session).unwrap();
     let _ = LivePointer::move_batch;
-    let _ = (&live.session, &live.reader, &live.desktop);
+    let SessionHandle::Borrowed(borrowed) = &live.session;
+    let _: &Session = borrowed;
+    let _ = (&live.reader, &live.desktop);
     assert!(live.pending.is_empty() && live.watched.is_empty() && live.last.is_none() && live.serials.is_empty());
     assert!(PUBLISHED.load(Ordering::SeqCst), "passive attachment left bwm asleep with no tree");
 }}

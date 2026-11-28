@@ -40,6 +40,21 @@ impl<T> Mutex<T> {
 }
 mod ipc { pub mod fd { pub struct FdTableRef; } }
 mod time { pub fn get_monotonic_time_ns() -> (u64, u64) { (0, 0) } }
+#[cfg(target_arch = "aarch64")]
+mod task {
+    pub mod lockup {
+        // The lockup sampler does not participate in signal selection.
+        #[derive(Default)]
+        pub(crate) struct CommandName;
+    }
+}
+#[cfg(target_arch = "x86_64")]
+mod arch_impl {
+    pub mod x86_64 {
+        #[path = "@ROOT@/kernel/src/arch_impl/x86_64/breakpoint.rs"]
+        pub mod breakpoint;
+    }
+}
 mod signal {
     #[path = "@ROOT@/kernel/src/signal/constants.rs"] pub mod constants;
     #[path = "@ROOT@/kernel/src/signal/timer_signal.rs"] mod timer_signal;
@@ -90,10 +105,18 @@ mod process {
         pub fn fork_allowed(_: &super::super::Manager, _: super::super::ProcessId) -> bool { true }
     }
 }
+mod exec_elf {
+    // The fake loader has the same entry boundary as ProcessManager, but it
+    // needs no ELF bytes to create the process whose signals we exercise.
+    pub struct ProcessImage<'a>(&'a [u8]);
+    impl<'a> From<&'a [u8]> for ProcessImage<'a> {
+        fn from(image: &'a [u8]) -> Self { Self(image) }
+    }
+}
 #[macro_export] macro_rules! diag_println { ($($arg:tt)*) => { { let _ = format_args!($($arg)*); } }; }
 struct Manager { processes: Rows, arm: bool, events: Vec<&'static str> }
 impl Manager {
-    fn create_process_with_argv(&mut self, _: String, _: &[u8], _: &[&[u8]], _: &(), _: Option<ProcessId>)
+    fn create_process_with_argv<'a>(&mut self, _: String, _: impl Into<exec_elf::ProcessImage<'a>>, _: &[&[u8]], _: &(), _: Option<ProcessId>)
         -> Result<ProcessId, &'static str> {
         self.events.push("load-child");
         self.processes.0.insert(ProcessId(2), Process::loaded());

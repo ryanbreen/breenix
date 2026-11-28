@@ -1,10 +1,12 @@
-"""Exercise production UI control bodies after the libuitest ui_app host build."""
+"""Exercise production UI control bodies with the staged UI host libraries."""
 from pathlib import Path
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+
+from ui_host_check import rustc_dependencies
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -22,19 +24,14 @@ def function(path, name):
 
 
 class Controls(unittest.TestCase):
-    def execute(self, source):
-        host = subprocess.check_output(['rustc', '-vV'], text=True).split('host: ')[1].splitlines()[0]
-        deps = ROOT / 'libs/libuitest/target' / host / 'debug/deps'
-        args = []
-        for name in ['breengel', 'serde_json']:
-            library = max(deps.glob(f'lib{name}-*.rlib'), key=lambda p: p.stat().st_mtime)
-            args += ['--extern', f'{name}={library}']
+    def execute(self, source, *extra_dependencies):
+        args = rustc_dependencies('breengel', 'serde_json', *extra_dependencies)
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch)
             (path / 'test.rs').write_text(source)
             result = subprocess.run((['taskpolicy', '-b'] if sys.platform == 'darwin' else []) +
                                     ['rustc', '--edition=2021', '-Dwarnings', '--test', str(path / 'test.rs'),
-                                     '-L', f'dependency={deps}', *args, '-o', str(path / 'test')],
+                                     *args, '-o', str(path / 'test')],
                                     capture_output=True, text=True, env=dict(os.environ, CARGO_BUILD_JOBS='4'))
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(path / 'test')], capture_output=True, text=True)
@@ -42,8 +39,7 @@ class Controls(unittest.TestCase):
 
     def test_pointer_waits_and_capture_are_reported(self):
         pointer = 'libs/libuitest/src/pointer_live.rs'
-        control = (ROOT / 'libs/libbreenix/src/suite_control.rs').read_text().replace(
-            '//! Real-time hang watchdogs and fork-shared case diagnostics.', '')
+        control = ROOT / 'libs/libbreenix/src/suite_control.rs'
         self.execute(r"""
 #![allow(dead_code, unused_imports)]
 extern crate self as libbreenix;
@@ -51,7 +47,7 @@ pub mod time {
     pub struct Time; impl Time {pub fn as_nanos(&self)->u128{1_000_000}}
     pub fn now_monotonic()->Result<Time,&'static str>{Ok(Time)}
 }
-mod control {""" + control + r"""}
+""" + f'#[path = "{control}"] mod control;\n' + r"""
 use control::{Wait,Watchdog};
 use std::time::{Instant,Duration};
 #[derive(Clone)] struct Event {device:u32,kind:u16,code:u16,value:i32,serial:u64}
@@ -163,15 +159,16 @@ pub fn wait_key_release(_serial:u64)->Result<(),String>{Ok(())}
     def test_ready_resize_receipts_do_not_sleep(self):
         self.execute('''
 use std::sync::atomic::{AtomicU64,Ordering};
+use libuitest::app::resize_grip;
+type Info = libbreenix::window::abi::WinInfo;
 static SLEPT:AtomicU64=AtomicU64::new(0);
 mod time {pub fn sleep_ms(n:u64)->Result<(),String>{super::SLEPT.fetch_add(n,super::Ordering::Relaxed);Ok(())}}
 mod key {pub const BUTTON_LEFT:u16=272;}
 pub mod input {pub fn wait_pointer_idle(_serial:u64)->Result<(),String>{Ok(())}}
 pub struct Event {pub serial:u64}
-pub struct Info {x:i32,y:i32,width:u32,height:u32}
 pub struct Live {w:u32,h:u32}
 impl Live {
-fn info(&self,_id:u64)->Result<Info,String>{Ok(Info{x:0,y:0,width:self.w,height:self.h})}
+fn info(&self,_id:u64)->Result<Info,String>{Ok(Info{width:self.w,height:self.h,..Info::default()})}
 fn move_to(&mut self,_point:(i32,i32))->Result<(),String>{Ok(())}
 pub fn session(&mut self)->&mut Self {self}
 pub fn raw_press(&mut self,_code:u16)->Result<(),String>{Ok(())}
@@ -189,7 +186,7 @@ impl App {
 ''' + function('libs/libuitest/src/app.rs', 'resize') + '''
 }
 #[test] fn six_ready_apps(){for i in 0..6 {let mut t=App{keys:Keys(Live{w:if i==5{600}else{400},h:if i==5{480}else{300}}),window:1};t.resize(300,200).unwrap();assert_eq!((t.keys.0.w,t.keys.0.h),(300,200));}assert_eq!(SLEPT.load(Ordering::Relaxed),0,"ready receipts must not add 5400 ms of blind delay");}
-''')
+''', 'libbreenix', 'libuitest')
 
     def test_peer_checks_share_one_tree_snapshot(self):
         self.execute('''

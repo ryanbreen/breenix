@@ -11,15 +11,13 @@ import tempfile
 import unittest
 
 from gt710_gr_live_unwind_test import item
+from guskit_layout_test import source as app_source
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def source(path):
-    revision = os.environ.get('GUSKIT_COLLAB_BASELINE')
-    if revision:
-        return subprocess.check_output(['git', 'show', f'{revision}:{path}'], cwd=ROOT, text=True)
-    return (ROOT / path).read_text()
+    return app_source(path, 'GUSKIT_COLLAB_BASELINE')
 
 
 class CollabPalette(unittest.TestCase):

@@ -55,6 +55,24 @@ static MODE:AtomicU32=AtomicU32::new(0);
 static WORKER_TID:AtomicU64=AtomicU64::new(73);
 static NOW:AtomicU64=AtomicU64::new(123_000);
 static SNAPSHOT_BUSY:AtomicBool=AtomicBool::new(false);
+// The included production mailbox is a singleton. Each fixed interleaving
+// gets exclusive use of it and starts with clean simulated device inputs.
+static FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn fixture() -> std::sync::MutexGuard<'static, ()> {
+    let guard = FIXTURE.lock().unwrap_or_else(|error| error.into_inner());
+    test_control::ENABLED.store(false, Ordering::Relaxed);
+    FAILED.store(false, Ordering::Relaxed);
+    LEDS.store(false, Ordering::Relaxed);
+    IRQ_ENABLED.store(false, Ordering::Relaxed);
+    EARLY.store(false, Ordering::Relaxed);
+    FATAL.store(false, Ordering::Relaxed);
+    MODE.store(0, Ordering::Relaxed);
+    SNAPSHOT_BUSY.store(false, Ordering::Relaxed);
+    NOW.store(123_000, Ordering::Relaxed);
+    assert!(!suite_replay::pending());
+    assert!(log_notice::LINES.lock().unwrap().is_empty());
+    guard
+}
 struct Work;
 impl Work {
     fn pending(&self)->bool { true }
@@ -155,6 +173,7 @@ fn run_worker() {
 }
 #[test]
 fn mailbox_keeps_scheduler_queries_lock_free_and_serializes_transactions() {
+    let _fixture = fixture();
     use suite_replay::{Request,submit,pending};
     assert_eq!(submit(Request::Keyboard,false).unwrap_err(),38);
     QUERY_ONLY.store(true,Ordering::Relaxed);
@@ -193,6 +212,7 @@ fn assert_diag(state:&str) {
 }
 #[test]
 fn sigkill_before_take_cancels_request() {
+    let _fixture = fixture();
     start_killed(1);
     assert_eq!(suite_replay::submit(suite_replay::Request::Keyboard,false).unwrap_err(),4);
     assert!(!suite_replay::pending());
@@ -201,6 +221,7 @@ fn sigkill_before_take_cancels_request() {
 }
 #[test]
 fn sigkill_after_take_keeps_worker_custody_until_answer() {
+    let _fixture = fixture();
     start_killed(2);
     assert_eq!(suite_replay::submit(suite_replay::Request::Keyboard,false).unwrap_err(),4);
     assert!(!suite_replay::pending());
@@ -211,6 +232,7 @@ fn sigkill_after_take_keeps_worker_custody_until_answer() {
 }
 #[test]
 fn sigkill_racing_answer_releases_mailbox_once() {
+    let _fixture = fixture();
     start_killed(3);
     let receipt=suite_replay::submit(suite_replay::Request::Keyboard,false).unwrap();
     assert_eq!((receipt.calls,receipt.posted,receipt.ring),(9,9,9));
@@ -221,6 +243,7 @@ fn sigkill_racing_answer_releases_mailbox_once() {
 
 #[test]
 fn sigkill_diagnostic_does_not_wait_for_worker_snapshot() {
+    let _fixture = fixture();
     start_killed(1);
     SNAPSHOT_BUSY.store(true,Ordering::Relaxed);
     assert_eq!(suite_replay::submit(suite_replay::Request::Keyboard,false).unwrap_err(),4);
@@ -231,6 +254,7 @@ fn sigkill_diagnostic_does_not_wait_for_worker_snapshot() {
 
 #[test]
 fn failed_controller_refuses_an_abandoned_request_with_eio() {
+    let _fixture = fixture();
     start_killed(2);
     assert_eq!(suite_replay::submit(suite_replay::Request::Keyboard,false).unwrap_err(),4);
     assert_diag("Taken");

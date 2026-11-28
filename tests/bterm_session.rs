@@ -1,24 +1,99 @@
+#[allow(dead_code)] // The fake drives the same close algorithm as the POSIX adapter.
 #[path = "../userspace/programs/src/bterm/session.rs"]
 mod session;
 
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+enum Call {
+    Signal(i32, i32),
+    Close(i32),
+    Reap(i32),
+}
+
+struct Fake {
+    calls: Vec<Call>,
+    now: Instant,
+    group_exists: bool,
+    polls_before_exit: usize,
+}
+
+impl session::SessionOps for Fake {
+    fn signal(&mut self, target: i32, signal: i32) -> io::Result<()> {
+        self.calls.push(Call::Signal(target, signal));
+        if target < 0 && !self.group_exists {
+            return Err(io::Error::from_raw_os_error(3));
+        }
+        Ok(())
+    }
+
+    fn close_master(&mut self, fd: i32) -> io::Result<()> {
+        self.calls.push(Call::Close(fd));
+        Ok(())
+    }
+
+    fn reap(&mut self, child: i32) -> io::Result<Option<i32>> {
+        self.calls.push(Call::Reap(child));
+        if self.polls_before_exit == 0 {
+            return Ok(Some(73 << 8));
+        }
+        self.polls_before_exit -= 1;
+        Ok(None)
+    }
+
+    fn now(&self) -> Instant {
+        self.now
+    }
+
+    fn pause(&mut self) {
+        self.now += Duration::from_secs(10);
+    }
+}
+
 #[test]
 fn closing_a_tab_hangs_up_its_group_and_reaps_the_shell() {
-    use std::{io::Read, os::unix::process::CommandExt, process::{Command, Stdio}};
-    unsafe extern "C" { fn setsid() -> i32; fn kill(pid: i32, signal: i32) -> i32; }
-    let mut command = Command::new("/bin/sh");
-    // Both shells keep the setsid group; each records HUP through its exit status.
-    command.args(["-c", r#"exec 3<&0; trap 'wait "$peer"; result=$?; if [ "$result" = 74 ]; then exit 73; else exit 75; fi' HUP; /bin/sh -c 'trap "exit 74" HUP; printf ready; read line' <&3 & peer=$!; wait "$peer"; read line"#])
-        .stdin(Stdio::piped()).stdout(Stdio::piped());
-    unsafe { command.pre_exec(|| if setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
-    let mut child = command.spawn().unwrap();
-    let pid = i32::try_from(child.id()).unwrap();
-    let mut ready = [0; 5];
-    child.stdout.as_mut().unwrap().read_exact(&mut ready).unwrap();
-    assert_eq!(&ready, b"ready");
-    use std::os::fd::IntoRawFd;
-    let master = std::fs::File::open("/dev/null").unwrap().into_raw_fd();
-    let status = session::hangup_and_reap(pid, Some(pid), master).unwrap().unwrap();
-    assert_eq!(status >> 8, 73, "shell did not receive SIGHUP");
-    assert_eq!(unsafe { kill(-pid, 0) }, -1, "tab group survived hangup");
-    assert_eq!(child.try_wait().unwrap_err().raw_os_error(), Some(10), "shell was not reaped");
+    let mut fake = Fake {
+        calls: Vec::new(),
+        now: Instant::now(),
+        group_exists: true,
+        polls_before_exit: 0,
+    };
+    assert_eq!(
+        session::hangup_and_reap_with(&mut fake, 42, Some(42), 5).unwrap(),
+        Some(73 << 8)
+    );
+    assert_eq!(
+        fake.calls,
+        [Call::Signal(-42, 1), Call::Close(5), Call::Reap(42)]
+    );
+}
+
+#[test]
+fn closing_before_setsid_signals_the_child_and_forces_cleanup_after_grace() {
+    let mut fake = Fake {
+        calls: Vec::new(),
+        now: Instant::now(),
+        group_exists: false,
+        polls_before_exit: 2,
+    };
+    assert_eq!(
+        session::hangup_and_reap_with(&mut fake, 42, Some(42), 5).unwrap(),
+        Some(73 << 8)
+    );
+    assert_eq!(
+        fake.calls,
+        [
+            Call::Signal(-42, 1),
+            Call::Signal(42, 1),
+            Call::Close(5),
+            Call::Reap(42),
+            Call::Reap(42),
+            Call::Signal(-42, 9),
+            Call::Signal(42, 9),
+            Call::Reap(42),
+        ]
+    );
 }
