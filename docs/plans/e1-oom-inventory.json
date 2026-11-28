@@ -801,6 +801,24 @@
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
+   "error": "reuse is skipped if the pass cannot remember the resident run",
+   "rollback": "the pass keeps its existing run records",
+   "functions": [
+    "Fills::keep_resident"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "BlockError::OutOfMemory if reserving the requested run fails",
+   "rollback": "the run is not queued for I/O",
+   "functions": [
+    "Fills::want"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
    "error": "ENOMEM",
    "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
    "functions": [
@@ -3303,6 +3321,15 @@
    "rollback": "before the segment is queued",
    "functions": [
     "OwnerLease::reserve"
+   ]
+  },
+  {
+   "file": "kernel/src/sync/validator.rs",
+   "owner": "E1-20",
+   "error": "records HeldFull when the fixed validator stack has no slot",
+   "rollback": "HeldStack::push allocates no memory and restores its length on refusal",
+   "functions": [
+    "Validator::acquire"
    ]
   },
   {
