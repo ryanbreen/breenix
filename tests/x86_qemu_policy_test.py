@@ -11,6 +11,15 @@ REFUSAL = ('x86 QEMU refused by the 2026-10-18 bare-metal-only policy (S23); '
 
 
 class X86QemuPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        defaults = (
+            'target/release/qemu-uefi', 'target/release/qemu-bios',
+            'target/debug/xtask', 'tools/breenix-runs/.build/debug/breenix-runs',
+        )
+        if not all((ROOT / path).is_file() for path in defaults):
+            subprocess.run(["bash", ROOT / "scripts/build-host-test-tools.sh"], cwd=ROOT, check=True)
+
     def require_binary(self, binary):
         self.assertTrue(binary.is_file(),
                         f"Missing {binary.name}; run scripts/build-host-test-tools.sh from the repository root")

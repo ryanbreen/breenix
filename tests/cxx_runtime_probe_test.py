@@ -12,6 +12,8 @@ import subprocess
 import sys
 import unittest
 
+from host_check_inputs import require_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAMS = ROOT / 'userspace/programs'
 LLVM_BIN = Path('/opt/homebrew/opt/llvm/bin')
@@ -55,7 +57,7 @@ class CxxRuntimeProbeTest(unittest.TestCase):
         seed = ROOT / 'target/ext2-aarch64.img'
         hosted = PROGRAMS / 'target/hosted/aarch64-breenix-hosted/release/suite-cxx-runtime'
         probes = PROGRAMS / 'target/cxx-runtime/aarch64'
-        self.assertTrue(seed.is_file(), 'run scripts/create_ext2_disk.sh --arch aarch64 first')
+        require_paths(self, seed)
 
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / 'cxx-runtime.img'
@@ -122,7 +124,7 @@ class CxxRuntimeProbeTest(unittest.TestCase):
             for probe in PROBES:
                 with self.subTest(arch=arch, probe=probe):
                     elf = directory / probe
-                    self.assertTrue(elf.is_file(), f'missing {elf}; run build.sh --arch {arch} --cxx-runtime')
+                    require_paths(self, elf)
                     [report] = json.loads(subprocess.check_output(
                         [readelf, '--elf-output-style=JSON', '--file-header', '--program-headers', elf],
                         timeout=5,

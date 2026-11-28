@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import unittest
 
+from host_check_inputs import require_env, require_paths
+
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path.home() / 'Library/Caches/breenix-e25/k7'
 PIN = '84709f085062cbf3c51fa507527c1b2334015178'
@@ -42,7 +44,7 @@ class CargoPort(unittest.TestCase):
         machine = MACHINES[arch]
         cargo = stage / 'bin/cargo'
         libc = stage / 'lib/libc.so'
-        self.assertTrue(cargo.is_file(), 'missing hosted Cargo ELF')
+        require_paths(self, cargo, libc)
         readelf = os.environ.get('LLVM_READELF', 'llvm-readelf')
 
         def inspect(path, *args):
@@ -108,7 +110,7 @@ class CargoPort(unittest.TestCase):
     def _check_cargo_process_state(self, arch):
         stage = cargo_stage(arch)
         cargo, libc = stage / 'bin/cargo', stage / 'lib/libc.so'
-        self.assertTrue(cargo.is_file(), 'missing hosted Cargo ELF')
+        require_paths(self, cargo, libc)
         nm = os.environ.get('LLVM_NM', 'llvm-nm')
         symbols = {}
         for path in (cargo, libc):
@@ -143,7 +145,7 @@ class CargoPort(unittest.TestCase):
 
     def test_arm_cargo_dynamic_relocations_are_supported(self):
         cargo = cargo_stage('aarch64') / 'bin/cargo'
-        self.assertTrue(cargo.is_file(), 'missing hosted ARM Cargo ELF')
+        require_paths(self, cargo)
         readobj = os.environ.get('LLVM_READOBJ', 'llvm-readobj')
         output = subprocess.check_output([readobj, '--dyn-relocations', cargo],
                                          text=True, timeout=30)
@@ -164,6 +166,7 @@ class CargoPort(unittest.TestCase):
         kd = ROOT / 'userspace/programs/target/kd'
         target = f'{arch}-breenix-hosted'
         if arch == 'x86_64':
+            require_paths(self, CACHE / 'g2.path')
             run = Path((CACHE / 'g2.path').read_text().strip())
             messages = Path(os.environ.get('BREENIX_X1_CARGO_MESSAGES_X86_64',
                             os.environ.get('BREENIX_X1_CARGO_MESSAGES',
@@ -173,11 +176,13 @@ class CargoPort(unittest.TestCase):
             inventory = directory / 'x1.json'
             machine = 'Advanced Micro Devices X86-64'
         else:
+            require_env(self, "BREENIX_X1_CARGO_MESSAGES_AARCH64", "BREENIX_X1_SYSROOT_AARCH64")
             messages = Path(os.environ['BREENIX_X1_CARGO_MESSAGES_AARCH64'])
             sysroot = Path(os.environ['BREENIX_X1_SYSROOT_AARCH64'])
             libc = Path(os.environ.get('BREENIX_X1_LIBC_AARCH64', kd / 'aarch64/libc.so'))
             inventory = directory / 'x1-aarch64.json'
             machine = 'AArch64'
+        require_paths(self, libc, messages, sysroot)
         record = json.loads(inventory.read_text())
         nm = os.environ.get('LLVM_NM', 'llvm-nm')
         readelf = os.environ.get('LLVM_READELF', 'llvm-readelf')
@@ -242,15 +247,20 @@ class CargoPort(unittest.TestCase):
                 self.assertEqual(sorted(missing), [])
 
     def test_openssl_breenix_archives(self):
+        require_paths(self, CACHE / 'g2.path')
         run = Path((CACHE / 'g2.path').read_text().strip())
         readelf = os.environ.get('LLVM_READELF', 'llvm-readelf')
         for arch, machine in (('x86_64', 'Advanced Micro Devices X86-64'),
                               ('aarch64', 'AArch64')):
             with self.subTest(arch=arch):
-                messages = Path(os.environ.get(
-                    f'BREENIX_X1_CARGO_MESSAGES_{arch.upper()}',
-                    os.environ.get('BREENIX_X1_CARGO_MESSAGES',
-                                   run / 'bootstrap-x86-inventory.cargo.jsonl')))
+                if arch == 'aarch64':
+                    require_env(self, 'BREENIX_X1_CARGO_MESSAGES_AARCH64')
+                    messages = Path(os.environ['BREENIX_X1_CARGO_MESSAGES_AARCH64'])
+                else:
+                    messages = Path(os.environ.get('BREENIX_X1_CARGO_MESSAGES_X86_64',
+                                    os.environ.get('BREENIX_X1_CARGO_MESSAGES',
+                                                   run / 'bootstrap-x86-inventory.cargo.jsonl')))
+                require_paths(self, messages)
                 outputs = []
                 for line in messages.read_text().splitlines():
                     if not line.startswith('{'):

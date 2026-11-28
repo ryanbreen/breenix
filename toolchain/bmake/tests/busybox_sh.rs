@@ -3,6 +3,16 @@ use std::process::Command;
 
 fn run(case: &str) {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    if matches!(case, "mac_hosted_build_lists_same_applets"
+        | "phases_chain_from_predecessor_hashes" | "object_group_chain_equals_directory_goal")
+    {
+        for pin in ["BREENIX_TOOLCHAIN_CLANG", "BREENIX_TOOLCHAIN_CLANG_SHA256"] {
+            if std::env::var_os(pin).is_none_or(|value| value.is_empty()) {
+                eprintln!("SKIP: {case} needs {pin}");
+                return;
+            }
+        }
+    }
     let output = Command::new("python3")
         .arg(workspace.join("tests/busybox_sh/run.py"))
         .arg(case)

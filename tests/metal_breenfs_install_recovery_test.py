@@ -237,7 +237,7 @@ class StoppedUpgradeTest(upgrade.BreenfsUpgradeFixture):
         build = dict(manager=dict(sha256=boot.metal_image.sha256(manager)))
         with patch.object(boot.metal_image, 'extract_esp', return_value={}), \
              patch.object(boot.metal_disk, 'stage', return_value=({}, {})), \
-             patch.object(persist, 'slot_image', side_effect=lambda path, *_: path.write_bytes(b'candidate')), \
+             patch.object(persist, 'slot_image', side_effect=lambda path, *_, **kw: path.write_bytes(b'candidate')), \
              patch.object(persist, 'store_definition'):
             with self.assertRaisesRegex(boot.Finish, 'NEXT'):
                 driver.prepare_install(inputs, build)

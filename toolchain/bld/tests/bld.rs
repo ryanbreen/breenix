@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bobj::ar::{self, IndexEntry};
 use bobj::elf::{
@@ -16,11 +16,9 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!("bld-r-{}-{nanos}", std::process::id()));
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("bld-r-{}-{sequence}", std::process::id()));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -135,8 +133,9 @@ fn worker(value: u64) -> Vec<u8> {
 fn write_parts(root: &Scratch, entry: &[u8]) {
     fs::write(root.0.join("first.o"), first(entry)).unwrap();
     let worker = worker(0);
+    let unused = first(b"unused");
     let archive = ar::write(
-        &[(b"worker.o", &worker), (b"unused.o", b"unused member")],
+        &[(b"worker.o", &worker), (b"unused.o", &unused)],
         &[IndexEntry {
             name: b"worker",
             member: 0,

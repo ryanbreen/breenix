@@ -215,7 +215,7 @@ class SmbStagingTest(unittest.TestCase):
                     build = next(call.args[0] for call in processes.call_args_list if '_build' in call.args[0])
                     self.assertEqual('--smb-helper' in build, needs_smb)
         deploy = Path(metal_root.__file__).with_name('metal-deploy').read_text()
-        self.assertIn('users-hostssh smb-restart', deploy)
+        self.assertRegex(deploy, r"\busers-hostssh\b[^\n]*\bsmb-restart\b")
 
     def test_restart_records_are_answered_once_and_failures_leave_no_marker(self):
         helper = load_script('smb-restart')
@@ -251,13 +251,18 @@ class SmbStagingTest(unittest.TestCase):
         import shlex
         import shutil
         deploy = Path(metal_root.__file__).with_name("metal-deploy").read_text()
-        line = next(line for line in deploy.splitlines() if line.startswith("pack metal-run "))
-        names = shlex.split(line.rstrip().rstrip(chr(92)))
+        pack = next(line for line in deploy.replace("\\\n", " ").splitlines()
+                    if line.startswith("pack -h metal-run "))
+        names = shlex.split(pack.split("|", 1)[0])[2:]
         with tempfile.TemporaryDirectory() as tmp:
-            for name in names[1:]:
-                source = Path(metal_root.__file__).parent / name
-                if source.is_file():
-                    shutil.copy(source, tmp)
+            source = Path(metal_root.__file__).parent
+            entries = iter(names)
+            for name in entries:
+                if name == '-C':
+                    self.assertEqual(next(entries), '$HERE/..')
+                    source = source.parent
+                elif (source / name).is_file():
+                    shutil.copy(source / name, tmp)
             result = subprocess.run([sys.executable, str(Path(tmp) / "metal-run"), "--help"],
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

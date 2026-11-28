@@ -61,7 +61,14 @@ fn main() {{
             slots.write_json(run / 'slots.json', dict(current=None, previous=None, next=None))
             (run / 'build.json').write_text('{}')
             ext2 = ARTIFACTS['disk_digests'](run, ARTIFACTS['EXT2_DISKS'])
-            slots.write_json(run / ARTIFACTS['CYCLE_RECORD'], dict(phase='cutover', boots={}, ext2=ext2))
+            generation = 'fixture'
+            slots.write_json(run / ARTIFACTS['CYCLE_RECORD'],
+                             dict(phase='cutover', boots={}, ext2=ext2, userland=generation))
+            mounts = ['/dev/fixture / breenfs ro 0 0', '/dev/fixture /home breenfs rw,nosuid,nodev 0 0']
+            mounts += [f'/dev/fixture {path} breenfs rw 0 0' for path in ARTIFACTS['SHARED_BINDS']]
+            slots.write_json(boot / ARTIFACTS['MIGRATION_PROBE'],
+                             dict(boot=boot_id, phase='cutover', generation=generation,
+                                  sentinelSha256='a' * 64, mounts='\n'.join(mounts)))
             try:
                 ARTIFACTS['finish_cycle'](run, 'cutover', 0)
             except ValueError as error:

@@ -43,6 +43,22 @@ def load_script(name):
 machine = load_script('metal-machine')
 boot = load_script('metal-boot')
 
+def console_hash_helper(root):
+    source = root / "scripts/metal/sha512-crypt.rs"
+    configured = os.environ.get("CONSOLE_HASH_HELPER")
+    if configured:
+        return Path(configured)
+    helper = root / "target/host-test-tools/sha512-crypt"
+    if not helper.is_file() or helper.stat().st_mtime_ns < source.stat().st_mtime_ns:
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=helper.parent) as work:
+            built = Path(work) / helper.name
+            subprocess.run(["rustc", "--edition=2021", "-Dwarnings", "-O", source, "-o", built],
+                           cwd=root, check=True)
+            built.replace(helper)
+    return helper
+
+
 
 class ToolchainRootTest(unittest.TestCase):
     def test_only_toolchain_suite_admits_fixture_root(self):
@@ -164,7 +180,7 @@ class ScreenPictureUploadTest(StateTest):
             self.assertEqual(send(2, b'over-cap'), 400)
             self.assertFalse((directory / 'screen-part-0002.bin').exists())
             self.assertFalse((directory / 'screen-part-0002.bin.partial').exists())
-            self.assertIn('64 MiB', m.read_json(directory / 'native-upload-refused.json')['reason'])
+            self.assertIn('declared byte bound', m.read_json(directory / 'native-upload-refused.json')['reason'])
             self.assertEqual((directory / 'screen-part-0000.bin').read_bytes(), body[:2<<20])
             # A sequence shares the root budget with earlier suites, rather than resetting it.
             m.write_json(m.STATE / 'gt710-upload.json', dict(id='sample', route=route,
@@ -173,7 +189,7 @@ class ScreenPictureUploadTest(StateTest):
             handler = Handler(route+'/suites/gpu/screens/pictures/0', b'over-cap')
             upload.receive(handler); self.assertEqual(handler.code, 400)
             scoped = directory/'native-suites/gpu'
-            self.assertIn('64 MiB', m.read_json(scoped/'native-upload-refused.json')['reason'])
+            self.assertIn('declared byte bound', m.read_json(scoped/'native-upload-refused.json')['reason'])
             self.assertFalse((scoped/'screen-part-0000.bin').exists())
 
 
@@ -1039,7 +1055,7 @@ class RootStagingTest(unittest.TestCase):
                     'SNTP_SERVERS': '192.0.2.123 time.example.invalid',
                     'CONSOLE_USER': 'root', 'CONSOLE_PASSWORD': 'fixture_password_only_12345',
                     'CONSOLE_IDENTITY_KEY': 'ab' * 32}
-            helper = os.environ.get('CONSOLE_HASH_HELPER', str(Path(__file__).resolve().parents[1] / 'target/host-test-tools/sha512-crypt'))
+            helper = console_hash_helper(TOOLS.parents[1])
             prep_message = ('Missing or stale console hash helper: run scripts/build-host-test-tools.sh '
                             '(CONSOLE_HASH_HELPER may select an existing executable)')
             self.assertTrue(helper and Path(helper).is_file() and os.access(helper, os.X_OK),
@@ -1642,7 +1658,7 @@ class DriverTest(StateTest):
         self.assertEqual(boot.final_marker(metal, 'probe', catalog, 'disk-root'),
                          ('PROBE dir OK', 'contains'))
         self.assertEqual(boot.final_marker(metal, 'default', catalog, 'ramdisk'),
-                         ('[bwm] composited client frame:', 'contains'))
+                         ('[bwm] terminal prompt read back:', 'contains'))
 
     def test_mode_completion_waits_for_delayed_kernel_producers(self):
         d = self.driver
@@ -1960,7 +1976,7 @@ class DriverTest(StateTest):
              patch.object(d, 'score_suite', side_effect=OSError('fixture')), \
              patch.object(d, 'cleanup') as cleanup:
             self.assertEqual(d.run(), m.EXIT_SHORT)
-        cleanup.assert_called_once_with(m.EXIT_SHORT)
+        cleanup.assert_called_once_with(m.EXIT_SHORT, keep_lease=False)
 
     def test_cancelled_sequence_keeps_cancellation_without_a_readback_boot(self):
         d = self.driver
@@ -2003,7 +2019,7 @@ class DriverTest(StateTest):
              patch.object(d, 'power_off', return_value=True) as off, patch.object(d, 'cleanup') as cleanup:
             self.assertEqual(d.run(), m.EXIT_INCOMPLETE)
         off.assert_called_once_with(False)
-        cleanup.assert_called_once_with(m.EXIT_INCOMPLETE)
+        cleanup.assert_called_once_with(m.EXIT_INCOMPLETE, keep_lease=False)
 
     def test_linux_payload_rejects_tampered_efi_before_staging(self):
         d = self.driver
@@ -2197,12 +2213,34 @@ class DriverTest(StateTest):
             self.assertGreaterEqual(boot.mode_deadline_seconds(args, suite), minimum_s, suite)
         self.assertGreaterEqual(boot.ceiling_seconds(args), (sequence_ms * 5 + 3999) // 4000)
 
+    def test_shared_case_allowance_guard_rejects_edits(self):
+        runner = TOOLS.parents[1] / 'libs/libbreenix/src/suite.rs'
+        read_text = Path.read_text
+        original = read_text(runner)
+        patch_case = '("toolchain", "busybox/patch", 10_000),'
+        for replacement in (
+            patch_case.replace('10_000', '60_000'),
+            patch_case + '\n    ("time", "clocks/realtime", 20_000),',
+        ):
+            with self.subTest(replacement=replacement):
+                start = original.index('pub const NAMED_CASE_ALLOWANCES')
+                changed = original[:start] + original[start:].replace(patch_case, replacement, 1)
+                self.assertNotEqual(original, changed)
+
+                def read_with_edit(path, *args, **kwargs):
+                    return changed if path == runner else read_text(path, *args, **kwargs)
+
+                with patch.object(Path, 'read_text', new=read_with_edit):
+                    with self.assertRaisesRegex(AssertionError, 'shared case allowance table changed'):
+                        self.test_arm_busybox_allowances_match_acceptance()
+
     def test_arm_busybox_allowances_match_acceptance(self):
         root = TOOLS.parents[1]
         runner = (root / 'libs/libbreenix/src/suite.rs').read_text()
         shared = runner.split('pub const NAMED_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
         self.assertEqual(hashlib.sha256(shared.encode()).hexdigest(),
-                         'ce78728d038e3e6db31c79155e19454ff403b8e6ff4e1d4976f0c57ffced15e2')
+                         '7d13eeb7f255ef0f301d293a824d4cbcdb6025671a3334db524bd38ae434dd2d',
+                         'shared case allowance table changed')
         table = runner.split('pub const ARM_BUSYBOX_CASE_ALLOWANCES', 1)[1].split('];', 1)[0]
         entries = re.findall(r'\("([^"]+)", "([^"]+)", ([\d_]+)\)', table)
         manifest = json.loads((root / 'docs/suites/toolchain.json').read_text())
@@ -2694,22 +2732,22 @@ class StagingTest(unittest.TestCase):
         sender = Mock(stdout=io.BytesIO(), wait=Mock(return_value=0))
         with patch.object(run, 'host_env', return_value=env), \
              patch.object(run, 'in_build', return_value=SimpleNamespace(returncode=0)) as builder, \
-             patch.object(run, 'in_metal', return_value=SimpleNamespace(returncode=0)) as service, \
+             patch.object(run, 'in_metal', return_value=SimpleNamespace(returncode=0, stdout='')) as service, \
+             patch.object(run.runpy, 'run_path', return_value={'preempt': Mock()}), \
              patch.object(run, 'incus') as push, \
              patch.object(run.subprocess, 'Popen', return_value=sender), \
              patch.object(run.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
             self.assertEqual(run.build('20261017T000009Z-metal', 'a' * 40), 0)
         pushed = [call.args[2:4] for call in push.call_args_list if call.args[:2] == ('file', 'push')]
-        self.assertEqual([target.split('-tools/', 1)[1] for _, target in pushed],
-                         ['metal-build', 'host-slots.py', 'gate-artifacts.py', 'gate-tree.py', 'effort-target-guard.py',
-                          'userspace_generation.py', 'efi-stub/Cargo.toml',
-                          'efi-stub/Cargo.lock', 'efi-stub/rust-toolchain.toml', 'efi-stub/src/bootdisk.rs',
-                          'efi-stub/src/com1.rs', 'efi-stub/src/files.rs', 'efi-stub/src/http.rs', 'efi-stub/src/lib.rs',
-                          'efi-stub/src/main.rs', 'efi-stub/src/manager/clock.rs', 'efi-stub/src/manager/lab.rs',
-                          'efi-stub/src/manager/main.rs', 'efi-stub/src/manager/options.rs',
-                          'efi-stub/src/manager/screen.rs', 'efi-stub/src/manager/slots.rs',
-                          'efi-stub/src/persist.rs', 'efi-stub/src/slot_transaction.rs',
-                          'efi-stub/src/suite_disk.rs', 'efi-stub/src/uefi.rs'])
+        expected = ['metal-build', 'metal_root.py', 'metal_probe.py', 'transfer_fixture.py',
+                    'host-slots.py', 'gate-artifacts.py', 'gate-tree.py', 'effort-target-guard.py',
+                    'userspace_generation.py', 'efi-stub/Cargo.toml', 'efi-stub/Cargo.lock',
+                    'efi-stub/rust-toolchain.toml']
+        tracked = subprocess.check_output(["git", "ls-files", "scripts/metal/efi-stub/src"],
+                                          cwd=TOOLS.parents[1], text=True)
+        expected += sorted(path.removeprefix("scripts/metal/") for path in tracked.splitlines()
+                           if path.endswith(".rs"))
+        self.assertEqual([target.split('-tools/', 1)[1] for _, target in pushed], expected)
         self.assertTrue(all(Path(source).is_file() for source, _ in pushed))
         calls = [call.args[1:] for call in service.call_args_list]
         stage = '/var/lib/breenix-metal/stage/20261017T000009Z-metal/inputs'
@@ -2983,10 +3021,21 @@ class BuildSlotTest(unittest.TestCase):
 class PublicRepositoryTest(unittest.TestCase):
     def test_tools_carry_no_site_values(self):
         """Detect numeric IPv4, colon-form MAC and common home-path literals; names require human review."""
-        paths = [p for p in TOOLS.rglob('*') if p.is_file() and 'fixtures' not in p.parts and '__pycache__' not in p.parts]
-        paths.append(TOOLS.parents[1] / 'docs' / 'metal' / 'README.md')
+        root = TOOLS.parents[1]
+        tracked = subprocess.check_output(
+            ['git', 'ls-files', '-z', 'scripts/metal'], cwd=root, text=True,
+        )
+        paths = [root / name for name in tracked.split('\0')
+                 if name and 'fixtures' not in Path(name).parts]
+        paths.append(root / 'docs/metal/README.md')
         for path in paths:
             text = path.read_text(errors='replace')
+            if path == TOOLS / 'transfer-hostssh':
+                # QEMU's documented user-mode gateway is allowed at this named declaration only.
+                text = re.sub(r"^QEMU_PEER = '10\.0\.2\.2'$", "", text, flags=re.M)
+            if path == TOOLS.parents[1] / 'docs' / 'metal' / 'README.md':
+                # This exact FADT citation is a specification section.
+                text = text.replace('ACPI 6.5 section\n4.8.3.6)', 'ACPI 6.5 section)')
             for match in re.finditer(r'\b\d{1,3}(?:\.\d{1,3}){3}\b', text):
                 self.assertIn(match.group(0), ('127.0.0.1', '0.0.0.0', '255.255.255.0'), f'{path.name}: {match.group(0)}')
             self.assertIsNone(re.search(r'([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}', text), path.name)

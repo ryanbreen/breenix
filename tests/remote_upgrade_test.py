@@ -136,7 +136,7 @@ class UpgradePinRecovery(unittest.TestCase):
                     calls.append((command, pin))
                     output = {
                         'id -u': '1000',
-                        'cat /usr/share/factory/generation': 'generation',
+                        '/bin/cat /usr/share/factory/generation': 'generation',
                         'cat /run/breenix/services': 'services',
                         '/bin/cat /proc/mounts': 'mounts',
                         '/bin/ls -a "$HOME"': '',

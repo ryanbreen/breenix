@@ -14,7 +14,7 @@ class Routes(unittest.TestCase):
             'completion', 'copy', 'channel', 'flips', 'switching', 'native',
             'memory', 'board', 'firmware', 'console', 'core', 'device',
         }
-        gpu = {'resources', 'alpha', 'shapes', 'isolation'}
+        gpu = {'resources', 'alpha', 'shapes', 'isolation', 'performance', 'presentation'}
         self.assertEqual(set(API['capture_categories'](dict(mode='probe'))), probe)
         self.assertEqual(set(API['capture_categories'](dict(mode='suite', suite='console'))), console)
         # G12/G13/G17: GPU step rows use the separate companion capture,
