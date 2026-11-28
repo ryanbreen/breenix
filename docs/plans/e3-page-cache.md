@@ -4,7 +4,9 @@ Status: design and PR sequence. E3-1 adds the pure modules, which no kernel path
 absent, Hole and poisoned pages explicit in today's mapping cache. E3-3 maps exec images through the
 cache, with the ETXTBSY rule of 10.3 (adopted by DEV-49(1)). E3-4 adds the fill interface: population fills
 claimed frames through `FileSystem::fill`, and BreenFS's fill reads its runs from the device, not through
-the block cache. Builders
+the block cache. E3-5 adds readahead for population and the hints: population fills in windows of at most
+`max` pages, and `POSIX_FADV_WILLNEED` queues windows to a readahead worker under a free-memory budget.
+Builders
 append the detail deviations they make under DEV-39(2) to section 22.
 
 Rulings. DEV-41(2) starts this design and orders implementation to begin as soon as its E1 and E2
@@ -2536,3 +2538,62 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-4, the check commit.** It carries the interface, population through `fill` and the window seam,
   with BreenFS on the default fill as well (today's reads through the transfer), and the next commit adds
   BreenFS's fill, so the red results are today's behaviour through the same checks.
+- **E3-5, `max` before E4 (8.1).** `readahead_max` is the block layer's one request (`RUN_BYTES`, 64 KiB)
+  times a queue depth of 1, so 16 pages, and it does not halve under pressure, because no `BlockDevice`
+  reports a transfer or a depth before E4 and no zone pressure flag exists before E1's watermarks; so
+  population fills in 16-page batches again, where E3-4 filled each run whole.
+- **E3-5, Filling before E3-6 (8.1, 8.2).** A queued window's claim (`Claim::filling`) holds no frame:
+  the worker allocates a window's frames when it starts it, because before E3-6 a cache page has no
+  `FrameMeta` to be Filling in; so "at most `max` pages in Filling at any step" is checked as the frames
+  handed to one fill, and the budget charges the frames each queued window will take.
+- **E3-5, one stream's share (8.1, 8.2).** One call queues at most a quarter (`STREAMS`) of the budget,
+  which is an eighth (`SHARE`) of the free frames and of the free heap, rather than at most `max` pages
+  per stream, because section 18's check queues a 1,024-page WILLNEED whole while `max` is 16 pages.
+- **E3-5, what the budget counts (8.2).** A window's cost is its frames and the heap bytes of its job, its
+  claim and the cache entries its merge reserves, and the bounce buffer is held back from the limit once,
+  for the one running window; the entries are reserved at the merge rather than at queue time, because
+  before E3-6 the cache is one sorted vector per file and a reservation per queued hint would hold its
+  heap until the hint ran.
+- **E3-5, Native files only (6.5).** The worker serves `CachePolicy::Native` files, and a MappedOnly
+  file's WILLNEED keeps its synchronous population of at most `max` pages, because ext2's transfer waits
+  for the inode's other transfer (`wait_for_inode`), so a worker's fill could wait on an exec that waits
+  on the worker, and DEV-49 Q3 keeps E3 work out of ext2.
+- **E3-5, a demand's wait (8.2, 9.2a).** A demand that reaches a window's page moves that window to the
+  head of the queue, waits for its claim to end, and fills what it left absent itself, rather than
+  reading the window's outcome off the frame, because before E3-6 a frame has no `FrameMeta` to hold
+  one; a window whose fill fails is dropped like a canceled one, and the demand's own fill meets the
+  error. A context that may not park, or has no memory for its wait entry, fills those pages itself.
+  The head move is so that a demand waits for its own pages, not for the windows queued before them.
+- **E3-5, one wait channel (4.5).** Demands wait on one queue whichever window holds their pages, with each waiter
+  rechecking its own claims, until E3-6 hashes pages to channels, because before E3-6 a page has no
+  frame descriptor to hash.
+- **E3-5, the mapping's stream (8.1).** An mmap population uses its descriptor's readahead state, and
+  `POSIX_FADV_NORMAL`, `SEQUENTIAL` and `RANDOM` set that state's hint, because before E3-11 population
+  runs before its VMA exists; E3-11's VMA carries its own.
+- **E3-5, the window past a demand (8.1, 8.2).** The part of a stream's window past the demand is queued
+  to the worker, its first page marked `READAHEAD`, rather than read in the demand's fill, because before
+  E3-11 a population binds and pins exactly its demand, and an error in a page it did not demand must not
+  fail the mapping.
+- **E3-5, exec has no stream.** Exec's population takes windows of at most `max` pages and queues no window
+  past its runs, because exec populates the pages its loads map at once, and a window its next run
+  reaches would only make it wait on the worker.
+- **E3-5, madvise before E3-11.** `MADV_WILLNEED`, `MADV_DONTNEED`, `MADV_SEQUENTIAL` and `MADV_RANDOM`
+  keep today's behaviour on file mappings, because before E3-11 a page a mapping covers is resident, a
+  Hole or poisoned (the module invariant of `file_map.rs`), so there is no absent page to read ahead or
+  unbound page to drop, and no path reads a VMA's readahead state.
+- **E3-5, DONTNEED (8.1).** `POSIX_FADV_DONTNEED` drops the range's clean pages, Holes and poisoned
+  pages that no binding covers and no claim holds, the pages `evict` would retire, because those are the
+  ones no mapping or population depends on.
+- **E3-5, the counts (16).** `/proc/breenix/pagecache` gains `readahead_issued`, `readahead_filled`,
+  `readahead_dropped` (a short budget's or a failed fill's), `readahead_waits` and the budget's charge;
+  `readahead_waits` stands for section 16's "used", because before E3-7 no read reports a hit, and a
+  cache page does not record the window that filled it until E3-6.
+- **E3-5, the worker thread.** It starts at the first window offered, and a hint that finds it unable to
+  start takes the synchronous path, because no E3 PR before E3-6 has a boot-time hook for it.
+- **E3-5, the checks.** Each test thread has its own queue and runs the worker's passes itself, with a
+  host free-memory value standing for the frame allocator and the heap; the waiting reader runs on a
+  second thread, and the interleavings are fixed by the `fill_window` hooks (`on_filled`, `on_wait`). The
+  one-cap check maps sparse 1 GiB files, so its fills report Holes and read no device block.
+- **E3-5, the check commit.** It carries the interface with today's behaviour (`advise_willneed`
+  populating at most 16 pages, a `readahead_pass` that returns false) and the host seams, and the next
+  commit adds the worker, so the red results are today's behaviour through the same checks.
