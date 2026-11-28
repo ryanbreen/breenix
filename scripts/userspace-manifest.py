@@ -14,10 +14,12 @@ legacy target or a legacy archive. check refuses the same, and an archive that
 changed after the ELFs were linked.
 
   userspace-manifest.py write --arch x86_64|aarch64 --expected NAME...
-  userspace-manifest.py check --arch x86_64|aarch64 [--disk IMAGE]
+  userspace-manifest.py check --arch x86_64|aarch64 [--disk IMAGE] [--generation-record FILE]
 
 --disk also refuses a disk image packed before the installed userspace last
-changed. The manifest is rewritten only when its content changes, so its
+changed. --generation-record writes the checked arch and generation, which the
+seed builders install at /usr/lib/breenix/userspace-generation.json for suite
+staging (scripts/toolchain-image.py). The manifest is rewritten only when its content changes, so its
 modification time marks the last userspace change.
 """
 import argparse
@@ -169,6 +171,8 @@ def main():
     parser.add_argument('operation', choices=('write', 'check'))
     parser.add_argument('--arch', choices=('x86_64', 'aarch64'), required=True)
     parser.add_argument('--disk', type=Path)
+    parser.add_argument('--generation-record', type=Path,
+                        help='check: write the checked arch and generation here for the seed')
     parser.add_argument('--expected', nargs='+', default=[],
                         help='write: the ELF names (without .elf) the producers install')
     args = parser.parse_args()
@@ -183,6 +187,10 @@ def main():
     if error:
         print(f'ERROR: {error}', file=sys.stderr)
         return 1
+    if args.generation_record is not None:
+        manifest = json.loads((elf_dir(args.arch) / MANIFEST).read_text())
+        args.generation_record.write_text(json.dumps(
+            dict(arch=args.arch, generation=manifest['generation']), indent=1, sort_keys=True) + '\n')
     print(f'Prebuilt {args.arch} userspace matches its sources')
     return 0
 

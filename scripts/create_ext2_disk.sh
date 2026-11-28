@@ -100,7 +100,11 @@ fi
 
 # Both native and gate disks use the exact output of the local libc build.
 # Required-applet validation rejects an incomplete BusyBox build.
-python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" check --arch "$ARCH"
+# The seed records the checked generation for suite staging (toolchain-image.py).
+GENERATION_RECORD="$TARGET_DIR/userspace-generation-$ARCH.json"
+mkdir -p "$TARGET_DIR"
+rm -f "$GENERATION_RECORD"
+python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" check --arch "$ARCH" --generation-record "$GENERATION_RECORD"
 "$SCRIPT_DIR/install-libc-busybox.sh" --check "$USERSPACE_DIR" "$PROJECT_ROOT/vendor/busybox/required-applets"
 
 echo "Creating ext2 disk image..."
@@ -246,6 +250,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$SCRIPT_DIR/install-layout.sh:/install-layout.sh:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/service-tables:/service-tables:ro" \
+        -v "$GENERATION_RECORD:/generation-record:ro" \
         -v "$PROJECT_ROOT/vendor/busybox/required-applets:/required-applets:ro" \
         -v "$TEST_SSH_DIR:/test-ssh:ro" \
         -e "OUTPUT_FILENAME=$OUTPUT_FILENAME" \
@@ -497,6 +502,10 @@ INITJS
             cp "/service-tables/$BREENIX_ARCH" /mnt/ext2/etc/breenix/services
             chmod 0644 /mnt/ext2/etc/breenix/services
             echo "  Created /etc/breenix/services"
+            mkdir -p /mnt/ext2/usr/lib/breenix
+            cp /generation-record /mnt/ext2/usr/lib/breenix/userspace-generation.json
+            chmod 0644 /mnt/ext2/usr/lib/breenix/userspace-generation.json
+            echo "  Created /usr/lib/breenix/userspace-generation.json"
 
             sh /install-layout.sh /mnt/ext2 /binaries /layout.tsv
 
@@ -798,6 +807,10 @@ INITJS
     cp "$PROJECT_ROOT/libs/libbreenix/src/service-tables/$ARCH" "$MOUNT_DIR/etc/breenix/services"
     chmod 0644 "$MOUNT_DIR/etc/breenix/services"
     echo "  Created /etc/breenix/services"
+    mkdir -p "$MOUNT_DIR/usr/lib/breenix"
+    cp "$GENERATION_RECORD" "$MOUNT_DIR/usr/lib/breenix/userspace-generation.json"
+    chmod 0644 "$MOUNT_DIR/usr/lib/breenix/userspace-generation.json"
+    echo "  Created /usr/lib/breenix/userspace-generation.json"
 
     sh "$SCRIPT_DIR/install-layout.sh" "$MOUNT_DIR" "$USERSPACE_DIR" "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
 

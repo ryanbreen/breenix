@@ -38,7 +38,12 @@ class BusyBoxStagingTest(unittest.TestCase):
         self.mkfs, self.debugfs = self.image.require_e2fsprogs("mke2fs", "debugfs")
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.seed = self.directory / "seed.img"
-        subprocess.run([self.mkfs, "-q", "-F", "-t", "ext2", self.seed, "96M"],
+        # An E6 x86-64 seed, as create_ext2_disk.sh records it; the BusyBox fixture is x86-64.
+        tree = self.directory / "seed"
+        record = tree / self.image.SEED_GENERATION
+        record.parent.mkdir(parents=True)
+        record.write_text(json.dumps({"arch": "x86_64", "generation": {"name": "e6"}}))
+        subprocess.run([self.mkfs, "-q", "-F", "-t", "ext2", "-d", tree, self.seed, "96M"],
                        check=True, capture_output=True)
 
     def stage(self, bundle, suites, milestone=None):
