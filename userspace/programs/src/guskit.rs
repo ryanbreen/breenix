@@ -21,6 +21,25 @@ fn session_title(name: &str) -> String {
     format!("Gus Kit ({})", &name[..end])
 }
 
+fn update_session_title<E>(
+    title: &mut String,
+    collaborating: bool,
+    name: Option<&str>,
+    window: u64,
+    set_title: impl FnOnce(u64, &[u8]) -> Result<u64, E>,
+) -> Result<(), E> {
+    if !collaborating {
+        if let Some(name) = name {
+            let next = session_title(name);
+            if next != *title {
+                set_title(window, next.as_bytes())?;
+                *title = next;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[path = "guskit/dimensions.rs"] mod dimensions;
 #[path = "guskit/layout.rs"] mod layout;
 use layout::Layout;
@@ -587,17 +606,9 @@ fn main() {
                 Err(e) => eprintln!("Gus Kit resize refused: {width}x{height}: {e}"),
             }
         }
-        if !collaborating {
-            if let Some(session) = &app.session {
-                let next_title = session_title(&session.core.model.name);
-                if next_title != title {
-                    libbreenix::window::set_title(win.id(), next_title.as_bytes()).unwrap_or_else(|e| {
-                        eprintln!("Gus Kit title: {e}"); std::process::exit(1)
-                    });
-                    title = next_title;
-                }
-            }
-        }
+        let name = app.session.as_ref().map(|session| session.core.model.name.as_str());
+        update_session_title(&mut title, collaborating, name, win.id(), libbreenix::window::set_title)
+            .unwrap_or_else(|e| { eprintln!("Gus Kit title: {e}"); std::process::exit(1) });
         if reload_font {
             win.put_display_font(font.take());
             font = win.take_display_font();
@@ -637,6 +648,33 @@ mod tests {
             stroke:None,selected_color:None,recent:[[0;3];8],confirm:false,quit:false,file:None,
             message:String::new(),picker:None,directory:PathBuf::from("."),save_as:false,
             palette:None,canvas_surface:None,session:None,session_dialog:None,file_io:file_io::State::default() }
+    }
+
+
+    #[test]
+    fn session_title_updates_the_registered_window_once_per_new_name() {
+        for (collaborating, name, previous, expected) in [
+            (false, None, "Gus Kit", None),
+            (false, Some("Host"), "Gus Kit", Some("Gus Kit (Host)")),
+            (true, Some("Host"), "Gus Kit (Host)", None),
+            (false, Some("Peer"), "Gus Kit (Host)", Some("Gus Kit (Peer)")),
+            (false, Some("Host"), "Gus Kit (Host)", None),
+        ] {
+            let mut title = previous.to_string();
+            let mut requests = Vec::new();
+            update_session_title(&mut title, collaborating, name, 42, |id, bytes| {
+                requests.push((id, bytes.to_vec()));
+                Ok::<u64, ()>(0)
+            }).unwrap();
+            let wanted: Vec<_> = expected.into_iter().map(|s| (42, s.as_bytes().to_vec())).collect();
+            assert_eq!(requests, wanted);
+            assert_eq!(title, expected.unwrap_or(previous));
+        }
+
+        assert_eq!(session_title(&"x".repeat(64)), format!("Gus Kit ({})", "x".repeat(54)));
+        let unicode = session_title(&"\u{1f3a8}".repeat(16));
+        assert_eq!(unicode, format!("Gus Kit ({})", "\u{1f3a8}".repeat(13)));
+        assert!(unicode.len() <= libbreenix::window::abi::limits::MAX_TITLE);
     }
 
     #[test]

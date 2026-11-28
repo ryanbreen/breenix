@@ -1,10 +1,10 @@
 use std::{
     fs::OpenOptions,
-    io::{self, Read, Write},
+    io::{self, Write},
     os::fd::AsRawFd,
-    time::Instant,
 };
-use ufs_abi::{Reply, Request, MAX_MESSAGE};
+#[path = "smbfsd/request_loop.rs"]
+mod request_loop;
 fn run() -> Result<(), String> {
     let a: Vec<_> = std::env::args().skip(1).collect();
     if a.len() != 3 {
@@ -44,58 +44,21 @@ fn run() -> Result<(), String> {
     )
     .and_then(|_| stdout.flush())
     .map_err(|e| e.to_string())?;
-    let start = Instant::now();
-    let mut input = vec![0; MAX_MESSAGE];
-    let mut output = vec![0; MAX_MESSAGE];
-    let mut reported_recoveries = 0;
-    loop {
-        // The daemon can wait here indefinitely. Return freed protocol/name
-        // blocks instead of retaining their mappings for the lifetime of a mount.
-        // The preceding iteration's reply payload has already been dropped;
-        // live namespace entries and the reusable I/O buffers remain owned.
-        unsafe {
+    request_loop::serve_requests(
+        &mut dev,
+        |request, now| {
+            let result = fs.serve(request, now);
+            (result, fs.recovery_count())
+        },
+        || unsafe {
             extern "C" {
                 fn __breenix_malloc_release_cached() -> usize;
             }
             __breenix_malloc_release_cached();
-        }
-        let n = match dev.read(&mut input) {
-            Ok(0) => return Ok(()),
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("read /dev/ufs: {e}")),
-        };
-        let req = Request::decode(&input[..n]).map_err(|_| "invalid ufs request")?;
-        let now = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        let (errno, payload) = match fs.serve(&req, now) {
-            Ok(p) => (0, p),
-            Err(e) => (-e, vec![]),
-        };
-        let recoveries = fs.recovery_count();
-        if recoveries != reported_recoveries {
-            let _ = writeln!(io::stderr(), "SMB recoveries={recoveries}");
-            reported_recoveries = recoveries;
-        }
-        let n = Reply {
-            id: req.id,
-            errno,
-            payload: &payload,
-        }
-        .encode(&mut output)
-        .map_err(|_| "invalid ufs reply")?;
-        let written = loop {
-            match dev.write(&output[..n]) {
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                // A detach can race the operation whose reply we are sending.
-                Err(e) if e.raw_os_error() == Some(107) => return Ok(()),
-                x => break x.map_err(|e| format!("write /dev/ufs: {e}"))?,
-            }
-        };
-        if written != n {
-            return Err("short /dev/ufs reply".into());
-        }
-    }
+        },
+    )
 }
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("smbfsd: {e}");
