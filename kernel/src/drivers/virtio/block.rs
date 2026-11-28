@@ -490,6 +490,7 @@ pub struct VirtioBlockDevice {
 
 impl VirtioBlockDevice {
     /// Initialize a VirtIO block device from a PCI device
+    #[cfg(not(test))]
     pub fn new(pci_dev: &PciDevice) -> Result<Self, &'static str> {
         let requested = blk_config::SIZE_MAX | blk_config::SEG_MAX | blk_config::BLK_SIZE
             | blk_config::TOPOLOGY | u64::from(features::RO | features::FLUSH);
@@ -665,6 +666,7 @@ impl VirtioBlockDevice {
     /// Allocate one zeroed DMA page, by device address: the request
     /// headers and status bytes, which descriptors address with 64 bits
     /// (virtio 1.0, 2.4.5), so the page may be anywhere.
+    #[cfg(not(test))]
     fn alloc_dma_page() -> Result<u64, &'static str> {
         let page = crate::memory::dma::alloc(4096, crate::memory::dma::Limit::Any)
             .ok_or("Failed to allocate DMA buffer")?;
@@ -1050,6 +1052,7 @@ fn with_block_devices<R>(f: impl FnOnce(&mut alloc::vec::Vec<Arc<VirtioBlockDevi
 /// Initialize the VirtIO block driver
 ///
 /// Finds and initializes all VirtIO block devices.
+#[cfg(not(test))]
 pub fn init() -> Result<(), &'static str> {
     let devices = crate::drivers::pci::find_virtio_block_devices();
 
@@ -1141,3 +1144,7 @@ pub fn test_read() -> Result<(), &'static str> {
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/fixtures/virtio_blk_pci_cases.rs"]
+pub(crate) mod host_cases;
