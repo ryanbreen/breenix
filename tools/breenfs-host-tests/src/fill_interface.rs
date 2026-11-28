@@ -127,17 +127,22 @@ pub(super) fn data_blocks(extents: &[(Key, Extent)]) -> BTreeSet<u64> {
         .flat_map(|(_, e)| (0..u64::from(e.num_blocks)).map(|i| e.phys_start + u64::from(e.extent_offset) + i))
         .collect()
 }
-/// The requests a clean read of the whole file needs: one per maximal run of
-/// blocks adjacent both in the file and on the device, split at RUN_BLOCKS.
+/// The requests a population of the whole file needs: one per maximal run of
+/// blocks adjacent both in the file and on the device, split at RUN_BLOCKS
+/// and where a fill window of `readahead_max` pages from page 0 ends, since
+/// population fills each window before it claims the next (E3-5, 8.1).
 pub(super) fn expected_requests(extents: &[(Key, Extent)]) -> usize {
     let bs = BLOCK_SIZE as u64;
+    let window = u64::from(crate::memory::file_map::readahead_max());
     let mut requests = 0;
     let mut run: Option<(u64, u64, usize)> = None;
     for (k, e) in extents {
         for i in 0..u64::from(e.num_blocks) {
             let (logical, phys) = (k.offset / bs + i, e.phys_start + u64::from(e.extent_offset) + i);
             run = match run {
-                Some((l, p, len)) if logical == l + 1 && phys == p + 1 && len < RUN_BLOCKS => Some((logical, phys, len + 1)),
+                Some((l, p, len)) if logical == l + 1 && phys == p + 1 && len < RUN_BLOCKS && logical % window != 0 => {
+                    Some((logical, phys, len + 1))
+                }
                 _ => { requests += 1; Some((logical, phys, 1)) }
             };
         }
@@ -154,7 +159,8 @@ pub(super) fn map_bytes(node: &Arc<VNode>, length: u64) -> Result<Vec<u8>, i32> 
 
 /// Population of a 1,000-page file of four extents issues one device
 /// request per run of blocks adjacent in the file and on the device, each at
-/// most RUN_BLOCKS, and leaves no data entry in the block cache. Red on the
+/// most RUN_BLOCKS and within one of population's fill windows (E3-5), and
+/// leaves no data entry in the block cache. Red on the
 /// old tree on both counts: population read 16-page windows from the file's
 /// start through the block cache, splitting the runs that cross a window.
 #[test]

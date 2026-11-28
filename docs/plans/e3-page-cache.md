@@ -2597,3 +2597,11 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-5, the check commit.** It carries the interface with today's behaviour (`advise_willneed`
   populating at most 16 pages, a `readahead_pass` that returns false) and the host seams, and the next
   commit adds the worker, so the red results are today's behaviour through the same checks.
+- **E3-5, existing checks.** E3-4's two population request counts (`population_reads_runs_not_pages` and
+  `population_reads_each_run_once_and_leaves_no_data_in_the_block_cache`) count one request per device
+  run split at RUN_BLOCKS and also where a `max`-page fill window from page 0 ends, because the one cap
+  of 8.1 fills each window before it claims the next, so a run that crosses a window's end is two
+  requests; at `max` = 16 pages that adds one request for each run that crosses a window's end
+  (66 rather than 64 for the four-extent file, 28 rather than 23 for the 29-extent one). E3-4 removed
+  the 16-page windows for this cost; a larger `max`, once E4 reports a queue depth, puts fewer window
+  ends inside runs.
