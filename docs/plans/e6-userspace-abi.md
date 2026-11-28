@@ -480,3 +480,17 @@ These record where PR 4 resolved a detail differently from the steps above.
   and K7 target digests stay as captured, because the K6 replay of the
   compiler's own link uses them. Reason: the compiler, driver and Cargo are
   unchanged, so only the tool target is rebuilt.
+- **Seeds carry their generation.** create_ext2_disk.sh installs the checked
+  record (`userspace-manifest.py check --generation-record`) at
+  `/usr/lib/breenix/userspace-generation.json`, and `toolchain-image.py stage`
+  installs a toolchain bundle only into an E6 seed of its architecture. A
+  bundle's `libc.a` must define `__breenix_init_auxv`. The seed is packed into
+  a private file and renamed into place after its layout check. Reason: an
+  image does not otherwise show which generation its programs were linked in.
+- **The D1 and self-host Mac twin replays are re-recorded on the E6 tool
+  target.** Staging compares the guest's tool-target inputs with them.
+- **The paired root carries the devbox selection.** `scripts/devbox/toolchain.py
+  release` writes a staged version's `rust-current` and `/lib` runtime into the
+  root (metal-build `BREENIX_E6_DEVBOX`), and the paired deploy refuses an E6
+  root without them (section 4.5 of the paired-generations design). The version
+  directory is installed in `/opt/breenix/rust` before the deploy.
