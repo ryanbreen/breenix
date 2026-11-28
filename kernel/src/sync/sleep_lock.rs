@@ -1,0 +1,420 @@
+//! The sleeping lock types: `SleepLock<T>` and `SleepRwLock<T>` (E2.6a,
+//! docs/plans/e2-sleepable-contexts.md §4.1).
+//!
+//! A contender parks through `park::wait` instead of spinning, and holding
+//! one changes no preemption depth, so its holder may block (filesystem
+//! state, and from E2.8 the address-space mapping lock). Our own design, from
+//! the E2 plan and Lampson and Redell's monitor semantics (CACM 23(2), 1980):
+//! a wake is a hint, and the woken contender tries the lock again.
+//!
+//! The mechanism is the one BreenFS's `MountLock` used since E24 ledger 309
+//! (C1), moved here so that `MountLock` becomes an instance (§8, E2.6a):
+//!
+//! * a contender announces itself in `waiters`, then parks with "the lock can
+//!   be taken" as the condition, which the queue evaluates atomically with
+//!   publishing the wait;
+//! * a release stores the free state, then wakes only if a contender is
+//!   announced. The release's store-then-load and the contender's
+//!   increment-then-recheck are the store-buffering shape, so both sides go
+//!   through `park::announce` and `park::should_wake`, which carry the full
+//!   barrier (§3.4);
+//! * each park is one bounded round, so a missed wake costs a retry, not a
+//!   hang;
+//! * a context that may not park (`park::context`) is refused with a receipt
+//!   and spins.
+//!
+//! Host builds (`cfg(test)`, in `tools/breenfs-host-tests` and
+//! `tools/sync-host-tests`) park on a condition variable instead.
+
+use super::lock_core::Class;
+use core::{
+    cell::UnsafeCell,
+    ops::{Deref, DerefMut},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
+};
+
+/// An interruptible acquisition gave up: a kill must unwind the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interrupted;
+
+/// One park round. A missed wake becomes a retry at this granularity.
+#[cfg(not(test))]
+const PARK_ROUND_NS: u64 = 200_000_000;
+
+/// The contenders' side of a sleeping lock: the announced count and the
+/// queue they park on.
+struct Parker {
+    waiters: AtomicU32,
+    #[cfg(not(test))]
+    queue: crate::task::waitqueue::WaitQueueHead,
+    #[cfg(test)]
+    host: HostPark,
+}
+
+impl Parker {
+    fn new() -> Self {
+        Self {
+            waiters: AtomicU32::new(0),
+            #[cfg(not(test))]
+            queue: crate::task::waitqueue::WaitQueueHead::new(),
+            #[cfg(test)]
+            host: HostPark::default(),
+        }
+    }
+
+    /// After a release: wake the announced contenders, if any.
+    fn released(&self) {
+        #[cfg(not(test))]
+        let announced = crate::task::park::should_wake(&self.waiters);
+        #[cfg(test)]
+        let announced = self.waiters.load(Ordering::SeqCst) != 0;
+        if announced {
+            self.wake();
+        }
+    }
+
+    /// Park for one round until `free()` holds. False when an interruptible
+    /// acquisition must unwind for a kill.
+    #[cfg(not(test))]
+    fn park(&self, free: impl Fn() -> bool, interruptible: bool) -> bool {
+        use crate::task::{
+            park::{self, WaitEnd, WaitMode},
+            thread::current_wait_must_unwind,
+        };
+        park::announce(&self.waiters);
+        let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+        let now = (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64);
+        let end = park::wait(&self.queue, free, Some(now.saturating_add(PARK_ROUND_NS)), WaitMode::Uninterruptible);
+        park::withdraw(&self.waiters);
+        match end {
+            // A context that may not park: the receipt is written; spin.
+            Err(_) => core::hint::spin_loop(),
+            Ok(WaitEnd::Killed | WaitEnd::NoMemory) => {
+                if !interruptible || !current_wait_must_unwind() {
+                    park::retry_pause();
+                }
+            }
+            Ok(_) => {}
+        }
+        !interruptible || !current_wait_must_unwind()
+    }
+
+    #[cfg(not(test))]
+    fn wake(&self) {
+        // Each registered contender rechecks: a released reader-writer lock may admit
+        // several readers. The wake enters the scheduler, so a release must
+        // not run under a lock the scheduler path takes (PROCESS_MANAGER).
+        self.queue.wake_up();
+    }
+
+    #[cfg(test)]
+    fn park(&self, free: impl Fn() -> bool, _interruptible: bool) -> bool {
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        self.host.parks.fetch_add(1, Ordering::SeqCst);
+        let mut sleep = self.host.sleep.lock().unwrap();
+        while !free() {
+            sleep = self.host.wake.wait_timeout(sleep, std::time::Duration::from_millis(50)).unwrap().0;
+        }
+        drop(sleep);
+        self.waiters.fetch_sub(1, Ordering::SeqCst);
+        true
+    }
+
+    #[cfg(test)]
+    fn wake(&self) {
+        let _sleep = self.host.sleep.lock().unwrap();
+        self.host.wake.notify_all();
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+struct HostPark {
+    parks: core::sync::atomic::AtomicU64,
+    sleep: std::sync::Mutex<()>,
+    wake: std::sync::Condvar,
+}
+
+/// Whether the caller must unwind for a kill before it tries again.
+fn must_unwind() -> bool {
+    #[cfg(not(test))]
+    {
+        crate::task::thread::current_wait_must_unwind()
+    }
+    #[cfg(test)]
+    {
+        false
+    }
+}
+
+/// The validator's view of a sleeping acquisition and release (testing
+/// kernels only; `sync::note_*`).
+#[track_caller]
+fn note_acquired(class: &Class) {
+    #[cfg(not(test))]
+    super::note_sleep_acquired(class, core::panic::Location::caller());
+    #[cfg(test)]
+    let _ = class;
+}
+
+fn note_released(class: &Class) {
+    #[cfg(not(test))]
+    super::note_sleep_released(class);
+    #[cfg(test)]
+    let _ = class;
+}
+
+// ----------------------------------------------------------------- SleepLock
+
+/// A mutual-exclusion lock whose contenders sleep.
+pub struct SleepLock<T> {
+    held: AtomicBool,
+    parker: Parker,
+    class: Class,
+    value: UnsafeCell<T>,
+}
+
+// The exclusion hands out one guard at a time.
+unsafe impl<T: Send> Send for SleepLock<T> {}
+unsafe impl<T: Send> Sync for SleepLock<T> {}
+
+impl<T> SleepLock<T> {
+    #[track_caller]
+    pub fn new(value: T) -> Self {
+        Self { held: AtomicBool::new(false), parker: Parker::new(), class: Class::here(), value: UnsafeCell::new(value) }
+    }
+
+    #[track_caller]
+    pub fn lock(&self) -> SleepGuard<'_, T> {
+        loop {
+            if let Some(guard) = self.try_lock() {
+                return guard;
+            }
+            self.parker.park(|| !self.held.load(Ordering::SeqCst), false);
+        }
+    }
+
+    /// As [`lock`](Self::lock), but gives up when a kill must unwind the
+    /// caller. Use it before taking on work that must reacquire this lock to
+    /// finish.
+    #[track_caller]
+    pub fn lock_interruptible(&self) -> Result<SleepGuard<'_, T>, Interrupted> {
+        loop {
+            if must_unwind() {
+                return Err(Interrupted);
+            }
+            if let Some(guard) = self.try_lock() {
+                return Ok(guard);
+            }
+            if !self.parker.park(|| !self.held.load(Ordering::SeqCst), true) {
+                return Err(Interrupted);
+            }
+        }
+    }
+
+    #[track_caller]
+    pub fn try_lock(&self) -> Option<SleepGuard<'_, T>> {
+        self.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed).ok()?;
+        note_acquired(&self.class);
+        Some(SleepGuard { lock: self })
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.held.load(Ordering::Relaxed)
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+
+    pub fn class(&self) -> &Class {
+        &self.class
+    }
+
+    /// Host checks: contended acquisitions that parked.
+    #[cfg(test)]
+    pub fn parks(&self) -> u64 {
+        self.parker.host.parks.load(Ordering::SeqCst)
+    }
+
+    // Release first, then wake: the wake runs with this lock free.
+    fn release(&self) {
+        note_released(&self.class);
+        self.held.store(false, Ordering::SeqCst);
+        self.parker.released();
+    }
+}
+
+#[must_use]
+pub struct SleepGuard<'a, T> {
+    lock: &'a SleepLock<T>,
+}
+
+impl<T> Deref for SleepGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: a live guard is the only holder of the exclusion.
+        unsafe { &*self.lock.value.get() }
+    }
+}
+
+impl<T> DerefMut for SleepGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: a live guard is the only holder of the exclusion.
+        unsafe { &mut *self.lock.value.get() }
+    }
+}
+
+impl<T> Drop for SleepGuard<'_, T> {
+    fn drop(&mut self) {
+        self.lock.release();
+    }
+}
+
+// --------------------------------------------------------------- SleepRwLock
+
+/// The writer bit of [`SleepRwLock`]'s state; the low bits count readers.
+const WRITER: u32 = 1 << 31;
+
+/// A reader-writer lock whose contenders sleep. A waiting writer holds off
+/// new readers, so readers cannot starve it; a reader therefore must not
+/// take the same lock for reading again while it holds it.
+pub struct SleepRwLock<T> {
+    state: AtomicU32,
+    writers_waiting: AtomicU32,
+    parker: Parker,
+    class: Class,
+    value: UnsafeCell<T>,
+}
+
+unsafe impl<T: Send> Send for SleepRwLock<T> {}
+unsafe impl<T: Send + Sync> Sync for SleepRwLock<T> {}
+
+impl<T> SleepRwLock<T> {
+    #[track_caller]
+    pub fn new(value: T) -> Self {
+        Self {
+            state: AtomicU32::new(0),
+            writers_waiting: AtomicU32::new(0),
+            parker: Parker::new(),
+            class: Class::here(),
+            value: UnsafeCell::new(value),
+        }
+    }
+
+    fn read_free(&self) -> bool {
+        self.state.load(Ordering::SeqCst) & WRITER == 0 && self.writers_waiting.load(Ordering::SeqCst) == 0
+    }
+
+    fn write_free(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == 0
+    }
+
+    #[track_caller]
+    pub fn try_read(&self) -> Option<SleepReadGuard<'_, T>> {
+        let mut state = self.state.load(Ordering::SeqCst);
+        loop {
+            if state & WRITER != 0 || self.writers_waiting.load(Ordering::SeqCst) != 0 || state + 1 == WRITER {
+                return None;
+            }
+            match self.state.compare_exchange_weak(state, state + 1, Ordering::SeqCst, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(now) => state = now,
+            }
+        }
+        note_acquired(&self.class);
+        Some(SleepReadGuard { lock: self })
+    }
+
+    #[track_caller]
+    pub fn try_write(&self) -> Option<SleepWriteGuard<'_, T>> {
+        self.state.compare_exchange(0, WRITER, Ordering::SeqCst, Ordering::Relaxed).ok()?;
+        note_acquired(&self.class);
+        Some(SleepWriteGuard { lock: self })
+    }
+
+    #[track_caller]
+    pub fn read(&self) -> SleepReadGuard<'_, T> {
+        loop {
+            if let Some(guard) = self.try_read() {
+                return guard;
+            }
+            self.parker.park(|| self.read_free(), false);
+        }
+    }
+
+    #[track_caller]
+    pub fn write(&self) -> SleepWriteGuard<'_, T> {
+        if let Some(guard) = self.try_write() {
+            return guard;
+        }
+        self.writers_waiting.fetch_add(1, Ordering::SeqCst);
+        let guard = loop {
+            if let Some(guard) = self.try_write() {
+                break guard;
+            }
+            self.parker.park(|| self.write_free(), false);
+        };
+        // Readers held off by this writer recheck once it holds the lock;
+        // they find it taken and wait again for its release.
+        self.writers_waiting.fetch_sub(1, Ordering::SeqCst);
+        guard
+    }
+
+    pub fn get_mut(&mut self) -> &mut T {
+        self.value.get_mut()
+    }
+
+    pub fn class(&self) -> &Class {
+        &self.class
+    }
+}
+
+#[must_use]
+pub struct SleepReadGuard<'a, T> {
+    lock: &'a SleepRwLock<T>,
+}
+
+impl<T> Deref for SleepReadGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: readers share the value; no writer holds the lock.
+        unsafe { &*self.lock.value.get() }
+    }
+}
+
+impl<T> Drop for SleepReadGuard<'_, T> {
+    fn drop(&mut self) {
+        note_released(&self.lock.class);
+        self.lock.state.fetch_sub(1, Ordering::SeqCst);
+        self.lock.parker.released();
+    }
+}
+
+#[must_use]
+pub struct SleepWriteGuard<'a, T> {
+    lock: &'a SleepRwLock<T>,
+}
+
+impl<T> Deref for SleepWriteGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        // SAFETY: the writer is the only holder.
+        unsafe { &*self.lock.value.get() }
+    }
+}
+
+impl<T> DerefMut for SleepWriteGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: the writer is the only holder.
+        unsafe { &mut *self.lock.value.get() }
+    }
+}
+
+impl<T> Drop for SleepWriteGuard<'_, T> {
+    fn drop(&mut self) {
+        note_released(&self.lock.class);
+        self.lock.state.fetch_and(!WRITER, Ordering::SeqCst);
+        self.lock.parker.released();
+    }
+}
