@@ -1215,6 +1215,14 @@ impl Suite {
         Suite { defer_display: true, ..self }
     }
 
+    /// Prepare the suite before any case starts. A failed setup has its own record.
+    pub fn setup(&self, prepare: impl FnOnce() -> Result<(), String>) {
+        if let Err(error) = prepare() {
+            std::println!("SUITE {} SETUP FAIL reason={}", self.id, error.escape_default());
+            std::process::exit(1);
+        }
+    }
+
     fn total(&self) -> usize { self.categories.iter().map(|category| category.cases.len()).sum() }
 
     /// Run the cases in manifest order, or argv's `--case category[/case]`,

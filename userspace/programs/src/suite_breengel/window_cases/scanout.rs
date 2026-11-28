@@ -19,7 +19,7 @@ pub(crate) const SCANOUT: &[Case] = &[
     pictured!("fault-outside-damage", "Corruption written outside any damage is found by comparing the full destination", scanout_fault_outside_damage),
     pictured!("boundary-stated", "The record states what lies outside the guest's view for this backend", scanout_boundary_stated),
     pictured!("present-flip", "Every flip records its actual target and completed present fence", scanout_present_flip),
-    pictured!("hidpi-mode", "The complete the advertised scale-2 mode scanout is read back and changes in its final row are observed", scanout_hidpi_mode),
+    pictured!("hidpi-mode", "The complete scale-2 scanout is read back and changes in its final row are observed", scanout_hidpi_mode),
 ];
 
 // ---------------------------------------------------------------------------------------
