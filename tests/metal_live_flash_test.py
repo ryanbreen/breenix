@@ -510,7 +510,7 @@ class FlashPathTest(unittest.TestCase):
 
     def test_stub_manifest_resolves_outside_a_checkout(self):
         # metal-build compiles the stub from the copy metal-run pushes (stub_sources),
-        # outside any checkout, and cargo loads the manifest of every path dependency,
+        # outside a checkout, and cargo loads the manifest of each path dependency,
         # dev-dependencies included. A path that leaves the stub directory stopped
         # 6ad166f8's paired build at the stub: "failed to read /libs/libbreenix/Cargo.toml".
         import tomllib
