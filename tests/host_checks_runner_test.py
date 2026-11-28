@@ -71,6 +71,13 @@ class DiagnosticTests(unittest.TestCase):
                "Caused by:\n  process didn't exit successfully: `target/debug/deps/g-1` (signal: 12, SIGSYS: bad system call)\n")
         self.assertEqual(hc.first_diagnostic(log), "test a::stroke ... FAILED (signal: 12, SIGSYS: bad system call)")
 
+    def test_failed_cases_from_cargo_unittest_and_pytest(self):
+        log = ("test a::one ... ok\ntest a::two ... FAILED\ntest b::three ... FAILED\n"
+               "FAIL: test_x (pkg.mod.Case.test_x)\nERROR: test_y (pkg.mod.Case.test_y)\n"
+               "FAILED tests/t.py::test_z - AssertionError\ntest a::two ... FAILED\n")
+        self.assertEqual(hc.failed_cases(log), ["a::two", "b::three", "pkg.mod.Case.test_x", "pkg.mod.Case.test_y",
+                                                "tests/t.py::test_z"])
+
     def test_falls_back_to_last_line(self):
         self.assertEqual(hc.first_diagnostic("$ cmd\nsomething odd\n"), "something odd")
 
