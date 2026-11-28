@@ -252,9 +252,16 @@ class RustLinkImageStageTest(unittest.TestCase):
         archives = {}
         for target in ('x86_64-breenix', 'x86_64-breenix-hosted'):
             rel = f'lib/rustlib/{target}/lib/libstd-probe.rlib'
-            archives[rel] = fixture('rustc', sysroot, rel, f'{PREFIX}/rustc/sysroot/{rel}', target.encode())
+            archives[rel] = write(sysroot, rel, target.encode())
+            if target == 'x86_64-breenix':
+                expected['rustc'][f'{PREFIX}/rustc/sysroot/{rel}'] = archives[rel]
             fixture('rustc', root, f'{target}.json', f'{PREFIX}/rustc/targets/{target}.json', b'{}')
-        fixture('rustc', k5, 'corpus/hello.rs', f'{PREFIX}/rustc/corpus/hello.rs', b'fn main() {}')
+        for file, contents in (
+            ('expect.json', b'{}'), ('hello.rs', b'fn main() {}'),
+            ('type-error.rs', b'fn main() { let _: u32 = "wrong"; }'),
+            ('uses-std.rs', b'fn main() { println!("fixture"); }'),
+        ):
+            fixture('rustc', k5, f'corpus/{file}', f'{PREFIX}/rustc/corpus/{file}', contents)
         write(k5, 'x86_64.json', json.dumps({
             'hosted_rustc_sha256': compiler, 'hosted_driver_sha256': driver,
             'hosted_link': {'driver': 'driver.so', 'libc_sha256': shared['libc.so']},
