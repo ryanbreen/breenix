@@ -1541,6 +1541,15 @@ impl MapState {
         }
     }
 
+    /// The file's bytes may have changed anywhere without a mutation of this
+    /// mount (an observer mount adopted a newer generation): mark each
+    /// population's claim on the file whole, so it fills its pages again
+    /// from the new view (docs/plans/e3-page-cache.md 6.1a). Does not
+    /// allocate.
+    pub(crate) fn mark_populations(&self) {
+        self.state.inner.lock().mark_populating(0, u64::MAX);
+    }
+
     /// After a successful write of `bytes` at `offset`: the cache takes the
     /// written bytes, so the bindings that map a cache page see them.
     /// Copies into pages already in the cache, drops the Hole entries the

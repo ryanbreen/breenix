@@ -127,6 +127,7 @@ fn main() {
         "    pub(crate) fn overlay(",
         "    pub(crate) fn resync_unbound(",
         "    pub(crate) fn prepare_write(",
+        "    pub(crate) fn mark_populations(",
         "    pub(crate) fn commit_write(",
         "    pub(crate) fn prepare_resize(",
         "    pub(crate) fn invalidate(",

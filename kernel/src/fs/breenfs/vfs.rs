@@ -3664,6 +3664,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.inodes.clear();
             state.files.files = state.edited(&[], Ok(files))?;
             state.durable = sb.clone();
+            // A population that filled from the old view merges after this:
+            // mark its claim so it fills again from the new one (plan 6.1a).
+            for entry in state.nodes.values() {
+                if let Some(node) = entry.node.upgrade() {
+                    node.map.mark_populations();
+                }
+            }
         }
         Ok(())
     }
