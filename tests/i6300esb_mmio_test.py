@@ -28,7 +28,7 @@ class WatchdogMmio(unittest.TestCase):
         symbols = subprocess.check_output([nm, '-n', '-C', str(kernel)], text=True).splitlines()
         paths = [i for i, line in enumerate(symbols)
                  if 'kernel::drivers::watchdog_round::feed::' in line
-                 or 'kernel::drivers::i6300esb::feeder::run::' in line]
+                 or 'kernel::drivers::i6300esb::probe::discover::' in line]
         self.assertGreaterEqual(len(paths), 2, 'expected feeding and expiry-readback paths')
         for index in paths:
             start = int(symbols[index].split()[0], 16)
