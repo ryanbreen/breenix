@@ -1,7 +1,7 @@
 //! Native timings and physical DMA objects are encoded independently of POST.
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/edid.rs"] mod edid;
-#[path = "../kernel/src/gpu/gk208/modeset.rs"] mod modeset;
+#[path = "../kernel/src/gpu/gk208/modeset.rs"] pub mod modeset;
 use edid::Timing;
 fn preferred() -> Timing {
     let mut raw=[0u8;128];
@@ -433,7 +433,7 @@ fn bar1_small_pages_use_the_spt_half_and_bound_each_linear_page() {
     }
 }
 
-// 24.7-raster-75hz: captured sink bytes, independent DMT 1.13 ID 24h values.
+// K10 (3e1233cb): the established 75 Hz bit does not extend the catalogue.
 fn captured_sink() -> Vec<u8> {
     let hex = include_str!("fixtures/gt710-edid/lcd17-19.hex").trim();
     (0..hex.len()).step_by(2)
@@ -449,9 +449,14 @@ fn fix_edid_checksum(raw: &mut [u8]) {
 }
 #[test]
 fn captured_sink_selects_preferred_detailed_timing_despite_faster_established_mode() {
-    let modes = edid::parse(&captured_sink()).unwrap();
+    let mut raw = captured_sink();
+    assert_ne!(raw[36] & 1, 0, "fixture must advertise DMT 24h");
+    let modes = edid::parse(&raw).unwrap();
     assert_eq!(modes[0], preferred());
-    assert!(modes.contains(&dmt_75()));
+    assert!(!modes.contains(&dmt_75()));
+    raw[36] &= !1;
+    fix_edid_checksum(&mut raw);
+    assert_eq!(edid::parse(&raw).unwrap(), modes);
     assert_eq!(*edid::native_raster(&modes).unwrap(), preferred());
     assert_eq!(modeset::switch_sequence(&modes).unwrap()[1], preferred());
 }
@@ -460,8 +465,6 @@ fn captured_sink_uses_preferred_raster_and_exact_fractional_pll() {
     let raw = captured_sink();
     let modes = edid::parse(&raw).unwrap();
     assert_eq!(modes[0], preferred(), "inventory must retain the preferred DTD");
-    assert_eq!(modes.iter().filter(|t| **t == dmt_75()).count(), 1,
-        "the established 75 Hz timing must be decoded exactly once");
     let t = modeset::switch_sequence(&modes).unwrap()[1];
     assert_eq!(t, preferred(), "takeover and the high switch must select the preferred DTD");
     // Explicit host limits, not a claim about uncaptured VBIOS limit bytes.
@@ -486,7 +489,7 @@ fn captured_sink_uses_preferred_raster_and_exact_fractional_pll() {
         fn write(&mut self,r:usize,v:u32) {self.0.insert(r,v);}
         fn delay_us(&mut self,_:u32) {}
     }
-    for (w,h) in [(1280,800),(2560,1600)] {
+    for (w,h) in [(1280,1024),(2560,2048)] {
         let view=modeset::Viewport::new(&t,w,h).unwrap();
         let methods=view.methods(0).unwrap();
         assert_eq!(methods,modeset::Viewport::new(&preferred(),w,h).unwrap().methods(0).unwrap());
@@ -500,17 +503,12 @@ fn captured_sink_uses_preferred_raster_and_exact_fractional_pll() {
         }}
         view.verify(&mut regs,0).unwrap();
     }
+    for (w, h) in [(1280, 800), (2560, 1600)] {
+        assert!(modeset::Viewport::new(&t, w, h).is_err());
+    }
 }
 #[test]
-fn absent_75hz_or_a_different_preferred_size_keeps_the_preferred_dtd() {
-    let mut raw=captured_sink(); raw[36]&=!1; fix_edid_checksum(&mut raw);
-    let modes=edid::parse(&raw).unwrap();
-    assert!(!modes.contains(&dmt_75()));
-    assert_eq!(modeset::switch_sequence(&modes).unwrap()[1],preferred());
-    let limits=modeset::PllLimits {reg:0x614100,reference:27000,min_vco:500000,max_vco:1000000,
-        min_input:1000,max_input:27000,min_m:1,max_m:255,min_n:1,max_n:255,min_p:1,max_p:63};
-    let p=modeset::pll(&limits,modes[0].clock_khz).unwrap();
-    assert_eq!((p.m,p.n,p.p,p.fraction),(2,71,9,4096));
+fn different_preferred_size_keeps_the_preferred_dtd() {
     // A 75 Hz advertisement at another size is not permission to retime it.
     let mut other=preferred();other.width=1920;other.height=1200;
     let low=Timing {width:1024,height:768,clock_khz:65000,hsync_start:1048,

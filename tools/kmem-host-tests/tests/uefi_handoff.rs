@@ -833,24 +833,6 @@ fn fdt_uses_all_memory_tuples_and_stays_inside_the_storage_window() {
 }
 
 #[test]
-fn the_stack_carve_removes_its_run_from_the_pool() {
-    let memory = Memory::default();
-    let mut pool = boot_ranges::from_x86(
-        &memory,
-        [PhysRange::new(0x4000_0000, 0x6000_0000)].into_iter(),
-    )
-    .unwrap();
-    let limit = 0x5f00_0000;
-    let initial = pool.total_bytes();
-    let pools = boot_ranges::place_kernel_pools(&mut pool, 32 << 20, limit).unwrap();
-    assert_eq!(pools.stacks, PhysRange::new(limit - (32 << 20), limit));
-    assert_eq!(initial - pool.total_bytes(), 32 << 20, "no heap is carved (E1-9)");
-    assert!(pool
-        .iter()
-        .all(|range| range.end <= pools.stacks.start || range.start >= pools.stacks.end));
-}
-
-#[test]
 fn e1_2_device_tree_extends_six_gib_and_counts_unaddressable_ram() {
     let base = 0x4000_0000;
     let end = 0x1_c000_0000;

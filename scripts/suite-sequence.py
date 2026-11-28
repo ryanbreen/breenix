@@ -325,6 +325,10 @@ def score_one(scorer, repo, suite, last, records, window, logs, disk, needs_rese
                                      if re.fullmatch(rf"SUITE {suite} START cases=\d+", line)), len(records))]
         if len(resets) != 1 or not any(line.startswith(f"SUITE_SEQUENCE RESET {suite} ") for line in before_start):
             unrestored.append("missing or ambiguous RESET before START")
+    if setup := scorer["setup_failure"](records, (suite,)):
+        if unrestored:
+            return suite, "NOT-ISOLATED", f"RESET {'; '.join(unrestored)}; its own result: FAIL: {setup}"
+        return suite, "FAIL", setup
     if not started:
         if resets and unrestored:
             return suite, "NOT-ISOLATED", f"RESET {'; '.join(unrestored)}; it never printed START"

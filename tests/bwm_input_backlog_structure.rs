@@ -3,6 +3,8 @@
 mod input_backlog;
 #[path = "../kernel/src/window/event_admission.rs"]
 mod event_admission;
+#[path = "fixtures/window_admission_shape.rs"]
+mod window_admission_shape;
 use input_backlog::{Admission, Backlog, Delivery, MAX_PENDING};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,10 +21,7 @@ struct Ring {
 }
 impl Ring {
     fn new() -> Self {
-        let events = include_str!("../kernel/src/window/events.rs");
-        let ops = include_str!("../kernel/src/window/ops.rs");
-        assert!(events.contains("super::event_admission::push(&mut self.queue, limits::EVENT_RING, event)"));
-        assert!(ops.contains("take_while(|e| w.ring.try_push(*e))"));
+        window_admission_shape::verify();
         Self { values: std::collections::VecDeque::new() }
     }
     fn push(&mut self, event: Event) -> bool {

@@ -606,6 +606,10 @@ build_rust_programs() (
         export __CARGO_TESTS_ONLY_SRC_ROOT="$RUST_FORK_LIBRARY"
         export RUSTFLAGS="$STD_RUSTFLAGS -C metadata=breenix_std_$STD_METADATA_SEED"
         cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" || exit 1
+        # Build the evidence producers in a separate Cargo invocation so feature
+        # unification cannot enable libuitest's encoder for ordinary applications.
+        cargo build --release --target "$TARGET_JSON" "${LEGACY_GRAPHICS_FEATURES[@]}" \
+            --features ui-suite-artifacts --bin suite-ui-testing --bin suite-gui-apps --bin ui-runner-fixture_test || exit 1
         printf "%s\n" "$STD_METADATA_SEED" > "$SCRIPT_DIR/target/$TARGET_DIR/release/std-metadata-seed"
     fi 2>&1 | sed 's/^/  /'
 )

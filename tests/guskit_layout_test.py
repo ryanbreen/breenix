@@ -14,11 +14,18 @@ from gt710_gr_live_unwind_test import item
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def source(path):
-    rev = os.environ.get('GUSKIT_LAYOUT_BASELINE')
+def source(path, baseline='GUSKIT_LAYOUT_BASELINE'):
+    rev = os.environ.get(baseline)
     if rev:
-        return subprocess.check_output(['git', 'show', f'{rev}:{path}'], cwd=ROOT, text=True)
-    return (ROOT / path).read_text()
+        text = subprocess.check_output(['git', 'show', f'{rev}:{path}'], cwd=ROOT, text=True)
+    else:
+        text = (ROOT / path).read_text()
+    # The older fixtures assemble app methods individually. Resolve the moved
+    # paint methods without changing their independent replay and geometry checks.
+    if path == 'userspace/programs/src/guskit.rs' and 'mod paint;' in text:
+        paint = source('userspace/programs/src/guskit/paint.rs', baseline)
+        text += '\n' + paint.replace('pub(super) fn ', 'fn ')
+    return text
 
 
 class GusKitLayout(unittest.TestCase):

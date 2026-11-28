@@ -4513,7 +4513,7 @@ const PENDING_RECLAIM_BOUNDED_SITES: &[(&str, &str, usize)] = &[
 /// architecture, before the set is published.
 const FRAME_METADATA_BUILD_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/memory/frame_allocator.rs", "#[cfg(target_arch=x86_64)] fn init", 1),
-    ("kernel/src/platform_config.rs", "#[cfg(target_arch=aarch64)] fn with_kernel_pools", 1),
+    ("kernel/src/platform_config.rs", "#[cfg(target_arch=aarch64)] fn frame_pool_over", 1),
 ];
 #[rustfmt::skip]
 const PROCESS_PAGE_TABLE_CONSTRUCTORS: &[(&str, &str, usize)] = &[
@@ -5833,7 +5833,7 @@ fn validate_kstack_gate_script_pins(
     let injected = "[CREATION_LOCK_ORDER:INJECTED:PM_HELD]";
     let violation = "[CREATION_LOCK_ORDER:VIOLATION:PM_HELD]";
     let x86_owner_pattern = "KSTACK_OWNER_ORACLE_PATTERN='\\[KSTACK_OWNER_ORACLE:x86:creation_rows=1000:creation_owned=1000:one_owner=1000:two_owner=0:zero_owner=0:fork_rows=2:fork_owned=2:slot_returns_exact_one=2:slot_alloc_delta=[1-9][0-9]*:slot_free_delta=[1-9][0-9]*:slot_balance=-?[0-9]+:cohort_enrolled=1000:cohort_returned=1000:cohort_double_return=0:foreign_alloc_delta=[0-9]+:foreign_returned=[0-9]+:frames_mapped_delta=[1-9][0-9]*:frames_released_delta=[1-9][0-9]*:frame_balance=-?[0-9]+:frame_used_delta=[0-9]+:frame_used_bounded=1:live_checks=[1-9][0-9]*:live_refusals_production=0:live_refusals_injected=1:drop_refused_live=0:pte_overwrite_refusals=0:pub_pooled=[1-9][0-9]*:pub_sched_owned=[1-9][0-9]*:pub_row_residual=0:pub_unowned=0:classifier_sched_owned=1:classifier_row_residual=1:classifier_unowned=1:classifier_not_pooled=1:sched_publications=[1-9][0-9]*:sched_pm_held_production=0:sched_pm_held_injected=1:reconciliation_diff=-?[0-9]+:reconciliation_skew_bound=[0-9]+:balance=0\\]'";
-    let aarch64_owner_pattern = "KSTACK_OWNER_ORACLE_PATTERN='^\\[KSTACK_OWNER_ORACLE:aarch64:creation_rows=1000:creation_owned=1000:one_owner=1000:two_owner=0:zero_owner=0:fork_rows=1:fork_owned=1:slot_returns_exact_one=1:slot_alloc_delta=[1-9][0-9]*:slot_free_delta=[1-9][0-9]*:slot_balance=-?[0-9]+:cohort_enrolled=1000:cohort_returned=1000:cohort_double_return=0:foreign_alloc_delta=[0-9]+:foreign_returned=[0-9]+:frames_mapped_delta=0:frames_released_delta=0:frame_balance=0:frame_used_delta=[0-9]+:frame_used_bounded=1:live_checks=[1-9][0-9]*:live_refusals_production=0:live_refusals_injected=1:drop_refused_live=0:pte_overwrite_refusals=0:pub_pooled=[1-9][0-9]*:pub_sched_owned=[1-9][0-9]*:pub_row_residual=0:pub_unowned=0:classifier_sched_owned=1:classifier_row_residual=1:classifier_unowned=1:classifier_not_pooled=1:sched_publications=[1-9][0-9]*:sched_pm_held_production=0:sched_pm_held_injected=1:reconciliation_diff=-?[0-9]+:reconciliation_skew_bound=[0-9]+:balance=0\\]$'";
+    let aarch64_owner_pattern = "KSTACK_OWNER_ORACLE_PATTERN='^\\[KSTACK_OWNER_ORACLE:aarch64:creation_rows=1000:creation_owned=1000:one_owner=1000:two_owner=0:zero_owner=0:fork_rows=1:fork_owned=1:slot_returns_exact_one=1:slot_alloc_delta=[1-9][0-9]*:slot_free_delta=[1-9][0-9]*:slot_balance=-?[0-9]+:cohort_enrolled=1000:cohort_returned=1000:cohort_double_return=0:foreign_alloc_delta=[0-9]+:foreign_returned=[0-9]+:frames_mapped_delta=[1-9][0-9]*:frames_released_delta=[1-9][0-9]*:frame_balance=-?[0-9]+:frame_used_delta=[0-9]+:frame_used_bounded=1:live_checks=[1-9][0-9]*:live_refusals_production=0:live_refusals_injected=1:drop_refused_live=0:pte_overwrite_refusals=0:pub_pooled=[1-9][0-9]*:pub_sched_owned=[1-9][0-9]*:pub_row_residual=0:pub_unowned=0:classifier_sched_owned=1:classifier_row_residual=1:classifier_unowned=1:classifier_not_pooled=1:sched_publications=[1-9][0-9]*:sched_pm_held_production=0:sched_pm_held_injected=1:reconciliation_diff=-?[0-9]+:reconciliation_skew_bound=[0-9]+:balance=0\\]$'";
     let kstack_quiesce_leak_pattern = "KSTACK_QUIESCE_LEAK_PATTERN='\\[KSTACK_QUIESCE_LEAK:baseline_outstanding=[0-9]+:outstanding=[0-9]+:leaked=0\\]'";
 
     let x86 = source(scripts, "docker/qemu/run-x86-boot-tests.sh");
@@ -6894,7 +6894,7 @@ fn validate_frame_ledger_bounded_boot_allocation(sources: &[(String, String)]) -
     let published = x86_init.find("publish(ranges, meta);").ok_or(())?;
     let publish = function_body(allocator, "publish");
     let platform = source(sources, "kernel/src/platform_config.rs");
-    let pools = function_body(platform, "with_kernel_pools");
+    let pools = function_body(platform, "frame_pool_over");
     let extended = pools.find("arm64_direct_map::extend(").ok_or(())?;
     let arm_built = pools
         .find("crate::memory::frame_meta::build(&mut ranges, &LiveBootMemory)")
@@ -9604,6 +9604,26 @@ fn kernel_stack_gate_scripts_keep_ownership_evidence_pinned() {
     if let Err(failures) = validate_kstack_gate_script_pins(&scripts) {
         panic!("{}", failures.join("\n"));
     }
+}
+
+/// E1-10: a freed x86 kernel stack's frames wait on the stack window's
+/// pending list until a flush covers them, while the stack's
+/// `frames_released` count moves at the unmap. An oracle that samples used
+/// frames with stacks still pending counts them as orphaned (ownership
+/// stress) or as residual (exec detach), and a flush that lands between its
+/// two samples moves them by frames freed before the first one.
+/// `frame_allocator_used_frames`, which takes the oracles' used-frame
+/// samples, flushes the stack window first.
+#[test]
+fn oracle_used_frame_samples_flush_the_stack_window_first() {
+    let teardown = repo_text("kernel/src/tracing/providers/teardown.rs");
+    let body = function_body(&teardown, "frame_allocator_used_frames");
+    let flush = body.find("crate::memory::kva::flush(crate::memory::kva::WindowId::Stack);");
+    let read = body.find("free_list_len_for_gate()");
+    assert!(
+        matches!((flush, read), (Some(flush), Some(read)) if flush < read),
+        "frame_allocator_used_frames must flush the stack window before it reads the free list"
+    );
 }
 
 #[test]
@@ -13991,59 +14011,62 @@ fn code_offset_once(source: &str, needle: &str) -> Result<usize, String> {
     Ok(offsets[0])
 }
 
+/// `KernelStack::drop` refuses a stack a CPU may still be on before anything
+/// of it is given back: one counted, fail-closed live-slot refusal, then
+/// `return_slot`. That classifies the slot for the cohort before the stack is
+/// unmapped, and counts the return after (E1-10: one allocator for both
+/// architectures). The frames go back only through the stack window, after
+/// the flush that covers them, not straight to the frame allocator.
 fn check_kernel_stack_drop_release_order(kernel_stack: &str) -> Result<(), String> {
     let drop_body = function_body(kernel_stack, "drop");
     let drop_mask = code_mask(drop_body);
     let live_checks = code_offsets(drop_body, &drop_mask, "if is_kernel_stack_slot_live(");
-    if live_checks.len() != 2 {
+    if live_checks.len() != 1 {
         return Err(format!(
-            "KernelStack::drop must have two runtime live-slot refusals, found {}",
+            "KernelStack::drop must have one runtime live-slot refusal, found {}",
             live_checks.len()
         ));
     }
-    let aarch64_bitmap_clear = code_offset_once(drop_body, "aarch64::free_kernel_stack(")?;
-    let unmap = code_offset_once(drop_body, "unmap_kernel_page(")?;
-    let deallocate = code_offset_once(drop_body, "deallocate_frame(")?;
-    let x86_bitmap_clear = code_offset_once(drop_body, "free_stack_slot(")?;
-    if !(live_checks[0] < aarch64_bitmap_clear
-        && aarch64_bitmap_clear < live_checks[1]
-        && live_checks[1] < unmap
-        && live_checks[1] < deallocate
-        && live_checks[1] < x86_bitmap_clear)
-    {
+    let release = code_offset_once(drop_body, "self.return_slot()")?;
+    let other_releases = ["free_stack_slot(", ".release(", "kstack_core::release("]
+        .iter()
+        .any(|needle| !code_offsets(drop_body, &drop_mask, needle).is_empty());
+    if live_checks[0] > release || other_releases {
         return Err("KernelStack::drop releases a slot before refusing a live owner".to_owned());
     }
-    for live_check in live_checks {
-        let refusal = braced_block(drop_body, &drop_mask, live_check)
-            .ok_or_else(|| "KernelStack::drop live-slot refusal is not braced".to_owned())?;
-        if !refusal.contains("KSTACK_DROP_REFUSED_LIVE.fetch_add(") || !refusal.contains("return;")
-        {
-            return Err(
-                "KernelStack::drop live-slot check is not a fail-closed refusal".to_owned(),
-            );
-        }
+    let refusal = braced_block(drop_body, &drop_mask, live_checks[0])
+        .ok_or_else(|| "KernelStack::drop live-slot refusal is not braced".to_owned())?;
+    if !refusal.contains("KSTACK_DROP_REFUSED_LIVE.fetch_add(") || !refusal.contains("return;") {
+        return Err("KernelStack::drop live-slot check is not a fail-closed refusal".to_owned());
+    }
+    let return_slot = function_body(kernel_stack, "return_slot");
+    let classify = code_offset_once(return_slot, "cohort_note_return(")?;
+    let unmap = code_offset_once(return_slot, "free_stack_slot(self.allocation)")?;
+    let counted = code_offset_once(return_slot, "KSTACK_SLOTS_FREED.fetch_add(")?;
+    if !(classify < unmap && unmap < counted) {
+        return Err("return_slot unmaps a stack before classifying it, or counts it first".to_owned());
+    }
+    let free = function_body(kernel_stack, "free_stack_slot");
+    let free_mask = code_mask(free);
+    if code_offsets(free, &free_mask, ".release(allocation)").len() != 1
+        || !code_offsets(free, &free_mask, "deallocate_frame(").is_empty()
+    {
+        return Err("free_stack_slot returns frames without the stack window's flush".to_owned());
     }
     Ok(())
 }
 
-/// x86 `release_batch` frees several stacks with one flush: each is refused
-/// while live before anything of it is unmapped, and frames and slots go back
-/// only after the flush that follows the unmaps (#1712).
+/// x86 `release_batch` frees each stack through its own drop, so the drop's
+/// live refusal applies to each, and the stack window's pending list makes
+/// one flush cover the batch before any frame or VA goes back (#1712, E1-10).
 fn check_kernel_stack_batch_release_order(kernel_stack: &str) -> Result<(), String> {
     let body = function_body(kernel_stack, "release_batch");
     let mask = code_mask(body);
-    let live = code_offset_once(body, "if is_kernel_stack_slot_live(")?;
-    let unmap = code_offset_once(body, "unmap_kernel_page(")?;
-    let flush = code_offset_once(body, "flush_all()")?;
-    let deallocate = code_offset_once(body, "deallocate_frame(")?;
-    let slot = code_offset_once(body, "return_slot()")?;
-    if !(live < unmap && unmap < flush && flush < deallocate && flush < slot) {
-        return Err("release_batch frees a frame or slot before refusing a live stack or flushing".to_owned());
-    }
-    let refusal = braced_block(body, &mask, live)
-        .ok_or_else(|| "release_batch live-slot refusal is not braced".to_owned())?;
-    if !refusal.contains("KSTACK_DROP_REFUSED_LIVE.fetch_add(") || !refusal.contains("continue;") {
-        return Err("release_batch live-slot check is not a counted refusal".to_owned());
+    code_offset_once(body, "drop(stack)")?;
+    for bypass in ["free_stack_slot(", "return_slot(", "deallocate_frame(", "ManuallyDrop", "forget("] {
+        if !code_offsets(body, &mask, bypass).is_empty() {
+            return Err(format!("release_batch frees a stack around its drop: `{bypass}`"));
+        }
     }
     Ok(())
 }
@@ -14091,9 +14114,10 @@ fn check_kernel_stack_allocator_live_guards(kernel_stack: &str) -> Result<(), St
         .filter(|body| body.contains("KSTACK_LIVE_SLOT_CHECKS.fetch_add("))
         .copied()
         .collect();
-    if guarded_allocators.len() != 2 {
+    // E1-10: one allocator serves both architectures.
+    if guarded_allocators.len() != 1 {
         return Err(format!(
-            "expected guarded x86 and aarch64 allocators, found {}",
+            "expected one guarded kernel-stack allocator, found {}",
             guarded_allocators.len()
         ));
     }
@@ -14337,10 +14361,11 @@ fn kernel_stack_release_validator_rejects_unsafe_mutations() {
     let kernel_stack = repo_text("kernel/src/memory/kernel_stack.rs");
     let kernel_page_table = repo_text("kernel/src/memory/kernel_page_table.rs");
     let scheduler = repo_text("kernel/src/task/scheduler.rs");
+    assert!(validate_kernel_stack_release_mechanism(&kernel_stack, &kernel_page_table, &scheduler).is_ok());
 
     let free_before_check = kernel_stack.replacen(
-        "        #[cfg(target_arch = \"x86_64\")]\n        {\n            if is_kernel_stack_slot_live(self.top.as_u64()) {",
-        "        #[cfg(target_arch = \"x86_64\")]\n        {\n            free_stack_slot(self.index);\n            if is_kernel_stack_slot_live(self.top.as_u64()) {",
+        "    fn drop(&mut self) {\n        if is_kernel_stack_slot_live(self.top.as_u64()) {",
+        "    fn drop(&mut self) {\n        free_stack_slot(self.allocation);\n        if is_kernel_stack_slot_live(self.top.as_u64()) {",
         1,
     );
     assert_ne!(
@@ -14354,17 +14379,33 @@ fn kernel_stack_release_validator_rejects_unsafe_mutations() {
     )
     .is_err());
 
-    let batch_free_before_flush = kernel_stack.replacen(
-        "    if !frames.is_empty() {\n        crate::memory::tlb::flush_all();\n    }\n    for frame in frames {\n        deallocate_frame(frame);",
-        "    for frame in frames.drain(..) {\n        deallocate_frame(frame);\n    }\n    if !frames.is_empty() {\n        crate::memory::tlb::flush_all();\n    }\n    for frame in frames {\n        let _ = frame;",
+    let frames_around_the_flush = kernel_stack.replacen(
+        "    WindowStacks.release(allocation);\n",
+        "    WindowStacks.release(allocation);\n    crate::memory::frame_allocator::deallocate_frame(frame_of(allocation));\n",
         1,
     );
     assert_ne!(
-        batch_free_before_flush, kernel_stack,
-        "batch release order mutation applied"
+        frames_around_the_flush, kernel_stack,
+        "frame return mutation applied"
     );
     assert!(validate_kernel_stack_release_mechanism(
-        &batch_free_before_flush,
+        &frames_around_the_flush,
+        &kernel_page_table,
+        &scheduler,
+    )
+    .is_err());
+
+    let batch_skips_the_drop = kernel_stack.replacen(
+        "    for stack in stacks {\n        drop(stack);\n    }",
+        "    for stack in stacks {\n        let stack = core::mem::ManuallyDrop::new(stack);\n        stack.return_slot();\n    }",
+        1,
+    );
+    assert_ne!(
+        batch_skips_the_drop, kernel_stack,
+        "batch release mutation applied"
+    );
+    assert!(validate_kernel_stack_release_mechanism(
+        &batch_skips_the_drop,
         &kernel_page_table,
         &scheduler,
     )
@@ -14386,10 +14427,10 @@ fn kernel_stack_release_validator_rejects_unsafe_mutations() {
     )
     .is_err());
 
-    let runtime_guard = "    if is_kernel_stack_slot_live(stack_top.as_u64()) {\n        KSTACK_LIVE_SLOT_REFUSALS.fetch_add(1, Ordering::Relaxed);\n        free_stack_slot(index);\n        return Err(\"kernel-stack allocator selected a live slot\");\n    }";
+    let runtime_guard = "    if is_kernel_stack_slot_live(stack.top) {\n        KSTACK_LIVE_SLOT_REFUSALS.fetch_add(1, Ordering::Relaxed);\n        kstack_core::release(&mut WindowStacks, stack);\n        return Err(\"kernel-stack allocator selected a live slot\");\n    }";
     let debug_only = kernel_stack.replacen(
         runtime_guard,
-        "    debug_assert!(!is_kernel_stack_slot_live(stack_top.as_u64()));",
+        "    debug_assert!(!is_kernel_stack_slot_live(stack.top));",
         1,
     );
     assert_ne!(
@@ -14535,53 +14576,69 @@ fn kernel_stack_release_validator_rejects_unsafe_mutations() {
     .is_err());
 }
 
+/// The window-lock acquisitions in `kva.rs` outside its boot-time `init`
+/// that are not inside an `arch_without_interrupts(...)` call. Core-proof
+/// mutation legs are masked out of the code, as `code_mask` does for this
+/// file's ratchets.
+fn kva_window_locks_taken_unmasked(kva: &str) -> Vec<usize> {
+    let mask = code_mask(kva);
+    let masked: Vec<(usize, usize)> = code_offsets(kva, &mask, "arch_without_interrupts(")
+        .into_iter()
+        .filter_map(|at| {
+            let open = at + "arch_without_interrupts".len();
+            matching_paren(kva, &mask, open).map(|close| (open, close))
+        })
+        .collect();
+    let init = code_offsets(kva, &mask, "pub fn init(").into_iter().next().and_then(|at| {
+        let body = braced_block(kva, &mask, at)?;
+        let start = kva[at..].find(body)? + at;
+        Some((start, start + body.len()))
+    });
+    let mut unmasked = Vec::new();
+    for name in ["lock", "try_lock"] {
+        for at in method_call_offsets(kva, &mask, name) {
+            let in_init = init.is_some_and(|(start, end)| at >= start && at < end);
+            if !in_init && !masked.iter().any(|&(open, close)| at > open && at < close) {
+                unmasked.push(at);
+            }
+        }
+    }
+    unmasked
+}
+
 #[test]
-fn arm64_stack_bitmap_is_irqsafe_by_type_and_release_order() {
-    // Since E2.6a IrqSafeMutex is sync::IrqSpinLock: the type and its guard
-    // live in sync/lock_core.rs, the interrupt-state save and restore in
-    // sync/mod.rs (IrqState, bound as KernelCpu::mask and ::restore).
+fn kernel_stack_window_lock_is_taken_with_interrupts_masked() {
+    // E1-10: a kernel stack's drop takes the stack window's lock in `kva.rs`;
+    // the ARM64 slot bitmap (`ARM64_STACK_BITMAP`, #632) is gone. A holder
+    // preempted with interrupts on would leave a drop on the same CPU
+    // spinning, masked, on the orphaned lock (#609), so each acquisition
+    // outside the boot-time `init` is inside `arch_without_interrupts`.
+    let kernel_stack = repo_text("kernel/src/memory/kernel_stack.rs");
+    assert!(
+        code_offsets(&kernel_stack, &code_mask(&kernel_stack), "ARM64_STACK_BITMAP").is_empty(),
+        "the ARM64 kernel-stack slot bitmap is back"
+    );
+    let kva = repo_text("kernel/src/memory/kva.rs");
+    let unmasked = kva_window_locks_taken_unmasked(&kva);
+    assert!(unmasked.is_empty(), "kva.rs takes a window lock with interrupts enabled at {unmasked:?}");
+    assert!(
+        method_call_offsets(&kva, &code_mask(&kva), "lock").len() >= 3,
+        "the census sees kva.rs's window locks"
+    );
+    let bare = kva.replacen(
+        "    Some(crate::arch_without_interrupts(|| f(&mut windows.windows[id as usize].lock())))",
+        "    Some(f(&mut windows.windows[id as usize].lock()))",
+        1,
+    );
+    assert_ne!(bare, kva, "unmasked with_window mutation applied");
+    assert_eq!(kva_window_locks_taken_unmasked(&bare).len(), 1);
+
+    // The IrqSafeMutex half of #632, which the bitmap was: IrqSafeMutex is
+    // sync::IrqSpinLock since E2.6a, its type and guard in sync/lock_core.rs
+    // and the interrupt-state save and restore in sync/mod.rs (IrqState,
+    // bound as KernelCpu::mask and ::restore).
     let lock_core = repo_text("kernel/src/sync/lock_core.rs");
     let sync_binding = repo_text("kernel/src/sync/mod.rs");
-    let kernel_stack = repo_text("kernel/src/memory/kernel_stack.rs");
-    let mask = code_mask(&kernel_stack);
-    let module_offset = code_offsets(&kernel_stack, &mask, "mod aarch64")
-        .into_iter()
-        .next()
-        .expect("aarch64 kernel-stack module");
-    let module = braced_block(&kernel_stack, &mask, module_offset).expect("aarch64 module body");
-
-    let declarations = static_declaration_types(module);
-    let bitmap_type = declarations
-        .get("ARM64_STACK_BITMAP")
-        .filter(|declarations| declarations.len() == 1)
-        .and_then(|declarations| declarations.first())
-        .expect("one ARM64_STACK_BITMAP declaration");
-    assert!(
-        irqsave_wrapper_type(bitmap_type),
-        "ARM64_STACK_BITMAP must be declared with an irqsave wrapper, found {bitmap_type}"
-    );
-
-    let module_mask = code_mask(module);
-    let bare_bitmap_lock_sites: usize = declarations
-        .iter()
-        .filter(|(name, types)| {
-            name.contains("BITMAP")
-                && types.iter().any(|declared_type| {
-                    let compact = declared_type.replace(' ', "");
-                    compact.starts_with("Mutex<") || compact.starts_with("spin::Mutex<")
-                })
-        })
-        .map(|(name, _)| {
-            identifier_offsets(module, &module_mask, name)
-                .into_iter()
-                .filter(|offset| code_follows(module, &module_mask, offset + name.len(), ".lock()"))
-                .count()
-        })
-        .sum();
-    assert_eq!(
-        bare_bitmap_lock_sites, 0,
-        "a bare spin::Mutex-typed bitmap must have no lock acquisition sites"
-    );
 
     let lock_core_mask = code_mask(&lock_core);
     let guard_drop = rendered_item_spans(&item_spans(&lock_core, &lock_core_mask))
@@ -15429,8 +15486,8 @@ fn production_boot_and_heartbeat_emit_the_tombstone_census() {
     );
 
     let watch_ignored = allocator.replacen(
-        "(current & watched.load(Ordering::Acquire)).count_ones() as u64",
-        "current.count_ones() as u64",
+        "(current.load(Ordering::Acquire) & watched.load(Ordering::Acquire)).count_ones() as u64",
+        "current.load(Ordering::Acquire).count_ones() as u64",
         1,
     );
     assert_ne!(watch_ignored, allocator, "watch-intersection mutation anchor");
@@ -15635,7 +15692,7 @@ fn validate_kstack_ownership_is_identity_scoped(
     // classification happens before the bitmap bit is released, so the index
     // cannot be reallocated underneath it.
     let freed_sites = code_offsets(kernel_stack, &stack_mask, "KSTACK_SLOTS_FREED.fetch_add");
-    let classify_sites = code_offsets(kernel_stack, &stack_mask, "cohort_note_return(self.index)");
+    let classify_sites = code_offsets(kernel_stack, &stack_mask, "cohort_note_return(self.slot())");
     check(
         &mut failures,
         &format!(
@@ -15645,7 +15702,7 @@ fn validate_kstack_ownership_is_identity_scoped(
         ),
         !freed_sites.is_empty() && freed_sites.len() == classify_sites.len(),
     );
-    let release_sites: Vec<usize> = ["free_kernel_stack(self.index)", "free_stack_slot(self.index)"]
+    let release_sites: Vec<usize> = ["free_stack_slot(self.allocation)"]
         .into_iter()
         .flat_map(|needle| code_offsets(kernel_stack, &stack_mask, needle))
         .collect();
@@ -15679,7 +15736,7 @@ fn validate_kstack_ownership_is_identity_scoped(
         &stack_mask,
         "KSTACK_SLOTS_ALLOCATED.fetch_add",
     );
-    let clear_sites = code_offsets(kernel_stack, &stack_mask, "cohort_note_allocation(index)");
+    let clear_sites = code_offsets(kernel_stack, &stack_mask, "cohort_note_allocation(stack.slot)");
     check(
         &mut failures,
         &format!(
@@ -15725,12 +15782,12 @@ fn kstack_identity_validator_rejects_the_unsound_reads() {
     assert!(validate_kstack_ownership_is_identity_scoped(&unenrolled, &kernel_stack).is_err());
 
     // Deleting a return classification must redden the ratchet.
-    let unclassified = kernel_stack.replacen("cohort_note_return(self.index)", "let _ = self.index", 1);
+    let unclassified = kernel_stack.replacen("cohort_note_return(self.slot())", "let _ = self.slot()", 1);
     assert_ne!(unclassified, kernel_stack, "classification mutation anchor");
     assert!(validate_kstack_ownership_is_identity_scoped(&oracle, &unclassified).is_err());
 
     // Deleting an allocator-side clear must redden the ratchet.
-    let uncleared = kernel_stack.replacen("cohort_note_allocation(index)", "let _ = index", 1);
+    let uncleared = kernel_stack.replacen("cohort_note_allocation(stack.slot)", "let _ = stack.slot", 1);
     assert_ne!(uncleared, kernel_stack, "clear mutation anchor");
     assert!(validate_kstack_ownership_is_identity_scoped(&oracle, &uncleared).is_err());
 }

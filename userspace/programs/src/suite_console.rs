@@ -124,7 +124,7 @@ static SUITE: Suite = suite("console", "Screen console & virtual terminals", &[
         case("shift-pageup", "Shift+PageUp and Shift+PageDown move the view by half a screen", keys_shift_pageup),
         case("report-joins-typed-line", "A cursor report joins the partly typed canonical line, after its keys", keys_report_joins_typed_line),
     ]),
-]).defer_display();
+]).defer_display().with_finalizer(final_upload);
 
 /// `VT_GETSTATE`, from the published `linux/vt.h`: writes a 6-byte `struct vt_stat`.
 const VT_GETSTATE: u64 = 0x5603;
@@ -1337,7 +1337,7 @@ fn getty_independent_sessions() -> CaseResult {
 
 #[cfg(target_arch="x86_64")]
 mod gt710_wait_probe;
-fn main() {
+fn prepare() -> Result<(), String> {
     #[cfg(target_arch="x86_64")]
     gt710_wait_probe::run();
     #[cfg(target_arch="x86_64")]
@@ -1354,17 +1354,22 @@ fn main() {
         } else {
             gt710_artifacts::upload()
         };
-        uploaded.expect("native display artifact upload");
+        uploaded.map_err(|error| format!("native display artifact upload: {error}"))?;
     }
     let args: Vec<_> = std::env::args().collect();
     let selected = args.windows(2).find_map(|pair| (pair[0] == "--case").then_some(pair[1].as_str()));
     if selected.is_none_or(|case| case == "getty" || case.starts_with("getty/")) {
         LOGIN_CREDENTIALS.get_or_init(login_credentials);
     }
+    Ok(())
+}
+
+fn final_upload() {
     #[cfg(target_arch="x86_64")]
-    SUITE.run_with_finalizer(|| {
-        gt710_artifacts::upload_slot(None, true).expect("final native console artifact upload");
-    });
-    #[cfg(target_arch="aarch64")]
+    gt710_artifacts::upload_slot(None, true).expect("final native console artifact upload");
+}
+
+fn main() {
+    SUITE.setup(prepare);
     SUITE.run()
 }

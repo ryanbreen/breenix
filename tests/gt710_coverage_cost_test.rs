@@ -66,6 +66,22 @@ fn packets(words:&[u32])->Vec<(u32,Vec<u32>)>{
         p.push(((h&0x1fff)*4,words[at+1..at+n+1].to_vec()));at+=n+1;}
     p
 }
+fn assert_resident_packets(resident: &[u32], bootstrap: &[u32]) {
+    let mut expected = bootstrap.to_vec();
+    let mut at = 0;
+    while at < expected.len() {
+        let word = expected[at];
+        let count = ((word >> 16) & 0x1fff) as usize;
+        if (word & 0x1fff) * 4 == 0x21c {
+            // e2575668 gives immutable resident inputs the non-waiting
+            // invalidation method with the same cache mask.
+            assert_eq!(count, 1);
+            expected[at] = (word & !0x1fff) | (0xda4 / 4);
+        }
+        at += count + 1;
+    }
+    assert_eq!(resident, expected);
+}
 fn stream()->Vec<u32>{
     let mut w=Vec::new();stream::encode::begin(&mut w,1);
     draw::encode(&mut w,pipeline::COVERAGE,0xffb36d21,2,0,0,&[draw::Instance {
@@ -75,8 +91,8 @@ fn stream()->Vec<u32>{
 fn full_coverage_avoids_catalogue_allocation_and_keeps_identical_packets(){
     let w=stream();
     ALLOCATED.store(0,Ordering::Relaxed);
-    // The runner substitutes the function selected by the production submit path.
-    let mut f=encode::RUNTIME_TRANSLATE(w.as_slice(),&View).unwrap();
+    // The traced submit wrapper also drives this resident encoder [translate_inner].
+    let mut f=encode::translate_resident(w.as_slice(),&View).unwrap();
     f.compact().unwrap();f.batch_draws(1400).unwrap();
     let bytes=ALLOCATED.load(Ordering::Relaxed);
     println!("coverage translation allocated {bytes} bytes");
@@ -89,7 +105,7 @@ fn full_coverage_avoids_catalogue_allocation_and_keeps_identical_packets(){
     assert_eq!(&f.data[..],&reference.data[..]);
     f.relocate(0x5_0000_0000).unwrap();reference.relocate(0x5_0000_0000).unwrap();
     for (a,b) in f.chunks.iter().zip(&reference.chunks){
-        assert_eq!(a.words,b.words);assert_eq!(a.copy,b.copy);
+        assert_resident_packets(&a.words, &b.words);assert_eq!(a.copy,b.copy);
         assert_eq!((a.command,a.target,a.source),(b.command,b.target,b.source));
     }
 }
@@ -124,7 +140,7 @@ fn resident_frames_keep_probe_inputs_controls_and_empty_fences() {
         a.relocate(0x5_0000_0000).unwrap();b.relocate(0x5_0000_0000).unwrap();
         assert_eq!(a.chunks.len(),b.chunks.len());
         for (a,b) in a.chunks.iter().zip(&b.chunks){
-            assert_eq!(a.words,b.words);assert_eq!(a.copy,b.copy);
+            assert_resident_packets(&a.words, &b.words);assert_eq!(a.copy,b.copy);
             assert_eq!((a.command,a.target,a.source),(b.command,b.target,b.source));
         }
     };

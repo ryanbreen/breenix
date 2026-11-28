@@ -7,8 +7,10 @@ ROOT=Path(__file__).resolve().parents[1]
 class Retention(unittest.TestCase):
     def test_success_and_failure_retain_the_same_startup_phases(self):
         source=(ROOT/'libs/libuitest/src/supervisor_runtime.rs').read_text()
-        start=source.index('let record = if let Request::Collect(trigger)')
-        body=source[start:source.index('if !stopped { teardown(',start)]
+        finish=(ROOT/'libs/libuitest/src/supervisor_collect.rs').read_text()
+        start=finish.index('let record = if let Request::Collect(trigger)')
+        body=finish[start:finish.index('if !stopped {',start)]
+        body = body.replace('startup_phase_record(environment,', 'startup_phase_record(&environment,')
         helper = item(source, 'fn startup_phase_record(') if 'fn startup_phase_record(' in source else ''
         run_rust(self,r'''
 use std::{collections::BTreeMap,path::Path,sync::Mutex};
@@ -40,8 +42,10 @@ fn run(request:Request)->Result<Option<String>,String>{
 
     def test_unnamed_discard_and_explicit_teardown(self):
         source=(ROOT/'libs/libuitest/src/supervisor_runtime.rs').read_text()
-        start=source.index('let record = if let Request::Collect(trigger)')
-        collector=source[start:source.index('if !stopped { teardown(',start)]
+        finish=(ROOT/'libs/libuitest/src/supervisor_collect.rs').read_text()
+        start=finish.index('let record = if let Request::Collect(trigger)')
+        collector=finish[start:finish.index('if !stopped {',start)]
+        collector=collector.replace('startup_phase_record(environment,', 'startup_phase_record(&environment,')
         helper=item(source,'fn startup_phase_record(') if 'fn startup_phase_record(' in source else ''
         teardown=item(source,'Ok(Some(Message::Teardown)) =>')
         teardown=teardown[teardown.index('{')+1:teardown.rindex('}')]

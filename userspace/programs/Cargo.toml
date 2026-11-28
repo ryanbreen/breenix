@@ -21,6 +21,7 @@ cargo-suite = []
 d1 = []
 self-host = []
 dynamic = ["breenix-suite/dynamic"]
+ui-suite-artifacts = ["libuitest/suite-artifacts"]
 
 [dependencies]
 libcollab = { path = "../../libs/libcollab", features = ["net"] }
@@ -853,6 +854,7 @@ path = "src/suite_gpu.rs"
 [[bin]]
 name = "suite-ui-testing"
 path = "src/suite_ui_testing.rs"
+required-features = ["ui-suite-artifacts"]
 
 [[bin]]
 name = "suite-window-manager"
@@ -957,6 +959,7 @@ bench = false
 [[bin]]
 name = "ui-runner-fixture_test"
 path = "src/suite_runner_fixture.rs"
+required-features = ["ui-suite-artifacts"]
 
 [[bin]]
 name = "uitest-app_test"
@@ -965,6 +968,7 @@ path = "src/uitest_app.rs"
 [[bin]]
 name = "suite-gui-apps"
 path = "src/suite_gui_apps.rs"
+required-features = ["ui-suite-artifacts"]
 
 [[bin]]
 name = "vt-script_test"

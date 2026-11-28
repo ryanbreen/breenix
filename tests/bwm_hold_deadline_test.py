@@ -1,18 +1,27 @@
 """Execute the response-hold wait and shared descriptor park against a tick model."""
+import os
+from pathlib import Path
 import unittest
 from gt710_gr_live_unwind_test import item
 import gt710_receipt_timing_test as timing
 source = timing.source
+ROOT = Path(__file__).resolve().parents[1]
 
 class HoldDeadline(unittest.TestCase):
     run_fixture = timing.ReceiptTiming.run_fixture
 
     def test_hold_deadline_is_not_rounded_to_a_scheduler_tick(self):
-        wake = source('userspace/programs/src/bwm/wake.rs').replace('//!', '//')
-        precise = 'wait_ns' in wake
+        wake_path = 'userspace/programs/src/bwm/wake.rs'
+        wake_source = source(wake_path)
+        if os.environ.get('BREENIX_RECEIPT_SOURCE_REV'):
+            # Preserve the historical checkout-free regression comparison.
+            wake = 'mod wake { ' + wake_source.replace('//!', '//') + ' }'
+        else:
+            wake = f'#[path = "{ROOT / wake_path}"] mod wake;'
+        precise = 'wait_ns' in wake_source
         call = 'wake::wait_ns(ms, now, Some(deadline))' if precise else 'Some(ms as u64 * 1_000_000)'
         fixture = '''
-mod wake { WAKE }
+WAKE
 #[test]fn hold_uses_exact_monotonic_remaining_time(){
  for offset in [0,1,999_999] {
   let now=1_000_000_000+offset;let deadline=now+1_200_000;
@@ -25,7 +34,8 @@ mod wake { WAKE }
         self.run_fixture('#![allow(dead_code)]\n'+fixture)
         bwm = source('userspace/programs/src/bwm.rs')
         self.assertIn('io::poll_ns(self.fds', bwm)
-        self.assertIn('wake::wait_ns(timeout, pacing_ns(), hold)', bwm)
+        self.assertIn('let clock_hold = hold.into_iter().chain(clock_pace.deadline()).min()', bwm)
+        self.assertIn('wake::wait_ns(timeout, pacing_ns(), clock_hold)', bwm)
         self.assertNotIn('let monotonic_ns = monotonic_ms()', bwm)
 
     def test_descriptor_park_arms_the_exact_deadline_and_accepts_early_readiness(self):

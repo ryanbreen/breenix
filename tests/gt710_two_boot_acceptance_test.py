@@ -8,6 +8,8 @@ import runpy
 import tempfile
 import unittest
 
+from gt710_resources_report_test import stage, transcript
+
 ROOT = Path(__file__).resolve().parents[1]
 CORE = runpy.run_path(str(ROOT / 'tests/gt710_core_report_test.py'))
 API = CORE['API']
@@ -48,12 +50,19 @@ def pair(path, producer_sha=SHA):
     producer = dict(CORE['gpu_boot'](), id='20261028T180200Z-metal',
                     bootedCommit=producer_sha, toolsCommit=producer_sha,
                     build=dict(commit=producer_sha, profile='production', features=[]))
+    stage(gpu)
+    bulk = gpu / 'gt710-pixels.rle'
+    body = bulk.read_bytes() + startup
+    bulk.write_bytes(body)
+    resources = (gpu / 'serial.txt').read_text().split('GT710_BULK ', 1)[0]
+    serial = (resources + 'GT710_CORE_STARTUP_BULK ' + anchor
+              + f'GT710_BULK {len(body)} {hashlib.sha256(body).hexdigest()}\n'
+              + transcript(all_pass=True).replace('ELAPSED ms=900000', 'ELAPSED ms=210'))
     for name, data in {'run.json': json.dumps(producer), 'commit': producer_sha,
-                       'dirty': '0', 'ended': '1', 'exit-status': '1',
+                       'dirty': '0', 'ended': '1', 'exit-status': '0',
                        'events.jsonl': '{"event":"final-marker","seconds":30}\n',
-                       'serial.txt': 'GT710_CORE_STARTUP_BULK ' + anchor + 'GT710_BULK ' + anchor + CORE['gpu_serial']()}.items():
+                       'serial.txt': serial}.items():
         (gpu / name).write_text(data)
-    (gpu / 'gt710-pixels.rle').write_bytes(startup)
     return console
 
 
@@ -85,7 +94,7 @@ class TwoBootAcceptance(unittest.TestCase):
             path = Path(tmp)
             pair(path)
             API['core_capture'](path, SHA)
-            for directory in [path, path / 'core-diagnostic']:
+            for directory in [path, path / 'core-diagnostic', path / 'core-producer']:
                 for name, value in [('exit-status', '1'), ('ended', ''), ('dirty', '1'),
                                     ('commit', 'b' * 40),
                                     ('events.jsonl', '{"event":"console-gap"}\n')]:
@@ -132,7 +141,7 @@ class TwoBootAcceptance(unittest.TestCase):
                 self.assertEqual(capture['commit'], SHA)
                 self.assertEqual(capture['toolsCommit'], SHA)
                 self.assertEqual(capture['build']['commit'], SHA)
-                self.assertEqual(capture['exitStatus'], 1 if capture['id'] == proof['producerBoot'] else 0)
+                self.assertEqual(capture['exitStatus'], 0)
                 self.assertIn(capture['id'], output.getvalue())
             self.assertIn('masked-capability PASS', output.getvalue())
 

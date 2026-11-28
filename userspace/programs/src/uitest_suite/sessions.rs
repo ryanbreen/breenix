@@ -25,21 +25,10 @@ fn first_window(session: &mut Session, title: &str, end: u64) -> Result<libuites
     Ok(ready)
 }
 
-fn start(kiosk: bool) -> CaseResult {
-    let began = monotonic_ns()?;
-    let mut session = if kiosk { Session::kiosk()? } else { Session::desktop()? };
-    let connected = monotonic_ns()? - began;
-    let result = first_window(&mut session, "startup app", began + 2_000_000_000);
-    let elapsed = monotonic_ns()? - began;
-    println!("{}", libuitest::startup::phase_line(&session.startup_times()));
-    breenix_suite::suite::value("startup", elapsed as i64, "ns", Some((0, 2_000_000_000)));
-    let composited = result.is_ok();
-    check(libuitest::startup::verdict(elapsed, composited), &format!(
-        "first composited app failed or took {elapsed} ns; bound=2000000000; result={result:?}; connected_ns={connected}; stages={}",
-        std::fs::read_to_string("/proc/breenix/stage-composites").unwrap_or_else(|e| e.to_string())))?;
-    session.teardown()?;
-    Ok(())
-}
+#[path = "startup_case.rs"]
+mod startup_case;
+use startup_case::start;
+
 pub fn start_desktop() -> CaseResult { start(false) }
 pub fn start_kiosk() -> CaseResult { start(true) }
 
