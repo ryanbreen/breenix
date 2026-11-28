@@ -269,7 +269,15 @@ class RustLinkImageStageTest(unittest.TestCase):
         for selection, files in expected.items():
             with self.subTest(selection=selection):
                 image = self.image(f'{selection}.img')
-                staged = self.stage(root, image, selection)
+                # The staging fixture uses sentinel ELF bytes. Check which inputs
+                # reach the separate ELF validator as well as the installed digests.
+                with patch.object(STAGE, "verify_hosted_elf") as validate:
+                    staged = self.stage(root, image, selection)
+                if selection == "rustc":
+                    validate.assert_called_once_with(kd / "libc.so", rustc / "rustc", rustc / "driver.so",
+                                                     None, arch="x86_64", interpreter=None)
+                else:
+                    validate.assert_not_called()
                 self.assertEqual(staged, {} if selection == 'rust-host' else files)
                 for path, sha in files.items():
                     self.assertEqual(self.readback(image, path), sha)

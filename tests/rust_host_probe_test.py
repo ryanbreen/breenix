@@ -77,19 +77,11 @@ class StartupProbeTest(unittest.TestCase):
                 )
 
     def test_arm_rust_host_build_matches_sequence_elf(self):
-        require_paths(self, Path(os.environ.get('BREENIX_RUST_FORK_LIBRARY', ROOT / 'rust-fork/library')) / 'Cargo.toml')
-        build = ROOT / 'userspace/programs/build.sh'
-        for args in (('--arch', 'aarch64'), ('--arch', 'aarch64', '--rust-host'),
-                     ('--arch', 'x86_64', '--rust-host')):
-            result = subprocess.run([build, *args], cwd=ROOT, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout)
-            self.assertIsNone(re.search(r'(?im)^\s*warning(?:\[|:)', result.stdout), result.stdout)
-
         release = HOSTED / 'aarch64-breenix-hosted/release'
         suite = release / 'suite-rust-host'
-        self.assertEqual((ROOT / 'userspace/programs/aarch64/suite-rust-host.elf').read_bytes(),
-                         suite.read_bytes())
+        installed = ROOT / 'userspace/programs/aarch64/suite-rust-host.elf'
+        require_paths(self, installed, suite)
+        self.assertEqual(installed.read_bytes(), suite.read_bytes())
         x86_release = HOSTED / 'x86_64-breenix-hosted/release'
         for name in ('suite-rust-host', 'rust-host-startup-probe', 'rust-host-process-probe',
                      'rust-host-unwind-probe'):

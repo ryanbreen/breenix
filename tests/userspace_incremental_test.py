@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,10 +52,11 @@ class IncrementalTests(unittest.TestCase):
                 return binaries[0]['fresh']
             self.assertFalse(build())
             self.assertTrue(build())
-            first = linker.stat().st_mtime_ns
             linker.write_text('/* changed linker input only */\n')
-            # Keep the edit newer even on coarse-timestamp filesystems.
-            os.utime(linker, ns=(first + 2_000_000_000, first + 2_000_000_000))
+            # Cargo records the build start time. Even a slow compile must
+            # finish before the isolated fixture's modified input timestamp.
+            edited = time.time_ns() + 2_000_000_000
+            os.utime(linker, ns=(edited, edited))
             self.assertFalse(build())
 
     def test_install_validation_rejects_removed_target_despite_stale_executable(self):
