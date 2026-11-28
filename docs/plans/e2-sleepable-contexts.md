@@ -1423,8 +1423,9 @@ page outcomes.
 - Keep REF checksums inline in the run record because the 64 KiB device run
   limit bounds their count and recording a resident run needs no extra allocation.
 - The retry checks the current file range, device blocks and REF checksums
-  before reusing the bytes. Runs a pass did not reach are discarded before
-  fetching again. Node reads keep their existing generation pin and cache
+  before reusing the bytes. Each pass begins by discarding the runs the
+  previous pass did not reach, including on a read-only mount whose pass
+  lost the pin race and passes again without fetching. Node reads keep their existing generation pin and cache
   rules. The I7 guard and the four DEV-53 exceptions retain their existing
   scope.
 

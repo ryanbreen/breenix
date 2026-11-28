@@ -2095,8 +2095,10 @@ impl Drop for PublicationHold<'_> {
 
 /// Clean runs a read or fill recorded or copied to its destination. A pass
 /// keeps the bytes when it reaches the same file range, blocks and checksums.
-/// Drop runs the pass did not reach before fetching again, because that pass
-/// may have overwritten their bytes with another run, dirty data or a hole.
+/// The next pass drops the runs the previous pass did not reach, because that
+/// pass may have overwritten their bytes with another run, dirty data or a
+/// hole. That holds whether or not the pass fetched: a read-only pass that
+/// loses the pin race passes again without fetching.
 #[derive(Default)]
 struct Fills {
     done: Vec<(DeferredRun, bool)>,
@@ -2104,8 +2106,10 @@ struct Fills {
     wanted: Vec<DeferredRun>,
 }
 impl Fills {
-    /// A pass begins: clear the reached marks and the recorded runs.
+    /// A pass begins: drop the runs the previous pass did not reach, clear
+    /// the reached marks and the recorded runs.
     fn restart(&mut self) {
+        self.done.retain(|(_, reached)| *reached);
         self.reusable = self.done.len();
         for (_, reached) in &mut self.done {
             *reached = false;
@@ -2137,7 +2141,6 @@ impl Fills {
     /// Read the runs the pass recorded, with the lock released, straight
     /// into `buf`, which holds the file's bytes from `off`.
     fn fetch<W: Wait + 'static>(&mut self, fs: &BreenFs<W>, buf: &mut [u8], off: u64) -> Result<(), Errno> {
-        self.done.retain(|(_, reached)| *reached);
         let reader = fs.data_reader();
         for run in self.wanted.drain(..) {
             preemption_point();
@@ -2375,7 +2378,6 @@ impl FrameFills {
     /// Read the runs the pass recorded, with the lock released, from `data`
     /// into `bounce` and from there into `pages`' frames.
     fn fetch(&mut self, data: &DataBlocks, pages: &mut FillBatch, bounce: &mut Vec<u8>) -> Result<(), Errno> {
-        self.runs.done.retain(|(_, reached)| *reached);
         let base = pages.first() * BLOCK_SIZE as u64;
         let len = pages.len() * BLOCK_SIZE;
         for run in self.runs.wanted.drain(..) {
