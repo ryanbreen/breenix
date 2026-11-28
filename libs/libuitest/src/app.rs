@@ -71,6 +71,10 @@ pub fn finish_verdict(tracked: &[(u64, Option<i32>)], exits: &[(u64, i32)]) -> R
 }
 
 #[cfg(target_os = "breenix")]
+#[path = "blocking_action.rs"]
+mod blocking_action;
+
+#[cfg(target_os = "breenix")]
 mod live {
     use super::*;
     use crate::{input::{Backend, Keyboard, KeyboardBackend, LivePointer, Modifier}, tree::{self, Query, Role, Tree}, Session};
@@ -245,30 +249,13 @@ mod live {
         /// the initiating key. Subsequent input still has the normal 2 s bound.
         pub fn key_wait_node(&mut self, code: u16, mods: &[Modifier], node: &str,
             predicate: impl Fn(&serde_json::Value) -> bool) -> Result<(), String> {
-            if !(1..=255).contains(&code) || mods.iter().enumerate().any(|(i, m)|
-                m.code() == code || mods[..i].contains(m)) {
-                return Err("input chord has invalid or duplicate keys".into());
-            }
-            let mut held = Vec::new();
-            let result = (|| {
-                for key in mods.iter().map(|m| m.code()).chain([code]) {
-                    held.push(key);
-                    let event = self.keys.backend_mut().send_key(key, true)?;
-                    if key == code { self.wait_node(node, &predicate)?; }
-                    let delivery = crate::input::delivered(event.serial)?;
-                    if delivery.window != self.window { return Err("action key reached another window".into()); }
-                }
-                Ok(())
-            })();
-            let mut release = Ok(());
-            for key in held.into_iter().rev() {
-                let result = self.keys.backend_mut().send_key(key, false)
-                    .and_then(|event| crate::input::delivered(event.serial))
-                    .and_then(|delivery| if delivery.window == self.window { Ok(()) }
-                        else { Err("action release reached another window".into()) });
-                if release.is_ok() { release = result; }
-            }
-            result.and(release)
+            let window = self.window;
+            super::blocking_action::wait(
+                self, window, code, mods.iter().map(|modifier| modifier.code()),
+                |app, key, pressed| app.keys.backend_mut().send_key(key, pressed).map(|event| event.serial),
+                |app| app.wait_node(node, &predicate),
+                crate::input::delivered,
+            )
         }
         /// Move to a visible node-local point without pressing a button.
         pub fn hover(&mut self, key: &str, at: (i32, i32)) -> Result<(), String> {
