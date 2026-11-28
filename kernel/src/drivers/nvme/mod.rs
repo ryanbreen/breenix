@@ -32,7 +32,6 @@
 //! clock, which `kernel_main` calibrates before drivers are initialized.
 
 use crate::drivers::pci::{self, Device as PciDevice};
-use crate::memory::frame_allocator;
 use crate::task::completion::Completion;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -133,13 +132,13 @@ struct DmaPage {
 
 impl DmaPage {
     fn allocate() -> Result<Self, &'static str> {
-        let frame = frame_allocator::allocate_frame().ok_or("NVMe: out of DMA frames")?;
-        let phys = frame.start_address().as_u64();
-        let virt = phys + crate::memory::physical_memory_offset().as_u64();
-        unsafe {
-            core::ptr::write_bytes(virt as *mut u8, 0, PAGE_SIZE);
-        }
-        Ok(Self { phys, virt })
+        // NVMe 1.4, 3.1 and 4.3: ASQ, ACQ and PRP entries are 64-bit
+        // physical addresses, so the page may be anywhere.
+        let page = crate::memory::dma::alloc(PAGE_SIZE, crate::memory::dma::Limit::Any)
+            .ok_or("NVMe: out of DMA frames")?;
+        let phys = page.bus();
+        let (virt, _) = page.leak();
+        Ok(Self { phys, virt: virt as u64 })
     }
 
     fn read_u32(&self, offset: usize) -> u32 {

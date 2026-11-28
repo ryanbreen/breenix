@@ -823,7 +823,7 @@ fn setup_legacy_queue(
 
     // Legacy VirtIO: set queue PFN (physical page frame number)
     let queue_phys = virt_to_phys(queue_virt_addr);
-    let queue_pfn = (queue_phys / 4096) as u32;
+    let queue_pfn = crate::memory::dma::queue_page_number(queue_phys)?;
     reg_write_u32(bar0_virt, REG_QUEUE_PFN, queue_pfn);
 
     crate::serial_println!(

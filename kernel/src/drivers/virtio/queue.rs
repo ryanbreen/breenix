@@ -16,6 +16,7 @@ use crate::memory::frame_allocator;
 use core::sync::atomic::{fence, Ordering};
 #[cfg(target_arch = "x86_64")]
 use x86_64::structures::paging::PhysFrame;
+use x86_64::PhysAddr;
 
 /// Descriptor flags
 pub mod desc_flags {
@@ -134,25 +135,18 @@ impl Virtqueue {
         }
 
         // Allocate contiguous physical frames
-        // IMPORTANT: VirtIO legacy requires physically contiguous memory for the queue
-        let mut frames: [Option<PhysFrame>; 4] = [None; 4];
-        let base_frame = frame_allocator::allocate_contiguous_frames(num_pages, &mut frames)
+        // IMPORTANT: VirtIO legacy requires physically contiguous memory for the queue.
+        // The legacy queue address is a 32-bit page number (virtio 1.0,
+        // 4.1.4.8), which reaches 16 TiB. The ring may be anywhere: a legacy
+        // transport refuses a ring at or above 16 TiB when it writes the page
+        // (`dma::queue_page_number`), and a modern one takes 64-bit addresses.
+        let ring = crate::memory::dma::alloc(num_pages * 4096, crate::memory::dma::Limit::Any)
             .ok_or("Failed to allocate contiguous frames for virtqueue")?;
-
-        let base_address = base_frame.start_address().as_u64();
-        let contiguous = frames[..num_pages].iter().enumerate().all(|(index, frame)| {
-            frame.is_some_and(|frame| {
-                frame.start_address().as_u64() == base_address + 4096 * index as u64
-            })
-        });
-        if !contiguous {
-            for frame in frames[..num_pages].iter().flatten() {
-                frame_allocator::deallocate_frame(*frame);
-            }
-            return Err("VirtIO queue: allocator returned non-contiguous ring frames");
+        let mut frames: [Option<PhysFrame>; 4] = [None; 4];
+        for (index, frame) in frames[..num_pages].iter_mut().enumerate() {
+            *frame = Some(PhysFrame::containing_address(PhysAddr::new(ring.phys() + 4096 * index as u64)));
         }
-
-        let phys_addr = base_frame.start_address().as_u64();
+        let (_, phys_addr) = ring.leak();
 
         log::debug!(
             "VirtIO queue: Allocated {} pages starting at phys={:#x}",

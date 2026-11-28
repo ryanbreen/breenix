@@ -592,7 +592,7 @@ fn a_page_request_under_pressure_is_met_from_another_cpus_magazines() {
         if remote_drains {
             assert!(result.is_ok(), "the slow path did not reach CPU 1's magazines");
         } else {
-            assert_eq!(result, Err(AllocError::NoFrames), "a slow path that drains only its own CPU must fail here");
+            assert_eq!(result, Err(AllocError::NO_FRAME), "a slow path that drains only its own CPU must fail here");
         }
     }
 }

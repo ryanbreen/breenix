@@ -77,11 +77,12 @@ impl Buffer {
 }
 
 fn alloc_buffer() -> Result<Buffer, &'static str> {
-    let frame = frame_allocator::allocate_frame().ok_or("VirtIO net: no frame for a buffer")?;
-    let phys = frame.start_address().as_u64();
-    let virt = (crate::memory::physical_memory_offset().as_u64() + phys) as *mut u8;
-    // SAFETY: the frame is exclusively owned and mapped by the direct map.
-    unsafe { core::ptr::write_bytes(virt, 0, 4096) };
+    // Descriptor addresses are 64 bits (virtio 1.0, 2.4.5), so a packet
+    // buffer may be anywhere; on x86 its bus address is its physical one,
+    // which `release` returns.
+    let page = crate::memory::dma::alloc(4096, crate::memory::dma::Limit::Any)
+        .ok_or("VirtIO net: no frame for a buffer")?;
+    let (virt, phys) = page.leak();
     Ok(Buffer { phys, virt })
 }
 
@@ -89,10 +90,16 @@ fn alloc_buffer() -> Result<Buffer, &'static str> {
 fn setup_queue(device: &VirtioDevice, index: u16) -> Result<Virtqueue, &'static str> {
     device.select_queue(index);
     let queue = Virtqueue::new(device.get_queue_size())?;
-    device.set_queue_address(queue.phys_addr());
-    if device.get_queue_address() != (queue.phys_addr() / 4096) as u32 {
+    let page = match device.set_queue_address(queue.phys_addr()) {
+        Ok(page) => page,
+        Err(error) => {
+            queue.release();
+            return Err(error);
+        }
+    };
+    if device.get_queue_address() != page {
         // Address 0 tells a legacy device the queue is not in use.
-        device.set_queue_address(0);
+        device.set_queue_address(0)?;
         queue.release();
         return Err("VirtIO net: queue address was not set");
     }

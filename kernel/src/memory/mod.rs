@@ -15,6 +15,12 @@ pub mod frame_metadata;
 pub mod heap;
 mod heap_index;
 pub mod kmem;
+// The pure allocator modules name the allocation contexts and errors as
+// `super::kmem_core`, as the host tests that include them do.
+use kmem::core_impl as kmem_core;
+pub mod buddy;
+pub mod zone;
+pub mod page_cache_cpu;
 #[cfg(target_arch = "x86_64")]
 pub mod kernel_page_table;
 pub mod kernel_walk;

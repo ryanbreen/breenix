@@ -324,7 +324,7 @@ pub fn init(mapper: &OffsetPageTable<'static>) -> Result<(), &'static str> {
         );
 
         for page in Page::range_inclusive(heap_start_page, heap_end_page) {
-            let frame = crate::memory::frame_allocator::allocate_frame().ok_or("out of memory")?;
+            let frame = crate::memory::frame_allocator::allocate_heap_frame().ok_or("out of memory")?;
 
             let frame_phys = frame.start_address().as_u64();
             if frame_phys > 0xFFFF_FFFF {
@@ -437,7 +437,20 @@ fn report_oom(layout: Layout) {
     }
     writer.kv_dec("reclaim_runs", kmem::STATS.reclaim_runs.load(Relaxed));
     writer.kv_dec("reclaim_frames", kmem::STATS.reclaim_frames.load(Relaxed));
-    writer.kv_dec("frames_frontier", super::frame_allocator::frontier_frames() as u64);
+    // Each zone's frames and watermark state, read without waiting for a
+    // lock (`frame_allocator::zone_stats`).
+    for (zone, stats) in super::frame_allocator::zone_stats().iter().enumerate() {
+        let [present, free, cached, min, pressure] = if zone == super::zone::DMA32 {
+            ["dma32_present", "dma32_free", "dma32_cached", "dma32_min", "dma32_pressure"]
+        } else {
+            ["normal_present", "normal_free", "normal_cached", "normal_min", "normal_pressure"]
+        };
+        writer.kv_dec(present, stats.present);
+        writer.kv_dec(free, stats.free);
+        writer.kv_dec(cached, stats.cached);
+        writer.kv_dec(min, stats.min);
+        writer.kv_dec(pressure, u64::from(stats.pressure));
+    }
     if !per_cpu::is_initialized() {
         let _ = writer.close();
         return;

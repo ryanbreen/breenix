@@ -1,0 +1,690 @@
+//! E1-8: the buddy allocator, zones and per-CPU page caches (E1 plan 5.1 to
+//! 5.5 and 4.3's block leases), over the kernel's own modules.
+#![allow(dead_code)]
+
+#[allow(dead_code, unused_imports)]
+#[path = "../../../kernel/src/memory/boot_ranges.rs"]
+mod boot_ranges;
+#[path = "../../../kernel/src/memory/buddy.rs"]
+mod buddy;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/frame_meta.rs"]
+mod frame_meta;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/heap_index.rs"]
+mod heap_index;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/kmem_core.rs"]
+mod kmem_core;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/page_cache_cpu.rs"]
+mod page_cache_cpu;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/zone.rs"]
+mod zone;
+#[path = "buddy/world.rs"]
+mod world;
+
+use buddy::{Mobility, PAGEBLOCK_FRAMES};
+use frame_meta::{BlockLease, LeafMappingClass, LeafStep, ReturnOutcome, ST_ALLOCATED};
+use kmem_core::{AllocError, Ctx};
+use page_cache_cpu::allocate_or_reclaim;
+use world::{Caches, Rng, World, PAGE};
+use zone::{Want, Watermarks, DMA32, NORMAL};
+
+const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
+const BASE: u64 = GIB / PAGE;
+
+/// A world of one `DMA32` zone over `frames` frames at 1 GiB, plus the pages
+/// the metadata is carved from, sealed with no `NORMAL` zone.
+fn one_zone(frames: u64, class: Mobility) -> World {
+    let world = World::new(&[(GIB, GIB + frames * PAGE + (frames * 32).next_multiple_of(PAGE) + 4 * MIB)]);
+    world.seed(DMA32, BASE, BASE + frames, class);
+    world.seal(0);
+    world
+}
+
+/// Take the zone's free frames straight from the buddy until it has 0, claimed.
+fn take_all(world: &World, zone: usize) -> Vec<u64> {
+    let mut taken = Vec::new();
+    while let Some(pfn) = world.zones.zone(zone).buddy.alloc(&world.map, 0, Mobility::Movable) {
+        world.claim(pfn);
+        taken.push(pfn);
+    }
+    taken
+}
+
+/// Invariants after each operation of a 10^5-operation workload with fixed
+/// seeds: order-0 frames through two CPUs' caches, blocks of order 1 to 4
+/// straight from the zones, frees in a random order, and drains. Two zones,
+/// so a block that merged across the zone boundary would show.
+#[test]
+fn invariants_hold_after_each_of_100000_operations_seed_e1080010() {
+    let world = World::new(&[(GIB, GIB + 4 * MIB + 2 * MIB)]);
+    world.seed(DMA32, BASE, BASE + 512, Mobility::Movable);
+    world.seed(NORMAL, BASE + 512, BASE + 1024, Mobility::Movable);
+    world.seal(512);
+    let caches = Caches::new(2, [8, 8]);
+    let mut rng = Rng(0xe108_0010);
+    let mut held: Vec<(u64, Option<BlockLease>)> = Vec::new();
+    let classes = Mobility::ALL;
+    for step in 0..100_000u32 {
+        let roll = rng.below(100);
+        let cpu = Some(rng.below(2) as usize);
+        if roll < 45 {
+            let want = if rng.below(4) == 0 { Want::Dma32 } else { Want::Any };
+            let class = classes[rng.below(3) as usize];
+            if let Ok(pfn) = page_cache_cpu::allocate(&world.map, &world.zones, &caches, cpu, want, class, Ctx::Normal) {
+                world.claim(pfn);
+                if want == Want::Dma32 {
+                    assert_eq!(world.map.entry(pfn).unwrap().zone() as usize, DMA32, "step {step}: a DMA32 request got a NORMAL frame");
+                }
+                held.push((pfn, None));
+            }
+        } else if roll < 55 {
+            let order = 1 + rng.below(4) as u8;
+            let class = classes[rng.below(3) as usize];
+            if let Ok((pfn, _)) = zone::alloc_block(&world.map, &world.zones, Want::Any, order, class, Ctx::Normal) {
+                let lease = world.map.claim_block(pfn, order, 1, 0, class as u8).expect("a free block claims");
+                held.push((pfn, Some(lease)));
+            }
+        } else if roll < 98 && !held.is_empty() {
+            let index = rng.below(held.len() as u64) as usize;
+            let (pfn, lease) = held.swap_remove(index);
+            match lease {
+                None => world.give(&caches, cpu, pfn),
+                Some(lease) => {
+                    let (head, order) = world.map.return_block(lease).expect("an unmapped block returns");
+                    let zone = world.map.entry(head).unwrap().zone() as usize;
+                    world.zones.zone(zone).free(&world.map, head, order);
+                }
+            }
+        } else {
+            page_cache_cpu::drain_cpus(&world.map, &world.zones, &caches, cpu, Ctx::Normal);
+        }
+        let (_, _, allocated) = world.check(&caches);
+        let held_frames: u64 = held.iter().map(|(_, lease)| lease.as_ref().map_or(1, |l| 1u64 << l.order())).sum();
+        assert_eq!(allocated, held_frames, "step {step}: allocated frames");
+    }
+}
+
+/// The blocks seeding cuts `[start, end)` into: each the largest naturally
+/// aligned block that fits.
+fn maximal_blocks(mut start: u64, end: u64) -> Vec<(u64, u8)> {
+    let mut blocks = Vec::new();
+    while start < end {
+        let mut order = buddy::MAX_ORDER;
+        while start % (1 << order) != 0 || start + (1 << order) > end {
+            order -= 1;
+        }
+        blocks.push((start, order));
+        start += 1 << order;
+    }
+    blocks
+}
+
+/// Fragmentation, first part: after allocating blocks of mixed orders
+/// until the zone is empty and freeing each in a seeded random order,
+/// the free lists hold only the maximal blocks of the zone's range.
+#[test]
+fn freeing_everything_leaves_only_maximal_blocks_seed_e1080011() {
+    let frames = 64 * MIB / PAGE;
+    let world = one_zone(frames, Mobility::Movable);
+    let mut rng = Rng(0xe108_0011);
+    let mut held = Vec::new();
+    loop {
+        let order = rng.below(4) as u8;
+        let class = Mobility::ALL[rng.below(3) as usize];
+        match world.zones.zone(DMA32).buddy.alloc(&world.map, order, class) {
+            Some(pfn) => held.push((pfn, order)),
+            None if order == 0 => break,
+            None => {}
+        }
+    }
+    rng.shuffle(&mut held);
+    for (pfn, order) in held {
+        world.zones.zone(DMA32).buddy.free(&world.map, pfn, order);
+    }
+    let mut free = Vec::new();
+    world.zones.zone(DMA32).buddy.for_each_free(&world.map, |pfn, order, _| free.push((pfn, order)));
+    free.sort_unstable();
+    assert_eq!(free, maximal_blocks(BASE, BASE + frames));
+}
+
+/// The 2 MiB pageblocks that hold a frame from `unmovable`.
+fn pageblocks_with(unmovable: &[u64]) -> usize {
+    let mut blocks: Vec<u64> = unmovable.iter().map(|pfn| pfn / PAGEBLOCK_FRAMES).collect();
+    blocks.sort_unstable();
+    blocks.dedup();
+    blocks.len()
+}
+
+/// Run the mixed workload of the fragmentation check on a 64 MiB zone: fill
+/// three quarters of it with movable frames, then 20,000 steps that each
+/// free a random movable frame and allocate one, 10% of the allocations
+/// unmovable and held for the whole run. `grouped` false asks for each
+/// frame as movable, the ungrouped variant. Returns the unmovable frames.
+fn mixed_workload(grouped: bool, seed: u64) -> Vec<u64> {
+    let frames = 64 * MIB / PAGE;
+    let world = one_zone(frames, Mobility::Movable);
+    let mut rng = Rng(seed);
+    let alloc = |class| {
+        let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, class).expect("a quarter of the zone is free");
+        world.claim(pfn);
+        pfn
+    };
+    let mut movable: Vec<u64> = (0..frames * 3 / 4).map(|_| alloc(Mobility::Movable)).collect();
+    let mut unmovable = Vec::new();
+    for _ in 0..20_000 {
+        let pfn = movable.swap_remove(rng.below(movable.len() as u64) as usize);
+        let generation = world.map.current_generation(pfn);
+        assert_eq!(world.map.retire(pfn, generation), ReturnOutcome::Returned);
+        world.zones.zone(DMA32).buddy.free(&world.map, pfn, 0);
+        if rng.below(10) == 0 {
+            unmovable.push(alloc(if grouped { Mobility::Unmovable } else { Mobility::Movable }));
+        } else {
+            movable.push(alloc(Mobility::Movable));
+        }
+    }
+    unmovable
+}
+
+/// Fragmentation, second part (5.5): with 10% of allocations unmovable and
+/// held, the pageblocks that hold an unmovable frame stay within twice the
+/// minimum those frames need. The ungrouped variant of the same workload
+/// spreads them past that bound.
+#[test]
+fn unmovable_frames_stay_in_few_pageblocks_seed_e1080012() {
+    let grouped = mixed_workload(true, 0xe108_0012);
+    let minimum = grouped.len().div_ceil(PAGEBLOCK_FRAMES as usize);
+    assert!(minimum >= 1);
+    let used = pageblocks_with(&grouped);
+    assert!(used <= 2 * minimum, "grouped: {} unmovable frames in {used} pageblocks, minimum {minimum}", grouped.len());
+
+    let ungrouped = mixed_workload(false, 0xe108_0012);
+    let minimum = ungrouped.len().div_ceil(PAGEBLOCK_FRAMES as usize);
+    let used = pageblocks_with(&ungrouped);
+    assert!(used > 2 * minimum, "ungrouped: {} unmovable frames in {used} pageblocks, minimum {minimum}", ungrouped.len());
+}
+
+/// The watermarks and reserve of the design's first draft, with no cap by
+/// the zone's own size.
+fn first_draft(dma32: u64, normal: u64) -> (Watermarks, u64) {
+    let min = (dma32 / 1024).max(128);
+    (Watermarks { min, low: min * 5 / 4, high: min * 3 / 2 }, normal / 256)
+}
+
+fn bounds_hold(dma32: u64, marks: Watermarks, reserve: u64) -> bool {
+    marks.min * 10 < dma32 && marks.high * 10 < dma32 && reserve * 4 <= dma32
+}
+
+/// Reserves (5.2, 5.3): `DMA32` zones of 256 frames, 64 MiB and 4 GiB under
+/// a 64 GiB `NORMAL` zone. `min` and `high` stay below 1/10 of the zone and
+/// the fallback reserve at most 1/4; a `NORMAL` request falls back until the
+/// reserve is reached, and a `DMA32` request then succeeds until free
+/// frames reach `min`. The `NORMAL` zone's 2^24 frames are all allocated, so
+/// only its size enters, through the reserve. With the first draft's
+/// uncapped formulas the 256-frame and 64 MiB zones fail the bounds.
+#[test]
+fn small_dma32_zones_stay_usable_under_a_large_normal_zone() {
+    const NORMAL_FRAMES: u64 = 1 << 24;
+    for (dma32, draft_fails) in [(256u64, true), (16_384, true), (1 << 20, false)] {
+        let (draft_marks, draft_reserve) = first_draft(dma32, NORMAL_FRAMES);
+        assert_eq!(!bounds_hold(dma32, draft_marks, draft_reserve), draft_fails, "the first draft at {dma32} frames");
+
+        let world = one_zone(dma32, Mobility::Movable);
+        world.zones.set_exists(NORMAL, true);
+        world.seal(NORMAL_FRAMES);
+        let (marks, reserve) = { let z = world.zones.zone(DMA32); (z.marks(), z.reserve_frames()) };
+        assert!(bounds_hold(dma32, marks, reserve), "{dma32} frames: {marks:?}, reserve {reserve}");
+
+        let take = |want| zone::alloc_block(&world.map, &world.zones, want, 0, Mobility::Movable, Ctx::Normal);
+        let mut fallback = 0;
+        while let Ok((_, zone)) = take(Want::Any) {
+            assert_eq!(zone, DMA32);
+            fallback += 1;
+        }
+        assert_eq!(world.zones.zone(DMA32).free_frames(), marks.min + reserve, "{dma32}: NORMAL stops at the reserve");
+        assert_eq!(fallback, dma32 - marks.min - reserve);
+        while take(Want::Dma32).is_ok() {}
+        assert_eq!(world.zones.zone(DMA32).free_frames(), marks.min, "{dma32}: DMA32 stops at min");
+    }
+}
+
+/// Heap frames (`zone::HEAP_FRAMES`): a machine whose `DMA32` zone is 64 MiB,
+/// under 128 MiB of `NORMAL`, gives the x86 fixed heap's 16,384 frames by
+/// the path `allocate_heap_frame` takes. `DMA32` is used first, down to its
+/// `min`, and `NORMAL` gives the rest, so the heap does not fail at boot
+/// while `NORMAL` has room.
+#[test]
+fn the_fixed_heap_fits_when_dma32_is_64_mib_and_normal_has_room() {
+    const HEAP: u64 = 16_384;
+    let world = World::new(&[(GIB, GIB + 196 * MIB)]);
+    let split = BASE + HEAP;
+    let runs: Vec<_> = world.set.iter().map(|r| (r.start / PAGE, r.end / PAGE)).collect();
+    for (start, end) in runs {
+        if start < split {
+            world.seed(DMA32, start, end.min(split), Mobility::Movable);
+        }
+        if end > split {
+            world.seed(NORMAL, start.max(split), end, Mobility::Movable);
+        }
+    }
+    let normal = world.zones.zone(NORMAL).buddy.present_frames();
+    world.seal(normal);
+    let dma32 = world.zones.zone(DMA32).buddy.present_frames();
+    let min = world.zones.zone(DMA32).marks().min;
+    let caches = Caches::new(1, [8, 8]);
+    let mut low = 0;
+    for taken in 0..HEAP {
+        let request = (zone::HEAP_FRAMES, 0, Mobility::Unmovable, Ctx::Normal);
+        let (pfn, zone) = allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || 0)
+            .unwrap_or_else(|error| panic!("heap frame {taken} of {HEAP}: {error:?}, {normal} NORMAL frames"));
+        world.claim(pfn);
+        low += u64::from(zone == DMA32);
+    }
+    assert_eq!(low, dma32 - min, "the heap takes DMA32 down to min first");
+    world.check(&caches);
+}
+
+/// Zones (5.2): a `DMA32` request does not get a `NORMAL` frame, even with
+/// `NORMAL` free; a `NORMAL` request prefers `NORMAL`.
+#[test]
+fn a_dma32_request_never_gets_a_normal_frame() {
+    let world = World::new(&[(GIB, GIB + 8 * MIB)]);
+    world.seed(DMA32, BASE, BASE + 512, Mobility::Movable);
+    world.seed(NORMAL, BASE + 512, BASE + 1024, Mobility::Movable);
+    world.seal(512);
+    let take = |want| zone::alloc_block(&world.map, &world.zones, want, 0, Mobility::Unmovable, Ctx::Normal);
+    assert_eq!(take(Want::Any).map(|(_, zone)| zone), Ok(NORMAL));
+    let mut got = 0;
+    while let Ok((pfn, zone)) = take(Want::Dma32) {
+        assert_eq!((zone, pfn < BASE + 512), (DMA32, true));
+        got += 1;
+    }
+    assert_eq!(got, 512 - world.zones.zone(DMA32).marks().min);
+    assert!(world.zones.zone(NORMAL).free_frames() > 400);
+    assert_eq!(take(Want::Dma32), Err(AllocError::NoFrames { zone: DMA32 as u8, order: 0 }));
+}
+
+/// Per-CPU caches (5.4): a refill and a drain each move `batch` frames in
+/// one zone-lock hold; a remote drain empties another CPU's cache; a cached
+/// frame is not merged with its free buddy; and a CPU whose slot is not
+/// published allocates from the zone directly (5.4a).
+#[test]
+fn page_caches_move_batches_and_drain_remotely() {
+    let world = one_zone(2048, Mobility::Movable);
+    let caches = Caches::new(2, [8, 8]);
+    let holds = |world: &World| world.zones.holds.get();
+
+    let before = holds(&world);
+    let first = page_cache_cpu::allocate(&world.map, &world.zones, &caches, Some(0), Want::Any, Mobility::Movable, Ctx::Normal).unwrap();
+    world.claim(first);
+    assert_eq!(holds(&world) - before, 1, "one zone-lock hold for the refill");
+    assert_eq!(caches.cache(0).len(DMA32, Mobility::Movable), 7, "the refill took batch frames");
+
+    let mut taken = Vec::new();
+    while taken.len() < 33 {
+        let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable).unwrap();
+        world.claim(pfn);
+        taken.push(pfn);
+    }
+    for &pfn in &taken[..25] {
+        world.give(&caches, Some(0), pfn);
+    }
+    assert_eq!(caches.cache(0).len(DMA32, Mobility::Movable), 32, "at high");
+    let before = holds(&world);
+    world.give(&caches, Some(0), taken[25]);
+    assert_eq!(holds(&world) - before, 1, "one zone-lock hold for the drain");
+    assert_eq!(caches.cache(0).len(DMA32, Mobility::Movable), 33 - 8, "the drain gave batch frames back");
+
+    // A cached frame is not merged with its free buddy.
+    let cached = taken[26];
+    world.give(&caches, Some(1), cached);
+    let buddy = cached ^ 1;
+    let index = taken.iter().position(|&pfn| pfn == buddy);
+    if let Some(index) = index {
+        world.give(&caches, None, taken[index]);
+        let meta = world.map.entry(buddy).unwrap();
+        assert_eq!((meta.flags() & frame_meta::BUDDY_HEAD, meta.order()), (frame_meta::BUDDY_HEAD, 0), "the buddy stays unmerged");
+    }
+    world.check(&caches);
+
+    // A remote drain empties CPU 1's cache from CPU 0.
+    assert_eq!(caches.cache(1).len(DMA32, Mobility::Movable), 1);
+    page_cache_cpu::drain_cpus(&world.map, &world.zones, &caches, Some(0), Ctx::Normal);
+    assert_eq!(caches.cache(1).len(DMA32, Mobility::Movable), 0);
+    assert_eq!(caches.cache(0).len(DMA32, Mobility::Movable), 0);
+    world.check(&caches);
+
+    // An unpublished CPU takes the zone directly and caches 0 frames.
+    caches.publish(1, false);
+    let before = holds(&world);
+    let pfn = page_cache_cpu::allocate(&world.map, &world.zones, &caches, Some(1), Want::Any, Mobility::Movable, Ctx::Normal).unwrap();
+    world.claim(pfn);
+    assert_eq!(holds(&world) - before, 1);
+    caches.publish(1, true);
+    assert_eq!(caches.cache(1).len(DMA32, Mobility::Movable), 0);
+    world.check(&caches);
+}
+
+/// Classes in the per-CPU caches (5.4): a cached `MOVABLE` frame is not
+/// handed to an `UNMOVABLE` request, which is served from an `UNMOVABLE`
+/// pageblock; and a frame returns to its own pageblock's list whatever
+/// class its allocation named. One list per zone, the design's first
+/// draft, would hand the `MOVABLE` frame out.
+#[test]
+fn page_caches_do_not_mix_classes() {
+    let world = World::new(&[(GIB, GIB + 8 * MIB)]);
+    world.seed(DMA32, BASE, BASE + 512, Mobility::Unmovable);
+    world.seed(DMA32, BASE + 512, BASE + 1536, Mobility::Movable);
+    world.seal(0);
+    let caches = Caches::new(1, [8, 8]);
+
+    let movable = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable).unwrap();
+    world.claim(movable);
+    assert!(movable >= BASE + 512, "a movable frame from a movable pageblock");
+    world.give(&caches, Some(0), movable);
+    assert_eq!(caches.cache(0).len(DMA32, Mobility::Movable), 1);
+
+    let pfn = page_cache_cpu::allocate(&world.map, &world.zones, &caches, Some(0), Want::Any, Mobility::Unmovable, Ctx::Normal).unwrap();
+    world.claim(pfn);
+    assert_ne!(pfn, movable);
+    assert_eq!(world.map.entry(pfn).unwrap().block_class(), Mobility::Unmovable as u8, "served from an unmovable pageblock");
+    assert_eq!(caches.cache(0).len(DMA32, Mobility::Movable), 1, "the movable frame is still cached");
+
+    // A movable request served from the unmovable pageblock returns there.
+    let mut held = Vec::new();
+    while let Some(pfn) = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable) {
+        world.claim(pfn);
+        held.push(pfn);
+        if pfn < BASE + 512 {
+            break;
+        }
+    }
+    let stray = *held.last().unwrap();
+    assert!(stray < BASE + 512, "the movable pageblocks ran out");
+    assert_eq!(world.map.entry(stray).unwrap().class(), Mobility::Movable as u8, "its allocation named movable");
+    let before = caches.cache(0).len(DMA32, Mobility::Unmovable);
+    world.give(&caches, Some(0), stray);
+    assert_eq!(caches.cache(0).len(DMA32, Mobility::Unmovable), before + 1, "it returned to its pageblock's list");
+    world.check(&caches);
+}
+
+/// Pressure across CPUs (7.2 step 2): with the zone empty except for frames
+/// in CPU 1's caches, an allocation on CPU 0 succeeds after the remote
+/// drain. With CPU 1's lock held, in this fixed schedule, it skips CPU 1
+/// without waiting and returns `AllocError`.
+#[test]
+fn a_remote_cache_is_drained_or_skipped_when_busy() {
+    let world = one_zone(512, Mobility::Movable);
+    let caches = Caches::new(2, [16, 16]);
+    let taken = take_all(&world, DMA32);
+    assert_eq!(world.zones.zone(DMA32).free_frames(), 0);
+    for &pfn in &taken[..60] {
+        world.give(&caches, Some(1), pfn);
+    }
+    assert_eq!(world.zones.zone(DMA32).free_frames(), 0, "each returned frame is in CPU 1's cache");
+    let min = world.zones.zone(DMA32).marks().min;
+    assert!(60 > min);
+    let request = (Want::Any, 0, Mobility::Movable, Ctx::Normal);
+
+    caches.hold(1, true);
+    let result = allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || 0);
+    assert_eq!(result, Err(AllocError::NoFrames { zone: DMA32 as u8, order: 0 }));
+    assert_eq!(caches.cache(1).len(DMA32, Mobility::Movable), 60, "CPU 1 was skipped, not drained");
+
+    caches.hold(1, false);
+    let (pfn, _) = allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), request, || 0).unwrap();
+    world.claim(pfn);
+    assert_eq!(caches.cache(1).len(DMA32, Mobility::Movable), 0);
+    world.check(&caches);
+}
+
+/// Watermarks (5.3): an ordinary allocation stops at `min`; an `Atomic` one
+/// may go on to half of `min`.
+#[test]
+fn ordinary_requests_stop_at_min_and_atomic_ones_at_half() {
+    let world = one_zone(4096, Mobility::Movable);
+    let min = world.zones.zone(DMA32).marks().min;
+    let take = |ctx| zone::alloc_block(&world.map, &world.zones, Want::Any, 0, Mobility::Movable, ctx);
+    while take(Ctx::Normal).is_ok() {}
+    assert_eq!(world.zones.zone(DMA32).free_frames(), min);
+    assert!(take(Ctx::NoReclaim).is_err());
+    while take(Ctx::Atomic).is_ok() {}
+    assert_eq!(world.zones.zone(DMA32).free_frames(), min / 2);
+}
+
+/// OOM (7.2): with each frame allocated, a block request drains the page
+/// caches, runs the shrinkers once, and returns `AllocError`.
+#[test]
+fn with_each_frame_allocated_the_request_fails_after_reclaim() {
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(2, [8, 8]);
+    let taken = take_all(&world, DMA32);
+    assert!(!taken.is_empty());
+    let mut runs = 0;
+    let result = allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), (Want::Any, 3, Mobility::Unmovable, Ctx::Normal), || {
+        runs += 1;
+        0
+    });
+    assert_eq!(result, Err(AllocError::NoFrames { zone: DMA32 as u8, order: 3 }));
+    assert_eq!(runs, 1, "the shrinkers ran once");
+    world.check(&caches);
+}
+
+/// The slow path (7.2): with `DMA32` at its `min`, a shrinker that frees a
+/// pair of buddy frames leaves them in this CPU's page cache, below its
+/// `high`. The retry after reclaim still finds them, for a one-frame DMA
+/// run (`alloc_run_or_reclaim`, the path of `dma::alloc`) and for an order-1
+/// block (`allocate_or_reclaim`, the path of `alloc_pages`).
+#[test]
+fn frames_a_shrinker_frees_into_a_page_cache_serve_the_retry() {
+    for block in [false, true] {
+        let world = one_zone(1024, Mobility::Movable);
+        let caches = Caches::new(1, [8, 8]);
+        let mut taken = Vec::new();
+        while let Some(pfn) = world.zones.zone(DMA32).alloc(&world.map, 0, Mobility::Movable, Ctx::Normal, false) {
+            world.claim(pfn);
+            taken.push(pfn);
+        }
+        let min = world.zones.zone(DMA32).marks().min;
+        assert_eq!(world.zones.zone(DMA32).free_frames(), min);
+        let pair = *taken.iter().find(|&&pfn| pfn % 2 == 0 && taken.contains(&(pfn + 1))).expect("two buddy frames taken");
+        let mut runs = 0;
+        let reclaim = || {
+            runs += 1;
+            world.give(&caches, Some(0), pair);
+            world.give(&caches, Some(0), pair + 1);
+            2
+        };
+        let found = if block {
+            allocate_or_reclaim(&world.map, &world.zones, &caches, Some(0), (Want::Dma32, 1, Mobility::Movable, Ctx::Normal), reclaim)
+        } else {
+            page_cache_cpu::alloc_run_or_reclaim(&world.map, &world.zones, &caches, Some(0), Want::Dma32, 1, reclaim)
+        };
+        let (pfn, zone) = found.unwrap_or_else(|error| panic!("block {block}: the retry missed the reclaimed frames: {error:?}"));
+        assert_eq!((zone, runs), (DMA32, 1), "block {block}");
+        let frames = if block { 2 } else { 1 };
+        for frame in pfn..pfn + frames {
+            world.claim(frame);
+        }
+        world.check(&caches);
+    }
+}
+
+/// A claimed block of order 2 from the zone.
+fn claimed_block(world: &World) -> BlockLease {
+    let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 2, Mobility::Unmovable).unwrap();
+    world.map.claim_block(pfn, 2, 1, 0, Mobility::Unmovable as u8).unwrap()
+}
+
+/// Block returns (4.3): a block whose third frame is mapped is refused as
+/// `RefusedLiveLeaf`, and 0 of its frames reach a free list.
+#[test]
+fn a_block_with_a_mapped_frame_is_refused_whole() {
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let lease = claimed_block(&world);
+    let pfn = lease.pfn();
+    assert_eq!(world.map.acquire_leaf(pfn + 2), Ok(LeafMappingClass::Owned));
+    let free = world.zones.zone(DMA32).free_frames();
+    assert_eq!(world.map.return_block(lease), Err(ReturnOutcome::RefusedLiveLeaf));
+    assert_eq!(world.zones.zone(DMA32).free_frames(), free);
+    for frame in pfn..pfn + 4 {
+        assert_eq!(world.map.entry(frame).unwrap().state(), ST_ALLOCATED, "frame {frame:#x} did not move");
+    }
+    world.check(&caches);
+}
+
+/// Block returns (4.3): a mapping acquired between the return's two passes,
+/// in each fixed order of the four steps. Exactly one side wins, and no
+/// mapped frame reaches a free list.
+#[test]
+fn a_mapping_racing_a_block_return_has_one_winner() {
+    // check (return), increment (acquire), transition (return), re-check (acquire)
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let lease = claimed_block(&world);
+    let (pfn, tail) = (lease.pfn(), lease.pfn() + 2);
+    let checked = world.map.check_block(lease).expect("nothing is mapped yet");
+    let ticket = world.map.leaf_observe(tail).expect("the tail is live");
+    assert_eq!(world.map.leaf_count(&ticket), Ok(LeafStep::Counted));
+    assert_eq!(world.map.transition_block(checked), Err(ReturnOutcome::RefusedLiveLeaf), "the return sees the mapping");
+    assert_eq!(world.map.leaf_confirm(ticket, LeafStep::Counted), Ok(LeafMappingClass::Owned), "the mapping wins");
+    assert_eq!(world.map.retire(pfn, world.map.current_generation(pfn)), ReturnOutcome::RefusedDoubleRelease, "a moved frame is not reused");
+    // The two frames before the mapped one moved to free and leak with it.
+    world.leaked.set(2);
+    world.check(&caches);
+    let free = world.zones.zone(DMA32).free_frames();
+    assert_eq!(world.map.entry(tail).unwrap().state(), ST_ALLOCATED);
+    assert_eq!(world.zones.zone(DMA32).free_frames(), free);
+
+    // check (return), transition (return), increment (acquire): the return wins.
+    let lease = claimed_block(&world);
+    let (pfn, tail) = (lease.pfn(), lease.pfn() + 2);
+    let checked = world.map.check_block(lease).unwrap();
+    let (head, order) = world.map.transition_block(checked).expect("the return wins");
+    assert!(world.map.leaf_observe(tail).is_err(), "the acquire backs out of a free frame");
+    assert_eq!(world.map.leaf_refs(tail), 0);
+    world.zones.zone(DMA32).free(&world.map, head, order);
+    assert_eq!(head, pfn);
+    world.check(&caches);
+}
+
+/// Frame returns (4.3, `retire` and each frame of `transition_block`): a
+/// mapping acquire (observe, count, confirm) against a return (begin,
+/// finish), in each of the 10 orders of those five steps. Exactly one side
+/// wins: a frame the mapper owns stays allocated at its generation with one
+/// reference, and a returned frame is free with 0 references.
+#[test]
+fn a_mapping_racing_a_frame_return_has_one_winner_in_10_orders() {
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    for first in 0..5 {
+        for second in first + 1..5 {
+            let order = format!("return steps at {first} and {second} of 5");
+            let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable).unwrap();
+            let generation = world.claim(pfn);
+            let (mut ticket, mut counted, mut mapper) = (None, None, None);
+            let (mut begun, mut returned) = (None, None);
+            let mut mapper_steps = 0;
+            for slot in 0..5 {
+                if slot == first {
+                    match world.map.free_begin(pfn, Some(generation)) {
+                        Ok(step) => begun = Some(step),
+                        Err(refused) => returned = Some(refused),
+                    }
+                } else if slot == second {
+                    if let Some(step) = begun.take() {
+                        returned = Some(world.map.free_finish(step));
+                    }
+                } else {
+                    mapper_steps += 1;
+                    match mapper_steps {
+                        1 => match world.map.leaf_observe(pfn) {
+                            Ok(observed) => ticket = Some(observed),
+                            Err(_) => mapper = Some(false),
+                        },
+                        2 => {
+                            if let Some(observed) = ticket.as_ref() {
+                                counted = Some(world.map.leaf_count(observed).expect("a count of a tracked frame"));
+                            }
+                        }
+                        _ => {
+                            if let (Some(observed), Some(step)) = (ticket.take(), counted) {
+                                mapper = Some(world.map.leaf_confirm(observed, step) == Ok(LeafMappingClass::Owned));
+                            }
+                        }
+                    }
+                }
+            }
+            let owned = mapper == Some(true);
+            let freed = returned == Some(ReturnOutcome::Returned);
+            assert!(owned != freed, "{order}: mapper owned {owned}, return {returned:?}");
+            let meta = world.map.entry(pfn).unwrap();
+            if owned {
+                assert_eq!((meta.state(), meta.generation(), meta.leaf_refs()), (ST_ALLOCATED, generation, 1), "{order}");
+                assert_eq!(world.map.decref_leaf(pfn), frame_meta::Decref::Last);
+                assert_eq!(world.map.retire(pfn, generation), ReturnOutcome::Returned);
+            } else {
+                assert_eq!((meta.state(), meta.leaf_refs()), (frame_meta::ST_FREE, 0), "{order}");
+            }
+            world.zones.zone(DMA32).free(&world.map, pfn, 0);
+        }
+    }
+    world.check(&caches);
+}
+
+/// A mapping acquire that observed a frame live, then stalled while the
+/// frame was returned and handed to a new owner, does not attach to the new
+/// allocation: its confirm fails and its count is backed out, whether the
+/// new owner keeps the frame counted or marks it external.
+#[test]
+fn a_delayed_acquire_does_not_attach_to_the_next_allocation() {
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    for external in [false, true] {
+        let pfn = world.zones.zone(DMA32).buddy.alloc(&world.map, 0, Mobility::Movable).unwrap();
+        let first = world.claim(pfn);
+        let ticket = world.map.leaf_observe(pfn).expect("the frame is live");
+        assert_eq!(world.map.retire(pfn, first), ReturnOutcome::Returned);
+        let second = world.claim(pfn);
+        if external {
+            assert_eq!(world.map.mark_external(pfn), Ok(true));
+        }
+        let step = world.map.leaf_count(&ticket).expect("a count of a tracked frame");
+        assert!(world.map.leaf_confirm(ticket, step).is_err(), "external {external}: the stale acquire attached");
+        let meta = world.map.entry(pfn).unwrap();
+        assert_eq!((meta.state(), meta.generation()), (ST_ALLOCATED, second));
+        if external {
+            assert_eq!(meta.leaf_refs(), frame_meta::LEAF_EXTERNAL);
+            assert_eq!(world.map.clear_external(pfn), Ok(()));
+        }
+        assert_eq!(meta.leaf_refs(), 0, "external {external}: the stale count was not backed out");
+        assert_eq!(world.map.retire(pfn, second), ReturnOutcome::Returned);
+        world.zones.zone(DMA32).free(&world.map, pfn, 0);
+    }
+    world.check(&caches);
+}
+
+/// Block returns (4.3): after `split_block`, a block lease rebuilt from the
+/// head generation recorded before the split is refused as stale, so the
+/// block cannot be returned twice; the per-frame leases return each frame.
+#[test]
+fn a_split_block_cannot_be_returned_as_a_block() {
+    let world = one_zone(1024, Mobility::Movable);
+    let caches = Caches::new(1, [8, 8]);
+    let lease = claimed_block(&world);
+    let (pfn, generation) = (lease.pfn(), lease.generation());
+    let mut frames = Vec::new();
+    world.map.split_block(lease, |frame, generation| frames.push((frame, generation))).unwrap();
+    assert_eq!(frames.len(), 4);
+    assert_eq!(world.map.return_block(BlockLease::forged(pfn, 2, generation)), Err(ReturnOutcome::RefusedStale));
+    for (frame, generation) in frames {
+        assert_eq!(world.map.retire(frame, generation), ReturnOutcome::Returned);
+        world.zones.zone(DMA32).free(&world.map, frame, 0);
+    }
+    world.check(&caches);
+}

@@ -14,8 +14,10 @@
 //! The lease rules are the generation ledger's, unchanged: a claim advances a
 //! 30-bit generation, a return must present it, and a refused return leaks the
 //! frame rather than risking two owners.
-//! claim-lint:ok: tools/kmem-host-tests/tests/frame_meta.rs lease_refusals_match_the_old_ledger_seed_5eede103. The free list is threaded through the
-//! entries, so a return needs no capacity and is always recorded.
+//! claim-lint:ok: tools/kmem-host-tests/tests/frame_meta.rs lease_refusals_match_the_old_ledger_seed_5eede103. The buddy's free lists are threaded through the
+//! entries (`buddy.rs`), so a return needs no capacity and is always recorded.
+//! Blocks of 2^n frames have their own lease, `BlockLease`, with a two-pass
+//! return and a split into per-frame leases (4.3).
 //!
 //! The module has no kernel dependency; the kernel side supplies the locks,
 //! the counters and the direct map (`frame_allocator.rs`).
@@ -40,11 +42,9 @@ const GENERATION_MASK: u32 = 0x3fff_ffff;
 pub const LEAF_EXTERNAL: u32 = u32::MAX;
 const NO_FRAME: u64 = u64::MAX;
 
-/// The state of one 4 KiB frame. The buddy order, zone and flag bytes of the
-/// plan's layout are padding until the buddy allocator reads them (E1-8).
-/// `next` and `slab` are the two words of the plan's `use` union: a free
-/// frame uses the first; a slab page, and the first frame of a vmap
-/// allocation, the second.
+/// The state of one 4 KiB frame (4.3). `next` and `slab` are the two words
+/// of the plan's `use` union: a free buddy head uses both as its list links;
+/// a slab page, and the first frame of a vmap allocation, the second.
 #[repr(C, align(32))]
 pub struct FrameMeta {
     /// Two state bits and a 30-bit generation that only increases.
@@ -55,12 +55,36 @@ pub struct FrameMeta {
     site: AtomicU16,
     /// The census owner the allocation named, or 0 to classify by site.
     owner: AtomicU8,
-    /// The next frame on the free list, or `NO_FRAME`.
+    /// `BUDDY_HEAD`, `PCP_CACHED` and `TAIL`, and in `CLASS_MASK` the
+    /// mobility class (5.5): the class of the list a free head or cached
+    /// frame is on, or the class an allocation asked for.
+    flags: AtomicU8,
+    /// The buddy order of a free head or of an allocated block.
+    order: AtomicU8,
+    /// The zone the buddy seeded this frame into (5.2).
+    zone: AtomicU8,
+    /// The mobility class of the 2 MiB pageblock this frame lies in (5.5),
+    /// kept in each of its frames so no separate array is carved.
+    block_class: AtomicU8,
+    /// The next frame on a free list, or `NO_FRAME`.
     next: AtomicU64,
     /// The descriptor of the slab this frame holds (6.2), or the record of
-    /// the vmap allocation whose first page it backs (6.5), or 0.
+    /// the vmap allocation whose first page it backs (6.5), or 0. While the
+    /// frame is a free buddy head it is the previous head on its list (the
+    /// plan's `use` union), and the buddy clears it when it hands the frame
+    /// out.
     slab: AtomicU64,
 }
+
+/// `flags`: the first frame of a free block on a buddy list.
+pub const BUDDY_HEAD: u8 = 1 << 0;
+/// `flags`: a free order-0 frame held in a per-CPU page cache (5.4).
+pub const PCP_CACHED: u8 = 1 << 1;
+/// `flags`: a frame of an allocated block other than its first.
+pub const TAIL: u8 = 1 << 2;
+const CLASS_SHIFT: u32 = 3;
+/// `flags`: the mobility class.
+pub const CLASS_MASK: u8 = 0b11 << CLASS_SHIFT;
 
 const _: () = assert!(size_of::<FrameMeta>() == 32);
 
@@ -83,6 +107,86 @@ impl FrameMeta {
 
     pub fn owner(&self) -> u8 {
         self.owner.load(Ordering::Relaxed)
+    }
+
+    /// The `BUDDY_HEAD`, `PCP_CACHED` and `TAIL` bits and the class.
+    #[inline]
+    pub fn flags(&self) -> u8 {
+        self.flags.load(Ordering::Acquire)
+    }
+
+    /// The mobility class in `flags`, as its number (`buddy::Mobility`).
+    #[inline]
+    pub fn class(&self) -> u8 {
+        (self.flags() & CLASS_MASK) >> CLASS_SHIFT
+    }
+
+    /// Set `flags` to `bits` with class `class`. The buddy and the per-CPU
+    /// caches write it under their lock; a block's owner writes its tails.
+    #[inline]
+    pub fn set_flags(&self, bits: u8, class: u8) {
+        self.flags.store(bits & !CLASS_MASK | (class << CLASS_SHIFT) & CLASS_MASK, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn order(&self) -> u8 {
+        self.order.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn set_order(&self, order: u8) {
+        self.order.store(order, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn zone(&self) -> u8 {
+        self.zone.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn set_zone(&self, zone: u8) {
+        self.zone.store(zone, Ordering::Relaxed);
+    }
+
+    /// The class of this frame's pageblock.
+    #[inline]
+    pub fn block_class(&self) -> u8 {
+        self.block_class.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn set_block_class(&self, class: u8) {
+        self.block_class.store(class, Ordering::Relaxed);
+    }
+
+    /// The next frame on a free list, or `u64::MAX`.
+    #[inline]
+    pub fn link_next(&self) -> u64 {
+        self.next.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn set_link_next(&self, pfn: u64) {
+        self.next.store(pfn, Ordering::Relaxed);
+    }
+
+    /// The previous head on a buddy list, or `u64::MAX`; the `slab` word.
+    #[inline]
+    pub fn link_prev(&self) -> u64 {
+        self.slab.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn set_link_prev(&self, pfn: u64) {
+        self.slab.store(pfn, Ordering::Relaxed);
+    }
+
+    /// Clear both list words, as the frame leaves a free list: an allocated
+    /// frame's `slab` word must read 0 until its owner sets it.
+    #[inline]
+    pub fn clear_links(&self) {
+        self.next.store(NO_FRAME, Ordering::Relaxed);
+        self.slab.store(0, Ordering::Release);
     }
 
     /// The descriptor address of the slab this frame holds, or 0.
@@ -207,6 +311,71 @@ pub enum LeafMappingClass {
     External,
 }
 
+/// What `leaf_count` did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LeafStep {
+    /// One reference was counted; `leaf_confirm` finishes the acquire.
+    Counted,
+    /// The frame is external memory; the count did not change.
+    External,
+}
+
+/// A mapping acquire between its steps (`leaf_observe`, `leaf_count`,
+/// `leaf_confirm`): the frame and the allocated state word `leaf_observe` read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LeafTicket {
+    pfn: u64,
+    observed: u32,
+}
+
+/// A frame return between its two steps (`free_begin`, `free_finish`): the
+/// frame and the allocated state word the return started from. Neither
+/// `Copy` nor `Clone`, so each begin has one finish.
+#[derive(Debug)]
+pub struct FreeStep {
+    pfn: u64,
+    observed: u32,
+}
+
+/// The authority to return one allocated block of 2^order frames (4.3): the
+/// head pfn, the order and the head's generation. It is neither `Copy` nor
+/// `Clone`, and `return_block` and `split_block` take it by value, so one
+/// lease authorises exactly one of them.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BlockLease {
+    pfn: u64,
+    order: u8,
+    generation: u32,
+}
+
+impl BlockLease {
+    pub fn pfn(&self) -> u64 {
+        self.pfn
+    }
+
+    pub fn order(&self) -> u8 {
+        self.order
+    }
+
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// A lease built from recorded values, as a forged or retained copy
+    /// would be; for the tests of the refusals only.
+    #[cfg(test)]
+    pub fn forged(pfn: u64, order: u8, generation: u32) -> Self {
+        Self { pfn, order, generation }
+    }
+}
+
+/// A block return whose first pass found 0 reasons to refuse (`check_block`);
+/// `transition_block` moves its frames.
+#[derive(Debug)]
+pub struct CheckedBlock {
+    lease: BlockLease,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Decref {
     /// That was the last mapping: the owner may return the frame.
@@ -323,34 +492,91 @@ impl FrameMetaMap {
 
     /// Move an allocated frame to free, if `generation` is its current one and
     /// no mapping holds it. The caller puts a returned frame on its free list.
+    ///
+    /// A frame of an allocated block (`TAIL`, or a head of order above 0) is
+    /// refused as stale: only the block's lease returns it (`return_block`),
+    /// or `split_block` first turns it into a frame of its own.
     pub fn retire(&self, pfn: u64, generation: u32) -> ReturnOutcome {
         let Some(meta) = self.entry(pfn) else {
             return ReturnOutcome::RefusedUntracked;
         };
+        if meta.state() == ST_ALLOCATED && (meta.flags() & TAIL != 0 || meta.order() != 0) {
+            return ReturnOutcome::RefusedStale;
+        }
+        match self.free_begin(pfn, Some(generation)) {
+            Ok(step) => self.free_finish(step),
+            Err(refused) => refused,
+        }
+    }
+
+    /// A frame return's first step: the checks, then the state word moves
+    /// from allocated to free. With `generation`, `retire`'s checks: the
+    /// frame was allocated, at that generation, and is not free already.
+    /// Without, `transition_block`'s: the frame is allocated. Either way a
+    /// frame with mapping references is refused.
+    ///
+    /// The return and a mapping acquire each write their own word and then
+    /// read the other's, the four operations `SeqCst`: this step writes the state word
+    /// and `free_finish` reads `leaf_refs`; `leaf_count` writes `leaf_refs`
+    /// and `leaf_confirm` reads the state word. So at least one side sees the
+    /// other: the acquire backs out of a free frame, or the return finds the
+    /// reference and moves the frame back (the store-then-load pattern of Dekker's
+    /// mutual exclusion, Dijkstra EWD123, 1965; Lamport 1979 defines the
+    /// sequential-consistency order it needs).
+    pub fn free_begin(&self, pfn: u64, generation: Option<u32>) -> Result<FreeStep, ReturnOutcome> {
+        let meta = self.entry(pfn).ok_or(ReturnOutcome::RefusedUntracked)?;
         loop {
             let observed = meta.state_gen.load(Ordering::Acquire);
-            if observed & STATE_MASK == ST_NEVER {
-                return ReturnOutcome::RefusedNeverAllocated;
+            if let Some(generation) = generation {
+                if observed & STATE_MASK == ST_NEVER {
+                    return Err(ReturnOutcome::RefusedNeverAllocated);
+                }
+                if observed >> 2 != generation {
+                    return Err(ReturnOutcome::RefusedStale);
+                }
+                match observed & STATE_MASK {
+                    ST_ALLOCATED => {}
+                    ST_FREE => return Err(ReturnOutcome::RefusedDoubleRelease),
+                    _ => return Err(ReturnOutcome::RefusedUntracked),
+                }
+            } else if observed & STATE_MASK != ST_ALLOCATED {
+                return Err(ReturnOutcome::RefusedStale);
             }
-            if observed >> 2 != generation {
+            if meta.leaf_refs.load(Ordering::Acquire) != 0 {
+                return Err(ReturnOutcome::RefusedLiveLeaf);
+            }
+            let free = (observed & !STATE_MASK) | ST_FREE;
+            if meta.state_gen.compare_exchange(observed, free, Ordering::SeqCst, Ordering::Acquire).is_ok() {
+                return Ok(FreeStep { pfn, observed });
+            }
+        }
+    }
+
+    /// A frame return's second step: re-read `leaf_refs` after the state
+    /// word moved. 0 references returns the frame. A reference an acquire
+    /// counted in between moves the frame back to its allocated word, with
+    /// its generation, and is read again: still counted, the return is
+    /// refused and the frame stays with its owner; backed out, the frame
+    /// moves to free again. A frame whose free word changed under it, which
+    /// only a claim of a frame on no list could do, is refused as stale and
+    /// leaks.
+    pub fn free_finish(&self, step: FreeStep) -> ReturnOutcome {
+        let Some(meta) = self.entry(step.pfn) else {
+            return ReturnOutcome::RefusedUntracked;
+        };
+        let free = (step.observed & !STATE_MASK) | ST_FREE;
+        loop {
+            if meta.leaf_refs.load(Ordering::SeqCst) == 0 {
+                return ReturnOutcome::Returned;
+            }
+            if meta.state_gen.compare_exchange(free, step.observed, Ordering::SeqCst, Ordering::Acquire).is_err() {
                 return ReturnOutcome::RefusedStale;
             }
-            match observed & STATE_MASK {
-                ST_ALLOCATED => {
-                    if meta.leaf_refs.load(Ordering::Acquire) != 0 {
-                        return ReturnOutcome::RefusedLiveLeaf;
-                    }
-                    let free = (observed & !STATE_MASK) | ST_FREE;
-                    if meta
-                        .state_gen
-                        .compare_exchange(observed, free, Ordering::AcqRel, Ordering::Acquire)
-                        .is_ok()
-                    {
-                        return ReturnOutcome::Returned;
-                    }
-                }
-                ST_FREE => return ReturnOutcome::RefusedDoubleRelease,
-                _ => return ReturnOutcome::RefusedUntracked,
+            if meta.leaf_refs.load(Ordering::SeqCst) != 0 {
+                return ReturnOutcome::RefusedLiveLeaf;
+            }
+            if meta.state_gen.compare_exchange(step.observed, free, Ordering::SeqCst, Ordering::Acquire).is_err() {
+                return ReturnOutcome::RefusedStale;
             }
         }
     }
@@ -358,30 +584,57 @@ impl FrameMetaMap {
     /// Derive one mapping reference from allocator state before its
     /// descriptor is published. The caller rolls it back if mapping fails.
     pub fn acquire_leaf(&self, pfn: u64) -> Result<LeafMappingClass, &'static str> {
+        let ticket = self.leaf_observe(pfn)?;
+        let step = self.leaf_count(&ticket)?;
+        self.leaf_confirm(ticket, step)
+    }
+
+    /// `acquire_leaf`'s first step: the frame is allocated, and its state
+    /// word is recorded in the ticket.
+    pub fn leaf_observe(&self, pfn: u64) -> Result<LeafTicket, &'static str> {
         let Some(meta) = self.entry(pfn) else {
             return Err("leaf frame is neither allocator-owned nor registered external memory");
         };
-        if meta.state() != ST_ALLOCATED {
+        let observed = meta.state_gen.load(Ordering::Acquire);
+        if observed & STATE_MASK != ST_ALLOCATED {
             return Err("leaf frame is not allocator-owned and live");
         }
+        Ok(LeafTicket { pfn, observed })
+    }
+
+    /// `acquire_leaf`'s second step: raise `leaf_refs`, unless the frame is
+    /// external memory.
+    pub fn leaf_count(&self, ticket: &LeafTicket) -> Result<LeafStep, &'static str> {
+        let meta = self.entry(ticket.pfn).ok_or("leaf frame lost its metadata")?;
         loop {
             let refs = meta.leaf_refs.load(Ordering::Acquire);
             if refs == LEAF_EXTERNAL {
-                return Ok(LeafMappingClass::External);
+                return Ok(LeafStep::External);
             }
             if refs == LEAF_EXTERNAL - 1 {
                 return Err("leaf mapping reference count exhausted");
             }
-            if meta
-                .leaf_refs
-                .compare_exchange(refs, refs + 1, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                if meta.state() == ST_ALLOCATED {
-                    return Ok(LeafMappingClass::Owned);
-                }
+            if meta.leaf_refs.compare_exchange(refs, refs + 1, Ordering::SeqCst, Ordering::Acquire).is_ok() {
+                return Ok(LeafStep::Counted);
+            }
+        }
+    }
+
+    /// `acquire_leaf`'s last step: the state word must still be the exact
+    /// allocated word `leaf_observe` read, generation included. A return
+    /// that moved the frame to free, or a return and a new claim that gave
+    /// it to another owner, fails the acquire, and a counted reference is
+    /// backed out. An external mark is trusted only at the same generation.
+    pub fn leaf_confirm(&self, ticket: LeafTicket, step: LeafStep) -> Result<LeafMappingClass, &'static str> {
+        let meta = self.entry(ticket.pfn).ok_or("leaf frame lost its metadata")?;
+        let same = meta.state_gen.load(Ordering::SeqCst) == ticket.observed;
+        match (step, same) {
+            (LeafStep::External, true) => Ok(LeafMappingClass::External),
+            (LeafStep::Counted, true) => Ok(LeafMappingClass::Owned),
+            (LeafStep::External, false) => Err("leaf frame changed allocator state during classification"),
+            (LeafStep::Counted, false) => {
                 meta.leaf_refs.fetch_sub(1, Ordering::AcqRel);
-                return Err("leaf frame changed allocator state during classification");
+                Err("leaf frame changed allocator state during classification")
             }
         }
     }
@@ -454,44 +707,126 @@ impl FrameMetaMap {
             .map(|_| ())
             .map_err(|_| ReturnOutcome::RefusedLiveLeaf)
     }
-}
 
-/// The free frames, as a LIFO list threaded through their entries. The
-/// caller serializes access.
-pub struct FreeList {
-    head: u64,
-    len: usize,
-}
-
-impl FreeList {
-    pub const fn new() -> Self {
-        Self { head: NO_FRAME, len: 0 }
-    }
-
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    /// Put a frame on the list. Fails only for a frame with no entry.
-    pub fn push(&mut self, map: &FrameMetaMap, pfn: u64) -> bool {
-        let Some(meta) = map.entry(pfn) else {
-            return false;
-        };
-        meta.next.store(self.head, Ordering::Relaxed);
-        self.head = pfn;
-        self.len += 1;
-        true
-    }
-
-    pub fn pop(&mut self, map: &FrameMetaMap) -> Option<u64> {
-        if self.head == NO_FRAME {
-            return None;
+    /// Claim the 2^order frames of a block the buddy handed out at `pfn`,
+    /// frame by frame, each frame's generation advancing (4.3). The tails
+    /// are marked `TAIL` with the block's order and class.
+    ///
+    /// When frame `index` refuses its claim (it is live, mapped or
+    /// untracked), the frames claimed before it are moved back to free with
+    /// their order cleared, and `Err((index, why))` is returned: the caller gives
+    /// each frame but that one back to the buddy, and the refused one leaks.
+    pub fn claim_block(&self, pfn: u64, order: u8, site: u16, owner: u8, class: u8) -> Result<BlockLease, (u64, ClaimError)> {
+        let frames = 1u64 << order;
+        let mut generation = 0;
+        for index in 0..frames {
+            match self.claim(pfn + index, site, owner) {
+                Ok(claimed) => {
+                    let meta = self.entry(pfn + index).ok_or((index, ClaimError::Untracked))?;
+                    if index == 0 {
+                        generation = claimed;
+                        meta.set_flags(0, class);
+                    } else {
+                        meta.set_flags(TAIL, class);
+                    }
+                    meta.set_order(order);
+                }
+                Err(error) => {
+                    for back in 0..index {
+                        if let Some(meta) = self.entry(pfn + back) {
+                            meta.set_flags(0, class);
+                            meta.set_order(0);
+                            let _ = self.retire(pfn + back, meta.generation());
+                        }
+                    }
+                    return Err((index, error));
+                }
+            }
         }
-        let pfn = self.head;
-        let meta = map.entry(pfn)?;
-        self.head = meta.next.swap(NO_FRAME, Ordering::Relaxed);
-        self.len -= 1;
-        Some(pfn)
+        Ok(BlockLease { pfn, order, generation })
+    }
+
+    /// The first pass of a block return (4.3), with no writes: the head's
+    /// generation matches; each tail is allocated, `TAIL`, with the lease's
+    /// order; and each frame's `leaf_refs` is 0. A refusal consumes the
+    /// lease: the block leaks.
+    pub fn check_block(&self, lease: BlockLease) -> Result<CheckedBlock, ReturnOutcome> {
+        let head = self.entry(lease.pfn).ok_or(ReturnOutcome::RefusedUntracked)?;
+        let observed = head.state_gen.load(Ordering::Acquire);
+        match observed & STATE_MASK {
+            ST_NEVER => return Err(ReturnOutcome::RefusedNeverAllocated),
+            ST_FREE if observed >> 2 == lease.generation => return Err(ReturnOutcome::RefusedDoubleRelease),
+            _ => {}
+        }
+        if observed >> 2 != lease.generation
+            || observed & STATE_MASK != ST_ALLOCATED
+            || head.flags() & TAIL != 0
+            || head.order() != lease.order
+        {
+            return Err(ReturnOutcome::RefusedStale);
+        }
+        for index in 0..1u64 << lease.order {
+            let meta = self.entry(lease.pfn + index).ok_or(ReturnOutcome::RefusedUntracked)?;
+            if index != 0
+                && (meta.state() != ST_ALLOCATED || meta.flags() & TAIL == 0 || meta.order() != lease.order)
+            {
+                return Err(ReturnOutcome::RefusedStale);
+            }
+            if meta.leaf_refs() != 0 {
+                return Err(ReturnOutcome::RefusedLiveLeaf);
+            }
+        }
+        Ok(CheckedBlock { lease })
+    }
+
+    /// The second pass (4.3): each frame by `retire`'s per-frame steps
+    /// (`free_begin`, `free_finish`). On the first frame refused the block
+    /// leaks whole: the frames already moved stay free with no list flag, so
+    /// a later return of one is a double release and 0 of them are reused.
+    /// `Ok` gives the block for the buddy to insert.
+    pub fn transition_block(&self, checked: CheckedBlock) -> Result<(u64, u8), ReturnOutcome> {
+        let BlockLease { pfn, order, .. } = checked.lease;
+        for index in 0..1u64 << order {
+            let meta = self.entry(pfn + index).ok_or(ReturnOutcome::RefusedUntracked)?;
+            match self.free_finish(self.free_begin(pfn + index, None)?) {
+                ReturnOutcome::Returned => {}
+                refused => return Err(refused),
+            }
+            meta.set_flags(0, meta.class());
+            meta.set_order(0);
+        }
+        Ok((pfn, order))
+    }
+
+    /// Return a whole block: `check_block`, then `transition_block`.
+    pub fn return_block(&self, lease: BlockLease) -> Result<(u64, u8), ReturnOutcome> {
+        self.transition_block(self.check_block(lease)?)
+    }
+
+    /// Turn a block lease into one lease per frame (4.3), for a caller that
+    /// frees pages one at a time. Each frame's `TAIL` and order are cleared
+    /// and the head's generation advances, so a retained or forged copy of
+    /// the block lease fails `check_block`'s generation and `TAIL` checks.
+    /// `each` gets each frame's pfn and current generation. The buddy only
+    /// reads frames flagged `BUDDY_HEAD`, which an allocated block's are
+    /// not, so this needs no zone lock.
+    pub fn split_block(&self, lease: BlockLease, mut each: impl FnMut(u64, u32)) -> Result<(), ReturnOutcome> {
+        let head = self.entry(lease.pfn).ok_or(ReturnOutcome::RefusedUntracked)?;
+        let observed = head.state_gen.load(Ordering::Acquire);
+        if observed >> 2 != lease.generation || observed & STATE_MASK != ST_ALLOCATED || head.order() != lease.order {
+            return Err(ReturnOutcome::RefusedStale);
+        }
+        let advanced = ((((observed >> 2) + 1) & GENERATION_MASK) << 2) | ST_ALLOCATED;
+        head.state_gen
+            .compare_exchange(observed, advanced, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| ReturnOutcome::RefusedStale)?;
+        for index in 0..1u64 << lease.order {
+            let meta = self.entry(lease.pfn + index).ok_or(ReturnOutcome::RefusedUntracked)?;
+            meta.set_flags(0, meta.class());
+            meta.set_order(0);
+            each(lease.pfn + index, meta.generation());
+        }
+        Ok(())
     }
 }
 
@@ -621,6 +956,10 @@ pub fn build(set: &mut RangeSet, storage: &impl RangeStorage) -> Result<FrameMet
                             leaf_refs: AtomicU32::new(0),
                             site: AtomicU16::new(0),
                             owner: AtomicU8::new(0),
+                            flags: AtomicU8::new(0),
+                            order: AtomicU8::new(0),
+                            zone: AtomicU8::new(0),
+                            block_class: AtomicU8::new(0),
                             next: AtomicU64::new(NO_FRAME),
                             slab: AtomicU64::new(0),
                         });

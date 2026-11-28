@@ -223,7 +223,7 @@ fn windows() -> Option<&'static Windows> {
 
 fn add_node_page(window: &mut Window) -> Result<(), AllocError> {
     let frame = super::frame_allocator::allocate_frame_for(super::frame_allocator::FrameOwner::Other)
-        .ok_or(AllocError::NoFrames)?;
+        .ok_or(AllocError::NO_FRAME)?;
     let memory = (super::physical_memory_offset().as_u64() + frame.start_address().as_u64()) as *mut u8;
     // SAFETY: a new frame, reached through the direct map, owned by this
     // window for the rest of the boot.
@@ -263,7 +263,7 @@ pub fn reserve(id: WindowId, len: u64, align: u64, ctx: Ctx) -> Result<Allocatio
             Ok(allocation) => return Ok(allocation),
             Err(ExtentError::NoNode) => {
                 let frame_added = with_window(id, add_node_page);
-                frame_added.unwrap_or(Err(AllocError::NoFrames))?;
+                frame_added.unwrap_or(Err(AllocError::NO_FRAME))?;
             }
             Err(ExtentError::NoVa) if !flushed => {
                 flushed = true;
@@ -304,12 +304,12 @@ pub fn map_at(
         offset.checked_add(len).is_some_and(|end| end <= allocation.len),
         "kernel window mapping past its allocation"
     );
-    let windows = windows().ok_or(AllocError::NoFrames)?;
+    let windows = windows().ok_or(AllocError::NO_FRAME)?;
     let mut pages = TableFrames;
     let va = allocation.start + offset;
     match kva_map::map_range::<Fmt, _>(&KernelTables, windows.root, va, len, 3, frame_at, &mut pages) {
         Ok(_) => Ok(()),
-        Err(MapError::NoTables { .. }) => Err(AllocError::NoFrames),
+        Err(MapError::NoTables { .. }) => Err(AllocError::NO_FRAME),
         Err(error) => panic!("kernel window mapping at {:#x}: {:?}", va, error),
     }
 }
@@ -349,11 +349,11 @@ pub fn remap(
     if !ctx.may_map() {
         return Err(kmem::STATS.refuse(ctx));
     }
-    let windows = windows().ok_or(AllocError::NoFrames)?;
+    let windows = windows().ok_or(AllocError::NO_FRAME)?;
     let mut pages = TableFrames;
     match kva_window::remap::<Fmt, _>(&KernelTables, windows.root, from, to, moved, frame_at, &mut pages) {
         Ok(_) => Ok(()),
-        Err(MapError::NoTables { .. }) => Err(AllocError::NoFrames),
+        Err(MapError::NoTables { .. }) => Err(AllocError::NO_FRAME),
         Err(error) => panic!("kernel window remap to {:#x}: {:?}", to.start, error),
     }
 }
