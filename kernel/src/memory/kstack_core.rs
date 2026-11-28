@@ -62,7 +62,7 @@ impl Geometry {
         base + (slot as u64 + 1) * self.stride()
     }
 
-    /// Whether all 8 bytes of the word at `addr` lie in the stack whose top
+    /// Whether the 8 bytes of the word at `addr` lie in the stack whose top
     /// is `top`. The window around a stack is guard pages and unmapped VA.
     /// ARM64's ERET resume trace is the kernel's one reader of a saved SP's
     /// frame; the host tests build this module as a test crate.

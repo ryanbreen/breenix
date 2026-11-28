@@ -9611,8 +9611,9 @@ fn kernel_stack_gate_scripts_keep_ownership_evidence_pinned() {
 /// `frames_released` count moves at the unmap. An oracle that samples used
 /// frames with stacks still pending counts them as orphaned (ownership
 /// stress) or as residual (exec detach), and a flush that lands between its
-/// two samples moves them by frames freed before the first one. Every
-/// used-frame sample flushes the stack window first.
+/// two samples moves them by frames freed before the first one.
+/// `frame_allocator_used_frames`, which takes the oracles' used-frame
+/// samples, flushes the stack window first.
 #[test]
 fn oracle_used_frame_samples_flush_the_stack_window_first() {
     let teardown = repo_text("kernel/src/tracing/providers/teardown.rs");

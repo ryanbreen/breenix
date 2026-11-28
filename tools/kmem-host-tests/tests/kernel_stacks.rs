@@ -313,7 +313,7 @@ fn guard_pages_are_unmapped_and_a_freed_stack_waits_for_the_flush() {
     assert_eq!(world.translate(after.bottom - PAGE), None);
 }
 
-/// A word is inside a stack only when all 8 of its bytes lie between the
+/// A word is inside a stack only when its 8 bytes lie between the
 /// stack's bottom and its top. A thread that has not run yet saves its
 /// stack's top as its SP, and the word 0x20 above that SP is in the next
 /// slot's guard page, which a diagnostic read must not touch.
