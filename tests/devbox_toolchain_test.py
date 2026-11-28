@@ -37,28 +37,24 @@ class ToolchainStageTest(unittest.TestCase):
             'hosted_rustc_sha256': self.put(self.inputs['artifacts'] / 'rustc', b'rustc'),
             'hosted_driver_sha256': self.put(self.inputs['artifacts'] / DRIVER, b'driver'),
             'hosted_link': {'driver': DRIVER},
+            # The legacy capture stays in K5 for the compiler's link replay.
             'sysroot': {'files_sha256': {
-                TOOL_RLIB: self.put(self.inputs['sysroot'] / TOOL_RLIB, b'tool std'),
-                HOSTED_RLIB: self.put(self.inputs['sysroot'] / HOSTED_RLIB, b'hosted std'),
+                TOOL_RLIB: hashlib.sha256(b'legacy tool std').hexdigest(),
+                HOSTED_RLIB: hashlib.sha256(b'hosted std').hexdigest(),
             }},
         }
         self.record(self.records / 'k5/x86_64.json', compiler)
-        link_inputs = {f'lib/tools/{name}': {
-            'sha256': self.put(self.inputs['fixture'] / 'lib/tools' / name, name.encode()),
-        } for name in ('linker.ld', 'libc.a')}
         self.record(self.records / 'k6/x86_64.json', {
             'rustc_sha256': compiler['mac_rustc_sha256'],
             'rustc_commit': compiler['fork_commit'],
-            'inputs': link_inputs,
+            'inputs': {f'lib/tools/{name}': {'sha256': hashlib.sha256(b'legacy').hexdigest()}
+                       for name in ('linker.ld', 'libc.a')},
         })
-        target_pins = {f'targets/{name}.json': self.put(
-            self.inputs['targets'] / f'{name}.json', name.encode(),
-        ) for name in ('x86_64-breenix', 'x86_64-breenix-hosted')}
         self.record(self.records / 'k7/x86_64.json', {
             'fork_commit': compiler['fork_commit'],
             'k5_compiler_digests': {key: compiler[key] for key in (
                 'mac_rustc_sha256', 'hosted_rustc_sha256', 'hosted_driver_sha256')},
-            'fixture_sha256': target_pins,
+            'fixture_sha256': {},
             'cargo_sha256': hashlib.sha256(b'cargo').hexdigest(),
         })
         bld_digest = self.put(self.inputs['bld'] / 'bld', b'bld')
@@ -66,11 +62,17 @@ class ToolchainStageTest(unittest.TestCase):
         self.runtime = {name: self.put(self.inputs['kd'] / name, name.encode())
                         for name in ('ld-breenix.so', 'libc.so')}
         self.record(self.inputs['kd'] / 'build.json', self.runtime)
-        self.record(self.records / 'devbox-x86_64.json', {
+        # The E6 tool target capture pins the tool rlibs, link inputs, targets, bld and runtime.
+        files = {f'sysroot/{TOOL_RLIB}': self.put(self.inputs['sysroot'] / TOOL_RLIB, b'tool std')}
+        files.update({f'lib/tools/{name}': self.put(self.inputs['fixture'] / 'lib/tools' / name, name.encode())
+                      for name in ('linker.ld', 'libc.a')})
+        self.record(self.records / 'e6/x86_64.json', {
+            'files_sha256': files,
+            'targets': {f'targets/{name}.json': self.put(self.inputs['targets'] / f'{name}.json', name.encode())
+                        for name in ('x86_64-breenix', 'x86_64-breenix-hosted')},
             'bld': bld_digest,
-            'ld-breenix.so': self.runtime['ld-breenix.so'],
+            'runtime': self.runtime,
         })
-        self.record(self.records / 'hosted-libc-x86_64.json', {'sha256': self.runtime['libc.so']})
 
     @staticmethod
     def put(path, data):
@@ -198,7 +200,8 @@ class ToolchainStageTest(unittest.TestCase):
         previous = self.stage()
         previous_runtime = self.runtime.copy()
         self.runtime['libc.so'] = self.put(self.inputs['kd'] / 'libc.so', b'next libc')
-        self.record(self.records / 'hosted-libc-x86_64.json', {'sha256': self.runtime['libc.so']})
+        e6 = json.loads((self.records / 'e6/x86_64.json').read_text())
+        self.record(self.records / 'e6/x86_64.json', {**e6, 'runtime': self.runtime})
         candidate = self.stage()
         self.assertNotEqual(previous, candidate)
         for version, runtime in ((previous, previous_runtime), (candidate, self.runtime)):
