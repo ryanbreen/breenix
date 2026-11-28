@@ -58,6 +58,13 @@ impl Checker {
 pub fn reset(cpu: Cpu) {
     CPU.with(|c| *c.borrow_mut() = cpu);
     CHECKER.with(|c| *c.borrow_mut() = Checker::new());
+    crate::sleep_lock::set_host_hardirq_check(|class, site| {
+        let hardirq = with(|cpu| cpu.hardirq);
+        if hardirq {
+            validator(|v, _| v.sleep_in_hardirq(class, site));
+        }
+        hardirq
+    });
 }
 
 pub fn with<R>(f: impl FnOnce(&mut Cpu) -> R) -> R {
@@ -159,6 +166,12 @@ impl LockCpu for Model {
             cpu.irqs_enabled = *mask;
             cpu.log.push(Event::Restore { to: *mask, probe });
         });
+    }
+
+    fn check_irq_restore(class: &Class, mask: &bool) {
+        if *mask {
+            validator(|v, held| v.irq_restore(held, class));
+        }
     }
 
     fn acquired(class: &Class, kind: Kind, site: &'static Location<'static>) {
