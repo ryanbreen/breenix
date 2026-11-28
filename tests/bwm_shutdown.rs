@@ -84,8 +84,9 @@ fn hotkey_spawn_delivers_term_with_default_action_on_both_spawn_paths() {
         panic!("unterminated production item: {marker}");
     }
     let manager = fs::read_to_string(root.join("kernel/src/process/manager.rs")).unwrap();
-    let first = manager.find("pub fn spawn_process(").unwrap();
-    let second = first + 1 + manager[first + 1..].find("pub fn spawn_process(").unwrap();
+    let spawn_method = "pub fn spawn_process<'a>(";
+    let first = manager.find(spawn_method).unwrap();
+    let second = first + 1 + manager[first + 1..].find(spawn_method).unwrap();
     let process = fs::read_to_string(root.join("kernel/src/process/process.rs")).unwrap();
     let constructor = item(&process, "pub fn new(id: ProcessId,");
     let initializer = constructor.split("signals:").nth(1).unwrap().split(',').next().unwrap();
@@ -94,8 +95,8 @@ fn hotkey_spawn_delivers_term_with_default_action_on_both_spawn_paths() {
     let fixture = include_str!("fixtures/bwm_spawn.rs")
         .replace("@ROOT@", root.to_str().unwrap())
         .replace("@SIGNALS@", initializer)
-        .replace("@SPAWN_X86@", &item(&manager[first..], "pub fn spawn_process("))
-        .replace("@SPAWN_ARM@", &item(&manager[second..], "pub fn spawn_process(").replace("fn spawn_process(", "fn spawn_arm("))
+        .replace("@SPAWN_X86@", &item(&manager[first..], spawn_method))
+        .replace("@SPAWN_ARM@", &item(&manager[second..], spawn_method).replace("fn spawn_process<", "fn spawn_arm<"))
         .replace("@WRAPPER@", &item(&wrapper, "pub fn spawn(path:"))
         .replace("@HOTKEY@", &item(&launch, "pub(super) fn execute_hotkey_action").replace("pub(super)", ""));
     let dir = std::env::temp_dir().join(format!("bwm-spawn-{}", std::process::id()));

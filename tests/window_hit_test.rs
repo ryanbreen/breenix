@@ -33,8 +33,18 @@ fn edges_are_exclusive_and_flags_refused() {
 fn hit_test_abi_layout() {
     use core::mem::{offset_of, size_of};
     assert_eq!(breengel_abi::op::HIT_TEST, 32);
-    assert_eq!(breengel_abi::op::LAST, breengel_abi::op::MAP_TREE_READERS);
-    assert_eq!(breengel_abi::arg_size(32), Some(32));
+    use breengel_abi::{arg_size, op, Capture, FrameStage, MapTree, WinId};
+    assert_eq!(op::MAP_TREE_READERS, 33);
+    assert_eq!(op::CAPTURE_TREE, 34);
+    assert_eq!(op::FRAME_STAGE, 35);
+    assert_eq!(op::PRESENTATION_FD, 36);
+    assert_eq!(op::LAST, op::PRESENTATION_FD);
+    assert_eq!(arg_size(op::HIT_TEST), Some(32));
+    assert_eq!(arg_size(op::MAP_TREE_READERS), Some(size_of::<MapTree>()));
+    assert_eq!(arg_size(op::CAPTURE_TREE), Some(size_of::<Capture>()));
+    assert_eq!(arg_size(op::FRAME_STAGE), Some(size_of::<FrameStage>()));
+    assert_eq!(arg_size(op::PRESENTATION_FD), Some(size_of::<WinId>()));
+    assert_eq!(arg_size(op::LAST + 1), None);
     assert_eq!(size_of::<HitTest>(), 32);
     assert_eq!([offset_of!(HitTest, x), offset_of!(HitTest, y), offset_of!(HitTest, id), offset_of!(HitTest, scene_version), offset_of!(HitTest, flags), offset_of!(HitTest, reserved)], [0, 4, 8, 16, 24, 28]);
 }
