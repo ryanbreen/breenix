@@ -151,6 +151,40 @@ mod tests {
     }
 
     #[test]
+    fn e1_16_cork_flush_retries_only_the_unaccepted_suffix() {
+        let _serial = serial();
+        for nth in 0..=2 {
+            let sender = endpoint();
+            let receiver = endpoint();
+            receiver.ops().bind(&receiver, &address(45309)).unwrap();
+            let mut msg = socket::object::SendMsg {
+                data: b"prefix",
+                dest: Some(address(45309)),
+                flags: 0x8000, // MSG_MORE
+                nonblock: true,
+                rights: Vec::new(),
+                cred: (),
+            };
+            assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(6));
+            let suffix = [b'x'; 64];
+            msg.data = &suffix;
+            msg.flags = 0;
+            // Cork growth, UDP packet construction, then IPv4 packet construction.
+            let (result, failed) =
+                crate::fail_alloc::fail_nth(nth, || sender.ops().sendmsg(&sender, &mut msg));
+            assert!(failed, "allocation {nth}");
+            assert_eq!(result, Err(errno::ENOBUFS), "allocation {nth}");
+            assert_eq!(recv(&receiver, 80, 0).0, Err(errno::EAGAIN));
+            assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(suffix.len()));
+            let (count, message) = recv(&receiver, 80, 0);
+            assert_eq!(count, Ok(6 + suffix.len()), "allocation {nth}");
+            assert_eq!(&message.data[..6], b"prefix");
+            assert_eq!(&message.data[6..], &suffix);
+            assert_eq!(recv(&receiver, 80, 0).0, Err(errno::EAGAIN));
+        }
+    }
+
+    #[test]
     fn e1_16_receive_allocation_sweep() {
         use socket::udp::{deliver, rx_alloc_drops, Delivery};
 
