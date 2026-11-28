@@ -47,17 +47,19 @@
 #[cfg(not(target_arch = "x86_64"))]
 use super::arch_stub::{Page, PageTableFlags, PhysFrame, Size4KiB, VirtAddr};
 use crate::fs::errno::Errno;
-use crate::fs::vfs::{FileSystem, MappingIo, MappingRead, VNode};
-use alloc::{boxed::Box, sync::Arc};
+use crate::fs::vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode};
+use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}};
 use crate::memory::{
     process_memory::{ProcessPageTable, Revoked, COW_FLAG},
+    readahead::{self, Cost, Readahead},
     vma::{MmapFlags, Protection, Vma},
 };
 use crate::process::{Process, ProcessId, ProcessManager};
 use crate::task::thread::ThreadState;
+use crate::sync::SpinLock;
 use crate::task::waitqueue::WaitQueueHead;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use spin::Mutex;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
@@ -224,6 +226,24 @@ pub(crate) fn fill_counts() -> [u64; 4] {
     [&FILLS, &FILL_PAGES, &FILL_ERRORS, &FILL_DISCARDED].map(|count| count.load(Ordering::Relaxed))
 }
 
+/// Readahead windows queued to the worker (`readahead_issued`,
+/// docs/plans/e3-page-cache.md 8.2 and 16).
+static READAHEAD_ISSUED: AtomicU64 = AtomicU64::new(0);
+/// Windows the worker filled (`readahead_filled`).
+static READAHEAD_FILLED: AtomicU64 = AtomicU64::new(0);
+/// Windows dropped unfilled: under a short budget, or because their fill
+/// failed (`readahead_dropped`).
+static READAHEAD_DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Demands that waited on a window's claim (`readahead_waits`).
+static READAHEAD_WAITS: AtomicU64 = AtomicU64::new(0);
+
+/// The readahead counts of `/proc/breenix/pagecache`: windows issued, filled
+/// and dropped, and the demands that waited on one.
+pub(crate) fn readahead_counts() -> [u64; 4] {
+    [&READAHEAD_ISSUED, &READAHEAD_FILLED, &READAHEAD_DROPPED, &READAHEAD_WAITS]
+        .map(|count| count.load(Ordering::Relaxed))
+}
+
 /// The error `bind` returns for a shared mapping with write authority of a
 /// running image; mmap reports it as ETXTBSY.
 pub(crate) const TEXT_BUSY: &str = "Text file busy";
@@ -319,7 +339,14 @@ struct Claim {
     /// One range covering the claimed pages whose file bytes a mutation
     /// changed since the population last merged. Population reads them again.
     stale: Option<(u64, u64)>,
+    /// A readahead window's claim (docs/plans/e3-page-cache.md 8.2): its
+    /// absent pages are Filling, the worker's to fill, and a demand that
+    /// reaches one waits for the claim to end (`await_windows`).
+    filling: bool,
 }
+
+/// Issues claim ids, under which `MapInner::populating` is searched.
+static NEXT_CLAIM: AtomicU64 = AtomicU64::new(0);
 
 /// Values keyed by file page index, sorted by index.
 #[derive(Debug)]
@@ -415,8 +442,21 @@ impl<T> PageVec<T> {
     fn merge_reserved(&mut self, mut new: Vec<(u64, T)>) {
         new.retain(|(index, _)| !self.contains(*index));
         debug_assert!(self.spare() >= new.len());
+        let (Some(&(low, _)), Some(&(high, _))) = (new.first(), new.last()) else {
+            return;
+        };
+        // A fill batch is one run of absent pages, so no entry lies between
+        // its ends: it rotates into place in the time of the entries after it,
+        // and population merges each batch (8.1) without sorting the vector.
+        let slot = self.lower_bound(low);
+        let between = self.entries.get(slot).is_some_and(|(index, _)| *index <= high);
+        let count = new.len();
         self.entries.append(&mut new);
-        self.entries.sort_unstable_by_key(|(index, _)| *index);
+        if between {
+            self.entries.sort_unstable_by_key(|(index, _)| *index);
+        } else {
+            self.entries[slot..].rotate_right(count);
+        }
     }
 }
 
@@ -544,6 +584,10 @@ struct CachePage {
     /// was made coherent with these bytes when the page was last mapped
     /// executable, and they have not been written since.
     icache_clean: bool,
+    /// READAHEAD (docs/plans/e3-page-cache.md 8.2): the first page past a
+    /// stream's demand in the window the worker filled; the stream's demand
+    /// that reaches it queues the stream's next window.
+    readahead: bool,
 }
 
 impl CachePage {
@@ -555,6 +599,7 @@ impl CachePage {
             gen: 0,
             written: None,
             icache_clean: false,
+            readahead: false,
         })
     }
 
@@ -1914,11 +1959,18 @@ pub(crate) struct PageClaim {
 
 impl Drop for PageClaim {
     fn drop(&mut self) {
-        {
+        let filling = {
             let mut inner = self.map.state.inner.lock();
-            if let Some(slot) = inner.populating.iter().position(|claim| claim.id == self.id) {
-                inner.populating.swap_remove(slot);
-            }
+            inner
+                .populating
+                .iter()
+                .position(|claim| claim.id == self.id)
+                .is_some_and(|slot| inner.populating.swap_remove(slot).filling)
+        };
+        // A window's claim ends with a wake: its pages are published or
+        // Absent now, and a demand waiting on them rechecks (9.2a).
+        if filling {
+            wake_window_waiters();
         }
         // An eviction deferred for these pages may proceed now.
         if self.map.eviction_pending() {
@@ -2132,6 +2184,51 @@ pub mod fill_window {
         static DISCARDED: Cell<u64> = const { Cell::new(0) };
         static DATA: Cell<u64> = const { Cell::new(0) };
         static BATCH: Cell<u64> = const { Cell::new(0) };
+        static LARGEST: Cell<u64> = const { Cell::new(0) };
+        static WAIT: RefCell<Hook> = const { RefCell::new(None) };
+        static WAITS: Cell<u64> = const { Cell::new(0) };
+        static DROPPED: Cell<u64> = const { Cell::new(0) };
+        static HELD: Cell<u64> = const { Cell::new(0) };
+        static SCANNED: Cell<u64> = const { Cell::new(0) };
+    }
+    /// The pages this thread's WILLNEED hints examined since the last call.
+    pub fn take_scanned() -> u64 {
+        SCANNED.with(|scanned| scanned.replace(0))
+    }
+    pub(super) fn scan(pages: u64) {
+        SCANNED.with(|scanned| scanned.set(scanned.get() + pages));
+    }
+    /// The most Data frames this thread's fills held unpublished at one merge
+    /// since the last call.
+    pub fn take_most_held() -> u64 {
+        HELD.with(|held| held.replace(0))
+    }
+    pub(super) fn held(frames: u64) {
+        HELD.with(|held| held.set(held.get().max(frames)));
+    }
+    /// Run `hook(page)` when this thread's demand starts to wait on a
+    /// readahead window's claim on file page `page`.
+    pub fn on_wait(hook: Hook) {
+        WAIT.with(|slot| *slot.borrow_mut() = hook);
+    }
+    /// The waits this thread's demands made on windows' claims.
+    pub fn waits() -> u64 {
+        WAITS.with(Cell::get)
+    }
+    /// The queued windows this thread's worker passes dropped.
+    pub fn dropped() -> u64 {
+        DROPPED.with(Cell::get)
+    }
+    /// The most pages this thread handed to one fill since the last call.
+    pub fn take_largest_batch() -> u64 {
+        LARGEST.with(|largest| largest.replace(0))
+    }
+    pub(super) fn waiting(page: u64) {
+        WAITS.with(|count| count.set(count.get() + 1));
+        run(&WAIT, page);
+    }
+    pub(super) fn drop_window() {
+        DROPPED.with(|count| count.set(count.get() + 1));
     }
     /// Run `hook(page)` before each copy into the frame of file page `page`.
     pub fn on_copy(hook: Hook) {
@@ -2179,6 +2276,7 @@ pub mod fill_window {
     }
     pub(super) fn batch(pages: u64) {
         BATCH.with(|count| count.set(count.get() + pages));
+        LARGEST.with(|largest| largest.set(largest.get().max(pages)));
     }
     pub(super) fn discard(pages: u64) {
         DISCARDED.with(|count| count.set(count.get() + pages));
@@ -2215,12 +2313,77 @@ pub(crate) fn populate(
     Ok(Population { file, _claim: claim })
 }
 
+/// `populate` for a reader with readahead state `stream`, mmap's descriptor
+/// (docs/plans/e3-page-cache.md 8.1-8.2). A demand that misses sizes the
+/// stream's window from the first page it misses, and the part of that
+/// window past the demand is queued to the worker, its first page the
+/// window's trigger. A demand whose pages are resident or known Holes, and
+/// which reaches the stream's trigger page, queues the stream's next window.
+pub(crate) fn populate_stream(
+    handle: &Arc<VNode>,
+    first: u64,
+    count: u64,
+    stream: &SpinLock<Readahead>,
+) -> Result<Population, MapError> {
+    if !matches!(handle.filesystem.cache_policy(), CachePolicy::Native) {
+        return populate(handle, first, count);
+    }
+    let end = first.saturating_add(count);
+    let at = stream.lock().async_at();
+    let (miss, hit) = {
+        let inner = handle.map.state.inner.lock();
+        let last = end.min(pages(inner.mapped_size));
+        let miss = (first..last).find(|&index| !inner.pages.contains(index) && !inner.holes.contains(index));
+        let hit = (first..last).contains(&at) && inner.pages.get(at).is_some_and(|page| page.readahead);
+        (miss, hit)
+    };
+    let population = populate(handle, first, count)?;
+    read_ahead(handle, end, miss, hit.then_some(at), stream);
+    Ok(population)
+}
+
+/// The readahead a stream's demand ending at `end` asks for (`populate_stream`).
+fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, stream: &SpinLock<Readahead>) {
+    let max = readahead_max();
+    let window = {
+        let mut stream = stream.lock();
+        match (miss, hit) {
+            (Some(index), _) => {
+                let window = stream.on_miss(index, end - index, max);
+                (window.trigger != readahead::NO_TRIGGER).then(|| readahead::Window {
+                    start: window.trigger,
+                    size: (window.end() - window.trigger) as u32,
+                    trigger: window.trigger,
+                })
+            }
+            (None, Some(at)) => {
+                if let Some(page) = node.map.state.inner.lock().pages.get_mut(at) {
+                    page.readahead = false;
+                }
+                stream.on_async_hit(at, max)
+            }
+            (None, None) => None,
+        }
+    };
+    let Some(window) = window else { return };
+    if !start_readahead_worker() {
+        return;
+    }
+    let limit = readahead_limit();
+    let mut used = Cost::default();
+    let share = readahead::stream_share(limit);
+    if let Queued::Window = queue_window(node, window.start, window.end(), window.trigger, &mut used, share, limit) {
+        wake_readahead_worker();
+    }
+}
+
 /// Claim pages `[first, first + count)` and fill the absent ones through the
 /// file's `FileSystem::fill`, with the transfer `file`, which the caller
-/// holds (exec holds its image's). Each maximal run of absent pages, neither
-/// resident nor a known Hole, is one fill batch of fresh frames; the fill
-/// holds no map lock, and the map lock
-/// publishes its Data pages as cache pages and its Hole pages as Holes
+/// holds (exec holds its image's). Each run of absent pages, neither
+/// resident nor a known Hole, is filled in batches of fresh frames of at most
+/// `readahead_max` pages, each completed before the next is claimed (8.1,
+/// "one cap"); the fill holds no map lock, and the map lock publishes its
+/// Data pages as cache pages and its Hole pages as Holes
 /// (docs/plans/e3-page-cache.md 6.1-6.2).
 ///
 /// A mutation can change a page after its fill read it and before the
@@ -2229,61 +2392,101 @@ pub(crate) fn populate(
 /// fill gave for the marked pages and fills them again, until a round merges
 /// with no mark. A page the fill reports as an error, outside a mark, fails
 /// the population with its errno rather than leaving 00 bytes in the cache.
+///
+/// A page a readahead window's claim holds is the window's to fill: the
+/// population waits for that claim to end and then fills what it left
+/// absent (`await_windows`, 8.2).
 pub(crate) fn populate_through(
     handle: &VNode,
     file: &dyn MappingIo,
     first: u64,
     count: u64,
 ) -> Result<PageClaim, MapError> {
-    static NEXT_CLAIM: AtomicU64 = AtomicU64::new(0);
-    let map = &handle.map;
-    let id = NEXT_CLAIM.fetch_add(1, Ordering::Relaxed);
     let end = first.saturating_add(count);
     // Claim the range before looking at the cache, so a page found resident
     // here is still resident when the binding is published.
-    {
-        let mut inner = map.state.inner.lock();
-        inner
-            .populating
-            .try_reserve(1)
-            .map_err(|_| MapError::NoMemory)?;
-        inner.populating.push(Claim { id, first, last: end, stale: None });
-    }
-    let claim = PageClaim {
-        map: map.clone(),
-        id,
-    };
+    let claim = claim_pages(&handle.map, first, end, false)?;
+    fill_claimed(handle, file, claim.id, first, end, Others::Wait)?;
+    Ok(claim)
+}
+
+/// Push a claim on pages `[first, last)`: a readahead window's when `filling`.
+fn claim_pages(map: &MapState, first: u64, last: u64, filling: bool) -> Result<PageClaim, MapError> {
+    let id = NEXT_CLAIM.fetch_add(1, Ordering::Relaxed);
+    let mut inner = map.state.inner.lock();
+    inner
+        .populating
+        .try_reserve(1)
+        .map_err(|_| MapError::NoMemory)?;
+    inner.populating.push(Claim { id, first, last, stale: None, filling });
+    drop(inner);
+    Ok(PageClaim { map: map.clone(), id })
+}
+
+/// What a fill does with a page that another readahead window's claim holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Others {
+    /// A demand: wait for the window, then fill what it left absent.
+    Wait,
+    /// The worker: leave it to its own window.
+    Skip,
+    /// A demand in a context that may not wait: fill it as well.
+    Fill,
+}
+
+/// Fill the absent pages of `[first, end)` that the claim `id` holds, as
+/// `populate_through` describes.
+fn fill_claimed(
+    handle: &VNode,
+    file: &dyn MappingIo,
+    id: u64,
+    first: u64,
+    end: u64,
+    mut others: Others,
+) -> Result<(), MapError> {
+    let map = &handle.map;
+    let max = u64::from(readahead_max());
     // A resident page or a known Hole needs no fill: a Hole's bytes read as
     // 00, and the mutations that change them drop it and mark the claim.
     let known = |inner: &MapInner, index: u64| inner.pages.contains(index) || inner.holes.contains(index);
+    // Another window's claim holds `index`: it is that window's to fill.
+    let windowed = |inner: &MapInner, index: u64, others: Others| {
+        others != Others::Fill
+            && inner
+                .populating
+                .iter()
+                .any(|claim| claim.filling && claim.id != id && claim.first <= index && index < claim.last)
+    };
     let mut range = (first, end);
     loop {
-        let (size, last, wanted) = {
+        let (size, last) = {
             let inner = map.state.inner.lock();
             let size = inner.mapped_size;
-            let last = range.1.min(pages(size));
-            let wanted = (range.0..last)
-                .filter(|index| !known(&inner, *index))
-                .count();
-            (size, last, wanted)
+            (size, range.1.min(pages(size)))
         };
-        let mut read = Vec::new();
-        read.try_reserve(wanted).map_err(|_| MapError::NoMemory)?;
-        let mut holes: Vec<(u64, ())> = Vec::new();
-        // Each run of consecutive pages the fills failed with one errno, as
-        // `[low, high)`, in increasing order.
-        let mut failed: Vec<(u64, u64, Errno)> = Vec::new();
+        // The span of the pages left to other windows, for a demand to wait on.
+        let mut deferred: Option<(u64, u64)> = None;
+        // The union of the marks this round's merges took.
+        let mut stale: Option<(u64, u64)> = None;
+        let join = |stale: &mut Option<(u64, u64)>, mark: Option<(u64, u64)>| {
+            if let Some((a, b)) = mark {
+                *stale = Some(stale.map_or((a, b), |(c, d)| (a.min(c), b.max(d))));
+            }
+        };
         let mut index = range.0;
         while index < last {
-            // A run of absent pages: one fill batch.
+            // A run of absent pages, at most `max` of them: one fill batch.
             let (low, high) = {
                 let inner = map.state.inner.lock();
                 let mut low = index;
-                while low < last && known(&inner, low) {
+                while low < last && (known(&inner, low) || windowed(&inner, low, others)) {
+                    if others == Others::Wait && !known(&inner, low) {
+                        deferred = Some(deferred.map_or((low, low + 1), |(a, _)| (a, low + 1)));
+                    }
                     low += 1;
                 }
                 let mut high = low;
-                while high < last && !known(&inner, high) {
+                while high < last && high - low < max && !known(&inner, high) && !windowed(&inner, high, others) {
                     high += 1;
                 }
                 (low, high)
@@ -2299,9 +2502,14 @@ pub(crate) fn populate_through(
             FILLS.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
             fill_window::filled(low);
-            if read.capacity() - read.len() < batch.len() {
-                read.try_reserve(batch.len()).map_err(|_| MapError::NoMemory)?;
-            }
+            // This batch's pages, published by its own merge before the next
+            // batch is claimed (8.1, "one cap").
+            let mut read = Vec::new();
+            read.try_reserve(batch.len()).map_err(|_| MapError::NoMemory)?;
+            let mut holes: Vec<(u64, ())> = Vec::new();
+            // Each run of consecutive pages the fill failed with one errno,
+            // as `[low, high)`, in increasing order.
+            let mut failed: Vec<(u64, u64, Errno)> = Vec::new();
             for (page, frame, outcome) in batch.into_pages() {
                 match outcome {
                     FillPage::Data => {
@@ -2328,61 +2536,533 @@ pub(crate) fn populate_through(
                 }
                 FILL_PAGES.fetch_add(1, Ordering::Relaxed);
             }
+            join(&mut stale, merge_batch(map, id, read, holes, &failed)?);
             index = high;
         }
-        let mut inner = map.state.inner.lock();
-        let stale = inner
-            .populating
-            .iter_mut()
-            .find(|claim| claim.id == id)
-            .and_then(|claim| claim.stale.take());
-        let marked = |index: u64| stale.is_some_and(|(low, high)| low <= index && index < high);
-        // A failed run the mark does not cover fails the population with its
-        // own errno; the lowest such run's, when several are. The mark is one
-        // range, so it covers a run exactly when it covers both its ends.
-        if let Some(&(_, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
-            return Err(MapError::Io(errno));
+        // A mutation after the last merge (a Hole it dropped) marks the claim
+        // too; this round's last look takes that mark.
+        join(&mut stale, merge_batch(map, id, Vec::new(), Vec::new(), &[])?);
+        range = match (stale, deferred) {
+            (None, None) => return Ok(()),
+            (Some(marked), None) => marked,
+            (None, Some(span)) => span,
+            (Some((a, b)), Some((c, d))) => (a.min(c), b.max(d)),
+        };
+        if let Some(span) = deferred {
+            match await_windows(map, id, span) {
+                Ok(true) => {}
+                // The context may not park: it fills those pages itself.
+                Ok(false) => others = Others::Fill,
+                Err(errno) => return Err(MapError::Io(errno)),
+            }
         }
-        let valid = pages(inner.mapped_size);
-        let discarded = read.iter().map(|(index, _)| *index).chain(holes.iter().map(|(index, _)| *index))
-            .filter(|index| marked(*index))
-            .count() as u64;
-        FILL_DISCARDED.fetch_add(discarded, Ordering::Relaxed);
+    }
+}
+
+/// Publish one fill batch of the claim `id` (`fill_claimed`): its Data pages
+/// `read` as cache pages, its `holes` as Holes, under the map lock. Takes and
+/// returns the claim's mark: a mutation changed the marked pages since the
+/// last merge, so this batch's copies of them are discarded and the caller
+/// fills them again. A `failed` run the mark does not cover fails the
+/// population with its errno.
+fn merge_batch(
+    map: &MapState,
+    id: u64,
+    mut read: Vec<(u64, CachePage)>,
+    mut holes: Vec<(u64, ())>,
+    failed: &[(u64, u64, Errno)],
+) -> Result<Option<(u64, u64)>, MapError> {
+    #[cfg(test)]
+    fill_window::held(read.len() as u64);
+    let mut inner = map.state.inner.lock();
+    let stale = inner
+        .populating
+        .iter_mut()
+        .find(|claim| claim.id == id)
+        .and_then(|claim| claim.stale.take());
+    let marked = |index: u64| stale.is_some_and(|(low, high)| low <= index && index < high);
+    // A failed run the mark does not cover fails the population with its
+    // own errno; the lowest such run's, when several are. The mark is one
+    // range, so it covers a run exactly when it covers both its ends.
+    if let Some(&(_, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
+        return Err(MapError::Io(errno));
+    }
+    let valid = pages(inner.mapped_size);
+    let discarded = read.iter().map(|(index, _)| *index).chain(holes.iter().map(|(index, _)| *index))
+        .filter(|index| marked(*index))
+        .count() as u64;
+    FILL_DISCARDED.fetch_add(discarded, Ordering::Relaxed);
+    #[cfg(test)]
+    fill_window::discard(discarded);
+    // A page that became resident while this batch filled (a fault on a
+    // Hole, or `prepare_write`'s frame for a claimed page) is the cache's
+    // own: the mutation hooks keep it, so this batch's copy is dropped.
+    read.retain(|(index, _)| {
+        !marked(*index) && *index < valid && !inner.pages.contains(*index)
+    });
+    holes.retain(|(index, _)| {
+        !marked(*index) && *index < valid && !inner.pages.contains(*index) && !inner.holes.contains(*index)
+    });
+    inner
+        .pages
+        .try_reserve(read.len())
+        .map_err(|_| MapError::NoMemory)?;
+    inner
+        .holes
+        .try_reserve(holes.len())
+        .map_err(|_| MapError::NoMemory)?;
+    for (index, _) in &read {
+        inner.poisoned.remove(*index);
+        inner.holes.remove(*index);
+    }
+    for (index, _) in &holes {
+        inner.poisoned.remove(*index);
+    }
+    inner.pages.merge_reserved(read);
+    inner.holes.merge_reserved(holes);
+    map.state.resident.store(
+        !inner.pages.is_empty() || !inner.poisoned.is_empty(),
+        Ordering::Release,
+    );
+    Ok(stale)
+}
+
+/// Wait until no other readahead window's claim holds a page of
+/// `[span.0, span.1)` (8.2): the claims end with a wake when their window
+/// is published or dropped (`PageClaim`'s drop). A window still queued
+/// moves to the head of the worker's queue first, so a demand waits for its
+/// own pages and not for the windows queued before them.
+fn await_windows(map: &MapState, own: u64, span: (u64, u64)) -> Result<bool, Errno> {
+    let held = || {
+        map.state.inner.lock().populating.iter().any(|claim| {
+            claim.filling && claim.id != own && claim.first < span.1 && span.0 < claim.last
+        })
+    };
+    with_readahead(|queue| queue.promote(map, span));
+    wake_readahead_worker();
+    READAHEAD_WAITS.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    fill_window::waiting(span.0);
+    wait_for_windows(held)
+}
+
+/// A readahead window queued to the worker (docs/plans/e3-page-cache.md
+/// 8.2): pages `[first, last)` of `node`, claimed as it was queued.
+/// Dropping a job retires its claim, which wakes the demands waiting on it
+/// (9.2a). `trigger` is the page its fill marks READAHEAD, or `NO_TRIGGER`.
+pub(crate) struct ReadaheadJob {
+    node: Arc<VNode>,
+    claim: PageClaim,
+    first: u64,
+    last: u64,
+    trigger: u64,
+    cost: Cost,
+}
+
+/// The worker's queue, and the budget its queued and running windows are
+/// charged to.
+pub(crate) struct ReadaheadQueue {
+    jobs: VecDeque<ReadaheadJob>,
+    budget: readahead::Budget,
+    /// The filled windows whose pages may still be cached, oldest first.
+    /// Each holds its share of the budget's resident charge until the worker
+    /// retires it to fit later windows (`readahead_pass`).
+    resident: VecDeque<ResidentWindow>,
+}
+
+/// Pages `[first, last)` of `node` a filled window left in the cache, which
+/// hold `kept` of the budget until they are retired.
+pub(crate) struct ResidentWindow {
+    node: Weak<VNode>,
+    first: u64,
+    last: u64,
+    kept: Cost,
+}
+
+impl ReadaheadQueue {
+    pub(crate) const fn new() -> Self {
+        Self { jobs: VecDeque::new(), budget: readahead::Budget::new(), resident: VecDeque::new() }
+    }
+
+    /// Move the queued windows of `map` that overlap `span` to the head.
+    fn promote(&mut self, map: &MapState, span: (u64, u64)) {
+        let mut head = 0;
+        for slot in 0..self.jobs.len() {
+            let job = &self.jobs[slot];
+            if Arc::ptr_eq(&job.node.map.state, &map.state) && job.first < span.1 && span.0 < job.last {
+                if let Some(job) = self.jobs.remove(slot) {
+                    self.jobs.insert(head, job);
+                }
+                head += 1;
+            }
+        }
+    }
+}
+
+/// The largest window, in pages (8.1): the device's maximum transfer times
+/// its queue depth. Before E4 the block layer's one request (`RUN_BYTES`) is
+/// the transfer and the depth is 1. It halves while a zone's pressure flag
+/// is set (E1 5.3).
+pub(crate) fn readahead_max() -> u32 {
+    readahead::max_window((crate::block::cache::RUN_BYTES as u64 / PAGE_SIZE) as u32, 1, readahead_pressure())
+}
+
+/// What a window of `pages` pages holds while queued or running: its frames,
+/// and the heap bytes of its job, its claim and the cache entries its merge
+/// reserves.
+pub(crate) fn readahead_cost(pages: u64) -> Cost {
+    let record = core::mem::size_of::<ReadaheadJob>() + core::mem::size_of::<Claim>();
+    let entry = core::mem::size_of::<(u64, CachePage)>() as u64;
+    Cost { frames: pages, bytes: record as u64 + pages.saturating_mul(entry) }
+}
+
+/// The budget free memory allows now, less the bounce buffer the running
+/// window's fill holds (6.4).
+fn readahead_limit() -> Cost {
+    let (frames, bytes) = readahead_free();
+    readahead::limit(frames, bytes, crate::block::cache::RUN_BYTES as u64)
+}
+
+/// What the queued and running windows hold.
+pub(crate) fn readahead_charged() -> Cost {
+    with_readahead(|queue| queue.budget.charged())
+}
+
+/// The outcome of offering one window to the queue.
+enum Queued {
+    Window,
+    /// Its pages are resident, known Holes or another window's.
+    Nothing,
+    /// It does not fit the call's share or the budget, or memory ran out.
+    Full,
+}
+
+/// Queue the absent pages of `[first, last)` of `node`, at most
+/// `readahead_max` of them, to the worker as one window claimed now (8.2,
+/// from E2.5), when its cost fits the call's `share` beside what it has
+/// queued (`used`) and the budget's `limit`.
+fn queue_window(
+    node: &Arc<VNode>,
+    first: u64,
+    last: u64,
+    trigger: u64,
+    used: &mut Cost,
+    share: Cost,
+    limit: Cost,
+) -> Queued {
+    let map = &node.map;
+    let (first, last) = {
+        let inner = map.state.inner.lock();
+        let held = |index: u64| {
+            inner.pages.contains(index)
+                || inner.holes.contains(index)
+                || inner.populating.iter().any(|claim| claim.filling && claim.first <= index && index < claim.last)
+        };
+        let last = last.min(pages(inner.mapped_size));
+        let mut first = first;
+        while first < last && held(first) {
+            first += 1;
+        }
+        let mut last = last;
+        while last > first && held(last - 1) {
+            last -= 1;
+        }
+        (first, last)
+    };
+    if first >= last {
+        return Queued::Nothing;
+    }
+    let cost = readahead_cost(last - first);
+    if !readahead::fits_share(*used, cost, share) || !with_readahead(|queue| queue.budget.try_charge(cost, limit)) {
+        return Queued::Full;
+    }
+    let claim = match claim_pages(map, first, last, true) {
+        Ok(claim) => claim,
+        Err(_) => {
+            with_readahead(|queue| queue.budget.release(cost));
+            return Queued::Full;
+        }
+    };
+    let job = ReadaheadJob { node: node.clone(), claim, first, last, trigger, cost };
+    // A job the queue cannot take is dropped outside its lock: the drop
+    // retires the claim and may release the node.
+    let refused = with_readahead(|queue| match queue.jobs.try_reserve(1) {
+        Ok(()) => {
+            queue.jobs.push_back(job);
+            None
+        }
+        Err(_) => {
+            queue.budget.release(cost);
+            Some(job)
+        }
+    });
+    if refused.is_some() {
+        return Queued::Full;
+    }
+    *used = readahead::add(*used, cost);
+    READAHEAD_ISSUED.fetch_add(1, Ordering::Relaxed);
+    Queued::Window
+}
+
+/// `POSIX_FADV_WILLNEED` over pages `[first, first + count)` of `node`
+/// (8.1): queue the range to the readahead worker as windows of at most
+/// `readahead_max` pages, up to one stream's share of the budget, and drop
+/// the rest of it, as a hint may be. The share bounds the pages examined as
+/// well as those queued. Returns the windows queued. A
+/// MappedOnly file (6.5) keeps the synchronous population of at most
+/// `readahead_max` pages it had before.
+pub(crate) fn advise_willneed(node: &Arc<VNode>, first: u64, count: u64) -> usize {
+    let max = readahead_max();
+    if !matches!(node.filesystem.cache_policy(), CachePolicy::Native) || !start_readahead_worker() {
+        // Readahead is advisory. A cache miss or pressure cannot change the
+        // outcome of ordinary reads from the descriptor.
+        let _ = populate(node, first, count.min(u64::from(max)));
+        return 0;
+    }
+    let limit = readahead_limit();
+    let share = readahead::stream_share(limit);
+    let size = node.map.state.inner.lock().mapped_size;
+    let end = first.saturating_add(count).min(pages(size));
+    let mut used = Cost::default();
+    // What the windows examined would cost, queued or not: a window whose
+    // pages are resident, Holes or another window's counts against the share
+    // too, so the scan stops at the share and not at EOF.
+    let mut examined = Cost::default();
+    let mut queued = 0;
+    for window in readahead::windows(first, end.saturating_sub(first), max) {
+        let cost = readahead_cost(u64::from(window.size));
+        if !readahead::fits_share(examined, cost, share) {
+            break;
+        }
+        examined = readahead::add(examined, cost);
         #[cfg(test)]
-        fill_window::discard(discarded);
-        // A page that became resident while this round filled (a fault on a
-        // Hole, or `prepare_write`'s frame for a claimed page) is the cache's
-        // own: the mutation hooks keep it, so this round's copy is dropped.
-        read.retain(|(index, _)| {
-            !marked(*index) && *index < valid && !inner.pages.contains(*index)
-        });
-        holes.retain(|(index, _)| {
-            !marked(*index) && *index < valid && !inner.pages.contains(*index) && !inner.holes.contains(*index)
-        });
-        inner
-            .pages
-            .try_reserve(read.len())
-            .map_err(|_| MapError::NoMemory)?;
-        inner
-            .holes
-            .try_reserve(holes.len())
-            .map_err(|_| MapError::NoMemory)?;
-        for (index, _) in &read {
-            inner.poisoned.remove(*index);
-            inner.holes.remove(*index);
+        fill_window::scan(u64::from(window.size));
+        match queue_window(node, window.start, window.end(), readahead::NO_TRIGGER, &mut used, share, limit) {
+            Queued::Window => queued += 1,
+            Queued::Nothing => {}
+            Queued::Full => break,
         }
-        for (index, _) in &holes {
-            inner.poisoned.remove(*index);
+    }
+    if queued != 0 {
+        wake_readahead_worker();
+    }
+    queued
+}
+
+/// `POSIX_FADV_DONTNEED` over pages `[first, last)` of `node` (8.1): drop
+/// the clean pages, Holes and poisoned pages of the range that no binding
+/// covers and no claim holds. Retired frames are released in place, as
+/// `evict` releases them.
+pub(crate) fn advise_dontneed(node: &VNode, first: u64, last: u64) {
+    let map = &node.map;
+    let mut inner = map.state.inner.lock();
+    let MapInner { pages, holes, poisoned, bindings, populating, .. } = &mut *inner;
+    let unbound = |index: u64| {
+        first <= index
+            && index < last
+            && !bindings.iter().any(|rec| rec.covers(index))
+            && !populating.iter().any(|claim| claim.first <= index && index < claim.last)
+    };
+    holes.retain(|index| !unbound(index));
+    poisoned.retain(|index| !unbound(index));
+    pages.entries.retain(|(index, page)| page.dirty || !unbound(*index));
+    map.refresh(&inner);
+}
+
+/// One step of the readahead worker (8.2). When the queued, running and
+/// resident windows hold more than free memory now allows, retire the
+/// oldest resident window, whose clean unmapped pages leave the cache, or,
+/// when the resident list is empty, drop the newest queued window, which
+/// retires its claim and wakes its waiters; otherwise fill the oldest queued
+/// window, whose pages then stay charged as resident. Returns whether there
+/// was a window to retire, drop or fill.
+pub(crate) fn readahead_pass() -> bool {
+    enum Short {
+        Retire(ResidentWindow),
+        Drop(ReadaheadJob),
+    }
+    let limit = readahead_limit();
+    let short = with_readahead(|queue| {
+        if !queue.budget.over(limit) {
+            return None;
         }
-        inner.pages.merge_reserved(read);
-        inner.holes.merge_reserved(holes);
-        map.state.resident.store(
-            !inner.pages.is_empty() || !inner.poisoned.is_empty(),
-            Ordering::Release,
+        if let Some(window) = queue.resident.pop_front() {
+            queue.budget.retire(window.kept);
+            return Some(Short::Retire(window));
+        }
+        let job = queue.jobs.pop_back()?;
+        queue.budget.release(job.cost);
+        Some(Short::Drop(job))
+    });
+    match short {
+        Some(Short::Retire(window)) => {
+            retire_window(window);
+            return true;
+        }
+        Some(Short::Drop(job)) => {
+            drop(job);
+            READAHEAD_DROPPED.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            fill_window::drop_window();
+            return true;
+        }
+        None => {}
+    }
+    let Some(job) = with_readahead(|queue| queue.jobs.pop_front()) else {
+        return false;
+    };
+    let node = job.node.clone();
+    let filled = node
+        .filesystem
+        .mapping_io(&node)
+        .map_err(MapError::Io)
+        .and_then(|file| fill_claimed(&node, &*file, job.claim.id, job.first, job.last, Others::Skip));
+    if filled.is_ok() {
+        if job.trigger != readahead::NO_TRIGGER {
+            if let Some(page) = node.map.state.inner.lock().pages.get_mut(job.trigger) {
+                page.readahead = true;
+            }
+        }
+        READAHEAD_FILLED.fetch_add(1, Ordering::Relaxed);
+    } else {
+        // A failed window is dropped: the hint ends, and a demand of its
+        // pages fills them and meets the error itself.
+        READAHEAD_DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+    // What the window left cached, a failed one included, since each batch
+    // publishes before the next: it stays charged until it is retired.
+    let kept = resident_cost(&node.map, job.first, job.last);
+    let window = ResidentWindow { node: Arc::downgrade(&node), first: job.first, last: job.last, kept };
+    let cost = job.cost;
+    drop(job);
+    if kept == Cost::default() {
+        with_readahead(|queue| queue.budget.release(cost));
+        return true;
+    }
+    // A window the list cannot take is retired at once rather than left
+    // cached uncharged.
+    let refused = with_readahead(|queue| match queue.resident.try_reserve(1) {
+        Ok(()) => {
+            queue.budget.keep(cost, kept);
+            queue.resident.push_back(window);
+            None
+        }
+        Err(_) => {
+            queue.budget.release(cost);
+            Some(window)
+        }
+    });
+    if let Some(window) = refused {
+        retire_window(window);
+    }
+    true
+}
+
+/// What pages `[first, last)` of `map` hold in the cache: a frame and an
+/// entry per resident page, an entry per Hole.
+fn resident_cost(map: &MapState, first: u64, last: u64) -> Cost {
+    let inner = map.state.inner.lock();
+    let pages = (first..last).filter(|index| inner.pages.contains(*index)).count() as u64;
+    let holes = (first..last).filter(|index| inner.holes.contains(*index)).count() as u64;
+    let page = core::mem::size_of::<(u64, CachePage)>() as u64;
+    let hole = core::mem::size_of::<(u64, ())>() as u64;
+    Cost { frames: pages, bytes: pages * page + holes * hole }
+}
+
+/// Retire a filled window: its clean pages and Holes that no binding covers
+/// and no claim holds leave the cache, as `POSIX_FADV_DONTNEED` drops them.
+/// Pages a mapping bound since stay, the mapping's now.
+fn retire_window(window: ResidentWindow) {
+    if let Some(node) = window.node.upgrade() {
+        advise_dontneed(&node, window.first, window.last);
+    }
+}
+
+/// The readahead worker's queue (docs/plans/e3-page-cache.md 8.2).
+static READAHEAD: SpinLock<ReadaheadQueue> = SpinLock::new(ReadaheadQueue::new());
+
+fn with_readahead<R>(f: impl FnOnce(&mut ReadaheadQueue) -> R) -> R {
+    f(&mut READAHEAD.lock())
+}
+
+/// The worker parks here while its queue is empty.
+static READAHEAD_WORK: WaitQueueHead = WaitQueueHead::new();
+/// Demands waiting on windows' claims park here: one channel for the pages
+/// until E3-6 hashes pages to channels (4.5). Each waiter rechecks its own
+/// claims, so a wake for another page costs a spurious wakeup only.
+static WINDOW_WAITERS: WaitQueueHead = WaitQueueHead::new();
+
+const WORKER_ABSENT: u8 = 0;
+const WORKER_STARTING: u8 = 1;
+const WORKER_RUNNING: u8 = 2;
+const WORKER_FAILED: u8 = 3;
+static READAHEAD_WORKER: AtomicU8 = AtomicU8::new(WORKER_ABSENT);
+
+/// Start the readahead worker thread once, at the first window offered.
+/// False when it could not start, or while another caller is starting it:
+/// the caller then queues no window and takes the synchronous path, rather
+/// than spin on a starter that may be preempted on its own CPU.
+fn start_readahead_worker() -> bool {
+    match READAHEAD_WORKER.compare_exchange(WORKER_ABSENT, WORKER_STARTING, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => {
+            let started = crate::task::kthread::kthread_run(readahead_worker, "readahead").is_ok();
+            let state = if started { WORKER_RUNNING } else { WORKER_FAILED };
+            READAHEAD_WORKER.store(state, Ordering::Release);
+            started
+        }
+        Err(state) => state == WORKER_RUNNING,
+    }
+}
+
+/// The worker: fill and drop windows until the queue is empty, then park.
+fn readahead_worker() {
+    loop {
+        let _ = crate::task::park::wait(
+            &READAHEAD_WORK,
+            || with_readahead(|queue| !queue.jobs.is_empty()),
+            None,
+            crate::task::park::WaitMode::Uninterruptible,
         );
-        match stale {
-            None => return Ok(claim),
-            Some(marked) => range = marked,
+        while readahead_pass() {}
+    }
+}
+
+fn wake_readahead_worker() {
+    READAHEAD_WORK.wake_up();
+}
+
+fn wake_window_waiters() {
+    WINDOW_WAITERS.wake_up();
+}
+
+/// Free frames and free kernel-heap bytes now, as `/proc/meminfo` counts
+/// free memory. The heap has no fixed size (E1-9), so its free bytes are
+/// `KernelHeapFree`'s: the managed frames' bytes less the heap's live bytes.
+fn readahead_free() -> (u64, u64) {
+    let stats = super::frame_allocator::memory_stats();
+    let live = super::kmem::heap_stats().live_bytes;
+    let heap = (stats.managed_frames * PAGE_SIZE as usize).saturating_sub(live);
+    (stats.free_frames as u64, heap as u64)
+}
+
+/// A zone's pressure flag is set (E1 5.3): readahead windows halve.
+fn readahead_pressure() -> bool {
+    super::frame_allocator::zone_stats().iter().any(|zone| zone.pressure)
+}
+
+/// Park until `held` is false: `Ok(true)`. A context that may not park, or
+/// a wait with no memory for its queue entry, is `Ok(false)`, and the
+/// caller fills the pages itself; a kill is `EINTR`.
+fn wait_for_windows(held: impl Fn() -> bool) -> Result<bool, Errno> {
+    use crate::task::park::{wait, WaitEnd, WaitMode};
+    loop {
+        if !held() {
+            return Ok(true);
+        }
+        match wait(&WINDOW_WAITERS, || !held(), None, WaitMode::Killable) {
+            Ok(WaitEnd::Killed) => return Err(Errno(crate::syscall::errno::EINTR)),
+            Ok(WaitEnd::NoMemory) | Err(_) => return Ok(false),
+            Ok(_) => {}
         }
     }
 }

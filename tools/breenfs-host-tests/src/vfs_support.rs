@@ -25,10 +25,14 @@ pub mod fs {
 }
 #[path = "test_clock.rs"]
 pub mod time;
+// The readahead window and budget (E3-5), which the mapping entry points use.
+#[path = "../../../kernel/src/memory/readahead.rs"]
+pub mod page_readahead;
 // The mapping fixture executes the production writeback traversal and copy.
 pub mod memory {
     pub fn physical_memory_offset() -> HostOffset { HostOffset }
     pub struct HostOffset;
     impl HostOffset { pub fn as_u64(&self) -> u64 { 0 } }
+    pub use super::page_readahead as readahead;
     pub mod file_map { include!("mapping_support.rs"); }
 }
