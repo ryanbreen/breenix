@@ -1168,10 +1168,14 @@ macro_rules! diag_println {
 
 /// `diag_println!`: the line on serial, and in the kernel log as ARM64 keeps it, which
 /// `serial_println!` lines are not on x86-64.
+///
+/// The capture masks interrupts: a syscall reaches this with them enabled,
+/// and an interrupt that logs on this CPU while it holds the capture lock
+/// would spin on it forever.
 #[doc(hidden)]
 pub fn _diag_print(args: fmt::Arguments) {
     _print(args);
-    crate::log_buffer::capture_fmt(args);
+    crate::arch_without_interrupts(|| crate::log_buffer::capture_fmt(args));
 }
 
 /// Print to the kernel log: COM2 under QEMU, separate from user I/O on COM1;

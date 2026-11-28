@@ -153,6 +153,8 @@ fn raw_lock_files() -> BTreeSet<String> {
 
 /// The files that still use raw spin locks at E2.6a, by path under
 /// `kernel/src/`. E2.6b onward removes entries as each subsystem migrates.
+/// E2.7 removed `keyboard.rs` and `drivers/virtio/sound.rs`, whose locks
+/// x86 interrupt handlers take (the ISR inventory below).
 const ALLOWLIST: &[&str] = &[
     "arch_impl/x86_64/ioapic.rs",
     "block/cache.rs",
@@ -179,7 +181,6 @@ const ALLOWLIST: &[&str] = &[
     "drivers/virtio/input_mmio.rs",
     "drivers/virtio/net_legacy.rs",
     "drivers/virtio/rng.rs",
-    "drivers/virtio/sound.rs",
     "drivers/xhci/pointer.rs",
     "drivers/xhci/suite_replay.rs",
     "fs/breenfs/node_cache.rs",
@@ -229,7 +230,6 @@ const ALLOWLIST: &[&str] = &[
     "ipc/fifo.rs",
     "ipc/pipe.rs",
     "ipc/stdin.rs",
-    "keyboard.rs",
     "logger.rs",
     "main_aarch64.rs",
     "memory/file_map.rs",
@@ -340,4 +340,580 @@ fn the_census_sees_each_spelling() {
     assert!(!names_raw_lock(&code_only("use spin::Once;")));
     assert!(!names_raw_lock(&code_only("// spin::Mutex in prose\nlet s = \"spin::Mutex\";")));
     assert!(!names_raw_lock(&code_only("use crate::myspin::Mutex;")));
+}
+
+// --------------------------------------------------- E2.7: x86 ISR lock inventory
+//
+// Design §4.3: once x86 syscalls run with interrupts enabled, an x86 interrupt
+// handler can land in a syscall on its own CPU. A handler that waits for a
+// lock the interrupted syscall holds waits for good. So each lock an x86 ISR
+// takes is an `IrqSpinLock`, whose holders mask local interrupts, and the
+// inventory below pins its 8 acquisitions.
+//
+// Scope. ARM64 syscalls already run with interrupts enabled, so the code ARM64
+// interrupts reach is already exposed to them (§4.3). The inventory is the x86
+// side: the gates `interrupts.rs` installs, the IRQ 10/11 fan-out, the MSI and
+// local-APIC vectors, the shootdown NMI, the timer and reschedule entry
+// (`timer_entry.asm`), and the drivers and helpers each reaches by a named
+// call. A file's listed functions are read, and, where `follow` is set, the
+// same-file functions they call by an unqualified name, transitively. Method
+// calls are not followed: a method an ISR reaches is listed by name. Each
+// `crate::drivers::` call in that text must reach a listed function, and each
+// interrupt gate and MSI registration must be one of the listed roots, so a
+// new driver ISR cannot go unread. The scan stops at the shared kernel
+// services ARM64 interrupts also call (the scheduler's wake paths, the event
+// queue, softirqs, the input core and TTY, `Completion`), whose locks ARM64
+// already takes with syscalls unmasked. The dispatch path that
+// `check_need_resched_and_switch` reaches is checked separately: it returns
+// before scheduling when it interrupts a braked syscall.
+//
+// Red on the tree before E2.7: virtio-sound's `SOUND_DEVICE` was a raw
+// `spin::Mutex` the IRQ 10/11 handler locked, and which `sys_audio_*` took
+// with interrupts enabled; virtio-blk's `engine` and `BLOCK_DEVICES`, and the
+// keyboard decoder and the sound queues, were raw locks masked by hand or not
+// at all.
+
+/// A source file an x86 ISR runs, and the functions in it the ISR reaches.
+struct IsrFile {
+    file: &'static str,
+    functions: &'static [&'static str],
+    /// Also read the same-file functions these call by unqualified name.
+    follow: bool,
+}
+
+const ISR_FILES: &[IsrFile] = &[
+    IsrFile {
+        file: "kernel/src/interrupts/timer.rs",
+        functions: &["timer_interrupt_handler", "send_timer_eoi", "log_timer_frame_from_userspace", "dump_iret_frame_to_serial"],
+        follow: false,
+    },
+    IsrFile { file: "kernel/src/interrupts/context_switch.rs", functions: &["check_need_resched_and_switch"], follow: false },
+    IsrFile {
+        file: "kernel/src/interrupts.rs",
+        functions: &[
+            "keyboard_interrupt_handler",
+            "serial_interrupt_handler",
+            "irq10_handler",
+            "irq11_handler",
+            "generic_handler",
+            "apic_spurious_handler",
+        ],
+        follow: true,
+    },
+    IsrFile { file: "kernel/src/arch_impl/x86_64/irq.rs", functions: &["eoi"], follow: false },
+    IsrFile { file: "kernel/src/arch_impl/x86_64/msi.rs", functions: &["dispatch"], follow: false },
+    IsrFile { file: "kernel/src/arch_impl/x86_64/apic/wakeup.rs", functions: &["interrupt"], follow: true },
+    IsrFile { file: "kernel/src/arch_impl/x86_64/nmi_report.rs", functions: &["unclaimed"], follow: true },
+    IsrFile { file: "kernel/src/memory/tlb.rs", functions: &["shootdown_nmi_handler", "service"], follow: false },
+    IsrFile { file: "kernel/src/keyboard.rs", functions: &["on_scancode"], follow: true },
+    IsrFile { file: "kernel/src/serial/rx.rs", functions: &["add_serial_byte"], follow: true },
+    IsrFile { file: "kernel/src/serial.rs", functions: &["transmitter_interrupt"], follow: false },
+    IsrFile { file: "kernel/src/drivers/ahci/mod.rs", functions: &["handle_interrupt", "ahci_irq"], follow: true },
+    IsrFile {
+        file: "kernel/src/drivers/ahci/timeout_msi.rs",
+        functions: &["interrupt_entry", "record_lapic_sample"],
+        follow: false,
+    },
+    IsrFile {
+        file: "kernel/src/drivers/virtio/block.rs",
+        functions: &["get_device_by_index", "handle_interrupt_on_line", "handle_interrupt"],
+        follow: true,
+    },
+    IsrFile { file: "kernel/src/drivers/nvme/mod.rs", functions: &["handle_interrupt", "drain_io_cq"], follow: true },
+    IsrFile {
+        file: "kernel/src/drivers/virtio/sound.rs",
+        functions: &["handle_interrupt", "drain_ctrl_completion", "drain_tx_completion"],
+        follow: true,
+    },
+    IsrFile { file: "kernel/src/drivers/e1000/mod.rs", functions: &["handle_interrupt"], follow: true },
+    IsrFile { file: "kernel/src/drivers/virtio/net_legacy.rs", functions: &["handle_interrupt"], follow: true },
+    IsrFile { file: "kernel/src/drivers/rtl8139.rs", functions: &["handle_interrupt"], follow: true },
+    IsrFile { file: "kernel/src/drivers/xhci/mod.rs", functions: &["handle_interrupt"], follow: true },
+    IsrFile { file: "kernel/src/drivers/bcm5720/mod.rs", functions: &["interrupt_slot_0", "interrupt_slot_1"], follow: true },
+    IsrFile { file: "kernel/src/task/completion.rs", functions: &["complete"], follow: false },
+    IsrFile { file: "kernel/src/task/softirqd.rs", functions: &["raise_softirq"], follow: true },
+    IsrFile {
+        file: "kernel/src/task/scheduler.rs",
+        functions: &[
+            "isr_unblock_for_io",
+            "publish_irq_wake",
+            "publish_wake",
+            "wake_thread_any_context",
+            "kick_cpu_x86",
+            "timer_deadline_due",
+            "set_need_resched",
+            "retry_after_interrupts_x86",
+        ],
+        follow: false,
+    },
+];
+
+/// How an ISR's lock excludes the context it interrupted on its own CPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Shape {
+    /// A `sync::IrqSpinLock`: its holders mask local interrupts.
+    Irq,
+    /// A raw lock the ISR only try-locks, falling back as described.
+    TryWithFallback(&'static str),
+}
+
+/// One lock acquisition in an inventoried ISR function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct IsrLock {
+    file: &'static str,
+    function: &'static str,
+    /// The receiver as written, e.g. `SOUND_DEVICE` or `self.engine`.
+    receiver: &'static str,
+    acquire: &'static str,
+    /// The file that declares the lock.
+    declared_in: &'static str,
+    shape: Shape,
+}
+
+const ISR_LOCKS: &[IsrLock] = &[
+    IsrLock {
+        file: "kernel/src/arch_impl/x86_64/irq.rs",
+        function: "eoi",
+        receiver: "PICS",
+        acquire: "try_lock",
+        declared_in: "kernel/src/interrupts.rs",
+        shape: Shape::TryWithFallback("writes the 8259 EOI ports directly"),
+    },
+    IsrLock {
+        file: "kernel/src/keyboard.rs",
+        function: "on_scancode",
+        receiver: "DECODER",
+        acquire: "try_lock",
+        declared_in: "kernel/src/keyboard.rs",
+        shape: Shape::Irq,
+    },
+    IsrLock {
+        file: "kernel/src/drivers/ahci/mod.rs",
+        function: "handle_interrupt",
+        receiver: "PORT_POLL[port]",
+        acquire: "try_lock",
+        declared_in: "kernel/src/drivers/ahci/mod.rs",
+        shape: Shape::Irq,
+    },
+    IsrLock {
+        file: "kernel/src/drivers/virtio/block.rs",
+        function: "handle_interrupt",
+        receiver: "self.engine",
+        acquire: "lock",
+        declared_in: "kernel/src/drivers/virtio/block.rs",
+        shape: Shape::Irq,
+    },
+    IsrLock {
+        file: "kernel/src/drivers/virtio/block.rs",
+        function: "with_block_devices",
+        receiver: "BLOCK_DEVICES",
+        acquire: "lock",
+        declared_in: "kernel/src/drivers/virtio/block.rs",
+        shape: Shape::Irq,
+    },
+    IsrLock {
+        file: "kernel/src/drivers/virtio/sound.rs",
+        function: "get_device",
+        receiver: "SOUND_DEVICE",
+        acquire: "lock",
+        declared_in: "kernel/src/drivers/virtio/sound.rs",
+        shape: Shape::Irq,
+    },
+    IsrLock {
+        file: "kernel/src/drivers/virtio/sound.rs",
+        function: "drain_ctrl_completion",
+        receiver: "self.ctrl_queue",
+        acquire: "try_lock",
+        declared_in: "kernel/src/drivers/virtio/sound.rs",
+        shape: Shape::Irq,
+    },
+    IsrLock {
+        file: "kernel/src/drivers/virtio/sound.rs",
+        function: "drain_tx_completion",
+        receiver: "self.tx_queue",
+        acquire: "try_lock",
+        declared_in: "kernel/src/drivers/virtio/sound.rs",
+        shape: Shape::Irq,
+    },
+];
+
+/// Gates `interrupts.rs` installs that are synchronous exceptions, not
+/// interrupts: each runs at the instruction that raised it, in the context
+/// that instruction ran in, so whether that context had interrupts enabled
+/// does not change what it holds when the handler runs.
+const EXCEPTION_GATES: &[&str] = &[
+    "alignment_check_handler",
+    "debug_handler",
+    "divide_by_zero_handler",
+    "double_fault_handler",
+    "general_protection_fault_handler",
+    "invalid_opcode_handler",
+    "page_fault_handler",
+    "simd_floating_point_handler",
+    "stack_segment_fault_handler",
+    "x87_floating_point_handler",
+];
+
+/// Interrupt gates installed with `set_handler_fn`: the listed roots, the MSI
+/// table (`*entry`, `msi::dispatch`) and the shootdown NMI.
+const INTERRUPT_GATES: &[&str] = &[
+    "*entry",
+    "apic_spurious_handler",
+    "crate::memory::tlb::shootdown_nmi_handler",
+    "generic_handler",
+    "irq10_handler",
+    "irq11_handler",
+    "keyboard_interrupt_handler",
+    "serial_interrupt_handler",
+];
+
+/// The 5 MSI vector registrations: (file, arguments with whitespace removed).
+/// The handler named in each is a listed root (xHCI passes its own
+/// `handle_interrupt` through `platform::enable_interrupt`, and BCM5720's
+/// `HANDLERS` holds `interrupt_slot_0` and `interrupt_slot_1`).
+const MSI_REGISTRATIONS: &[(&str, &str)] = &[
+    ("kernel/src/arch_impl/x86_64/apic/wakeup.rs", "interrupt"),
+    ("kernel/src/drivers/ahci/mod.rs", "pci_dev,timeout_msi::interrupt_entry"),
+    ("kernel/src/drivers/bcm5720/mod.rs", "&f.device,HANDLERS[slot]"),
+    ("kernel/src/drivers/e1000/mod.rs", "&device,handle_interrupt"),
+    ("kernel/src/drivers/xhci/platform.rs", "device,handler"),
+];
+
+/// `crate::drivers::` paths that name a function re-exported from a child.
+const DRIVER_REEXPORTS: &[(&str, &str, &str)] =
+    &[("crate::drivers::ahci::record_lapic_sample", "kernel/src/drivers/ahci/timeout_msi.rs", "record_lapic_sample")];
+
+fn is_ident(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
+/// The bodies of the functions named `name` in `code`, methods and free
+/// functions alike.
+fn fn_bodies<'a>(code: &'a str, name: &str) -> Vec<&'a str> {
+    let bytes = code.as_bytes();
+    let needle = format!("fn {name}");
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(off) = code[from..].find(&needle) {
+        let at = from + off;
+        from = at + needle.len();
+        if (at > 0 && is_ident(bytes[at - 1])) || bytes.get(from).is_some_and(|&b| is_ident(b)) {
+            continue;
+        }
+        let Some(stop) = code[from..].find(|c| c == '{' || c == ';').map(|n| from + n) else {
+            continue;
+        };
+        if bytes[stop] == b';' {
+            continue;
+        }
+        let mut depth = 0usize;
+        for (i, &b) in bytes[stop..].iter().enumerate() {
+            match b {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push(&code[stop..stop + i + 1]);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Identifiers called by an unqualified name in `body`: `name(`, not
+/// `x.name(` or `path::name(`.
+fn unqualified_calls(body: &str) -> BTreeSet<String> {
+    let bytes = body.as_bytes();
+    let mut out = BTreeSet::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if is_ident(bytes[i]) && (i == 0 || !is_ident(bytes[i - 1])) {
+            let start = i;
+            while i < bytes.len() && is_ident(bytes[i]) {
+                i += 1;
+            }
+            let mut j = i;
+            while j < bytes.len() && bytes[j] == b' ' {
+                j += 1;
+            }
+            let before = body[..start].trim_end().as_bytes().last().copied();
+            if bytes.get(j) == Some(&b'(') && !matches!(before, Some(b'.') | Some(b':')) {
+                out.insert(body[start..i].to_string());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The inventoried functions of `entry`: its list, and with `follow` the
+/// same-file functions they call, transitively.
+fn isr_functions(code: &str, entry: &IsrFile) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut todo: Vec<String> = entry.functions.iter().map(|s| s.to_string()).collect();
+    while let Some(name) = todo.pop() {
+        if seen.contains(&name) {
+            continue;
+        }
+        let bodies = fn_bodies(code, &name);
+        if bodies.is_empty() {
+            if entry.functions.contains(&name.as_str()) {
+                panic!("{}: no fn {name}", entry.file);
+            }
+            continue;
+        }
+        seen.insert(name);
+        if entry.follow {
+            for body in bodies {
+                todo.extend(unqualified_calls(body).into_iter().filter(|c| !seen.contains(c)));
+            }
+        }
+    }
+    seen
+}
+
+/// `receiver.lock()` and `receiver.try_lock()` in `body`.
+fn lock_calls(body: &str) -> Vec<(String, &'static str)> {
+    let mut out = Vec::new();
+    for acquire in ["lock", "try_lock"] {
+        let needle = format!(".{acquire}()");
+        for (at, _) in body.match_indices(&needle) {
+            let bytes = body.as_bytes();
+            let mut start = at;
+            while start > 0 && (is_ident(bytes[start - 1]) || matches!(bytes[start - 1], b'.' | b'[' | b']')) {
+                start -= 1;
+            }
+            out.push((body[start..at].to_string(), acquire));
+        }
+    }
+    out
+}
+
+/// The inventory the source has: each acquisition in each inventoried function.
+fn isr_lock_census(read: &dyn Fn(&str) -> String) -> BTreeSet<(String, String, String, String)> {
+    let mut found = BTreeSet::new();
+    for entry in ISR_FILES {
+        let code = read(entry.file);
+        for function in isr_functions(&code, entry) {
+            for body in fn_bodies(&code, &function) {
+                for (receiver, acquire) in lock_calls(body) {
+                    found.insert((entry.file.to_string(), function.clone(), receiver, acquire.to_string()));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The declared type of `receiver` (a static, or a struct field for
+/// `self.field`; an index is dropped), whitespace removed.
+fn declared_type(code: &str, receiver: &str) -> Option<String> {
+    let name = receiver.trim_start_matches("self.");
+    let name = name.split('[').next().unwrap();
+    for line in code.lines() {
+        let line = line.trim_start();
+        let rest = ["pub static ", "static ", "pub(crate) static ", "pub(super) static "]
+            .iter()
+            .find_map(|p| line.strip_prefix(p))
+            .and_then(|r| r.strip_prefix(name))
+            .and_then(|r| r.trim_start().strip_prefix(':'));
+        let field = ["", "pub ", "pub(crate) ", "pub(super) "]
+            .iter()
+            .find_map(|p| line.strip_prefix(p))
+            .and_then(|r| r.strip_prefix(name))
+            .and_then(|r| r.strip_prefix(':'));
+        if let Some(ty) = rest.or(field) {
+            let ty = ty.split('=').next().unwrap().trim().trim_end_matches(',');
+            return Some(ty.replace(char::is_whitespace, ""));
+        }
+    }
+    None
+}
+
+fn is_irq_spin_lock(ty: &str) -> bool {
+    let ty = ty.trim_start_matches('[');
+    let ty = ["crate::sync::", "crate::irq_safe_mutex::", "sync::"].iter().fold(ty, |t, p| t.strip_prefix(p).unwrap_or(t));
+    ty.starts_with("IrqSpinLock<") || ty.starts_with("IrqSafeMutex<")
+}
+
+/// Each listed lock's declaration matches its shape, and a blocking
+/// acquisition is of an `IrqSpinLock`.
+fn isr_lock_type_failures(read: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut failures = Vec::new();
+    for lock in ISR_LOCKS {
+        let code = read(lock.declared_in);
+        let Some(ty) = declared_type(&code, lock.receiver) else {
+            failures.push(format!("{}: no declaration of {}", lock.declared_in, lock.receiver));
+            continue;
+        };
+        let irq = is_irq_spin_lock(&ty);
+        if lock.shape == Shape::Irq && !irq {
+            failures.push(format!(
+                "{} {}: {} is `{ty}`; an x86 ISR's lock must be a sync::IrqSpinLock",
+                lock.file, lock.function, lock.receiver
+            ));
+        }
+        if lock.acquire == "lock" && lock.shape != Shape::Irq {
+            failures.push(format!("{} {}: a blocking acquisition in an ISR must be of an IrqSpinLock", lock.file, lock.function));
+        }
+    }
+    failures
+}
+
+fn read_repo(rel: &str) -> String {
+    code_of(rel)
+}
+
+#[test]
+fn x86_isr_locks_are_the_inventory() {
+    let found = isr_lock_census(&read_repo);
+    let listed: BTreeSet<_> = ISR_LOCKS
+        .iter()
+        .map(|l| (l.file.to_string(), l.function.to_string(), l.receiver.to_string(), l.acquire.to_string()))
+        .collect();
+    let new: Vec<_> = found.difference(&listed).collect();
+    let stale: Vec<_> = listed.difference(&found).collect();
+    assert!(new.is_empty(), "x86 ISR lock acquisitions missing from ISR_LOCKS: {new:#?}");
+    assert!(stale.is_empty(), "ISR_LOCKS rows with no acquisition left in the source: {stale:#?}");
+}
+
+#[test]
+fn x86_isr_locks_are_irq_spin_locks() {
+    let failures = isr_lock_type_failures(&read_repo);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn the_isr_lock_type_rule_is_not_vacuous() {
+    let sound = "kernel/src/drivers/virtio/sound.rs";
+    let mutant = |rel: &str| {
+        let code = read_repo(rel);
+        if rel != sound {
+            return code;
+        }
+        let at = code.find("static SOUND_DEVICE:").expect("SOUND_DEVICE");
+        let end = at + code[at..].find('=').unwrap();
+        format!("{}static SOUND_DEVICE: Mutex<Option<Arc<VirtioSoundDevice>>> {}", &code[..at], &code[end..])
+    };
+    assert!(isr_lock_type_failures(&mutant).iter().any(|f| f.contains("SOUND_DEVICE")));
+    let added = |rel: &str| {
+        let code = read_repo(rel);
+        if rel != "kernel/src/drivers/e1000/mod.rs" {
+            return code;
+        }
+        code.replacen("fn handle_interrupt() {", "fn handle_interrupt() { let _g = STATE.lock();", 1)
+    };
+    let found = isr_lock_census(&added);
+    assert!(found.iter().any(|(f, _, r, _)| f.ends_with("e1000/mod.rs") && r == "STATE"));
+}
+
+#[test]
+fn x86_interrupt_gates_and_vectors_are_inventoried() {
+    let idt = read_repo("kernel/src/interrupts.rs");
+    let mut gates = BTreeSet::new();
+    for (at, _) in idt.match_indices("set_handler_fn(") {
+        let rest = &idt[at + "set_handler_fn(".len()..];
+        gates.insert(rest[..rest.find(')').unwrap()].trim().to_string());
+    }
+    let expected: BTreeSet<String> =
+        EXCEPTION_GATES.iter().chain(INTERRUPT_GATES).map(|s| s.to_string()).collect();
+    assert_eq!(gates, expected, "interrupts.rs installs a gate the ISR inventory does not classify");
+
+    let mut root = PathBuf::new();
+    root.push(repo_root());
+    let mut files = Vec::new();
+    rust_files(&root.join("kernel/src"), &mut files);
+    let mut registrations = BTreeSet::new();
+    for path in files {
+        let rel = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+        let code = code_of(&rel);
+        for needle in ["msi::enable(", "msi::reserve("] {
+            for (at, _) in code.match_indices(needle) {
+                let rest = &code[at + needle.len()..];
+                let mut depth = 1usize;
+                let end = rest
+                    .char_indices()
+                    .find(|&(_, c)| {
+                        depth = match c {
+                            '(' => depth + 1,
+                            ')' => depth - 1,
+                            _ => depth,
+                        };
+                        depth == 0
+                    })
+                    .unwrap()
+                    .0;
+                registrations.insert((rel.clone(), rest[..end].replace(char::is_whitespace, "")));
+            }
+        }
+    }
+    let expected: BTreeSet<(String, String)> =
+        MSI_REGISTRATIONS.iter().map(|(f, a)| (f.to_string(), a.to_string())).collect();
+    assert_eq!(registrations, expected, "an MSI vector registration the ISR inventory does not list");
+    let xhci = read_repo("kernel/src/drivers/xhci/mod.rs").replace(char::is_whitespace, "");
+    assert!(xhci.contains("platform::enable_interrupt(&self.pci,handle_interrupt)"));
+    let bcm = read_repo("kernel/src/drivers/bcm5720/mod.rs").replace(char::is_whitespace, "");
+    assert!(bcm.contains("=[interrupt_slot_0,interrupt_slot_1];"));
+
+    // Each driver an inventoried function calls by path is inventoried too.
+    let mut missing = Vec::new();
+    for entry in ISR_FILES {
+        let code = read_repo(entry.file);
+        for function in isr_functions(&code, entry) {
+            for body in fn_bodies(&code, &function) {
+                for (at, _) in body.match_indices("crate::drivers::") {
+                    let path: String = body[at..]
+                        .chars()
+                        .take_while(|&c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+                        .collect();
+                    if !body[at + path.len()..].trim_start().starts_with('(') {
+                        continue;
+                    }
+                    let (file, name) = match DRIVER_REEXPORTS.iter().find(|(p, _, _)| *p == path) {
+                        Some(&(_, file, name)) => (file.to_string(), name.to_string()),
+                        None => {
+                            let segments: Vec<&str> = path.trim_start_matches("crate::").split("::").collect();
+                            let (name, module) = segments.split_last().unwrap();
+                            let base = format!("kernel/src/{}", module.join("/"));
+                            let file = if repo_root().join(format!("{base}.rs")).exists() {
+                                format!("{base}.rs")
+                            } else {
+                                format!("{base}/mod.rs")
+                            };
+                            (file, name.to_string())
+                        }
+                    };
+                    let listed = ISR_FILES.iter().find(|e| e.file == file).is_some_and(|e| {
+                        isr_functions(&read_repo(e.file), e).contains(&name)
+                    });
+                    if !listed {
+                        missing.push(format!("{} {function}: {path} ({file})", entry.file));
+                    }
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "ISR calls into drivers the inventory does not read:\n{}", missing.join("\n"));
+}
+
+/// An interrupt that lands in a braked x86 syscall returns from
+/// `check_need_resched_and_switch` before it makes a scheduling decision, so
+/// it takes 0 of the dispatch path's locks.
+#[test]
+fn an_interrupt_in_a_braked_syscall_does_not_dispatch() {
+    let code = read_repo("kernel/src/interrupts/context_switch.rs");
+    let bodies = fn_bodies(&code, "check_need_resched_and_switch");
+    let body = bodies.first().expect("check_need_resched_and_switch");
+    let gate = body.find("if preempt_count_value > 0 && !from_userspace {").expect("the depth gate");
+    let returns = body[gate..].find("return;").map(|n| gate + n).unwrap();
+    let decision = body.find("check_and_clear_need_resched()").expect("the scheduling decision");
+    assert!(
+        returns < decision && body[gate..returns].matches('{').count() == 1,
+        "the depth gate must return before the scheduling decision"
+    );
 }
