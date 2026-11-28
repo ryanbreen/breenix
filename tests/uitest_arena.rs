@@ -1,3 +1,11 @@
+extern crate self as breenix_suite;
+// This harness uses the watchdog limit. The guest diagnostic hooks are inactive here.
+#[allow(dead_code)]
+#[path = "../libs/libbreenix/src/suite_control.rs"]
+pub mod control;
+pub mod suite {
+    pub use crate::control;
+}
 #[path = "../libs/libuitest/src/arena.rs"]
 pub mod arena;
 #[path = "../libs/libuitest/src/artifacts.rs"]

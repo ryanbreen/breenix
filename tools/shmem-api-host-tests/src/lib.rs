@@ -18,11 +18,23 @@ pub mod irq_safe_mutex {
         }
     }
 }
+pub mod window {
+    pub mod readers {
+        // These IPC fixtures exercise ordinary shared mappings only.
+        #[derive(Debug)]
+        pub enum Reader {}
+    }
+}
 pub mod fs {
     pub use crate::attrs;
     pub mod vfs {
         pub mod mount {
-            pub fn find_mount(_p: &str) -> Option<u32> {
+            pub fn find_mount(path: &str) -> Option<usize> {
+                assert_eq!(path, "/dev");
+                Some(1)
+            }
+            pub fn device_id(mount: usize) -> Option<u64> {
+                assert_eq!(mount, 1);
                 Some(1)
             }
         }
@@ -1236,7 +1248,7 @@ fn tmpfile_publication_links_seek_and_io_use_the_same_object() {
     file.fill_stat(&mut stat);
     assert_eq!(stat.st_nlink, 2);
     assert_eq!(
-        object::rename_path("/dev/shm/alias", "/dev/shm/renamed"),
+        object::rename_path("/dev/shm/alias", "/dev/shm/renamed", false),
         Some(Success(0))
     );
     assert_eq!(file.seek(0, 0), Ok(0));
