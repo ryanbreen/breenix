@@ -335,19 +335,59 @@ impl Buddy {
     /// the caller claims each one.
     ///
     /// Step 1 takes a block of order ceil(log2(count)) and frees the frames
-    /// past `count` at once.
+    /// past `count` at once. Step 2, when no block of that order or above is
+    /// free, looks for `count` frames made of adjacent free blocks of lower
+    /// orders: from each free head below that order it follows the frames
+    /// after the block through their metadata while they are free heads of
+    /// this zone, until `count` frames are covered. That is bounded by the
+    /// free heads times `count`, and it takes the run's blocks in the one
+    /// lock hold of the call, or takes none of them.
     pub fn take_run(&mut self, map: &FrameMetaMap, count: u64, class: Mobility) -> Option<u64> {
         if count == 0 {
             return None;
         }
         let order = ceil_log2(count);
-        if order > MAX_ORDER {
-            return None;
+        if order <= MAX_ORDER {
+            if let Some(base) = self.take(map, order, class) {
+                self.free_range(map, base + count, base + (1 << order));
+                mark_run(map, base, count, class);
+                return Some(base);
+            }
         }
-        let base = self.take(map, order, class)?;
-        self.free_range(map, base + count, base + (1 << order));
+        let (base, end) = self.find_run(map, count, order.min(MAX_ORDER + 1))?;
+        let mut pfn = base;
+        while pfn < end {
+            let size = 1u64 << entry(map, pfn).order();
+            self.unlink(map, pfn);
+            pfn += size;
+        }
+        self.free_range(map, base + count, end);
         mark_run(map, base, count, class);
         Some(base)
+    }
+
+    /// The first run of adjacent free blocks below `order` that covers
+    /// `count` frames: its first frame and the end of its last block.
+    fn find_run(&self, map: &FrameMetaMap, count: u64, order: u8) -> Option<(u64, u64)> {
+        for class in Mobility::ALL {
+            for start_order in 0..order {
+                let mut head = self.first(class, start_order);
+                while let Some(start) = head {
+                    let mut end = start + (1 << start_order);
+                    while end - start < count {
+                        match map.entry(end) {
+                            Some(meta) if self.is_free_head(meta) => end += 1 << meta.order(),
+                            _ => break,
+                        }
+                    }
+                    if end - start >= count {
+                        return Some((start, end));
+                    }
+                    head = self.next(map, start);
+                }
+            }
+        }
+        None
     }
 
     /// Visit each free head: its pfn, order and class.
