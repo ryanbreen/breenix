@@ -6983,6 +6983,7 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
     let claim = function_body(allocator, "count_refused_claim");
     let metadata = source(sources, "kernel/src/memory/frame_meta.rs");
     let retire = function_body(metadata, "retire");
+    let begin = function_body(metadata, "free_begin");
     let entry = function_body(metadata, "entry");
     let registry = source(sources, "kernel/src/test_framework/registry.rs");
     let registry_mask = code_mask(registry);
@@ -7127,8 +7128,10 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
         && above_top.contains("region.end")
         && above_top.contains(".max()")
         && returned.contains("meta.retire(frame, lease.generation)")
-        && retire.contains("if observed >> 2 != generation {")
-        && retire.contains("ST_FREE => return ReturnOutcome::RefusedDoubleRelease,")
+        && retire.contains("match self.free_begin(pfn, Some(generation)) {")
+        && retire.contains("Ok(step) => self.free_finish(step),")
+        && begin.contains("if observed >> 2 != generation {")
+        && begin.contains("ST_FREE => return Err(ReturnOutcome::RefusedDoubleRelease),")
         && entry.contains("!= ST_UNTRACKED).then_some(meta)")
         && counted.contains(
             "ReturnOutcome::RefusedStale => teardown::FRAME_RETURN_REFUSED_STALE.increment()",
@@ -7953,12 +7956,17 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
     let frame_meta = source(sources, "kernel/src/memory/frame_meta.rs");
     let meta_decref = function_body(frame_meta, "decref_leaf");
     let retire = function_body(frame_meta, "retire");
+    let begin = function_body(frame_meta, "free_begin");
+    let finish = function_body(frame_meta, "free_finish");
     if !meta_decref.contains("if refs == 0 {\n                return Decref::Refused;")
         || !decref.contains("Decref::Refused => {")
         || !decref.contains("LEAF_DECREF_UNREGISTERED")
         || !decref.contains("Decref::Remaining | Decref::External => false,")
         || decref.matches("true").count() != 1
-        || !retire.contains("if meta.leaf_refs.load(Ordering::Acquire) != 0 {\n                        return ReturnOutcome::RefusedLiveLeaf;")
+        || !retire.contains("Ok(step) => self.free_finish(step),")
+        || !begin.contains("if meta.leaf_refs.load(Ordering::Acquire) != 0 {\n                return Err(ReturnOutcome::RefusedLiveLeaf);")
+        || !finish.contains("if meta.leaf_refs.load(Ordering::SeqCst) == 0 {\n                return ReturnOutcome::Returned;")
+        || !finish.contains("if meta.leaf_refs.load(Ordering::SeqCst) != 0 {\n                return ReturnOutcome::RefusedLiveLeaf;")
         || !metadata.contains("decref_leaf_mapping(frame)")
     {
         return Err(());
@@ -8884,7 +8892,8 @@ fn frame_metadata_ratchets_reject_broken_variants() {
     // The O2 refusal gate and the lease rules stay mutation-sensitive.
     for (path, anchor, replacement) in [
         (METADATA, "if observed >> 2 != generation {", "if observed >> 2 != generation && false {"),
-        (METADATA, "ST_FREE => return ReturnOutcome::RefusedDoubleRelease,", "ST_FREE => return ReturnOutcome::Returned,"),
+        (METADATA, "ST_FREE => return Err(ReturnOutcome::RefusedDoubleRelease),", "ST_FREE => {}"),
+        (METADATA, "Ok(step) => self.free_finish(step),", "Ok(_) => ReturnOutcome::Returned,"),
         (METADATA, "!= ST_UNTRACKED).then_some(meta)", "!= 4).then_some(meta)"),
         (ALLOCATOR, "ReturnOutcome::RefusedStale => teardown::FRAME_RETURN_REFUSED_STALE.increment(),",
             "ReturnOutcome::RefusedStale => {}"),
@@ -12285,8 +12294,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     );
     assert!(validate_leaf_custody(&fail_open_decref).is_err());
     let live_leaf_return = frame_meta.replacen(
-        "if meta.leaf_refs.load(Ordering::Acquire) != 0 {\n                        return ReturnOutcome::RefusedLiveLeaf;",
-        "if meta.leaf_refs.load(Ordering::Acquire) != 0 && false {\n                        return ReturnOutcome::RefusedLiveLeaf;",
+        "if meta.leaf_refs.load(Ordering::Acquire) != 0 {\n                return Err(ReturnOutcome::RefusedLiveLeaf);",
+        "if meta.leaf_refs.load(Ordering::Acquire) != 0 && false {\n                return Err(ReturnOutcome::RefusedLiveLeaf);",
         1,
     );
     let live_leaf_return = with_replaced_source(
@@ -12295,6 +12304,19 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         live_leaf_return,
     );
     assert!(validate_leaf_custody(&live_leaf_return).is_err());
+    // The re-read after the move: a reference counted in between must hold
+    // the frame back.
+    let unchecked_reread = frame_meta.replacen(
+        "if meta.leaf_refs.load(Ordering::SeqCst) == 0 {\n                return ReturnOutcome::Returned;",
+        "if true {\n                return ReturnOutcome::Returned;",
+        1,
+    );
+    let unchecked_reread = with_replaced_source(
+        &sources,
+        "kernel/src/memory/frame_meta.rs",
+        unchecked_reread,
+    );
+    assert!(validate_leaf_custody(&unchecked_reread).is_err());
     let logged_leaf_release = process_memory.replacen(
         "fn release_leaf_record(record: LeafRecord, frame: PhysFrame) {",
         "fn release_leaf_record(record: LeafRecord, frame: PhysFrame) { log::info!(\"leaf\");",
