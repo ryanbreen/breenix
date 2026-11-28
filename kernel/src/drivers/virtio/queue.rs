@@ -137,7 +137,9 @@ impl Virtqueue {
         // Allocate contiguous physical frames
         // IMPORTANT: VirtIO legacy requires physically contiguous memory for the queue.
         // The legacy queue address is a 32-bit page number (virtio 1.0,
-        // 4.1.4.8), which reaches 16 TiB, so the ring may be anywhere.
+        // 4.1.4.8), which reaches 16 TiB. The ring may be anywhere: a legacy
+        // transport refuses a ring at or above 16 TiB when it writes the page
+        // (`dma::queue_page_number`), and a modern one takes 64-bit addresses.
         let ring = crate::memory::dma::alloc(num_pages * 4096, crate::memory::dma::Limit::Any)
             .ok_or("Failed to allocate contiguous frames for virtqueue")?;
         let mut frames: [Option<PhysFrame>; 4] = [None; 4];
