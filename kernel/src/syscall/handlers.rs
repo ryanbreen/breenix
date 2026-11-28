@@ -1695,17 +1695,11 @@ fn sys_fork_with_parent_context(
     };
 
     // Window 3: copy the parent's page tables into the child's without the
-    // PM lock, so every CPU keeps dispatching, and with interrupts enabled; a
-    // syscall otherwise runs with them masked from the INT 0x80 gate.
-    // Preemption stays disabled, as for the whole syscall, so this CPU holds
-    // the parent's claim until the copy gives it up, before Window 4 takes
-    // the lock (`memory::fork_copy`).
-    let interrupts_were_enabled = x86_64::instructions::interrupts::are_enabled();
-    x86_64::instructions::interrupts::enable();
+    // PM lock, so the other CPUs keep dispatching, and with interrupts enabled,
+    // as the whole syscall runs (design §4.3). Preemption stays disabled, as
+    // for the whole syscall, so this CPU holds the parent's claim until the
+    // copy gives it up, before Window 4 takes the lock (`memory::fork_copy`).
     let copied = fork.copy();
-    if !interrupts_were_enabled {
-        x86_64::instructions::interrupts::disable();
-    }
 
     // Window 4: publish the child under the PM lock. `finish_fork` and
     // `complete_fork` contain no logging of their own -- they run entirely
