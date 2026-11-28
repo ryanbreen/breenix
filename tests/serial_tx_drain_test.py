@@ -1,7 +1,7 @@
 """Exercise TX drain and competing senders with a deterministic UART interleaving."""
 import unittest
 
-from serial_line_host import run_cases
+from fixtures.serial_line_host import run_cases
 
 
 class Regression(unittest.TestCase):

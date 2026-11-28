@@ -1,5 +1,5 @@
 """Check sparse extension and hole reads against the production ext2 module."""
-from ext2_host_cases import run
+from fixtures.ext2_host_cases import run
 
 
 if __name__ == '__main__':

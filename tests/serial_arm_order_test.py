@@ -1,7 +1,7 @@
 """Exercise the masked ARM terminal fallback with an older queued record."""
 import unittest
 
-from serial_line_host import run_cases
+from fixtures.serial_line_host import run_cases
 
 
 class ArmRecordOrder(unittest.TestCase):

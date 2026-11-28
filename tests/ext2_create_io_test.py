@@ -1,5 +1,5 @@
 """Count production ext2 namespace-create transfers and undo writes."""
-from ext2_host_cases import run
+from fixtures.ext2_host_cases import run
 
 
 if __name__ == '__main__':
