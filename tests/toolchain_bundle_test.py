@@ -209,8 +209,11 @@ class ToolchainGuestBuildTest(unittest.TestCase):
                 archive.parent.mkdir(parents=True)
                 archive.write_bytes(name.encode())
 
+            # build_guest_tools takes its library from `rust-fork.sh e6-library`.
+            (fork / "library").mkdir()
             with (mock.patch.object(builder, "ROOT", root),
                   mock.patch.object(builder.subprocess, "run"),
+                  mock.patch.object(builder.subprocess, "check_output", return_value=f"{fork / 'library'}\n"),
                   mock.patch.object(builder, "cargo_tools", return_value=binaries) as cargo):
                 def build(name, archive, script):
                     dev = root / name
