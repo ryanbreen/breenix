@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -111,6 +112,18 @@ class CxxRuntimeTest(unittest.TestCase):
             subprocess.run(['git', 'archive', '-o', tar, HEADER_BASE, HEADER_TREE],
                            cwd=ROOT, check=True)
             subprocess.run(['tar', '-xf', tar, '-C', scratch], check=True)
+            # Both builds use the release ABI. The E6 PTHREAD_STACK_MIN
+            # change is independent of the C++ header change this checks.
+            for name in ('generation.h', 'thread_stack_min.h'):
+                header = HEADER_TREE / '__breenix' / name
+                shutil.copyfile(ROOT / header, scratch / header)
+            pthread = scratch / HEADER_TREE / 'pthread.h'
+            normalized, matches = re.subn(r'^#define PTHREAD_STACK_MIN 16384$',
+                                          '#include <__breenix/generation.h>\n'
+                                          '#include <__breenix/thread_stack_min.h>',
+                                          pthread.read_text(), flags=re.M)
+            self.assertEqual(matches, 1)
+            pthread.write_text(normalized)
             for arch, arch_flag in (('x86_64', '-mno-red-zone'),
                                    ('aarch64', '-mno-outline-atomics')):
                 for source in sources:

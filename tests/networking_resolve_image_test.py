@@ -82,19 +82,22 @@ class ResolverImageTests(unittest.TestCase):
             docker.write_text('#!/usr/bin/env python3\nimport json,os,pathlib,sys\n'
                               'if sys.argv[1] == "run":\n'
                               ' pathlib.Path(os.environ["CAPTURE"]).write_text(json.dumps(sys.argv[1:]))\n'
-                              ' pathlib.Path(os.environ["IMAGE"]).touch()\n')
+                              ' name, = (arg.split("=", 1)[1] for arg in sys.argv if arg.startswith("OUTPUT_FILENAME="))\n'
+                              ' (pathlib.Path(os.environ["OUTPUT_DIR"]) / name).write_bytes(b"fixture image")\n')
             docker.chmod(0o755)
             uname = repo / 'stubs/uname'
             uname.write_text('#!/bin/sh\necho Darwin\n')
             uname.chmod(0o755)
             env = dict(os.environ, PATH=str(repo / 'stubs') + ':' + os.environ['PATH'],
-                       CAPTURE=str(capture), IMAGE=str(repo / 'target/ext2-aarch64.img'))
+                       CAPTURE=str(capture), OUTPUT_DIR=str(repo / 'target'))
             result = subprocess.run(['/bin/bash', str(repo / 'scripts/create_ext2_disk.sh'), '--arch', 'aarch64'],
                                     env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             args = json.loads(capture.read_text())
             self.assertEqual(args[-3:-1], ['sh', '-c'])
             self.assertIn('umount /mnt/ext2', args[-1])
+            for seed in ('target/ext2-aarch64.img', 'testdata/ext2-aarch64.img'):
+                self.assertEqual((repo / seed).read_bytes(), b'fixture image')
             self.check_seeds(args[-1], '/mnt/ext2/etc', repo)
 
 

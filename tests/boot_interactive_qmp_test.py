@@ -15,6 +15,9 @@ import unittest
 import uuid
 from unittest.mock import patch
 
+from e6_release_inventory_test import gnu_archive
+from host_check_inputs import require_paths
+
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOT_ID = "boot-123"
@@ -23,6 +26,9 @@ SOCKET_SUFFIX = f"/{BOOTS}/{BOOT_ID}/qmp.sock"
 ARM_K5_TWIN = os.environ.get("BREENIX_ARM_K5_TWIN")
 ARM_K5_RECORDS = ROOT / "toolchain/rust-host"
 ARM_K5_TARGET = ROOT / "userspace/programs/target"
+ARM_E6_CAPTURE = Path(os.environ.get(
+    "BREENIX_E6_TOOLCHAIN", Path.home() / "Library/Caches/breenix-e25/e6/aarch64",
+))
 PAGE_BYTES = 4096
 
 
@@ -136,12 +142,23 @@ class BootInteractiveQmpTest(unittest.TestCase):
     def copy_hosted_stage_scripts(self, *extra):
         scripts = self.root / "scripts"
         for name in ("write-boot-target.sh", "rust_host_stage.py", "userspace_generation.py", "lib/root-fs.sh",
+                     "rust-host/e6_toolchain.py",
                      "metal/metal_root.py", "metal/metal_probe.py", "metal/transfer_fixture.py",
                      *extra):
             destination = scripts / name
             destination.parent.mkdir(exist_ok=True)
             shutil.copy2(ROOT / "scripts" / name, destination)
         return scripts
+
+    def stage_manifest_inputs(self):
+        target_dir = self.root / "toolchain/targets/e6"
+        target_dir.mkdir(parents=True)
+        for name in ("aarch64-breenix.json", "aarch64-breenix-hosted.json"):
+            shutil.copy2(ROOT / name, self.root / name)
+            shutil.copy2(ROOT / "toolchain/targets/e6" / name, target_dir / name)
+        archive = self.root / "libs/libbreenix-libc/target/aarch64-breenix/release/libc.a"
+        archive.parent.mkdir(parents=True)
+        archive.write_bytes(gnu_archive("__breenix_init_auxv"))
 
     def launch(self, *args, boot_id=BOOT_ID, vigil_home="default", boot_home="default",
                mode=("--mode", "probe"), expected_code=0, build=False, timeout=10):
@@ -353,10 +370,16 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
         suite = ARM_K5_TARGET / "hosted/aarch64-breenix-hosted/release/suite-rustc"
         k5 = json.loads((records / "k5/aarch64.json").read_text())
         pin = json.loads((records / "hosted-libc-aarch64.json").read_text())
+        e6 = json.loads((records / "e6/aarch64.json").read_text())
+        tool_rlibs = {name: sha for name, sha in e6["files_sha256"].items()
+                      if name.startswith("sysroot/lib/rustlib/aarch64-breenix/lib/")}
+        self.assertTrue(tool_rlibs)
+        require_paths(self, *(ARM_E6_CAPTURE / name for name in tool_rlibs))
         path = os.pathsep.join((str(scripts), "/opt/homebrew/opt/e2fsprogs/sbin", os.environ["PATH"]))
         rustup_home = os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup"))
         with patch.dict(os.environ, PATH=path, BREENIX_RUSTC_PORT_BUILDS=str(cache),
-                        BREENIX_K5_SYSROOT=str(cache / "sysroot"), BREENIX_KD_BUILD_DIR=str(kd),
+                        BREENIX_E6_TOOLCHAIN=str(ARM_E6_CAPTURE),
+                        BREENIX_K5_SYSROOT=str(ARM_E6_CAPTURE / "sysroot"), BREENIX_KD_BUILD_DIR=str(kd),
                         RUSTUP_HOME=rustup_home):
             args, _ = self.launch("--no-display", mode=("--mode", "suite", "--suite", "rustc,dynamic"),
                                   build=True, timeout=35)
@@ -376,11 +399,8 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
                 "/sbin/suite-dynamic": sha256(kd / "suite-dynamic"),
             }
             self.assertEqual(entries["/lib/libc.so"], k5["hosted_link"]["libc_sha256"])
-            for name, digest in k5["sysroot"]["files_sha256"].items():
-                if name.startswith("lib/rustlib/aarch64-breenix/"):
-                    entries[f"{host}/sysroot/{name}"] = digest
-            for name in ("aarch64-breenix.json", "aarch64-breenix-hosted.json"):
-                entries[f"{host}/targets/{name}"] = sha256(ROOT / name)
+            entries.update({f"{host}/{name}": digest for name, digest in tool_rlibs.items()})
+            entries.update({f"{host}/{name}": digest for name, digest in e6["targets"].items()})
             for name in ("expect.json", "hello.rs", "type-error.rs", "uses-std.rs"):
                 source = "expect-aarch64.json" if name == "expect.json" else name
                 entries[f"{host}/corpus/{name}"] = sha256(records / "k5/corpus" / source)
@@ -403,10 +423,11 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
         k5 = json.loads((records / "aarch64.json").read_text())
         self.assertEqual(sha256(compiler), k5["mac_rustc_sha256"])
         corpus = records / "corpus"
+        require_paths(self, ARM_E6_CAPTURE / "sysroot/lib/rustlib/aarch64-breenix/lib")
         timed = ["/usr/sbin/taskpolicy", "-b", "/usr/bin/time", "-l", compiler]
         compile_args = [
             "--edition=2021",
-            "--sysroot", cache / "sysroot", "-Dwarnings", "--emit=obj",
+            "--sysroot", ARM_E6_CAPTURE / "sysroot", "-Dwarnings", "--emit=obj",
             "--target", ROOT / "aarch64-breenix.json",
         ]
         cases = {
@@ -465,6 +486,7 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
 
     def test_cxx_runtime_build_keeps_manifest_and_verifies_scratch_image(self):
         scripts = self.copy_hosted_stage_scripts("userspace-manifest.py")
+        self.stage_manifest_inputs()
         programs = self.root / "userspace/programs"
         (programs / "aarch64").mkdir(parents=True)
         (programs / "aarch64/suite-smoke.elf").write_bytes(b"smoke suite")
@@ -476,7 +498,7 @@ cd "$(dirname "$0")"
 case "${3:-}" in
     '')
         rm -f aarch64/suite-cxx-runtime.elf
-        python3 ../../scripts/userspace-manifest.py write --arch "$2" ;;
+        python3 ../../scripts/userspace-manifest.py write --arch "$2" --expected suite-smoke ;;
     --hosted-bin)
         out=target/hosted/aarch64-breenix-hosted/release
         mkdir -p "$out"
@@ -514,6 +536,7 @@ mke2fs -q -t ext2 -F -d disk-root target/ext2-aarch64.img 8M
 
     def test_llvm_build_keeps_manifest_and_verifies_scratch_image(self):
         scripts = self.copy_hosted_stage_scripts("userspace-manifest.py")
+        self.stage_manifest_inputs()
         corpus = self.root / "toolchain/rust-host/k4/corpus"
         shutil.copytree(ROOT / "toolchain/rust-host/k4/corpus", corpus)
         programs = self.root / "userspace/programs"
@@ -528,7 +551,7 @@ set -eu
 cd "$(dirname "$0")"
 printf '%s\n' "$*" >> ../../build-calls
 case "${3:-}" in
-    '') python3 ../../scripts/userspace-manifest.py write --arch "$2" ;;
+    '') python3 ../../scripts/userspace-manifest.py write --arch "$2" --expected suite-ipc suite-rust-std ;;
     --hosted-bin)
         out=target/hosted/aarch64-breenix-hosted/release
         mkdir -p "$out"

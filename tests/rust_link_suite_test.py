@@ -19,8 +19,10 @@ AARCH64_FIXTURE = Path(os.environ.get('BREENIX_K6_AARCH64_FIXTURE', Path.home() 
 class RustLinkSuite(unittest.TestCase):
     def test_aarch64_rust_link_build(self):
         require_paths(self, Path(os.environ.get('BREENIX_RUST_FORK_LIBRARY', ROOT / 'rust-fork/library')) / 'Cargo.toml')
+        library = subprocess.check_output([ROOT / 'scripts/rust-fork.sh', 'e6-library'],
+                                          cwd=ROOT, text=True).strip()
         subprocess.run([str(ROOT / 'userspace/programs/build.sh'), '--arch', 'aarch64', '--rust-link'],
-                       cwd=ROOT, check=True)
+                       cwd=ROOT, env=dict(os.environ, BREENIX_RUST_FORK_LIBRARY=library), check=True)
         output = ROOT / 'userspace/programs/target/rust-link/aarch64'
         record = json.loads((output / 'build.json').read_text())
         rustc = Path(subprocess.check_output(['rustup', 'which', 'rustc'],
@@ -29,9 +31,10 @@ class RustLinkSuite(unittest.TestCase):
             with path.open('rb') as stream:
                 return hashlib.file_digest(stream, 'sha256').hexdigest()
         pin = tomllib.loads((ROOT / 'rust-fork.toml').read_text())['commit']
+        overlay = digest(ROOT / 'toolchain/targets/e6/std-thread-stack-min.patch')
         self.assertEqual(record['target'], 'aarch64-breenix')
         self.assertEqual(record['cargo_package'], 'bld')
-        self.assertEqual(record['rust_fork_commit'], pin)
+        self.assertEqual(record['rust_fork_commit'], f'{pin}-{overlay[:16]}')
         self.assertEqual(record['stage0'], {
             'version': subprocess.check_output([str(rustc), '--version'], text=True).strip(),
             'sha256': digest(rustc),

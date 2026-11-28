@@ -30,6 +30,7 @@ ERRNO_PATCH = RECORDS.parent / 'k5/patches/errno-0.3.12-breenix.patch'
 
 sys.path.insert(0, str(ROOT / "scripts/rust-host"))
 from rustc_port import guest_environment
+import e6_toolchain
 
 
 def git(*args, tree=TREE):
@@ -150,7 +151,13 @@ class RustcPort(unittest.TestCase):
     def test_guest_target_loads_twin_sysroot(self):
         cache = Path.home() / 'Library/Caches/breenix-e25/k5/twin'
         mac_rustc = Path(os.environ.get('BREENIX_K5_MAC_RUSTC', cache / 'mac/bin/rustc'))
-        sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', cache / 'sysroot'))
+        capture = Path(os.environ.get('BREENIX_E6_TOOLCHAIN', e6_toolchain.default_capture('x86_64')))
+        sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', capture / 'sysroot'))
+        expected = e6_toolchain.sysroot_pins(e6_toolchain.load('x86_64'), 'x86_64')
+        self.assertTrue(expected, 'x86-64 E6 tool sysroot pins')
+        require_paths(self, mac_rustc, *(sysroot / name for name in expected))
+        for name, digest in expected.items():
+            self.assertEqual(e6_toolchain.sha256(sysroot / name), digest, name)
         suite = (ROOT / 'userspace/programs/src/suite_rustc.rs').read_text()
         match = re.search(r'^const TARGET: &str = "([^"]+)";$', suite, re.M)
         self.assertIsNotNone(match, 'guest target argument')
@@ -905,7 +912,12 @@ class RustcPort(unittest.TestCase):
         )
         self.assertEqual(measured.returncode, 0, measured.stderr)
         measurement = json.loads(measured.stdout)
-        self.assertEqual(record['measurement'], measurement)
+        # X0.8 predates the E6 target spec. Check the exact historical input
+        # and replay the same probe against the checkout's current target.
+        original = subprocess.check_output(['git', 'show', 'ee084de1d:aarch64-breenix.json'], cwd=ROOT)
+        self.assertEqual(record['measurement']['target_sha256'], hashlib.sha256(original).hexdigest())
+        current = e6_toolchain.sha256(ROOT / 'aarch64-breenix.json')
+        self.assertEqual(dict(record['measurement'], target_sha256=current), measurement)
         self.assertIn(measurement['verdict'], {'vector-registers', 'integer-registers'})
         self.assertTrue(measurement['instructions'])
 
