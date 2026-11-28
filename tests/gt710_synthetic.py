@@ -6,6 +6,7 @@ Offsets, flags, timing words and GPIO lines below are chosen for the tests.
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 ROOT=Path(__file__).resolve().parents[1]
 RAMMAP=0x1000
@@ -31,6 +32,26 @@ def screen_checkpoints(serial, suite, *, proof=False):
         if line.startswith(prefix):
             rows.extend(checkpoints.get(line.split()[3], ()))
     return ''.join(rows)
+
+
+def capture_commit_pair(repository):
+    """Return a capture and its descendant with an unauthorized runtime change."""
+    def git(*args):
+        return subprocess.check_output(
+            ['git', '-C', str(repository), '-c', 'user.name=Fixture', '-c',
+             'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+             '-c', 'core.hooksPath=/dev/null', *args],
+            text=True,
+        ).strip()
+
+    repository.mkdir()
+    git('init', '-q')
+    git('commit', '-qm', 'capture', '--allow-empty')
+    capture = git('rev-parse', 'HEAD')
+    (repository / 'runtime-input').write_text('different runtime\n')
+    git('add', 'runtime-input')
+    git('commit', '-qm', 'change runtime input')
+    return capture, git('rev-parse', 'HEAD')
 
 def fixture(complete=False):
  parts={}
