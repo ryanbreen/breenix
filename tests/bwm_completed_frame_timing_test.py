@@ -1,5 +1,7 @@
 """A timing read error must not undo a successful COMPOSITE's client state."""
 import unittest
+
+from ui_host_check import run
 from gt710_gr_live_unwind_test import item
 import gt710_receipt_timing_test as timing
 
@@ -8,34 +10,7 @@ class CompletedFrameTiming(unittest.TestCase):
     run_fixture = timing.ReceiptTiming.run_fixture
 
     def test_success_advances_the_frame_despite_unavailable_timing(self):
-        source = timing.source('userspace/programs/src/bwm/compositor.rs')
-        success = item(source[source.index('match r {'):], '0 => {')
-        success = success.replace('0 =>', '').replace('super::session', 'session')
-        fixture = r'''
-#[derive(Default)]struct Timing {prepare_ns:u64}
-mod session {pub fn timing(_:u64)->Result<super::Timing,String>{Err("status read failed".into())}}
-enum FrameError {Failed(String)}
-struct Window {id:u64,sample:u64,commit_id:u64,width:u32,height:u32}
-struct Sampled {id:u64,sample:u64,commit_id:u64,width:u32,height:u32}
-struct Frame {last_timing:Timing,next:usize,last_serial:u64,full:bool,sampled:Vec<Sampled>}
-struct Composite {serial:u64}
-impl Frame {fn complete(&mut self)->Result<(),FrameError>{
- let c=Composite{serial:42};let userspace_prepare=10;
- let windows=[Window{id:7,sample:8,commit_id:9,width:10,height:11}];
- SUCCESS
-}}
-#[test]fn completed_frame(){
- let mut f=Frame{last_timing:Timing{prepare_ns:999},next:0,last_serial:0,full:true,sampled:vec![]};
- match f.complete(){Ok(())=>{},Err(FrameError::Failed(reason))=>panic!("completed frame rejected: {reason}")}
- assert_eq!(f.next,1);assert_eq!(f.last_serial,42);assert!(!f.full);
- assert_eq!(f.sampled.len(),1);let s=&f.sampled[0];assert_eq!((s.id,s.sample,s.commit_id,s.width,s.height),(7,8,9,10,11));
- assert_eq!(f.last_timing.prepare_ns,10);
-}
-'''.replace('SUCCESS', success)
-        # The old error conversion constructs this variant; the repaired slice
-        # only needs its type for the surrounding frame result.
-        fixture = fixture.replace('enum FrameError', '#[allow(dead_code)]\nenum FrameError')
-        self.run_fixture(fixture)
+        self.assertEqual(run("bwm_composition", test_args=("completed_frames_advance_when_the_timing_read_fails",)), 0)
 
     def test_missing_schedule_does_not_reject_a_completed_present(self):
         source = timing.source('kernel/src/gpu/compose.rs')

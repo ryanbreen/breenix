@@ -7,6 +7,10 @@ publish = false
 [workspace]
 
 [dependencies]
+ufs-abi = { path = "../../libs/ufs-abi" }
+breengel-abi = { path = "../../libs/breengel-abi" }
+gpu-abi = { path = "../../libs/gpu-abi" }
+libgfx-ref = { path = "../../libs/libgfx-ref" }
 libcollab = { path = "../../libs/libcollab", features = ["net"] }
 breengel = { path = "../../libs/breengel" }
 libbui = { path = "../../libs/libbui" }
@@ -56,8 +60,12 @@ path = "../../tests/guskit_collab.rs"
 name = "gui_apps_wiring"
 path = "../../tests/gui_apps_wiring.rs"
 
+[dependencies.libuitest]
+path = "../../libs/libuitest"
+features = ["suite-artifacts"]
+
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))', 'cfg(feature, values("suite-artifacts"))'] }
 
 [[test]]
 name = "guskit_argv"
@@ -70,3 +78,19 @@ path = "../../tests/guskit_session_dialog.rs"
 [[test]]
 name = "guskit_dispatch"
 path = "../../userspace/programs/src/guskit.rs"
+
+[[test]]
+name = "ui_capture_marker"
+path = "../../tests/ui_capture_marker.rs"
+
+[[test]]
+name = "ui_captures"
+path = "../../tests/ui_captures.rs"
+
+[[test]]
+name = "ui_capture_app"
+path = "../../tests/ui_capture_app.rs"
+
+[[test]]
+name = "ui_canonical"
+path = "../../tests/ui_canonical.rs"

@@ -109,6 +109,9 @@ def watch(process, serial, mode, suite, idle_exit, gate_timeout, suite_hold, clo
                     if result[1].startswith("fatal kernel output:"):
                         print(f"FAIL: {result[1]}", flush=True)
                         return "fatal"
+                    if not result[0] and DONE["setup_failure"]((result[1],), suites):
+                        print(f"FAIL: {result[1]}", flush=True)
+                        return "setup-failed"
                     if done_at is None:
                         done_at = now
                         print(f"==> {label(mode, suite)} DONE observed; holding the final screen", flush=True)
@@ -137,6 +140,9 @@ def watch(process, serial, mode, suite, idle_exit, gate_timeout, suite_hold, clo
     # A fatal guest record still identifies a guest death if QEMU exited first.
     text = serial.read_bytes().decode("utf-8", errors="replace") if serial.exists() else ""
     result = DONE["completion"](text, mode, suite, only) if mode in COMPLETING_MODES else None
+    if result and not result[0] and DONE["setup_failure"]((result[1],), suites):
+        print(f"FAIL: {result[1]}", flush=True)
+        return "setup-failed"
     if process.returncode >= 0 and result and result[1].startswith("fatal kernel output:"):
         return "fatal"
     if process.returncode == 0 and mode == "suite":
@@ -267,7 +273,7 @@ def main():
         return 0 if ok and clock_ok and reason == "done" else 1
     if reason == "stalled":
         return 124
-    if reason == "fatal":
+    if reason in ("fatal", "setup-failed"):
         return 1
     if args.mode in ("probe", "tests", "program"):
         serial = args.serial.read_bytes().decode("utf-8", errors="replace") if args.serial.exists() else ""

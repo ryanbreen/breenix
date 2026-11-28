@@ -127,18 +127,11 @@ impl Drop for Mapping {
     }
 }
 
-enum SessionHandle<'a> { Borrowed(&'a mut Session), Owned(Session) }
-impl core::ops::Deref for SessionHandle<'_> {
-    type Target = Session;
-    fn deref(&self) -> &Session { match self { Self::Borrowed(s) => s, Self::Owned(s) => s } }
-}
-impl core::ops::DerefMut for SessionHandle<'_> {
-    fn deref_mut(&mut self) -> &mut Session { match self { Self::Borrowed(s) => s, Self::Owned(s) => s } }
-}
-impl Drop for SessionHandle<'_> {
-    fn drop(&mut self) {
-        if let Self::Owned(session) = self { let _ = session.teardown(); }
-    }
+#[path = "session_handle.rs"]
+mod session_handle;
+type SessionHandle<'a> = session_handle::SessionHandle<'a, Session>;
+impl session_handle::Teardown for Session {
+    fn teardown_session(&mut self) { let _ = self.teardown(); }
 }
 
 pub struct LivePointer<'a> {

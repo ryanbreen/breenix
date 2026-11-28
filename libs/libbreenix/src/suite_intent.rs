@@ -159,23 +159,23 @@ pub(super) fn streams(source: [u32; 2], mode: [u32; 2], target: u64, texture: u6
     Ok(streams)
 }
 
-struct Frame { context: u64, texture: u64, target: u64, display: bool, stage: bool }
+struct Frame { context: Option<bgl::Context>, texture: u64, target: u64, display: bool, stage: bool }
 impl Drop for Frame {
     fn drop(&mut self) {
         if self.display { let _ = graphics::give_back_display(); }
         if self.target != 0 { let _ = gpu::resource_destroy(self.target); }
         if self.texture != 0 { let _ = gpu::resource_destroy(self.texture); }
-        if self.context != 0 { let _ = gpu::context_destroy(self.context); }
     }
 }
 
 impl Frame {
-    fn present(&mut self, picture: &super::JudgedFrame, mode: abi::Mode, layout: Layout) -> Result<(), &'static str> {
-        let source = [picture.width as u32, picture.height as u32];
-        self.context = gpu::context_create().map_err(|_| "intent-context")?;
+    fn present(&mut self, image: libimg::Decoded<'_>, mode: abi::Mode, layout: Layout) -> Result<(), &'static str> {
+        let source = [image.width(), image.height()];
+        let context = self.context.insert(bgl::Context::new().map_err(|_| "intent-context")?);
+        let handle = context.handle();
         let start = super::monotonic_ns().ok_or("intent-clock")?;
         loop {
-            let (r, counters) = gpu::counters(self.context);
+            let (r, counters) = gpu::counters(handle);
             if r != 0 { return Err("intent-counters"); }
             match counters.state {
                 abi::context_state::LIVE => break,
@@ -187,16 +187,12 @@ impl Frame {
             }
             time::sleep_ms(5).map_err(|_| "intent-warmup-sleep")?;
         }
-        self.texture = gpu::texture_create(abi::format::B8G8R8A8, source[0], source[1]).map_err(|_| "intent-texture")?;
+        self.texture = bgl::Texture::from_decoded(context, image).map_err(|_| "intent-upload")?.into_resource().0;
         self.target = gpu::scanout_target_create(abi::format::B8G8R8A8, mode.width, mode.height).map_err(|_| "intent-target")?;
-        // Transport the verified handoff bytes unchanged; the GPU draws the screen.
-        let (r, _) = gpu::upload(self.context, self.texture, [0, 0, source[0], source[1]],
-            &picture.pixels, source[0] * 4, abi::upload_source::B8G8R8A8, abi::purpose::IMAGE);
-        if r != 0 { return Err("intent-upload"); }
         for stream in streams(source, [mode.width, mode.height], self.target, self.texture, layout)? {
-            let (r, submitted) = gpu::submit(self.context, &stream);
+            let (r, submitted) = gpu::submit(handle, &stream);
             if r != 0 { return Err("intent-submit"); }
-            if gpu::wait(self.context, submitted.fence, 10_000_000_000).0 != 0 { return Err("intent-wait"); }
+            if gpu::wait(handle, submitted.fence, 10_000_000_000).0 != 0 { return Err("intent-wait"); }
         }
         if self.stage {
             // Each page's giveback may have restored the kernel mode.
@@ -205,7 +201,7 @@ impl Frame {
             graphics::take_over_display().map_err(|_| "intent-display")?;
         }
         self.display = true;
-        let (r, presented) = gpu::present(self.context, self.target);
+        let (r, presented) = gpu::present(handle, self.target);
         let success = crate::suite_gpu_backend::backend_values(gpu::caps().1.backend).ok_or("intent-backend")?.success;
         if r != 0 || presented.answer != success { return Err("intent-present"); }
         Ok(())
@@ -245,12 +241,14 @@ impl Frame {
 
 pub(super) fn show(suite: &str, case: &str, picture: &super::JudgedFrame, pace: u64) {
     let result = gpu::current_mode().map_err(|_| "intent-mode").and_then(|mode| {
-        let plans = picture_pages(suite, case, [picture.width as u32, picture.height as u32], [mode.width, mode.height])?;
+        let header = picture.source_header.as_ref().ok_or("intent-image-record")?;
+        let image = libimg::Decoded::from_judged_record(header, &picture.pixels)?;
+        let plans = picture_pages(suite, case, [image.width(), image.height()], [mode.width, mode.height])?;
         let count = plans.len();
         for (i, plan) in plans.into_iter().enumerate() {
             let checkpoint = if count == 1 { "intent".into() } else { std::format!("intent-p{}", i+1) };
-            let mut frame = Frame { context: 0, texture: 0, target: 0, display: false, stage: suite == "breengel" };
-            let captured = frame.present(picture, mode, plan).and_then(|()| frame.snapshot(suite, case, &checkpoint, mode));
+            let mut frame = Frame { context: None, texture: 0, target: 0, display: false, stage: suite == "breengel" };
+            let captured = frame.present(image.clone(), mode, plan).and_then(|()| frame.snapshot(suite, case, &checkpoint, mode));
             super::screen::emit_intent(suite, case, &checkpoint, captured);
             if frame.display && time::sleep_ms(pace).is_err() {
                 super::emit(&std::format!("SUITE {suite} ERROR intent hold failed for {case} {checkpoint}"));

@@ -5,6 +5,7 @@ pub mod tree;
 #[path = "../libs/libuitest/src/input.rs"]
 pub mod input;
 use input::{click_target, home_then_move};
+use quote::ToTokens;
 use tree::{Flag, Node, Role};
 
 fn node() -> Node {
@@ -86,28 +87,47 @@ fn reader_probe_reaches_content_instead_of_resize_chrome() {
     assert!(input::tree_probe_point(content, screen, &[[0, 0, 2560, 1600]]).is_err());
 
     // Execute bwm's resize policy with its production constants at scale 2.
-    let desk = include_str!("../userspace/programs/src/bwm/desk.rs");
-    let start = desk.find("    pub(super) fn hit_resize_edge(").unwrap();
-    let end = start + desk[start..].find("\n    }\n").unwrap() + 6;
-    let method = desk[start..end].replace("pub(super) fn", "fn");
+    let desk = syn::parse_file(include_str!("../userspace/programs/src/bwm/desk.rs")).unwrap();
+    let methods = desk.items.into_iter().find_map(|item| match item {
+        syn::Item::Impl(item) if matches!(item.self_ty.as_ref(), syn::Type::Path(ty)
+            if ty.path.is_ident("Window")) => Some(item.items),
+        _ => None,
+    }).expect("production Window implementation");
+    let methods = [
+        "content_x", "content_y", "content_width", "content_height",
+        "total_height", "hit_content", "hit_resize_edge",
+    ].into_iter().map(|name| {
+        let mut method = methods.iter().find_map(|item| match item {
+            syn::ImplItem::Fn(method) if method.sig.ident == name => Some(method.clone()),
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing Window::{name}"));
+        method.vis = syn::Visibility::Inherited;
+        method.into_token_stream().to_string()
+    }).collect::<Vec<_>>().join("\n");
     let config = include_str!("../userspace/programs/src/bwm/config.rs");
     let constant = |name: &str| -> usize {
         config.lines().find_map(|line| line.strip_prefix(&format!("pub(super) const {name}: usize = ")))
             .unwrap().trim_end_matches(';').parse().unwrap()
     };
-    let border = constant("BORDER_WIDTH") * 2;
-    let title = constant("TITLE_BAR_HEIGHT") * 2;
+    let border_width = constant("BORDER_WIDTH");
+    let title_height = constant("TITLE_BAR_HEIGHT");
+    let border = border_width * 2;
+    let title = title_height * 2;
     let grab = constant("RESIZE_GRAB");
     let fixture = format!(r#"
 const RESIZE_GRAB: usize = {grab};
+const BORDER_WIDTH: usize = {border_width};
+const TITLE_BAR_HEIGHT: usize = {title_height};
 fn px(n: usize) -> usize {{ n * 2 }}
 #[derive(Debug, PartialEq)]
 enum ResizeEdge {{ TopLeft, TopRight, BottomLeft, BottomRight, Left, Right, Top, Bottom }}
 struct Window {{ x: i32, y: i32, width: usize, height: usize, chromeless: bool }}
-impl Window {{ fn total_height(&self) -> usize {{ self.height }} {method} }}
+impl Window {{ {methods} }}
 fn main() {{
     let win = Window {{ x: {}, y: {}, width: {}, height: {}, chromeless: false }};
-    assert_eq!(win.hit_resize_edge(74, 166), Some(ResizeEdge::Left));
+    assert!(win.hit_content(74, 166));
+    assert_eq!(win.hit_resize_edge(74, 166), None, "resize grab must leave client pixels alone");
+    assert_eq!(win.hit_resize_edge(63, 166), Some(ResizeEdge::Left), "chrome still resizes");
     assert_eq!(win.hit_resize_edge({}, {}), None);
     assert_eq!(win.hit_resize_edge({}, {}), None);
 }}

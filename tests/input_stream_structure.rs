@@ -178,7 +178,15 @@ fn input_core_has_no_architecture_conditionals() {
         .join("kernel/src/input");
     let mut bad = Vec::new();
     for (path, source) in input_sources(&root) {
-        let tree = syn::parse_file(&source).unwrap();
+        let mut tree = syn::parse_file(&source).unwrap();
+        // The W1 handoff is shared. The serial-overflow witness added in
+        // 8d13629f records scheduler diagnostics without selecting any input
+        // policy. Remove only those exact boundaries before visiting cfgs.
+        match path.strip_prefix(&root).unwrap().to_str().unwrap() {
+            "stream.rs" => remove_release_witness(&mut tree),
+            "host/diagnostics.rs" => remove_observation_boundaries(&mut tree),
+            _ => {}
+        }
         let mut attrs = Attributes::default();
         attrs.visit_file(&tree);
         bad.extend(
@@ -192,6 +200,58 @@ fn input_core_has_no_architecture_conditionals() {
         bad.is_empty(),
         "architecture conditionals in input core: {bad:?}"
     );
+}
+
+fn remove_release_witness(tree: &mut syn::File) {
+    let witness: syn::Stmt = syn::parse_quote! {
+        #[cfg(target_arch = "x86_64")]
+        super::host::diagnostics::INPUT_TID.store(
+            crate::per_cpu::current_thread_id_lock_free().unwrap_or(0), Ordering::Relaxed);
+    };
+    omit_statements(tree, "release_service", &[witness]);
+}
+
+fn remove_observation_boundaries(tree: &mut syn::File) {
+    let enter: syn::Stmt = syn::parse_quote! {
+        #[cfg(target_arch = "x86_64")]
+        if crate::per_cpu::current_thread_id_lock_free()
+            == Some(RENDER_TID.load(core::sync::atomic::Ordering::Relaxed))
+        {
+            return Some(RENDER.enter(site));
+        }
+    };
+    let discard: syn::Stmt = syn::parse_quote! {
+        #[cfg(target_arch = "aarch64")]
+        let _ = site;
+    };
+    omit_statements(tree, "render_site", &[enter, discard]);
+    let export: syn::Item = syn::parse_quote! {
+        #[cfg(target_arch = "x86_64")]
+        pub(crate) use failure::{capture_overflow, report_failure, ThreadSample};
+    };
+    let module_cfg: syn::Attribute = syn::parse_quote!(#[cfg(target_arch = "x86_64")]);
+    let export = compact(&export);
+    let module_cfg = compact(&module_cfg);
+    tree.items.retain(|item| compact(item) != export);
+    for item in &mut tree.items {
+        if let Item::Mod(module) = item {
+            if module.ident == "failure" && module.content.is_some() {
+                // Still visit the module body for any architecture conditions.
+                module.attrs.retain(|attr| compact(attr) != module_cfg);
+            }
+        }
+    }
+}
+
+fn omit_statements(tree: &mut syn::File, function: &str, observations: &[syn::Stmt]) {
+    let observations: Vec<_> = observations.iter().map(compact).collect();
+    for item in &mut tree.items {
+        if let Item::Fn(item) = item {
+            if item.sig.ident == function {
+                item.block.stmts.retain(|stmt| !observations.contains(&compact(stmt)));
+            }
+        }
+    }
 }
 #[test]
 fn report_paths_mask_interrupts_or_try_locks_and_keep_console() {

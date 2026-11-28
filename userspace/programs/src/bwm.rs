@@ -410,14 +410,7 @@ fn main() {
     let mut full_redraw = false;
     let mut validation: ValidationQueue<PresentedScene> = ValidationQueue::new();
     let mut prompt_watchers = chrome::prompt_watch::Watchers::default();
-    if !strict_startup {
-        for win in windows.iter().filter(|w| w.creation_order == 0 && &w.title[..w.title_len] == b"Terminal") {
-            match prompt_watchers.attach(win.window_id) {
-                Ok(()) => validation.request(win.window_id, monotonic_ms().unwrap_or(0)),
-                Err(error) => print!("[bwm] terminal prompt check FAILED: window {}: attach tree reader: {error}\n", win.window_id),
-            }
-        }
-    }
+    request_first_terminal(&mut prompt_watchers, &mut validation, &windows, 0, strict_startup);
     let mut working_scene = PresentedScene { layers: Vec::new(), pointer: first_pointer };
 
     // The desktop outlives a clipboard that cannot open; clipboard clients then see ENOENT.
@@ -583,15 +576,9 @@ fn main() {
             let first_new_order = next_creation_order;
             let changed = discover_windows(&mut windows, screen_w, screen_h, &mut next_creation_order, &mut win_defaults);
             if changed {
-                if !strict_startup {
-                    for win in windows.iter().filter(|w| w.creation_order >= first_new_order
-                        && w.creation_order == 0 && &w.title[..w.title_len] == b"Terminal") {
-                        match prompt_watchers.attach(win.window_id) {
-                            Ok(()) => validation.request(win.window_id, monotonic_ms().unwrap_or(0)),
-                            Err(error) => print!("[bwm] terminal prompt check FAILED: window {}: attach tree reader: {error}\n", win.window_id),
-                        }
-                    }
-                }
+                request_first_terminal(
+                    &mut prompt_watchers, &mut validation, &windows, first_new_order, strict_startup,
+                );
                 reconcile_stack(&windows, &mut stack, false);
                 if dragging.as_ref().and_then(|d| d.id()).is_some_and(|id| !windows.iter().any(|w| w.window_id == id))
                     || resizing.as_ref().is_some_and(|r| !windows.iter().any(|w| w.window_id == r.id)) {

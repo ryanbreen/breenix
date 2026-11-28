@@ -179,6 +179,15 @@ def read_lines(path):
     return [line.rstrip("\r") for line in text.split("\n")]
 
 
+def setup_failure(lines, suites):
+    """Find a setup failure for a selected suite among complete serial lines."""
+    for line in lines:
+        match = re.fullmatch(r"SUITE ([a-z0-9-]+) SETUP FAIL reason=[ -~]*", line)
+        if match and match[1] in suites:
+            return line
+    return None
+
+
 def milestone_categories(path, milestone, suite):
     """Resolve a suite measure from the boot commit's effort path."""
     for effort in path["efforts"]:
@@ -479,8 +488,11 @@ def verdict(manifest, records_log, logs, only=None, categories=None, disk=None, 
     if suite == "ui-testing":
         shapes['EVIDENCE'] = re.compile('^' + bundle_shape(suite) + '$')
     shapes.update({kind: re.compile(rf"^SUITE {suite} {kind} {name} .+$") for kind in RESULT})
+    record_lines = read_lines(records_log)
+    if failure := setup_failure(record_lines[:-1], (suite,)):
+        return False, failure
     records = []
-    for line in read_lines(records_log):
+    for line in record_lines:
         if suite == "filesystem" and line == f"SUITE filesystem ROOT {root}":
             continue
         if not line.startswith(prefix):

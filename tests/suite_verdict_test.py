@@ -172,6 +172,29 @@ class GuiResultVerdictTests(unittest.TestCase):
 
 
 class SuiteVerdictTests(unittest.TestCase):
+    def test_setup_failure_from_the_suite_producer(self):
+        record = r"SUITE console SETUP FAIL reason=device unavailable\nsetup stopped"
+        guest = subprocess.run(
+            ["cargo", "run", "--quiet", "--manifest-path", "libs/libbreenix/suite/Cargo.toml",
+             "--example", "setup_failure"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual((guest.returncode, guest.stdout, guest.stderr), (1, record + "\n", ""))
+        manifest = json.loads((ROOT / "docs/suites/console.json").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            serial = Path(directory) / "serial.txt"
+            serial.write_text(guest.stdout)
+            self.assertEqual(SCORER.verdict(manifest, serial, [serial]), (False, record))
+            sequence = load("suite_sequence", "suite-sequence.py")
+            self.assertEqual(sequence.score(["console"], serial, [serial]),
+                             (False, [("console", "FAIL", record)]))
+
+        for suites in ("console", "smoke,console"):
+            with self.subTest(suites=suites):
+                self.assertIsNone(WAIT.completion(guest.stdout.rstrip("\n"), "suite", suites))
+                self.assertEqual(WAIT.completion(guest.stdout, "suite", suites), (False, record))
+        self.assertIsNone(WAIT.completion(guest.stdout, "suite", "smoke"))
+
     def test_readback_reports_each_disk_verdict_after_guest_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             disk = Path(directory) / "disk.img"
