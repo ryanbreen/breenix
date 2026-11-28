@@ -508,6 +508,25 @@ class FlashPathTest(unittest.TestCase):
         self.assertIn('breenfs_siphash.rs', [path.name for path in stub])
         self.assertEqual([str(path) for path in pushed if not path.is_file()], [])
 
+    def test_stub_manifest_resolves_outside_a_checkout(self):
+        # metal-build compiles the stub from the copy metal-run pushes (stub_sources),
+        # outside any checkout, and cargo loads the manifest of every path dependency,
+        # dev-dependencies included. A path that leaves the stub directory stopped
+        # 6ad166f8's paired build at the stub: "failed to read /libs/libbreenix/Cargo.toml".
+        import tomllib
+        stub = Path(__file__).resolve().parents[1] / 'scripts/metal/efi-stub'
+        manifest = tomllib.loads((stub / 'Cargo.toml').read_text())
+        tables = [manifest] + list(manifest.get('target', {}).values())
+        outside = []
+        for table in tables:
+            for section in ('dependencies', 'dev-dependencies', 'build-dependencies'):
+                for name, spec in table.get(section, {}).items():
+                    if isinstance(spec, dict) and 'path' in spec:
+                        resolved = (stub / spec['path']).resolve()
+                        if not resolved.is_relative_to(stub.resolve()):
+                            outside.append(f'{section}.{name} = {spec["path"]}')
+        self.assertEqual(outside, [])
+
     def staged_devbox(self, root, toolchain_id='x86_64-a763a7dd-911c2af6'):
         # scripts/devbox/toolchain.py's layout: <out>/<id>/MANIFEST.json and the
         # version's runtime copy in <out>/../runtime/<id>.
