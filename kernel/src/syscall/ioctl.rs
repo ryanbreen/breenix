@@ -74,7 +74,7 @@ pub fn sys_ioctl(fd: u64, request: u64, arg: u64) -> SyscallResult {
     if fd > i32::MAX as u64 { return SyscallResult::Err(EBADF); }
 
     let (kind, revoked) = match get_fd_state(fd as i32) {
-        Some(state) => state, None => return SyscallResult::Err(EBADF),
+        Ok(state) => state, Err(error) => return SyscallResult::Err(error),
     };
     if matches!(request, 0x5450 | 0x5451 | 0x5421 | 0x5452) {
         let Some(tid) = crate::task::scheduler::current_thread_id() else { return SyscallResult::Err(EBADF); };
@@ -210,10 +210,11 @@ fn descriptor_readable(fd: i32) -> bool {
 }
 
 /// The descriptor's kind, and whether it is a terminal revoked from it.
-fn fd_state(table: &crate::ipc::fd::FdTableInner, fd: u64) -> Option<(FdKind, bool)> {
-    if fd > i32::MAX as u64 { return None; }
-    let entry = table.get(fd as i32)?;
-    Some((entry.kind.clone(), entry.terminal_revoked()))
+fn fd_state(table: &crate::ipc::fd::FdTableInner, fd: u64) -> Result<(FdKind, bool), u64> {
+    if fd > i32::MAX as u64 { return Err(EBADF); }
+    let entry = table.get(fd as i32).ok_or(EBADF)?;
+    let kind = entry.kind.try_snapshot().map_err(|error| error as u64)?;
+    Ok((kind, entry.terminal_revoked()))
 }
 
 /// The console terminal.
@@ -266,20 +267,20 @@ fn rtc_ioctl(request: u64, arg: u64) -> SyscallResult {
 }
 
 /// The kind of the caller's descriptor `fd` and whether its terminal was
-/// revoked from it; empty for a descriptor that is not open.
+/// revoked from it; EBADF for a descriptor that is not open.
 /// x86_64: from the table the caller's row publishes to it, without
 /// PROCESS_MANAGER (#1650), unless a hold of that lock is changing it.
-fn get_fd_state(fd: i32) -> Option<(FdKind, bool)> {
+fn get_fd_state(fd: i32) -> Result<(FdKind, bool), u64> {
     #[cfg(target_arch = "x86_64")]
     if let Some(state) = super::handlers::current_fd_table()
         .and_then(|table| table.try_read_lockless(|inner| fd_state(inner, fd as u64)))
     {
         return state;
     }
-    let thread_id = crate::task::scheduler::current_thread_id()?;
+    let thread_id = crate::task::scheduler::current_thread_id().ok_or(EBADF)?;
     let manager_guard = crate::process::manager();
-    let manager = manager_guard.as_ref()?;
-    let (_, process) = manager.find_process_by_thread(thread_id)?;
+    let manager = manager_guard.as_ref().ok_or(EBADF)?;
+    let (_, process) = manager.find_process_by_thread(thread_id).ok_or(EBADF)?;
     fd_state(&process.fd_table, fd as u64)
 }
 
@@ -292,9 +293,9 @@ mod tests {
     fn closed_standard_descriptors_are_ebadf() {
         let mut table = FdTable::new();
         for fd in 0..=2 {
-            assert!(fd_state(&table, fd).is_some());
+            assert!(fd_state(&table, fd).is_ok());
             table.close(fd as i32).unwrap();
-            assert!(fd_state(&table, fd).is_none());
+            assert!(matches!(fd_state(&table, fd), Err(EBADF)));
             assert_eq!(descriptor_ioctl(&mut table, fd as i32, 0x5451, 0), SyscallResult::Err(EBADF));
         }
     }
@@ -303,13 +304,13 @@ mod tests {
     fn fd_lookup_distinguishes_open_nonterminal_from_closed_and_out_of_range() {
         let mut table = FdTable::empty();
         let fd = table.alloc(FdKind::Device(crate::fs::devfs::DeviceType::Null)).unwrap();
-        assert!(matches!(fd_state(&table, fd as u64), Some((FdKind::Device(crate::fs::devfs::DeviceType::Null), false))));
+        assert!(matches!(fd_state(&table, fd as u64), Ok((FdKind::Device(crate::fs::devfs::DeviceType::Null), false))));
         assert!(matches!(resolve_terminal(fd_state(&table, fd as u64).unwrap().0),
             Err(SyscallResult::Err(ENOTTY))));
-        assert!(fd_state(&table, i32::MAX as u64 + 1).is_none());
-        assert!(fd_state(&table, u64::MAX).is_none());
+        assert!(matches!(fd_state(&table, i32::MAX as u64 + 1), Err(EBADF)));
+        assert!(matches!(fd_state(&table, u64::MAX), Err(EBADF)));
         table.close(fd).unwrap();
-        assert!(fd_state(&table, fd as u64).is_none());
+        assert!(matches!(fd_state(&table, fd as u64), Err(EBADF)));
     }
 
     #[test]

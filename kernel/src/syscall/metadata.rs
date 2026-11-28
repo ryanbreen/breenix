@@ -20,8 +20,9 @@ pub(crate) fn descriptor_entry(fd: i32) -> Result<crate::ipc::fd::FileDescriptor
         .as_ref()
         .and_then(|m| m.find_process_by_thread(tid))
         .and_then(|(_, p)| p.fd_table.get(fd))
-        .cloned()
-        .ok_or(EBADF as u64)
+        .ok_or(EBADF as u64)?
+        .try_snapshot()
+        .map_err(|error| error as u64)
 }
 
 pub(crate) fn directory(fd: i32) -> Result<namei::WorkingDir, u64> {

@@ -2750,10 +2750,7 @@ fn dup_to(old_fd: u32, new_fd: u32, descriptor_flags: u32) -> SyscallResult {
                 }
                 // dup2 closes new_fd first, and that close drops record locks.
                 crate::fs::locks::release_closed(lock_owner, &entry.kind);
-                crate::task::process_task::close_extracted_fds(alloc::vec![(
-                    new_fd as usize,
-                    entry
-                )]);
+                crate::task::process_task::close_extracted_fd(entry);
             }
             log::debug!("sys_dup2: Successfully duplicated fd {} to {}", old_fd, fd);
             SyscallResult::Ok(fd as u64)
@@ -2933,7 +2930,10 @@ pub fn sys_fcntl(fd: u64, cmd: u64, arg: u64) -> SyscallResult {
 
     if cmd == F_SETFL {
         let entry = match process.fd_table.get(fd) {
-            Some(entry) => entry.clone(),
+            Some(entry) => match entry.try_snapshot() {
+                Ok(snapshot) => snapshot,
+                Err(error) => return SyscallResult::Err(error as u64),
+            },
             None => return SyscallResult::Err(9),
         };
         drop(manager_guard);

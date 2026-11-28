@@ -182,15 +182,15 @@ impl<T, const N: usize> SlabBox<[T; N]> {
     /// place. `Box::new` of an array value builds the whole array in the
     /// caller's frame first, and a 256-descriptor table copied there overflows
     /// a kernel stack.
-    pub fn heap_from_fn(mut init: impl FnMut(usize) -> T) -> Self {
-        let mut boxed = Box::<[T; N]>::new_uninit();
+    pub fn try_heap_from_fn(mut init: impl FnMut(usize) -> T) -> Result<Self, alloc::alloc::AllocError> {
+        let mut boxed = Box::<[T; N]>::try_new_uninit()?;
         let dst = boxed.as_mut_ptr() as *mut T;
         for i in 0..N {
             // SAFETY: `dst` addresses the box's N slots; each is written once.
             unsafe { dst.add(i).write(init(i)) };
         }
         // SAFETY: the loop above initialized every slot.
-        SlabBox::from_box(unsafe { boxed.assume_init() })
+        Ok(SlabBox::from_box(unsafe { boxed.assume_init() }))
     }
 }
 
@@ -249,26 +249,6 @@ impl<T: Clone> Clone for SlabBox<[T]> {
         // Fall back to heap
         let boxed: Box<[T]> = self.deref().into();
         SlabBox::from_box(boxed)
-    }
-}
-
-/// Clone for fixed-size arrays
-impl<T: Clone, const N: usize> Clone for SlabBox<[T; N]> {
-    fn clone(&self) -> Self {
-        if let Some(slab) = self.slab {
-            if let Some(raw) = slab.alloc() {
-                let src: &[T; N] = self;
-                let dst = raw as *mut T;
-                for i in 0..N {
-                    unsafe {
-                        ptr::write(dst.add(i), src[i].clone());
-                    }
-                }
-                return unsafe { SlabBox::from_slab(raw as *mut [T; N], slab) };
-            }
-        }
-        // Fall back to heap
-        SlabBox::heap_from_fn(|i| self[i].clone())
     }
 }
 

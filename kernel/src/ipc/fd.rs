@@ -5,7 +5,10 @@
 //! to underlying file objects (pipes, stdio, sockets, etc.).
 
 use crate::memory::slab::{SlabBox, FD_TABLE_SLAB};
+use crate::syscall::errno::ENOMEM;
+use alloc::string::String;
 use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use spin::Mutex;
 
@@ -95,7 +98,6 @@ pub struct DirectoryFile {
 ///
 /// Note: Sockets use Arc<Mutex<>> like pipes because they need to be shared
 /// and cannot be cloned (they contain unique socket handles and rx queues).
-#[derive(Clone)]
 pub enum FdKind {
     /// An IPC object with shared open-description status flags.
     Ipc(Arc<dyn super::object::IpcFile>),
@@ -147,6 +149,63 @@ pub enum FdKind {
     /// An epoll instance. dup and fork clone the Arc; the instance goes when
     /// the last descriptor for it closes.
     Epoll(Arc<crate::syscall::epoll::EpollInstance>),
+}
+
+impl FdKind {
+    /// Only FIFO and procfs directory descriptors own bytes that need copying.
+    fn prepare_path(&self) -> Result<String, i32> {
+        let mut copy = String::new();
+        match self {
+            Self::FifoRead(path, ..)
+            | Self::FifoWrite(path, ..)
+            | Self::FifoReadWrite(path, ..)
+            | Self::ProcfsDirectory { path, .. } => {
+                copy.try_reserve_exact(path.len()).map_err(|_| ENOMEM)?;
+                copy.push_str(path);
+            }
+            _ => {}
+        }
+        Ok(copy)
+    }
+
+    fn copy_with_path(&self, path: String) -> Self {
+        match self {
+            Self::Ipc(object) => Self::Ipc(object.clone()),
+            Self::StdIo(n) => Self::StdIo(*n),
+            Self::PipeRead(buffer) => Self::PipeRead(buffer.clone()),
+            Self::PipeWrite(buffer) => Self::PipeWrite(buffer.clone()),
+            Self::Socket(socket) => Self::Socket(socket.clone()),
+            Self::RegularFile(file) => Self::RegularFile(file.clone()),
+            Self::Directory(dir) => Self::Directory(dir.clone()),
+            Self::Device(device) => Self::Device(*device),
+            Self::DevfsDirectory { position } => Self::DevfsDirectory { position: *position },
+            Self::DevptsDirectory { position } => Self::DevptsDirectory { position: *position },
+            Self::PtyMaster(pair) => Self::PtyMaster(pair.clone()),
+            Self::PtySlave(pair) => Self::PtySlave(pair.clone()),
+            Self::FifoRead(_, buffer, entry) => Self::FifoRead(path, buffer.clone(), entry.clone()),
+            Self::FifoWrite(_, buffer, entry) => Self::FifoWrite(path, buffer.clone(), entry.clone()),
+            Self::FifoReadWrite(_, buffer, entry) => {
+                Self::FifoReadWrite(path, buffer.clone(), entry.clone())
+            }
+            Self::ProcfsFile { mode, content, position, owner } => Self::ProcfsFile {
+                mode: *mode,
+                content: content.clone(),
+                position: *position,
+                owner: *owner,
+            },
+            Self::ProcfsDirectory { position, owner, .. } => Self::ProcfsDirectory {
+                path,
+                position: *position,
+                owner: *owner,
+            },
+            Self::Epoll(instance) => Self::Epoll(instance.clone()),
+        }
+    }
+
+    /// A temporary view of the kind, with no extra logical endpoint count.
+    pub(crate) fn try_snapshot(&self) -> Result<Self, i32> {
+        Ok(self.copy_with_path(self.prepare_path()?))
+    }
 }
 
 impl core::fmt::Debug for FdKind {
@@ -217,14 +276,13 @@ impl Drop for OpenFileDescription {
 }
 
 /// A file descriptor entry in the per-process table
-#[derive(Clone)]
 pub struct FileDescriptor {
     /// What kind of file this descriptor refers to
     pub kind: FdKind,
     /// File descriptor flags (FD_CLOEXEC and FD_CLOFORK), private to this entry.
     pub flags: u32,
     /// The open file description, including access mode, file status flags,
-    /// and flock ownership. Cloning the entry shares this state.
+    /// and flock ownership. Copies of the entry share this state.
     description: Arc<OpenFileDescription>,
     /// Mounted inode metadata retained when the stream is served by a driver.
     pub(crate) namespace_node: Option<Arc<crate::fs::vfs::VNode>>,
@@ -268,6 +326,54 @@ fn inherent_access_mode(kind: &FdKind) -> u32 {
 }
 
 impl FileDescriptor {
+    fn prepare_copy(&self) -> Result<PreparedDescriptor<'_>, i32> {
+        Ok(PreparedDescriptor {
+            source: self,
+            path: self.kind.prepare_path()?,
+        })
+    }
+
+    /// A temporary snapshot for an in-flight syscall. This holds the shared
+    /// objects but does not create a new logical pipe, FIFO or PTY endpoint.
+    pub(crate) fn try_snapshot(&self) -> Result<Self, i32> {
+        Ok(self.prepare_copy()?.snapshot())
+    }
+
+    /// Prepare a batch before taking temporary snapshot references.
+    pub(crate) fn try_snapshots<'a>(
+        entries: impl ExactSizeIterator<Item = Option<&'a Self>>,
+    ) -> Result<Vec<Option<Self>>, i32> {
+        let mut prepared = Vec::new();
+        let mut snapshots = Vec::new();
+        prepared.try_reserve_exact(entries.len()).map_err(|_| ENOMEM)?;
+        snapshots.try_reserve_exact(entries.len()).map_err(|_| ENOMEM)?;
+        for entry in entries {
+            prepared.push(entry.map(Self::prepare_copy).transpose()?);
+        }
+        for entry in prepared {
+            snapshots.push(entry.map(PreparedDescriptor::snapshot));
+        }
+        Ok(snapshots)
+    }
+
+    /// Validate the SCM_RIGHTS batch and reserve its storage before taking
+    /// references. The receiver or discard path owns the resulting entries.
+    pub(crate) fn try_counted_copies<'a>(
+        entries: impl ExactSizeIterator<Item = Result<&'a Self, i32>>,
+    ) -> Result<Vec<Self>, i32> {
+        let mut prepared = Vec::new();
+        let mut copies = Vec::new();
+        prepared.try_reserve_exact(entries.len()).map_err(|_| ENOMEM)?;
+        copies.try_reserve_exact(entries.len()).map_err(|_| ENOMEM)?;
+        for entry in entries {
+            prepared.push(entry?.prepare_copy()?);
+        }
+        for entry in prepared {
+            copies.push(entry.publish());
+        }
+        Ok(copies)
+    }
+
     /// Create a new file descriptor with its kind's inherent access mode
     pub fn new(kind: FdKind) -> Self {
         Self::with_flags(kind, 0, 0)
@@ -416,11 +522,37 @@ impl FileDescriptor {
     }
 }
 
+/// Borrows the original entry until publication. Dropping a preparation
+/// releases only the copied bytes, with no change to either reference count.
+struct PreparedDescriptor<'a> {
+    source: &'a FileDescriptor,
+    path: String,
+}
+
+impl PreparedDescriptor<'_> {
+    fn snapshot(self) -> FileDescriptor {
+        let source = self.source;
+        FileDescriptor {
+            kind: source.kind.copy_with_path(self.path),
+            flags: source.flags,
+            description: source.description.clone(),
+            namespace_node: source.namespace_node.clone(),
+            mount_flags: source.mount_flags,
+            opened: source.opened,
+        }
+    }
+
+    fn publish(self) -> FileDescriptor {
+        let entry = self.snapshot();
+        add_reference(&entry.kind);
+        entry
+    }
+}
+
 /// The slots of a file descriptor table.
 ///
 /// Note: Uses SlabBox to allocate the fd array from a slab cache (O(1) alloc/free)
 /// with fallback to the global heap. The array is ~6KB which is too large for stack.
-#[derive(Clone)]
 enum FdSlots {
     Slab(SlabBox<[Option<FileDescriptor>; INITIAL_FDS]>),
     Heap(alloc::vec::Vec<Option<FileDescriptor>>),
@@ -444,6 +576,22 @@ impl core::ops::DerefMut for FdSlots {
     }
 }
 impl FdSlots {
+    fn try_empty_initial() -> Result<Self, i32> {
+        if let Some(raw) = FD_TABLE_SLAB.alloc() {
+            let slots = raw.cast::<Option<FileDescriptor>>();
+            for i in 0..INITIAL_FDS {
+                // SAFETY: the index is within the slab's descriptor array.
+                unsafe { slots.add(i).write(None) };
+            }
+            // SAFETY: the loop initialized the array in the slab allocation.
+            Ok(Self::Slab(unsafe {
+                SlabBox::from_slab(slots.cast(), &FD_TABLE_SLAB)
+            }))
+        } else {
+            SlabBox::try_heap_from_fn(|_| None).map(Self::Slab).map_err(|_| ENOMEM)
+        }
+    }
+
     fn grow(&mut self, length: usize) -> Result<(), i32> {
         if length <= self.len() {
             return Ok(());
@@ -490,10 +638,8 @@ impl NullStdio {
 
 /// Per-process file descriptor table.
 ///
-/// Threads created with CLONE_FILES share one table (#1307): `FdTable` is a
-/// handle to the table, and every row of the process holds one. Cloning a
-/// handle (fork) copies the table; `share` (CLONE_FILES) hands out another
-/// handle to the same one.
+/// Threads created with CLONE_FILES share one table (#1307). `prepare_copy`
+/// prepares a private table, and `share` returns another handle to this one.
 pub struct FdTable {
     shared: Arc<SharedFdTable>,
 }
@@ -584,17 +730,53 @@ impl Default for FdTable {
     }
 }
 
-impl Clone for FdTable {
-    /// Make a private copy of the complete table for unshare.
-    fn clone(&self) -> Self {
-        Self::from_inner((**self).clone())
-    }
-}
-
 impl FdTable {
-    /// Copy the descriptors a child inherits, retaining their open descriptions.
-    pub fn clone_for_fork(&self) -> Self {
-        Self::from_inner(self.copy_entries(true))
+    /// Prepare the destination and inherited entries before adding references.
+    /// The caller keeps its source borrow through installation.
+    pub(crate) fn prepare_copy(&self, for_fork: bool) -> Result<PreparedFdTable<'_>, i32> {
+        let inherited = || self.fds.iter().enumerate().filter_map(|(index, slot)| {
+            slot.as_ref()
+                .filter(|entry| !for_fork || super::fd_flags::inherited_on_fork(entry.flags))
+                .map(|entry| (index, entry))
+        });
+
+        let fds = match &self.fds {
+            FdSlots::Slab(_) => FdSlots::try_empty_initial()?,
+            FdSlots::Heap(slots) => {
+                let mut empty = Vec::new();
+                empty.try_reserve_exact(slots.len()).map_err(|_| ENOMEM)?;
+                empty.resize_with(slots.len(), || None);
+                FdSlots::Heap(empty)
+            }
+        };
+        let table = Self::try_from_inner(FdTableInner {
+            fds,
+            allocation_limit: self.allocation_limit,
+            // Reservations belong to opens in progress in the source table.
+            reserved: Vec::new(),
+        })?;
+
+        let mut prepared = Vec::new();
+        prepared.try_reserve_exact(inherited().count()).map_err(|_| ENOMEM)?;
+        for (index, entry) in inherited() {
+            prepared.push((index, entry.prepare_copy()?));
+        }
+
+        Ok(PreparedFdTable { table, entries: prepared })
+    }
+
+    fn try_from_inner(inner: FdTableInner) -> Result<Self, i32> {
+        let shared = Arc::try_new(SharedFdTable {
+            inner: core::cell::UnsafeCell::new(inner),
+            access: AtomicU64::new(0),
+        })
+        .map_err(|_| ENOMEM)?;
+        Ok(Self { shared })
+    }
+
+    /// Allocate the initial empty table of an unpublished fork child.
+    pub(crate) fn try_empty() -> Result<Self, i32> {
+        Self::try_from_inner(FdTableInner::try_empty()?)
     }
 
     fn from_inner(inner: FdTableInner) -> Self {
@@ -673,10 +855,31 @@ impl FdTable {
     /// descriptors refer to the same open file descriptions. Exec does this
     /// before it closes FD_CLOEXEC descriptors, so the closes, and every
     /// later change, leave the other rows' table alone.
-    pub fn unshare(&mut self) {
+    pub(crate) fn unshare(&mut self) -> Result<(), i32> {
         if self.is_shared() {
-            *self = self.clone();
+            *self = self.prepare_copy(false)?.publish();
         }
+        Ok(())
+    }
+}
+
+/// An unpublished table and its prepared entries. The source stays borrowed
+/// so its slots cannot change before the new table is filled.
+pub(crate) struct PreparedFdTable<'a> {
+    table: FdTable,
+    entries: Vec<(usize, PreparedDescriptor<'a>)>,
+}
+
+impl PreparedFdTable<'_> {
+    pub(crate) fn publish(mut self) -> FdTable {
+        let inner = Arc::get_mut(&mut self.table.shared)
+            .expect("private fd table")
+            .inner
+            .get_mut();
+        for (index, entry) in self.entries {
+            inner.fds[index] = Some(entry.publish());
+        }
+        self.table
     }
 }
 
@@ -722,16 +925,6 @@ pub(crate) fn add_reference(kind: &FdKind) {
     }
 }
 
-impl FileDescriptor {
-    /// A second entry for the same open file description, counted as dup
-    /// counts it. SCM_RIGHTS carries descriptors this way; one that is never
-    /// installed is closed through `process_task::close_extracted_fds`.
-    pub fn counted_clone(&self) -> FileDescriptor {
-        add_reference(&self.kind);
-        self.clone()
-    }
-}
-
 /// The descriptors of an `FdTable`.
 pub struct FdTableInner {
     /// The file descriptors (None = unused slot)
@@ -742,36 +935,7 @@ pub struct FdTableInner {
     reserved: alloc::vec::Vec<usize>,
 }
 
-impl Clone for FdTableInner {
-    fn clone(&self) -> Self {
-        self.copy_entries(false)
-    }
-}
-
 impl FdTableInner {
-    fn copy_entries(&self, for_fork: bool) -> Self {
-        // CRITICAL: No logging here - this runs during fork() with potential timer interrupts
-        // Logging can cause deadlock if timer fires while holding logger lock
-        let mut cloned_fds = self.fds.clone();
-
-        for slot in cloned_fds.iter_mut() {
-            if let Some(entry) = slot {
-                if for_fork && !super::fd_flags::inherited_on_fork(entry.flags) {
-                    *slot = None;
-                } else {
-                    add_reference(&entry.kind);
-                }
-            }
-        }
-
-        FdTableInner {
-            fds: cloned_fds,
-            allocation_limit: self.allocation_limit,
-            // A reservation belongs to the open in progress in this table.
-            reserved: alloc::vec::Vec::new(),
-        }
-    }
-
     /// Lowering a limit leaves already open descriptors usable.
     pub fn set_limit(&mut self, limit: u64) {
         self.allocation_limit = limit.min(MAX_FDS as u64) as usize;
@@ -788,26 +952,20 @@ impl FdTableInner {
     }
 
     /// A table with no descriptors.
-    fn empty() -> Self {
-        // Try slab allocation first (O(1)), fall back to global heap
-        let fds = if let Some(raw) = FD_TABLE_SLAB.alloc() {
-            // Slab returns zeroed memory; write None into each slot
-            let arr = raw as *mut [Option<FileDescriptor>; INITIAL_FDS];
-            for i in 0..INITIAL_FDS {
-                unsafe {
-                    core::ptr::write(&mut (*arr)[i], None);
-                }
-            }
-            unsafe { SlabBox::from_slab(arr, &FD_TABLE_SLAB) }
-        } else {
-            SlabBox::heap_from_fn(|_| None)
-        };
-
-        FdTableInner {
-            fds: FdSlots::Slab(fds),
+    fn try_empty() -> Result<Self, i32> {
+        Ok(Self {
+            fds: FdSlots::try_empty_initial()?,
             allocation_limit: INITIAL_FDS,
-            reserved: alloc::vec::Vec::new(),
-        }
+            reserved: Vec::new(),
+        })
+    }
+
+    fn empty() -> Self {
+        Self::try_empty().unwrap_or_else(|_| {
+            alloc::alloc::handle_alloc_error(core::alloc::Layout::new::<
+                [Option<FileDescriptor>; INITIAL_FDS],
+            >())
+        })
     }
 
     /// Take all file descriptor entries out of the table, leaving it empty.
@@ -1001,22 +1159,20 @@ impl FdTableInner {
             return Err(16);
         }
 
+        if self.fds[old_fd as usize].is_none() {
+            return Err(9);
+        }
         self.fds.grow(new_fd as usize + 1)?;
-        let mut fd_entry = self.fds[old_fd as usize].clone().ok_or(9)?;
-        fd_entry.flags = descriptor_flags;
+        let mut entry = self.fds[old_fd as usize]
+            .as_ref()
+            .ok_or(9)?
+            .prepare_copy()?
+            .publish();
+        entry.flags = descriptor_flags;
 
-        // Extract the overwritten descriptor under PM. Its caller closes it
-        // after releasing PM, after the replacement reference is established.
-        let overwritten = self.fds[new_fd as usize].take();
-
-        // Every path that creates a second entry for the same pipe, FIFO or
-        // PTY increments its count here; every path that removes one
-        // decrements (sys_close, FdTable::drop, close_cloexec, and the
-        // caller's close of the overwritten entry). #724 review finding M1
-        // was this dup2 side missing. Sockets are counted by their Arc.
-        add_reference(&fd_entry.kind);
-
-        self.fds[new_fd as usize] = Some(fd_entry);
+        // The caller closes the overwritten entry outside PM, after the new
+        // endpoint reference is established.
+        let overwritten = self.fds[new_fd as usize].replace(entry);
         Ok((new_fd, overwritten))
     }
 
@@ -1042,21 +1198,17 @@ impl FdTableInner {
             return Err(22); // EINVAL
         }
 
-        let mut fd_entry = self.fds[old_fd as usize].clone().ok_or(9)?;
-
-        // POSIX: dup and F_DUPFD clear FD_CLOEXEC, F_DUPFD_CLOEXEC sets it
-        fd_entry.flags = if set_cloexec { flags::FD_CLOEXEC } else { 0 };
-
-        // Reserve a free slot before creating any reference, so EMFILE needs
-        // no rollback close or notification while the caller holds PM.
+        if self.fds[old_fd as usize].is_none() {
+            return Err(9);
+        }
         let free_slot = self.free_slot(min_fd as usize)?;
-
-        // Same protocol as dup2() above and fork's table clone: the second
-        // entry is counted before it exists, so sys_close's decrement never
-        // retires the object while a live descriptor still refers to it.
-        add_reference(&fd_entry.kind);
-
-        self.fds[free_slot] = Some(fd_entry);
+        let mut entry = self.fds[old_fd as usize]
+            .as_ref()
+            .ok_or(9)?
+            .prepare_copy()?
+            .publish();
+        entry.flags = if set_cloexec { flags::FD_CLOEXEC } else { 0 };
+        self.fds[free_slot] = Some(entry);
         Ok(free_slot as i32)
     }
 

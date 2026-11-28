@@ -26,7 +26,11 @@ pub fn sys_writev(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     if length == 0 {
         return SyscallResult::Ok(0);
     }
-    let entry = super::metadata::descriptor_entry(fd as i32).ok();
+    let entry = match super::metadata::descriptor_entry(fd as i32) {
+        Ok(entry) => Some(entry),
+        Err(error) if error == errno::ENOMEM as u64 => return SyscallResult::Err(error),
+        Err(_) => None,
+    };
     if let Some(entry) = &entry {
         if let FdKind::RegularFile(file) = &entry.kind {
             return transfer_result(write_file_vectors(entry, file, &vectors, length as usize));
@@ -266,10 +270,14 @@ pub fn sys_readv(fd: u64, iov_ptr: u64, iovcnt: u64) -> SyscallResult {
     if iov_ptr == 0 {
         return SyscallResult::Err(errno::EFAULT as u64);
     }
-    if let Ok(entry) = super::metadata::descriptor_entry(fd as i32) {
-        if let FdKind::RegularFile(file) = &entry.kind {
-            return transfer_result(read_file_vectors(&entry, file, iov_ptr, iovcnt));
+    match super::metadata::descriptor_entry(fd as i32) {
+        Ok(entry) => {
+            if let FdKind::RegularFile(file) = &entry.kind {
+                return transfer_result(read_file_vectors(&entry, file, iov_ptr, iovcnt));
+            }
         }
+        Err(error) if error == errno::ENOMEM as u64 => return SyscallResult::Err(error),
+        Err(_) => {}
     }
 
     let mut total: u64 = 0;

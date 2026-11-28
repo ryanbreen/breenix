@@ -202,12 +202,13 @@ fn target(mqd: i32) -> Result<Target, u64> {
     let FdKind::Ipc(file) = &fd.kind else {
         return Err(EBADF as u64);
     };
-    let queue = file.as_any().downcast_ref::<MqFile>().ok_or(EBADF as u64)?.0.clone();
+    let queue = &file.as_any().downcast_ref::<MqFile>().ok_or(EBADF as u64)?.0;
     // The group's own row carries its image, whichever thread calls; a
     // delivery checks the same row (`send_kernel_signal`).
     let tgid = close_owner(pid, process.thread_group_id).as_u64();
     let exec_id = manager.get_process(ProcessId::new(tgid)).map_or(process.exec_id, |p| p.exec_id);
-    Ok(Target { queue, fd: fd.clone(), tgid, exec_id, uid: process.cred.uid })
+    let fd = fd.try_snapshot().map_err(|error| error as u64)?;
+    Ok(Target { queue: queue.clone(), fd, tgid, exec_id, uid: process.cred.uid })
 }
 
 fn nonblocking(fd: &FileDescriptor) -> bool {
