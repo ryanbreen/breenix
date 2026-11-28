@@ -24,15 +24,6 @@ use x86_64::structures::paging::{FrameAllocator, PhysFrame, Size4KiB};
 #[cfg(target_arch = "x86_64")]
 use x86_64::PhysAddr;
 
-/// Whether a physical address belongs to allocator-managed RAM.
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn is_usable_address(address: u64) -> bool {
-    MEMORY_INFO.get().is_some_and(|info| {
-        info.iter()
-            .any(|region| address >= region.start && address < region.end)
-    })
-}
-
 /// Low memory floor - we never allocate frames below 1MiB
 /// This avoids issues with:
 /// - Frame 0x0 (null pointer confusion)
@@ -618,29 +609,31 @@ fn allocate_for_site(site: u16, owner: u8, class: Mobility) -> Option<FrameLease
 
 /// A frame for a slab page. The testing build's simulated frame exhaustion
 /// (`enable_oom_simulation`) models user pages running out, and the fixed
-/// heap the slab layer replaces did not see it, so this path does not either.
+/// heap the slab layer replaced did not see it, so this path does not either.
 /// No logging, formatting or allocation: the slab layer calls it with its
 /// cache lock held and interrupts masked, and runs the slow path itself.
 /// With `wait` false it waits for no lock (E1 plan 6.6), and a held lock with
 /// no frame elsewhere is `SlabFrameMiss::Busy`.
 ///
-/// Slab pages come from `zone::HEAP_FRAMES`: `DMA32` while it has room
-/// above `min`, then `NORMAL`.
+/// Heap memory is not DMA memory (E1-9), so slab pages come from `NORMAL`
+/// first, as any kernel frame does, and leave `DMA32` for devices.
 #[track_caller]
 pub(crate) fn allocate_slab_frame(wait: bool) -> Result<PhysFrame, SlabFrameMiss> {
     let ctx = if wait { Ctx::NoReclaim } else { Ctx::Atomic };
-    allocate_claimed(frame_site(Location::caller()), 0, Mobility::Unmovable, zone::HEAP_FRAMES, ctx, false)
+    allocate_claimed(frame_site(Location::caller()), 0, Mobility::Unmovable, Want::Any, ctx, false)
         .map(FrameLease::frame)
         .map_err(|error| if error == AllocError::Refused { SlabFrameMiss::Busy } else { SlabFrameMiss::Exhausted })
 }
 
-/// A frame for the fixed kernel heap's own mapping (x86), from
-/// `zone::HEAP_FRAMES` as slab pages are.
-#[cfg(target_arch = "x86_64")]
+/// `count` physically contiguous frames for the heap's emergency reserve,
+/// from `NORMAL` first, each claimed as kernel memory (`FrameOwner::Other`):
+/// the first pfn. The reserve keeps them for the boot.
 #[track_caller]
-pub(crate) fn allocate_heap_frame() -> Option<PhysFrame> {
-    let site = frame_site(Location::caller());
-    allocate_claimed(site, 0, site_class(site), zone::HEAP_FRAMES, frame_ctx(), true).ok().map(FrameLease::frame)
+pub(crate) fn allocate_heap_run(count: usize) -> Option<u64> {
+    if count == 0 {
+        return None;
+    }
+    allocate_run(count, Want::Any, frame_site(Location::caller()), FrameOwner::Other as u8)
 }
 
 #[track_caller]

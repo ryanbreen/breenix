@@ -761,11 +761,6 @@ fn stop_device(device_index: usize, guard: BlockMmioRequestGuard<'_>) {
     guard.wedge();
 }
 
-#[inline(always)]
-fn virt_to_phys(addr: u64) -> u64 {
-    addr - crate::memory::physical_memory_offset().as_u64()
-}
-
 /// Chain storage for a device: its static headers and status bytes, and
 /// `frames` data frames per chain allocated one by one. A device that gets no
 /// frames runs one chain over its static page.
@@ -781,8 +776,8 @@ fn chain_storage(device_index: usize, chains: usize, frames: usize, out: &mut [C
     let mut made = 0;
     'chains: for (index, chain) in out.iter_mut().enumerate().take(chains) {
         let mut storage = ChainStorage::EMPTY;
-        storage.header = virt_to_phys(header_base + 16 * index as u64);
-        storage.status = virt_to_phys(status_base + 16 * index as u64);
+        storage.header = crate::memory::dma::bus_of(header_base + 16 * index as u64);
+        storage.status = crate::memory::dma::bus_of(status_base + 16 * index as u64);
         let mut taken: [Option<DmaBuffer>; CHAIN_FRAMES] = [const { None }; CHAIN_FRAMES];
         for count in 0..frames {
             // Descriptor addresses are 64 bits (virtio 1.0, 2.4.5), so a
@@ -812,9 +807,9 @@ fn chain_storage(device_index: usize, chains: usize, frames: usize, out: &mut [C
             device_index
         );
         let mut storage = ChainStorage::EMPTY;
-        storage.header = virt_to_phys(header_base);
-        storage.status = virt_to_phys(status_base);
-        storage.frames[0] = virt_to_phys(page);
+        storage.header = crate::memory::dma::bus_of(header_base);
+        storage.status = crate::memory::dma::bus_of(status_base);
+        storage.frames[0] = crate::memory::dma::bus_of(page);
         storage.frame_count = 1;
         out[0] = storage;
         made = 1;
@@ -920,7 +915,7 @@ fn init_device(
     let layout = split_layout(queue_size, 4096);
 
     let queue_mem = unsafe { &raw mut QUEUE_MEM[device_index] } as *mut u8;
-    let queue_phys = virt_to_phys(queue_mem as u64);
+    let queue_phys = crate::memory::dma::bus_of(queue_mem as u64);
     unsafe { core::ptr::write_bytes(queue_mem, 0, QUEUE_BYTES) };
 
     if version == 1 {

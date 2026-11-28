@@ -1406,6 +1406,34 @@ under the guard.
 **bbench.** The before series is `e2-5-before-eee7edc9-20261128` (31 Breenix rows measured) and the after
 series is recorded at the PR's head on the same base; the PR body has both.
 
+#### E2.5 follow-up: reuse resident runs across passes
+
+A no-wait pass used to copy a resident run and discard its identity. If serving
+a cold run with the mount lock released evicted that resident run, the next pass
+requested it again. The host check warms the tail of a sparse file in a
+one-block cache, then reads from the cold start through the tail. The cold read
+evicts the tail after the first pass copies it, so the old code issues two
+device requests for a read with one cold run. The frame-fill check evicts a
+resident tail at the first copy into the frames and checks both requests and
+page outcomes.
+
+- **DEV-39(2) detail.** Keep the identity of a verified resident run along
+  with the runs read with the lock released, because the caller's buffer and
+  fill frames already own those bytes even after eviction.
+- Keep REF checksums inline in the run record because the 64 KiB device run
+  limit bounds their count and recording a resident run needs no extra allocation.
+- The retry checks the current file range, device blocks and REF checksums
+  before reusing the bytes. Each pass begins by discarding the runs the
+  previous pass did not reach, including on a read-only mount whose pass
+  lost the pin race and passes again without fetching. Node reads keep their existing generation pin and cache
+  rules. The I7 guard and the four DEV-53 exceptions retain their existing
+  scope.
+- A read-only pass can stop in `observe_publication` because the newer
+  view's metadata is cold, before the operation's own pass and its restart
+  run. The data runs the operation still holds then belong to the previous
+  view, so `passes` fetches data only when the operation ran in that pass.
+  The next pass that runs restarts from the last pass that wrote the buffer.
+
 ### E2.6: lock types and the validator
 
 - **6a.** `sync::{SpinLock, IrqSpinLock, SleepLock, SleepRwLock}`, with `IrqSafeMutex` and `MountLock`
@@ -1522,6 +1550,51 @@ out-of-order release receipt.
   and `disk.*` under concurrent syscalls.
 - **Boot.** The change is x86-only, and x86 QEMU is not used (DEV-31(2)). Its boot evidence is the coordinator's
   kernel-only flash, with a staging boot and an SSH check (§12, Q1).
+
+#### E2.7 as built: deviations (ruling DEV-39(2))
+
+The builder resolved these details against the code. Each has one sentence of reason.
+
+- **The ISR locks move in E2.7.** §8 puts the x86 ISR lock inventory with E2.6b's driver migration, which has not
+  landed, so E2.7 takes the inventory itself and converts the six raw locks it found to `IrqSpinLock`: virtio-sound's
+  `SOUND_DEVICE`, `ctrl_queue` and `tx_queue`, virtio-blk's `engine` and `BLOCK_DEVICES`, and the PS/2 decoder,
+  because the interrupt enable must not land while an ISR can wait on a lock its own CPU's syscall holds.
+  `SOUND_DEVICE` was the one held unmasked by thread-side callers (`init`, `is_initialized`, the `sys_audio_*`
+  paths) and locked with a blocking acquisition from IRQ 10/11.
+- **The inventory's shape.** It is a table in `tests/sync_lock_types_structure.rs`: the functions each x86 ISR
+  reaches, read with their same-file callees by unqualified name, methods listed by name, and the 8 lock
+  acquisitions in that text, which must equal the table. Three checks keep the root list complete: each `set_handler_fn` gate in
+  `interrupts.rs` is a listed root or a classified exception, each MSI registration in `kernel/src` is listed, and
+  each `crate::drivers::` call in the read text reaches a listed function. A source scan cannot resolve method calls,
+  and this shape names the methods it reads instead.
+- **Where the inventory stops.** It reads the x86 side (the x86 handlers, x86-only drivers and x86 arms, plus the
+  shared drivers x86 wires: AHCI, NVMe and xHCI) and stops at the shared services an ARM64 interrupt also calls
+  (the scheduler's wake paths, the event queue, softirqs, the input core and TTY, `Completion`), because §4.3's
+  premise is that ARM64 syscalls already run with interrupts enabled over that code.
+- **One raw lock stays.** `interrupts::PICS` is try-locked by `irq::eoi`, which writes the 8259's EOI ports directly
+  when the lock is busy, so it cannot wait on the interrupted syscall. It is used only without a local APIC and is
+  declared in `interrupts.rs` (Tier 2). The table records it as `TryWithFallback`, and E2.6b converts it with that
+  file's other raw locks.
+- **The dispatch path is pinned by its gate.** `check_need_resched_and_switch` returns at its depth gate before any
+  scheduling decision when it interrupts a braked syscall (checked in the same file), so its scheduler and process
+  locks are not inventoried. The scheduler's locks are held with interrupts masked by their own API
+  (`tests/teardown_structure.rs`'s scheduler-lock census).
+- **What the inventory leaves out.** Synchronous exceptions (#PF, #GP and the other 8 classified gates) run at the
+  instruction that raised them, in that instruction's context, so the syscall's interrupt mask does not change what
+  they find held. Log records written from an ISR's failure arm (COM1 receive overflow, `generic_handler`) go to the
+  x86 logger, whose ring lock is taken with interrupts masked at its sites in `serial.rs`; E2.6b migrates it.
+- **The park baseline flag.** `park::enter_syscall` now records an unmasked baseline on x86 too, in a commit after the
+  Tier-1 one, so no tree has unmasked baselines with masked syscalls. The flag stays until E2.11 deletes the
+  baselines. `tools/park-host-tests` keeps its masked-baseline rows, because they drive `park_core::classify` and
+  `park::wait`'s restoration of a masked entry, which remain.
+- **One check file for the order, the flag and fork.** `tests/syscall_entry_order_structure.rs` also pins the
+  unmasked baseline and the fork copy's lack of an explicit unmask, so the PR's first commit is red on each change.
+- **The return path.** After the dispatch, `rust_syscall_handler`'s signal delivery, TSS write and `irq_log` flush now
+  run with interrupts enabled. The brake still holds, so the syscall cannot migrate, and E2.10a still removes the TSS
+  writes (§4.5).
+- **No boot in the PR.** The code changes are x86-only (`park::enter_syscall` already stored false on ARM64), so no
+  ARM64 boot can reach them, and x86 QEMU is not used. The x86 evidence is the coordinator's next R240 kernel-only
+  flash through the one-reboot path.
 
 ### E2.8: the address space off PROCESS_MANAGER
 

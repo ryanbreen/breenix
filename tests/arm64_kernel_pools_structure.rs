@@ -1,5 +1,6 @@
-//! The ARM64 kernel heap and kernel-stack pool come from the memory map, not
-//! from the platform (audit locals, DEV-29(4), DEV-27(2)).
+//! The ARM64 kernel-stack pool comes from the memory map, not from the
+//! platform (audit locals, DEV-29(4), DEV-27(2)), and the kernel heap takes
+//! its frames from the frame pool (E1-9).
 //!
 //! `arm64_boot_contract::phys_memory::place_kernel_pools` is checked against
 //! synthetic memory maps by that crate's own tests. These checks pin that the

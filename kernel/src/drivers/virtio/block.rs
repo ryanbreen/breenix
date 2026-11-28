@@ -27,6 +27,7 @@ use super::pci_transport::VirtioPciDevice;
 use super::queue::{VirtqAvail, VirtqDesc, VirtqUsed, Virtqueue};
 use super::VirtioDevice;
 use crate::drivers::pci::Device as PciDevice;
+use crate::sync::IrqSpinLock;
 use crate::task::completion::Completion;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -466,8 +467,8 @@ pub struct VirtioBlockDevice {
     /// The queue memory; the engine below builds and drains its ring.
     _queue: Virtqueue,
     /// Request chains in flight on queue 0. The interrupt handler drains it,
-    /// so thread-side holders mask interrupts (`with_engine`).
-    engine: Mutex<BlkQueue<PciRing>>,
+    /// so it is an IrqSpinLock, whose holders mask interrupts (`with_engine`).
+    engine: IrqSpinLock<BlkQueue<PciRing>>,
     /// Admission by sector range, and the waiters for ranges and slots.
     request_gate: BlockRequestGate,
     /// ISR-to-submitter completion, one per chain slot.
@@ -635,7 +636,7 @@ impl VirtioBlockDevice {
             device,
             interrupt_line: pci_dev.interrupt_line,
             _queue: queue,
-            engine: Mutex::new(engine),
+            engine: IrqSpinLock::new(engine),
             request_gate: BlockRequestGate::new(),
             completions: [const { SlotCompletion::new() }; MAX_CHAINS],
             next_token: AtomicU32::new(0),
@@ -721,11 +722,11 @@ impl VirtioBlockDevice {
         }
     }
 
-    /// Run `f` with the engine locked and interrupts masked. The interrupt
+    /// Run `f` with the engine locked, which masks interrupts. The interrupt
     /// handler takes the same lock to drain completions, so it must not
     /// find the lock held by the thread it interrupted.
     fn with_engine<R>(&self, f: impl FnOnce(&mut BlkQueue<PciRing>) -> R) -> R {
-        x86_64::instructions::interrupts::without_interrupts(|| f(&mut self.engine.lock()))
+        f(&mut self.engine.lock())
     }
 
     /// The owner tags of the slots that have owners, for waking them after a stop.
@@ -1000,8 +1001,9 @@ impl VirtioBlockDevice {
             return false;
         }
 
-        // Every thread-side holder masks interrupts, so on this CPU the lock
-        // is free, and a holder on another CPU releases it within a few
+        // The engine is an IrqSpinLock, whose thread-side holders mask
+        // interrupts, so on this CPU the lock is free, and a holder on another
+        // CPU releases it within a few
         // descriptor updates. Skipping the drain would lose the completion:
         // the ISR read above has already acknowledged it.
         let mut woken = [(0usize, 0u32); MAX_CHAINS];
@@ -1040,14 +1042,14 @@ impl VirtioBlockDevice {
 
 // Global block device instances
 static BLOCK_DEVICE: Mutex<Option<Arc<VirtioBlockDevice>>> = Mutex::new(None);
-static BLOCK_DEVICES: Mutex<alloc::vec::Vec<Arc<VirtioBlockDevice>>> =
-    Mutex::new(alloc::vec::Vec::new());
+static BLOCK_DEVICES: IrqSpinLock<alloc::vec::Vec<Arc<VirtioBlockDevice>>> =
+    IrqSpinLock::new(alloc::vec::Vec::new());
 
-/// Run `f` with the device list locked and interrupts masked. The shared-line
-/// interrupt handler looks devices up here, so it must never find the lock
-/// held by the thread it interrupted.
+/// Run `f` with the device list locked, which masks interrupts. The
+/// shared-line interrupt handler looks devices up here, so it must not find
+/// the lock held by the thread it interrupted.
 fn with_block_devices<R>(f: impl FnOnce(&mut alloc::vec::Vec<Arc<VirtioBlockDevice>>) -> R) -> R {
-    x86_64::instructions::interrupts::without_interrupts(|| f(&mut BLOCK_DEVICES.lock()))
+    f(&mut BLOCK_DEVICES.lock())
 }
 
 /// Initialize the VirtIO block driver

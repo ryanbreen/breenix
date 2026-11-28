@@ -387,11 +387,6 @@ struct SoundDeviceState {
     stream_started: bool,
 }
 
-#[inline(always)]
-fn virt_to_phys(addr: u64) -> u64 {
-    addr - crate::memory::physical_memory_offset().as_u64()
-}
-
 /// Initialize the VirtIO Sound device
 pub fn init() -> Result<(), &'static str> {
     unsafe {
@@ -471,7 +466,7 @@ fn setup_queue(
     let queue_size = core::cmp::min(queue_num_max, 16);
     device.set_queue_num(queue_size);
 
-    let queue_phys = virt_to_phys(queue as u64);
+    let queue_phys = crate::memory::dma::bus_of(queue as u64);
 
     unsafe {
         for i in 0..15 {
@@ -604,8 +599,8 @@ pub fn setup_stream() -> Result<(), &'static str> {
     };
     let device = VirtioMmioDevice::probe(base).ok_or("Device disappeared")?;
 
-    let cmd_phys = virt_to_phys(&raw const CMD_BUF as u64);
-    let resp_phys = virt_to_phys(&raw const RESP_BUF as u64);
+    let cmd_phys = crate::memory::dma::bus_of(&raw const CMD_BUF as u64);
+    let resp_phys = crate::memory::dma::bus_of(&raw const RESP_BUF as u64);
 
     // 1. SET_PARAMS
     unsafe {
@@ -728,9 +723,9 @@ pub fn write_pcm(data: &[u8]) -> Result<usize, &'static str> {
         (&mut (*buf_ptr).data)[..len].copy_from_slice(&data[..len]);
     }
 
-    let xfer_phys = virt_to_phys(&raw const TX_XFER as u64);
-    let pcm_phys = virt_to_phys(&raw const PCM_BUF as u64);
-    let status_phys = virt_to_phys(&raw const TX_STATUS as u64);
+    let xfer_phys = crate::memory::dma::bus_of(&raw const TX_XFER as u64);
+    let pcm_phys = crate::memory::dma::bus_of(&raw const PCM_BUF as u64);
+    let status_phys = crate::memory::dma::bus_of(&raw const TX_STATUS as u64);
 
     unsafe {
         let xfer_ptr = &raw mut TX_XFER;

@@ -1,47 +1,42 @@
-//! Failure-only, system-wide heap accounting for a suite case. Only the heap
-//! lock owner writes a sample. The runner can read the last completed sample
-//! even if another CPU is in the allocator when the case fails.
+//! Failure-only heap accounting for a suite case, at the span arenas' locks:
+//! the locks that replaced the fixed heap's for requests above a page
+//! (E1-9). Each arena's owner of its lock writes that arena's counts, and a
+//! failed case's report adds up the arenas whose lock is free then, so the
+//! runner can read it even if another CPU is in an arena when the case fails.
 
 use core::sync::atomic::{AtomicU64, Ordering};
-
-#[path = "../task/cpu_sample.rs"]
-mod sample;
-use sample::Sample;
-
-use super::Heap;
 
 pub(crate) const PR_HEAP_CASE: u64 = 0x4252_000a;
 
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static ACTIVE: AtomicU64 = AtomicU64::new(0);
-static PUBLISHED: AtomicU64 = AtomicU64::new(0);
-static SAMPLES: [Sample<6>; 2] = [const { Sample::new() }; 2];
 static NOTICE: crate::log_notice::Record = crate::log_notice::Record::new();
 
-pub(super) struct LockWait {
+/// One wait for an arena lock, timed only while a case is active.
+pub(crate) struct LockWait {
     epoch: u64,
     since_ns: Option<u64>,
 }
 
 impl LockWait {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             epoch: ACTIVE.load(Ordering::Acquire),
             since_ns: None,
         }
     }
 
-    pub(super) fn active(&self) -> bool {
+    fn active(&self) -> bool {
         self.epoch != 0
     }
 
-    pub(super) fn contended(&mut self) {
+    pub(crate) fn contended(&mut self) {
         if self.active() && self.since_ns.is_none() {
             self.since_ns = crate::time::tsc::nanoseconds_since_base();
         }
     }
 
-    pub(super) fn acquired(&mut self) {
+    pub(crate) fn acquired(&mut self) {
         if let Some(start) = self.since_ns {
             self.since_ns =
                 crate::time::tsc::nanoseconds_since_base().map(|end| end.saturating_sub(start));
@@ -49,7 +44,8 @@ impl LockWait {
     }
 }
 
-pub(super) struct Counts {
+/// One arena's counts for the active case, written under its lock.
+pub(crate) struct CaseCounts {
     epoch: u64,
     walk_total: u64,
     walk_max: u32,
@@ -57,8 +53,21 @@ pub(super) struct Counts {
     wait_max_ns: u64,
 }
 
-impl Counts {
-    pub(super) const fn new() -> Self {
+/// The counts of the arenas a report could read.
+#[derive(Default)]
+pub(crate) struct CaseTotals {
+    pub spans: u64,
+    pub largest_free: u32,
+    pub walk_total: u64,
+    pub walk_max: u32,
+    pub wait_total_ns: u64,
+    pub wait_max_ns: u64,
+    /// Arenas whose lock was held when the report ran, not counted.
+    pub busy: u64,
+}
+
+impl CaseCounts {
+    pub(crate) const fn new() -> Self {
         Self {
             epoch: 0,
             walk_total: 0,
@@ -68,7 +77,9 @@ impl Counts {
         }
     }
 
-    pub(super) fn record(&mut self, heap: &Heap, wait: LockWait, walk: u32) {
+    /// Count one arena operation: its lock wait and the `heap_index` class
+    /// heads its allocation visited.
+    pub(crate) fn record(&mut self, wait: LockWait, walk: u32) {
         if !wait.active() || wait.epoch != ACTIVE.load(Ordering::Relaxed) {
             return;
         }
@@ -83,18 +94,19 @@ impl Counts {
         self.walk_max = self.walk_max.max(walk);
         self.wait_total_ns = self.wait_total_ns.saturating_add(wait_ns);
         self.wait_max_ns = self.wait_max_ns.max(wait_ns);
+    }
 
-        let (nodes, largest) = heap.free_shape();
-        let index = (PUBLISHED.load(Ordering::Relaxed) ^ 1) as usize;
-        SAMPLES[index].store([
-            self.epoch,
-            (u64::from(nodes) << 32) | u64::from(largest),
-            self.walk_total,
-            u64::from(self.walk_max),
-            self.wait_total_ns,
-            self.wait_max_ns,
-        ]);
-        PUBLISHED.store(index as u64, Ordering::Release);
+    /// Add these counts, if they are case `epoch`'s, and the arena's shape.
+    pub(crate) fn add_to(&self, epoch: u64, spans: usize, largest_free: u32, totals: &mut CaseTotals) {
+        totals.spans += spans as u64;
+        totals.largest_free = totals.largest_free.max(largest_free);
+        if self.epoch != epoch {
+            return;
+        }
+        totals.walk_total = totals.walk_total.saturating_add(self.walk_total);
+        totals.walk_max = totals.walk_max.max(self.walk_max);
+        totals.wait_total_ns = totals.wait_total_ns.saturating_add(self.wait_total_ns);
+        totals.wait_max_ns = totals.wait_max_ns.max(self.wait_max_ns);
     }
 }
 
@@ -136,19 +148,9 @@ pub(crate) fn sys_heap_case(action: u64) -> crate::syscall::SyscallResult {
 }
 
 fn report(epoch: u64) {
-    let latest = PUBLISHED.load(Ordering::Acquire) as usize;
-    let sample = [latest, latest ^ 1]
-        .into_iter()
-        .find_map(|index| SAMPLES[index].load().filter(|row| row[0] == epoch));
-    if let Some([_, shape, walk_total, walk_max, wait_total, wait_max]) = sample {
-        let nodes = shape >> 32;
-        let largest = shape as u32;
-        NOTICE.post_again(format_args!(
-            "KERNEL_HEAP_CASE epoch={epoch} free_nodes={nodes} largest_free_bytes={largest} alloc_walk_max={walk_max} alloc_walk_total={walk_total} lock_wait_ns={wait_total} lock_wait_max_ns={wait_max} scope=kernel"
-        ));
-    } else {
-        NOTICE.post_again(format_args!(
-            "KERNEL_HEAP_CASE epoch={epoch} sample=unavailable scope=kernel"
-        ));
-    }
+    let totals = super::super::large::case_totals(epoch);
+    NOTICE.post_again(format_args!(
+        "KERNEL_HEAP_CASE epoch={epoch} layer=span spans={} largest_free_bytes={} alloc_walk_max={} alloc_walk_total={} lock_wait_ns={} lock_wait_max_ns={} arenas_busy={} scope=kernel",
+        totals.spans, totals.largest_free, totals.walk_max, totals.walk_total, totals.wait_total_ns, totals.wait_max_ns, totals.busy
+    ));
 }

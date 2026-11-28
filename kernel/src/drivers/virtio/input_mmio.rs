@@ -225,11 +225,6 @@ static MOUSE_BUTTONS: AtomicU32 = AtomicU32::new(0);
 /// IRQ = VIRTIO_IRQ_BASE + slot_number
 const VIRTIO_IRQ_BASE: u32 = 48;
 
-#[inline(always)]
-fn virt_to_phys(addr: u64) -> u64 {
-    addr - crate::memory::physical_memory_offset().as_u64()
-}
-
 // =============================================================================
 // Descriptor Helpers (generic over queue memory)
 // =============================================================================
@@ -517,7 +512,7 @@ fn init_input_device_queue(
     let size = if num_buffers == NUM_TABLET_BUFFERS { &TABLET_QUEUE_SIZE } else { &KBD_QUEUE_SIZE };
     size.store(actual_size as u16, Ordering::Release);
 
-    let queue_phys = virt_to_phys(queue_mem_base as u64);
+    let queue_phys = crate::memory::dma::bus_of(queue_mem_base as u64);
     let desc_addr = queue_phys;
     let avail_addr = queue_phys + avail_offset;
     let used_addr = queue_phys + used_offset;
@@ -534,7 +529,7 @@ fn init_input_device_queue(
     }
 
     // Post event buffers
-    let event_base_phys = virt_to_phys(event_buffers_base_virt);
+    let event_base_phys = crate::memory::dma::bus_of(event_buffers_base_virt);
     unsafe {
         for i in 0..actual_size {
             let event_addr = event_base_phys + (i * EVENT_SIZE) as u64;

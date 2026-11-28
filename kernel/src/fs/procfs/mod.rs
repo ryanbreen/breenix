@@ -1361,6 +1361,16 @@ fn generate_meminfo() -> String {
     // named caches' and its descriptors' and magazines'.
     let slab_kb = crate::memory::kmem::slab_pages() as u64 * 4;
 
+    // The heap has no fixed size (E1-9): it grows from the frames the zones
+    // manage. KernelHeapFree is those frames' bytes less the bytes the
+    // heap's live blocks hold, so it falls by what the heap gives out and
+    // rises by what is freed back to it, as it did on the fixed heap, without
+    // counting memory other users hold. KernelHeapPeak is the most memory the
+    // heap's layers have held at once, free space inside them included.
+    let heap = crate::memory::kmem::heap_stats();
+    let heap_free_kb = ((stats.managed_frames * 4096).saturating_sub(heap.live_bytes) / 1024) as u64;
+    let heap_peak_kb = heap.peak_frames as u64 * 4;
+
     // Kernel heap is 32 MiB fixed
     let kernel_stack_kb: u64 = 32 * 1024; // 32 MiB heap as rough kernel memory estimate
 
@@ -1401,8 +1411,8 @@ fn generate_meminfo() -> String {
         used_kb,  // Committed_AS = used memory
         0u64,     // No vmalloc tracking
         0u64,     // No vmalloc tracking
-        crate::memory::heap::free_bytes() / 1024,
-        crate::memory::heap::high_water_bytes() / 1024,
+        heap_free_kb,
+        heap_peak_kb,
     ) + &zone_meminfo()
 }
 

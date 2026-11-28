@@ -68,6 +68,11 @@ pub struct Arena<T: Copy> {
     spans: usize,
     /// The one empty span the arena keeps, if any.
     retained: *mut Span<T>,
+    /// The bytes the spans' blocks hold, `heap_index`'s headers included.
+    used: usize,
+    /// The `heap_index` class heads the allocations visited since the last
+    /// `take_walk`, for the heap's suite-case counts.
+    walk: u32,
 }
 
 // SAFETY: the spans are reached only through the arena that owns them, which
@@ -116,12 +121,39 @@ pub unsafe fn owner<T>(ptr: NonNull<u8>) -> usize {
 
 impl<T: Copy> Arena<T> {
     pub const fn new(id: usize) -> Self {
-        Self { id, bins: [null_mut(); BINS], nonempty: 0, spans: 0, retained: null_mut() }
+        Self { id, bins: [null_mut(); BINS], nonempty: 0, spans: 0, retained: null_mut(), used: 0, walk: 0 }
     }
 
     /// The spans this arena holds, the kept empty one included.
     pub fn spans(&self) -> usize {
         self.spans
+    }
+
+    /// The bytes this arena's blocks hold, `heap_index`'s block headers and
+    /// rounding included.
+    pub fn used_bytes(&self) -> usize {
+        self.used
+    }
+
+    /// The class heads visited since the last call, and start again at 0.
+    pub fn take_walk(&mut self) -> u32 {
+        core::mem::take(&mut self.walk)
+    }
+
+    /// The largest free extent of the spans in the highest nonempty bin,
+    /// which holds the arena's largest free extent.
+    pub fn largest_free(&self) -> u32 {
+        if self.nonempty == 0 {
+            return 0;
+        }
+        let mut span = self.bins[(31 - self.nonempty.leading_zeros()) as usize];
+        let mut largest = 0;
+        // SAFETY: a binned span is this arena's and mapped.
+        while let Some(current) = unsafe { span.as_ref() } {
+            largest = largest.max(current.heap.free_shape().1);
+            span = current.next;
+        }
+        largest
     }
 
     /// Whether the arena keeps an empty span.
@@ -179,7 +211,11 @@ impl<T: Copy> Arena<T> {
 
     unsafe fn take_from(&mut self, span: *mut Span<T>, layout: Layout) -> Option<NonNull<u8>> {
         unsafe {
-            let ptr = (*span).heap.allocate(layout).0?;
+            let before = (*span).heap.used();
+            let (ptr, walk) = (*span).heap.allocate(layout);
+            self.walk = self.walk.saturating_add(walk);
+            let ptr = ptr?;
+            self.used += (*span).heap.used() - before;
             if span == self.retained {
                 self.retained = null_mut();
             }
@@ -242,7 +278,10 @@ impl<T: Copy> Arena<T> {
             span.write(Span { heap: Heap::empty(), token, arena: self.id, bin: NO_BIN, prev: null_mut(), next: null_mut() });
             (*span).heap.init(base.as_ptr().add(RECORD_BYTES), SPAN_BYTES - RECORD_BYTES);
             self.spans += 1;
-            let ptr = (*span).heap.allocate(layout).0.expect("a new span holds each request a span serves");
+            let (ptr, walk) = (*span).heap.allocate(layout);
+            let ptr = ptr.expect("a new span holds each request a span serves");
+            self.walk = self.walk.saturating_add(walk);
+            self.used += (*span).heap.used();
             self.link(span);
             Ok(ptr)
         }
@@ -261,7 +300,9 @@ impl<T: Copy> Arena<T> {
         let span = span_of::<T>(ptr);
         unsafe {
             check_size(&(*span).heap, ptr, size)?;
+            let before = (*span).heap.used();
             (*span).heap.deallocate(ptr);
+            self.used -= before - (*span).heap.used();
             self.rebin(span);
             if (*span).heap.used() != 0 {
                 return Ok(None);
@@ -288,9 +329,11 @@ impl<T: Copy> Arena<T> {
         let span = span_of::<T>(ptr);
         unsafe {
             check_size(&(*span).heap, ptr, old_size)?;
+            let before = (*span).heap.used();
             if !(*span).heap.resize_in_place(ptr, new_size) {
                 return Ok(false);
             }
+            self.used = self.used - before + (*span).heap.used();
             self.rebin(span);
         }
         Ok(true)

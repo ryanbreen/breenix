@@ -119,26 +119,6 @@ impl core::ops::Deref for AlignedAtomicU32 {
 #[cfg(target_arch = "aarch64")]
 const HHDM_BASE: u64 = 0xFFFF_0000_0000_0000;
 
-/// Convert a kernel VA to the device-visible IPA, including the linked RAM alias.
-#[inline]
-fn virt_to_phys(virt: u64) -> u64 {
-    #[cfg(target_arch = "aarch64")]
-    {
-        crate::platform_config::kernel_va_to_ipa(virt)
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        let phys = virt
-            .checked_sub(crate::memory::physical_memory_offset().as_u64())
-            .expect("AHCI DMA pointer below direct map");
-        assert!(
-            crate::memory::frame_allocator::is_usable_address(phys),
-            "AHCI DMA pointer outside direct-mapped RAM"
-        );
-        phys
-    }
-}
-
 /// Clean (flush) a range of memory from CPU caches to the point of coherency.
 ///
 /// Must be called after writing DMA descriptors/data and before issuing
@@ -1932,7 +1912,7 @@ impl AhciController {
                 core::ptr::write_bytes(ptr, 0, size);
             }
             dma_cache_clean(ptr as *const u8, size);
-            virt_to_phys(ptr as u64)
+            crate::memory::dma::bus_of(ptr as u64)
         } else {
             drop(dma_lock);
             return None;
@@ -2673,8 +2653,8 @@ impl AhciController {
         let dma = dma_lock[dma_index].as_mut().ok_or("AHCI: no DMA memory")?;
 
         // Compute physical addresses from the dma reference (see read_sector comment).
-        let cmd_table_phys = virt_to_phys(&dma.cmd_tables[0] as *const CmdTable as u64);
-        let dma_buf_phys = virt_to_phys(dma.dma_bufs[0].as_ptr() as u64);
+        let cmd_table_phys = crate::memory::dma::bus_of(&dma.cmd_tables[0] as *const CmdTable as u64);
+        let dma_buf_phys = crate::memory::dma::bus_of(dma.dma_bufs[0].as_ptr() as u64);
 
         // Command header: CFL=5 (5 dwords = 20 bytes for H2D FIS), 1 PRDT entry
         dma.cmd_list[0].dw0 = (1 << 16) | 5; // PRDTL=1, CFL=5
@@ -2740,8 +2720,8 @@ impl AhciController {
             let dma = dma_lock[dma_index].as_mut().ok_or(AhciReadError::Setup("AHCI: no DMA memory"))?;
 
             // Compute physical addresses from the dma reference.
-            let cmd_table_phys = virt_to_phys(&dma.cmd_tables[0] as *const CmdTable as u64);
-            let dma_buf_phys = virt_to_phys(dma.dma_bufs[0].as_ptr() as u64);
+            let cmd_table_phys = crate::memory::dma::bus_of(&dma.cmd_tables[0] as *const CmdTable as u64);
+            let dma_buf_phys = crate::memory::dma::bus_of(dma.dma_bufs[0].as_ptr() as u64);
 
             // Command header: CFL=5, PRDTL=1, not a write
             dma.cmd_list[0].dw0 = (1 << 16) | 5;
@@ -2807,8 +2787,8 @@ impl AhciController {
             let mut dma_lock = PORT_DMA.lock();
             let dma = dma_lock[dma_index].as_mut().ok_or("AHCI: no DMA memory")?;
 
-            let cmd_table_phys = virt_to_phys(&dma.cmd_tables[0] as *const CmdTable as u64);
-            let dma_buf_phys = virt_to_phys(dma.dma_bufs[0].as_ptr() as u64);
+            let cmd_table_phys = crate::memory::dma::bus_of(&dma.cmd_tables[0] as *const CmdTable as u64);
+            let dma_buf_phys = crate::memory::dma::bus_of(dma.dma_bufs[0].as_ptr() as u64);
 
             // Copy data to DMA buffer slot 0.
             dma.dma_bufs[0][..buffer.len()].copy_from_slice(buffer);
@@ -2858,7 +2838,7 @@ impl AhciController {
             let mut dma_lock = PORT_DMA.lock();
             let dma = dma_lock[dma_index].as_mut().ok_or("AHCI: no DMA memory")?;
 
-            let cmd_table_phys = virt_to_phys(&dma.cmd_tables[0] as *const CmdTable as u64);
+            let cmd_table_phys = crate::memory::dma::bus_of(&dma.cmd_tables[0] as *const CmdTable as u64);
 
             // Command header: CFL=5, PRDTL=0 (no data transfer)
             dma.cmd_list[0].dw0 = 5;
@@ -3099,8 +3079,8 @@ fn probe_platform_irq(ctrl: &AhciController) {
             }
         };
 
-        let cmd_table_phys = virt_to_phys(&dma.cmd_tables[0] as *const CmdTable as u64);
-        let dma_buf_phys = virt_to_phys(dma.dma_bufs[0].as_ptr() as u64);
+        let cmd_table_phys = crate::memory::dma::bus_of(&dma.cmd_tables[0] as *const CmdTable as u64);
+        let dma_buf_phys = crate::memory::dma::bus_of(dma.dma_bufs[0].as_ptr() as u64);
 
         dma.cmd_list[0].dw0 = (1 << 16) | 5;
         dma.cmd_list[0].prdbc = 0;

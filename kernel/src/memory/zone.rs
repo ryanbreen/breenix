@@ -31,18 +31,7 @@ pub enum Want {
     Dma32,
     /// `NORMAL`, then `DMA32` above its fallback reserve.
     Any,
-    /// `DMA32` down to its `min`, then `NORMAL`: memory that should be below
-    /// 4 GiB but must not fail while `NORMAL` has room.
-    Low,
 }
-
-/// The zones kernel heap memory comes from: the x86 fixed heap's frames and
-/// slab pages. Heap buffers handed to devices move to `dma::alloc` in E1-9,
-/// so until then heap memory is kept below 4 GiB while `DMA32` has room. A
-/// machine with less `DMA32` than the heap needs gets the rest from
-/// `NORMAL`, as the boot frontier gave it before E1-8, and x86 heap setup
-/// logs each such frame.
-pub const HEAP_FRAMES: Want = Want::Low;
 
 /// A zone's watermarks (5.3), in frames.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -172,12 +161,10 @@ pub trait ZoneLocks {
 }
 
 /// The zones a request tries, in order, each with whether it is a
-/// fallback. A `DMA32` request does not fall forward; a `Low` request does,
-/// and `NORMAL` keeps no reserve against it.
+/// fallback. A `DMA32` request does not fall forward.
 pub fn order(zones: &impl ZoneLocks, want: Want) -> ([(usize, bool); 2], usize) {
     match want {
         Want::Any if zones.exists(NORMAL) => ([(NORMAL, false), (DMA32, true)], 2),
-        Want::Low if zones.exists(NORMAL) => ([(DMA32, false), (NORMAL, false)], 2),
         _ => ([(DMA32, false), (DMA32, false)], 1),
     }
 }

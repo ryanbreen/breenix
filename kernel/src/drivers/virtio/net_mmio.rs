@@ -95,11 +95,6 @@ const REG_QUEUE_NOTIFY: u64 = 0x050;
 const REG_INTERRUPT_STATUS: u64 = 0x060;
 const REG_INTERRUPT_ACK: u64 = 0x064;
 
-#[inline(always)]
-fn virt_to_phys(addr: u64) -> u64 {
-    addr - crate::memory::physical_memory_offset().as_u64()
-}
-
 /// Barriers for memory the device reads and writes. The device is an observer
 /// in the outer-shareable domain.
 mod barrier {
@@ -444,7 +439,7 @@ impl RxState {
 
     /// Write buffer `b`'s descriptors.
     fn write_buffer_descs(&self, b: u16) {
-        let phys = virt_to_phys(self.pool.addr(b));
+        let phys = crate::memory::dma::bus_of(self.pool.addr(b));
         if self.descs_per_buf == 1 {
             self.ring.write_desc(b, phys, BUF as u32, DESC_F_WRITE, 0);
         } else {
@@ -698,7 +693,7 @@ fn pair_pages(depth: u16, staging: usize) -> usize {
 /// addresses instead.
 fn legacy_page(version: u32, base: u64) -> Result<u32, &'static str> {
     if version == 1 {
-        crate::memory::dma::queue_page_number(virt_to_phys(base))
+        crate::memory::dma::queue_page_number(crate::memory::dma::bus_of(base))
     } else {
         Ok(0)
     }
@@ -713,9 +708,9 @@ fn place_queue(device: &VirtioMmioDevice, version: u32, queue: u32, ring: &Ring,
         device.set_queue_align(PAGE as u32);
         device.set_queue_pfn(page);
     } else {
-        device.set_queue_desc(virt_to_phys(ring.desc));
-        device.set_queue_avail(virt_to_phys(ring.avail));
-        device.set_queue_used(virt_to_phys(ring.used));
+        device.set_queue_desc(crate::memory::dma::bus_of(ring.desc));
+        device.set_queue_avail(crate::memory::dma::bus_of(ring.avail));
+        device.set_queue_used(crate::memory::dma::bus_of(ring.used));
         device.set_queue_ready(true);
     }
 }
@@ -801,9 +796,9 @@ fn control(device: &VirtioMmioDevice, queue: u32, ctrl: &mut CtrlState, class: u
         write_volatile(ack as *mut u8, 0xff);
     }
     let ring = &ctrl.ring;
-    ring.write_desc(0, virt_to_phys(cmd), 2, DESC_F_NEXT, 1);
-    ring.write_desc(1, virt_to_phys(payload), data.len().min(64) as u32, DESC_F_NEXT, 2);
-    ring.write_desc(2, virt_to_phys(ack), 1, DESC_F_WRITE, 0);
+    ring.write_desc(0, crate::memory::dma::bus_of(cmd), 2, DESC_F_NEXT, 1);
+    ring.write_desc(1, crate::memory::dma::bus_of(payload), data.len().min(64) as u32, DESC_F_NEXT, 2);
+    ring.write_desc(2, crate::memory::dma::bus_of(ack), 1, DESC_F_WRITE, 0);
     ring.write_avail_entry(ctrl.avail_idx % ring.size, 0);
     barrier::write();
     ctrl.avail_idx = ctrl.avail_idx.wrapping_add(1);
@@ -1122,7 +1117,7 @@ fn submit(info: &DeviceInfo, frame: &[u8], header: &[u8; 12]) -> Result<(), TxEr
                 copied += n;
                 at += n;
             }
-            *out = (virt_to_phys(buf), at as u32);
+            *out = (crate::memory::dma::bus_of(buf), at as u32);
         }
     });
     let idx = submitted?;

@@ -114,7 +114,8 @@ pub struct ContextInputs {
     /// The current thread's baseline depth (§3.2).
     pub baseline: u32,
     pub irqs_masked: bool,
-    /// The baseline runs with interrupts masked (an x86 syscall until §4.3).
+    /// The baseline runs with interrupts masked. An x86 syscall's did until
+    /// E2.7 (§4.3); no baseline sets it now, and E2.11 deletes it.
     pub baseline_irqs_masked: bool,
 }
 

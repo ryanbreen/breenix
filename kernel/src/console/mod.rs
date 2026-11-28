@@ -239,7 +239,7 @@ fn set_display(display: Display) {
 /// reach them. tty1 already retains boot output in static storage.
 fn size_terminals(layout: &Layout) {
     let size = layout.cols() * layout.rows();
-    let free_before = crate::memory::heap::free_bytes();
+    let live_before = crate::memory::kmem::heap_stats().live_bytes;
     for index in 1..vt::VT_COUNT {
         let mut cells = Vec::new();
         let mut alternate = Vec::new();
@@ -261,16 +261,17 @@ fn size_terminals(layout: &Layout) {
     // Plan Q10: what the heap gave, measured, beside what the sizes add up to.
     let cell = core::mem::size_of::<grid::Cell>();
     let calculated = (vt::VT_COUNT - 1) * (2 * size + grid::HISTORY_LINES * layout.cols()) * cell;
+    let heap = crate::memory::kmem::heap_stats();
+    let measured = heap.live_bytes.saturating_sub(live_before);
     #[cfg(target_arch="x86_64")]
-    TERMINAL_HEAP_BYTES.store(free_before.saturating_sub(crate::memory::heap::free_bytes()), Ordering::Relaxed);
+    TERMINAL_HEAP_BYTES.store(measured, Ordering::Relaxed);
     say!(
         info,
-        "[console] terminals: tty2 to tty6 took {} KiB of the kernel heap, measured (calculated: {} KiB for two screens and {} scrollback lines each; tty1's are static); heap high-water {} KiB of {} KiB",
-        free_before.saturating_sub(crate::memory::heap::free_bytes()) / 1024,
+        "[console] terminals: tty2 to tty6 took {} KiB of the kernel heap, measured (calculated: {} KiB for two screens and {} scrollback lines each; tty1's are static); heap at most {} KiB of frames so far",
+        measured / 1024,
         calculated / 1024,
         grid::HISTORY_LINES,
-        crate::memory::heap::high_water_bytes() / 1024,
-        crate::memory::heap::heap_size() / 1024
+        heap.peak_frames * 4
     );
 }
 
