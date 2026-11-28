@@ -1540,6 +1540,8 @@ impl MapState {
     /// populations' claims on the others; does not allocate.
     pub(crate) fn commit_write(&self, offset: u64, bytes: &[u8]) {
         let end = offset + bytes.len() as u64;
+        #[cfg(test)]
+        fill_window::committing(offset / PAGE_SIZE);
         let mut inner = self.state.inner.lock();
         inner.mark_populating(offset / PAGE_SIZE, pages(end));
         inner.drop_holes(offset / PAGE_SIZE, pages(end));
@@ -2057,9 +2059,11 @@ pub fn fill_by_reads(file: &dyn MappingIo, pages: &mut FillBatch) -> Result<(), 
 /// Host checks step into a population's fill (docs/plans/e3-page-cache.md
 /// 19.2): `on_copy` runs before each copy into a batch's frame, and
 /// `on_filled` between a fill's report and the merge that publishes it, the
-/// window a claim's mark covers (6.1a). `discarded` counts this thread's
-/// filled pages that a merge dropped because a change marked their claim,
-/// and `data_pages` the pages its fills reported Data.
+/// window a claim's mark covers (6.1a). `on_commit` runs when a write that
+/// `prepare_write` prepared reaches `commit_write`, before its map lock.
+/// `discarded` counts this thread's filled pages that a merge dropped
+/// because a change marked their claim, `data_pages` the pages its fills
+/// reported Data, and `batch_pages` the pages it handed to fills.
 #[cfg(test)]
 pub mod fill_window {
     extern crate std;
@@ -2069,8 +2073,10 @@ pub mod fill_window {
     std::thread_local! {
         static COPY: RefCell<Hook> = const { RefCell::new(None) };
         static FILLED: RefCell<Hook> = const { RefCell::new(None) };
+        static COMMIT: RefCell<Hook> = const { RefCell::new(None) };
         static DISCARDED: Cell<u64> = const { Cell::new(0) };
         static DATA: Cell<u64> = const { Cell::new(0) };
+        static BATCH: Cell<u64> = const { Cell::new(0) };
     }
     /// Run `hook(page)` before each copy into the frame of file page `page`.
     pub fn on_copy(hook: Hook) {
@@ -2080,11 +2086,19 @@ pub mod fill_window {
     pub fn on_filled(hook: Hook) {
         FILLED.with(|slot| *slot.borrow_mut() = hook);
     }
+    /// Run `hook(first)` when this thread's write reaches `commit_write` for
+    /// file page `first`.
+    pub fn on_commit(hook: Hook) {
+        COMMIT.with(|slot| *slot.borrow_mut() = hook);
+    }
     pub fn discarded() -> u64 {
         DISCARDED.with(Cell::get)
     }
     pub fn data_pages() -> u64 {
         DATA.with(Cell::get)
+    }
+    pub fn batch_pages() -> u64 {
+        BATCH.with(Cell::get)
     }
     /// The hook runs out of its slot, so a fill it starts runs no hook.
     fn run(slot: &'static std::thread::LocalKey<RefCell<Hook>>, page: u64) {
@@ -2104,6 +2118,12 @@ pub mod fill_window {
     }
     pub(super) fn filled(first: u64) {
         run(&FILLED, first);
+    }
+    pub(super) fn committing(first: u64) {
+        run(&COMMIT, first);
+    }
+    pub(super) fn batch(pages: u64) {
+        BATCH.with(|count| count.set(count.get() + pages));
     }
     pub(super) fn discard(pages: u64) {
         DISCARDED.with(|count| count.set(count.get() + pages));
@@ -2213,6 +2233,8 @@ pub(crate) fn populate_through(
             }
             let mut batch =
                 FillBatch::new(low, size, (high - low) as usize).map_err(|_| MapError::NoMemory)?;
+            #[cfg(test)]
+            fill_window::batch(high - low);
             handle.filesystem.fill(handle, file, &mut batch).map_err(MapError::Io)?;
             FILLS.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]

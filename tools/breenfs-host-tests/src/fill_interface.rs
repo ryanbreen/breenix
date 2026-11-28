@@ -372,3 +372,83 @@ fn population_maps_written_and_frozen_pages_before_the_drain() {
     assert!(mapped == expected, "the mapping missed the frozen or the open generation's page");
     assert!(read == expected, "read missed the frozen or the open generation's page");
 }
+
+/// A committed image whose root holds `f`: page `n` of byte `b` for each
+/// `(n, b)` of `data`, in increasing page order, and holes between them.
+fn sparse_image(tag: u8, data: &[(usize, u8)]) -> (Arc<Disk>, u64) {
+    let disk = Arc::new(Disk::new());
+    let sb = superblock(tag);
+    let mut files = Files::format(DeviceStore(disk.as_ref()), &sb).unwrap();
+    let f = files.create(ROOT_DIR, b"f", 0o100644, at(1)).unwrap();
+    for &(page, byte) in data {
+        files.write(disk.as_ref(), f, (page * BLOCK_SIZE) as u64, &vec![byte; BLOCK_SIZE], at(2)).unwrap();
+    }
+    files.fsync(disk.as_ref(), &mut Committer::format(sb)).unwrap();
+    drop(files);
+    (disk, f)
+}
+/// The first byte offset where `got` differs from `want`.
+fn first_difference<T: PartialEq>(got: &[T], want: &[T]) -> Option<usize> {
+    got.iter().zip(want).position(|(a, b)| a != b).or((got.len() != want.len()).then_some(got.len().min(want.len())))
+}
+
+/// The fill of a sparse file's pages 0-3 reports pages 1-2 as Holes. A write
+/// to page 1 then takes the exclusion, and the population merges between its
+/// `prepare_write` and its `commit_write` (a fixed interleaving on two
+/// threads). The mapping holds the write's page 1. Red on the old tree:
+/// `prepare_write` gives frames only to the Holes it knows, the merge added
+/// page 1's Hole after it, and `commit_write` dropped that Hole with no
+/// frame to copy into, so the bound page was absent and its access SIGBUS.
+#[test]
+fn a_hole_merged_while_a_write_is_prepared_keeps_the_writes_bytes() {
+    use std::{sync::mpsc::channel, thread, time::{Duration, Instant}};
+    let (disk, ino) = sparse_image(0x3b, &[(0, b'A'), (3, b'A')]);
+    let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(YieldWait)), 3_404_008, 1).unwrap();
+    let node = fs.open(ino).unwrap();
+    let length = 4 * BLOCK_SIZE as u64;
+    let (filled_tx, filled) = channel::<()>();
+    let (go_tx, go) = channel::<()>();
+    let (merged_tx, merged) = channel::<()>();
+    let (written_tx, written) = channel::<()>();
+    let mapper = {
+        let node = node.clone();
+        thread::spawn(move || {
+            let mut pending = true;
+            fill_window::on_filled(Some(Box::new(move |_| {
+                if core::mem::take(&mut pending) {
+                    filled_tx.send(()).unwrap();
+                    go.recv().unwrap();
+                }
+            })));
+            let population = populate(&node, 0, 4);
+            let _ = merged_tx.send(());
+            written.recv().unwrap();
+            fill_window::on_filled(None);
+            let population = population.map_err(|error| error.errno())?;
+            let binding = bind_populated(node.clone(), &*population, length);
+            Ok::<_, i32>((0..length).map(|offset| binding.load(offset)).collect::<Vec<_>>())
+        })
+    };
+    filled.recv().unwrap();
+    let (state, parks, mut pending) = (fs.clone(), fs.inner.state.parks(), true);
+    fill_window::on_commit(Some(Box::new(move |_| {
+        if core::mem::take(&mut pending) {
+            go_tx.send(()).unwrap();
+            // The population merges now, or waits on this write's exclusion
+            // to fill again.
+            let limit = Instant::now() + Duration::from_secs(10);
+            while merged.try_recv().is_err() && state.inner.state.parks() == parks {
+                assert!(Instant::now() < limit, "the population neither merged nor waited");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    })));
+    write_at(&fs, &node, BLOCK_SIZE as u64, &[b'N'; BLOCK_SIZE]);
+    fill_window::on_commit(None);
+    written_tx.send(()).unwrap();
+    let loads = mapper.join().unwrap().expect("population failed");
+    let want: Vec<_> = [b'A', b'N', 0, b'A'].iter()
+        .flat_map(|&byte| (0..BLOCK_SIZE).map(move |_| Ok(byte))).collect();
+    let at = first_difference(&loads, &want);
+    assert!(at.is_none(), "the mapping differs at byte {at:?}: {:?}", at.map(|at| &loads[at]));
+}
