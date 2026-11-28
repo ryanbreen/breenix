@@ -520,3 +520,21 @@ fn population_fails_with_the_errno_of_a_run_no_write_marked() {
     fill_window::on_filled(None);
     assert_eq!(result.err(), Some(EIO), "population's errno");
 }
+
+/// A second population of a sparse range the first one holds hands no
+/// page to a fill: its Holes are known, so it takes no temporary frame for
+/// them. Red on the old tree, which treated each known Hole as absent and
+/// filled the 8 hole pages again, a frame each.
+#[test]
+fn a_second_population_of_known_holes_fills_no_page() {
+    let disk = Arc::new(Disk::new());
+    let (ino, _, shadow) = layout(&disk, 0x3e, &[(0, 1), (9, 1)]);
+    let fs = observer(&disk, 3_404_012);
+    let node = fs.open(ino).unwrap();
+    let first = populate(&node, 0, 10).unwrap_or_else(|error| panic!("first population: {:?}", error.errno()));
+    let before = fill_window::batch_pages();
+    let mapped = map_bytes(&node, shadow.len() as u64).expect("second population failed");
+    assert_eq!(fill_window::batch_pages() - before, 0, "pages the second population filled");
+    assert!(mapped == shadow, "the second mapping differs from the file");
+    drop(first);
+}
