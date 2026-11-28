@@ -9,7 +9,7 @@
 //! GPU handles are not inherited across fork.
 use super::suite::{check, CaseResult, FrameTiming, JudgedFrame, Outcome, State, Suite};
 use crate::{
-    gpu::{self, abi::record},
+    gpu,
     graphics, process, time,
     window::{self as win, abi},
 };
@@ -170,27 +170,10 @@ fn fault_bits() -> u32 {
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0)
 }
-/// What the stage reads from one scanout observation: core record version 2 (contract
-/// section 20.1).
-#[derive(Clone, Copy)]
-pub(crate) struct Seen {
-    backend: u32,
-    flags: u32,
-    boundary: u32,
-    width: usize,
-    height: usize,
-    present_fence: u64,
-}
-fn word(rec: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes([rec[at], rec[at + 1], rec[at + 2], rec[at + 3]])
-}
-fn quad(rec: &[u8], at: usize) -> u64 {
-    u64::from(word(rec, at)) | u64::from(word(rec, at + 4)) << 32
-}
-/// The display's current mode, which sizes the stage's screen buffers (ruling B8).
-fn mode() -> Result<gpu::abi::Mode, String> {
-    gpu::current_mode().map_err(|r| std::format!("stage CURRENT_MODE: errno {}", -r))
-}
+#[path = "suite_stage/observation.rs"]
+mod observation;
+use observation::{mode, observe, Seen};
+
 /// Take custody and restore the mode selected when this stage started. A case
 /// takes its own owner entry before selecting it; a kernel-screen giveback is
 /// still free to restore the kernel's default in between.
@@ -206,38 +189,6 @@ pub(super) fn take_display() -> Result<(), String> {
         if r != 0 { return Err(std::format!("stage SET_MODE: errno {}", -r)); }
     }
     Ok(())
-}
-/// Observe the whole scanout into `pixels` by the 48-byte SCANOUT_READBACK.
-pub(crate) fn observe(pixels: &mut Vec<u8>) -> Result<Seen, String> {
-    let m = mode()?;
-    pixels.resize(m.width as usize * m.height as usize * 4, 0);
-    let mut rec = [0u8; record::SIZE];
-    let mut rb = abi::Readback::ZERO;
-    rb.dst = pixels.as_mut_ptr() as u64;
-    rb.dst_len = pixels.len() as u64;
-    rb.record = rec.as_mut_ptr() as u64;
-    rb.record_len = rec.len() as u32;
-    if let Err(e) = win::readback(&mut rb) {
-        return Err(std::format!("stage readback: {e}, reason {}", rb.reason));
-    }
-    let (width, height) = (word(&rec, record::WIDTH) as usize, word(&rec, record::HEIGHT) as usize);
-    if word(&rec, record::VERSION_OFF) != record::VERSION
-        || word(&rec, record::SIZE_OFF) as usize != record::SIZE
-        || quad(&rec, record::TARGET) != 0
-        || word(&rec, record::FLAGS) & 1 == 0
-        || word(&rec, record::UNWRITTEN) != 0
-        || (width, height) != (m.width as usize, m.height as usize)
-    {
-        return Err(String::from("stage readback: not a version 2 record of the whole scanout"));
-    }
-    Ok(Seen {
-        backend: word(&rec, record::BACKEND),
-        flags: word(&rec, record::FLAGS),
-        boundary: word(&rec, record::BOUNDARY),
-        width,
-        height,
-        present_fence: quad(&rec, record::PRESENT_FENCE),
-    })
 }
 fn snapshot() -> Result<(Vec<u8>, Seen), String> {
     let mut pixels = Vec::new();

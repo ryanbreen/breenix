@@ -225,13 +225,7 @@ pub fn showcase_check(name: &str) -> CaseResult {
                 }
             }
             "boundary-notice" => {
-                // Section 23.8: the GPU backends' record version 2 rows; the legacy CPU
-                // backends and boundary codes are retired (section 20.2).
-                match (rec.backend, rec.flags, rec.boundary) {
-                    (4 | 5, 1 | 3, 4) => {},
-                    (6, 1 | 3, 5) => {},
-                    _ => return Err("invalid observation boundary combination".into()),
-                }
+                rec.check_boundary()?;
                 // The operator removed the caption and both footer bands.
                 let expected = Region::new(d, 0, 700, 1280, 100, Color::rgb(12, 19, 31))?;
                 mismatch |= expected.compare(d, &pixels).is_err();

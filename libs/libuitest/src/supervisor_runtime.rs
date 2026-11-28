@@ -179,30 +179,10 @@ fn report_failure(pid: u64, output: &mut Output) {
     }
 }
 
-fn reap(channel: &mut Channel, outputs: &mut BTreeMap<u64, Output>, connected: bool, compositor: Option<u64>, ownership: &mut Ownership, recover: bool) -> Result<bool, String> {
-    loop {
-        let mut status = 0;
-        match process::waitpid(-1, &mut status, process::WNOHANG) {
-            Ok(pid) if pid.raw() != 0 => {
-                if let Some(output) = outputs.get_mut(&pid.raw()) { output.status = Some(status); output.stdin.take(); }
-                // Collect the exited child's last writes before custody recovery can fail.
-                // A descendant may retain a pipe writer: report the bounded snapshot now,
-                // without waiting for EOF or delaying the exit notification.
-                self::outputs(outputs, channel, connected)?;
-                if compositor == Some(pid.raw()) {
-                    ownership.apply(Event::Died, &mut Display)?;
-                    if recover { ownership.apply(Event::Recover, &mut Display)?; }
-                }
-                // Exit is observable only after the supervisor has recovered custody.
-                if connected { channel.queue(&Message::Exited { pid: pid.raw(), status })?; }
-            }
-            Ok(_) => return Ok(false),
-            Err(Error::Os(Errno::EINTR)) => continue,
-            Err(Error::Os(Errno::ECHILD)) => return Ok(true),
-            Err(error) => return Err(error.to_string()),
-        }
-    }
-}
+#[path = "supervisor_reap.rs"]
+mod reaping;
+use reaping::reap;
+
 fn kill_for_teardown(pid: u64, outputs: &mut BTreeMap<u64, Output>) -> Result<(), String> {
     if outputs.get(&pid).is_some_and(|output| output.status.is_some()) { return Ok(()); }
     match signal::kill(pid as i32, signal::SIGKILL) {
@@ -317,6 +297,12 @@ fn startup_phase_record(environment: &Option<SessionEnvironment>, collect: bool)
     Some(line)
 }
 
+#[path = "supervisor_collect.rs"]
+mod collection_finish;
+
+#[path = "supervisor_startup.rs"]
+mod startup_queue;
+
 /// Runner callback. Its first operation registers the subreaper; failure refuses
 /// startup without launching any process. spawn has already closed runner fds.
 pub fn serve(control: Fd, collector: Fd) -> i32 {
@@ -346,8 +332,7 @@ pub fn serve(control: Fd, collector: Fd) -> i32 {
         ownership.apply(Event::Begin, &mut Display)?;
         let display_at = crate::startup::now();
         devices = Some(Devices::create()?);
-        channel.queue(&Message::Devices(devices.as_ref().unwrap().ids()))?;
-        channel.queue(&Message::Ready(process::getpid().map_err(|e| e.to_string())?.raw()))?;
+        startup_queue::queue_ready(devices.as_ref().unwrap().ids(), own, |message| channel.queue(message))?;
         let devices_at = crate::startup::now();
         let mut ready_at = 0;
         let mut ended = Vec::new();
@@ -371,29 +356,13 @@ pub fn serve(control: Fd, collector: Fd) -> i32 {
                         let outputs_span = Span::new("discard-outputs");
                         outputs(&mut output, &mut channel, false)?;
                         drop(outputs_span);
-                        let record = if let Request::Collect(trigger) = request {
-                            let suite = std::env::var("BREENIX_COLLECT_SUITE").map_err(|e| e.to_string())?;
-                            let case = std::env::var("BREENIX_COLLECT_CASE").map_err(|e| e.to_string())?;
-                            Accounting::new(&suite, &case, &[], true)?;
-                            let stderr = output.iter().map(|(&pid, app)| (pid, app.ring.dropped(), app.ring.bytes())).collect::<Vec<_>>();
-                            let record = evidence.collect(&suite, &case, trigger, &stderr);
-                            Some(record)
-                        } else { None };
-                        // The supervisor owns an independent transcript. Successful
-                        // starts may already have removed their private configuration.
-                        if let Some(line) = startup_record.take()
-                            .or_else(|| startup_phase_record(&environment, record.is_some())) {
-                            let _ = io::write(Fd::STDOUT, line.as_bytes());
-                        }
-                        if !stopped { teardown(&mut channel, &mut output, false, compositor, init_desktop, &mut ownership, &mut devices)?; }
-                        let delete_span = Span::new("discard-root-delete");
-                        if let Some(config) = environment.take() { std::fs::remove_dir_all(config.config_root()).map_err(|e| e.to_string())?; }
-                        drop(delete_span);
-                        let remnants_span = Span::new("discard-remnants");
-                        evidence.release_remnants();
-                        drop(remnants_span);
+                        let reply = collection_finish::finish(request, collection_finish::Finish {
+                            output: &mut output, channel: &mut channel, evidence: &mut evidence,
+                            startup_record: &mut startup_record, environment: &mut environment,
+                            stopped, compositor, init_desktop, ownership: &mut ownership,
+                            devices: &mut devices,
+                        })?;
                         let _reply_span = Span::new("discard-reply");
-                        let reply = format!("{}done\n", record.unwrap_or_default());
                         let mut left = reply.as_bytes();
                         while !left.is_empty() {
                             match io::write(collector, left) {

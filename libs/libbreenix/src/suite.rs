@@ -1083,11 +1083,9 @@ fn usb_input_attached() -> Result<(), String> {
     }
 }
 
-/// Whether `text` is a record word: lowercase words of a-z and 0-9 joined by '-'.
-fn is_word(text: &str) -> bool {
-    !text.is_empty()
-        && text.split('-').all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
-}
+#[path = "suite_values.rs"]
+mod values;
+use values::is_word;
 
 /// Report a measured quantity of the running case: `SUITE <id> VALUE <category>/<case>
 /// <name>=<number><unit>`, with ` expect=<low>..<high><unit>` when `expect` gives the
@@ -1095,14 +1093,9 @@ fn is_word(text: &str) -> bool {
 /// letters (or empty); a record with any other name or unit is not printed. Report the
 /// quantities a case asserts on, a few per case, never one per loop iteration.
 pub fn value(name: &str, number: i64, unit: &str, expect: Option<(i64, i64)>) {
-    if !is_word(name) || !unit.bytes().all(|b| b.is_ascii_lowercase()) {
-        return;
+    if let Some(rest) = values::format_value(name, number, unit, expect) {
+        record("VALUE", &rest);
     }
-    let mut rest = std::format!("{name}={number}{unit}");
-    if let Some((low, high)) = expect {
-        let _ = write!(rest, " expect={low}..{high}{unit}");
-    }
-    record("VALUE", &rest);
 }
 
 /// Report that the running case starts waiting `ms` milliseconds on a sleep or timer:
@@ -1438,16 +1431,11 @@ impl Suite {
                 if let (Some(observe), Some(frame)) = (self.judged_observer, observed_frame.as_deref()) {
                     observe(&name, frame, matches!(outcome, Outcome::Fail { .. }));
                 }
-                match &outcome { Outcome::Pass { .. } => counts.passed += 1, Outcome::Fail { .. } => counts.failed += 1, Outcome::Skip { .. } => counts.skipped += 1 }
-                emit(&line);
-                // GPU tiles consume only status. Serial already owns the reason;
-                // keep its allocation only for a current or deferred text panel.
-                if !screen.gui && screen.fb.is_none() && !self.defer_display {
-                    if let Outcome::Fail { msg, .. } | Outcome::Skip { msg } = &mut outcome {
-                        *msg = String::new();
-                    }
-                }
-                states[c][k] = State::Done(outcome);
+                states[c][k] = publish_outcome(
+                    &mut counts, &line, outcome,
+                    ReasonPanels { gui: screen.gui, text: screen.fb.is_some(), deferred: self.defer_display },
+                    emit,
+                );
                 done += 1;
                 if let Some(slot) = panel_reasons.get_mut(c).and_then(|v| v.get_mut(k)) { retain_panel_reason(&mut states[c][k], slot); }
                 for checkpoint in screen::collect(self.id, &name) { screen::emit(&checkpoint); }
@@ -1721,24 +1709,10 @@ fn hand_off_text_panel(screen: &Screen, place: Option<&(Vec<String>, usize)>) ->
     Ok(())
 }
 
-#[derive(Default)]
-struct Counts {
-    passed: usize,
-    failed: usize,
-    skipped: usize,
-}
-
-pub(super) enum Outcome {
-    Pass { ms: u64 },
-    Fail { ms: u64, msg: String },
-    Skip { msg: String },
-}
-
-pub(super) enum State {
-    Pending,
-    Running,
-    Done(Outcome),
-}
+#[path = "suite_outcome.rs"]
+mod outcome;
+use outcome::{publish_outcome, Counts, ReasonPanels};
+pub(super) use outcome::{Outcome, State};
 
 /// Print a settled memory sample as `SUITE <id> MEMORY <when> ...`, or an ERROR
 /// line saying why it could not be read.
@@ -2779,6 +2753,9 @@ impl Feed {
 mod gpu_screen;
 
 /// The suite's view of the display, when there is one to draw on.
+#[path = "suite_live_frame.rs"]
+mod live_frame;
+
 struct Screen {
     gui:bool,
     stage_error: Option<String>,
@@ -2893,14 +2870,6 @@ impl Screen {
     }
 
     /// Redraw only the live strip and flush it.
-    fn frame(&mut self, feed: &Feed) {
-        if self.session_active { return; }
-        if self.gui {self.stage_result(crate::suite_stage::tick());return;}
-        let (Some(fb), Some(area), true) = (self.fb.as_mut(), self.area, self.live) else { return };
-        Self::with_live(feed, |live| diagnostics::draw_live(fb, area, live));
-        flush_panel(fb);
-    }
-
     fn draw(&mut self, suite: &Suite, title: &str, subtitle: &str, states: &[Vec<State>], verdict: Verdict<'_>,
         feed: &Feed, only: Option<&str>) {
         if self.session_active { return; }

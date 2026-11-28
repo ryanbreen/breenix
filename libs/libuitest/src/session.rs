@@ -5,6 +5,8 @@ use libbreenix::{process, time};
 use crate::{channel::{Channel, now}, supervisor::{Message, SessionEnvironment, signal_name}};
 use crate::supervisor::devices::RawInput;
 use crate::window_wait::{WaitWindow, WindowReady};
+#[path = "session_teardown.rs"]
+mod teardown;
 
 #[derive(Clone, Debug)]
 pub struct ProcessExit { pub pid: u64, pub status: i32 }
@@ -423,12 +425,11 @@ impl Session {
         if !self.stopped { self.control.send(&Message::Teardown)?; }
         let watchdog = Watchdog::new(Wait::Stopped)?;
         let end = watchdog.deadline_ms();
-        while !self.stopped {
-            if let Err(error) = self.poll(end) {
-                let note = self.startup.as_ref().map_or_else(|| "teardown-stage=unavailable".into(), crate::startup::Trace::teardown_note);
-                return Err(format!("{error}; {note}"));
-            }
-        }
+        teardown::wait_for_stop(self, |session| {
+            if !session.stopped { session.poll(end)?; }
+            Ok(session.stopped)
+        }, |session| session.startup.as_ref()
+            .map_or_else(|| "teardown-stage=unavailable".into(), crate::startup::Trace::teardown_note))?;
         Ok(self.exits.clone())
     }
 }
