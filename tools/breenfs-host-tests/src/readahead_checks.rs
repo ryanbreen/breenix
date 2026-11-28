@@ -124,6 +124,26 @@ fn every_window_holds_at_most_max_pages() {
     assert!(0 < worker && worker <= max, "the worker's largest fill held {worker} pages, max {max}");
 }
 
+/// One cap (8.1) for a data-backed population: a population of 1,024 data
+/// pages publishes each batch before it fills the next, so its merges hold at
+/// most `max` unpublished frames at a time, and it maps the file's bytes. Red
+/// on the tree before this check's fix, which capped each fill at `max` but
+/// kept every batch's frames until one merge at the end of the range: 1,024
+/// frames here, 262,144 for a cold 1 GiB mapping.
+#[test]
+fn a_data_population_publishes_each_batch_before_the_next() {
+    let disk = Arc::new(Disk::new());
+    let (ino, _, shadow) = layout(&disk, 0x57, &[(0, 1024)]);
+    let fs = observer(&disk, 3_405_007);
+    let node = fs.open(ino).unwrap();
+    let max = u64::from(readahead_max());
+    fill_window::take_most_held();
+    let mapped = map_bytes(&node, shadow.len() as u64).unwrap();
+    let held = fill_window::take_most_held();
+    assert!(mapped == shadow, "the population's bytes differ from the file");
+    assert!(0 < held && held <= max, "the population held {held} unpublished frames at one merge, max {max}");
+}
+
 /// What a reader thread reports to the thread running the worker.
 enum Reader {
     Parked,

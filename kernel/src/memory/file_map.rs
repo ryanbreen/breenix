@@ -2175,6 +2175,15 @@ pub mod fill_window {
         static WAIT: RefCell<Hook> = const { RefCell::new(None) };
         static WAITS: Cell<u64> = const { Cell::new(0) };
         static DROPPED: Cell<u64> = const { Cell::new(0) };
+        static HELD: Cell<u64> = const { Cell::new(0) };
+    }
+    /// The most Data frames this thread's fills held unpublished at one merge
+    /// since the last call.
+    pub fn take_most_held() -> u64 {
+        HELD.with(|held| held.replace(0))
+    }
+    pub(super) fn held(frames: u64) {
+        HELD.with(|held| held.set(held.get().max(frames)));
     }
     /// Run `hook(page)` when this thread's demand starts to wait on a
     /// readahead window's claim on file page `page`.
@@ -2506,6 +2515,8 @@ fn fill_claimed(
             }
             index = high;
         }
+        #[cfg(test)]
+        fill_window::held(read.len() as u64);
         let mut inner = map.state.inner.lock();
         let stale = inner
             .populating
