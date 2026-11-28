@@ -193,6 +193,20 @@ class SelectionAndReportTests(unittest.TestCase):
         self.assertEqual(hc.splice(once, "new\n"), once)
 
 
+class TrackedFilesTests(unittest.TestCase):
+    def test_discovery_ignores_untracked_trees(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            for name in ("tools/kept/Cargo.toml", "tools/scratch/Cargo.toml"):
+                (root / name).parent.mkdir(parents=True)
+                (root / name).write_text("[package]\nname='x'\n")
+            subprocess.run(["git", "-C", str(root), "add", "tools/kept/Cargo.toml"], check=True)
+            found = [p.relative_to(root).as_posix() for p in hc._walk(root, "tools", "Cargo.toml")]
+        self.assertEqual(found, ["tools/kept/Cargo.toml"])
+
+
 class CoverageTests(unittest.TestCase):
     def test_a_feature_a_script_builds_needs_a_profile(self):
         with tempfile.TemporaryDirectory() as directory:
