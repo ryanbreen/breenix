@@ -16,7 +16,10 @@ pub use client::RecordClient;
 
 // Only the syscall boundary is substituted; client and decoder are production code.
 #[path = "../libs/libbreenix/src/suite_result.rs"] pub mod result;
+#[path = "../libs/libbreenix/src/suite_control.rs"]
+pub mod control;
 pub mod suite {
+    pub use crate::control;
     pub use crate::result;
     pub fn result_record(line: &str) -> Result<(), String> {
         SENT.lock().unwrap().push(line.to_owned());

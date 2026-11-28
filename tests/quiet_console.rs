@@ -145,6 +145,7 @@ mod grid;
 #[allow(dead_code)]
 #[path = "../kernel/src/console/status.rs"]
 pub mod status;
+#[allow(dead_code)]
 #[path = "../kernel/src/console/raster.rs"]
 mod raster;
 #[allow(dead_code)]

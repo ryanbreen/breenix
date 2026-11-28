@@ -1,3 +1,9 @@
+extern crate self as breenix_suite;
+#[path = "../libs/libbreenix/src/suite_control.rs"]
+pub mod control;
+pub mod suite {
+    pub use crate::control;
+}
 #[path = "../libs/libuitest/src/arena.rs"]
 pub mod arena;
 #[path = "../libs/libuitest/src/artifacts.rs"]

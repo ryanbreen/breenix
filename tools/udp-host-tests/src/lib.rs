@@ -15,12 +15,14 @@ pub mod serial {
 pub mod errno;
 pub mod syscall {
     pub use crate::errno;
-    pub enum SyscallResult {
-        Ok(u64),
-    }
-    pub mod handlers {
-        pub fn sys_geteuid() -> super::SyscallResult {
-            super::SyscallResult::Ok(0)
+}
+pub mod process {
+    pub mod privilege {
+        pub enum Operation {
+            LowPort,
+        }
+        pub fn require(_: Operation) -> Result<(), u64> {
+            panic!("endpoint harness only binds unprivileged ports")
         }
     }
 }
