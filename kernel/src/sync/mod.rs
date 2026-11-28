@@ -142,6 +142,18 @@ impl lock_core::LockCpu for KernelCpu {
         mask.restore();
     }
 
+    #[cfg(feature = "testing")]
+    #[inline(always)]
+    fn check_irq_restore(class: &Class, mask: &IrqState) {
+        #[cfg(target_arch = "aarch64")]
+        let unmasks = mask.daif & 0xc0 != 0xc0; // DAIF.I or DAIF.F was clear.
+        #[cfg(target_arch = "x86_64")]
+        let unmasks = mask.interrupts_were_enabled;
+        if unmasks {
+            check::irq_restore(class);
+        }
+    }
+
     #[inline(always)]
     fn acquired(class: &Class, kind: Kind, site: &'static Location<'static>) {
         #[cfg(feature = "testing")]
@@ -169,6 +181,21 @@ pub(crate) fn note_sleep_acquired(class: &Class, site: &'static Location<'static
 #[inline(always)]
 pub(crate) fn note_sleep_released(class: &Class) {
     <KernelCpu as lock_core::LockCpu>::released(class, Kind::Sleep);
+}
+
+/// Report a blocking sleep-lock attempt in hard IRQ, before the fast path.
+#[inline(always)]
+fn sleep_in_hardirq(class: &Class, site: &'static Location<'static>) -> bool {
+    use lock_core::LockCpu;
+
+    let hardirq = KernelCpu::depth_ready() && crate::per_cpu::in_hardirq();
+    #[cfg(feature = "testing")]
+    if hardirq && !crate::per_cpu::in_nmi() {
+        check::VALIDATOR.sleep_in_hardirq(class, site);
+    }
+    #[cfg(not(feature = "testing"))]
+    let _ = (class, site);
+    hardirq
 }
 
 /// The current context is about to park at `site` (`task::park::wait`).
@@ -252,6 +279,12 @@ mod check {
     pub(super) fn released(class: &Class, kind: Kind) {
         if let Some((held, _)) = context() {
             VALIDATOR.release(held, class, kind);
+        }
+    }
+
+    pub(super) fn irq_restore(class: &Class) {
+        if let Some((held, _)) = context() {
+            VALIDATOR.irq_restore(held, class);
         }
     }
 

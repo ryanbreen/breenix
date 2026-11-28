@@ -16,6 +16,18 @@ fn violations() -> Vec<(Violation, u16, u16)> {
     model::receipts().into_iter().map(|r| (r.violation, r.a, r.b)).collect()
 }
 
+#[test]
+fn sleeping_guard_compile_fail_checks() {
+    // The doctests compile the production types with the same cfg(test)
+    // Parker used by this crate's unit tests.
+    let output = std::process::Command::new("rustdoc")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["--test", "-Z", "unstable-options", "--doctest-build-arg=--cfg=test", "--edition=2021", "src/guard_traits.md"])
+        .output()
+        .expect("run rustdoc compile-fail checks");
+    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
 // ----------------------------------------------------------------- validator
 
 #[test]
@@ -127,6 +139,28 @@ fn a_sleeping_acquisition_under_a_spinning_lock_is_flagged() {
 }
 
 #[test]
+fn blocking_sleep_calls_in_hardirq_fail_before_acquisition() {
+    fn assert_refused(class: &Class, call: impl FnOnce()) {
+        model::reset(Cpu { hardirq: true, irqs_enabled: false, ..Cpu::default() });
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+        let receipts = model::receipts();
+        assert!(result.is_err(), "the blocking call returned from hard IRQ");
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(receipts[0].a, model::id(class));
+        assert_ne!(receipts[0].site, 0);
+    }
+
+    let mutex = crate::sleep_lock::SleepLock::new(());
+    let rw = SleepRwLock::new(());
+    assert_refused(mutex.class(), || drop(mutex.lock()));
+    assert_refused(mutex.class(), || drop(mutex.lock_interruptible()));
+    assert_refused(rw.class(), || drop(rw.read()));
+    assert_refused(rw.class(), || drop(rw.write()));
+    assert!(!mutex.is_locked());
+    assert!(rw.try_write().is_some());
+}
+
+#[test]
 fn an_out_of_order_release_keeps_the_held_stack() {
     fresh();
     let (a, b, c, d) = (SpinLock::new(()), SpinLock::new(()), SpinLock::new(()), SpinLock::new(()));
@@ -170,6 +204,22 @@ fn a_spin_lock_raises_then_lowers_the_depth() {
 }
 
 static PROBED: IrqSpinLock<u32> = IrqSpinLock::new(0);
+
+#[test]
+fn an_out_of_order_irq_release_is_reported() {
+    fresh();
+    let outer = IrqSpinLock::new(());
+    let inner = IrqSpinLock::new(());
+    let a = outer.lock();
+    let b = inner.lock();
+    drop(a);
+    let receipts = model::receipts();
+    // Finish the fixed interleaving with the mask the inner guard requires.
+    model::with(|cpu| cpu.irqs_enabled = false);
+    drop(b);
+    assert_eq!(receipts.len(), 1);
+    assert_eq!((receipts[0].a, receipts[0].b), (model::id(outer.class()), model::id(inner.class())));
+}
 
 #[test]
 fn an_irq_spin_lock_masks_raises_and_unlocks_before_restoring() {
