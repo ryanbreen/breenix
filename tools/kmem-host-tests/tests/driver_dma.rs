@@ -213,11 +213,10 @@ fn the_translation_scan_sees_code_and_not_comments() {
 
 const SPAN_BASE: u64 = 0xffff_8080_0000_0000;
 const DIRECT: u64 = 0xffff_8000_0000_0000;
-/// The two frames under the span buffer's pages, as the span window maps
-/// order-0 frames: not adjacent, and the second below the first.
-const FRAMES: [u64; 2] = [0x8000_9000, 0x8000_3000];
+/// Order-0 frames backing the three pages that the offset 8 KiB buffer touches.
+const FRAMES: [u64; 3] = [0x8000_9000, 0x8000_3000, 0x8000_c000];
 
-/// A kernel address space with one span window page pair and a direct map.
+/// A span window and a direct map.
 struct Space;
 
 impl dma_core::AddressSpace for Space {
@@ -233,7 +232,9 @@ impl dma_core::AddressSpace for Space {
 
     fn bus(&self, va: u64) -> Option<u64> {
         match va {
-            _ if (SPAN_BASE..SPAN_BASE + 2 * 4096).contains(&va) => Some(FRAMES[((va - SPAN_BASE) / 4096) as usize] + va % 4096),
+            _ if (SPAN_BASE..SPAN_BASE + FRAMES.len() as u64 * 4096).contains(&va) => {
+                Some(FRAMES[((va - SPAN_BASE) / 4096) as usize] + va % 4096)
+            }
             _ if (DIRECT..DIRECT + (1 << 40)).contains(&va) => Some(va - DIRECT),
             _ => None,
         }
@@ -241,7 +242,7 @@ impl dma_core::AddressSpace for Space {
 }
 
 /// An 8 KiB heap buffer under the routed heap (6.1 row 2) is a span block
-/// over two frames that do not follow each other. The drivers' private
+/// across noncontiguous frames. The drivers' private
 /// translations give it an address with no error: x86's direct-map offset
 /// (AHCI's x86 arm and the virtio copies, `va - offset`) and ARM64's
 /// `kernel_va_to_ipa`. Neither is the first frame's, and neither puts the
@@ -251,6 +252,7 @@ impl dma_core::AddressSpace for Space {
 #[test]
 fn a_span_buffer_gets_a_wrong_address_from_the_private_translation() {
     let buffer = SPAN_BASE + 0x40;
+    assert_eq!(dma_core::AddressSpace::bus(&Space, buffer + 8191), Some(FRAMES[2] + 63));
     let x86 = buffer.checked_sub(DIRECT).expect("the window lies above the direct map's offset");
     let arm64 = arm64_boot_contract::kernel_va_to_ipa(buffer, 0);
     for (name, private) in [("x86 offset", x86), ("ARM64 kernel_va_to_ipa", arm64)] {

@@ -601,10 +601,14 @@ fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx,
 /// A user-facing frame request: the testing build's simulated exhaustion
 /// applies, then `allocate_claimed` with the slow path.
 fn allocate_for_site(site: u16, owner: u8, class: Mobility) -> Option<FrameLease> {
+    try_allocate_for_site(site, owner, class).ok()
+}
+
+fn try_allocate_for_site(site: u16, owner: u8, class: Mobility) -> Result<FrameLease, AllocError> {
     if simulated_oom() {
-        return None;
+        return Err(AllocError::NO_FRAME);
     }
-    allocate_claimed(site, owner, class, Want::Any, frame_ctx(), true).ok()
+    allocate_claimed(site, owner, class, Want::Any, frame_ctx(), true)
 }
 
 /// A frame for a slab page. The testing build's simulated frame exhaustion
@@ -1091,7 +1095,13 @@ pub(crate) fn resident_frame_owner(address: PhysAddr) -> Option<FrameOwner> {
 /// census cannot tell it from the caller's source file.
 #[track_caller]
 pub fn allocate_frame_for(owner: FrameOwner) -> Option<PhysFrame> {
-    allocate_for_site(frame_site(Location::caller()), owner as u8, class_of(owner)).map(FrameLease::frame)
+    try_allocate_frame_for(owner).ok()
+}
+
+/// Like `allocate_frame_for`, with the allocator's reason for a refused frame.
+#[track_caller]
+pub(super) fn try_allocate_frame_for(owner: FrameOwner) -> Result<PhysFrame, AllocError> {
+    try_allocate_for_site(frame_site(Location::caller()), owner as u8, class_of(owner)).map(FrameLease::frame)
 }
 
 /// Live allocator frames above the bootstrap direct-map window.
