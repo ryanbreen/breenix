@@ -199,6 +199,7 @@ pub struct JudgedFrame {
     pub sha256: [u8; 32],
     pub expected: Option<Vec<u8>>,
     pub bound: usize,
+    pub(crate) source_header: Option<[u8; 44]>,
 }
 
 struct PendingFrame { width: usize, height: usize, pixels: Vec<u8>, reference: Option<Vec<u8>>, bound: usize }
@@ -355,7 +356,7 @@ fn collect_judged() -> Result<Option<JudgedFrame>, String> {
             if bytes.chunks_exact(4).any(|p|p[3]!=255) || libpixcheck::sha256(&bytes)!=hash {return Err(String::from("reference snapshot invalid"));}
             Some(bytes)
         }else{None};
-        Ok(Some(JudgedFrame { width, height, pixels, sha256, expected, bound }))
+        Ok(Some(JudgedFrame { width, height, pixels, sha256, expected, bound, source_header: Some(header) }))
     })();
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(std::format!("{}.new", judged_path()));

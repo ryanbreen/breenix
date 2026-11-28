@@ -14,6 +14,7 @@ pub struct AppStderr { pub bytes: Vec<u8>, pub dropped: u64 }
 
 pub struct Session {
     arena: Option<crate::arena::Arena>,
+    #[cfg(feature = "suite-artifacts")]
     artifacts: Option<crate::artifacts::Local>,
     startup: Option<crate::startup::Trace>,
     held_window: Option<u64>,
@@ -106,7 +107,10 @@ impl Session {
         let mode_at = crate::startup::now();
         let mode = format!("{}x{}@{}", mode.width, mode.height, mode.scale);
         let environment = SessionEnvironment::new(case_pid, seed, &mode)?;
-        let mut session = Self { arena: None, artifacts: None, startup: None, held_window: None, environment, configured: false, devices: None, input_done: false, stderr: None, control, supervisor: 0, names: BTreeMap::new(), output: BTreeMap::new(), exits: Vec::new(), launched: None, stopped: false, compositor: None, excluded: BTreeSet::new() };
+        let mut session = Self { arena: None,
+            #[cfg(feature = "suite-artifacts")]
+            artifacts: None,
+            startup: None, held_window: None, environment, configured: false, devices: None, input_done: false, stderr: None, control, supervisor: 0, names: BTreeMap::new(), output: BTreeMap::new(), exits: Vec::new(), launched: None, stopped: false, compositor: None, excluded: BTreeSet::new() };
         let watchdog = Watchdog::new(Wait::SupervisorReady)?;
         let end = watchdog.deadline_ms();
         while session.supervisor == 0 || session.devices.is_none() {
@@ -135,6 +139,7 @@ impl Session {
     pub fn next_checkpoint(&mut self) -> Result<(), String> { self.arena_mut().next_checkpoint() }
     /// Compare the arena capture and retain local evidence before its FRAME record.
     /// Window/surface capture must already have published the check's frame slot.
+    #[cfg(feature = "suite-artifacts")]
     pub fn check_stored(&mut self, suite: &str, definition: &crate::schema::Value,
         bindings: &crate::frames::Bindings, references: &std::path::Path, barriers: &[&str],
         client: &mut crate::RecordClient<'_>) -> Result<crate::compare::Verdict, String> {

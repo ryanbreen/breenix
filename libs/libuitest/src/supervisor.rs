@@ -227,10 +227,10 @@ pub fn signal_name(signal: i32) -> &'static str {
     NAMES.get(signal as usize).copied().unwrap_or("UNKNOWN")
 }
 
-#[cfg(target_os = "breenix")]
+#[cfg(all(target_os = "breenix", feature = "suite-artifacts"))]
 #[path = "supervisor_runtime.rs"]
 mod runtime;
-#[cfg(target_os = "breenix")]
+#[cfg(all(target_os = "breenix", feature = "suite-artifacts"))]
 pub use runtime::serve;
 
 

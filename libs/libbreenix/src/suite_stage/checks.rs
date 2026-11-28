@@ -51,7 +51,7 @@ pub fn showcase_check(name: &str) -> CaseResult {
         let pixels = std::vec![0,0,0,255];
         let hash = libpixcheck::sha256(&pixels);
         let line = std::format!("sha256={}", hash.iter().map(|b| std::format!("{b:02x}")).collect::<String>());
-        let mut frame = JudgedFrame { width:1,height:1,pixels,sha256:hash,expected:None,bound:0 };
+        let mut frame = JudgedFrame { width:1,height:1,pixels,sha256:hash,expected:None,bound:0,source_header:None };
         verify_source(&line,&frame).map_err(crate::suite::CaseError::Fail)?;
         frame.pixels[0] ^= 255;
         check(verify_source(&line,&frame).is_err(), "wrong source selected at record() was accepted")?;
@@ -79,7 +79,7 @@ pub fn showcase_check(name: &str) -> CaseResult {
         let held=remote::holdings().map_err(crate::suite::CaseError::Fail)?;
         final_show.oracle(&mut fb,&held).map_err(crate::suite::CaseError::Fail)?;
         check_spotlight(&final_show,&fb_bytes(&fb),Dims{n:d.n,width:fb.width},&held).map_err(crate::suite::CaseError::Fail)?;
-        let mut f=JudgedFrame{width:1,height:1,pixels:std::vec![10,20,30,255],sha256:[0;32],expected:Some(std::vec![10,25,30,255]),bound:0};
+        let mut f=JudgedFrame{width:1,height:1,pixels:std::vec![10,20,30,255],sha256:[0;32],expected:Some(std::vec![10,25,30,255]),bound:0,source_header:None};
         f.sha256=libpixcheck::sha256(&f.pixels);
         let mut probe=s.clone();probe.first_failure=None;probe.finale=None;
         probe.entries[probe.selected].timing=None;probe.entries[probe.selected].input=None;
@@ -585,7 +585,7 @@ fn exercise_details(s: &Show) -> CaseResult {
     // timing is shown only when no picture is present.
     let pixels=std::vec![10,20,30,255];let hash=libpixcheck::sha256(&pixels);
     probe.entries[selected].line=std::format!("sha256={}",hash.iter().map(|b|std::format!("{b:02x}")).collect::<String>());
-    probe.last=Some(Arc::new(JudgedFrame{width:1,height:1,pixels,sha256:hash,expected:Some(std::vec![10,20,30,255]),bound:0}));
+    probe.last=Some(Arc::new(JudgedFrame{width:1,height:1,pixels,sha256:hash,expected:Some(std::vec![10,20,30,255]),bound:0,source_header:None}));
     probe.entries[selected].published=true;
     probe.entries[selected].timing=Some(FrameTiming{frame_us:std::vec![1000],budget_us:1000});
     probe.draw(0).map_err(crate::suite::CaseError::Fail)?;
