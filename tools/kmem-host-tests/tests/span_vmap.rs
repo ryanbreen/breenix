@@ -852,9 +852,15 @@ struct HostLayers {
 
 impl HostLayers {
     fn new(fail_at: Option<usize>) -> Self {
+        Self::with_vmap_frames(fail_at, 4096)
+    }
+
+    /// The fixture's frames are not reused after a flush offers them back,
+    /// so a run of many vmap blocks asks for more of them.
+    fn with_vmap_frames(fail_at: Option<usize>, vmap_frames: usize) -> Self {
         HostLayers {
             spans: World::new(WindowId::Span, 320, 1024),
-            vmaps: World::new(WindowId::Vmap, 321, 4096),
+            vmaps: World::new(WindowId::Vmap, 321, vmap_frames),
             arena: SpanArena::new(0),
             span_bases: HashSet::new(),
             blocks: HashMap::new(),
@@ -1121,7 +1127,7 @@ impl Routed {
     fn new() -> Routed {
         Routed {
             small: HostSmall::default(),
-            large: HostLarge { layers: RefCell::new(HostLayers::new(None)), taken: Cell::new(0) },
+            large: HostLarge { layers: RefCell::new(HostLayers::with_vmap_frames(None, 8192)), taken: Cell::new(0) },
             shrinkers: Registry::new(),
             reclaim: Reclaim::new(),
             stats: Stats::new(),
