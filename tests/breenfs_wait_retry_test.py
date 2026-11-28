@@ -1,6 +1,5 @@
 """Run the kernel's BreenFS waits with forced refusal and PM owner migration."""
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -17,18 +16,11 @@ class WaitRetry(unittest.TestCase):
             "CACHE_PATH": "kernel/src/block/cache_kernel.rs",
             "SIGNAL_PATH": "kernel/src/fs/breenfs/commit_signal.rs",
             "MOUNT_PATH": "kernel/src/fs/breenfs/mount_lock.rs",
+            "PM_OWNER_PATH": "kernel/src/process/owner_query.rs",
+            "SLEEP_LOCK_PATH": "kernel/src/sync/sleep_lock.rs",
+            "PARK_RELEASE_PATH": "kernel/src/task/park_sleep_release.rs",
         }.items():
             fixture = fixture.replace(marker, str(ROOT / path))
-
-        # Keep the decision and its load order from the kernel. The fixture
-        # supplies only the CPU, IRQ mask and an owner register with a switch hook.
-        process = (ROOT / "kernel/src/process/mod.rs").read_text()
-        owner_queries = []
-        for name in ("process_manager_owner_snapshot", "process_manager_held_on_current_cpu"):
-            function = re.search(rf"(?ms)^pub fn {name}\(.*?^}}", process)
-            assert function is not None, name
-            owner_queries.append(function[0])
-        fixture = fixture.replace("PM_OWNER_QUERIES", "\n".join(owner_queries))
 
         priority = ["taskpolicy", "-b"] if sys.platform == "darwin" else []
         tmp = tempfile.TemporaryDirectory()
