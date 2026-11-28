@@ -33,7 +33,10 @@ installed files against the Mac's manifest, including ownership and modes.
 
 Publish the selection as `/usr/lib/breenix/rust-current` in the paired
 userspace inventory. Include the version's matching runtime from
-`"${out%/*}/runtime/$id"` under `/lib`. The paired installer validates the
+`"${out%/*}/runtime/$id"` under `/lib`. `scripts/devbox/toolchain.py release
+--version "$out/$id" --image ext2.img` writes both into a root, and
+`scripts/metal/metal-build` runs it when `BREENIX_E6_DEVBOX` names the
+version. The paired deploy refuses an E6 root without them. The paired installer validates the
 version's manifest and the generation's runtime before publishing and again
 after the trial boots.
 

@@ -31,6 +31,8 @@ For hosted rustc, Cargo, D1 and self-host, set BREENIX_HOSTED_LIBC to the pinned
 For Cargo, D1 and self-host, set BREENIX_K7_STAGE to the retained hosted Cargo.
 D1 uses the pinned hosted runtime and retained K6 fixture, and requires a Mac prebuilt.
 Self-host uses the same hosted artifacts and the toolchain bundle's corpus in the Mac prebuilt.
+For a paired E6 deploy, set BREENIX_E6_DEVBOX to the staged devbox version (<out>/<id>, scripts/devbox):
+ext2.img then carries its /usr/lib/breenix/rust-current selection and /lib runtime.
 Exit 0 on success; 3 when the guard refuses the commit.
 """
 import argparse
@@ -219,7 +221,7 @@ def inner(args):
                    *(os.environ.get(name) for name in (
                        'BREENIX_HOSTED_LIBC', 'BREENIX_KD_BUILD_DIR', 'BREENIX_RUSTC_PORT_BUILDS',
                        'BREENIX_K5_SYSROOT', 'BREENIX_K6_FIXTURE', 'BREENIX_K7_STAGE',
-                       'BREENIX_LLVM_BUILDS', 'BREENIX_CXX_RUNTIME_BUILDS',
+                       'BREENIX_LLVM_BUILDS', 'BREENIX_CXX_RUNTIME_BUILDS', 'BREENIX_E6_DEVBOX',
                    )))
     logs = tmp / 'logs'
     logs.mkdir(parents=True, exist_ok=True)
@@ -603,6 +605,15 @@ def inner(args):
         # Keep the ordinary root artifact free of a second copy.
         if not kernel_only:
             shutil.copyfile(seed if self_host else root, out / 'ext2.img')
+        devbox = os.environ.get('BREENIX_E6_DEVBOX')
+        toolchain_selection = None
+        if devbox and not kernel_only and not self_host:
+            # An E6 paired root switches the devbox toolchain with it: the staged version's
+            # selection and runtime go into the root (metal_live_flash refuses an E6 root
+            # without them). Install the version in /opt/breenix/rust first (scripts/devbox).
+            toolchain_selection = subprocess.run(
+                [sys.executable, str(clone / 'scripts/devbox/toolchain.py'), 'release', '--version', devbox,
+                 '--image', str(out / 'ext2.img')], check=True, capture_output=True, text=True).stdout.strip()
         if args.features == 'testing':
             shutil.copyfile(clone / TEST_BINARIES, out / 'test-binaries.img')
         copied = []
@@ -650,6 +661,8 @@ def inner(args):
             build['kernelOnly'] = True
         else:
             build['ext2'] = {'size': (out / 'ext2.img').stat().st_size, 'sha256': sha256(out / 'ext2.img')}
+            if toolchain_selection:
+                build['toolchainSelection'] = toolchain_selection
             installer = clone / 'userspace/programs/src/persistent_install.rs'
             build['replaceUsrPreservesRustSelection'] = (
                 installer.is_file() and 'const REPLACE_USR_RESERVED_RUST_SELECTION:' in installer.read_text())

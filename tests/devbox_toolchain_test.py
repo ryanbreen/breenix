@@ -255,7 +255,7 @@ class ToolchainStageTest(unittest.TestCase):
         # metal-build installs it into the release root it hands the paired deploy.
         build = (Path(toolchain.__file__).resolve().parents[1] / 'metal/metal-build').read_text()
         self.assertIn("os.environ.get('BREENIX_E6_DEVBOX')", build)
-        self.assertIn("'devbox/toolchain.py'), 'release', '--version'", build)
+        self.assertIn("devbox/toolchain.py'), 'release', '--version'", build)
 
 
 if __name__ == '__main__':

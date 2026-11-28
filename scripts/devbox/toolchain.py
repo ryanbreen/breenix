@@ -14,8 +14,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rust_host_stage import (ROOT, e6_toolchain, hosted_runtime_entries, rustc_fixture_entries,
-                             sha256, tool_target_link_inputs, verify_hosted_elf)
+from rust_host_stage import (ROOT, e6_toolchain, hosted_runtime_entries, require_e2fsprogs,
+                             rustc_fixture_entries, sha256, stage_files, tool_target_link_inputs,
+                             verify_hosted_elf)
 from userspace_generation import require_legacy
 
 ARCH = 'x86_64'
@@ -150,6 +151,34 @@ def current_line(out, toolchain_id, installed_digests):
     return toolchain_id
 
 
+SELECTION = '/usr/lib/breenix/rust-current'
+
+
+def release(version, image):
+    """Write a staged version's selection and runtime into a paired root image.
+
+    The paired deploy then publishes them with the root (docs/metal/paired-generations.md
+    4.5); `paired verify` on the box checks the version is installed and its runtime matches.
+    """
+    version = Path(version)
+    toolchain_id = version.name
+    if not TOOLCHAIN_ID.fullmatch(toolchain_id):
+        raise ValueError('invalid toolchain id')
+    manifest = read_json(version / 'MANIFEST.json')
+    if manifest.pop('id') != toolchain_id or manifest_id(manifest) != toolchain_id:
+        raise ValueError(f'manifest does not match {toolchain_id}')
+    runtime = manifest['runtime']
+    directory = runtime_path(version.parent, toolchain_id)
+    verify_retained_runtime(directory, runtime)
+    with tempfile.TemporaryDirectory() as scratch:
+        selection = Path(scratch) / 'rust-current'
+        selection.write_text(toolchain_id + '\n')
+        entries = [(SELECTION, selection, '0644')]
+        entries += [(name, directory / Path(name).name, facts['mode']) for name, facts in sorted(runtime.items())]
+        stage_files(Path(image), ['/lib', '/usr/lib', '/usr/lib/breenix'], entries)
+    return toolchain_id
+
+
 def input_path(variable, default):
     return Path(os.environ.get(variable, default)).expanduser()
 
@@ -178,12 +207,17 @@ def main():
     current = commands.add_parser('current', help='check installed SHA-256s from stdin and print CURRENT')
     current.add_argument('--out', type=Path, required=True)
     current.add_argument('id')
+    publish = commands.add_parser('release', help="write a staged version's selection and runtime into a root")
+    publish.add_argument('--version', type=Path, required=True, help='the staged <out>/<id> directory')
+    publish.add_argument('--image', type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == 'stage':
             result = stage(args.out, ROOT / 'toolchain/rust-host', artifacts=args.artifacts,
                            sysroot=args.sysroot, targets=ROOT, fixture=args.fixture,
                            cargo=args.cargo, bld=args.bld, kd=args.kd)
+        elif args.command == 'release':
+            result = release(args.version, args.image)
         else:
             result = current_line(args.out, args.id, sys.stdin)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
