@@ -54,3 +54,20 @@ impl<O: Operations> Operations for Barrier<O> {
     fn sync_dir(&mut self, dir: &Path) -> io::Result<()> { self.inner.sync_dir(dir) }
     fn remove_temp(&mut self, path: &Path) -> io::Result<()> { self.inner.remove_temp(path) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_save_commits_without_a_guest_test_control_syscall() {
+        let dir = std::env::temp_dir().join(format!("guskit-host-save-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("drawing.png");
+        let result = save(&path, b"drawing");
+        let bytes = fs::read(&path);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(matches!(result, SaveResult::Saved));
+        assert_eq!(bytes.unwrap(), b"drawing");
+    }
+}
