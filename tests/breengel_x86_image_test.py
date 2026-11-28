@@ -47,7 +47,9 @@ class BreengelImageTests(unittest.TestCase):
             # actual population commands; no mount, Docker or root privileges.
             for path, variable in (("/mnt/ext2", "MOUNT_DIR"), ("/fonts", "PROJECT_ROOT/fonts"),
                                    ("/breengel-data", "BREENGEL_DATA"),
-                                   ("/breengel-frames", "BREENGEL_FRAMES")):
+                                   ("/breengel-frames", "BREENGEL_FRAMES"),
+                                   ("/install-ui-references.sh", "INSTALL_UI_REFERENCES"),
+                                   ("/suite-frames", "SUITE_FRAMES")):
                 value = '"$PROJECT_ROOT/fonts"' if variable == "PROJECT_ROOT/fonts" else f'"${variable}"'
                 if index == 0:
                     population = re.sub(r"(?<![\w/])" + re.escape(path), lambda match: value, population)
@@ -70,6 +72,8 @@ class BreengelImageTests(unittest.TestCase):
                                PROJECT_ROOT=str(ROOT), MOUNT_DIR=str(root),
                                BREENGEL_DATA=str(ROOT / "testdata/breengel"),
                                BREENGEL_FRAMES=str(ROOT / "docs/suites/frames/breengel"),
+                               INSTALL_UI_REFERENCES=str(ROOT / "scripts/install-ui-references.sh"),
+                               SUITE_FRAMES=str(ROOT / "docs/suites/frames"),
                                PATH=str(stubs) + os.pathsep + os.environ["PATH"])
                     subprocess.run(["/bin/bash", "-e", "-c", population],
                                    env=env, capture_output=True, text=True, check=True)

@@ -30,6 +30,12 @@ class PointerRemoval(unittest.TestCase):
 
     def score(self, names, failures=()):
         (self.fixture.path / 'serial.txt').write_text(capture(names, failures))
+        status = int(any(name in failures for name in names))
+        (self.fixture.path / 'exit-status').write_text(f'{status}\n')
+        (self.fixture.path / 'events.jsonl').write_text(
+            '\n'.join(json.dumps(event) for event in [
+                dict(event='final-marker'), dict(event='power-off', off=True),
+                dict(event='closed', status=status, endedBy='driver')]) + '\n')
         return fixture.API['wm_step_capture'](self.fixture.path, fixture.SHA, 7)
 
     def test_manifest_runner_and_step_selections_agree_without_removed_case(self):

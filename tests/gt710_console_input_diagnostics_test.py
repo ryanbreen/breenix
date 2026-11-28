@@ -53,7 +53,7 @@ fn main() {
     breenix_suite::suite::value("INVALID", 1, "count", None);
     assert!(breenix_suite::suite::RECORDS.lock().unwrap().is_empty());
     let failure = measured(|| Err("missing key".into()));
-    assert!(matches!(&failure, Err(breenix_suite::suite::CaseError::Fail(message)) if message.ends_with("missing key")));
+    assert!(matches!(&failure, Err(breenix_suite::suite::CaseError::Fail(message)) if message.starts_with("missing key ")));
 
     let records = breenix_suite::suite::RECORDS.lock().unwrap().clone();
     assert_eq!(records, ["VALUE kbd-nonzero-total=1count", "VALUE hostkey-queued=2count",
@@ -67,7 +67,7 @@ fn main() {
     let Err(breenix_suite::suite::CaseError::Fail(message)) = failure else { panic!("failure lost"); };
     let capped: String = message.chars().take(160).collect();
     assert!(capped.contains("q=2 r=2 d=2 changed=1 maxns=1000000"), "counter evidence lost after record cap: {capped}");
-    assert!(capped.ends_with("missing key"));
+    assert!(capped.starts_with("missing key "));
     assert_eq!(breenix_suite::suite::RECORDS.lock().unwrap().len(), 12);
     breenix_suite::suite::RECORDS.lock().unwrap().clear();
     assert_eq!(measured(|| Ok(())), Ok(()));

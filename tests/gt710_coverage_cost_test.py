@@ -12,11 +12,8 @@ PRIORITY = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
 
 class CoverageCost(unittest.TestCase):
     def test_encoded_stream_cost(self):
-        core = (ROOT / 'kernel/src/gpu/mod.rs').read_text()
-        native = core.split('let cost_translate =', 1)[1]
-        name = re.search(r'crate::gk208::encode::(\w+)\(&words, &resolved\)', native)[1]
         source = (ROOT / 'tests/gt710_coverage_cost_test.rs').read_text()
-        source = source.replace('RUNTIME_TRANSLATE', name).replace('../kernel/', str(ROOT / 'kernel') + '/')
+        source = source.replace('../kernel/', str(ROOT / 'kernel') + '/')
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
             (p / 'check.rs').write_text(source)
@@ -28,73 +25,28 @@ class CoverageCost(unittest.TestCase):
             subprocess.run([str(p / 'check'), '--test-threads=1', '--nocapture'], check=True)
 
     def test_execution_cost_records_only_finished_work(self):
-        module = (ROOT / 'kernel/src/gpu/gk208/cost.rs').read_text()
-        module = module.replace('#[cfg(target_os = "none")]\n', '')
-        source = r'''#![allow(dead_code, unused_imports)] // The harness observes only the new runtime slots.
-mod signal {
-    pub fn monotonic_nanos()->u64 { crate::NOW.load(std::sync::atomic::Ordering::Relaxed) }
-}
-static NOW:std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(100);
-#[path="COST"]pub mod cost;
-fn main(){
-    assert!(cost::execution(cost::Slot::ScratchCopy).is_none());
-    cost::snapshot();
-    let failed=cost::execution(cost::Slot::ScratchCopy);drop(failed);
-    assert!(cost::snapshot()[40..].iter().all(|&v|v==0));
-    for (i,slot) in [cost::Slot::ScratchPrepare,cost::Slot::ScratchCopy,
-        cost::Slot::DrawExecute,cost::Slot::NativeSubmit].into_iter().enumerate(){
-        let start=100+i as u64*100;
-        NOW.store(start,std::sync::atomic::Ordering::Relaxed);
-        if matches!(slot,cost::Slot::ScratchCopy|cost::Slot::DrawExecute){
-            let pending=cost::execution(slot).unwrap();
-            NOW.store(start+25,std::sync::atomic::Ordering::Relaxed);pending.finish();
-        }else{
-            let phase=cost::phase(slot);
-            NOW.store(start+25,std::sync::atomic::Ordering::Relaxed);drop(phase);
-        }
-        assert_eq!(&cost::snapshot()[40+2*i..42+2*i],&[1,25]);
-    }
-}
-'''
+        source = ROOT / 'tools/gpu-host-tests/fixtures/gk208_execution_cost.rs'
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
-            (p / 'cost.rs').write_text(module)
-            (p / 'runtime.rs').write_text(source.replace('COST', str(p / 'cost.rs')))
             subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi',
                 '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'), '-o', str(p / 'libgpu_abi.rlib')], check=True)
-            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--extern',
-                f'gpu_abi={p / "libgpu_abi.rlib"}', str(p / 'runtime.rs'), '-o', str(p / 'runtime')], check=True)
+            subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings',
+                '-Aexplicit_builtin_cfgs_in_flags', '--cfg', 'target_os="none"',
+                '--extern', f'gpu_abi={p / "libgpu_abi.rlib"}', str(source), '-o', str(p / 'runtime')], check=True)
             subprocess.run([str(p / 'runtime')], check=True)
 
     def test_compact_producer_round_trip_and_refusals(self):
         import hashlib
         import json
         import runpy
-        source = (ROOT / 'userspace/programs/src/gt710_heap.rs').read_text()
-        harness = r'''
-extern crate self as libbreenix;
-pub mod gpu { pub use gpu_abi as abi; }
-mod heap { SOURCE
-    pub fn fixture()->Vec<u8> {
-        let _=boundary as fn(usize,usize,&str);let _=encode();
-        let mut store=Store::new();
-        let mut values=core::array::from_fn(|i|i as u64*123456789);
-        values[0]=1;
-        store.record(0,1,"",Ok(values));
-        store.record(1,1,"performance/coverage-throughput",Ok(values));
-        store.encode().unwrap()
-    }
-}
-fn main(){use std::io::Write;std::io::stdout().write_all(&heap::fixture()).unwrap();}
-'''.replace('SOURCE', source)
+        harness = ROOT / 'tools/gpu-host-tests/fixtures/gk208_heap_capture.rs'
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp)
-            (p / 'producer.rs').write_text(harness)
             subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--crate-name', 'gpu_abi',
                 '--cfg', 'feature="alloc"', '--crate-type', 'rlib', str(ROOT / 'libs/gpu-abi/src/lib.rs'),
                 '-o', str(p / 'libgpu_abi.rlib')], check=True)
             subprocess.run(PRIORITY + ['rustc', '--edition=2021', '-Dwarnings', '--extern',
-                f'gpu_abi={p / "libgpu_abi.rlib"}', str(p / 'producer.rs'), '-o', str(p / 'producer')], check=True)
+                f'gpu_abi={p / "libgpu_abi.rlib"}', str(harness), '-o', str(p / 'producer')], check=True)
             body = subprocess.check_output([str(p / 'producer')])
             api = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))
             names = re.findall(r'"([^"\n]+)"', (ROOT / 'libs/gpu-abi/src/heap_trace.rs').read_text().split('pub const NAMES:',1)[1].split('];',1)[0])
@@ -112,15 +64,35 @@ fn main(){use std::io::Write;std::io::stdout().write_all(&heap::fixture()).unwra
                 (p/'gt710-final.rle').write_bytes(data+b' ' if forged else data)
                 return api['capture_serial'](p)
             normalized=score(body)
-            for line in normalized.splitlines():
-                if line.startswith('GT710_CASE_HEAP '):
-                    row=json.loads(line.split(' ',1)[1]);self.assertEqual(set(row['values']),set(names))
-                    self.assertEqual([row['values'][n] for n in names],[1]+[i*123456789 for i in range(1,len(names))])
+            decoded = [json.loads(line.split(' ',1)[1]) for line in normalized.splitlines()
+                       if line.startswith('GT710_CASE_HEAP ')]
+            self.assertEqual(len(decoded), 2)
+            for row in decoded:
+                self.assertEqual(set(row['values']),set(names))
+                self.assertEqual([row['values'][n] for n in names],[1]+[i*123456789 for i in range(1,len(names))])
             rows=[json.loads(line.split(' ',1)[1]) for line in body.decode().splitlines()]
-            for bad in [[], rows[0]['values']['costs_v1'][:-1], [True]*48, [1<<64]*48]:
-                altered=json.loads(json.dumps(rows));altered[0]['values']['costs_v1']=bad
+            words = rows[0]['words_v1']
+            for bad in [[], words[:-1], [True]*len(words), [1<<64]*len(words)]:
+                altered=json.loads(json.dumps(rows))
+                altered[0]['words_v1'] = bad
                 data=''.join('GT710_CASE_HEAP '+json.dumps(row,separators=(',',':'))+'\n' for row in altered).encode()
                 with self.assertRaises(ValueError):score(data)
+            # The scorer also accepts the previous cost-only compact envelope.
+            legacy = [dict(row, values={k: v for k, v in row['values'].items()
+                                   if k not in api['CASE_COST_FIELDS']})
+                      for row in decoded]
+            for current, old in zip(decoded, legacy):
+                old['values']['costs_v1'] = [current['values'][k] for k in api['CASE_COST_FIELDS']]
+            def encode(rows):
+                return ''.join('GT710_CASE_HEAP ' + json.dumps(row) + '\n' for row in rows).encode()
+            legacy_decoded = [json.loads(line.split(' ', 1)[1])
+                              for line in score(encode(legacy)).splitlines()
+                              if line.startswith('GT710_CASE_HEAP ')]
+            self.assertEqual(legacy_decoded, decoded)
+            costs = legacy[0]['values']['costs_v1']
+            for bad in [[], costs[:-1], [True]*len(costs), [1<<64]*len(costs)]:
+                legacy[0]['values']['costs_v1'] = bad
+                with self.assertRaises(ValueError):score(encode(legacy))
             with self.assertRaises(ValueError):score(body,forged=True)
 
     def test_phase_fields_reach_the_case_scorer(self):

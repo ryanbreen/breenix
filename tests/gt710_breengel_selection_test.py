@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from gt710_synthetic import screen_checkpoints
+
 ROOT = Path(__file__).resolve().parents[1]
 API = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))
 MANIFEST = json.loads((ROOT / 'docs/suites/breengel.json').read_text())
@@ -42,7 +44,7 @@ def capture():
              'SUITE breengel MEMORY after free=1000 heap_free_kb=500 user_pages=100',
              'SUITE breengel MEMORY reclaimed=PASS free_before=1000 free_after=1000 allowance=48',
              'SUITE breengel ELAPSED ms=1000', 'SUITE_SEQUENCE READY breengel']
-    return '\n'.join(rows) + '\n'
+    return screen_checkpoints('\n'.join(rows) + '\n', 'breengel')
 
 
 def boot():
@@ -120,7 +122,7 @@ class BreengelSelection(unittest.TestCase):
     def test_screen_records_validate_without_changing_case_accounting(self):
         from gt710_breengel_evidence_test import composition_capture
         name = 'windows/distinct-content'
-        line = f"SUITE breengel SCREEN {name} end sha256={'1'*64} mode=2x1 binding=2x1\n"
+        line = f"SUITE breengel SCREEN {name} fixture-extra sha256={'1'*64} mode=2x1 binding=2x1\n"
         original = composition_capture()
         marker = next(row for row in original.splitlines(True)
                       if row.startswith(f'SUITE breengel CASE {name} '))
