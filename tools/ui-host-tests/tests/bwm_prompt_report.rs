@@ -194,7 +194,7 @@ fn present(queue: &mut ValidationQueue<PresentedScene>) {
 }
 
 fn run_scenarios() {
-    // A front capture alone never enables semantic serialization.
+    // A front capture alone leaves semantic serialization disabled.
     let mut serializations = 0;
     tree_commit::serialize_for_commit(0, &mut serializations, || {
         panic!("without a reader there must be no serialized tree")

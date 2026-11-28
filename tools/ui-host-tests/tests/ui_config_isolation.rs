@@ -56,7 +56,7 @@ fn heap_case(_: u64) -> u64 {
 }
 fn emit(_: &str) {}
 
-// The host takes snapshots below isolated roots and never opens the live configuration.
+// The host takes snapshots from the fixture's isolated configuration roots.
 #[allow(dead_code)]
 #[path = "../../../tests/ui_config_isolation.rs"]
 mod snapshots;
