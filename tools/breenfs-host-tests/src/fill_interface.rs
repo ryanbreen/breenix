@@ -538,3 +538,30 @@ fn a_second_population_of_known_holes_fills_no_page() {
     assert!(mapped == shadow, "the second mapping differs from the file");
     drop(first);
 }
+
+/// An observer's population records page 1 of generation G as a Hole and
+/// ends; the writer then writes page 1 and commits G+1, and a read on the
+/// observer adopts it. A new population of the observer maps G+1's page 1.
+/// The old tree filled known Holes again, so this is not red there; it
+/// guards that population, which no longer fills a known Hole, does not
+/// keep one an adoption made stale.
+#[test]
+fn an_observer_population_after_an_adoption_maps_a_former_holes_new_bytes() {
+    let (disk, ino) = sparse_image(0x3f, &[(0, b'A'), (2, b'A')]);
+    let writer = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 3_404_013, 1).unwrap();
+    let written = writer.open(ino).unwrap();
+    let fs = observer(&disk, 3_404_014);
+    let node = fs.open(ino).unwrap();
+    let length = 3 * BLOCK_SIZE as u64;
+    drop(populate(&node, 0, 3).unwrap_or_else(|error| panic!("first population: {:?}", error.errno())));
+    write_at(&writer, &written, BLOCK_SIZE as u64, &[b'B'; BLOCK_SIZE]);
+    writer.fsync(&written, false).unwrap();
+    let mut byte = [0; 1];
+    assert_eq!(fs.read(&node, BLOCK_SIZE as u64, &mut byte), Ok(1));
+    assert_eq!(byte[0], b'B', "the observer's read did not adopt the new generation");
+    let mapped = map_bytes(&node, length).expect("population failed");
+    let mut want = vec![b'A'; 3 * BLOCK_SIZE];
+    want[BLOCK_SIZE..2 * BLOCK_SIZE].fill(b'B');
+    let at = first_difference(&mapped, &want);
+    assert!(at.is_none(), "the mapping differs at byte {at:?}: {:?}", at.map(|at| mapped[at]));
+}
