@@ -2541,19 +2541,30 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-5, `max` before E4 (8.1).** `readahead_max` is the block layer's one request (`RUN_BYTES`, 64 KiB)
   times a queue depth of 1, so 16 pages (8 while a zone's pressure flag, E1-8's, is set), because no
   `BlockDevice` reports a transfer or a depth before E4; so
-  population fills in 16-page batches again, where E3-4 filled each run whole.
+  population fills in 16-page batches again, where E3-4 filled each run whole. Each batch is merged into
+  the cache before the next is claimed, so a population holds at most `max` unpublished frames whatever
+  its length; a batch's run of absent pages rotates into the sorted vector in place.
 - **E3-5, Filling before E3-6 (8.1, 8.2).** A queued window's claim (`Claim::filling`) holds no frame:
   the worker allocates a window's frames when it starts it, because before E3-6 a cache page has no
   `FrameMeta` to be Filling in; so "at most `max` pages in Filling at any step" is checked as the frames
-  handed to one fill, and the budget charges the frames each queued window will take.
+  handed to one fill and the unpublished frames at one merge, and the budget charges the frames each
+  queued window will take.
 - **E3-5, one stream's share (8.1, 8.2).** One call queues at most a quarter (`STREAMS`) of the budget,
   which is an eighth (`SHARE`) of the free frames and of the free heap, rather than at most `max` pages
   per stream, because section 18's check queues a 1,024-page WILLNEED whole while `max` is 16 pages.
+  The share also bounds the pages a call examines: a window whose pages are resident, Holes or another
+  window's counts against it as a queued one does, so a hint over a warm file stops at its share, not
+  at EOF.
 - **E3-5, what the budget counts (8.2).** A window's cost is its frames and the heap bytes of its job, its
   claim and the cache entries its merge reserves, and the bounce buffer is held back from the limit once,
   for the one running window; the entries are reserved at the merge rather than at queue time, because
   before E3-6 the cache is one sorted vector per file and a reservation per queued hint would hold its
-  heap until the hint ran.
+  heap until the hint ran. A filled window's pages stay charged as resident (a frame and an entry per
+  page, an entry per Hole) until the worker retires the window, oldest first, when the queued, running
+  and resident windows together pass the limit; retiring drops the window's clean pages and Holes that
+  no binding covers and no claim holds, as DONTNEED does. Before E3-6 the cache has no LRU and the
+  eviction pass retires only pages a binding's end or a failed mmap left, so without this charge
+  successive hints would grow the cache past the budget.
 - **E3-5, Native files only (6.5).** The worker serves `CachePolicy::Native` files, and a MappedOnly
   file's WILLNEED keeps its synchronous population of at most `max` pages, because ext2's transfer waits
   for the inode's other transfer (`wait_for_inode`), so a worker's fill could wait on an exec that waits
