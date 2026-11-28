@@ -76,9 +76,9 @@ ARM64_TARGET = ["--target", "aarch64-breenix-kernel.json", "-Z", "build-std=core
                 "-Z", "build-std-features=compiler-builtins-mem", "-p", "kernel", "--bin", "kernel-aarch64"]
 X86_TARGET = ["--target", "x86_64-unknown-none", "-p", "kernel", "--bin", "kernel"]
 
-# Every kernel profile a gate, metal or launch script builds, with the script that builds it.
-# "" is the shipped profile with no features. uncovered_features() checks that every kernel
-# feature those scripts name is built here or listed in FEATURES_NOT_BUILT.
+# The kernel profiles the gate, metal and launch scripts build, each with the script that builds
+# it. "" is the shipped profile with no features. uncovered_features() refuses a run when a kernel
+# feature those scripts name is neither built here nor listed in FEATURES_NOT_BUILT.
 KERNEL_PROFILES = {
     "x86": [
         ("", "docker/qemu/run-x86-prod-profile-boot-test.sh, scripts/metal/metal-build"),
