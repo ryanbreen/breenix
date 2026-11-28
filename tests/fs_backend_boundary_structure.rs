@@ -182,8 +182,8 @@ fn visit(directory: &Path, ext2_dir: &Path, tally: &mut Vec<(PathBuf, usize)>) {
             let source = fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
             // The boot-test-only re-export bridges a backend's deterministic
-            // race oracle into the boot profile. Keep all production references
-            // under the same ceiling, including any unguarded re-export.
+            // race oracle into the boot profile. The production ceiling
+            // still applies to unguarded re-exports.
             let source = if path == ext2_dir.with_file_name("mod.rs") {
                 source.replacen(
                     "#[cfg(feature = \"ext2_lock_race\")]\npub use ext2::lock_race::run_ext2_lock_race_leg;",
