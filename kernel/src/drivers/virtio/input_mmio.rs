@@ -523,7 +523,7 @@ fn init_input_device_queue(
     let used_addr = queue_phys + used_offset;
 
     if version == 1 {
-        let pfn = (queue_phys >> 12) as u32;
+        let pfn = crate::memory::dma::queue_page_number(queue_phys)?;
         device.set_queue_align(4096);
         device.set_queue_pfn(pfn);
     } else {

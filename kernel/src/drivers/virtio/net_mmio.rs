@@ -693,13 +693,25 @@ fn pair_pages(depth: u16, staging: usize) -> usize {
     2 * Ring::pages(depth) + 2 * Pool::pages(depth) + staging
 }
 
-/// Give the selected queue of `depth` entries at `ring` to the device.
-fn place_queue(device: &VirtioMmioDevice, version: u32, queue: u32, ring: &Ring) {
+/// The `QueuePFN` a v1 device takes for a ring at `base`
+/// (`dma::queue_page_number`), or 0 for v2, which is given the ring's three
+/// addresses instead.
+fn legacy_page(version: u32, base: u64) -> Result<u32, &'static str> {
+    if version == 1 {
+        crate::memory::dma::queue_page_number(virt_to_phys(base))
+    } else {
+        Ok(0)
+    }
+}
+
+/// Give the selected queue of `depth` entries at `ring` to the device; a v1
+/// device gets `page`, from `legacy_page`.
+fn place_queue(device: &VirtioMmioDevice, version: u32, queue: u32, ring: &Ring, page: u32) {
     device.select_queue(queue);
     device.set_queue_num(u32::from(ring.size));
     if version == 1 {
         device.set_queue_align(PAGE as u32);
-        device.set_queue_pfn((virt_to_phys(ring.desc) / PAGE as u64) as u32);
+        device.set_queue_pfn(page);
     } else {
         device.set_queue_desc(virt_to_phys(ring.desc));
         device.set_queue_avail(virt_to_phys(ring.avail));
@@ -721,6 +733,9 @@ fn setup_pair(device: &VirtioMmioDevice, version: u32, k: usize, depth: u16, neg
         alloc_pages(Ring::pages(rx_depth)),
         alloc_pages(Ring::pages(tx_depth)),
     ) else {
+        return false;
+    };
+    let (Ok(rx_page), Ok(tx_page)) = (legacy_page(version, rx_ring), legacy_page(version, tx_ring)) else {
         return false;
     };
     let (Some(rx_pool), Some(tx_pool)) = (Pool::alloc(rx_depth / dpb), Pool::alloc(tx_depth)) else {
@@ -746,7 +761,7 @@ fn setup_pair(device: &VirtioMmioDevice, version: u32, k: usize, depth: u16, neg
         rx.staging = staging;
         rx.neg = *neg;
     }
-    place_queue(device, version, rx_index, &rx_ring);
+    place_queue(device, version, rx_index, &rx_ring, rx_page);
 
     let tx_ring = Ring::at(tx_ring, tx_depth);
     {
@@ -756,7 +771,7 @@ fn setup_pair(device: &VirtioMmioDevice, version: u32, k: usize, depth: u16, neg
         tx.queue.start(neg.has(features::EVENT_IDX));
         tx.pool = tx_pool;
     }
-    place_queue(device, version, rx_index + 1, &tx_ring);
+    place_queue(device, version, rx_index + 1, &tx_ring, tx_page);
     true
 }
 
@@ -911,9 +926,11 @@ fn init_device(device: &mut VirtioMmioDevice) -> Result<([u8; 6], Negotiated, us
         let ctrl_depth = CTRL_DEPTH.min(queue_depth(device, index));
         if ctrl_depth >= 4 {
             if let (Some(ring), Some(buf)) = (alloc_pages(Ring::pages(ctrl_depth)), alloc_pages(1)) {
-                let ring = Ring::at(ring, ctrl_depth);
-                place_queue(device, version, index, &ring);
-                ctrl = Some((index, CtrlState { ring, buf, avail_idx: 0, last_used: 0 }));
+                if let Ok(page) = legacy_page(version, ring) {
+                    let ring = Ring::at(ring, ctrl_depth);
+                    place_queue(device, version, index, &ring, page);
+                    ctrl = Some((index, CtrlState { ring, buf, avail_idx: 0, last_used: 0 }));
+                }
             }
         }
     }

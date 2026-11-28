@@ -44,6 +44,13 @@ pub enum DmaError {
     Discontiguous { offset: u64 },
 }
 
+/// The 4 KiB page number of bus address `bus` for a 32-bit page-number
+/// register: the legacy VirtIO PCI queue address and the VirtIO MMIO v1
+/// `QueuePFN` with a 4 KiB guest page (virtio 1.0, 4.1.4.8 and 4.2.4).
+pub fn page_number_32(bus: u64) -> Result<u32, DmaError> {
+    Ok((bus / PAGE) as u32)
+}
+
 /// The kernel image's memory as its linker symbols bound it: the loaded
 /// image `[start, loaded_end)` and a section the linker places apart from
 /// it, `[dma_start, dma_end)`. On ARM64 that section is `.dma`, at physical

@@ -7,6 +7,10 @@
 //! limit.
 use std::path::{Path, PathBuf};
 
+#[allow(dead_code)]
+#[path = "../../../kernel/src/memory/dma_core.rs"]
+mod dma_core;
+
 /// The frame allocator's allocation entry points.
 const CALLS: [&str; 4] = ["allocate_frame", "allocate_frame_for", "allocate_frame_leased", "allocate_contiguous_frames"];
 
@@ -116,4 +120,18 @@ fn drivers_take_device_memory_only_through_dma_alloc() {
 fn the_scan_sees_calls_and_only_calls() {
     let source = "// allocate_frame()\nlet a = \"allocate_frame()\";\nlet b = my_allocate_frame();\nlet c = frame_allocator::allocate_frame();\n/* allocate_contiguous_frames(1) */\nlet d = allocate_contiguous_frames(2, limit, &mut out);\n";
     assert_eq!(calls_in(source), [(4, "allocate_frame"), (6, "allocate_contiguous_frames")]);
+}
+
+/// Legacy VirtIO queue registers hold a 32-bit 4 KiB page number
+/// (virtio 1.0, 4.1.4.8 and 4.2.4), which reaches 16 TiB. A queue at or
+/// above 16 TiB is refused; truncated, it would program page 0, which a
+/// legacy device reads as a queue not in use, and the driver's readback of
+/// that same truncated value would accept it.
+#[test]
+fn legacy_queue_page_numbers_refuse_queues_beyond_16_tib() {
+    const TIB: u64 = 1 << 40;
+    assert_eq!(dma_core::page_number_32(0x4000_1000), Ok(0x4_0001));
+    assert_eq!(dma_core::page_number_32(16 * TIB - 4096), Ok(u32::MAX));
+    assert!(dma_core::page_number_32(16 * TIB).is_err(), "16 TiB truncates to page 0");
+    assert!(dma_core::page_number_32(16 * TIB + 0x5000).is_err(), "16 TiB + 20 KiB truncates to page 5");
 }

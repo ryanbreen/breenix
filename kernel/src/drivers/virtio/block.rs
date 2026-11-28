@@ -555,11 +555,11 @@ impl VirtioBlockDevice {
                 device.select_queue(0);
                 // The legacy queue-size register is read-only; use its exact size.
                 let queue = Virtqueue::new(device.get_queue_size())?;
-                device.set_queue_address(queue.phys_addr());
-                if device.get_queue_address() != (queue.phys_addr() / 4096) as u32 {
+                let page = device.set_queue_address(queue.phys_addr())?;
+                if device.get_queue_address() != page {
                     log::error!(
                         "VirtIO block queue address mismatch: expected {:#x}, actual {:#x}",
-                        queue.phys_addr() / 4096,
+                        page,
                         device.get_queue_address()
                     );
                     return Err("Queue address was not set correctly");

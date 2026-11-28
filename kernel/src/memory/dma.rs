@@ -82,6 +82,13 @@ pub fn bus_address(virt: *const u8, len: usize) -> Result<u64, DmaError> {
     core_impl::bus_address(&KernelSpace, virt as u64, len as u64)
 }
 
+/// The value a legacy VirtIO queue register takes for a queue at bus
+/// address `bus` (`dma_core::page_number_32`). A driver fails its
+/// initialization on an error rather than program another page.
+pub fn queue_page_number(bus: u64) -> Result<u32, &'static str> {
+    core_impl::page_number_32(bus).map_err(|_| "VirtIO queue is above the 32-bit page-number register's reach")
+}
+
 /// The device addresses a buffer may use (5.6): below 4 GiB for a device
 /// that addresses 32 bits, or anywhere.
 pub use super::zone::Want as Limit;

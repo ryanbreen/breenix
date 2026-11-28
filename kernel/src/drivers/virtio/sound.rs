@@ -321,7 +321,7 @@ impl VirtioSoundDevice {
         }
         let ctrl_queue = Virtqueue::new(ctrl_size)?;
         device.select_queue(0);
-        device.set_queue_address(ctrl_queue.phys_addr());
+        device.set_queue_address(ctrl_queue.phys_addr())?;
 
         // Set up TX queue (queue 2)
         device.select_queue(2);
@@ -331,7 +331,7 @@ impl VirtioSoundDevice {
         }
         let tx_queue = Virtqueue::new(tx_size)?;
         device.select_queue(2);
-        device.set_queue_address(tx_queue.phys_addr());
+        device.set_queue_address(tx_queue.phys_addr())?;
 
         device.driver_ok();
 

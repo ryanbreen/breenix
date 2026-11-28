@@ -932,7 +932,7 @@ fn init_device(
         );
 
         device.set_queue_align(4096);
-        device.set_queue_pfn((queue_phys / 4096) as u32);
+        device.set_queue_pfn(crate::memory::dma::queue_page_number(queue_phys)?);
     } else {
         // VirtIO MMIO v2 (modern) queue setup
         let desc_addr = queue_phys;
