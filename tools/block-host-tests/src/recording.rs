@@ -35,13 +35,27 @@ struct State {
     fail_write: Option<u64>,
 }
 
-#[derive(Default)]
 pub struct RecordingDevice {
     state: Mutex<State>,
     changed: Condvar,
+    blocks: u64,
+}
+
+impl Default for RecordingDevice {
+    fn default() -> Self {
+        Self::with_blocks(64)
+    }
 }
 
 impl RecordingDevice {
+    pub fn with_blocks(blocks: u64) -> Self {
+        Self {
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            blocks,
+        }
+    }
+
     pub fn record(&self, event: Event) {
         self.state.lock().unwrap().events.push(event);
         self.changed.notify_all();
@@ -141,7 +155,7 @@ impl BlockDevice for RecordingDevice {
         SIZE
     }
     fn num_blocks(&self) -> u64 {
-        64
+        self.blocks
     }
 
     fn flush(&self) -> Result<(), BlockError> {
