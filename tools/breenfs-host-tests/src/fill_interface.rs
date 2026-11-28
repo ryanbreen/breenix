@@ -238,6 +238,136 @@ fn a_cold_fill_keeps_a_resident_run_evicted_during_retry() {
     assert_eq!(requests, [(cold, 1)], "the retry fetched a run already copied into frames");
 }
 
+/// A read-only fill copies a resident tail, adopts a commit that makes
+/// the tail a hole, then loses the generation pin before it can fetch that
+/// pass's cold run, and the tail leaves the block cache meanwhile. The next
+/// publication names the original tail again: its pass must read the tail
+/// from the device, not reuse the run the hole pass zeroed. Red on
+/// 3c0ed7e9, whose fill reported the tail as Data holding zeros.
+#[test]
+fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
+    use super::super::{btree, txn::Transaction};
+
+    struct PublishDuringFill<'a> {
+        fill: FillOp<'a>,
+        disk: &'a Disk,
+        before_hole: Option<Superblock>,
+        saved_root: u64,
+        restored: Option<(Superblock, Held)>,
+        tail: u64,
+        abandoned: Option<u64>,
+    }
+
+    impl PassOp<YieldWait> for PublishDuringFill<'_> {
+        type Output = ();
+
+        fn pass(&mut self, fs: &Fs, state: &mut MountState<YieldWait>) -> Result<(), Errno> {
+            self.fill.pass(fs, state)?;
+            if self.restored.as_ref().is_some_and(|(sb, _)| state.durable.generation + 1 == sb.generation) {
+                assert_eq!(self.fill.pages.outcome(3), FillPage::Hole);
+                assert!(self.fill.pages.page_mut(3).iter().all(|&byte| byte == 0));
+                let [new] = self.fill.fills.runs.wanted.as_slice() else {
+                    panic!("the hole pass must need one data run before it can return");
+                };
+                self.abandoned = Some(new.phys);
+                // Evict the tail while the lock is released, so the next pass
+                // can only take its bytes from the device or the stale run.
+                fs.inner.cache.buffers().discard_clean_range(&*fs.inner.data, self.tail, 1);
+                let (sb, held) = self.restored.take().unwrap();
+                // The final generation's metadata is already available to the
+                // pass, so fetching metadata cannot mask the skipped cleanup.
+                assert!(fs.inner.decoded.end_pass().0.is_empty());
+                fs.inner.decoded.begin_pass(held);
+                *fs.inner.mounted_root.device.published.lock() = Some(sb);
+            }
+            Ok(())
+        }
+
+        fn wants_data(&self) -> bool {
+            <FillOp<'_> as PassOp<YieldWait>>::wants_data(&self.fill)
+        }
+
+        fn fetch_data(&mut self, fs: &Fs) -> Result<(), Errno> {
+            let wanted = self.wants_data();
+            self.fill.fetch_data(fs)?;
+            if !wanted {
+                return Ok(());
+            }
+            let Some(before) = self.before_hole.take() else { return Ok(()) };
+            let bs = BLOCK_SIZE as u64;
+            let store = DeviceStore(self.disk);
+            let mut committer = Committer::new(before.clone());
+            let mut files = Files::new(DeviceStore(self.disk), &before, 1, true).unwrap();
+            files.truncate(self.disk, self.fill.ino, bs, at(3)).unwrap();
+            files.write(self.disk, self.fill.ino, 2 * bs, &[b'N'; BLOCK_SIZE], at(3)).unwrap();
+            files.truncate(self.disk, self.fill.ino, 4 * bs, at(3)).unwrap();
+            let hole = files.fsync(self.disk, &mut committer).unwrap();
+            *fs.inner.mounted_root.device.published.lock() = Some(hole.clone());
+
+            // Commit the saved tree as the next publication. The snapshot
+            // keeps the original extent and its REF alive across the hole.
+            let mut root = ops::persisted_root(&store, &hole, 1).unwrap();
+            let restored = ops::persisted_root(&store, &hole, self.saved_root).unwrap().root;
+            let mut txn = Transaction::new(&store, hole.space_root, hole.generation + 1).unwrap();
+            txn.increment(restored.addr, 4).unwrap();
+            txn.release(root.root.addr, 4, true).unwrap();
+            root.root = restored;
+            txn.update_root(1, root).unwrap();
+            let sb = committer.commit(self.disk, &mut txn, &BTreeMap::new()).unwrap();
+            let mut held = Held::default();
+            for ptr in [sb.space_root, restored] {
+                assert_eq!(ptr.level, 0, "the fixture requires leaf roots");
+                let bytes = store.read_at(ptr.addr, format::NODE_SIZE).unwrap();
+                let node = btree::decode_verified_node(&bytes, ptr).unwrap();
+                held.hold(ptr, node).unwrap();
+                held.hold_raw(ptr.addr, sb.generation, bytes).unwrap();
+            }
+            self.restored = Some((sb, held));
+            Ok(())
+        }
+    }
+
+    let disk = Arc::new(Disk::new());
+    let bs = BLOCK_SIZE as u64;
+    let template = superblock(0x40);
+    let mut files = Files::format(DeviceStore(disk.as_ref()), &template).unwrap();
+    let ino = files.create(ROOT_DIR, b"f", 0o100644, at(1)).unwrap();
+    files.write(disk.as_ref(), ino, 0, &[b'A'; BLOCK_SIZE], at(2)).unwrap();
+    files.write(disk.as_ref(), ino, 3 * bs, &[b'R'; BLOCK_SIZE], at(2)).unwrap();
+    let saved_root = files.snapshot(b"saved", true).unwrap();
+    let first = files.fsync(disk.as_ref(), &mut Committer::format(template)).unwrap();
+    let extents = Files::new(DeviceStore(disk.as_ref()), &first, 1, false).unwrap().extents(ino).unwrap();
+    let phys = |n: usize| extents[n].1.phys_start + u64::from(extents[n].1.extent_offset);
+    let (cold, resident) = (phys(0), phys(1));
+
+    let fs = observer(&disk, 3_405_003);
+    let node = fs.open(ino).unwrap();
+    assert_eq!(fs.read(&node, 3 * bs, &mut [0; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let cache = fs.inner.cache.buffers();
+    assert!(cache.pin(&*fs.inner.data, resident).is_some());
+    assert!(cache.pin(&*fs.inner.data, cold).is_none());
+    disk.take_reads();
+
+    let mut batch = FillBatch::new(0, 4 * bs, 4).unwrap();
+    let mut bounce = Vec::new();
+    let mut op = PublishDuringFill {
+        fill: FillOp { ino, view: None, pages: &mut batch, bounce: &mut bounce, fills: FrameFills::default() },
+        disk: &disk,
+        before_hole: Some(first),
+        saved_root,
+        restored: None,
+        tail: resident,
+        abandoned: None,
+    };
+    fs.passes(&mut op).unwrap();
+    let abandoned = op.abandoned.expect("the hole pass did not lose its pin");
+    assert_eq!(batch.outcome(3), FillPage::Data);
+    assert!(batch.page_mut(3).iter().all(|&byte| byte == b'R'), "the retry reused bytes zeroed by the hole pass");
+    let requests: Vec<_> = disk.take_reads().into_iter()
+        .filter(|&(block, _)| [cold, resident, abandoned].contains(&block)).collect();
+    assert_eq!(requests, [(cold, 1), (resident, 1)], "the abandoned run was read, or the tail was not");
+}
+
 /// A sparse file's fill reports its hole pages as Hole and reads no device
 /// block for them: pages 0-1 and 6 are data and 2-5 are a hole. Red on the
 /// old tree, whose fill reported the hole pages as Data.
