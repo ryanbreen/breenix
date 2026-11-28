@@ -105,8 +105,13 @@ def libc_archives(arch):
             for name in [f'{arch}-breenix', *(['x86_64-breenix-c'] if arch == 'x86_64' else [])]]
 
 
-def generation(arch):
-    """The E6 inputs of this checkout: refuse a legacy target or libc archive."""
+def generation(arch, recorded=None):
+    """The E6 inputs of this checkout: refuse a legacy target or libc archive.
+
+    With the manifest's recorded archives, an archive that is absent keeps its recorded
+    digest: the metal gate mounts libc's target directory only while build.sh runs, and
+    write verified each archive. An archive that is present must still match.
+    """
     targets = {}
     for name in target_names(arch):
         canonical, staged = ROOT / f'{name}.json', ROOT / E6_TARGETS / f'{name}.json'
@@ -116,6 +121,9 @@ def generation(arch):
     archives = {}
     for name in libc_archives(arch):
         path = ROOT / name
+        if not path.is_file() and recorded and name in recorded:
+            archives[name] = recorded[name]
+            continue
         if not path.is_file():
             raise ValueError(f'missing libc input {name}')
         data = path.read_bytes()
@@ -161,7 +169,7 @@ def check(arch, disk):
     missing = omitted(manifest.get('expected') or [], actual)
     if 'expected' not in manifest or missing:
         return f'the {arch} build omitted expected ELFs ({", ".join(missing) or "no inventory"}); {rebuild}'
-    current = generation(arch)
+    current = generation(arch, (manifest.get('generation') or {}).get('libc'))
     if manifest.get('generation') != current:
         recorded = manifest.get('generation') or {}
         names = sorted(name for kind in ('targets', 'libc')
