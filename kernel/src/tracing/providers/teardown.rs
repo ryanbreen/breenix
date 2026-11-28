@@ -1909,8 +1909,15 @@ fn map_retire_sentinels(
     Ok(expected)
 }
 
+/// Frames in use, after the stack window gives back the frames of stacks
+/// already freed. A freed x86 stack's frames wait on the window's pending
+/// list until a flush covers them (E1-10), so a sample taken without this
+/// flush counts them as in use, and a flush between two samples would move
+/// the second by frames freed before the first. ARM64's window flushes at
+/// each release, so its pending list is empty here.
 #[cfg(feature = "boot_tests")]
 fn frame_allocator_used_frames() -> usize {
+    crate::memory::kva::flush(crate::memory::kva::WindowId::Stack);
     let stats = crate::memory::frame_allocator::memory_stats();
     stats
         .managed_frames

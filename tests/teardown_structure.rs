@@ -9606,6 +9606,25 @@ fn kernel_stack_gate_scripts_keep_ownership_evidence_pinned() {
     }
 }
 
+/// E1-10: a freed x86 kernel stack's frames wait on the stack window's
+/// pending list until a flush covers them, while the stack's
+/// `frames_released` count moves at the unmap. An oracle that samples used
+/// frames with stacks still pending counts them as orphaned (ownership
+/// stress) or as residual (exec detach), and a flush that lands between its
+/// two samples moves them by frames freed before the first one. Every
+/// used-frame sample flushes the stack window first.
+#[test]
+fn oracle_used_frame_samples_flush_the_stack_window_first() {
+    let teardown = repo_text("kernel/src/tracing/providers/teardown.rs");
+    let body = function_body(&teardown, "frame_allocator_used_frames");
+    let flush = body.find("crate::memory::kva::flush(crate::memory::kva::WindowId::Stack);");
+    let read = body.find("free_list_len_for_gate()");
+    assert!(
+        matches!((flush, read), (Some(flush), Some(read)) if flush < read),
+        "frame_allocator_used_frames must flush the stack window before it reads the free list"
+    );
+}
+
 #[test]
 fn kernel_stack_gate_validator_rejects_a_deleted_pin() {
     let scripts = kstack_gate_script_sources();
