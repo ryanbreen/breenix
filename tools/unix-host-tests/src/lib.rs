@@ -46,7 +46,7 @@ pub mod syscall {
         Ok(u64),
         Err(u64),
     }
-    pub use crate::namespace_support::{at_path, fifo, fifo_policy, metadata};
+    pub use crate::namespace_support::fifo_policy;
     pub mod fs {
         pub const S_IFSOCK: u32 = 0o140000;
     }
