@@ -113,7 +113,18 @@
    "rollback": "before publishing a snapshot, the snapshot and its charge drop and the unfinished entry is removed",
    "functions": [
     "Buffer::try_snapshot",
+    "BufferCache::begin",
+    "BufferCache::stage",
     "Index::insert_reserved"
+   ]
+  },
+  {
+   "file": "kernel/src/block/cache.rs",
+   "owner": "E1-18",
+   "error": "adopting a clean copy is optional when budget, bytes or index storage cannot be reserved",
+   "rollback": "the unused charge drops and no new index entry is installed",
+   "functions": [
+    "BufferCache::adopt_clean"
    ]
   },
   {
@@ -2206,6 +2217,25 @@
   {
    "file": "kernel/src/gpu/mod.rs",
    "owner": "E1-19",
+   "error": "ENOMEM for a refused resource or receipt allocation",
+   "rollback": "reserve the map entries before publishing the resource and its retirement receipt",
+   "functions": [
+    "Core::background_receipt",
+    "Core::insert_resources"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-19",
+   "error": "queue eligibility can refuse a request, and the backlog push uses pre-reserved storage",
+   "rollback": "on refusal the receipt is removed before the request can reach the device",
+   "functions": [
+    "Core::queue_retirement"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
    "rollback": "before the driver publishes the unit of work",
    "functions": [
@@ -2379,6 +2409,15 @@
     "src_tokens",
     "translate",
     "vertex"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/virgl/emergency.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM during emergency command construction",
+   "rollback": "before the command and its segment list are published to the emergency path",
+   "functions": [
+    "Command::new"
    ]
   },
   {
