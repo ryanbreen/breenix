@@ -94,6 +94,61 @@ fn ext2_fifo_oom_precedes_disk_changes() {
     }
     assert!(budget > 2, "creation made only {budget} allocations");
 }
+
+#[test]
+fn cache_read_finish_oom_leaves_no_snapshot_and_can_retry() {
+    use crate::block::{cache::BufferCache, cache::Wait, BlockDevice, BlockError};
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct NoWait;
+    impl Wait for NoWait {
+        fn generation(&self) -> u64 { 0 }
+        fn wait(&self, _: u64) { panic!("a single reader must not wait"); }
+        fn wake_all(&self) {}
+    }
+
+    struct Disk(AtomicUsize);
+    impl BlockDevice for Disk {
+        fn read_block(&self, _: u64, out: &mut [u8]) -> Result<(), BlockError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            out.fill(42);
+            Ok(())
+        }
+        fn write_block(&self, _: u64, _: &[u8]) -> Result<(), BlockError> {
+            panic!("a cache refill must not write");
+        }
+        fn block_size(&self) -> usize { 512 }
+        fn num_blocks(&self) -> u64 { 1 }
+        fn flush(&self) -> Result<(), BlockError> { Ok(()) }
+    }
+
+    struct Reset(Option<usize>);
+    impl Drop for Reset {
+        fn drop(&mut self) { LEFT.set(self.0); }
+    }
+
+    for budget in 0..2 {
+        let cache = BufferCache::new(NoWait);
+        let disk = Disk(AtomicUsize::new(0));
+        let mut bytes = [0; 512];
+        // Start the limit only after admission, device I/O and verification.
+        let reset = Cell::new(None);
+        let result = cache.read_verified(&disk, 0, &mut bytes, |bytes| {
+            assert_eq!(bytes, &[42; 512]);
+            reset.set(Some(Reset(LEFT.replace(Some(budget)))));
+            true
+        });
+        drop(reset);
+        assert_eq!(result, Err(BlockError::OutOfMemory), "budget {budget}");
+        assert!(cache.status(&disk, 0).is_none());
+        assert_eq!(cache.resident_bytes(), 0);
+        assert!(cache.read(&disk, 0, &mut bytes).is_ok());
+        assert_eq!(bytes, [42; 512]);
+        assert_eq!(disk.0.load(Ordering::Relaxed), 2);
+        assert_eq!(&**cache.pin(&disk, 0).unwrap(), &bytes);
+    }
+}
 #[test]
 fn inode_index_oom_preserves_existing_identity() {
     let mut index = crate::inode_index::InodeIndex::new();
