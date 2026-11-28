@@ -25,6 +25,8 @@ mod page_cache_cpu;
 mod zone;
 #[path = "buddy/world.rs"]
 mod world;
+#[path = "../../../kernel/src/drivers/ahci/port_dma.rs"]
+mod port_dma;
 
 use buddy::Mobility;
 use kmem_core::Ctx;
@@ -170,4 +172,43 @@ fn three_free_frames_across_aligned_blocks_make_one_run() {
     for pfn in taken.iter().copied().filter(|pfn| !(0x102..0x105).contains(pfn)) {
         assert_eq!(world.map.entry(pfn).unwrap().state(), frame_meta::ST_ALLOCATED, "{pfn:#x} is unchanged");
     }
+}
+
+/// Plan 11 (E1-8), check first: device limits. A two-zone map with free
+/// frames in both zones, `DMA32` at 1 GiB and `NORMAL` at 5 GiB. An AHCI
+/// port on an HBA without CAP.S64A is placed through the driver's own
+/// placement (`drivers/ahci/port_dma.rs`) over the zoned allocator. Taking
+/// any run, as `allocate_contiguous_frames` and then the driver's own
+/// address test do, gets a `NORMAL` run, and the port is not attached. The
+/// port must be attached, with its memory below 4 GiB.
+#[test]
+fn an_ahci_port_without_s64a_gets_memory_below_4gib() {
+    const PORT_BYTES: u64 = 66 * PAGE;
+    let world = World::new(&[(GIB, GIB + 8 * MIB), (5 * GIB, 5 * GIB + 8 * MIB)]);
+    world.seed(DMA32, GIB / PAGE, GIB / PAGE + 1024, Mobility::Movable);
+    world.seed(zone::NORMAL, 5 * GIB / PAGE, 5 * GIB / PAGE + 1024, Mobility::Movable);
+    world.seal(1024);
+    let given_back = std::cell::Cell::new(0);
+    let placed = port_dma::place(
+        0,
+        PORT_BYTES,
+        |frames, below_4g| {
+            let want = if below_4g { zone::Want::Dma32 } else { zone::Want::Any };
+            let (pfn, _) = zone::alloc_run(&world.map, &world.zones, want, frames as u64, Ctx::Normal).ok()?;
+            (pfn..pfn + frames as u64).for_each(|frame| { world.claim(frame); });
+            Some(pfn * PAGE)
+        },
+        |phys, frames| {
+            given_back.set(frames);
+            for pfn in phys / PAGE..phys / PAGE + frames as u64 {
+                let generation = world.map.current_generation(pfn);
+                assert_eq!(world.map.retire(pfn, generation), frame_meta::ReturnOutcome::Returned);
+                let zone = world.map.entry(pfn).unwrap().zone() as usize;
+                world.zones.zone(zone).free(&world.map, pfn, 0);
+            }
+        },
+    );
+    assert_eq!(given_back.get(), 0, "the port's run was given back: it was above 4 GiB");
+    let phys = placed.expect("the port is attached");
+    assert!(phys + PORT_BYTES <= 1 << 32, "the port's memory {phys:#x} is below 4 GiB");
 }
