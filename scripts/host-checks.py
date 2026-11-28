@@ -425,7 +425,11 @@ def discover(root=ROOT):
     # swift
     for package in _walk(root, "tools", "Package.swift"):
         rel = package.parent.relative_to(root).as_posix()
-        checks.append(Check(id=f"swift:{rel}", group="swift", argv=["swift", "test", "--jobs", "6"], cwd=rel,
+        makefile = package.parent / "Makefile"
+        # A package whose Makefile has a unit-test target builds what its tests read there.
+        own = makefile.exists() and re.search(r"^unit-test:", makefile.read_text(), re.M)
+        argv = ["make", "unit-test"] if own else ["swift", "test", "--jobs", "6"]
+        checks.append(Check(id=f"swift:{rel}", group="swift", argv=argv, cwd=rel,
                             timeout=2400, lock=f"swift:{rel}"))
 
     # kernel profiles
