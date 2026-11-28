@@ -28,6 +28,8 @@ HEALTH = 'test "$(sudo -n /bin/readlink /proc/1/exe)" = /sbin/init && cat /run/b
 DEADLINE = 600
 MAX_IMAGE = 512 * 1024 * 1024
 MANIFEST_MAX = {1: 255, 2: 512}
+RUST = '/opt/breenix/rust'
+TOOLCHAIN_ID = re.compile(r'x86_64-[0-9a-f]{8}-[0-9a-f]{8}')
 
 
 def retained_roots(slots, attempts, booted):
@@ -351,6 +353,20 @@ def force_rollback(token, previous_boot, trial_boot, previous_commit, previous_r
     raise ValueError('rollback did not return the previous kernel and root; use the documented network recovery route')
 
 
+# An E6 root (create_ext2_disk.sh records the generation) switches the toolchain with it:
+# the selection and its runtime travel in the payload (paired-generations.md 4.5, DEV-55).
+E6_GENERATION = '/usr/lib/breenix/userspace-generation.json'
+E6_RELEASE = ('/usr/lib/breenix/rust-current', '/lib/ld-breenix.so', '/lib/libc.so')
+
+
+def require_e6_selection(hex_paths):
+    paths = {bytes.fromhex(path).decode(errors='replace') for path in hex_paths}
+    missing = [path for path in E6_RELEASE if path not in paths]
+    if E6_GENERATION in paths and missing:
+        raise ValueError('an E6 root must carry its toolchain selection and runtime; missing '
+                         + ', '.join(missing) + ' (scripts/metal/metal-build BREENIX_E6_DEVBOX)')
+
+
 def prepare_inventory(stage, inputs):
     from metal_root import require_e2fsprogs
     from migrate_manifest import Ext2
@@ -359,6 +375,7 @@ def prepare_inventory(stage, inputs):
     rows = list(image.payload_rows())
     if not rows:
         raise ValueError('the build did not deliver a userspace payload')
+    require_e6_selection(row.split('\t', 1)[0] for row, _ in rows)
     publisher = inputs / 'inventory.tsv'
     if publisher.is_file():
         # Use the publisher's rows and look up their inodes in the delivered
@@ -481,6 +498,50 @@ def invoke_paired(guest, tool_path, guard, *args):
     return result.stdout.decode().strip()
 
 
+def install_toolchain(guest, guard, version):
+    """Put the staged devbox version the paired root selects into shared /opt/breenix/rust.
+
+    paired verify reads <id>/MANIFEST.json there (docs/metal/paired-generations.md 4.5).
+    A missing version is uploaded once; one already there must match the staged files
+    and is never overwritten. The upload goes to a private name beside it and is renamed
+    into place only after its digests match, so an interrupted upload never leaves a
+    partial version at the place and the next deploy replaces the private copy.
+    """
+    toolchain_id = version.name
+    if not TOOLCHAIN_ID.fullmatch(toolchain_id):
+        raise ValueError(f'BREENIX_E6_DEVBOX does not name a staged version: {version}')
+    manifest = json.loads((version / 'MANIFEST.json').read_text())
+    if manifest.get('id') != toolchain_id:
+        raise ValueError(f'{version}/MANIFEST.json does not identify {toolchain_id}')
+    place = f'{RUST}/{toolchain_id}'
+    incoming = f'{RUST}/.incoming-{toolchain_id}'
+    expected = {name: facts['sha256'] for name, facts in manifest['files'].items()}
+    expected['MANIFEST.json'] = hashlib.sha256((version / 'MANIFEST.json').read_bytes()).hexdigest()
+
+    def installed(directory):
+        paths = {f'{directory}/{name}': digest for name, digest in expected.items()}
+        result = guest(guard + 'sudo -n /bin/sha256sum ' + shlex.join(sorted(paths)), timeout=120)
+        found = {}
+        for line in result.stdout.decode(errors='replace').splitlines():
+            parts = line.split(None, 1)
+            if len(parts) == 2:
+                found[parts[1]] = parts[0]
+        return result.returncode == 0 and found == paths
+
+    if guest(guard + 'test -e ' + shlex.quote(place)).returncode == 0:
+        if not installed(place):
+            raise ValueError(f'{place} differs from the staged version; it is not overwritten')
+        return toolchain_id
+    if guest(guard + 'sudo -n /bin/rm -rf ' + shlex.quote(incoming), timeout=120).returncode:
+        raise ValueError(f'could not clear {incoming}')
+    guest.upload(version, incoming)
+    if not installed(incoming):
+        raise ValueError(f'{incoming} differs from the staged version after the upload')
+    if guest(guard + 'sudo -n /bin/mv ' + shlex.join([incoming, place])).returncode or not installed(place):
+        raise ValueError(f'could not move the uploaded version into {place}')
+    return toolchain_id
+
+
 def stage_objects(operation, guest, id, have):
     if any(not re.fullmatch(r'(?:[0-9a-f]{2})+', row) for row in have.splitlines()):
         raise ValueError('invalid paired have receipt')
@@ -510,7 +571,13 @@ def run_paired(runner, args):
         return service('python3', f'{tools}/metal_live_flash.py', *words, **kwargs)
 
     def query(*words):
-        return json.loads(operation(*words, capture_output=True, check=True).stdout)
+        result = operation(*words, capture_output=True)
+        if result.returncode:
+            # The service's refusal names its reason on stderr (main's sys.exit).
+            reason = result.stderr.decode(errors='replace').strip() if isinstance(result.stderr, bytes) \
+                else (result.stderr or '').strip()
+            raise ValueError(f'live flash {words[0]} refused: {reason or "exit " + str(result.returncode)}')
+        return json.loads(result.stdout)
 
     state_dir = Path.home() / '.local/state/breenix-metal'
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -566,6 +633,10 @@ def run_paired(runner, args):
                 paired = lambda *words: invoke_paired(guest, tool_path, guard, *words)
                 if guest(guard + f'sudo -n mkdir -p -m 700 {GUEST} {GUEST}/tools {GUEST}/tools/{tool_sha} {GUEST}/{id}').returncode:
                     raise ValueError('could not prepare paired deploy directories')
+                devbox = os.environ.get('BREENIX_E6_DEVBOX')
+                if devbox:
+                    installed = install_toolchain(guest, guard, Path(devbox))
+                    print(f'[metal-run] toolchain {installed} is in {RUST}', flush=True)
                 reboot_requested = False
                 arming = False
 

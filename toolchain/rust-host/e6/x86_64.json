@@ -1,0 +1,43 @@
+{
+  "arch": "x86_64",
+  "bld": "d40b6100eb7441600136a4fa0dd018bef3e7c295a8bb6cc0e2b0c03e1e2b785c",
+  "compiler": {
+    "sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6",
+    "version": "rustc 1.90.0-dev (a763a7dd7 2026-11-24)\nbinary: rustc\ncommit-hash: a763a7dd70cc6bc97736aca5eabaf867b36477bf\ncommit-date: 2026-11-24\nhost: aarch64-apple-darwin\nrelease: 1.90.0-dev\nLLVM version: 20.1.7"
+  },
+  "files_sha256": {
+    "lib/tools/libc.a": "6d5738ba980dbf87d9bc84265803f8b98a8f836457ef836f293440d19eb9252a",
+    "lib/tools/linker.ld": "84cb49304763022d1d369cf625ed1bc95ed82c3bbcff13c3af83df0c63317033",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/liballoc-a055be916a781b3e.rlib": "8bd76bb7a1f225f68798ef51636b08657537097c9e028382025d07924fde3a50",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libcfg_if-41b86280e53bc889.rlib": "1a18c0af77e6b9b7a11c9c55e5ffe0d008c8fd600cc16ef68a666c898e9d8bfb",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libcompiler_builtins-e0a3f65e56c496ed.rlib": "e05de77dc8ae70bca9e70acc36f82d98a53fc06f9793f41de138cf7c5144a1dc",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libcore-e686f6a239cac1ab.rlib": "2c7e91c42c0a548bfaf7b49df9c3fe7d5da8f6913f24e48c0f5c98455710b794",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libhashbrown-3ca425891f250763.rlib": "67a036ce6bc4456368a55979204d3c7bee5f301014fba3b0d471b4e259e58ae3",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/liblibc-487ed0ee88815ccb.rlib": "1192d82fb8926b9825b140df086182a2c5e602daa55bc4d6cf94bcbba6943410",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_abort-b8ff04451d630bfa.rlib": "8ab04913baeb0b4b548b257989a13a8454803104c44537ee045ab5539e755dd8",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libpanic_unwind-f7818e9ad358389c.rlib": "7d5e25c9e2c05814da065a2d695a897ea9667c8852422e0837e803c9759119b0",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libproc_macro-9debac722ca87ec4.rlib": "f089bf389f1ebd0cb4a6221ed78fb193a730c297deeaeb4f8ef843f505990872",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_demangle-3c45b1f8e805db0b.rlib": "58fc9e134f3f0b9bc21a469d4fd938f5036ba4808e3808c5638e92ff595adae0",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_literal_escaper-1b630deee7b7a5ac.rlib": "4c8c7766d18089d464ddf3244c7aa1149eb54d22e3cf21cc3d5338caf7ef9cb3",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_alloc-7dda9d3beaf20856.rlib": "9df31f10c49fb9479a911efc4cea3e2763aa8c4f852ea37f6959d973b455405a",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_core-309615144b9a4c49.rlib": "c06545aa5105c1830be80451a92783f3ecd4044ab7cee69547067efecb7ec0bf",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/librustc_std_workspace_std-48988359f5f5077e.rlib": "82586269b18b1531dcb36e06704fa5949ce4ee0857eb7f68d26187735f407ae9",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libstd-122b5f21cbf68b66.rlib": "9c63c4b2efe8e2b75259478b62629ef38488c26f9fd24771f0d65b3923844a4d",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libstd_detect-b5c20498b2eb9824.rlib": "377af1de5b8a9e6b6ed20793937d7c6396eb139e59ad86d0ac0adf6d8b03da51",
+    "sysroot/lib/rustlib/x86_64-breenix/lib/libunwind-30369739733c3064.rlib": "66915b17d80130ea7f034845c5629d273ad913976db2bebab942f0e0cce64c16"
+  },
+  "fork": {
+    "commit": "666252fd61839b9e9b1bc9e777a0c84c5cf3dc6d",
+    "hosted_commit": "a763a7dd70cc6bc97736aca5eabaf867b36477bf",
+    "overlay_sha256": "b03c23d06e30a9629219ee874ce56b3b7a6866438cbd6695974bec9976ba7e95"
+  },
+  "hello_o_sha256": "c290d1b91d93324f2fb0528fd512c07ae06420ddc8a20c6005d1680221e8c3f9",
+  "runtime": {
+    "ld-breenix.so": "b9d8a3e9993f35e5e8038241a282fba48181573c29b7d8b5de20705a365be54a",
+    "libc.so": "e508cdb4b54deb03e355e9e789ac4c824582412dbb72f5e903f95ee60a0d8adf"
+  },
+  "targets": {
+    "targets/x86_64-breenix-hosted.json": "38f171cfe64cc98f7d1b3e247916a6205158e9c024cafa7288fb3738b23e1a07",
+    "targets/x86_64-breenix.json": "45352ffa715b651cb90667a3cec668f16165f7db93d1987e923410df0434d135"
+  }
+}

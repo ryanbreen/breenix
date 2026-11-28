@@ -14,12 +14,14 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from rust_host_stage import (ROOT, hosted_runtime_entries, rustc_fixture_entries,
-                             sha256, tool_target_link_inputs, verify_hosted_elf)
+from rust_host_stage import (ROOT, e6_toolchain, hosted_runtime_entries, require_e2fsprogs,
+                             rustc_fixture_entries, sha256, stage_files, tool_target_link_inputs,
+                             verify_hosted_elf)
 from userspace_generation import require_legacy
 
 ARCH = 'x86_64'
 TOOLCHAIN_ID = re.compile(r'x86_64-[0-9a-f]{8}-[0-9a-f]{8}')
+RECORDS = ROOT / 'toolchain/rust-host'
 
 
 def read_json(path):
@@ -78,18 +80,18 @@ def stage(out, records, *, artifacts, sysroot, targets, fixture, cargo, bld, kd)
             or (k6['rustc_sha256'], k6['rustc_commit']) !=
             (k5['mac_rustc_sha256'], k5['fork_commit'])):
         raise ValueError('K6 and K7 compiler identities differ from K5')
-    entries = list(rustc_fixture_entries(artifacts, sysroot, targets, k5))
-    entries.extend(tool_target_link_inputs(fixture, k6))
-    devbox = read_json(records / f'devbox-{ARCH}.json')
+    # The tool target, its link inputs, bld and the runtime are the E6 capture
+    # (scripts/rust-host/e6_toolchain.py, toolchain/rust-host/e6/x86_64.json).
+    # The compiler, its driver and Cargo keep their K5 and K7 pins.
+    e6 = read_json(records / 'e6' / f'{ARCH}.json')
+    entries = list(rustc_fixture_entries(artifacts, sysroot, targets, k5, e6))
+    entries.extend(tool_target_link_inputs(fixture, e6))
     entries.extend([
         ('bin/cargo', cargo, '0755', k7['cargo_sha256']),
-        ('bin/bld', bld / 'bld', '0755', devbox['bld']),
+        ('bin/bld', bld / 'bld', '0755', e6['bld']),
     ])
 
-    runtime_pins = {
-        'ld-breenix.so': devbox['ld-breenix.so'],
-        'libc.so': read_json(records / f'hosted-libc-{ARCH}.json')['sha256'],
-    }
+    runtime_pins = dict(e6['runtime'])
     runtime_entries, runtime_digests = hosted_runtime_entries(kd, runtime_pins, {})
     require_legacy(*(source for _, source, _, _ in entries))
     require_legacy(*(source for _, source, _ in runtime_entries))
@@ -150,6 +152,56 @@ def current_line(out, toolchain_id, installed_digests):
     return toolchain_id
 
 
+SELECTION = '/usr/lib/breenix/rust-current'
+
+
+def require_e6_version(toolchain_id, files, runtime):
+    """Refuse a staged version whose tool target, bld or runtime is not this commit's E6 pins.
+
+    A manifest that matches its own ID and runtime says nothing about which pins it was staged
+    from, and an older version (a pre-E6 tool target) stays retained beside the current one.
+    """
+    e6 = read_json(RECORDS / 'e6' / f'{ARCH}.json')
+    pins = {f'sysroot/{name}': digest for name, digest in e6_toolchain.sysroot_pins(e6, ARCH).items()}
+    pins.update(e6['targets'])
+    pins.update({f'lib/{Path(name).name}': facts['sha256']
+                 for name, facts in e6_toolchain.tool_inputs(e6).items()})
+    pins['bin/bld'] = e6['bld']
+    rlibs = f'sysroot/{e6_toolchain.tool_sysroot(ARCH)}/'
+    if ({name for name in files if name.startswith(rlibs)} != {name for name in pins if name.startswith(rlibs)}
+            or any(files.get(name, {}).get('sha256') != digest for name, digest in pins.items())
+            or {name: facts['sha256'] for name, facts in runtime.items()}
+            != {f'/lib/{name}': digest for name, digest in e6['runtime'].items()}):
+        raise ValueError(f"{toolchain_id} is not this commit's E6 toolchain "
+                         f'(toolchain/rust-host/e6/{ARCH}.json); stage it again')
+
+
+def release(version, image):
+    """Write a staged version's selection and runtime into a paired root image.
+
+    The paired deploy then publishes them with the root (docs/metal/paired-generations.md
+    4.5); `paired verify` on the box checks the version is installed and its runtime matches.
+    """
+    version = Path(version)
+    toolchain_id = version.name
+    if not TOOLCHAIN_ID.fullmatch(toolchain_id):
+        raise ValueError('invalid toolchain id')
+    manifest = read_json(version / 'MANIFEST.json')
+    if manifest.pop('id') != toolchain_id or manifest_id(manifest) != toolchain_id:
+        raise ValueError(f'manifest does not match {toolchain_id}')
+    runtime = manifest['runtime']
+    require_e6_version(toolchain_id, manifest['files'], runtime)
+    directory = runtime_path(version.parent, toolchain_id)
+    verify_retained_runtime(directory, runtime)
+    with tempfile.TemporaryDirectory() as scratch:
+        selection = Path(scratch) / 'rust-current'
+        selection.write_text(toolchain_id + '\n')
+        entries = [(SELECTION, selection, '0644')]
+        entries += [(name, directory / Path(name).name, facts['mode']) for name, facts in sorted(runtime.items())]
+        stage_files(Path(image), ['/lib', '/usr/lib', '/usr/lib/breenix'], entries)
+    return toolchain_id
+
+
 def input_path(variable, default):
     return Path(os.environ.get(variable, default)).expanduser()
 
@@ -162,8 +214,9 @@ def main():
     staging.add_argument('--out', type=Path, required=True)
     programs = ROOT / 'userspace/programs/target'
     cache = Path.home() / 'Library/Caches/breenix-e25'
-    fixture = input_path('BREENIX_K6_FIXTURE', cache / 'k6/fixture')
-    staging.add_argument('--fixture', type=Path, default=fixture)
+    fixture = input_path('BREENIX_E6_TOOLCHAIN', e6_toolchain.default_capture(ARCH))
+    staging.add_argument('--fixture', type=Path, default=fixture,
+                         help='E6 tool target capture with lib/tools/{libc.a,linker.ld}')
     staging.add_argument('--sysroot', type=Path, default=input_path(
         'BREENIX_K5_SYSROOT', fixture / 'sysroot'))
     staging.add_argument('--artifacts', type=Path, default=programs / 'rustc' / ARCH,
@@ -177,12 +230,17 @@ def main():
     current = commands.add_parser('current', help='check installed SHA-256s from stdin and print CURRENT')
     current.add_argument('--out', type=Path, required=True)
     current.add_argument('id')
+    publish = commands.add_parser('release', help="write a staged version's selection and runtime into a root")
+    publish.add_argument('--version', type=Path, required=True, help='the staged <out>/<id> directory')
+    publish.add_argument('--image', type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == 'stage':
-            result = stage(args.out, ROOT / 'toolchain/rust-host', artifacts=args.artifacts,
+            result = stage(args.out, RECORDS, artifacts=args.artifacts,
                            sysroot=args.sysroot, targets=ROOT, fixture=args.fixture,
                            cargo=args.cargo, bld=args.bld, kd=args.kd)
+        elif args.command == 'release':
+            result = release(args.version, args.image)
         else:
             result = current_line(args.out, args.id, sys.stdin)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:

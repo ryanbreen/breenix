@@ -89,23 +89,31 @@ fi
 
 if [[ "$ARCH" == "aarch64" ]]; then
     USERSPACE_DIR="$PROJECT_ROOT/userspace/programs/aarch64"
-    OUTPUT_FILE="$TARGET_DIR/ext2-aarch64.img"
+    SEED_FILE="$TARGET_DIR/ext2-aarch64.img"
     TESTDATA_FILE="$PROJECT_ROOT/testdata/ext2-aarch64.img"
     # ARM64 uses the same payload-derived default as x86_64
 else
     USERSPACE_DIR="$PROJECT_ROOT/userspace/programs"
-    OUTPUT_FILE="$TARGET_DIR/ext2.img"
+    SEED_FILE="$TARGET_DIR/ext2.img"
     TESTDATA_FILE="$PROJECT_ROOT/testdata/ext2.img"
 fi
+# Pack into a private file beside the seed. The seed is replaced, by a rename,
+# only after the layout check, so a failed or interrupted pack leaves it as it was.
+OUTPUT_FILE="$TARGET_DIR/.$(basename "$SEED_FILE").partial"
 
 # Both native and gate disks use the exact output of the local libc build.
 # Required-applet validation rejects an incomplete BusyBox build.
-python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" check --arch "$ARCH"
+# The seed records the checked generation for suite staging (toolchain-image.py).
+GENERATION_RECORD="$TARGET_DIR/userspace-generation-$ARCH.json"
+mkdir -p "$TARGET_DIR"
+rm -f "$GENERATION_RECORD"
+python3 "$PROJECT_ROOT/scripts/userspace-manifest.py" check --arch "$ARCH" --generation-record "$GENERATION_RECORD"
 "$SCRIPT_DIR/install-libc-busybox.sh" --check "$USERSPACE_DIR" "$PROJECT_ROOT/vendor/busybox/required-applets"
+rm -f "$OUTPUT_FILE"
 
 echo "Creating ext2 disk image..."
 echo "  Arch: $ARCH"
-echo "  Output: $OUTPUT_FILE"
+echo "  Output: $SEED_FILE"
 
 # --- #850: refuse a --size too small for the real payload -----------------
 #
@@ -246,6 +254,7 @@ if [[ "$(uname)" == "Darwin" && "${BREENIX_REPRODUCIBLE_EXT2:-0}" != 1 ]]; then
         -v "$SCRIPT_DIR/install-layout.sh:/install-layout.sh:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv:/layout.tsv:ro" \
         -v "$PROJECT_ROOT/libs/libbreenix/src/service-tables:/service-tables:ro" \
+        -v "$GENERATION_RECORD:/generation-record:ro" \
         -v "$PROJECT_ROOT/vendor/busybox/required-applets:/required-applets:ro" \
         -v "$TEST_SSH_DIR:/test-ssh:ro" \
         -e "OUTPUT_FILENAME=$OUTPUT_FILENAME" \
@@ -497,6 +506,10 @@ INITJS
             cp "/service-tables/$BREENIX_ARCH" /mnt/ext2/etc/breenix/services
             chmod 0644 /mnt/ext2/etc/breenix/services
             echo "  Created /etc/breenix/services"
+            mkdir -p /mnt/ext2/usr/lib/breenix
+            cp /generation-record /mnt/ext2/usr/lib/breenix/userspace-generation.json
+            chmod 0644 /mnt/ext2/usr/lib/breenix/userspace-generation.json
+            echo "  Created /usr/lib/breenix/userspace-generation.json"
 
             sh /install-layout.sh /mnt/ext2 /binaries /layout.tsv
 
@@ -798,6 +811,10 @@ INITJS
     cp "$PROJECT_ROOT/libs/libbreenix/src/service-tables/$ARCH" "$MOUNT_DIR/etc/breenix/services"
     chmod 0644 "$MOUNT_DIR/etc/breenix/services"
     echo "  Created /etc/breenix/services"
+    mkdir -p "$MOUNT_DIR/usr/lib/breenix"
+    cp "$GENERATION_RECORD" "$MOUNT_DIR/usr/lib/breenix/userspace-generation.json"
+    chmod 0644 "$MOUNT_DIR/usr/lib/breenix/userspace-generation.json"
+    echo "  Created /usr/lib/breenix/userspace-generation.json"
 
     sh "$SCRIPT_DIR/install-layout.sh" "$MOUNT_DIR" "$USERSPACE_DIR" "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
 
@@ -831,11 +848,17 @@ fi
 # Copy to testdata/ for version control
 if [[ -f "$OUTPUT_FILE" ]]; then
     python3 "$SCRIPT_DIR/check-layout.py" "$OUTPUT_FILE" --table "$PROJECT_ROOT/libs/libbreenix/src/layout.tsv"
-    cp "$OUTPUT_FILE" "$TESTDATA_FILE"
-    SIZE=$(ls -lh "$OUTPUT_FILE" | awk '{print $5}')
+    mv -f "$OUTPUT_FILE" "$SEED_FILE"
+    # metal-build packs from testdata/: copy beside it, then rename, so an
+    # interrupted copy leaves the previous seed in place.
+    TESTDATA_PARTIAL="$(dirname "$TESTDATA_FILE")/.$(basename "$TESTDATA_FILE").partial"
+    rm -f "$TESTDATA_PARTIAL"
+    cp "$SEED_FILE" "$TESTDATA_PARTIAL"
+    mv -f "$TESTDATA_PARTIAL" "$TESTDATA_FILE"
+    SIZE=$(ls -lh "$SEED_FILE" | awk '{print $5}')
     echo ""
     echo "ext2 disk created and copied to testdata/:"
-    echo "  $OUTPUT_FILE"
+    echo "  $SEED_FILE"
     echo "  $TESTDATA_FILE"
     echo "  Size: $SIZE"
     echo ""

@@ -218,6 +218,73 @@ fn lru_evicts_within_bound() {
 }
 
 #[test]
+fn staging_a_sector_does_not_shift_the_live_cache() {
+    use crate::buffer_cache::measurement::index_entry_moves;
+
+    let device = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::with_capacity(HostWait::new(device.clone()), 63 * CHARGED_SIZE);
+    let mut bytes = [0; SIZE];
+    for block in 1..64 {
+        cache.read(&*device, block, &mut bytes).unwrap();
+    }
+
+    // Make a sector away from the insertion point the oldest. This forces
+    // the full-cache write to both evict and insert into a full index leaf.
+    for block in (1..64).filter(|&block| block != 40) {
+        cache.read(&*device, block, &mut bytes).unwrap();
+    }
+
+    // BreenFS stages each sector before submitting its generation.
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    let before = index_entry_moves();
+    cache.write(&*device, group.clone(), 0, &[0x5a; SIZE]).unwrap();
+    let moved = index_entry_moves() - before;
+    assert!(moved <= 16, "staging one sector shifted {moved} resident entries");
+
+    assert_eq!(cache.status(&*device, 40), None);
+    assert_eq!(cache.status(&*device, 1), Some(BufferStatus::Clean));
+    assert_eq!(cache.status(&*device, 63), Some(BufferStatus::Clean));
+    assert_eq!(cache.status(&*device, 0), Some(BufferStatus::Dirty));
+    cache.submit(&*device, &group).wait().unwrap();
+    assert_eq!(&**cache.pin(&*device, 0).unwrap(), &[0x5a; SIZE]);
+}
+
+#[test]
+fn discarding_sparse_sectors_bounds_leaf_directory_churn() {
+    use crate::buffer_cache::measurement::index_leaf_moves;
+
+    let device = Arc::new(RecordingDevice::with_blocks(512));
+    let cache = BufferCache::new(HostWait::new(device.clone()));
+    let mut bytes = [0; SIZE];
+    for base in (0..512).step_by(16) {
+        for block in base..base + 8 {
+            cache.read(&*device, block, &mut bytes).unwrap();
+        }
+    }
+
+    // Leave one resident sector from each original leaf, then invalidate
+    // alternating survivors so removals reach the middle of the directory.
+    for base in (0..512).step_by(16) {
+        cache.discard_clean_range(&*device, base + 1, 7);
+    }
+    let sparse = cache.index_leaf_occupancy();
+    let before = index_leaf_moves();
+    for block in (16..512).step_by(32) {
+        cache.discard_clean_range(&*device, block, 1);
+    }
+    let sparse_leaves: usize = sparse.iter().sum();
+    let moved = index_leaf_moves() - before;
+    eprintln!("sparse occupancy (1 through 8 entries): {sparse:?}; directory moves: {moved}");
+    assert!(sparse_leaves <= 10, "{sparse_leaves} leaves for 32 entries");
+    assert!(moved <= 16, "{moved} directory moves during sparse invalidation");
+    for base in (0..512).step_by(32) {
+        assert_eq!(cache.status(&*device, base), Some(BufferStatus::Clean));
+        assert_eq!(cache.status(&*device, base + 16), None);
+    }
+    assert_eq!(cache.resident_bytes(), 16 * CHARGED_SIZE);
+}
+
+#[test]
 fn review_bound_preserves_kernel_heap_headroom() {
     use crate::buffer_cache::bound_for_memory;
     const MIB: usize = 1024 * 1024;

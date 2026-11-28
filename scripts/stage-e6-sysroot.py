@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """Build a private E6 Rust sysroot from the verified ordinary and hosted fork snapshots.
 
-Run scripts/rust-fork.sh snapshot first. Pass the ordinary snapshot directory;
-the hosted snapshot is taken from its -hosted sibling. Cargo uses its local
-download cache offline. No C runtime, program installs or images are staged here.
+Run scripts/rust-fork.sh snapshot first; a snapshot carries the E6 std overlay.
+Pass the ordinary snapshot directory; the hosted snapshot is taken from its
+-hosted sibling. Cargo uses its local download cache offline. No C runtime,
+program installs or images are staged here.
+
+--rustc selects the compiler. The default is the pinned rustup toolchain. The
+hosted toolchain's sysroot is built by the K5 Mac twin (the compiler that
+toolchain/rust-host/k5/<arch>.json records as mac_rustc_sha256), because the
+hosted compiler reads only rlibs from its own compiler build (E0514).
 """
 
 import argparse
@@ -50,8 +56,11 @@ def fork_libraries(work, snapshot, env):
     (work / 'libs').symlink_to(ROOT / 'libs', target_is_directory=True)
     for suffix in ('', '-hosted'):
         source = snapshot.with_name(snapshot.name + suffix)
-        if not (source / '.rust-fork-snapshot.json').is_file():
+        receipt = source / '.rust-fork-snapshot.json'
+        if not receipt.is_file():
             raise ValueError(f'expected a verified fork snapshot at {source}')
+        if json.loads(receipt.read_text()).get('overlay') != digest(STD_PATCH):
+            raise ValueError(f'{source} lacks the current E6 std overlay; take a new snapshot')
         shutil.copytree(source, work / f'rust-fork{suffix}')
     library = work / 'rust-fork/library'
     fork_env = dict(env, BREENIX_RUST_FORK_LIBRARY=str(library))
@@ -89,7 +98,7 @@ def build_bunwind(work, result, record, manifest, target, lib, cargo, build_env)
                         {str(path.relative_to(result)): digest(path) for path in dependencies})
 
 
-def stage(arch, snapshot, output):
+def stage(arch, snapshot, output, rustc=None):
     if output.exists() or output.is_symlink():
         raise ValueError(f'output already exists: {output}')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -101,13 +110,10 @@ def stage(arch, snapshot, output):
         manifest = result / MARKER
         manifest.write_text('{"generation":"e6"}\n')
         env = clean_environment(work)
+        # The verified snapshots already carry the overlay (scripts/rust-fork.sh snapshot).
         ordinary_library, hosted_library = fork_libraries(work, snapshot, env)
-        # Apply only to the E6 copies, after verifying the pinned snapshots.
         std_patch = digest(STD_PATCH)
-        for library in (ordinary_library, hosted_library):
-            subprocess.run(['git', 'apply', '--no-index', STD_PATCH],
-                           cwd=library, env=env, check=True)
-        rustc = Path(command('rustup', 'which', 'rustc', env=env))
+        rustc = Path(rustc) if rustc else Path(command('rustup', 'which', 'rustc', env=env))
         cargo = Path(command('rustup', 'which', 'cargo', env=env))
         compiler = {'version': command(rustc, '-vV', env=env), 'sha256': digest(rustc)}
         record = {'generation': 'e6', 'arch': arch, 'compiler': compiler,
@@ -183,9 +189,11 @@ def main():
     parser.add_argument('--arch', choices=ARCHES, required=True)
     parser.add_argument('--fork-snapshot', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--rustc', type=Path, help='compiler to build with (the K5 Mac twin for the hosted toolchain)')
     args = parser.parse_args()
     try:
-        stage(args.arch, args.fork_snapshot.absolute(), args.output.absolute())
+        stage(args.arch, args.fork_snapshot.absolute(), args.output.absolute(),
+              args.rustc.absolute() if args.rustc else None)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
 

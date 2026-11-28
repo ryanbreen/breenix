@@ -10,6 +10,35 @@ import sys
 MARKER = '.breenix-generation.json'
 ARCHES = ('x86_64', 'aarch64')
 TARGETS = Path(__file__).resolve().parents[1] / 'toolchain/targets/e6'
+# Defined only by the E6 libc (libs/libbreenix-libc/src/startup_auxv.rs).
+E6_LIBC_SYMBOL = '__breenix_init_auxv'
+
+
+def archive_symbols(data):
+    """Names in a GNU ar archive's symbol index: a big-endian count, the member offsets, the names."""
+    if not data.startswith(b'!<arch>\n') or len(data) < 68:
+        return set()
+    header = data[8:68]
+    width = {b'/': 4, b'/SYM64/': 8}.get(header[:16].rstrip())
+    try:
+        size = int(header[48:58])
+    except ValueError:
+        return set()
+    body = data[68:68 + size]
+    if width is None or len(body) < width:
+        return set()
+    count = int.from_bytes(body[:width], 'big')
+    names = body[width + count * width:].split(b'\0')[:count]
+    return {name.decode(errors='replace') for name in names}
+
+
+def require_e6_libc(path, data=None):
+    """Refuse a libc archive that is not E6's: the C headers every consumer gets are E6's."""
+    if data is None:
+        data = Path(path).read_bytes()
+    if E6_LIBC_SYMBOL not in archive_symbols(data):
+        raise ValueError(f'{path} is not an E6 libc archive (no {E6_LIBC_SYMBOL})')
+    return data
 
 
 def digest(path):
@@ -119,6 +148,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('legacy').add_argument('paths', nargs='+', type=Path)
+    commands.add_parser('e6-libc').add_argument('archive', type=Path)
     inputs = commands.add_parser('verify-inputs')
     inputs.add_argument('root', type=Path)
     inputs.add_argument('target')
@@ -130,6 +160,8 @@ def main():
     try:
         if args.command == 'legacy':
             require_legacy(*args.paths)
+        elif args.command == 'e6-libc':
+            require_e6_libc(args.archive)
         elif args.command == 'verify-inputs':
             verify_inputs(args.root, args.target, args.paths)
         else:

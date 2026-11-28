@@ -45,7 +45,7 @@ def key(repo):
         'rust-fork.toml', 'scripts/rust-fork.sh', 'scripts/gate-artifacts.py', 'scripts/create_ext2_disk.sh', 'scripts/install-libc-busybox.sh',
         'scripts/install-layout.sh', 'scripts/check-layout.py',
         '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'x86_64-breenix.json',
-        'x86_64-breenix-c.json', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
+        'x86_64-breenix-c.json', 'x86_64-breenix-hosted.json', 'toolchain/targets/e6', 'scripts/breenix-cc', 'scripts/libc-symbol-audit.py',
         'scripts/libc-clean-archive.py',
         'scripts/build-libc-busybox.sh', *CONSOLE_PICTURE_SOURCES]).split(b'\0')
     for name in sorted(filter(None, paths)):
@@ -272,7 +272,8 @@ def metal_toolchain_key(repo):
         compiler = Path(subprocess.check_output(['rustup', 'which', 'rustc'], cwd=workspace, text=True).strip())
         result.update(digest(compiler).encode())
         result.update(subprocess.check_output(['cargo', '-V'], cwd=workspace))
-    for name in ('rust-fork.toml', 'x86_64-breenix.json', 'x86_64-breenix-c.json'):
+    for name in ('rust-fork.toml', 'x86_64-breenix.json', 'x86_64-breenix-c.json',
+                 'toolchain/targets/e6/std-thread-stack-min.patch'):
         path = repo / name
         result.update(name.encode() + b'\0')
         result.update(path.read_bytes() if path.exists() else b'<absent>')

@@ -437,3 +437,68 @@ The coordinator can measure x86-only hard-float, XSAVE, AES-NI and
 PCLMULQDQ effects on the R240 under the hardware policy. This design
 records predictions and uses Breenix code, the supplied audit and rulings,
 and the named architecture and ABI specifications as evidence.
+
+## PR 4 deviations (DEV-39(2))
+
+These record where PR 4 resolved a detail differently from the steps above.
+
+- **The producers flip instead of relinking in the staged tree.** Steps 3 and
+  4 describe relinking the inventory from the PR 2 and PR 3 staged roots.
+  PR 4 instead makes E6 what the existing producers build: the canonical
+  target files take the `toolchain/targets/e6` specifications, libbreenix-libc
+  builds its `e6` features by default, `__breenix/generation.h` defines
+  `__BREENIX_E6`, and build.sh builds ld-breenix with `e6`. Reason: the
+  producers (build.sh, the C driver, the SDK and toolchain builders) carry the
+  inventory's per-program recipes, and a second relinking path would have to
+  copy each one. The staged builders remain for the hosted toolchain capture.
+- **std's overlay lives in the Rust library snapshot.** `rust-fork.sh
+  snapshot` applies `std-thread-stack-min.patch` and records its digest,
+  `verify` refuses a snapshot without the current overlay, and `e6-library`
+  gives a development worktree an overlaid snapshot (`rust-fork-e6`). Reason:
+  the hosted pin is also the K5 compiler's commit (`scripts/rust-host/rustc_port.py`),
+  so a fork commit for std would change the compiler identity.
+- **Publication evidence is the manifest's generation record.**
+  `userspace-manifest.py write` takes build.sh's producer inventory and
+  records the canonical target digests, which must equal the E6
+  specifications, and the libc archives, which must define the E6-only
+  `__breenix_init_auxv`. `check`, which create_ext2_disk.sh runs before
+  packing, refuses an omitted ELF, a legacy target or archive, and an archive
+  changed after the link. Reason: ELF headers do not show the float ABI, and
+  these are the inputs that determine it in the default producers.
+- **x86-64 keeps two libc archives.** The ordinary and C targets have the same
+  ABI under E6, but the C driver, BusyBox and the hosted links name the
+  `x86_64-breenix-c` archive. Reason: renaming those inputs is not needed for
+  the ABI and would touch each C producer.
+- **The hosted toolchain's tool target is an E6 capture.** The K5 compiler
+  reads only rlibs from its own build (E0514 with rlibs from the pinned
+  nightly), so `scripts/rust-host/e6_toolchain.py` builds the tool target's
+  std with the K5 Mac twin through `stage-e6-sysroot.py --rustc`, adds the E6
+  `libc.a` and `linker.ld`, and records the digests in
+  `toolchain/rust-host/e6/<arch>.json` with the corpus `hello.o` digest and,
+  on x86-64, the devbox bld and runtime. rust_host_stage.py and the devbox
+  stager pin the tool target from that record. The K5 `sysroot`, K6 `inputs`
+  and K7 target digests stay as captured, because the K6 replay of the
+  compiler's own link uses them. Reason: the compiler, driver and Cargo are
+  unchanged, so only the tool target is rebuilt.
+- **Seeds carry their generation.** create_ext2_disk.sh installs the checked
+  record (`userspace-manifest.py check --generation-record`) at
+  `/usr/lib/breenix/userspace-generation.json`, and `toolchain-image.py stage`
+  installs a toolchain bundle only into an E6 seed of its architecture. A
+  bundle's `libc.a` must define `__breenix_init_auxv`. The seed is packed into
+  a private file and renamed into place after its layout check. Reason: an
+  image does not otherwise show which generation its programs were linked in.
+- **The D1 and self-host Mac twin replays are re-recorded on the E6 tool
+  target.** Staging compares the guest's tool-target inputs with them.
+- **The paired root carries the devbox selection.** `scripts/devbox/toolchain.py
+  release` writes a staged version's `rust-current` and `/lib` runtime into the
+  root (metal-build `BREENIX_E6_DEVBOX`), and the paired deploy refuses an E6
+  root without them (section 4.5 of the paired-generations design).
+- **The paired deploy carries and installs the staged version.** With
+  `BREENIX_E6_DEVBOX` set on the boot host, `metal-run install-persistent
+  --paired` pushes the version's `MANIFEST.json` and runtime into the build
+  container for metal-build, and before staging uploads the version to
+  `/opt/breenix/rust/<id>` when the box lacks it; a version already there must
+  match the staged files and is not overwritten. Reason: `incus exec` passes no
+  environment to metal-build, and `paired verify` reads the selected version's
+  manifest from shared `/opt`, so a separate manual install was a step the
+  deploy depended on but did not check.

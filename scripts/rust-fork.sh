@@ -3,6 +3,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 exec python3 - "$ROOT" "$@" <<'PY'
+import contextlib
 import os
 import hashlib
 import json
@@ -15,6 +16,8 @@ import tomllib
 
 root = Path(sys.argv[1])
 RELEASE_BRANCH = 'breenix-target'
+# E6 builds std with the repository's overlay on the pinned library (toolchain/targets/e6).
+OVERLAY = root / 'toolchain/targets/e6/std-thread-stack-min.patch'
 pin = tomllib.loads((root / 'rust-fork.toml').read_text())
 hosted = {**pin, **pin['hosted']} if 'hosted' in pin else None
 
@@ -69,6 +72,9 @@ def check_reachable(source, pin):
 def hosted_checkout(checkout):
     return checkout.with_name(checkout.name + '-hosted')
 
+def overlay_digest():
+    return hashlib.sha256(OVERLAY.read_bytes()).hexdigest()
+
 def snapshot(source, destination, pin):
     if destination.exists():
         shutil.rmtree(destination)
@@ -78,7 +84,10 @@ def snapshot(source, destination, pin):
         entry, path = row.split('\t', 1)
         if entry.startswith('160000 '):
             archive(source / path, entry.split()[2], destination, prefix=path + '/')
-    metadata = dict(commit=pin['commit'], rust=git(source, 'show', pin['commit'] + ':src/version'), digest=fingerprint(destination))
+    # A snapshot is the library E6 builds: the pin plus the overlay, fingerprinted together.
+    subprocess.run(['git', 'apply', '--no-index', str(OVERLAY)], cwd=destination / 'library', check=True)
+    metadata = dict(commit=pin['commit'], rust=git(source, 'show', pin['commit'] + ':src/version'),
+                    overlay=overlay_digest(), digest=fingerprint(destination))
     (destination / '.rust-fork-snapshot.json').write_text(json.dumps(metadata) + '\n')
     print('Archived Breenix Rust fork ' + pin['commit'])
 
@@ -143,8 +152,37 @@ try:
         for item in pins:
             check_reachable(Path(os.environ.get('BREENIX_RUST_FORK_SOURCE', str(checkout))), item)
         sys.exit(0)
+    elif command == 'e6-library':
+        # Print an overlaid library for the build. A snapshot already is one. A development
+        # worktree is snapshotted into rust-fork-e6, beside libs/ as the library's libc patch
+        # requires, and reused while that snapshot still matches the pins and the overlay.
+        library = Path(os.environ.get('BREENIX_RUST_FORK_LIBRARY', str(checkout / 'library'))).resolve()
+        if not (library.parent / '.rust-fork-snapshot.json').exists():
+            if os.environ.get('BREENIX_RUST_FORK_DEV') == '1':
+                raise RuntimeError('an unpinned development fork has no E6 snapshot; commit and pin it')
+            subprocess.run([str(root / 'scripts/rust-fork.sh'), 'verify'], check=True, stdout=subprocess.DEVNULL)
+            destination = root / 'rust-fork-e6'
+            current = destination / '.rust-fork-snapshot.json'
+            hosted_current = hosted_checkout(destination) / '.rust-fork-snapshot.json'
+            def matches(receipt, item):
+                if not receipt.exists():
+                    return False
+                metadata = json.loads(receipt.read_text())
+                return (metadata.get('commit'), metadata.get('overlay')) == (item['commit'], overlay_digest()) \
+                    and fingerprint(receipt.parent) == metadata['digest']
+            if not matches(current, pin) or (hosted and not matches(hosted_current, hosted)):
+                # Standard output carries only the library path.
+                with contextlib.redirect_stdout(sys.stderr):
+                    snapshot(library.parent, destination, pin)
+                    if hosted:
+                        snapshot(library.parent, hosted_checkout(destination), hosted)
+            library = destination / 'library'
+        subprocess.run([str(root / 'scripts/rust-fork.sh'), 'verify'], check=True, stdout=subprocess.DEVNULL,
+                       env=dict(os.environ, BREENIX_RUST_FORK_LIBRARY=str(library)))
+        print(library)
+        sys.exit(0)
     elif command not in ('verify', 'hosted-library'):
-        raise RuntimeError('usage: rust-fork.sh sync|verify|hosted-library|check-reachable|check-release')
+        raise RuntimeError('usage: rust-fork.sh sync|verify|hosted-library|e6-library|check-reachable|check-release')
 
     library = Path(os.environ.get('BREENIX_RUST_FORK_LIBRARY', str(checkout / 'library'))).resolve()
     if command == 'hosted-library':
@@ -162,6 +200,8 @@ try:
         version = metadata['rust']
         if fingerprint(fork) != metadata['digest']:
             raise RuntimeError('Rust fork archive was modified after snapshot')
+        if metadata.get('overlay') != overlay_digest():
+            raise RuntimeError('Rust fork snapshot lacks the current E6 std overlay; take a new snapshot')
     else:
         head = git(fork, 'rev-parse', 'HEAD')
         version = git(fork, 'show', 'HEAD:src/version')

@@ -18,9 +18,12 @@ from host_check_inputs import require_paths
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from rust_link_image_stage_test import FIXTURE, RECORDS, ROOT, STAGE, read_json
+from rust_link_image_stage_test import RECORDS, ROOT, STAGE, read_json
 
 PREFIX = '/usr/libexec/breenix/rustc'
+# The hosted toolchain's tool target is the E6 capture (scripts/rust-host/e6_toolchain.py).
+E6_CAPTURE = {arch: Path(os.environ.get('BREENIX_E6_TOOLCHAIN', Path.home() / 'Library/Caches/breenix-e25/e6' / arch))
+              for arch in ('x86_64', 'aarch64')}
 CORPUS = '/usr/libexec/breenix/cargo/corpus'
 HEADROOM = 64 * 1024 * 1024
 PROGRAMS = ROOT / 'userspace/programs/target'
@@ -98,7 +101,6 @@ class CargoImageStageTest(unittest.TestCase):
         kd = self.hosted_runtime('aarch64')
         mke2fs, debugfs, dumpe2fs = STAGE.require_e2fsprogs('mke2fs', 'debugfs', 'dumpe2fs')
         k5 = read_json(RECORDS / 'k5/aarch64.json')
-        k6 = read_json(RECORDS / 'k6/aarch64.json')
         k7 = read_json(RECORDS / 'k7/aarch64.json')
         release = PROGRAMS / 'hosted/aarch64-breenix-hosted/release'
         rust_link = PROGRAMS / 'rust-link/aarch64'
@@ -127,16 +129,17 @@ class CargoImageStageTest(unittest.TestCase):
             }
             if 'self-host' not in selection.split(','):
                 expected[f'{PREFIX}/bin/bld'] = read_json(rust_link / 'build.json')['files_sha256']['bld']
+            e6 = read_json(RECORDS / 'e6/aarch64.json')
             for name in ('libc.a', 'linker.ld'):
-                expected[f'{PREFIX}/lib/{name}'] = k6['inputs'][f'lib/tools/{name}']['sha256']
-            for name, digest in k5['sysroot']['files_sha256'].items():
-                if name.startswith('lib/rustlib/aarch64-breenix/'):
-                    expected[f'{PREFIX}/sysroot/{name}'] = digest
+                expected[f'{PREFIX}/lib/{name}'] = e6['files_sha256'][f'lib/tools/{name}']
+            for name, digest in e6['files_sha256'].items():
+                if name.startswith('sysroot/lib/rustlib/aarch64-breenix/'):
+                    expected[f'{PREFIX}/{name}'] = digest
             for name, digest in k7['fixture_sha256'].items():
                 if name.startswith('corpus/') and 'cargo' in selection.split(','):
                     expected[f'{CORPUS}/{name.removeprefix("corpus/")}'] = digest
-                if name.startswith('targets/'):
-                    expected[f'{PREFIX}/{name}'] = digest
+            for name, digest in e6['targets'].items():
+                expected[f'{PREFIX}/{name}'] = digest
             for suite in selection.split(','):
                 runner = f'suite-{suite}'
                 expected[f'/sbin/{runner}'] = sha256(release / runner)
@@ -181,7 +184,7 @@ class CargoImageStageTest(unittest.TestCase):
         mke2fs, = STAGE.require_e2fsprogs('mke2fs')
         k5 = read_json(RECORDS / 'k5/x86_64.json')
         k7 = read_json(RECORDS / 'k7/x86_64.json')
-        k6 = read_json(RECORDS / 'k6/x86_64.json')
+        e6 = read_json(RECORDS / 'e6/x86_64.json')
         with tempfile.TemporaryDirectory() as temporary:
             image = Path(temporary) / 'combined.img'
             subprocess.run([mke2fs, '-q', '-t', 'ext2', '-b', '4096', '-F', image, '16M'],
@@ -200,12 +203,12 @@ class CargoImageStageTest(unittest.TestCase):
                 f'{shared}/bin/rustc': k5['hosted_rustc_sha256'],
                 f'{shared}/lib/{k5["hosted_link"]["driver"]}': k5['hosted_driver_sha256'],
                 f'{shared}/bin/cargo': k7['cargo_sha256'],
-                f'{shared}/lib/libc.a': k6['inputs']['lib/tools/libc.a']['sha256'],
+                f'{shared}/lib/libc.a': e6['files_sha256']['lib/tools/libc.a'],
                 '/lib/libc.so': read_json(RECORDS / 'hosted-libc-x86_64.json')['sha256'],
             }
-            for name, digest in k5['sysroot']['files_sha256'].items():
-                if name.startswith('lib/rustlib/x86_64-breenix/'):
-                    pins[f'{shared}/sysroot/{name}'] = digest
+            for name, digest in e6['files_sha256'].items():
+                if name.startswith('sysroot/lib/rustlib/x86_64-breenix/'):
+                    pins[f'{shared}/{name}'] = digest
             for path, digest in pins.items():
                 with self.subTest(path=path):
                     self.assertEqual([name for name, value in staged.items() if value == digest],
@@ -217,7 +220,7 @@ class CargoImageStageTest(unittest.TestCase):
     def test_d1_stages_both_target_specs(self):
         self.hosted_runtime('x86_64')
         mke2fs, = STAGE.require_e2fsprogs('mke2fs')
-        pins = read_json(RECORDS / 'k7/x86_64.json')['fixture_sha256']
+        pins = read_json(RECORDS / 'e6/x86_64.json')['targets']
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             image = directory / 'root.img'
@@ -273,12 +276,13 @@ class CargoImageStageTest(unittest.TestCase):
         self.require_built_file(suite)
         mke2fs, debugfs, dumpe2fs = STAGE.require_e2fsprogs('mke2fs', 'debugfs', 'dumpe2fs')
         cache = Path(os.environ.get('BREENIX_RUSTC_PORT_BUILDS', ROOT / 'build/rustc-port'))
-        sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', cache / 'sysroot'))
+        capture = E6_CAPTURE['x86_64']
+        sysroot = Path(os.environ.get('BREENIX_K5_SYSROOT', capture / 'sysroot'))
         k7_stage = Path(os.environ.get('BREENIX_K7_STAGE', cache / 'k7/stage1'))
         rustc = PROGRAMS / 'rustc/x86_64'
         rust_link = PROGRAMS / 'rust-link/x86_64'
         k5 = read_json(RECORDS / 'k5/x86_64.json')
-        k6 = read_json(RECORDS / 'k6/x86_64.json')
+        e6 = read_json(RECORDS / 'e6/x86_64.json')
         k7 = read_json(RECORDS / 'k7/x86_64.json')
         driver = k5['hosted_link']['driver']
         linker = 'lib/tools/linker.ld'
@@ -293,15 +297,15 @@ class CargoImageStageTest(unittest.TestCase):
             f'{PREFIX}/lib/{driver}': (rustc / driver, k5['hosted_driver_sha256']),
             f'{PREFIX}/bin/bld': (rust_link / 'bld',
                                   read_json(rust_link / 'build.json')['files_sha256']['bld']),
-            f'{PREFIX}/lib/linker.ld': (FIXTURE / linker, k6['inputs'][linker]['sha256']),
-            f'{PREFIX}/lib/libc.a': (FIXTURE / libc, k6['inputs'][libc]['sha256']),
+            f'{PREFIX}/lib/linker.ld': (capture / linker, e6['files_sha256'][linker]),
+            f'{PREFIX}/lib/libc.a': (capture / libc, e6['files_sha256'][libc]),
         }
-        for name, digest in k5['sysroot']['files_sha256'].items():
-            if name.startswith('lib/rustlib/x86_64-breenix/'):
-                entries[f'{PREFIX}/sysroot/{name}'] = (sysroot / name, digest)
+        for name, digest in e6['files_sha256'].items():
+            if name.startswith('sysroot/lib/rustlib/x86_64-breenix/'):
+                entries[f'{PREFIX}/{name}'] = (capture / name, digest)
         for name in ('x86_64-breenix.json', 'x86_64-breenix-hosted.json'):
             target = ROOT / name
-            entries[f'{PREFIX}/targets/{name}'] = (target, sha256(target))
+            entries[f'{PREFIX}/targets/{name}'] = (target, e6['targets'][f'targets/{name}'])
         for source in corpus.rglob('*'):
             if source.is_file():
                 entries[f'{CORPUS}/{source.relative_to(corpus)}'] = (source, sha256(source))

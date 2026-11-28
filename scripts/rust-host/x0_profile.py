@@ -222,7 +222,7 @@ def capture(scratch, workspace_commit, prediction, started):
     subprocess.run([sys.executable, ROOT / "scripts/libc-clean-archive.py",
                     "--archive", libc / "libc.a", "--tool-dir", llvm_tools], check=True, env=env)
 
-    # Same soft-float libc.a, fork, build-std features and linker flags as build.sh.
+    # Same ordinary libc.a, fork, build-std features and linker flags as build.sh.
     flags = [*remap, "-L", f"native={libc}", "-C", f"link-arg=-T{ROOT}/userspace/programs/linker.ld",
              "-C", "link-arg=--allow-multiple-definition", "-C", "default-linker-libraries=no",
              "-C", f"metadata=breenix_std_{fork}"]
