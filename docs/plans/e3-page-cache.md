@@ -2589,7 +2589,8 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   `readahead_waits` stands for section 16's "used", because before E3-7 no read reports a hit, and a
   cache page does not record the window that filled it until E3-6.
 - **E3-5, the worker thread.** It starts at the first window offered, and a hint that finds it unable to
-  start takes the synchronous path, because no E3 PR before E3-6 has a boot-time hook for it.
+  start, or being started by another caller, takes the synchronous path, because no E3 PR before E3-6
+  has a boot-time hook for it and a caller that spun on the starter could hold its CPU from it.
 - **E3-5, the checks.** Each test thread has its own queue and runs the worker's passes itself, with a
   host free-memory value standing for the frame allocator and the heap; the waiting reader runs on a
   second thread, and the interleavings are fixed by the `fill_window` hooks (`on_filled`, `on_wait`). The

@@ -2859,24 +2859,18 @@ const WORKER_FAILED: u8 = 3;
 static READAHEAD_WORKER: AtomicU8 = AtomicU8::new(WORKER_ABSENT);
 
 /// Start the readahead worker thread once, at the first window offered.
-/// False when it could not start: the caller then queues no window.
+/// False when it could not start, or while another caller is starting it:
+/// the caller then queues no window and takes the synchronous path, rather
+/// than spin on a starter that may be preempted on its own CPU.
 fn start_readahead_worker() -> bool {
-    loop {
-        match READAHEAD_WORKER.compare_exchange(
-            WORKER_ABSENT,
-            WORKER_STARTING,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => {
-                let started = crate::task::kthread::kthread_run(readahead_worker, "readahead").is_ok();
-                let state = if started { WORKER_RUNNING } else { WORKER_FAILED };
-                READAHEAD_WORKER.store(state, Ordering::Release);
-                return started;
-            }
-            Err(WORKER_STARTING) => core::hint::spin_loop(),
-            Err(state) => return state == WORKER_RUNNING,
+    match READAHEAD_WORKER.compare_exchange(WORKER_ABSENT, WORKER_STARTING, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => {
+            let started = crate::task::kthread::kthread_run(readahead_worker, "readahead").is_ok();
+            let state = if started { WORKER_RUNNING } else { WORKER_FAILED };
+            READAHEAD_WORKER.store(state, Ordering::Release);
+            started
         }
+        Err(state) => state == WORKER_RUNNING,
     }
 }
 
