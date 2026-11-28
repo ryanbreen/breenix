@@ -103,6 +103,13 @@ class SchedulingTests(unittest.TestCase):
         for start, _ in spans:
             self.assertLessEqual(sum(1 for s, e in spans if s <= start < e), 2)
 
+    def test_the_longest_serial_chain_starts_first(self):
+        checks = [self.sleeper("free", seconds=0.1), self.sleeper("chain1", seconds=0.1, lock="x"),
+                  self.sleeper("chain2", seconds=0.1, lock="x")]
+        records = hc.run_checks(checks, self.root, self.results, jobs=1)
+        order = [r["id"] for r in sorted(records.values(), key=lambda r: r["started"])]
+        self.assertEqual(order[0], "g:chain1")
+
     def test_dependency_runs_first_and_status_is_recorded(self):
         checks = [self.sleeper("late", after=["g:early"]), self.sleeper("early", code=3)]
         records = hc.run_checks(checks, self.root, self.results, jobs=4)
