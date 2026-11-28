@@ -97,6 +97,18 @@ fn main_call_sequence(source: &str) -> Vec<(Option<String>, String)> {
         .expect("init.rs main() reaches the service supervisor");
     let body = &source[after_header..after_header + reap_idx];
 
+    // This branch is a child running only the SSH oracle. It returns
+    // before reaching the PID-1 startup path, so its child cannot overlap.
+    let child_only = "run_bssh_pubkey_oracle();\n        return;";
+    let body = body.replace(child_only, "return;");
+    let mut calls = direct_call_sequence(&body);
+    let shared = calls.iter().position(|(arch, name)| arch.is_none() && name == "run_boot_checks")
+        .expect("init calls the shared boot checks");
+    calls.splice(shared..=shared, direct_call_sequence(fn_body(source, "run_boot_checks")));
+    calls
+}
+
+fn direct_call_sequence(body: &str) -> Vec<(Option<String>, String)> {
     let mut calls = Vec::new();
     let mut pending_cfg: Option<String> = None;
     for raw_line in body.lines() {
@@ -206,6 +218,12 @@ fn persistent_count_before(source: &str, arch: &str, stop_fn: &str) -> usize {
             Some(c) => c == arch,
         };
         if !applies_to_arch {
+            continue;
+        }
+        let signature = source.split_once(&format!("fn {name}(")).unwrap().1;
+        let header = signature.split_once('{').unwrap().0;
+        // A dedicated mode that never returns cannot overlap this oracle.
+        if header.trim_end().ends_with("-> !") {
             continue;
         }
         if classify_launcher(fn_body(source, name)) == LaunchKind::Persistent {
@@ -625,8 +643,12 @@ fn stub_names(census: &[(String, bool)]) -> Vec<String> {
     names
 }
 
+// 1508c9ee keeps the framebuffer syscalls live in testing. Production
+// x86 uses the framebuffer console and leaves these syscalls as ENOSYS.
+const X86_PRODUCTION_STUBS: [&str; 4] = ["FbDraw", "FbInfo", "FbMmap", "GetTime"];
+
 #[test]
-fn x86_syscall_dispatch_enosys_stubs_are_exactly_gettime() {
+fn x86_syscall_dispatch_enosys_stubs_match_production() {
     let source = read(SYSCALL_HANDLER_RS);
     let census = x86_syscall_census(&source);
     // Anti-vacuity anchor, same role as item 1's `found_stop`: a broken parser that
@@ -639,8 +661,8 @@ fn x86_syscall_dispatch_enosys_stubs_are_exactly_gettime() {
     let stubs = stub_names(&census);
     assert_eq!(
         stubs,
-        vec!["GetTime".to_string()],
-        "x86's ENOSYS-stub syscall set changed from [GetTime] to {stubs:?}. This is \
+        X86_PRODUCTION_STUBS,
+        "x86's ENOSYS-stub syscall set changed from {X86_PRODUCTION_STUBS:?} to {stubs:?}. This is \
          the exact axis #713 widened on 2026-08-31 (Spawn moved ENOSYS -> \
          handlers::sys_spawn, kernel/src/syscall/handler.rs, commit a60b8855) and the \
          axis items 1-4 above are structurally blind to, because that widening never \
@@ -941,7 +963,7 @@ fn item5_mutation_proof() {
     let baseline = x86_syscall_census(&source);
     assert_eq!(
         stub_names(&baseline),
-        vec!["GetTime".to_string()],
+        X86_PRODUCTION_STUBS,
         "sanity: baseline must match the live #[test] above"
     );
 
@@ -951,7 +973,7 @@ fn item5_mutation_proof() {
     );
     assert_ne!(widened, source, "mutation did not apply");
     assert!(
-        stub_names(&x86_syscall_census(&widened)).is_empty(),
+        stub_names(&x86_syscall_census(&widened)) == ["FbDraw", "FbInfo", "FbMmap"],
         "flipping GetTime's arm from an ENOSYS stub to a real dispatch did not \
          change the census -- the check would not have caught a #713-shaped \
          widening"
@@ -966,7 +988,7 @@ fn item5_mutation_proof() {
     assert_ne!(control, source, "control mutation did not apply");
     assert_eq!(
         stub_names(&x86_syscall_census(&control)),
-        vec!["GetTime".to_string()],
+        X86_PRODUCTION_STUBS,
         "renaming an already-live arm's target function must not move the \
          ENOSYS-stub census"
     );

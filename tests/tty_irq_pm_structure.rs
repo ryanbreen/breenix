@@ -609,7 +609,9 @@ fn validate_blocking_accessors_are_counted(process: &str) -> Result<(), String> 
 
 /// The identifiers that make a function an input entry: it pushes a keyboard
 /// byte into the TTY, or reports a key to the input core, which pushes the bytes.
-const INPUT_ENTRY_CALLS: [&str; 3] = ["push_char_nonblock", "push_char_nonblock_from", "report_key"];
+const INPUT_ENTRY_CALLS: [&str; 4] = [
+    "push_char_nonblock", "push_char_nonblock_from", "report_key", "publish_hardware",
+];
 
 fn is_input_entry(body: &str) -> bool {
     INPUT_ENTRY_CALLS.iter().any(|call| has_identifier(body, call))
@@ -623,7 +625,7 @@ fn is_input_entry(body: &str) -> bool {
 /// oracle drives the same entry while deliberately holding that lock, which is
 /// what makes it an oracle.
 fn validate_tty_irq_handlers(sources: &[(String, String)]) -> Result<(), String> {
-    let mut callers = 0usize;
+    let mut callers = std::collections::BTreeSet::new();
     let mut failures = Vec::new();
     for (path, text) in sources {
         if path.starts_with("kernel/src/test_framework/") || path == DRIVER {
@@ -634,7 +636,7 @@ fn validate_tty_irq_handlers(sources: &[(String, String)]) -> Result<(), String>
             if !is_input_entry(body) {
                 continue;
             }
-            callers += 1;
+            callers.insert(path.as_str());
             for call in blocking_pm_calls(body) {
                 failures.push(format!(
                     "{path}: {} pushes a byte into the TTY from interrupt context and calls \
@@ -644,11 +646,18 @@ fn validate_tty_irq_handlers(sources: &[(String, String)]) -> Result<(), String>
             }
         }
     }
-    if callers < 4 {
-        return Err(format!(
-            "found {callers} input entries; this rule was written against at least 4, and a \
-             census that fell below that is a rule that stopped looking"
-        ));
+    // 768f8542 moved VirtIO and xHCI to the fixed-storage ingress.
+    // Keep both the producers and the console consumer in the census.
+    for required in [
+        "kernel/src/keyboard.rs",
+        "kernel/src/console/keys.rs",
+        "kernel/src/drivers/virtio/input_mmio.rs",
+        "kernel/src/drivers/xhci/keyboard.rs",
+        "kernel/src/drivers/xhci/pointer.rs",
+    ] {
+        if !callers.contains(required) {
+            failures.push(format!("{required}: no input entry found"));
+        }
     }
     if failures.is_empty() {
         Ok(())

@@ -1252,42 +1252,42 @@ fn validate_exec_smoke_is_wired(
     target_rs: &str,
     syscall_entry: &str,
 ) -> Result<(), String> {
-    let main = function_body(init_rs, "main");
-    let main_mask = code_mask(main);
+    let boot = function_body(init_rs, "run_boot_checks");
+    let boot_mask = code_mask(boot);
     // #721 K2: run_exec_smoke is now called on both architectures, so the raw count is two,
     // not one. Each arch's own call site is then checked individually below so a delete of
     // either one — not just both — reddens this validator.
-    let smoke_calls = code_offsets(main, &main_mask, "run_exec_smoke()");
+    let smoke_calls = code_offsets(boot, &boot_mask, "run_exec_smoke()");
     if smoke_calls.len() != 2 {
         return Err(format!(
-            "init main must call run_exec_smoke exactly once per architecture, found {}",
+            "init boot checks must call run_exec_smoke exactly once per architecture, found {}",
             smoke_calls.len()
         ));
     }
     let aarch64_gate = "#[cfg(target_arch = \"aarch64\")]\n    run_exec_smoke();";
     let x86_64_gate = "#[cfg(target_arch = \"x86_64\")]\n    run_exec_smoke();";
-    if !main.contains(aarch64_gate) {
-        return Err("init main does not aarch64-gate a run_exec_smoke call".to_owned());
+    if !boot.contains(aarch64_gate) {
+        return Err("init boot checks does not aarch64-gate a run_exec_smoke call".to_owned());
     }
-    if !main.contains(x86_64_gate) {
-        return Err("init main does not x86_64-gate a run_exec_smoke call".to_owned());
+    if !boot.contains(x86_64_gate) {
+        return Err("init boot checks does not x86_64-gate a run_exec_smoke call".to_owned());
     }
-    let aarch64_smoke = main
+    let aarch64_smoke = boot
         .find(aarch64_gate)
         .ok_or_else(|| "aarch64 run_exec_smoke call site not found".to_owned())?
         + aarch64_gate.len();
-    let x86_smoke = main
+    let x86_smoke = boot
         .find(x86_64_gate)
         .ok_or_else(|| "x86_64 run_exec_smoke call site not found".to_owned())?
         + x86_64_gate.len();
 
     // B44: aarch64 ordering stays after the liveness service and before the clone-vm exec
     // test, the first startup step after the exec smoke now that B42 retired wait-stress.
-    let liveness_calls = code_offsets(main, &main_mask, "start_liveness_service()");
+    let liveness_calls = code_offsets(boot, &boot_mask, "start_liveness_service()");
     if liveness_calls.len() != 1 || liveness_calls[0] >= aarch64_smoke {
         return Err("init must spawn the liveness service before the aarch64 exec smoke".to_owned());
     }
-    let clonevm_exec = code_offsets(main, &main_mask, "run_clonevm_exec_test()");
+    let clonevm_exec = code_offsets(boot, &boot_mask, "run_clonevm_exec_test()");
     if clonevm_exec.len() != 1 || aarch64_smoke >= clonevm_exec[0] {
         return Err("init must run the aarch64 exec smoke before the clone-vm exec test".to_owned());
     }
@@ -1295,27 +1295,25 @@ fn validate_exec_smoke_is_wired(
     // x86_64 ordering: after x86's own tty oracle call (its existing last service before this
     // one), matching the position #713's run_spawn_smoke()/run_tty_oracle() already occupy.
     let x86_tty_gate = "#[cfg(target_arch = \"x86_64\")]\n    run_tty_oracle();";
-    let x86_tty = main
+    let x86_tty = boot
         .find(x86_tty_gate)
         .ok_or_else(|| "x86_64 run_tty_oracle call site not found".to_owned())?;
     if x86_tty >= x86_smoke {
         return Err("init must run x86's tty oracle before the x86 exec smoke".to_owned());
     }
 
-    // Both arches: exec smoke precedes the remaining shared boot services and the reap loop.
-    // Init stalls in a later service spawn on the aarch64 QEMU gates, so anything after
-    // run_boot_script() never executes there.
-    let boot_services = code_offsets(main, &main_mask, "run_boot_script()");
-    if boot_services.len() != 1
-        || aarch64_smoke >= boot_services[0]
-        || x86_smoke >= boot_services[0]
-    {
-        return Err("init must run both arches' exec smoke before the remaining boot services".to_owned());
-    }
-    // The service supervisor's loop reaps init's children; it replaced main's reap loop.
-    let reap_loops = code_offsets(main, &main_mask, "supervisor.run()");
-    if reap_loops.len() != 1 || aarch64_smoke >= reap_loops[0] || x86_smoke >= reap_loops[0] {
-        return Err("init must run both arches' exec smoke before the reap loop".to_owned());
+    // The default and PID-1 desktop entry points share these checks before
+    // the boot script and service supervisor.
+    for entry in ["main", "run_desktop_mode"] {
+        let body = function_body(init_rs, entry);
+        let mask = code_mask(body);
+        let checks = code_offsets(body, &mask, "run_boot_checks()");
+        let boot_services = code_offsets(body, &mask, "run_boot_script()");
+        let reap_loops = code_offsets(body, &mask, "supervisor.run()");
+        match (checks.as_slice(), boot_services.as_slice(), reap_loops.as_slice()) {
+            ([check], [services], [reap]) if check < services && services < reap => {}
+            _ => return Err(format!("init {entry} must run boot checks before boot services and the reap loop")),
+        }
     }
 
     let liveness = function_body(init_rs, "start_liveness_service");
@@ -2072,28 +2070,34 @@ fn negative_sys_exec_missing_drop_is_rejected() {
     assert!(validate_sys_exec_releases_process_manager(&mutated, &ttbr0_source).is_err());
 }
 
-/// #721 K3/K13: the x86_64 analogue of the two aarch64 negative tests above.
+/// Mutate the x86 exec handler's release without depending on intervening
+/// setup between releasing PROCESS_MANAGER and applying the scheduler receipt.
+fn mutate_execv_with_frame_drop(handlers: &str, move_after_apply: bool) -> String {
+    let body = function_body(handlers, "sys_execv_with_frame");
+    let start = handlers.find(body).expect("execv frame handler");
+    let release = "drop(manager_guard);";
+    let drop_at = start + body.find(release).expect("execv frame manager release");
+    let apply = "commit.apply();";
+    let apply_end = drop_at + handlers[drop_at..].find(apply).expect("execv frame receipt apply") + apply.len();
+    let mut mutated = handlers.to_owned();
+    if move_after_apply {
+        mutated.insert_str(apply_end, release);
+    }
+    mutated.replace_range(drop_at..drop_at + release.len(), "");
+    mutated
+}
+
 #[test]
 fn negative_sys_execv_with_frame_apply_before_drop_is_rejected() {
     let handlers = repo_text("kernel/src/syscall/handlers.rs");
-    let mutated = handlers.replacen(
-        "            drop(manager_guard);\n\n            commit.apply();",
-        "            commit.apply();\n\n            drop(manager_guard);",
-        1,
-    );
-    assert_ne!(mutated, handlers, "drop/apply swap mutation applied");
+    let mutated = mutate_execv_with_frame_drop(&handlers, true);
     assert!(validate_sys_execv_with_frame_releases_process_manager(&mutated).is_err());
 }
 
 #[test]
 fn negative_sys_execv_with_frame_missing_drop_is_rejected() {
     let handlers = repo_text("kernel/src/syscall/handlers.rs");
-    let mutated = handlers.replacen(
-        "            drop(manager_guard);\n\n            commit.apply();",
-        "            commit.apply();",
-        1,
-    );
-    assert_ne!(mutated, handlers, "drop deletion mutation applied");
+    let mutated = mutate_execv_with_frame_drop(&handlers, false);
     assert!(validate_sys_execv_with_frame_releases_process_manager(&mutated).is_err());
 }
 
