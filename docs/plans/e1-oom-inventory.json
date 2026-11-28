@@ -894,6 +894,17 @@
    ]
   },
   {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM, via BlockError::OutOfMemory when the deferral queue cannot grow",
+   "rollback": "failed fill setup or fetch leaves the batch frames private and releases any borrowed bounce buffer",
+   "functions": [
+    "BouncePool::take",
+    "FrameDeferral::want",
+    "FrameFills::fetch"
+   ]
+  },
+  {
    "file": "kernel/src/fs/devfs/disks.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
@@ -2757,6 +2768,17 @@
     "revoke_entry",
     "unmap",
     "writeback_buffer"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM",
+   "rollback": "a failed fill drops the unmerged batch and returns its leased frames before the map publishes them",
+   "functions": [
+    "FillBatch::new",
+    "FrameVec::whole_pages",
+    "fill_by_reads"
    ]
   },
   {
