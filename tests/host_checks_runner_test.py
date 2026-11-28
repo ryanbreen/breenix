@@ -236,6 +236,19 @@ class TrackedFilesTests(unittest.TestCase):
         self.assertEqual(found, ["tools/kept/Cargo.toml"])
 
 
+class CrateFeatureTests(unittest.TestCase):
+    def test_tests_required_features_are_enabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            crate = Path(directory)
+            (crate / "Cargo.toml").write_text(
+                "[package]\nname='x'\n[features]\nstd=[]\nextra=[]\n"
+                "[[test]]\nname='a'\npath='a.rs'\nrequired-features=['std']\n"
+                "[[test]]\nname='b'\npath='b.rs'\nrequired-features=['std','extra']\n")
+            self.assertEqual(hc.test_features(crate), ["extra", "std"])
+            (crate / "Cargo.toml").write_text("[package]\nname='x'\n")
+            self.assertEqual(hc.test_features(crate), [])
+
+
 class CoverageTests(unittest.TestCase):
     def test_a_feature_a_script_builds_needs_a_profile(self):
         with tempfile.TemporaryDirectory() as directory:
