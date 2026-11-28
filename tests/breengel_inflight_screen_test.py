@@ -36,7 +36,7 @@ def source(path):
 
 class InflightScreen(unittest.TestCase):
     def test_end_matches_expect_in_both_caller_orders(self):
-        compositor = source('libs/libbreenix/src/compositor.rs').replace('//!', '//')
+        compositor = 'libs/libbreenix/src/compositor.rs'
         kit = source('userspace/programs/src/suite_breengel/window_cases/kit.rs')
         screen = source('libs/libbreenix/src/suite_screen.rs')
         case = item(source('userspace/programs/src/suite_breengel/window_cases/composition.rs'),
@@ -48,8 +48,17 @@ class InflightScreen(unittest.TestCase):
         seed = int(re.search(r'w.frame\((\d+)\)', case)[1])
         # Run the production helper-drop preservation and finish fallback selection.
         end = item(screen, 'pub(super) struct EndCheckpoint') + '\n' + item(screen, 'impl EndCheckpoint')
-        selection = item(screen, 'match snapshot()').replace('END.lock().unwrap()', 'end')
+        if 'match snapshot_end()' in screen:
+            selection = item(screen, 'match snapshot_end()').replace('snapshot_end()', 'snapshot()')
+        else:
+            selection = item(screen, 'match snapshot()')
+        selection = selection.replace('END.lock().unwrap()', 'end')
         fixture = (ROOT / 'tests/fixtures/breengel_inflight_screen.rs').read_text()
+        if 'END_CRC.lock()' in selection:
+            fixture = fixture.replace('// CHECKPOINT_CRC', '''
+    static CRC: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+    static END_CRC: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
+''')
         fixture = fixture.replace('// PATTERN', item(kit, 'pub(crate) fn pattern('))
         fixture = fixture.replace('// END_CHECKPOINT', end)
         fixture = fixture.replace('// END_SELECTION', selection)
@@ -57,7 +66,10 @@ class InflightScreen(unittest.TestCase):
         fixture = fixture.replace('WINDOW_SEED', str(seed))
         with tempfile.TemporaryDirectory(prefix='breengel-inflight-') as directory:
             path = Path(directory)
-            (path / 'compositor.rs').write_text(compositor)
+            if os.environ.get('BREENIX_INFLIGHT_SOURCE_REV'):
+                (path / 'compositor.rs').write_text(source(compositor))
+            else:
+                fixture = fixture.replace('#[path = "compositor.rs"]', f'#[path = "{ROOT / compositor}"]')
             (path / 'main.rs').write_text(fixture)
             (path / 'Cargo.toml').write_text(
                 '[package]\nname="inflight-screen-host"\nversion="0.0.0"\nedition="2021"\n'

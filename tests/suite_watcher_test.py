@@ -61,6 +61,20 @@ while True:
 
 
 class SuiteWatcherTest(unittest.TestCase):
+    def test_setup_failure_stops_without_waiting_for_the_final_panel(self):
+        record = "SUITE console SETUP FAIL reason=device unavailable"
+        watch = runpy.run_path(str(ROOT / "scripts/watch-qemu.py"))["watch"]
+        with tempfile.TemporaryDirectory() as directory:
+            serial = Path(directory) / "serial"
+            serial.write_text(record + "\n")
+            fake_time = Mock(monotonic=iter((0, 0, 2)).__next__)
+            output = Mock()
+            with patch.dict(watch.__globals__, {"time": fake_time, "print": output}):
+                self.assertEqual(watch(Mock(poll=lambda: None), serial, "suite", "smoke,console",
+                                       0, 1, 0, Mock()), "setup-failed")
+            output.assert_called_once_with(f"FAIL: {record}", flush=True)
+            fake_time.sleep.assert_not_called()
+
     def test_arm_busybox_sequence_gate_covers_case_allowances(self):
         runner = (ROOT / "libs/libbreenix/src/suite.rs").read_text()
         default = int(re.search(r"DEFAULT_CASE_LIMIT_MS: u64 = ([\d_]+);", runner)[1].replace("_", ""))

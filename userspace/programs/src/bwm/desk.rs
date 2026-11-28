@@ -194,6 +194,14 @@ pub(super) fn discover_windows(
         return false;
     }
 
+    sync_windows(windows, (screen_w, screen_h), next_order, win_defaults, &win_infos, monotonic_ms)
+}
+
+pub(super) fn sync_windows(
+    windows: &mut Vec<Window>, (screen_w, screen_h): (usize, usize),
+    next_order: &mut u32, win_defaults: &mut [WindowDefaults; MAX_DEFAULTS],
+    win_infos: &[session::WindowInfo], now_ms: impl Fn() -> Option<u64>,
+) -> bool {
     input::retain_windows(|id| win_infos.iter().any(|info| info.id == id));
 
     // Save defaults for windows about to be removed
@@ -209,7 +217,7 @@ pub(super) fn discover_windows(
 
     let mut added = false;
     let mut resized = false;
-    for info in &win_infos {
+    for info in win_infos {
         if let Some(w) = windows.iter_mut().find(|w| w.window_id == info.id) {
             let width = info.width as usize + if w.chromeless { 0 } else { px(BORDER_WIDTH) * 2 };
             let height = info.height as usize + if w.chromeless { 0 } else { px(TITLE_BAR_HEIGHT) + px(BORDER_WIDTH) * 2 };
@@ -225,7 +233,7 @@ pub(super) fn discover_windows(
                 w.height = height;
                 w.frame_checked = false;
                 w.check_moved = 0;
-                w.check_after_ms = monotonic_ms().unwrap_or(0) + 150;
+                w.check_after_ms = now_ms().unwrap_or(0) + 150;
                 resized = true;
             }
             continue;

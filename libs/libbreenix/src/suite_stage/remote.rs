@@ -184,7 +184,7 @@ impl Variant {
                 if width * height > DRAWN_PIXELS || pixels.len() != width * height * 4 || expected.as_ref().is_some_and(|e| e.len() != pixels.len()) {
                     return Err(String::from("a stage variant's own frame is malformed"));
                 }
-                Last::Set(JudgedFrame { width, height, pixels, sha256, expected, bound })
+                Last::Set(JudgedFrame { width, height, pixels, sha256, expected, bound, source_header: None })
             }
             _ => return Err(String::from("a stage variant's frame is malformed")),
         };
