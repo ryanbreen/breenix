@@ -377,7 +377,7 @@ def discover(root=ROOT):
     root_build = Check(id="rust-root-tests:build-all-targets", group="rust-root-tests",
                        argv=["cargo", "build", "-p", "breenix", "--tests", "--keep-going"], timeout=3600,
                        lock="cargo:root", counted=False,
-                       note="builds every target once; each target's own check reports its result")
+                       note="builds the root package's test targets once; the target checks then report their own results")
     checks.append(root_build)
     for path in sorted((root / "tests").glob("*.rs")):
         checks.append(Check(id=f"rust-root-tests:{path.stem}", group="rust-root-tests",
@@ -873,8 +873,12 @@ def build_report(checks, exclusions, records, environment, guard_lines=(), pollu
     if warned:
         out.append("### Kernel compiler warnings")
         out.append("")
+        # Tool output is quoted in fenced blocks: it is evidence, not prose claims.
+        out.append("```text")
         for c, r in warned:
-            out.append(f"- `{c.id}`: " + "; ".join(f"`{_md(w)}`" for w in r["warnings"][:5]))
+            out.append(c.id)
+            out.extend(f"    {w}" for w in r["warnings"][:5])
+        out.append("```")
         out.append("")
 
     for group in GROUPS:
@@ -882,21 +886,26 @@ def build_report(checks, exclusions, records, environment, guard_lines=(), pollu
                   and records[c.id]["status"] != "pass" and c.counted]
         if not failed:
             continue
-        out.append(f"### {group} failures")
+        out.append(f"### {group} failures ({len(failed)})")
         out.append("")
-        out.append("| Check | Exit | Stage | First diagnostic |")
-        out.append("| --- | ---: | --- | --- |")
+        out.append("```text")
         for c, r in failed:
             exit_text = "timeout" if r["status"] == "timeout" else r["exit"]
-            out.append(f"| `{c.id.split(':', 1)[1]}` | {exit_text} | {r.get('stage', '')} | {_md(r.get('diagnostic', ''))} |")
+            stage = f"  {r['stage']}" if r.get("stage") else ""
+            out.append(f"{c.id.split(':', 1)[1]}  exit {exit_text}{stage}")
+            out.append(f"    {r.get('diagnostic', '')}")
+        out.append("```")
         out.append("")
 
     multi = [(c, records[c.id]) for c in checks if c.id in records and len(records[c.id].get("cases", [])) > 1]
     if multi:
         out.append("### Failed cases inside commands with more than one")
         out.append("")
+        out.append("```text")
         for c, r in multi:
-            out.append(f"- `{c.id}` ({len(r['cases'])}): " + ", ".join(f"`{_md(name)}`" for name in r["cases"]))
+            out.append(f"{c.id} ({len(r['cases'])})")
+            out.extend(f"    {name}" for name in r["cases"])
+        out.append("```")
         out.append("")
 
     if exclusions:
@@ -910,15 +919,11 @@ def build_report(checks, exclusions, records, environment, guard_lines=(), pollu
     if guard_lines:
         out.append("### Refused by the guard (a host check tried to boot or reach a host)")
         out.append("")
-        for line in guard_lines:
-            out.append(f"- `{_md(line)}`")
-        out.append("")
+        out.extend(["```text", *guard_lines, "```", ""])
     if pollution:
         out.append("### Files the run left in the worktree")
         out.append("")
-        for line in pollution:
-            out.append(f"- `{_md(line)}`")
-        out.append("")
+        out.extend(["```text", *pollution, "```", ""])
     leftover = [c.id for c in checks if records.get(c.id, {}).get("leftover_processes")]
     if leftover:
         out.append("Checks that left processes in their process group (stopped by the runner): "
