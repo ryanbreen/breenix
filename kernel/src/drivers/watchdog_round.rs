@@ -48,19 +48,10 @@ pub fn wait(ms: u64) -> Result<(), &'static str> {
 }
 #[cfg(not(test))]
 pub fn health() -> Result<(), &'static str> {
-    // ARM filesystem waits release and restore one preemption level around
-    // their inline context switch, as they do for syscall-initiated I/O.
+    // ARM retains a preemption level around the health check. Register it
+    // as the thread's sleepable baseline so disk I/O can release it to park.
     #[cfg(target_arch = "aarch64")]
-    struct IoContext;
-    #[cfg(target_arch = "aarch64")]
-    impl Drop for IoContext {
-        fn drop(&mut self) { crate::per_cpu_aarch64::preempt_enable(); }
-    }
-    #[cfg(target_arch = "aarch64")]
-    let _io_context = {
-        crate::per_cpu_aarch64::preempt_disable();
-        IoContext
-    };
+    let _io_context = crate::task::park::Braked::new();
     crate::fs::vfs::root_filesystem()
         .and_then(|fs| fs.check_live()).map_err(|_| "root metadata invalid")
 }
