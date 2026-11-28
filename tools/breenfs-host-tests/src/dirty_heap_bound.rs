@@ -27,11 +27,16 @@ std::thread_local! {
     static LIVE: Cell<isize> = const { Cell::new(0) };
     static PEAK: Cell<isize> = const { Cell::new(0) };
     static LARGEST: Cell<usize> = const { Cell::new(0) };
+    static VMAP_SIZED: Cell<Option<usize>> = const { Cell::new(None) };
     // Refuse this thread's nth next extent-map cache allocation (0 turns it off).
     static FAIL_NTH: Cell<usize> = const { Cell::new(0) };
 }
 fn note_size(size: usize) {
     let _ = LARGEST.try_with(|largest| largest.set(largest.get().max(size)));
+    // E1-9 sends layouts larger than its 512 KiB span limit to vmap.
+    if size > 512 * 1024 {
+        let _ = VMAP_SIZED.try_with(|count| count.set(count.get().map(|n| n + 1)));
+    }
 }
 /// The largest single block `run` asked this thread's heap for.
 pub(super) fn largest_allocation<T>(run: impl FnOnce() -> T) -> (T, usize) {
@@ -214,6 +219,34 @@ fn write(fs: &BreenFs<NoWait>, node: &VNode, offset: u64, bytes: &[u8]) {
     };
     let written = fs.write(node, req, bytes).ok().expect("write");
     assert_eq!(written.bytes, bytes.len());
+}
+
+#[test]
+fn small_file_creates_need_no_vmap_sized_writeback_buffers() {
+    let (fs, _cache, first) = fixture(b"created-0");
+    let mut nodes = vec![first];
+    for index in 1..8 {
+        let name = std::format!("created-{index}");
+        let ino = fs.create(2, name.as_bytes(), NewNode::Regular { attrs: ATTRS }).unwrap();
+        nodes.push(fs.open(ino).unwrap());
+    }
+    for (index, node) in nodes.iter().enumerate() {
+        write(&fs, node, 0, &[index as u8 + 1; 128]);
+    }
+    let inos: Vec<_> = nodes.iter().map(|node| node.ino).collect();
+    drop(nodes);
+
+    VMAP_SIZED.with(|count| count.set(Some(0)));
+    let result = fs.sync();
+    let allocations = VMAP_SIZED.with(|count| count.replace(None).unwrap());
+    result.unwrap();
+    assert_eq!(allocations, 0, "{allocations} vmap-sized allocations for {} creates", inos.len());
+    assert_eq!(fs.dirty_bytes(), 0);
+    for (index, ino) in inos.into_iter().enumerate() {
+        let mut bytes = [0; 129];
+        assert_eq!(fs.read(&fs.open(ino).unwrap(), 0, &mut bytes).unwrap(), 128);
+        assert_eq!(bytes[..128], [index as u8 + 1; 128]);
+    }
 }
 
 #[test]
