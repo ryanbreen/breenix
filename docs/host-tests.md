@@ -54,7 +54,12 @@ table installs, flush before free against a TLB that follows SDM vol. 3A §4.10.
 the pending list, the free-extent trees and the windows' placement on E1-2x's PDPTs), and the span arenas,
 vmap allocations, DMA bus-address check and layout routing (`tests/span_vmap.rs`: span lifecycle and
 flush before free, the slow path's step-2 span drain, vmap growth in place and PTE moves with no copy,
-`bus_address` refusals, and one layer per layout over E1-9's grid). Run them with
+`bus_address` refusals, and one layer per layout over E1-9's grid), the buddy allocator, zones and per-CPU
+page caches (`tests/buddy_zones.rs`: invariants after a seeded workload, fragmentation and mobility grouping,
+the `DMA32` reserves, watermarks, page-cache batches, classes and remote drains, the OOM path and block-lease
+returns; `tests/buddy_runs.rs`: 2 MiB and exact runs after the frontier, and AHCI's placement under a 32-bit
+limit), and the driver call guard (`tests/driver_dma.rs`: each driver takes device memory through `dma::alloc`).
+Run them with
 `cargo test --manifest-path tools/kmem-host-tests/Cargo.toml`. The block-cache shrinker's
 test is in `block-host-tests`.
 

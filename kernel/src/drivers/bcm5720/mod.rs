@@ -52,7 +52,6 @@ use crate::drivers::pci::{
     self, pci_read_config_dword, pci_read_config_word, pci_write_config_dword,
     pci_write_config_word, Device,
 };
-use crate::memory::frame_allocator;
 use crate::net::dhcp;
 use regs::*;
 
@@ -175,12 +174,13 @@ struct DmaPage {
 
 impl DmaPage {
     fn allocate() -> Result<Self, &'static str> {
-        let frame = frame_allocator::allocate_frame().ok_or("out of DMA frames")?;
-        let phys = frame.start_address().as_u64();
-        let virt = (phys + crate::memory::physical_memory_offset().as_u64()) as usize;
-        // SAFETY: a frame this driver now owns, mapped by the physical memory map.
-        unsafe { core::ptr::write_bytes(virt as *mut u8, 0, PAGE) };
-        Ok(Self { phys, virt })
+        // The controller's host addresses are 64 bits, written as the high
+        // and low words of each ring and buffer address (`high`, `low`), so
+        // the page may be anywhere.
+        let page = crate::memory::dma::alloc(PAGE, crate::memory::dma::Limit::Any).ok_or("out of DMA frames")?;
+        let phys = page.bus();
+        let (virt, _) = page.leak();
+        Ok(Self { phys, virt: virt as usize })
     }
 
     fn word(&self, index: usize) -> u32 {

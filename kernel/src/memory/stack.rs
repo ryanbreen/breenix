@@ -386,7 +386,7 @@ pub fn allocate_stack_with_privilege(
         .map_err(|_| "out of memory for stack")?;
     run.resize(stack_pages, None);
     let base =
-        allocate_contiguous_frames(stack_pages, &mut run).ok_or("out of memory for stack")?;
+        allocate_contiguous_frames(stack_pages, crate::memory::zone::Want::Any, &mut run).ok_or("out of memory for stack")?;
     let base_phys = base.start_address().as_u64();
 
     // Layout: [guard page][stack pages...]; the guard page is not allocated.

@@ -451,8 +451,8 @@ fn memory_pressure() -> bool {
     let stats = crate::memory::frame_allocator::memory_stats();
     let total = (stats.total_bytes / 4096) as usize;
     let available = total
-        .saturating_sub(stats.allocated_frames)
-        .saturating_add(stats.free_list_frames);
+        .saturating_sub(stats.managed_frames)
+        .saturating_add(stats.free_frames);
     available < total / 2
         || crate::arch_without_interrupts(|| PENDING_PROCESS_RECLAIMS.lock().len())
             > RECEIPT_BACKLOG_PRESSURE
@@ -3673,7 +3673,7 @@ pub fn reclaim_progress_gate_test() -> crate::test_framework::registry::TestResu
             return TestResult::Fail("Q: refused sentinel mapping failed");
         }
         let refused_used_before = crate::memory::frame_allocator::memory_stats()
-            .allocated_frames
+            .managed_frames
             .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate());
         let no_arch_before = trace::PT_ROOT_ABANDONED_NO_ARCH.aggregate();
         let returned_before = trace::PT_TABLE_FRAMES_RETURNED.aggregate();
@@ -3736,7 +3736,7 @@ pub fn reclaim_progress_gate_test() -> crate::test_framework::registry::TestResu
             );
         }
         let refused_used_after = crate::memory::frame_allocator::memory_stats()
-            .allocated_frames
+            .managed_frames
             .saturating_sub(crate::memory::frame_allocator::free_list_len_for_gate());
         if refused_used_after != refused_used_before {
             fail_gate_value!(

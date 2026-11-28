@@ -132,14 +132,14 @@ impl Page {
     const NONE: Self = Self { phys: 0, virt: 0 };
 
     fn allocate() -> Result<Self, &'static str> {
-        let frame = crate::memory::frame_allocator::allocate_frame()
+        // The descriptors' buffer addresses and the ring bases (TDBAL/TDBAH,
+        // RDBAL/RDBAH) are 64 bits, so the page may be anywhere.
+        let page = crate::memory::dma::alloc(PAGE, crate::memory::dma::Limit::Any)
             .ok_or("e1000: out of DMA frames")?;
-        let phys = frame.start_address().as_u64();
-        let virt = (crate::memory::physical_memory_offset().as_u64() + phys) as usize;
-        // SAFETY: a frame the allocator just handed out, mapped by the direct map.
-        unsafe { core::ptr::write_bytes(virt as *mut u8, 0, PAGE) };
-        clean(virt, PAGE);
-        Ok(Self { phys, virt })
+        let phys = page.bus();
+        let (virt, _) = page.leak();
+        clean(virt as usize, PAGE);
+        Ok(Self { phys, virt: virt as usize })
     }
 
     fn release(self) {
@@ -148,9 +148,8 @@ impl Page {
         #[cfg(target_arch = "x86_64")]
         use x86_64::{structures::paging::PhysFrame, PhysAddr};
         if self.virt != 0 {
-            crate::memory::frame_allocator::deallocate_frame(PhysFrame::containing_address(
-                PhysAddr::new(self.phys),
-            ));
+            let pa = self.virt as u64 - crate::memory::physical_memory_offset().as_u64();
+            crate::memory::frame_allocator::deallocate_frame(PhysFrame::containing_address(PhysAddr::new(pa)));
         }
     }
 }

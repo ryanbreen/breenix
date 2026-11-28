@@ -81,3 +81,91 @@ impl AddressSpace for KernelSpace {
 pub fn bus_address(virt: *const u8, len: usize) -> Result<u64, DmaError> {
     core_impl::bus_address(&KernelSpace, virt as u64, len as u64)
 }
+
+/// The value a legacy VirtIO queue register takes for a queue at bus
+/// address `bus` (`dma_core::page_number_32`). A driver fails its
+/// initialization on an error rather than program another page.
+pub fn queue_page_number(bus: u64) -> Result<u32, &'static str> {
+    core_impl::page_number_32(bus).map_err(|_| "VirtIO queue is above the 32-bit page-number register's reach")
+}
+
+/// The device addresses a buffer may use (5.6): below 4 GiB for a device
+/// that addresses 32 bits, or anywhere. `Low` is the heap's request
+/// (`zone::HEAP_FRAMES`), which a device with a 32-bit limit must not use.
+pub use super::zone::Want as Limit;
+
+/// Physically contiguous, zeroed memory for a device (5.6), from
+/// `dma::alloc`. It holds its frames until `free`; it is neither `Copy` nor
+/// `Clone`, so it is freed once.
+#[derive(Debug)]
+pub struct DmaBuffer {
+    virt: *mut u8,
+    bus: u64,
+    phys: u64,
+    frames: usize,
+}
+
+// The buffer is plain memory; its owner serialises the device's use of it.
+unsafe impl Send for DmaBuffer {}
+unsafe impl Sync for DmaBuffer {}
+
+impl DmaBuffer {
+    /// The CPU's address of the buffer, in the direct map.
+    pub fn virt(&self) -> *mut u8 {
+        self.virt
+    }
+
+    /// The address the device uses: the physical address, or the IPA in a
+    /// virtual machine.
+    pub fn bus(&self) -> u64 {
+        self.bus
+    }
+
+    /// The buffer's first physical frame address.
+    pub fn phys(&self) -> u64 {
+        self.phys
+    }
+
+    /// The buffer's length in bytes: whole frames.
+    pub fn len(&self) -> usize {
+        self.frames * 4096
+    }
+
+    /// Keep the buffer for the rest of the boot, as a device's rings are.
+    pub fn leak(self) -> (*mut u8, u64) {
+        (self.virt, self.bus)
+    }
+
+    /// Return the buffer's frames. The device must no longer use them.
+    pub fn free(self) {
+        for index in 0..self.frames as u64 {
+            let frame = super::PhysFrame::containing_address(super::PhysAddr::new(self.phys + index * 4096));
+            super::frame_allocator::deallocate_frame(frame);
+        }
+    }
+}
+
+/// `bytes` of physically contiguous, zeroed memory whose device addresses
+/// `limit` allows, rounded up to whole frames, with the CPU's and the
+/// device's address of it (5.6). The run is exact, not rounded to a power of
+/// two. An empty result means the zones had no such run after the slow
+/// path; a driver then fails its own initialization.
+#[track_caller]
+pub fn alloc(bytes: usize, limit: Limit) -> Option<DmaBuffer> {
+    let frames = bytes.div_ceil(4096);
+    let base = super::frame_allocator::allocate_dma_run(frames, limit)?;
+    let phys = base * 4096;
+    let Some(offset) = super::direct_map_offset() else {
+        DmaBuffer { virt: core::ptr::null_mut(), bus: 0, phys, frames }.free();
+        return None;
+    };
+    let virt = (offset + phys) as *mut u8;
+    // SAFETY: the run's frames were just claimed for this buffer and are
+    // reached through the direct map, which covers usable RAM (4.4).
+    unsafe { core::ptr::write_bytes(virt, 0, frames * 4096) };
+    #[cfg(target_arch = "aarch64")]
+    let bus = crate::platform_config::kernel_va_to_ipa(virt as u64);
+    #[cfg(target_arch = "x86_64")]
+    let bus = phys;
+    Some(DmaBuffer { virt, bus, phys, frames })
+}

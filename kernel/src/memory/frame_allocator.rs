@@ -1,18 +1,23 @@
-#[path = "contiguous.rs"]
-mod contiguous;
-
+//! The physical frame allocator (E1 plan 5): the frame metadata carved at
+//! boot (4.2, 4.3), a buddy allocator per zone with mobility pageblocks and
+//! watermarks (`buddy.rs`, `zone.rs`), and per-CPU page caches in front of
+//! it (`page_cache_cpu.rs`). This file is the kernel's glue: the locks, the
+//! interrupt masking, the CPU's identity, the seeding from the boot ranges,
+//! the leases, and the census.
 #[cfg(not(target_arch = "x86_64"))]
 use crate::memory::arch_stub::{FrameAllocator, PhysAddr, PhysFrame, Size4KiB};
 use alloc::vec::Vec;
 use super::boot_ranges::RangeSet;
-use super::frame_meta::{ClaimError, Decref, FrameMeta, FrameMetaMap, FreeList, LEAF_EXTERNAL, ST_ALLOCATED, ST_FREE};
+use super::buddy::Mobility;
+use super::frame_meta::{BlockLease, ClaimError, Decref, FrameMeta, FrameMetaMap, LEAF_EXTERNAL, ST_ALLOCATED};
 pub(crate) use super::frame_meta::{LeafMappingClass, ReturnOutcome};
+use super::kmem_core::{AllocError, Ctx};
+use super::page_cache_cpu::{self, CacheSlots, PageCache};
+use super::zone::{self, Want, Zone, ZoneLocks, DMA32, NORMAL, ZONES};
 #[cfg(target_arch = "x86_64")]
 use bootloader_api::info::{MemoryRegionKind, MemoryRegions};
 use core::panic::Location;
-#[cfg(feature = "testing")]
-use core::sync::atomic::AtomicBool;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use spin::Mutex;
 #[cfg(target_arch = "x86_64")]
 use x86_64::structures::paging::{FrameAllocator, PhysFrame, Size4KiB};
@@ -60,7 +65,6 @@ pub fn ap_trampoline_base() -> Option<u64> {
 static MEMORY_INFO: spin::Once<&'static RangeSet> = spin::Once::new();
 #[cfg(target_arch = "x86_64")]
 static X86_BOOT_RANGES: spin::Once<(RangeSet, FrameMetaMap)> = spin::Once::new();
-static NEXT_FREE_FRAME: AtomicUsize = AtomicUsize::new(0);
 
 /// Per-frame metadata, carved from the boot ranges and published with them,
 /// before the first frame allocation and before the heap exists.
@@ -87,6 +91,10 @@ fn frame_at(pfn: u64) -> PhysFrame {
 const FRAME_SITE_SLOTS: usize = 256;
 static FRAME_SITES: [AtomicPtr<Location<'static>>; FRAME_SITE_SLOTS] =
     [const { AtomicPtr::new(core::ptr::null_mut()) }; FRAME_SITE_SLOTS];
+/// The mobility class (5.5) of each site's frames, read from the census
+/// owner its source file implies: user pages are movable, the rest
+/// unmovable. Written once, when the site is entered.
+static FRAME_SITE_CLASS: [AtomicU8; FRAME_SITE_SLOTS] = [const { AtomicU8::new(Mobility::Unmovable as u8) }; FRAME_SITE_SLOTS];
 
 /// The site number of `location`, entered in `FRAME_SITES` on first use; 0
 /// when the table is full. Lock-free, so any allocation context may call it.
@@ -106,7 +114,13 @@ fn frame_site(location: &'static Location<'static>) -> u16 {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return index as u16 + 1,
+                Ok(_) => {
+                    // Until this store the site's frames are unmovable,
+                    // which only places them less well.
+                    let class = class_of(FrameOwner::of_site(short_source_path(location.file()), false));
+                    FRAME_SITE_CLASS[index].store(class as u8, Ordering::Relaxed);
+                    return index as u16 + 1;
+                }
                 Err(other) if other == wanted => return index as u16 + 1,
                 Err(_) => {}
             }
@@ -116,39 +130,201 @@ fn frame_site(location: &'static Location<'static>) -> u16 {
     0
 }
 
+/// The mobility class of a census owner's frames.
+fn class_of(owner: FrameOwner) -> Mobility {
+    match owner {
+        FrameOwner::UserPages | FrameOwner::UserStacks => Mobility::Movable,
+        _ => Mobility::Unmovable,
+    }
+}
+
+/// The class of the frames allocated at `site`.
+fn site_class(site: u16) -> Mobility {
+    match site.checked_sub(1) {
+        Some(index) => Mobility::from_u8(FRAME_SITE_CLASS[index as usize].load(Ordering::Relaxed)),
+        None => Mobility::Unmovable,
+    }
+}
+
 /// Unforgeable authority to return one allocator-issued generation.
 #[derive(Clone, Copy)]
-pub(crate) struct FrameLease {
+pub struct FrameLease {
     frame: PhysFrame,
     generation: u32,
 }
 
 impl FrameLease {
-    pub(crate) fn frame(self) -> PhysFrame {
+    pub fn frame(self) -> PhysFrame {
         self.frame
     }
 }
 
-/// Free list for deallocated frames, threaded through their metadata. A
-/// return needs no capacity, so a returned frame is linked, not dropped
-/// (`a_return_at_exact_free_list_capacity_is_recorded`). Interrupts are masked
-/// for the hold, so a holder is not interrupted or switched out with it held.
-static FREE_FRAMES: Mutex<FreeList> = Mutex::new(FreeList::new());
+/// The zones (5.2), each behind its own lock, taken with interrupts masked,
+/// so a holder is not interrupted or switched out with it held. A zone's
+/// lock is held only for list edits (5.1).
+static ZONE_LOCKS: [Mutex<Zone>; ZONES] = [Mutex::new(Zone::new(DMA32)), Mutex::new(Zone::new(NORMAL))];
+/// Whether each zone was seeded with any frame.
+static ZONE_PRESENT: [AtomicBool; ZONES] = [AtomicBool::new(false), AtomicBool::new(false)];
 
-fn with_free_frames<R>(f: impl FnOnce(&mut FreeList) -> R) -> R {
-    crate::arch_without_interrupts(|| f(&mut FREE_FRAMES.lock()))
+/// The zones as `zone.rs` and `page_cache_cpu.rs` reach them.
+struct KernelZones;
+
+impl ZoneLocks for KernelZones {
+    fn exists(&self, id: usize) -> bool {
+        ZONE_PRESENT[id].load(Ordering::Acquire)
+    }
+
+    fn with<R>(&self, id: usize, wait: bool, f: impl FnOnce(&mut Zone) -> R) -> Option<R> {
+        crate::arch_without_interrupts(|| {
+            let mut zone = if wait { ZONE_LOCKS[id].lock() } else { ZONE_LOCKS[id].try_lock()? };
+            let result = f(&mut zone);
+            ZONE_MIRROR[id].note(&zone);
+            Some(result)
+        })
+    }
 }
 
-/// `with_free_frames` with one `try_lock`, returning an empty `Option` while
-/// another CPU holds the free list.
-fn try_with_free_frames<R>(f: impl FnOnce(&mut FreeList) -> R) -> Option<R> {
-    crate::arch_without_interrupts(|| Some(f(&mut *FREE_FRAMES.try_lock()?)))
+/// Each zone's counts as its last lock hold left them, readable with no
+/// lock (`zone_stats`).
+struct ZoneMirror {
+    present: AtomicU64,
+    free: AtomicU64,
+    min: AtomicU64,
+    reserve: AtomicU64,
+    pressure: AtomicBool,
+}
+
+impl ZoneMirror {
+    const fn new() -> Self {
+        Self {
+            present: AtomicU64::new(0),
+            free: AtomicU64::new(0),
+            min: AtomicU64::new(0),
+            reserve: AtomicU64::new(0),
+            pressure: AtomicBool::new(false),
+        }
+    }
+
+    fn note(&self, zone: &Zone) {
+        self.present.store(zone.buddy.present_frames(), Ordering::Relaxed);
+        self.free.store(zone.free_frames(), Ordering::Relaxed);
+        self.min.store(zone.marks().min, Ordering::Relaxed);
+        self.reserve.store(zone.reserve_frames(), Ordering::Relaxed);
+        self.pressure.store(zone.pressure(), Ordering::Relaxed);
+    }
+}
+
+static ZONE_MIRROR: [ZoneMirror; ZONES] = [ZoneMirror::new(), ZoneMirror::new()];
+
+/// One CPU's page cache (5.4) and whether its owner has published it
+/// (5.4a). The lock is taken with interrupts masked: uncontended on the
+/// owner, and any CPU may take it to drain the cache.
+struct PcpSlot {
+    published: AtomicBool,
+    cache: Mutex<PageCache>,
+}
+
+/// The page-cache slot table, one slot per CPU the firmware describes,
+/// installed once by `init_cpu_page_caches`; null before.
+static PCP_SLOTS: AtomicPtr<PcpSlot> = AtomicPtr::new(core::ptr::null_mut());
+static PCP_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+struct KernelCaches;
+
+impl KernelCaches {
+    fn slot(cpu: usize) -> Option<&'static PcpSlot> {
+        let table = PCP_SLOTS.load(Ordering::Acquire);
+        if table.is_null() || cpu >= PCP_COUNT.load(Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: an installed table holds `PCP_COUNT` slots for good.
+        Some(unsafe { &*table.add(cpu) })
+    }
+}
+
+impl CacheSlots for KernelCaches {
+    fn count(&self) -> usize {
+        if PCP_SLOTS.load(Ordering::Acquire).is_null() { 0 } else { PCP_COUNT.load(Ordering::Acquire) }
+    }
+
+    fn with<R>(&self, cpu: usize, wait: bool, f: impl FnOnce(&mut PageCache) -> R) -> Option<R> {
+        let slot = Self::slot(cpu)?;
+        if !slot.published.load(Ordering::Acquire) {
+            return None;
+        }
+        crate::arch_without_interrupts(|| {
+            if wait {
+                Some(f(&mut slot.cache.lock()))
+            } else {
+                slot.cache.try_lock().map(|mut cache| f(&mut cache))
+            }
+        })
+    }
+}
+
+/// Install the page-cache slot table for the `cpus` CPUs the firmware
+/// describes, each slot unpublished, and register the caches' step-2
+/// drain (7.2). Called once, on the boot CPU, from `kmem::init_cpu_slots`.
+/// Without the table each CPU takes the shared path, which is correct and
+/// slower.
+pub(crate) fn init_cpu_page_caches(cpus: usize) {
+    static DRAIN: super::kmem::Drain = super::kmem::Drain::new("page-cache", drain_page_caches);
+    super::kmem::register_drain(&DRAIN);
+    let Ok(layout) = core::alloc::Layout::array::<PcpSlot>(cpus) else { return };
+    if cpus == 0 {
+        return;
+    }
+    let Ok(table) = super::kmem::try_alloc(layout, Ctx::Normal) else { return };
+    let table = table.cast::<PcpSlot>().as_ptr();
+    let batch = core::array::from_fn(|zone| {
+        KernelZones.with(zone, true, |z| page_cache_cpu::batch_for(z.buddy.present_frames(), cpus)).unwrap_or(8)
+    });
+    // SAFETY: the block holds `cpus` slots, and no code frees it.
+    unsafe {
+        for cpu in 0..cpus {
+            table.add(cpu).write(PcpSlot { published: AtomicBool::new(false), cache: Mutex::new(PageCache::new(batch)) });
+        }
+    }
+    PCP_COUNT.store(cpus, Ordering::Release);
+    PCP_SLOTS.store(table, Ordering::Release);
+}
+
+/// Publish this CPU's page cache (5.4a). The CPU calls this once its
+/// per-CPU id is readable and before it enables interrupts; until then its
+/// frames come from the zones directly.
+pub(crate) fn register_cpu_page_cache() -> bool {
+    crate::arch_without_interrupts(|| {
+        let Some(cpu) = super::kmem::named_cpu() else { return false };
+        match KernelCaches::slot(cpu) {
+            Some(slot) => {
+                slot.published.store(true, Ordering::Release);
+                true
+            }
+            None => false,
+        }
+    })
+}
+
+/// 7.2 step 2 for the page caches, as a registered drain: each CPU's
+/// cache in the slot table, under its lock taken with `try_lock`.
+fn drain_page_caches() -> usize {
+    let Some(meta) = frame_meta() else { return 0 };
+    page_cache_cpu::drain_cpus(meta, &KernelZones, &KernelCaches, None, Ctx::Normal) as usize
+}
+
+/// The context a frame allocation runs in (6.6): `Normal`, lowered to
+/// `Atomic` in an interrupt handler or inside a shrinker.
+fn frame_ctx() -> Ctx {
+    let cpu = super::kmem::KernelCpu;
+    use super::kmem_core::Cpu;
+    Ctx::Normal.lowered(cpu.in_interrupt(), super::kmem::RECLAIM.held_by(cpu.id()))
 }
 
 /// Why the slab layer's page request got no frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SlabFrameMiss {
-    /// The free list's lock was held, and the memory map had no frame left.
+    /// A lock the request may not wait for was held, and no zone had a
+    /// frame without it.
     Busy,
     /// No frame.
     Exhausted,
@@ -191,51 +367,6 @@ pub fn disable_oom_simulation() {
 #[allow(dead_code)] // May be useful for future diagnostic output
 pub fn is_oom_simulation_active() -> bool {
     SIMULATE_OOM.load(Ordering::SeqCst)
-}
-
-/// A simple frame allocator that returns usable frames from the bootloader's memory map
-pub struct BootInfoFrameAllocator;
-
-impl BootInfoFrameAllocator {
-    /// Create a new frame allocator
-    pub fn new() -> Self {
-        Self
-    }
-
-    /// Get the nth usable frame (lock-free after initialization)
-    fn get_usable_frame(n: usize) -> Option<PhysFrame> {
-        let info = MEMORY_INFO.get()?;
-
-        let mut count = 0;
-        for region in info.iter() {
-            let region_frames = (region.end - region.start) / 4096;
-
-            if count + region_frames as usize > n {
-                let frame_offset = n - count;
-                let frame_addr = region.start + (frame_offset as u64 * 4096);
-
-                // CRITICAL: Assert we never return frame 0x0
-                debug_assert!(
-                    frame_addr >= LOW_MEMORY_FLOOR,
-                    "Attempting to allocate frame below low memory floor: {:#x}",
-                    frame_addr
-                );
-
-                // Production safety: Never return frames below the floor
-                if frame_addr < LOW_MEMORY_FLOOR {
-                    log::error!(
-                        "CRITICAL: Attempted to allocate frame {:#x} below low memory floor {:#x}",
-                        frame_addr, LOW_MEMORY_FLOOR
-                    );
-                    return None;
-                }
-
-                return Some(PhysFrame::containing_address(PhysAddr::new(frame_addr)));
-            }
-            count += region_frames as usize;
-        }
-        None
-    }
 }
 
 /// Register allocator-backed memory that remains owned outside process page
@@ -310,44 +441,6 @@ pub(crate) fn leaf_mapping_stats() -> (usize, u64) {
     (tracked, total_refs)
 }
 
-unsafe impl FrameAllocator<Size4KiB> for BootInfoFrameAllocator {
-    fn allocate_frame(&mut self) -> Option<PhysFrame> {
-        // Use compare-exchange loop to avoid wasting frame slots on failure
-        loop {
-            let current = NEXT_FREE_FRAME.load(Ordering::SeqCst);
-            log::trace!("Frame allocator: Attempting to allocate frame #{}", current);
-
-            // Try to get the frame at this index
-            let Some(frame) = Self::get_usable_frame(current) else {
-                // No more frames available - don't increment counter
-                return None;
-            };
-
-            // Try to claim this frame atomically
-            match NEXT_FREE_FRAME.compare_exchange(
-                current,
-                current + 1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => {
-                    // Successfully claimed the frame
-                    log::trace!(
-                        "Frame allocator: Allocated frame {:#x} (allocation #{})",
-                        frame.start_address().as_u64(),
-                        current
-                    );
-                    return Some(frame);
-                }
-                Err(_) => {
-                    // Another thread got there first, retry
-                    continue;
-                }
-            }
-        }
-    }
-}
-
 /// Initialize the global frame allocator from the x86 bootloader's complete
 /// map, carving the frame metadata out of it before anything can allocate.
 #[cfg(target_arch = "x86_64")]
@@ -408,78 +501,61 @@ pub fn init_aarch64(ranges: &'static RangeSet, meta: &'static FrameMetaMap) {
 fn publish(ranges: &'static RangeSet, meta: &'static FrameMetaMap) {
     FRAME_META.call_once(|| meta);
     MEMORY_INFO.call_once(|| ranges);
+    seed_zones(ranges, meta);
 }
 
-/// Allocate a physical frame
-///
-/// First checks the free list for previously deallocated frames,
-/// then falls back to sequential allocation from the memory map.
-///
-/// # OOM Behavior
-///
-/// When memory is exhausted (or OOM simulation is active in test builds),
-/// this function returns `None`. Callers must handle this gracefully:
-///
-/// - **CoW fault handler**: Returns `false`, causing the page fault handler
-///   to terminate the process with SIGSEGV (exit code -11). This is the
-///   correct POSIX behavior for processes that cannot allocate memory
-///   during page faults.
-///
-/// - **Other kernel code**: Should propagate the error or use fallback paths.
-///
-/// The slab layer's pages pass `simulated_oom_applies` false (see
-/// `allocate_slab_frame`). With `wait` false the free list's lock is taken
-/// with one `try_lock`; when it is held, the memory map's lock-free
-/// sequential allocator is tried, and a miss there is `Busy`.
-fn allocate_candidate(simulated_oom_applies: bool, wait: bool) -> Result<PhysFrame, SlabFrameMiss> {
-    // Test-only: simulate OOM if flag is set
-    if simulated_oom_applies && simulated_oom() {
-        log::trace!("Frame allocator: OOM simulation active, returning None");
-        return Err(SlabFrameMiss::Exhausted);
-    }
-
-    // Try to reuse a frame from the free list (all architectures).
-    let mut miss = SlabFrameMiss::Exhausted;
-    if let Some(meta) = frame_meta() {
-        let popped = if wait {
-            Some(with_free_frames(|free_list| free_list.pop(meta)))
-        } else {
-            try_with_free_frames(|free_list| free_list.pop(meta))
-        };
-        match popped {
-            Some(Some(pfn)) => return Ok(frame_at(pfn)),
-            Some(None) => {}
-            None => miss = SlabFrameMiss::Busy,
-        }
-    }
-
-    // Fall back to sequential allocation from memory map
-    let mut allocator = BootInfoFrameAllocator::new();
-    allocator.allocate_frame().ok_or(miss)
+/// The zone of the frame at `pa`: `DMA32` when the address a device sees for
+/// it (the IPA in a virtual machine, `platform_config::kernel_va_to_ipa`) ends
+/// at or below 4 GiB (5.2).
+fn zone_of(pa: u64) -> usize {
+    #[cfg(target_arch = "aarch64")]
+    let bus = crate::platform_config::kernel_va_to_ipa(crate::arch_impl::aarch64::constants::HHDM_BASE + pa);
+    #[cfg(target_arch = "x86_64")]
+    let bus = pa;
+    if bus.saturating_add(4096) <= zone::DMA32_LIMIT { DMA32 } else { NORMAL }
 }
 
-/// Claim `frame`'s next generation for an allocation at `site`.
-fn claim_frame(frame: PhysFrame, site: u16, owner: u8) -> Option<FrameLease> {
-    use crate::tracing::providers::teardown;
-    let Some(meta) = frame_meta() else {
-        teardown::FRAME_RETURN_REFUSED_UNTRACKED.increment();
-        return None;
-    };
-    match meta.claim(pfn(frame), site, owner) {
-        Ok(generation) => Some(FrameLease { frame, generation }),
-        Err(ClaimError::LiveLeaf) => {
-            crate::trace_count!(teardown::LEAF_CUSTODY_REFUSED);
-            None
-        }
-        Err(ClaimError::Allocated) => {
-            teardown::FRAME_DUPLICATE_ALLOC_REFUSED.increment();
-            None
-        }
-        Err(ClaimError::Untracked) => {
-            teardown::FRAME_RETURN_REFUSED_UNTRACKED.increment();
-            None
+/// The physical addresses at which a frame's zone can change: 4 GiB, and on
+/// ARM64 the ends of the linked RAM alias and the point inside it whose
+/// device address is 4 GiB.
+fn zone_cuts() -> [u64; 4] {
+    #[cfg(target_arch = "aarch64")]
+    {
+        use arm64_boot_contract::{LINKED_RAM_SIZE, LINKED_RAM_START};
+        let offset = crate::platform_config::ram_base_offset();
+        [zone::DMA32_LIMIT, LINKED_RAM_START, LINKED_RAM_START + LINKED_RAM_SIZE, zone::DMA32_LIMIT.saturating_sub(offset)]
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        [zone::DMA32_LIMIT; 4]
+    }
+}
+
+/// Seed each usable range into its zones, cut at `zone_cuts`, as the
+/// largest naturally aligned blocks (5.1), and fix the zones' watermarks and
+/// `DMA32`'s fallback reserve (5.2, 5.3). The pageblocks start movable, so
+/// the first unmovable allocations take whole pageblocks (5.5). After this
+/// the boot carve is closed: the range set is not allocated from again.
+fn seed_zones(ranges: &RangeSet, meta: &FrameMetaMap) {
+    let mut cuts = zone_cuts();
+    cuts.sort_unstable();
+    for range in ranges.iter() {
+        let start = range.start.max(LOW_MEMORY_FLOOR);
+        let mut at = start;
+        while at < range.end {
+            let next = cuts.iter().copied().find(|&cut| cut > at && cut < range.end).unwrap_or(range.end);
+            let zone = zone_of(at);
+            KernelZones.with(zone, true, |z| z.buddy.seed(meta, at / 4096, next / 4096, Mobility::Movable));
+            ZONE_PRESENT[zone].store(true, Ordering::Release);
+            at = next;
         }
     }
+    let normal = KernelZones.with(NORMAL, true, |z| z.buddy.present_frames()).unwrap_or(0);
+    KernelZones.with(DMA32, true, |z| {
+        let reserve = zone::fallback_reserve(normal, z.buddy.present_frames());
+        z.seal(reserve);
+    });
+    KernelZones.with(NORMAL, true, |z| z.seal(0));
 }
 
 /// Whether the testing build's simulated frame exhaustion is on.
@@ -490,98 +566,223 @@ fn simulated_oom() -> bool {
     return false;
 }
 
-/// A candidate the metadata refuses to claim is skipped: it is live, mapped
-/// or untracked, so handing it out could give it two owners.
-///
-/// When the first attempt finds 0 frames, the allocator's slow path runs once
-/// (E1 plan 7.2): it drains the CPUs' magazines and runs the shrinkers, so
-/// pages the slab layer holds idle can back the request. In an interrupt
-/// handler, or inside a shrinker, it returns 0 frames, and the request fails.
-fn allocate_claimed(site: u16, owner: u8) -> Option<FrameLease> {
-    if let Ok(lease) = claimed_from(true, true, site, owner) {
-        return Some(lease);
+/// Count a claim the metadata refused: the frame is live, mapped or
+/// untracked, so handing it out could give it two owners. It is not put back
+/// on a list.
+fn count_refused_claim(error: ClaimError) {
+    use crate::tracing::providers::teardown;
+    match error {
+        ClaimError::LiveLeaf => {
+            crate::trace_count!(teardown::LEAF_CUSTODY_REFUSED);
+        }
+        ClaimError::Allocated => teardown::FRAME_DUPLICATE_ALLOC_REFUSED.increment(),
+        ClaimError::Untracked => teardown::FRAME_RETURN_REFUSED_UNTRACKED.increment(),
     }
-    if super::heap::reclaim_frames(1) == 0 {
-        return None;
-    }
-    claimed_from(true, true, site, owner).ok()
 }
 
-fn claimed_from(simulated_oom_applies: bool, wait: bool, site: u16, owner: u8) -> Result<FrameLease, SlabFrameMiss> {
+/// One order-0 frame for `want` and `class`, claimed for `site` and
+/// `owner`. `reclaim` false is one attempt with no slow path, in `ctx`;
+/// `reclaim` true runs the slow path of 7.2 once on a miss (drain this
+/// CPU's page cache and the others', then the shrinkers) and tries again.
+/// In an interrupt handler, or inside a shrinker, the request is `Atomic`.
+/// A frame the metadata refuses is skipped (`count_refused_claim`).
+fn allocate_claimed(site: u16, owner: u8, class: Mobility, want: Want, ctx: Ctx, reclaim: bool) -> Result<FrameLease, AllocError> {
+    let meta = frame_meta().ok_or(AllocError::NO_FRAME)?;
     loop {
-        let frame = allocate_candidate(simulated_oom_applies, wait)?;
-        if let Some(lease) = claim_frame(frame, site, owner) {
-            return Ok(lease);
+        let found = crate::arch_without_interrupts(|| {
+            let cpu = super::kmem::named_cpu();
+            if reclaim {
+                page_cache_cpu::allocate_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, (want, 0, class, ctx), || {
+                    super::heap::reclaim_frames(1)
+                })
+                .map(|(pfn, _)| pfn)
+            } else {
+                page_cache_cpu::allocate(meta, &KernelZones, &KernelCaches, cpu, want, class, ctx)
+            }
+        })?;
+        match meta.claim(found, site, owner) {
+            Ok(generation) => return Ok(FrameLease { frame: frame_at(found), generation }),
+            Err(error) => count_refused_claim(error),
         }
     }
+}
+
+/// A user-facing frame request: the testing build's simulated exhaustion
+/// applies, then `allocate_claimed` with the slow path.
+fn allocate_for_site(site: u16, owner: u8, class: Mobility) -> Option<FrameLease> {
+    if simulated_oom() {
+        return None;
+    }
+    allocate_claimed(site, owner, class, Want::Any, frame_ctx(), true).ok()
 }
 
 /// A frame for a slab page. The testing build's simulated frame exhaustion
 /// (`enable_oom_simulation`) models user pages running out, and the fixed
 /// heap the slab layer replaces did not see it, so this path does not either.
 /// No logging, formatting or allocation: the slab layer calls it with its
-/// cache lock held and interrupts masked. With `wait` false it waits for no
-/// lock (E1 plan 6.6), and a held free list is `SlabFrameMiss::Busy`.
+/// cache lock held and interrupts masked, and runs the slow path itself.
+/// With `wait` false it waits for no lock (E1 plan 6.6), and a held lock with
+/// no frame elsewhere is `SlabFrameMiss::Busy`.
+///
+/// Slab pages come from `zone::HEAP_FRAMES`: `DMA32` while it has room
+/// above `min`, then `NORMAL`.
 #[track_caller]
 pub(crate) fn allocate_slab_frame(wait: bool) -> Result<PhysFrame, SlabFrameMiss> {
-    claimed_from(false, wait, frame_site(Location::caller()), 0).map(FrameLease::frame)
+    let ctx = if wait { Ctx::NoReclaim } else { Ctx::Atomic };
+    allocate_claimed(frame_site(Location::caller()), 0, Mobility::Unmovable, zone::HEAP_FRAMES, ctx, false)
+        .map(FrameLease::frame)
+        .map_err(|error| if error == AllocError::Refused { SlabFrameMiss::Busy } else { SlabFrameMiss::Exhausted })
+}
+
+/// A frame for the fixed kernel heap's own mapping (x86), from
+/// `zone::HEAP_FRAMES` as slab pages are.
+#[cfg(target_arch = "x86_64")]
+#[track_caller]
+pub(crate) fn allocate_heap_frame() -> Option<PhysFrame> {
+    let site = frame_site(Location::caller());
+    allocate_claimed(site, 0, site_class(site), zone::HEAP_FRAMES, frame_ctx(), true).ok().map(FrameLease::frame)
 }
 
 #[track_caller]
 pub fn allocate_frame() -> Option<PhysFrame> {
-    allocate_claimed(frame_site(Location::caller()), 0).map(FrameLease::frame)
+    let site = frame_site(Location::caller());
+    allocate_for_site(site, 0, site_class(site)).map(FrameLease::frame)
 }
 
-/// Reserve `count` physically contiguous frames, writing them in ascending
-/// address order into `out[..count]`, and return the base frame.
+/// `count` physically contiguous frames, exactly (5.6), within `limit`,
+/// each claimed for `site` and `owner`: the first pfn. A miss drains each
+/// CPU's page cache and runs the shrinkers once, then tries again. On a
+/// refused claim the frames claimed before it are returned and the rest
+/// given back to their zone, and the request fails.
+fn allocate_run(count: usize, limit: Want, site: u16, owner: u8) -> Option<u64> {
+    let meta = frame_meta()?;
+    let count = count as u64;
+    let (base, zone) = crate::arch_without_interrupts(|| {
+        let cpu = super::kmem::named_cpu();
+        page_cache_cpu::alloc_run_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, limit, count, || {
+            super::heap::reclaim_frames(count as usize)
+        })
+    })
+    .ok()?;
+    for index in 0..count {
+        if let Err(error) = meta.claim(base + index, site, owner) {
+            count_refused_claim(error);
+            for claimed in base..base + index {
+                return_lease(FrameLease { frame: frame_at(claimed), generation: meta.current_generation(claimed) });
+            }
+            KernelZones.with(zone, true, |z| z.free_range(meta, base + index + 1, base + count));
+            return None;
+        }
+    }
+    Some(base)
+}
+
+/// Reserve `count` physically contiguous frames whose device-visible
+/// addresses `limit` allows, writing them in ascending address order into
+/// `out[..count]`, and return the base frame.
 ///
-/// DMA rings (VirtIO virtqueues) are published to the device as a single
-/// physical address covering the whole ring, so their frames must be genuinely
-/// adjacent in physical memory. The free list recycles frames in arbitrary
-/// order, so adjacency can only be established at the sequential frontier:
-/// this reserves a run of consecutive allocator ordinals whose physical
-/// addresses are checked adjacent, and claims each of them in the metadata
-/// exactly as a single-frame allocation does. Frames reserved but not
-/// usable (a run cut short by a usable-region boundary) are handed back
-/// through the normal fail-closed return path, never dropped on the floor.
-/// claim-lint:ok: tests/frame_allocator_contiguous.rs releases the claimed prefix in 2 of its 3 cases.
+/// The run is exact, not rounded to a power of two (5.6): a free block of
+/// the next order is cut to `count` frames, or else adjacent free blocks of
+/// lower orders make the run. Each frame is claimed in the metadata exactly
+/// as a single-frame allocation is, and is returned with `deallocate_frame`.
 ///
-/// Fail-closed: returns `None` rather than a run that is not contiguous. A
+/// Fail-closed: returns an empty result rather than a run that is not contiguous. A
 /// caller that cannot get real contiguity must fail its own initialization.
+/// Drivers use `dma::alloc`, which wraps this with the bus address.
 #[track_caller]
 pub fn allocate_contiguous_frames(
     count: usize,
+    limit: Want,
     out: &mut [Option<PhysFrame>],
 ) -> Option<PhysFrame> {
-    if count == 0 || out.len() < count {
+    if count == 0 || out.len() < count || simulated_oom() {
         return None;
     }
+    let base = allocate_run(count, limit, frame_site(Location::caller()), 0)?;
+    for (index, slot) in out[..count].iter_mut().enumerate() {
+        *slot = Some(frame_at(base + index as u64));
+    }
+    Some(frame_at(base))
+}
 
-    // Test-only: simulate OOM if flag is set
-    #[cfg(feature = "testing")]
-    if SIMULATE_OOM.load(Ordering::SeqCst) {
+/// `allocate_contiguous_frames`'s run for `dma::alloc`: the first pfn, each
+/// frame claimed for the caller of `dma::alloc` as a device buffer.
+#[track_caller]
+pub(crate) fn allocate_dma_run(count: usize, limit: Want) -> Option<u64> {
+    if count == 0 || simulated_oom() {
         return None;
     }
-
-    let site = frame_site(Location::caller());
-    contiguous::allocate(
-        count,
-        out,
-        &NEXT_FREE_FRAME,
-        BootInfoFrameAllocator::get_usable_frame,
-        |frame| frame.start_address().as_u64(),
-        // The metadata of the usable frames is built at boot, before the
-        // first allocation, so a run has no capacity to prepare.
-        |_, _| true,
-        |frame| claim_frame(frame, site, 0).is_some(),
-        deallocate_frame,
-    )
+    allocate_run(count, limit, frame_site(Location::caller()), FrameOwner::Buffers as u8)
 }
 
 #[track_caller]
 pub(crate) fn allocate_frame_leased() -> Option<FrameLease> {
-    allocate_claimed(frame_site(Location::caller()), 0)
+    let site = frame_site(Location::caller());
+    allocate_for_site(site, 0, site_class(site))
 }
+
+/// A block of 2^order frames from the zones `limit` allows, in `ctx`
+/// (`kmem::alloc_pages`, 6.6): its lease. The block is returned whole with
+/// `return_block`, or turned into one lease per frame with `split_block`.
+#[track_caller]
+pub fn alloc_pages(order: u8, limit: Want, ctx: Ctx) -> Result<BlockLease, AllocError> {
+    let meta = frame_meta().ok_or(AllocError::NO_FRAME)?;
+    let site = frame_site(Location::caller());
+    let class = site_class(site);
+    let ctx = ctx.lowered(frame_ctx() == Ctx::Atomic, false);
+    loop {
+        let (pfn, zone) = crate::arch_without_interrupts(|| {
+            let cpu = super::kmem::named_cpu();
+            page_cache_cpu::allocate_or_reclaim(meta, &KernelZones, &KernelCaches, cpu, (limit, order, class, ctx), || {
+                super::heap::reclaim_frames(1 << order)
+            })
+        })?;
+        match meta.claim_block(pfn, order, site, 0, class as u8) {
+            Ok(lease) => return Ok(lease),
+            Err((refused, error)) => {
+                count_refused_claim(error);
+                KernelZones.with(zone, true, |z| {
+                    z.free_range(meta, pfn, pfn + refused);
+                    z.free_range(meta, pfn + refused + 1, pfn + (1 << order));
+                });
+            }
+        }
+    }
+}
+
+/// Return a block `alloc_pages` gave, by the two passes of 4.3. A refused
+/// return leaks the block and counts it; the frames are not reused.
+pub fn return_block(lease: BlockLease) -> ReturnOutcome {
+    let Some(meta) = frame_meta() else {
+        return counted(ReturnOutcome::RefusedUntracked);
+    };
+    match meta.return_block(lease) {
+        Ok((pfn, order)) => {
+            let zone = meta.entry(pfn).map_or(DMA32, |entry| entry.zone() as usize);
+            KernelZones.with(zone, true, |z| z.free(meta, pfn, order));
+            counted(ReturnOutcome::Returned)
+        }
+        Err(outcome) => {
+            LEAKED_FRAMES.fetch_add(1, Ordering::Relaxed);
+            counted(outcome)
+        }
+    }
+}
+
+/// Turn a block lease into one lease per frame (4.3), each returned with
+/// `return_lease` or `deallocate_frame`.
+pub fn split_block(lease: BlockLease, mut each: impl FnMut(FrameLease)) -> ReturnOutcome {
+    let Some(meta) = frame_meta() else {
+        return counted(ReturnOutcome::RefusedUntracked);
+    };
+    match meta.split_block(lease, |pfn, generation| each(FrameLease { frame: frame_at(pfn), generation })) {
+        Ok(()) => ReturnOutcome::Returned,
+        Err(outcome) => counted(outcome),
+    }
+}
+
+/// Block returns refused by their second pass, whose frames leak (4.3).
+static LEAKED_FRAMES: AtomicU64 = AtomicU64::new(0);
 
 fn counted(outcome: ReturnOutcome) -> ReturnOutcome {
     use crate::tracing::providers::teardown;
@@ -598,6 +799,9 @@ fn counted(outcome: ReturnOutcome) -> ReturnOutcome {
     outcome
 }
 
+/// Return one frame by its lease: the generation transition, then this
+/// CPU's page cache, or the frame's zone on the shared path (5.4). In an
+/// interrupt handler a page cache over `high` does not wait for the zone.
 pub(crate) fn return_lease(lease: FrameLease) -> ReturnOutcome {
     let Some(meta) = frame_meta() else {
         return counted(ReturnOutcome::RefusedUntracked);
@@ -605,8 +809,10 @@ pub(crate) fn return_lease(lease: FrameLease) -> ReturnOutcome {
     let frame = pfn(lease.frame);
     let outcome = meta.retire(frame, lease.generation);
     if outcome == ReturnOutcome::Returned {
-        // The transition succeeded, so the frame has an entry to link.
-        with_free_frames(|free_list| free_list.push(meta, frame));
+        let wait = frame_ctx() != Ctx::Atomic;
+        crate::arch_without_interrupts(|| {
+            page_cache_cpu::free(meta, &KernelZones, &KernelCaches, super::kmem::named_cpu(), frame, wait)
+        });
     }
     counted(outcome)
 }
@@ -671,35 +877,126 @@ pub use boot_tests::{
 pub struct MemoryStats {
     /// Total usable memory in bytes
     pub total_bytes: u64,
-    /// Number of frames allocated (sequential allocator index)
-    pub allocated_frames: usize,
-    /// Number of frames in the free list (available for reuse)
-    pub free_list_frames: usize,
+    /// Frames the zones manage: each frame seeded into the buddy at boot.
+    pub managed_frames: usize,
+    /// Of those, the frames free now: on a buddy list or in a per-CPU page
+    /// cache. `managed_frames - free_frames` are in use (or leaked).
+    pub free_frames: usize,
 }
 
 /// Get current memory statistics for procfs /proc/meminfo
 ///
-/// Returns total usable memory, allocated frame count, and free list size.
-/// These can be used to compute total, used, and free memory.
+/// Returns total usable memory, the frames the zones manage and the frames
+/// free now. These can be used to compute total, used, and free memory.
 pub fn memory_stats() -> MemoryStats {
     // Calculate total memory from MEMORY_INFO regions (lock-free read)
     let total_bytes = MEMORY_INFO.get().map_or(0, |info| info.total_bytes());
-
-    let allocated_frames = NEXT_FREE_FRAME.load(Ordering::Relaxed);
-
-    let free_list_frames = with_free_frames(|free_list| free_list.len());
-
+    let zones = zone_counts(true);
     MemoryStats {
         total_bytes,
-        allocated_frames,
-        free_list_frames,
+        managed_frames: zones.iter().map(|z| z.present).sum::<u64>() as usize,
+        free_frames: zones.iter().map(|z| z.free + z.cached).sum::<u64>() as usize,
     }
 }
 
-/// The frames the frontier has handed out, read without the free list's lock,
-/// for the OOM record, which may run while this CPU or another holds it.
-pub fn frontier_frames() -> usize {
-    NEXT_FREE_FRAME.load(Ordering::Relaxed)
+/// One zone's frames, for `/proc/meminfo`, `/proc/breenix/kmem` and the
+/// OOM record.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ZoneStats {
+    pub present: u64,
+    /// Free on the buddy's lists.
+    pub free: u64,
+    /// Free in the CPUs' page caches.
+    pub cached: u64,
+    pub min: u64,
+    pub low: u64,
+    pub high: u64,
+    /// `DMA32`'s reserve against `NORMAL` fallback requests.
+    pub reserve: u64,
+    pub pressure: bool,
+}
+
+/// Each zone's frames. The free counts are the values each zone's last lock
+/// hold left, and the cached counts are read under each page cache's lock
+/// with `try_lock`, so neither waits for a lock another CPU, or this one,
+/// holds: the OOM record reads them in any context. A busy cache is counted
+/// as 0.
+pub fn zone_stats() -> [ZoneStats; ZONES] {
+    zone_counts(false)
+}
+
+/// `zone_stats`, waiting for each page cache's lock when `wait` is set, so a
+/// count read where waiting is allowed (`memory_stats`) is exact against a
+/// remote drain or refill.
+fn zone_counts(wait: bool) -> [ZoneStats; ZONES] {
+    let mut stats = [ZoneStats::default(); ZONES];
+    for (zone, stat) in stats.iter_mut().enumerate() {
+        let mirror = &ZONE_MIRROR[zone];
+        stat.present = mirror.present.load(Ordering::Relaxed);
+        stat.free = mirror.free.load(Ordering::Relaxed);
+        stat.min = mirror.min.load(Ordering::Relaxed);
+        stat.low = stat.min * 5 / 4;
+        stat.high = stat.min * 3 / 2;
+        stat.reserve = mirror.reserve.load(Ordering::Relaxed);
+        stat.pressure = mirror.pressure.load(Ordering::Relaxed);
+    }
+    for cpu in 0..KernelCaches.count() {
+        KernelCaches.with(cpu, wait, |cache| {
+            for (zone, stat) in stats.iter_mut().enumerate() {
+                stat.cached += cache.zone_frames(zone);
+            }
+        });
+    }
+    stats
+}
+
+/// Block returns refused by their second pass (4.3), whose frames leak.
+pub fn leaked_blocks() -> u64 {
+    LEAKED_FRAMES.load(Ordering::Relaxed)
+}
+
+/// The zones' lines of `/proc/breenix/kmem` (5.2 to 5.4): for each zone its
+/// frames, watermarks and reserve, and its free blocks by order and class;
+/// then the page-cache slots. Each zone's blocks are copied under its lock
+/// and written after it.
+pub(crate) fn write_zone_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
+    use super::buddy::ORDERS;
+    let stats = zone_stats();
+    for (zone, stat) in stats.iter().enumerate() {
+        if !KernelZones.exists(zone) {
+            continue;
+        }
+        writeln!(
+            out,
+            "zone_{} present={} free={} cached={} min={} low={} high={} reserve={} pressure={}",
+            zone::name(zone), stat.present, stat.free, stat.cached, stat.min, stat.low, stat.high, stat.reserve,
+            u8::from(stat.pressure)
+        )?;
+        let blocks = KernelZones
+            .with(zone, true, |z| {
+                let mut blocks = [[0u64; ORDERS]; super::buddy::CLASSES];
+                for class in Mobility::ALL {
+                    for (order, count) in blocks[class as usize].iter_mut().enumerate() {
+                        *count = z.buddy.blocks(class, order as u8);
+                    }
+                }
+                blocks
+            })
+            .unwrap_or_default();
+        for class in Mobility::ALL {
+            write!(out, "zone_{}_{}_blocks", zone::name(zone), class.name())?;
+            for count in blocks[class as usize] {
+                write!(out, " {count}")?;
+            }
+            writeln!(out)?;
+        }
+    }
+    let published = (0..KernelCaches.count())
+        .filter(|&cpu| KernelCaches::slot(cpu).is_some_and(|slot| slot.published.load(Ordering::Acquire)))
+        .count();
+    writeln!(out, "page_cache_cpu_slots {}", KernelCaches.count())?;
+    writeln!(out, "page_cache_cpus_registered {published}")?;
+    writeln!(out, "block_returns_leaked {}", leaked_blocks())
 }
 
 /// What holds an allocated frame, for the census's `owner` rows: the owners a
@@ -801,7 +1098,7 @@ pub(crate) fn resident_frame_owner(address: PhysAddr) -> Option<FrameOwner> {
 /// census cannot tell it from the caller's source file.
 #[track_caller]
 pub fn allocate_frame_for(owner: FrameOwner) -> Option<PhysFrame> {
-    allocate_claimed(frame_site(Location::caller()), owner as u8).map(FrameLease::frame)
+    allocate_for_site(frame_site(Location::caller()), owner as u8, class_of(owner)).map(FrameLease::frame)
 }
 
 /// Live allocator frames above the bootstrap direct-map window.
@@ -824,10 +1121,10 @@ pub(crate) fn allocated_high_frames() -> usize {
 /// Allocated frames by the code that allocated them and by owner, and frames
 /// lost to the allocator, read from the frame metadata (`/proc/breenix/frames`).
 ///
-/// `used` is what `/proc/meminfo` counts as in use: the frames the sequential
-/// allocator has handed out, less those on the free list. It is `allocated`
-/// plus `lost`, frames the metadata records as free that the free list does
-/// not hold yet (a return between its transition and its link). The walk is
+/// `used` is what `/proc/meminfo` counts as in use: the frames the zones
+/// manage, less those free on a buddy list or in a page cache. It is `allocated`
+/// plus `lost`: frames neither free on a list nor allocated, such as the frames
+/// of a block return its second pass refused (4.3). The walk is
 /// not atomic against concurrent allocation, so the parts can disagree by the
 /// frames allocated or returned while it ran.
 pub fn frame_census() -> Result<alloc::string::String, i32> {
@@ -856,7 +1153,7 @@ pub fn frame_census() -> Result<alloc::string::String, i32> {
         }
     }
     let mut by_owner = [0usize; FrameOwner::ALL.len() + 1];
-    let (mut allocated, mut free) = (0usize, 0usize);
+    let mut allocated = 0usize;
     meta.for_each(|_, entry| match entry.state() {
         ST_ALLOCATED => {
             allocated += 1;
@@ -875,11 +1172,10 @@ pub fn frame_census() -> Result<alloc::string::String, i32> {
             };
             by_owner[owner as usize] += 1;
         }
-        ST_FREE => free += 1,
         _ => {}
     });
-    let free_list = memory_stats().free_list_frames;
-    let frontier = NEXT_FREE_FRAME.load(Ordering::Relaxed);
+    let stats = memory_stats();
+    let (free_list, used) = (stats.free_frames, stats.managed_frames.saturating_sub(stats.free_frames));
 
     // One row per source location; a location's statics may be duplicated
     // across codegen units, so rows merge by file and line.
@@ -913,9 +1209,9 @@ pub fn frame_census() -> Result<alloc::string::String, i32> {
     let _ = write!(
         text,
         "used {}\nallocated {}\nlost {}\nfree_list {}\n",
-        frontier.saturating_sub(free_list),
+        used,
         allocated,
-        free.saturating_sub(free_list),
+        used.saturating_sub(allocated),
         free_list
     );
     for owner in FrameOwner::ALL {
@@ -962,10 +1258,11 @@ unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAllocator {
 }
 
 /// Heap metadata retained by the physical allocator, sampled without
-/// allocation: the frontier, then the free list's and the frame metadata's
-/// heap bytes. Both are 0: the metadata and its free-list links are carved
+/// allocation: the frames in use, then the free lists' and the frame metadata's
+/// heap bytes. Both are 0: the metadata and its list links are carved
 /// from RAM at boot, outside the heap.
 #[cfg(target_arch="x86_64")]
 pub(crate) fn heap_footprint() -> [usize; 3] {
-    [NEXT_FREE_FRAME.load(Ordering::Acquire), 0, 0]
+    let stats = memory_stats();
+    [stats.managed_frames.saturating_sub(stats.free_frames), 0, 0]
 }
