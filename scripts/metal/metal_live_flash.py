@@ -351,6 +351,20 @@ def force_rollback(token, previous_boot, trial_boot, previous_commit, previous_r
     raise ValueError('rollback did not return the previous kernel and root; use the documented network recovery route')
 
 
+# An E6 root (create_ext2_disk.sh records the generation) switches the toolchain with it:
+# the selection and its runtime travel in the payload (paired-generations.md 4.5, DEV-55).
+E6_GENERATION = '/usr/lib/breenix/userspace-generation.json'
+E6_RELEASE = ('/usr/lib/breenix/rust-current', '/lib/ld-breenix.so', '/lib/libc.so')
+
+
+def require_e6_selection(hex_paths):
+    paths = {bytes.fromhex(path).decode(errors='replace') for path in hex_paths}
+    missing = [path for path in E6_RELEASE if path not in paths]
+    if E6_GENERATION in paths and missing:
+        raise ValueError('an E6 root must carry its toolchain selection and runtime; missing '
+                         + ', '.join(missing) + ' (scripts/metal/metal-build BREENIX_E6_DEVBOX)')
+
+
 def prepare_inventory(stage, inputs):
     from metal_root import require_e2fsprogs
     from migrate_manifest import Ext2
@@ -359,6 +373,7 @@ def prepare_inventory(stage, inputs):
     rows = list(image.payload_rows())
     if not rows:
         raise ValueError('the build did not deliver a userspace payload')
+    require_e6_selection(row.split('\t', 1)[0] for row, _ in rows)
     publisher = inputs / 'inventory.tsv'
     if publisher.is_file():
         # Use the publisher's rows and look up their inodes in the delivered
