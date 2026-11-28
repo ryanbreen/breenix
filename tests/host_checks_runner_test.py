@@ -215,6 +215,17 @@ class SelectionAndReportTests(unittest.TestCase):
         after = [" M kept.lock", "?? old.txt", "?? libs/x/Cargo.lock", " M libs/y/Cargo.lock", "?? target/z"]
         self.assertEqual(hc.new_pollution(before, after), ["?? libs/x/Cargo.lock", " M libs/y/Cargo.lock"])
 
+    def test_a_rerun_keeps_the_full_run_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            results = Path(directory)
+            hc.record_environment(results, {"head": "full", "jobs": 10}, selective=False, ids=["a", "b"])
+            hc.record_environment(results, {"head": "later", "jobs": 1}, selective=True, ids=["b"])
+            self.assertEqual(json.loads((results / "environment.json").read_text())["head"], "full")
+            reruns = [json.loads(line) for line in (results / "reruns.jsonl").read_text().splitlines()]
+            self.assertEqual([(r["head"], r["checks"]) for r in reruns], [("later", ["b"])])
+            report = hc.build_report([], [], {}, {"head": "full"}, reruns=reruns)
+        self.assertIn("`later`", report)
+
     def test_splice_replaces_only_the_generated_section(self):
         document = "intro\n\n" + hc.BEGIN + "\nold\n" + hc.END + "\nafter\n"
         once = hc.splice(document, "new\n")
