@@ -349,6 +349,8 @@ struct Ctx {
     /// A submission is being prepared.
     busy: bool,
     device_alive: bool,
+    /// VirGL reserves CTX_DESTROY and its receipt before sending CTX_CREATE.
+    destroy: Option<(u64, virgl::Request)>,
     issued: u32,
     done_upto: u32,
     early: BTreeSet<u32>,
@@ -587,9 +589,9 @@ struct Core {
     /// Requests not yet in the control queue, in order, with the reset epoch they were
     /// queued in.
     backlog: VecDeque<(u64, Request)>,
-    /// Unused reservations for live VirGL resources. The backlog's free capacity
+    /// Unused retirement reservations for VirGL resources and contexts. The backlog's free capacity
     /// covers these slots even when ordinary requests are admitted.
-    unref_slots: usize,
+    retirement_slots: usize,
     /// Counts reset decisions.
     epoch: u64,
     next_ctx: u32,
@@ -835,7 +837,7 @@ impl Core {
             syncs: BTreeMap::new(),
             done: BTreeMap::new(),
             backlog: VecDeque::new(),
-            unref_slots: 0,
+            retirement_slots: 0,
             epoch: 0,
             next_ctx: 1,
             next_res: 0x100,
@@ -1140,7 +1142,7 @@ impl Core {
         let slots = resources.iter().filter(|(_, _, unref)| unref.is_some()).count();
         if slots != 0 {
             self.reserve_backlog(slots)?;
-            self.unref_slots += slots;
+            self.retirement_slots += slots;
         }
         for (id, mut r, unref) in resources {
             if let Some(req) = unref {
@@ -1188,9 +1190,9 @@ impl Core {
     // -----------------------------------------------------------------------------------
     // Requests.
 
-    /// Keep admission of ordinary work from using space reserved for unrefs.
+    /// Keep admission of ordinary work from using space reserved for retirement.
     fn reserve_backlog(&mut self, count: usize) -> Result<(), i64> {
-        let extra = self.unref_slots.checked_add(count).ok_or(ENOMEM)?;
+        let extra = self.retirement_slots.checked_add(count).ok_or(ENOMEM)?;
         self.backlog.try_reserve(extra).map_err(|_| ENOMEM)
     }
 
@@ -1281,6 +1283,20 @@ impl Core {
             ctx: 0, sent_ns: None, upload: None, created: None, holds: Vec::new(), reading: Vec::new(),
             abandoned: true, failed: false, why: 0, warm: None,
         });
+    }
+
+    /// Consume an already reserved backlog entry and receipt for a VirGL retirement.
+    fn queue_retirement(&mut self, epoch: u64, serial: u64, req: virgl::Request) -> Option<u64> {
+        self.retirement_slots -= 1;
+        let req = Request::Virgl(req);
+        if !self.can_queue(&req) {
+            self.syncs.remove(&serial);
+            self.unsendable(req);
+            return None;
+        }
+        self.backlog.push_back((epoch, req));
+        self.flush();
+        Some(serial)
     }
 
     /// A request that can no longer reach a device: kept for ever while a device that may
@@ -1842,20 +1858,13 @@ impl Core {
         let r = self.resources.remove(&id)?;
         gauge(&GPU_RESOURCES, -1);
         if let Some((serial, req)) = r.unref {
-            self.unref_slots -= 1;
             if r.lost {
+                self.retirement_slots -= 1;
                 self.syncs.remove(&serial);
                 return None;
             }
-            let req = Request::Virgl(virgl::resource_unref(req, serial, id, r.backing));
-            if !self.can_queue(&req) {
-                self.syncs.remove(&serial);
-                self.unsendable(req);
-                return None;
-            }
-            self.backlog.push_back((r.epoch, req));
-            self.flush();
-            return Some(serial);
+            let req = virgl::resource_unref(req, serial, id, r.backing);
+            return self.queue_retirement(r.epoch, serial, req);
         }
         // Backing owns its charges, including through other CPU or device holds.
         if r.lost {
@@ -1889,7 +1898,11 @@ impl Core {
         }
         let dropped = c.dropped;
         if destroy {
-            if let Some(req) = dev::ctx_destroy(Tag::Background, id) { self.background(req); }
+            if let Some((serial, req)) = c.destroy.take() {
+                let _ = self.queue_retirement(self.epoch, serial, req);
+            } else if let Some(req) = dev::ctx_destroy(Tag::Background, id) {
+                self.background(req);
+            }
         }
         if dropped {
             // Native contexts are logical registry entries. A reset cleared
@@ -2075,6 +2088,12 @@ impl Core {
             c.state = CtxState::Reset;
             c.device_alive = false;
             c.depth = None;
+            // Release unused reservations here. Queued destroys retire with
+            // the other requests from the old epoch.
+            if let Some((serial, _)) = c.destroy.take() {
+                self.retirement_slots -= 1;
+                self.syncs.remove(&serial);
+            }
         }
         while let Some(serial) = self.subs.iter().find(|(_, s)| !s.published).map(|(&k, _)| k) {
             self.publish(serial, fence_status::DEVICE_RESET, 0);
@@ -2110,7 +2129,7 @@ impl Core {
             if let Some(r) = self.resources.get_mut(&id) {
                 r.lost = true;
                 if let Some((serial, _)) = r.unref.take() {
-                    self.unref_slots -= 1;
+                    self.retirement_slots -= 1;
                     self.syncs.remove(&serial);
                 }
             }
@@ -3598,6 +3617,7 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
                 dropped: false,
                 busy: false,
                 device_alive: false,
+                destroy: None,
                 issued: 0,
                 done_upto: 0,
                 early: BTreeSet::new(),
@@ -3694,14 +3714,18 @@ fn create_internal_resource(ctx: u32, resource: u32, build: impl FnOnce(Tag) -> 
 /// 1.4.1, program warm-up).
 fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<Pages>, scratch_pages: &Arc<Pages>) -> Result<(), i64> {
     let [vb, scratch, scratch_texture] = internal;
-    // Counted as alive from the request on, so a failed creation queues CTX_DESTROY
-    // behind it whatever the device made of it.
-    with_core(|c| {
-        if let Some(ctx) = c.contexts.get_mut(&id) {
-            ctx.device_alive = true;
-        }
-    });
-    exec_ok(|t| dev::ctx_create(t, id), id, &[])?;
+    if dev::backend() == abi::backend::VIRGL {
+        create_virgl_context(id)?;
+    } else {
+        // Counted as alive from the request on, so a failed creation queues
+        // the native destroy behind it whatever the device made of it.
+        with_core(|c| {
+            if let Some(ctx) = c.contexts.get_mut(&id) {
+                ctx.device_alive = true;
+            }
+        });
+        exec_ok(|t| dev::ctx_create(t, id), id, &[])?;
+    }
     if dev::is_svga() {
         let cid = svga::cid_of(id).ok_or(EIO)?;
         with_core(|c| {
@@ -3815,6 +3839,31 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
         }).ok_or(ENODEV)??;
     }
     Ok(())
+}
+
+fn create_virgl_context(id: u32) -> Result<(), i64> {
+    // Allocate the DMA buffers outside the core lock, before publishing either command.
+    let (serial, receipt) = with_core(|c| (c.serial(), c.serial())).ok_or(ENODEV)?;
+    let destroy = virgl::reserve_ctx_destroy(Tag::Sync(receipt), id).ok_or(ENOMEM)?;
+    let create = virgl::ctx_create(Tag::Sync(serial), id).ok_or(ENOMEM)?;
+    with_core(|c| {
+        if !c.contexts.get(&id).is_some_and(|ctx| ctx.state == CtxState::Creating) {
+            return Err(EIO);
+        }
+        // Queue CREATE while leaving room for the future DESTROY. Both the
+        // reservation and the live bit are installed before the first flush.
+        c.reserve_backlog(2)?;
+        c.queue_sync(serial, Request::Virgl(create), id, &[], &[], None)?;
+        c.background_receipt(receipt);
+        c.retirement_slots += 1;
+        let ctx = c.contexts.get_mut(&id).unwrap();
+        ctx.destroy = Some((receipt, destroy));
+        ctx.device_alive = true;
+        c.flush();
+        Ok(())
+    }).ok_or(ENODEV)??;
+    let done = await_sync(serial).map_err(|(errno, _)| errno)?;
+    if dev::ok(done.answer) { Ok(()) } else { Err(EIO) }
 }
 
 fn op_context_destroy(arg: u64, len: u64) -> Result<u64, i64> {

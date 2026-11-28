@@ -550,16 +550,17 @@ pub fn read_isr(isr: u64) -> u8 {
 
 /// CTX_CREATE (section 5.7.6.9): nlen, context_init (0: the device chooses the context
 /// type, here VirGL), debug_name[64].
-pub fn ctx_create(tag: Tag, ctx: u32) -> Request {
+pub(super) fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
     let name = b"breenix";
-    let mut r = Request::new(tag, cmd::CTX_CREATE, ctx, None, wire::HDR + 72, wire::HDR).field(0, name.len() as u32);
+    let mut r = Request::try_new(tag, cmd::CTX_CREATE, ctx, None, wire::HDR + 72, wire::HDR)?
+        .field(0, name.len() as u32);
     r.hdr.as_mut()[wire::HDR + 8..wire::HDR + 8 + name.len()].copy_from_slice(name);
-    r
+    Some(r)
 }
 
-/// CTX_DESTROY (section 5.7.6.9): the header alone, whose ctx_id names the context.
-pub fn ctx_destroy(tag: Tag, ctx: u32) -> Request {
-    Request::new(tag, cmd::CTX_DESTROY, ctx, None, wire::HDR, wire::HDR)
+/// Reserve CTX_DESTROY (section 5.7.6.9) before sending CTX_CREATE.
+pub(super) fn reserve_ctx_destroy(tag: Tag, ctx: u32) -> Option<Request> {
+    Request::try_new(tag, cmd::CTX_DESTROY, ctx, None, wire::HDR, wire::HDR)
 }
 
 /// CTX_ATTACH_RESOURCE: resource_id, padding (the interface header's
