@@ -307,15 +307,14 @@ class ScreenAcceptance(unittest.TestCase):
             self.assertIn('events.jsonl', report['captures']['gpu']['failure'])
 
     def test_native_raster_join_uses_the_edid_dimensions(self):
-        fixture = runpy.run_path(str(ROOT / 'tests/gt710_display_evidence_test.py'))
-        native = dict(fixture['API'])
-        mode = dict(width=1280, height=1024, clock_khz=108000)
-        native['board_inventory'] = lambda serial: dict(modes=[mode])
-        serial = fixture['text']([fixture['row'](0), fixture['row'](1)])
+        from gt710_runtime_catalogue_test import API, BOARD_TEXT, row, text
+        native = dict(API)
+        rows = [row(0), row(1), row(2)]
+        serial = BOARD_TEXT + text(rows)
         self.api['check_runtime_display'](serial, native)
-        mode['height'] = 800
+        rows[1]['raster'][1] = 1280 | 800 << 16
         with self.assertRaisesRegex(ValueError, 'runtime raster differs'):
-            self.api['check_runtime_display'](serial, native)
+            self.api['check_runtime_display'](BOARD_TEXT + text(rows), native)
 
 
 if __name__ == '__main__':

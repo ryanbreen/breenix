@@ -60,10 +60,14 @@ from pathlib import Path
 import runpy
 import shutil
 import struct
+import sys
 import tempfile
 import unittest
 
+from gt710_synthetic import screen_checkpoints
+
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts/metal'))
 API = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))
 SHA = 'a' * 40
 MANIFEST = json.loads((ROOT / 'docs/suites/gpu.json').read_text())
@@ -148,7 +152,7 @@ def transcript(suite='gpu', all_pass=False):
              f'SUITE {suite} MEMORY reclaimed=PASS free_before=1000 free_after=1000 allowance=48\n'
              f'SUITE {suite} ELAPSED ms=900000\nSUITE_SEQUENCE READY {suite}\n'
              'USERSPACE TEST REPORT DONE\n')
-    return text
+    return screen_checkpoints(text, suite)
 
 
 def events(seconds=330):
