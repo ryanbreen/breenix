@@ -223,6 +223,8 @@ impl<K: Ord, V> Index<K, V> {
 
     fn remove(&mut self, key: &K) -> Option<V> {
         let index = self.0.binary_search_by(|(k, _)| k.cmp(key)).ok()?;
+        #[cfg(test)]
+        measurement::move_entries(self.0.len() - index - 1);
         Some(self.0.remove(index).1)
     }
 
@@ -234,6 +236,8 @@ impl<K: Ord, V> Index<K, V> {
         assert!(self.0.len() < self.0.capacity(), "reserved cache index slot");
         let index = self.0.binary_search_by(|(k, _)| k.cmp(&key))
             .expect_err("new cache key");
+        #[cfg(test)]
+        measurement::move_entries(self.0.len() - index);
         self.0.insert(index, (key, value));
     }
 
@@ -395,6 +399,18 @@ const FRAME_BYTES: usize = 4096;
 #[cfg(test)]
 pub mod measurement {
     extern crate std;
+
+    std::thread_local! {
+        static INDEX_ENTRY_MOVES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+
+    pub fn index_entry_moves() -> usize {
+        INDEX_ENTRY_MOVES.with(|count| count.get())
+    }
+
+    pub(super) fn move_entries(moved: usize) {
+        INDEX_ENTRY_MOVES.with(|count| count.set(count.get() + moved));
+    }
     std::thread_local! { static DISCARD: core::cell::Cell<u64> = const { core::cell::Cell::new(0) }; }
     pub fn discard_visits() -> u64 { DISCARD.with(|n| n.get()) }
     pub(super) fn discard_visit() { DISCARD.with(|n| n.set(n.get()+1)); }
