@@ -4,11 +4,33 @@ Layout references: MIT nouveau v6.8 bios/{bit,M0203,rammap,timing,pll,gpio}.c.
 Offsets, flags, timing words and GPIO lines below are chosen for the tests.
 """
 import importlib.util
+import json
 from pathlib import Path
 import sys
 ROOT=Path(__file__).resolve().parents[1]
 RAMMAP=0x1000
 TARGET_CFG_FLAG=21+3*(18+2*10)+18+10+1
+
+
+def screen_checkpoints(serial, suite, *, proof=False):
+    """Attach the approved mode and digest to each case in a synthetic transcript."""
+    table = json.loads((ROOT / 'docs/suites/frames/screens.json').read_text())
+    checkpoints = {}
+    for entry in table['entries']:
+        checkpoint = entry['checkpoint']
+        if entry['suite'] != suite or (checkpoint != 'end' and not proof):
+            continue
+        case, mode = entry['case'], entry['mode']
+        record = (f"SUITE {suite} SCREEN {case} {checkpoint} "
+                  f"sha256={entry['sha256']} mode={mode} binding={mode}\n")
+        checkpoints.setdefault(case, []).append(record)
+    rows = []
+    prefix = f'SUITE {suite} CASE '
+    for line in serial.splitlines(keepends=True):
+        rows.append(line)
+        if line.startswith(prefix):
+            rows.extend(checkpoints.get(line.split()[3], ()))
+    return ''.join(rows)
 
 def fixture(complete=False):
  parts={}
