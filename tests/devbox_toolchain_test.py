@@ -209,6 +209,54 @@ class ToolchainStageTest(unittest.TestCase):
                 path = self.out.parent / 'runtime' / version / name
                 self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
 
+    def test_release_writes_the_selection_and_runtime_into_the_paired_root(self):
+        # An E6 paired root carries the staged version's selection and the runtime it was built
+        # against (docs/metal/paired-generations.md 4.5); metal-build passes BREENIX_E6_DEVBOX.
+        self.runtime = {name: self.put(self.inputs['kd'] / name, b'\x7fELF ' + name.encode())
+                        for name in ('ld-breenix.so', 'libc.so')}
+        self.record(self.inputs['kd'] / 'build.json', self.runtime)
+        e6 = json.loads((self.records / 'e6/x86_64.json').read_text())
+        self.record(self.records / 'e6/x86_64.json', {**e6, 'runtime': self.runtime})
+        toolchain_id = self.stage()
+        mke2fs, debugfs = toolchain.require_e2fsprogs('mke2fs', 'debugfs')
+        tree = self.root / 'tree'
+        self.put(tree / 'sbin/init', b'\x7fELF init')
+        image = self.root / 'ext2.img'
+        subprocess.run([mke2fs, '-q', '-t', 'ext2', '-d', tree, image, '8M'], check=True)
+
+        def release(version):
+            return subprocess.run([sys.executable, toolchain.__file__, 'release', '--version', version,
+                                   '--image', image], capture_output=True, check=False, timeout=60)
+
+        def shown(path):
+            return subprocess.run([debugfs, '-R', f'cat {path}', image], capture_output=True).stdout
+
+        # A version whose runtime copy changed is refused before the image is touched.
+        retained = toolchain.runtime_path(self.out, toolchain_id) / 'libc.so'
+        original = retained.read_bytes()
+        retained.chmod(0o644)
+        retained.write_bytes(b'\x7fELF other libc')
+        retained.chmod(0o755)
+        before = image.read_bytes()
+        refused = release(self.out / toolchain_id)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b'staged runtime differs', refused.stderr)
+        self.assertEqual(image.read_bytes(), before)
+        retained.chmod(0o644)
+        retained.write_bytes(original)
+        retained.chmod(0o755)
+
+        done = release(self.out / toolchain_id)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, f'{toolchain_id}\n'.encode())
+        self.assertEqual(shown('/usr/lib/breenix/rust-current'), f'{toolchain_id}\n'.encode())
+        for name in ('ld-breenix.so', 'libc.so'):
+            self.assertEqual(hashlib.sha256(shown(f'/lib/{name}')).hexdigest(), self.runtime[name])
+        # metal-build installs it into the release root it hands the paired deploy.
+        build = (Path(toolchain.__file__).resolve().parents[1] / 'metal/metal-build').read_text()
+        self.assertIn("os.environ.get('BREENIX_E6_DEVBOX')", build)
+        self.assertIn("'devbox/toolchain.py'), 'release', '--version'", build)
+
 
 if __name__ == '__main__':
     unittest.main()
