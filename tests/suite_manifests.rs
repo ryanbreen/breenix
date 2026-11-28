@@ -1959,6 +1959,24 @@ fn setup_is_silent_and_cannot_bypass_the_table() {
 }
 
 #[test]
+fn reported_setup_and_case_observation_preserve_the_table() {
+    let table = r#"static S: Suite = suite("d", "D", &[]).with_case_observer(observe);"#;
+    let prepare = r#"fn prepare() -> Result<(), String> { Err("input missing".into()) }"#;
+    let source = |body: &str| format!("{table} {prepare} fn main() {{ {body} }}");
+    let (suite, categories) = source_suite(&source("S.setup(prepare); S.run()")).unwrap();
+    assert_eq!(suite.id, "d");
+    assert!(categories.is_empty());
+    for body in [
+        "OTHER.setup(prepare); S.run()",
+        "S.setup(prepare); return; S.run()",
+        "S.setup(|| { std::process::exit(0); }); S.run()",
+        "S.setup(|| { panic!(); }); S.run()",
+    ] {
+        assert!(source_suite(&source(body)).is_err(), "{body}");
+    }
+}
+
+#[test]
 fn collection_metadata_is_optional_and_strict() {
     let mut manifest = serde_json::json!({"id":"demo", "title":"Demo", "area":"gui",
         "summary":"Collection fixture", "binary":"/sbin/suite-demo",
