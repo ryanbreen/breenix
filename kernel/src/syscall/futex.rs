@@ -321,11 +321,6 @@ impl FutexTable {
                 None
             };
             if let Some(died) = died {
-                if others {
-                    if let Err(errno) = self.pi_owned.prepare(&(me, key)) {
-                        return PiAttempt::Failed(errno);
-                    }
-                }
                 let new = me as u32 | died | if others { FUTEX_WAITERS } else { 0 };
                 match exchange_word(uaddr, word, new) {
                     Ok(true) => {}
@@ -336,7 +331,7 @@ impl FutexTable {
                 let mut previous = None;
                 if let Some(state) = self.pi.get_mut(&key) {
                     state.waiters.retain(|&tid| tid != me);
-                    previous = Some(state.owner).filter(|&prev| prev != 0 && prev != me);
+                    previous = Some(state.owner).filter(|&prev| prev != 0);
                     state.owner = me;
                     let empty = state.waiters.is_empty();
                     if let Some(prev) = previous {
@@ -348,7 +343,7 @@ impl FutexTable {
                         self.pi_owned.publish((me, key), ());
                     }
                 }
-                if let Some(prev) = previous {
+                if let Some(prev) = previous.filter(|&prev| prev != me) {
                     self.propagate(prev);
                 }
                 self.propagate(me);
@@ -365,8 +360,15 @@ impl FutexTable {
             }
             let prepared = (|| {
                 self.pi.prepare(&key)?;
-                self.pi_owned.prepare(&(owner, key))?;
                 self.pi_waiting.prepare(&me)?;
+                if self.pi_waiting.get(&me).is_none() {
+                    // Any queued waiter can be granted the lock before an
+                    // earlier grant is consumed.
+                    self.pi_granted
+                        .0
+                        .try_reserve(self.pi_waiting.0.len() + 1)
+                        .map_err(|_| ENOMEM as u64)?;
+                }
                 if let Some(state) = self.pi.get_mut(&key) {
                     if state.owner != owner {
                         return Err(super::errno::EINVAL as u64);
@@ -376,6 +378,12 @@ impl FutexTable {
                     }
                     Ok(None)
                 } else {
+                    // Keep room for one owner per contended key, including
+                    // keys whose owner has exited and been removed.
+                    self.pi_owned
+                        .0
+                        .try_reserve(self.pi.0.len() + 1 - self.pi_owned.0.len())
+                        .map_err(|_| ENOMEM as u64)?;
                     let mut waiters = Vec::new();
                     waiters.try_reserve(1).map_err(|_| ENOMEM as u64)?;
                     push_reserved(&mut waiters, me);
@@ -435,10 +443,14 @@ impl FutexTable {
             if u64::from(word & FUTEX_TID_MASK) != me {
                 return Err(super::errno::EPERM as u64);
             }
-            let next = self
-                .pi
-                .get(&key)
-                .and_then(|state| top_waiter(&state.waiters).map(|top| (top, state.waiters.len() > 1)));
+            let next = if let Some(state) = self.pi.get(&key) {
+                if state.owner != 0 && state.owner != me {
+                    return Err(super::errno::EINVAL as u64);
+                }
+                top_waiter(&state.waiters).map(|top| (top, state.waiters.len() > 1))
+            } else {
+                None
+            };
             let Some((next, more)) = next else {
                 if !exchange_word(uaddr, word, 0)? {
                     continue;
@@ -450,10 +462,6 @@ impl FutexTable {
                 self.propagate(me);
                 return Ok(());
             };
-            self.pi_granted.prepare(&next)?;
-            if more {
-                self.pi_owned.prepare(&(next, key))?;
-            }
             let new = next as u32 | if more { FUTEX_WAITERS } else { 0 };
             if !exchange_word(uaddr, word, new)? {
                 continue;

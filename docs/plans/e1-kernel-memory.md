@@ -2417,6 +2417,8 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   it first copies plain data, because a later chunk can carry rights after those bytes have been delivered.
 - Futex ordered indexes use caller-reserved vector capacity because the current keys need ordered lookup
   and the standard tree cannot reserve an insertion before the user-word change or waiter wake.
+- PI futexes reserve one grant slot per blocked waiter and one owner slot per contended key at wait
+  admission because unlock and owner-death handoff must still complete when the heap is exhausted.
 - The E1-11 guard includes the x86 interrupt root and scans for infallible allocation APIs.
   The host recvmsg fixture injects slot failure at the syscall boundary, where EMFILE and ENOMEM
   must produce different observable results.
