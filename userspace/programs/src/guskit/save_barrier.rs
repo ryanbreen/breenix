@@ -8,7 +8,7 @@ use save_wait::wait;
 const REQUEST: &str = "/run/breenix/guskit-save-barrier";
 
 pub fn save(path: &Path, bytes: &[u8]) -> SaveResult {
-    if libbreenix::test_control::state().is_ok_and(|state| state == 1) {
+    if cfg!(target_os = "breenix") && libbreenix::test_control::state().is_ok_and(|state| state == 1) {
         if let Ok(request) = fs::read_to_string(REQUEST) {
             if let Some((dest, control)) = request.trim_end().split_once('\n') {
                 if Path::new(dest) == path {

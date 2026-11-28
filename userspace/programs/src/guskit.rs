@@ -865,7 +865,8 @@ mod tests {
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::NoChange);
         event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:true,x:20,y:186 };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
-        assert!(redraw && app.damage.is_none(), "press redraws the frame");
+        assert!(redraw);
+        assert_eq!(app.damage, Some(Clip::new(0,150,800,146)), "press redraws the uncached canvas and status");
         redraw = false;
         event.event = Event::MouseMove { x:40,y:186 };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
@@ -873,7 +874,8 @@ mod tests {
         assert_eq!(app.undo_depth(), 0, "preview must not commit the stroke");
         event.event = Event::MouseButton { button:breengel::buttons::LEFT,pressed:false,x:40,y:186 };
         assert_eq!(dispatch_input(&mut app, &mut menu, &event, &mut redraw), Handled::Redraw);
-        assert!(redraw && app.damage.is_none(), "release restores full damage for changed status/history");
+        assert!(redraw);
+        assert_eq!(app.damage, Some(Clip::new(0,150,800,146)), "release redraws the uncached canvas and status");
         assert_eq!(app.undo_depth(), 1);
     }
 }
