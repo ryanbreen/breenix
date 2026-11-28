@@ -290,20 +290,30 @@ impl ReadTarget for Bytes<'_> {
     }
 }
 
-/// One clean run of a read that a no-wait pass (E2 design 7.2) could not
-/// take from the device: file bytes `[lo, hi)` of the blocks starting at file
-/// offset `first`, which are device blocks from `phys`, checked against `crcs`.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DeferredRun {
+/// Identity of one clean run across read passes (E2 design 7.2). The
+/// requested file range is [lo, hi), inside blocks starting at file offset
+/// first and device block phys. The REF checksums validate those blocks.
+#[derive(Debug)]
+pub(super) struct DeferredRun {
     pub lo: u64,
     pub hi: u64,
     pub first: u64,
     pub phys: u64,
-    pub crcs: Vec<u32>,
+    blocks: usize,
+    crcs: [u32; RUN_BLOCKS],
 }
 impl DeferredRun {
-    pub fn matches(&self, lo: u64, hi: u64, first: u64, phys: u64, crcs: &[u32]) -> bool {
-        self.lo == lo && self.hi == hi && self.first == first && self.phys == phys && self.crcs == crcs
+    pub fn crcs(&self) -> &[u32] {
+        &self.crcs[..self.blocks]
+    }
+}
+impl PartialEq for DeferredRun {
+    fn eq(&self, other: &Self) -> bool {
+        self.lo == other.lo
+            && self.hi == other.hi
+            && self.first == other.first
+            && self.phys == other.phys
+            && self.crcs() == other.crcs()
     }
 }
 
@@ -316,7 +326,10 @@ pub(super) trait Deferral {
     /// empty: a deferral that copies into `out` is used only with a
     /// contiguous target (`read_runs`), and a fill's (E3-4) placed the
     /// bytes in its frames when it read them.
-    fn filled(&mut self, lo: u64, hi: u64, first: u64, phys: u64, crcs: &[u32], out: &mut [u8]) -> bool;
+    fn filled(&mut self, run: &DeferredRun, out: &mut [u8]) -> bool;
+    /// The target already holds this verified resident run. A later pass can
+    /// reuse those bytes even if the block cache evicts the run in the interim.
+    fn keep_resident(&mut self, _run: DeferredRun) {}
     /// Copy `blocks` device blocks from `phys` into `bytes` when each is resident.
     fn resident(&mut self, phys: u64, blocks: usize, bytes: &mut [u8]) -> bool;
     /// Record a run to read with the lock released. An error is the run's
@@ -462,12 +475,13 @@ impl<'r> Runs<'r> {
         let at = self.zero_to(self.lo)?;
         let skip = (self.lo - self.first) as usize;
         let take = (self.hi - self.lo) as usize;
-        let crcs = &self.crcs[..blocks];
+        let run = DeferredRun {
+            lo: self.lo, hi: self.hi, first: self.first, phys: self.phys, blocks, crcs: self.crcs,
+        };
+        let crcs = run.crcs();
         if let Some(deferral) = self.deferral.as_deref_mut() {
-            let filled = match self.target.contiguous(at, take) {
-                Some(out) => deferral.filled(self.lo, self.hi, self.first, self.phys, crcs, out),
-                None => deferral.filled(self.lo, self.hi, self.first, self.phys, crcs, &mut []),
-            };
+            let out = self.target.contiguous(at, take).unwrap_or(&mut []);
+            let filled = deferral.filled(&run, out);
             if filled {
                 self.target.wrote(at, take);
                 self.done = at + take;
@@ -512,11 +526,6 @@ impl<'r> Runs<'r> {
             // The pass ends in NeedsIo; these bytes come from the read made
             // with the lock released. A run the deferral refuses (its read
             // failed) goes to the target as a failed run.
-            let mut owned = Vec::new();
-            owned.try_reserve_exact(crcs.len())
-                .map_err(|_| ReadError::Device(crate::block::BlockError::OutOfMemory))?;
-            owned.extend_from_slice(crcs);
-            let run = DeferredRun { lo: self.lo, hi: self.hi, first: self.first, phys: self.phys, crcs: owned };
             if let Some(Err(error)) = self.deferral.as_deref_mut().map(|deferral| deferral.want(run)) {
                 self.target.failed(at, take, error)?;
             }
@@ -524,8 +533,16 @@ impl<'r> Runs<'r> {
             return Ok(());
         };
         match result {
-            Ok(()) if staged => self.target.copy_in(at, &self.staging[skip..skip + take]),
-            Ok(()) => self.target.wrote(at, take),
+            Ok(()) => {
+                if staged {
+                    self.target.copy_in(at, &self.staging[skip..skip + take]);
+                } else {
+                    self.target.wrote(at, take);
+                }
+                if let Some(deferral) = self.deferral.as_deref_mut() {
+                    deferral.keep_resident(run);
+                }
+            }
             Err(error) => self.target.failed(at, take, error)?,
         }
         self.done = at + take;
