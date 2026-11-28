@@ -617,27 +617,44 @@ class FlashPathTest(unittest.TestCase):
             guard = 'test "$(cat /run/breenix/boot-id)" = 1-2-3 && '
             changed = dict(local, **{f'{place}/bin/cargo': b'other'})
             for name, box, uploads in (('absent', {}, 1), ('present', dict(local), 0),
-                                       ('differs', changed, None)):
+                                       ('differs', changed, None), ('interrupted', {}, 'cut')):
                 with self.subTest(name):
                     sent = []
+
+                    def under(prefix):
+                        return [path for path in box if path.startswith(prefix + '/')]
 
                     def guest(script, timeout=12, **kwargs):
                         self.assertTrue(script.startswith(guard), script)
                         words = shlex.split(script[len(guard):])
+                        done = subprocess.CompletedProcess(words, 0, b'', b'')
                         if words[:2] == ['test', '-e']:
-                            present = any(path.startswith(words[2] + '/') for path in box)
-                            return subprocess.CompletedProcess(words, 0 if present else 1, b'', b'')
+                            return subprocess.CompletedProcess(words, 0 if under(words[2]) else 1, b'', b'')
                         if words[:3] == ['sudo', '-n', '/bin/sha256sum']:
                             missing = [path for path in words[3:] if path not in box]
                             out = ''.join(f'{hashlib.sha256(box[path]).hexdigest()}  {path}\n'
                                           for path in words[3:] if path in box)
                             return subprocess.CompletedProcess(words, 1 if missing else 0, out.encode(), b'')
+                        if words[:4] == ['sudo', '-n', '/bin/rm', '-rf'] and len(words) == 5:
+                            for path in under(words[4]):
+                                del box[path]
+                            return done
+                        if words[:3] == ['sudo', '-n', '/bin/mv'] and len(words) == 5:
+                            source, destination = words[3:]
+                            if under(destination) or not under(source):
+                                return subprocess.CompletedProcess(words, 1, b'', b'mv refused')
+                            for path in under(source):
+                                box[destination + path[len(source):]] = box.pop(path)
+                            return done
                         raise AssertionError(f'unexpected guest command {script!r}')
 
-                    def upload(source, remote):
+                    def upload(source, remote, cut=False):
                         sent.append((Path(source), remote))
-                        box.update({f'{remote}/{path.relative_to(source)}': path.read_bytes()
-                                    for path in Path(source).rglob('*') if path.is_file()})
+                        files = sorted(path for path in Path(source).rglob('*') if path.is_file())
+                        for path in files[:1] if cut else files:
+                            box[f'{remote}/{path.relative_to(source)}'] = path.read_bytes()
+                        if cut:
+                            raise subprocess.CalledProcessError(255, 'bsync')
 
                     guest.upload = upload
                     if uploads is None:
@@ -645,8 +662,21 @@ class FlashPathTest(unittest.TestCase):
                             install(guest, guard, version)
                         self.assertEqual(sent, [])
                         continue
+                    if uploads == 'cut':
+                        # An upload that stops part way leaves nothing at the version's place,
+                        # and the next deploy replaces the partial copy.
+                        guest.upload = lambda source, remote: upload(source, remote, cut=True)
+                        with self.assertRaises(subprocess.CalledProcessError):
+                            install(guest, guard, version)
+                        self.assertTrue(box)
+                        self.assertEqual(under(place), [])
+                        guest.upload = upload
+                        uploads = 2
                     self.assertEqual(install(guest, guard, version), version.name)
-                    self.assertEqual(sent, [(version, place)] * uploads)
+                    self.assertEqual([source for source, _ in sent], [version] * uploads)
+                    # The upload goes to a private name beside the version, never to its place.
+                    self.assertTrue(all(remote != place and remote.startswith('/opt/breenix/rust/.')
+                                        for _, remote in sent), sent)
                     self.assertEqual(box, local)
 
 
