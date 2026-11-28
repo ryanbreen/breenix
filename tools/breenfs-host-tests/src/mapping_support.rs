@@ -4,7 +4,7 @@ use crate::{
     memory::readahead::{self, Cost, Readahead},
     vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode},
 };
-use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
 // The kernel's SpinLock raises the preemption depth, which the host does not model.
 use spin::Mutex as SpinLock;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};

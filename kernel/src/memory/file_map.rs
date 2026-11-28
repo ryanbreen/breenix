@@ -48,7 +48,7 @@
 use super::arch_stub::{Page, PageTableFlags, PhysFrame, Size4KiB, VirtAddr};
 use crate::fs::errno::Errno;
 use crate::fs::vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode};
-use alloc::{boxed::Box, collections::VecDeque, sync::Arc};
+use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}};
 use crate::memory::{
     process_memory::{ProcessPageTable, Revoked, COW_FLAG},
     readahead::{self, Cost, Readahead},
@@ -2664,11 +2664,24 @@ pub(crate) struct ReadaheadJob {
 pub(crate) struct ReadaheadQueue {
     jobs: VecDeque<ReadaheadJob>,
     budget: readahead::Budget,
+    /// The filled windows whose pages may still be cached, oldest first.
+    /// Each holds its share of the budget's resident charge until the worker
+    /// retires it to fit later windows (`readahead_pass`).
+    resident: VecDeque<ResidentWindow>,
+}
+
+/// Pages `[first, last)` of `node` a filled window left in the cache, which
+/// hold `kept` of the budget until they are retired.
+pub(crate) struct ResidentWindow {
+    node: Weak<VNode>,
+    first: u64,
+    last: u64,
+    kept: Cost,
 }
 
 impl ReadaheadQueue {
     pub(crate) const fn new() -> Self {
-        Self { jobs: VecDeque::new(), budget: readahead::Budget::new() }
+        Self { jobs: VecDeque::new(), budget: readahead::Budget::new(), resident: VecDeque::new() }
     }
 
     /// Move the queued windows of `map` that overlap `span` to the head.
@@ -2856,26 +2869,44 @@ pub(crate) fn advise_dontneed(node: &VNode, first: u64, last: u64) {
     map.refresh(&inner);
 }
 
-/// One step of the readahead worker (8.2). When the queued and running
-/// windows hold more than free memory now allows, drop the newest queued
-/// window, which retires its claim and wakes its waiters; otherwise fill the
-/// oldest. Returns whether there was a window to drop or fill.
+/// One step of the readahead worker (8.2). When the queued, running and
+/// resident windows hold more than free memory now allows, retire the
+/// oldest resident window, whose clean unmapped pages leave the cache, or,
+/// with none left, drop the newest queued window, which retires its claim
+/// and wakes its waiters; otherwise fill the oldest queued window, whose
+/// pages then stay charged as resident. Returns whether there was a window
+/// to retire, drop or fill.
 pub(crate) fn readahead_pass() -> bool {
+    enum Short {
+        Retire(ResidentWindow),
+        Drop(ReadaheadJob),
+    }
     let limit = readahead_limit();
-    let dropped = with_readahead(|queue| {
+    let short = with_readahead(|queue| {
         if !queue.budget.over(limit) {
             return None;
         }
+        if let Some(window) = queue.resident.pop_front() {
+            queue.budget.retire(window.kept);
+            return Some(Short::Retire(window));
+        }
         let job = queue.jobs.pop_back()?;
         queue.budget.release(job.cost);
-        Some(job)
+        Some(Short::Drop(job))
     });
-    if let Some(job) = dropped {
-        drop(job);
-        READAHEAD_DROPPED.fetch_add(1, Ordering::Relaxed);
-        #[cfg(test)]
-        fill_window::drop_window();
-        return true;
+    match short {
+        Some(Short::Retire(window)) => {
+            retire_window(window);
+            return true;
+        }
+        Some(Short::Drop(job)) => {
+            drop(job);
+            READAHEAD_DROPPED.fetch_add(1, Ordering::Relaxed);
+            #[cfg(test)]
+            fill_window::drop_window();
+            return true;
+        }
+        None => {}
     }
     let Some(job) = with_readahead(|queue| queue.jobs.pop_front()) else {
         return false;
@@ -2898,10 +2929,53 @@ pub(crate) fn readahead_pass() -> bool {
         // pages fills them and meets the error itself.
         READAHEAD_DROPPED.fetch_add(1, Ordering::Relaxed);
     }
+    // What the window left cached, a failed one included, since each batch
+    // publishes before the next: it stays charged until it is retired.
+    let kept = resident_cost(&node.map, job.first, job.last);
+    let window = ResidentWindow { node: Arc::downgrade(&node), first: job.first, last: job.last, kept };
     let cost = job.cost;
     drop(job);
-    with_readahead(|queue| queue.budget.release(cost));
+    if kept == Cost::default() {
+        with_readahead(|queue| queue.budget.release(cost));
+        return true;
+    }
+    // A window the list cannot take is retired at once rather than left
+    // cached uncharged.
+    let refused = with_readahead(|queue| match queue.resident.try_reserve(1) {
+        Ok(()) => {
+            queue.budget.keep(cost, kept);
+            queue.resident.push_back(window);
+            None
+        }
+        Err(_) => {
+            queue.budget.release(cost);
+            Some(window)
+        }
+    });
+    if let Some(window) = refused {
+        retire_window(window);
+    }
     true
+}
+
+/// What pages `[first, last)` of `map` hold in the cache: a frame and an
+/// entry per resident page, an entry per Hole.
+fn resident_cost(map: &MapState, first: u64, last: u64) -> Cost {
+    let inner = map.state.inner.lock();
+    let pages = (first..last).filter(|index| inner.pages.contains(*index)).count() as u64;
+    let holes = (first..last).filter(|index| inner.holes.contains(*index)).count() as u64;
+    let page = core::mem::size_of::<(u64, CachePage)>() as u64;
+    let hole = core::mem::size_of::<(u64, ())>() as u64;
+    Cost { frames: pages, bytes: pages * page + holes * hole }
+}
+
+/// Retire a filled window: its clean pages and Holes that no binding covers
+/// and no claim holds leave the cache, as `POSIX_FADV_DONTNEED` drops them.
+/// Pages a mapping bound since stay, the mapping's now.
+fn retire_window(window: ResidentWindow) {
+    if let Some(node) = window.node.upgrade() {
+        advise_dontneed(&node, window.first, window.last);
+    }
 }
 
 /// The readahead worker's queue (docs/plans/e3-page-cache.md 8.2).

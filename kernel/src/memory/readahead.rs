@@ -219,21 +219,44 @@ pub fn stream_share(limit: Cost) -> Cost {
 }
 
 /// What the queued and running windows hold, charged before a window is
-/// queued and released when it ends.
+/// queued and released when it ends, and what the filled windows left
+/// resident hold, kept until the worker retires them.
 #[derive(Debug, Default)]
 pub struct Budget {
     charged: Cost,
+    resident: Cost,
 }
 
 impl Budget {
     pub const fn new() -> Budget {
         Budget {
             charged: Cost { frames: 0, bytes: 0 },
+            resident: Cost { frames: 0, bytes: 0 },
         }
     }
 
+    /// What the queued and running windows hold.
     pub fn charged(&self) -> Cost {
         self.charged
+    }
+
+    /// What the filled windows not yet retired left resident.
+    pub fn resident(&self) -> Cost {
+        self.resident
+    }
+
+    /// A window charged `cost` ended and left `kept` of it resident.
+    pub fn keep(&mut self, cost: Cost, kept: Cost) {
+        self.release(cost);
+        self.resident = self.resident.plus(kept);
+    }
+
+    /// A filled window that left `kept` resident is retired.
+    pub fn retire(&mut self, kept: Cost) {
+        self.resident = Cost {
+            frames: self.resident.frames.saturating_sub(kept.frames),
+            bytes: self.resident.bytes.saturating_sub(kept.bytes),
+        };
     }
 
     /// Charge `cost` if the total stays within `limit`; otherwise leave the
@@ -254,9 +277,10 @@ impl Budget {
         };
     }
 
-    /// Memory is short: the charges exceed `limit`, which free memory sets.
+    /// Memory is short: the charges and the resident windows together exceed
+    /// `limit`, which free memory sets.
     pub fn over(&self, limit: Cost) -> bool {
-        !self.charged.within(limit)
+        !self.charged.plus(self.resident).within(limit)
     }
 }
 

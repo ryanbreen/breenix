@@ -56,6 +56,7 @@ fn main() {
         // The readahead worker's queue, its budget and its passes (E3-5).
         "pub(crate) struct ReadaheadJob",
         "pub(crate) struct ReadaheadQueue",
+        "pub(crate) struct ResidentWindow",
         "impl ReadaheadQueue",
         "pub(crate) fn readahead_max(",
         "pub(crate) fn readahead_cost(",
@@ -66,6 +67,8 @@ fn main() {
         "pub(crate) fn advise_willneed(",
         "pub(crate) fn advise_dontneed(",
         "pub(crate) fn readahead_pass(",
+        "fn resident_cost(",
+        "fn retire_window(",
         "pub(crate) fn readahead_counts(",
         // The fill interface (E3-4): batches of claimed frames, their
         // outcomes, the default fill through a transfer, and the host window.
