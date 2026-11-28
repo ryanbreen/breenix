@@ -1,5 +1,5 @@
 #![cfg_attr(not(test), no_std)]
-#![cfg_attr(test, feature(allocator_api))]
+#![feature(allocator_api)]
 
 extern crate alloc;
 

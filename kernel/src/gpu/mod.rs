@@ -567,24 +567,35 @@ struct Composition {
     pub windows: Vec<[u64; 4]>,
 }
 
-/// Startup failures carry their context and detail in fixed storage. Both
-/// strings are static, so updating the last failure needs no allocation.
+/// Retain the device error without allocating or copying its static detail.
 #[derive(Clone, Copy)]
-pub(crate) struct CoreFailure {
-    pub(crate) prefix: &'static str,
-    pub(crate) detail: &'static str,
+pub(crate) enum CoreFailure {
+    Device(&'static str),
+    #[cfg(all(target_arch = "x86_64", not(feature = "gt710_clock_probe")))]
+    Clock { prefix: &'static str, detail: &'static str },
+}
+
+impl CoreFailure {
+    fn parts(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Device(detail) => ("", detail),
+            #[cfg(all(target_arch = "x86_64", not(feature = "gt710_clock_probe")))]
+            Self::Clock { prefix, detail } => (prefix, detail),
+        }
+    }
 }
 
 impl From<&'static str> for CoreFailure {
     fn from(detail: &'static str) -> Self {
-        Self { prefix: "", detail }
+        Self::Device(detail)
     }
 }
 
 impl core::fmt::Display for CoreFailure {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(self.prefix)?;
-        f.write_str(self.detail)
+        let (prefix, detail) = self.parts();
+        f.write_str(prefix)?;
+        f.write_str(detail)
     }
 }
 
@@ -1096,7 +1107,7 @@ impl Core {
             let (prefix, detail) = if status == abi::status::MISSING_CAPABILITY {
                 ("missing ", capability::name(missing))
             } else {
-                (self.reason.prefix, self.reason.detail)
+                self.reason.parts()
             };
             // The ABI reserves the last byte for the terminator.
             let first = prefix.len().min(63);

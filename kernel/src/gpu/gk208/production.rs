@@ -41,14 +41,14 @@ static HALTED: AtomicBool = AtomicBool::new(false);
 pub(super) fn halted()->bool {HALTED.load(Ordering::Acquire)}
 static ARMED: AtomicBool = AtomicBool::new(false);
 static CORE_DECISION: super::lock::Mutex<Result<(), CoreFailure>> =
-    super::lock::Mutex::new(Err(CoreFailure {
+    super::lock::Mutex::new(Err(CoreFailure::Clock {
         prefix: policy::CLOCK_FAILURE_PREFIX,
         detail: "not initialized",
     }));
 
 fn publish_outcome(full: bool, status: &'static str) {
     let decision = policy::clock_failure(full, status)
-        .map_or(Ok(()), |detail| Err(CoreFailure { prefix: policy::CLOCK_FAILURE_PREFIX, detail }));
+        .map_or(Ok(()), |detail| Err(CoreFailure::Clock { prefix: policy::CLOCK_FAILURE_PREFIX, detail }));
     *CORE_DECISION.lock() = decision;
 }
 
