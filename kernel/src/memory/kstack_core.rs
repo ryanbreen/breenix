@@ -1,73 +1,126 @@
-//! Kernel-stack slots (E1 plan 1.3, PR E1-10), with no kernel dependencies, so
-//! `tools/kmem-host-tests` compiles this file as is.
+//! Kernel stacks (E1 plan 6.5, PR E1-10), with no kernel dependencies, so
+//! `tools/kmem-host-tests` compiles this file as is; `kernel_stack.rs`
+//! supplies the stack window, the buddy's frames and the flush through
+//! `Space`.
 //!
-//! ARM64's kernel-stack pool, extracted unchanged from `kernel_stack.rs`: a
-//! fixed 32 MiB physical pool of 64 KiB stacks, each with a 4 KiB guard below
-//! it, and a bitmap of its slots. `kernel_stack.rs` keeps the pool's place in
-//! the direct map and the lock.
+//! A stack is a buddy block of frames mapped into the stack window, with the
+//! unmapped guard page the window puts below each of its allocations. The
+//! window is sized from RAM at boot (E1-5), so how many stacks there can be is
+//! a matter of memory: there is no pool or slot table to run out of.
+//!
+//! Each stack has a slot number, its offset in the window divided by the
+//! stride (the stack and its guard), which the boot-test cohort tables and
+//! the ARM64 dispatch diagnostics key on. Two live stacks' extents are each
+//! one stride long and do not overlap, so their slots differ. The window
+//! carves each reservation from the start of a free extent, and each
+//! reservation in it is one stride long, so each stack also sits on that
+//! grid and `Geometry::slot_top` names its top; `allocate` checks this and
+//! refuses a stack off the grid rather than mislabel it.
 
-/// Size of the ARM64 kernel-stack pool.
-pub const POOL_BYTES: u64 = 32 * 1024 * 1024;
+use super::kva_extent::Allocation;
 
-/// Stack size for ARM64 (64KB per stack)
-pub const STACK_BYTES: u64 = 64 * 1024;
+pub const PAGE: u64 = 4096;
 
-/// Guard page size (4KB)
-pub const GUARD_BYTES: u64 = 4 * 1024;
+/// The unmapped bytes below each stack: the stack window's guard (E1-5).
+pub const GUARD_BYTES: u64 = PAGE;
 
-/// Total slot size (stack + guard)
-pub const SLOT_BYTES: u64 = STACK_BYTES + GUARD_BYTES;
-
-/// Slots the pool holds.
-pub const MAX_STACKS: usize = (POOL_BYTES / SLOT_BYTES) as usize;
-const BITMAP_WORDS: usize = (MAX_STACKS + 63) / 64;
-
-/// The pool's slot bitmap: bit `i` set while slot `i` is allocated.
-pub struct Pool {
-    bitmap: [u64; BITMAP_WORDS],
+/// The shape of one build's kernel stacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Geometry {
+    /// The mapped bytes: a power of two of pages, one buddy block.
+    pub stack_bytes: u64,
 }
 
-impl Pool {
-    pub const fn new() -> Self {
-        Pool { bitmap: [0; BITMAP_WORDS] }
+impl Geometry {
+    pub const fn new(stack_bytes: u64) -> Self {
+        assert!(stack_bytes % PAGE == 0 && (stack_bytes / PAGE).is_power_of_two());
+        Geometry { stack_bytes }
     }
 
-    /// Claim the lowest free slot: its index, or `None` when every slot is
-    /// allocated.
-    pub fn allocate(&mut self) -> Option<usize> {
-        let mut slot_index = None;
-        for (word_idx, word) in self.bitmap.iter_mut().enumerate() {
-            if *word == u64::MAX {
-                continue;
-            }
-
-            for bit_idx in 0..64 {
-                let global_idx = word_idx * 64 + bit_idx;
-                if global_idx >= MAX_STACKS {
-                    break;
-                }
-
-                if (*word & (1u64 << bit_idx)) == 0 {
-                    *word |= 1u64 << bit_idx;
-                    slot_index = Some(global_idx);
-                    break;
-                }
-            }
-
-            if slot_index.is_some() {
-                break;
-            }
-        }
-        slot_index
+    /// Pages each stack maps.
+    pub const fn pages(self) -> usize {
+        (self.stack_bytes / PAGE) as usize
     }
 
-    /// Release slot `index`. An index past the pool is ignored.
-    pub fn free(&mut self, index: usize) {
-        if index >= MAX_STACKS {
-            return;
-        }
-        let word_index = index / 64;
-        let bit_index = index % 64;
-        self.bitmap[word_index] &= !(1u64 << bit_index);
+    /// The buddy order of a stack's block.
+    pub const fn order(self) -> u8 {
+        self.pages().trailing_zeros() as u8
     }
+
+    /// The window bytes each stack takes: the stack and its guard.
+    pub const fn stride(self) -> u64 {
+        self.stack_bytes + GUARD_BYTES
+    }
+
+    /// The slot of the stride containing `va`, in a window from `base`.
+    pub fn slot_of(self, base: u64, va: u64) -> usize {
+        ((va - base) / self.stride()) as usize
+    }
+
+    /// The top of the stack in `slot`, in a window from `base`.
+    pub fn slot_top(self, base: u64, slot: usize) -> u64 {
+        base + (slot as u64 + 1) * self.stride()
+    }
+}
+
+/// One kernel stack: its window allocation, slot and mapped range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stack {
+    pub allocation: Allocation,
+    pub slot: usize,
+    /// Lowest mapped address, just above the guard page.
+    pub bottom: u64,
+    /// One past the highest mapped address: the initial stack pointer.
+    pub top: u64,
+}
+
+/// The stack window as the stacks reach it.
+pub trait Space {
+    type Error: Copy;
+    /// The window's first address.
+    fn base(&self) -> u64;
+    /// VA for `len` mapped bytes, with the window's guard page below them.
+    fn reserve_va(&mut self, len: u64) -> Result<Allocation, Self::Error>;
+    /// Map `allocation`'s `pages` pages, the page at offset `o` to frame
+    /// `o / PAGE` of one new buddy block of order `order`, which the window
+    /// then owns; or leave the range unmapped, holding no frame.
+    fn back(&mut self, allocation: &Allocation, pages: usize, order: u8) -> Result<(), Self::Error>;
+    /// Unmap `allocation`. Its frames and VA come back only after the flush
+    /// that covers them.
+    fn release(&mut self, allocation: Allocation);
+}
+
+/// Why a stack could not be had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackError<E> {
+    /// The window, the frames or the page tables refused.
+    Space(E),
+    /// The window gave an extent off the slot grid.
+    OffGrid,
+}
+
+/// A new stack of `geometry`'s shape from `space`. On an error no VA stays
+/// reserved and no page mapped.
+pub fn allocate<S: Space>(space: &mut S, geometry: Geometry) -> Result<Stack, StackError<S::Error>> {
+    let allocation = space.reserve_va(geometry.stack_bytes).map_err(StackError::Space)?;
+    let base = space.base();
+    let slot = geometry.slot_of(base, allocation.extent.start);
+    let on_grid = allocation.extent.len == geometry.stride()
+        && allocation.extent.start == geometry.slot_top(base, slot) - geometry.stride()
+        && allocation.start == allocation.extent.start + GUARD_BYTES
+        && allocation.len == geometry.stack_bytes;
+    if !on_grid {
+        space.release(allocation);
+        return Err(StackError::OffGrid);
+    }
+    if let Err(error) = space.back(&allocation, geometry.pages(), geometry.order()) {
+        space.release(allocation);
+        return Err(StackError::Space(error));
+    }
+    Ok(Stack { allocation, slot, bottom: allocation.start, top: allocation.start + allocation.len })
+}
+
+/// Give `stack` back: unmapped now, its frames and VA after the flush.
+pub fn release<S: Space>(space: &mut S, stack: Stack) {
+    space.release(stack.allocation);
 }

@@ -8510,17 +8510,20 @@ mod idle_release_probe {
 
 /// Free reclaimed control blocks with interrupts MASKED.
 ///
-/// Dropping a `Box<Thread>` reaches `KernelStack::drop` -> `free_kernel_stack`,
-/// which takes `ARM64_STACK_BITMAP`. Doing that preemptibly is link 1 of the
-/// `#609` chain (docs/planning/teardown-unification/609-RCA-RETRACTION-2026-08-21.md
-/// §2.3, which names this exact drop): a timer interrupt taken part-way through
-/// leaves a bitmap holder preemptible, and builds its exception frame on
-/// whatever stack the reaper is standing on. Masking closes that link, and
-/// `#632` having made the bitmap lock an `IrqSafeMutex` is what makes the masked
+/// Dropping a `Box<Thread>` reaches `KernelStack::drop`, which takes the
+/// kernel-stack window's lock in `kva` (E1-10; until then the slot bitmap
+/// `ARM64_STACK_BITMAP`). Doing that preemptibly is link 1 of the `#609` chain
+/// (docs/planning/teardown-unification/609-RCA-RETRACTION-2026-08-21.md §2.3,
+/// which names this exact drop): a timer interrupt taken part-way through
+/// leaves a lock holder preemptible, and builds its exception frame on
+/// whatever stack the reaper is standing on. Masking closes that link, and the
+/// lock being taken with interrupts masked (`#632` made the bitmap's an
+/// `IrqSafeMutex`; `kva` masks around the window's) is what makes the masked
 /// wait bounded rather than a spin on an orphaned lock.
 ///
-/// The masked work here is a slot-bitmap return plus a lock-free tracing
-/// recorder — a bounded handful of instructions per thread.
+/// The masked work here is, per thread, unmapping its stack's pages (on
+/// ARM64 the window flushes them at once: one `TLBI` per page and the frames
+/// back to the page caches) plus a lock-free tracing recorder: bounded work.
 #[cfg(target_arch = "aarch64")]
 fn release_reclaimed_threads(reclaimed_threads: alloc::vec::Vec<Box<Thread>>) {
     #[cfg(feature = "coreproof")]
@@ -8545,9 +8548,10 @@ fn release_reclaimed_threads(reclaimed_threads: alloc::vec::Vec<Box<Thread>>) {
     // A faithful re-introduction has to restore the bare `spin::Mutex` too.
     //
     // M7 (`coreproof_mut_masked_lock_bare`, rung 2): the bare-mutex half of
-    // #609's real defect, planted alongside `kernel_stack.rs`'s matching
-    // `ARM64_STACK_BITMAP` type swap (both must move together, see that
-    // file). This arm is REUSED, not duplicated: M7 shares M6's unmasked drop
+    // #609's real defect, planted alongside `kva.rs`'s unmasked hold of the
+    // stack window's lock in `with_window` (both must move together, see that
+    // file; before E1-10 it was `kernel_stack.rs`'s `ARM64_STACK_BITMAP` type
+    // swap). This arm is REUSED, not duplicated: M7 shares M6's unmasked drop
     // exactly, because the drop being unmasked is only half of what M7 needs
     // to reopen. Expected outcome for M7 is NOT a `[COREPROOF:VIOLATION:...]`
     // line — it is the gate's own missing-RUN-record detector, because a
@@ -8573,18 +8577,18 @@ fn release_reclaimed_threads(reclaimed_threads: alloc::vec::Vec<Box<Thread>>) {
 /// On x86_64 the caller must keep preemption disabled throughout this call:
 /// idle dispatch restarts its entry point and can abandon an interrupted drop.
 ///
-/// The `#609` race the masked aarch64 release closes is an `ARM64_STACK_BITMAP`
-/// race and does not exist here. What does exist here is the cost: the x86_64
-/// `KernelStack::drop` walks `KERNEL_STACK_SIZE / 4096` pages, taking the kernel
-/// page-table lock and the frame-allocator lock and doing TLB maintenance on
-/// every one, then logs. Masking that would put an unbounded page-table teardown
-/// inside a no-interrupt window on a path reachable from
-/// `interrupts/context_switch.rs`, buying nothing. Mask what correctness
+/// The `#609` race the masked aarch64 release closes does not exist here: the
+/// stack window's lock is taken with interrupts masked inside `kva`. What does
+/// exist here is the cost: the x86_64 `KernelStack::drop` unmaps
+/// `KERNEL_STACK_SIZE / 4096` pages, and once the window's pending list passes
+/// 16 MiB it waits for one shootdown of the batch on each CPU. Masking that
+/// would put the shootdown inside a no-interrupt window on a path reachable
+/// from `interrupts/context_switch.rs`, for no gain. Mask what correctness
 /// requires and no more.
 #[cfg(not(target_arch = "aarch64"))]
 fn release_reclaimed_threads(mut reclaimed_threads: alloc::vec::Vec<Box<Thread>>) {
-    // Their kernel stacks go together, with one flush for the batch; without
-    // memory for the list, each goes with its thread.
+    // Their kernel stacks go together, so the window flushes them as one
+    // batch; without memory for the list, each goes with its thread.
     let mut stacks = alloc::vec::Vec::new();
     if stacks.try_reserve_exact(reclaimed_threads.len()).is_ok() {
         stacks.extend(

@@ -156,7 +156,7 @@ pub const REGISTER: &[Mutation] = &[
         feature: "coreproof_mut_masked_lock_bare",
         issue: "#609",
         fixed_by: "PR #632 (bitmap typing) with PR #645 (masking)",
-        site: "kernel/src/memory/kernel_stack.rs::ARM64_STACK_BITMAP and \
+        site: "kernel/src/memory/kva.rs::with_window (the stack window's lock) and \
                kernel/src/task/scheduler.rs::release_reclaimed_threads",
         predicate: "NONE_EXPECTED:missing_run_record_is_the_catch",
     },

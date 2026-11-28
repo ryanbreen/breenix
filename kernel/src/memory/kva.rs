@@ -235,6 +235,18 @@ fn add_node_page(window: &mut Window) -> Result<(), AllocError> {
 /// Run `f` on a window with this CPU's interrupts masked.
 fn with_window<R>(id: WindowId, f: impl FnOnce(&mut Window) -> R) -> Option<R> {
     let windows = windows()?;
+    // CORE-PROOF MUTATION LEG `coreproof_mut_masked_lock_bare` (M7, #609,
+    // rung 2): the bare-lock half of the original #609 defect. A kernel
+    // stack's drop takes the stack window's lock here (E1-10; it was
+    // `ARM64_STACK_BITMAP` before); taking it with interrupts enabled lets a
+    // timer interrupt preempt the holder, and a second drop on that CPU then
+    // spins on the orphaned lock. It moves together with `scheduler.rs`'s
+    // unmasked `release_reclaimed_threads` arm; see that function and
+    // `kernel/src/proof/mutations.rs`. Test profiles only.
+    #[cfg(feature = "coreproof_mut_masked_lock_bare")]
+    if id == WindowId::Stack {
+        return Some(f(&mut windows.windows[id as usize].lock()));
+    }
     Some(crate::arch_without_interrupts(|| f(&mut windows.windows[id as usize].lock())))
 }
 
@@ -569,12 +581,20 @@ pub fn self_check() -> Result<SelfCheck, &'static str> {
 pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     let Some(windows) = windows() else { return Ok(()) };
     for window in windows.windows.iter() {
-        let Some(window) = window.try_lock() else { continue };
-        let name = window.placement.id.name();
-        writeln!(out, "kva_{name}_base {:#x}", window.placement.base)?;
-        writeln!(out, "kva_{name}_bytes {}", window.placement.bytes)?;
-        writeln!(out, "kva_{name}_free_bytes {}", window.extents.free_bytes())?;
-        writeln!(out, "kva_{name}_pending_bytes {}", window.extents.retired_bytes())?;
+        // Read under the lock with interrupts masked, and format after: a
+        // holder preempted with interrupts on would leave a kernel stack's
+        // drop on this CPU spinning, masked, on the stack window's lock.
+        let snapshot = crate::arch_without_interrupts(|| {
+            window
+                .try_lock()
+                .map(|window| (window.placement, window.extents.free_bytes(), window.extents.retired_bytes()))
+        });
+        let Some((placement, free, pending)) = snapshot else { continue };
+        let name = placement.id.name();
+        writeln!(out, "kva_{name}_base {:#x}", placement.base)?;
+        writeln!(out, "kva_{name}_bytes {}", placement.bytes)?;
+        writeln!(out, "kva_{name}_free_bytes {}", free)?;
+        writeln!(out, "kva_{name}_pending_bytes {}", pending)?;
     }
     writeln!(out, "kva_table_pages {}", TABLE_PAGES.load(Ordering::Relaxed))?;
     writeln!(out, "kva_node_pages {}", NODE_PAGES.load(Ordering::Relaxed))

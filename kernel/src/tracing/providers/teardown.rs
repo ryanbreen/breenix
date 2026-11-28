@@ -3472,17 +3472,14 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
     // Residual before kernel-stack frames are released in `KernelStack::drop`:
     // the processes leave no frames of their own, since their user stacks go
     // back with their page tables and exec builds no separate stack object
-    // (#583). x86 adds the leader thread's 128-frame kernel stack.
-    #[cfg(target_arch = "aarch64")]
-    const EXPECTED_STACK_RESIDUAL_PRE_KSTACK_RELEASE: i64 = 0;
-    #[cfg(target_arch = "x86_64")]
-    const EXPECTED_STACK_RESIDUAL_PRE_KSTACK_RELEASE: i64 = 128;
-    // x86: 128 - 128 * 1 = 0 (the leader's kernel stack is dropped in the
-    // window, 128 frames per stack). aarch64: 0 - 0 = 0 because
-    // HHDM-preallocated stacks release no frames.
-    #[cfg(target_arch = "aarch64")]
-    const EXPECTED_STACK_RESIDUAL: i64 = 0;
-    #[cfg(target_arch = "x86_64")]
+    // (#583). Both architectures add the leader thread's kernel stack, a
+    // buddy block of `KERNEL_STACK_PAGES` frames (E1-10): 16 on ARM64, 128
+    // in x86's diagnostic builds.
+    const EXPECTED_STACK_RESIDUAL_PRE_KSTACK_RELEASE: i64 =
+        crate::memory::kernel_stack::KERNEL_STACK_PAGES as i64;
+    // The leader's kernel stack is dropped in the window, so
+    // KERNEL_STACK_PAGES - KERNEL_STACK_PAGES * 1 = 0. (ARM64's stack window
+    // flushes at the release, so its frames are back by then.)
     const EXPECTED_STACK_RESIDUAL: i64 = 0;
     // The leader's root, and in each body the corrupt image's, the image of
     // the exec that waited for its group, and the images of the two exec calls
@@ -4266,9 +4263,10 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
         first_failure =
             Some("exec detach residual movement was not exactly kernel-stack frame release");
     }
-    #[cfg(target_arch = "x86_64")]
-    if kstack_frames_released % 128 != 0 && first_failure.is_none() {
-        first_failure = Some("exec detach released a partial x86 kernel stack");
+    if kstack_frames_released % crate::memory::kernel_stack::KERNEL_STACK_PAGES != 0
+        && first_failure.is_none()
+    {
+        first_failure = Some("exec detach released a partial kernel stack");
     }
     if stack_residual != EXPECTED_STACK_RESIDUAL && first_failure.is_none() {
         first_failure = Some("exec detach user-stack residual changed");
@@ -6820,47 +6818,22 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
     // global slot deltas is exact on both arches whatever else is running;
     // the old mapped-equals-released pair carried the same window race as the
     // slot equality did.
-    #[cfg(target_arch = "x86_64")]
-    if measurements.frames_mapped_delta != 128 * measurements.slot_alloc_delta {
+    // Each stack is one buddy block of `KERNEL_STACK_PAGES` frames on both
+    // architectures (E1-10), mapped when it is allocated and handed back to
+    // the stack window when it is returned.
+    let stack_pages = crate::memory::kernel_stack::KERNEL_STACK_PAGES;
+    if measurements.frames_mapped_delta != stack_pages * measurements.slot_alloc_delta {
         note_failure(
             &mut first_failure,
             &mut violations,
-            "x86 ownership stress did not map 128 frames per stack",
+            "ownership stress did not map one stack of frames per stack",
         );
     }
-    #[cfg(target_arch = "x86_64")]
-    if measurements.frames_released_delta != 128 * measurements.slot_free_delta {
+    if measurements.frames_released_delta != stack_pages * measurements.slot_free_delta {
         note_failure(
             &mut first_failure,
             &mut violations,
-            "x86 ownership stress did not release 128 frames per returned stack",
-        );
-    }
-    #[cfg(target_arch = "aarch64")]
-    if measurements.frames_released_delta != 0 {
-        note_failure(
-            &mut first_failure,
-            &mut violations,
-            "aarch64 ownership stress unexpectedly released frames",
-        );
-    }
-    #[cfg(target_arch = "aarch64")]
-    if measurements.frames_mapped_delta != 0 {
-        // AArch64 kernel stacks are HHDM-preallocated and therefore legitimately
-        // map no frames during allocation.
-        note_failure(
-            &mut first_failure,
-            &mut violations,
-            "aarch64 ownership stress unexpectedly mapped frames",
-        );
-    }
-    #[cfg(target_arch = "aarch64")]
-    if measurements.frames_released_delta != 0 {
-        // The paired release count is legitimately zero for the same HHDM pool.
-        note_failure(
-            &mut first_failure,
-            &mut violations,
-            "aarch64 ownership stress unexpectedly released frames",
+            "ownership stress did not release one stack of frames per returned stack",
         );
     }
     if measurements.frame_used_delta >= 128 {
