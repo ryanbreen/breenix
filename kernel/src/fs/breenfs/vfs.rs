@@ -322,6 +322,10 @@ mod fill_interface;
 mod readahead_checks;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/file_cache.rs"]
+mod file_cache;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/free_space.rs"]
 mod free_space;
 
