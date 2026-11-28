@@ -2800,6 +2800,35 @@
   {
    "file": "kernel/src/memory/file_map.rs",
    "owner": "E1-12",
+   "error": "MapError::NoMemory when claim or batch workspace reservation fails",
+   "rollback": "a refused claim is not published and a refused fill batch drops before its merge",
+   "functions": [
+    "claim_pages",
+    "fill_claimed"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "promotion reuses the slot just removed and does not allocate",
+   "rollback": "the promoted job keeps its existing claim and charge",
+   "functions": [
+    "ReadaheadQueue::promote"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "speculative readahead declines a window when the queue or resident list reservation fails",
+   "rollback": "release the charge and drop the unqueued claim or retire the unrecorded resident window",
+   "functions": [
+    "queue_window",
+    "readahead_pass"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
    "error": "ENOMEM",
    "rollback": "before the VMA or page-table change is published",
    "functions": [
