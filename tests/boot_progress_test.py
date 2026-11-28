@@ -371,6 +371,11 @@ class ProgressTest(unittest.TestCase):
         source = 'static SUITE: Suite = suite("time", "Time", &[]).case_limit_ms(60_000);'
         self.assertTrue(has_case_override(source, path))
 
+    def test_network_shares_suite_deadline_override_is_rejected(self):
+        path = ROOT / 'userspace/programs/src/suite_network_shares.rs'
+        source = 'static SUITE: Suite = suite("network-shares", "Network shares", &[]).case_limit_ms(30_000);'
+        self.assertTrue(has_case_override(source, path))
+
     def test_one_case_done_disarms_completion_monitor(self):
         self.progress = Progress(self.serial, now=0, epoch=0, track_completion=True)
         start = 'SUITE smoke START cases=1 only=memory/mmap\n'
