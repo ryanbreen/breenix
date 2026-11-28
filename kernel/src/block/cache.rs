@@ -282,6 +282,8 @@ impl BufferIndex {
         measurement::move_entries(leaf.len() - slot - 1);
         let (_, entry) = leaf.remove(slot);
         if leaf.is_empty() {
+            #[cfg(test)]
+            measurement::move_leaves(usize::min(page, self.leaves.len() - page - 1));
             self.leaves.remove(page);
         }
         Some(entry)
@@ -316,6 +318,8 @@ impl BufferIndex {
             #[cfg(test)]
             measurement::move_entries(CACHE_LEAF_ENTRIES - split);
             right.extend(self.leaves[page].drain(split..));
+            #[cfg(test)]
+            measurement::move_leaves(usize::min(page + 1, self.leaves.len() - page - 1));
             self.leaves.insert(page + 1, right);
             if slot >= split {
                 page += 1;
@@ -504,6 +508,7 @@ pub mod measurement {
 
     std::thread_local! {
         static INDEX_ENTRY_MOVES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        static INDEX_LEAF_MOVES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     pub fn index_entry_moves() -> usize {
@@ -512,6 +517,15 @@ pub mod measurement {
 
     pub(super) fn move_entries(moved: usize) {
         INDEX_ENTRY_MOVES.with(|count| count.set(count.get() + moved));
+    }
+
+    /// Directory records shifted by deque edits, excluding capacity growth.
+    pub fn index_leaf_moves() -> usize {
+        INDEX_LEAF_MOVES.with(|count| count.get())
+    }
+
+    pub(super) fn move_leaves(moved: usize) {
+        INDEX_LEAF_MOVES.with(|count| count.set(count.get() + moved));
     }
     std::thread_local! { static DISCARD: core::cell::Cell<u64> = const { core::cell::Cell::new(0) }; }
     pub fn discard_visits() -> u64 { DISCARD.with(|n| n.get()) }
@@ -556,6 +570,17 @@ impl<W: Wait> BufferCache<W> {
     /// and snapshots detached by writes.
     pub fn resident_bytes(&self) -> usize {
         self.resident.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub fn index_leaf_occupancy(&self) -> [usize; CACHE_LEAF_ENTRIES] {
+        self.with(|state| {
+            let mut occupancy = [0; CACHE_LEAF_ENTRIES];
+            for leaf in &state.buffers.leaves {
+                occupancy[leaf.len() - 1] += 1;
+            }
+            occupancy
+        })
     }
 
     /// Pin a resident snapshot without issuing I/O. Clean bytes get an LRU
