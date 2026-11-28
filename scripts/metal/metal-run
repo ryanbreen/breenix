@@ -781,9 +781,10 @@ def build(boot_id, sha, features=None, suite=None, tools_profile=None, catchup=F
     started = time.time()
     pin_environment = []
     devbox = os.environ.get('BREENIX_E6_DEVBOX')
-    if devbox and live and not paired_tools and not kernel_only:
+    if devbox and live and not kernel_only:
         # incus exec passes no environment, so the paired root's build gets a copy of the
         # staged version's MANIFEST.json and runtime (scripts/devbox/toolchain.py release).
+        # A deploy of the tools commit makes one build, with paired_tools set, for both.
         try:
             pin_environment.append('BREENIX_E6_DEVBOX=' + push_devbox(env, tools, Path(devbox)))
         except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as error:

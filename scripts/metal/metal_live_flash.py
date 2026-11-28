@@ -563,7 +563,13 @@ def run_paired(runner, args):
         return service('python3', f'{tools}/metal_live_flash.py', *words, **kwargs)
 
     def query(*words):
-        return json.loads(operation(*words, capture_output=True, check=True).stdout)
+        result = operation(*words, capture_output=True)
+        if result.returncode:
+            # The service's refusal names its reason on stderr (main's sys.exit).
+            reason = result.stderr.decode(errors='replace').strip() if isinstance(result.stderr, bytes) \
+                else (result.stderr or '').strip()
+            raise ValueError(f'live flash {words[0]} refused: {reason or "exit " + str(result.returncode)}')
+        return json.loads(result.stdout)
 
     state_dir = Path.home() / '.local/state/breenix-metal'
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
