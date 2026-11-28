@@ -897,7 +897,7 @@ pub struct MemoryStats {
 pub fn memory_stats() -> MemoryStats {
     // Calculate total memory from MEMORY_INFO regions (lock-free read)
     let total_bytes = MEMORY_INFO.get().map_or(0, |info| info.total_bytes());
-    let zones = zone_stats();
+    let zones = zone_counts(true);
     MemoryStats {
         total_bytes,
         managed_frames: zones.iter().map(|z| z.present).sum::<u64>() as usize,
@@ -928,6 +928,13 @@ pub struct ZoneStats {
 /// holds: the OOM record reads them in any context. A busy cache is counted
 /// as 0.
 pub fn zone_stats() -> [ZoneStats; ZONES] {
+    zone_counts(false)
+}
+
+/// `zone_stats`, waiting for each page cache's lock when `wait` is set, so a
+/// count read where waiting is allowed (`memory_stats`) is exact against a
+/// remote drain or refill.
+fn zone_counts(wait: bool) -> [ZoneStats; ZONES] {
     let mut stats = [ZoneStats::default(); ZONES];
     for (zone, stat) in stats.iter_mut().enumerate() {
         let mirror = &ZONE_MIRROR[zone];
@@ -940,7 +947,7 @@ pub fn zone_stats() -> [ZoneStats; ZONES] {
         stat.pressure = mirror.pressure.load(Ordering::Relaxed);
     }
     for cpu in 0..KernelCaches.count() {
-        KernelCaches.with(cpu, false, |cache| {
+        KernelCaches.with(cpu, wait, |cache| {
             for (zone, stat) in stats.iter_mut().enumerate() {
                 stat.cached += cache.zone_frames(zone);
             }
