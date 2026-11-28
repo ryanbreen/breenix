@@ -2213,6 +2213,27 @@ class DriverTest(StateTest):
             self.assertGreaterEqual(boot.mode_deadline_seconds(args, suite), minimum_s, suite)
         self.assertGreaterEqual(boot.ceiling_seconds(args), (sequence_ms * 5 + 3999) // 4000)
 
+    def test_shared_case_allowance_guard_rejects_edits(self):
+        runner = TOOLS.parents[1] / 'libs/libbreenix/src/suite.rs'
+        read_text = Path.read_text
+        original = read_text(runner)
+        patch_case = '("toolchain", "busybox/patch", 10_000),'
+        for replacement in (
+            patch_case.replace('10_000', '60_000'),
+            patch_case + '\n    ("time", "clocks/realtime", 20_000),',
+        ):
+            with self.subTest(replacement=replacement):
+                start = original.index('pub const NAMED_CASE_ALLOWANCES')
+                changed = original[:start] + original[start:].replace(patch_case, replacement, 1)
+                self.assertNotEqual(original, changed)
+
+                def read_with_edit(path, *args, **kwargs):
+                    return changed if path == runner else read_text(path, *args, **kwargs)
+
+                with patch.object(Path, 'read_text', new=read_with_edit):
+                    with self.assertRaisesRegex(AssertionError, 'shared case allowance table changed'):
+                        self.test_arm_busybox_allowances_match_acceptance()
+
     def test_arm_busybox_allowances_match_acceptance(self):
         root = TOOLS.parents[1]
         runner = (root / 'libs/libbreenix/src/suite.rs').read_text()
