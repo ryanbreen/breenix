@@ -148,6 +148,7 @@ mod syscall {
     pub use crate::SyscallResult;
     pub mod errno {
         pub const EBADF: i32 = 9;
+        pub const ENOMEM: i32 = 12;
         pub const EFAULT: i32 = 14;
         pub const EINVAL: i32 = 22;
         pub const ESPIPE: i32 = 29;

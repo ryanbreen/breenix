@@ -3227,9 +3227,9 @@
   },
   {
    "file": "kernel/src/random/jitter.rs",
-   "owner": "E1-11",
-   "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "owner": "E1-4",
+   "error": "boot: omit the optional jitter source when its scratch buffer cannot be allocated",
+   "rollback": "before mixing any jitter samples",
    "functions": [
     "Jitter::new"
    ]
@@ -3433,8 +3433,17 @@
     "EpollInstance::commit",
     "EpollInstance::ctl",
     "EpollInstance::snapshot",
-    "resolve",
     "wait"
+   ]
+  },
+  {
+   "file": "kernel/src/syscall/epoll.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before any user-visible effect of the call",
+   "reason": "Epoll descriptor snapshots require the fallible open-description clone owned by E1-14.",
+   "functions": [
+    "resolve"
    ]
   },
   {
@@ -3596,7 +3605,16 @@
    "functions": [
     "WaitSet::add",
     "poll_wait",
-    "select_wait",
+    "select_wait"
+   ]
+  },
+  {
+   "file": "kernel/src/syscall/multiplex.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before any user-visible effect of the call",
+   "reason": "Poll and select descriptor snapshots require the fallible open-description clone owned by E1-14.",
+   "functions": [
     "snapshots"
    ]
   },
@@ -3637,8 +3655,17 @@
     "copy_in",
     "hold_prefix",
     "read_iovecs",
-    "read_rights",
     "send_all"
+   ]
+  },
+  {
+   "file": "kernel/src/syscall/socket.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before any user-visible effect of the call",
+   "reason": "SCM_RIGHTS needs the E1-14 fallible open-description clone before it takes any endpoint references.",
+   "functions": [
+    "clone_send_rights"
    ]
   },
   {
@@ -4040,9 +4067,9 @@
   },
   {
    "file": "kernel/src/time/firmware_rtc.rs",
-   "owner": "E1-11",
-   "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "owner": "E1-4",
+   "error": "boot: omit the optional firmware RTC when its map cannot be allocated",
+   "rollback": "before publishing CLOCK; drop prepared frame leases",
    "functions": [
     "new_table"
    ]

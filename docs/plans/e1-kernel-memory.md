@@ -2389,6 +2389,11 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 | E1-19 | Other drivers, GPU, console and windows (`drivers/`, `gpu/`, `console/`, `tty/`, `graphics/`, `window/` with its commit path, `input/`, `keyboard/`) | A window commit returns `ENOMEM` before the new buffer is published, so the last committed frame stays on screen. An input batch is dropped whole and counted, before it is published to readers. Other drivers: counted drop or the call's errno | `gpu-host-tests`, `console-host-tests` |
 | E1-20 | Diagnostics (`fs/procfs` including `/proc/kmsg`, `capture/`, `tracing/`, `log_buffer.rs`, `serial/`, `test_control/`) | A `/proc/kmsg` read builds its buffer before it consumes from the log ring, so a failure returns `ENOMEM` with the read position unchanged. Logging itself does not allocate | structural guard only |
 
+- DEV-63 assigns the sendmsg, poll, select and epoll descriptor clones to E1-14 because those clones
+  must preserve open-description identity and endpoint counts through the fd layer's fallible snapshot.
+- E1-11 keeps the jitter source and firmware RTC optional at boot because the current boot paths
+  already support running without either source.
+
 - `boot/` and the boot-time parts of other directories are `boot:` sites (7.4). The inventory lists them
   with owner E1-4 and the boot rule.
 - `contracts/` (`testing` on x86), `proof/` (`coreproof` on ARM64) and `test_framework/` (`boot_tests` or

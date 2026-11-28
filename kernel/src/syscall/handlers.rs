@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 #[path = "regular_read.rs"]
-mod regular_read;
+pub(super) mod regular_read;
 
 /// Architecture-conditional reset_quantum helper.
 /// Same pattern as syscall/socket.rs.
@@ -44,9 +44,9 @@ const FD_STDERR: u64 = 2;
 /// CRITICAL: This function works WITHOUT switching page tables.
 /// The kernel mappings MUST be present in all process page tables for this to work.
 /// We rely on the fact that userspace memory is mapped in the current page table.
-fn copy_from_user(user_ptr: u64, len: usize) -> Result<Vec<u8>, &'static str> {
+pub(super) fn copy_from_user(user_ptr: u64, len: usize) -> Result<Vec<u8>, u64> {
     if user_ptr == 0 {
-        return Err("null pointer");
+        return Err(super::errno::EFAULT as u64);
     }
 
     // Validate the whole [user_ptr, user_ptr+len) range against the closed
@@ -65,14 +65,13 @@ fn copy_from_user(user_ptr: u64, len: usize) -> Result<Vec<u8>, &'static str> {
     // process's brk-extended heap stays under USERSPACE_CODE_DATA_END and
     // was already covered by the code/data region.
     if !crate::memory::layout::is_valid_user_range(user_ptr, len) {
-        return Err("invalid userspace address");
+        return Err(super::errno::EFAULT as u64);
     }
 
     let mut buffer = Vec::new();
-    buffer.try_reserve_exact(len).map_err(|_| "out of memory")?;
+    buffer.try_reserve_exact(len).map_err(|_| super::errno::ENOMEM as u64)?;
     // An unmapped or unreadable user page is a failed copy, not a kernel fault.
-    super::userptr::read_user_bytes(buffer.as_mut_ptr(), user_ptr, len)
-        .map_err(|_| "unmapped userspace address")?;
+    super::userptr::read_user_bytes(buffer.as_mut_ptr(), user_ptr, len)?;
     // SAFETY: read_user_bytes wrote all `len` bytes of the reserved capacity.
     unsafe { buffer.set_len(len) };
 
@@ -80,9 +79,10 @@ fn copy_from_user(user_ptr: u64, len: usize) -> Result<Vec<u8>, &'static str> {
 }
 
 #[cfg(target_arch = "x86_64")]
-fn copy_string_from_user(user_ptr: u64, max_len: usize) -> Result<Vec<u8>, &'static str> {
+fn copy_string_from_user(user_ptr: u64, max_len: usize) -> Result<Vec<u8>, u64> {
+    use super::errno::{EFAULT, ENOMEM};
     if user_ptr == 0 {
-        return Err("null pointer");
+        return Err(EFAULT as u64);
     }
 
     // Validate the worst-case [user_ptr, user_ptr + max_len) range up front
@@ -102,7 +102,7 @@ fn copy_string_from_user(user_ptr: u64, max_len: usize) -> Result<Vec<u8>, &'sta
     // full worst-case length up front is still correct because a shorter
     // valid string is always a subset of an accepted range.
     if !crate::memory::layout::is_valid_user_range(user_ptr, max_len) {
-        return Err("invalid userspace address");
+        return Err(EFAULT as u64);
     }
 
     // Each byte is read through the fault-handling user copy, which returns
@@ -114,12 +114,15 @@ fn copy_string_from_user(user_ptr: u64, max_len: usize) -> Result<Vec<u8>, &'sta
     for offset in 0..max_len {
         let addr = user_ptr
             .checked_add(offset as u64)
-            .ok_or("userspace address overflow")?;
+            .ok_or(EFAULT as u64)?;
 
         let mut byte = 0u8;
-        super::userptr::read_user_bytes(&mut byte, addr, 1)
-            .map_err(|_| "unmapped userspace address")?;
-        buffer.push(byte);
+        super::userptr::read_user_bytes(&mut byte, addr, 1)?;
+        buffer.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+        let len = buffer.len();
+        buffer.spare_capacity_mut()[0].write(byte);
+        // SAFETY: the first spare byte was initialized above.
+        unsafe { buffer.set_len(len + 1) };
 
         if byte == 0 {
             break;
@@ -618,9 +621,7 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
     };
     let buffer = match copy_from_user(buf_ptr, copy_length) {
         Ok(buf) => buf,
-        Err(e) => {
-            return SyscallResult::Err(if e == "out of memory" { 12 } else { 14 });
-        }
+        Err(errno) => return SyscallResult::Err(errno),
     };
 
     // Now perform the actual I/O operation without holding the manager lock
@@ -837,11 +838,9 @@ fn read_pipe(
     buf_ptr: u64,
     count: u64,
 ) -> SyscallResult {
-    let mut user_buf = alloc::vec::Vec::new();
-    if user_buf.try_reserve_exact(count as usize).is_err() {
-        return SyscallResult::Err(12);
-    }
-    user_buf.resize(count as usize, 0);
+    let Ok(mut user_buf) = regular_read::zeroed(count as usize) else {
+        return SyscallResult::Err(super::errno::ENOMEM as u64);
+    };
 
     // Try to read - if empty and blocking, we'll enter blocking path
     loop {
@@ -1104,13 +1103,10 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             let is_nonblocking =
                 fd_entry.status_flags() & crate::ipc::fd::status_flags::O_NONBLOCK != 0;
             drop(manager_guard);
+            let Ok(mut user_buf) = regular_read::zeroed(count as usize) else {
+                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            };
             crate::tty::driver::adopt_foreground_pgrp_from_reader(reader_pid);
-
-            let mut user_buf = alloc::vec::Vec::new();
-            if user_buf.try_reserve_exact(count as usize).is_err() {
-                return SyscallResult::Err(12);
-            }
-            user_buf.resize(count as usize, 0);
             // Inherited stdin needs the same guarded check-and-park as an
             // opened console: input arriving before park must keep it awake.
             match super::blocking_io::read_console(&mut user_buf, is_nonblocking, &|| true) {
@@ -1160,11 +1156,9 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             drop(manager_guard);
 
             let read_count = (count as usize).min(crate::ipc::pipe::PIPE_BUF_SIZE);
-            let mut user_buf = alloc::vec::Vec::new();
-            if user_buf.try_reserve_exact(read_count).is_err() {
-                return SyscallResult::Err(12);
-            }
-            user_buf.resize(read_count, 0);
+            let Ok(mut user_buf) = regular_read::zeroed(read_count) else {
+                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            };
 
             // Try to read - if empty and blocking, we'll enter blocking path
             loop {
@@ -1388,11 +1382,9 @@ pub fn sys_read(fd: u64, buf_ptr: u64, count: u64) -> SyscallResult {
             if !live() {
                 return SyscallResult::Ok(0);
             }
-            let mut user_buf = alloc::vec![];
-            if user_buf.try_reserve_exact(count as usize).is_err() {
-                return SyscallResult::Err(12);
-            }
-            user_buf.resize(count as usize, 0);
+            let Ok(mut user_buf) = regular_read::zeroed(count as usize) else {
+                return SyscallResult::Err(super::errno::ENOMEM as u64);
+            };
             let result = match device_type {
                 crate::fs::devfs::DeviceType::Console | crate::fs::devfs::DeviceType::Tty => {
                     super::blocking_io::read_console(&mut user_buf, is_nonblocking, &live).map_err(|e| -e)
@@ -2331,7 +2323,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
             };
             let arg_ptr_bytes = match copy_from_user(ptr_addr, 8) {
                 Ok(bytes) => bytes,
-                Err(_) => return SyscallResult::Err(EFAULT as u64),
+                Err(errno) => return SyscallResult::Err(errno),
             };
             let arg_ptr = u64::from_le_bytes([
                 arg_ptr_bytes[0],
@@ -2350,7 +2342,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
 
             let arg_bytes = match copy_string_from_user(arg_ptr, MAX_ARG_LEN) {
                 Ok(bytes) => bytes,
-                Err(_) => return SyscallResult::Err(EFAULT as u64),
+                Err(errno) => return SyscallResult::Err(errno),
             };
             let arg_len = arg_bytes
                 .iter()
@@ -2750,10 +2742,7 @@ fn dup_to(old_fd: u32, new_fd: u32, descriptor_flags: u32) -> SyscallResult {
                 }
                 // dup2 closes new_fd first, and that close drops record locks.
                 crate::fs::locks::release_closed(lock_owner, &entry.kind);
-                crate::task::process_task::close_extracted_fds(alloc::vec![(
-                    new_fd as usize,
-                    entry
-                )]);
+                crate::task::process_task::close_extracted_fds([(new_fd as usize, entry)]);
             }
             log::debug!("sys_dup2: Successfully duplicated fd {} to {}", old_fd, fd);
             SyscallResult::Ok(fd as u64)
@@ -3828,19 +3817,27 @@ pub fn sys_getgroups(size: i32, list: u64) -> SyscallResult {
 /// and the new list is committed to the process's threads at once, as
 /// the set-ID calls commit theirs.
 pub fn sys_setgroups(count: u64, list: u64) -> SyscallResult {
-    use super::errno::EINVAL;
+    use super::errno::{EINVAL, ENOMEM};
     if count > crate::process::credentials::NGROUPS_MAX as u64 {
         return SyscallResult::Err(EINVAL as u64);
     }
-    let mut groups = alloc::vec![0u32; count as usize];
+    let count = count as usize;
+    let mut groups = Vec::<u32>::new();
+    if groups.try_reserve_exact(count).is_err() {
+        return SyscallResult::Err(ENOMEM as u64);
+    }
     if let Err(errno) = super::userptr::read_user_bytes(
         groups.as_mut_ptr() as *mut u8,
         list,
-        groups.len() * core::mem::size_of::<u32>(),
+        count * core::mem::size_of::<u32>(),
     ) {
         return SyscallResult::Err(errno);
     }
-    let groups = alloc::sync::Arc::new(groups);
+    // SAFETY: the successful copy initialized every group ID.
+    unsafe { groups.set_len(count) };
+    let Ok(groups) = alloc::sync::Arc::try_new(groups) else {
+        return SyscallResult::Err(ENOMEM as u64);
+    };
     change_credentials(|cred| cred.setgroups(groups))
 }
 
@@ -3955,9 +3952,7 @@ pub(super) fn read_positional_file(
 ) -> Result<Vec<u8>, u64> {
     let attrs = fs.getattr(node.ino).map_err(u64::from)?;
     let length = (count as u64).min(attrs.size.saturating_sub(offset)) as usize;
-    let mut data = Vec::new();
-    data.try_reserve_exact(length).map_err(|_| super::errno::ENOMEM as u64)?;
-    data.resize(length, 0);
+    let mut data = regular_read::zeroed(length).map_err(|_| super::errno::ENOMEM as u64)?;
     let bytes = fs.read(node, offset, &mut data).map_err(u64::from)?;
     if bytes > data.len() {
         return Err(super::errno::EIO as u64);
@@ -4009,7 +4004,7 @@ pub fn sys_pwrite64(fd: i32, buf_ptr: u64, count: u64, offset: i64) -> SyscallRe
     match write_positional_file(
         file.open.fs.as_ref(), &file.open.node, offset as u64, count as usize,
         super::resource::current_fsize(), unprivileged,
-        |length| copy_from_user(buf_ptr, length).map_err(|_| super::errno::EFAULT as u64),
+        |length| copy_from_user(buf_ptr, length),
     ) {
         Ok(bytes) => SyscallResult::Ok(bytes),
         Err(errno) => SyscallResult::Err(errno),

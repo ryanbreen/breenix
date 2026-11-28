@@ -34,10 +34,14 @@ fn table(phys: u64) -> *mut u64 {
     (crate::memory::physical_memory_offset().as_u64() + phys) as *mut u64
 }
 fn new_table(tables: &mut Vec<FrameLease>) -> Result<u64, &'static str> {
-    let lease = allocate_frame_leased().ok_or("No memory for firmware RTC map")?;
+    tables.try_reserve(1).map_err(|_| "boot: allocate firmware RTC table leases")?;
+    let lease = allocate_frame_leased().ok_or("boot: allocate firmware RTC page table")?;
     let phys = lease.frame().start_address().as_u64();
     unsafe { core::ptr::write_bytes(table(phys), 0, 512); }
-    tables.push(lease);
+    let len = tables.len();
+    tables.spare_capacity_mut()[0].write(lease);
+    // SAFETY: the first spare slot now owns the lease.
+    unsafe { tables.set_len(len + 1) };
     Ok(phys)
 }
 fn map(tables: &mut Vec<FrameLease>, phys: u64, flags: u64) -> Result<(), &'static str> {
@@ -76,7 +80,7 @@ fn build(config: &Config) -> Result<Clock, &'static str> {
             map(&mut tables, region.base + page * 4096, flags)?;
         }
     }
-    let scratch = allocate_frame_leased().ok_or("No firmware RTC buffer")?;
+    let scratch = allocate_frame_leased().ok_or("boot: allocate firmware RTC buffer")?;
     map(&mut tables, scratch.frame().start_address().as_u64(), (1 << 2) | (3 << 8) | (1 << 53))?;
     Ok(Clock { get_time: config.get_time, tables, scratch })
 }

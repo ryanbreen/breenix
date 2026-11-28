@@ -560,7 +560,7 @@ pub fn copy_path_bytes_from_user(ptr: u64) -> Result<alloc::vec::Vec<u8>, u64> {
         return Err(14); // EFAULT - kernel address
     }
 
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::<u8>::new();
     bytes.try_reserve(256).map_err(|_| 12u64)?;
 
     for offset in 0..MAX_PATH_LEN {
@@ -583,7 +583,10 @@ pub fn copy_path_bytes_from_user(ptr: u64) -> Result<alloc::vec::Vec<u8>, u64> {
         }
 
         bytes.try_reserve(1).map_err(|_| 12u64)?;
-        bytes.push(byte);
+        let len = bytes.len();
+        bytes.spare_capacity_mut()[0].write(byte);
+        // SAFETY: the first spare byte was initialized above.
+        unsafe { bytes.set_len(len + 1) };
     }
 
     // String too long

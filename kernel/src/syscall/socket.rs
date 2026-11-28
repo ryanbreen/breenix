@@ -495,8 +495,9 @@ pub fn sys_getsockopt(fd: u64, level: u64, name: u64, optval: u64, optlen: u64) 
 fn copy_in(ptr: u64, len: usize) -> Result<Vec<u8>, i32> {
     let mut data = Vec::new();
     data.try_reserve_exact(len).map_err(|_| ENOMEM)?;
-    data.resize(len, 0);
     user(userptr::read_user_bytes(data.as_mut_ptr(), ptr, len))?;
+    // SAFETY: the successful copy initialized the reserved bytes.
+    unsafe { data.set_len(len) };
     Ok(data)
 }
 
@@ -540,20 +541,18 @@ fn send_all(
         discard_rights(rights);
         return Err(EMSGSIZE);
     }
-    let mut piece = Vec::new();
-    if piece.try_reserve_exact(len.min(MAX_IO)).is_err() {
+    let Ok(mut piece) = super::handlers::regular_read::zeroed(len.min(MAX_IO)) else {
         discard_rights(rights);
         return Err(ENOMEM);
-    }
+    };
     let cred = send_cred(sk);
     let mut sent = 0;
     loop {
         let take = (len - sent).min(MAX_IO);
-        piece.clear();
-        piece.resize(take, 0);
-        let result = fill(sent, &mut piece).and_then(|()| {
+        let piece = &mut piece[..take];
+        let result = fill(sent, piece).and_then(|()| {
             let mut msg = SendMsg {
-                data: &piece,
+                data: piece,
                 dest: dest.take(),
                 flags,
                 nonblock,
@@ -867,7 +866,8 @@ fn read_rights(sk: &Socket, control: u64, controllen: u64) -> Result<Vec<FileDes
         return Err(ENOBUFS);
     }
     let buffer = copy_in(control, controllen as usize)?;
-    let mut fds: Vec<i32> = Vec::new();
+    let mut fds = [0; SCM_MAX_FD];
+    let mut fd_count = 0;
     let mut at = 0usize;
     while at + CMSG_HDR <= buffer.len() {
         let len = u64::from_ne_bytes(buffer[at..at + 8].try_into().map_err(|_| EINVAL)?) as usize;
@@ -881,19 +881,21 @@ fn read_rights(sk: &Socket, control: u64, controllen: u64) -> Result<Vec<FileDes
                 return Err(EINVAL);
             }
             let count = (len - CMSG_HDR) / 4;
-            if fds.len() + count > SCM_MAX_FD {
+            if fd_count + count > SCM_MAX_FD {
                 return Err(EINVAL);
             }
-            fds.try_reserve(count).map_err(|_| ENOMEM)?;
-            for i in 0..count {
+            for (i, fd) in fds[fd_count..fd_count + count].iter_mut().enumerate() {
                 let off = at + CMSG_HDR + i * 4;
-                fds.push(i32::from_ne_bytes(
-                    buffer[off..off + 4].try_into().map_err(|_| EINVAL)?,
-                ));
+                *fd = i32::from_ne_bytes(buffer[off..off + 4].try_into().map_err(|_| EINVAL)?);
             }
+            fd_count += count;
         }
         at += cmsg_align(len);
     }
+    clone_send_rights(&fds[..fd_count])
+}
+
+fn clone_send_rights(fds: &[i32]) -> Result<Vec<FileDescriptor>, i32> {
     if fds.is_empty() {
         return Ok(Vec::new());
     }
@@ -905,7 +907,7 @@ fn read_rights(sk: &Socket, control: u64, controllen: u64) -> Result<Vec<FileDes
         let manager = guard.as_ref().ok_or(ESRCH)?;
         let (_, process) = manager.find_process_by_thread(tid).ok_or(ESRCH)?;
         let mut missing = false;
-        for fd in &fds {
+        for fd in fds {
             match process.fd_table.get(*fd) {
                 Some(entry) => rights.push(entry.counted_clone()),
                 None => {

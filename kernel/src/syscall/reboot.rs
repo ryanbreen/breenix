@@ -29,8 +29,7 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
         if caller != init {
             return SyscallResult::Err(super::errno::EPERM as u64);
         }
-        if manager.all_pids().into_iter().any(|pid|
-            pid != init && manager.get_process(pid).is_some_and(|p| !p.is_terminated())) {
+        if manager.iter_processes().any(|(pid, process)| pid != init && !process.is_terminated()) {
             return SyscallResult::Err(super::errno::EBUSY as u64);
         }
     }
@@ -76,7 +75,7 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
 }
 
 /// Read the protected host capability before making the filesystems read-only.
-fn power_token() -> Result<Option<alloc::vec::Vec<u8>>, u64> {
+fn power_token() -> Result<Option<[u8; 64]>, u64> {
     use power_token_validation::{validate, File, Invalid, Kind};
     let read = |path: &str, kind: Kind| -> Result<alloc::vec::Vec<u8>, u64> {
         let (_, _, node, _) = crate::fs::namei::resolve_file(path)?;
@@ -111,8 +110,11 @@ fn power_token() -> Result<Option<alloc::vec::Vec<u8>>, u64> {
     let mut hash = crate::console::sha256::Sha256::new();
     hash.update(&bytes);
     hash.update(&challenge[..64]);
-    Ok(Some(hash.finalize().iter().flat_map(|b| {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        [HEX[(b >> 4) as usize], HEX[(b & 15) as usize]]
-    }).collect()))
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut token = [0; 64];
+    for (pair, byte) in token.chunks_exact_mut(2).zip(hash.finalize()) {
+        pair[0] = HEX[(byte >> 4) as usize];
+        pair[1] = HEX[(byte & 15) as usize];
+    }
+    Ok(Some(token))
 }

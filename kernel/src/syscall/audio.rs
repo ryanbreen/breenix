@@ -2,10 +2,7 @@
 //!
 //! Provides syscalls for initializing audio playback and writing PCM data.
 
-use alloc::vec::Vec;
-
-use super::{userptr::read_user_bytes, SyscallResult};
-use crate::memory::layout::is_valid_user_range;
+use super::SyscallResult;
 
 /// Maximum PCM payload accepted by either VirtIO sound backend per write.
 const MAX_PCM_WRITE: usize = 16 * 1024;
@@ -50,18 +47,10 @@ pub fn sys_audio_write(buf_ptr: u64, buf_len: u64) -> SyscallResult {
     // The device accepts a short write for larger buffers. Only the bytes
     // submitted in this call need to be mapped and copied.
     let len = (buf_len as usize).min(MAX_PCM_WRITE);
-    if !is_valid_user_range(buf_ptr, len) {
-        return SyscallResult::Err(super::ErrorCode::Fault as u64);
-    }
-
-    let mut data = Vec::new();
-    if data.try_reserve_exact(len).is_err() {
-        return SyscallResult::Err(super::ErrorCode::OutOfMemory as u64);
-    }
-    data.resize(len, 0);
-    if let Err(errno) = read_user_bytes(data.as_mut_ptr(), buf_ptr, len) {
-        return SyscallResult::Err(errno);
-    }
+    let data = match super::handlers::copy_from_user(buf_ptr, len) {
+        Ok(data) => data,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
 
     #[cfg(target_arch = "aarch64")]
     let result = crate::drivers::virtio::sound_mmio::write_pcm(&data);

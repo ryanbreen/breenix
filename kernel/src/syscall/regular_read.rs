@@ -10,6 +10,18 @@ use alloc::vec::Vec;
 /// The kernel buffer read(2) copies a regular file through.
 pub const CHUNK: usize = 64 * 1024;
 
+/// Prepare a kernel buffer for an I/O producer that takes a mutable slice.
+pub(crate) fn zeroed(size: usize) -> Result<Vec<u8>, alloc::collections::TryReserveError> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(size)?;
+    for byte in &mut buffer.spare_capacity_mut()[..size] {
+        byte.write(0);
+    }
+    // SAFETY: the first `size` bytes were initialized above.
+    unsafe { buffer.set_len(size) };
+    Ok(buffer)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure<E> {
     /// The bounded buffer itself could not be allocated (ENOMEM).
@@ -39,12 +51,7 @@ pub fn read<E>(
     mut fill: impl FnMut(u64, &mut [u8]) -> Result<usize, E>,
     mut deliver: impl FnMut(usize, &[u8]) -> Result<(), ()>,
 ) -> Result<usize, Failure<E>> {
-    let size = length.min(cap);
-    let mut buffer = Vec::new();
-    if buffer.try_reserve_exact(size).is_err() {
-        return Err(Failure::NoMemory);
-    }
-    buffer.resize(size, 0);
+    let mut buffer = zeroed(length.min(cap)).map_err(|_| Failure::NoMemory)?;
     let mut done = 0usize;
     loop {
         let want = (length - done).min(cap);

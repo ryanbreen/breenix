@@ -354,6 +354,7 @@ fn scan_kernel() -> Scan {
 #[derive(Debug)]
 struct Row {
     file: String,
+    owner: String,
     functions: Vec<String>,
 }
 
@@ -383,7 +384,7 @@ fn rows(inventory: &Value) -> Result<Vec<Row>, String> {
         if functions.is_empty() || functions.iter().any(|f| f.trim().is_empty()) {
             return Err(format!("row {index} names no function: {row}"));
         }
-        out.push(Row { file, functions });
+        out.push(Row { file, owner, functions });
     }
     Ok(out)
 }
@@ -402,10 +403,17 @@ fn e1_11_file(file: &str) -> bool {
 
 #[test]
 fn e1_11_has_no_infallible_runtime_allocations() {
+    let rows = rows(&inventory()).unwrap();
+    let e1_14: BTreeSet<_> = rows.iter()
+        .filter(|row| row.owner == "E1-14")
+        .flat_map(|row| row.functions.iter().map(move |f| (row.file.as_str(), f.as_str())))
+        .collect();
     let scan = scan_kernel();
     let sites: Vec<_> = scan.sites
         .iter()
-        .filter(|((file, _), _)| e1_11_file(file))
+        .filter(|((file, function), _)| {
+            e1_11_file(file) && !e1_14.contains(&(file.as_str(), function.as_str()))
+        })
         .map(|((file, function), line)| format!("{file}:{line} {function}"))
         .collect();
     assert!(sites.is_empty(), "E1-11 allocation sites:\n{}", sites.join("\n"));
