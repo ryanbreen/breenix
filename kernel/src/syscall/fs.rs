@@ -379,7 +379,7 @@ fn prepare_open_descriptor(
             inode_num,
             mount_id,
             position: crate::ipc::sleep_mutex::SleepMutex::new(0),
-            readahead: spin::Mutex::new(crate::memory::readahead::Readahead::new()),
+            readahead: crate::sync::SpinLock::new(crate::memory::readahead::Readahead::new()),
         }).map_err(|_| Errno(super::errno::ENOMEM))?)
     };
     let entry = FileDescriptor::try_opened(kind, flags).map(|entry| entry.on_mount(mount_flags))

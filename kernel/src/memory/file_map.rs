@@ -56,6 +56,7 @@ use crate::memory::{
 };
 use crate::process::{Process, ProcessId, ProcessManager};
 use crate::task::thread::ThreadState;
+use crate::sync::SpinLock;
 use crate::task::waitqueue::WaitQueueHead;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -2292,7 +2293,7 @@ pub(crate) fn populate_stream(
     handle: &Arc<VNode>,
     first: u64,
     count: u64,
-    stream: &Mutex<Readahead>,
+    stream: &SpinLock<Readahead>,
 ) -> Result<Population, MapError> {
     if !matches!(handle.filesystem.cache_policy(), CachePolicy::Native) {
         return populate(handle, first, count);
@@ -2312,7 +2313,7 @@ pub(crate) fn populate_stream(
 }
 
 /// The readahead a stream's demand ending at `end` asks for (`populate_stream`).
-fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, stream: &Mutex<Readahead>) {
+fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, stream: &SpinLock<Readahead>) {
     let max = readahead_max();
     let window = {
         let mut stream = stream.lock();
@@ -2838,7 +2839,7 @@ pub(crate) fn readahead_pass() -> bool {
 }
 
 /// The readahead worker's queue (docs/plans/e3-page-cache.md 8.2).
-static READAHEAD: Mutex<ReadaheadQueue> = Mutex::new(ReadaheadQueue::new());
+static READAHEAD: SpinLock<ReadaheadQueue> = SpinLock::new(ReadaheadQueue::new());
 
 fn with_readahead<R>(f: impl FnOnce(&mut ReadaheadQueue) -> R) -> R {
     f(&mut READAHEAD.lock())

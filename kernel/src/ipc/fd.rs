@@ -73,7 +73,7 @@ pub struct RegularFile {
     pub(crate) position: crate::ipc::sleep_mutex::SleepMutex<u64>,
     /// The description's readahead state and its `posix_fadvise` hint
     /// (docs/plans/e3-page-cache.md 8.1), which its mmap populations use.
-    pub(crate) readahead: spin::Mutex<crate::memory::readahead::Readahead>,
+    pub(crate) readahead: crate::sync::SpinLock<crate::memory::readahead::Readahead>,
 }
 
 /// Directory file descriptor (for getdents)

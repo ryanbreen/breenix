@@ -19,6 +19,11 @@ mod memory {
     pub mod readahead;
 }
 
+// The kernel's lock type for that state, over the fixture's Mutex.
+mod sync {
+    pub(crate) type SpinLock<T> = crate::Mutex<T>;
+}
+
 #[macro_export]
 macro_rules! debug {
     ($($arg:tt)*) => {{ let _ = format_args!($($arg)*); }};
