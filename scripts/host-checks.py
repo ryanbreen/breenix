@@ -991,8 +991,9 @@ def main(argv=None):
             before.write_text("".join(line + "\n" for line in git_status(ROOT)))
         outcomes = run_checks(chosen, ROOT, results, args.jobs, progress)
         (results / "worktree-status.txt").write_text("".join(line + "\n" for line in git_status(ROOT)))
-        bad = [r for r in outcomes.values() if r["status"] != "pass" and r["counted"]]
-        print(f"host-checks: {len(outcomes) - len(bad)} passed, {len(bad)} did not pass, results in {results}")
+        counted = [r for r in outcomes.values() if r["counted"]]
+        bad = [r for r in counted if r["status"] != "pass"]
+        print(f"host-checks: {len(counted) - len(bad)} passed, {len(bad)} did not pass, results in {results}")
         return 1 if bad else 0
     records = load_records(results, checks)
     environment = json.loads((results / "environment.json").read_text()) if (results / "environment.json").exists() else {}
