@@ -33,7 +33,7 @@
 
 use crate::fs::vfs::mount as mounts;
 use crate::fs::vfs::{NodeAttrs, NodeKind, VNode};
-use crate::syscall::errno::{EINVAL, EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
+use crate::syscall::errno::{EIO, ELOOP, ENAMETOOLONG, ENOENT, ENOTDIR};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -43,10 +43,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// root directory is `/`, and a walk does not look it up.
 static ROOT_CHANGED: AtomicBool = AtomicBool::new(false);
 
-/// Longest pathname a syscall accepts, counting its terminating NUL (Linux).
-pub const PATH_MAX: usize = 4096;
-/// Longest name one pathname component may have.
-pub const NAME_MAX: usize = 255;
+#[path = "path_bytes.rs"]
+mod path_bytes;
+#[path = "namespace_walk.rs"]
+mod namespace_walk;
+use namespace_walk::{ancestry, namespace_root, top};
+use path_bytes::{copy_bytes, is_root, join, push_components, relative_path, text_path};
+pub use path_bytes::{NAME_MAX, PATH_MAX};
+
 /// Symlinks one resolution may expand before it fails with ELOOP (Linux).
 pub const MAX_SYMLINKS: u32 = 40;
 
@@ -149,12 +153,7 @@ impl<P: AsRef<[u8]>> Resolved<P> {
     /// Whether the target is the root of a filesystem: `/`, `/home`, `/dev`
     /// or `/proc`.
     pub fn is_mount_point(&self) -> bool {
-        match self.target {
-            Target::Inode { mount, ino, .. } => mounts::is_mount_root(mount.0, ino),
-            Target::Virtual => mounts::path_is_mount(self.path.as_ref()),
-            Target::Absent { .. } => false,
-            Target::User { node, .. } => node == ufs_abi::payload::ROOT,
-        }
+        namespace_walk::is_mount_point(self.target, self.path.as_ref())
     }
 
 }
@@ -191,32 +190,14 @@ enum Node {
     Virtual,
 }
 
-struct Frame {
-    name: Vec<u8>,
-    node: Node,
-    pin: Option<Arc<VNode>>,
-}
+type Frame = path_bytes::Frame<Node, Option<Arc<VNode>>>;
 
-fn namespace_root() -> Node {
-    let mount = Mount::root();
-    Node::Fs(mount, mount.root_inode())
-}
 fn entered_node(entered: mounts::Entered) -> Node {
     match entered {
         mounts::Entered::Fs(id, ino) => Node::Fs(Mount(id), ino),
         mounts::Entered::User(id, ino) => Node::User(id, ino),
         mounts::Entered::Virtual => Node::Virtual,
     }
-}
-
-fn top(stack: &[Frame]) -> Node {
-    stack.last().map_or(namespace_root(), |frame| frame.node)
-}
-
-/// Whether `stack` is the directory `root` names.
-fn is_root(stack: &[Frame], root: &[Frame]) -> bool {
-    stack.len() == root.len()
-        && stack.iter().zip(root).all(|(a, b)| a.node == b.node && a.name == b.name)
 }
 
 fn copy_frames(frames: &[Frame]) -> Result<Vec<Frame>, u64> {
@@ -233,31 +214,6 @@ fn copy_string(text: &str) -> Result<String, u64> {
     copy.try_reserve_exact(text.len()).map_err(|_| 12u64)?;
     copy.push_str(text);
     Ok(copy)
-}
-fn copy_bytes(bytes: &[u8]) -> Result<Vec<u8>, u64> {
-    let mut copy = Vec::new();
-    copy.try_reserve_exact(bytes.len()).map_err(|_| 12u64)?;
-    copy.extend_from_slice(bytes);
-    Ok(copy)
-}
-fn join(stack: &[Frame]) -> Result<Vec<u8>, u64> {
-    let length = stack.iter().fold(0usize, |size, frame| size.saturating_add(frame.name.len() + 1)).max(1);
-    if length >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
-    let mut path = Vec::new();
-    path.try_reserve_exact(length).map_err(|_| 12u64)?;
-    if stack.is_empty() { path.push(b'/'); }
-    for frame in stack { path.push(b'/'); path.extend_from_slice(&frame.name); }
-    Ok(path)
-}
-fn push_components(pending: &mut Vec<Vec<u8>>, path: &[u8]) -> Result<(), u64> {
-    let start = pending.len();
-    for name in path.split(|b| *b == b'/').filter(|name| !name.is_empty()) {
-        if name.len() > NAME_MAX { return Err(ENAMETOOLONG as u64); }
-        pending.try_reserve(1).map_err(|_| 12u64)?;
-        pending.push(copy_bytes(name)?);
-    }
-    pending[start..].reverse();
-    Ok(())
 }
 
 /// Validate a live directory without retaining a backend guard.
@@ -400,33 +356,6 @@ fn walk_with(path: &str, mode: Mode, start: Option<WorkingDir>, cred: &super::pe
         && (!matches!(mode, Mode::Lookup { .. }) || matches!(raw.target, Target::Absent { .. }));
     Ok(Resolved { path: text_path(raw.path, by_name)?, target: raw.target, last: raw.last,
         trailing_slash: raw.trailing_slash, virtual_absent: raw.virtual_absent, pin: raw.pin, entry_dir: raw.entry_dir })
-}
-/// A physical pathname as the text interface holds it. A link, a symlink or
-/// procfs's `exe`, can lead a UTF-8 pathname to one that is not. A caller
-/// acting on the inode the walk found uses the pathname only to show it and
-/// to match devfs and procfs names, so its bytes that are not UTF-8 read as
-/// U+FFFD; a caller acting on the final entry by name (`by_name`) needs that
-/// name exactly, and the text interface cannot give it: EINVAL, as for a
-/// pathname that is not UTF-8.
-fn text_path(bytes: Vec<u8>, by_name: bool) -> Result<String, u64> {
-    let bytes = match String::from_utf8(bytes) {
-        Ok(path) => return Ok(path),
-        Err(error) => error.into_bytes(),
-    };
-    let name = bytes.rsplit(|byte| *byte == b'/').next().unwrap_or(&[]);
-    if by_name && core::str::from_utf8(name).is_err() {
-        return Err(EINVAL as u64);
-    }
-    let mut path = String::new();
-    for chunk in bytes.utf8_chunks() {
-        let replaced = if chunk.invalid().is_empty() { 0 } else { char::REPLACEMENT_CHARACTER.len_utf8() };
-        path.try_reserve(chunk.valid().len() + replaced).map_err(|_| 12u64)?;
-        path.push_str(chunk.valid());
-        if replaced != 0 {
-            path.push(char::REPLACEMENT_CHARACTER);
-        }
-    }
-    Ok(path)
 }
 /// Byte-preserving path resolution for AF_UNIX, including non-UTF-8 components.
 /// Creation holds the parent, lookup holds the target, exactly as the text API.
@@ -1023,15 +952,7 @@ pub(crate) fn working_dir_path_bytes(dir: &WorkingDir) -> Result<Vec<u8>, u64> {
     };
     let root = frames(&root)?;
     let stack = frames(dir)?;
-    let path = if stack.len() >= root.len() && is_root(&stack[..root.len()], &root) {
-        join(&stack[root.len()..])?
-    } else {
-        return Err(ENOENT as u64);
-    };
-    if path.len() >= PATH_MAX {
-        return Err(ENAMETOOLONG as u64);
-    }
-    Ok(path)
+    relative_path(&stack, &root)
 }
 
 /// The physical directory stack of a working directory, retaining each ancestor.
@@ -1079,42 +1000,4 @@ fn user_frames(mount: u64, mut node: u64) -> Result<Vec<Frame>, u64> {
     stack.try_reserve(children.len()).map_err(|_| 12u64)?;
     stack.extend(children.into_iter().rev());
     Ok(stack)
-}
-
-/// Walk `..` entries from directory `ino` up to its filesystem's root,
-/// naming each pinned directory by its parent's current entry. A concurrent
-/// rename that removes that entry returns ENOENT.
-fn ancestry(mount: Mount, mut node: Arc<VNode>) -> Result<Vec<Frame>, u64> {
-    let mut frames: Vec<Frame> = Vec::new();
-    let root = mount.root_inode();
-    let mut length = 0usize;
-    while node.ino != root {
-        if let Some(id) = mounts::bind_cover((mount.0, node.ino)) {
-            let bound = Mount(id);
-            let mut prefix = ancestry(bound, node)?;
-            prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
-            for mut frame in frames.into_iter().rev() {
-                if let Node::Fs(ref mut native, _) = frame.node { *native = bound; }
-                prefix.push(frame);
-            }
-            return Ok(prefix);
-        }
-        let (parent, name) = super::vfs::names::parent_name(&node)?;
-        length = length.saturating_add(name.len() + 1);
-        if length >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
-        frames.try_reserve(1).map_err(|_| 12u64)?;
-        frames.push(Frame { name, node: Node::Fs(mount, node.ino), pin: Some(node) });
-        node = parent;
-    }
-    if mount != Mount::root() {
-        let ((native, parent), name) = mounts::attachment(mount.0).ok_or(ENOENT as u64)?;
-        let mut prefix = ancestry(Mount(native), mounts::filesystem(native)?.open(parent)?)?;
-        prefix.try_reserve(1).map_err(|_| 12u64)?;
-        prefix.push(Frame { name, node: Node::Fs(mount, root), pin: Some(node) });
-        prefix.try_reserve(frames.len()).map_err(|_| 12u64)?;
-        prefix.extend(frames.into_iter().rev());
-        return Ok(prefix);
-    }
-    frames.reverse();
-    Ok(frames)
 }

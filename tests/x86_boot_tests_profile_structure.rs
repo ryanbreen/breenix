@@ -88,13 +88,25 @@ fn validate_context_fork(source: &str) -> Result<(), &'static str> {
     // must remain present in every kernel feature profile.
     let profile_body = body
         .replace(
-            "#[cfg(target_arch = \"x86_64\")]\n                fpu: crate::arch_impl::x86_64::fpu::FpuState::capture(),",
-            "",
-        )
-        .replace(
-            "#[cfg(target_arch = \"aarch64\")]\n                fpsimd: crate::arch_impl::aarch64::fpsimd::capture(),",
+            concat!(
+                "#[cfg(target_arch = \"x86_64\")]\n",
+                "        let fpu = if parent_thread.privilege == crate::task::thread::ThreadPrivilege::User {\n",
+                "            crate::arch_impl::x86_64::fpu::FpuState::inherit(parent_thread.id, parent_thread.fpu.as_ref())?\n",
+                "        } else {\n",
+                "            crate::arch_impl::x86_64::fpu::FpuState::allocate(false)?\n",
+                "        };",
+            ),
             "",
         );
+    let profile_body = [
+        ("x86_64", "fpu: Some(fpu),"),
+        ("aarch64", "fpsimd: crate::arch_impl::aarch64::fpsimd::capture(),"),
+        ("aarch64", "wait_site: crate::task::thread::WaitSite::default(),"),
+        ("aarch64", "lockup_progress: Default::default(),"),
+        ("aarch64", "io_park_epoch: AtomicU64::new(0),"),
+    ].into_iter().fold(profile_body, |body, (arch, field)| {
+        body.replace(&format!("#[cfg(target_arch = \"{arch}\")]\n                {field}"), "")
+    });
     if profile_body.contains("#[cfg") || profile_body.contains("cfg!(") { return Err("context fork is feature gated"); }
     for required in ["super::fork::setup_cow_pages_with_vmas(",
         "child_process.page_table = Some(child_page_table);",

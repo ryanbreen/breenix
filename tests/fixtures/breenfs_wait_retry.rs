@@ -9,6 +9,9 @@ impl<T> Once<T> {
     pub const fn new() -> Self {
         Self(OnceLock::new())
     }
+    pub fn get(&self) -> Option<&T> {
+        self.0.get()
+    }
     pub fn call_once(&self, init: impl FnOnce() -> T) -> &T {
         self.0.get_or_init(init)
     }
@@ -86,6 +89,21 @@ pub mod time {
     }
 }
 pub mod memory {
+    pub mod kmem {
+        pub struct ReclaimCtx;
+        pub struct Shrinker;
+        impl Shrinker {
+            pub const fn new(
+                _: &str,
+                _: u32,
+                _: fn() -> usize,
+                _: fn(usize, ReclaimCtx) -> usize,
+            ) -> Self {
+                Self
+            }
+        }
+        pub fn register_shrinker(_: &Shrinker) {}
+    }
     pub mod frame_allocator {
         pub struct Stats {
             pub total_bytes: u64,
@@ -131,11 +149,10 @@ pub mod process {
         super::TID.get()
     }
 
-    pub fn current_process_manager_owner_identity() -> (u64, u64) {
-        (current_process_manager_cpu(), current_process_manager_tid())
-    }
-
-    PM_OWNER_QUERIES
+    #[allow(dead_code)] // The assertion reads the entire owner snapshot.
+    #[path = "PM_OWNER_PATH"]
+    mod owner_query;
+    pub use owner_query::process_manager_owner_snapshot;
 }
 pub mod tracing {
     pub mod output {
@@ -176,65 +193,96 @@ pub mod task {
         }
     }
     pub mod waitqueue {
-        use super::thread::ThreadState;
-        use super::super::{KILL_DURING_PREPARE, KILL_PENDING};
-        use std::cell::Cell;
-
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        pub enum PrepareOutcome {
-            Queued,
-            Mismatch,
-            PublishFailed,
-            OutOfMemory,
-        }
-        thread_local! {
-            pub static REFUSAL: Cell<PrepareOutcome> = const { Cell::new(PrepareOutcome::OutOfMemory) };
-        }
         pub struct WaitQueueHead;
         impl WaitQueueHead {
             pub fn new() -> Self {
                 Self
             }
-            pub fn prepare_to_wait_checked(
-                &self,
-                _: ThreadState,
-                _: Option<u64>,
-                matches: impl FnOnce() -> bool,
-            ) -> PrepareOutcome {
-                assert_eq!(super::super::per_cpu::preempt_count(), 1);
-                super::super::PREPARES.with(|count| {
-                    assert_eq!(count.replace(count.get() + 1), 0, "retried before sleeping");
-                });
-                if KILL_DURING_PREPARE.get() {
-                    KILL_PENDING.set(true);
-                }
-                if matches() {
-                    REFUSAL.get()
-                } else {
-                    PrepareOutcome::Mismatch
-                }
-            }
-            pub fn finish_wait(&self) {
-                assert!(KILL_PENDING.get(), "no waiter was published");
-            }
             pub fn wake_up(&self) {}
             pub fn wake_up_deferred(&self) {}
         }
-        pub fn schedule_current_wait() {
-            assert!(KILL_PENDING.get(), "no waiter was published");
+    }
+    pub mod park {
+        use super::waitqueue::WaitQueueHead;
+        use crate::{KILL_DURING_PREPARE, KILL_PENDING, PREPARES};
+        use core::{
+            cell::Cell,
+            sync::atomic::{AtomicU32, Ordering},
+        };
+        #[path = "PARK_RELEASE_PATH"]
+        mod sleep_release;
+        fn depth() -> u32 {
+            crate::per_cpu::preempt_count()
+        }
+        pub enum WaitMode {
+            Uninterruptible,
+        }
+        #[allow(dead_code)] // Ends chosen by the real scheduler in other tests.
+        #[derive(Clone, Copy)]
+        pub enum WaitEnd {
+            Condition,
+            Woken,
+            Timeout,
+            Interrupted(i32),
+            NoMemory,
+            Killed,
+        }
+        thread_local! {
+            pub static REFUSAL: Cell<WaitEnd> = const { Cell::new(WaitEnd::NoMemory) };
+        }
+        pub fn wait(
+            _: &WaitQueueHead,
+            ready: impl FnOnce() -> bool,
+            _: Option<u64>,
+            _: WaitMode,
+        ) -> Result<WaitEnd, ()> {
+            PREPARES.with(|count| assert_eq!(count.replace(count.get() + 1), 0));
+            if ready() {
+                return Ok(WaitEnd::Condition);
+            }
+            if KILL_DURING_PREPARE.get() {
+                KILL_PENDING.set(true);
+            }
+            Ok(REFUSAL.get())
+        }
+        pub fn retry_pause() {
+            let released = sleep_release::release_for_sleep();
+            crate::arch_halt_with_interrupts();
+            sleep_release::retake_after_sleep(released);
+        }
+        pub fn announce(count: &AtomicU32) {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+        pub fn withdraw(count: &AtomicU32) {
+            count.fetch_sub(1, Ordering::SeqCst);
+        }
+        pub fn should_wake(count: &AtomicU32) -> bool {
+            count.load(Ordering::SeqCst) != 0
         }
     }
 }
 
 pub mod block {
     pub mod cache {
+        pub enum PressureWait {
+            Progress,
+            TimedOut,
+            Unavailable,
+        }
         pub trait Wait {
+            fn wait_for_pressure(&self, observed: u64) -> PressureWait;
             fn generation(&self) -> u64;
             fn wait(&self, observed: u64);
             fn wake_all(&self);
         }
         pub struct BufferCache<W>(pub W);
         impl<W> BufferCache<W> {
+            pub fn reclaimable_frames(&self) -> usize {
+                unreachable!()
+            }
+            pub fn shrink(&self, _: usize) -> usize {
+                unreachable!()
+            }
             pub fn with_capacity(wait: W, _: usize) -> Self {
                 Self(wait)
             }
@@ -245,6 +293,27 @@ pub mod block {
     }
     #[path = "CACHE_PATH"]
     pub mod cache_kernel;
+}
+pub mod sync {
+    mod lock_core {
+        #[derive(Clone, Copy)]
+        pub struct Class;
+        impl Class {
+            pub fn here() -> Self {
+                Self
+            }
+        }
+        pub type NotSend = core::marker::PhantomData<*const ()>;
+    }
+    fn sleep_in_hardirq(_: &lock_core::Class, _: &'static core::panic::Location<'static>) -> bool {
+        false
+    }
+    fn note_sleep_acquired(_: &lock_core::Class, _: &'static core::panic::Location<'static>) {}
+    fn note_sleep_released(_: &lock_core::Class) {}
+    #[allow(dead_code)] // Only the exclusive lock is used by the mount.
+    #[path = "SLEEP_LOCK_PATH"]
+    mod sleep_lock;
+    pub use sleep_lock::{SleepGuard, SleepLock};
 }
 pub mod fs {
     pub mod errno {
@@ -264,7 +333,7 @@ pub mod fs {
 fn main() {
     use block::cache::Wait;
     use fs::{commit_signal::CommitSignal, mount_lock::MountLock};
-    use task::waitqueue::{PrepareOutcome, REFUSAL};
+    use task::park::{WaitEnd, REFUSAL};
 
     static MOUNT: OnceLock<MountLock<u32>> = OnceLock::new();
     let scenario = std::env::args().nth(1).unwrap();
@@ -312,29 +381,38 @@ fn main() {
             cache.wait(cache.generation());
         }
         "publish-refused" => {
-            REFUSAL.set(PrepareOutcome::PublishFailed);
+            REFUSAL.set(WaitEnd::Killed);
             let signal = CommitSignal::new();
             let outcome = signal.wait(signal.epoch(), None);
             assert_eq!(format!("{outcome:?}"), "Err(Errno(4))");
         }
         "killed-during-wake" => {
             KILL_DURING_PREPARE.set(true);
-            REFUSAL.set(PrepareOutcome::Queued);
+            REFUSAL.set(WaitEnd::Woken);
             let signal = CommitSignal::new();
-            assert_eq!(format!("{:?}", signal.wait(signal.epoch(), None)), "Err(Errno(4))");
+            assert_eq!(
+                format!("{:?}", signal.wait(signal.epoch(), None)),
+                "Err(Errno(4))"
+            );
         }
         "killed-allocation-refused" => {
             KILL_DURING_PREPARE.set(true);
             let signal = CommitSignal::new();
-            assert_eq!(format!("{:?}", signal.wait(signal.epoch(), None)), "Err(Errno(4))");
+            assert_eq!(
+                format!("{:?}", signal.wait(signal.epoch(), None)),
+                "Err(Errno(4))"
+            );
         }
         "killed-mount-contender" => {
             let mount = MOUNT.get_or_init(|| MountLock::new(4));
             HOLDER.with(|holder| holder.replace(Some(mount.lock())));
             KILL_DURING_PREPARE.set(true);
-            REFUSAL.set(PrepareOutcome::PublishFailed);
+            REFUSAL.set(WaitEnd::Killed);
             assert!(mount.lock_interruptible().is_err());
-            assert!(HOLDER.with(|holder| holder.borrow().is_some()), "lock owner had to finish");
+            assert!(
+                HOLDER.with(|holder| holder.borrow().is_some()),
+                "lock owner had to finish"
+            );
         }
         "epoch-moved" => {
             let signal = CommitSignal::new();
@@ -346,6 +424,9 @@ fn main() {
     }
     assert_eq!(PREPARES.get(), 1);
     assert_eq!(per_cpu::preempt_count(), u32::from(inherited_brake));
-    let should_halt = matches!(scenario.as_str(), "worker" | "foreground" | "mount" | "cache");
+    let should_halt = matches!(
+        scenario.as_str(),
+        "worker" | "foreground" | "mount" | "cache"
+    );
     assert_eq!(HALTS.get(), u32::from(should_halt));
 }

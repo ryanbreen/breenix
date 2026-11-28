@@ -31,8 +31,10 @@ pub(crate) enum Uart {}
 /// Proof that this CPU owns the UART. Only `uart_owner` creates one.
 pub(crate) type Ownership = uart_owner::Ownership<Uart>;
 
+#[cfg(any(not(test), target_os = "breenix", target_os = "none"))]
 static STATE: uart_owner::State = uart_owner::State::new();
 
+#[cfg(any(not(test), target_os = "breenix", target_os = "none"))]
 impl Port for Uart {
     type Writer = Writer;
 
@@ -627,3 +629,7 @@ impl<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool> Drop
         self.flush();
     }
 }
+
+#[cfg(all(test, not(any(target_os = "breenix", target_os = "none"))))]
+#[path = "../../tests/fixtures/serial_line_cases.rs"]
+mod host_cases;

@@ -1,5 +1,13 @@
 //! DHCP exchanges against a deterministic wire peer, using production parsers.
 extern crate alloc;
+extern crate self as log;
+
+// The deterministic peer observes packets and configuration, not logging.
+#[macro_export]
+macro_rules! info { ($($arg:tt)*) => { let _ = format_args!($($arg)*); }; }
+#[macro_export]
+macro_rules! warn { ($($arg:tt)*) => { let _ = format_args!($($arg)*); }; }
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 #[path = "../kernel/src/net/dhcp.rs"]
@@ -420,7 +428,7 @@ fn procfs_secondary_dns_and_enomem() {
     assert!(text.contains("nameserver 192.0.2.53\nnameserver 192.0.2.54\n"));
     assert!(text.contains("ntpserver 192.0.2.123\nntpserver 192.0.2.124\n"));
     assert_eq!(dhcp::lease().unwrap().ntp_servers, [Some([192, 0, 2, 123]), Some([192, 0, 2, 124]), None]);
-    assert_eq!(proc_net::list_entries().unwrap(), ["pnp", "tcp"]);
+    assert_eq!(proc_net::list_entries().unwrap(), ["pnp", "tcp", "tcp_stats"]);
     FAIL_ALLOC.with(|f| f.set(true));
     let pnp = proc_net::generate_pnp();
     let entries = proc_net::list_entries();

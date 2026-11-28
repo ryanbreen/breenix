@@ -316,22 +316,8 @@ pub(crate) fn current_process_manager_tid() -> u64 {
     crate::per_cpu::current_thread_id_lock_free().unwrap_or(PM_LOCK_OWNER_TID_UNKNOWN)
 }
 
-/// Snapshot the best-effort PROCESS_MANAGER lock owner.
-pub fn process_manager_owner_snapshot() -> Option<(u64, u64)> {
-    let cpu = PROCESS_MANAGER_OWNER_CPU.load(Ordering::Acquire);
-    if cpu == PM_LOCK_OWNER_NONE {
-        return None;
-    }
-    let tid = PROCESS_MANAGER_OWNER_TID.load(Ordering::Relaxed);
-    Some((cpu, tid))
-}
-
-/// Whether this CPU currently owns the process-manager lock.
-#[inline(always)]
-pub fn process_manager_held_on_current_cpu() -> bool {
-    process_manager_owner_snapshot()
-        .is_some_and(|(cpu, _)| cpu == current_process_manager_cpu())
-}
+mod owner_query;
+pub use owner_query::{process_manager_held_on_current_cpu, process_manager_owner_snapshot};
 
 /// #821: a scope, entered on the CPU that takes an interrupt, inside which no
 /// BLOCKING `PROCESS_MANAGER` acquisition may happen.

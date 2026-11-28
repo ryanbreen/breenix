@@ -3390,11 +3390,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         // A probe starved at admission can defer verification for this round
         // if the same disk completed another command during the probe.
         #[cfg(all(not(test), target_arch = "x86_64"))]
-        if result == Err(Errno(ETIMEDOUT)) && progress.is_some_and(|(port, before)| {
-            crate::drivers::ahci::completed_io(port) != before
-        }) {
-            return Ok(());
-        }
+        return crate::drivers::watchdog_round::allow_progress_on_admission_timeout(
+            result,
+            Errno(ETIMEDOUT),
+            || progress.is_some_and(|(port, before)| crate::drivers::ahci::completed_io(port) != before),
+        );
+        #[cfg(any(test, not(target_arch = "x86_64")))]
         result
     }
 

@@ -81,23 +81,138 @@ fn rust_sources_below(relative: &str) -> &'static Vec<(String, String)> {
     })
 }
 
+fn code_mask(source: &str) -> Vec<bool> {
+    let bytes = source.as_bytes();
+    let mut mask = vec![true; bytes.len()];
+    let mut line_comment = false;
+    let mut block_comment_depth = 0usize;
+    let mut string = false;
+    let mut character = false;
+    let mut raw_string_hashes = None;
+    let mut escaped = false;
+    let mut index = 0usize;
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if line_comment {
+            if byte == b'\n' {
+                line_comment = false;
+            } else {
+                mask[index] = false;
+            }
+            index += 1;
+            continue;
+        }
+        if block_comment_depth != 0 {
+            mask[index] = false;
+            if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+                mask[index + 1] = false;
+                block_comment_depth += 1;
+                index += 2;
+            } else if byte == b'*' && bytes.get(index + 1) == Some(&b'/') {
+                mask[index + 1] = false;
+                block_comment_depth -= 1;
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if let Some(hashes) = raw_string_hashes {
+            mask[index] = false;
+            if byte == b'"'
+                && bytes
+                    .get(index + 1..index + 1 + hashes)
+                    .is_some_and(|suffix| suffix.iter().all(|byte| *byte == b'#'))
+            {
+                mask[index + 1..=index + hashes].fill(false);
+                raw_string_hashes = None;
+                index += hashes + 1;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if string || character {
+            mask[index] = false;
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if (string && byte == b'"') || (character && byte == b'\'') {
+                string = false;
+                character = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'/') {
+            mask[index] = false;
+            mask[index + 1] = false;
+            line_comment = true;
+            index += 2;
+            continue;
+        }
+        if byte == b'/' && bytes.get(index + 1) == Some(&b'*') {
+            mask[index] = false;
+            mask[index + 1] = false;
+            block_comment_depth = 1;
+            index += 2;
+            continue;
+        }
+        if byte == b'r' {
+            let mut quote = index + 1;
+            while bytes.get(quote) == Some(&b'#') {
+                quote += 1;
+            }
+            if bytes.get(quote) == Some(&b'"') {
+                mask[index..=quote].fill(false);
+                raw_string_hashes = Some(quote - index - 1);
+                index = quote + 1;
+                continue;
+            }
+        }
+        if byte == b'"' {
+            mask[index] = false;
+            string = true;
+            index += 1;
+            continue;
+        }
+        if byte == b'\'' {
+            let plain_char = bytes.get(index + 2) == Some(&b'\'');
+            let escaped_char =
+                bytes.get(index + 1) == Some(&b'\\') && bytes.get(index + 3) == Some(&b'\'');
+            if plain_char || escaped_char {
+                mask[index] = false;
+                character = true;
+            }
+        }
+        index += 1;
+    }
+    mask
+}
+
 fn function_body<'a>(source: &'a str, name: &str) -> &'a str {
+    function_body_with_mask(source, name, &code_mask(source))
+}
+
+fn function_body_with_mask<'a>(source: &'a str, name: &str, mask: &[bool]) -> &'a str {
     let signature = format!("fn {name}");
-    let start = source
-        .find(&signature)
-        .unwrap_or_else(|| panic!("find function {name}"));
-    let open = source[start..]
-        .find('{')
-        .map(|offset| start + offset)
+    let start = source.find(&signature).unwrap_or_else(|| panic!("find function {name}"));
+    let bytes = source.as_bytes();
+    let open = (start..bytes.len()).find(|&at| mask[at] && bytes[at] == b'{')
         .unwrap_or_else(|| panic!("find opening brace for {name}"));
-    let mut depth = 0usize;
-    for (offset, byte) in source.as_bytes()[open..].iter().enumerate() {
-        match byte {
+    let mut depth = 0;
+    for at in open..bytes.len() {
+        if !mask[at] {
+            continue;
+        }
+        match bytes[at] {
             b'{' => depth += 1,
             b'}' => {
                 depth -= 1;
                 if depth == 0 {
-                    return &source[open + 1..open + offset];
+                    return &source[open + 1..at];
                 }
             }
             _ => {}
@@ -105,6 +220,7 @@ fn function_body<'a>(source: &'a str, name: &str) -> &'a str {
     }
     panic!("find closing brace for {name}")
 }
+
 // ---------------------------------------------------------------------------
 // TTBR0 install census (#786)
 // ---------------------------------------------------------------------------
@@ -438,6 +554,7 @@ fn aarch64_scoped_functions(sources: &[(String, String)]) -> Vec<(String, String
     let mut out = Vec::new();
     for (file, source) in sources {
         let arch_file = file.contains("/aarch64/");
+        let mask = code_mask(source);
         for name in declared_function_names(source) {
             if !arch_file
                 && !function_attributes(source, &name).contains("target_arch = \"aarch64\"")
@@ -447,7 +564,7 @@ fn aarch64_scoped_functions(sources: &[(String, String)]) -> Vec<(String, String
             out.push((
                 file.clone(),
                 name.clone(),
-                function_body(source, &name).to_string(),
+                function_body_with_mask(source, &name, &mask).to_string(),
             ));
         }
     }
@@ -780,24 +897,31 @@ fn the_caller_census_catches_a_wrapper_that_skips_the_discipline() {
 /// the old reader, because the old reader stopped at the first call.
 fn call_arguments(body: &str, call: &str) -> Vec<String> {
     let needle = format!("{call}(");
+    let mask = code_mask(body);
+    let bytes = body.as_bytes();
     let mut out = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(offset) = body[cursor..].find(&needle) {
-        let at = cursor + offset;
-        let open = at + needle.len();
-        let is_longer_identifier = body[..at]
-            .chars()
-            .last()
-            .map(|character| character.is_alphanumeric() || character == '_')
-            .unwrap_or(false);
-        let end = match body[open..].find(')') {
-            Some(end) => end,
-            None => break,
-        };
-        if !is_longer_identifier {
-            out.push(body[open..open + end].trim().to_string());
+    for (at, _) in body.match_indices(&needle) {
+        if !mask[at] || body[..at].chars().last()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+        {
+            continue;
         }
-        cursor = open + end;
+        let start = at + needle.len();
+        let mut depth = 1;
+        for offset in start..bytes.len() {
+            if !mask[offset] {
+                continue;
+            }
+            match bytes[offset] {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                out.push(body[start..offset].trim().to_owned());
+                break;
+            }
+        }
     }
     out
 }
@@ -1885,9 +2009,13 @@ fn bound_expression(body: &str, name: &str) -> Option<String> {
 /// Functions declared in `source` whose body reads `ttbr0_el1` with an `mrs`.
 /// A call to one of these is a register read-back however it is spelled.
 fn register_reading_functions(source: &str) -> Vec<String> {
+    if !source.contains("ttbr0_el1") {
+        return Vec::new();
+    }
+    let mask = code_mask(source);
     let mut out = Vec::new();
     for name in declared_function_names(source) {
-        let body = function_body(source, &name);
+        let body = function_body_with_mask(source, &name, &mask);
         if body.contains("mrs") && body.contains("ttbr0_el1") {
             out.push(name);
         }
@@ -2562,7 +2690,14 @@ fn both_aarch64_gates_fail_on_an_untagged_publish() {
 fn asid_tag_constructions(source: &str, discipline_tag: (u64, u32)) -> Vec<String> {
     let mut out = Vec::new();
     for (index, line) in without_line_comments(source).lines().enumerate() {
-        if !line.contains('|') {
+        // A boolean OR next to a maximum-LBA check is unrelated to
+        // constructing a tagged root. Count only the bitwise operator.
+        let bytes = line.as_bytes();
+        if !bytes.iter().enumerate().any(|(at, &byte)| {
+            byte == b'|'
+                && at.checked_sub(1).and_then(|prev| bytes.get(prev)) != Some(&b'|')
+                && bytes.get(at + 1) != Some(&b'|')
+        }) {
             continue;
         }
         if spells_asid_field(line, discipline_tag) {

@@ -1,5 +1,6 @@
 #![allow(dead_code)] // Host fixture also drives the public allocation entry points.
-include!("fixtures/libc_malloc_host.rs");
+extern crate self as libbreenix;
+include!("fixtures/libc_malloc_stubs.rs");
 use allocation_string as string;
 
 #[path = "../libs/libbreenix-libc/src/stdlib/alloc_cache.rs"]

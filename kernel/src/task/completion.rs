@@ -395,10 +395,9 @@ impl Completion {
             trace_wait_timeout_stage(0);
 
             #[cfg(target_arch = "aarch64")]
-            {
-                crate::arch_impl::aarch64::context_switch::run_deferred_reclamation();
-                crate::arch_impl::aarch64::context_switch::schedule_from_kernel();
-            }
+            // BlockedOnIO is published with the baseline released. Save the
+            // continuation before doing work that can take locks.
+            crate::arch_impl::aarch64::context_switch::schedule_from_kernel();
             // Published before the done check that precedes the halt, so a
             // completion is either seen by that check or finds this CPU to
             // interrupt.

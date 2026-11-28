@@ -7,7 +7,7 @@
 //! once per window; callers whose sector ranges overlap, when either writes,
 //! wait for each other, and a flush waits for the requests in flight.
 
-use super::blk_config;
+use super::{blk_config, blk_wait};
 use super::blk_queue::{
     self, request_type, split_layout, split_queue_size, Admission, BlkQueue, ChainStorage, Desc,
     DmaMemory, Drain, RangeTable, RequestError, RingMemory, SplitLayout, SubmitError,
@@ -444,23 +444,18 @@ impl SlotCompletion {
         request: u32,
         io: IoContext,
     ) -> Result<(), &'static str> {
-        let started_ns = monotonic_now_ns();
-        let sleeps = io == IoContext::Sleepable;
-        loop {
-            match self.completion.wait_timeout_uninterruptible(token, BLOCK_MMIO_WAIT_SLICE_NS) {
-                Ok(true) => return Ok(()),
-                Ok(false) => {}
-                Err(_) => return Err(NOT_SLEEPABLE_ERROR),
-            }
-            if device_has_failed(state) {
-                return Err("Block MMIO device failed with a request outstanding");
-            }
-            let waited_ns = monotonic_now_ns().saturating_sub(started_ns);
-            if !sleeps && waited_ns >= BLOCK_MMIO_BOOTSTRAP_WAIT_LIMIT_NS {
-                return Err("Block MMIO request not completed during early boot");
-            }
-            report_slow_request(request, waited_ns);
-        }
+        blk_wait::wait_for_request(
+            io == IoContext::Sleepable,
+            BLOCK_MMIO_BOOTSTRAP_WAIT_LIMIT_NS,
+            monotonic_now_ns,
+            || self.completion.wait_timeout_uninterruptible(token, BLOCK_MMIO_WAIT_SLICE_NS),
+            || device_has_failed(state),
+            |waited_ns| report_slow_request(request, waited_ns),
+        ).map_err(|error| match error {
+            blk_wait::WaitError::Refused => NOT_SLEEPABLE_ERROR,
+            blk_wait::WaitError::DeviceFailed => "Block MMIO device failed with a request outstanding",
+            blk_wait::WaitError::BootstrapDeadline => "Block MMIO request not completed during early boot",
+        })
     }
 }
 

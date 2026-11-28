@@ -5,32 +5,17 @@ import os
 import subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
-source = (ROOT / "kernel/src/fs/namei.rs").read_text()
-def function(name):
-    start = source.index("fn " + name + "(")
-    # These functions end at a top-level closing brace.
-    end = source.index("\n}", start) + 2
-    return source[start:end]
-production = "\n".join(function(n) for n in ["copy_bytes", "join", "push_components", "is_root", "working_dir_path_bytes", "text_path"])
 harness = r'''
-use core::sync::atomic::{AtomicBool, Ordering};
-const ENOENT: i32 = 2;
-const EINVAL: i32 = 22;
-const ENAMETOOLONG: i32 = 36;
-const PATH_MAX: usize = 4096;
-const NAME_MAX: usize = 255;
-static ROOT_CHANGED: AtomicBool = AtomicBool::new(true);
-#[derive(Clone)]
-struct Frame { name: Vec<u8>, node: u64 }
-enum WorkingDir { Root, Frames(Vec<Frame>) }
-struct Held(Option<()>);
-impl Drop for Held { fn drop(&mut self) { self.0.take(); } }
-fn try_current_dirs() -> Result<(WorkingDir, WorkingDir), u64> {
-    Ok((WorkingDir::Root, WorkingDir::Frames(vec![Frame { name: b"jail".to_vec(), node: 2 }])))
-}
-fn frames(dir: &WorkingDir, _: &mut Held) -> Result<Vec<Frame>, u64> {
-    match dir { WorkingDir::Root => Ok(vec![]), WorkingDir::Frames(f) => Ok(f.clone()) }
-}
+extern crate alloc;
+#[path = "@ROOT@/kernel/src/syscall/errno.rs"]
+pub mod errno;
+mod syscall { pub use crate::errno; }
+#[path = "@ROOT@/kernel/src/fs/path_bytes.rs"]
+mod path_bytes;
+use path_bytes::{Frame, push_components, relative_path, text_path};
+
+fn frame(name: Vec<u8>, node: u64) -> Frame<u64, ()> { Frame { name, node, pin: () } }
+fn jail() -> Frame<u64, ()> { frame(b"jail".to_vec(), 2) }
 #[test]
 fn non_utf8_components_and_cwd_remain_exact() {
     let mut pending = vec![];
@@ -38,17 +23,18 @@ fn non_utf8_components_and_cwd_remain_exact() {
     assert_eq!(pending.pop().unwrap(), b"jail");
     let name = pending.pop().unwrap();
     assert_eq!(name, b"child\xff");
-    let dir = WorkingDir::Frames(vec![Frame { name: b"jail".to_vec(), node: 2 }, Frame { name, node: 3 }]);
-    assert_eq!(working_dir_path_bytes(&dir).unwrap(), b"/child\xff");
+    let dir = [jail(), frame(name, 3)];
+    assert_eq!(relative_path(&dir, &[jail()]).unwrap(), b"/child\xff");
+    let Frame { pin: (), .. } = dir[0];
 }
 #[test]
 fn cwd_outside_root_returns_enoent() {
-    assert_eq!(working_dir_path_bytes(&WorkingDir::Root).unwrap_err(), 2);
-    let other = WorkingDir::Frames(vec![Frame { name: b"other".to_vec(), node: 4 }]);
-    assert_eq!(working_dir_path_bytes(&other).unwrap_err(), 2);
+    assert_eq!(relative_path(&[], &[jail()]).unwrap_err(), 2);
+    let other = [frame(b"other".to_vec(), 4)];
+    assert_eq!(relative_path(&other, &[jail()]).unwrap_err(), 2);
     // A same-spelled directory with a different inode is also outside.
-    let different = WorkingDir::Frames(vec![Frame { name: b"jail".to_vec(), node: 5 }]);
-    assert_eq!(working_dir_path_bytes(&different).unwrap_err(), 2);
+    let different = [frame(b"jail".to_vec(), 5)];
+    assert_eq!(relative_path(&different, &[jail()]).unwrap_err(), 2);
 }
 #[test]
 fn text_paths_keep_an_inode_lookup_and_refuse_a_name_they_cannot_give() {
@@ -68,7 +54,7 @@ fn component_limit_remains_enametoolong() {
 '''
 with tempfile.TemporaryDirectory(prefix="breenix-namei-path-") as tmp:
     test = Path(tmp) / "tests.rs"
-    test.write_text(harness + production)
+    test.write_text(harness.replace("@ROOT@", str(ROOT)))
     binary = Path(tmp) / "tests"
     env = dict(os.environ, CARGO_BUILD_JOBS="6")
     subprocess.run(["rustc", "--edition=2021", "--test", str(test), "-o", str(binary)], cwd=ROOT, env=env, check=True)
