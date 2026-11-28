@@ -61,6 +61,15 @@ impl Geometry {
     pub fn slot_top(self, base: u64, slot: usize) -> u64 {
         base + (slot as u64 + 1) * self.stride()
     }
+
+    /// Whether all 8 bytes of the word at `addr` lie in the stack whose top
+    /// is `top`. The window around a stack is guard pages and unmapped VA.
+    /// ARM64's ERET resume trace is the kernel's one reader of a saved SP's
+    /// frame; the host tests build this module as a test crate.
+    #[cfg(any(test, target_arch = "aarch64"))]
+    pub fn holds_word(self, top: u64, addr: u64) -> bool {
+        addr >= top.saturating_sub(self.stack_bytes) && addr.checked_add(8).is_some_and(|end| end <= top)
+    }
 }
 
 /// One kernel stack: its window allocation, slot and mapped range.

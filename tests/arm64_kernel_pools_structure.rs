@@ -65,3 +65,23 @@ fn both_frame_pool_paths_carve_no_stack_pool() {
         "kernel stacks must take their VA from the stack window"
     );
 }
+
+/// A saved SP can be its stack's top (a user thread that has not run yet),
+/// and since E1-10 the word 0x20 above a top is the next slot's guard page.
+/// The ERET resume trace reads that word only when it lies inside the
+/// thread's own kernel stack.
+#[test]
+fn the_eret_resume_trace_reads_inside_its_own_stack() {
+    let switch = code_only(&repo_text("kernel/src/arch_impl/aarch64/context_switch.rs"));
+    let start = switch.find("fn trace_eret_resume(").expect("trace_eret_resume");
+    let body = &switch[start..];
+    let body = &body[..body.find("\nfn ").unwrap_or(body.len())];
+    let bound = body
+        .find("kernel_stack::stack_holds_word(")
+        .expect("trace_eret_resume must bound its slot read by the thread's kernel stack");
+    let read = body
+        .find("read_volatile(")
+        .expect("trace_eret_resume reads the resume slot");
+    assert!(bound < read, "the stack bound must come before the read");
+    assert!(!body.contains("sp >= 0x20"), "the old unbounded guard is back");
+}

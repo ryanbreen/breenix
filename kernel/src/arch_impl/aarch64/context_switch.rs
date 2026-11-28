@@ -1255,10 +1255,14 @@ fn trace_eret_resume(thread: &Thread) {
         return;
     }
 
-    let slot20 = if thread.context.sp >= 0x20 {
-        unsafe { core::ptr::read_volatile((thread.context.sp + 0x20) as *const u64) }
-    } else {
-        0
+    // A user thread that has not run yet saves its stack's top as its SP, and
+    // the word 0x20 above a top is the next slot's guard page (E1-10).
+    let slot_addr = thread.context.sp.wrapping_add(0x20);
+    let slot20 = match thread.kernel_stack_top {
+        Some(top) if crate::memory::kernel_stack::stack_holds_word(top.as_u64(), slot_addr) => {
+            unsafe { core::ptr::read_volatile(slot_addr as *const u64) }
+        }
+        _ => 0,
     };
 
     crate::tracing::record_event(

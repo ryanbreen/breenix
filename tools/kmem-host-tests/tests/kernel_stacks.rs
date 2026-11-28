@@ -312,3 +312,21 @@ fn guard_pages_are_unmapped_and_a_freed_stack_waits_for_the_flush() {
     assert_eq!(after.slot, freed.slot, "the flushed slot is the smallest free extent");
     assert_eq!(world.translate(after.bottom - PAGE), None);
 }
+
+/// A word is inside a stack only when all 8 of its bytes lie between the
+/// stack's bottom and its top. A thread that has not run yet saves its
+/// stack's top as its SP, and the word 0x20 above that SP is in the next
+/// slot's guard page, which a diagnostic read must not touch.
+#[test]
+fn a_word_above_a_stack_top_is_outside_the_stack() {
+    let top = ARM64_STACKS.slot_top(0x1000_0000, 16);
+    let bottom = top - ARM64_STACKS.stack_bytes;
+    assert!(!ARM64_STACKS.holds_word(top, top + 0x20), "0x20 above a saved top");
+    assert!(!ARM64_STACKS.holds_word(top, top), "the word at the top");
+    assert!(!ARM64_STACKS.holds_word(top, top - 4), "a word straddling the top");
+    assert!(ARM64_STACKS.holds_word(top, top - 8), "the highest word");
+    assert!(ARM64_STACKS.holds_word(top, top - 0x28 + 0x20), "0x20 above an interior SP");
+    assert!(ARM64_STACKS.holds_word(top, bottom), "the lowest word");
+    assert!(!ARM64_STACKS.holds_word(top, bottom - 8), "the guard page below");
+    assert!(!ARM64_STACKS.holds_word(u64::MAX, u64::MAX - 4), "no overflow at the end of VA");
+}

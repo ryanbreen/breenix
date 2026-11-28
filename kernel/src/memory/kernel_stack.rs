@@ -569,6 +569,14 @@ pub(crate) fn is_kernel_stack_slot_live(stack_top: u64) -> bool {
     })
 }
 
+/// True when the 8-byte word at `addr` lies inside the kernel stack whose top
+/// is `stack_top`, so a diagnostic may read it without touching the guard
+/// page or the next slot's.
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn stack_holds_word(stack_top: u64, addr: u64) -> bool {
+    GEOMETRY.holds_word(stack_top, addr)
+}
+
 /// True when `sp` names a byte inside the kernel stack whose top is `stack_top`.
 #[cfg(target_arch = "aarch64")]
 pub(crate) fn sp_within_kernel_stack(sp: u64, stack_top: u64) -> bool {
