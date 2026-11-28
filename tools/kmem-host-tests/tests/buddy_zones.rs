@@ -236,7 +236,7 @@ fn small_dma32_zones_stay_usable_under_a_large_normal_zone() {
         let world = one_zone(dma32, Mobility::Movable);
         world.zones.set_exists(NORMAL, true);
         world.seal(NORMAL_FRAMES);
-        let (marks, reserve) = { let z = world.zones.zone(DMA32); (z.marks(), z.reserve()) };
+        let (marks, reserve) = { let z = world.zones.zone(DMA32); (z.marks(), z.reserve_frames()) };
         assert!(bounds_hold(dma32, marks, reserve), "{dma32} frames: {marks:?}, reserve {reserve}");
 
         let take = |want| zone::alloc_block(&world.map, &world.zones, want, 0, Mobility::Movable, Ctx::Normal);

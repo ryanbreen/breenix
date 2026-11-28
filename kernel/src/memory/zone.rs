@@ -83,7 +83,7 @@ impl Zone {
         self.marks
     }
 
-    pub fn reserve(&self) -> u64 {
+    pub fn reserve_frames(&self) -> u64 {
         self.reserve
     }
 

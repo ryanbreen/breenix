@@ -209,7 +209,7 @@ impl ZoneMirror {
         self.present.store(zone.buddy.present_frames(), Ordering::Relaxed);
         self.free.store(zone.free_frames(), Ordering::Relaxed);
         self.min.store(zone.marks().min, Ordering::Relaxed);
-        self.reserve.store(zone.reserve(), Ordering::Relaxed);
+        self.reserve.store(zone.reserve_frames(), Ordering::Relaxed);
         self.pressure.store(zone.pressure(), Ordering::Relaxed);
     }
 }
