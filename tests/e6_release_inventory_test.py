@@ -177,7 +177,7 @@ class SeedPublication(unittest.TestCase):
         published = ('$TARGET_DIR/ext2-aarch64.img', '$TARGET_DIR/ext2.img')
         for path in published:
             self.assertIn(f'SEED_FILE="{path}"', source)
-        # Every packing step writes the partial file (OUTPUT_FILE), never SEED_FILE.
+        # The dd, mke2fs, mount and ext2-owners lines name OUTPUT_FILE, not SEED_FILE.
         writers = [line for line in lines if any(step in line for step in (
             'dd if=/dev/zero', 'mke2fs ', 'mount "', 'mount /work', 'ext2-owners.py'))]
         self.assertTrue(writers)
@@ -188,7 +188,7 @@ class SeedPublication(unittest.TestCase):
         publish = source.index('mv -f "$OUTPUT_FILE" "$SEED_FILE"')
         self.assertLess(layout, publish)
         self.assertLess(publish, source.index('cp "$SEED_FILE" "$TESTDATA_FILE"'))
-        # Nothing else names the published seed as a destination.
+        # SEED_FILE appears only in its assignment, the mv, the testdata copy and the size line.
         destinations = [line for line in lines if 'SEED_FILE' in line
                         and not line.lstrip().startswith(('#', 'echo', 'SEED_FILE=', 'OUTPUT_FILE='))]
         self.assertEqual(sorted(line.strip() for line in destinations),

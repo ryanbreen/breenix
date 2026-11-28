@@ -49,7 +49,7 @@ class ReplayRecords(unittest.TestCase):
         self.assertTrue(recorded)
         for name, digest in recorded.items():
             self.assertEqual(staged.get(name), digest, name)
-        # Every staged tool-target rlib and link input the D1 build reads is recorded.
+        # The record names the staged tool-target rlibs and link inputs, the hosted spec aside.
         self.assertEqual({name for name in staged if not name.endswith('-hosted.json')}, set(recorded))
 
 
