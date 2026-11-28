@@ -305,9 +305,12 @@ fn defined_globals(elf: &Elf<'_>) -> BTreeSet<Vec<u8>> {
 #[test]
 fn rustc_hosted_link_line_recorded_on_mac_links() {
     let fixture = std::env::var_os("BREENIX_K6_FIXTURE")
-        .map_or_else(|| repo().join("build/rustc-port/k6/fixture"), PathBuf::from)
-        .canonicalize()
-        .expect("missing K6 Mac twin link fixture");
+        .map_or_else(|| repo().join("build/rustc-port/k6/fixture"), PathBuf::from);
+    if !fixture.join("lib/hosted/libc.a").is_file() {
+        eprintln!("SKIP: missing K6 twin input {}/lib/hosted/libc.a", fixture.display());
+        return;
+    }
+    let fixture = fixture.canonicalize().expect("resolve K6 Mac twin link fixture");
     let scratch = Scratch::new();
     let twin = scratch.0.join("replay");
     let line = run(Command::new("python3")

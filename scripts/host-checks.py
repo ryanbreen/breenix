@@ -394,9 +394,9 @@ def discover(root=ROOT):
     checks.append(Check(id="inputs:rust-fork-verify", group="inputs", argv=["bash", "scripts/rust-fork.sh", "verify"],
                         timeout=300, lock="inputs", note="the pinned Rust library userspace builds read"))
     checks.append(Check(id="inputs:arm64-test-programs", group="inputs",
-                        argv=["bash", "userspace/programs/build.sh", "--arch", "aarch64"], timeout=3600,
+                        argv=["python3", TOOLCHAIN_DRIVER, "arm64-test-programs"], timeout=3600,
                         lock="inputs", after=["inputs:rust-fork-verify"],
-                        note="userspace/programs/aarch64/*.elf, which ARM64 boot_tests kernels include"))
+                        note="simple_exit.elf and hello_time.elf, which ARM64 boot_tests kernels include"))
 
     # python
     tests_py = [p for p in sorted((root / "tests").glob("*.py"))]

@@ -6,6 +6,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLCHAIN = ROOT / "toolchain"
@@ -65,6 +66,35 @@ def build_libc(target):
     return archive
 
 
+def arm64_test_programs(programs):
+    """Build the two std ELFs embedded by the ARM64 kernel's boot-test registry."""
+    library = Path(os.environ.get("BREENIX_RUST_FORK_LIBRARY", ROOT / "rust-fork/library")).resolve()
+    existing(library / "std/Cargo.toml")
+    subprocess.run(["bash", ROOT / "scripts/rust-fork.sh", "verify"], cwd=ROOT, check=True)
+    archive = build_libc("aarch64-breenix")
+    clang, _ = llvm_tools()
+    subprocess.run([sys.executable, ROOT / "scripts/libc-clean-archive.py",
+                    "--archive", archive, "--tool-dir", clang.parent], cwd=ROOT, check=True)
+    pin = tomllib.loads((ROOT / "rust-fork.toml").read_text())["commit"]
+    env = dict(os.environ)
+    env.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    env["__CARGO_TESTS_ONLY_SRC_ROOT"] = str(library)
+    env["RUSTFLAGS"] = (f"-L native={archive.parent} -C link-arg=-T{programs / 'linker.ld'} "
+                        f"-C link-arg=--allow-multiple-definition -C default-linker-libraries=no "
+                        f"-C metadata=breenix_std_{pin} -Dwarnings")
+    out = programs / "target"
+    names = ("simple_exit", "hello_time")
+    subprocess.run(["cargo", "build", "--locked", "--release", "--target", ROOT / "aarch64-breenix.json",
+                    "--target-dir", out, *(arg for name in names for arg in ("--bin", name))],
+                   cwd=programs, env=env, check=True)
+    staged = programs / "aarch64"
+    staged.mkdir(exist_ok=True)
+    for name in names:
+        scratch = staged / f".{name}.{os.getpid()}.elf"
+        shutil.copyfile(out / "aarch64-breenix/release" / name, scratch)
+        scratch.replace(staged / f"{name}.elf")
+
+
 def x86_python():
     if platform.machine() == "x86_64":
         return [sys.executable]
@@ -81,9 +111,15 @@ def run(script):
     programs = ROOT / "userspace/programs"
     target = programs / "target"
     prefix = [sys.executable]
+    if script == "arm64-test-programs":
+        arm64_test_programs(programs)
+        return 0
     if script == "loader":
         for arch in ("x86_64", "aarch64"):
             subprocess.run(["bash", programs / "build.sh", "--arch", arch, "--kd-loader"],
+                           cwd=ROOT, check=True)
+        if not os.environ.get("BREENIX_KD_LIBC"):
+            subprocess.run(["bash", programs / "build.sh", "--arch", "x86_64", "--kd-libc"],
                            cwd=ROOT, check=True)
         _, lld = llvm_tools()
         env = dict(os.environ)
@@ -96,6 +132,7 @@ def run(script):
         cargo_bins()
         if name == "bcc":
             build_libc("x86_64-breenix-c")
+            build_libc("aarch64-breenix")
         if name == "bmake" and all(os.environ.get(pin) for pin in PINNED_CLANG):
             build_libc("x86_64-breenix-c")
             build_libc("aarch64-breenix")
@@ -151,7 +188,8 @@ def run(script):
             clang, lld = llvm_tools()
             args = ["--clang", clang, "--lld", lld, "--ar", tool("llvm-ar")]
         case "tests/libc_host_test.py":
-            args = [build_libc("x86_64-breenix-c")]
+            subprocess.run(["bash", programs / "build.sh", "--arch", "x86_64", "--kd-libc"], cwd=ROOT, check=True)
+            args = [target / "kd/libc-pic.a"]
         case "tests/toolchain_bundle_test.py" | "tests/bld_allocation_budget.py":
             bundle = Path(os.environ.get("TOOLCHAIN_X86_BUNDLE", ROOT / "target/toolchain-x86_64"))
             existing(bundle / "root/opt/breenix-dev/25.2/lib/libc.a")
