@@ -120,3 +120,22 @@ mod offload_checks;
 mod window_checks;
 
 mod lookup_checks;
+
+#[path = "../../test-support/fail_alloc.rs"]
+mod fail_alloc;
+
+#[test]
+fn e1_16_send_allocation_failure_precedes_queue_admission() {
+    use net::tcp::{self, tcp_sendmsg};
+    let _serial = harness::lock(1_000);
+    let flow = harness::Flow::open(55460, 1460, false);
+    let before = flow.info();
+    let (result, failed) = fail_alloc::fail_nth(0, || tcp_sendmsg(&flow.id, b"first", false));
+    assert!(failed);
+    assert_eq!(result, Err(errno::ENOBUFS));
+    assert_eq!(flow.info(), before);
+    assert!(flow.sent().is_empty());
+    assert_eq!(tcp_sendmsg(&flow.id, b"retry", false), Ok(5));
+    assert_eq!(harness::data(&flow.sent()), [(before.send_next, 5)]);
+    tcp::tcp_close(&flow.id).unwrap();
+}

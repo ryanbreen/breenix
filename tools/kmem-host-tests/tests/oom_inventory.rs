@@ -137,6 +137,8 @@ fn module_file(file: &Path, name: &str, attrs: &[syn::Attribute]) -> Option<Path
 struct Scan {
     /// (file, function) -> one line where an allocating API appears.
     sites: BTreeMap<(String, String), usize>,
+    /// Sites whose allocation cannot be backed by an earlier reservation.
+    unconditional: BTreeMap<(String, String), usize>,
     /// Out-of-line modules declared under `#[cfg(test)]`.
     test_modules: BTreeSet<PathBuf>,
     /// The out-of-line module declarations: (declaring file, declared file).
@@ -153,11 +155,14 @@ struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
-    fn record(&mut self, line: usize) {
+    fn record(&mut self, line: usize, unconditional: bool) {
         if self.test_depth > 0 || self.in_fn == 0 {
             return;
         }
         let key = (self.rel.clone(), self.scope.join("::"));
+        if unconditional {
+            self.scan.unconditional.entry(key.clone()).or_insert(line);
+        }
         self.scan.sites.entry(key).or_insert(line);
     }
 
@@ -174,7 +179,7 @@ impl Visitor<'_> {
     fn macro_body(&mut self, mac: &syn::Macro) {
         let name = mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         if ALLOCATING_MACROS.contains(&name.as_str()) {
-            self.record(line_of(mac.path.segments.last().unwrap().ident.span()));
+            self.record(line_of(mac.path.segments.last().unwrap().ident.span()), true);
         }
         let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
         if let Ok(exprs) = mac.parse_body_with(parser) {
@@ -291,7 +296,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
             let segments: Vec<String> = path.path.segments.iter().map(|s| s.ident.to_string()).collect();
             if let [.., ty, function] = segments.as_slice() {
                 if ALLOCATING_CALLS.iter().any(|(t, f)| t == ty && f == function) {
-                    self.record(line_of(path.path.segments.last().unwrap().ident.span()));
+                    self.record(line_of(path.path.segments.last().unwrap().ident.span()), true);
                 }
             }
         }
@@ -299,8 +304,13 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
     }
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
-        if ALLOCATING_METHODS.contains(&call.method.to_string().as_str()) {
-            self.record(line_of(call.method.span()));
+        let name = call.method.to_string();
+        if ALLOCATING_METHODS.contains(&name.as_str()) {
+            let unconditional = matches!(
+                name.as_str(),
+                "reserve" | "reserve_exact" | "collect" | "to_vec" | "to_string" | "to_owned"
+            );
+            self.record(line_of(call.method.span()), unconditional);
         }
         syn::visit::visit_expr_method_call(self, call);
     }
@@ -327,7 +337,7 @@ fn scan_kernel() -> Scan {
             .visit_file(&parsed);
         scan.test_modules.extend(file_scan.test_modules.iter().cloned());
         scan.children.extend(file_scan.children.iter().cloned());
-        per_file.push((file.clone(), file_scan.sites));
+        per_file.push((file.clone(), file_scan.sites, file_scan.unconditional));
     }
     // A module declared from a test-only file is test-only too.
     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -343,9 +353,10 @@ fn scan_kernel() -> Scan {
             break;
         }
     }
-    for (file, sites) in per_file {
+    for (file, sites, unconditional) in per_file {
         if !test_files.contains(&canonical(&file)) {
             scan.sites.extend(sites);
+            scan.unconditional.extend(unconditional);
         }
     }
     scan
@@ -423,6 +434,19 @@ fn e1_11_has_no_infallible_runtime_allocations() {
         .map(|((file, function), line)| format!("{file}:{line} {function}"))
         .collect();
     assert!(sites.is_empty(), "E1-11 allocation sites:\n{}", sites.join("\n"));
+}
+
+#[test]
+fn e1_16_has_no_unreserved_runtime_allocations() {
+    let scan = scan_kernel();
+    let net_or_socket = |file: &str| {
+        file.starts_with("kernel/src/net/") || file.starts_with("kernel/src/socket/")
+    };
+    let sites: Vec<_> = scan.unconditional.iter()
+        .filter(|((file, _), _)| net_or_socket(file))
+        .map(|((file, function), line)| format!("{file}:{line} {function}"))
+        .collect();
+    assert!(sites.is_empty(), "E1-16 allocation sites:\n{}", sites.join("\n"));
 }
 
 #[test]

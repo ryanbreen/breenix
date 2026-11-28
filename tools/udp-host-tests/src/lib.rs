@@ -90,6 +90,10 @@ pub fn recv(
     (result, msg)
 }
 #[cfg(test)]
+#[path = "../../test-support/fail_alloc.rs"]
+mod fail_alloc;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use socket::addr::SockAddr;
@@ -103,6 +107,49 @@ mod tests {
         static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
         SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+    #[test]
+    fn e1_16_send_allocation_sweep() {
+        let _serial = serial();
+        for nth in 0..8 {
+            let sender = endpoint();
+            let receiver = endpoint();
+            sender.ops().bind(&sender, &address(45308)).unwrap();
+            receiver.ops().bind(&receiver, &address(45309)).unwrap();
+            let mut msg = socket::object::SendMsg {
+                data: b"prefix",
+                dest: Some(address(45309)),
+                flags: 0x8000, // MSG_MORE
+                nonblock: true,
+                rights: Vec::new(),
+                cred: (),
+            };
+            assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(6));
+            msg.data = &[b'x'; 64];
+            let (result, failed) =
+                crate::fail_alloc::fail_nth(nth, || sender.ops().sendmsg(&sender, &mut msg));
+            assert_eq!(recv(&receiver, 80, 0).0, Err(errno::EAGAIN));
+            if failed {
+                assert_eq!(result, Err(errno::ENOBUFS));
+                assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(64));
+            } else {
+                assert_eq!(result, Ok(64));
+            }
+            msg.data = b"end";
+            msg.flags = 0;
+            assert_eq!(sender.ops().sendmsg(&sender, &mut msg), Ok(3));
+            let (count, message) = recv(&receiver, 80, 0);
+            assert_eq!(count, Ok(73));
+            assert_eq!(&message.data[..6], b"prefix");
+            assert_eq!(&message.data[6..70], &[b'x'; 64]);
+            assert_eq!(&message.data[70..], b"end");
+            if !failed {
+                assert!(nth > 0);
+                return;
+            }
+        }
+        panic!("send never completed");
+    }
+
     #[test]
     fn dup_reference_keeps_binding_until_last_detached_release() {
         let _serial = serial();
