@@ -237,6 +237,19 @@ class SeedGeneration(unittest.TestCase):
             self.assertEqual('not an E6 seed' in staged.stderr, refused, (name, staged.stderr))
             self.assertFalse((self.temp / 'work.img').exists())
 
+    def test_a_bundle_sealed_with_a_pre_e6_libc_is_refused_at_staging(self):
+        # A bundle sealed before seal checked its libc.a still reaches staging.
+        e6 = {'arch': 'x86_64', 'generation': {'name': 'e6', 'targets': {}, 'libc': {}}}
+        seed = self.seed('e6', e6)
+        libc = self.bundle / 'root/opt/breenix-dev/25.2/lib/libc.a'
+        libc.parent.mkdir(parents=True)
+        for names, refused in (((MARKER, 'memcpy'), False), (('memcpy',), True)):
+            libc.write_bytes(gnu_archive(*names))
+            staged = self.stage(seed)
+            self.assertNotEqual(staged.returncode, 0)
+            self.assertEqual('not an E6 libc archive' in staged.stderr, refused, (names, staged.stderr))
+            self.assertFalse((self.temp / 'work.img').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
