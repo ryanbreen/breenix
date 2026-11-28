@@ -238,7 +238,6 @@ const ALLOWLIST: &[&str] = &[
     "memory/file_map.rs",
     "memory/frame_allocator.rs",
     "memory/heap.rs",
-    "memory/kernel_stack.rs",
     "memory/kva.rs",
     "memory/large.rs",
     "memory/mod.rs",

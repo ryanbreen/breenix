@@ -197,7 +197,7 @@ pub fn verify_guard_page_unmapped(
     Ok(())
 }
 
-/// Contract: TSS RSP0 must point to valid kernel stack region (PML4[402])
+/// Contract: TSS RSP0 must point into the kernel-stack window
 pub fn verify_tss_rsp0_valid() -> Result<(), alloc::string::String> {
     let tss_ptr = crate::gdt::get_tss_ptr();
     if tss_ptr.is_null() {
@@ -210,14 +210,16 @@ pub fn verify_tss_rsp0_valid() -> Result<(), alloc::string::String> {
         return Err("TSS RSP0 is null".into());
     }
 
-    // RSP0 should be in the kernel stack region (PML4[402] = 0xffffc90000000000)
-    let pml4_idx = (rsp0 >> 39) & 0x1FF;
-
-    if pml4_idx != 402 {
+    // RSP0 is a kernel stack's top, so it lies in the kernel-stack window
+    // (E1-10), or is that window's end, the top of its last stride.
+    let window = crate::memory::kernel_stack::stack_window_base()
+        ..=crate::memory::kernel_stack::stack_window_end();
+    if !window.contains(&rsp0) || *window.start() == 0 {
         return Err(alloc::format!(
-            "TSS RSP0 ({:#x}) is in PML4[{}], expected PML4[402] (kernel stack region)",
+            "TSS RSP0 ({:#x}) is outside the kernel-stack window {:#x}-{:#x}",
             rsp0,
-            pml4_idx
+            window.start(),
+            window.end()
         ));
     }
 

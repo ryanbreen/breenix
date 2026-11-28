@@ -32,6 +32,7 @@ pub mod large;
 mod large_check;
 pub mod magazine;
 pub mod kernel_stack;
+pub(crate) mod kstack_core;
 pub mod layout;
 pub mod lru;
 pub mod oom_score;
@@ -231,8 +232,9 @@ pub fn phys_to_virt(phys: PhysAddr, offset: VirtAddr) -> VirtAddr {
     VirtAddr::new(phys.as_u64() + offset.as_u64())
 }
 
-/// Allocate a kernel stack using the bitmap-based allocator
-/// Note: size parameter is ignored - all kernel stacks are 8KB + 4KB guard
+/// Allocate a kernel stack from the stack window (`kernel_stack`).
+/// Note: size parameter is ignored - a build's kernel stacks have one size,
+/// with a 4 KiB guard page below each
 pub fn alloc_kernel_stack(_size: usize) -> Option<kernel_stack::KernelStack> {
     kernel_stack::allocate_kernel_stack().ok()
 }
