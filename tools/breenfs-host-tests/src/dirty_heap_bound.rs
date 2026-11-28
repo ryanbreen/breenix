@@ -250,6 +250,29 @@ fn small_file_creates_need_no_vmap_sized_writeback_buffers() {
 }
 
 #[test]
+fn multi_page_writeback_reserves_only_the_dirty_run() {
+    let mut pages = crate::dirty::DirtyPages::default();
+    let mut bytes = [0; 2 * BLOCK_SIZE];
+    fill(&mut bytes, 0);
+    pages.write(0, &bytes, |_, _| unreachable!()).unwrap();
+
+    let mut writes = 0;
+    let (result, largest) = largest_allocation(|| {
+        pages.write_runs(bytes.len() as u64, |offset, run| {
+            assert_eq!(offset, 0);
+            assert_eq!(run, &bytes);
+            writes += 1;
+            Ok(())
+        })
+    });
+
+    result.unwrap();
+    assert_eq!(writes, 1);
+    assert_eq!(pages.bytes(), 0);
+    assert_eq!(largest, bytes.len(), "writeback scratch allocation in bytes");
+}
+
+#[test]
 fn c3_sustained_writes_stay_inside_a_heap_share() {
     let (fs, _cache, node) = fixture(b"stream");
     let mut chunk = vec![0u8; MIB];
