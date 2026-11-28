@@ -20,15 +20,15 @@ pub fn report_dispatch_strand_census_heartbeat() {
 pub fn start_dispatch_strand_census_kthread() {
     dispatch_strand_census::start_census_kthread();
 }
+pub mod event_queue;
 pub mod executor;
 pub mod exit_tally;
+pub mod park;
+pub mod park_core;
 pub(crate) mod preempt_fault;
 pub mod thread;
 pub mod user_dispatch;
 pub mod userspace_completion;
-pub mod event_queue;
-pub mod park;
-pub mod park_core;
 pub mod waitqueue;
 pub(crate) mod wake_inbox;
 
