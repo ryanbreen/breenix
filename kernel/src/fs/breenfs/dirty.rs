@@ -186,26 +186,32 @@ impl DirtyPages {
                 self.pages.clear();
                 break;
             }
+            let remaining = size - offset;
+            let limit = remaining.div_ceil(BLOCK_SIZE as u64).min(256) as usize;
+            let following = self.pages.keys().copied()
+                .zip(first + 1..)
+                .take(limit - 1)
+                .take_while(|(index, next)| index == next)
+                .count();
+            // A single page is already contiguous. Larger runs reserve only
+            // the bytes they copy, so a short writeback needs no vmap buffer.
+            if following == 0 {
+                let length = remaining.min(BLOCK_SIZE as u64) as usize;
+                write(offset, &page[..length])?;
+                continue;
+            }
             let mut run = Vec::new();
-            run.try_reserve_exact(256 * BLOCK_SIZE)
+            run.try_reserve_exact((following + 1) * BLOCK_SIZE)
                 .map_err(|_| Errno(ENOMEM))?;
             run.extend_from_slice(&page);
             drop(page);
-            let mut next = first + 1;
-            while run.len() < 256 * BLOCK_SIZE
-                && self
-                    .pages
-                    .first_key_value()
-                    .is_some_and(|(index, _)| *index == next)
-            {
-                if let Some((_, page)) = self.pages.pop_first() {
-                    #[cfg(test)]
-                    measurement::drained();
-                    run.extend_from_slice(&page);
-                    next += 1;
-                }
+            for _ in 0..following {
+                let (_, page) = self.pages.pop_first().expect("counted dirty page");
+                #[cfg(test)]
+                measurement::drained();
+                run.extend_from_slice(&page);
             }
-            let length = (size - offset).min(run.len() as u64) as usize;
+            let length = remaining.min(run.len() as u64) as usize;
             write(offset, &run[..length])?;
         }
         Ok(())
