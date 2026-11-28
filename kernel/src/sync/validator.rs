@@ -74,6 +74,10 @@ pub enum Violation {
     ClassesFull,
     /// A context held more than [`HELD_MAX`] locks; `a` was not recorded.
     HeldFull,
+    /// A blocking acquisition of sleeping class `a` was attempted in hard IRQ.
+    SleepInHardIrq,
+    /// Releasing IRQ spin class `a` restores IRQs with IRQ spin class `b` held.
+    IrqRestoreWhileHeld,
 }
 
 impl Violation {
@@ -84,6 +88,8 @@ impl Violation {
             Violation::SpinAcrossPark => 3,
             Violation::ClassesFull => 4,
             Violation::HeldFull => 5,
+            Violation::SleepInHardIrq => 6,
+            Violation::IrqRestoreWhileHeld => 7,
         }
     }
 
@@ -94,6 +100,8 @@ impl Violation {
             3 => Violation::SpinAcrossPark,
             4 => Violation::ClassesFull,
             5 => Violation::HeldFull,
+            6 => Violation::SleepInHardIrq,
+            7 => Violation::IrqRestoreWhileHeld,
             _ => return None,
         })
     }
@@ -184,6 +192,16 @@ impl HeldStack {
                 f(entry & ID_MASK, entry >> KIND_SHIFT);
             }
         }
+    }
+
+    fn last_irq_spin(&self) -> Option<u16> {
+        let mut last = None;
+        self.for_each(|id, kind| {
+            if kind == Kind::IrqSpin.code() {
+                last = Some(id);
+            }
+        });
+        last
     }
 
     /// How many locks this context holds.
@@ -419,6 +437,20 @@ impl Validator {
             if !core::ptr::eq(stack, target) && stack.remove(id) {
                 return;
             }
+        }
+    }
+
+    /// Record a rejected blocking call before it touches the sleeping lock.
+    pub fn sleep_in_hardirq(&self, class: &Class, site: &'static Location<'static>) {
+        let id = self.class_id(class).unwrap_or(0);
+        self.record(Violation::SleepInHardIrq, id, 0, site as *const Location<'static> as u64);
+    }
+
+    /// After removing the releasing guard, check whether restoring its saved
+    /// state will unmask interrupts while another IRQ guard is still held.
+    pub fn irq_restore(&self, held: Held<'_>, class: &Class) {
+        if let Some(inner) = held.cpu.last_irq_spin().or_else(|| held.fallback.and_then(HeldStack::last_irq_spin)) {
+            self.record(Violation::IrqRestoreWhileHeld, class.cached_id(), inner, class.site() as *const Location<'static> as u64);
         }
     }
 

@@ -20,16 +20,18 @@
 //!   barrier (§3.4);
 //! * each park is one bounded round, so a missed wake costs a retry, not a
 //!   hang;
-//! * a context that may not park (`park::context`) is refused with a receipt
-//!   and spins.
+//! * blocking entry points reject hard IRQ before trying the lock; other
+//!   contexts that `park::context` refuses keep the spin fallback.
 //!
 //! Host builds (`cfg(test)`, in `tools/breenfs-host-tests` and
 //! `tools/sync-host-tests`) park on a condition variable instead.
 
-use super::lock_core::Class;
+use super::lock_core::{Class, NotSend};
 use core::{
     cell::UnsafeCell,
+    marker::PhantomData,
     ops::{Deref, DerefMut},
+    panic::Location,
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
@@ -147,6 +149,29 @@ fn must_unwind() -> bool {
     }
 }
 
+#[track_caller]
+fn require_blocking_context(class: &Class) {
+    let site = Location::caller();
+    #[cfg(not(test))]
+    let hardirq = super::sleep_in_hardirq(class, site);
+    #[cfg(test)]
+    let hardirq = HOST_HARDIRQ.with(|check| check.get().is_some_and(|check| check(class, site)));
+    assert!(!hardirq, "blocking sleep lock acquisition in hard IRQ");
+}
+
+#[cfg(test)]
+type HostHardIrqCheck = fn(&Class, &'static Location<'static>) -> bool;
+
+#[cfg(test)]
+std::thread_local! {
+    static HOST_HARDIRQ: core::cell::Cell<Option<HostHardIrqCheck>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub fn set_host_hardirq_check(check: HostHardIrqCheck) {
+    HOST_HARDIRQ.with(|slot| slot.set(Some(check)));
+}
+
 /// The validator's view of a sleeping acquisition and release (testing
 /// kernels only; `sync::note_*`).
 #[track_caller]
@@ -186,6 +211,7 @@ impl<T> SleepLock<T> {
 
     #[track_caller]
     pub fn lock(&self) -> SleepGuard<'_, T> {
+        require_blocking_context(&self.class);
         loop {
             if let Some(guard) = self.try_lock() {
                 return guard;
@@ -199,6 +225,7 @@ impl<T> SleepLock<T> {
     /// finish.
     #[track_caller]
     pub fn lock_interruptible(&self) -> Result<SleepGuard<'_, T>, Interrupted> {
+        require_blocking_context(&self.class);
         loop {
             if must_unwind() {
                 return Err(Interrupted);
@@ -216,7 +243,7 @@ impl<T> SleepLock<T> {
     pub fn try_lock(&self) -> Option<SleepGuard<'_, T>> {
         self.held.compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed).ok()?;
         note_acquired(&self.class);
-        Some(SleepGuard { lock: self })
+        Some(SleepGuard { lock: self, not_send: PhantomData })
     }
 
     pub fn is_locked(&self) -> bool {
@@ -245,10 +272,15 @@ impl<T> SleepLock<T> {
     }
 }
 
+/// Exclusive access, released by the thread that acquired the lock.
 #[must_use]
 pub struct SleepGuard<'a, T> {
     lock: &'a SleepLock<T>,
+    not_send: NotSend,
 }
+
+// SAFETY: sharing the guard only exposes &T; the acquiring thread still drops it.
+unsafe impl<T: Sync> Sync for SleepGuard<'_, T> {}
 
 impl<T> Deref for SleepGuard<'_, T> {
     type Target = T;
@@ -323,18 +355,19 @@ impl<T> SleepRwLock<T> {
             }
         }
         note_acquired(&self.class);
-        Some(SleepReadGuard { lock: self })
+        Some(SleepReadGuard { lock: self, not_send: PhantomData })
     }
 
     #[track_caller]
     pub fn try_write(&self) -> Option<SleepWriteGuard<'_, T>> {
         self.state.compare_exchange(0, WRITER, Ordering::SeqCst, Ordering::Relaxed).ok()?;
         note_acquired(&self.class);
-        Some(SleepWriteGuard { lock: self })
+        Some(SleepWriteGuard { lock: self, not_send: PhantomData })
     }
 
     #[track_caller]
     pub fn read(&self) -> SleepReadGuard<'_, T> {
+        require_blocking_context(&self.class);
         loop {
             if let Some(guard) = self.try_read() {
                 return guard;
@@ -345,6 +378,7 @@ impl<T> SleepRwLock<T> {
 
     #[track_caller]
     pub fn write(&self) -> SleepWriteGuard<'_, T> {
+        require_blocking_context(&self.class);
         if let Some(guard) = self.try_write() {
             return guard;
         }
@@ -370,10 +404,15 @@ impl<T> SleepRwLock<T> {
     }
 }
 
+/// Shared access, released by the thread that acquired the lock.
 #[must_use]
 pub struct SleepReadGuard<'a, T> {
     lock: &'a SleepRwLock<T>,
+    not_send: NotSend,
 }
+
+// SAFETY: sharing the guard only exposes &T; the acquiring thread still drops it.
+unsafe impl<T: Sync> Sync for SleepReadGuard<'_, T> {}
 
 impl<T> Deref for SleepReadGuard<'_, T> {
     type Target = T;
@@ -391,10 +430,15 @@ impl<T> Drop for SleepReadGuard<'_, T> {
     }
 }
 
+/// Exclusive access, released by the thread that acquired the lock.
 #[must_use]
 pub struct SleepWriteGuard<'a, T> {
     lock: &'a SleepRwLock<T>,
+    not_send: NotSend,
 }
+
+// SAFETY: sharing the guard only exposes &T; the acquiring thread still drops it.
+unsafe impl<T: Sync> Sync for SleepWriteGuard<'_, T> {}
 
 impl<T> Deref for SleepWriteGuard<'_, T> {
     type Target = T;
