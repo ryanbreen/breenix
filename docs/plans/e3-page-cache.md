@@ -2467,10 +2467,14 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   transfer it holds (exec holds its image's, and ext2 refuses a second), and outcomes reserved with the
   frames need no allocation after the claim; `Err` fails the whole batch, for a failure before any page's
   outcome is known.
-- **E3-4, the exclusion's span (6.1).** BreenFS's fill holds the foreground exclusion from its snapshot to
-  its report, and population publishes the report afterwards under the map lock with 6.1a's mark check,
-  because before E3-7 readers and faults do not wait on a claim (7.3), so a thread holding the exclusion
-  cannot be waiting for one, and a write between the report and the merge marks the claim (the interleaving check drives that window).
+- **E3-4, the exclusion's span (6.1).** E2.5 landed first (#3310), so BreenFS's fill follows 6.1's E2.5 rule
+  through E2's no-wait passes (`FillOp`) rather than by pinning a view once: each pass fills the batch again
+  under the mount lock from the dirty layers, resident blocks and the runs read before, and the runs it
+  could not take are read with the lock released into the bounce buffer and the frames; the last pass's
+  report is the fill's, and population publishes it afterwards under the map lock with 6.1a's mark check.
+  This is because the passes are the E2.5 mechanism read already uses, and before E3-7 readers and faults
+  do not wait on a claim (7.3), so a pass cannot wait on one; a write between the report and the merge
+  marks the claim (the interleaving checks drive that window).
 - **E3-4, the device's maximum transfer (6.2, 6.4).** A run is at most `RUN_BYTES` (64 KiB, the block
   layer's one request), and the bounce buffer is that size, because `BlockDevice` reports no read transfer
   limit before E4.
@@ -2494,9 +2498,10 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   because a mark over one failed run does not explain another run's failure.
 - **E3-4, a write's preparation marks claims (6.1a).** Before E3-8, `prepare_write` marks the claims on
   the write's pages as `commit_write` does, because a fill's Hole merged between the two holds no frame
-  for `commit_write` to copy into, and `commit_write`'s mark would come after that merge; the marked
-  fill reads again under BreenFS's exclusion, so after the write.
-- **E3-4, an observer's adoption (6.1a, 4.2).** `adopt_publication` marks each live file's claims
+  for `commit_write` to copy into, and `commit_write`'s mark would come after that merge; a write's last
+  `prepare_write` and its `commit_write` run in one mount-lock hold, so the marked fill's next pass runs
+  after the write.
+- **E3-4, an observer's adoption (6.1a, 4.2).** `observe_publication` marks each live file's claims
   whole, as 6.1a says, and drops the Holes no binding covers and no claim holds, because population no
   longer fills a known Hole; a bound or claimed Hole stays, as a bound resident page does, because
   dropping an observer's clean pages on adoption is E3-6's (4.2).
