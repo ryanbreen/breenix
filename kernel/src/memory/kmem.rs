@@ -16,7 +16,7 @@ use super::magazine::{CpuCaches, Kmem};
 use super::slab_cache::{class_of, Backing, Short, Slab, SlabCache, CLASSES, CLASS_COUNT};
 
 #[path = "kmem_core.rs"]
-mod core_impl;
+pub(super) mod core_impl;
 pub use core_impl::{moved_layer, route, AllocError, Ctx, Drain, Layer, ReclaimCtx, Shrinker};
 pub(super) use core_impl::{reserve_frames, Cpu, Front, Miss, Pool, Reclaim, Registry, Small, Stats};
 
@@ -236,6 +236,7 @@ pub fn init_cpu_slots(cpus: usize) {
     };
     KMEM.install_slots(slots);
     super::large::init_cpu_arenas(count);
+    super::frame_allocator::init_cpu_page_caches(count);
 }
 
 /// Build this CPU's magazines from the shared path and publish them in its
@@ -243,6 +244,7 @@ pub fn init_cpu_slots(cpus: usize) {
 /// before it enables interrupts. A CPU with no slot, or whose block cannot
 /// be had, stays on the shared path.
 pub fn register_cpu() {
+    super::frame_allocator::register_cpu_page_cache();
     let registered = crate::arch_without_interrupts(|| {
         let cpu = named_cpu()?;
         if cpu >= KMEM.slot_count() {
@@ -350,6 +352,7 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
             stats.magazine_rounds
         )?;
     }
+    super::frame_allocator::write_zone_stats(out)?;
     super::kva::write_stats(out)?;
     super::large::write_stats(out)
 }

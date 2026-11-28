@@ -1,6 +1,6 @@
 # E1: kernel memory foundation (design and PR plan)
 
-Status: E1 design and PR sequence. E1-1 records its implementation decisions below.
+Status: E1 design and PR sequence. Each landed PR records its implementation decisions in its section below.
 
 Rulings: DEV-37(2) orders this design before any E1 code. DEV-29 adopted the toy-OS audit
 (`~/Downloads/breenix-toy-os-audit-2026-11-27.html`, findings R3 and R14, themes T3, T8 and T9) and decided Q4
@@ -2119,6 +2119,84 @@ E1-7 implementation decisions (DEV-39(2)):
 - Rows: `memory.anonymous-touch`, since an allocation becomes a per-CPU pop; `process.fork-exec`, for
   page-table and copy-on-write frames; `memory.driver-touch`, `memory.driver-mmap` and
   `memory.driver-map-touch`, for frames per populated page.
+
+E1-8 implementation decisions (DEV-39(2)):
+
+- A seeded frame that no allocation has handed out stays `ST_NEVER` on a buddy list, rather than `ST_FREE` as
+  4.3 puts it, because a return of such a frame must still be `RefusedNeverAllocated`, as the E1-3 lease suite
+  and the boot gate's case C require; the list flags say where it is either way.
+- The pageblock class is a byte in each frame's entry (`block_class`, in the layout's padding), not a separate
+  per-pageblock array, because a sparse map would need that array carved by address range, and a re-tag
+  writes at most one pageblock's 512 entries on the fallback path only.
+- The flags' class bits hold the class the allocation named, and a free goes to the list of the frame's
+  pageblock's current class (`block_class`), not of the class recorded at allocation, because the re-tag rule
+  of 5.5 counts the frames a pageblock gives to each requesting class, and a re-tagged pageblock's frames
+  should come back to its new class.
+- The buddy's previous-head link is the entry's `slab` word, which a free frame does not use, and the buddy
+  clears both list words when it hands a frame out, so an allocated frame's `slab` word reads 0 until its owner
+  sets it.
+- A per-frame return of a frame inside an allocated block (`TAIL`, or a head of order above 0) is refused as
+  `RefusedStale`, since only the block lease, or `split_block` first, authorises it; no new refusal kind or
+  counter is added.
+- `split_block` takes no zone lock, because the buddy's merge reads only frames flagged `BUDDY_HEAD`, which an
+  allocated block's frames are not.
+- `allocate_contiguous_frames` and `dma::alloc` cut the order-k block to its exact length under the zone lock,
+  before any frame is claimed, rather than claiming the block and `split_lease`ing it, because the excess
+  frames then go back to the buddy unclaimed and keep their generations. `split_block` remains for
+  `alloc_pages` callers.
+- A run's frames come from the `UNMOVABLE` class, since 5.5 lists DMA as unmovable.
+- `acquire_leaf` is split into `leaf_observe`, `leaf_count` and `leaf_confirm`, and a frame's move to free
+  (`retire`, and each frame of `transition_block`) into `free_begin` and `free_finish`, so the host test can
+  drive each of the 10 orders of those five steps.
+- A return and a mapping acquire each write their own word and then read the other's (`SeqCst`): the return
+  moves the state word to free and then re-reads `leaf_refs`, moving the frame back and refusing while a
+  reference is counted, and the acquire counts and then requires the exact state word it observed,
+  generation included. 4.3 had the return re-read the count before moving the state word, which leaves a
+  window in which an acquire counts and confirms between the read and the move; a stalled acquire also could
+  attach to the frame's next allocation. No data structure changes: the two words and their meanings are
+  4.3's.
+- A `NORMAL` request's fallback to `DMA32` takes one frame from the zone directly rather than through the page
+  cache, so the fallback reserve is checked for each frame: `page_cache_cpu::allocate` pops a cache only for a
+  request's first zone.
+- A page-cache refill stops at the zone's `min` whatever the context, and only the `Atomic` request's own frame
+  may use the emergency reserve, because a batch drawn from the reserve would leave it in one CPU's cache.
+- The page caches' slot table is installed by `kmem::init_cpu_slots` from the heap, as E1-6's magazine table
+  is, rather than carved from the range set, because the boot carve is closed by then and the heap exists on
+  both architectures until E1-9. Each slot is published by its own CPU from `kmem::register_cpu`.
+- A request that found a zone or cache lock busy, and may not wait, returns `AllocError::Refused`, not
+  `NoFrames`, so the slab layer's `Busy` keeps its meaning.
+- Slab pages and the x86 fixed heap's own frames come from `zone::HEAP_FRAMES`, a request of the new kind
+  `Want::Low`: `DMA32` down to its `min`, then `NORMAL`, until E1-9 moves the heap buffers drivers give devices
+  to `dma::alloc`. The frontier handed these out lowest first, so heap memory was below 4 GiB while low memory
+  lasted. A `DMA32`-only request made the 16,384-frame x86 heap panic at boot on a machine with 64 MiB of
+  `DMA32` and room in `NORMAL`; past `DMA32` the frontier, too, gave high frames, which x86 heap setup logs.
+- The slow path drains the page caches again after the shrinkers run (`page_cache_cpu::release`), because a
+  shrinker frees through the page caches and a retry of a run, a block or a fallback reads only the buddy.
+  `allocate_run`'s slow path moves into `page_cache_cpu::alloc_run_or_reclaim` and runs with interrupts
+  masked, as the order-0 path's already did.
+- The census's lines are unchanged: `used` is the managed frames less those free on a list or in a cache,
+  `free_list` is the free and cached frames, and `lost` is the frames that are neither free nor allocated
+  (a refused block return's moved frames). `MemoryStats` names its fields `managed_frames` and `free_frames`,
+  which its callers' formula for frames in use already computed.
+- `/proc/meminfo` gains `ZoneDMA32Total`, `ZoneDMA32Free`, `ZoneNormalTotal` and `ZoneNormalFree` after its
+  existing lines, for each zone with frames; `/proc/breenix/kmem` gains each zone's watermarks, reserve and
+  pressure, its free blocks by class and order, and the page-cache slots.
+- The span arenas keep order-0 spans; 6.4's order-9 backing is left for E1-9, which routes the heap to them.
+- AHCI's port placement is extracted into `drivers/ahci/port_dma.rs`, a pure function the host test drives
+  over the zoned allocator; it keeps the driver's own 4 GiB address check as a second guard.
+- The driver limits recorded in the PR: AHCI `Dma32` unless CAP.S64A; xHCI `Dma32` unless HCCPARAMS1.AC64;
+  RTL8139 `Dma32` (RBSTART and TSAD0-3 are 32-bit registers); e1000, NVMe, BCM5720 and the virtio drivers
+  `Any`, from their 64-bit descriptor and ring addresses. Drivers that addressed chain memory by physical
+  address (virtio `block_mmio`, xHCI) keep doing so with `DmaBuffer::phys`; the others use `DmaBuffer::bus`.
+- The virtio legacy queue address and the MMIO v1 `QueuePFN` are 32-bit page numbers, which reach 16 TiB, and
+  `Any` may place a ring above that. Each of the 10 writers goes through `dma::queue_page_number`, which
+  refuses an address at or above 16 TiB (`DmaError::BeyondRegister`) and fails that device's setup, rather
+  than a 44-bit zone or limit, because the zones are defined by the 4 GiB boundary (5.2) and only a machine
+  with more than 16 TiB of RAM can reach the refusal.
+- The teardown ratchets for R1, R7 and O2 (`tests/teardown_structure.rs`) and the virtqueue check
+  (`tests/dma_and_log_sink_structure.rs`) pinned `FREE_FRAMES`, `with_free_frames` and the frontier, which this
+  PR deletes. They are re-pinned to the same properties of the new structure, and each mutation case the
+  ratchets carried is kept or replaced with one against the new code.
 
 ### E1-9: route the heap and retire the fixed heap
 

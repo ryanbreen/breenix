@@ -220,6 +220,9 @@ class MountLockMechanism(unittest.TestCase):
     def setUp(self):
         self.raw_lock = (BREENFS / 'mount_lock.rs').read_text()
         self.lock = strip_comments(self.raw_lock)
+        # Since E2.6a the exclusion is sync::SleepLock, the same mechanism
+        # moved out of mount_lock.rs (docs/plans/e2-sleepable-contexts.md §8).
+        self.sleep = strip_comments((ROOT / 'kernel/src/sync/sleep_lock.rs').read_text())
         self.vfs = strip_comments((BREENFS / 'vfs.rs').read_text())
 
     def test_mount_state_uses_the_sleeping_exclusion(self):
@@ -241,30 +244,40 @@ class MountLockMechanism(unittest.TestCase):
         # E2.2: the park goes through the park contract (task::park), which
         # refuses a context that may not sleep; only that refusal spins. Since
         # E2.4 the boot continuation reads no storage, so it is park::wait.
-        park = kernel_arm(self.lock, 'park')
+        self.assertRegex(self.lock, r'\binner\s*:\s*SleepLock<T>\s*,',
+                         'MountLock must be a sync::SleepLock')
+        park = kernel_arm(self.sleep, 'park')
         self.assertRegex(park, r'Err\(_\)\s*=>\s*core::hint::spin_loop\(\)',
                          'park must spin only where it cannot sleep')
-        self.assertRegex(park, r'park::wait\(\s*&self\.queue\s*,')
-        self.assertRegex(park, r'\|\|\s*!self\.held\.load\(Ordering::SeqCst\)\s*,\s*Some\(deadline\)',
+        self.assertRegex(park, r'park::wait\(\s*&self\.queue\s*,\s*free\s*,\s*Some\(',
+                         'the park is one bounded round on the queue')
+        self.assertRegex(function(self.sleep, 'lock'),
+                         r'self\.parker\.park\(\s*\|\|\s*!self\.held\.load\(Ordering::SeqCst\)\s*,',
                          'the enqueue must recheck the lock under the queue lock')
-        self.assertNotRegex(self.lock, r'\.prepare_to_wait\(', 'untimed prepare_to_wait')
-        self.assertNotIn('fn can_sleep', self.lock, 'the park contract decides, not a private predicate')
+        for source in (self.lock, self.sleep):
+            self.assertNotRegex(source, r'\.prepare_to_wait\(', 'untimed prepare_to_wait')
+            self.assertNotIn('fn can_sleep', source, 'the park contract decides, not a private predicate')
         # The release can miss a contender only if the announce precedes the
         # recheck on the contender's side.
-        self.assertLess(park.index('park::announce(&self.parked)'),
+        self.assertLess(park.index('park::announce(&self.waiters)'),
                         park.index('park::wait('))
         self.assertLess(park.index('park::wait('),
-                        park.index('park::withdraw(&self.parked)'))
+                        park.index('park::withdraw(&self.waiters)'))
 
     def test_release_clears_the_lock_before_waking(self):
-        release = function(self.lock, 'release')
+        release = function(self.sleep, 'release')
         store = release.index('self.held.store(false, Ordering::SeqCst)')
-        self.assertLess(store, release.index('self.parked.load(Ordering::SeqCst)'))
-        # The kernel's release has the waker's barrier (design §3.4).
-        self.assertLess(store, release.index('crate::task::park::should_wake(&self.parked)'))
-        self.assertLess(store, release.index('self.wake()'))
-        drop = function(self.lock[self.lock.index('impl<T> Drop for MountGuard'):], 'drop')
+        self.assertLess(store, release.index('self.parker.released()'))
+        # The contenders are read after the store, and the kernel's read has
+        # the waker's barrier (design §3.4).
+        released = function(self.sleep, 'released')
+        self.assertLess(released.index('self.waiters.load(Ordering::SeqCst)'), released.index('self.wake()'))
+        self.assertLess(released.index('crate::task::park::should_wake(&self.waiters)'),
+                        released.index('self.wake()'))
+        drop = function(self.sleep[self.sleep.index('impl<T> Drop for SleepGuard'):], 'drop')
         self.assertIn('self.lock.release()', drop)
+        # A MountGuard releases through the SleepGuard it holds.
+        self.assertRegex(self.lock, r'\binner\s*:\s*SleepGuard<\'a,\s*T>\s*,')
 
     def test_x86_can_sleep_does_not_require_interrupts(self):
         # x86 syscalls run with IF=0; requiring interrupts would make the park

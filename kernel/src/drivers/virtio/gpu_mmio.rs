@@ -481,7 +481,7 @@ fn init_device(device: &mut VirtioMmioDevice, base: u64, _slot: u32) -> Result<(
 
     if version == 1 {
         device.set_queue_align(4096);
-        device.set_queue_pfn((queue_phys / 4096) as u32);
+        device.set_queue_pfn(crate::memory::dma::queue_page_number(queue_phys)?);
     } else {
         device.set_queue_desc(queue_phys);
         device.set_queue_avail(queue_phys + 256);

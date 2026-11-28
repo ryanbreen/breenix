@@ -48,6 +48,7 @@ pub mod tls;
 pub use arch_impl::aarch64::elf;
 pub mod ipc;
 pub mod irq_safe_mutex;
+pub mod sync;
 
 /// Per-CPU, per-source interrupt counts for /proc/stat and /proc/interrupts.
 pub mod irq_count;

@@ -13,10 +13,8 @@
 //! Receive and transmit run under the device lock with interrupts masked, so
 //! the handler never finds the lock held by the code it interrupted.
 
-use crate::memory::frame_allocator;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering};
 use spin::Mutex;
-use x86_64::structures::paging::PhysFrame;
 
 pub const VENDOR_ID: u16 = 0x10ec;
 pub const DEVICE_ID: u16 = 0x8139;
@@ -129,9 +127,6 @@ fn with_device<R>(f: impl FnOnce(&mut Rtl8139) -> R) -> Option<R> {
     x86_64::instructions::interrupts::without_interrupts(|| DEVICE.lock().as_mut().map(f))
 }
 
-fn direct_map(phys: u64) -> *mut u8 {
-    (crate::memory::physical_memory_offset().as_u64() + phys) as *mut u8
-}
 
 /// Find the RTL8139 and bring it up.
 pub fn init() -> Result<(), &'static str> {
@@ -163,45 +158,40 @@ pub fn init() -> Result<(), &'static str> {
         *byte = inb(io_base + IDR0 + offset as u16);
     }
 
-    // Every buffer is allocated before the controller is told about any of
-    // them, so a failure here frees memory the controller has never seen.
-    let mut rx_frames = [None; RX_BUFFER_FRAMES];
-    let rx_base = frame_allocator::allocate_contiguous_frames(RX_BUFFER_FRAMES, &mut rx_frames)
-        .ok_or("RTL8139: no contiguous receive buffer")?;
-    let mut tx_frames: [Option<PhysFrame>; TX_SLOTS] = [None; TX_SLOTS];
+    // The receive buffer and the 4 transmit buffers are allocated before the
+    // controller is told about any of them, so a failure here frees memory the
+    // controller has not been given.
+    // RBSTART and TSAD0-3 are 32-bit registers, so each buffer comes from
+    // DMA32; the receive buffer is exactly RX_BUFFER_FRAMES frames in one run.
+    use crate::memory::dma::{self, DmaBuffer, Limit};
+    let rx = dma::alloc(RX_BUFFER_FRAMES * 4096, Limit::Dma32).ok_or("RTL8139: no contiguous receive buffer")?;
+    let mut tx: [Option<DmaBuffer>; TX_SLOTS] = [const { None }; TX_SLOTS];
     let mut failure = None;
-    if rx_base.start_address().as_u64() + (RX_BUFFER_FRAMES * 4096) as u64 > u32::MAX as u64 {
+    if rx.bus() + (RX_BUFFER_FRAMES * 4096) as u64 > u32::MAX as u64 {
         failure = Some("RTL8139: receive buffer above 4 GiB");
     }
-    for slot in tx_frames.iter_mut() {
+    for slot in tx.iter_mut() {
         if failure.is_some() {
             break;
         }
-        *slot = frame_allocator::allocate_frame();
-        failure = match *slot {
+        *slot = dma::alloc(4096, Limit::Dma32);
+        failure = match slot {
             None => Some("RTL8139: no transmit buffer"),
-            Some(frame) if frame.start_address().as_u64() + 4096 > u32::MAX as u64 => {
-                Some("RTL8139: transmit buffer above 4 GiB")
-            }
+            Some(buffer) if buffer.bus() + 4096 > u32::MAX as u64 => Some("RTL8139: transmit buffer above 4 GiB"),
             Some(_) => None,
         };
     }
     if let Some(error) = failure {
-        for frame in rx_frames.into_iter().chain(tx_frames).flatten() {
-            frame_allocator::deallocate_frame(frame);
-        }
+        rx.free();
+        tx.into_iter().flatten().for_each(DmaBuffer::free);
         return Err(error);
     }
 
-    let rx_phys = rx_base.start_address().as_u64();
-    let rx_virt = direct_map(rx_phys);
-    // SAFETY: the run is exclusively owned and mapped by the direct map.
-    unsafe { core::ptr::write_bytes(rx_virt, 0, RX_BUFFER_FRAMES * 4096) };
+    let (rx_virt, rx_phys) = rx.leak();
     let mut tx_phys = [0u64; TX_SLOTS];
     let mut tx_virt = [core::ptr::null_mut(); TX_SLOTS];
-    for (slot, frame) in tx_frames.into_iter().flatten().enumerate() {
-        tx_phys[slot] = frame.start_address().as_u64();
-        tx_virt[slot] = direct_map(tx_phys[slot]);
+    for (slot, buffer) in tx.into_iter().flatten().enumerate() {
+        (tx_virt[slot], tx_phys[slot]) = buffer.leak();
         outl(io_base + TSAD0 + 4 * slot as u16, tx_phys[slot] as u32);
     }
 
@@ -223,7 +213,7 @@ pub fn init() -> Result<(), &'static str> {
     x86_64::instructions::interrupts::without_interrupts(|| {
         *DEVICE.lock() = Some(Rtl8139 {
             io_base,
-            rx_virt,
+            rx_virt: rx_virt.cast_const(),
             rx_offset: 0,
             tx_phys,
             tx_virt,

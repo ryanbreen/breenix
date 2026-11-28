@@ -33,7 +33,7 @@ pub fn sys_sysinfo(out: u64) -> SyscallResult {
     // Linux reports boot time in whole seconds, rounding a partial second up.
     let (secs, nanos) = crate::time::get_monotonic_time_ns();
     let stats = crate::memory::frame_allocator::memory_stats();
-    let used = stats.allocated_frames.saturating_sub(stats.free_list_frames) as u64 * 4096;
+    let used = stats.managed_frames.saturating_sub(stats.free_frames) as u64 * 4096;
     let procs = {
         let guard = crate::process::manager();
         guard.as_ref().map_or(0, |manager| manager.process_count())

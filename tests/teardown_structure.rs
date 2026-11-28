@@ -4466,13 +4466,17 @@ const RETURN_LEASE_PRODUCTION_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/memory/frame_allocator.rs", "fn release_external_leaf_frame", 1),
     // E1-6: a slab page goes back with no logging, under its cache lock.
     ("kernel/src/memory/frame_allocator.rs", "fn deallocate_slab_frame", 1),
+    // E1-8: a contiguous run whose claim is refused part way returns the
+    // frames it had claimed by their leases.
+    ("kernel/src/memory/frame_allocator.rs", "fn allocate_run", 1),
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn retire_bounded", 2),
     // G35: live unmap returns empty tables after unlink and invalidation.
     ("kernel/src/memory/process_memory.rs", "impl crate::memory::table_reclaim::TableOps for ReclaimTables<'_>::fn release", 1),
 ];
 #[rustfmt::skip]
 const RETURN_LEASE_BOOT_FIXTURE_CALLS: &[(&str, &str, usize)] = &[
-    ("kernel/src/memory/frame_allocator_tests.rs", "fn frame_custody_refusal_gate_test", 8),
+    // E1-8: case E returns the frames of a split block one at a time.
+    ("kernel/src/memory/frame_allocator_tests.rs", "fn frame_custody_refusal_gate_test", 9),
     ("kernel/src/memory/frame_allocator_tests.rs", "fn healthy_round_trip", 1),
     ("kernel/src/memory/frame_allocator_tests.rs", "fn stale_lease_fixture", 1),
 ];
@@ -6646,25 +6650,28 @@ fn validate_alias_methods(
     Ok(())
 }
 
-fn validate_free_frame_capabilities(
+/// Each use of the static `name` in `module` lies in one of
+/// `allowed_functions`, or is the allocator's own declaration of it.
+fn validate_static_capabilities(
     path: &str,
     module: &str,
+    name: &str,
     allowed_functions: &[&str],
 ) -> Result<(), ()> {
     let mask = code_mask(module);
     let spans = allowed_functions
         .iter()
-        .map(|name| function_span(module, name))
+        .map(|function| function_span(module, function))
         .collect::<Vec<_>>();
     let declaration = (path == "kernel/src/memory/frame_allocator.rs")
-        .then(|| module.find("static FREE_FRAMES:"))
+        .then(|| module.find(&format!("static {name}:")))
         .flatten();
-    for offset in identifier_offsets(module, &mask, "FREE_FRAMES") {
+    for offset in identifier_offsets(module, &mask, name) {
         if declaration == Some(offset.saturating_sub("static ".len())) {
             continue;
         }
         if !spans.iter().any(|span| span.contains(&offset)) {
-            eprintln!("FREE_FRAMES capability outside allowed span in {path} at byte {offset}");
+            eprintln!("{name} capability outside allowed span in {path} at byte {offset}");
             return Err(());
         }
     }
@@ -6710,71 +6717,82 @@ fn validate_frame_return_choke_point(
         validate_census(&return_lease_calls, &allowed_return_lease_calls),
     );
 
-    // E1-3: the free list is threaded through the frame metadata. Only
-    // with_free_frames names it, under a plain lock with interrupts masked;
-    // no capacity is reserved, and the boot fixtures go through that helper.
-    // E1-6: try_with_free_frames takes the same lock with one try_lock, for
-    // the slab layer's page request that may not wait (E1 plan 6.6), and only
-    // allocate_candidate calls it, to pop.
+    // E1-8: the free frames are on the zones' buddy lists and the CPUs' page
+    // caches, threaded through the frame metadata. Only KernelZones' `with`
+    // names the zone locks, and only KernelCaches' `slot` (and the table's
+    // installation) names the page-cache slots, each under its lock with
+    // interrupts masked. A frame reaches a list in this file only from
+    // return_lease, after its Returned transition, through
+    // page_cache_cpu::free; or, not yet claimed, from the zone-seeding, run and
+    // block paths; or as a whole block after return_block's two passes.
     let allocator = source(sources, "kernel/src/memory/frame_allocator.rs");
-    record_unit(
-        &mut failures,
-        "allocator FREE_FRAMES capability escaped",
-        validate_free_frame_capabilities(
-            "kernel/src/memory/frame_allocator.rs",
-            allocator,
-            &["with_free_frames", "try_with_free_frames"],
-        ),
-    );
-    record_unit(
-        &mut failures,
-        "with_free_frames alias methods changed",
-        validate_alias_methods(function_body(allocator, "with_free_frames"), &["lock"], &[]),
-    );
-    record_unit(
-        &mut failures,
-        "try_with_free_frames alias methods changed",
-        validate_alias_methods(function_body(allocator, "try_with_free_frames"), &["try_lock"], &[]),
-    );
-    for (user, helpers, methods) in [
-        ("allocate_candidate", &["with_free_frames", "try_with_free_frames"][..], &["pop"][..]),
-        ("return_lease", &["with_free_frames"][..], &["push"][..]),
-        ("memory_stats", &["with_free_frames"][..], &["len"][..]),
+    for (name, allowed) in [
+        ("ZONE_LOCKS", &["with"][..]),
+        ("PCP_SLOTS", &["slot", "count", "init_cpu_page_caches"][..]),
+    ] {
+        record_unit(
+            &mut failures,
+            &format!("allocator {name} capability escaped"),
+            validate_static_capabilities("kernel/src/memory/frame_allocator.rs", allocator, name, allowed),
+        );
+    }
+    let zone_with = normalized_code(function_body(allocator, "with"));
+    if !(zone_with.contains("let mut zone = if wait { ZONE_LOCKS[id].lock() } else { ZONE_LOCKS[id].try_lock()? };")
+        && zone_with.matches("ZONE_LOCKS").count() == 2
+        && zone_with.contains("let result = f(&mut zone);")
+        && zone_with.contains("ZONE_MIRROR[id].note(&zone);"))
+    {
+        failures.push("KernelZones lock methods changed".to_owned());
+    }
+    let mask = code_mask(allocator);
+    let frees = code_offsets(allocator, &mask, "page_cache_cpu::free(");
+    let returned = function_span(allocator, "return_lease");
+    if frees.len() != 1 || !frees.iter().all(|offset| returned.contains(offset)) {
+        eprintln!("page_cache_cpu::free is called outside return_lease");
+        failures.push("page_cache_cpu::free is called outside return_lease".to_owned());
+    }
+    for (user, pinned) in [
+        ("seed_zones", &["z.buddy.seed(meta, "][..]),
+        ("allocate_run", &["z.free_range(meta, base + index + 1, base + count)"][..]),
+        ("alloc_pages", &["z.free_range(meta, pfn, pfn + refused)", "z.free_range(meta, pfn + refused + 1, pfn + (1 << order))"][..]),
+        ("return_block", &["z.free(meta, pfn, order)"][..]),
     ] {
         let body = function_body(allocator, user);
-        let mask = code_mask(body);
-        let pinned = ["with_free_frames", "try_with_free_frames"].iter().all(|helper| {
-            let calls = identifier_offsets(body, &mask, helper);
-            calls.len() == usize::from(helpers.contains(helper))
-                && calls.iter().all(|&call| body[call + helper.len()..].starts_with("(|free_list|"))
-        }) && methods.iter().all(|method| body.contains(&format!("free_list.{method}(")))
-            && ["push(", "pop(", "len("]
-                .iter()
-                .filter(|call| !methods.iter().any(|method| call.starts_with(method)))
-                .all(|call| !body.contains(&format!("free_list.{call}")));
-        if !pinned {
-            eprintln!("free-list user {user} changed its list calls");
-            failures.push(format!("free-list user {user} changed its list calls"));
+        if !pinned.iter().all(|call| body.matches(call).count() == 1) {
+            eprintln!("zone list user {user} changed its list calls");
+            failures.push(format!("zone list user {user} changed its list calls"));
         }
     }
+    let zone_writes = ["z.free(", "z.free_range(", "z.buddy.seed(", "z.buddy.free(", ".put("];
+    let writers = zone_writes.iter().map(|call| code_offsets(allocator, &mask, call).len()).sum::<usize>();
+    if writers != 5 {
+        eprintln!("the allocator writes a free list at {writers} sites, not 5");
+        failures.push(format!("the allocator writes a free list at {writers} sites, not 5"));
+    }
+    if !function_body(allocator, "return_block").contains("match meta.return_block(lease) {") {
+        failures.push("return_block no longer runs the two-pass block return".to_owned());
+    }
     let fixture = source(sources, "kernel/src/memory/frame_allocator_tests.rs");
-    record_unit(
-        &mut failures,
-        "fixture FREE_FRAMES capability escaped",
-        validate_free_frame_capabilities("kernel/src/memory/frame_allocator_tests.rs", fixture, &[]),
-    );
+    for name in ["ZONE_LOCKS", "PCP_SLOTS"] {
+        record_unit(
+            &mut failures,
+            &format!("fixture {name} capability escaped"),
+            validate_static_capabilities("kernel/src/memory/frame_allocator_tests.rs", fixture, name, &[]),
+        );
+    }
 
     for (path, module) in sources.iter().filter(|(path, _)| {
         path != "kernel/src/memory/frame_allocator.rs"
             && path != "kernel/src/memory/frame_allocator_tests.rs"
     }) {
         let mask = code_mask(module);
-        if !identifier_offsets(module, &mask, "FREE_FRAMES").is_empty() {
-            eprintln!("unexpected FREE_FRAMES capability in {path}");
-            failures.push(format!("unexpected FREE_FRAMES capability in {path}"));
+        for name in ["ZONE_LOCKS", "PCP_SLOTS", "FREE_FRAMES"] {
+            if !identifier_offsets(module, &mask, name).is_empty() {
+                eprintln!("unexpected {name} capability in {path}");
+                failures.push(format!("unexpected {name} capability in {path}"));
+            }
         }
     }
-
     let process_memory = source(sources, "kernel/src/memory/process_memory.rs");
     let all_returns = code_offsets(process_memory, &code_mask(process_memory), "return_lease(");
     let retire = function_body(process_memory, "retire_bounded");
@@ -6807,15 +6825,18 @@ fn validate_frame_ledger_hot_paths(sources: &[(String, String)]) -> Result<(), (
         "alloc::",
     ];
     let allocator = source(sources, "kernel/src/memory/frame_allocator.rs");
-    const ROOTS: [&str; 8] = [
+    // E1-8: the claim's refusal count and the zones' and page caches' lock
+    // helpers replace claim_frame and with_free_frames.
+    const ROOTS: [&str; 9] = [
         "frame_meta",
-        "claim_frame",
+        "count_refused_claim",
         "counted",
         "return_lease",
         "acquire_leaf_mapping",
         "decref_leaf_mapping",
         "deallocate_leaf_frame",
-        "with_free_frames",
+        "with",
+        "frame_ctx",
     ];
     let bodies = module_function_bodies(allocator);
     let reached = transitively_called_functions(allocator, &ROOTS);
@@ -6832,11 +6853,19 @@ fn validate_frame_ledger_hot_paths(sources: &[(String, String)]) -> Result<(), (
             }
         }
     }
-    // The metadata module is the lease rules and the free list: it may not
-    // log, format or touch the heap anywhere.
-    let metadata = normalized_code(source(sources, "kernel/src/memory/frame_meta.rs"));
-    if FORBIDDEN.iter().chain(&["Vec<", "Box<", "Box::"]).any(|forbidden| metadata.contains(forbidden)) {
-        return Err(());
+    // The metadata module is the lease rules, and the buddy, zones and page
+    // caches are the free lists (E1-8): 0 of the 4 modules may log, format
+    // or touch the heap.
+    for path in [
+        "kernel/src/memory/frame_meta.rs",
+        "kernel/src/memory/buddy.rs",
+        "kernel/src/memory/zone.rs",
+        "kernel/src/memory/page_cache_cpu.rs",
+    ] {
+        let module = normalized_code(source(sources, path));
+        if FORBIDDEN.iter().chain(&["Vec<", "Box<", "Box::"]).any(|forbidden| module.contains(forbidden)) {
+            return Err(());
+        }
     }
     let returned = function_body(allocator, "return_lease");
     for forbidden in ["reserve(", "try_reserve(", "resize(", "with_capacity("] {
@@ -6846,7 +6875,7 @@ fn validate_frame_ledger_hot_paths(sources: &[(String, String)]) -> Result<(), (
     }
     let retire = returned.find("meta.retire(frame, lease.generation)").ok_or(())?;
     let guard = returned.find("if outcome == ReturnOutcome::Returned {").ok_or(())?;
-    let push = returned.find("free_list.push(meta, frame)").ok_or(())?;
+    let push = returned.find("page_cache_cpu::free(meta, ").ok_or(())?;
     (retire < guard && guard < push).then_some(()).ok_or(())
 }
 
@@ -6951,9 +6980,10 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
     let allocator = source(sources, "kernel/src/memory/frame_allocator.rs");
     let returned = function_body(allocator, "return_lease");
     let counted = function_body(allocator, "counted");
-    let claim = function_body(allocator, "claim_frame");
+    let claim = function_body(allocator, "count_refused_claim");
     let metadata = source(sources, "kernel/src/memory/frame_meta.rs");
     let retire = function_body(metadata, "retire");
+    let begin = function_body(metadata, "free_begin");
     let entry = function_body(metadata, "entry");
     let registry = source(sources, "kernel/src/test_framework/registry.rs");
     let registry_mask = code_mask(registry);
@@ -7043,9 +7073,9 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
     }
     let memory_init = function_body(source(sources, "kernel/src/memory/mod.rs"), "init");
 
-    const DOUBLE_RETURN_ASSERTION: &str = "if return_lease(lease) != ReturnOutcome::Returned\n        || return_lease(lease) != ReturnOutcome::RefusedDoubleRelease\n        || free_list_len_for_gate() != free_before + 1\n        || free_frame_count(lease.frame) != 1\n        || !healthy_round_trip()\n    {";
+    const DOUBLE_RETURN_ASSERTION: &str = "if return_lease(lease) != ReturnOutcome::Returned\n        || return_lease(lease) != ReturnOutcome::RefusedDoubleRelease\n        || free_list_len_for_gate() != free_before + 1\n        || !listed_free(lease.frame)\n        || !healthy_round_trip()\n    {";
     const STALE_FIXTURE_ASSERTION: &str =
-        "if current.frame != stale.frame || current.generation == stale.generation {";
+        "if current.generation == stale.generation {";
     const STALE_RETURN_ASSERTION: &str = "if return_lease(stale) != ReturnOutcome::RefusedStale {";
     const GATE_PRECONDITION_ASSERTION: &str = "if start != [0; 5] {";
     const UNTRACKED_ASSERTION: &str =
@@ -7054,7 +7084,7 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
         || free_list_len_for_gate() != free_before
         || !healthy_round_trip()
     {";
-    const DUPLICATE_CLEANUP: &str = "let replacement = allocate_frame_leased();\n    remove_candidates(&frames);\n    let live_after =";
+    const DUPLICATE_CLEANUP: &str = "let still_listed = frames.iter().any(|&frame| frame_entry(frame).is_some_and(|entry| entry.flags() & PCP_CACHED != 0));\n    let live_after =";
     const DUPLICATE_OWNER_ASSERTION: &str = "if live_before.contains(&None)\n        || live_after != live_before\n        || !replacement_is_distinct\n        || counters()[4] != duplicate_before + 3\n    {";
     const AGGREGATE_ASSERTION: &str = "if end[0] != start[0] + 1\n        || end[1] != start[1] + 1\n        || end[2] != start[2] + 1\n        || end[3] != start[3] + 1\n        || end[4] != start[4] + 3\n    {";
     // The O2/B and O2/D guards. Pinned through their opening brace so an
@@ -7064,11 +7094,15 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
         "if frame_state(current.frame) != Some((ST_ALLOCATED, current.generation)) {";
     const STALE_RECOVERY_ASSERTION: &str =
         "if return_lease(current) != ReturnOutcome::Returned || !healthy_round_trip() {";
-    const DUPLICATE_FIXTURE_ASSERTION: &str = "if !inject_live_candidates(&frames) {";
+    const DUPLICATE_FIXTURE_ASSERTION: &str = "let Some(replacement) = allocate_past_live_candidates(&frames) else {";
     const DUPLICATE_CLEANUP_ASSERTION: &str = "if !replacement_returned || !live_returned {";
     const DUPLICATE_RECOVERY_ASSERTION: &str = "if !healthy_round_trip() {";
 
-    (take_free.trim_end().ends_with("claim_frame(frame, 0, 0)\n}")
+    // E1-8: a fixture takes its frame out of the buddy, still free, and
+    // the stale fixture claims it through the metadata.
+    (take_free.contains("page_cache_cpu::drain_cpus(meta, &KernelZones, &KernelCaches, ")
+        && take_free.trim_end().ends_with("z.buddy.take_frame(meta, pfn)).unwrap_or(false)\n}")
+        && stale.contains("let generation = frame_meta()?.claim(pfn(stale.frame), 0, 0).ok()?;")
         && !take_free.contains("FrameLease {")
         && stale.contains("return_lease(stale)")
         && stale.contains("take_free_frame(stale.frame)")
@@ -7087,16 +7121,17 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
         && gate.contains("deallocate_frame(untracked)")
         && gate.contains("reserve_never_allocated_frame()")
         && gate.contains("deallocate_frame(never_frame)")
-        && never_allocated.contains("BootInfoFrameAllocator::get_usable_frame(index)")
-        && never_allocated.contains("NEXT_FREE_FRAME\n            .compare_exchange(")
-        && never_allocated.contains(".is_ok()\n        {\n            return Some(frame);")
+        && never_allocated.contains("entry.state() == ST_NEVER")
+        && never_allocated.contains("take_free_frame(frame).then_some(frame)")
         && !gate.contains("FrameLease {")
         && above_top.contains("MEMORY_INFO.get()")
         && above_top.contains("region.end")
         && above_top.contains(".max()")
         && returned.contains("meta.retire(frame, lease.generation)")
-        && retire.contains("if observed >> 2 != generation {")
-        && retire.contains("ST_FREE => return ReturnOutcome::RefusedDoubleRelease,")
+        && retire.contains("match self.free_begin(pfn, Some(generation)) {")
+        && retire.contains("Ok(step) => self.free_finish(step),")
+        && begin.contains("if observed >> 2 != generation {")
+        && begin.contains("ST_FREE => return Err(ReturnOutcome::RefusedDoubleRelease),")
         && entry.contains("!= ST_UNTRACKED).then_some(meta)")
         && counted.contains(
             "ReturnOutcome::RefusedStale => teardown::FRAME_RETURN_REFUSED_STALE.increment()",
@@ -7111,9 +7146,7 @@ fn validate_frame_ledger_runtime_oracles(sources: &[(String, String)]) -> Result
             "ReturnOutcome::RefusedUntracked => teardown::FRAME_RETURN_REFUSED_UNTRACKED.increment()",
         )
         && !counted.contains("LostContended")
-        && claim.contains(
-            "Err(ClaimError::Allocated) => {\n            teardown::FRAME_DUPLICATE_ALLOC_REFUSED.increment();",
-        )
+        && claim.contains("ClaimError::Allocated => teardown::FRAME_DUPLICATE_ALLOC_REFUSED.increment(),")
         && gate.contains(DUPLICATE_CLEANUP)
         && gate.contains(DUPLICATE_OWNER_ASSERTION)
         && gate.matches("healthy_round_trip()").count() == 4
@@ -7923,12 +7956,17 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
     let frame_meta = source(sources, "kernel/src/memory/frame_meta.rs");
     let meta_decref = function_body(frame_meta, "decref_leaf");
     let retire = function_body(frame_meta, "retire");
+    let begin = function_body(frame_meta, "free_begin");
+    let finish = function_body(frame_meta, "free_finish");
     if !meta_decref.contains("if refs == 0 {\n                return Decref::Refused;")
         || !decref.contains("Decref::Refused => {")
         || !decref.contains("LEAF_DECREF_UNREGISTERED")
         || !decref.contains("Decref::Remaining | Decref::External => false,")
         || decref.matches("true").count() != 1
-        || !retire.contains("if meta.leaf_refs.load(Ordering::Acquire) != 0 {\n                        return ReturnOutcome::RefusedLiveLeaf;")
+        || !retire.contains("Ok(step) => self.free_finish(step),")
+        || !begin.contains("if meta.leaf_refs.load(Ordering::Acquire) != 0 {\n                return Err(ReturnOutcome::RefusedLiveLeaf);")
+        || !finish.contains("if meta.leaf_refs.load(Ordering::SeqCst) == 0 {\n                return ReturnOutcome::Returned;")
+        || !finish.contains("if meta.leaf_refs.load(Ordering::SeqCst) != 0 {\n                return ReturnOutcome::RefusedLiveLeaf;")
         || !metadata.contains("decref_leaf_mapping(frame)")
     {
         return Err(());
@@ -8780,33 +8818,30 @@ fn frame_metadata_ratchets_reject_broken_variants() {
         with_replaced_source(&sources, path, original.replacen(anchor, replacement, 1))
     };
 
-    // R1: the free list is reached only through with_free_frames, and each
-    // user makes only its own call on it.
+    // R1 (E1-8): the zones' and page caches' lists are reached only through
+    // their lock helpers, a frame reaches a list in the allocator only from
+    // return_lease's page_cache_cpu::free or the pinned never-claimed and
+    // whole-block paths, and the fixtures name neither lock.
     for (path, anchor, replacement) in [
-        (ALLOCATOR, "with_free_frames(|free_list| free_list.pop(meta))",
-            "with_free_frames(|free_list| { free_list.push(meta, 0); free_list.pop(meta) })"),
-        (ALLOCATOR, "try_with_free_frames(|free_list| free_list.pop(meta))",
-            "try_with_free_frames(|free_list| { free_list.push(meta, 0); free_list.pop(meta) })"),
-        (ALLOCATOR, "Some(f(&mut *FREE_FRAMES.try_lock()?))", "Some(f(&mut *FREE_FRAMES.lock()))"),
-        (ALLOCATOR, "let free_list_frames = with_free_frames(|free_list| free_list.len());",
-            "let free_list_frames = try_with_free_frames(|free_list| free_list.len()).unwrap_or(0);"),
-        (ALLOCATOR, "with_free_frames(|free_list| free_list.push(meta, frame));",
-            "with_free_frames(|free_list| { free_list.pop(meta); free_list.push(meta, frame) });"),
-        (ALLOCATOR, "let free_list_frames = with_free_frames(|free_list| free_list.len());",
-            "let free_list_frames = with_free_frames(|free_list| { free_list.pop(meta()); free_list.len() });"),
         (ALLOCATOR, "pub fn memory_stats() -> MemoryStats {",
-            "fn rogue_push(frame: u64) { if let Some(meta) = frame_meta() { FREE_FRAMES.lock().push(meta, frame); } }\n\npub fn memory_stats() -> MemoryStats {"),
-        (ALLOCATOR, "        with_free_frames(|free_list| free_list.push(meta, frame));\n    }\n    counted(outcome)",
-            "        with_free_frames(|free_list| free_list.push(meta, frame));\n    }\n    if outcome != ReturnOutcome::Returned { with_free_frames(|free_list| free_list.push(meta, frame)); }\n    counted(outcome)"),
+            "fn rogue_free(pfn: u64) { if let Some(meta) = frame_meta() { page_cache_cpu::free(meta, &KernelZones, &KernelCaches, None, pfn, true); } }\n\npub fn memory_stats() -> MemoryStats {"),
+        (ALLOCATOR, "pub fn memory_stats() -> MemoryStats {",
+            "fn rogue_push(frame: u64) { if let Some(meta) = frame_meta() { ZONE_LOCKS[0].lock().free(meta, frame, 0); } }\n\npub fn memory_stats() -> MemoryStats {"),
+        (ALLOCATOR, "ZONE_LOCKS[id].try_lock()?", "ZONE_LOCKS[id].lock()"),
+        (ALLOCATOR, "        Err(outcome) => {\n            LEAKED_FRAMES.fetch_add(1, Ordering::Relaxed);",
+            "        Err(outcome) => {\n            KernelZones.with(DMA32, true, |z| z.free(meta, 0, 0));\n            LEAKED_FRAMES.fetch_add(1, Ordering::Relaxed);"),
+        (ALLOCATOR, "z.free_range(meta, base + index + 1, base + count)", "z.free_range(meta, base, base + count)"),
+        (ALLOCATOR, "match meta.return_block(lease) {", "match meta.transition_block(meta.check_block(lease).unwrap()) {"),
         (FIXTURE, "pub fn free_list_len_for_gate() -> usize {",
-            "fn rogue_fixture() -> usize { FREE_FRAMES.lock().len() }\n\npub fn free_list_len_for_gate() -> usize {"),
+            "fn rogue_fixture() -> bool { PCP_SLOTS.load(Ordering::Relaxed).is_null() }\n\npub fn free_list_len_for_gate() -> usize {"),
     ] {
         let variant = broken(path, anchor, replacement);
         assert!(validate_frame_return_choke_point(&variant).is_err(), "R1 accepted: {replacement}");
     }
 
     // R7: no logging, formatting or heap work on the lease paths, in the
-    // allocator glue or anywhere in the metadata module.
+    // allocator glue or anywhere in the metadata, buddy, zone and page-cache
+    // modules; and a frame is freed only after its Returned transition.
     for (path, anchor, replacement) in [
         (ALLOCATOR, "pub(crate) fn return_lease(lease: FrameLease) -> ReturnOutcome {",
             "pub(crate) fn return_lease(lease: FrameLease) -> ReturnOutcome { log::info!(\"return\");"),
@@ -8814,9 +8849,12 @@ fn frame_metadata_ratchets_reject_broken_variants() {
             "fn note() { log::warn!(\"refused\"); }\n\nfn counted(outcome: ReturnOutcome) -> ReturnOutcome { note();"),
         (ALLOCATOR, "pub(crate) fn return_lease(lease: FrameLease) -> ReturnOutcome {",
             "pub(crate) fn return_lease(lease: FrameLease) -> ReturnOutcome { let _spare: alloc::vec::Vec<u64> = alloc::vec::Vec::with_capacity(1);"),
+        (ALLOCATOR, "    if outcome == ReturnOutcome::Returned {\n        let wait = frame_ctx() != Ctx::Atomic;",
+            "    if true {\n        let wait = frame_ctx() != Ctx::Atomic;"),
         (METADATA, "    pub fn entry(&self, pfn: u64) -> Option<&FrameMeta> {",
             "    pub fn entry(&self, pfn: u64) -> Option<&FrameMeta> {\n        log::trace!(\"entry {}\", pfn);"),
-        (METADATA, "pub struct FreeList {", "pub struct Spill(alloc::boxed::Box<[u64]>);\n\npub struct FreeList {"),
+        ("kernel/src/memory/buddy.rs", "pub struct Buddy {", "pub struct Spill(alloc::boxed::Box<[u64]>);\n\npub struct Buddy {"),
+        ("kernel/src/memory/page_cache_cpu.rs", "pub struct PageCache {", "pub struct Spill(Vec<u64>);\n\npub struct PageCache {"),
     ] {
         let variant = broken(path, anchor, replacement);
         assert!(validate_frame_ledger_hot_paths(&variant).is_err(), "R7 accepted: {replacement}");
@@ -8854,17 +8892,21 @@ fn frame_metadata_ratchets_reject_broken_variants() {
     // The O2 refusal gate and the lease rules stay mutation-sensitive.
     for (path, anchor, replacement) in [
         (METADATA, "if observed >> 2 != generation {", "if observed >> 2 != generation && false {"),
-        (METADATA, "ST_FREE => return ReturnOutcome::RefusedDoubleRelease,", "ST_FREE => return ReturnOutcome::Returned,"),
+        (METADATA, "ST_FREE => return Err(ReturnOutcome::RefusedDoubleRelease),", "ST_FREE => {}"),
+        (METADATA, "Ok(step) => self.free_finish(step),", "Ok(_) => ReturnOutcome::Returned,"),
         (METADATA, "!= ST_UNTRACKED).then_some(meta)", "!= 4).then_some(meta)"),
         (ALLOCATOR, "ReturnOutcome::RefusedStale => teardown::FRAME_RETURN_REFUSED_STALE.increment(),",
             "ReturnOutcome::RefusedStale => {}"),
-        (FIXTURE, "let current = take_free_frame(stale.frame)?;",
-            "let current = FrameLease { frame: stale.frame, generation: stale.generation + 1 };"),
+        (FIXTURE, "let generation = frame_meta()?.claim(pfn(stale.frame), 0, 0).ok()?;",
+            "let generation = stale.generation + 1;"),
+        (FIXTURE, "        || !listed_free(lease.frame)\n", ""),
         (FIXTURE, "deallocate_frame(untracked);",
             "let _ = return_lease(FrameLease { frame: untracked, generation: 0 });"),
         (FIXTURE, "if start != [0; 5] {", "if start != [0; 5] && start[0] == u64::MAX {"),
-        (FIXTURE, "if !inject_live_candidates(&frames) {", "if !inject_live_candidates(&frames[..0]) {"),
-        (FIXTURE, "    remove_candidates(&frames);\n    let live_after =", "    let live_after ="),
+        (FIXTURE, "let Some(replacement) = allocate_past_live_candidates(&frames) else {",
+            "let Some(replacement) = Some(allocate_frame_leased()) else {"),
+        (FIXTURE, "    let still_listed = frames.iter().any(|&frame| frame_entry(frame).is_some_and(|entry| entry.flags() & PCP_CACHED != 0));\n",
+            "    let still_listed = false;\n"),
         (FIXTURE, "        || end[4] != start[4] + 3\n    {", "        || end[4] < start[4]\n    {"),
         (FIXTURE, "if counters() != [1, 1, 1, 1, 3] {", "if counters() == [0; 5] {"),
     ] {
@@ -12252,8 +12294,8 @@ fn deliberately_broken_variants_fail_the_ratchet() {
     );
     assert!(validate_leaf_custody(&fail_open_decref).is_err());
     let live_leaf_return = frame_meta.replacen(
-        "if meta.leaf_refs.load(Ordering::Acquire) != 0 {\n                        return ReturnOutcome::RefusedLiveLeaf;",
-        "if meta.leaf_refs.load(Ordering::Acquire) != 0 && false {\n                        return ReturnOutcome::RefusedLiveLeaf;",
+        "if meta.leaf_refs.load(Ordering::Acquire) != 0 {\n                return Err(ReturnOutcome::RefusedLiveLeaf);",
+        "if meta.leaf_refs.load(Ordering::Acquire) != 0 && false {\n                return Err(ReturnOutcome::RefusedLiveLeaf);",
         1,
     );
     let live_leaf_return = with_replaced_source(
@@ -12262,6 +12304,19 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         live_leaf_return,
     );
     assert!(validate_leaf_custody(&live_leaf_return).is_err());
+    // The re-read after the move: a reference counted in between must hold
+    // the frame back.
+    let unchecked_reread = frame_meta.replacen(
+        "if meta.leaf_refs.load(Ordering::SeqCst) == 0 {\n                return ReturnOutcome::Returned;",
+        "if true {\n                return ReturnOutcome::Returned;",
+        1,
+    );
+    let unchecked_reread = with_replaced_source(
+        &sources,
+        "kernel/src/memory/frame_meta.rs",
+        unchecked_reread,
+    );
+    assert!(validate_leaf_custody(&unchecked_reread).is_err());
     let logged_leaf_release = process_memory.replacen(
         "fn release_leaf_record(record: LeafRecord, frame: PhysFrame) {",
         "fn release_leaf_record(record: LeafRecord, frame: PhysFrame) { log::info!(\"leaf\");",
@@ -14482,7 +14537,11 @@ fn kernel_stack_release_validator_rejects_unsafe_mutations() {
 
 #[test]
 fn arm64_stack_bitmap_is_irqsafe_by_type_and_release_order() {
-    let irq_safe_mutex = repo_text("kernel/src/irq_safe_mutex.rs");
+    // Since E2.6a IrqSafeMutex is sync::IrqSpinLock: the type and its guard
+    // live in sync/lock_core.rs, the interrupt-state save and restore in
+    // sync/mod.rs (IrqState, bound as KernelCpu::mask and ::restore).
+    let lock_core = repo_text("kernel/src/sync/lock_core.rs");
+    let sync_binding = repo_text("kernel/src/sync/mod.rs");
     let kernel_stack = repo_text("kernel/src/memory/kernel_stack.rs");
     let mask = code_mask(&kernel_stack);
     let module_offset = code_offsets(&kernel_stack, &mask, "mod aarch64")
@@ -14524,15 +14583,15 @@ fn arm64_stack_bitmap_is_irqsafe_by_type_and_release_order() {
         "a bare spin::Mutex-typed bitmap must have no lock acquisition sites"
     );
 
-    let irq_mutex_mask = code_mask(&irq_safe_mutex);
-    let guard_drop = rendered_item_spans(&item_spans(&irq_safe_mutex, &irq_mutex_mask))
+    let lock_core_mask = code_mask(&lock_core);
+    let guard_drop = rendered_item_spans(&item_spans(&lock_core, &lock_core_mask))
         .into_iter()
         .find(|(_, _, path)| {
-            path.contains("impl<T> Drop for IrqSafeMutexGuard") && path.ends_with("::fn drop")
+            path.contains("impl<T, C: LockCpu> Drop for IrqSpinLockGuard") && path.ends_with("::fn drop")
         })
-        .map(|(open, close, _)| &irq_safe_mutex[open..=close])
-        .expect("IrqSafeMutexGuard Drop body");
-    let release = call_offsets(guard_drop, &code_mask(guard_drop), "drop");
+        .map(|(open, close, _)| &lock_core[open..=close])
+        .expect("IrqSpinLockGuard Drop body");
+    let release = method_call_offsets(guard_drop, &code_mask(guard_drop), "unlock");
     assert_eq!(release.len(), 1, "guard Drop must explicitly release once");
     let restore = call_offsets(guard_drop, &code_mask(guard_drop), "restore")
         .into_iter()
@@ -14542,29 +14601,36 @@ fn arm64_stack_bitmap_is_irqsafe_by_type_and_release_order() {
         release[0] < restore,
         "the inner mutex guard must be released before DAIF is restored"
     );
-    let restore_state = function_body(&irq_safe_mutex, "restore");
+    let restore_state = function_body(&sync_binding, "restore");
     assert!(
         restore_state.contains("msr daif, {}"),
         "the aarch64 restore path must restore the saved DAIF"
     );
+    assert!(
+        function_body(&sync_binding, "mask").contains("IrqState::save_and_mask()"),
+        "the kernel's lock mask must be IrqState::save_and_mask"
+    );
 
-    let save_and_mask = function_body(&irq_safe_mutex, "save_and_mask");
+    let save_and_mask = function_body(&sync_binding, "save_and_mask");
     let save = save_and_mask.find("mrs {}, daif").expect("lock saves DAIF");
     let mask_irq = save_and_mask
         .find("msr daifset, #3")
         .expect("lock masks IRQ and FIQ before acquisition");
-    let acquire = function_body(&irq_safe_mutex, "lock");
+    let irq_impl = lock_core
+        .find("impl<T, C: LockCpu> IrqSpinLock<T, C>")
+        .expect("IrqSpinLock implementation");
+    let acquire = function_body(&lock_core[irq_impl..], "lock");
     assert!(
         save < mask_irq,
         "DAIF save must precede IRQ and FIQ masking"
     );
     assert!(
-        acquire.find("save_and_mask").expect("interrupt-state acquisition")
-            < code_offsets(&acquire, &code_mask(&acquire), "inner.lock")
+        acquire.find("C::mask()").expect("interrupt-state acquisition")
+            < code_offsets(&acquire, &code_mask(&acquire), "raw.lock")
                 .into_iter()
                 .next()
-                .expect("inner mutex acquisition"),
-        "DAIF save and IRQ/FIQ masking must precede the inner mutex acquisition"
+                .expect("inner lock acquisition"),
+        "DAIF save and IRQ/FIQ masking must precede the inner lock acquisition"
     );
 }
 
@@ -14577,7 +14643,7 @@ fn drop_body_static_locks_are_irqsafe_by_derived_census() {
     let irq_mutex_definitions: usize = sources
         .iter()
         .map(|(_, source)| {
-            code_offsets(source, &code_mask(source), "struct IrqSafeMutex<T>").len()
+            code_offsets(source, &code_mask(source), "struct IrqSpinLock<T, C: LockCpu>").len()
         })
         .sum();
     let irq_guard_definitions: usize = sources
@@ -14586,7 +14652,7 @@ fn drop_body_static_locks_are_irqsafe_by_derived_census() {
             code_offsets(
                 source,
                 &code_mask(source),
-                "struct IrqSafeMutexGuard<'a, T>",
+                "struct IrqSpinLockGuard<'a, T, C: LockCpu>",
             )
             .len()
         })
@@ -14596,38 +14662,44 @@ fn drop_body_static_locks_are_irqsafe_by_derived_census() {
         (1, 1),
         "the irqsave invariant must have exactly one mutex and guard type"
     );
+    // Since E2.6a IrqSafeMutex is sync::IrqSpinLock under its earlier name.
+    assert!(
+        source(&sources, "kernel/src/irq_safe_mutex.rs")
+            .contains("crate::sync::{IrqSpinLock as IrqSafeMutex, IrqSpinLockGuard as IrqSafeMutexGuard}"),
+        "IrqSafeMutex must be sync::IrqSpinLock"
+    );
 
-    let irq_safe_mutex = source(&sources, "kernel/src/irq_safe_mutex.rs");
-    let irq_mutex_impl = irq_safe_mutex
-        .find("impl<T> IrqSafeMutex<T>")
-        .expect("IrqSafeMutex implementation");
-    let lock = function_body(&irq_safe_mutex[irq_mutex_impl..], "lock");
-    let save_and_mask = call_offsets(lock, &code_mask(lock), "save_and_mask");
+    let lock_core = source(&sources, "kernel/src/sync/lock_core.rs");
+    let irq_mutex_impl = lock_core
+        .find("impl<T, C: LockCpu> IrqSpinLock<T, C>")
+        .expect("IrqSpinLock implementation");
+    let lock = function_body(&lock_core[irq_mutex_impl..], "lock");
+    let save_and_mask = call_offsets(lock, &code_mask(lock), "mask");
     let inner_lock = method_call_offsets(lock, &code_mask(lock), "lock");
     assert_eq!(
         (save_and_mask.len(), inner_lock.len()),
         (1, 1),
-        "IrqSafeMutex::lock must mask once and acquire its inner mutex once"
+        "IrqSpinLock::lock must mask once and acquire its inner lock once"
     );
     assert!(
         save_and_mask[0] < inner_lock[0],
-        "IrqSafeMutex::lock must mask interrupts before the inner acquisition"
+        "IrqSpinLock::lock must mask interrupts before the inner acquisition"
     );
 
-    let irq_guard_drop = irq_safe_mutex
-        .find("impl<T> Drop for IrqSafeMutexGuard")
-        .map(|offset| function_body(&irq_safe_mutex[offset..], "drop"))
-        .expect("IrqSafeMutexGuard Drop implementation");
-    let release = call_offsets(irq_guard_drop, &code_mask(irq_guard_drop), "drop");
+    let irq_guard_drop = lock_core
+        .find("impl<T, C: LockCpu> Drop for IrqSpinLockGuard")
+        .map(|offset| function_body(&lock_core[offset..], "drop"))
+        .expect("IrqSpinLockGuard Drop implementation");
+    let release = method_call_offsets(irq_guard_drop, &code_mask(irq_guard_drop), "unlock");
     let restore = call_offsets(irq_guard_drop, &code_mask(irq_guard_drop), "restore");
     assert_eq!(
         (release.len(), restore.len()),
         (1, 1),
-        "IrqSafeMutexGuard::drop must release once and restore once"
+        "IrqSpinLockGuard::drop must release once and restore once"
     );
     assert!(
         release[0] < restore[0],
-        "IrqSafeMutexGuard must release the inner guard before restoring interrupts"
+        "IrqSpinLockGuard must release the inner lock before restoring interrupts"
     );
 
     let synthetic = with_synthetic_source(

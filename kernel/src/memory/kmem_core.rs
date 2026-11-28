@@ -87,18 +87,25 @@ pub enum AllocError {
     /// The kernel VA window numbered `window` (`kva_window::WindowId`) has
     /// no free extent for the request, after its pending unmaps were flushed.
     NoVa { window: u8 },
-    /// No frame for a slab, or for a kernel window's page tables or extent
-    /// nodes, after the slow path. E1-8's zones add the zone and order.
-    NoFrames,
+    /// No frame of `order` in `zone` (`zone::DMA32` or `zone::NORMAL`, the
+    /// last zone tried) after the slow path, or, with `zone` `ZONE_NONE`,
+    /// no frame for a slab or a kernel window's page tables or extent nodes.
+    NoFrames { zone: u8, order: u8 },
 }
 
+/// `AllocError::NoFrames`'s zone for a frame no zone was named for.
+pub const ZONE_NONE: u8 = u8::MAX;
+
 impl AllocError {
+    /// No frame, for a layer that asks the frame allocator for one page.
+    pub const NO_FRAME: AllocError = AllocError::NoFrames { zone: ZONE_NONE, order: 0 };
+
     pub fn name(self) -> &'static str {
         match self {
             AllocError::HeapExhausted => "heap_exhausted",
             AllocError::Refused => "refused",
             AllocError::NoVa { .. } => "no_va",
-            AllocError::NoFrames => "no_frames",
+            AllocError::NoFrames { .. } => "no_frames",
         }
     }
 
@@ -107,7 +114,7 @@ impl AllocError {
             AllocError::HeapExhausted => 1,
             AllocError::Refused => 2,
             AllocError::NoVa { window } => 3 | u64::from(window) << 8,
-            AllocError::NoFrames => 4,
+            AllocError::NoFrames { zone, order } => 4 | u64::from(zone) << 8 | u64::from(order) << 16,
         }
     }
 
@@ -116,7 +123,7 @@ impl AllocError {
             1 => AllocError::HeapExhausted,
             2 => AllocError::Refused,
             3 => AllocError::NoVa { window: (code >> 8) as u8 },
-            4 => AllocError::NoFrames,
+            4 => AllocError::NoFrames { zone: (code >> 8) as u8, order: (code >> 16) as u8 },
             _ => return None,
         })
     }
@@ -583,7 +590,7 @@ impl<M: Pool, R: Pool, S: Small> Front<'_, M, R, S> {
                     Ok(ptr)
                 }
                 Err(_) if miss == Miss::Busy => Err(self.stats.fail(layout, ctx, AllocError::Refused)),
-                Err(_) => Err(self.stats.fail(layout, ctx, AllocError::NoFrames)),
+                Err(_) => Err(self.stats.fail(layout, ctx, AllocError::NO_FRAME)),
             };
         }
         self.small.drain_own(true);
@@ -598,7 +605,7 @@ impl<M: Pool, R: Pool, S: Small> Front<'_, M, R, S> {
         }
         self.small
             .take(layout, true)
-            .map_err(|_| self.stats.fail(layout, ctx, AllocError::NoFrames))
+            .map_err(|_| self.stats.fail(layout, ctx, AllocError::NO_FRAME))
     }
 
     /// A request above a page, on the fixed heap.
