@@ -5,6 +5,7 @@ The second inventory ran at `11198c4817ccd9f87b7ac85cc3e37fada84cc5c4`.
 The scoped host fixture follow-up ran at `34da7d97294f731a9043461bcbe0ac4b7f9afb11`.
 The kernel build matrix and host checks selected for their filesystem dependencies reran after merging the BreenFS lock-order changes at `e0763e2f95183dd2f23c77f94485b4b8e642f776`.
 The later merge of the paired-runtime-key changes touched the paired install harness at `1e58c78545bd7fc1ae44ba07d78a757729840896`. `cargo test --manifest-path tests/persistent_install/Cargo.toml` exited 0.
+The later fill-interface merge reran the kernel matrix and host checks that use the changed paths at `136dd4b77c911639a59eae00c5089025ea9c017d`.
 The final results combine the second inventory with scoped runs for affected code and recovered local prerequisites.
 The inventory commit records these results.
 
@@ -17,14 +18,14 @@ Complete logs and exit codes are in `target/host-checks-inventory` in the worktr
 
 | Group | Baseline run | Baseline failed | Final run | Final failed |
 | --- | ---: | ---: | ---: | ---: |
-| Python scripts | 773 | 226 | 770 | 217 |
+| Python scripts | 773 | 226 | 770 | 216 |
 | Python host harnesses | 45 | 15 | 45 | 14 |
 | Rust integration targets | 431 | 82 | 431 | 71 |
 | Host-test crates | 28 | 10 | 28 | 3 |
 | x86-64 kernel builds | 20 | 10 | 20 | 0 |
 | ARM64 kernel builds with LLVM | 16 | 1 | 16 | 1 |
 | ARM64 kernel build with BAS | 1 | 1 | 1 | 0 |
-| **Total** | **1314** | **345** | **1311** | **306** |
+| **Total** | **1314** | **345** | **1311** | **305** |
 
 ## Scope and prerequisites
 
@@ -37,14 +38,14 @@ Complete logs and exit codes are in `target/host-checks-inventory` in the worktr
 - The ARM64 compiler reports its existing future-incompatibility advisory for the pinned Rust `core` package.
 - The two-root Mac self-host build replay used the pinned compiler, Cargo and fixture inputs for each architecture. The seven recorded binaries and archives matched across the two build roots for each architecture. Both receipt verifier invocations with the recorded paths passed. The no-argument receipt invocations remain visible for comparison.
 - The LLVM tool retries ran with `/opt/homebrew/opt/llvm/bin` on `PATH`.
-- The post-merge oom_inventory check reran on the corrected ownership rows. The other targets in kmem-host-tests passed earlier at the merge commit.
+- The OOM inventory check reran on the corrected ownership rows after each filesystem merge. The other kmem-host-tests targets ran at their respective merge commits.
 - The clean-room rule excluded two BusyBox source harnesses. Three GL QEMU checks could not finish on the baseline because their external build inputs were absent. They were held out of the second inventory because they require the copyleft emulator build tree. `gt710_synthetic.py` and `vigil_record_fixture.py` are fixture helpers.
 - The bare `boot_tests,coreproof` combination has no selected component. It is included as a diagnostic row. The matrix verifies 3 of 3 component profiles used by the gate script (A, C and H).
 - Eleven Python checks first failed to locate in-tree modules. Their counted result uses the same command with the repository root, `tests`, `scripts` and `scripts/metal` on `PYTHONPATH`.
 - These counts include missing artifacts, unsupported direct Cargo fixture invocations and the bare Coreproof diagnostic.
 - Guest boots and live metal access were outside this host inventory.
 
-1311 commands have before and after runs. Nonzero exits among them went from 342 to 306.
+1311 commands have before and after runs. Nonzero exits among them went from 342 to 305.
 
 ## Kernel build profiles
 
@@ -137,7 +138,7 @@ Exit 1 → 1
 
 $ python3 tests/breenfs_corrupt_fixture_test.py
 AssertionError: 117.01382033294067 not less than 60
-Exit 1 → 1
+Exit 1 → 0
 
 $ python3 tests/breenfs_orphan_observation_test.py
 AssertionError: '16' not found in 'filesystem needs exactly one valid ROOT record'
@@ -2291,7 +2292,7 @@ Other red targets in the tables still need investigation. Exit codes alone canno
 
 - **Block-cache allocation on the ext2 FIFO path.** The repaired IPC fixture compiles. Its allocator check still aborts. An isolated debugger run of `allocation::ext2_fifo_oom_precedes_disk_changes` with an allocation budget of six reached `BufferCache::finish` and its infallible `Arc::new` when reading the inode bitmap. Decide how cache entry, LRU and snapshot allocations should degrade under memory pressure before changing the shared block-cache path. This leaves the FIFO OOM check intact.
 - **Guskit host dispatch.** The UI fixture gets through the demo source checks and aborts with SIGSYS in the native Guskit test executable. The passive-input test is also reported as failed. The host runtime boundary needs investigation. The isolated canvas redraw check also failed to resolve its `session_dialog` module in the second inventory.
-- **BreenFS corrupt-image wall-clock limit.** This command exceeded its existing 60-second limit both before and after the kernel changes while the inventory had builds running. The threshold and test remain as written.
+- **BreenFS corrupt-image wall-clock limit.** The baseline command took 177.04 seconds and the intermediate rerun took 62.06 seconds against the existing 60-second limit. The check passed in 44.37 seconds after the fill-interface merge.
 
 ### E2.4x report
 
