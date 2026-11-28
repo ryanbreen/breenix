@@ -30,6 +30,7 @@ use crate::{
         BlockDevice, BlockError,
     },
     fs::{attrs::InodeAttrs, errno::Errno, vfs::*},
+    memory::file_map::{FillBatch, FillPage},
     syscall::errno::*,
 };
 use alloc::{
@@ -311,6 +312,10 @@ mod frozen_review;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/extent_runs.rs"]
 mod extent_runs;
+
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/fill_interface.rs"]
+mod fill_interface;
 
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/free_space.rs"]
@@ -599,6 +604,7 @@ struct Mount<W: Wait + 'static> {
     mapping_passes: AtomicU64,
     mapping_pages_evicted: AtomicU64,
     mapping_requests_dropped: AtomicU64,
+    bounce: BouncePool,
     #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
     commit_faults: Option<super::commit::faults::Faults>,
 }
@@ -2182,6 +2188,23 @@ impl<W: Wait> ops::Deferral for StagedFills<'_, W> {
     }
 }
 
+/// Read a deferred run's blocks into `blocks`, which holds them exactly, with
+/// the lock released, and check them against their REF checksums: a fill's
+/// run (E3-4), whose failure is its pages' outcome rather than the fill's.
+fn read_run_into(device: &dyn BlockDevice, run: &DeferredRun, blocks: &mut [u8]) -> Result<(), ReadError> {
+    device.read_blocks(run.phys, run.crcs.len(), blocks).map_err(ReadError::Device)?;
+    let corrupt = blocks.chunks_exact(BLOCK_SIZE).zip(&run.crcs)
+        .position(|(block, expected)| super::crc32c::checksum(block) != *expected);
+    #[cfg(feature = "breenfs_corrupt_inject")]
+    if let Some(n) = corrupt {
+        crate::serial_println!("\n[breenfs] corrupt-read block={} result=ReadError::Data", run.phys + n as u64);
+    }
+    match corrupt {
+        Some(_) => Err(ReadError::Data),
+        None => Ok(()),
+    }
+}
+
 /// Read a deferred run's blocks with the lock released and check them
 /// against their REF checksums (design 7.2 step 2).
 fn read_run(device: &dyn BlockDevice, run: &DeferredRun) -> Result<Vec<u8>, Errno> {
@@ -2308,6 +2331,158 @@ impl<W: Wait + 'static> PassOp<W> for ViewRead<'_> {
     }
     fn fetch_data(&mut self, fs: &BreenFs<W>) -> Result<(), Errno> {
         self.fills.fetch(fs, self.buf, self.off)
+    }
+}
+
+/// The clean runs a fill's passes recorded, read or failed to read (E3-4 in
+/// E2 design 7.2). A run read with the lock released was copied straight
+/// into the batch's frames; a later pass that reaches the same run (file
+/// range, device blocks and checksums) keeps those bytes. Runs a pass did
+/// not reach are forgotten, because that pass may have written other bytes
+/// over them. A run whose read failed (its device error, or no error for a
+/// failed CRC) fails its pages in each later pass that reaches it, so the
+/// passes end.
+#[derive(Default)]
+struct FrameFills {
+    done: Vec<(DeferredRun, bool)>,
+    failed: Vec<(DeferredRun, Option<BlockError>)>,
+    wanted: Vec<DeferredRun>,
+}
+impl FrameFills {
+    /// A pass begins: clear the reached marks and the recorded runs.
+    fn restart(&mut self) {
+        for (_, reached) in &mut self.done {
+            *reached = false;
+        }
+        self.wanted.clear();
+    }
+    /// Read the runs the pass recorded, with the lock released, from `data`
+    /// into `bounce` and from there into `pages`' frames.
+    fn fetch(&mut self, data: &DataBlocks, pages: &mut FillBatch, bounce: &mut Vec<u8>) -> Result<(), Errno> {
+        self.done.retain(|(_, reached)| *reached);
+        let base = pages.first() * BLOCK_SIZE as u64;
+        let len = pages.len() * BLOCK_SIZE;
+        for run in core::mem::take(&mut self.wanted) {
+            preemption_point();
+            let length = run.crcs.len() * BLOCK_SIZE;
+            if bounce.len() < length {
+                bounce.try_reserve_exact(length - bounce.len()).map_err(|_| Errno(ENOMEM))?;
+                bounce.resize(length, 0);
+            }
+            match read_run_into(data, &run, &mut bounce[..length]) {
+                Ok(()) => {
+                    let skip = (run.lo - run.first) as usize;
+                    let take = (run.hi - run.lo) as usize;
+                    let mut frames = Frames { pages: &mut *pages, from: 0, len };
+                    ops::ReadTarget::copy_in(&mut frames, (run.lo - base) as usize, &bounce[skip..skip + take]);
+                    self.done.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+                    self.done.push((run, true));
+                }
+                Err(error) => {
+                    let cause = match error {
+                        ReadError::Device(error) => Some(error),
+                        _ => None,
+                    };
+                    self.failed.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+                    self.failed.push((run, cause));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+struct FrameDeferral<'f, W: Wait> {
+    fills: &'f mut FrameFills,
+    cache: &'f BufferCache<W>,
+    data: &'f DataBlocks,
+}
+impl<W: Wait> ops::Deferral for FrameDeferral<'_, W> {
+    fn filled(&mut self, lo: u64, hi: u64, first: u64, phys: u64, crcs: &[u32], _: &mut [u8]) -> bool {
+        self.fills.done.iter_mut().find(|(run, _)| run.matches(lo, hi, first, phys, crcs))
+            .map(|(_, reached)| *reached = true).is_some()
+    }
+    fn resident(&mut self, phys: u64, blocks: usize, bytes: &mut [u8]) -> bool {
+        self.cache.read_resident(self.data, phys, blocks, bytes)
+    }
+    fn want(&mut self, run: DeferredRun) -> Result<(), ReadError> {
+        if let Some((_, cause)) = self.fills.failed.iter().find(|(failed, _)| *failed == run) {
+            return Err(cause.map_or(ReadError::Data, ReadError::Device));
+        }
+        self.fills.wanted.try_reserve(1).map_err(|_| ReadError::Device(BlockError::OutOfMemory))?;
+        self.fills.wanted.push(run);
+        Ok(())
+    }
+}
+
+/// A fill's passes (E3-4, docs/plans/e3-page-cache.md 6.2, in E2 design
+/// 7.2): each pass fills the batch again from the start under the mount
+/// lock, from the dirty layers, resident blocks and the runs read before;
+/// the runs it could not take are read with the lock released. `view` is a
+/// snapshot's root and closed inodes; without one the fill reads the open
+/// view.
+struct FillOp<'b> {
+    ino: u64,
+    view: Option<(u64, Arc<BTreeSet<u64>>)>,
+    pages: &'b mut FillBatch,
+    bounce: &'b mut Vec<u8>,
+    fills: FrameFills,
+}
+impl<W: Wait + 'static> PassOp<W> for FillOp<'_> {
+    type Output = ();
+    fn pass(&mut self, fs: &BreenFs<W>, state: &mut MountState<W>) -> Result<(), Errno> {
+        let FillOp { ino, view, pages, bounce, fills } = self;
+        let ino = *ino;
+        fills.restart();
+        pages.forget_outcomes();
+        let data = &*fs.inner.data;
+        let mut deferral = FrameDeferral { fills, cache: fs.inner.cache.buffers(), data };
+        if let Some((id, closed)) = view {
+            let offset = pages.first().saturating_mul(BLOCK_SIZE as u64);
+            let len = pages.len() * BLOCK_SIZE;
+            let result = state.files.files.with_read_root(*id, closed, |files| {
+                files.read_target(data, ino, offset, &mut Frames { pages: &mut **pages, from: 0, len },
+                    &mut **bounce, Some(&mut deferral))
+            });
+            let result = state.observed(result)?;
+            state.read_result(result)?;
+            return Ok(());
+        }
+        let size = state.regular(ino)?.size;
+        let (first, block) = (pages.first(), BLOCK_SIZE as u64);
+        // Pages at or past EOF stay unreported: EIO.
+        let count = size.div_ceil(block).saturating_sub(first).min(pages.len() as u64) as usize;
+        let mut n = 0;
+        while n < count {
+            let offset = (first + n as u64) * block;
+            if let Some(page) = state.page(ino, first + n as u64) {
+                pages.copy_in(n, 0, &page[..(size - offset).min(block) as usize]);
+                pages.report(n, FillPage::Data);
+                n += 1;
+                continue;
+            }
+            // A run of pages no dirty layer holds is one read of the extents.
+            let mut end = n + 1;
+            while end < count && state.page(ino, first + end as u64).is_none() {
+                end += 1;
+            }
+            let len = (size - offset).min(((end - n) * BLOCK_SIZE) as u64) as usize;
+            let mut target = Frames { pages: &mut **pages, from: n, len };
+            let result = state.files.read_target(data, ino, offset, &mut target, &mut **bounce, Some(&mut deferral));
+            let read = state.read_result(result)?;
+            // Below the inode's size and past the open view's EOF, `read`
+            // returns 00 bytes too.
+            if read < len {
+                ops::ReadTarget::hole(&mut target, read, len - read);
+            }
+            n = end;
+        }
+        Ok(())
+    }
+    fn wants_data(&self) -> bool {
+        !self.fills.wanted.is_empty()
+    }
+    fn fetch_data(&mut self, fs: &BreenFs<W>) -> Result<(), Errno> {
+        self.fills.fetch(&fs.inner.data, self.pages, self.bounce)
     }
 }
 
@@ -2882,6 +3057,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             mapping_passes: AtomicU64::new(0),
             mapping_pages_evicted: AtomicU64::new(0),
             mapping_requests_dropped: AtomicU64::new(0),
+            bounce: BouncePool::new(),
             #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
             commit_faults: super::commit::faults::Faults::for_mount(boot && writable),
         })
@@ -3118,6 +3294,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.inodes.clear();
             state.files.files = state.edited(&[], Ok(files))?;
             state.durable = sb;
+            // A population that filled from the old view merges after this:
+            // mark its claim so it fills again from the new one (E3 plan 6.1a).
+            for entry in state.nodes.values() {
+                if let Some(node) = entry.node.upgrade() {
+                    node.map.mark_populations();
+                }
+            }
         }
         Ok(())
     }
@@ -5288,6 +5471,24 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         Ok(length)
     }
+    fn cache_policy(&self) -> CachePolicy {
+        CachePolicy::Native
+    }
+    /// E3-4 (docs/plans/e3-page-cache.md 6.2-6.4) in no-wait passes (E2
+    /// design 7.2, `FillOp`). Each page comes from the open generation's
+    /// dirty page, else the frozen generation's, as `read` resolves them
+    /// until E3-8; the other pages come from the open view's extents, read
+    /// from the device with the mount lock released, not through the block
+    /// cache (section 14), into the mount's bounce buffer, which this fill
+    /// owns until its last copy into a frame (6.4). The last pass's report
+    /// is the fill's.
+    fn fill(&self, node: &VNode, _: &dyn MappingIo, pages: &mut FillBatch) -> Result<(), Errno> {
+        self.check_node(node)?;
+        let mut bounce = self.inner.bounce.take()?;
+        self.passes(&mut FillOp { ino: node.ino, view: None, pages, bounce: bounce.bytes(), fills: FrameFills::default() })?;
+        self.touch(node, true);
+        Ok(())
+    }
     fn readlink(&self, ino: u64) -> Result<Vec<u8>, Errno> {
         self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
             state.inode(ino)?;
@@ -6012,6 +6213,18 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
     fn readlink(&self, ino: u64) -> Result<Vec<u8>, Errno> {
         self.read_files(|files| Ok(files.readlink(ino)?))
     }
+    fn cache_policy(&self) -> CachePolicy {
+        CachePolicy::Native
+    }
+    /// A snapshot's fill (E3-4): its view's extents, in the writer mount's
+    /// no-wait passes, read from the device through the writer mount's bounce
+    /// buffer. A snapshot has no dirty pages.
+    fn fill(&self, node: &VNode, _: &dyn MappingIo, pages: &mut FillBatch) -> Result<(), Errno> {
+        self.check_node(node)?;
+        let mut bounce = self.writer.inner.bounce.take()?;
+        let view = Some((self.root.mounted.id, self.root.closed_inodes.clone()));
+        self.writer.passes(&mut FillOp { ino: node.ino, view, pages, bounce: bounce.bytes(), fills: FrameFills::default() })
+    }
     fn read(&self, node: &VNode, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         self.check_node(node)?;
         self.writer.passes(&mut ViewRead {
@@ -6201,6 +6414,115 @@ impl BlockDevice for DataBlocks {
         Err(BlockError::IoError)
     }
 }
+// Fill bounce buffers (docs/plans/e3-page-cache.md 6.4). A fill owns one as
+// a token from its device read through its last copy into a frame, so no
+// other fill can reuse it between a run's CRC check and that copy. A fill
+// reads its runs with the mount lock released (E2 design 7.2), so fills can
+// overlap: the pool keeps one buffer, a fill that finds it empty allocates
+// its own, and the pool keeps one.
+struct BouncePool(Mutex<Option<Vec<u8>>>);
+struct Bounce<'a> {
+    pool: &'a BouncePool,
+    bytes: Vec<u8>,
+}
+impl BouncePool {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+    fn take(&self) -> Result<Bounce<'_>, Errno> {
+        let bytes = match self.0.lock().take() {
+            Some(bytes) => bytes,
+            None => {
+                // One block-layer request: the most a fill's run reads at once.
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(crate::block::cache::RUN_BYTES).map_err(|_| Errno(ENOMEM))?;
+                bytes.resize(crate::block::cache::RUN_BYTES, 0);
+                bytes
+            }
+        };
+        Ok(Bounce { pool: self, bytes })
+    }
+}
+impl Bounce<'_> {
+    fn bytes(&mut self) -> &mut Vec<u8> {
+        &mut self.bytes
+    }
+}
+impl Drop for Bounce<'_> {
+    fn drop(&mut self) {
+        let mut slot = self.pool.0.lock();
+        if slot.is_none() {
+            *slot = Some(core::mem::take(&mut self.bytes));
+        }
+    }
+}
+
+/// The page pieces of `[at, at + len)` in a target whose byte 0 is the start
+/// of batch page `from`: (batch page, offset in it, offset in the range, length).
+fn page_pieces(from: usize, at: usize, len: usize) -> impl Iterator<Item = (usize, usize, usize, usize)> {
+    let mut pos = at;
+    let end = at + len;
+    core::iter::from_fn(move || {
+        (pos < end).then(|| {
+            let within = pos % BLOCK_SIZE;
+            let take = (BLOCK_SIZE - within).min(end - pos);
+            let piece = (from + pos / BLOCK_SIZE, within, pos - at, take);
+            pos += take;
+            piece
+        })
+    })
+}
+
+/// A fill batch's frames as the target of a clean read (E3-4): the read's
+/// byte 0 is the start of batch page `from`, and it covers `len` bytes. Each
+/// page's report is the outcome of its bytes.
+struct Frames<'a> {
+    pages: &'a mut FillBatch,
+    from: usize,
+    len: usize,
+}
+impl Frames<'_> {
+    fn report(&mut self, at: usize, len: usize, outcome: FillPage) {
+        for (n, ..) in page_pieces(self.from, at, len) {
+            self.pages.report(n, outcome);
+        }
+    }
+}
+impl ops::ReadTarget for Frames<'_> {
+    fn len(&self) -> usize {
+        self.len
+    }
+    fn contiguous(&mut self, at: usize, len: usize) -> Option<&mut [u8]> {
+        let within = at % BLOCK_SIZE;
+        (within + len <= BLOCK_SIZE)
+            .then(|| &mut self.pages.page_mut(self.from + at / BLOCK_SIZE)[within..within + len])
+    }
+    fn wrote(&mut self, at: usize, len: usize) {
+        self.report(at, len, FillPage::Data);
+    }
+    fn copy_in(&mut self, at: usize, bytes: &[u8]) {
+        for (n, within, from, take) in page_pieces(self.from, at, bytes.len()) {
+            self.pages.copy_in(n, within, &bytes[from..from + take]);
+            self.pages.report(n, FillPage::Data);
+        }
+    }
+    fn hole(&mut self, at: usize, len: usize) {
+        for (n, within, _, take) in page_pieces(self.from, at, len) {
+            self.pages.page_mut(n)[within..within + take].fill(0);
+            self.pages.report(n, FillPage::Hole);
+        }
+    }
+    fn failed(&mut self, at: usize, len: usize, error: ReadError) -> Result<(), ReadError> {
+        let errno = match error {
+            ReadError::Metadata(error) => return Err(ReadError::Metadata(error)),
+            ReadError::Device(error) => read_cause_errno(error.into()),
+            ReadError::Data => Errno(EIO),
+        };
+        self.report(at, len, FillPage::Error(errno));
+        Ok(())
+    }
+}
+
 // Foreground views do not name a frozen generation's private data: N+1's
 // scratch view predates N's drain, and N's view is installed only after N's
 // data is on the device (E24 coordinator 597).
