@@ -26,11 +26,13 @@ type Fs = BreenFs<YieldWait>;
 
 /// A RAM disk of filesystem-block sectors that records each read request as
 /// (first block, block count). A request that reaches block `short` returns
-/// success having copied only the blocks before it.
+/// success having copied only the blocks before it. A request that reaches
+/// the block of `fail` fails with its error.
 struct Disk {
     bytes: HostMutex<Vec<u8>>,
     reads: HostMutex<Vec<(u64, usize)>>,
     short: HostMutex<Option<u64>>,
+    fail: HostMutex<Option<(u64, BlockError)>>,
 }
 impl Disk {
     fn new() -> Self {
@@ -38,6 +40,7 @@ impl Disk {
             bytes: HostMutex::new(vec![0; DISK_BLOCKS as usize * BLOCK_SIZE]),
             reads: HostMutex::new(Vec::new()),
             short: HostMutex::new(None),
+            fail: HostMutex::new(None),
         }
     }
     fn take_reads(&self) -> Vec<(u64, usize)> {
@@ -50,6 +53,11 @@ impl BlockDevice for Disk {
     }
     fn read_blocks(&self, block: u64, count: usize, bytes: &mut [u8]) -> Result<(), BlockError> {
         self.reads.lock().unwrap().push((block, count));
+        if let Some((bad, error)) = *self.fail.lock().unwrap() {
+            if block <= bad && bad < block + count as u64 {
+                return Err(error);
+            }
+        }
         let copied = match *self.short.lock().unwrap() {
             Some(short) if block <= short && short < block + count as u64 => (short - block) as usize,
             _ => count,
@@ -483,4 +491,32 @@ fn an_observer_that_adopts_a_generation_during_a_fill_maps_the_new_bytes() {
     let mapped = mapped.expect("population failed");
     let at = first_difference(&mapped, &want);
     assert!(at.is_none(), "the mapping differs at byte {at:?}: {:?}", at.map(|at| mapped[at]));
+}
+
+/// A fill of three 8-page runs where the first run's device read is refused
+/// (EAGAIN) and the third run fails its CRC (EIO). Before the merge a write
+/// replaces the first run's pages, which marks only them. The population
+/// fails with the third run's EIO, the failure no change explains. Red on
+/// the old tree, which kept only the lowest failed page's errno and returned
+/// the discarded first run's EAGAIN.
+#[test]
+fn population_fails_with_the_errno_of_a_run_no_write_marked() {
+    use crate::block::read_failure::AhciReadError;
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, _) = layout(&disk, 0x3d, &[(0, 8), (8, 8), (16, 8)]);
+    assert_eq!(extents.len(), 3, "the fixture needs three extents");
+    let block = |run: usize, n: u64| extents[run].1.phys_start + u64::from(extents[run].1.extent_offset) + n;
+    *disk.fail.lock().unwrap() = Some((block(0, 2), BlockError::AhciRead(AhciReadError::WaitPublication)));
+    disk.bytes.lock().unwrap()[block(2, 5) as usize * BLOCK_SIZE + 9] ^= 0x10;
+    let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(YieldWait)), 3_404_011, 1).unwrap();
+    let node = fs.open(ino).unwrap();
+    let (writer, file, mut pending) = (fs.clone(), node.clone(), true);
+    fill_window::on_filled(Some(Box::new(move |_| {
+        if core::mem::take(&mut pending) {
+            write_at(&writer, &file, 0, &[b'N'; 8 * BLOCK_SIZE]);
+        }
+    })));
+    let result = map_bytes(&node, 24 * BLOCK_SIZE as u64);
+    fill_window::on_filled(None);
+    assert_eq!(result.err(), Some(EIO), "population's errno");
 }
