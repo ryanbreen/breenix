@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the production admission loop with an unscheduled commit worker.
+"""Run the production admission loop with controlled publication progress.
 
 The normal host adapter compiles cfg(test), which used to drive commit_due
 inline and hide a self-wait in the kernel worker. Compile the actual method
@@ -29,6 +29,7 @@ def admission():
     source = (ROOT / 'kernel/src/fs/breenfs/vfs.rs').read_text()
     return '\n'.join(extract_method(source, name) for name in (
         'mutation_admission_lock', 'foreground_lock', 'mutation_wait', 'admit',
+        'is_worker', 'await_publication',
     ))
 
 
@@ -37,10 +38,12 @@ class Admission(unittest.TestCase):
         harness = r'''
 use std::cell::{Cell, RefCell, RefMut};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 const DIRTY_BUDGET: u64 = 8 * 1024 * 1024;
 const EPOCH: u64 = 17;
-#[derive(Debug)] struct Errno;
+const CALLER: u64 = 1;
+const EAGAIN: u64 = 11;
+#[derive(Debug, PartialEq, Eq)] struct Errno(u64);
 trait Wait {}
 impl Wait for () {}
 type MountGuard<'a, T> = RefMut<'a, T>;
@@ -64,6 +67,7 @@ impl Worker {
     fn wake(&self) {}
 }
 struct Signal<W> {
+    started: AtomicBool,
     pressure: AtomicBool,
     requested: AtomicBool,
     worker: Worker,
@@ -74,7 +78,10 @@ struct Signal<W> {
 impl<W> Signal<W> {
     fn epoch(&self) -> u64 { EPOCH }
     fn wait(&self, observed: u64, deadline: Option<u64>) -> Result<(), Errno> {
-        assert!(self.detached, "the only publisher waited for its own generation");
+        assert!(
+            self.detached || self.started.load(Ordering::Acquire),
+            "the only publisher waited for its own generation",
+        );
         assert_eq!(observed, EPOCH);
         assert_eq!(deadline, None);
         self.state.lock().dirty_bytes = 0;
@@ -82,9 +89,16 @@ impl<W> Signal<W> {
         Ok(())
     }
 }
-struct Inner<W> { state: Rc<Lock<MountState<W>>>, signal: Signal<W>, costs: Costs }
+struct Inner<W> {
+    state: Rc<Lock<MountState<W>>>,
+    signal: Signal<W>,
+    costs: Costs,
+    worker: AtomicU64,
+    worker_deferred: AtomicBool,
+}
 struct BreenFs<W> { inner: Inner<W>, commits: Cell<usize> }
 fn monotonic_ns() -> u64 { 0 }
+fn thread_token() -> u64 { CALLER }
 impl<W: Wait> BreenFs<W> {
     fn materialized<'a>(&self, state: MountGuard<'a, MountState<W>>) -> MountGuard<'a, MountState<W>> {
         state
@@ -100,7 +114,7 @@ impl<W: Wait> BreenFs<W> {
     }
     ADMISSION
 }
-fn fixture(detached: bool) -> BreenFs<()> {
+fn fixture(worker: u64, detached: bool) -> BreenFs<()> {
     let state = Rc::new(Lock(RefCell::new(MountState {
         dirty_bytes: DIRTY_BUDGET - 4096,
         _wait: std::marker::PhantomData,
@@ -108,6 +122,7 @@ fn fixture(detached: bool) -> BreenFs<()> {
     BreenFs { inner: Inner {
         state: Rc::clone(&state),
         signal: Signal {
+            started: AtomicBool::new(worker != 0),
             pressure: AtomicBool::new(false),
             requested: AtomicBool::new(false),
             worker: Worker,
@@ -116,15 +131,30 @@ fn fixture(detached: bool) -> BreenFs<()> {
             waits: Cell::new(0),
         },
         costs: Costs,
+        worker: AtomicU64::new(worker),
+        worker_deferred: AtomicBool::new(false),
     }, commits: Cell::new(0) }
 }
 fn main() {
-    let fs = fixture(false);
+    let fs = fixture(CALLER, false);
     let admitted = fs.admit(64 * 4096, CostOp::Writeback).unwrap();
     assert!(admitted.charged() + 64 * 4096 <= DIRTY_BUDGET);
     assert_eq!(fs.commits.get(), 1);
+    assert_eq!(fs.inner.signal.waits.get(), 0);
 
-    let fs = fixture(true);
+    let fs = fixture(CALLER, true);
+    assert_eq!(fs.admit(64 * 4096, CostOp::Writeback).err(), Some(Errno(EAGAIN)));
+    assert!(fs.inner.worker_deferred.load(Ordering::Acquire));
+    assert_eq!(fs.commits.get(), 1);
+    assert_eq!(fs.inner.signal.waits.get(), 0);
+
+    let fs = fixture(CALLER + 1, false);
+    let admitted = fs.admit(64 * 4096, CostOp::Foreground).unwrap();
+    assert!(admitted.charged() + 64 * 4096 <= DIRTY_BUDGET);
+    assert_eq!(fs.commits.get(), 0);
+    assert_eq!(fs.inner.signal.waits.get(), 1);
+
+    let fs = fixture(0, true);
     let admitted = fs.admit(64 * 4096, CostOp::Foreground).unwrap();
     assert!(admitted.charged() + 64 * 4096 <= DIRTY_BUDGET);
     assert_eq!(fs.commits.get(), 1);

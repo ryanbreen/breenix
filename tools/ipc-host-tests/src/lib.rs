@@ -2,6 +2,8 @@
 #![cfg(test)]
 #![feature(allocator_api)]
 extern crate alloc;
+// The block fixture only uses the storage-ready boot intent.
+#[allow(dead_code)]
 #[path = "../../../kernel/src/boot/intent.rs"]
 pub mod intent;
 pub mod boot {
@@ -25,27 +27,22 @@ pub mod ext2;
 pub mod permissions;
 #[path = "../../../kernel/src/fs/attrs.rs"]
 pub mod attrs;
+#[path = "../../../kernel/src/fs/errno.rs"]
+pub mod fs_errno;
+#[path = "../../../kernel/src/syscall/errno.rs"]
+pub mod syscall_errno;
 pub mod fs {
-    pub use crate::permissions;
     pub use crate::attrs;
+    pub use crate::fs_errno as errno;
+    pub use crate::permissions;
     pub mod ext2 {
         pub use crate::ext2::*;
-        pub mod live_inode {
-            use alloc::sync::Arc;
-            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-            pub struct FileKey {
-                pub mount_instance: u64,
-                pub inode: u32,
-                pub incarnation: u64,
-            }
-            #[derive(Debug)]
-            pub struct LiveInode {
-                pub key: FileKey,
-            }
-            #[derive(Clone, Debug)]
-            pub struct FileHandle {
-                pub object: Arc<LiveInode>,
-            }
+    }
+    pub mod vfs {
+        pub struct VNode {
+            pub mount: usize,
+            pub ino: u64,
+            pub incarnation: u64,
         }
     }
 }
@@ -159,13 +156,7 @@ pub mod ipc {
     }
 }
 pub mod syscall {
-    pub mod errno {
-        pub const EPERM: i32 = 1;
-        pub const EINVAL: i32 = 22;
-        pub const EFAULT: i32 = 14;
-        pub const EAGAIN: i32 = 11;
-        pub const EPIPE: i32 = 32;
-    }
+    pub use crate::syscall_errno as errno;
     #[derive(Debug, PartialEq, Eq)]
     pub enum SyscallResult {
         Ok(u64),
@@ -639,17 +630,8 @@ fn fifo_nonblocking_writer_enxio_takes_no_reference() {
     assert!(entry.buffer.is_none());
 }
 
-fn handle(ino: u32, incarnation: u64) -> fs::ext2::live_inode::FileHandle {
-    use fs::ext2::live_inode::*;
-    FileHandle {
-        object: alloc::sync::Arc::new(LiveInode {
-            key: FileKey {
-                mount_instance: 1,
-                inode: ino,
-                incarnation,
-            },
-        }),
-    }
+fn handle(ino: u64, incarnation: u64) -> alloc::sync::Arc<fs::vfs::VNode> {
+    alloc::sync::Arc::new(fs::vfs::VNode { mount: 1, ino, incarnation })
 }
 #[test]
 fn inode_aliases_share_runtime_and_recreated_names_do_not() {
@@ -759,7 +741,7 @@ fn abandoned_writer_leaves_buffered_data_then_eof_for_the_reader() {
 fn runtime_table_drops_the_last_inode_observer() {
     let registry = fifo::FifoRegistry::new();
     let pin = handle(11, 1);
-    let object = alloc::sync::Arc::downgrade(&pin.object);
+    let object = alloc::sync::Arc::downgrade(&pin);
     let entry = registry.get_or_create(pin).unwrap();
     assert!(object.upgrade().is_some());
     drop(entry);

@@ -63,7 +63,7 @@ fn fifo_runtime_table_oom_returns_enomem_and_releases_inode_pin() {
     for budget in 0..2 {
         let registry = crate::fifo::FifoRegistry::new();
         let handle = crate::handle(11, 1);
-        let pin = alloc::sync::Arc::downgrade(&handle.object);
+        let pin = alloc::sync::Arc::downgrade(&handle);
         let result = with_budget(budget, || registry.get_or_create(handle));
         assert!(matches!(result, Err(12)));
         assert!(pin.upgrade().is_none());
