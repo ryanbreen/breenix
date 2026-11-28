@@ -206,7 +206,8 @@ class SelectionAndReportTests(unittest.TestCase):
             report = hc.build_report(self.checks(), [("python-tests", "tests/x.py", "helper")],
                                      hc.load_records(directory), {"head": "abc"})
         self.assertIn("| python-tests | 2 | 1 | 1 | 0 | 0 | 1 |", report)
-        self.assertIn("| `two` | 101 | build | error[E0425]: boom |", report)
+        # Quoted tool output sits in a fenced block, which claim-lint does not read as claims.
+        self.assertIn("```text\ntwo  exit 101  build\n    error[E0425]: boom\n```", report)
         self.assertIn("| `boot_tests` | 101 | 1 | 1 | gate.sh |", report)
         self.assertIn("| python-tests | `tests/x.py` | helper |", report)
 
