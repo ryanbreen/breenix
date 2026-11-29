@@ -170,3 +170,31 @@ fn mappings_make_their_tables_before_publishing_any() {
     let rollback = only("kernel/src/syscall/memory_common.rs", "unmap_reservation");
     at(&rollback, "reclaim_empty_tables(", "unmap_reservation");
 }
+
+/// MAP_FIXED removes the mapping it replaces in clear_for_mapping. Every step
+/// that can be refused comes before that, so a refused MAP_FIXED leaves the
+/// old mapping and its data:
+/// - the eager anonymous path makes its page tables and leaf records first,
+///   and the clear keeps the tables it empties for the new mapping;
+/// - the file path registers its binding, covering no page yet, first, and
+///   only widens it after the clear;
+/// - a MAP_LOCKED shared-memory mapping charges and reserves its lock first,
+///   instead of calling mlock after publication and munmap on refusal.
+#[test]
+fn map_fixed_refusals_come_before_the_old_mapping_is_removed() {
+    let mc = "kernel/src/syscall/memory_common.rs";
+    let eager = only(mc, "map_prepared_frames");
+    before(&eager, "prepare_user_range(", "clear_for_mapping(", "map_prepared_frames");
+    at(&eager, "EmptyTables::Keep", "map_prepared_frames");
+
+    let file = only("kernel/src/syscall/mmap.rs", "map_file");
+    before(&file, "file_map::bind_pending(", "clear_for_mapping(", "map_file");
+    before(&file, "clear_for_mapping(", ".cover(", "map_file");
+    assert!(!file.contains("file_map::bind("), "map_file: a refusable bind after the clear");
+
+    let shm = only("kernel/src/ipc/shmem.rs", "map_range_with_reader");
+    let what = "shmem map_range_with_reader";
+    assert!(!shm.contains("sys_munmap("), "{what}: a refusal after publication unmaps");
+    assert!(!shm.contains("sys_mlock("), "{what}: MAP_LOCKED is refused after publication");
+    before(&shm, "check_limit(", "clear_for_mapping(", what);
+}
