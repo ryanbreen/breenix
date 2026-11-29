@@ -41,6 +41,7 @@ static CAN_SLEEP: AtomicBool = AtomicBool::new(true);
 static ABORT: AtomicBool = AtomicBool::new(false);
 static CLOCK: AtomicU64 = AtomicU64::new(1);
 static SHARED_PUBLISH: AtomicBool = AtomicBool::new(false);
+static REFUSE_WAITER_ALLOCATION: AtomicBool = AtomicBool::new(false);
 
 pub mod instructions {
     pub mod interrupts {
@@ -68,6 +69,29 @@ mod arch_impl {
     }
 }
 mod drivers {
+    pub mod ahci {
+        pub mod admission_wait {
+            pub fn pause_write_admission() -> bool {
+                crate::run_park_hook();
+                true
+            }
+        }
+    }
+    pub mod block_wait {
+        pub struct AdmissionWait;
+        impl AdmissionWait {
+            pub const fn new() -> Self { Self }
+            pub fn wait(&self, ready: impl FnOnce() -> bool) -> bool {
+                if !ready() {
+                    crate::run_park_hook();
+                }
+                true
+            }
+            pub fn wake_one(&self) {}
+            pub fn wake_all(&self) {}
+            pub fn wake_all_from_irq(&self) {}
+        }
+    }
     pub mod pci {
         pub struct Device;
     }
@@ -100,7 +124,7 @@ mod task {
         pub use crate::Completion;
     }
     pub mod park {
-        use crate::{Ordering, WaitQueueHead, CAN_SLEEP};
+        use crate::{Ordering, WaitQueueHead, CAN_SLEEP, REFUSE_WAITER_ALLOCATION};
         #[derive(PartialEq, Eq, Clone, Copy)]
         pub enum IoContext {
             Sleepable,
@@ -136,10 +160,13 @@ mod task {
             if admit() {
                 return Ok(WaitEnd::Condition);
             }
-            let hook = crate::PARK_HOOK.lock().unwrap().expect("unexpected park");
-            hook();
+            if REFUSE_WAITER_ALLOCATION.load(Ordering::SeqCst) {
+                return Ok(WaitEnd::NoMemory);
+            }
+            crate::run_park_hook();
             Ok(WaitEnd::Woken)
         }
+        pub fn retry_pause() { crate::run_park_hook(); }
     }
 }
 mod block {
@@ -155,6 +182,10 @@ mod block {
 }
 
 static PARK_HOOK: StdMutex<Option<fn()>> = StdMutex::new(None);
+fn run_park_hook() {
+    let hook = PARK_HOOK.lock().unwrap().expect("unexpected park");
+    hook();
+}
 pub struct WaitQueueHead;
 impl WaitQueueHead {
     pub const fn new() -> Self {

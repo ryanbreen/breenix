@@ -1,10 +1,13 @@
 """Force slot contention through the production x86 admission loop."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+from ahci_poller_race_test import function
+
+ROOT = Path(os.environ.get("AHCI_ROOT") or Path(__file__).resolve().parents[1])
 
 HARNESS = r'''
 use std::cell::Cell;
@@ -20,6 +23,7 @@ use read_failure::AhciReadError;
 #[path = "ADMISSION"] mod admission;
 use admission::Admission;
 use task::park_core::IoContext;
+WAIT_MODULE
 
 const AHCI_TIMEOUT_SECS: u64 = 5;
 // A sleeping caller's completion source: the controller's interrupt here.
@@ -31,11 +35,44 @@ static AHCI_ABAR: AtomicU64 = AtomicU64::new(0);
 fn ensure_port_ready(_: u64, _: usize) -> Result<(), &'static str> { panic!("unexpected recovery") }
 // The driver's guard type for the port section (`sync::SpinLockGuard` there).
 type PortIoGuard = MutexGuard<'static, ()>;
-fn end_port_io(_: usize, _: PortIoGuard) { panic!("unexpected release") }
 static PORT_IO_OWNER: [AtomicU64; 1] = [AtomicU64::new(21)];
 static PORT_OWNED_SINCE_NS: [AtomicU64; 1] = [AtomicU64::new(0)];
 static PORT_IO_LOCK: [PortLock; 1] = [PortLock(Mutex::new(()))];
 static PORT_IO_WAITERS: [task::waitqueue::Queue; 1] = [task::waitqueue::Queue];
+static AHCI_CONTROLLER: PortControllerLock = PortControllerLock(Mutex::new(Some(Controller)));
+static DISK: Mutex<[u8; 512]> = Mutex::new([0; 512]);
+const DMA_BUFFER_BYTES: usize = 512;
+
+struct PortControllerLock(Mutex<Option<Controller>>);
+impl PortControllerLock {
+    fn lock(&self) -> MutexGuard<'_, Option<Controller>> { self.0.lock().unwrap() }
+}
+struct Controller;
+struct CmdToken([u8; 512]);
+impl Controller {
+    fn setup_write_sectors(&self, port: usize, _: usize, sector: u64, bytes: &[u8], _: usize, io: IoContext)
+        -> Result<CmdToken, &'static str> {
+        assert_eq!((port, sector, io), (0, 0, IoContext::Sleepable));
+        assert_eq!(PORT_IO_OWNER[port].load(Ordering::Acquire), 26);
+        Ok(CmdToken(bytes.try_into().unwrap()))
+    }
+}
+fn wait_cmd_slot0(token: CmdToken) -> Result<(), &'static str> {
+    let _port = PORT_IO_LOCK[0].lock(); // setup released the port lock
+    *DISK.lock().unwrap() = token.0;
+    Ok(())
+}
+struct Device { port_num: usize, dma_index: usize }
+impl Device {
+    fn is_read_only(&self) -> bool { false }
+    fn num_blocks(&self) -> u64 { 1 }
+    fn block_size(&self) -> usize { 512 }
+    WRITE_BLOCKS
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BlockError { OutOfMemory, Timeout, AhciRead(AhciReadError), DeviceNotReady, OutOfBounds, IoError }
+
 struct PortLock(Mutex<()>);
 impl PortLock {
     fn lock(&self) -> MutexGuard<'_, ()> { self.0.try_lock().unwrap() }
@@ -46,8 +83,20 @@ thread_local! {
     static WAITED: Cell<u32> = const { Cell::new(0) };
     static NOW: Cell<u64> = const { Cell::new(0) };
     static RELEASE: Cell<bool> = const { Cell::new(true) };
+    static REFUSE_WAITER_ALLOCATION: Cell<bool> = const { Cell::new(false) };
+    static HIGH_PRIORITY_WRITER: Cell<bool> = const { Cell::new(false) };
+    static SAW_INVERSION: Cell<bool> = const { Cell::new(false) };
+    static IRQS: Cell<bool> = const { Cell::new(false) };
     static BASELINE: Cell<u32> = const { Cell::new(0) };
     static RECEIPTS: Cell<u32> = const { Cell::new(0) };
+}
+unsafe fn arch_disable_interrupts() { IRQS.with(|v| v.set(false)); }
+mod irq_safe_mutex {
+    pub struct IrqState(bool);
+    impl IrqState {
+        pub fn save_and_mask() -> Self { Self(super::IRQS.with(|v| v.replace(false))) }
+        pub fn restore(&self) { super::IRQS.with(|v| v.set(self.0)); }
+    }
 }
 pub mod per_cpu {
     pub fn preempt_count() -> u32 { super::BRAKES.with(|v| v.get()) }
@@ -62,15 +111,19 @@ pub mod time {
 }
 pub mod block {
     pub use crate::read_failure;
+    pub enum HardwareDisk { Ahci(usize) }
+    pub fn hardware_write_allowed(_: HardwareDisk, _: u64, _: usize) -> bool { true }
     pub mod cache_kernel {
         pub fn park_for_wait_retry() { panic!("unexpected retry"); }
     }
 }
 pub mod task {
     pub mod thread {
+        BLOCK_WAIT_THREAD
         pub enum ThreadState { BlockedOnIO }
         pub fn current_wait_must_unwind() -> bool { false }
     }
+    BLOCK_WAIT_EVENT_QUEUE
     pub mod scheduler {
         pub fn current_thread_id() -> Option<u64> { Some(26) }
     }
@@ -78,6 +131,7 @@ pub mod task {
     // (task::park_core::classify, checked itself in tools/park-host-tests):
     // a context may park when its depth is its baseline.
     pub mod park_core {
+        BLOCK_WAIT_WORD
         #[derive(Clone, Copy, Default)]
         pub struct ContextInputs { pub depth: u32, pub baseline: u32 }
         #[derive(Clone, Copy)]
@@ -99,6 +153,7 @@ pub mod task {
     // its own rules are checked in tools/park-host-tests): a context may park
     // when its depth is its baseline, and a wait returns at the entry depth.
     pub mod park {
+        BLOCK_WAIT_ARRIVAL
         pub fn context_inputs() -> super::park_core::ContextInputs {
             super::park_core::ContextInputs { depth: crate::per_cpu::preempt_count(), baseline: crate::BASELINE.with(|v| v.get()) }
         }
@@ -107,9 +162,8 @@ pub mod task {
         pub fn record_io_refusal(_: super::park_core::ParkContext) {
             crate::RECEIPTS.with(|v| v.set(v.get() + 1));
         }
-        use crate::{AHCI_TIMEOUT_SECS, BASELINE, NOW, PORT_IO_LOCK, PORT_IO_OWNER, RELEASE, WAITED};
+        use crate::{AHCI_TIMEOUT_SECS, BASELINE, NOW, PORT_IO_LOCK, RELEASE, REFUSE_WAITER_ALLOCATION, WAITED};
         use crate::per_cpu::*;
-        use std::sync::atomic::Ordering;
 
         #[derive(Debug, PartialEq)]
         pub enum ParkError { NotSleepable }
@@ -126,12 +180,43 @@ pub mod task {
             _: WaitMode,
         ) -> Result<WaitEnd, ParkError> {
             require_sleepable()?;
-            let entry = preempt_count();
             assert_eq!(deadline, Some(AHCI_TIMEOUT_SECS * 1_000_000_000));
             assert!(!done(), "the port is still owned when the wait begins");
-            let _port = PORT_IO_LOCK[0].lock();
+            if REFUSE_WAITER_ALLOCATION.with(Cell::get) {
+                return Ok(WaitEnd::NoMemory);
+            }
+            let irqs = crate::irq_safe_mutex::IrqState::save_and_mask();
+            let released = release_baseline();
+            let end = owner_runs();
+            // The sleep temporarily enables IRQs.
+            unsafe { crate::arch_disable_interrupts() };
+            retake_baseline(released);
+            irqs.restore();
+            Ok(end)
+        }
+
+        use std::cell::Cell;
+        pub fn release_baseline() -> u32 { crate::BRAKES.with(|v| v.replace(0)) }
+        pub fn retake_baseline(depth: u32) { crate::BRAKES.with(|v| v.set(depth)); }
+        pub fn retry_pause() {
+            assert_eq!(preempt_count(), 0, "the owner needs to run");
+            crate::IRQS.with(|v| v.set(true));
+            if crate::HIGH_PRIORITY_WRITER.with(Cell::get) {
+                // Both threads are pinned here. A tick picks the runnable
+                // FIFO writer ahead of the SCHED_OTHER owner.
+                crate::SAW_INVERSION.with(|v| v.set(true));
+                NOW.with(|v| v.set(AHCI_TIMEOUT_SECS));
+                WAITED.with(|v| v.set(v.get() + 1));
+            } else {
+                owner_runs();
+            }
+        }
+
+        pub(super) fn owner_runs() -> WaitEnd {
+            let entry = preempt_count();
+            let port = PORT_IO_LOCK[0].lock();
             let end = if RELEASE.with(|v| v.get()) {
-                PORT_IO_OWNER[0].store(0, Ordering::Release);
+                crate::end_port_io(0, port);
                 WaitEnd::Woken
             } else {
                 NOW.with(|v| v.set(AHCI_TIMEOUT_SECS));
@@ -139,11 +224,13 @@ pub mod task {
             };
             WAITED.with(|v| v.set(v.get() + 1));
             assert_eq!(preempt_count(), entry);
-            Ok(end)
+            end
         }
     }
     pub mod waitqueue {
+        BLOCK_WAIT_HOOKS
         pub struct Queue;
+        impl Queue { pub fn wake_up_one(&self) {} }
     }
 }
 
@@ -189,7 +276,138 @@ fn a_context_holding_a_level_is_refused_with_a_receipt() {
         assert_eq!(per_cpu::preempt_count(), 1);
     }
 }
+
+#[test]
+fn contended_publication_write_completes_when_heap_refuses_a_waiter() {
+    PORT_IO_OWNER[0].store(21, Ordering::Release);
+    BRAKES.with(|v| v.set(1));
+    BASELINE.with(|v| v.set(1));
+    REFUSE_WAITER_ALLOCATION.with(|refuse| refuse.set(true));
+    let written = Device { port_num: 0, dma_index: 0 }.write_blocks(0, 1, &[0xa5; 512]);
+    REFUSE_WAITER_ALLOCATION.with(|refuse| refuse.set(false));
+    assert_eq!(written, Ok(()));
+    assert_eq!(*DISK.lock().unwrap(), [0xa5; 512]);
+    assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);
+    assert_eq!(WAITED.with(Cell::get), 1);
+    assert_eq!(per_cpu::preempt_count(), 1);
+    assert!(!IRQS.with(Cell::get));
+}
+
+#[test]
+fn pinned_fifo_writer_sleeps_so_the_port_owner_can_complete() {
+    PORT_IO_OWNER[0].store(21, Ordering::Release);
+    BRAKES.with(|v| v.set(1));
+    BASELINE.with(|v| v.set(1));
+    HIGH_PRIORITY_WRITER.with(|v| v.set(true));
+    let written = Device { port_num: 0, dma_index: 0 }.write_blocks(0, 1, &[0x5a; 512]);
+    assert_eq!(written, Ok(()), "the pinned slot owner must get CPU time before the deadline");
+    assert_eq!(*DISK.lock().unwrap(), [0x5a; 512]);
+    assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);
+    assert_eq!(WAITED.with(Cell::get), 1);
+    assert!(!SAW_INVERSION.with(Cell::get), "the writer stayed runnable");
+    assert_eq!(per_cpu::preempt_count(), 1);
+    assert!(!IRQS.with(Cell::get));
+}
 '''
+
+
+
+BLOCK_WAIT = {
+    'MODULE': r'''
+#[allow(dead_code)] // Only AHCI's single-slot wake is driven by this fixture.
+#[path = "BLOCK_WAIT_SOURCE"] mod block_wait;
+use block_wait::AdmissionWait;
+static PORT_WRITE_WAITERS: [AdmissionWait; 1] = [AdmissionWait::new()];
+mod sync {
+    pub struct IrqSpinLock<T>(std::sync::Mutex<T>);
+    impl<T> IrqSpinLock<T> {
+        pub const fn new(value: T) -> Self { Self(std::sync::Mutex::new(value)) }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.try_lock().unwrap() }
+        pub fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, T>> { self.0.try_lock().ok() }
+    }
+}
+''',
+    'THREAD': r'''
+        pub struct KillCustody;
+        impl KillCustody { pub fn try_enter() -> Option<Self> { Some(Self) } }
+        impl Drop for KillCustody { fn drop(&mut self) {} }
+        pub fn current_kill_pending() -> bool { false }
+''',
+    'ARRIVAL': r'''
+        #[derive(Clone, Copy)]
+        pub enum Arrival { Killed }
+''',
+    'WORD': r'''
+        use std::sync::atomic::{AtomicBool, Ordering};
+        pub struct WaitWord(AtomicBool);
+        impl WaitWord {
+            pub const fn new() -> Self { Self(AtomicBool::new(false)) }
+            pub fn begin(&self) -> u64 { self.0.store(false, Ordering::Relaxed); 1 }
+            pub fn arrive(&self, _: u64, _: super::park::Arrival) { self.wake(); }
+            pub fn commit(&self, _: u64) -> Result<(), ()> {
+                if self.0.load(Ordering::Relaxed) { Err(()) } else { Ok(()) }
+            }
+            pub fn finish(&self, _: u64) {}
+            pub fn wake(&self) { self.0.store(true, Ordering::Relaxed); }
+        }
+        pub trait ParkHooks {
+            fn word(&self) -> Option<&'static WaitWord>;
+            fn set_irqs(&self, enabled: bool);
+            fn sleep(&self);
+        }
+''',
+    'EVENT_QUEUE': r'''
+    pub mod event_queue {
+        pub trait Hooks {
+            fn current_tid(&self) -> Option<u64>;
+            fn mask_irqs(&self) -> crate::irq_safe_mutex::IrqState;
+            fn restore_irqs(&self, saved: crate::irq_safe_mutex::IrqState);
+            fn publish_blocked(&self, tid: u64, deadline: Option<u64>, site: usize) -> bool;
+            fn end_wait(&self, tid: u64);
+            fn wake_task(&self, tid: u64);
+            fn wake_from_interrupt(&self, tid: u64);
+        }
+    }
+''',
+    'HOOKS': r'''
+        use super::{event_queue::Hooks, park_core::{ParkHooks, WaitWord}};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static WORD: WaitWord = WaitWord::new();
+        static BLOCKED: AtomicBool = AtomicBool::new(false);
+        pub struct KernelHooks;
+        impl Hooks for KernelHooks {
+            fn current_tid(&self) -> Option<u64> { Some(26) }
+            fn mask_irqs(&self) -> crate::irq_safe_mutex::IrqState {
+                crate::irq_safe_mutex::IrqState::save_and_mask()
+            }
+            fn restore_irqs(&self, saved: crate::irq_safe_mutex::IrqState) { saved.restore(); }
+            fn publish_blocked(&self, tid: u64, deadline: Option<u64>, _: usize) -> bool {
+                assert_eq!(tid, 26);
+                assert_eq!(deadline, None, "admission must stay off the scheduler timer heap");
+                assert!(!BLOCKED.swap(true, Ordering::Relaxed));
+                true
+            }
+            fn end_wait(&self, _: u64) { BLOCKED.store(false, Ordering::Relaxed); }
+            fn wake_task(&self, tid: u64) {
+                assert_eq!(tid, 26);
+                assert!(BLOCKED.swap(false, Ordering::Relaxed));
+                WORD.wake();
+            }
+            fn wake_from_interrupt(&self, tid: u64) { self.wake_task(tid); }
+        }
+        impl ParkHooks for KernelHooks {
+            fn word(&self) -> Option<&'static WaitWord> { Some(&WORD) }
+            fn set_irqs(&self, enabled: bool) { crate::IRQS.with(|v| v.set(enabled)); }
+            fn sleep(&self) {
+                assert_eq!(crate::per_cpu::preempt_count(), 0);
+                assert!(BLOCKED.load(Ordering::Relaxed), "the writer must leave the run queue");
+                self.set_irqs(true);
+                super::park::owner_runs();
+                assert!(!BLOCKED.load(Ordering::Relaxed), "retiring the owner must wake the writer");
+            }
+        }
+''',
+}
 
 
 class AhciAdmission(unittest.TestCase):
@@ -203,7 +421,20 @@ class AhciAdmission(unittest.TestCase):
         admission = admission.replace('#[cfg(target_arch = "x86_64")]', '')
         admission = admission.replace('#[cfg(target_arch = "aarch64")]', '#[cfg(any())]')
         harness = HARNESS.replace('READ_FAILURE', str(ROOT / 'kernel/src/block/read_failure.rs'))
+        retry = ROOT / 'kernel/src/drivers/ahci/admission_wait.rs'
+        wait_module = (
+            f'#[path = "{retry}"] mod admission_wait;\nuse admission_wait::pause_write_admission;'
+            if retry.is_file() else ''
+        )
+        common_wait = ROOT / 'kernel/src/drivers/block_wait.rs'
+        if common_wait.is_file():
+            wait_module = BLOCK_WAIT['MODULE'].replace('BLOCK_WAIT_SOURCE', str(common_wait))
+        harness = harness.replace('WAIT_MODULE', wait_module)
+        for name in ('THREAD', 'ARRIVAL', 'WORD', 'EVENT_QUEUE', 'HOOKS'):
+            harness = harness.replace(f'BLOCK_WAIT_{name}', BLOCK_WAIT[name] if common_wait.is_file() else '')
         harness = harness.replace('ADMISSION', str(ROOT / 'kernel/src/drivers/ahci/admission.rs'))
+        harness = harness.replace('WRITE_BLOCKS', function(source, 'write_blocks'))
+        admission += '\n' + '\n'.join(function(source, name) for name in ('end_port_io', 'write_admission_error'))
         with tempfile.TemporaryDirectory() as scratch:
             test = Path(scratch) / 'admission.rs'
             binary = test.with_suffix('')

@@ -19,6 +19,7 @@ use super::mmio::{
 use crate::arch_impl::aarch64::cpu::{dsb_sy, Aarch64Cpu};
 use crate::arch_impl::aarch64::gic;
 use crate::arch_impl::traits::{CpuOps, InterruptController};
+use crate::drivers::block_wait::AdmissionWait;
 use crate::task::completion::Completion;
 use crate::block::read_failure::VirtioReadFailure;
 use crate::task::waitqueue::WaitQueueHead;
@@ -58,6 +59,8 @@ struct BlockMmioRequestGate {
     ranges: spin::Mutex<RangeTable<MAX_ADMITTED>>,
     /// Callers waiting for a range or for a chain slot.
     waiters: WaitQueueHead,
+    write_ranges: AdmissionWait,
+    write_chains: AdmissionWait,
 }
 
 struct BlockMmioRequestGuard<'a> {
@@ -84,6 +87,8 @@ impl BlockMmioRequestGate {
             wedged: AtomicBool::new(false),
             ranges: spin::Mutex::new(RangeTable::new()),
             waiters: WaitQueueHead::new(),
+            write_ranges: AdmissionWait::new(),
+            write_chains: AdmissionWait::new(),
         }
     }
 
@@ -138,6 +143,7 @@ impl BlockMmioRequestGate {
         if queued {
             // A flush that gave up: requests waiting behind it go ahead.
             crate::arch_without_interrupts(|| self.ranges.lock().cancel_flush(&mut queued));
+            self.write_ranges.wake_all();
             self.waiters.wake_up();
         }
         entry.map(|(entry, io)| BlockMmioRequestGuard { gate: self, entry, release_on_drop: true, _custody: custody, io })
@@ -161,21 +167,22 @@ impl BlockMmioRequestGate {
             if !sleeps {
                 return Err(EARLY_BOOT_BUSY_ERROR);
             }
-            // The attempt runs under the queue lock, atomically with
-            // publishing the wait, so a release before the enqueue is seen.
             let mut admitted = None;
-            let ended = park::wait(
-                &self.waiters,
-                || {
-                    if self.wedged.load(Ordering::Acquire) {
-                        return true;
-                    }
-                    admitted = self.attempt(start, end, write, flush.as_deref_mut(), true);
-                    admitted.is_some()
-                },
-                None,
-                WaitMode::Uninterruptible,
-            );
+            let ready = || {
+                if self.wedged.load(Ordering::Acquire) {
+                    return true;
+                }
+                admitted = self.attempt(start, end, write, flush.as_deref_mut(), true);
+                admitted.is_some()
+            };
+            let ended = if write {
+                if !self.write_ranges.wait(ready) {
+                    return Err(PUBLICATION_REFUSED_ERROR);
+                }
+                Ok(WaitEnd::Woken)
+            } else {
+                park::wait(&self.waiters, ready, None, WaitMode::Uninterruptible)
+            };
             if let Some(entry) = admitted {
                 return Ok((entry, io));
             }
@@ -190,6 +197,8 @@ impl BlockMmioRequestGate {
 
     fn release(&self, entry: usize) {
         crate::arch_without_interrupts(|| self.ranges.lock().release(entry));
+        // One range can unblock several disjoint requests or a flush.
+        self.write_ranges.wake_all();
         self.waiters.wake_up();
     }
 
@@ -204,6 +213,8 @@ impl BlockMmioRequestGuard<'_> {
     fn wedge(mut self) {
         self.release_on_drop = false;
         self.gate.wedged.store(true, Ordering::Release);
+        self.gate.write_ranges.wake_all();
+        self.gate.write_chains.wake_all();
         self.gate.waiters.wake_up();
     }
 }
@@ -719,6 +730,8 @@ fn drain_device(device_index: usize) {
         }
         if broken {
             REQUEST_GATES[device_index].wedged.store(true, Ordering::Release);
+            REQUEST_GATES[device_index].write_ranges.wake_all_from_irq();
+            REQUEST_GATES[device_index].write_chains.wake_all_from_irq();
             REQUEST_GATES[device_index].waiters.wake_up();
         }
         fence(Ordering::SeqCst);
@@ -1174,7 +1187,7 @@ fn transfer(
                 Some(Err(None)) if count > 0 => break,
                 Some(Err(None)) => {
                     // Each slot belongs to another caller: wait for one.
-                    if let Err(reason) = wait_for_slot(device_index, guard.io, next != 0) {
+                    if let Err(reason) = wait_for_slot(device_index, guard.io, kind != request_type::IN, next != 0) {
                         failure = Some(TransferFailure { reason, stage: "slot-wait", slot: None, sector });
                     }
                 }
@@ -1182,6 +1195,8 @@ fn transfer(
                     failure = Some(TransferFailure { reason: BLOCK_MMIO_WEDGED_ERROR, stage: "gate-wedged", slot: None, sector });
                 }
                 Some(Err(Some(_))) => {
+                    REQUEST_GATES[device_index].write_chains.wake_one();
+                    REQUEST_GATES[device_index].waiters.wake_up();
                     failure = Some(TransferFailure { reason: "Block MMIO request does not fit its chain", stage: "submit", slot: None, sector });
                 }
             }
@@ -1231,6 +1246,7 @@ fn transfer(
                 failure.get_or_insert(TransferFailure { reason, stage, slot: Some(slot), sector });
             }
         }
+        REQUEST_GATES[device_index].write_chains.wake_one();
         REQUEST_GATES[device_index].waiters.wake_up();
     }
     drop(guard);
@@ -1242,7 +1258,7 @@ fn transfer(
 
 /// Wait until a chain slot is free, as admission waits for a range. Early
 /// boot, with one request on the device at a time, never waits.
-fn wait_for_slot(device_index: usize, io: IoContext, submitted: bool) -> Result<(), &'static str> {
+fn wait_for_slot(device_index: usize, io: IoContext, write: bool, submitted: bool) -> Result<(), &'static str> {
     use crate::task::park::{self, WaitEnd, WaitMode};
     let gate = &REQUEST_GATES[device_index];
     let free = || with_engine(device_index, |engine| engine.free_slots() > 0 || engine.is_stopped()).unwrap_or(true);
@@ -1252,10 +1268,16 @@ fn wait_for_slot(device_index: usize, io: IoContext, submitted: bool) -> Result<
     if io != IoContext::Sleepable {
         return Err(EARLY_BOOT_BUSY_ERROR);
     }
+    if write {
+        if !gate.write_chains.wait(free) {
+            return Err(PUBLICATION_REFUSED_ERROR);
+        }
+        return Ok(());
+    }
     loop {
         match park::wait(&gate.waiters, free, None, WaitMode::Uninterruptible) {
-            // A request with a submitted prefix still owes the device its
-            // remaining chains, even when it cannot allocate a waiter.
+            // Once a prefix completed, retry the remaining reads if
+            // their waiter could not be allocated.
             Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
             Ok(WaitEnd::NoMemory | WaitEnd::Killed) => return Err(PUBLICATION_REFUSED_ERROR),
             Ok(_) => return Ok(()),

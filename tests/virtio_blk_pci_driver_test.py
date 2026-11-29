@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Force the PCI block driver's publication and flush-ordering interleavings."""
+"""Force the PCI block driver's admission, publication and flush interleavings."""
 import os
 import subprocess
 import tempfile
@@ -34,6 +34,9 @@ class VirtioBlkPciDriver(unittest.TestCase):
 
     def test_a_waiting_flush_is_not_overtaken(self):
         self.run_case("flush_turn")
+
+    def test_contended_write_survives_refused_waiter_allocation(self):
+        self.run_case("write_under_refusal")
 
 
 if __name__ == "__main__":

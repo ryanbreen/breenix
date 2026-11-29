@@ -32,6 +32,7 @@ use crate::task::completion::{Completion, WaitStage};
 
 mod admission;
 use admission::Admission;
+use super::block_wait::AdmissionWait;
 use crate::task::park::IoContext;
 mod command_ring;
 use command_ring::{CommandRing, Event, EventKind};
@@ -270,9 +271,7 @@ pub fn ahci_irq() -> u32 {
 /// For level-triggered, clearing PORT_IS de-asserts the line; no SPI clear needed.
 static AHCI_IRQ_EDGE: AtomicBool = AtomicBool::new(true);
 
-/// Per-port, per-slot completion primitives.
-/// Outer index = port number, inner index = slot number.
-/// The ISR calls complete() on the appropriate slot; issue_cmd_slot0 waits on slot 0.
+/// Completion records for the command slots tracked by the driver.
 static AHCI_COMPLETIONS: [[Completion; AHCI_MAX_CONCURRENT]; MAX_PORTS] =
     [const { [const { Completion::new() }; AHCI_MAX_CONCURRENT] }; MAX_PORTS];
 
@@ -412,6 +411,9 @@ fn io_tid() -> Option<u64> {
 static PORT_IO_WAITERS: [crate::task::waitqueue::WaitQueueHead; MAX_PORTS] =
     [const { crate::task::waitqueue::WaitQueueHead::new() }; MAX_PORTS];
 
+static PORT_WRITE_WAITERS: [AdmissionWait; MAX_PORTS] =
+    [const { AdmissionWait::new() }; MAX_PORTS];
+
 /// Acquire exclusive ownership of a port's slot-0 I/O lifecycle.
 ///
 /// Returns with the port mutex held, the caller recorded as its owner, and
@@ -487,15 +489,29 @@ fn begin_port_io(
 /// interrupts around HLT and the wait restores the entry mask, so IF is not a
 /// prerequisite for parking. Each end returns to the admission check.
 fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(), (AhciReadError, u64)> {
-    use crate::task::park::{WaitEnd, WaitMode};
-    match crate::task::park::wait(
+    use crate::task::park::{self, WaitEnd, WaitMode};
+    if !read {
+        // The owner releases the slot after command retirement or recovery.
+        if !PORT_WRITE_WAITERS[port].wait(|| PORT_IO_OWNER[port].load(Ordering::Acquire) == 0) {
+            return Err((AhciReadError::WaitPublication, owner));
+        }
+        let (secs, nanos) = crate::time::get_monotonic_time_ns();
+        if secs * 1_000_000_000 + nanos >= deadline {
+            if PORT_IO_OWNER[port].load(Ordering::Acquire) == 0 {
+                PORT_WRITE_WAITERS[port].wake_one();
+            }
+            return Err((AhciReadError::AdmissionTimeout, owner));
+        }
+        return Ok(());
+    }
+    match park::wait(
         &PORT_IO_WAITERS[port],
         || PORT_IO_OWNER[port].load(Ordering::Acquire) == 0,
         Some(deadline),
         WaitMode::Uninterruptible,
     ) {
         Ok(WaitEnd::Condition | WaitEnd::Woken | WaitEnd::Timeout | WaitEnd::Interrupted(_)) => Ok(()),
-        Ok(WaitEnd::NoMemory | WaitEnd::Killed) if read => {
+        Ok(WaitEnd::NoMemory | WaitEnd::Killed) => {
             if crate::task::thread::current_wait_must_unwind() {
                 Err((AhciReadError::Interrupted, owner))
             } else {
@@ -505,8 +521,6 @@ fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(
                 Ok(())
             }
         }
-        Ok(WaitEnd::NoMemory) => Err((AhciReadError::WaiterAllocation, owner)),
-        Ok(WaitEnd::Killed) => Err((AhciReadError::WaitPublication, owner)),
         // The context changed between the decision and the wait; the
         // decision refuses it on the next pass.
         Err(_) => Ok(()),
@@ -517,12 +531,12 @@ fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(
 fn end_port_io(port: usize, port_guard: PortIoGuard) {
     PORT_IO_OWNER[port].store(0, Ordering::Release);
     drop(port_guard);
+    PORT_WRITE_WAITERS[port].wake_one();
     PORT_IO_WAITERS[port].wake_up_one();
 }
 
 fn write_admission_error((error, _): (AhciReadError, u64)) -> BlockError {
     match error {
-        AhciReadError::WaiterAllocation => BlockError::OutOfMemory,
         AhciReadError::AdmissionTimeout => BlockError::Timeout,
         // The caller rule's refusals (design §6) surface as EIO.
         AhciReadError::NotSleepable | AhciReadError::EarlyBootPortOwned | AhciReadError::CompletionNotReady => {
@@ -2055,6 +2069,10 @@ impl AhciController {
         let ssts = port_read(abar, port_num, PORT_SSTS);
         if (ssts & SSTS_DET_MASK) != SSTS_DET_PRESENT {
             return None;
+        }
+
+        for completion in &AHCI_COMPLETIONS[port_num] {
+            completion.reset();
         }
 
         #[cfg(target_arch = "x86_64")]
