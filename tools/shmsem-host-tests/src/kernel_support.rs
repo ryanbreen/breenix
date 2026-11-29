@@ -21,6 +21,19 @@ pub mod process {
     pub struct MemoryLocks {
         pub future: bool,
         pub onfault: bool,
+        pub ranges: Vec<(u64, u64)>,
+    }
+    impl MemoryLocks {
+        pub fn additional(&self, start: u64, end: u64) -> u64 {
+            end - start
+        }
+        pub fn reserve_split(&mut self) -> Result<(), u64> {
+            self.ranges.try_reserve(2).map_err(|_| 12)
+        }
+        pub fn insert_reserved(&mut self, start: u64, end: u64) -> Result<(), u64> {
+            self.ranges.push((start, end));
+            Ok(())
+        }
     }
     pub struct Signals;
     impl Signals {

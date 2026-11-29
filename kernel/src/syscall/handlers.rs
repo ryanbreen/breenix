@@ -1663,8 +1663,10 @@ fn sys_fork_with_parent_context(
     // Create the child page table OUTSIDE the PM lock -- heap/frame
     // allocation must not run with PM held (creation.rs's documented
     // MEMORY_INFO lock-order rationale, same as sys_spawn).
-    let child_page_table = match crate::memory::process_memory::ProcessPageTable::new() {
-        Ok(pt) => crate::memory::process_memory::UnpublishedPageTable::new(pt, parent_pid.as_u64()),
+    let child_page_table = match crate::memory::process_memory::ProcessPageTable::new()
+        .and_then(|pt| crate::memory::process_memory::UnpublishedPageTable::new(pt, parent_pid.as_u64()))
+    {
+        Ok(pt) => pt,
         Err(e) => {
             log::error!("sys_fork: Failed to create child page table: {}", e);
             return SyscallResult::Err(ENOMEM as u64);

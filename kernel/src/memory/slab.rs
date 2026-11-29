@@ -226,35 +226,11 @@ impl<T: ?Sized> Drop for SlabBox<T> {
     }
 }
 
-impl<T: Clone> Clone for SlabBox<[T]> {
-    fn clone(&self) -> Self {
-        // Try to allocate from the same slab if we came from one
-        if let Some(slab) = self.slab {
-            if let Some(raw) = slab.alloc() {
-                let src: &[T] = self;
-                let dst = raw as *mut T;
-                for i in 0..src.len() {
-                    unsafe {
-                        ptr::write(dst.add(i), src[i].clone());
-                    }
-                }
-                // Reconstruct the fat pointer with the same length
-                let fat: *mut [T] = ptr::slice_from_raw_parts_mut(dst, src.len());
-                return SlabBox {
-                    ptr: unsafe { NonNull::new_unchecked(fat) },
-                    slab: Some(slab),
-                };
-            }
-        }
-        // Fall back to heap
-        let boxed: Box<[T]> = self.deref().into();
-        SlabBox::from_box(boxed)
-    }
-}
-
-/// Clone for the signal table (SignalState::fork)
-impl Clone for SlabBox<SignalTable> {
-    fn clone(&self) -> Self {
+impl SlabBox<SignalTable> {
+    /// A copy of the signal table in its cache, or on the global heap when the
+    /// cache has no block, or `AllocError` when neither has room. A refusal
+    /// leaves the source table as it was.
+    pub fn try_clone(&self) -> Result<Self, alloc::alloc::AllocError> {
         if let Some(slab) = self.slab {
             if let Some(raw) = slab.alloc() {
                 let dst = raw as *mut SignalTable;
@@ -262,12 +238,25 @@ impl Clone for SlabBox<SignalTable> {
                 // SignalTable, which is plain data, copied in place.
                 unsafe {
                     ptr::copy_nonoverlapping(self.ptr.as_ptr() as *const SignalTable, dst, 1);
-                    return SlabBox::from_slab(dst, slab);
+                    return Ok(SlabBox::from_slab(dst, slab));
                 }
             }
         }
-        // Fall back to heap
-        SlabBox::from_box(Box::new((**self).clone()))
+        let boxed = Box::<SignalTable>::try_new_uninit()?;
+        Ok(SlabBox::from_box(Box::write(boxed, (**self).clone())))
+    }
+}
+
+/// Clone for the signal table: `SignalState` derives `Clone`, and
+/// `SignalState::fork` copies its table here. Both are E1-13's callers, which
+/// move to `try_clone`; until then a refusal stops the kernel, as it did
+/// before E1-12.
+impl Clone for SlabBox<SignalTable> {
+    fn clone(&self) -> Self {
+        match self.try_clone() {
+            Ok(copy) => copy,
+            Err(_) => SlabBox::from_box(Box::new((**self).clone())),
+        }
     }
 }
 
