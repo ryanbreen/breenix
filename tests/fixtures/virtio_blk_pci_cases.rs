@@ -1,6 +1,9 @@
 use super::*;
 use crate::blk_queue::{request_type, status, Limits};
-use crate::{fence, AtomicUsize, OnceLock, StdMutex, CAN_SLEEP, PARK_HOOK, SHARED_PUBLISH};
+use crate::{
+    fence, AtomicUsize, OnceLock, StdMutex, CAN_SLEEP, PARK_HOOK, REFUSE_WAITER_ALLOCATION,
+    SHARED_PUBLISH,
+};
 use core::ptr::{read_volatile, write_volatile};
 static DEV: OnceLock<&'static VirtioBlockDevice> = OnceLock::new();
 fn dev() -> &'static VirtioBlockDevice {
@@ -271,6 +274,35 @@ fn flush_turn() {
     gate.release(held);
 }
 
+fn release_write_blocker() {
+    let device = dev();
+    match PARKS.fetch_add(1, Ordering::SeqCst) {
+        0 => device.request_gate.release(HELD.load(Ordering::SeqCst)),
+        1 => device.with_engine(|engine| {
+            assert_eq!(engine.free_slots(), 0);
+            engine.unreserve(0);
+        }),
+        _ => panic!("unexpected third admission wait"),
+    }
+}
+
+fn write_under_refusal() {
+    setup();
+    let device = dev();
+    HELD.store(device.request_gate.try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
+    device.with_engine(|engine| {
+        assert_eq!(engine.reserve(0x51), Some(0));
+        assert_eq!(engine.reserve(0x52), Some(1));
+    });
+    *PARK_HOOK.lock().unwrap() = Some(release_write_blocker);
+    REFUSE_WAITER_ALLOCATION.store(true, Ordering::SeqCst);
+
+    assert_eq!(device.write_sectors(0, &[0xa5; 512]), Ok(()));
+    assert_eq!(PARKS.load(Ordering::SeqCst), 2);
+    assert_eq!(device_log(), [(request_type::OUT, 0)]);
+    assert_eq!(DEVICE.lock().unwrap().as_ref().unwrap().disk[..512], [0xa5; 512]);
+}
+
 pub(crate) fn complete_device_request() {
     device_complete_all();
     assert!(dev().handle_interrupt());
@@ -281,6 +313,7 @@ fn pci_interleaving() {
     match std::env::var("VIRTIO_PCI_CASE").unwrap().as_str() {
         "shared_publish" => shared_publish(),
         "flush_turn" => flush_turn(),
+        "write_under_refusal" => write_under_refusal(),
         case => panic!("unknown case {case}"),
     }
 }

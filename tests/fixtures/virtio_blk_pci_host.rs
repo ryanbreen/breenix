@@ -41,6 +41,7 @@ static CAN_SLEEP: AtomicBool = AtomicBool::new(true);
 static ABORT: AtomicBool = AtomicBool::new(false);
 static CLOCK: AtomicU64 = AtomicU64::new(1);
 static SHARED_PUBLISH: AtomicBool = AtomicBool::new(false);
+static REFUSE_WAITER_ALLOCATION: AtomicBool = AtomicBool::new(false);
 
 pub mod instructions {
     pub mod interrupts {
@@ -108,7 +109,7 @@ mod task {
         pub use crate::Completion;
     }
     pub mod park {
-        use crate::{Ordering, WaitQueueHead, CAN_SLEEP};
+        use crate::{Ordering, WaitQueueHead, CAN_SLEEP, REFUSE_WAITER_ALLOCATION};
         #[derive(PartialEq, Eq, Clone, Copy)]
         pub enum IoContext {
             Sleepable,
@@ -143,6 +144,9 @@ mod task {
         ) -> Result<WaitEnd, ()> {
             if admit() {
                 return Ok(WaitEnd::Condition);
+            }
+            if REFUSE_WAITER_ALLOCATION.load(Ordering::SeqCst) {
+                return Ok(WaitEnd::NoMemory);
             }
             crate::run_park_hook();
             Ok(WaitEnd::Woken)
