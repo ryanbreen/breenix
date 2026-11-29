@@ -1438,3 +1438,55 @@ fn c2_a_pending_trim_sets_the_read_only_compatible_bit() {
     assert_eq!(fs.getattr(node.ino).unwrap().blocks, BLOCK_SECTORS, "the trim did not finish");
     assert_eq!(newest_superblock(&disk).ro_compat, 0, "a finished trim left the TRIM bit set");
 }
+
+/// An image whose file "frag" maps `fragments` one-block extents, one per
+/// even block.
+fn fragmented_image_of(fragments: u64, global_reserve: u64) -> Vec<u8> {
+    let total_blocks = 16384u64;
+    let disk = Disk(HostMutex::new(vec![0; total_blocks as usize * BLOCK_SIZE]));
+    let sb = Superblock { fs_uuid: [0x5e; 16], generation: 1, slot: 1, total_blocks, global_reserve,
+        next_root_id: 2, dirhash_key: [0x35; 16], ..Superblock::default() };
+    let at = Time { seconds: 0, nanos: 0 };
+    {
+        let mut view = Files::format(super::super::commit::DeviceStore(&disk), &sb).unwrap();
+        let ino = view.create(ROOT_DIR, b"frag", 0o644, at).unwrap();
+        for fragment in 0..fragments {
+            view.write(&disk, ino, 2 * fragment * BLOCK_SIZE as u64, &[FRAGMENT; BLOCK_SIZE], at).unwrap();
+        }
+        view.fsync(&disk, &mut Committer::format(sb)).unwrap();
+    }
+    disk.0.into_inner().unwrap()
+}
+
+// Review C3 on #3362: a staging-tree attach indexes the draft's ORPHAN and
+// TRIM items before it reads the draft's root directory. A refused read of
+// that directory must report ENOMEM and leave no staged item indexed and no
+// staging tree served, so the next publication runs only the booted tree's
+// work, and a later attach succeeds.
+#[test]
+fn c3_a_refused_staging_attach_leaves_no_staged_work_indexed() {
+    use super::dirty_heap_bound::refuse_allocation;
+    let (_, fs) = mount(fragmented_image_of(40, 4096), true, 2_415_156_204);
+    let node = open(&fs, b"frag");
+    assert_eq!(fs.resize(&node, 0, false, &|_| Ok(())), Ok(()));
+    // The draft's tree carries the TRIM item; the booted tree's trim then finishes.
+    super::staging_tree::clone_root(&fs, b"draft", 0);
+    for _ in 0..40 {
+        publish_open(&fs);
+        if !fs.inner.state.lock().files.files.has_trims() { break; }
+    }
+    assert!(!fs.inner.state.lock().files.files.has_trims(), "the booted tree's trim did not finish");
+    // The draft root directory's INODE copy.
+    let (attached, refused) = refuse_allocation(Inode::default().encode().len(), 1,
+        || fs.attach_staging(b"draft"));
+    assert!(refused, "the attach read no INODE item");
+    assert_eq!(attached, Err(Errno(ENOMEM)));
+    {
+        let state = fs.inner.state.lock();
+        assert!(!state.files.files.includes_staging_tree(), "the refused attach still serves the draft");
+        assert_eq!(state.files.files.next_trim(), None, "the refused attach left the draft's trim indexed");
+    }
+    publish_open(&fs);
+    assert_eq!(fs.read_only(), Ok(false), "{:?}", fs.failure());
+    assert!(fs.attach_staging(b"draft").is_ok(), "a later attach failed");
+}
