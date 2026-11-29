@@ -1367,3 +1367,39 @@ fn m3_a_crash_between_trim_batches_resumes_at_mount() {
     let bytes = read_at(&cold, &open(&cold, b"frag"), 0, old_size as usize);
     assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back after remount");
 }
+
+// Review C1 on #3362: N+1 shrinks a file whose pages frozen N still holds,
+// then writes past the new end. N's drain maps those pages, so N+1's trim,
+// replayed onto N's installed view, leaves extents pending that N+1's view
+// never held. The write must publish, and the bytes between the new end and
+// the write must read as zeros, live and cold.
+#[test]
+fn c1_growth_after_a_shrink_during_a_freeze_finishes_the_replayed_trim() {
+    const PAGES: u64 = 40;
+    let block = BLOCK_SIZE as u64;
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 0, 0)]), true, 2_415_156_200);
+    let node = open(&fs, b"file");
+    // One page in every other block: N's drain maps each as its own extent,
+    // more than one trim batch removes.
+    for page in 0..PAGES {
+        assert_eq!(write_at(&fs, &node, 2 * page * block, &[FRAGMENT; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    }
+    let end = 2 * PAGES * block;
+    let (live, handle) = (fs.clone(), node.clone());
+    let (shrunk, grown) = commit_with(&fs, "publication", true, move || {
+        (live.resize(&handle, 0, false, &|_| Ok(())), write_at(&live, &handle, end, b"Z"))
+    });
+    assert_eq!(shrunk, Ok(()));
+    assert_eq!(grown, Ok(1));
+    let mut expected = vec![0; end as usize + 1];
+    expected[end as usize] = b'Z';
+    assert!(read_at(&fs, &node, 0, expected.len()) == expected, "a truncated byte came back after the replay");
+    publish_open(&fs);
+    assert_eq!(fs.read_only(), Ok(false), "the replayed growth failed the mount: {:?}", fs.failure());
+    assert_eq!(fs.fsync(&node, false), Ok(()));
+    assert!(read_at(&fs, &node, 0, expected.len()) == expected, "live bytes after the growth published");
+    let image = disk.image();
+    check_image(&image, "c1-grown");
+    let (_, cold) = mount(image, false, 2_415_156_201);
+    assert!(read_at(&cold, &open(&cold, b"file"), 0, expected.len()) == expected, "cold bytes");
+}
