@@ -3369,19 +3369,22 @@
     "PageMap::try_insert",
     "PageVec::merge_reserved",
     "bind",
+    "bind_pending",
     "dontcopy_ranges",
     "entry_flags",
     "fork_vmas",
     "isolate",
     "populate",
     "populate_through",
-    "protect",
+    "protect_commit",
+    "protect_prepare",
+    "rejoin",
     "revoke_entry",
     "unmap",
     "writeback_buffer"
    ],
    "status": "converted",
-   "reason": "Each push, insert and extend writes into room a try_reserve made before the first change; the flag inserts are bit operations."
+   "reason": "Each push, insert and extend writes into room a try_reserve made before the first change; the flag inserts are bit operations. rejoin's extend uses the room its split left in the first binding, and protect_commit parks copies in room protect_prepare's split reserved."
   },
   {
    "file": "kernel/src/memory/file_map.rs",
@@ -3544,8 +3547,10 @@
    "functions": [
     "OwnedTableFrames::record",
     "OwnedTableFrames::reserve",
+    "PrepareTables::install",
     "ProcessPageTable::map_page",
     "ProcessPageTable::new",
+    "ProcessPageTable::prepare_user_range",
     "ProcessPageTable::read_user_bytes",
     "UnpublishedPageTable::new",
     "leaf_slot",
@@ -3553,7 +3558,7 @@
     "make_private_flags"
    ],
    "status": "converted",
-   "reason": "Table frames are recorded in room reserved before the frame is allocated, so a refusal is a mapping failure with no frame taken; UnpublishedPageTable::new boxes with try_new_uninit and retires the table on refusal; the other inserts are reserved leaf records and root-slot bits."
+   "reason": "Table frames are recorded in room reserved before the frame is allocated, so a refusal is a mapping failure with no frame taken; prepare_user_range takes every table frame, into a vector reserved first, before install links any; UnpublishedPageTable::new boxes with try_new_uninit and retires the table on refusal; the other inserts are reserved leaf records and root-slot bits."
   },
   {
    "file": "kernel/src/memory/process_memory.rs",
@@ -4274,6 +4279,7 @@
    "error": "ENOMEM",
    "rollback": "before the VMA or page-table change is published",
    "functions": [
+    "dontneed_pass",
     "sys_madvise",
     "sys_mlock",
     "sys_mlockall"

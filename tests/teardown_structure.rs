@@ -4473,6 +4473,11 @@ const RETURN_LEASE_PRODUCTION_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn retire_bounded", 2),
     // G35: live unmap returns empty tables after unlink and invalidation.
     ("kernel/src/memory/process_memory.rs", "impl crate::memory::table_reclaim::TableOps for ReclaimTables<'_>::fn release", 1),
+    // E1-12: frames never linked into a table, which no walker can reach, go
+    // back on a refusal: the x86 root when its PDPT frame is refused, and
+    // the table frames prepare_user_range took before a later refusal.
+    ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::#[cfg(target_arch=x86_64)] fn new", 1),
+    ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn prepare_user_range", 1),
 ];
 #[rustfmt::skip]
 const RETURN_LEASE_BOOT_FIXTURE_CALLS: &[(&str, &str, usize)] = &[
@@ -4500,6 +4505,9 @@ const PROCESS_PAGE_TABLE_ABANDON_SITES: &[(&str, &str, usize)] = &[
 const PROCESS_PAGE_TABLE_RETIRE_SITES: &[(&str, &str, usize)] = &[
     ("kernel/src/memory/process_memory.rs", "#[cfg(feature=boot_tests)] fn page_table_custody_disposition_gate_test", 1),
     ("kernel/src/memory/process_memory.rs", "impl Drop for UnpublishedPageTable::fn drop", 1),
+    // E1-12: a refused custody box retires the never-installed table it was
+    // handed, as the Drop above does.
+    ("kernel/src/memory/process_memory.rs", "impl UnpublishedPageTable::fn new", 1),
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn cleanup_for_exec", 1),
     ("kernel/src/task/process_task.rs", "#[cfg(feature=boot_tests)] fn reclaim_progress_gate_test", 4),
     ("kernel/src/task/process_task.rs", "impl PendingProcessReclaim::fn reclaim_bounded", 1),
@@ -6805,9 +6813,16 @@ fn validate_frame_return_choke_point(
     record_unit(
         &mut failures,
         "process-memory return_lease calls escaped retirement and table reclaim",
-        (all_returns.len() == 3
+        (all_returns.len() == 5
             && retire.matches("return_lease(").count() == 2
-            && release.matches("return_lease(").count() == 1)
+            && release.matches("return_lease(").count() == 1
+            // E1-12: the unlinked frames of a refused construction or
+            // preparation (RETURN_LEASE_PRODUCTION_CALLS).
+            && process_memory.matches("let _ = return_lease(root_lease);").count() == 1
+            && function_body(process_memory, "prepare_user_range")
+                .matches("return_lease(")
+                .count()
+                == 1)
             .then_some(())
             .ok_or(()),
     );
@@ -7813,8 +7828,14 @@ fn validate_root_slot_custody(sources: &[(String, String)]) -> Result<(), ()> {
     if !flags.contains("PT_ROOT_SLOT_REFUSED") || flags_refusal > flags.find(".unmap(").ok_or(())? {
         return Err(());
     }
+    // x86's PML4[0], map_page's claim, and table_prepare's install, which
+    // links a table only into an empty root entry (E1-12).
     let mask = code_mask(process_memory);
-    if code_offsets(process_memory, &mask, "owned_root_slots.insert(").len() != 2 {
+    if code_offsets(process_memory, &mask, "owned_root_slots.insert(").len() != 3 {
+        return Err(());
+    }
+    let install = function_body(process_memory, "install");
+    if !install.contains("self.table.owned_root_slots.insert(index)") {
         return Err(());
     }
     let cost = function_body(process_memory, "gate_sentinel_cost");
