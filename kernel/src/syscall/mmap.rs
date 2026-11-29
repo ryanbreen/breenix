@@ -993,13 +993,21 @@ pub(crate) fn unmap_range(
             .find(|v| v.backing.is_some() && v.start.as_u64() < at && at < v.end.as_u64())
             .map(|v| (v.start.as_u64(), v.end.as_u64()))
     };
+    let mut split_at_start = false;
     if let Some((_, end)) = straddling(&process.vmas, addr) {
         file_map::isolate(&mut process.vmas, addr, end.min(end_addr), 0)
             .map_err(file_vma_errno)?;
+        split_at_start = true;
     }
     if let Some((start, _)) = straddling(&process.vmas, end_addr) {
-        file_map::isolate(&mut process.vmas, start.max(addr), end_addr, 0)
-            .map_err(file_vma_errno)?;
+        // A second VMA: the first split, if any, is joined back on refusal,
+        // so a refused munmap leaves the VMAs and bindings as they were.
+        if let Err(error) = file_map::isolate(&mut process.vmas, start.max(addr), end_addr, 0) {
+            if split_at_start {
+                let _ = file_map::rejoin(&mut process.vmas, addr);
+            }
+            return Err(file_vma_errno(error));
+        }
     }
     let Some(page_table) = process.page_table.as_deref_mut() else {
         return Err(ErrorCode::OutOfMemory as u64);

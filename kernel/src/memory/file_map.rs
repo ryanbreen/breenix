@@ -4854,6 +4854,73 @@ pub(crate) fn isolate(
     Ok(Some(index + cuts.len() - usize::from(start > vma_start)))
 }
 
+/// Join the file VMA that ends at `at` with the one that starts there, the
+/// two halves `isolate` cut at `at` earlier in the same PROCESS_MANAGER
+/// section, back into the first: a caller whose later step was refused
+/// undoes its split this way. Nothing allocates, because the first binding's
+/// parked copies keep the room the split moved the second's out of, so the
+/// VMAs and bindings are as they were before the split. Err, with nothing
+/// changed, when the two are not halves of one binding.
+pub(crate) fn rejoin(vmas: &mut Vec<Vma>, at: u64) -> Result<(), &'static str> {
+    const NOT_HALVES: &str = "Not the halves of one file VMA split";
+    let left = vmas
+        .iter()
+        .position(|v| v.backing.is_some() && v.end.as_u64() == at)
+        .ok_or(NOT_HALVES)?;
+    let right = vmas
+        .iter()
+        .position(|v| v.backing.is_some() && v.start.as_u64() == at)
+        .ok_or(NOT_HALVES)?;
+    let (Some(head), Some(tail)) = (vmas[left].backing.as_ref(), vmas[right].backing.as_ref())
+    else {
+        return Err(NOT_HALVES);
+    };
+    if !Arc::ptr_eq(&head.handle, &tail.handle)
+        || vmas[left].prot != vmas[right].prot
+        || vmas[left].flags != vmas[right].flags
+    {
+        return Err(NOT_HALVES);
+    }
+    let (head_id, tail_id) = (head.id, tail.id);
+    {
+        let mut inner = head.handle.map.state.inner.lock();
+        let first = inner.bindings.iter().position(|rec| rec.id == head_id);
+        let second = inner.bindings.iter().position(|rec| rec.id == tail_id);
+        let (Some(first), Some(second)) = (first, second) else {
+            return Err("File binding missing from its reverse map");
+        };
+        let (h, t) = (&inner.bindings[first], &inner.bindings[second]);
+        if h.va + h.pages * PAGE_SIZE != at
+            || t.va != at
+            || h.pgoff + h.pages != t.pgoff
+            || h.prot != t.prot
+            || h.shared != t.shared
+            || h.may_write != t.may_write
+            || h.exec != t.exec
+        {
+            return Err(NOT_HALVES);
+        }
+        let parked = inner.bindings[second].parked.len();
+        inner.bindings[first]
+            .parked
+            .try_reserve(parked)
+            .map_err(|_| "Out of memory for VMA join")?;
+        let moved = core::mem::take(&mut inner.bindings[second].parked);
+        let pages = inner.bindings[second].pages;
+        let head = &mut inner.bindings[first];
+        // The second half's copies index pages past the first's, so the
+        // first stays sorted.
+        head.parked.extend(moved);
+        head.pages += pages;
+        inner.bindings[second].pages = 0;
+    }
+    vmas[left].end = vmas[right].end;
+    // Dropping the second half's binding removes its record, and the shared
+    // write count `isolate` gave it.
+    drop(vmas.remove(right));
+    Ok(())
+}
+
 /// Remove the leaves of file VMA `vmas[index]`. The caller keeps its binding
 /// alive until the shared leaf batch is flushed, then removes the VMA.
 pub(crate) fn unmap(
