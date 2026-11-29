@@ -100,12 +100,20 @@ impl LiveRow for BTreeMap<ProcessId, Process> {
     fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Process> { self.get_mut(pid) }
 }
 
+// The stand-in thread is its name; production copies it fallibly (E1-13).
+trait TryClone: Sized { fn try_clone(&self) -> Result<Self, ()>; }
+impl TryClone for String {
+    fn try_clone(&self) -> Result<Self, ()> { Ok(self.clone()) }
+}
 struct SharedUndo(Option<ProcessId>);
 struct ForkCopy {
     parent_pid: ProcessId, child_pid: ProcessId, parent_thread: String,
     child_process: Process, vmas: Vec<u64>, skip: Vec<(u64, u64)>,
     child_page_table: Box<ProcessPageTable>, parent_page_table: *const ProcessPageTable,
     claim: memory::fork_copy::CopyClaim, undo: SharedUndo,
+    // Read by end_fork_copy, which this fixture does not compile.
+    #[allow(dead_code)]
+    child_set_tid: Option<u64>,
 }
 mod memory {
     pub mod process_memory { pub type UnpublishedPageTable = Box<crate::ProcessPageTable>; }
@@ -132,6 +140,7 @@ mod syscall {
         pub struct ForkClone {
             pub share_fs: bool, pub share_files: bool,
             pub share_undo: bool, pub child_clear_tid: Option<u64>,
+            pub child_set_tid: Option<u64>,
         }
     }
     pub mod exec {
