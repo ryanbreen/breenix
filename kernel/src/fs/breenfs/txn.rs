@@ -1086,12 +1086,16 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         }
         Ok(())
     }
-    /// Room for the DEAD index entry and the head that releasing a ROOT's
-    /// tree can add, taken before the release (snapshot delete).
+    /// Room for the DEAD index entry, the head and the count entry that
+    /// releasing a ROOT's tree can add, taken before the release (snapshot
+    /// delete).
     pub fn reserve_root_release(&mut self) -> Result<(), Error> {
         self.healthy()?;
         self.state.dead.addresses.reserve_inserts(1).map_err(no_memory)?;
         self.heads.reserve_inserts(1).map_err(no_memory)?;
+        // A count read from frozen N is not in this map: the release writes
+        // a new entry (review M1).
+        self.counts.reserve_inserts(1).map_err(no_memory)?;
         Ok(())
     }
     /// Room for the head that taking a reference to a ROOT's tree opens
