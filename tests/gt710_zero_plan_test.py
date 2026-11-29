@@ -5,7 +5,7 @@ from suite_collection_test import run_rust
 ROOT=Path(__file__).resolve().parents[1]
 class ZeroPlan(unittest.TestCase):
  def test_constant_zero_exact_extent_and_ordered_engine_completion(self):
-  source=(ROOT/'kernel/src/gpu/gk208/copy.rs').read_text().replace('//!','//').replace('use alloc::{vec, vec::Vec};','use std::vec::Vec;')
+  source=(ROOT/'kernel/src/gpu/gk208/copy.rs').read_text().replace('//!','//').replace('use alloc::vec::Vec;','use std::vec::Vec;')
   if 'pub fn zero(' not in source:
    source+="\nfn zero(i:Image)->Result<Plan,&'static str>{upload(i,Linear{address:0x4000000,bytes:u64::from(i.pitch)*u64::from(i.height),offset:0,stride:i.pitch},[0,0,i.width,i.height])}\n"
   run_rust(self,source+r'''

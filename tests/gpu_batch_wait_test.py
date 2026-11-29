@@ -91,9 +91,9 @@ mod dev {
     pub fn ctx_attach(tag: Tag, ctx: u32, id: u32) -> Option<Request> {
         Some(if is_svga() { svga::ctx_attach(tag) } else { virgl::ctx_attach(tag, ctx, id) })
     }
-    pub fn submit_virgl(tag: Tag, ctx: u32, fence: Option<u64>, words: Words) -> Request {
+    pub fn submit_virgl(tag: Tag, ctx: u32, fence: Option<u64>, words: Words) -> Option<Request> {
         assert!(!is_svga());
-        virgl::submit(tag, ctx, fence, words)
+        Some(virgl::submit(tag, ctx, fence, words))
     }
     pub fn submit_svga(tag: Tag, ctx: u32, fence: Option<u64>, chunk: svga::encode::Chunk) -> Option<Request> {
         assert!(is_svga());
@@ -125,9 +125,9 @@ type WordBuf = Words;
 impl Words { fn page_count(&self) -> usize { 1 } }
 struct WarmStep { ctx: u32, pipeline: u32, left: u32, refused: bool, lost: bool }
 struct Ctx { state: CtxState, dropped: bool, owner: u64, device_alive: bool, warm: u32,
-    warm_after: u64, warm_catalogue: bool, busy: bool, id: u32, objects: (), dx: (), vb: u32, scratch: u32, scratch_texture: u32 }
+    warm_after: u64, warm_catalogue: bool, warm_required: u32, busy: bool, id: u32, objects: (), dx: (), vb: u32, scratch: u32, scratch_texture: u32 }
 fn ctx() -> Ctx { Ctx { state: CtxState::Creating, dropped: false, owner: 1, device_alive: true,
-    warm: 0, warm_after: 0, warm_catalogue: true, busy: false, id: 1, objects: (), dx: (), vb: 1, scratch: 2, scratch_texture: 3 } }
+    warm: 0, warm_after: 0, warm_catalogue: true, warm_required: catalogue_mask(), busy: false, id: 1, objects: (), dx: (), vb: 1, scratch: 2, scratch_texture: 3 } }
 thread_local! { static OOM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 thread_local! { static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
 fn now_ns() -> u64 { CLOCK.with(|c| c.get()) }
@@ -230,7 +230,7 @@ fn stalled_svga_batched_context_creation_observes_quarantine_without_waiters() {
 fn stalled_batch(svga: bool) {
     SVGA.with(|s| s.set(svga));
     let pairs: Vec<_> = (0..256).map(|id| (1, id)).collect();
-    assert_eq!(attach_all(&pairs), vec![Err(EIO); 256]);
+    assert_eq!(attach_all(&pairs).unwrap(), vec![Err(EIO); 256]);
     with_core(|c| {
         assert!(c.now - 2_000_000_000 <= 250_000_000);
         assert_eq!(c.syncs.values().filter(|s| s.sent_ns.is_none()).count(), 192);

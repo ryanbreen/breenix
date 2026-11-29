@@ -97,6 +97,7 @@ pub fn decode(r: &[u8]) -> Result<Table, &'static str> {
     let stride = base + size * count;
     let raw = bytes(r, offset, header + stride * levels)?;
     let mut decoded = Vec::new();
+    decoded.try_reserve_exact(levels).map_err(|_| "performance level allocation")?;
     for i in 0..levels {
         let p = header + i * stride;
         let pstate = raw[p];
@@ -120,10 +121,13 @@ pub fn decode(r: &[u8]) -> Result<Table, &'static str> {
             memory_khz,
         });
     }
+    let mut raw_bytes = Vec::new();
+    raw_bytes.try_reserve_exact(raw.len()).map_err(|_| "performance table allocation")?;
+    raw_bytes.extend_from_slice(raw);
     Ok(Table {
         bit_version,
         offset,
-        raw: raw.to_vec(),
+        raw: raw_bytes,
         levels: decoded,
     })
 }

@@ -28,7 +28,7 @@ struct Device; struct Request; struct SyncReq{failed:bool,why:u32}
 mod dev{pub fn backend()->u32{6}}
 // SUB
 #[derive(Default)] struct Core{procs:BTreeMap<u64,Proc>,resources:BTreeMap<u32,Res>,subs:BTreeMap<u64,Sub>,
-    contexts:BTreeMap<u32,Context>,backlog:VecDeque<(u64,Request)>,wedged:Option<(Device,Vec<Request>)>,
+    contexts:BTreeMap<u32,Context>,backlog:VecDeque<(u64,Request)>,wedged:Option<Device>,
     resetting:bool,status:u32,reason:&'static str,syncs:BTreeMap<u64,SyncReq>,retired_pins:Vec<Vec<Arc<window::present::Pin>>>}
 impl Core {
     // RES_OF
@@ -47,7 +47,7 @@ fn setup()->(View,Vec<Alias>){
         for id in [19,20,23]{c.resources.insert(id,Res{kind:kind::TARGET,format:format::B8G8R8A8,
             width:64,height:64,size:0,invalid:false,lost:false,backing:Arc::new(Pages)});}
     });
-    (with_core(|c|View::of(c,7)).unwrap(),vec![Alias{handle:ALIAS,id:23,/* ALIAS_PIN */}])
+    (with_core(|c|View::of(c,7)).unwrap().unwrap(),vec![Alias{handle:ALIAS,id:23,/* ALIAS_PIN */}])
 }
 fn frame(source:u64,command:u32)->WordBuf{
     let mut w=Vec::new();stream::encode::begin(&mut w,OWN);
@@ -69,15 +69,15 @@ fn resolved(view:&View)->Resolved<'_>{Resolved{view,snap:&Snapshot,native_scratc
         let scene=scene_of(&w,&view,OWN,OUTPUT,64,64).unwrap();assert_eq!(scene.sampled,vec![ALIAS]);
         let native=gk208::encode::translate(&w,&resolved(&view)).unwrap();
         assert_eq!(native.chunks[0].source,Some(23));assert_eq!(native.chunks[0].target,19);
-        let (written,all,_,_)=named(&w,&view);assert!(all.contains(&23));assert!(!written.contains(&23));
-        for tgid in [7,8]{let plain=with_core(|c|View::of(c,tgid)).unwrap();
+        let (written,all,_,_)=named(&w,&view).unwrap();assert!(all.contains(&23));assert!(!written.contains(&23));
+        for tgid in [7,8]{let plain=with_core(|c|View::of(c,tgid)).unwrap().unwrap();
             for h in [ALIAS,23,FOREIGN]{
                 // Give the foreign process an owned destination too, so its source
                 // refusal cannot be masked by an absent BEGIN target.
                 let mut plain=View{entries:plain.entries.iter().map(|e|Entry{handle:e.handle,id:e.id,kind:e.kind,
                     format:e.format,width:e.width,height:e.height,size:e.size,invalid:e.invalid,
                     backing:e.backing.clone(),sample_only:e.sample_only}).collect()};
-                if tgid==8 {let own=with_core(|c|View::of(c,7)).unwrap();plain.entries.extend(own.entries);plain.entries.sort_by_key(|e|e.handle);}
+                if tgid==8 {let own=with_core(|c|View::of(c,7)).unwrap().unwrap();plain.entries.extend(own.entries);plain.entries.sort_by_key(|e|e.handle);}
                 if h==FOREIGN && tgid==8 {continue;}
                 let r=stream::validate(&frame(h,command),&resolved(&plain)).err().unwrap();assert_eq!(r.error,4);
             }

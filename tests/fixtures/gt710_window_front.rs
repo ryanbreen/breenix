@@ -87,7 +87,7 @@ mod dev {
     pub fn draw_kind()->u32{abi::gk208::DRAW_RELEASE}
     pub fn ok(answer:u32)->bool{answer==abi::gk208::SUCCESS}
     pub fn ctx_attach(_:Tag,_:u32,_:u32)->Option<Request>{Some(Request::Attach)}
-    pub fn submit_virgl(_:Tag,_:u32,_:Option<u64>,_:())->Request{Request::Virtual}
+    pub fn submit_virgl(_:Tag,_:u32,_:Option<u64>,_:())->Option<Request>{Some(Request::Virtual)}
     pub fn submit_svga(_:Tag,_:u32,_:Option<u64>,_:())->Option<Request>{Some(Request::Virtual)}
     pub fn submit_gk208(_:Tag,_:u64,chunk:gk208::encode::Chunk)->Request{Request::Native(chunk)}
 }

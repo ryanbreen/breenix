@@ -66,6 +66,7 @@ pub fn dmar_units(bytes: &[u8]) -> Result<Vec<u64>, &'static str> {
             {
                 return Err("invalid DRHD register base");
             }
+            units.try_reserve(1).map_err(|_| "DRHD metadata allocation")?;
             units.push(base);
         }
         at += len;

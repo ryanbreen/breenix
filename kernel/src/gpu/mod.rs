@@ -90,6 +90,8 @@ pub mod arch_rules;
 #[path = "gk208/dma_policy.rs"]
 pub mod dma_policy;
 pub mod dma;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod text;
 #[cfg(target_arch="x86_64")]
 pub(crate) mod heap;
 #[cfg(target_arch = "x86_64")]
@@ -1412,7 +1414,8 @@ impl Core {
         let Some((ctx, rid, backing, pitch)) = target else { return false; };
         let serial = self.serial();
         let fence = self.device_fence();
-        let req = Request::Virgl(virgl::transfer_from_host(Tag::Sync(serial), ctx, fence, rid, backing, 0, 0, 1, 1, 0, pitch));
+        let Some(req) = virgl::transfer_from_host(Tag::Sync(serial), ctx, fence, rid, backing, 0, 0, 1, 1, 0, pitch)
+            .map(Request::Virgl) else { return false; };
         if !self.dev.as_ref().is_some_and(|d| d.has_room(req.segment_count())) { return false; }
         if let Some(r) = self.resources.get_mut(&rid) { r.reading = true; r.progress_context = Some(ctx); }
         if self.queue_sync(serial, req, ctx, &[rid], &[rid], None).is_ok() {
@@ -2746,26 +2749,31 @@ pub(crate) fn native_spans_readback(id: u32, width: u32, height: u32, backing: A
 /// success answer or EIO; a signal or a kill ends the wait, and the pairs not yet answered
 /// then fail with EINTR. A context that ends also fails its unanswered pairs with EIO,
 /// including requests still in the backlog, whose watchdog clock has not started.
-fn attach_all(pairs: &[(u32, u32)]) -> Vec<Result<(), i64>> {
+fn attach_all(pairs: &[(u32, u32)]) -> Result<Vec<Result<(), i64>>, i64> {
     if pairs.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if !ensure_reaper() {
-        return alloc::vec![Err(ENOMEM); pairs.len()];
+        return Err(ENOMEM);
     }
-    let Some(serials) = with_core(|c| pairs.iter().map(|_| c.serial()).collect::<Vec<u64>>()) else {
-        return alloc::vec![Err(ENODEV); pairs.len()];
-    };
-    let reqs: Vec<Option<Request>> =
-        pairs.iter().zip(&serials).map(|(&(ctx, id), &serial)| dev::ctx_attach(Tag::Sync(serial), ctx, id)).collect();
+    let mut serials = Vec::new();
+    let mut reqs = Vec::new();
+    let mut out = Vec::new();
+    let mut results = Vec::new();
+    serials.try_reserve_exact(pairs.len()).map_err(|_| ENOMEM)?;
+    reqs.try_reserve_exact(pairs.len()).map_err(|_| ENOMEM)?;
+    out.try_reserve_exact(pairs.len()).map_err(|_| ENOMEM)?;
+    results.try_reserve_exact(pairs.len()).map_err(|_| ENOMEM)?;
+    with_core(|c| serials.extend((0..pairs.len()).map(|_| c.serial()))).ok_or(ENODEV)?;
+    for (&(ctx, id), &serial) in pairs.iter().zip(&serials) {
+        reqs.push(dev::ctx_attach(Tag::Sync(serial), ctx, id).ok_or(ENOMEM)?);
+    }
     // A pair that could not be queued has its outcome already.
-    let mut out: Vec<Option<Result<(), i64>>> = with_core(|c| {
-        reqs.into_iter()
-            .zip(pairs.iter().zip(&serials))
-            .map(|(req, (&(ctx, _), &serial))| match req { Some(req) => c.start_sync(serial, req, ctx, &[], &[], None).err().map(Err), None => Some(Err(EIO)) })
-            .collect()
-    })
-    .unwrap_or_else(|| alloc::vec![Some(Err(ENODEV)); pairs.len()]);
+    with_core(|c| {
+        for (req, (&(ctx, _), &serial)) in reqs.into_iter().zip(pairs.iter().zip(&serials)) {
+            out.push(c.start_sync(serial, req, ctx, &[], &[], None).err().map(Err));
+        }
+    }).ok_or(ENODEV)?;
     let _ = wait_for(None, true, |c| {
         for ((slot, serial), &(ctx, _)) in out.iter_mut().zip(&serials).zip(pairs) {
             if slot.is_some() {
@@ -2790,7 +2798,8 @@ fn attach_all(pairs: &[(u32, u32)]) -> Vec<Result<(), i64>> {
             }
         });
     }
-    out.into_iter().map(|o| o.unwrap_or(Err(EINTR))).collect()
+    results.extend(out.into_iter().map(|o| o.unwrap_or(Err(EINTR))));
+    Ok(results)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -3162,40 +3171,42 @@ fn warm_next() -> Option<u64> {
                 c.warm_step = Some(WarmStep { ctx: id, pipeline, left: 1, refused: true, lost: false });
                 c.warm_returned(Some(false));
             } else {
-                if let Some(ctx) = c.contexts.get_mut(&id) {
-                    ctx.objects = objects;
-                    ctx.dx = dx_objects;
-                }
-                c.warm_started_ns = Some(now_ns());
+                let mut reqs = Vec::new();
                 let count = match &chunks {
                     Chunks::Virgl(v) => v.len(),
                     Chunks::Svga(v) => v.len(),
                     #[cfg(target_arch = "x86_64")]
                     Chunks::Gk208(v) => v.len(),
                 };
-                c.warm_step = Some(WarmStep { ctx: id, pipeline, left: count as u32, refused: false, lost: false });
-                let reqs: Vec<(u64, u64, Option<Request>)> = match chunks {
-                    Chunks::Virgl(v) => v.into_iter().map(|words| {
-                        let (serial, fence) = (c.serial(), c.device_fence());
-                        (serial, fence, Some(dev::submit_virgl(Tag::Sync(serial), id, Some(fence), words)))
-                    }).collect(),
-                    #[cfg(target_arch = "x86_64")]
-                    Chunks::Gk208(v) => v.into_iter().map(|chunk| {
-                        let (serial,fence) = (c.serial(),c.device_fence());
-                        (serial,fence,Some(dev::submit_gk208(Tag::Sync(serial),fence,chunk)))
-                    }).collect(),
-                    Chunks::Svga(v) => v.into_iter().map(|chunk| {
-                        let (serial, fence) = (c.serial(), c.device_fence());
-                        (serial, fence, dev::submit_svga(Tag::Sync(serial), id, Some(fence), chunk))
-                    }).collect(),
-                };
-                for (serial, fence, req) in reqs {
-                    let Some(req) = req else {
-                        c.warm_returned(None);
-                        continue;
-                    };
-                    if c.start_sync(serial, req, id, &internal, &[], Some(fence)).is_err() {
-                        c.warm_returned(None);
+                if reqs.try_reserve_exact(count).is_ok() {
+                    match chunks {
+                        Chunks::Virgl(v) => reqs.extend(v.into_iter().map(|words| {
+                            let (serial, fence) = (c.serial(), c.device_fence());
+                            (serial, fence, dev::submit_virgl(Tag::Sync(serial), id, Some(fence), words))
+                        })),
+                        #[cfg(target_arch = "x86_64")]
+                        Chunks::Gk208(v) => reqs.extend(v.into_iter().map(|chunk| {
+                            let (serial, fence) = (c.serial(), c.device_fence());
+                            (serial, fence, Some(dev::submit_gk208(Tag::Sync(serial), fence, chunk)))
+                        })),
+                        Chunks::Svga(v) => reqs.extend(v.into_iter().map(|chunk| {
+                            let (serial, fence) = (c.serial(), c.device_fence());
+                            (serial, fence, dev::submit_svga(Tag::Sync(serial), id, Some(fence), chunk))
+                        })),
+                    }
+                    if reqs.iter().all(|(_, _, request)| request.is_some()) {
+                        if let Some(ctx) = c.contexts.get_mut(&id) {
+                            ctx.objects = objects;
+                            ctx.dx = dx_objects;
+                        }
+                        c.warm_started_ns = Some(now_ns());
+                        c.warm_step = Some(WarmStep { ctx: id, pipeline, left: count as u32, refused: false, lost: false });
+                        for (serial, fence, req) in reqs {
+                            let queued = req.is_some_and(|req| c.start_sync(serial, req, id, &internal, &[], Some(fence)).is_ok());
+                            if !queued {
+                                c.warm_returned(None);
+                            }
+                        }
                     }
                 }
             }
@@ -3801,34 +3812,28 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
     create_internal_resource(id, scratch_texture, |t| dev::resource_create(t, scratch_texture, kind::TEXTURE, format::B8G8R8A8, 1, 1, false))?;
     exec_ok(|t| dev::ctx_attach(t, id, scratch_texture), id, &[])?;
     // The process's live resources, held so none is freed before it is attached.
-    let theirs: Vec<u32> = with_core(|c| {
-        let ids: Vec<u32> = c
-            .procs
-            .get(&tgid)
-            .map(|p| {
-                p.resources
-                    .values()
-                    .copied()
-                    .filter(|rid| c.resources.get(rid).is_some_and(|r| !r.lost && !r.dropped))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for rid in &ids {
+    let pairs = with_core(|c| {
+        let mut pairs = Vec::new();
+        if let Some(p) = c.procs.get(&tgid) {
+            pairs.try_reserve_exact(p.resources.len()).map_err(|_| ENOMEM)?;
+            pairs.extend(p.resources.values().copied()
+                .filter(|rid| c.resources.get(rid).is_some_and(|r| !r.lost && !r.dropped))
+                .map(|rid| (id, rid)));
+        }
+        for (_, rid) in &pairs {
             if let Some(r) = c.resources.get_mut(rid) {
                 r.holds += 1;
             }
         }
-        ids
-    })
-    .unwrap_or_default();
-    let pairs: Vec<(u32, u32)> = theirs.iter().map(|&rid| (id, rid)).collect();
-    let attached = attach_all(&pairs).into_iter().find(Result::is_err).unwrap_or(Ok(()));
+        Ok::<_, i64>(pairs)
+    }).ok_or(ENODEV)??;
+    let attached = attach_all(&pairs);
     with_core(|c| {
-        for &rid in &theirs {
+        for &(_, rid) in &pairs {
             c.unhold(rid);
         }
     });
-    attached?;
+    attached?.into_iter().find(Result::is_err).unwrap_or(Ok(()))?;
     let chunks: Vec<Request> = if dev::backend() == abi::backend::GK208 {
         #[cfg(target_arch = "x86_64")]
         {
@@ -3836,6 +3841,7 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
             let source = crate::gk208::encode::target(scratch_texture, format::B8G8R8A8).ok_or(EIO)?;
             let chunks = crate::gk208::encode::warm(target, source, None, None, abi::pipeline::SOLID).ok_or(ENOMEM)?;
             let mut requests = Vec::new();
+            requests.try_reserve_exact(chunks.len()).map_err(|_| ENOMEM)?;
             for chunk in chunks {
                 let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
                 requests.push(dev::submit_gk208(Tag::Sync(serial), fence, chunk));
@@ -3847,18 +3853,22 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
     } else if dev::is_svga() {
         let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
         let chunk = svga::encode::chunk(svga::encode::warm_base()).ok_or(ENOMEM)?;
-        alloc::vec![dev::submit_svga(Tag::Sync(serial), id, Some(fence), chunk).ok_or(EIO)?]
+        let mut requests = Vec::new();
+        requests.try_reserve_exact(1).map_err(|_| ENOMEM)?;
+        requests.push(dev::submit_svga(Tag::Sync(serial), id, Some(fence), chunk).ok_or(EIO)?);
+        requests
     } else {
         let mut objects = with_core(|c| c.contexts.get(&id).map(|ctx| ctx.objects.clone())).flatten().ok_or(EIO)?;
         let mut enc = encode::Enc::new();
         encode::warm_base(&mut enc, &mut objects, vb, scratch, wire::format::B8G8R8A8_UNORM);
         let chunks = enc.finish().filter(|v| !v.is_empty()).ok_or(ENOMEM)?;
-        with_core(|c| if let Some(ctx) = c.contexts.get_mut(&id) { ctx.objects = objects; });
         let mut reqs = Vec::new();
+        reqs.try_reserve_exact(chunks.len()).map_err(|_| ENOMEM)?;
         for words in chunks {
             let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
-            reqs.push(dev::submit_virgl(Tag::Sync(serial), id, Some(fence), words));
+            reqs.push(dev::submit_virgl(Tag::Sync(serial), id, Some(fence), words).ok_or(ENOMEM)?);
         }
+        with_core(|c| if let Some(ctx) = c.contexts.get_mut(&id) { ctx.objects = objects; });
         reqs
     };
     for req in chunks {
@@ -4069,23 +4079,29 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
     if outcome.is_ok() && dev::backend() == abi::backend::GK208 && a.kind != kind::BUFFER {
         outcome = initialize_native_image(id, pages.clone(), width, height, pitch);
     }
-    let ctxs: Vec<u32> = with_core(|c| {
-        c.procs.get(&tgid).map(|p| p.contexts.values().copied().collect()).unwrap_or_default()
-    })
-    .unwrap_or_default();
     if outcome.is_ok() {
-        let pairs: Vec<(u32, u32)> = ctxs.iter().map(|&ctx| (ctx, id)).collect();
-        for (&ctx, attached) in ctxs.iter().zip(attach_all(&pairs)) {
-            if let Err(e) = attached {
-                // A context that ended meanwhile needs no attachment.
-                let ended = with_core(|c| !c.contexts.get(&ctx).is_some_and(|x| x.state == CtxState::Live && x.device_alive && !x.dropped))
-                    .unwrap_or(true);
-                if !ended {
-                    outcome = Err(e);
-                    break;
+        outcome = (|| {
+            let pairs = with_core(|c| {
+                let mut pairs = Vec::new();
+                if let Some(p) = c.procs.get(&tgid) {
+                    pairs.try_reserve_exact(p.contexts.len()).map_err(|_| ENOMEM)?;
+                    pairs.extend(p.contexts.values().map(|&ctx| (ctx, id)));
+                }
+                Ok::<_, i64>(pairs)
+            }).ok_or(ENODEV)??;
+            let attached = attach_all(&pairs)?;
+            for ((ctx, _), attached) in pairs.into_iter().zip(attached) {
+                if let Err(e) = attached {
+                    // A context that ended meanwhile needs no attachment.
+                    let ended = with_core(|c| !c.contexts.get(&ctx).is_some_and(|x| x.state == CtxState::Live && x.device_alive && !x.dropped))
+                        .unwrap_or(true);
+                    if !ended {
+                        return Err(e);
+                    }
                 }
             }
-        }
+            Ok(())
+        })();
     }
     let handle = with_core(|c| {
         if let Some(r) = c.resources.get_mut(&id) {
@@ -4170,9 +4186,10 @@ struct View {
 }
 
 impl View {
-    fn of(c: &Core, tgid: u64) -> View {
+    fn of(c: &Core, tgid: u64) -> Result<View, i64> {
         let mut entries = Vec::new();
         if let Some(p) = c.procs.get(&tgid) {
+            entries.try_reserve_exact(p.resources.len()).map_err(|_| ENOMEM)?;
             for (&handle, &id) in &p.resources {
                 if let Some(r) = c.resources.get(&id) {
                     if !r.lost {
@@ -4192,7 +4209,7 @@ impl View {
                 }
             }
         }
-        View { entries }
+        Ok(View { entries })
     }
 
     /// Add a composition's source aliases, each a sample-only entry for the target it names.
@@ -4575,10 +4592,14 @@ impl encode::Bindings for Resolved<'_> {
 }
 
 /// The resources a validated stream names: written targets, every resource, full clears.
-fn named(words: &WordBuf, view: &View) -> (Vec<u32>, Vec<u32>, Vec<u32>, Option<u32>) {
+fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, Option<u32>), i64> {
     let mut written = Vec::new();
     let mut all = Vec::new();
     let mut whole = Vec::new();
+    // Each list contains only distinct resource IDs from this view.
+    written.try_reserve_exact(view.entries.len()).map_err(|_| ENOMEM)?;
+    all.try_reserve_exact(view.entries.len()).map_err(|_| ENOMEM)?;
+    whole.try_reserve_exact(view.entries.len()).map_err(|_| ENOMEM)?;
     let mut last_written = None;
     let mut target = None;
     let mut whole_clip = true;
@@ -4654,7 +4675,7 @@ fn named(words: &WordBuf, view: &View) -> (Vec<u32>, Vec<u32>, Vec<u32>, Option<
         }
         at += len.max(2);
     }
-    (written, all, whole, last_written)
+    Ok((written, all, whole, last_written))
 }
 
 /// Read-only validator view for point 24's planted pipeline modifier.
@@ -4779,7 +4800,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         Err(e) => return Err(e),
     };
     let words = WordBuf::from_user(a.stream, a.length as usize)?;
-    let mut view = with_core(|c| View::of(c, tgid)).ok_or(ENODEV)?;
+    let mut view = with_core(|c| View::of(c, tgid)).ok_or(ENODEV)??;
     view.add_aliases(aliases)?;
     let snap = match Snapshot::take(&words, &view, tgid) {
         Ok(snap) => snap,
@@ -4819,7 +4840,17 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
     if let Some(extra) = extra.as_mut() {
         (extra.check)(&words, &view)?;
     }
-    let (written, mut named_ids, whole, last_written) = named(&words, &view);
+    let (written, mut named_ids, whole, last_written) = named(&words, &view)?;
+    let mut published_written = Vec::new();
+    let mut held = Vec::new();
+    published_written.try_reserve_exact(written.len()).map_err(|_| ENOMEM)?;
+    published_written.extend_from_slice(&written);
+    // Point 29 can add one sampled texture, and the encoder has four private buffers.
+    held.try_reserve_exact(named_ids.len().checked_add(5).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
+    named_ids.try_reserve(1).map_err(|_| ENOMEM)?;
+    let mut admitted_ids = Vec::new();
+    admitted_ids.try_reserve_exact(named_ids.len()).map_err(|_| ENOMEM)?;
+    admitted_ids.extend_from_slice(&named_ids);
     #[cfg(target_arch = "x86_64")]
     let sampled_pins = {
         let mut pins = Vec::new();
@@ -4908,7 +4939,6 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
     };
     #[cfg(target_arch = "x86_64")]
     { drop(phase.take()); phase = trace.map(|t| t.scope(SubmitPhase::Setup)); }
-    let admitted_ids = named_ids.clone();
     let release_slot = |accepted: bool| {
         with_core(|c| {
             if !accepted {
@@ -5008,10 +5038,10 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             }
         }
     } else {0};
-    let extras: Vec<u32> = vertex_buffer.into_iter().chain(copy_scratch.into_iter().filter(|&r| r != 0)).chain((data_texture!=0).then_some(data_texture)).collect();
+    let extras = [vertex_buffer.unwrap_or(0), copy_scratch[0], copy_scratch[1], data_texture];
     let drop_vertex_buffer = || {
         with_core(|c| {
-            for &rid in &extras {
+            for rid in extras.into_iter().filter(|&rid| rid != 0) {
                 c.unhold(rid);
             }
         });
@@ -5035,12 +5065,36 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         release_slot(false);
         return Err(EIO);
     };
-    let private_ids: Vec<u32> = with_core(|c| c.contexts.get(&id).map(|ctx| ctx.private_scratch.iter().map(|s| s.id).collect())).flatten().unwrap_or_default();
-    let keeps = |rid: &u32| *rid != scratch && *rid != scratch_texture && !view.has_id(*rid) && !private_ids.contains(rid);
-    let stale: Vec<u32> = if svga {
-        dx_objects.resources().filter(keeps).collect()
-    } else {
-        objects.resources().filter(keeps).collect()
+    let stale = (|| {
+        let private_ids = with_core(|c| -> Result<Vec<u32>, i64> {
+            let mut ids = Vec::new();
+            if let Some(ctx) = c.contexts.get(&id) {
+                ids.try_reserve_exact(ctx.private_scratch.len()).map_err(|_| ENOMEM)?;
+                ids.extend(ctx.private_scratch.iter().map(|s| s.id));
+            }
+            Ok(ids)
+        }).ok_or(ENODEV)??;
+        let keeps = |rid: &u32| *rid != scratch && *rid != scratch_texture && !view.has_id(*rid) && !private_ids.contains(rid);
+        let mut stale = Vec::new();
+        let mut append = |rid| {
+            stale.try_reserve(1).map_err(|_| ENOMEM)?;
+            stale.push(rid);
+            Ok::<_, i64>(())
+        };
+        if svga {
+            dx_objects.resources().filter(keeps).try_for_each(&mut append)?;
+        } else {
+            objects.resources().filter(keeps).try_for_each(&mut append)?;
+        }
+        Ok::<_, i64>(stale)
+    })();
+    let stale = match stale {
+        Ok(stale) => stale,
+        Err(e) => {
+            drop_vertex_buffer();
+            release_slot(false);
+            return Err(e);
+        }
     };
     let mut suppression = None;
     let mut suppress = None;
@@ -5170,7 +5224,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
                 let _cost = crate::gk208::cost::phase(crate::gk208::cost::Slot::FramePrepare);
                 let _timing = crate::gk208::timing::phase(111);
                 let allocating = trace.map(|t| t.scope(SubmitPhase::FrameAlloc));
-                let backing = Arc::new(Pages::new(frame.data.len().div_ceil(PAGE)).ok_or(ENOMEM)?);
+                let backing = Arc::try_new(Pages::new(frame.data.len().div_ceil(PAGE)).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
                 if let Some(t) = trace { t.bytes(crate::gk208::timing::submit_cost::Bytes::FrameZero, backing.bytes() as u64); }
                 drop(allocating);
                 {
@@ -5210,7 +5264,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             release_slot(false);
             return refuse(a, 0, stream::error::NO_MEMORY, ENOMEM);
         };
-        let charge = match Charge::new(tgid, sized.sizes.bytes(), true) {
+        let charge = match Charge::new(tgid, sized.sizes.bytes(), true).and_then(|charge| Arc::try_new(charge).map_err(|_| ENOMEM)) {
             Ok(charge) => charge,
             Err(e) => {
                 release_slot(false);
@@ -5223,7 +5277,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             release_slot(false);
             return refuse(a, 0, stream::error::NO_MEMORY, ENOMEM);
         };
-        (alloc::sync::Arc::new(charge), Some(Chunks::Svga(out.chunks)))
+        (charge, Some(Chunks::Svga(out.chunks)))
     } else {
         // Size first-use programs and user commands before sending either.
         // The sizing object state includes the programs the warm-up will create.
@@ -5247,8 +5301,9 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         let chunk_charge = match warm_bytes.and_then(|warm| {
             sizing.backing_bytes().and_then(|bytes| bytes.checked_add(warm))
                 .and_then(|bytes| bytes.checked_add(pages(encode::vertex_bytes(plan.drawn + u64::from(corrupt.is_some()))))).ok_or(ENOMEM)
-        }).and_then(|bytes| Charge::new(tgid, bytes, true)) {
-            Ok(charge) => alloc::sync::Arc::new(charge),
+        }).and_then(|bytes| Charge::new(tgid, bytes, true))
+            .and_then(|charge| Arc::try_new(charge).map_err(|_| ENOMEM)) {
+            Ok(charge) => charge,
             Err(e) => {
                 drop_vertex_buffer();
                 release_slot(false);
@@ -5269,7 +5324,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
                     for mut chunk in chunks {
                         chunk.charge_copy(chunk_charge.clone());
                         let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
-                        let req = virgl::submit(Tag::Sync(serial), id, Some(fence), chunk);
+                        let req = virgl::submit(Tag::Sync(serial), id, Some(fence), chunk).ok_or(ENOMEM)?;
                         warm_sent = true;
                         let done = exec_req(serial, Request::Virgl(req), id, &[default_vb, scratch, scratch_texture], &[])?;
                         if !virgl::ok(done.answer) || !done.matches_fence(fence) {
@@ -5351,8 +5406,8 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             named_ids.push(other.id);
         }
     }
-    let mut held = named_ids.clone();
-    held.extend(extras.iter().copied());
+    held.extend_from_slice(&named_ids);
+    held.extend(extras.into_iter().filter(|&rid| rid != 0));
     // Recheck the context and the resources after translation, then hand the whole
     // submission to the device's queue at once: nothing of a refused submission is sent,
     // and nothing of an accepted one is left unsent.
@@ -5404,11 +5459,11 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
                 let count = chunks.len();
                 for (i, words) in chunks.into_iter().enumerate() {
                     let last = i + 1 == count && !forced;
-                    reqs.push(dev::submit_virgl(Tag::Submit { ctx: id, serial, last }, id, last.then_some(fence), words));
+                    reqs.push(dev::submit_virgl(Tag::Submit { ctx: id, serial, last }, id, last.then_some(fence), words).ok_or(ENOMEM)?);
                 }
                 if reqs.is_empty() && !forced {
                     // An empty translation still needs a fenced command to complete in order.
-                    reqs.push(dev::submit_virgl(Tag::Submit { ctx: id, serial, last: true }, id, Some(fence), WordBuf::new()));
+                    reqs.push(dev::submit_virgl(Tag::Submit { ctx: id, serial, last: true }, id, Some(fence), WordBuf::new()).ok_or(ENOMEM)?);
                 }
             }
             #[cfg(target_arch = "x86_64")]
@@ -5487,7 +5542,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             requests: reqs.len() as u32,
             published: false,
             result: None,
-            written: written.clone(),
+            written: published_written,
             whole,
             held,
             #[cfg(target_arch = "x86_64")]
@@ -5550,7 +5605,7 @@ fn vertex_buffer_for(tgid: u64, ctx: u32, serial: u64, bytes: u64) -> Result<Opt
         let context = c.contexts.get_mut(&ctx)?;
         if context.state != CtxState::Live || context.dropped { return Some(Err(EIO)); }
         let arena = context.vertex_arena.as_mut()?;
-        let offset = arena.ranges.reserve(serial, requested)?;
+        let offset = arena.ranges.pin_range(serial, requested)?;
         let (rid, capacity) = (arena.id, if arena.ready { 0 } else { arena.ranges.capacity });
         let Some(r) = c.resources.get_mut(&rid) else {
             arena.ranges.release(serial);
@@ -5561,7 +5616,7 @@ fn vertex_buffer_for(tgid: u64, ctx: u32, serial: u64, bytes: u64) -> Result<Opt
     };
     let replace = |recent: u32| -> Result<(u32, u32, u32), i64> {
         let mut ranges = vertex_arena::Ranges::new(recent.into()).ok_or(ENOMEM)?;
-        let offset = ranges.reserve(serial, requested).ok_or(ENOMEM)?;
+        let offset = ranges.pin_range(serial, requested).ok_or(ENOMEM)?;
         let capacity = ranges.capacity;
         // Context ownership and this submission's access.
         private_vertex_storage(tgid, ctx, capacity, 2, Some(ranges)).map(|rid| (rid, offset, capacity))
@@ -5688,7 +5743,7 @@ fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i
 /// Start a private resource only after the submission's full quota is reserved.
 fn create_private(ctx: u32, id: u32, target: u32, vformat: u32, bind: u32, w: u32, h: u32) -> Result<(), i64> {
     with_core(|c| { if let Some(r) = c.resources.get_mut(&id) { r.lost = false; } });
-    exec_ok(|t| Some(dev::Request::Virgl(virgl::resource_create(t, id, target, vformat, bind, w, h))), 0, &[id])?;
+    exec_ok(|t| virgl::resource_create(t, id, target, vformat, bind, w, h).map(dev::Request::Virgl), 0, &[id])?;
     exec_ok(|t| dev::ctx_attach(t, ctx, id), ctx, &[id])?;
     Ok(())
 }
@@ -6100,7 +6155,12 @@ pub(crate) fn record_display_crc_failure(detail: alloc::string::String) {
 pub fn display_crc_summary() -> Result<alloc::string::String, i64> {
     if !crate::test_control::enabled() { return Err(38); }
     if dev::backend() != abi::backend::GK208 { return Err(ENODEV); }
-    DISPLAY_CRC_SUMMARY.lock().clone().ok_or(61)
+    let snapshot = DISPLAY_CRC_SUMMARY.lock();
+    let snapshot = snapshot.as_deref().ok_or(61)?;
+    let mut copy = alloc::string::String::new();
+    copy.try_reserve_exact(snapshot.len()).map_err(|_| ENOMEM)?;
+    copy.push_str(snapshot);
+    Ok(copy)
 }
 
 /// Who observes target 0, the scanout.
@@ -6509,7 +6569,14 @@ fn read_back_impl(tgid: u64, a: &mut abi::Readback, observer: Observer, arg: Opt
                     abi::screen_crc::Binding {resource:u64::from(device_resource),present_fence:present.fence},
                     [a.width,a.height]).map_err(|error| {
                         let mut detail = DISPLAY_CRC_SUMMARY.lock();
-                        if detail.is_none() { *detail = Some(alloc::format!("error={}", error.replace(' ', "_"))); }
+                        if detail.is_none() {
+                            let mut summary = alloc::string::String::new();
+                            if summary.try_reserve_exact("error=".len() + error.len()).is_ok() {
+                                summary.push_str("error=");
+                                summary.extend(error.chars().map(|c| if c == ' ' { '_' } else { c }));
+                                *detail = Some(summary);
+                            }
+                        }
                         EIO
                     })?;
                 if !captured.eligible() { return Err(EIO); }
@@ -6517,10 +6584,11 @@ fn read_back_impl(tgid: u64, a: &mut abi::Readback, observer: Observer, arg: Opt
                 crate::syscall::userptr::write_user_bytes(request.record, bytes.as_ptr(), bytes.len()).map_err(|_| EFAULT)?;
                 let sample = captured.samples[1];
                 let c = &captured.output_config;
-                *DISPLAY_CRC_SUMMARY.lock() = Some(alloc::format!(
+                let crc2 = if captured.secondary_absent { None } else { Some(sample.crc2) };
+                *DISPLAY_CRC_SUMMARY.lock() = text::render(format_args!(
                     "backend=6 head={} out=sor{} raster={}x{} resource={} present_fence={} crc={:08x} crc2={} entries={} status={}\n",
                     c.rg,c.sor,c.raster[0],c.raster[1],device_resource,present.fence,
-                    sample.crc,if captured.secondary_absent { "none".into() } else { alloc::format!("{:08x}",sample.crc2) },captured.samples.len(),captured.status));
+                    sample.crc, text::OptionalHex(crc2),captured.samples.len(),captured.status)).ok();
             }
             #[cfg(not(target_arch = "x86_64"))]
             { let _ = request; return Err(ENODEV); }

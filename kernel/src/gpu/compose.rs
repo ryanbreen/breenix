@@ -310,7 +310,7 @@ fn compose(tgid: u64, frame: &mut Admission, a: &mut Composite) -> Result<Compos
             with_core(|c| attached.retain(|(ctx, id)| c.contexts.contains_key(ctx) && c.resources.contains_key(id)));
             pairs
         };
-        for (pair, done) in pairs.iter().zip(attach_all(&pairs)) {
+        for (pair, done) in pairs.iter().zip(attach_all(&pairs)?) {
             done?;
             ATTACHED.lock().insert(*pair);
         }

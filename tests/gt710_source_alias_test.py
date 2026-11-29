@@ -33,7 +33,7 @@ class SourceAliases(unittest.TestCase):
         submit = item(core, 'fn submit_stream(')
         if '    let sampled_pins = {' in submit:
             start = submit.index('    let sampled_pins = {')
-            end = submit.index('    // Take the context', start)
+            end = submit.index('        pins\n    };', start) + len('        pins\n    };')
             sampling = submit[start:end] + '\n    Ok(sampled_pins)'
         else:
             sampling = 'let _ = (aliases, named_ids); Ok(Vec::new())'

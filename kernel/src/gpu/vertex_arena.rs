@@ -60,7 +60,7 @@ impl Ranges {
         if self.small_run >= SHRINK_AFTER { self.small_largest } else { self.largest }
     }
 
-    pub(super) fn reserve(&mut self, serial: u64, bytes: u32) -> Option<u32> {
+    pub(super) fn pin_range(&mut self, serial: u64, bytes: u32) -> Option<u32> {
         let slot = self.held.iter().position(Option::is_none)?;
         let mut start = 0u32;
         loop {
@@ -88,12 +88,12 @@ mod tests {
     #[test]
     fn four_pending_ranges_stay_distinct_and_only_completed_space_is_reused() {
         let mut a = Ranges::new(48).unwrap();
-        for serial in 1..=4 { assert_eq!(a.reserve(serial, 48), Some((serial as u32 - 1) * 48)); }
-        assert_eq!(a.reserve(5, 48), None);
+        for serial in 1..=4 { assert_eq!(a.pin_range(serial, 48), Some((serial as u32 - 1) * 48)); }
+        assert_eq!(a.pin_range(5, 48), None);
         a.release(2);
-        assert_eq!(a.reserve(5, 48), Some(48));
+        assert_eq!(a.pin_range(5, 48), Some(48));
         a.release(1);
-        assert_eq!(a.reserve(6, 96), Some(192));
+        assert_eq!(a.pin_range(6, 96), Some(192));
     }
     #[test]
     fn capacity_and_offsets_never_wrap_or_exceed_the_buffer_limit() {
@@ -102,10 +102,10 @@ mod tests {
         assert!(Ranges::new(MAX_BYTES as u64 + 1).is_none());
         let mut a = Ranges::new(MAX_BYTES as u64).unwrap();
         assert_eq!(a.capacity, MAX_BYTES);
-        assert_eq!(a.reserve(1, MAX_BYTES), Some(0));
-        assert_eq!(a.reserve(2, 48), None);
+        assert_eq!(a.pin_range(1, MAX_BYTES), Some(0));
+        assert_eq!(a.pin_range(2, 48), None);
         a.release(1);
-        assert_eq!(a.reserve(3, 48), Some(0));
+        assert_eq!(a.pin_range(3, 48), Some(0));
         assert!(exact(0).is_none());
         assert!(exact(MAX_BYTES as u64 + 1).is_none());
         assert_eq!(exact(MAX_BYTES as u64), Some(MAX_BYTES));
@@ -116,7 +116,7 @@ mod tests {
         let requested = 17_616_077; // 16.8 MiB, formerly a 128 MiB arena.
         let mut a = Ranges::new(requested).unwrap();
         assert_eq!(a.capacity, (4 * requested as u32).next_multiple_of(4096));
-        for serial in 0..4 { assert!(a.reserve(serial, requested as u32).is_some(), "frame {serial} of four in flight"); }
+        for serial in 0..4 { assert!(a.pin_range(serial, requested as u32).is_some(), "frame {serial} of four in flight"); }
         // The arena, the frame's staging and a 32 MiB window leave room for commands.
         assert!(u64::from(a.capacity) + requested + (32 << 20) < (192 << 20));
         assert_eq!(Ranges::new(1).unwrap().capacity, MIN_BYTES);

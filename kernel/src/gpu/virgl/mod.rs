@@ -89,11 +89,6 @@ impl Request {
 
     /// A command of `len` header bytes (the control header and the command's fields)
     /// with a response of `resp_len` bytes.
-    fn new(tag: Tag, ty: u32, ctx: u32, fence: Option<u64>, len: usize, resp_len: usize) -> Request {
-        Self::try_new(tag, ty, ctx, fence, len, resp_len)
-            .expect("GPU DMA allocation or address admission failed")
-    }
-
     fn try_new(tag: Tag, ty: u32, ctx: u32, fence: Option<u64>, len: usize, resp_len: usize) -> Option<Request> {
         let mut hdr = DmaBox::try_new(len)?;
         hdr.put_u32(wire::HDR_TYPE, ty);
@@ -578,15 +573,15 @@ pub(super) fn reserve_ctx_destroy(tag: Tag, ctx: u32) -> Option<Request> {
 
 /// CTX_ATTACH_RESOURCE: resource_id, padding (the interface header's
 /// `virtio_gpu_ctx_resource`).
-pub fn ctx_attach(tag: Tag, ctx: u32, resource: u32) -> Request {
-    Request::new(tag, cmd::CTX_ATTACH_RESOURCE, ctx, None, wire::HDR + 8, wire::HDR).field(0, resource)
+pub fn ctx_attach(tag: Tag, ctx: u32, resource: u32) -> Option<Request> {
+    Request::try_new(tag, cmd::CTX_ATTACH_RESOURCE, ctx, None, wire::HDR + 8, wire::HDR).map(|req| req.field(0, resource))
 }
 
 /// RESOURCE_CREATE_3D: resource_id, target, format, bind, width, height, depth,
 /// array_size, last_level, nr_samples, flags, padding (the interface header's
 /// `virtio_gpu_resource_create_3d`): one single-sample level of a 2D texture or buffer.
-pub fn resource_create(tag: Tag, id: u32, target: u32, format: u32, bind: u32, width: u32, height: u32) -> Request {
-    Request::new(tag, cmd::RESOURCE_CREATE_3D, 0, None, wire::HDR + 48, wire::HDR)
+pub fn resource_create(tag: Tag, id: u32, target: u32, format: u32, bind: u32, width: u32, height: u32) -> Option<Request> {
+    Some(Request::try_new(tag, cmd::RESOURCE_CREATE_3D, 0, None, wire::HDR + 48, wire::HDR)?
         .field(0, id)
         .field(4, target)
         .field(8, format)
@@ -597,7 +592,7 @@ pub fn resource_create(tag: Tag, id: u32, target: u32, format: u32, bind: u32, w
         .field(28, 1)
         .field(32, 0)
         .field(36, 0)
-        .field(40, 0)
+        .field(40, 0))
 }
 
 /// Reserve RESOURCE_UNREF (section 5.7.6.8) before creating the device resource.
@@ -614,7 +609,7 @@ pub(super) fn resource_unref(mut req: Request, serial: u64, id: u32, backing: Ar
 /// RESOURCE_ATTACH_BACKING (section 5.7.6.8): resource_id, nr_entries, then one
 /// `virtio_gpu_mem_entry` (addr, length, padding) per run of adjacent frames of `backing`.
 pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request> {
-    let runs = backing.runs();
+    let runs = backing.try_runs()?;
     let bytes = runs.len() * 16;
     let entries = Pages::new(bytes.div_ceil(crate::gpu::dma::PAGE))?;
     for (i, (addr, len)) in runs.iter().enumerate() {
@@ -623,7 +618,7 @@ pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request>
         e[8..12].copy_from_slice(&len.to_le_bytes());
         entries.write(i * 16, &e);
     }
-    let mut r = Request::new(tag, cmd::RESOURCE_ATTACH_BACKING, 0, None, wire::HDR + 8, wire::HDR)
+    let mut r = Request::try_new(tag, cmd::RESOURCE_ATTACH_BACKING, 0, None, wire::HDR + 8, wire::HDR)?
         .field(0, id)
         .field(4, runs.len() as u32);
     r.payload = Payload::Pages(entries, bytes);
@@ -647,8 +642,8 @@ pub fn transfer_from_host(
     h: u32,
     offset: u64,
     stride: u32,
-) -> Request {
-    let mut r = Request::new(tag, cmd::TRANSFER_FROM_HOST_3D, ctx, Some(fence), wire::HDR + 48, wire::HDR)
+) -> Option<Request> {
+    let mut r = Request::try_new(tag, cmd::TRANSFER_FROM_HOST_3D, ctx, Some(fence), wire::HDR + 48, wire::HDR)?
         .field(0, x)
         .field(4, y)
         .field(8, 0)
@@ -661,7 +656,7 @@ pub fn transfer_from_host(
         .field(40, stride)
         .field(44, 0);
     r.keep = Some(backing);
-    r
+    Some(r)
 }
 
 /// TRANSFER_TO_HOST_3D of a box from the attached `backing` at `offset`, with `stride` bytes
@@ -680,25 +675,25 @@ pub fn transfer_to_host(
     h: u32,
     offset: u64,
     stride: u32,
-) -> Request {
-    let mut r = transfer_from_host(tag, ctx, fence, id, backing, x, y, w, h, offset, stride);
+) -> Option<Request> {
+    let mut r = transfer_from_host(tag, ctx, fence, id, backing, x, y, w, h, offset, stride)?;
     r.hdr.put_u32(wire::HDR_TYPE, cmd::TRANSFER_TO_HOST_3D);
-    r
+    Some(r)
 }
 
 /// A fenced command of a type section 5.7.6.7 does not define (the last of the 3D range's
 /// unassigned numbers): test point 27's way to make the device answer with an error.
-pub fn undefined_command(tag: Tag, ctx: u32, fence: u64) -> Request {
-    Request::new(tag, 0x02FF, ctx, Some(fence), wire::HDR, wire::HDR)
+pub fn undefined_command(tag: Tag, ctx: u32, fence: u64) -> Option<Request> {
+    Request::try_new(tag, 0x02FF, ctx, Some(fence), wire::HDR, wire::HDR)
 }
 
 /// SUBMIT_3D of a VirGL command buffer: size in bytes, padding, then the buffer (the
 /// interface header's `virtio_gpu_cmd_submit`).
-pub fn submit(tag: Tag, ctx: u32, fence: Option<u64>, words: WordBuf) -> Request {
+pub fn submit(tag: Tag, ctx: u32, fence: Option<u64>, words: WordBuf) -> Option<Request> {
     let size = (words.len() * 4) as u32;
-    let mut r = Request::new(tag, cmd::SUBMIT_3D, ctx, fence, wire::HDR + 8, wire::HDR).field(0, size);
+    let mut r = Request::try_new(tag, cmd::SUBMIT_3D, ctx, fence, wire::HDR + 8, wire::HDR)?.field(0, size);
     r.payload = Payload::Words(words);
-    r
+    Some(r)
 }
 
 /// Whether `answer` is a success.
@@ -709,24 +704,24 @@ pub fn ok(answer: u32) -> bool {
 /// SET_SCANOUT (VirtIO 1.3 section 5.7.6.8): r (x, y, width, height), scanout_id,
 /// resource_id: the whole resource on scanout 0, unfenced; the flush after it carries the
 /// fence.
-pub fn set_scanout(tag: Tag, ctx: u32, resource: u32, width: u32, height: u32) -> Request {
-    Request::new(tag, cmd::SET_SCANOUT, ctx, None, wire::HDR + 24, wire::HDR)
+pub fn set_scanout(tag: Tag, ctx: u32, resource: u32, width: u32, height: u32) -> Option<Request> {
+    Some(Request::try_new(tag, cmd::SET_SCANOUT, ctx, None, wire::HDR + 24, wire::HDR)?
         .field(0, 0).field(4, 0).field(8, width).field(12, height)
-        .field(16, 0).field(20, resource)
+        .field(16, 0).field(20, resource))
 }
 
 /// RESOURCE_FLUSH (VirtIO 1.3 section 5.7.6.8): r (x, y, width, height), resource_id,
 /// padding: the resource's whole rectangle, fenced.
-pub fn flush_resource(tag: Tag, ctx: u32, fence: u64, resource: u32, width: u32, height: u32) -> Request {
+pub fn flush_resource(tag: Tag, ctx: u32, fence: u64, resource: u32, width: u32, height: u32) -> Option<Request> {
     flush_rect(tag, ctx, fence, resource, 0, 0, width, height)
 }
 
 /// RESOURCE_FLUSH of the rectangle at (`x`, `y`), `width` by `height`, fenced.
 #[allow(clippy::too_many_arguments)]
-pub fn flush_rect(tag: Tag, ctx: u32, fence: u64, resource: u32, x: u32, y: u32, width: u32, height: u32) -> Request {
-    Request::new(tag, cmd::RESOURCE_FLUSH, ctx, Some(fence), wire::HDR + 24, wire::HDR)
+pub fn flush_rect(tag: Tag, ctx: u32, fence: u64, resource: u32, x: u32, y: u32, width: u32, height: u32) -> Option<Request> {
+    Some(Request::try_new(tag, cmd::RESOURCE_FLUSH, ctx, Some(fence), wire::HDR + 24, wire::HDR)?
         .field(0, x).field(4, y).field(8, width).field(12, height)
-        .field(16, resource).field(20, 0)
+        .field(16, resource).field(20, 0))
 }
 
 #[cfg(test)]

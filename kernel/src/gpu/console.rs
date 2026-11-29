@@ -418,16 +418,17 @@ impl Console {
                 },
             );
             let chunks = enc.finish().ok_or(ENOMEM)?;
+            let mut reqs = Vec::new();
+            reqs.try_reserve_exact(chunks.len()).map_err(|_| ENOMEM)?;
+            for words in chunks {
+                let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
+                reqs.push(dev::submit_virgl(Tag::Sync(serial), self.context, Some(fence), words).ok_or(ENOMEM)?);
+            }
             with_core(|c| {
                 if let Some(ctx) = c.contexts.get_mut(&self.context) {
                     ctx.objects = o;
                 }
             });
-            let mut reqs = Vec::new();
-            for words in chunks {
-                let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
-                reqs.push(dev::submit_virgl(Tag::Sync(serial), self.context, Some(fence), words));
-            }
             reqs
         };
         let mut last = None;

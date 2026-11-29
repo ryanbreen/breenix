@@ -2540,6 +2540,16 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - xHCI uses the existing posted-slot and 16-bit transfer bounds for report and EP0
   workspace. The input stream reserves device and reader rows before registration and
   keeps room for each admitted key recipient's eventual release.
+- Native CE encoders reserve their method storage from the packet widths and the plan's
+  existing launch count. PROM reading reserves the header before selecting the aperture
+  and restores the selector if it cannot reserve the remaining bytes. VT-d mapping reserves
+  bookkeeping before mapping the first unit, and retains the map result once mapping begins
+  because a later retry could otherwise duplicate successful mappings from a partial attempt.
+- GPU attachment batches distinguish failure to prepare the batch from per-request
+  completion, so callers can release held resources on either failure. Console and private
+  window work prepare the command headers and responses before publishing encoder state.
+  VirGL terminal submission reads descriptors from the retained request under its existing
+  descriptor limit because the requests already retain the same buffers.
 - The checkpoint still has GPU inventory work, mainly in the native GK208 backend.
   E1-20 owns the procfs caller rows for diagnostic reads and frame censuses because those
   callers must thread the fallible renderers through the existing read errno boundary.

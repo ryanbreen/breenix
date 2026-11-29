@@ -185,7 +185,7 @@ impl Target {
             pairs.extend(proc.contexts.values().map(|&ctx| (ctx, id)));
             Ok::<_, i64>(pairs)
         }).ok_or(ENODEV)??;
-        for attached in attach_all(&pairs) { attached?; }
+        for attached in attach_all(&pairs)? { attached?; }
         target.clear()?;
         Ok(target)
     }
@@ -270,6 +270,7 @@ impl Target {
 
     pub fn clear(&self) -> Result<(), i64> {
         let mut words = Vec::new();
+        words.try_reserve_exact(7).map_err(|_| ENOMEM)?;
         stream::encode::begin(&mut words, self.id as u64);
         stream::encode::clear(&mut words, 0xff000000);
         self.execute(&words, None)
@@ -278,7 +279,10 @@ impl Target {
     pub fn copy_from(&self, source: &Target, rects: &[breengel_abi::Rect]) -> Result<(), i32> {
         source.ready()?;
         let mut words = Vec::new();
-        for r in rects.iter().filter(|r| !r.is_empty()) {
+        let rects = rects.iter().filter(|r| !r.is_empty());
+        let word_count = rects.clone().count().checked_mul(12).ok_or(ENOMEM as i32)?;
+        words.try_reserve_exact(word_count).map_err(|_| ENOMEM as i32)?;
+        for r in rects {
             if r.x < 0 || r.y < 0 || r.x as u32 + r.w as u32 > self.width.min(source.width)
                 || r.y as u32 + r.h as u32 > self.height.min(source.height) { return Err(EINVAL as i32); }
             stream::encode::copy(&mut words, source.id as u64,
@@ -368,32 +372,39 @@ impl Target {
             if platform_config::is_qemu() { enc.completion_read(self.id, (self.width * 4).next_multiple_of(256)); }
             Chunks::Virgl(enc.finish().ok_or(ENOMEM)?)
         };
-        with_core(|c| if let Some(x) = c.contexts.get_mut(&ctx) { x.objects = objects; x.dx = dx; });
-        let mut ids = alloc::vec![self.id,vb,scratch,scratch_texture];
-        if let Some(src) = source { ids.push(src.id); }
-        let readers = [self.id, source.map_or(self.id, |src| src.id)];
-        let readers = if source.is_some() { &readers[..] } else { &readers[..1] };
-        let mut last = None;
-        let mut send = |request: Request, serial: u64, fence: u64| -> Result<(), i64> {
-            let answer = replay_request(serial,request,ctx,&ids,readers)?;
-            if !dev::ok(answer.answer) || !answer.matches_fence(fence) { return Err(EIO); }
-            last = Some(LastWrite { ctx,device_ctx:dev::context_id(ctx),fence:answer.echoed,serial,answer:answer.answer,kind:dev::draw_kind() });
-            Ok(())
+        let mut requests = Vec::new();
+        let count = match &chunks {
+            Chunks::Virgl(chunks) => chunks.len(),
+            #[cfg(target_arch = "x86_64")]
+            Chunks::Gk208(chunks) => chunks.len(),
+            Chunks::Svga(chunks) => chunks.len(),
         };
+        requests.try_reserve_exact(count).map_err(|_| ENOMEM)?;
         match chunks {
             Chunks::Virgl(chunks) => for chunk in chunks {
                 let (serial,fence) = with_core(|c| (c.serial(),c.device_fence())).ok_or(ENODEV)?;
-                send(dev::submit_virgl(Tag::Sync(serial),ctx,Some(fence),chunk),serial,fence)?;
+                requests.push((dev::submit_virgl(Tag::Sync(serial),ctx,Some(fence),chunk).ok_or(ENOMEM)?, serial, fence));
             },
             #[cfg(target_arch = "x86_64")]
             Chunks::Gk208(chunks) => for chunk in chunks {
                 let (serial,fence) = with_core(|c| (c.serial(),c.device_fence())).ok_or(ENODEV)?;
-                send(dev::submit_gk208(Tag::Sync(serial),fence,chunk),serial,fence)?;
+                requests.push((dev::submit_gk208(Tag::Sync(serial),fence,chunk), serial, fence));
             },
             Chunks::Svga(chunks) => for chunk in chunks {
                 let (serial,fence) = with_core(|c| (c.serial(),c.device_fence())).ok_or(ENODEV)?;
-                send(dev::submit_svga(Tag::Sync(serial),ctx,Some(fence),chunk).ok_or(EIO)?,serial,fence)?;
+                requests.push((dev::submit_svga(Tag::Sync(serial),ctx,Some(fence),chunk).ok_or(EIO)?, serial, fence));
             },
+        }
+        with_core(|c| if let Some(x) = c.contexts.get_mut(&ctx) { x.objects = objects; x.dx = dx; });
+        let ids = [self.id, vb, scratch, scratch_texture, source.map_or(self.id, |src| src.id)];
+        let ids = &ids[..4 + usize::from(source.is_some())];
+        let readers = [self.id, source.map_or(self.id, |src| src.id)];
+        let readers = if source.is_some() { &readers[..] } else { &readers[..1] };
+        let mut last = None;
+        for (request, serial, fence) in requests {
+            let answer = replay_request(serial,request,ctx,ids,readers)?;
+            if !dev::ok(answer.answer) || !answer.matches_fence(fence) { return Err(EIO); }
+            last = Some(LastWrite { ctx,device_ctx:dev::context_id(ctx),fence:answer.echoed,serial,answer:answer.answer,kind:dev::draw_kind() });
         }
         with_core(|c| if let Some(r) = c.resources.get_mut(&self.id) {
             r.last = last; r.generation += 1; r.invalid = false;

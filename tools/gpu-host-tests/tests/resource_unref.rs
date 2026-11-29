@@ -125,7 +125,7 @@ mod gpu {
             pub fn write(&self, _: usize, _: &[u8]) {
                 unreachable!()
             }
-            pub fn runs(&self) -> Vec<(u64, u32)> {
+            pub fn try_runs(&self) -> Option<Vec<(u64, u32)>> {
                 unreachable!()
             }
         }

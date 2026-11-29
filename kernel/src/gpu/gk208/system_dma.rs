@@ -15,13 +15,24 @@ pub fn translation_status() -> Result<Vec<u32>, &'static str> {
     // DRHD bases are fixed platform data. Keep their UC mappings for the
     // platform lifetime rather than leaking a new mapping for each DMA page.
     // The status loop below samples GSTS independently of cached addresses.
-    let registers = REMAPPING_REGISTERS.call_once(|| {
+    let registers = if let Some(registers) = REMAPPING_REGISTERS.get() {
+        registers
+    } else {
         let table = crate::arch_impl::x86_64::acpi::dma_remapping_table(rsdp, offset)?;
-        if table.is_empty() { return Ok(Vec::new()); }
-        dma_policy::dmar_units(&table)?.into_iter()
-            .map(|base| crate::memory::map_mmio(base, 4096)).collect()
-    }).as_ref().map_err(|error| *error)?;
+        let units = if table.is_empty() { Vec::new() } else { dma_policy::dmar_units(&table)? };
+        let mut registers = Vec::new();
+        registers.try_reserve_exact(units.len()).map_err(|_| "DRHD mapping metadata allocation")?;
+        // Once mapping begins, keep the result. A mapping failure can follow
+        // successful mappings of earlier units, which must not be duplicated.
+        REMAPPING_REGISTERS.call_once(|| {
+            for base in units {
+                registers.push(crate::memory::map_mmio(base, 4096)?);
+            }
+            Ok(registers)
+        })
+    }.as_ref().map_err(|error| *error)?;
     let mut statuses = Vec::new();
+    statuses.try_reserve_exact(registers.len()).map_err(|_| "DRHD status allocation")?;
     for &mapped in registers {
         // SAFETY: retained UC mapping of the DRHD page, GSTS at offset 1Ch.
         let status = unsafe { ((mapped + 0x1c) as *const u32).read_volatile() };
