@@ -330,7 +330,12 @@ pub mod test_control {
         None
     }
 }
+// fd.rs fills exec's reserved descriptor room with the production helper.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/task/fallible.rs"]
+pub mod task_fallible;
 pub mod task {
+    pub use crate::task_fallible as fallible;
     pub mod process_task {
         pub fn close_extracted_fds(entries: Vec<(usize, crate::fd::FileDescriptor)>) {
             assert!(entries.is_empty(), "fixture does not drive deferred close");

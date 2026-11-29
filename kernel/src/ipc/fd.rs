@@ -1534,7 +1534,6 @@ impl DeferredFdCloses {
 
     /// The closes this holds room for beyond those it holds (boot-test exec
     /// oracles, `ExecRoom::swap_closes`).
-    #[cfg(feature = "boot_tests")]
     pub fn room(&self) -> usize {
         self.entries.capacity() - self.entries.len()
     }

@@ -5000,13 +5000,14 @@
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
    "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
+    "merge_reserved",
     "push_reserved",
     "try_collect",
     "try_format::Reserved::write_str",
     "try_string",
     "try_to_vec"
    ],
-   "reason": "The fallible helpers: each push follows a try_reserve of its full length, and push_reserved asserts the room its caller reserved."
+   "reason": "The fallible helpers: each push follows a try_reserve of its full length, and push_reserved asserts the room its caller reserved. merge_reserved appends only into a list whose spare capacity holds the other's items, and otherwise moves the list, so it does not allocate (#3371 second review Major 1)."
   },
   {
    "file": "kernel/src/task/scheduler/deadline_heap.rs",

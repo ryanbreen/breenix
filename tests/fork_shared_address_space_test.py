@@ -16,6 +16,7 @@ def method(source, first, following):
 
 
 HARNESS = r'''
+#![feature(allocator_api)]
 extern crate alloc;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -133,7 +134,12 @@ mod memory {
 mod task { pub mod scheduler {
     pub const MAX_CPUS: usize = 1;
     pub fn current_cpu() -> usize { 0 }
-} }
+}
+    // The handoff merges superseded roots with the production helper.
+    #[allow(dead_code)]
+    #[path = FALLIBLE_PATH]
+    pub mod fallible;
+}
 mod syscall {
     pub mod clone {
         #[derive(Default)]
@@ -313,9 +319,10 @@ class SharedAddressSpaceFork(unittest.TestCase):
         begin_fork = method(source, "begin_fork", "end_fork_copy")
         transfer = method(source, "transfer_address_space", "remove_from_ready_queue")
         fork_copy = ROOT / "kernel/src/memory/fork_copy.rs"
+        fallible = ROOT / "kernel/src/task/fallible.rs"
         with tempfile.TemporaryDirectory(prefix="breenix-fork-host-") as temp:
             path = Path(temp) / "fork.rs"
-            path.write_text(HARNESS.replace("FORK_COPY_PATH", json.dumps(str(fork_copy))) + f"""
+            path.write_text(HARNESS.replace("FORK_COPY_PATH", json.dumps(str(fork_copy))).replace("FALLIBLE_PATH", json.dumps(str(fallible))) + f"""
 impl ProcessManager {{
     fn allocate_ordinary_pid(&mut self) -> ProcessId {{ ProcessId(20) }}
     {owner_lookup}
