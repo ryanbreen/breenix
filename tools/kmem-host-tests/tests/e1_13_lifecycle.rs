@@ -316,6 +316,33 @@ fn exec_peer_preparation_refusal_is_enomem() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// #3371 review: exec queues the receipt for the roots it superseded into
+/// reclaim-queue room it reserved before the commit. After the commit a
+/// queue that cannot grow abandons the receipt, and the old roots leak.
+#[test]
+fn exec_queues_its_superseded_roots_into_reserved_room() {
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let mut failures = Vec::new();
+    for (label, body) in [
+        ("x86 sys_execv_with_frame", function(&handlers, "sys_execv_with_frame")),
+        ("aarch64 sys_exec_aarch64", function(&arm, "sys_exec_aarch64")),
+    ] {
+        if body.contains("enqueue_process_reclaim(") {
+            failures.push(format!("{label}: queues the superseded roots into unreserved room"));
+        }
+        let commits: Vec<usize> = body.match_indices("exec_process_with_argv(").map(|(at, _)| at).collect();
+        let reserves: Vec<usize> = body.match_indices("reserve_process_reclaim(").map(|(at, _)| at).collect();
+        let queues = body.matches("enqueue_reserved_process_reclaim(").count();
+        if commits.is_empty() || queues != commits.len() || reserves.len() != commits.len() {
+            failures.push(format!("{label}: {} commits, {} reservations, {} reserved queues", commits.len(), reserves.len(), queues));
+        } else if reserves.iter().zip(&commits).any(|(reserve, commit)| reserve > commit) {
+            failures.push(format!("{label}: reserves after the commit"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// #3371 review: a spawn's argv copy that fails (ENOMEM or EFAULT) fails
 /// the call; it does not end argv early and launch the child with fewer
 /// arguments. Only the NULL entry or the argument limit ends argv.
