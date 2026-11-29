@@ -52,7 +52,7 @@ fn fresh()->u64 {
     FAIL_BACKING.store(false,Ordering::SeqCst);
     ce::with_resources(|_,a,_|Ok(a.stats().charged)).unwrap()
 }
-fn collect(){ce::with_resources(|r,a,io|r.collect(a,io)).unwrap();}
+fn collect(){ce::with_resources(|r,a,io|r.reclaim(a,io)).unwrap();}
 fn submit()->(Core,Device,Rc<RefCell<State>>,Vec<u32>,u64) {
     let baseline=fresh();
     let scratch=native_blend_scratch(42,[[48,17],[81,129]]).unwrap();

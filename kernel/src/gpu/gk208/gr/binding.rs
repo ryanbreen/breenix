@@ -207,7 +207,11 @@ pub fn commands(
     if code_address == 0 || code_address >= 1 << 40 || code_address & 255 != 0 {
         return Err("invalid shader code region");
     }
-    let mut words = channel::bind().to_vec();
+    let completion = channel::commands(target, epoch, nonce, true, reference)?;
+    let mut words = Vec::new();
+    words.try_reserve_exact(completion.len() + 3 + 2 * (3 + 2))
+        .map_err(|_| "GR binding command allocation")?;
+    words.extend(channel::bind());
     // DMA_INCR on the same A197 subchannel as the report semaphore.
     let packet = |method: u32, count: u32| {
         0x20000000 | (count << 16) | (channel::SUBCHANNEL << 13) | (method / 4)
@@ -221,7 +225,7 @@ pub fn commands(
         words.extend([packet(0x200c + slot * 64, 1), gprs]);
     }
     // Reuse the engine-ordered epoch/nonce releases, omitting their duplicate bind.
-    words.extend_from_slice(&channel::commands(target, epoch, nonce, true, reference)?[2..]);
+    words.extend_from_slice(&completion[2..]);
     Ok(words)
 }
 

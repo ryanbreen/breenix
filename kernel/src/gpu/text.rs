@@ -25,13 +25,13 @@ pub(crate) fn render(args: fmt::Arguments<'_>) -> Result<String, &'static str> {
     Ok(text.finish())
 }
 
-pub(crate) struct OptionalHex(pub(crate) Option<u32>);
+pub(crate) struct Hex<'a>(pub(crate) &'a [u8]);
 
-impl fmt::Display for OptionalHex {
+impl fmt::Display for Hex<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {
-            Some(value) => write!(f, "{value:08x}"),
-            None => f.write_str("none"),
+        for byte in self.0 {
+            write!(f, "{byte:02x}")?;
         }
+        Ok(())
     }
 }

@@ -403,7 +403,7 @@ fn native_device_holds_outlive_window_and_unref_receipt(){
     assert!(held.contains("backing_refs=1"));assert!(held.contains("dropped=true"));
     drop(hold);
     // The native request owner collects after releasing its access token.
-    gk208::ce::with_resources(|r,a,io|r.collect(a,io)).unwrap();
+    gk208::ce::with_resources(|r,a,io|r.reclaim(a,io)).unwrap();
     assert_eq!(usage(7),0);
     targets::release_context(7);end_gpu_owner();drain_receipts();
     assert_eq!(gk208::resource::ownership_census(),baseline);

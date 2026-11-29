@@ -2,6 +2,9 @@
 use alloc::{string::String,vec::Vec};
 static ROWS:spin::Mutex<Vec<u8>>=spin::Mutex::new(Vec::new());
 pub(super) fn line(text:String)->Result<(),&'static str> {
+    line_text(&text)
+}
+pub(super) fn line_text(text:&str)->Result<(),&'static str> {
     let mut rows=ROWS.lock();
     if rows.len().saturating_add(text.len()+1)>2<<20 {return Err("display artifact exceeds bound");}
     rows.try_reserve(text.len()+1).map_err(|_|"display artifact storage exhausted")?;

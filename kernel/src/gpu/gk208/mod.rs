@@ -296,7 +296,10 @@ fn sink(
     if block[126] > 3 {
         return Err("EDID extensions exceed supported bound");
     }
-    let mut data = block.to_vec();
+    let mut data = Vec::new();
+    data.try_reserve_exact((usize::from(block[126]) + 1) * block.len())
+        .map_err(|_| "EDID block allocation")?;
+    data.extend_from_slice(&block);
     for n in 1..=block[126] {
         let mut next = [0; 128];
         ddc::read_block(&mut bus, n, &mut next)?;
@@ -646,7 +649,8 @@ pub(crate) fn proc_vblank() -> Result<Vec<u8>, i32> {
     let (at, count)=ce::with_clock_owner(|regs, evo, _| native::vblank_counter(regs, evo.head))
         .map_err(|_| -5)?;
     timing::vblank_sample(at,count);
-    Ok(format!("{at} {count}\n").into_bytes())
+    crate::gpu::text::render(format_args!("{at} {count}\n"))
+        .map(String::into_bytes).map_err(|_| -12)
 }
 
 pub fn thermal_halted()->bool {
@@ -674,10 +678,11 @@ pub(crate) fn initialize_core() -> Result<(), crate::gpu::CoreFailure> {
     #[cfg(feature = "gt710_clock_probe")]
     if let Err(e)=result {crate::serial_println!("GT710_C1_ERROR {}",e);}
     let longest = crate::tracing::providers::gpu::GPU_IRQ_MASKED_MAX_US.per_cpu[0].value.load(core::sync::atomic::Ordering::Relaxed);
-    let row = core_record::startup(longest, result.is_ok());
+    let row = core_record::startup(longest, result.is_ok())?;
+    let anchor = core_record::startup_anchor(row.as_bytes())?;
     // Keep the measured startup row with bulk evidence, only its digest on serial.
-    bulk::line(row.trim_end_matches('\n').into())?;
-    crate::serial_println!("{}", core_record::startup_anchor(row.as_bytes()));
+    bulk::line_text(row.trim_end_matches('\n'))?;
+    crate::serial_println!("{}", anchor);
     result.map_err(Into::into)
 }
 

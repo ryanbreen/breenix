@@ -116,7 +116,7 @@ class BlendScratch(unittest.TestCase):
         boundary = boundary.replace('#[path = "adapter.rs"] pub mod adapter;', '// ADAPTER')
         boundary = boundary.replace('../kernel/', str(ROOT / 'kernel') + '/')
         harness = (ROOT / 'tests/fixtures/gt710_blend_scratch.rs').read_text()
-        boundary = boundary.replace('extern crate alloc;', 'extern crate alloc;\n#[macro_export] macro_rules! serial_println { ($($arg:tt)*) => { let _ = format!($($arg)*); }; }')
+        boundary = boundary.replace('extern crate alloc;', '#![feature(allocator_api)]\nextern crate alloc;\n#[macro_export] macro_rules! serial_println { ($($arg:tt)*) => { let _ = format!($($arg)*); }; }')
         # Select the actual client submission call, rather than warm-up preparation.
         preparation = core.split('// Native scratch uses', 1)[1].split('let mut scratch = ', 1)[1].split(';', 1)[0]
         preparation = preparation.replace('tgid', '42').replace('plan.scratch', 'sizes').replace('&written', '&[7]')

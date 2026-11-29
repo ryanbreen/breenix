@@ -2550,6 +2550,11 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   window work prepare the command headers and responses before publishing encoder state.
   VirGL terminal submission reads descriptors from the retained request under its existing
   descriptor limit because the requests already retain the same buffers.
+- The native resource registry reserves its key-ordered entry and retirement history
+  before programming mappings. Retirement scans the stored entries and empty tables
+  in place because a failed heap allocation must not retain a resource after confirmed
+  invalidation. Native contexts reserve the address range's additional table pins before
+  mapping and attach the pins to their existing residency after publication.
 - The checkpoint still has GPU inventory work, mainly in the native GK208 backend.
   E1-20 owns the procfs caller rows for diagnostic reads and frame censuses because those
   callers must thread the fallible renderers through the existing read errno boundary.

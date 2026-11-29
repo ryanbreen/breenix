@@ -104,7 +104,7 @@ mod dev {
         panic!("virtual-backend fixture submitted native work")
     }
 }
-mod abi { pub mod backend { pub const GK208:u32=6; } }
+mod abi { pub mod backend { pub const VIRGL:u32=4; pub const GK208:u32=6; } }
 mod platform_config { pub fn is_parallels()->bool { false } pub fn is_qemu()->bool { false } }
 #[cfg(target_arch = "x86_64")]
 mod gk208 {

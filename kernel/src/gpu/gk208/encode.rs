@@ -1705,7 +1705,7 @@ pub(in crate::gk208) struct Storage {
 impl Drop for Storage {
     fn drop(&mut self) {
         self.holds.clear();
-        let _ = super::ce::with_resources(|r, a, io| r.collect(a, io));
+        let _ = super::ce::with_resources(|r, a, io| r.reclaim(a, io));
     }
 }
 #[cfg(target_os = "none")]

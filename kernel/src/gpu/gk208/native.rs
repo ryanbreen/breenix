@@ -2088,7 +2088,9 @@ impl CoreProducer {
             }
             // Caps implements Plain: repr(C), integer fields, no undefined padding.
             let bytes: [u8; 512] = unsafe { core::mem::transmute(caps) };
-            self.rows.push_str(&super::core_record::caps(&bytes));
+            let row = super::core_record::caps(&bytes)?;
+            self.rows.try_reserve(row.len()).map_err(|_| "native CAPS evidence allocation")?;
+            self.rows.push_str(&row);
             self.caps_emitted = true;
             self.caps_snapshot = Some(caps);
         }
@@ -2187,9 +2189,11 @@ impl CoreProducer {
         })();
         let elapsed_us = super::channel::elapsed(start);
         let recorded = if submitted { identity } else { crate::gpu_completion::Request { sequence: 0, ..identity } };
-        self.rows.push_str(&Completion { name, control: control.name(), request: recorded, sample, kind, answer,
+        let row = Completion { name, control: control.name(), request: recorded, sample, kind, answer,
             elapsed_us, outcome: if result.is_err() { "error" } else if control == Control::Clean { "done" }
-                else if submitted { "rejected" } else { "refused" } }.encode());
+                else if submitted { "rejected" } else { "refused" } }.encode()?;
+        self.rows.try_reserve(row.len()).map_err(|_| "native completion evidence allocation")?;
+        self.rows.push_str(&row);
         result?;
         Ok(CoreReceipt { request: identity, sample, elapsed_us })
     }
@@ -2199,8 +2203,9 @@ impl CoreProducer {
             if let Some(caps) = self.caps_snapshot { crate::gpu::record_native_refusal(caps); }
         }
         // bulk::line contributes one trailing LF; retain exactly the bytes hashed.
-        super::bulk::line(self.rows.trim_end_matches('\n').into())?;
-        crate::serial_println!("{}", super::core_record::anchor(self.rows.as_bytes()));
+        let anchor = super::core_record::anchor(self.rows.as_bytes())?;
+        super::bulk::line_text(self.rows.trim_end_matches('\n'))?;
+        crate::serial_println!("{}", anchor);
         Ok(())
     }
 }

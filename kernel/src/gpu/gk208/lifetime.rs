@@ -50,17 +50,18 @@ pub struct Context {
 }
 impl Context {
     pub fn new(a: &mut Allocator, io: &mut impl Io) -> Result<Self, &'static str> {
+        let mut residency = Arc::<Residency>::try_new_uninit()
+            .map_err(|_| "GPU context residency allocation")?;
+        let mut tables = Vec::new();
+        tables.try_reserve_exact(2).map_err(|_| "GPU initial table pin allocation")?;
         let space = Space::new(a, io)?;
-        let tables = space
-            .allocations()
-            .map(|x| a.pin(x))
-            .collect::<Result<Vec<_>, _>>()?;
+        tables.push(a.pin(space.instance)?);
+        tables.push(a.pin(space.directory)?);
+        Arc::get_mut(&mut residency).unwrap().write(Residency { mappings: Vec::new(), tables });
         Ok(Self {
             space: Some(space),
-            residency: Arc::new(Residency {
-                mappings: Vec::new(),
-                tables,
-            }),
+            // SAFETY: the slot was initialized above while the Arc was unique.
+            residency: unsafe { residency.assume_init() },
             pending: Vec::new(),
             next: 1,
             failed: false,
@@ -86,15 +87,22 @@ impl Context {
         }
         Ok(())
     }
+    fn reserve_table_pins(&mut self, va: u64, bytes: u64) -> Result<(), &'static str> {
+        let new = self.space().new_table_count(va, bytes)?;
+        let residency = Arc::get_mut(&mut self.residency)
+            .ok_or("GPU context has outstanding references")?;
+        residency.tables.try_reserve(new).map_err(|_| "GPU table pin allocation")
+    }
+
     fn refresh_tables(&mut self, a: &Allocator) -> Result<(), &'static str> {
-        let pins = self
-            .space()
-            .allocations()
-            .map(|x| a.pin(x))
-            .collect::<Result<Vec<_>, _>>()?;
-        Arc::get_mut(&mut self.residency)
-            .ok_or("GPU context has outstanding references")?
-            .tables = pins;
+        let space = self.space.as_ref().ok_or("GPU context retired")?;
+        let pins = &mut Arc::get_mut(&mut self.residency)
+            .ok_or("GPU context has outstanding references")?.tables;
+        // Context tables are appended until retirement. Their pin capacity was
+        // reserved before the map, even if only some tables became visible.
+        for allocation in space.allocations().skip(pins.len()) {
+            pins.push(a.pin(allocation)?);
+        }
         Ok(())
     }
     pub fn map(
@@ -127,6 +135,7 @@ impl Context {
         &mut self, a: &mut Allocator, io: &mut impl Io, va: u64,
         allocation: Allocation, flags: Flags,
     ) -> Result<(), &'static str> {
+        self.reserve_table_pins(va, allocation.range.size)?;
         let pin = a.pin(allocation)?;
         let r = Arc::get_mut(&mut self.residency).unwrap();
         r.mappings
@@ -152,6 +161,9 @@ impl Context {
     /// Caller owns the system frames through a confirmed device drain/reset.
     pub fn map_system(&mut self, a: &mut Allocator, io: &mut impl Io, va: u64, pages: &[u64]) -> Result<(), &'static str> {
         self.mutable()?;
+        let bytes = (pages.len() as u64).checked_mul(4096).ok_or("invalid coherent DMA pages")?;
+        if !(1..=256).contains(&pages.len()) { return Err("invalid coherent DMA pages"); }
+        self.reserve_table_pins(va, bytes)?;
         let result = self.space.as_mut().unwrap().map_system(a, io, va, pages);
         if result.is_err() { self.failed = true; }
         self.refresh_tables(a)?;

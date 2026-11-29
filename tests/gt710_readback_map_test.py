@@ -30,6 +30,7 @@ class ReadbackMap(unittest.TestCase):
         modules = harness[harness.index('#[path'):harness.index('use memory::')].replace(' mod ', ' pub mod ')
         return r'''
 #![allow(dead_code)] // Hardware-independent fixture retains complete native modules.
+#![feature(allocator_api)]
 extern crate alloc;
 mod gpu {
     pub mod dev { pub struct Tag; }
@@ -130,9 +131,9 @@ fn address(plan:gk208::copy::Plan)->u64 {
         assert_eq!(ce::with_resources(|_,_,io| Ok(io.writes)).unwrap(),writes,"repeated read double-mapped pages");
         retained.extend([request,again]);
     }
-    ce::with_resources(|r,a,io| {r.unref(7)?;r.collect(a,io)?;assert_ne!(a.stats(),baseline);Ok(())}).unwrap();
+    ce::with_resources(|r,a,io| {r.unref(7)?;r.reclaim(a,io)?;assert_ne!(a.stats(),baseline);Ok(())}).unwrap();
     drop(retained);
-    ce::with_resources(|r,a,io| {r.collect(a,io)?;assert_eq!(a.stats(),baseline);assert_eq!(r.vram_bytes(),0);Ok(())}).unwrap();
+    ce::with_resources(|r,a,io| {r.reclaim(a,io)?;assert_eq!(a.stats(),baseline);assert_eq!(r.vram_bytes(),0);Ok(())}).unwrap();
     assert_eq!(Arc::strong_count(&backing),1,"readback backing leaked");
 }
 '''.replace('MODULES', modules).replace('MODEL', model).replace('HOLD', item(source, 'pub(in crate::gk208) struct TransferHold')) \

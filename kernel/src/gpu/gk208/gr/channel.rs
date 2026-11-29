@@ -261,7 +261,10 @@ pub fn commands(
     release: bool,
     reference: u32,
 ) -> Result<Vec<u32>, &'static str> {
-    let mut words = bind().to_vec();
+    let mut words = Vec::new();
+    let release_words = if release { 3 * 5 } else { 4 };
+    words.try_reserve_exact(2 + release_words + 2).map_err(|_| "GR command allocation")?;
+    words.extend(bind());
     if release {
         for (offset, value) in [(4, epoch as u32), (8, (epoch >> 32) as u32), (0, nonce)] {
             words.extend(report(

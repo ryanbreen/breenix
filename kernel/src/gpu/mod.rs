@@ -2766,12 +2766,19 @@ fn attach_all(pairs: &[(u32, u32)]) -> Result<Vec<Result<(), i64>>, i64> {
     results.try_reserve_exact(pairs.len()).map_err(|_| ENOMEM)?;
     with_core(|c| serials.extend((0..pairs.len()).map(|_| c.serial()))).ok_or(ENODEV)?;
     for (&(ctx, id), &serial) in pairs.iter().zip(&serials) {
-        reqs.push(dev::ctx_attach(Tag::Sync(serial), ctx, id).ok_or(ENOMEM)?);
+        let request = dev::ctx_attach(Tag::Sync(serial), ctx, id);
+        if request.is_none() && dev::backend() == abi::backend::VIRGL {
+            return Err(ENOMEM);
+        }
+        reqs.push(request);
     }
     // A pair that could not be queued has its outcome already.
     with_core(|c| {
         for (req, (&(ctx, _), &serial)) in reqs.into_iter().zip(pairs.iter().zip(&serials)) {
-            out.push(c.start_sync(serial, req, ctx, &[], &[], None).err().map(Err));
+            out.push(match req {
+                Some(req) => c.start_sync(serial, req, ctx, &[], &[], None).err().map(Err),
+                None => Some(Err(EIO)),
+            });
         }
     }).ok_or(ENODEV)?;
     let _ = wait_for(None, true, |c| {
@@ -6147,6 +6154,17 @@ fn screen_proof_enabled() -> bool {
 static DISPLAY_CRC_SUMMARY: spin::Mutex<Option<alloc::string::String>> = spin::Mutex::new(None);
 
 #[cfg(target_arch = "x86_64")]
+struct SecondaryCrc(Option<u32>);
+
+#[cfg(target_arch = "x86_64")]
+impl core::fmt::Display for SecondaryCrc {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if let Some(value) = self.0 { core::fmt::Display::fmt(&text::Hex(&value.to_be_bytes()), f) }
+        else { f.write_str("none") }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn record_display_crc_failure(detail: alloc::string::String) {
     *DISPLAY_CRC_SUMMARY.lock() = Some(detail);
 }
@@ -6588,7 +6606,7 @@ fn read_back_impl(tgid: u64, a: &mut abi::Readback, observer: Observer, arg: Opt
                 *DISPLAY_CRC_SUMMARY.lock() = text::render(format_args!(
                     "backend=6 head={} out=sor{} raster={}x{} resource={} present_fence={} crc={:08x} crc2={} entries={} status={}\n",
                     c.rg,c.sor,c.raster[0],c.raster[1],device_resource,present.fence,
-                    sample.crc, text::OptionalHex(crc2),captured.samples.len(),captured.status)).ok();
+                    sample.crc, SecondaryCrc(crc2),captured.samples.len(),captured.status)).ok();
             }
             #[cfg(not(target_arch = "x86_64"))]
             { let _ = request; return Err(ENODEV); }

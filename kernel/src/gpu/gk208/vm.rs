@@ -147,6 +147,14 @@ impl Space {
             .chain(core::iter::once(self.directory))
             .chain(self.tables.iter().map(|(_, a, _, _)| *a))
     }
+    /// A context reserves pins before a mapping can contribute new tables.
+    pub(super) fn new_table_count(&self, va: u64, bytes: u64) -> Result<usize, &'static str> {
+        self.validate(va, Range { start: 0, size: bytes })?;
+        let last = (va + bytes - 1) / COVERAGE;
+        Ok((va / COVERAGE..=last)
+            .filter(|index| !self.tables.iter().any(|(existing, _, _, _)| existing == index))
+            .count())
+    }
     pub fn table_ranges(&self) -> impl Iterator<Item = (u64, Range)> + '_ {
         self.tables.iter().map(|(i, a, _, _)| (*i, a.range))
     }
@@ -360,15 +368,11 @@ impl Space {
     /// An uncertain directory publication retains the table and its charge.
     pub(super) fn reclaim_empty(&mut self, a: &mut Allocator, io: &mut impl Io,
         alias: Option<u64>,
-    ) -> Result<Vec<u64>, &'static str> {
+    ) -> Result<(), &'static str> {
         if !self.usable() { return Err("VM retained after uncertain device operation"); }
-        let mut empty = Vec::new();
-        empty.try_reserve_exact(self.tables.len()).map_err(|_| "VM reclamation scratch allocation")?;
-        empty.extend(self.tables.iter().filter(|(_, _, pages, _)| *pages == 0)
-            .map(|(index, _, _, _)| *index));
-        if empty.is_empty() { return Ok(empty); }
+        if !self.tables.iter().any(|(_, _, pages, _)| *pages == 0) { return Ok(()); }
         let result = (|| {
-            for &index in &empty {
+            for (index, _, _, _) in self.tables.iter().filter(|(_, _, pages, _)| *pages == 0) {
                 io.write(self.directory.range.start + index * 8, 0)?;
                 if let Some(alias) = alias { io.write(alias + index * 8, 0)?; }
             }
@@ -380,12 +384,16 @@ impl Space {
             self.poisoned = true;
             return Err(error);
         }
-        for &index in &empty {
-            let at = self.tables.iter().position(|(i, _, _, _)| *i == index).unwrap();
-            a.release(self.tables[at].1)?;
-            self.tables.remove(at);
+        let mut at = 0;
+        while at < self.tables.len() {
+            if self.tables[at].2 == 0 {
+                a.release(self.tables[at].1)?;
+                self.tables.remove(at);
+            } else {
+                at += 1;
+            }
         }
-        Ok(empty)
+        Ok(())
     }
     /// Detach while storage is still pinned. A failed invalidate retains it.
     pub(super) fn detach(&mut self, io: &mut impl Io) -> Result<(), &'static str> {

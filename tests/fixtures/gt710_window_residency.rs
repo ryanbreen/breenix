@@ -143,7 +143,7 @@ fn hundred_window_cycles_return_native_census_and_charges_after_unref(){
         drop(receipts);
         assert_eq!(usage().0,baseline_usage.0+98_304,"cycle {cycle}: device holds lost their charge");
         drop(holds);
-        gk208::ce::with_resources(|r,a,io|r.collect(a,io)).unwrap();
+        gk208::ce::with_resources(|r,a,io|r.reclaim(a,io)).unwrap();
         assert_eq!(usage(),baseline_usage,"cycle {cycle}: charges did not return");
         assert_eq!(gk208::resource::ownership_census(),baseline,"cycle {cycle}: native registry did not return");
     }
@@ -173,7 +173,7 @@ fn held_device_work_and_failed_unref_retain_both_charges(){
         assert_eq!(usage(),(32_768,32_768),"dropping a handle or receipt cannot release held backing");
         drop(hold);
         let retained=gk208::ce::with_resources(|r,a,_|Ok((r.vram_bytes(),a.stats()))).unwrap();
-        gk208::ce::with_resources(|r,a,io|{io.fail=fail;let result=r.collect(a,io);assert_eq!(result.is_err(),fail);Ok(())}).unwrap();
+        gk208::ce::with_resources(|r,a,io|{io.fail=fail;let result=r.reclaim(a,io);assert_eq!(result.is_err(),fail);Ok(())}).unwrap();
         if fail{
             assert_eq!(usage(),(32_768,32_768));
             gk208::ce::with_resources(|r,a,_|{assert_eq!((r.vram_bytes(),a.stats()),retained);Ok(())}).unwrap();

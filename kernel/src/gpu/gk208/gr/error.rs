@@ -124,8 +124,10 @@ pub fn commands(target: u64, epoch: u64, sequence: u32) -> Result<Vec<u32>, &'st
     if target == 0 || target & 3 != 0 || target.checked_add(12).is_none_or(|end| end > 1 << 40)
         || epoch == 0 { return Err("invalid MMU-error receipt"); }
     let invalid = address(sequence)?;
-    let mut words = alloc::vec![0x20010000, 0xa197, 0x20010044, 0,
-        0x200406c0, (invalid >> 32) as u32, invalid as u32, sequence, 0x1000f010];
+    let mut words = Vec::new();
+    words.try_reserve_exact(9 + 3 * 5).map_err(|_| "MMU-error command allocation")?;
+    words.extend([0x20010000, 0xa197, 0x20010044, 0,
+        0x200406c0, (invalid >> 32) as u32, invalid as u32, sequence, 0x1000f010]);
     for (offset, value) in [(4, epoch as u32), (8, (epoch >> 32) as u32), (0, sequence)] {
         let address = target + offset;
         words.extend([0x200406c0, (address >> 32) as u32, address as u32, value, 0x1000f010]);

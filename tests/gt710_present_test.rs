@@ -36,8 +36,8 @@ fn scanout_allocation_has_display_geometry_and_retains_its_own_vram() {
     r.create(&mut a,&mut io,72,1,0,129,17).unwrap();
     assert!(r.scanout(72).is_none(),"unflagged target cannot be bound");
     let hold=r.hold(71).unwrap();r.unref(71).unwrap();r.unref(72).unwrap();
-    r.collect(&mut a,&mut io).unwrap();assert!(r.layout(71).is_some());
-    drop(hold);r.collect(&mut a,&mut io).unwrap();assert_eq!(a.stats(),baseline);
+    r.reclaim(&mut a,&mut io).unwrap();assert!(r.layout(71).is_some());
+    drop(hold);r.reclaim(&mut a,&mut io).unwrap();assert_eq!(a.stats(),baseline);
 }
 #[test]
 fn evo_update_names_the_target_in_both_formats_and_heads() {
