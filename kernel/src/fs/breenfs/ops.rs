@@ -2126,12 +2126,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.put_inode(ino, inode)
     }
     fn reclaim_orphans(&mut self) -> Result<(), Error> {
-        // Walk the work set by cursor: a copy of it would be one allocation
-        // proportional to the unlinked inodes, at commit.
+        // Walk the orphans by cursor: a copy of them would be one allocation
+        // proportional to the unlinked inodes, at commit. Each entry, with or
+        // without work, is one item between points.
         let mut cursor = 0;
-        while let Some((&ino, _)) = self.orphans.range(cursor..).find(|(_, orphan)| orphan.work) {
+        while let Some((&ino, &Orphan { work, .. })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
+            if !work { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino));
             let value = btree::search(&self.txn.view(), self.tree(ino).root, k)?.ok_or(Error::EIO)?;

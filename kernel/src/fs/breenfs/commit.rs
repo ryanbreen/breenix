@@ -361,7 +361,7 @@ impl FrozenCommit {
         #[cfg(test)]
         publication_measurement::prepared(txn.writes().map(|(&addr, node)| (addr, node.header.tree)));
         let refused = |_| Error::BlockRead(BlockError::OutOfMemory);
-        let count = txn.writes().count();
+        let count = txn.writes().inspect(|_| preemption_point()).count();
         let mut nodes = OrderedMap::new();
         nodes.reserve_inserts(count).map_err(refused)?;
         for (&addr, node) in txn.writes() {
