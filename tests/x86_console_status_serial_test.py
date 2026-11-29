@@ -59,7 +59,7 @@ fn main() {
  let suite=boot_ribbon::suite_status().unwrap();
  assert_eq!((suite.passed(),suite.failed(),suite.pending()),(1,1,0));
  assert!(suite.heading(9000).unwrap().contains("1:01"),"DONE did not freeze elapsed");
- assert!(boot_ribbon::reached()[0]);
+ assert!(boot_ribbon::reached().unwrap()[0]);
  let timed=boot_ribbon::serial_timed().unwrap();
  assert_eq!(timed,concat!("1234|SUITE console START cases=2\r\n",
   "1234|SUITE console CASE text/a PASS ms=1\r\n",
@@ -71,7 +71,7 @@ fn main() {
  // suite. Complete suite rows travel through the timed endpoint above.
  let serial=boot_ribbon::serial().unwrap();
  assert_eq!(serial,format!("{}\n[metal] kernel idle\n", "x".repeat(8191)));
- assert_eq!(log_buffer::read_all(),"[metal] kernel idle\n");
+ assert_eq!(log_buffer::read_all().unwrap(),"[metal] kernel idle\n");
 }
 '''.replace('ROOT', str(ROOT))
         priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []

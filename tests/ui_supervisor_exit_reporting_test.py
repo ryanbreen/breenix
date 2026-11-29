@@ -13,6 +13,8 @@ class ExitReporting(unittest.TestCase):
     def test_failed_children_report_bounded_output_but_success_stays_quiet(self):
         runtime = (ROOT / 'libs/libuitest/src/supervisor_runtime.rs').read_text()
         runtime = runtime[runtime.index('struct Pipe('):runtime.index('fn is_descendant(')]
+        reaping = ROOT / 'libs/libuitest/src/supervisor_reap.rs'
+        runtime = runtime.replace('#[path = "supervisor_reap.rs"]', f'#[path = "{reaping}"]')
         kill_call = next(line.strip() for line in (ROOT / 'libs/libuitest/src/supervisor_runtime.rs').read_text().splitlines() if line.strip().startswith('kill_descendants('))
         runtime = runtime.replace('std::fs::read_dir("/proc")', 'std::fs::read_dir(std::env::var("HOST_PROC").unwrap())')
         wire = (ROOT / 'libs/libuitest/src/supervisor.rs').read_text()

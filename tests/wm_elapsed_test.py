@@ -16,7 +16,7 @@ class ElapsedReporting(unittest.TestCase):
             ('REPORT', desktop, ['pub fn elapsed(']),
             ('UNTIL', desktop, ['pub fn until(', 'pub fn until_from(']),
             ('SUPERVISOR', cases, ['pub fn supervisor_restarts(']),
-            ('FOCUS', desktop, ['pub fn click(', 'pub fn focus(']),
+            ('FOCUS', desktop, ['pub fn focus(']),
             ('AWAIT', desktop, ['pub fn await_event(']),
             ('STOP', desktop, ['pub fn stop(']),
             ('DIAGNOSTIC', desktop, ['pub fn failure_diagnostic(']),

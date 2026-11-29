@@ -63,6 +63,7 @@ fn arch_halt_while_blocked(){let due=DUE.with(Cell::get);NOW.with(|n|n.set(due.m
 fn check_signals_for_wait()->Option<()>{None}
 mod handlers{pub fn poll_ensure_address_space(){}}
 mod multiplex{
+ const ENOMEM: i32 = 12;
  fn now()->u64{crate::NOW.with(|n|n.get())}
  pub struct WaitSet{pub notified:bool}
  impl WaitSet{fn register(&self)->bool{true}fn unregister(&self){} PARK }

@@ -30,7 +30,7 @@ class BreenGLRuntimeDisplay(unittest.TestCase):
     def test_g27_keeps_the_existing_exact_latch_and_storage_refusals(self):
         for change in [lambda r:r.update(requested=r['requested']+4096),
                        lambda r:r['armed'].__setitem__(0,r['armed'][0]+1),
-                       lambda r:r['viewport_active'].__setitem__(5,1280|1024<<16),
+                       lambda r:r['viewport_active'].__setitem__(5,1280|800<<16),
                        lambda r:r['raster'].__setitem__(1,1639|840<<16),
                        lambda r:r.update(firmware_writes=1),
                        lambda r:r.update(notifier=0)]:

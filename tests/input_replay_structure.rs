@@ -27,7 +27,9 @@ fn replay_control_uses_one_driver_interface_on_both_architectures() {
     }
     let procfs = compact(&read("kernel/src/fs/procfs/mod.rs"));
     assert!(procfs.contains("InputReplay=>\"/proc/breenix/input-replay\""));
-    assert!(procfs.contains("ProcEntry::new(ProcEntryType::InputReplay)"));
+    let registered = procfs.split_once("letentries=[").unwrap().1.split_once("];").unwrap().0;
+    assert!(registered.split(',').any(|entry| entry == "InputReplay"));
+    assert!(procfs.contains("procfs.entries.extend(entries.into_iter().map(ProcEntry::new))"));
     let fs = compact(&read("kernel/src/syscall/fs.rs"));
     assert!(fs.contains("input::control::open(normalized)"));
 }

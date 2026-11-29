@@ -24,14 +24,13 @@ class BreenGLPresentRate(unittest.TestCase):
         unit = re.search(r'value\("composites-per-second", rate as i64, "([^"]+)"', case).group(1)
         fps = next(line.strip() for line in suite.splitlines() if 'let fps=readings.' in line)
         fixture = r'''
-use std::fmt::Write;
 use std::sync::Mutex;
 static RECORDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 fn record(kind: &str, rest: &str) {
     assert_eq!(kind, "VALUE");
     RECORDS.lock().unwrap().push(rest.into());
 }
-WORD
+#[path = "SUITE_VALUES"] mod values;
 VALUE
 struct Reading { name: String, number: i64, unit: String }
 fn main() {
@@ -46,7 +45,7 @@ fn main() {
         std::hint::black_box(&readings[0].unit);
     }
 }
-'''.replace('WORD', item(suite, 'fn is_word(')).replace('VALUE\n', item(suite, 'pub fn value(') + '\n')
+'''.replace('SUITE_VALUES', str(ROOT / 'libs/libbreenix/src/suite_values.rs')).replace('VALUE\n', item(suite, 'pub fn value(') + '\n')
         fixture = fixture.replace('"UNIT"', '"' + unit + '"').replace('FPS\n', fps + '\n')
         with tempfile.TemporaryDirectory(prefix='breengel-rate-record-') as tmp:
             source = Path(tmp) / 'check.rs'

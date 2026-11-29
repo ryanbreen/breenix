@@ -423,7 +423,7 @@ struct RxState {
     held: [u16; MAX_DEPTH as usize],
     held_len: usize,
     neg: Negotiated,
-    /// Completions dropped as malformed.
+    /// Completions dropped as malformed or too large for packet storage.
     dropped: u64,
 }
 
@@ -532,7 +532,7 @@ impl RxState {
         }
         let size = self.ring.size;
         let hdr = self.neg.hdr_len;
-        loop {
+        'receive: loop {
             let mut used = self.ring.read_used_idx();
             if used == self.last_used {
                 if !self.neg.has(features::EVENT_IDX) {
@@ -557,7 +557,8 @@ impl RxState {
             } else {
                 1
             };
-            let max_buffers = (hdr + self.neg.max_frame).div_ceil(BUF);
+            let mut pieces = [(0u16, 0usize); 16];
+            let max_buffers = (hdr + self.neg.max_frame).div_ceil(BUF).min(pieces.len());
             if count == 0 || count > max_buffers || len as usize <= hdr || len as usize > BUF {
                 self.last_used = self.last_used.wrapping_add(1);
                 self.hold(b);
@@ -568,7 +569,6 @@ impl RxState {
                 return None;
             }
 
-            let mut pieces = [(0u16, 0usize); 16];
             let mut total = 0;
             let mut valid = true;
             for (i, part) in pieces[..count].iter_mut().enumerate() {
@@ -611,7 +611,12 @@ impl RxState {
                     slot.as_ref().unwrap().clone()
                 };
                 let skip = if i == 0 { hdr } else { 0 };
-                frames.push(frame.into_fragment(skip..*len)).unwrap();
+                if frames.try_push(frame.into_fragment(skip..*len)).is_err() {
+                    // Completed buffers stay held until recycle. Their
+                    // descriptors still refer to valid backing on this drop.
+                    self.dropped += 1;
+                    continue 'receive;
+                }
             }
             return Some(RxFrame {
                 frames,
@@ -1294,7 +1299,7 @@ pub fn recycle_rx_buffers() {
     }
 }
 
-/// Completions dropped as malformed, over the receive queues.
+/// Completions dropped as malformed or too large, over the receive queues.
 pub fn rx_dropped() -> u64 {
     let Some(info) = DEVICE.get() else { return 0 };
     RXQ[..info.rx_pairs].iter().map(|q| q.lock().dropped).sum()

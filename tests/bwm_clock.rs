@@ -93,11 +93,15 @@ static REGISTRY: RegistryLock = RegistryLock(std::sync::Mutex::new(Registry {
     present: Presents { records: Vec::new() }, scene_version: 0,
 }));
 mod status_pages {
-    pub fn format_status(status: &libbreenix::window::abi::CompositorStatus) -> String {
-        format!("composites={}", status.composites)
+    pub fn format_status(status: &libbreenix::window::abi::CompositorStatus) -> Result<String, i32> {
+        Ok(format!("composites={}", status.composites))
     }
 }
-mod pacing { pub fn text() -> String { String::new() } }
+mod pacing {
+    pub fn write_text(_: &mut impl std::fmt::Write) -> std::fmt::Result {
+        Ok(())
+    }
+}
 #[path = "../kernel/src/window/status.rs"]
 mod status;
 

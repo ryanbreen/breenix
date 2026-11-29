@@ -40,7 +40,7 @@ PROC_READ
 mod gpu {
 use super::*;
 pub fn observe_screen(_: crate::screen::Request)->Result<(),i64>{panic!("CRC dispatched as SCREENRB")}
-const ENODEV:i64=19; const EIO:i64=5; const EFAULT:i64=14;
+const ENOMEM:i64=12; const ENODEV:i64=19; const EIO:i64=5; const EFAULT:i64=14;
 mod abi {pub use crate::{screen,screen_crc};pub struct Readback {pub pixels:u64,pub pixels_len:u64,pub record:u64}
  impl Readback {pub const ZERO:Self=Self{pixels:0,pixels_len:0,record:0};} pub mod backend {pub const GK208:u32=6;}}
 mod readback_reason {pub const TARGET_INVALID:u32=4;}

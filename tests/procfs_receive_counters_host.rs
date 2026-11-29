@@ -45,6 +45,10 @@ pub mod drivers {
     }
 }
 
+fn oom(_: std::fmt::Error) -> i32 {
+    -12
+}
+
 #[path = "../kernel/src/fs/procfs/receive_counters.rs"]
 pub mod receive_counters;
 

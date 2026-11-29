@@ -11,22 +11,26 @@ ROOT = Path(__file__).resolve().parents[1]
 class LockWindow(unittest.TestCase):
     def test_c3_low_routes_to_the_existing_divider_target(self):
         runtime = (ROOT / 'kernel/src/gpu/gk208/c2/runtime.rs').read_text()
-        dispatch = runtime.split('let (phase,requested,c3,name)=match (fields[0],fields[1]) {',1)[1].split('\n    };',1)[0]
+        parser = runtime[runtime.index('    let text=core::str::from_utf8(bytes)'):
+                         runtime.index('    let mut state=STATE.lock();let s=state.as_mut().ok_or("C2 not initialized")?;')]
         source = """
-fn request(fields:[&str;2])->Result<(u8,u32,bool,&'static str),&'static str> {
-    Ok(match (fields[0],fields[1]) {DISPATCH})
+fn request(bytes:&[u8])->Result<(u8,u32,bool,&'static str),&'static str> {
+    PARSER
+    assert_eq!(c6, bytes.starts_with(b"c6 "));
+    Ok((phase,requested,c3,name))
 }
 fn main() {
-    assert_eq!(request(["c3-low","540000"]),Ok((1,540000,true,"low")));
+    assert_eq!(request(b"c3-low 540000"),Ok((1,540000,true,"low")));
     for (fields,expected) in [
         (["c3","post"],(0,810000,true,"post")),
         (["pll","810000"],(1,810000,true,"A")),
         (["pll","1307000"],(3,1307000,true,"C")),
         (["c3-restore","post"],(4,810000,true,"D")),
-    ] {assert_eq!(request(fields),Ok(expected));}
-    assert!(request(["c3-low","1307000"]).is_err());
+    ] {assert_eq!(request(fields.join(" ").as_bytes()),Ok(expected));}
+    assert!(request(b"c3-low 1307000").is_err());
+    assert!(request(b"c3-low 540000 extra").is_err());
 }
-""".replace('DISPATCH',dispatch)
+""".replace('PARSER',parser)
         priority = ['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as directory:
             p=Path(directory);(p/'route.rs').write_text(source)

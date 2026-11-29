@@ -39,6 +39,12 @@ const EINTR: i64 = -4;
 #[derive(Clone, Copy)] enum Tag { Sync(u64), Submit { serial: u64, last: bool }, Background }
 struct Request;
 struct Done { tag: Tag, answer: u32 }
+trait TryCopy {
+    fn try_copy(&self) -> Option<()>;
+}
+impl TryCopy for () {
+    fn try_copy(&self) -> Option<()> { Some(()) }
+}
 mod virgl {
     use super::*;
     pub fn ctx_attach(tag: Tag, ctx: u32, id: u32) -> Request {
@@ -133,9 +139,9 @@ thread_local! { static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::ne
 fn now_ns() -> u64 { CLOCK.with(|c| c.get()) }
 fn notify() {}
 fn sweep() {}
-struct Sync { sent_ns: Option<u64>, failed: bool, abandoned: bool, warm: Option<u64> }
+struct Sync { sent_ns: Option<u64>, failed: bool, warm: Option<u64> }
 struct Core {
-    procs: BTreeMap<u64,Process>, contexts: BTreeMap<u32, Ctx>, syncs: BTreeMap<u64, Sync>, done: BTreeMap<u64, Done>,
+    procs: BTreeMap<u64,Process>, contexts: BTreeMap<u32, Ctx>, syncs: BTreeMap<u64, Sync>, done: BTreeMap<u64, Option<Done>>,
     dev: Option<()>, reset_wanted: bool, resetting: bool, stalled: bool, quarantined_at: Option<u64>,
     warm_step: Option<WarmStep>, queue_size: usize,
     now: u64, next: u64, traffic_ns: u64, warm_held: Option<u64>, warm_started_ns: Option<u64>,
@@ -144,7 +150,10 @@ impl Core {
     fn serial(&mut self) -> u64 { self.next += 1; self.next }
     fn start_sync(&mut self, serial: u64, _: Request, ctx: u32, _: &[u32], _: &[u32], warm: Option<u64>) -> Result<(), i64> {
         assert_eq!(ctx, 1);
-        self.syncs.insert(serial, Sync { sent_ns: (serial <= 64).then_some(self.now), failed: false, abandoned: warm.is_some(), warm });
+        if warm.is_none() {
+            self.done.insert(serial, None);
+        }
+        self.syncs.insert(serial, Sync { sent_ns: (serial <= 64).then_some(self.now), failed: false, warm });
         Ok(())
     }
     fn device_fence(&mut self) -> u64 { self.serial() }
@@ -186,7 +195,7 @@ fn wait_for<T>(_: Option<u64>, interruptible: bool, mut f: impl FnMut(&mut Core)
     }
 }
 '''
-        harness = harness.replace("// PRODUCTION_METHODS", function("returned") + function("abandon"))
+        harness = harness.replace("// PRODUCTION_METHODS", function("returned") + function("abandon") + function("take_done"))
         chunks = re.search(r"(?m)^enum Chunks \{[^}]*\}\n", CORE)
         if chunks is None:
             raise AssertionError("production enum Chunks is missing")
@@ -234,7 +243,7 @@ fn stalled_batch(svga: bool) {
     with_core(|c| {
         assert!(c.now - 2_000_000_000 <= 250_000_000);
         assert_eq!(c.syncs.values().filter(|s| s.sent_ns.is_none()).count(), 192);
-        assert_eq!(c.syncs.values().filter(|s| !s.abandoned).count(), 0);
+        assert!(c.done.is_empty(), "the batch must abandon every waiting receipt");
         // Production abandon preserves outstanding rows despite caller-visible EIO.
         assert_eq!(c.syncs.len(), 256);
     });

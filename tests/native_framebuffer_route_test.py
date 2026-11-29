@@ -34,7 +34,7 @@ mod syscall {
 }
 mod console {
  pub fn display_geometry()->Option<(usize,usize,usize,usize,bool)>{Some((8,4,8,4,true))}
- pub fn read_display_pixel(_:usize,_:usize)->Option<u32>{panic!("GPU read used CPU framebuffer")}
+ pub fn read_display_pixel(_:usize,_:usize)->Result<u32,i32>{panic!("GPU read used CPU framebuffer")}
  pub unsafe fn copy_to_display(_: *const u8,_:usize,_:std::ops::Range<usize>,_:std::ops::Range<usize>)->bool{false}
  pub mod vt {pub struct Presentation;impl Presentation {pub fn begin(_:bool)->Option<Self>{Some(Self)}}}
 }

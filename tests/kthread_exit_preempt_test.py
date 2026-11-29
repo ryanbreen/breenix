@@ -5,7 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from canvas_wait_test import ROOT, function
+from gt710_gr_live_unwind_test import item
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 HARNESS = r"""
@@ -105,7 +107,7 @@ fn main() {
 class KthreadExitPreemptTest(unittest.TestCase):
     def test_faults_remain_visible_when_the_detail_record_is_busy(self):
         harness = HARNESS.replace("@KERNEL@", str(ROOT / "kernel/src")).replace(
-            "@RELEASE@", function("task/kthread.rs", "release_held_preemption")
+            "@RELEASE@", item((ROOT / "kernel/src/task/kthread.rs").read_text(), "fn release_held_preemption(")
         )
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "exit.rs"

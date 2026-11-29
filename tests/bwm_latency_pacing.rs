@@ -138,7 +138,8 @@ fn sparse_event_driven_composites_do_not_become_the_display_period() {
 #[test]
 fn timing_is_bound_to_the_completed_composite_and_supports_virtual_completion() {
     producer::publish(7,100,16661186,4000000,1800000);
-    let text=producer::text();
+    let mut text = String::new();
+    producer::write_text(&mut text).unwrap();
     let timing=pace::Timing::parse(7,&text).unwrap();
     assert_eq!((timing.presented_ns,timing.period_ns,timing.prepare_ns,timing.lead_ns),(100,16661186,4000000,1800000));
     assert!(pace::Timing::parse(8,&text).is_err());

@@ -644,3 +644,305 @@ Items 6-11 and 13-16 are new.
     rot unseen. *Recommendation:* add each as a single-feature profile (with `boot_tests` where it
     requires it) to the runner (32 more builds; this run's 57 kernel builds averaged 52 s), and delete any that
     fail to build and have no owner.
+
+## DEV-91 lane A follow-up, 2026-11-29
+
+The clean origin/main baseline was `cb4305f32ff65e823647c6e3dea156757759e877`.
+The standing host runner finished 1,392 counted commands with 1,166 passing,
+172 failing and 54 skipped. One uncounted root preparation build also failed.
+The progress log is `target/host-debt-20261129/baseline.log`. Its report and
+per-command diagnostics are `baseline.md` and `baseline/` in the same directory. The 39 ARM64 build skips cite the two ELFs missing after
+`inputs:arm64-test-programs` failed. The final selection checks staging itself
+and leaves those profile results at their baseline status.
+
+The failures below are the current instances of the historical clusters. A
+cluster absent from the table had zero failures among its historical members in
+this baseline. New names group failures introduced or exposed since the inventory.
+`target/host-debt-20261129/final-checks.txt` records the scoped final selection.
+The scoped results are in `target/host-debt-20261129/final.md`. The 51 selected
+commands had 50 passes and one named skip, including 49 confirmed repairs
+from the baseline. Only changed checks were rerun after subsequent fixes.
+
+### Fixture and host-driver resolutions
+
+- The BreenGL mode-one scorer now passes the board's full mode catalogue into
+  the snapshot validator. Catalogue index 1 is the preferred native raster and
+  the admission predicate still requires the captured mode ID set to equal `{1}`.
+  Its viewport rejection control changes the height to 800 because the old
+  edit to 1024 was identical to the valid mode-one witness.
+- Console ribbon fixtures assert the same bitmap inside the fallible result.
+  The boundaries check uses the production module's public serial views.
+  Boot serial keeps the first start boundary, and the timed serial view moves
+  only after a new valid start. Both lap assertions remain.
+- The GPU quota fixtures supply the fallible process-row method and the ctxctl
+  check compares the same two status words using the fixed array returned by
+  production. The clock fixture uses production diagnostic formatting and
+  hashing, with host memory for the read-only BAR. The batch fixture models
+  abandoned waiters in the receipt table and requires 256 outstanding request
+  records to remain available for retirement.
+- Input bindings use the two-device registration call and model retry as EAGAIN.
+  ENOMEM takes a different production path that retires a physical report and
+  publishes loss. The compositor admission fixture exercises admission at the
+  original call count and a separate first-presentation delay.
+- The WM timing fixtures model acknowledged pointer submissions independently
+  of delivery so their original reporting and FIFO checks still use the
+  production focus operation. The window-loss fixture supplies the new tree and
+  trace fields and verifies clearing the tree before wakeup.
+- ARM64 staging supplies the cleaned private archive path to the build script,
+  which already reads `BREENIX_LIBC_ARCHIVE`. The check-first unit fixture rejects
+  inheriting a different archive from the environment.
+- TCP's gap allocation fixture uses production packet fragments, leaves enough
+  span capacity to stage the first uncovered piece, and sweeps allocation
+  failure positions until it observes a clean insert. The previous allocation
+  count came from copying payloads, which now share frame references.
+- DEV-60(15) replaces the excluded BusyBox source-extracting test with a
+  black-box check of the POSIX normal format, other output modes, and operand
+  errors. The host check uses the existing offline ARM64 Linux Docker path and
+  the staged Breenix `userspace/programs/aarch64/libc-busybox.elf` because the
+  intended native build is unavailable on this Mac. The `alpine:latest` image
+  must already be local, and `BREENIX_BUSYBOX_BIN` can select a native patched
+  binary when running the check as an unprivileged user.
+  The CLI's quiet summary and directory/basename lookup replace the old
+  internal-call fixtures because the oracle now enters through the public
+  applet.
+  [POSIX diff(1p)](https://www.man7.org/linux/man-pages/man1/diff.1p.html)
+
+### Protected lane B checks
+
+- BreenFS and name lookup checks include `breenfs_commit_preemption_test.py`,
+  `breenfs_corrupt_fixture_test.py`, `breenfs_mount_lock_test.py`,
+  `breenfs_wait_retry_test.py`, `ext2_mount_data_io_test.py`,
+  `file_map_orphan_cache_test.py`, `free_count_differential_test.py`,
+  `ext2_lock_structure`, `fs_backend_boundary_structure` and
+  `tools/regular-read-host-tests`. The corruption fixture's observed failure
+  was a wall-clock limit during the baseline. Its limit remains in force.
+- Process and signal checks include `bwm_shutdown`, `console_read_structure` and its shared
+  `blocking_fd_eagain_structure` census, `context_restore_structure`,
+  `fork_lock_order_structure`, `gt710_window_lifetime_test.py`,
+  `mmap_floor_structure`, `process_group_host.py`,
+  `procfs_receive_lookup_host.py`, `teardown_structure` and
+  `tty_irq_pm_structure`. The compositor shutdown and GPU lifetime checks
+  splice or census the protected process lifecycle. The console and TTY
+  censuses cover the process descriptor or manager path.
+- `tools/breenfs-host-tests`, `tools/vfs-host-tests` and
+  `tools/breenfs` passed on origin/main. Protection applies regardless of
+  baseline outcome.
+
+### Kernel-source and disputed expectations
+
+- `kernel-x86:block_fence_inject` fails in the feature-selected block probe
+  because it calls `hardware_disk`, `read_block` and `write_block` on a
+  vector of block devices. The three DEV-60(16) x86 mutation profiles
+  `test_divide_by_zero`, `test_invalid_opcode` and `test_page_fault` reference an unavailable
+  `test_exit_qemu` symbol in feature-selected kernel code. They stay listed.
+- `tools/kmem-host-tests` reports uncovered runtime allocations in
+  `TcpConnection::queue_tx`, `TcpConnection::receive_payload` and
+  `tcp_prepare_stream`, plus ten absent inventory rows. Updating the inventory
+  alone would leave the allocation invariant failing. `net_lock_structure`
+  flags the production IRQ restore path, and `sync_lock_types_structure`
+  reports raw production locks. These require source follow-up.
+- `boot_progress_test.py` finds the real blanket case limit in
+  `suite_network_shares.rs` and the obsolete allowance name
+  `proof/clean-passes` in the shared runner. Both rules still fail.
+- `breengel_gpu_only` still finds the encoder in the Gus Kit file-save path.
+  DEV-60(7) permits a suite-only encoder feature. The installed app's save
+  route requires an explicit custody decision, so the restriction stays.
+- `gpu_observation` matches `try_reserve_exact` in
+  `display_crc_summary`, which copies diagnostic text rather than pixel
+  staging. The source range currently includes both functions. The assertion
+  stays red for a corrected readback-only oracle.
+- `gt710_core_modes_test.py` requires a heap-owned `Vec<abi::Mode>` and
+  an eager clone of the built-in catalogue. `display::State` now borrows the
+  panel catalogue with `Cow` and still publishes the native catalogue.
+  The representation requirement stays red.
+- `sdk_isolation` matches historical Markdown references to the SDK builder
+  in this plan and the E6 plan. Those references do not invoke the SDK.
+  The check stays red pending a decision about the documentation scan.
+- The shared display restore fixture starts at the old typed `SetMode`
+  binding. The production function now decodes both legacy and detailed
+  requests and uses fallible mode transitions. A source needle change would
+  strand the ownership and console controls on stale fixtures.
+  `gt710_display_restore_test.py`, `gt710_owner_mode_restore_test.py`,
+  `breengel_console_observation_test.py` and
+  `breengel_scale2_ownership_test.py` remain open for a shared production seam.
+
+### Baseline and scoped outcomes by cluster
+
+| Cluster | Baseline failures | Verified repaired | Remaining baseline failures |
+| --- | ---: | ---: | ---: |
+| `ST-GPU-BEHAVIOR` | 1 | 1 | 0 |
+| `ST-GPU-SOURCE-COPIES` | 47 | 11 | 36 |
+| `ST-GPU-TEXT-PINS` | 16 | 3 | 13 |
+| `ST-GT710-SUITE-FIXTURES` | 1 | 1 | 0 |
+| `DEC-ENCODER-REACH` | 1 | 0 | 1 |
+| `ST-ROOT-UI-CENSUS` | 3 | 1 | 2 |
+| `ST-UI-BEHAVIOR` | 1 | 1 | 0 |
+| `ST-UI-SOURCE-COPIES` | 3 | 3 | 0 |
+| `ST-UI-TEXT-PINS` | 3 | 1 | 2 |
+| `ST-LAUNCHER-FIXTURES` | 1 | 0 | 1 |
+| `ST-PY-IMPORT-PATH` | 1 | 0 | 1 |
+| `CD-OOM-INVENTORY-ROW` | 1 | 0 | 1 |
+| `DEC-TEARDOWN-CENSUS` | 1 | 0 | 1 |
+| `ST-CORE-SOURCE-COPIES` | 3 | 0 | 3 |
+| `ST-FS-SOURCE-COPIES` | 1 | 0 | 1 |
+| `ST-FS-TEXT-PINS` | 2 | 0 | 2 |
+| `ST-ROOT-KERNEL-CENSUS` | 2 | 0 | 2 |
+| `ARM64-HOST-STAGING` | 1 | 1 | 0 |
+| `BLOCK-CURRENT-HOST-BINDINGS` | 2 | 0 | 2 |
+| `BUILD-FEATURE-PROFILES` | 4 | 0 | 4 |
+| `GPU-CURRENT-HOST-BINDINGS` | 28 | 8 | 20 |
+| `NETWORK-HOST-BINDINGS` | 4 | 3 | 1 |
+| `OTHER-CURRENT-CHECKS` | 18 | 0 | 18 |
+| `SERIAL-AND-TASK-HOST-BINDINGS` | 3 | 2 | 1 |
+| `TOOLCHAIN-CURRENT-FIXTURES` | 3 | 0 | 3 |
+| `UI-CURRENT-HOST-BINDINGS` | 21 | 13 | 8 |
+| **Total** | **172** | **49** | **123** |
+
+Failures outside the final selection remain at their baseline result. The list
+includes stale harnesses still awaiting a production seam, as well as the
+protected and source-level cases described above.
+
+- `ST-GPU-SOURCE-COPIES` has 36 unselected failures.
+  - `python-tests:tests/gt710_batch_progress_test.py`
+  - `python-tests:tests/gt710_c1_test.py`
+  - `python-tests:tests/gt710_ce_pause_test.py`
+  - `python-tests:tests/gt710_console_trace_lock_test.py`
+  - `python-tests:tests/gt710_contexts_orchestration_test.py`
+  - `python-tests:tests/gt710_core_adapter_test.py`
+  - `python-tests:tests/gt710_core_ownership_test.py`
+  - `python-tests:tests/gt710_crc_ordering_test.py`
+  - `python-tests:tests/gt710_display_evidence_test.py`
+  - `python-tests:tests/gt710_frame_retirement_test.py`
+  - `python-tests:tests/gt710_gr_two_channel_test.py`
+  - `python-tests:tests/gt710_icons_admission_test.py`
+  - `python-tests:tests/gt710_logical_mode_path_test.py`
+  - `python-tests:tests/gt710_native_install_test.py`
+  - `python-tests:tests/gt710_native_update_test.py`
+  - `python-tests:tests/gt710_output_perturb_test.py`
+  - `python-tests:tests/gt710_present_retirement_test.py`
+  - `python-tests:tests/gt710_probe_console_test.py`
+  - `python-tests:tests/gt710_readback_fence_wait_test.py`
+  - `python-tests:tests/gt710_reset_retirement_test.py`
+  - `python-tests:tests/gt710_restart_state_test.py`
+  - `python-tests:tests/gt710_retained_acceptance_test.py`
+  - `python-tests:tests/gt710_runtime_upload_test.py`
+  - `python-tests:tests/gt710_scanout_extent_test.py`
+  - `python-tests:tests/gt710_session_present_failure_test.py`
+  - `python-tests:tests/gt710_stall_snapshot_test.py`
+  - `python-tests:tests/gt710_submitted_receipt_test.py`
+  - `python-tests:tests/gt710_trap_ack_capture_test.py`
+  - `python-tests:tests/gt710_upload_cost_test.py`
+  - `python-tests:tests/gt710_upload_lifetime_test.py`
+  - `python-tests:tests/gt710_window_lifetime_test.py`
+  - `python-tests:tests/gt710_worker_fence_wait_test.py`
+  - `python-tests:tests/ns7_acceptance_test.py`
+  - `python-tests:tests/screen_evidence_test.py`
+  - `python-tests:tests/screen_lifecycle_test.py`
+  - `python-tests:tests/screen_supervision_test.py`
+- `ST-GPU-TEXT-PINS` has 13 unselected failures.
+  - `python-tests:tests/console_gpu_owner_path_test.py`
+  - `python-tests:tests/gpu_expect_test.py`
+  - `python-tests:tests/gt710_display_restore_test.py`
+  - `python-tests:tests/gt710_fifo_present_test.py`
+  - `python-tests:tests/gt710_latched_observation_test.py`
+  - `python-tests:tests/gt710_observation_path_test.py`
+  - `python-tests:tests/gt710_owner_mode_restore_test.py`
+  - `python-tests:tests/gt710_present_acceptance_test.py`
+  - `python-tests:tests/gt710_present_test.py`
+  - `python-tests:tests/gt710_reset_mode_test.py`
+  - `python-tests:tests/gt710_runner_restore_test.py`
+  - `python-tests:tests/gt710_stream_overflow_test.py`
+  - `python-tests:tests/gt710_wm_fence_wait_test.py`
+- `DEC-ENCODER-REACH` has 1 unselected failure.
+  - `rust-root-tests:breengel_gpu_only`
+- `ST-ROOT-UI-CENSUS` has 2 unselected failures.
+  - `rust-root-tests:bwm_shutdown`
+  - `rust-root-tests:console_read_structure`
+- `ST-UI-TEXT-PINS` has 2 unselected failures.
+  - `python-tests:tests/breengel_console_observation_test.py`
+  - `python-tests:tests/breengel_scale2_ownership_test.py`
+- `ST-LAUNCHER-FIXTURES` has 1 unselected failure.
+  - `python-tests:tests/boot_progress_test.py`
+- `ST-PY-IMPORT-PATH` has 1 unselected failure.
+  - `rust-root-tests:sdk_isolation`
+- `CD-OOM-INVENTORY-ROW` has 1 unselected failure.
+  - `rust-host-crates:tools/kmem-host-tests`
+- `DEC-TEARDOWN-CENSUS` has 1 unselected failure.
+  - `rust-root-tests:teardown_structure`
+- `ST-CORE-SOURCE-COPIES` has 3 unselected failures.
+  - `python-tests:tests/ahci_completion_timeout_test.py`
+  - `python-tests:tests/input_pressure_test.py`
+  - `python-tests:tests/virtio_blk_pci_driver_test.py`
+- `ST-FS-SOURCE-COPIES` has 1 unselected failure.
+  - `python-tests:tests/breenfs_wait_retry_test.py`
+- `ST-FS-TEXT-PINS` has 2 unselected failures.
+  - `python-tests:tests/breenfs_commit_preemption_test.py`
+  - `python-tests:tests/ext2_mount_data_io_test.py`
+- `ST-ROOT-KERNEL-CENSUS` has 2 unselected failures.
+  - `rust-root-tests:context_restore_structure`
+  - `rust-root-tests:tty_irq_pm_structure`
+- `BLOCK-CURRENT-HOST-BINDINGS` has 2 unselected failures.
+  - `python-tests:tests/ahci_completion_ring_test.py`
+  - `python-tests:tests/virtio_blk_mmio_driver_test.py`
+- `BUILD-FEATURE-PROFILES` has 4 unselected failures.
+  - `kernel-x86:block_fence_inject`
+  - `kernel-x86:test_divide_by_zero`
+  - `kernel-x86:test_invalid_opcode`
+  - `kernel-x86:test_page_fault`
+- `GPU-CURRENT-HOST-BINDINGS` has 20 unselected failures.
+  - `python-tests:tests/console_binding_fence_test.py`
+  - `python-tests:tests/gpu_context_creation_cleanup_test.py`
+  - `python-tests:tests/gpu_context_sync_lifetime_test.py`
+  - `python-tests:tests/gpu_dma_owner_test.py`
+  - `python-tests:tests/gpu_mask_attribution_test.py`
+  - `python-tests:tests/gpu_native_fence_test.py`
+  - `python-tests:tests/gpu_progress_readback_test.py`
+  - `python-tests:tests/gpu_window_context_test.py`
+  - `python-tests:tests/gt710_allocation_failure_test.py`
+  - `python-tests:tests/gt710_blend_scratch_test.py`
+  - `python-tests:tests/gt710_c2_test.py`
+  - `python-tests:tests/gt710_core_modes_test.py`
+  - `python-tests:tests/gt710_draw_orchestration_test.py`
+  - `python-tests:tests/gt710_heap_boundary_test.py`
+  - `python-tests:tests/gt710_image_initialization_test.py`
+  - `python-tests:tests/gt710_native_dispatch_test.py`
+  - `python-tests:tests/gt710_reprobe_images_test.py`
+  - `python-tests:tests/gt710_vblank_test.py`
+  - `python-tests:tests/gt710_window_residency_test.py`
+  - `rust-root-tests:gpu_observation`
+- `NETWORK-HOST-BINDINGS` has 1 unselected failure.
+  - `rust-root-tests:net_lock_structure`
+- `OTHER-CURRENT-CHECKS` has 18 unselected failures.
+  - `python-tests:tests/breenfs_corrupt_fixture_test.py`
+  - `python-tests:tests/breenfs_mount_lock_test.py`
+  - `python-tests:tests/file_map_orphan_cache_test.py`
+  - `python-tests:tests/free_count_differential_test.py`
+  - `python-tests:tests/process_group_host.py`
+  - `python-tests:tests/procfs_receive_lookup_host.py`
+  - `python-tests:tests/rustiness_regressions_test.py`
+  - `rust-host-crates:tools/regular-read-host-tests`
+  - `rust-root-tests:blocking_fd_eagain_structure`
+  - `rust-root-tests:ext2_lock_structure`
+  - `rust-root-tests:fork_lock_order_structure`
+  - `rust-root-tests:fs_backend_boundary_structure`
+  - `rust-root-tests:mmap_floor_structure`
+  - `rust-root-tests:park_contract_structure`
+  - `rust-root-tests:pipe_fifo_blocking_structure`
+  - `rust-root-tests:repo_symlink_hygiene`
+  - `rust-root-tests:sync_lock_types_structure`
+  - `rust-root-tests:unix_stream_blocking_structure`
+- `SERIAL-AND-TASK-HOST-BINDINGS` has 1 unselected failure.
+  - `python-tests:tests/xhci_procfs_x86_test.py`
+- `TOOLCHAIN-CURRENT-FIXTURES` has 3 unselected failures.
+  - `python-tests:tests/rustc_image_stage_test.py`
+  - `python-tests:tests/selfhost_source_trees_test.py`
+  - `python-tests:tests/toolchain_image_prefix_test.py`
+- `UI-CURRENT-HOST-BINDINGS` has 8 unselected failures.
+  - `python-tests:tests/bwm_repeat_ledger_test.py`
+  - `python-tests:tests/input_outcome_query_test.py`
+  - `python-tests:tests/input_registration_test.py`
+  - `python-tests:tests/prelatch_observations_test.py`
+  - `python-tests:tests/suite_panel_storage_test.py`
+  - `python-tests:tests/x86_stage_control_test.py`
+  - `rust-root-tests:suite_result_records`
+  - `rust-root-tests:ui_input_authority`

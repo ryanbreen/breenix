@@ -5,5 +5,9 @@ edition = "2021"
 [workspace]
 [dependencies]
 spin = "0.9"
+virtio-net-host-tests = { path = "../virtio-net-host-tests" }
 [lib]
 doctest = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

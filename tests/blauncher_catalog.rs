@@ -2,6 +2,25 @@
 mod catalog;
 
 use catalog::{filter, parse, Mode};
+use syn::visit::Visit;
+
+fn uses_window_constructor(source: &str) -> bool {
+    #[derive(Default)]
+    struct Constructors(bool);
+    impl<'ast> Visit<'ast> for Constructors {
+        fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+            let mut segments = expr.path.segments.iter().rev();
+            self.0 |= segments.next().is_some_and(|method| {
+                (method.ident == "new" || method.ident == "new_without_fonts")
+                    && segments.next().is_some_and(|ty| ty.ident == "Window")
+            });
+            syn::visit::visit_expr_path(self, expr);
+        }
+    }
+    let mut constructors = Constructors::default();
+    constructors.visit_file(&syn::parse_file(source).unwrap());
+    constructors.0
+}
 
 #[test]
 fn parses_good_rows_and_reports_each_bad_line() {
@@ -57,7 +76,7 @@ fn shipped_catalog_modes_match_installed_programs() {
         }
         let source = std::fs::read_to_string(format!("userspace/programs/src/{name}.rs"))
             .unwrap_or_else(|e| panic!("{}: source for {program}: {e}", entry.name));
-        let creates_window = source.contains("Window::new(") || source.contains("Window::new_without_fonts(");
+        let creates_window = uses_window_constructor(&source);
         assert_eq!(creates_window, entry.mode == Mode::Gui, "{}: {program} mode does not match its window creation", entry.name);
     }
 }

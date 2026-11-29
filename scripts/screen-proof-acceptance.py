@@ -185,8 +185,8 @@ def check_breengel_runtime_display(serial, native):
     rows = [json.loads(m[1]) for m in re.finditer(r'^GT710_DISPLAY_V1 (.+)$', serial, re.M)]
     if not rows or {r.get('mode') for r in rows} != {1}:
         raise ValueError('BreenGL runtime display requires G27 logical mode 1')
-    preferred = native['native_raster'](native['board_inventory'](serial))
-    return native['display_snapshots'](rows, (preferred['width'], preferred['height']))
+    board = native['board_inventory'](serial)
+    return native['display_snapshots'](rows, native['display_catalogue'](board))
 
 
 def startup_categories(boot, native):

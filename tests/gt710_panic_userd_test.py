@@ -13,7 +13,7 @@ class UserdPublication(unittest.TestCase):
         for start,end in [('    /// Preparation only: share','    pub(crate) fn packet('),
                           ('    pub(crate) fn prepare(','    pub(crate) fn bound(')]:
             a=body.index(start);b=body.index(end,a);body=body[:a]+body[b:]
-        fixture=(ROOT/'tests/fixtures/gt710_panic_transport.rs').read_text()
+        fixture=(ROOT/'tests/fixtures/gt710_panic_transport.rs').read_text().replace('@ROOT@', str(ROOT))
         # Keep the existing receipt, ring-wrap, timeout and display assertions.
         # Only the mock device changes: BAR1 publication, not a VRAM store,
         # advances the device and writes an engine receipt.

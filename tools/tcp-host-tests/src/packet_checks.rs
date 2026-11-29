@@ -203,7 +203,7 @@ fn assert_dma_keeps_frame_after_ack(bus: u64) {
 #[test]
 fn packet_storage_moves_between_user_tcp_and_dma() {
     let _serial = harness::lock(5_000_000);
-    let flow = Flow::connect(40501);
+    let flow = Flow::connect_prepared(40501);
     let followup = Flow::connect(40507);
     let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
     let payload = core::array::from_fn::<_, PAYLOAD, _>(|i| (i % 251) as u8);
