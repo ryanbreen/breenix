@@ -3821,13 +3821,19 @@ impl ReadLease {
         mut write: impl FnMut(usize, &[u8]) -> Result<(), i32>,
     ) -> Result<usize, i32> {
         while self.copied < self.len {
-            let pieces = read_connection(&self.conn, |conn| {
-                let pieces = (conn.rx_reader == self.token)
-                    .then(|| conn.rx_buffer.prefix(self.copied, self.len - self.copied));
-                #[cfg(test)]
-                concurrency_probe::event(concurrency_probe::Event::ReceiveRead(self.conn.local_port));
-                pieces
-            }).flatten();
+            let pieces = ownership::find(&self.conn)
+                .and_then(|pin| {
+                    pin.read_before_copy(|conn| {
+                        let pieces = (conn.rx_reader == self.token)
+                            .then(|| conn.rx_buffer.prefix(self.copied, self.len - self.copied));
+                        #[cfg(test)]
+                        concurrency_probe::event(concurrency_probe::Event::ReceiveRead(
+                            self.conn.local_port,
+                        ));
+                        pieces
+                    })
+                })
+                .flatten();
             let Some(pieces) = pieces else {
                 return if self.copied != 0 {
                     Ok(self.copied)

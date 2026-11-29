@@ -59,6 +59,19 @@ impl Connection {
         })
     }
 
+    pub fn read_before_copy<R>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&TcpConnection) -> R,
+    ) -> Option<R> {
+        let result = self.read(f);
+        // Help arrivals that queued under the snapshot lock before the
+        // reader enters a faultable copy. A competing owner can still drain.
+        if self.rx_pending.load(Ordering::Acquire) && self.update(false, |_| ()).is_some() {
+            self.drive();
+        }
+        result
+    }
+
     /// State ownership covers both the state operation and the backlog pass.
     /// A try caller never waits for another CPU's state holder.
     pub fn update<R>(

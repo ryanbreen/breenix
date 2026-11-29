@@ -828,6 +828,9 @@ Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed he
   arrival retains the driver-owned fragments or copies the borrowed data into
   the existing pool because its driver buffer can expire before the owner
   runs. The worker retries a budgeted pass through the durable wake path.
+- A receive lease tries the existing bounded drain after releasing its frame
+  snapshot lock if arrivals queued while it held the lock, because the
+  following user copy can fault before the lease returns to TCP.
 - The output owner stamps one packet or offload batch before submitting it.
   An ACK arriving during submission waits on that incarnation's RX backlog
   until the owner commits the flight or records the refusal, so a full ring
