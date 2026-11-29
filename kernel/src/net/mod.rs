@@ -531,6 +531,7 @@ struct PendingArpPacket {
     ip_packet: Vec<u8>,
 }
 
+static ARP_RX_REQUEUE_ALLOC_DROPS: AtomicU64 = AtomicU64::new(0);
 static ARP_PENDING_QUEUE: Mutex<Vec<PendingArpPacket>> = Mutex::new(Vec::new());
 
 fn enqueue_arp_pending_packet(next_hop: [u8; 4], ip_packet: Vec<u8>) -> Result<(), TxError> {
@@ -594,8 +595,13 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
 
     let _guard = net_lock_guard();
     let mut queue = ARP_PENDING_QUEUE.lock();
-    for packet in remaining {
-        if queue.len() >= MAX_ARP_PENDING_QUEUE_SIZE || queue.try_reserve(1).is_err() {
+    let mut remaining = remaining.into_iter();
+    while let Some(packet) = remaining.next() {
+        if queue.len() >= MAX_ARP_PENDING_QUEUE_SIZE {
+            break;
+        }
+        if queue.try_reserve(1).is_err() {
+            ARP_RX_REQUEUE_ALLOC_DROPS.fetch_add(1 + remaining.len() as u64, Ordering::Relaxed);
             break;
         }
         queue.push(packet);
@@ -787,6 +793,12 @@ pub fn dump_loopback_state() {
         crate::task::scheduler::isr_wakeup_depth(0),
         crate::task::scheduler::isr_wakeup_buffer_full(),
         crate::task::scheduler::enqueue_stalled_reclaimed(),
+    );
+    crate::serial_println!(
+        "net: udp_rx_alloc_drops={} icmp_rx_reply_drops={} arp_rx_requeue_alloc_drops={}",
+        crate::socket::udp::rx_alloc_drops(),
+        icmp::rx_reply_drops(),
+        ARP_RX_REQUEUE_ALLOC_DROPS.load(Ordering::Relaxed),
     );
     crate::task::scheduler::emit_wake_attribution_counters();
     if pump_tid != 0 {
@@ -1432,7 +1444,7 @@ pub fn send_tcp_batch(
         .map_err(|_| BatchError::Refused)?;
     send_ethernet_checked(&mac, ethernet::ETHERTYPE_IPV4, &packet, Some(mss)).map_err(|e| match e {
         SendError::Invalid(_) => BatchError::Unavailable,
-        SendError::Device(_) => BatchError::Refused,
+        SendError::NoBufs | SendError::Device(_) => BatchError::Refused,
     })
 }
 
@@ -1444,6 +1456,7 @@ pub fn send_ethernet(
 ) -> Result<(), &'static str> {
     send_ethernet_checked(dst_mac, ethertype, payload, None).map_err(|e| match e {
         SendError::Invalid(why) | SendError::Device(why) => why,
+        SendError::NoBufs => TxError::NoBufs.description(),
     })
 }
 
@@ -1451,6 +1464,8 @@ pub fn send_ethernet(
 enum SendError {
     /// The packet may not be sent as it is.
     Invalid(&'static str),
+    /// The frame could not be allocated.
+    NoBufs,
     /// The device did not take it.
     Device(&'static str),
 }
@@ -1464,6 +1479,22 @@ fn send_ethernet_checked(
     payload: &[u8],
     tso_mss: Option<u16>,
 ) -> Result<(), SendError> {
+    let frame = prepare_ethernet_frame(dst_mac, ethertype, payload, tso_mss)?;
+    match tso_mss {
+        None => driver_transmit(&frame).map_err(SendError::Device),
+        #[cfg(target_arch = "aarch64")]
+        Some(mss) => driver_transmit_tcp4_batch(&frame, mss),
+        #[cfg(target_arch = "x86_64")]
+        Some(_) => Err(SendError::Invalid("No device segments TCP")),
+    }
+}
+
+fn prepare_ethernet_frame(
+    dst_mac: &[u8; 6],
+    ethertype: u16,
+    payload: &[u8],
+    tso_mss: Option<u16>,
+) -> Result<Vec<u8>, SendError> {
     use SendError::Invalid;
     if ethertype == ethernet::ETHERTYPE_IPV4 && ipv4::Ipv4Packet::parse(payload).is_none() {
         return Err(Invalid("Invalid IPv4 packet"));
@@ -1484,15 +1515,8 @@ fn send_ethernet_checked(
     }
     let src_mac = get_mac_address().ok_or(Invalid("Network device not initialized"))?;
 
-    let frame = ethernet::EthernetFrame::build(&src_mac, dst_mac, ethertype, payload)
-        .map_err(SendError::Device)?;
-    match tso_mss {
-        None => driver_transmit(&frame).map_err(SendError::Device),
-        #[cfg(target_arch = "aarch64")]
-        Some(mss) => driver_transmit_tcp4_batch(&frame, mss),
-        #[cfg(target_arch = "x86_64")]
-        Some(_) => Err(Invalid("No device segments TCP")),
-    }
+    ethernet::EthernetFrame::build(&src_mac, dst_mac, ethertype, payload)
+        .map_err(|_| SendError::NoBufs)
 }
 
 /// Give `frame`, an IPv4 TCP batch, to the device that segments it.
@@ -1615,6 +1639,27 @@ fn enqueue_local_packet(ip_packet: Vec<u8>) -> Result<(), TxError> {
     Ok(())
 }
 
+/// Prepare the SYN+ACK on the receive path. A device refusal leaves the
+/// connection's timer responsible for retransmission; a queue or frame
+/// allocation failure denies admission of the child connection.
+pub(super) fn try_send_syn_ack(
+    src: [u8; 4],
+    dst: [u8; 4],
+    mac: [u8; 6],
+    ttl: u8,
+    payload: &[u8],
+) -> Result<(), TxError> {
+    let packet = ipv4::Ipv4Packet::try_build(src, dst, ipv4::PROTOCOL_TCP, ttl, payload)?;
+    if is_local_addr(dst) {
+        return enqueue_local_packet(packet);
+    }
+    // Reply directly to the sender of the SYN without waiting for ARP.
+    match send_ethernet_checked(&mac, ethernet::ETHERTYPE_IPV4, &packet, None) {
+        Err(SendError::NoBufs) => Err(TxError::NoBufs),
+        _ => Ok(()),
+    }
+}
+
 /// Never evict loopback packets. Accepted ARP misses are asynchronous success.
 /// Callers drain loopback only after releasing their protocol locks. `ttl` is
 /// the time to live the packet leaves with: the sending socket's IP_TTL.
@@ -1644,13 +1689,20 @@ pub fn ip_output(
     let next_hop = if same_subnet { dst } else { cfg.gateway };
     let ip_packet = ipv4::Ipv4Packet::try_build(src, dst, protocol, ttl, payload)?;
     if broadcast {
-        enqueue_local_packet(ipv4::Ipv4Packet::try_build(
-            src, dst, protocol, ttl, payload,
-        )?)?;
+        let frame = prepare_ethernet_frame(
+            &ethernet::BROADCAST_MAC,
+            ethernet::ETHERTYPE_IPV4,
+            &ip_packet,
+            None,
+        )
+        .map_err(|_| TxError::NoBufs)?;
+        enqueue_local_packet(ip_packet)?;
+        // Loopback already accepted this datagram. A device refusal here
+        // cannot be reported as send failure without inviting a duplicate.
+        let _ = driver_transmit(&frame);
+        return Ok(());
     }
-    let mac = if broadcast {
-        ethernet::BROADCAST_MAC
-    } else if let Some(mac) = arp::lookup(&next_hop) {
+    let mac = if let Some(mac) = arp::lookup(&next_hop) {
         mac
     } else {
         if get_mac_address().is_none() || next_hop == [0; 4] {
@@ -1668,6 +1720,7 @@ pub fn ip_output(
 /// Send an ICMP echo request (ping)
 #[allow(dead_code)] // Public API
 pub fn ping(dst_ip: [u8; 4]) -> Result<(), &'static str> {
-    let icmp_packet = icmp::IcmpPacket::echo_request(1, 1, b"breenix ping");
+    let icmp_packet =
+        icmp::IcmpPacket::try_echo_request(1, 1, b"breenix ping").map_err(TxError::description)?;
     send_ipv4(dst_ip, ipv4::PROTOCOL_ICMP, &icmp_packet)
 }

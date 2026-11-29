@@ -51,8 +51,13 @@ impl Jitter {
     /// Returns no source when the buffer cannot be allocated.
     pub fn new() -> Option<Self> {
         let mut scratch = Vec::new();
+        // boot: jitter is an optional input to the boot-time pool.
         scratch.try_reserve_exact(WORDS).ok()?;
-        scratch.resize(WORDS, 0);
+        for word in &mut scratch.spare_capacity_mut()[..WORDS] {
+            word.write(0);
+        }
+        // SAFETY: all WORDS elements were initialized above.
+        unsafe { scratch.set_len(WORDS) };
         Some(Self { scratch, walk: ticks(), health: HealthTests::new() })
     }
 

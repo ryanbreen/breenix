@@ -146,15 +146,19 @@ impl EpollInstance {
 
     fn ctl(&self, op: i32, fd: i32, file: &FileDescriptor, events: u32, data: u64) -> Result<(), i32> {
         let mut interests = self.interests.lock();
-        interests.prune();
         match op {
             EPOLL_CTL_ADD => {
                 if interests.find(fd, file).is_some() {
                     return Err(errno::EEXIST);
                 }
-                interests.entries.try_reserve(1).map_err(|_| errno::ENOMEM)?;
+                if interests.entries.len() == interests.entries.capacity()
+                    && !interests.entries.iter().any(|entry| entry.file.strong_count() == 0)
+                {
+                    interests.entries.try_reserve(1).map_err(|_| errno::ENOMEM)?;
+                }
+                interests.prune();
                 let gen = interests.next_gen();
-                interests.entries.push(Interest {
+                super::staging::push_reserved(&mut interests.entries, Interest {
                     fd,
                     file: file.description_ref(),
                     events,
@@ -166,6 +170,7 @@ impl EpollInstance {
                 });
             }
             EPOLL_CTL_MOD => {
+                interests.prune();
                 let gen = interests.next_gen();
                 let entry = interests.find(fd, file).ok_or(errno::ENOENT)?;
                 // Modifying an interest re-arms it, one-shot or edge-triggered.
@@ -177,6 +182,7 @@ impl EpollInstance {
                 entry.gen = gen;
             }
             EPOLL_CTL_DEL => {
+                interests.prune();
                 let before = interests.entries.len();
                 interests
                     .entries
@@ -193,11 +199,13 @@ impl EpollInstance {
     /// The live interests.
     fn snapshot(&self) -> Result<Vec<Interest>, i32> {
         let mut interests = self.interests.lock();
-        interests.prune();
         let mut copy = Vec::new();
         copy.try_reserve_exact(interests.entries.len())
             .map_err(|_| errno::ENOMEM)?;
-        copy.extend(interests.entries.iter().cloned());
+        interests.prune();
+        for interest in &interests.entries {
+            super::staging::push_reserved(&mut copy, interest.clone());
+        }
         Ok(copy)
     }
 
@@ -224,7 +232,7 @@ impl EpollInstance {
                 entry.gen = gen;
             }
             if report != 0 {
-                taken.push(Taken {
+                super::staging::push_reserved(&mut taken, Taken {
                     event: EpollEvent {
                         events: report,
                         data: entry.data,
@@ -476,7 +484,7 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
             };
             let (next, report) = evaluate(interest, file);
             if report != 0 || !next.same_state(interest) {
-                seen.push((next, report));
+                super::staging::push_reserved(&mut seen, (next, report));
             }
         }
         let taken = epoll.commit(seen, max)?;
@@ -503,10 +511,10 @@ fn wait(epfd: i32, events_ptr: u64, maxevents: i32, timeout: i32) -> Result<u64,
 
         let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH)?;
         let mut waits = WaitSet::new(tid);
-        waits.watch_queue(epoll.waiters.clone());
+        waits.watch_queue(epoll.waiters.clone()).map_err(|e| e as i32)?;
         for (interest, file) in snapshot.iter().zip(&files) {
             if let (false, Some(file)) = (interest.disabled, file) {
-                waits.watch(file, epoll_to_poll_events(interest.events));
+                waits.watch(file, epoll_to_poll_events(interest.events)).map_err(|e| e as i32)?;
             }
         }
         waits

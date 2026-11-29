@@ -10,6 +10,9 @@ mod hosted_io;
 mod llvm_host;
 #[path = "../kernel/src/syscall/iovec_range.rs"]
 mod iovec_range;
+#[allow(dead_code)] // Only the metadata append is used by this fixture.
+#[path = "../kernel/src/syscall/staging.rs"]
+mod staging;
 
 use std::cell::{Cell, RefCell};
 

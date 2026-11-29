@@ -425,15 +425,16 @@ impl FileDescriptor {
     /// Create the descriptor for a new open file description from an open(2)
     /// flags word. An allocation failure returns ENOMEM.
     pub fn try_opened(kind: FdKind, open_flags: u32) -> Result<Self, u64> {
+        Ok(Self::prepare_open(open_flags)?.finish(kind))
+    }
+
+    /// Allocate a description before opening an object that may publish state.
+    pub(crate) fn prepare_open(open_flags: u32) -> Result<PreparedOpen, u64> {
         let flags = super::fd_flags::from_open_flags(open_flags);
         let word = (open_flags & status_flags::O_ACCMODE) | (open_flags & SETTABLE_STATUS_FLAGS);
-        Ok(Self {
-            kind,
+        Ok(PreparedOpen {
             flags,
             description: Arc::try_new(OpenFileDescription::new(word)).map_err(|_| 12u64)?,
-            namespace_node: None,
-            mount_flags: Default::default(),
-            opened: crate::tty::revoke::now(),
         })
     }
 
@@ -519,6 +520,25 @@ impl FileDescriptor {
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
                 Some((word & !SETTABLE_STATUS_FLAGS) | (flags & SETTABLE_STATUS_FLAGS))
             });
+    }
+}
+
+/// A new open description allocated before its backing object opens.
+pub(crate) struct PreparedOpen {
+    flags: u32,
+    description: Arc<OpenFileDescription>,
+}
+
+impl PreparedOpen {
+    pub(crate) fn finish(self, kind: FdKind) -> FileDescriptor {
+        FileDescriptor {
+            kind,
+            flags: self.flags,
+            description: self.description,
+            namespace_node: None,
+            mount_flags: Default::default(),
+            opened: crate::tty::revoke::now(),
+        }
     }
 }
 

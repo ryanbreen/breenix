@@ -142,6 +142,29 @@ struct ShmInner {
     generation: u64,
 }
 
+impl ShmInner {
+    /// Writes through an existing mapping past EOF must not become file data.
+    fn zero_tail(&self, tail: u64) {
+        let offset = tail % PAGE_SIZE;
+        if offset == 0 {
+            return;
+        }
+        if let Some(frame) = find(&self.pages, tail / PAGE_SIZE) {
+            unsafe {
+                core::ptr::write_bytes(
+                    (crate::memory::physical_memory_offset().as_u64()
+                        + frame.start_address().as_u64()
+                        + offset) as *mut u8,
+                    0,
+                    (PAGE_SIZE - offset) as usize,
+                );
+                #[cfg(target_arch = "aarch64")]
+                core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
+            }
+        }
+    }
+}
+
 /// Anonymous backing also used by System V segments.
 pub struct ShmObject {
     ino: u64,
@@ -320,24 +343,7 @@ impl ShmObject {
                 inner.resizing = false;
                 return result;
             }
-            // Writes through a mapping past EOF must not become file contents
-            // on growth. Clear from min(old,new) even when the size increases.
-            let tail = len.min(old);
-            if tail % PAGE_SIZE != 0 {
-                if let Some(frame) = find(&inner.pages, tail / PAGE_SIZE) {
-                    unsafe {
-                        core::ptr::write_bytes(
-                            (crate::memory::physical_memory_offset().as_u64()
-                                + frame.start_address().as_u64()
-                                + tail % PAGE_SIZE) as *mut u8,
-                            0,
-                            (PAGE_SIZE - tail % PAGE_SIZE) as usize,
-                        );
-                        #[cfg(target_arch = "aarch64")]
-                        core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
-                    }
-                }
-            }
+            inner.zero_tail(len.min(old));
             let (keep, remove) = split(inner.pages.take(), len.div_ceil(PAGE_SIZE));
             inner.pages = keep;
             inner.size = len;
@@ -364,28 +370,7 @@ impl ShmObject {
             }
             inner.generation
         };
-        let mut frames = memory_common::allocate_zeroed_frames(1).ok_or(ENOMEM as u64)?;
-        let frame = frames.pop().ok_or(ENOMEM as u64)?;
-        crate::memory::frame_metadata::frame_register(frame);
-        // The node owns the registered frame, including allocation failure.
-        let node = PageNode {
-            index,
-            bit: 0,
-            count: 1,
-            frame: Some(frame),
-            left: None,
-            right: None,
-        };
-        let node = Box::try_new(node).map_err(|_| ENOMEM as u64)?;
-        let branch = Box::try_new(PageNode {
-            index,
-            bit: 0,
-            count: 0,
-            frame: None,
-            left: None,
-            right: None,
-        })
-        .map_err(|_| ENOMEM as u64)?;
+        let (node, branch) = prepare_page(index)?;
         let mut inner = self.inner.lock();
         if inner.resizing || inner.generation != generation {
             drop(inner);
@@ -400,6 +385,50 @@ impl ShmObject {
         insert(&mut inner.pages, node, branch);
         Ok(())
     }
+
+    /// Write one page-bounded chunk with the descriptor's I/O guard held.
+    /// A missing page and its radix nodes are prepared before EOF can move.
+    pub(crate) fn write_page_locked(&self, offset: u64, bytes: &[u8]) -> Result<(), u64> {
+        let index = offset / PAGE_SIZE;
+        let in_page = offset % PAGE_SIZE;
+        let end = offset + bytes.len() as u64;
+        let mut inner = self.inner.lock();
+        let mut spare = None;
+        let frame = if let Some(frame) = find(&inner.pages, index) {
+            frame
+        } else {
+            drop(inner);
+            let (node, branch) = prepare_page(index)?;
+            inner = self.inner.lock();
+            if let Some(frame) = find(&inner.pages, index) {
+                // A mapped writer or reader fault could have populated it.
+                spare = Some((node, branch));
+                frame
+            } else {
+                let frame = node.frame.expect("prepared shared-memory leaf");
+                insert(&mut inner.pages, node, branch);
+                frame
+            }
+        };
+        if end > inner.size {
+            inner.zero_tail(inner.size);
+        }
+        // The I/O guard excludes resize, and the object lock keeps a newly
+        // backed page and its extended EOF behind the same publication point.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                (crate::memory::physical_memory_offset().as_u64()
+                    + frame.start_address().as_u64()
+                    + in_page) as *mut u8,
+                bytes.len(),
+            );
+        }
+        inner.size = inner.size.max(end);
+        drop(inner);
+        drop(spare);
+        Ok(())
+    }
     pub(crate) fn resizing(&self) -> bool {
         self.inner.lock().resizing
     }
@@ -412,6 +441,32 @@ impl ShmObject {
         crate::memory::frame_metadata::frame_incref(frame);
         Some(frame)
     }
+}
+
+fn prepare_page(index: u64) -> Result<(Box<PageNode>, Box<PageNode>), u64> {
+    let mut frames = memory_common::allocate_zeroed_frames(1).ok_or(ENOMEM as u64)?;
+    let frame = frames.pop().ok_or(ENOMEM as u64)?;
+    crate::memory::frame_metadata::frame_register(frame);
+    // The node owns the registered frame, including allocation failure.
+    let node = Box::try_new(PageNode {
+        index,
+        bit: 0,
+        count: 1,
+        frame: Some(frame),
+        left: None,
+        right: None,
+    })
+    .map_err(|_| ENOMEM as u64)?;
+    let branch = Box::try_new(PageNode {
+        index,
+        bit: 0,
+        count: 0,
+        frame: None,
+        left: None,
+        right: None,
+    })
+    .map_err(|_| ENOMEM as u64)?;
+    Ok((node, branch))
 }
 
 fn current_pid() -> i32 {

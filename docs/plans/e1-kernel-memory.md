@@ -2402,6 +2402,27 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - x86-64 and ARM64: the same on both.
 - Boot: not needed. A fallible API has the same success path, and the sweeps settle the failure paths.
 
+#### E1-11 decisions (DEV-39(2), DEV-64)
+
+- Memory advice and placement helpers remain with E1-12 because their effects are VMA, page-table and frame
+  custody changes. Non-descriptor clone construction remains with E1-13 because it prepares and publishes a
+  child process and scheduler thread. The private descriptor copy already uses E1-14a.
+- The jitter source and firmware RTC stay optional at boot because startup already handles their absence.
+  The syscall EFER update is a register bit operation. The interrupt entry and handler audit found no
+  in-scope allocations to relocate.
+- Sendmsg keeps its control staging separate from the E1-14a counted copy so that the syscall can parse the
+  bounded descriptor-number array before acquiring references.
+- Recvmsg prepares its descriptor slots in the protocol's pre-copy callback, since AF_UNIX still owns
+  the queued message there. A stream WAITALL with room for ancillary data may reserve slots before
+  it first copies plain data, because a later chunk can carry rights after those bytes have been delivered.
+- Futex ordered indexes use caller-reserved vector capacity because the current keys need ordered lookup
+  and the standard tree cannot reserve an insertion before the user-word change or waiter wake.
+- PI futexes reserve one grant slot per blocked waiter and one owner slot per contended key at wait
+  admission because unlock and owner-death handoff must still complete when the heap is exhausted.
+- The E1-11 guard includes the x86 interrupt root and scans for infallible allocation APIs.
+  The host recvmsg fixture injects slot failure at the syscall boundary, where EMFILE and ENOMEM
+  must produce different observable results.
+
 #### E1-14a decisions (DEV-39(2), DEV-63, DEV-64)
 
 - E1-14a moves `sendmsg` rights, poll/select and epoll lookups, non-sharing `clone`, table copying, and `metadata::descriptor_entry` ahead of the remaining E1-11 conversions because those paths depend on the same descriptor copy boundary.
@@ -2414,6 +2435,54 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - Native `fstat`, `fstatfs`, `F_SETFL`, ioctl, file-backed mmap and message-queue target lookup use fallible snapshots because each retains descriptor state after its table lookup, and vectored I/O propagates snapshot `ENOMEM` before starting its transfer.
 - The blocking I/O witness now keeps only the socket or pipe handles it inspects, because copying full descriptor kinds there allocated unused FIFO names.
 - The fixed-size slab array copy becomes a fallible in-place initializer because the descriptor table was its caller and the array must stay off the kernel stack.
+
+#### E1-16 decisions (DEV-39(2), DEV-68)
+
+- TCP reports ENOBUFS at send-buffer admission and retries wire construction or output once bytes
+  are accepted, because a failed syscall must not invite the caller to resend bytes TCP owns.
+- A received TCP payload reserves its contiguous stream growth up front or stages every uncovered
+  SACK span before committing, because sequence numbers, an accompanying FIN and the urgent byte
+  must stay available for the peer to retransmit when memory runs out.
+- A passive SYN reserves its indexes and builds the reply before publishing a child, because
+  allocation refusal drops the input while a device transmit refusal still uses the retransmission timer.
+- IPv4 broadcast prepares the Ethernet frame before admitting its local copy, because loopback
+  acceptance makes a retry unsafe even if the device later refuses its copy.
+- UDP retains the accepted MSG_MORE prefix on ENOBUFS from either a cork append or final output
+  because the failed call reports that it accepted none of the new bytes.
+- Unix send preparation reports ENOBUFS or a previously accepted stream prefix, while the E1-14a
+  counted descriptor copy and user receive staging retain ENOMEM and preserve the original queue entry.
+- Runtime name queries use the existing fallible protocol method because an owned Unix name can need
+  memory. The UDP lock check follows that method and the infallible wrapper serves test fixtures.
+- TCP records receive admission drops in its existing stats file, and the network diagnostics
+  include UDP allocation drops, ICMP reply drops and ARP allocation drops during requeue, so
+  receive accounting stays within the lane's files.
+- Existing reserved vector and deque writes remain in the inventory with their reservation boundaries,
+  because their capacity is secured before the allocation-sensitive operation publishes state.
+- The net-host-tests sweep drives the real out-of-order span queue, and the TCP-specific host harness
+  covers the socket-visible errno and receive FIN behavior because that harness already runs the
+  production TCP connection and both send and receive entry points.
+
+#### E1-17 decisions (DEV-39(2), DEV-68)
+
+- The remaining scalar pipe read caller uses the existing fallible waiter API before blocking because
+  an allocation failure must reach the reader before it can sleep without a waiter.
+- POSIX queue creation prepares the descriptor before linking the name because descriptor allocation can
+  fail after the queue itself has been built, and queue drop returns its charge in that case.
+- POSIX queues and shared memory use typed descriptor reservation and held-slot installation because
+  a descriptor limit is EMFILE and an allocation refusal is ENOMEM, and installation needs no allocation.
+- Shared-memory creation allocates the name and object only after finding the name absent, and truncates
+  only existing objects because a newly linked object already starts empty.
+- Shared-memory writes prepare and commit a page at a time because allocation failure must preserve EOF
+  on the first failed chunk and report only the committed prefix after partial progress.
+- SysV undo sharing reserves room for both task entries because failure inserting the child's row should
+  leave the parent's prior undo state intact.
+- Shared-memory mapping and CoW allocation failures use the existing counted OutOfMemory result and
+  its SIGKILL delivery because these faults have no syscall errno to return.
+- IPC retains ENOSPC for queue and identifier limits and uses ENOMEM for allocator failures. See
+  [mq_open(3)](https://man7.org/linux/man-pages/man3/mq_open.3.html),
+  [msgget(2)](https://man7.org/linux/man-pages/man2/msgget.2.html),
+  [semget(2)](https://man7.org/linux/man-pages/man2/semget.2.html) and
+  [shmget(2)](https://man7.org/linux/man-pages/man2/shmget.2.html).
 
 ### E1-21: the compile-time end state
 

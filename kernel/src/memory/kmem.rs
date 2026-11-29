@@ -412,3 +412,9 @@ pub fn write_stats(out: &mut impl core::fmt::Write) -> core::fmt::Result {
     super::kva::write_stats(out)?;
     super::large::write_stats(out)
 }
+
+/// Queue an item in space already reserved by a caller's prepare phase.
+pub(crate) fn push_back_reserved<T>(queue: &mut alloc::collections::VecDeque<T>, item: T) {
+    assert!(queue.len() < queue.capacity());
+    queue.push_back(item);
+}

@@ -8,7 +8,7 @@
 //! Thread-side callers once took the same lock without masking for the whole
 //! hold -- `ipc/poll.rs`'s `poll_fd` and three sites in `syscall/socket.rs`.
 //! Those holds now live in the UDP adapter, `impl ProtoOps for UdpSock` in
-//! `socket/udp.rs` (poll, bind, sendmsg, recvmsg, local_name), and the rules
+//! `socket/udp.rs` (poll, bind, sendmsg, recvmsg, try_local_name), and the rules
 //! below require each of them to go through `with_locked_masked` with no raw
 //! `.lock()` beside it, and `ipc/poll.rs` and `syscall/socket.rs` to stay off
 //! the lock entirely.
@@ -289,8 +289,8 @@ fn poll_fd_udp_arm_uses_the_masked_primitive() {
 fn poll_fd_udp_arm_rule_is_not_vacuous() {
     assert!(!mutated_rule_holds(
         "poll",
-        "crate::socket::udp::with_locked_masked(self, |s| !s.rx.is_empty())",
-        "self.state.lock().has_data()",
+        "crate::socket::udp::with_locked_masked(self, |s| {\n            (!s.rx.is_empty(), !s.flushing_cork)\n        })",
+        "{ let s = self.state.lock(); (!s.rx.is_empty(), !s.flushing_cork) }",
     ));
 }
 
@@ -342,8 +342,8 @@ fn sys_recvfrom_nonblocking_read_uses_the_masked_primitive() {
         "#823 shape failure: UdpSock::recvmsg takes the socket lock outside with_locked_masked"
     );
     assert!(
-        adapter_hold_is_masked(&repo_text(UDP_MODULE), "local_name"),
-        "#823 shape failure: UdpSock::local_name takes the socket lock outside with_locked_masked"
+        adapter_hold_is_masked(&repo_text(UDP_MODULE), "try_local_name"),
+        "#823 shape failure: UdpSock::try_local_name takes the socket lock outside with_locked_masked"
     );
     let syscalls = masked_text(&repo_text(SOCKET_SYSCALLS));
     assert!(

@@ -651,19 +651,27 @@ impl ProtoOps for UnixSock {
         let deadline = sk.common.snd_deadline();
         let mut sent = 0;
         loop {
-            let from = copy_name(&self.inner.lock().name)?;
+            let from = match copy_name(&self.inner.lock().name) {
+                Ok(from) => from,
+                Err(_) if sent > 0 => return Ok(sent),
+                Err(error) => return Err(send_errno(error)),
+            };
             let remaining = &msg.data[sent..];
             let payload = if self.kind == STREAM {
                 &remaining[..remaining.len().min(limit)]
             } else {
                 remaining
             };
-            let mut pending = Some(UnixMsg::new(
+            let mut pending = match UnixMsg::new(
                 payload,
                 core::mem::take(&mut msg.rights),
                 copy_cred(&msg.cred),
                 from,
-            )?);
+            ) {
+                Ok(message) => Some(message),
+                Err(_) if sent > 0 => return Ok(sent),
+                Err(error) => return Err(send_errno(error)),
+            };
             let n = wait_until(sk, msg.nonblock, deadline, || {
                 if sk.common.shut_wr() {
                     return Some(Err(EPIPE));
@@ -750,7 +758,8 @@ impl ProtoOps for UnixSock {
             drop(pending);
             let n = match n {
                 Ok(n) => n,
-                Err(e) => return if sent > 0 { Ok(sent) } else { Err(e) },
+                Err(_) if sent > 0 => return Ok(sent),
+                Err(error) => return Err(send_errno(error)),
             };
             if let Some(peer) = peer_ref.upgrade() {
                 peer.common.notify();
@@ -794,9 +803,6 @@ impl ProtoOps for UnixSock {
         }
         sk.common.notify();
         Ok(())
-    }
-    fn local_name(&self, _sk: &Socket) -> SockAddr {
-        SockAddr::Unix(self.inner.lock().name.clone())
     }
     fn try_local_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
         Ok(SockAddr::Unix(copy_name(&self.inner.lock().name)?))
@@ -937,6 +943,14 @@ impl ProtoOps for UnixSock {
 }
 
 /// Every name comes from a 108-byte sockaddr, but its owned copy can still fail.
+fn send_errno(error: i32) -> i32 {
+    if error == ENOMEM {
+        ENOBUFS
+    } else {
+        error
+    }
+}
+
 fn copy_name(name: &UnixName) -> Result<UnixName, i32> {
     let (bytes, path) = match name {
         UnixName::Unnamed => return Ok(UnixName::Unnamed),

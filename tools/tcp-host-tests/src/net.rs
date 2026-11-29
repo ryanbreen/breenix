@@ -57,14 +57,16 @@ pub fn send_ipv4_from(
     crate::harness::ip_output(src_ip, dst_ip, payload)
 }
 
-/// Link output of an IPv4 packet that `ipv4::Ipv4Packet::try_build` made.
-pub fn send_ethernet(_dst_mac: &[u8; 6], _ethertype: u16, packet: &[u8]) -> Result<(), &'static str> {
-    if packet.len() < ipv4::HEADER_LEN {
-        return Err("Invalid IPv4 packet");
-    }
-    let src = [packet[12], packet[13], packet[14], packet[15]];
-    let dst = [packet[16], packet[17], packet[18], packet[19]];
-    crate::harness::ip_output(src, dst, &packet[ipv4::HEADER_LEN..])
+/// A SYN+ACK reaches the harness device, which can refuse output.
+pub fn try_send_syn_ack(
+    src: [u8; 4],
+    dst: [u8; 4],
+    _: [u8; 6],
+    _: u8,
+    payload: &[u8],
+) -> Result<(), ()> {
+    let _ = crate::harness::ip_output(src, dst, payload);
+    Ok(())
 }
 
 pub fn drain_loopback_queue() {}
@@ -93,15 +95,9 @@ pub fn send_tcp_batch(
     crate::harness::batch_output(src, dst, segment, mss)
 }
 
-pub mod ethernet {
-    pub const ETHERTYPE_IPV4: u16 = 0x0800;
-}
-
 pub mod ipv4 {
     pub const PROTOCOL_TCP: u8 = 6;
     pub const DEFAULT_TTL: u8 = 64;
-    pub const HEADER_LEN: usize = 20;
-
     /// The addresses of a received packet, the fields TCP reads of one.
     pub struct Ipv4Packet<'a> {
         pub src_ip: [u8; 4],
@@ -109,25 +105,7 @@ pub mod ipv4 {
         pub payload: &'a [u8],
     }
 
-    impl Ipv4Packet<'_> {
-        /// A header with the addresses, then `data`; TCP reads only the addresses back.
-        pub fn try_build(
-            src_ip: [u8; 4],
-            dst_ip: [u8; 4],
-            protocol: u8,
-            ttl: u8,
-            data: &[u8],
-        ) -> Result<Vec<u8>, ()> {
-            let mut packet = vec![0u8; HEADER_LEN];
-            packet[0] = 0x45;
-            packet[8] = ttl;
-            packet[9] = protocol;
-            packet[12..16].copy_from_slice(&src_ip);
-            packet[16..20].copy_from_slice(&dst_ip);
-            packet.extend_from_slice(data);
-            Ok(packet)
-        }
-    }
+
 }
 
 pub mod icmp {

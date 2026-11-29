@@ -145,10 +145,11 @@ fn interpreter_cycle_and_invalid_elf_are_rejected() {
 }
 '''
 # The production module's super is the harness root in this isolated compilation.
-production = (arguments + images).replace("super::userptr::", "userptr::").replace("super::errno::", "errno::")
+production = (arguments + images).replace("super::", "")
+staging = f'#[allow(dead_code)] #[path = "{ROOT / "kernel/src/syscall/staging.rs"}"] mod staging;'
 with tempfile.TemporaryDirectory(prefix="breenix-exec-image-") as tmp:
     test = Path(tmp) / "tests.rs"
-    test.write_text(harness + production)
+    test.write_text(harness + staging + production)
     binary = Path(tmp) / "tests"
     env = dict(os.environ, CARGO_BUILD_JOBS="6")
     subprocess.run(["rustc", "--edition=2021", "--test", str(test), "-o", str(binary)], cwd=ROOT, env=env, check=True)

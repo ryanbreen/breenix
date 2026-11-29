@@ -186,7 +186,7 @@ impl ReleasedLeaf {
 
 pub mod fd {
     use crate::ipc::object::IpcFile;
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::sync::Arc;
     #[derive(Clone, Debug)]
     pub enum FdKind {
         Ipc(Arc<dyn IpcFile>),
@@ -209,21 +209,29 @@ pub mod fd {
     }
     #[derive(Default)]
     pub struct FdTable {
-        entries: BTreeMap<i32, FileDescriptor>,
-        next: i32,
+        entries: Vec<Option<FileDescriptor>>,
     }
     impl FdTable {
-        pub fn reserve_slot(&mut self) -> Option<i32> {
-            self.next += 1;
-            Some(self.next)
-        }
-        pub fn install_reserved(&mut self, fd: i32, desc: FileDescriptor) -> Result<i32, i32> {
-            self.entries.insert(fd, desc);
+        pub fn try_reserve_slot(&mut self) -> Result<i32, i32> {
+            self.entries.try_reserve(1).map_err(|_| 12)?;
+            let fd = self.entries.len() as i32 + 1;
+            self.entries.push(None);
             Ok(fd)
         }
-        pub fn release_reserved(&mut self, _fd: i32) {}
+        pub fn install_held(&mut self, fd: i32, desc: FileDescriptor) -> Result<i32, FileDescriptor> {
+            let Some(entry @ None) = self.entries.get_mut(fd as usize - 1) else {
+                return Err(desc);
+            };
+            *entry = Some(desc);
+            Ok(fd)
+        }
+        pub fn release_reserved(&mut self, fd: i32) {
+            if fd as usize == self.entries.len() {
+                self.entries.pop();
+            }
+        }
         pub fn get(&self, fd: i32) -> Option<&FileDescriptor> {
-            self.entries.get(&fd)
+            self.entries.get(usize::try_from(fd).ok()?.checked_sub(1)?)?.as_ref()
         }
     }
 }

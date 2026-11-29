@@ -101,6 +101,9 @@ pub mod object {
         pub fn notify(&self) {
             self.seq.fetch_add(1, Ordering::AcqRel);
         }
+        pub fn notify_writable(&self) {
+            self.notify();
+        }
         pub fn reuseaddr(&self) -> bool {
             self.reuse.load(Ordering::Acquire)
         }
@@ -111,6 +114,9 @@ pub mod object {
             self.rcvbuf.load(Ordering::Acquire)
         }
         pub fn rcv_deadline(&self) -> Option<u64> {
+            None
+        }
+        pub fn snd_deadline(&self) -> Option<u64> {
             None
         }
         /// IP_TTL is not modelled; every socket sends with the default.
@@ -132,7 +138,10 @@ pub mod object {
         fn sendmsg(&self, sk: &Arc<Socket>, msg: &mut SendMsg) -> Result<usize, i32>;
         fn recvmsg(&self, sk: &Arc<Socket>, msg: &mut RecvMsg) -> Result<usize, i32>;
         fn shutdown(&self, sk: &Arc<Socket>, how: u8) -> Result<(), i32>;
-        fn local_name(&self, sk: &Socket) -> SockAddr;
+        fn local_name(&self, sk: &Socket) -> SockAddr {
+            self.try_local_name(sk).unwrap()
+        }
+        fn try_local_name(&self, sk: &Socket) -> Result<SockAddr, i32>;
         fn peer_name(&self, sk: &Socket) -> Result<SockAddr, i32>;
         fn poll(&self, sk: &Socket) -> u16;
         fn release(&self, sk: &Socket);

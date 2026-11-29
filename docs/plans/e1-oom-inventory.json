@@ -2588,8 +2588,9 @@
   {
    "file": "kernel/src/ipc/fifo.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before an endpoint or waiter is published",
+   "status": "converted",
    "functions": [
     "FifoEntry::add_read_waiter",
     "FifoEntry::add_write_waiter",
@@ -2599,8 +2600,9 @@
   {
    "file": "kernel/src/ipc/mqueue.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the queue limit",
+   "rollback": "before the name is linked or the notification is installed",
+   "status": "converted",
    "functions": [
     "Delivery::new",
     "open"
@@ -2620,8 +2622,9 @@
   {
    "file": "kernel/src/ipc/mqueue/calls.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before a message is copied in or queued",
+   "status": "converted",
    "functions": [
     "mq_timedsend"
    ]
@@ -2629,8 +2632,9 @@
   {
    "file": "kernel/src/ipc/mqueue/dev.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before directory records are copied out or the position advances",
+   "status": "converted",
    "functions": [
     "push_dirent"
    ]
@@ -2638,8 +2642,9 @@
   {
    "file": "kernel/src/ipc/mqueue/store.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the queue limit",
+   "rollback": "before a message, waiter, charge or name is linked",
+   "status": "converted",
    "functions": [
     "Channel::receive",
     "Channel::send",
@@ -2652,10 +2657,10 @@
   {
    "file": "kernel/src/ipc/pipe.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before either endpoint or the pipe read waiter is published",
+   "status": "converted",
    "functions": [
-    "PipeBuffer::add_read_waiter",
     "PipeBuffer::try_add_read_waiter",
     "PipeBuffer::try_new_zero_refs"
    ]
@@ -2663,8 +2668,9 @@
   {
    "file": "kernel/src/ipc/shmem/namespace.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before name or link publication, or before shared-memory read position advances",
+   "status": "converted",
    "functions": [
     "ShmFile::read",
     "dirent",
@@ -2677,8 +2683,9 @@
   {
    "file": "kernel/src/ipc/stdin.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before the stdin waiter is queued",
+   "status": "converted",
    "functions": [
     "register_blocked_reader"
    ]
@@ -2686,8 +2693,9 @@
   {
    "file": "kernel/src/ipc/sysv/msg.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the identifier limit",
+   "rollback": "before the identifier or message is published",
+   "status": "converted",
    "functions": [
     "sys_msgget",
     "sys_msgsnd"
@@ -2696,8 +2704,9 @@
   {
    "file": "kernel/src/ipc/sysv/sem.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the identifier limit",
+   "rollback": "before the identifier, operation or waiter is published",
+   "status": "converted",
    "functions": [
     "sys_semget",
     "sys_semtimedop"
@@ -2706,8 +2715,9 @@
   {
    "file": "kernel/src/ipc/sysv/shm.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the identifier limit",
+   "rollback": "before the segment identifier is published",
+   "status": "converted",
    "functions": [
     "sys_shmget"
    ]
@@ -2715,8 +2725,9 @@
   {
    "file": "kernel/src/ipc/sysv/state.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the identifier limit",
+   "rollback": "before an object or message is published, semaphore values change or new undo rows are shared",
+   "status": "converted",
    "functions": [
     "IpcIds::insert",
     "MsgQueue::push",
@@ -2954,6 +2965,16 @@
    ]
   },
   {
+   "file": "kernel/src/memory/kmem.rs",
+   "owner": "E1-11",
+   "error": "ENOMEM",
+   "rollback": "the futex caller reserves queue capacity before a wake, move or enqueue",
+   "status": "converted",
+   "functions": [
+    "push_back_reserved"
+   ]
+  },
+  {
    "file": "kernel/src/memory/kmem_core.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
@@ -3102,8 +3123,8 @@
   {
    "file": "kernel/src/net/ethernet.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS at IP output",
+   "rollback": "Reserve frame and padding before device submission",
    "functions": [
     "EthernetFrame::build"
    ]
@@ -3111,18 +3132,17 @@
   {
    "file": "kernel/src/net/icmp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "Typed transmit error or counted receive reply drop",
+   "rollback": "Echo storage is reserved before encoding or handing a reply to IP",
    "functions": [
-    "IcmpPacket::build_echo",
-    "handle_icmp"
+    "IcmpPacket::build_echo"
    ]
   },
   {
    "file": "kernel/src/net/ipv4.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS",
+   "rollback": "Reserve the complete packet before passing it to any queue",
    "functions": [
     "Ipv4Packet::try_build"
    ]
@@ -3130,8 +3150,8 @@
   {
    "file": "kernel/src/net/mod.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS on send and counted ARP receive requeue drops",
+   "rollback": "Reserve the queue slot or stage the broadcast frame before publishing the packet",
    "functions": [
     "enqueue_arp_pending_packet",
     "enqueue_local_packet",
@@ -3141,10 +3161,9 @@
   {
    "file": "kernel/src/net/tcp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS on send, a counted receive admission drop, or ENOMEM for setup and proc reads",
+   "rollback": "Reserve send capacity before appending and receive capacity before publication",
    "functions": [
-    "ConnTable::push_reserved",
     "TcpConnection::publish_rx",
     "TcpConnection::queue_tx",
     "TcpConnection::receive_payload",
@@ -3162,8 +3181,8 @@
   {
    "file": "kernel/src/net/tcp/buckets.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM on control-plane setup or counted SYN drop",
+   "rollback": "Reserve both indexes before publishing any membership",
    "functions": [
     "Buckets::push_reserved",
     "Buckets::try_reserve_one"
@@ -3172,18 +3191,18 @@
   {
    "file": "kernel/src/net/tcp/receive.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "Counted TCP receive admission drop",
+   "rollback": "Discard staged spans on failure and reuse the removed slot when restoring a saved suffix",
    "functions": [
-    "Pending::insert",
-    "Pending::restore_front"
+    "Pending::restore_front",
+    "Pending::stage_spans"
    ]
   },
   {
    "file": "kernel/src/net/udp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS",
+   "rollback": "Reserve the complete datagram before passing it to IP",
    "functions": [
     "try_build_udp_packet"
    ]
@@ -3312,12 +3331,13 @@
   },
   {
    "file": "kernel/src/random/jitter.rs",
-   "owner": "E1-11",
-   "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "owner": "E1-4",
+   "error": "boot: omit the optional jitter source when its scratch buffer cannot be allocated",
+   "rollback": "before mixing any jitter samples",
    "functions": [
     "Jitter::new"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/serial.rs",
@@ -3393,8 +3413,8 @@
   {
    "file": "kernel/src/socket/addr.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM for address copying",
+   "rollback": "Reserve the owned name before copying bytes",
    "functions": [
     "owned_name"
    ]
@@ -3402,8 +3422,8 @@
   {
    "file": "kernel/src/socket/object.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM for socket allocation or receive staging",
+   "rollback": "Reserve the release slot at socket construction and stash storage before changing the stash",
    "functions": [
     "Socket::drop",
     "SocketCommon::put_back",
@@ -3413,8 +3433,8 @@
   {
    "file": "kernel/src/socket/tcp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM for receive staging",
+   "rollback": "Reserve copy space before reading stream or urgent data",
    "functions": [
     "TcpSock::recvmsg",
     "recv_oob"
@@ -3423,12 +3443,10 @@
   {
    "file": "kernel/src/socket/udp.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS on send, a counted receive allocation drop, or ENOMEM on receive copy",
+   "rollback": "Reserve the datagram and queue slot before charging the receive queue, reserve cork growth before appending, and retain the accepted cork prefix if final output returns ENOBUFS",
    "functions": [
-    "UdpSock::bind",
     "UdpSock::enqueue",
-    "UdpSock::ensure_bound",
     "UdpSock::recvmsg",
     "UdpSock::reserve",
     "UdpSock::sendmsg",
@@ -3450,8 +3468,8 @@
   {
    "file": "kernel/src/socket/unix.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS on send or ENOMEM for endpoint and receive preparation",
+   "rollback": "Reserve before publishing a name, connection, waiter or new data and preserve E1-14a counted descriptor snapshots",
    "functions": [
     "UnixSock::autobind",
     "UnixSock::connect",
@@ -3464,8 +3482,8 @@
   {
    "file": "kernel/src/socket/unix_msg.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOBUFS at send or ENOMEM during connection setup",
+   "rollback": "Reserve payload and queue storage before linking a message and remove provisional graph edges on failure",
    "functions": [
     "PendingLink::new",
     "UnixMsg::new",
@@ -3478,8 +3496,8 @@
   {
    "file": "kernel/src/socket/unix_ns.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send; a counted drop on receive",
-   "rollback": "before the segment is queued",
+   "error": "ENOMEM",
+   "rollback": "Reserve the owner row before linking the namespace binding",
    "functions": [
     "OwnerLease::reserve"
    ]
@@ -3500,7 +3518,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "sys_audio_write"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/blocking_io_oracle.rs",
@@ -3515,12 +3534,13 @@
   },
   {
    "file": "kernel/src/syscall/clone.rs",
-   "owner": "E1-11",
-   "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "owner": "E1-13",
+   "error": "EAGAIN or ENOMEM",
+   "rollback": "before publishing the child row or storing the TID",
    "functions": [
     "sys_clone_thread"
-   ]
+   ],
+   "reason": "E1-14a owns the converted descriptor-table preparation while E1-13 owns the remaining child and scheduler allocations."
   },
   {
    "file": "kernel/src/syscall/clone.rs",
@@ -3540,7 +3560,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "sys_close_range"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/epoll.rs",
@@ -3552,7 +3573,8 @@
     "EpollInstance::ctl",
     "EpollInstance::snapshot",
     "wait"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/epoll.rs",
@@ -3572,7 +3594,7 @@
    "error": "ENOMEM",
    "rollback": "before any user-visible effect of the call",
    "functions": [
-    "Arguments::append",
+    "Arguments::append_arg",
     "Arguments::copy_from_user",
     "Arguments::interpreter",
     "Arguments::slices",
@@ -3581,14 +3603,16 @@
     "copy_vector",
     "display_path",
     "read_image",
-    "try_box"
-   ]
+    "try_box",
+    "copy_string"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/fs.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before modifying a file, taking FIFO endpoint references, or copying records and advancing the directory position",
    "functions": [
     "handle_fifo_open",
     "handle_procfs_getdents64",
@@ -3600,8 +3624,11 @@
     "sys_ftruncate",
     "sys_getcwd",
     "sys_open_from",
-    "sys_truncate"
-   ]
+    "sys_truncate",
+    "ReservedSlot::take",
+    "sys_getdents64"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/fs.rs",
@@ -3619,14 +3646,15 @@
    "file": "kernel/src/syscall/futex.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before publishing a wait, changing the user word, or waking or moving waiters",
    "functions": [
     "FutexTable::enqueue",
-    "FutexTable::own",
     "FutexTable::pi_attempt",
-    "FutexTable::pi_unlock",
-    "FutexTable::requeue"
-   ]
+    "FutexTable::prepare_queue",
+    "FutexTable::requeue",
+    "OrderedIndex::prepare"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/graphics.rs",
@@ -3635,7 +3663,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "fbmmap"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/handlers.rs",
@@ -3649,8 +3678,10 @@
     "sys_fork_with_parent_context",
     "sys_read",
     "sys_setgroups",
-    "sys_spawn"
-   ]
+    "sys_spawn",
+    "change_credentials"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/handlers.rs",
@@ -3684,7 +3715,8 @@
    "functions": [
     "gather",
     "sys_writev"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/iovec.rs",
@@ -3705,7 +3737,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "snapshot_vectors"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/memory.rs",
@@ -3718,20 +3751,21 @@
   },
   {
    "file": "kernel/src/syscall/memory_advice.rs",
-   "owner": "E1-11",
+   "owner": "E1-12",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before the VMA or page-table change is published",
    "functions": [
     "sys_madvise",
     "sys_mlock",
     "sys_mlockall"
-   ]
+   ],
+   "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls."
   },
   {
    "file": "kernel/src/syscall/memory_common.rs",
-   "owner": "E1-11",
+   "owner": "E1-12",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before the VMA or page-table change is published",
    "functions": [
     "MmapGaps::alloc_slot",
     "MmapGaps::cut",
@@ -3742,7 +3776,8 @@
     "place_below_hint",
     "reserve_placement",
     "unmap_reservation"
-   ]
+   ],
+   "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls."
   },
   {
    "file": "kernel/src/syscall/metadata.rs",
@@ -3779,12 +3814,13 @@
   },
   {
    "file": "kernel/src/syscall/mod.rs",
-   "owner": "E1-11",
-   "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "owner": "E1-4",
+   "error": "boot: EFER bit update needs no allocation",
+   "rollback": "none: set the syscall extension in a CPU-local register",
    "functions": [
     "init"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/multiplex.rs",
@@ -3795,7 +3831,8 @@
     "WaitSet::add",
     "poll_wait",
     "select_wait"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/multiplex.rs",
@@ -3815,7 +3852,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "power_token"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/regular_read.rs",
@@ -3824,7 +3862,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "read"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/signal.rs",
@@ -3840,13 +3879,16 @@
    "file": "kernel/src/syscall/socket.rs",
    "owner": "E1-11",
    "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "rollback": "before sending bytes, consuming a message, or copying any received payload",
    "functions": [
     "copy_in",
     "hold_prefix",
     "read_iovecs",
-    "send_all"
-   ]
+    "send_all",
+    "sys_recvmsg",
+    "read_rights"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/socket.rs",
@@ -3856,7 +3898,7 @@
    "status": "converted",
    "scope": "Sendmsg rights copy",
    "functions": [
-    "read_rights"
+    "clone_send_rights"
    ]
   },
   {
@@ -3866,7 +3908,8 @@
    "rollback": "before any user-visible effect of the call",
    "functions": [
     "copy_path_bytes_from_user"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/task/event_queue.rs",
@@ -4258,12 +4301,13 @@
   },
   {
    "file": "kernel/src/time/firmware_rtc.rs",
-   "owner": "E1-11",
-   "error": "ENOMEM",
-   "rollback": "before any user-visible effect of the call",
+   "owner": "E1-4",
+   "error": "boot: omit the optional firmware RTC when its map cannot be allocated",
+   "rollback": "before publishing CLOCK; drop prepared frame leases",
    "functions": [
     "new_table"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/tls.rs",

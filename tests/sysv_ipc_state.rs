@@ -582,3 +582,24 @@ fn constants_and_limits_have_linux_values() {
     assert_eq!((IPC_PERM_SIZE, MSQID_DS_SIZE, SHMID_DS_SIZE), (48, 120, 112));
     assert_eq!(SemLayout::NATIVE.size(), if cfg!(target_arch = "x86_64") { 104 } else { 88 });
 }
+
+#[path = "../tools/test-support/fail_alloc.rs"]
+mod fail_alloc;
+
+#[test]
+fn failed_undo_sharing_does_not_publish_a_new_parent_list() {
+    let mut undo = UndoLists::new();
+    // Three rows leave capacity for one new task, but sharing with a
+    // parent that has no list requires two task entries.
+    for row in 1..=3 {
+        undo.join(row).unwrap();
+    }
+    let (result, injected) = fail_alloc::fail_nth(0, || undo.share(4, 5));
+    assert!(injected);
+    assert_eq!(result, Err(syscall::errno::ENOMEM));
+    assert_eq!(undo.leave(4), None);
+    assert_eq!(undo.leave(5), None);
+    undo.share(4, 5).unwrap();
+    assert_eq!(undo.leave(4), None);
+    assert!(undo.leave(5).is_some());
+}

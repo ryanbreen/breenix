@@ -240,6 +240,9 @@ mod process {
 
 mod syscall {
     use super::*;
+    #[allow(dead_code)] // This fixture uses only vector I/O staging.
+    #[path = STAGING_PATH]
+    mod staging;
     #[path = IOVEC_RANGE_PATH]
     mod iovec_range;
     #[allow(dead_code)] // Exercise the implicit-offset entry points.

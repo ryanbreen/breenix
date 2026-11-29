@@ -9,11 +9,11 @@ use super::store::{self, MqAttr, MQ_PRIO_MAX, NAME_MAX, PATH_MAX};
 use super::{Creator, Delivery, MessageQueue, MqFile, MqNotify, NotifyKind, NOTIFY_COOKIE_LEN};
 use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{status_flags, FdKind, FileDescriptor};
-use crate::ipc::object::{close_owner, IpcFile};
+use crate::ipc::object::close_owner;
 use crate::ipc::wait::IpcDeadline;
 use crate::process::ProcessId;
 use crate::signal::timers::{SIGEV_NONE, SIGEV_SIGNAL, SIGEV_THREAD};
-use crate::syscall::errno::{EBADF, EFAULT, EINVAL, EMFILE, ENAMETOOLONG, ENOMEM, ESRCH};
+use crate::syscall::errno::{EBADF, EFAULT, EINVAL, ENAMETOOLONG, ENOMEM, ESRCH};
 use crate::syscall::userptr::{copy_from_user, copy_to_user, read_user_bytes, write_user_bytes};
 use crate::syscall::SyscallResult;
 use alloc::sync::Arc;
@@ -129,15 +129,15 @@ pub(super) fn open_descriptor(
     // Hold a descriptor slot first, so a full table refuses the open before
     // a queue is created.
     let (slot, creator) = crate::process::with_process_manager(|manager| {
-        let (_, process) = manager.find_process_by_thread_mut(tid)?;
+        let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH as u64)?;
         let creator = Creator {
             uid: process.cred.uid,
             limit: process.limits.get(crate::process::limits::MSGQUEUE).soft,
         };
-        process.fd_table.reserve_slot().map(|slot| (slot, creator))
+        let slot = process.fd_table.try_reserve_slot().map_err(|e| e as u64)?;
+        Ok::<_, u64>((slot, creator))
     })
-    .flatten()
-    .ok_or(EMFILE as u64)?;
+    .ok_or(ESRCH as u64)??;
 
     let release = || {
         crate::process::with_process_manager(|manager| {
@@ -146,13 +146,7 @@ pub(super) fn open_descriptor(
             }
         });
     };
-    let entry = super::open(name, oflag, mode, attr, &cred, creator)
-        .and_then(|queue| Arc::try_new(MqFile::new(queue)).map_err(|_| ENOMEM as u64))
-        .and_then(|file| {
-            let file: Arc<dyn IpcFile> = file;
-            FileDescriptor::try_opened(FdKind::Ipc(file), fd_oflag)
-        });
-    let entry = match entry {
+    let entry = match super::open(name, oflag, mode, attr, &cred, creator, fd_oflag) {
         Ok(entry) => entry,
         Err(e) => {
             release();
@@ -161,7 +155,7 @@ pub(super) fn open_descriptor(
     };
     crate::process::with_process_manager(|manager| {
         let (_, process) = manager.find_process_by_thread_mut(tid).ok_or(ESRCH as u64)?;
-        process.fd_table.install_reserved(slot, entry).map_err(|_| EMFILE as u64)
+        process.fd_table.install_held(slot, entry).map_err(|_| ESRCH as u64)
     })
     .ok_or(ESRCH as u64)?
     .map(|fd| fd as u64)
