@@ -728,3 +728,36 @@ concurrency, loss or RTT named in the prediction.
   previously retained spans intact. Take the farthest spans from the
   largest other holder so the spans nearest its hole can still extend the
   cumulative ACK. [RFC 2018 §8](https://datatracker.ietf.org/doc/html/rfc2018#section-8).
+- Count in-order admission by the slots a segment actually adds, because the
+  window promises one slot per segment. A queued span taken whole moves its
+  own slot to the stream without adding one, a span left partly queued keeps one,
+  and each incoming piece costs one. A segment that does not fit is trimmed to
+  the prefix that does (RFC 9293 §3.10.7.4 lets a receiver keep the
+  acceptable part of a segment), so whenever a slot is free the piece at
+  RCV.NXT is accepted and a retransmission that fills a hole is not refused for
+  slots while the window is open.
+- Receiver silly-window avoidance ([RFC 1122 §4.2.3.3](https://datatracker.ietf.org/doc/html/rfc1122#section-4.2.3.3))
+  applies to a closed window again: it reopens only when the reader has freed
+  `min(MSS, rcv_cap / 2)` bytes. The one exemption is a window held closed
+  only by the fragment cap, where the free bytes already meet that threshold:
+  it reopens by the whole slots free, at least one slot (`min(recv MSS, 4 KiB)`
+  bytes). The exemption exists because a loopback slot (4 KiB) is smaller
+  than the loopback MSS (16 KiB), so without it a closed loopback window
+  would wait for four free slots while the byte limit was already met. It
+  cannot invite segments below one slot, and a window the byte limit closed
+  keeps the full threshold.
+
+Known limits (review Minors 1 and 2 of #3364, recorded and not fixed here):
+
+- The copy RX progress reserve is 32 frames, and a loopback connection's
+  grant is `16,384 / 4,096 = 4` frames. With the 224 shared frames full, at
+  most 8 loopback receivers can each hold one unread reserve segment; a
+  ninth gets no reserve frame until one of them reads. Before the per-MSS
+  grant the bound was 32 connections. Ethernet paths still grant one frame.
+- The window offers each free slot a full segment's worth of bytes
+  (`min(recv MSS, 4 KiB)`), while admission counts slots. A sender of short
+  segments near the cap is offered more bytes than the slots can hold; the
+  excess is trimmed or dropped inside the window and returns at
+  retransmission pace. When the fragment limit binds, the advertised right
+  edge can move left (the window shrinks), which RFC 9293 §3.8.6
+  discourages; the byte-limited window still does not shrink.

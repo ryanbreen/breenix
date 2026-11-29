@@ -1315,16 +1315,19 @@ impl TcpConnection {
         }
     }
 
-    /// RFC 1122 receiver-side silly-window avoidance. Keep the previous right
-    /// edge until the reader earns at least an MSS (or half a small buffer).
-    /// A tight fragment limit can reduce that offer or reopen a closed window
-    /// by less than an MSS. The first SYN is unscaled.
+    /// RFC 1122 4.2.3.3 receiver-side silly-window avoidance. Keep the previous
+    /// right edge until the reader earns at least an MSS (or half a small
+    /// buffer) of bytes. A tight fragment limit can reduce that offer. One
+    /// exemption: a closed window whose bytes already meet the threshold, held
+    /// closed only by the fragment cap, reopens by the whole slots free, at
+    /// least one slot. The first SYN is unscaled.
     fn rcv_window(&self, syn: bool) -> u16 {
         let fragment_space = self.rx_fragment_space();
         let available = self.rcv_space().min(fragment_space);
         let offered = self.offered_space();
         let threshold = (self.mss as usize).min(self.rcv_cap / 2).max(1);
-        let space = if syn || offered == 0 || available >= offered + threshold {
+        let fragment_closed = offered == 0 && self.rcv_space() >= threshold && fragment_space != 0;
+        let space = if syn || fragment_closed || available >= offered + threshold {
             available
         } else {
             offered.min(fragment_space)
@@ -2243,8 +2246,8 @@ impl TcpConnection {
 
     /// The longest prefix of `len` bytes at `offset` that `take_payload` can
     /// publish as at most `entries` new stream entries. Whenever a slot is
-    /// free, the piece at RCV.NXT fits, so an open window always makes
-    /// progress. An urgent byte leaves the stream, so the pieces on either
+    /// free, the piece at RCV.NXT fits, so a segment at RCV.NXT in an
+    /// open window moves it forward. An urgent byte leaves the stream, so the pieces on either
     /// side of it count separately.
     fn fit_entries(
         &self,
