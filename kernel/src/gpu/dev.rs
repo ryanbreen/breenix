@@ -5,7 +5,6 @@
 //! 1.8, ruling 47): VirtIO response types on VirGL, command-buffer statuses on SVGA3D.
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use gpu_abi::{backend, kind};
@@ -310,21 +309,12 @@ impl Device {
             Device::Gk208(d) => d.reset_done(),
         }
     }
-    pub fn restart(&mut self) -> (Vec<Request>, Result<(), &'static str>) {
+    pub(super) fn retire_reset_requests(&mut self, mut retire: impl FnMut(Request)) {
         match self {
-            Device::Virgl(d) => {
-                let (held, up) = d.restart();
-                (held.into_iter().map(Request::Virgl).collect(), up)
-            }
+            Device::Virgl(d) => d.retire_reset_requests(|req| retire(Request::Virgl(req))),
+            Device::Svga(d) => d.retire_reset_requests(|req| retire(Request::Svga(req))),
             #[cfg(target_arch = "x86_64")]
-            Device::Gk208(d) => {
-                let (held, up) = d.restart();
-                (held.into_iter().map(Request::Gk208).collect(), up)
-            },
-            Device::Svga(d) => {
-                let (held, up) = d.restart();
-                (held.into_iter().map(Request::Svga).collect(), up)
-            }
+            Device::Gk208(_) => {}
         }
     }
     /// The VirGL control queue's notification address; 0 on SVGA3, whose submission is the

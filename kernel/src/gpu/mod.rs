@@ -604,9 +604,8 @@ struct Core {
     display: display::State,
     /// The control queue's size, kept while the device is out for a reset.
     queue_size: usize,
-    /// A device whose reset was never confirmed, with every request it was given or that
-    /// was queued for it: none of their memory is ever released.
-    wedged: Option<(Device, Vec<Request>)>,
+    /// A device whose reset was never confirmed. Its queued requests remain in backlog.
+    wedged: Option<Device>,
     status: u32,
     reason: CoreFailure,
     /// Each profile capability the device has, indexed by capability id.
@@ -1328,12 +1327,12 @@ impl Core {
     /// A request that can no longer reach a device: kept for ever while a device that may
     /// still use memory it names was never confirmed reset.
     fn unsendable(&mut self, req: Request) {
-        match self.wedged.as_mut() {
-            Some((_, keep)) => {
-                if keep.try_reserve(1).is_ok() { keep.push(req); }
-                else { core::mem::forget(req); } // uncertain DMA remains pinned
-            },
-            None => drop(req),
+        if self.wedged.is_some() {
+            if self.backlog.try_reserve(1).is_ok() {
+                self.backlog.push_back((self.epoch, req));
+            } else {
+                core::mem::forget(req); // uncertain DMA remains pinned
+            }
         }
     }
 
@@ -2142,10 +2141,8 @@ impl Core {
 
     /// The device confirmed the reset: nothing it was given, and nothing queued for it
     /// before the decision, is in use any more. Every resource from before is lost.
-    fn finish_reset(&mut self, dev: Device, held: Vec<Request>, up: Result<(), &'static str>) {
-        for req in held {
-            self.ended(req);
-        }
+    fn finish_reset(&mut self, mut dev: Device, up: Result<(), &'static str>) {
+        dev.retire_reset_requests(|req| self.ended(req));
         let epoch = self.epoch;
         let queued = self.backlog.len();
         for _ in 0..queued {
@@ -2156,8 +2153,10 @@ impl Core {
                 self.backlog.push_back((at, req));
             }
         }
-        let old: Vec<u32> = self.resources.iter().filter(|(_, r)| r.epoch < epoch).map(|(&id, _)| id).collect();
-        for id in old {
+        use core::ops::Bound::{Excluded, Unbounded};
+        let mut previous = Unbounded;
+        while let Some((&id, _)) = self.resources.range((previous, Unbounded)).find(|(_, r)| r.epoch < epoch) {
+            previous = Excluded(id);
             if let Some(r) = self.resources.get_mut(&id) {
                 r.lost = true;
                 if let Some((serial, _)) = r.unref.take() {
@@ -2198,8 +2197,7 @@ impl Core {
     /// The device did not complete the reset: it may still use everything it was given,
     /// so nothing is released, and the core refuses further work.
     fn reset_failed(&mut self, dev: Device) {
-        let queued: Vec<Request> = self.backlog.drain(..).map(|(_, r)| r).collect();
-        self.wedged = Some((dev, queued));
+        self.wedged = Some(dev);
         self.resetting = false;
         self.status = abi::status::DEVICE_FAILED;
         self.reason = "GPU device reset did not complete".into();
@@ -2968,35 +2966,48 @@ fn reset_device(tid: u64) {
     }
     dev.begin_reset();
     let start = now_ns();
-    while !dev.reset_done() && now_ns().saturating_sub(start) < RESET_BUDGET_NS {
+    let confirmed = loop {
+        if dev.reset_done() {
+            break true;
+        }
+        if now_ns().saturating_sub(start) >= RESET_BUDGET_NS {
+            break false;
+        }
         reaper_block(tid, EVENTS.load(Ordering::Acquire), SENT.load(Ordering::Acquire), Some(now_ns() + 1_000_000));
+    };
+    if !confirmed {
+        with_core(move |c| c.reset_failed(dev));
+        return;
     }
-    if dev.reset_done() {
-        let (held, up) = dev.restart();
+    let up = match &mut dev {
+        Device::Virgl(device) => device.restart(),
+        Device::Svga(device) => device.restart(),
         #[cfg(target_arch = "x86_64")]
-        let up = match (&mut dev, up) {
-            (Device::Gk208(device), Ok(())) => device.reprobe(),
-            (_, up) => up,
-        };
-        #[cfg(target_arch = "x86_64")]
-        if matches!(&dev, Device::Gk208(_)) {
-            if let Err(error) = up {
+        Device::Gk208(device) => {
+            let (held, up) = device.restart();
+            if let Err(error) = up.and_then(|()| device.reprobe()) {
                 // A fresh native probe may already have published work. A
                 // reset of the old epoch cannot release that new backing.
                 crate::serial_println!("GT710_NATIVE_REPROBE_REFUSAL {}", error);
                 with_core(move |c| {
-                    let epoch = c.epoch;
-                    c.backlog.extend(held.into_iter().map(|r| (epoch, r)));
                     c.reset_failed(dev);
+                    for req in held {
+                        c.unsendable(Request::Gk208(req));
+                    }
                     c.reason = error.into();
                 });
                 return;
             }
+            with_core(move |c| {
+                for req in held {
+                    c.ended(Request::Gk208(req));
+                }
+                c.finish_reset(dev, Ok(()));
+            });
+            return;
         }
-        with_core(move |c| c.finish_reset(dev, held, up));
-    } else {
-        with_core(move |c| c.reset_failed(dev));
-    }
+    };
+    with_core(move |c| c.finish_reset(dev, up));
 }
 
 /// An attributed native MMU fault is an adapter recovery, not a core reset.

@@ -2509,7 +2509,7 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - Boot attachment reserves controller tracking before starting an individual controller; PCI discovery
   and AHCI poller thread construction remain in the existing PCI and task bootstrap APIs.
 
-#### E1-19 checkpoint (DEV-39(2), DEV-69, DEV-70)
+#### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 
 - `gpu/dev.rs` now splits preparation, admission and dispatch. Callers reserve the SVGA
   command header and payload before queueing, then commit the screen plan at admission
@@ -2525,12 +2525,16 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   reader queues. A refused physical batch advances the detachment barrier, increments
   `input_oom_batches` and marks the next report from that device with loss. A loss-only
   report stays queued until it can be delivered.
-- The SVGA control command that starts or preempts the queue uses its own reserved DMA.
-  The reset teardown still needs an architectural decision. It encodes all old-generation
-  objects into one command buffer and can exceed its 524,288-byte limit for a live set
-  permitted by the surface table and per-owner quota. The host fixture reached 524,320 bytes
-  with 13,108 bound surfaces. Batching teardown changes the confirmation boundary.
-  Capping admission instead changes the supported capacity. Both choices need a ruling.
+- SVGA applies the original queue's terminal effects once, then builds teardown batches
+  from the remaining old-generation objects, keeping each object's commands together in
+  context, surface and screen order. Attachment reserves one 524,288-byte DMA payload,
+  header and matching command/effect scratch, reused after each completion because the
+  surface table and per-owner quotas allow more objects than one command buffer can hold.
+  Reset is confirmed only when the last batch has completed and no teardown remains.
+  Orphan cleanup borrows the same reservation while active and returns it during the
+  initial drain. The virtual backends retire confirmed requests from their existing
+  queues, and the core retains a failed reset's backlog in place, so neither operation
+  needs a second queue to hold the same requests.
 - The conversion guard remains red. Other driver, GPU, console, TTY, graphics, input and
   window inventory work is pending, including reset cleanup and allocation-free restart.
   No E1-19 inventory rows were found under `fs/` or `memory/`.

@@ -520,18 +520,21 @@ impl Device {
         self.pci.read_status() == 0
     }
 
-    /// After a confirmed reset: give back every request the device held, whose buffers
-    /// it can no longer use, and bring the device up again with an empty queue.
-    pub fn restart(&mut self) -> (Vec<Request>, Result<(), &'static str>) {
-        let held: Vec<Request> = self.inflight.iter_mut().filter_map(Option::take).collect();
+    /// After a confirmed reset, bring the queue back with its existing backing.
+    pub fn restart(&mut self) -> Result<(), &'static str> {
         let _access = crate::gpu::panic::Access::enter();
         self.queue.reset();
-        let up = match Self::start(&mut self.pci) {
+        match Self::start(&mut self.pci) {
             Ok(size) if size >= self.queue.size() => self.enable_queue(),
             Ok(_) => Err("virtio-gpu control queue shrank across the reset"),
             Err(e) => Err(e),
-        };
-        (held, up)
+        }
+    }
+
+    pub(super) fn retire_reset_requests(&mut self, mut retire: impl FnMut(Request)) {
+        for req in self.inflight.iter_mut().filter_map(Option::take) {
+            retire(req);
+        }
     }
 }
 

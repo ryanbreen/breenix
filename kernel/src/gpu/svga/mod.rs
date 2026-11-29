@@ -20,7 +20,7 @@
 //! pools once it is unowned and the device no longer has it, so an id is not reused while
 //! the device may still name it; an object a failed buffer left on the device is destroyed
 //! by a buffer of the backend's own. A reset destroys the objects made before the reset
-//! decision, in one buffer, and is confirmed when that buffer completes.
+//! decision in bounded batches, and is confirmed when the last batch completes.
 
 pub mod wire;
 pub mod commands;
@@ -235,10 +235,14 @@ impl Ids {
     /// Destroy commands for the objects `pick` selects that the device has, in the order
     /// that keeps each command valid: contexts (their views name surfaces), the screen
     /// target's binding, then surfaces and their MOBs.
-    fn destroy(&self, b: &mut Builder, pick: impl Fn(u64, bool) -> bool) {
+    fn destroy(&self, b: &mut Builder, pick: impl Fn(u64, bool) -> bool) -> bool {
         for (&ctx, d) in &self.ctxs {
             if !pick(d.gen, d.owned) {
                 continue;
+            }
+            let words = 8 * usize::from(d.defined) + 3 * d.mobs_defined.count_ones() as usize;
+            if !b.room_for_teardown(words) {
+                return false;
             }
             if d.defined {
                 b.c.command(wire::cmd::DX_BIND_CONTEXT, &[d.cid, wire::INVALID, 0]);
@@ -254,17 +258,23 @@ impl Ids {
             }
         }
         let screen_bound = |sid: u32| self.screen_sid == Some(sid);
-        let mut unbound_screen = false;
         for (&id, s) in &self.res {
             if !pick(s.gen, s.owned) {
                 continue;
             }
-            if s.defined && screen_bound(s.sid) && !unbound_screen {
+            let unbind_screen = s.defined && screen_bound(s.sid);
+            let unbind = s.defined && s.bound;
+            let mob = s.mob.as_ref().filter(|m| m.defined);
+            let words = 6 * usize::from(unbind_screen) + 4 * usize::from(unbind)
+                + 3 * (usize::from(s.defined) + usize::from(mob.is_some()));
+            if !b.room_for_teardown(words) {
+                return false;
+            }
+            if unbind_screen {
                 b.mark(What::ScreenSid(None));
                 b.c.unbind_screen();
-                unbound_screen = true;
             }
-            if s.defined && s.bound {
+            if unbind {
                 b.mark(What::Bound(id, false));
                 b.c.bind_surface(s.sid, wire::INVALID);
             }
@@ -272,7 +282,7 @@ impl Ids {
                 b.mark(What::Surface(id, false));
                 b.c.destroy_surface(s.sid);
             }
-            if let Some(m) = s.mob.as_ref().filter(|m| m.defined) {
+            if let Some(m) = mob {
                 b.mark(What::Mob(id, false));
                 b.c.destroy_mob(m.id);
             }
@@ -281,18 +291,26 @@ impl Ids {
             if !pick(t.gen, t.owned) {
                 continue;
             }
+            let mob = t.mob.as_ref().filter(|m| m.defined);
+            let unbind = t.defined && mob.is_some();
+            let words = 4 * usize::from(unbind)
+                + 3 * (usize::from(t.defined) + usize::from(mob.is_some()));
+            if !b.room_for_teardown(words) {
+                return false;
+            }
             if t.defined {
-                if t.mob.as_ref().is_some_and(|m| m.defined) {
+                if unbind {
                     b.c.bind_surface(sid, wire::INVALID);
                 }
                 b.mark(What::Transient(sid, false));
                 b.c.destroy_surface(sid);
             }
-            if let Some(m) = t.mob.as_ref().filter(|m| m.defined) {
+            if let Some(m) = mob {
                 b.mark(What::TransientMob(sid, false));
                 b.c.destroy_mob(m.id);
             }
         }
+        true
     }
 }
 
@@ -459,6 +477,15 @@ impl Builder {
         let mut marks = Vec::new();
         marks.try_reserve_exact(effects).map_err(|_| Error::NoMemory)?;
         Ok(Self { c: Commands::from_words(commands), effects: marks })
+    }
+
+    fn room_for_teardown(&self, words: usize) -> bool {
+        words <= wire::CB_MAX_BYTES / 4 - self.c.words().len()
+    }
+
+    fn clear(&mut self) {
+        self.c.clear();
+        self.effects.clear();
     }
 
     /// The next command has effect `what`.
@@ -736,6 +763,30 @@ struct Sent {
     slot: Option<u64>,
 }
 
+enum Reset {
+    Idle,
+    Drain,
+    Submitted(u64),
+    Complete,
+    Failed,
+}
+
+/// Scratch and DMA for one teardown batch; the next batch starts only after
+/// the device returns the header of the current one.
+struct ResetBacking {
+    builder: Builder,
+    dma: Option<CommandDma>,
+}
+
+impl ResetBacking {
+    fn reserve() -> Result<Self, Error> {
+        // Every marked teardown operation encodes at least three words.
+        let builder = Builder::reserve(wire::CB_MAX_BYTES / 4, wire::CB_MAX_BYTES / 12)?;
+        let dma = backing::allocate(wire::CB_MAX_BYTES, wire::CB_HEADER).ok_or(Error::NoMemory)?;
+        Ok(Self { builder, dma: Some(dma) })
+    }
+}
+
 pub struct Device {
     registers: u64,
     pub profile: Profile,
@@ -745,8 +796,8 @@ pub struct Device {
     next_id: u64,
     next_slot: u64,
     stopped: bool,
-    /// A reset in progress: the buffer destroying the old objects, once sent.
-    resetting: Option<Sent>,
+    reset: Reset,
+    reset_backing: ResetBacking,
     /// A buffer destroying orphaned objects is on the device.
     cleaning: bool,
     service_dma: Option<CommandDma>,
@@ -767,7 +818,8 @@ impl Device {
             registers,
             profile: Profile { dx: 0, bgra: 0, rgba: 0, r8: 0, width: 0, height: 0, screen_width: 0, screen_height: 0, contexts: 0, surfaces: 0 },
             pending, tables: Vec::new(), fence: None, next_id: 1, next_slot: 0, stopped: true,
-            resetting: None, cleaning: false, service_dma: None,
+            reset: Reset::Idle, reset_backing: ResetBacking::reserve()?,
+            cleaning: false, service_dma: None,
         };
         dev.write(wire::reg::ID, wire::ID_3);
         if dev.read(wire::reg::ID) != wire::ID_3 { return Err(Error::DeviceFault); }
@@ -839,21 +891,27 @@ impl Device {
         Ok(self.fill_buffer(dma, dx, body, tail))
     }
 
-    fn fill_buffer(&mut self, (mut header, mut payload): CommandDma, dx: Option<u32>,
+    fn fill_buffer(&mut self, mut dma: CommandDma, dx: Option<u32>,
         body: &Payload, tail: &[u32]) -> (DmaBox, DmaBox, u64) {
         let id = self.take_id();
-        for i in 0..body.len() { payload.put_u32(i * 4, body.word(i)); }
-        for (i, &word) in tail.iter().enumerate() { payload.put_u32((body.len() + i) * 4, word); }
+        for i in 0..body.len() { dma.1.put_u32(i * 4, body.word(i)); }
+        for (i, &word) in tail.iter().enumerate() {
+            dma.1.put_u32((body.len() + i) * 4, word);
+        }
+        Self::publish_buffer(&mut dma, dx, id, body.len() + tail.len());
+        (dma.0, dma.1, id)
+    }
+
+    fn publish_buffer((header, payload): &mut CommandDma, dx: Option<u32>, id: u64, words: usize) {
         header.put_u32(0, wire::status::PENDING);
         header.put_u32(4, 0);
         header.put_u64(8, id);
         header.put_u32(16, wire::CB_NO_IRQ | if dx.is_some() { wire::CB_DX_CONTEXT } else { 0 });
-        header.put_u32(20, ((body.len() + tail.len()) * 4) as u32);
+        header.put_u32(20, (words * 4) as u32);
         header.put_u64(24, payload.addr());
         header.put_u32(36, dx.unwrap_or(0));
         payload.publish();
         header.publish();
-        (header, payload, id)
     }
 
     /// A device-context command: answered synchronously (`svga_reg.h`, device context).
@@ -982,7 +1040,7 @@ impl Device {
 
     /// Issue an admitted command. Only queue and device state can defer it.
     pub fn send(&mut self, mut req: Request) -> Result<(), Request> {
-        if self.stopped || self.resetting.is_some() || !self.has_room(1) {
+        if self.stopped || !matches!(self.reset, Reset::Idle) || !self.has_room(1) {
             return Err(req);
         }
         if req.words.len() == 0 && req.fence.is_none() {
@@ -1078,106 +1136,166 @@ impl Device {
                 }
             }
             let upto = if status == wire::status::COMPLETED { u32::MAX } else { error_at };
-            apply(&sent.req.effects, upto);
-            let Sent { req, slot, .. } = sent;
-            let internal = req.internal;
+            apply(self.buffer_effects(&sent), upto);
+            let internal = sent.req.internal;
             if internal {
-                self.cleaning = false;
+                self.return_teardown_dma(sent);
+                self.clean_orphans();
+                continue;
             }
+            let Sent { req, slot, .. } = sent;
             let done = Done { tag: req.tag, fence: req.fence, answer: status, echoed, fenced: slot.is_some() };
             drop(req);
             self.clean_orphans();
-            if !internal {
-                return Reap::Done(done);
-            }
+            return Reap::Done(done);
         }
     }
 
-    /// Destroy, in a buffer of the backend's own, unowned objects a failed buffer left on
-    /// the device.
+    /// Destroy unowned objects a failed buffer left on the device. The orphan
+    /// buffer shares the reset reservation and is drained before reset reuses it.
     fn clean_orphans(&mut self) {
         if self.cleaning || !with_ids(|ids| ids.orphans).unwrap_or(false) || !self.has_room(1) {
             return;
         }
-        let mut b = Builder::new();
-        with_ids(|ids| ids.destroy(&mut b, |_, owned| !owned));
+        let b = &mut self.reset_backing.builder;
+        b.clear();
+        with_ids(|ids| ids.destroy(b, |_, owned| !owned));
         if b.c.is_empty() {
             return;
         }
-        let mut req = Request::new(Tag::Background, None, None, b);
+        let id = self.submit_teardown();
+        let (header, payload) = self.reset_backing.dma.take().unwrap();
+        let mut req = Request::null(Tag::Background);
         req.internal = true;
-        self.cleaning = req.prepare().is_ok() && self.send(req).is_ok();
+        self.pending.push_back(Sent { req, header: Some(header), _payload: Some(payload), id, slot: None });
+        self.cleaning = true;
+    }
+
+    fn submit_teardown(&mut self) -> u64 {
+        let id = self.take_id();
+        let dma = self.reset_backing.dma.as_mut().unwrap();
+        let words = self.reset_backing.builder.c.words();
+        for (i, &word) in words.iter().enumerate() {
+            dma.1.put_u32(i * 4, word);
+        }
+        Self::publish_buffer(dma, None, id, words.len());
+        self.issue(&self.reset_backing.dma.as_ref().unwrap().0, 0);
+        id
+    }
+
+    fn buffer_effects<'a>(&'a self, sent: &'a Sent) -> &'a [(u32, What)] {
+        if sent.req.internal { &self.reset_backing.builder.effects } else { &sent.req.effects }
+    }
+
+    fn return_teardown_dma(&mut self, sent: Sent) {
+        self.reset_backing.dma = Some((sent.header.unwrap(), sent._payload.unwrap()));
+        self.cleaning = false;
     }
 
     /// Start a reset: preempt the queued buffers the device has not started
     /// (`SVGA_DC_CMD_PREEMPT`, queue 0, whatever the buffer's id). Buffers already started
     /// run to their end.
     pub fn begin_reset(&mut self) {
-        let _ = self.device_command(&[wire::dc::PREEMPT, 0, 0]);
+        self.reset = match self.device_command(&[wire::dc::PREEMPT, 0, 0]) {
+            Ok(()) | Err(Error::Refused(_)) => Reset::Drain,
+            Err(_) => Reset::Failed,
+        };
     }
 
-    /// Whether the reset is confirmed: each buffer the device was given has a terminal
-    /// status, and a buffer destroying the objects made before the reset decision, sent
-    /// after them, has completed. Then the device names no memory of theirs.
+    /// Wait for the original buffers before applying their effects once, in queue order.
+    fn drain_for_reset(&mut self) -> Result<bool, Error> {
+        for s in &self.pending {
+            let Some(h) = s.header.as_ref() else { continue };
+            h.observe();
+            if h.u64_at(8) != s.id {
+                return Err(Error::DeviceFault);
+            }
+            match h.u32_at(0) {
+                wire::status::PENDING => return Ok(false),
+                wire::status::COMPLETED | wire::status::COMMAND_ERROR | wire::status::QUEUE_FULL
+                | wire::status::HEADER_ERROR | wire::status::PREEMPTED | wire::status::SUBMISSION_ERROR => {}
+                _ => return Err(Error::DeviceFault),
+            }
+        }
+        let mut stopped = false;
+        for s in &self.pending {
+            let Some(h) = s.header.as_ref() else { continue };
+            match h.u32_at(0) {
+                wire::status::COMPLETED => apply(self.buffer_effects(s), u32::MAX),
+                wire::status::COMMAND_ERROR => {
+                    apply(self.buffer_effects(s), h.u32_at(4));
+                    stopped = true;
+                }
+                _ => {}
+            }
+        }
+        if stopped {
+            self.start_queue()?;
+        }
+        if let Some(index) = self.pending.iter().position(|s| s.req.internal) {
+            let sent = self.pending.remove(index).unwrap();
+            self.return_teardown_dma(sent);
+        }
+        Ok(true)
+    }
+
+    /// Confirmation follows the last completed batch. Neither a pending buffer nor
+    /// an ambiguous answer permits reuse of its DMA or release of held requests.
     pub fn reset_done(&mut self) -> bool {
-        if self.resetting.is_none() {
-            let mut stopped = false;
-            for s in &self.pending {
-                let Some(h) = s.header.as_ref() else { continue };
-                h.observe();
-                match h.u32_at(0) {
+        match self.reset {
+            Reset::Idle | Reset::Failed => return false,
+            Reset::Complete => return true,
+            Reset::Drain => match self.drain_for_reset() {
+                Ok(false) => return false,
+                Ok(true) => {}
+                Err(_) => {
+                    self.reset = Reset::Failed;
+                    return false;
+                }
+            },
+            Reset::Submitted(id) => {
+                let (header, _) = self.reset_backing.dma.as_ref().unwrap();
+                header.observe();
+                if header.u64_at(8) != id {
+                    self.reset = Reset::Failed;
+                    return false;
+                }
+                match header.u32_at(0) {
                     wire::status::PENDING => return false,
-                    wire::status::COMPLETED => apply(&s.req.effects, u32::MAX),
-                    wire::status::COMMAND_ERROR => {
-                        apply(&s.req.effects, h.u32_at(4));
-                        stopped = true;
+                    wire::status::COMPLETED => {
+                        apply(&self.reset_backing.builder.effects, u32::MAX);
                     }
-                    // Preempted or refused: its commands did not run.
-                    _ => {}
+                    _ => {
+                        self.reset = Reset::Failed;
+                        return false;
+                    }
                 }
-            }
-            if stopped && self.start_queue().is_err() {
-                return false;
-            }
-            let mut b = Builder::new();
-            with_ids(|ids| {
-                let gen = ids.gen;
-                ids.destroy(&mut b, |g, _| g < gen);
-                if ids.screen.is_some() && ids.screen_sid.is_none_or(|sid| !ids.res.values().any(|s| s.sid == sid && s.gen >= gen)) {
-                    b.mark(What::Screen(None));
-                    b.c.destroy_screen();
-                }
-            });
-            if b.c.is_empty() {
-                return true;
-            }
-            let (words, effects) = b.take();
-            match self.buffer(None, &words) {
-                Ok((header, payload, id)) => {
-                    self.issue(&header, 0);
-                    let mut req = Request::null(Tag::Background);
-                    req.effects = effects;
-                    req.internal = true;
-                    self.resetting = Some(Sent { req, header: Some(header), _payload: Some(payload), id, slot: None });
-                }
-                Err(_) => return false,
             }
         }
-        let Some(r) = self.resetting.as_ref() else { return true };
-        match Self::status(r) {
-            Ok(Some((wire::status::COMPLETED, _))) => {
-                apply(&r.req.effects, u32::MAX);
-                true
+        let b = &mut self.reset_backing.builder;
+        b.clear();
+        with_ids(|ids| {
+            let gen = ids.gen;
+            let all = ids.destroy(b, |g, _| g < gen);
+            if all && b.room_for_teardown(3) && ids.screen.is_some()
+                && ids.screen_sid.is_none_or(|sid| !ids.res.values().any(|s| s.sid == sid && s.gen >= gen))
+            {
+                b.mark(What::Screen(None));
+                b.c.destroy_screen();
             }
-            _ => false,
+        });
+        if b.c.is_empty() {
+            self.reset = Reset::Complete;
+            return true;
         }
+        self.reset = Reset::Submitted(self.submit_teardown());
+        false
     }
 
-    /// After a confirmed reset: give back the requests the device held and accept
-    /// requests again. Their objects are gone; dropping them returns the ids.
-    pub fn restart(&mut self) -> (Vec<Request>, Result<(), &'static str>) {
-        let held: Vec<Request> = self.pending.drain(..).map(|s| s.req).filter(|r| !r.internal).collect();
-        self.resetting = None;
+    /// Confirmed teardown makes all old IDs eligible for reclamation.
+    pub fn restart(&mut self) -> Result<(), &'static str> {
+        debug_assert!(matches!(self.reset, Reset::Complete));
+        self.reset = Reset::Idle;
         self.cleaning = false;
         with_ids(|ids| {
             ids.screen_plan = ids.screen;
@@ -1193,7 +1311,13 @@ impl Device {
             }
             ids.collect();
         });
-        (held, Ok(()))
+        Ok(())
+    }
+
+    pub(super) fn retire_reset_requests(&mut self, mut retire: impl FnMut(Request)) {
+        for sent in self.pending.drain(..) {
+            retire(sent.req);
+        }
     }
 }
 
@@ -1204,7 +1328,9 @@ impl Drop for Device {
             for table in self.tables.drain(..) { core::mem::forget(table); }
             for sent in self.pending.drain(..) { core::mem::forget(sent); }
             if let Some(f) = self.fence.take() { core::mem::forget(f); }
-            if let Some(r) = self.resetting.take() { core::mem::forget(r); }
+            if matches!(self.reset, Reset::Submitted(_) | Reset::Failed) {
+                if let Some(dma) = self.reset_backing.dma.take() { core::mem::forget(dma); }
+            }
         }
     }
 }

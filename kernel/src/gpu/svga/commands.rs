@@ -20,6 +20,7 @@ impl Commands {
     pub fn bytes(&self) -> u32 { (self.words.len() * 4) as u32 }
     pub fn into_words(self) -> Vec<u32> { self.words }
     pub fn is_empty(&self) -> bool { self.words.is_empty() }
+    pub(super) fn clear(&mut self) { self.words.clear(); }
     pub fn command(&mut self, id: u32, payload: &[u32]) {
         self.words.extend_from_slice(&[id, (payload.len() * 4) as u32]);
         self.words.extend_from_slice(payload);

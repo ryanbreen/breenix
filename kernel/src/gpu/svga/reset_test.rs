@@ -63,7 +63,8 @@ fn reset_confirms_only_after_bounded_batches_using_one_dma_buffer() {
         next_id: 1,
         next_slot: 0,
         stopped: true,
-        resetting: None,
+        reset: Reset::Drain,
+        reset_backing: ResetBacking::reserve().unwrap(),
         cleaning: false,
         service_dma: None,
     };
