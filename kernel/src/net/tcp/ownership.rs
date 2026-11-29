@@ -253,11 +253,16 @@ impl Connection {
                     conn.tx_blocked = true;
                     conn.arm_retransmit();
                 }
-                work
+                work.map(|work| {
+                    work.map(|output| {
+                        let right = output.receive_window_extension(conn);
+                        (output, right)
+                    })
+                })
             }) else {
                 return true;
             };
-            let mut work = match work {
+            let (mut work, window_extension) = match work {
                 Ok(Some(work)) => work,
                 Ok(None) | Err(_) => {
                     *blocked |= work.is_err();
@@ -276,6 +281,11 @@ impl Connection {
                 .is_err()
             {
                 break;
+            }
+            if let Some(right) = window_extension {
+                locked(&self.backlog, "backlog", self.incarnation, |queue| {
+                    queue.right = right;
+                });
             }
             #[cfg(test)]
             concurrency_probe::event(concurrency_probe::Event::Submit(self.id.local_port));
@@ -425,8 +435,13 @@ impl Backlog {
 
     fn publish(&mut self, conn: &TcpConnection) {
         self.next = conn.recv_next;
-        self.right = conn.recv_right;
-        self.dispatch = conn.dispatch.is_some();
+        let dispatch = conn.dispatch.is_some();
+        // Submission may already have put a larger offer on the wire.
+        // Keep its queue-only edge until finish commits or refuses it.
+        if !self.dispatch || !dispatch {
+            self.right = conn.recv_right;
+        }
+        self.dispatch = dispatch;
     }
 
     /// Above the normal contention limit, retain only data that extends

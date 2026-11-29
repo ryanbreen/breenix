@@ -306,7 +306,10 @@ fn dev86_in_order_burst_uses_window_on_wire_before_submit_returns() {
                 assert_eq!(update.ack, start);
                 assert!(usize::from(update.window) >= SEGMENTS * SEGMENT);
                 for i in 0..SEGMENTS {
-                    flow.send_at(start.wrapping_add((i * SEGMENT) as u32), &[i as u8; SEGMENT]);
+                    flow.send_at(
+                        start.wrapping_add((i * SEGMENT) as u32),
+                        &[i as u8; SEGMENT],
+                    );
                 }
             }
         },

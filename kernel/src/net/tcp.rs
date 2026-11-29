@@ -1394,10 +1394,15 @@ impl TcpConnection {
         (space >> self.recv_shift(syn)).min(u16::MAX as usize) as u16
     }
 
+    fn window_right(&self, seg: &Segment) -> u32 {
+        seg.ack
+            .wrapping_add(u32::from(seg.window) << self.recv_shift(seg.flags.syn))
+    }
+
     /// Record the current offer for window updates, while allowing data
     /// already in flight against an earlier offer through admission.
     fn record_window(&mut self, seg: &Segment) {
-        let right = seg.ack.wrapping_add((seg.window as u32) << self.recv_shift(seg.flags.syn));
+        let right = self.window_right(seg);
         self.recv_offered_right = right;
         if seq_lt(self.recv_right, right) {
             self.recv_right = right;

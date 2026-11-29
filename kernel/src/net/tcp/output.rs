@@ -218,6 +218,12 @@ impl Output {
         }
     }
 
+    pub fn receive_window_extension(&self, conn: &TcpConnection) -> Option<u32> {
+        let flags = self.segment.flags;
+        let right = conn.window_right(&self.segment);
+        (flags.ack && !flags.rst && seq_lt(conn.recv_right, right)).then_some(right)
+    }
+
     pub fn grows_with_write(&self, mss: u16) -> bool {
         matches!(self.commit, Commit::Data { len, new_data: true, .. } if len < usize::from(mss))
     }

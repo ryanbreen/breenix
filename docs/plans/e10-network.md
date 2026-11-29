@@ -886,6 +886,11 @@ right edge. The releasing owner drains it, and the check verifies the full
 stream byte for byte. The existing short-segment limit still governs in-flight
 data that genuinely exceeds the receive stream's fragment credit.
 
+DEV-39(2) detail from the follow-up review: the existing backlog edge also
+covers a larger window from an output that has claimed publication, because
+the peer can act on that offer before submission returns and TCP commits
+the window.
+
 An immediate ACK follows the state release when another CPU holds state.
 The output claim pairs with release and a state recheck, because the state
 holder can finish before the old output owner relinquishes the claim. A
