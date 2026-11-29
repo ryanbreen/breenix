@@ -881,6 +881,23 @@ fn production_private_mapping_copies_and_preserves_the_canonical_page() {
     object::unlink_path("/dev/shm/private-regression");
 }
 #[test]
+fn a_refused_install_leaves_a_sharers_reservation_of_its_slot() {
+    // #3371 third review, Major 2. A thread an exec's kill marked is refused
+    // its install, which gives the slot back; a CLONE_FILES sharer reserves
+    // that number before the open's next hold. The open must not release it.
+    let _lock = kernel_fixture();
+    let path = "/dev/shm/refused-install-regression";
+    process::manager().as_mut().unwrap().rows.get_mut(&1).unwrap().fd_table.refuse_marked = true;
+    assert!(matches!(object::open_path(path, 0xc2, 0o600), Some(syscall::SyscallResult::Err(_))));
+    {
+        let g = process::manager();
+        let table = &g.as_ref().unwrap().rows[&1].fd_table;
+        let fd = table.sharer_slot.expect("the install was refused");
+        assert!(table.is_reserved(fd), "the open released the sharer's reservation of slot {fd}");
+    }
+    object::unlink_path(path);
+}
+#[test]
 fn production_namespace_reports_permissions_modes_links_and_directory_cookies() {
     use syscall::SyscallResult::{Err as Failure, Ok as Success};
     let _lock = kernel_fixture();

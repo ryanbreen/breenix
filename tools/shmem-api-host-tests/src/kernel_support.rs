@@ -224,17 +224,38 @@ pub mod fd {
     pub struct FdTable {
         entries: BTreeMap<i32, FileDescriptor>,
         next: i32,
+        reserved: Vec<i32>,
+        /// Stands for the kernel's `ThreadSignals::exec_victim` on the
+        /// installing thread: `install_held` is refused, and gives the slot
+        /// back itself, as `ipc/fd.rs` does (`refuse_marked_installer`).
+        pub refuse_marked: bool,
+        /// The number a CLONE_FILES sharer reserved after a refused install
+        /// gave it back, before the installer's next PROCESS_MANAGER hold.
+        pub sharer_slot: Option<i32>,
     }
     impl FdTable {
         pub fn try_reserve_slot(&mut self) -> Result<i32, i32> {
             self.next += 1;
+            self.reserved.push(self.next);
             Ok(self.next)
         }
         pub fn install_held(&mut self, fd: i32, desc: FileDescriptor) -> Result<i32, FileDescriptor> {
+            if self.refuse_marked {
+                self.release_reserved(fd);
+                self.reserved.push(fd);
+                self.sharer_slot = Some(fd);
+                return Err(desc);
+            }
+            self.release_reserved(fd);
             self.entries.insert(fd, desc);
             Ok(fd)
         }
-        pub fn release_reserved(&mut self, _fd: i32) {}
+        pub fn release_reserved(&mut self, fd: i32) {
+            self.reserved.retain(|&slot| slot != fd);
+        }
+        pub fn is_reserved(&self, fd: i32) -> bool {
+            self.reserved.contains(&fd)
+        }
         pub fn get(&self, fd: i32) -> Option<&FileDescriptor> {
             self.entries.get(&fd)
         }

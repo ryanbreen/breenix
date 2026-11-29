@@ -2,15 +2,14 @@
 //! (`ipc::fd::refuse_marked_installer`, E1-13, DEV-101(5)). These checks
 //! hold the callers to what that refusal needs (#3371 third review):
 //!
-//! - a refused install gives its held slot back itself, so a caller never
-//!   releases that slot again, and never rolls back a descriptor it did not
-//!   install: the number may already be a CLONE_FILES sharer's;
 //! - a socket call reports only descriptors it installed;
 //! - the exec's kill publishes SIGKILL, and claims, in the hold that marks
 //!   each peer, so no peer returns to user mode with a refusal's result.
 //!
-//! The callers are syscall-layer code that no host crate compiles, so the
-//! checks read their source.
+//! These callers are syscall-layer code that no host crate compiles, so the
+//! checks read their source. recvmsg's rollback and the /dev/shm slot are
+//! checked by behavior instead, in the host crates that compile them
+//! (regular-read-host-tests' recvmsg_slots, shmem-api-host-tests).
 
 use std::fs;
 use std::path::PathBuf;
@@ -72,34 +71,6 @@ fn socket_install_reports_what_it_installed() {
         discarded.is_empty(),
         "socket.rs discards install's count, so the call reports or rolls back \
          descriptors it never installed: {discarded:?}"
-    );
-}
-
-#[test]
-fn recvmsg_rolls_back_only_installed_rights() {
-    let source = code_only(&repo_text("kernel/src/syscall/socket.rs"));
-    let deliver = item(&source, "fn deliver_rights(");
-    let install_at = deliver.find("install(").expect("deliver_rights installs");
-    let truncate_at = deliver[install_at..].find("slots.truncate(");
-    assert!(
-        truncate_at.is_some(),
-        "deliver_rights returns every held slot as installed; recvmsg's \
-         rollback (close_own) would close a slot a refused install gave back, \
-         which a CLONE_FILES sharer may have taken"
-    );
-}
-
-#[test]
-fn shm_slot_is_not_released_after_install_held() {
-    let source = code_only(&repo_text("kernel/src/ipc/shmem/namespace.rs"));
-    let install = item(&source, "fn install(mut self, descriptor: FileDescriptor)");
-    let consumed = install.find("self.installed = true");
-    let call = install.find(".install_held(").expect("Slot::install calls install_held");
-    assert!(
-        consumed.is_some_and(|at| at < call),
-        "shm's Slot must count its hold spent before install_held: a refused \
-         install gives the slot back itself, and Slot's drop releasing it again \
-         in a later hold can take a sharer's reservation of that number"
     );
 }
 
