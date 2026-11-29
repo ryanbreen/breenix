@@ -101,6 +101,13 @@ impl Pending {
         }
     }
 
+    /// Give up the highest queued span (RFC 2018 §8: SACKed data not yet
+    /// acknowledged cumulatively may be discarded). Later SACK blocks are
+    /// built from the spans left, so they stop naming it.
+    pub fn discard_last(&mut self) {
+        self.spans.pop();
+    }
+
     /// Save the whole segment's uncovered bytes within the caller's share.
     /// Reclaim from the largest other holder only after staging succeeds.
     pub fn insert<'a>(

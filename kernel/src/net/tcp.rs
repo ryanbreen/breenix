@@ -2207,6 +2207,7 @@ impl TcpConnection {
         let new_entries = payload.count() + spans + usize::from(self.rcv_up.is_some());
         self.rx_buffer
             .reserve(new_entries + spans)?;
+        self.make_room_at_rcv_nxt(payload, fin);
         loop {
             let cursor = self.recv_next;
             let until_fin = fin.map_or(usize::MAX, |at| at.wrapping_sub(cursor) as usize);
@@ -2271,6 +2272,29 @@ impl TcpConnection {
             return Err(());
         }
         Ok(self.recv_next.wrapping_sub(start))
+    }
+
+    /// Admit a segment at RCV.NXT even with no slot free: while its bytes up
+    /// to the first span they reach only in part do not fit the free slots,
+    /// discard the highest queued span. Spans inside the segment stay,
+    /// because they give way to it and return their slots as it is taken.
+    fn make_room_at_rcv_nxt(&mut self, payload: &Fragments, fin: Option<u32>) {
+        let start = self.recv_next;
+        let until_fin = fin.map_or(usize::MAX, |at| at.wrapping_sub(start) as usize);
+        let len = payload.len().min(until_fin);
+        let end = start.wrapping_add(len as u32);
+        loop {
+            let (covered, next) = self.pending_rx.covered(end);
+            if covered == self.pending_rx.len() {
+                return;
+            }
+            let until = next.map_or(len, |at| (at.wrapping_sub(start) as usize).min(len));
+            let entries = self.rx_fragment_room() + covered;
+            if self.fit_entries(start, payload, 0, until, entries) == until {
+                return;
+            }
+            self.pending_rx.discard_last();
+        }
     }
 
     /// The longest prefix of `len` bytes at `offset` that `take_payload` can
