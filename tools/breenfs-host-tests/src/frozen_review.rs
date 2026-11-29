@@ -482,3 +482,12 @@ fn refused_receipt_does_not_fail_a_published_snapshot() {
     let durable = snapshot_names(&cold).contains(&b"made".to_vec());
     assert_eq!(created.is_ok(), durable, "the snapshot's result {created:?} disagrees with the cold image");
 }
+
+// Review M5: snapshot status reads the durable SPACE tree through the node
+// cache. A refused node buffer is an allocation failure, not an I/O error.
+#[test]
+fn refused_status_read_reports_enomem() {
+    let (_, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_072);
+    let status = super::dirty_heap_bound::fail_allocation(format::NODE_SIZE, 1, || fs.snapshot_status());
+    assert_eq!(status.err(), Some(Errno(ENOMEM)));
+}
