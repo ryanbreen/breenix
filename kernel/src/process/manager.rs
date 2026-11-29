@@ -198,6 +198,8 @@ pub(crate) struct ForkCopy {
     claim: crate::memory::fork_copy::CopyClaim,
     /// The child's share of the parent's SEM_UNDO adjustments (CLONE_SYSVSEM).
     undo: SharedUndo,
+    /// CLONE_CHILD_SETTID: where the child's memory gets its thread ID.
+    child_set_tid: Option<u64>,
 }
 
 /// A fork child's share of its parent's SEM_UNDO adjustments, given back when
@@ -224,6 +226,8 @@ impl Drop for SharedUndo {
 pub(crate) struct ForkChildMemory {
     page_table: crate::memory::process_memory::UnpublishedPageTable,
     vmas: Vec<crate::memory::vma::Vma>,
+    /// CLONE_CHILD_SETTID: stored into `page_table` before it is published.
+    child_set_tid: Option<u64>,
 }
 
 /// A fork that published no child: its child table and file bindings, and its
@@ -3311,6 +3315,7 @@ impl ProcessManager {
             parent_page_table,
             claim: crate::memory::fork_copy::CopyClaim::take(root, child_space),
             undo,
+            child_set_tid: clone.child_set_tid,
         })
     }
 
@@ -3341,11 +3346,13 @@ impl ProcessManager {
             vmas,
             child_page_table,
             claim,
+            child_set_tid,
             ..
         } = fork;
         let memory = ForkChildMemory {
             page_table: child_page_table,
             vmas,
+            child_set_tid,
         };
         let refusal = match (copied, self.processes.live_row(&parent_pid)) {
             (Err(error), _) => Some(error),
@@ -3384,6 +3391,30 @@ impl ProcessManager {
 
     /// Publish a fork child's address space in its row, just before the row
     /// is inserted. The fixtures that publish the table themselves pass none.
+    /// CLONE_CHILD_SETTID: store the child's thread ID in its own address
+    /// space while that is still unpublished, so a copy-on-write frame the
+    /// store cannot get fails the fork with ENOMEM before the child exists
+    /// (E1-13). A word the table does not store to (unaligned, unmapped or
+    /// read-only) is left alone, as before.
+    fn store_child_set_tid(
+        memory: &mut Option<ForkChildMemory>,
+        tid: u64,
+        child_pid: ProcessId,
+    ) -> Result<(), &'static str> {
+        let Some(memory) = memory.as_mut() else {
+            return Ok(());
+        };
+        let Some(addr) = memory.child_set_tid else {
+            return Ok(());
+        };
+        memory
+            .page_table
+            .as_mut()
+            .try_store_user_u32(addr, tid as u32, child_pid.as_u64())
+            .map(|_| ())
+            .map_err(|_| "fork allocation failed")
+    }
+
     fn publish_child_memory(child_process: &mut Process, memory: &mut Option<ForkChildMemory>) {
         if let Some(memory) = memory.take() {
             child_process.vmas = memory.vmas;
@@ -3651,6 +3682,7 @@ impl ProcessManager {
         child_process.set_main_thread(child_thread);
 
         super::fork::copy_process_state(parent, &mut child_process)?;
+        Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
         let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
         // cannot be refused, so a refusal above does not drop them under PM
@@ -3835,6 +3867,7 @@ impl ProcessManager {
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
+        Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
         let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
         // cannot be refused, so a refusal above does not drop them under PM

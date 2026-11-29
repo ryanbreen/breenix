@@ -142,22 +142,6 @@ impl ForkClone {
         }
     }
 
-    /// CLONE_CHILD_SETTID, under PROCESS_MANAGER before the child first runs:
-    /// store its thread ID in its own copy of the address space. Linux stores
-    /// it from the child as it starts and ignores a failure; an unaligned or
-    /// unmapped word is left alone here the same way.
-    pub fn store_child_tid(&self, manager: &mut crate::process::ProcessManager, child: crate::process::ProcessId, tid: u64) {
-        let Some(addr) = self.child_set_tid else {
-            return;
-        };
-        if let Some(table) = manager
-            .get_process_mut(child)
-            .and_then(|process| process.page_table.as_mut())
-        {
-            let _ = table.store_user_u32(addr, tid as u32, child.as_u64());
-        }
-    }
-
     /// CLONE_PARENT_SETTID, once PROCESS_MANAGER is released: store the
     /// child's thread ID in the parent's memory.
     pub fn store_parent_tid(&self, tid: u64) {

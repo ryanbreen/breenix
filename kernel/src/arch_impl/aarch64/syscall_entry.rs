@@ -1236,10 +1236,8 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             // finish_fork made the scheduler's copy before it published the row.
             let child_info = Some((child_thread.id, child_thread));
 
-            if let (Some((child_thread_id, _)), Some(ref mut manager)) = (&child_info, &mut *manager_guard) {
-                clone.store_child_tid(manager, child_pid, *child_thread_id);
-            }
-
+            // `finish_fork` stored CLONE_CHILD_SETTID before it published the
+            // row (`ProcessManager::store_child_set_tid`).
             // Drop PM lock BEFORE any logging or scheduler operations
             crate::serial_line::Line::new().char(b'8'); // Fork: dropping PM lock
             drop(manager_guard);

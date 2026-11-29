@@ -1737,10 +1737,8 @@ fn sys_fork_with_parent_context(
             let child_thread_id = child_thread.id;
             let child_tls_block = child_thread.tls_block;
 
-            if let Some(ref mut manager) = *manager_guard {
-                clone.store_child_tid(manager, child_pid, child_thread_id);
-            }
-
+            // `finish_fork` stored CLONE_CHILD_SETTID before it published the
+            // row (`ProcessManager::store_child_set_tid`).
             // Drop the PM lock BEFORE any logging or scheduler operations
             // (mirrors aarch64 fork's own ordering, and is required by the
             // creation-publication lock-order census, #745 precheck C5).
