@@ -22,7 +22,9 @@ use alloc::{
 };
 
 const MAX_FILE_SIZE: u64 = (1u64 << 63) - 4096;
-type Inodes = Arc<BTreeSet<u64>>;
+/// The open-inode set, shared copy-on-write with forks and copies; a
+/// change copies it fallibly first (review C6).
+pub(super) type Inodes = Arc<OrderedSet<u64>>;
 /// An unlinked inode awaiting reclaim. `work`: preparation reclaims it (it is
 /// closed, or its ORPHAN item is not yet validated). `unvalidated`: found at
 /// mount and not yet checked. One map holds the three former sets, so opening
@@ -843,7 +845,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if root.next_inode >= STAGING_TREE || self.root.next_inode >= STAGING_TREE {
             return Err(Error::EIO);
         }
-        self.forget_staged();
+        self.forget_staged()?;
         self.include_orphans(&root, STAGING_TREE)?;
         self.staging = Some((id, root));
         Ok(())
@@ -859,17 +861,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             return Err(Error::EBUSY);
         }
         let id = *id;
+        self.forget_staged()?;
         self.staging = None;
-        self.forget_staged();
         Ok(id)
     }
 
     /// Drop per-inode state of the staging tag. The next attach reuses the
     /// tag for a root whose local inode numbers name other files.
-    fn forget_staged(&mut self) {
+    /// The open set's copy is its only refusable step, and it comes first.
+    fn forget_staged(&mut self) -> Result<(), Error> {
         let staged = |ino: u64| ino & TREE_TAGS == STAGING_TREE;
         if self.open_inodes.iter().any(|&ino| staged(ino)) {
-            Arc::make_mut(&mut self.open_inodes).retain(|&ino| !staged(ino));
+            self.open_set_mut()?.retain(|&ino| !staged(ino));
         }
         let maps = self.extent_maps.get_mut();
         while let Some(at) = maps.maps.iter().position(|map| staged(map.ino)) {
@@ -878,6 +881,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if self.cookies.as_ref().is_some_and(|cache| staged(cache.dir)) {
             self.cookies = None;
         }
+        Ok(())
     }
 
     pub fn includes_staging_tree(&self) -> bool { self.staging.is_some() }
@@ -1379,13 +1383,27 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// The mount snapshots live VNodes under its mutex; drops perform no I/O.
     pub fn retain_open_inodes(&mut self, inodes: BTreeSet<u64>) -> Result<(), Error> {
-        self.retain_open_set(Arc::try_new(inodes).map_err(|_| Error::ENOMEM)?)
+        let mut set = OrderedSet::new();
+        set.reserve_inserts(inodes.len()).map_err(|_| Error::ENOMEM)?;
+        for ino in inodes { set.insert_reserved(ino); }
+        self.retain_open_set(Arc::try_new(set).map_err(|_| Error::ENOMEM)?)
     }
     /// `retain_open_inodes` with a shared snapshot, which a replayed record
     /// keeps for a restart (DEV-88(3)).
     pub fn retain_open_set(&mut self, inodes: Inodes) -> Result<(), Error> {
         let previous = core::mem::replace(&mut self.open_inodes, inodes);
-        for &ino in previous.symmetric_difference(&self.open_inodes) {
+        // The inodes in exactly one of the two sets: their orphans' work flags.
+        let mut old = previous.iter().peekable();
+        let mut new = self.open_inodes.iter().peekable();
+        loop {
+            let ino = match (old.peek(), new.peek()) {
+                (None, None) => break,
+                (Some(&&a), Some(&&b)) if a == b => { old.next(); new.next(); continue; }
+                (Some(&&a), Some(&&b)) if a < b => { old.next(); a }
+                (Some(_), Some(&&b)) => { new.next(); b }
+                (Some(&&a), None) => { old.next(); a }
+                (None, Some(&&b)) => { new.next(); b }
+            };
             let open = self.open_inodes.contains(&ino);
             if let Some(orphan) = self.orphans.get_mut(&ino) {
                 orphan.work = !(open && !orphan.unvalidated);
@@ -1393,13 +1411,31 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(())
     }
+    /// The open-inode set, made unshared first: forks and restartable copies
+    /// share it (review C6). A refused copy leaves the set as it was.
+    fn open_set_mut(&mut self) -> Result<&mut OrderedSet<u64>, Error> {
+        if Arc::get_mut(&mut self.open_inodes).is_none() {
+            let copy = self.open_inodes.try_clone().map_err(|_| Error::ENOMEM)?;
+            self.open_inodes = Arc::try_new(copy).map_err(|_| Error::ENOMEM)?;
+        }
+        Arc::get_mut(&mut self.open_inodes).ok_or(Error::EIO)
+    }
     /// Update one VNode lifetime without rebuilding the open-inode snapshot.
-    pub fn set_inode_open(&mut self, ino: u64, open: bool) {
-        if open { Arc::make_mut(&mut self.open_inodes).insert(ino); }
-        else { Arc::make_mut(&mut self.open_inodes).remove(&ino); }
+    /// A refusal is ENOMEM with the set unchanged.
+    pub fn set_inode_open(&mut self, ino: u64, open: bool) -> Result<(), Error> {
+        if self.open_inodes.contains(&ino) != open {
+            let set = self.open_set_mut()?;
+            if open {
+                set.reserve_inserts(1).map_err(|_| Error::ENOMEM)?;
+                set.insert_reserved(ino);
+            } else {
+                set.remove(&ino);
+            }
+        }
         if let Some(orphan) = self.orphans.get_mut(&ino) {
             orphan.work = !(open && !orphan.unvalidated);
         }
+        Ok(())
     }
     pub fn items(&self) -> Result<Vec<(Key, Vec<u8>)>, Error> {
         items(&self.txn.view(), self.root.root)

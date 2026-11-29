@@ -36,10 +36,13 @@ use crate::{
 };
 use alloc::{
     boxed::Box,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::VecDeque,
     sync::{Arc, Weak},
     vec::Vec,
 };
+// The host checks below take alloc's maps from this module.
+#[cfg(test)]
+use alloc::collections::{BTreeMap, BTreeSet};
 use core::{cell::Cell, ops::Deref, sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}};
 use spin::Mutex;
 
@@ -773,13 +776,14 @@ struct MountState<W: Wait + 'static> {
     retaining_for_sync: usize,
     reservation_pressure: bool,
     // The open generation's custody (601(2)); freeze moves each whole.
-    touches: BTreeMap<u64, Arc<TouchedTimes>>,
+    touches: OrderedMap<u64, Arc<TouchedTimes>>,
     dirty: OrderedMap<u64, GenPages>,
     dirty_nodes: OrderedSet<u64>,
     dirty_bytes: u64,
     // True only before the open transaction's first filesystem change.
     fresh: bool,
-    roots: BTreeMap<u64, (Vec<u8>, u32)>,
+    // The snapshot catalogue; a change reserves its entry first (review C6).
+    roots: OrderedMap<u64, (Vec<u8>, u32)>,
     dead_remaining: u64,
     skip_reap: bool,
     reap_shutdown: bool,
@@ -1132,7 +1136,7 @@ enum Change {
     Inode { ino: u64, before: Inode, after: Inode },
     Touch { ino: u64, older: Stamps, open: Stamps },
     Open { ino: u64, open: bool },
-    Retain(Arc<BTreeSet<u64>>),
+    Retain(ops::Inodes),
     Snapshot { name: Vec<u8>, read_only: bool, id: u64 },
     CreateRoot { name: Vec<u8>, at: Time, id: u64 },
     RenameRoot { from: Vec<u8>, to: Vec<u8> },
@@ -1156,7 +1160,7 @@ impl Change {
                 files.put_inode(ino, inode)
             }
             Self::Touch { ino, older, open } => apply_inode_touches(files, ino, older, open).map(|_| ()),
-            Self::Open { ino, open } => { files.set_inode_open(ino, open); Ok(()) }
+            Self::Open { ino, open } => files.set_inode_open(ino, open),
             Self::Retain(ref inodes) => files.retain_open_set(inodes.clone()),
             Self::Snapshot { ref name, read_only, id } => {
                 if files.snapshot(name, read_only)? == id { Ok(()) } else { Err(ops::Error::EIO) }
@@ -1261,7 +1265,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
     }
     fn set_inode_open(&mut self, ino: u64, open: bool) -> Result<(), ops::Error> {
         self.make_room(1)?;
-        self.files.set_inode_open(ino, open);
+        self.files.set_inode_open(ino, open)?;
         self.record(|| Change::Open { ino, open });
         Ok(())
     }
@@ -1269,7 +1273,9 @@ impl<W: Wait + 'static> OpenFiles<W> {
     fn retain_open_inodes(&mut self, inodes: BTreeSet<u64>) {
         if self.log.is_some() {
             self.make_room(1).expect("host replay page");
-            self.record(|| Change::Retain(Arc::new(inodes.clone())));
+            let mut set = OrderedSet::new();
+            for &ino in &inodes { set.try_insert(ino).expect("host open-inode copy"); }
+            self.record(|| Change::Retain(Arc::new(set)));
         }
         self.files.retain_open_inodes(inodes).expect("host open-inode snapshot");
     }
@@ -1731,6 +1737,11 @@ impl<W: Wait> MountState<W> {
                 result = Err(errno(error));
                 break;
             }
+            // Room for the event's touch entry, before the open set changes.
+            if self.touches.reserve_inserts(1).is_err() {
+                result = Err(Errno(ENOMEM));
+                break;
+            }
             let Some(times) = batch.next() else { break; };
             preemption_point();
             #[cfg(test)] publication_phases::visit(0);
@@ -1743,7 +1754,7 @@ impl<W: Wait> MountState<W> {
                 result = Err(errno(error));
                 break;
             }
-            if times.pending() { self.touches.insert(times.ino, times.clone()); }
+            if times.pending() { self.touches.insert_reserved(times.ino, times.clone()); }
             let unlinked = node.links == 0;
             if !open && unlinked { self.inodes.invalidate(times.ino); }
             if !open { self.release_cache(times.ino, unlinked); }
@@ -2677,7 +2688,7 @@ impl<W: Wait + 'static> PassOp<W> for ReadOp<'_> {
 /// runs, read as the writer's reads are.
 struct ViewRead<'b> {
     id: u64,
-    closed: Arc<BTreeSet<u64>>,
+    closed: ops::Inodes,
     ino: u64,
     off: u64,
     buf: &'b mut [u8],
@@ -2793,7 +2804,7 @@ impl<W: Wait> ops::Deferral for FrameDeferral<'_, W> {
 /// view.
 struct FillOp<'b> {
     ino: u64,
-    view: Option<(u64, Arc<BTreeSet<u64>>)>,
+    view: Option<(u64, ops::Inodes)>,
     pages: &'b mut FillBatch,
     bounce: &'b mut Vec<u8>,
     fills: FrameFills,
@@ -2870,7 +2881,7 @@ struct FrozenGeneration<W: Wait + 'static> {
     // Shared with readers through MountState.pending until install.
     pages: Arc<FrozenPages>,
     dirty_nodes: OrderedSet<u64>,
-    touches: BTreeMap<u64, Arc<TouchedTimes>>,
+    touches: OrderedMap<u64, Arc<TouchedTimes>>,
     grants: Grants,
     ledger: SharedLedger,
     // N may reap deleted snapshots: the preparation reaps if its ledger
@@ -3039,7 +3050,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let root = Arc::try_new(GenerationRoot {
             mount: id,
             mounted: MountedRoot::claim(device.clone(), root_id)?,
-            closed_inodes: Arc::try_new(BTreeSet::new()).map_err(|_| Errno(ENOMEM))?,
+            closed_inodes: Arc::try_new(OrderedSet::new()).map_err(|_| Errno(ENOMEM))?,
         }).map_err(|_| Errno(ENOMEM))?;
         let view = Arc::try_new(GenerationView { writer: self.clone(), root })
             .map_err(|_| Errno(ENOMEM))?;
@@ -3359,13 +3370,15 @@ impl<W: Wait + 'static> BreenFs<W> {
         };
         drop(publication);
         let dead_remaining = roots.iter().filter(|(key, _)| key.item_type == format::DEAD).count() as u64;
-        let roots = roots.into_iter().filter(|(key, _)| key.item_type == format::ROOT)
-            .map(|(key, bytes)| Root::decode(&bytes)
-                .map(|root| (key.offset, (root.name, root.flags))))
-            .collect::<Result<_, _>>().map_err(|error| {
+        let mut catalogue = OrderedMap::new();
+        for (key, bytes) in roots.into_iter().filter(|(key, _)| key.item_type == format::ROOT) {
+            let root = Root::decode(&bytes).map_err(|error| {
                 report(format_args!("stage=breenfs-root-index space_root={} expected=ROOT-item found={:?}", block, error));
                 root_decode_errno(error)
             })?;
+            catalogue.put(key.offset, (root.name, root.flags)).map_err(|_| Errno(ENOMEM))?;
+        }
+        let roots = catalogue;
         let committer = writable.then(|| Committer::new(durable.clone()));
         let data = Box::try_new(DataBlocks {
             device: device.clone(),
@@ -3423,7 +3436,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 retained_batches: 0,
                 retaining_for_sync: 0,
                 reservation_pressure: false,
-                touches: BTreeMap::new(),
+                touches: OrderedMap::new(),
                 dirty: OrderedMap::new(),
                 dirty_nodes: OrderedSet::new(),
                 dirty_bytes: 0,
@@ -5493,8 +5506,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                     continue;
                 }
                 state.protect_edit()?;
-                // The root table's copy of the name comes before the change.
+                // The root table's copy of the name, and its entry, come
+                // before the change (review C6).
                 let owned = format::copied(name).map_err(|_| Errno(ENOMEM))?;
+                state.roots.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
                 let grant = state.reserve_metadata(&[2], if empty { 2 } else { 1 }, false, false, Operation::Allocate)?;
                 let result = if empty {
                     state.files.create_empty_root(name, now())
@@ -5502,7 +5517,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     state.files.snapshot(name, request.flags & SNAPSHOT_READ_ONLY != 0)
                 };
                 let id = state.finish_metadata(&[], grant, result)?;
-                state.roots.insert(id, (owned, request.flags & SNAPSHOT_READ_ONLY));
+                state.roots.insert_reserved(id, (owned, request.flags & SNAPSHOT_READ_ONLY));
                 drop(state);
                 return self.sync_generation(None, false);
             }
@@ -5552,7 +5567,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let grant = state.reserve_metadata(&[2], 1, false, false, Operation::Allocate)?;
             let result = state.files.rename_root(from, to);
             state.finish_metadata(&[], grant, result)?;
-            state.roots.insert(id, (owned, flags));
+            // The entry exists, so the replacement makes no heap request.
+            state.roots.insert_reserved(id, (owned, flags));
             let generation = state.open_generation();
             state.marked.push((generation, selecting));
         }
@@ -6790,7 +6806,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
 struct GenerationRoot {
     mount: usize,
     mounted: MountedRoot,
-    closed_inodes: Arc<BTreeSet<u64>>,
+    closed_inodes: ops::Inodes,
 }
 
 /// Different root and VNode identity, with the same on-disk owner and Files
