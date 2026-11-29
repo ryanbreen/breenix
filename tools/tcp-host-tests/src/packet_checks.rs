@@ -621,7 +621,10 @@ fn full_gap_budget_makes_room_for_a_third_connection() {
     assert_eq!(harness::stat("rx_admission_drops"), drops, "64 spans fit");
     // The second span needs to reclaim a slot from the largest holder.
     third.send_at(third.peer_next().wrapping_add(4), &[0xa5]);
-    third.send_at(third.peer_next(), &[1, 2, 3, 4]);
+    // Repair around both spans without covering them, so the bytes read
+    // show that each span was kept.
+    third.send_at(third.peer_next(), &[1, 2]);
+    third.send_at(third.peer_next().wrapping_add(3), &[4]);
     let mut bytes = [0; 5];
     let third_read = tcp::tcp_recv(&third.id, &mut bytes);
     // The first connection keeps the nearest 31 spans. Its farthest span
