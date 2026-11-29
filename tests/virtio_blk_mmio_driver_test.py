@@ -13,6 +13,8 @@ memory, then drives three interleavings in a fixed order:
 - late_clear: owner P takes its result on slot 0; owner X reserves slot 0
   before P's code has finished; P then finishes. X's chain completion must
   still wake X.
+- write_under_refusal: an overlapping range and a full chain ring clear
+  in order while write admission cannot allocate a waiter.
 
 VIRTIO_BLK_ROOT points the harness at another tree (an older head) to show a
 check red on that code.
@@ -121,6 +123,7 @@ static CAN_SLEEP: AtomicBool = AtomicBool::new(true);
 static AUTO_DEVICE: AtomicBool = AtomicBool::new(false);
 static ABORT: AtomicBool = AtomicBool::new(false);
 static IRQ_IN_BARRIER: AtomicBool = AtomicBool::new(false);
+static REFUSE_WAITER_ALLOCATION: AtomicBool = AtomicBool::new(false);
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 static CLOCK: AtomicU64 = AtomicU64::new(1);
 
@@ -156,6 +159,8 @@ mod task {
             Ok(if crate::CAN_SLEEP.load(crate::Ordering::SeqCst) { IoContext::Sleepable } else { IoContext::EarlyBoot })
         }
         pub fn completion_source_ready(_: BlockSource, _: u32) -> bool { true }
+        pub fn with_baseline_released<R>(f: impl FnOnce() -> R) -> R { f() }
+        pub fn retry_pause() { crate::park(); }
         pub fn wait(
             _: &crate::WaitQueueHead,
             mut done: impl FnMut() -> bool,
@@ -166,6 +171,9 @@ mod task {
             crate::SEEN.with(|seen| seen.set(generation));
             if done() {
                 return Ok(WaitEnd::Condition);
+            }
+            if crate::REFUSE_WAITER_ALLOCATION.load(crate::Ordering::SeqCst) {
+                return Ok(WaitEnd::NoMemory);
             }
             crate::park();
             Ok(WaitEnd::Woken)
@@ -451,6 +459,35 @@ fn flush_turn() {
     gate.release(held);
 }
 
+fn write_park() {
+    match PARKS.fetch_add(1, Ordering::SeqCst) {
+        0 => REQUEST_GATES[0].release(HELD.load(Ordering::SeqCst)),
+        1 => with_engine(0, |engine| {
+            assert_eq!(engine.free_slots(), 0);
+            engine.unreserve(0);
+        }).unwrap(),
+        _ => panic!("the write parked a third time"),
+    }
+}
+
+fn write_under_refusal() {
+    setup(features::FLUSH);
+    AUTO_DEVICE.store(true, Ordering::SeqCst);
+    HELD.store(REQUEST_GATES[0].try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
+    with_engine(0, |engine| {
+        assert_eq!(engine.reserve(0x51), Some(0));
+        assert_eq!(engine.reserve(0x52), Some(1));
+        assert_eq!(engine.free_slots(), 0);
+    }).unwrap();
+    *PARK_HOOK.lock().unwrap() = Some(write_park);
+    REFUSE_WAITER_ALLOCATION.store(true, Ordering::SeqCst);
+    assert_eq!(write_sectors(0, 0, &[0xa5; 512]), Ok(()));
+    assert_eq!(PARKS.load(Ordering::SeqCst), 2);
+    assert_eq!(device_log(), [(request_type::OUT, 0)]);
+    assert_eq!(DEVICE.lock().unwrap().as_ref().unwrap().disk[..512], [0xa5; 512]);
+    assert!(!REQUEST_GATES[0].is_busy());
+}
+
 fn late_clear() {
     setup(features::FLUSH);
     // Owner P writes sector 0 on slot 0.
@@ -491,6 +528,7 @@ fn main() {
         Some("report") => report(),
         Some("flush_turn") => flush_turn(),
         Some("late_clear") => late_clear(),
+        Some("write_under_refusal") => write_under_refusal(),
         other => panic!("unknown scenario {other:?}"),
     }
 }
@@ -540,6 +578,9 @@ class VirtioBlkMmioDriver(unittest.TestCase):
 
     def test_a_late_owner_does_not_clear_the_next_owner(self):
         self.run_case('late_clear')
+
+    def test_contended_write_completes_when_heap_refuses_a_waiter(self):
+        self.run_case('write_under_refusal')
 
 
 if __name__ == '__main__':

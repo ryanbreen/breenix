@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 import unittest
 
+from ahci_poller_race_test import function
+
 ROOT = Path(__file__).resolve().parents[1]
 
 HARNESS = r'''
@@ -31,11 +33,47 @@ static AHCI_ABAR: AtomicU64 = AtomicU64::new(0);
 fn ensure_port_ready(_: u64, _: usize) -> Result<(), &'static str> { panic!("unexpected recovery") }
 // The driver's guard type for the port section (`sync::SpinLockGuard` there).
 type PortIoGuard = MutexGuard<'static, ()>;
-fn end_port_io(_: usize, _: PortIoGuard) { panic!("unexpected release") }
+fn end_port_io(port: usize, _guard: PortIoGuard) {
+    PORT_IO_OWNER[port].store(0, Ordering::Release);
+}
 static PORT_IO_OWNER: [AtomicU64; 1] = [AtomicU64::new(21)];
 static PORT_OWNED_SINCE_NS: [AtomicU64; 1] = [AtomicU64::new(0)];
 static PORT_IO_LOCK: [PortLock; 1] = [PortLock(Mutex::new(()))];
 static PORT_IO_WAITERS: [task::waitqueue::Queue; 1] = [task::waitqueue::Queue];
+static AHCI_CONTROLLER: PortControllerLock = PortControllerLock(Mutex::new(Some(Controller)));
+static DISK: Mutex<[u8; 512]> = Mutex::new([0; 512]);
+const DMA_BUFFER_BYTES: usize = 512;
+
+struct PortControllerLock(Mutex<Option<Controller>>);
+impl PortControllerLock {
+    fn lock(&self) -> MutexGuard<'_, Option<Controller>> { self.0.lock().unwrap() }
+}
+struct Controller;
+struct CmdToken([u8; 512]);
+impl Controller {
+    fn setup_write_sectors(&self, port: usize, _: usize, sector: u64, bytes: &[u8], _: usize, io: IoContext)
+        -> Result<CmdToken, &'static str> {
+        assert_eq!((port, sector, io), (0, 0, IoContext::Sleepable));
+        assert_eq!(PORT_IO_OWNER[port].load(Ordering::Acquire), 26);
+        Ok(CmdToken(bytes.try_into().unwrap()))
+    }
+}
+fn wait_cmd_slot0(token: CmdToken) -> Result<(), &'static str> {
+    let _port = PORT_IO_LOCK[0].lock(); // setup released the port lock
+    *DISK.lock().unwrap() = token.0;
+    Ok(())
+}
+struct Device { port_num: usize, dma_index: usize }
+impl Device {
+    fn is_read_only(&self) -> bool { false }
+    fn num_blocks(&self) -> u64 { 1 }
+    fn block_size(&self) -> usize { 512 }
+    WRITE_BLOCKS
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BlockError { OutOfMemory, Timeout, AhciRead(AhciReadError), DeviceNotReady, OutOfBounds, IoError }
+
 struct PortLock(Mutex<()>);
 impl PortLock {
     fn lock(&self) -> MutexGuard<'_, ()> { self.0.try_lock().unwrap() }
@@ -46,6 +84,7 @@ thread_local! {
     static WAITED: Cell<u32> = const { Cell::new(0) };
     static NOW: Cell<u64> = const { Cell::new(0) };
     static RELEASE: Cell<bool> = const { Cell::new(true) };
+    static REFUSE_WAITER_ALLOCATION: Cell<bool> = const { Cell::new(false) };
     static BASELINE: Cell<u32> = const { Cell::new(0) };
     static RECEIPTS: Cell<u32> = const { Cell::new(0) };
 }
@@ -62,6 +101,8 @@ pub mod time {
 }
 pub mod block {
     pub use crate::read_failure;
+    pub enum HardwareDisk { Ahci(usize) }
+    pub fn hardware_write_allowed(_: HardwareDisk, _: u64, _: usize) -> bool { true }
     pub mod cache_kernel {
         pub fn park_for_wait_retry() { panic!("unexpected retry"); }
     }
@@ -107,7 +148,7 @@ pub mod task {
         pub fn record_io_refusal(_: super::park_core::ParkContext) {
             crate::RECEIPTS.with(|v| v.set(v.get() + 1));
         }
-        use crate::{AHCI_TIMEOUT_SECS, BASELINE, NOW, PORT_IO_LOCK, PORT_IO_OWNER, RELEASE, WAITED};
+        use crate::{AHCI_TIMEOUT_SECS, BASELINE, NOW, PORT_IO_LOCK, PORT_IO_OWNER, RELEASE, REFUSE_WAITER_ALLOCATION, WAITED};
         use crate::per_cpu::*;
         use std::sync::atomic::Ordering;
 
@@ -126,9 +167,20 @@ pub mod task {
             _: WaitMode,
         ) -> Result<WaitEnd, ParkError> {
             require_sleepable()?;
-            let entry = preempt_count();
             assert_eq!(deadline, Some(AHCI_TIMEOUT_SECS * 1_000_000_000));
             assert!(!done(), "the port is still owned when the wait begins");
+            if REFUSE_WAITER_ALLOCATION.with(Cell::get) {
+                return Ok(WaitEnd::NoMemory);
+            }
+            Ok(owner_runs())
+        }
+
+        use std::cell::Cell;
+        pub fn with_baseline_released<R>(f: impl FnOnce() -> R) -> R { f() }
+        pub fn retry_pause() { owner_runs(); }
+
+        fn owner_runs() -> WaitEnd {
+            let entry = preempt_count();
             let _port = PORT_IO_LOCK[0].lock();
             let end = if RELEASE.with(|v| v.get()) {
                 PORT_IO_OWNER[0].store(0, Ordering::Release);
@@ -139,7 +191,7 @@ pub mod task {
             };
             WAITED.with(|v| v.set(v.get() + 1));
             assert_eq!(preempt_count(), entry);
-            Ok(end)
+            end
         }
     }
     pub mod waitqueue {
@@ -189,6 +241,18 @@ fn a_context_holding_a_level_is_refused_with_a_receipt() {
         assert_eq!(per_cpu::preempt_count(), 1);
     }
 }
+
+#[test]
+fn contended_publication_write_completes_when_heap_refuses_a_waiter() {
+    PORT_IO_OWNER[0].store(21, Ordering::Release);
+    REFUSE_WAITER_ALLOCATION.with(|refuse| refuse.set(true));
+    let written = Device { port_num: 0, dma_index: 0 }.write_blocks(0, 1, &[0xa5; 512]);
+    REFUSE_WAITER_ALLOCATION.with(|refuse| refuse.set(false));
+    assert_eq!(written, Ok(()));
+    assert_eq!(*DISK.lock().unwrap(), [0xa5; 512]);
+    assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);
+    assert_eq!(WAITED.with(Cell::get), 1);
+}
 '''
 
 
@@ -204,6 +268,8 @@ class AhciAdmission(unittest.TestCase):
         admission = admission.replace('#[cfg(target_arch = "aarch64")]', '#[cfg(any())]')
         harness = HARNESS.replace('READ_FAILURE', str(ROOT / 'kernel/src/block/read_failure.rs'))
         harness = harness.replace('ADMISSION', str(ROOT / 'kernel/src/drivers/ahci/admission.rs'))
+        harness = harness.replace('WRITE_BLOCKS', function(source, 'write_blocks'))
+        admission += '\n' + function(source, 'write_admission_error')
         with tempfile.TemporaryDirectory() as scratch:
             test = Path(scratch) / 'admission.rs'
             binary = test.with_suffix('')
