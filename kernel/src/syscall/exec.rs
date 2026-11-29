@@ -36,15 +36,14 @@ static OTHER_THREADS_WAIT: crate::task::waitqueue::WaitQueueHead = crate::task::
 /// A signal ends it with the errno its wait decided. When another thread's
 /// exec or an exit of the process marked this thread first, it kills no
 /// thread and returns EINTR; the pending SIGKILL ends the thread at its
-/// return from the system call.
+/// return from the system call. A refused peer list or reservation kills no
+/// thread and returns ENOMEM.
 pub(crate) fn end_other_threads(pid: crate::process::ProcessId) -> Result<crate::process::ProcessId, u64> {
     use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
     const INTERVAL_NS: u64 = 1_000_000;
     // The existing kill path defers peers inside a system call and protects
     // their roots until their last dispatch ends.
-    if !crate::signal::delivery::terminate_peers_for_exec(pid) {
-        return Err(super::errno::EINTR as u64);
-    }
+    crate::signal::delivery::terminate_peers_for_exec(pid)?;
     loop {
         let ended = crate::process::with_process_manager(|manager| {
             (!manager.exec_waits_for_group(pid)).then(|| manager.exec_take_over_group(pid))

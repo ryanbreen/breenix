@@ -1741,25 +1741,29 @@ pub fn terminate_thread_group_peers(pid: crate::process::ProcessId, exit_code: i
 /// POSIX exec by a thread of `pid`'s process ends the process's other
 /// threads: they are marked in one acquisition and killed, as
 /// `terminate_thread_group_peers` does. The process does not exit, so no
-/// status is restated. Returns false, and kills no thread, when `pid` was
+/// status is restated. Kills no thread and returns EINTR when `pid` was
 /// itself marked first, by another thread's exec or by an exit or fatal
 /// signal of the process: that is ending this thread too, and of two threads
-/// that exec at once exactly one goes on.
-pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> bool {
+/// that exec at once exactly one goes on. Kills no thread and returns ENOMEM
+/// when the peer list or the room for their pending signals is refused
+/// (E1-13), which leaves the group intact.
+pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> Result<(), u64> {
+    const EINTR: u64 = crate::syscall::errno::EINTR as u64;
+    const ENOMEM: u64 = crate::syscall::errno::ENOMEM as u64;
     let current = crate::task::scheduler::current_thread_id();
     let peers = crate::process::with_process_manager(|manager| {
-        let caller = manager.get_process(pid)?;
+        let caller = manager.get_process(pid).ok_or(EINTR)?;
         if caller.group_exit_code.is_some() || sigkill_pending(caller) {
-            return None;
+            return Err(EINTR);
         }
         // A refused list or reservation, before any peer is excluded,
         // leaves the group intact (E1-13).
-        let peers = manager.try_thread_group_peers(pid).ok()?;
+        let peers = manager.try_thread_group_peers(pid).map_err(|_| ENOMEM)?;
         // Reserve before excluding any peer: failure leaves the group intact.
         let capacity = peers.iter().filter_map(|peer| manager.get_process(*peer))
             .fold(0usize, |n, row| n.saturating_add(row.signals.exec_pending_capacity()));
-        if !manager.get_process_mut(pid)?.signals.reserve_exec_pending(capacity) {
-            return None;
+        if !manager.get_process_mut(pid).ok_or(EINTR)?.signals.reserve_exec_pending(capacity) {
+            return Err(ENOMEM);
         }
         for peer in &peers {
             if let Some(row) = manager.get_process_mut(*peer) {
@@ -1774,25 +1778,22 @@ pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> bool {
                 row.signals.collect_sent_signals();
             }
             loop {
-                let row = manager.get_process_mut(peer)?;
+                let row = manager.get_process_mut(peer).ok_or(EINTR)?;
                 let bits = row.signals.process_pending;
                 if bits == 0 { break; }
                 let sig = bits.trailing_zeros() + 1;
                 if let Some(moved) = row.signals.take_process_directed(sig) {
-                    manager.get_process_mut(pid)?.signals.accept_moved(moved, sig);
+                    manager.get_process_mut(pid).ok_or(EINTR)?.signals.accept_moved(moved, sig);
                 }
             }
         }
-        Some(mark_thread_group_peers(manager, peers, 0, current, true))
+        Ok(mark_thread_group_peers(manager, peers, 0, current, true))
     })
-    .flatten();
-    let Some(peers) = peers else {
-        return false;
-    };
+    .unwrap_or(Err(EINTR))?;
     for peer in peers {
         crate::syscall::signal::kill_process_now(peer, 0, None);
     }
-    true
+    Ok(())
 }
 
 /// Mark `peers`, the other live rows of a thread group, as dying with
