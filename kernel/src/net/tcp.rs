@@ -1170,7 +1170,7 @@ impl TcpConnection {
             let deadline = now_ms() + TX_POOL_RETRY_MS;
             self.tx_pool_retry_ms = Some(deadline);
             // The last reference may be released by the DMA completion path.
-            // Retry via the TCP timer so release never takes the TCP lock.
+            // The TCP timer retries outside the frame release path.
             note_timer_deadline(deadline);
         }
     }
