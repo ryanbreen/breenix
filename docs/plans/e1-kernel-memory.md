@@ -2827,6 +2827,42 @@ The review found refusals that came after a change was published. Each now comes
   their allocations and refusals before their publication step. No boot: the changes do not depend
   on timing, hardware or publication order that those checks leave open (DEV-30).
 
+#### E1-13 review answer (#3371; DEV-39(2))
+
+- exec detaches a CLONE_FILES caller's descriptor table (`unshare`) as its last refusable step,
+  after the new address-space lifetime is allocated, because a refusal after the unshare left the
+  row on a private table its lockless lookup did not read.
+- clone's scheduler copy is made `Ready` before `spawn_admitted`, because the copy is now taken
+  from the unpublished row's `Blocked` thread and x86-64's held placement (`rq::place_held`)
+  drops a thread that is not `Ready`.
+- The ARM64 row build uses `Process::try_new` and `try_string`, and ARM64 spawn returns the errno
+  of a failed argv copy, as x86-64 already did.
+- `Thread::try_clone` (built on `clone_named`, which `Clone` uses too) is the fork snapshot of the
+  parent thread, because `Thread::clone` copies the owned name infallibly.
+- CLONE_CHILD_SETTID is stored into the child's unpublished table in `complete_fork` and
+  `complete_fork_aarch64` (`store_child_set_tid`), because after publication a refused
+  copy-on-write frame could only be ignored. `ProcessPageTable::try_store_user_u32` tells that
+  refusal (ENOMEM) from a word the table does not store to, which stays ignored, since clone(2)
+  names no error for that word.
+- `terminate_peers_for_exec` returns its errno (`Result<(), u64>`), because a refused peer list or
+  reservation is ENOMEM and only the marked-first case is EINTR.
+- exec holds one entry of reclaim-queue room before `end_other_threads` and its commit
+  (`reserve_process_reclaim`, `enqueue_reserved_process_reclaim`), counted like admission's room
+  (`RECLAIM_ROOM_RESERVED`, the queue's other pushes keep that many spare entries), because a queue
+  that cannot grow after the commit abandoned the superseded roots' receipt.
+- A refused clone or spawn after x86-64's TLS registration leaves its entry in place, because
+  thread IDs are never reused (`allocate_thread_id`) and no exit clears an entry either: the slot
+  is one no thread can be dispatched with.
+  claim-lint:ok: kernel/src/task/thread.rs allocate_thread_id is a fetch_add counter, and kernel/src/tls.rs writes tls_blocks only in registration.
+- Open item for the coordinator: exec refusing after `end_other_threads` has ended the other
+  threads and rekeyed the caller under the leader's PID. The refusable steps left after the kill
+  are the deferred-close room (sized by the open descriptors at commit), the descriptor-table
+  unshare, `NullStdio` and the old-root and ready-queue room. Closing it moves exec's point of no
+  return, a phase boundary (DEV-39(2)): either the 5 of them are prepared before the kill and
+  stays valid across it (the unshare and the close room depend on descriptors a CLONE_FILES peer
+  can still change), or a refusal after the kill ends the process, as execve(2) describes for a
+  failure past the point of no return.
+
 ### E1-21: the compile-time end state
 
 - Change:
