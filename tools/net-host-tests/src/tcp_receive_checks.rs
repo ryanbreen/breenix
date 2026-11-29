@@ -15,7 +15,7 @@ fn payload(bytes: &[u8]) -> Fragments {
     let mut frame = POOL.take().unwrap();
     frame.writable()[..bytes.len()].copy_from_slice(bytes);
     let mut fragments = Fragments::new();
-    fragments.push(frame.into_fragment(0..bytes.len())).unwrap();
+    fragments.try_push(frame.into_fragment(0..bytes.len())).unwrap();
     fragments
 }
 

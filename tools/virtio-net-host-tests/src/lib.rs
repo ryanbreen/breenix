@@ -8,6 +8,8 @@
 //! Each file in `tests/` is one scenario in its own process: the driver keeps
 //! its device in statics and is initialised once.
 
+extern crate alloc;
+
 pub mod device;
 pub mod net;
 pub mod support;

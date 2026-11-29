@@ -22,13 +22,16 @@ impl Stream {
         self.len == 0
     }
 
-    pub fn reserve(&mut self, additional: usize) -> Result<(), ()> {
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), ()> {
         self.fragments.try_reserve(additional).map_err(|_| ())
     }
 
-    pub fn push(&mut self, piece: Fragment) {
-        self.len += piece.len();
+    /// Append using space already reserved for the entire operation.
+    pub fn push_reserved(&mut self, piece: Fragment) {
+        assert!(self.fragments.len() < self.fragments.capacity());
+        let len = piece.len();
         self.fragments.push_back(piece);
+        self.len += len;
     }
 
     pub fn clear(&mut self) {
@@ -77,7 +80,7 @@ impl Stream {
     pub fn gather(&self, offset: usize, len: usize) -> Option<Fragments> {
         let mut selected = Fragments::new();
         self.visit(offset, len, |piece, range| {
-            selected.push(piece.slice(range))
+            selected.try_push(piece.slice(range))
         })
         .ok()?;
         Some(selected)
@@ -85,8 +88,10 @@ impl Stream {
 
     pub fn prefix(&self, offset: usize, len: usize) -> Fragments {
         let mut selected = Fragments::new();
+        // The reader copies one bounded snapshot at a time. A full snapshot
+        // leaves the remaining bytes for its next pass.
         let _ = self.visit(offset, len, |piece, range| {
-            selected.push(piece.slice(range))
+            selected.try_push(piece.slice(range))
         });
         selected
     }

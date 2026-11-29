@@ -1,6 +1,7 @@
 //! Bounded, DMA-addressable packet backing. A slot returns to its pool after
 //! the final stream, packet or device reference has gone away.
 
+use alloc::vec::Vec;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -298,7 +299,15 @@ impl Fragments {
         }
     }
 
-    pub fn push(&mut self, fragment: Fragment) -> Result<(), ()> {
+    pub fn from_fragment(fragment: Fragment) -> Self {
+        let mut fragments = Self::new();
+        fragments.len = fragment.len();
+        fragments.entries[0] = Some(fragment);
+        fragments.count = 1;
+        fragments
+    }
+
+    pub fn try_push(&mut self, fragment: Fragment) -> Result<(), ()> {
         let slot = self.entries.get_mut(self.count).ok_or(())?;
         self.len += fragment.len();
         self.count += 1;
@@ -347,13 +356,12 @@ impl Fragments {
         })
     }
 
-    pub fn slice(&self, offset: usize, len: usize) -> Self {
+    pub fn try_slice(&self, offset: usize, len: usize) -> Result<Self, ()> {
         let mut selected = Self::new();
         for (piece, range) in self.ranges(offset, len) {
-            // A slice uses at most as many entries as its source.
-            selected.push(piece.slice(range)).unwrap();
+            selected.try_push(piece.slice(range))?;
         }
-        selected
+        Ok(selected)
     }
 
     #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
@@ -370,4 +378,12 @@ impl Fragments {
             at += bytes.len();
         }
     }
+}
+
+/// Stage a contiguous packet for an interface that cannot use fragments.
+pub fn try_packet_buffer(len: usize) -> Result<Vec<u8>, ()> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| ())?;
+    bytes.resize(len, 0);
+    Ok(bytes)
 }

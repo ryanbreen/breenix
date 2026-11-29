@@ -506,6 +506,17 @@
    ]
   },
   {
+   "file": "kernel/src/drivers/virtio/net_mmio.rs",
+   "owner": "E1-16",
+   "error": "Counted receive drop if a completion does not fit the packet's fragment array",
+   "rollback": "A completed packet is handed upward only after all fragment references fit, and the receive queue holds buffers until recycle",
+   "functions": [
+    "RxState::next_frame"
+   ],
+   "status": "converted",
+   "reason": "DEV-71: the driver checks the reported buffer count against the existing packet staging limit because every negotiated frame fits that limit. Fragment staging needs no heap allocation."
+  },
+  {
    "file": "kernel/src/drivers/virtio/pci_transport.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -3657,24 +3668,41 @@
   {
    "file": "kernel/src/net/mod.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send and counted ARP receive requeue drops",
-   "rollback": "Reserve the queue slot or stage the broadcast frame before publishing the packet",
+   "error": "ENOBUFS on send and counted receive requeue or packet linearization drops",
+   "rollback": "Reserve the queue slot or stage the complete frame before publishing or dispatching the packet",
    "functions": [
     "enqueue_arp_pending_packet",
     "enqueue_local_packet",
-    "flush_arp_pending_packets"
+    "flush_arp_pending_packets",
+    "process_packet_frames"
    ]
+  },
+  {
+   "file": "kernel/src/net/packet.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on send or counted receive drop",
+   "rollback": "Reserve the whole contiguous packet before filling it or return without a partial fragment slice",
+   "functions": [
+    "Fragments::try_slice",
+    "try_packet_buffer"
+   ],
+   "status": "converted",
+   "reason": "Fragment views use a fixed array. The zero-fill of a contiguous fallback uses the full capacity secured by try_reserve_exact."
   },
   {
    "file": "kernel/src/net/tcp.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on send, a counted receive admission drop, or ENOMEM for setup and proc reads",
-   "rollback": "Reserve send capacity before appending and receive capacity before publication",
+   "rollback": "Reserve send capacity before appending, receive capacity before publication and default stream capacity before publishing a connect or removing a child from the accept queue",
    "functions": [
+    "SendPermit::prepare",
     "TcpConnection::publish_rx",
     "TcpConnection::queue_tx",
     "TcpConnection::receive_payload",
+    "TcpConnection::transmit_data",
+    "TcpConnection::try_prepare_stream",
     "build_tcp_packet",
+    "copy_rx_fragments",
     "handle_syn_for_listener",
     "proc_net_tcp",
     "tcp_bind_port",
@@ -3683,7 +3711,9 @@
     "tcp_register_recv_waiter",
     "try_build_offload_segment",
     "try_build_segment"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Socket connect prepares its unpublished connection and socket accept prepares the still-queued child because stream reservation refusal must leave the binding or accept queue intact. TX fallback refusal leaves already accepted bytes queued for wire retry."
   },
   {
    "file": "kernel/src/net/tcp/buckets.rs",
@@ -3704,6 +3734,19 @@
     "Pending::restore_front",
     "Pending::stage_spans"
    ]
+  },
+  {
+   "file": "kernel/src/net/tcp/stream.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on send or counted receive admission drop if stream capacity cannot be reserved",
+   "rollback": "Reserve all deque entries before appending the send or receive batch",
+   "functions": [
+    "Stream::gather",
+    "Stream::prefix",
+    "Stream::push_reserved"
+   ],
+   "status": "converted",
+   "reason": "DEV-71: gather falls back to contiguous output if the fixed fragment array fills, and receive copies one bounded prefix at a time to preserve the full read limit."
   },
   {
    "file": "kernel/src/net/udp.rs",
