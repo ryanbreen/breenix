@@ -126,28 +126,32 @@ impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
     // TCP serializes progress admissions and readiness checks with its
     // connection lock. Releases only decrement refs, so an owner's charge
     // survives until the last stream, copy or device reference drops.
-    fn progress_slot(&self, owner: u64) -> Option<(&Slot, &AtomicU64)> {
+    fn progress_slot(&self, owner: u64, limit: usize) -> Option<(&Slot, &AtomicU64)> {
         let capacity = self.capacity();
         let slots = &self.slots[self.progress_start(capacity)..capacity];
         let mut free = None;
+        let mut charged = 0;
         for (slot, slot_owner) in slots.iter().zip(&self.progress_owners) {
             if slot.refs.load(Ordering::Acquire) == 0 {
                 if free.is_none() {
                     free = Some((slot, slot_owner));
                 }
             } else if slot_owner.load(Ordering::Relaxed) == owner {
-                return None;
+                charged += 1;
+                if charged >= limit {
+                    return None;
+                }
             }
         }
-        free
+        free.filter(|_| charged < limit)
     }
 
-    pub fn has_progress(&self, owner: u64) -> bool {
-        self.progress_slot(owner).is_some()
+    pub fn has_progress(&self, owner: u64, limit: usize) -> bool {
+        self.progress_slot(owner, limit).is_some()
     }
 
-    pub fn take_progress(&'static self, owner: u64) -> Option<Frame> {
-        let (slot, slot_owner) = self.progress_slot(owner)?;
+    pub fn take_progress(&'static self, owner: u64, limit: usize) -> Option<Frame> {
+        let (slot, slot_owner) = self.progress_slot(owner, limit)?;
         slot.refs.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).ok()?;
         slot_owner.store(owner, Ordering::Relaxed);
         Some(Frame(slot))

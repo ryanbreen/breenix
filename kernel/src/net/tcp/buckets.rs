@@ -46,6 +46,13 @@ impl<T> Buckets<T> {
         &mut self.entries[index].value
     }
 
+    pub fn get_with_others_mut(&mut self, index: usize) -> (&mut T, impl Iterator<Item = &mut T>) {
+        let (before, rest) = self.entries.split_at_mut(index);
+        let (entry, after) = rest.split_first_mut().unwrap();
+        let others = before.iter_mut().chain(after).map(|entry| &mut entry.value);
+        (&mut entry.value, others)
+    }
+
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.entries.iter().map(|entry| &entry.value)
     }

@@ -709,3 +709,99 @@ concurrency, loss or RTT named in the prediction.
   can hold a whole frame indefinitely. When that budget fills, decline new
   spans with the current ACK and SACK state intact. Gap recovery and
   connection teardown return the charge.
+
+### PR 5 receive follow-up (DEV-83(2), DEV-39(2))
+
+- Size the RX reserve charge from the locally advertised receive MSS, rounded
+  up to whole frames, because the peer's MSS limits our sends and can be
+  smaller than the segments we agreed to receive.
+- Cap the wire window in bytes of full-sized traffic per remaining slot
+  because TCP has no fragment-count field and short segments may consume a
+  slot each. Keep the earlier window edge for in-flight segments while
+  tracking the last offer for reopening. A peek waiting for more bytes
+  returns the queued prefix at either receive limit because it cannot
+  consume that prefix to free space. It also returns when the peer has
+  reached the advertised right edge and the next window update would still
+  offer 0 (receiver SWS avoidance after a short read of a byte-full buffer),
+  because no byte can arrive before a consuming read.
+- Divide the machine-wide gap budget among the connections holding spans
+  and the arriving connection, with a minimum share of one and the
+  existing per-connection ceiling. Reclaim only the excess after a
+  successful admission because allocation failure must leave the
+  previously retained spans intact. Take the farthest spans from the
+  largest other holder so the spans nearest its hole can still extend the
+  cumulative ACK. [RFC 2018 §8](https://datatracker.ietf.org/doc/html/rfc2018#section-8).
+- Count in-order admission by the slots a segment actually adds, because the
+  window promises one slot per segment. A queued span taken whole moves its
+  own slot to the stream without adding one, a span left partly queued keeps one,
+  and each incoming piece costs one. A segment that does not fit is trimmed to
+  the prefix that does (RFC 9293 §3.10.7.4 lets a receiver keep the
+  acceptable part of a segment), so whenever a slot is free the piece at
+  RCV.NXT is accepted and a retransmission that fills a hole is not refused for
+  slots while the window is open.
+- A queued span that lies inside an in-order segment gives way to the
+  incoming copy, because keeping the first copy splits the segment into
+  extra stream entries and the slots the window offered cannot hold them. A
+  span the segment reaches only in part still keeps the first copy. RFC
+  9293 does not choose between overlapping copies; a conforming peer sends
+  the same bytes.
+- Out-of-order admission leaves one slot free for the segment at RCV.NXT,
+  because a later span taking the last slot would block the repair until
+  the reader drained the stream. RFC 9293 §3.10.7.4 lets the receiver drop
+  the later segment (holding it is a SHOULD), and the peer sends it again.
+- Receiver silly-window avoidance ([RFC 1122 §4.2.3.3](https://datatracker.ietf.org/doc/html/rfc1122#section-4.2.3.3))
+  applies to a closed window again: it reopens only when the reader has freed
+  `min(MSS, rcv_cap / 2)` bytes. The one exemption is a window held closed
+  only by the fragment cap, where the free bytes already meet that threshold:
+  it reopens by the whole slots free, at least one slot (`min(recv MSS, 4 KiB)`
+  bytes). The exemption exists because a loopback slot (4 KiB) is smaller
+  than the loopback MSS (16 KiB), so without it a closed loopback window
+  would wait for four free slots while the byte limit was already met. It
+  cannot invite segments below one slot, and a window the byte limit closed
+  keeps the full threshold.
+- A segment at RCV.NXT, including a gap repair, is admitted even when no
+  slot is free (DEV-84(2)). Whenever the bytes at RCV.NXT do not fit the
+  free slots, the highest queued out-of-order span is discarded and the fit
+  is tried again, because in-order bytes advance the ACK and let the reader
+  drain and spans do neither. The bytes at RCV.NXT are the segment's own, or
+  a queued span that starts there; a span whose urgent byte splits it into
+  two stream entries makes the farther spans give way, and if it is the
+  last span left and cannot be taken, it gives way to the incoming bytes. A
+  span inside the segment returns its slot only once the segment is taken
+  past it. RFC 2018 §8 lets a receiver discard SACKed data it has not
+  acknowledged cumulatively. The SACK option is built from the spans left,
+  so later ACKs stop naming the discarded ranges. The discard runs after the
+  stream's entries are reserved, so a reservation that fails for memory
+  leaves the spans intact.
+- Deviation (DEV-39(2), from the review of `ff27038a3`..`178e71b89`): the
+  discard moved from one check before admission into the admission loop,
+  where each shortfall is found. The check before admission skipped two
+  cases: a span inside a repair's second fragment, which the first fragment
+  cannot reach, and a span at RCV.NXT that needs two entries.
+- The check for that rule (DEV-84(2) asks for the 96 slots held out of
+  order past a gap) fills the slots the gap cap leaves with 64 unread
+  in-order segments and the hole's first piece, beside 31 spans. Gap
+  admission keeps one slot for RCV.NXT, holds at most 32 spans, and shares a
+  quarter of the copy pool, so spans alone hold at most 32 of the 96 slots.
+
+Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed here):
+
+- The copy RX progress reserve is 32 frames, and a loopback connection's
+  grant is `16,384 / 4,096 = 4` frames. With the 224 shared frames full, at
+  most 8 loopback receivers can each hold one unread reserve segment; a
+  ninth gets no reserve frame until one of them reads. Before the per-MSS
+  grant the bound was 32 connections. Ethernet paths still grant one frame.
+- The window offers each free slot a full segment's worth of bytes
+  (`min(recv MSS, 4 KiB)`), while admission counts slots. A sender of short
+  segments near the cap is offered more bytes than the slots can hold. Under
+  DEV-84(3) this is a known limit: short segments are not packed into
+  shared frames, because packing adds a second payload copy against PR 5's
+  one copy each way (DEV-82(2)). With the RCV.NXT rule above, the cost is
+  drops and retransmissions only: an out-of-order segment past the
+  last-but-one slot is dropped, a segment at RCV.NXT discards spans to get
+  in, and the excess returns at retransmission pace, with no stall while the
+  reader drains. Collapsing short segments under pressure is a later
+  box-speed item, to be measured first. When the fragment limit binds, the
+  advertised right edge can move left (the window shrinks), which RFC 9293
+  §3.8.6 discourages. The byte-limited window moves left only by window-scale
+  rounding, less than `2^shift` bytes per window update.

@@ -542,7 +542,8 @@ impl ProtoOps for TcpSock {
             return Ok(0);
         }
         let waitall = msg.flags & MSG_WAITALL != 0;
-        // MSG_WAITALL with MSG_PEEK waits until the whole request is queued.
+        // A peek cannot free receive slots. TCP also returns a short read
+        // when the queue fills before the requested length is available.
         let min = if waitall && peek { msg.cap } else { 0 };
         let deadline = sk.common.rcv_deadline();
         let mut received = 0;
