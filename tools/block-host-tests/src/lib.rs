@@ -67,3 +67,43 @@ mod report;
 #[cfg(test)]
 #[path = "../../../userspace/programs/src/cache_reread.rs"]
 mod cache_reread;
+
+#[cfg(test)]
+#[path = "../../test-support/fail_alloc.rs"]
+mod fail_alloc;
+
+#[cfg(test)]
+#[path = "../../../kernel/src/block/memory_device.rs"]
+mod memory_device;
+
+#[test]
+fn ram_disk_reserves_all_pages_before_changing_any_sector() {
+    use block::{BlockDevice, BlockError};
+    use memory_device::MemoryDevice;
+
+    const SECTOR: usize = 512;
+    // Cross two page boundaries, starting on a page that already has data.
+    let replacement = [0x5a; 10 * SECTOR];
+    let mut refusals = 0;
+    for nth in 0.. {
+        let disk = MemoryDevice::new().unwrap();
+        disk.write_block(7, &[0x31; SECTOR]).unwrap();
+        let (written, failed) =
+            fail_alloc::fail_nth(nth, || disk.write_blocks(7, 10, &replacement));
+        let mut bytes = [0; 10 * SECTOR];
+        disk.read_blocks(7, 10, &mut bytes).unwrap();
+        if !failed {
+            assert_eq!(written, Ok(()));
+            assert_eq!(bytes, replacement);
+            break;
+        }
+        assert_eq!(bytes[..SECTOR], [0x31; SECTOR]);
+        assert_eq!(bytes[SECTOR..], [0; 9 * SECTOR]);
+        assert_eq!(written, Err(BlockError::IoError));
+        disk.write_blocks(7, 10, &replacement).unwrap();
+        disk.read_blocks(7, 10, &mut bytes).unwrap();
+        assert_eq!(bytes, replacement);
+        refusals += 1;
+    }
+    assert!(refusals >= 2);
+}
