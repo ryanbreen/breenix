@@ -2317,7 +2317,7 @@ impl ListenSocket {
             return Err(ENOBUFS);
         }
         self.pending.try_reserve(1).map_err(|_| ENOMEM)?;
-        // Every outstanding reservation must be able to become ready
+        // An outstanding reservation must be able to become ready
         // without allocation, including when the backlog later shrinks.
         self.ready
             .try_reserve(self.pending.len() + 1)

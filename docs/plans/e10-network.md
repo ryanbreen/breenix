@@ -274,9 +274,9 @@ DEV-83(3) approves this order for PRs 6, 7, 11 and 12.
   taking any socket state lock. Receive readers pin a reference from a
   snapshot and revalidate before delivery.
 
-- Mask interrupts on every acquisition of a lock the receive path may
-  take in interrupt or completion context, including the backlog gate,
-  any timer-wheel lock used in those contexts, and UDP snapshot publication.
+- Mask interrupts when acquiring a lock the receive path may take in
+  interrupt or completion context: the backlog gate, a timer-wheel lock
+  used in those contexts, and UDP snapshot publication.
 
 These are the approved nestings among E10 network locks. Release the
 network locks before routing, device submission, wakes or notifications.
@@ -952,3 +952,41 @@ window-update outputs and lost 17,900 to 25,200 output claims, 5,900 to
 output ownership, and the reader is woken several times more often than on
 main. The next step is to read the receive wake and window-update path end to
 end on main and at the head, as the transmit path was read.
+
+### PR 6 third review (DEV-87(3), DEV-39(2))
+
+The third review's regression Major is the matched pair above. It stays open,
+and the PR stays draft for the operator report DEV-87(3) requires. The
+review's three code Majors are closed check-first:
+
+- A refused output's retry request was published after the release. The
+  section's end runs a VirtIO completion's softirq, and a completion on another
+  CPU can run while the owner holds the claim. Either one could return the room
+  and find no request, which left the last drive before a writer slept waiting
+  for the retransmission timer. Checks: `7a4cbe491`. Fixes: `748b8e566` and
+  `61ef16c1f`.
+- An arrival that lost its claim just before release waited on a releasing
+  thread that could be preempted before it read the backlog. Check:
+  `254575994`. Fix: `748b8e566`.
+- A contended borrowed in-order segment was dropped under shared copy-pool
+  pressure with its progress frame free. Check: `02f746ecc`. Fix:
+  `c2c2dd317`.
+
+Deviations (DEV-39(2)):
+
+- The release decision runs inside the output section. Bottom halves are
+  re-enabled only after it has acted, so it cannot be split by preemption. A
+  thread makes at most eight output runs in one section, then schedules the
+  worker before leaving it. This lets the CPU's deferred interrupts run while
+  the worker covers the preemptible stretch. No lock is added, and the
+  DEV-83(3) order is unchanged.
+- `drain_deferred_tx` counts its passes. A refused owner compares the count it
+  read before the refusal with the count after it publishes its request. This
+  is the existing request flag with a sequence count beside it, not a new
+  interface. A pass counted after the request is published swaps it, and an
+  earlier pass makes the owner retry itself.
+- The backlog publishes the uncontended path's progress allowance (the reader's
+  queue empty, one MSS of frames) beside its edges. The contended path uses
+  that allowance only after a frame-pool refusal, and only for a segment that
+  extends the queue's in-order prefix inside the offered window. The pool's
+  per-connection charge still caps it.

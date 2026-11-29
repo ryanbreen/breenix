@@ -154,7 +154,7 @@ impl Pending {
         }
     }
 
-    /// Save every uncovered span within this socket's share and the atomic
+    /// Save each uncovered span within this socket's share and the atomic
     /// global limit. Pressure requests a trim on the holder's own next pass.
     pub fn insert(
         &mut self,
@@ -210,7 +210,7 @@ impl Pending {
                     request_trim(slot, word, share);
                 }
             }
-            // An arrival tag of zero marks the private additions made above.
+            // An arrival tag of 0 marks the private additions made above.
             self.spans.retain(|span| span.arrival != 0);
             self.refresh_holder();
             return Err(refusal);

@@ -887,7 +887,7 @@ fn shared_pressure_keeps_mmio_receive_moving() {
     }
     assert!(!replenished, "the reader needed the copy pool to make progress");
     // Only the third holder runs once the budget fills, so the first two
-    // retain all 64 spans until a later pass can service the trim request.
+    // keep their 64 spans until a later pass can service the trim request.
     assert_eq!((gap_drops, read, bytes), (32, Ok(64), packet));
 }
 
@@ -1020,6 +1020,6 @@ fn virtio_completion_at_output_release_sends_the_refused_segment() {
     WIRE.set(false);
     tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     assert!(interrupted.get());
-    // That completion was the last one, so nothing else would retry.
+    // That completion was the last one, so no later completion retries it.
     assert_eq!(sent, before.wrapping_add(7));
 }

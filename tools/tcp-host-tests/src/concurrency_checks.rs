@@ -547,7 +547,8 @@ fn contended_in_order_arrival_uses_its_progress_frame_under_copy_pool_pressure()
     let holders: Vec<_> = (43673..43677).map(Flow::connect).collect();
     let pool_drops = || harness::stat("rx_frame_pool_drops");
     let before_fill = pool_drops();
-    // Other connections hold every shared copy frame with unread data.
+    // Four other connections are sent 384 small segments they do not
+    // read, more than the 224 shared copy frames.
     for holder in &holders {
         for i in 0..96 {
             holder.send_at(holder.peer_next().wrapping_add(i * 64), &[0x5a; 64]);

@@ -96,7 +96,7 @@ impl Connection {
     }
 
     /// State ownership covers both the state operation and the backlog pass.
-    /// A try caller never waits for another CPU's state holder.
+    /// A try caller does not wait for another CPU's state holder.
     pub fn update<R>(
         self: &Arc<Self>,
         wait: bool,
