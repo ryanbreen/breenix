@@ -10,6 +10,52 @@ use memory::allocator::Allocator;
 use resource::{Layout, Resources};
 use std::{collections::BTreeMap, sync::Arc};
 
+mod allocation {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! { pub static REFUSE: Cell<bool> = const { Cell::new(false) }; }
+
+    struct RefusingAllocator;
+
+    unsafe impl GlobalAlloc for RefusingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if REFUSE.try_with(Cell::get).unwrap_or(false) {
+                std::ptr::null_mut()
+            } else {
+                unsafe { System.alloc(layout) }
+            }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: RefusingAllocator = RefusingAllocator;
+}
+
+#[test]
+fn last_resource_retires_without_heap_after_its_device_holds_end() {
+    let mut vram = Allocator::new(1 << 30, &[]).unwrap();
+    let baseline = vram.stats();
+    let mut io = Model::default();
+    let mut resources = Resources::<Vec<u8>>::new();
+    resources.create(&mut vram, &mut io, 7, 1, 1, 48, 17).unwrap();
+    let va = resources.address(7).unwrap();
+    resources.unref(7).unwrap();
+
+    allocation::REFUSE.set(true);
+    let result = resources.collect(&mut vram, &mut io);
+    allocation::REFUSE.set(false);
+
+    assert_eq!(result, Ok(()));
+    assert!(resources.address(7).is_none());
+    assert!(resources.owner(va).unwrap().released);
+    assert_eq!(vram.stats(), baseline);
+}
+
 #[derive(Default)]
 struct Model { words: BTreeMap<u64, u64>, writes: usize, reads: usize, flushes: usize, invalidates: usize, fail: bool }
 impl vm::Io for Model {
