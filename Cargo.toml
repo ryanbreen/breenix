@@ -412,6 +412,9 @@ name = "exec_lock_order_structure"
 name = "exec_segments"
 
 [[test]]
+name = "exec_victim_install_structure"
+
+[[test]]
 name = "exit_tally_structure"
 
 [[test]]
