@@ -22,8 +22,8 @@ pub(crate) enum Attempt<R> {
     Committed(R),
     /// Another thread of the process still runs; wait for it and try again.
     GroupRunning,
-    /// The commit was refused with the process unchanged. Past the kill
-    /// every refusal ends the process, whatever its error.
+    /// The commit was refused with the process unchanged. Past the kill a
+    /// refusal ends the process, whatever its error.
     Refused,
     /// The descriptor table grew after the room was checked at the kill,
     /// and the extra room was refused.

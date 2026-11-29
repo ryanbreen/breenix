@@ -2846,7 +2846,7 @@ The review found refusals that came after a change was published. Each now comes
   names no error for that word.
 - `terminate_peers_for_exec` returns its errno (`Result<(), u64>`), because a refused peer list or
   reservation is ENOMEM and only the marked-first case is EINTR.
-- exec holds one entry of reclaim-queue room before `end_other_threads` and its commit
+- exec holds one entry of reclaim-queue room before `kill_other_threads` and its commit
   (`reserve_process_reclaim`, `enqueue_reserved_process_reclaim`), counted like admission's room
   (`RECLAIM_ROOM_RESERVED`, the queue's other pushes keep that many spare entries), because a queue
   that cannot grow after the commit abandoned the superseded roots' receipt.
@@ -2866,33 +2866,77 @@ The review found refusals that came after a change was published. Each now comes
   Deviations (DEV-39(2)), one sentence of reason each:
   - The lifetime record is prepared before the kill too, because it was a sixth refusable step
     after it.
-  - Three more ENOMEM returns after the kill also end the process: the wait for the ended threads,
-    when its wait-queue entry is refused (`PrepareOutcome::OutOfMemory`); a second pass's peer list
-    after `GroupRunning`; and the commit's missing-row errors, which `manager_errno` maps to ENOMEM.
-    The ruling's rule is that no ENOMEM reaches a caller whose threads are gone, and
-    `exec_point::run` applies it to each ENOMEM after the kill rather than to the five steps alone.
-  - A top-up is needed whenever the table outgrew its room, whoever grew it: a CLONE_FILES sharer
-    outside the process, a peer's open that finished before the peer ended, or a peer's
-    clone(CLONE_FILES) that made the table shared. The room check sees only the table, not who
-    changed it.
+  - (Superseded by the second review answer below: the wait's entry is held, the kill runs once,
+    and the commit's top-up is the unshare room's alone.)
   - The ready-queue room is a counted entry (`READY_ROOM_HELD`, `ReadyRoom`), and each runtime
     reservation of the queue keeps that many entries spare (`try_reserve_ready`), because the queue
     is shared and other pushes between the preparation and the commit would spend plain spare
     capacity. The infallible pushes in `publish_init` and `create_process` (boot and boot-test
     fixtures, not the exec system calls) do not keep the held entries spare.
   - The old-root room stays reserved on the row (`pending_old_page_tables`), because only exec's
-    commit pushes to it, and `exec_take_over_group` moves the row with its capacity.
+    commit pushes to it, and `exec_take_over_group` moves the row with its capacity. (The second
+    review answer below sizes it for the roots the address-space handoff brings.)
   - The fatal path returns EINTR, which the caller does not see, because SIGKILL left pending on the
     calling row ends the thread at its return from the system call, as for a peer exec's mark.
-  - Non-ENOMEM errors after the kill are returned as before: EAGAIN when the credentials changed
-    during the preparation, and the errno of a signal that interrupted the wait. The ruling names
-    only ENOMEM.
+  - (Superseded by the second review answer below: the credentials are settled at the kill, and
+    only a fatal signal ends the wait.)
   - The room carries the deferred-close room (`ExecRoom::closes`), and a committed exec hands the
     closes back to its system call (`take_closes`), which closes them as its last step, as before,
     because the preparation and the commit are separate closures that cannot both borrow one
     caller-owned value. The boot-test exec oracles, which hold PROCESS_MANAGER, use
     `prepare_exec_room_locked` and exchange their closes with the room around the commit
     (`swap_closes`), so no closes are dropped under that hold.
+
+#### E1-13 second review answer (#3371; DEV-39(2), DEV-98(2))
+
+exec's point of no return is the mark of the other threads, in `terminate_peers_for_exec`. Under the
+PROCESS_MANAGER hold that marks them, `recheck_exec_room` runs first (`before_mark`): the prepared
+credentials must still be what an exec of the image gives (EAGAIN), and the descriptor-table unshare
+room and the close room grow to the table as it is (ENOMEM). An error there ends no thread. After
+the mark, `exec_point::run` only waits for the ended threads (`wait_for_other_threads`) and commits.
+The commit's one refusal is the unshare room's top-up for a table shared outside the process, and
+any refused commit ends the process with SIGKILL. Deviations, one sentence of reason each:
+
+- The handoff of an ended thread's address space merges its superseded roots into the heir's list
+  (`fallible::merge_reserved`), and `hold_exec_room` reserves room for the roots the other rows on
+  the caller's address space hold as well as its own (`old_roots_on_address_space`), because the
+  handoff assigned the leader's list over the room a non-leader exec reserved, and the commit's
+  `push_reserved` asserted.
+- The kill runs once and later passes only wait, because marked threads cannot clone, so a second
+  peer list (refusable past the kill) finds no new thread to end.
+- The wait past the kill is killable (`wait_prepared_killable`) on an entry of `OTHER_THREADS_WAIT`
+  held by the exec room (`reserve_other_threads_wait`, counted in `OTHER_THREADS_WAIT_HELD` under
+  PROCESS_MANAGER, grown with `WaitQueueHead::try_reserve_waiters`), because a refused entry or a
+  caught signal there returned to a caller whose threads were gone.
+- A thread an exec or group exit has marked gets EINTR from set*id (`change_credentials`), and the
+  commit accepts the prepared credentials when they equal the answer an exec gives with the
+  file-system context still shared (`exec_credentials_hold`), because after the mark only an outside
+  CLONE_FS sharer's exit changes the answer, and committing the prepared one is what an exec a moment
+  earlier gave.
+- Past the kill a refused commit ends the process, whatever its error, as execve(2) describes for
+  a failure after the point of no return; with the steps above, the unshare room's top-up is the only
+  refusal left, and the others (a missing row, a missing process manager, credentials) are kept as
+  backstops.
+- The close room is sized by the FD_CLOEXEC descriptors (`cloexec_fd_count`), topped up only at the
+  kill, and `close_cloexec` stops at it; any FD_CLOEXEC descriptor past it is closed after the commit,
+  outside PROCESS_MANAGER, one per hold with no allocation (`close_remaining_cloexec`), because a
+  thread of the group can finish an `open(O_CLOEXEC)` or `fcntl` it entered before the kill, and the
+  table is private by then.
+- A fatal exec leaves its reclaim-queue room on the row (`exit_reclaim_room`), the exit's receipt
+  carries it (`PendingProcessReclaim::room`) and its queueing spends it, because the exit queued the
+  running image's roots with no room and abandoned them when the queue could not grow.
+- A fatal exec marks its thread kill-pending (`mark_kill_pending`), as a deferred kill does, because
+  x86-64's contended syscall return and its lock-free timer delivery read that mark, not the row.
+- The exit path's own list growth (`thread_group_peers` and the others DEV-98(3) names) stays with
+  E1-13b.
+
+Open for the coordinator (architecture, DEV-39(2)): the unshare room's top-up past the kill is also
+needed when a thread of the group finishes, after the kill, a system call it entered before it that
+grows a table shared outside the process (a new slot, or a FIFO or procfs path), and a refusal of
+that top-up ends the process. DEV-98(2) makes only an outside sharer's growth fatal. Excluding the
+group's own late installs needs the descriptor table to refuse installs by a marked thread under the
+same lock as the mark, which is a new lock order (PROCESS_MANAGER and the table lock), or a ruling that
+this growth joins the fatal case.
 
 ### E1-21: the compile-time end state
 

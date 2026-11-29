@@ -39,8 +39,8 @@ impl Drop for OtherThreadsWaitRoom {
 }
 
 /// Hold an entry of OTHER_THREADS_WAIT's list, under PROCESS_MANAGER
-/// (`ProcessManager::hold_exec_room`). The list's capacity covers every
-/// held entry: each reservation grows it to its length plus the entries
+/// (`ProcessManager::hold_exec_room`). The list's capacity covers the
+/// held entries: each reservation grows it to its length plus the entries
 /// held, its own included, and a registration fills an entry its thread
 /// holds. Refused when the list cannot grow.
 pub(crate) fn reserve_other_threads_wait() -> Result<OtherThreadsWaitRoom, ()> {
@@ -84,8 +84,8 @@ pub(crate) fn kill_other_threads(
 ///
 /// The wait sleeps a millisecond at a time, so lower-priority threads run to
 /// their end, and drives the deferred reclaim that retires the leader's row.
-/// It is past exec's point of no return, so nothing but a fatal signal ends
-/// it: its entry on the queue is held by exec's room
+/// It is past exec's point of no return, so only a fatal signal ends it
+/// early: its entry on the queue is held by exec's room
 /// (`reserve_other_threads_wait`), and a caught signal stays pending for the
 /// new image (`wait_prepared_killable`). A fatal signal returns EINTR, and
 /// ends the process at the return from the system call.

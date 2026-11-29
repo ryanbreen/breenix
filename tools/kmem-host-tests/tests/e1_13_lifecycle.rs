@@ -465,8 +465,8 @@ fn flat(body: &str) -> String {
 /// superseded roots, and the room exec reserved in it, with the leader's;
 /// the commit's `push_reserved` then asserts. The handoff merges the lists
 /// into room one of them already holds (`fallible::merge_reserved`), and
-/// exec's preparation reserves, on its own row, room for the roots every
-/// other row on its address space still holds as well as its own.
+/// exec's preparation reserves, on its own row, room for the roots the
+/// other rows on its address space still hold as well as its own.
 #[test]
 fn exec_old_root_room_survives_the_address_space_handoff() {
     let manager = code("kernel/src/process/manager.rs");
@@ -544,9 +544,9 @@ fn a_fatal_exec_hands_its_reclaim_room_to_the_exit() {
 
 /// #3371 second review, Major 4: exec's close room is sized by the
 /// descriptors the commit closes, those marked FD_CLOEXEC
-/// (`close_cloexec`). Sized by every open descriptor, an ordinary open
+/// (`close_cloexec`). Sized by the open descriptors, an ordinary open
 /// into an existing slot after the preparation made the commit's top-up
-/// ask for room it never uses, and a refusal of it ended the process.
+/// ask for room it does not use, and a refusal of it ended the process.
 #[test]
 fn exec_sizes_its_close_room_by_its_cloexec_descriptors() {
     let manager = code("kernel/src/process/manager.rs");
@@ -585,7 +585,7 @@ fn exec_sizes_its_close_room_by_its_cloexec_descriptors() {
 /// image was prepared, after the other threads were ended. Now the kill
 /// checks them, with the descriptor room's top-up, under the same
 /// PROCESS_MANAGER hold that marks the peers (`terminate_peers_for_exec`'s
-/// `before_mark`, `recheck_exec_room`), so a change before it ends nothing.
+/// `before_mark`, `recheck_exec_room`), so a change before it ends 0 threads.
 /// After it, a marked thread's set*id is refused (`change_credentials`),
 /// and the commit accepts the prepared credentials when they are what an
 /// exec gives with the file-system context still shared: an outside

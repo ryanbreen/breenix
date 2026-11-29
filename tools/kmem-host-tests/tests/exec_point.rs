@@ -166,8 +166,8 @@ fn run(
 }
 
 /// A refusal of each allocation the preparation makes, in turn, returns
-/// ENOMEM before any thread is told to end, and keeps none of the bytes
-/// the earlier steps took.
+/// ENOMEM before any thread is told to end, and keeps 0 bytes of what the
+/// earlier steps took.
 #[test]
 fn each_refused_preparation_returns_enomem_with_the_siblings_alive() {
     let mut refused = 0;

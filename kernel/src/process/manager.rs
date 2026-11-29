@@ -442,7 +442,7 @@ impl ProcessManager {
     /// strictly, and since then only an outside CLONE_FS sharer's exit can
     /// change them, which removes the reason the prepared answer kept the
     /// caller's identity; committing that answer is what an exec a moment
-    /// earlier gave. None when the row is gone.
+    /// earlier gave. A missing row gives no answer (ESRCH to the caller).
     fn exec_credentials_hold(&self, pid: ProcessId, prepared: &PreparedExecImage, past_kill: bool) -> Option<bool> {
         if self.credentials_after_exec(pid, prepared.image)? == prepared.cred {
             return Some(true);
