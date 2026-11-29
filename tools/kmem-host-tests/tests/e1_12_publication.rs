@@ -198,3 +198,17 @@ fn map_fixed_refusals_come_before_the_old_mapping_is_removed() {
     assert!(!shm.contains("sys_mlock("), "{what}: MAP_LOCKED is refused after publication");
     before(&shm, "check_limit(", "clear_for_mapping(", what);
 }
+
+/// MADV_DONTNEED discards pages in batches. A hole, a locked page or a
+/// refused private copy found in a later batch returned an error after the
+/// earlier batches were already discarded or zeroed. The whole range is
+/// checked, and its shared copy-on-write pages copied, in a pass that
+/// changes no contents, before the first page is discarded.
+#[test]
+fn madvise_dontneed_checks_the_whole_range_before_discarding() {
+    let code = only("kernel/src/syscall/memory_advice.rs", "sys_madvise");
+    let what = "sys_madvise";
+    let check = at(&code, "dontneed_pass(thread,start,end,Pass::Check)", what);
+    let discard = at(&code, "dontneed_pass(thread,start,end,Pass::Discard)", what);
+    assert!(check < discard, "{what}: the check pass must come first");
+}
