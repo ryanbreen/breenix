@@ -75,12 +75,8 @@ impl<'a> EthernetFrame<'a> {
             .try_reserve_exact(size.max(ETHERNET_MIN_SIZE))
             .map_err(|_| "No buffer space available")?;
 
-        // Destination MAC
-        frame.extend_from_slice(dst_mac);
-        // Source MAC
-        frame.extend_from_slice(src_mac);
-        // EtherType
-        frame.extend_from_slice(&ethertype.to_be_bytes());
+        frame.resize(ETHERNET_HEADER_SIZE, 0);
+        Self::write_header(&mut frame, src_mac, dst_mac, ethertype);
         // Payload
         frame.extend_from_slice(payload);
 
@@ -90,6 +86,12 @@ impl<'a> EthernetFrame<'a> {
         }
 
         Ok(frame)
+    }
+
+    pub(super) fn write_header(head: &mut [u8], src: &[u8; 6], dst: &[u8; 6], ethertype: u16) {
+        head[..6].copy_from_slice(dst);
+        head[6..12].copy_from_slice(src);
+        head[12..14].copy_from_slice(&ethertype.to_be_bytes());
     }
 }
 

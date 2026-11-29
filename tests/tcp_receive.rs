@@ -141,7 +141,7 @@ pub fn try_send_syn_ack(
 }
 
 /// Loopback flows take no segmentation-offload batch.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum BatchError {
     Unavailable,
     #[allow(dead_code)] // the device-refused case; loopback has no device
@@ -150,7 +150,14 @@ pub enum BatchError {
 pub fn tcp_batch_limit(_: [u8; 4]) -> Option<usize> {
     None
 }
-pub fn send_tcp_batch(_: [u8; 4], _: [u8; 4], _: u8, _: &[u8], _: u16) -> Result<(), BatchError> {
+pub fn send_tcp_fragments(
+    _: [u8; 4],
+    _: [u8; 4],
+    _: u8,
+    _: packet::Head,
+    _: &packet::Fragments,
+    _: Option<u16>,
+) -> Result<(), BatchError> {
     Err(BatchError::Unavailable)
 }
 pub fn net_lock_guard() {}
@@ -239,6 +246,33 @@ mod random {
 }
 
 #[allow(dead_code)]
+#[path = "../kernel/src/net/packet.rs"]
+pub mod packet;
+
+pub mod memory {
+    pub mod dma {
+        use std::alloc::{alloc_zeroed, Layout};
+
+        pub enum Limit {
+            Any,
+        }
+        pub struct DmaBuffer(*mut u8);
+
+        impl DmaBuffer {
+            pub fn leak(self) -> (*mut u8, u64) {
+                (self.0, self.0 as u64)
+            }
+        }
+
+        pub fn alloc(bytes: usize, _: Limit) -> Option<DmaBuffer> {
+            let layout = Layout::from_size_align(bytes, 4096).ok()?;
+            let ptr = unsafe { alloc_zeroed(layout) };
+            (!ptr.is_null()).then_some(DmaBuffer(ptr))
+        }
+    }
+}
+
+#[allow(dead_code)]
 #[path = "../kernel/src/net/tcp.rs"]
 pub mod tcp;
 use tcp::{ConnectionId, TcpFlags, TcpHeader};
@@ -247,7 +281,9 @@ use tcp::{ConnectionId, TcpFlags, TcpHeader};
 // clock belong to the test driving them.
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock()
+    let guard = LOCK.lock();
+    tcp::provision_packet_frames();
+    guard
 }
 
 fn take_output() -> Vec<Vec<u8>> {
@@ -273,7 +309,7 @@ fn receive(id: ConnectionId, seq: u32, ack: u32, flags: TcpFlags, options: &[u8]
             src_ip: PEER,
             dst_ip: LOCAL,
         },
-        &packet,
+        packet.as_slice(),
     );
 }
 

@@ -1,0 +1,56 @@
+//! The real socket syscalls with a single test fd and a copying user-access shim.
+#![allow(dead_code)]
+pub use crate::errno;
+
+#[path = "../../../kernel/src/syscall/socket.rs"]
+pub mod socket;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SyscallResult {
+    Ok(u64),
+    Err(u64),
+}
+
+pub mod userptr {
+    pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
+        if len != 0 {
+            crate::packet_checks::user_copy(dst as usize, src as usize, len);
+            unsafe { core::ptr::copy_nonoverlapping(src as *const u8, dst, len) };
+        }
+        Ok(())
+    }
+
+    pub fn write_user_bytes(dst: u64, src: *const u8, len: usize) -> Result<(), u64> {
+        read_user_bytes(dst as *mut u8, src as u64, len)
+    }
+
+    pub fn copy_from_user<T: Copy>(src: *const T) -> Result<T, u64> {
+        Ok(unsafe { src.read_unaligned() })
+    }
+
+    pub fn copy_to_user<T: Copy>(dst: *mut T, value: &T) -> Result<(), u64> {
+        unsafe { dst.write_unaligned(*value) };
+        Ok(())
+    }
+}
+
+pub mod signal {
+    pub fn raise_sigpipe() {
+        panic!("unexpected SIGPIPE");
+    }
+}
+
+pub mod handlers {
+    pub mod regular_read {
+        pub fn zeroed(len: usize) -> Result<Vec<u8>, ()> {
+            Ok(vec![0; len])
+        }
+    }
+}
+
+pub mod staging {
+    pub fn push_reserved<T>(items: &mut Vec<T>, item: T) {
+        assert!(items.len() < items.capacity());
+        items.push(item);
+    }
+}

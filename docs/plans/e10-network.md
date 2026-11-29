@@ -634,3 +634,78 @@ concurrency, loss or RTT named in the prediction.
   retransmission counters are shared by the TCP host fixtures.
 - Select only `network,tcp-send,tcp-recv` because DEV-74 names the five rows
   emitted by those three cases.
+
+### PR 5 details (DEV-39(2), DEV-76)
+
+- The TCP syscall handoff fills the final frame ranges through the existing
+  user-copy primitives. A send checks the connection incarnation again
+  after copy-in because another thread can disconnect and reuse the tuple.
+- IPv4 and TCP parse borrowed ranges of the received frame because making
+  separate owning slices at each layer adds frame reference traffic before
+  TCP can retain the payload. Publish the selected ranges directly to the
+  stream so a temporary slice does not take a second set of references.
+- A TCP read reserves the stream prefix during the socket wait's readiness
+  check and copies after the wait ends because the second check runs with
+  preemption disabled. A failed copy leaves its fragment and the remaining
+  bytes queued. The descriptor's existing stash path still handles urgent
+  receives and other stream protocols.
+- Use separate boot-time pools for TCP send storage, borrowed-driver receive
+  copies, and MMIO receive storage so that receive pressure leaves transmit
+  backing available. The initial TCP queue reservations fit the default
+  windows with ordinary Ethernet packets. Short or out-of-order traffic may
+  grow metadata fallibly within the packet and stream capacity limits.
+- Keep a 2 KiB offered buffer in each MMIO receive frame and budget 192 spare
+  frames inside the existing 2048-page device budget because a replacement
+  must be DMA-addressable and independent of the frame the stack retains.
+  A jumbo receive carries the used buffers as fragments until the protocol
+  consumes them. A protocol that still requires a contiguous jumbo frame
+  coalesces it at that boundary.
+- Under refill pressure, use the borrowed-driver copy pool for TCP payload
+  because a slow receiver can pin enough MMIO frames to prevent replacement;
+  synchronous handling still processes ACKs and releases the driver's originals
+  before repost. Count a drop if neither pool can retain the payload.
+- The MMIO driver borrows one copy-buffer slot for the writable head and pins
+  each payload backing at its descriptor index because that index is already
+  retired by the validated used-chain walk. Legacy devices without
+  ANY_LAYOUT put the virtio header in its own descriptor. A chain longer
+  than the ring is coalesced into existing DMA copy buffers, and a temporarily
+  full ring preserves TCP's usual retry behavior. Non-gather devices, local
+  delivery and unresolved routes keep the contiguous output interface.
+  [Virtio 1.2 §§2.7.13–2.7.14, 5.1.6.6](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
+- Fold and byte-swap each checksum chunk that starts at an odd offset because
+  an odd fragment boundary does not introduce padding on the wire.
+  [RFC 1071 §2](https://www.rfc-editor.org/rfc/rfc1071).
+- The host fixture runs the real TCP socket syscalls, TCP sender/receiver and
+  MMIO queue code. Its user-access shim counts the copied bytes, the DMA
+  descriptor and copy-out addresses check payload backing identity, and its
+  scoped allocator counts allocations while the fake device's own capture is
+  paused. It uses a 16-entry queue for the exhaustion and coalescing fixture
+  because two odd-sized pieces fit individually and eighteen do not.
+- Charge fragment entries as well as bytes because a short fragment still
+  occupies a backing frame. Cap each receive stream and its gap queue at 96
+  entries together, with at most 32 gap entries so filling a hole has room.
+  Cap each send stream at 64 entries. For pools provisioned below their target,
+  cap a connection's borrowed RX and queued TX at half the available capacity.
+  A default 106,496-byte receive window spans 73 segments at a 1,460-byte MSS.
+  The 192 MMIO spares cover two such windows and part of a third, with
+  overflow competing for the copy pool.
+  Bulk copy-in packs a default 64 KiB send window into 16 frames. Short
+  writes, DMA pins and in-progress copies also count against backing.
+- Hold one send preparation lease per connection because concurrent copy-in
+  must count against the same fragment allowance as queued bytes. On shared
+  pool pressure, use the existing TCP timer to notify blocked writers once a
+  frame is free because the last reference may be retired by a different
+  connection's ACK or the device and dropping it cannot acquire the TCP lock.
+- Reserve 32 copy RX frames and 64 TX frames from the existing pools for
+  connections with empty readable or send queues, with one live progress
+  frame per connection, because several connections can exhaust bulk backing
+  despite their individual caps. If a pool provisions fewer frames, its
+  reserve takes at most half. RX progress frames accept in-order bytes.
+  TX progress frames stay charged through the final DMA reference. At full
+  provisioning the bulk pools contain 224 copy RX frames and 960 TX frames,
+  enough for 60 full send windows when there are no other pins.
+- Bound queued out-of-order spans across both RX sources to one quarter of
+  the provisioned copy pool (64 at full capacity) because a small gap payload
+  can hold a whole frame indefinitely. When that budget fills, decline new
+  spans with the current ACK and SACK state intact. Gap recovery and
+  connection teardown return the charge.

@@ -45,6 +45,7 @@ const PROTO_UNIX: i32 = 1;
 const SOCKADDR_STORAGE: u32 = 128;
 
 const MSG_PEEK: u32 = 0x2;
+const MSG_OOB: u32 = 0x1;
 const MSG_CTRUNC: u32 = 0x8;
 const MSG_DONTWAIT: u32 = 0x40;
 const MSG_WAITALL: u32 = 0x100;
@@ -552,6 +553,16 @@ fn send_all(
     rights: impl FnOnce() -> Result<Vec<FileDescriptor>, i32>,
     mut fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
 ) -> Result<usize, i32> {
+    if let SocketProto::Tcp(tcp) = &sk.proto {
+        discard_rights(rights()?);
+        let pending = sk.common.take_error();
+        let result = if pending == 0 {
+            tcp.send_user(sk, len, flags, nonblock, fill)
+        } else {
+            Err(pending)
+        };
+        return sigpipe(result, flags);
+    }
     if sk.kind != SOCK_STREAM && len > MAX_IO {
         return Err(EMSGSIZE);
     }
@@ -588,6 +599,19 @@ fn send_all(
             Err(errno) => return sigpipe(Err(errno), flags),
         }
     }
+}
+
+fn receive_bytes(
+    sk: &Arc<Socket>,
+    msg: &mut RecvMsg,
+    deliver: &mut dyn FnMut(usize, &[u8]) -> Result<(), i32>,
+) -> Result<usize, i32> {
+    if let SocketProto::Tcp(tcp) = &sk.proto {
+        if msg.flags & MSG_OOB == 0 && !sk.common.has_stash() {
+            return tcp.recv_user(sk, msg.cap, msg.flags, msg.nonblock, deliver);
+        }
+    }
+    receive(sk, msg, &mut |msg| deliver(0, &msg.data))
 }
 
 /// A receive into `msg` on `sk` that hands the message to `deliver`, the
@@ -669,6 +693,33 @@ pub(crate) fn socket_write(sk: &Arc<Socket>, data: &[u8], nonblock: bool) -> Sys
     )
 }
 
+/// write(2) on a TCP socket, before creating a generic descriptor snapshot.
+pub(crate) fn tcp_socket_write(
+    sk: &Arc<Socket>,
+    buf_ptr: u64,
+    count: usize,
+    nonblock: bool,
+) -> SyscallResult {
+    to_result(
+        send_all(
+            sk,
+            count,
+            0,
+            nonblock,
+            None,
+            || Ok(Vec::new()),
+            |at, piece| {
+                user(userptr::read_user_bytes(
+                    piece.as_mut_ptr(),
+                    buf_ptr + at as u64,
+                    piece.len(),
+                ))
+            },
+        )
+        .map(|n| n as u64),
+    )
+}
+
 /// read(2) on a socket: a receive with no flags. Called with PM released.
 /// A read of zero bytes returns 0 at once, as Linux's sock_read_iter does.
 pub(crate) fn socket_read(
@@ -682,12 +733,8 @@ pub(crate) fn socket_read(
     }
     to_result((|| {
         let mut msg = new_recv(count, 0, nonblock);
-        let received = receive(sk, &mut msg, &mut |msg| {
-            user(userptr::write_user_bytes(
-                buf_ptr,
-                msg.data.as_ptr(),
-                msg.data.len(),
-            ))
+        let received = receive_bytes(sk, &mut msg, &mut |at, bytes| {
+            user(userptr::write_user_bytes(buf_ptr + at as u64, bytes.as_ptr(), bytes.len()))
         });
         discard_rights(core::mem::take(&mut msg.rights));
         Ok(received? as u64)
@@ -760,12 +807,8 @@ pub fn sys_recvfrom(
             return Err(EFAULT);
         }
         let mut msg = new_recv(len, flags, is_nonblocking(status, flags));
-        let received = receive(&sk, &mut msg, &mut |msg| {
-            user(userptr::write_user_bytes(
-                buf_ptr,
-                msg.data.as_ptr(),
-                msg.data.len(),
-            ))
+        let received = receive_bytes(&sk, &mut msg, &mut |at, bytes| {
+            user(userptr::write_user_bytes(buf_ptr + at as u64, bytes.as_ptr(), bytes.len()))
         });
         discard_rights(core::mem::take(&mut msg.rights));
         let received = received?;
@@ -853,18 +896,28 @@ fn gather(iovs: &[IoVec], skip: usize, out: &mut [u8]) -> Result<(), i32> {
 
 /// Scatter `data` over the iovecs.
 fn scatter(iovs: &[IoVec], data: &[u8]) -> Result<(), i32> {
+    scatter_at(iovs, 0, data)
+}
+
+fn scatter_at(iovs: &[IoVec], mut skip: usize, data: &[u8]) -> Result<(), i32> {
     let mut at = 0;
     for iov in iovs {
         if at == data.len() {
             break;
         }
-        let take = (iov.len as usize).min(data.len() - at);
+        let len = iov.len as usize;
+        if skip >= len {
+            skip -= len;
+            continue;
+        }
+        let take = (len - skip).min(data.len() - at);
         user(userptr::write_user_bytes(
-            iov.base,
+            iov.base + skip as u64,
             data[at..].as_ptr(),
             take,
         ))?;
         at += take;
+        skip = 0;
     }
     Ok(())
 }
@@ -1032,7 +1085,10 @@ pub fn sys_recvmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
             && flags & (MSG_PEEK | MSG_WAITALL) == MSG_WAITALL;
         let mut slots = Vec::new();
         let mut prepared = false;
-        let received = receive(&sk, &mut msg, &mut |msg| {
+        let received = if matches!(&sk.proto, SocketProto::Tcp(_)) && flags & MSG_OOB == 0 {
+            receive_bytes(&sk, &mut msg, &mut |at, bytes| scatter_at(&iovs, at, bytes))
+        } else {
+            receive(&sk, &mut msg, &mut |msg| {
             if !prepared {
                 // AF_UNIX commits queued bytes only after this callback.
                 // A stream WAITALL may copy again when later rights arrive.
@@ -1050,7 +1106,8 @@ pub fn sys_recvmsg(fd: u64, msg_ptr: u64, msg_flags: u64) -> SyscallResult {
                 prepared = true;
             }
             scatter(&iovs, &msg.data)
-        });
+            })
+        };
         let rights = core::mem::take(&mut msg.rights);
         let received = match received {
             Ok(n) => n,
