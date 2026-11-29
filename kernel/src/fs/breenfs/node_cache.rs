@@ -225,13 +225,24 @@ fn decoded_bytes(node: &Node) -> usize {
     let bytes = size_of::<Node>()
         + 128
         + node.children.capacity() * size_of::<super::format::InternalEntry>()
-        + node.items.capacity() * size_of::<(super::format::Key, Arc<[u8]>)>()
-        + node
-            .items
-            .iter()
-            .map(|(_, bytes)| bytes.len().next_multiple_of(16) + 32)
-            .sum::<usize>();
+        + node.items.capacity() * size_of::<(super::format::Key, super::btree::Value)>()
+        + payload_buffers(node);
     bytes.max(MIN_NODE_CHARGE)
+}
+
+// A decoded leaf's items share one payload buffer (btree::Value). Charge each
+// buffer once, with its Arc header, as adjacent items that share it appear.
+fn payload_buffers(node: &Node) -> usize {
+    let mut last = None;
+    let mut bytes = 0;
+    for (_, value) in &node.items {
+        let (id, capacity) = value.buffer_id();
+        if last != Some(id) {
+            bytes += capacity.next_multiple_of(16) + 32 + size_of::<Vec<u8>>();
+            last = Some(id);
+        }
+    }
+    bytes
 }
 
 impl DecodedNodes {

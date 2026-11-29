@@ -669,6 +669,7 @@
     "EditPool::add_shrink",
     "EditPool::want_shells",
     "EditPool::want_spares",
+    "Value::buffer",
     "copy_into",
     "create_with",
     "edit_tree",
@@ -880,7 +881,9 @@
     "OrderedMap::remove_at",
     "OrderedMap::reserve_inserts",
     "OrderedMap::retire_chunk",
+    "OrderedMap::split_off",
     "OrderedMap::try_clone",
+    "OrderedMap::try_clone_with",
     "OrderedMap::try_insert"
    ],
    "status": "converted",

@@ -18,11 +18,9 @@ use super::preempt::preemption_point;
 use super::{
     btree::{self, NodeStore},
     format::{self, BlockPtr, Free, Key, Pending, Ref},
+    ordered::{NoMemory, OrderedMap, OrderedSet},
 };
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    vec::Vec,
-};
+use alloc::vec::Vec;
 
 const FREE_OBJECT: u64 = 0xffff_ffff_ffff_ff20;
 const PENDING_OBJECT: u64 = 0xffff_ffff_ffff_ff30;
@@ -53,6 +51,11 @@ impl From<format::Error> for Error {
             format::Error::NoMemory => Self::Tree(btree::Error::allocation(0)),
             _ => Self::Invalid,
         }
+    }
+}
+impl From<NoMemory> for Error {
+    fn from(_: NoMemory) -> Self {
+        Self::Tree(btree::Error::allocation(0))
     }
 }
 
@@ -149,9 +152,11 @@ pub fn mark_dead<S: NodeStore>(store: &mut S, root: &mut BlockPtr, addr: u64) ->
 
 /// Add `[start, start + length)` to disjoint runs keyed by start, merging it
 /// with the run that ends at `start` and the run that begins at its end.
-pub fn insert_run(runs: &mut BTreeMap<u64, u64>, start: u64, length: u64) -> Result<(), Error> {
+pub fn insert_run(runs: &mut OrderedMap<u64, u64>, start: u64, length: u64) -> Result<(), Error> {
     let mut first = start;
     let mut stop = end(start, length)?;
+    // The merged run's room comes before its neighbours are removed.
+    runs.reserve_inserts(1)?;
     if let Some((&s, &l)) = runs.range(..=start).next_back() {
         let e = end(s, l)?;
         if e > start {
@@ -171,7 +176,7 @@ pub fn insert_run(runs: &mut BTreeMap<u64, u64>, start: u64, length: u64) -> Res
             stop = end(s, l)?;
         }
     }
-    runs.insert(first, stop - first);
+    runs.put(first, stop - first)?;
     Ok(())
 }
 
@@ -274,16 +279,29 @@ pub fn claim<S: NodeStore>(
 /// The FREE items of a space tree, by start and by length. Insertion coalesces
 /// with the immediate neighbors only, exactly as `add_free` does on disk, and
 /// removal splits one range as `claim` does, so the index and the FREE items
-/// stay equal item for item.
-#[derive(Clone, Default)]
+/// stay equal item for item. Both maps are reservable ordered maps
+/// (DEV-88(1)): each change takes its room before it moves a range.
+#[derive(Default)]
 pub struct FreeIndex {
-    by_start: BTreeMap<u64, u64>,
-    by_length: BTreeSet<(u64, u64)>,
+    by_start: OrderedMap<u64, u64>,
+    by_length: OrderedSet<(u64, u64)>,
 }
 impl FreeIndex {
-    fn put(&mut self, start: u64, length: u64) {
-        self.by_start.insert(start, length);
-        self.by_length.insert((length, start));
+    /// A copy, for a preparation that may restart (DEV-88(3)).
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Self { by_start: self.by_start.try_clone()?, by_length: self.by_length.try_clone()? })
+    }
+    /// Room for `ranges` more ranges, taken before a change moves any.
+    pub fn reserve_ranges(&mut self, ranges: usize) -> Result<(), Error> {
+        self.by_start.reserve_inserts(ranges)?;
+        self.by_length.reserve_inserts(ranges)?;
+        Ok(())
+    }
+    // Callers reserve first, so this cannot be refused.
+    fn put(&mut self, start: u64, length: u64) -> Result<(), Error> {
+        self.by_start.put(start, length)?;
+        self.by_length.try_insert((length, start))?;
+        Ok(())
     }
     fn take(&mut self, start: u64) -> Option<u64> {
         let length = self.by_start.remove(&start)?;
@@ -298,13 +316,14 @@ impl FreeIndex {
                 return Err(Error::Invalid);
             }
         }
-        self.put(start, length);
-        Ok(())
+        self.reserve_ranges(1)?;
+        self.put(start, length)
     }
     /// Return unowned space (promotion), coalescing as `add_free` does.
     pub fn insert(&mut self, start: u64, length: u64) -> Result<(), Error> {
         let mut first = start;
         let mut stop = end(start, length)?;
+        self.reserve_ranges(1)?;
         if let Some((&s, &l)) = self.by_start.range(..=start).next_back() {
             let e = end(s, l)?;
             if e > start {
@@ -324,8 +343,7 @@ impl FreeIndex {
                 stop = end(s, l)?;
             }
         }
-        self.put(first, stop - first);
-        Ok(())
+        self.put(first, stop - first)
     }
     /// Remove an allocation from the one range that contains it.
     pub fn remove(&mut self, start: u64, length: u64) -> Result<(), Error> {
@@ -335,25 +353,17 @@ impl FreeIndex {
         if range_end < stop {
             return Err(Error::Invalid);
         }
+        // Both pieces' room comes before the range is taken.
+        self.reserve_ranges(2)?;
         self.take(s);
         if s < start {
-            self.put(s, start - s);
+            self.put(s, start - s)?;
         }
         if stop < range_end {
-            self.put(stop, range_end - stop);
+            self.put(stop, range_end - stop)?;
         }
         Ok(())
     }
-    /// Choose `length` blocks. With a goal, the run starting at the goal, else
-    /// the nearest range after it that fits, else the nearest before it, each
-    /// within GOAL_PROBE ranges. Otherwise the smallest range that fits, lowest
-    /// address first. `short` falls back to the largest range.
-    ///
-    /// A goal inside a range would split it in two. It is taken only when
-    /// both pieces left free can still hold a node: otherwise sparse writes
-    /// could turn the node-sized ranges into smaller holes while most of the
-    /// space is free, and settlement could not copy a node
-    /// (tests/space.rs goal_inside_a_free_range_leaves_room_for_nodes).
     /// Whether `count` successive allocations of `length` blocks can each be
     /// chosen from this index (DEV-79(3b)): each takes `length` from a range
     /// that holds at least that much.
@@ -367,6 +377,16 @@ impl FreeIndex {
         }
         count == 0
     }
+    /// Choose `length` blocks. With a goal, the run starting at the goal, else
+    /// the nearest range after it that fits, else the nearest before it, each
+    /// within GOAL_PROBE ranges. Otherwise the smallest range that fits, lowest
+    /// address first. `short` falls back to the largest range.
+    ///
+    /// A goal inside a range would split it in two. It is taken only when
+    /// both pieces left free can still hold a node: otherwise sparse writes
+    /// could turn the node-sized ranges into smaller holes while most of the
+    /// space is free, and settlement could not copy a node
+    /// (tests/space.rs goal_inside_a_free_range_leaves_room_for_nodes).
     pub fn choose(&self, length: u64, goal: Option<u64>, short: bool) -> Option<(u64, u64)> {
         if length == 0 {
             return None;
@@ -480,19 +500,22 @@ pub fn open<S: NodeStore>(store: &S, root: BlockPtr) -> Result<(FreeIndex, Quara
         Ok::<_, Error>(true)
     })?;
     let quarantine = Quarantine {
-        released: BTreeMap::new(),
+        released: OrderedMap::new(),
         found: (found.newest != 0).then_some(found),
     };
     Ok((free, quarantine))
 }
 
 /// One generation's stored PENDING runs and their total length.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Released {
     blocks: u64,
-    runs: BTreeMap<u64, u64>,
+    runs: OrderedMap<u64, u64>,
 }
 impl Released {
+    pub fn try_clone(&self) -> Result<Self, NoMemory> {
+        Ok(Self { blocks: self.blocks, runs: self.runs.try_clone()? })
+    }
     /// Write staged releases of `generation` as PENDING runs, each merged
     /// with the stored run it adjoins: at most two item edits per staged run.
     pub fn write<S: NodeStore>(
@@ -500,9 +523,12 @@ impl Released {
         store: &mut S,
         root: &mut BlockPtr,
         generation: u64,
-        staged: &mut BTreeMap<u64, u64>,
+        staged: &mut OrderedMap<u64, u64>,
     ) -> Result<(), Error> {
-        while let Some((start, length)) = staged.pop_first() {
+        loop {
+            // The merged run's room comes before the staged run leaves its map.
+            self.runs.reserve_inserts(1)?;
+            let Some((start, length)) = staged.pop_first() else { break };
             preemption_point();
             let stop = end(start, length)?;
             let left = self.runs.range(..start).next_back().map(|(&s, &l)| (s, l));
@@ -530,7 +556,7 @@ impl Released {
             }
             let run = Pending { length: last - first, released_generation: generation };
             btree::insert(store, root, pending_key(first), &run.encode())?;
-            self.runs.insert(first, last - first);
+            self.runs.put(first, last - first)?;
             self.blocks = self.blocks.checked_add(length).ok_or(Error::Invalid)?;
         }
         Ok(())
@@ -540,12 +566,16 @@ impl Released {
 /// PENDING as this mount wrote it, by released generation: each generation's
 /// runs exactly as stored, coalesced. `found` summarizes PENDING that was on
 /// disk when the mount opened; those records are not held in memory.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Quarantine {
-    released: BTreeMap<u64, Released>,
+    released: OrderedMap<u64, Released>,
     found: Option<PendingSummary>,
 }
 impl Quarantine {
+    /// A copy, for a preparation that may restart (DEV-88(3)).
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Self { released: self.released.try_clone_with(Released::try_clone)?, found: self.found })
+    }
     pub fn summary(&self) -> PendingSummary {
         let mut summary = self.found.unwrap_or_default();
         for (&generation, released) in &self.released {
@@ -577,9 +607,26 @@ impl Quarantine {
         let Some(limit) = generation.checked_sub(2).map(|limit| limit.min(bound)) else {
             return Ok(promotion);
         };
+        // Count the ranges this promotion adds to `free` and take their room,
+        // and detach the eligible generations, before anything changes: a
+        // refusal leaves the quarantine and the FREE index as they were
+        // (DEV-88(1)). The found records are read twice for that count.
+        let found_limit = self.found.filter(|found| found.oldest <= limit)
+            .map(|found| limit.min(found.newest));
+        let mut ranges = self.released.range(..=limit)
+            .map(|(_, released)| released.runs.len()).sum::<usize>();
+        if let Some(found_limit) = found_limit {
+            btree::visit_range(base, root, pending_key(0), pending_key(u64::MAX), &mut |key, bytes| {
+                preemption_point();
+                let (_, _, released) = pending_record(key, bytes)?;
+                ranges += usize::from(released <= found_limit);
+                Ok::<_, Error>(true)
+            })?;
+        }
+        free.reserve_ranges(ranges)?;
         // The eligible generations' runs move to the promotion whole: a
         // copy would be one buffer in proportion to the runs.
-        let later = self.released.split_off(&limit.saturating_add(1));
+        let later = self.released.split_off(&limit.saturating_add(1))?;
         promotion.released = core::mem::replace(&mut self.released, later);
         for released in promotion.released.values() {
             for (&start, &length) in &released.runs {
@@ -587,35 +634,36 @@ impl Quarantine {
                 free.insert(start, length)?;
             }
         }
-        if let Some(found) = self.found {
-            if found.oldest <= limit {
-                // Records this mount wrote are newer than the found ones (mount generation).
-                let found_limit = limit.min(found.newest);
-                let mut waiting = PendingSummary::default();
-                btree::visit_range(base, root, pending_key(0), pending_key(u64::MAX), &mut |key, bytes| {
-                    preemption_point();
-                    let (start, length, released) = pending_record(key, bytes)?;
-                    if released <= found_limit {
-                        free.insert(start, length)?;
-                    } else if released <= found.newest {
-                        waiting.include(length, released);
-                    }
-                    Ok::<_, Error>(true)
-                })?;
-                promotion.found_limit = Some(found_limit);
-                self.found = (waiting.newest != 0).then_some(waiting);
-            }
+        if let (Some(found), Some(found_limit)) = (self.found, found_limit) {
+            // Records this mount wrote are newer than the found ones (mount generation).
+            let mut waiting = PendingSummary::default();
+            btree::visit_range(base, root, pending_key(0), pending_key(u64::MAX), &mut |key, bytes| {
+                preemption_point();
+                let (start, length, released) = pending_record(key, bytes)?;
+                if released <= found_limit {
+                    free.insert(start, length)?;
+                } else if released <= found.newest {
+                    waiting.include(length, released);
+                }
+                Ok::<_, Error>(true)
+            })?;
+            promotion.found_limit = Some(found_limit);
+            self.found = (waiting.newest != 0).then_some(waiting);
         }
         Ok(promotion)
     }
     /// Detach one generation's runs while the transaction writes to them.
-    pub fn take_generation(&mut self, generation: u64) -> Released {
-        self.released.remove(&generation).unwrap_or_default()
+    /// The room to put them back is taken first.
+    pub fn take_generation(&mut self, generation: u64) -> Result<Released, Error> {
+        self.released.reserve_inserts(1)?;
+        Ok(self.released.remove(&generation).unwrap_or_default())
     }
-    pub fn put_generation(&mut self, generation: u64, released: Released) {
+    /// Put back what `take_generation` detached, into the room it took.
+    pub fn put_generation(&mut self, generation: u64, released: Released) -> Result<(), Error> {
         if !released.runs.is_empty() {
-            self.released.insert(generation, released);
+            self.released.put(generation, released)?;
         }
+        Ok(())
     }
 }
 
@@ -623,7 +671,7 @@ impl Quarantine {
 /// PENDING to FREE, and the bound up to which found records are promoted.
 #[derive(Default)]
 pub struct Promotion {
-    released: BTreeMap<u64, Released>,
+    released: OrderedMap<u64, Released>,
     found_limit: Option<u64>,
 }
 impl Promotion {
@@ -633,7 +681,15 @@ impl Promotion {
     /// Apply to the transaction's space tree. Found records are visited in
     /// batches of PROMOTE_BATCH, so the heap holds a bounded number of them.
     pub fn apply<S: NodeStore>(self, store: &mut S, root: &mut BlockPtr) -> Result<(), Error> {
-        for (start, length) in self.released.into_values().flat_map(|released| released.runs) {
+        let mut generations = self.released;
+        let mut runs = OrderedMap::new();
+        loop {
+            let Some((start, length)) = runs.pop_first() else {
+                match generations.pop_first() {
+                    Some((_, released)) => { runs = released.runs; continue; }
+                    None => break,
+                }
+            };
             preemption_point();
             let old = btree::delete(store, root, pending_key(start))?.ok_or(Error::Invalid)?;
             if pending_record(pending_key(start), &old)?.1 != length {
@@ -672,8 +728,8 @@ impl Promotion {
 
 /// Collect the DEAD address index once when opening a mount. REF and DEAD keys
 /// are interleaved by address; stop before ROOT/FREE/PENDING's object ranges.
-pub fn dead_nodes<S: NodeStore>(store: &S, root: BlockPtr) -> Result<BTreeSet<u64>, Error> {
-    let mut dead = BTreeSet::new();
+pub fn dead_nodes<S: NodeStore>(store: &S, root: BlockPtr) -> Result<OrderedSet<u64>, Error> {
+    let mut dead = OrderedSet::new();
     for (k, value) in btree::range(
         store,
         root,
@@ -685,7 +741,7 @@ pub fn dead_nodes<S: NodeStore>(store: &S, root: BlockPtr) -> Result<BTreeSet<u6
             if k.offset != 4 || !value.is_empty() {
                 return Err(Error::Invalid);
             }
-            dead.insert(k.object);
+            dead.try_insert(k.object)?;
         }
     }
     Ok(dead)

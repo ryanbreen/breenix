@@ -8,11 +8,12 @@ use super::preempt::preemption_point;
 use super::{
     btree::{self, EditPool, Node, NodeStore, Planned},
     format::{self, BlockPtr, Extent, Free, Key, NodeHeader, Ref, Root},
+    ordered::{OrderedMap, OrderedSet},
     reserve::Estimate,
     space::{self, Kind},
 };
 use alloc::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::VecDeque,
     sync::Arc,
     vec::Vec,
 };
@@ -23,8 +24,8 @@ use core::cell::RefCell;
 /// u64::MAX, so scratch addresses name neither (E24 coordinator 601(1)).
 const SCRATCH_BASE: u64 = 1 << 62;
 
-type Nodes = BTreeMap<u64, Arc<Node>>;
-type PublicationReads = RefCell<Option<BTreeMap<u64, (BlockPtr, Arc<Node>)>>>;
+type Nodes = OrderedMap<u64, Arc<Node>>;
+type PublicationReads = RefCell<Option<OrderedMap<u64, (BlockPtr, Arc<Node>)>>>;
 
 fn read_private(node: &Arc<Node>, ptr: BlockPtr) -> Result<Arc<Node>, btree::Error> {
     if node.private_ptr() != ptr {
@@ -40,9 +41,9 @@ fn read_private(node: &Arc<Node>, ptr: BlockPtr) -> Result<Arc<Node>, btree::Err
 #[derive(Default)]
 pub struct Frozen {
     nodes: Nodes,
-    counts: BTreeMap<(u64, u64), u32>,
-    allocated: BTreeSet<u64>,
-    data_allocations: BTreeMap<u64, u64>,
+    counts: OrderedMap<(u64, u64), u32>,
+    allocated: OrderedSet<u64>,
+    data_allocations: OrderedMap<u64, u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,12 +81,15 @@ pub const REAP_PER_COMMIT: usize = 16;
 /// Mount-owned DEAD address index. Carry it into the next transaction after
 /// publication instead of walking SPACE again. Dropping an aborted transaction
 /// also discards its unpublished index changes; recovery rebuilds it from disk.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct DeadNodes {
-    addresses: BTreeSet<u64>,
+    addresses: OrderedSet<u64>,
 }
 
 impl DeadNodes {
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Self { addresses: self.addresses.try_clone().map_err(no_memory)? })
+    }
     pub fn count(&self) -> u64 {
         self.addresses.len() as u64
     }
@@ -95,7 +99,7 @@ impl DeadNodes {
 /// one, so no transaction walks FREE or PENDING on disk: the DEAD index, the
 /// space-tree node count, the FREE index, the quarantine this mount wrote and
 /// the end of the last data allocation (the goal for a file with no extent).
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct SpaceState {
     dead: DeadNodes,
     space_nodes: u64,
@@ -108,6 +112,17 @@ pub struct SpaceState {
     reuse_bound: Option<alloc::sync::Arc<core::sync::atomic::AtomicU64>>,
 }
 impl SpaceState {
+    /// A copy, for a preparation that may restart (DEV-88(3)).
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Self {
+            dead: self.dead.try_clone()?,
+            space_nodes: self.space_nodes,
+            free: self.free.try_clone()?,
+            quarantine: self.quarantine.try_clone()?,
+            data_goal: self.data_goal,
+            reuse_bound: self.reuse_bound.clone(),
+        })
+    }
     pub fn free(&self) -> &space::FreeIndex {
         &self.free
     }
@@ -162,7 +177,8 @@ impl<S: NodeStore> NodeStore for View<'_, S> {
         }
         let node = self.base.read_node(ptr)?;
         if let Some(reads) = self.reads.borrow_mut().as_mut() {
-            reads.insert(ptr.addr, (ptr, node.clone()));
+            // A cache: a refused entry is only read again later.
+            let _ = reads.put(ptr.addr, (ptr, node.clone()));
         }
         Ok(node)
     }
@@ -205,17 +221,17 @@ pub struct Transaction<'a, S> {
     reads: PublicationReads,
     free_delta: i64,
     nodes: Nodes,
-    allocated: BTreeSet<u64>,
+    allocated: OrderedSet<u64>,
     allocated_blocks: u64,
-    data_allocations: BTreeMap<u64, u64>,
-    counts: BTreeMap<(u64, u64), u32>,
-    heads: BTreeMap<(u64, u64), Head>,
+    data_allocations: OrderedMap<u64, u64>,
+    counts: OrderedMap<(u64, u64), u32>,
+    heads: OrderedMap<(u64, u64), Head>,
     // Heads allocated by this transaction whose count is back to 0: their
     // settlement claims FREE and quarantines (metadata_estimate).
     released_new: u64,
     root_changes: VecDeque<RootChange>,
     // This generation's releases not yet written to PENDING, coalesced.
-    staged: BTreeMap<u64, u64>,
+    staged: OrderedMap<u64, u64>,
     // PENDING made allocatable in this transaction (the FREE index already
     // has it); settlement applies the SPACE edits.
     promotion: Option<space::Promotion>,
@@ -273,15 +289,15 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             original_space_nodes: state.space_nodes,
             reads: RefCell::new(None),
             free_delta: 0,
-            nodes: BTreeMap::new(),
-            allocated: BTreeSet::new(),
+            nodes: OrderedMap::new(),
+            allocated: OrderedSet::new(),
             allocated_blocks: 0,
-            data_allocations: BTreeMap::new(),
-            counts: BTreeMap::new(),
-            heads: BTreeMap::new(),
+            data_allocations: OrderedMap::new(),
+            counts: OrderedMap::new(),
+            heads: OrderedMap::new(),
             released_new: 0,
             root_changes: VecDeque::new(),
-            staged: BTreeMap::new(),
+            staged: OrderedMap::new(),
             promotion: None,
             promoted: false,
             failure: None,
@@ -328,7 +344,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         ];
         let mut items = Vec::new();
         items.try_reserve_exact(entries.len()).map_err(no_memory)?;
-        items.extend(entries.into_iter().map(|(key, value)| (key, Arc::from(value))));
+        for (key, value) in entries { items.push((key, btree::Value::copy(&value)?)); }
         let node = Arc::try_new(Node {
             header: NodeHeader { tree: 2, fs_uuid: uuid, addr: 20, generation: 1,
                 ..NodeHeader::default() },
@@ -339,10 +355,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let mut state = SpaceState { space_nodes: 1, ..SpaceState::default() };
         state.free.insert(24, total - 28)?;
         let mut txn = Self::blank(Backing::Owned(base), 1, root, state);
-        txn.nodes.insert(20, node);
-        txn.allocated.insert(20);
+        txn.nodes.put(20, node).map_err(no_memory)?;
+        txn.allocated.try_insert(20).map_err(no_memory)?;
         txn.allocated_blocks = 4;
-        txn.counts.insert((20, 4), 1);
+        txn.counts.put((20, 4), 1).map_err(no_memory)?;
         Ok(txn)
     }
     pub fn new(base: &'a S, space_root: BlockPtr, generation: u64) -> Result<Self, Error> {
@@ -516,7 +532,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     pub(super) fn begin_preparation(&self) {
         if self.reads.borrow().is_none() {
-            self.reads.replace(Some(BTreeMap::new()));
+            self.reads.replace(Some(OrderedMap::new()));
         }
     }
     pub(super) fn free_blocks(&self, base: u64) -> Option<u64> {
@@ -566,11 +582,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if let Some(count) = self.known_count(start, length) {
             return Ok(count);
         }
-        let original = View { base: self.base.get(), nodes: &BTreeMap::new(),
+        let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
             frozen: None, reads: &self.reads, pool: None };
         let r = space::reference(&original, self.original_space, start, length)?
             .ok_or(Error::Invalid)?;
-        self.counts.insert((start, length), r.refcount);
+        self.counts.put((start, length), r.refcount).map_err(no_memory)?;
         Ok(r.refcount)
     }
     fn reserve(&mut self, length: u64, kind: Kind, crcs: &[u32]) -> Result<u64, Error> {
@@ -616,13 +632,13 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             (start, chosen)
         };
         let crcs = &crcs[..crcs.len().min(length as usize)];
-        self.counts.insert((start, length), 1);
-        if kind == Kind::Data { self.data_allocations.insert(start, length); }
+        self.counts.put((start, length), 1).map_err(no_memory)?;
+        if kind == Kind::Data { self.data_allocations.put(start, length).map_err(no_memory)?; }
         self.allocated_blocks = self.allocated_blocks.checked_add(length).ok_or(Error::Invalid)?;
-        self.allocated.insert(start);
+        self.allocated.try_insert(start).map_err(no_memory)?;
         head_crcs.extend_from_slice(crcs);
         let head = Head { before: 0, children: false, new: Some((kind, head_crcs)) };
-        if self.heads.insert((start, length), head).is_some() {
+        if self.heads.put((start, length), head).map_err(no_memory)?.is_some() {
             return Err(Error::Invalid);
         }
         Ok((start, length))
@@ -634,7 +650,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             return Ok(());
         }
         self.promoted = true;
-        let original = View { base: self.base.get(), nodes: &BTreeMap::new(),
+        let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
             frozen: None, reads: &self.reads, pool: None };
         let shared = self.state.reuse_bound.as_ref()
             .map_or(u64::MAX, |bound| bound.load(core::sync::atomic::Ordering::SeqCst));
@@ -667,8 +683,9 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let result = (|| {
             let before = self.count(start, length)?;
             let count = before.checked_add(1).ok_or(space::Error::EMLINK)?;
-            self.counts.insert((start, length), count);
-            self.heads.entry((start, length)).or_insert(Head { before, children: false, new: None });
+            self.counts.put((start, length), count).map_err(no_memory)?;
+            self.heads.try_get_or_insert_with((start, length), || Head { before, children: false, new: None })
+                .map_err(no_memory)?;
             Ok(())
         })();
         self.result(result)
@@ -680,12 +697,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let result = (|| {
             let before = self.count(start, length)?;
             let count = before.checked_sub(1).ok_or(Error::Invalid)?;
-            self.counts.insert((start, length), count);
+            self.counts.put((start, length), count).map_err(no_memory)?;
             if count == 0 && children {
-                self.state.dead.addresses.insert(start);
+                self.state.dead.addresses.try_insert(start).map_err(no_memory)?;
             }
-            let head = self.heads.entry((start, length))
-                .or_insert(Head { before, children: false, new: None });
+            let head = self.heads.try_get_or_insert_with((start, length),
+                || Head { before, children: false, new: None }).map_err(no_memory)?;
             head.children = children;
             if count == 0 && head.new.is_some() {
                 self.released_new += 1;
@@ -709,7 +726,9 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// A copy of the settled space state, to continue the mount from it.
     pub fn space_state(&self) -> Result<SpaceState, Error> {
         self.settled()?;
-        Ok(SpaceState { space_nodes: self.space_nodes, ..self.state.clone() })
+        let mut state = self.state.try_clone()?;
+        state.space_nodes = self.space_nodes;
+        Ok(state)
     }
     pub(crate) fn take_space_state(&mut self) -> Result<SpaceState, Error> {
         self.settled()?;
@@ -888,10 +907,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     /// Insert into an FS tree. EXTENT insertion transfers a caller-owned data
     /// reference; replacement of a different REF releases the old reference.
-    pub fn insert(&mut self, root: &mut BlockPtr, key: Key, value: &[u8]) -> Result<Option<Arc<[u8]>>, Error> {
+    pub fn insert(&mut self, root: &mut BlockPtr, key: Key, value: &[u8]) -> Result<Option<btree::Value>, Error> {
         self.change(root, key, Some(value))
     }
-    pub fn delete(&mut self, root: &mut BlockPtr, key: Key) -> Result<Option<Arc<[u8]>>, Error> {
+    pub fn delete(&mut self, root: &mut BlockPtr, key: Key) -> Result<Option<btree::Value>, Error> {
         self.change(root, key, None)
     }
     /// Plan one FS-tree change of an operation, against `root` as it stands
@@ -919,6 +938,36 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if self.scratch.is_none() && !self.state.free.can_supply(4, demand.addresses) {
             self.promote_eligible(u64::MAX)?;
         }
+        // Room in the transaction's maps (DEV-88(1)): a new address adds a
+        // count, an allocation and a head, and can split a FREE range in two;
+        // each reference a copy takes or a node a change releases can open a
+        // head; each written node is a node-map entry. Counts of existing
+        // nodes are already cached by planning.
+        let count = |n: u64| usize::try_from(n).map_err(|_| Error::Invalid);
+        let (addresses, heads, writes) = (count(demand.addresses)?,
+            count(demand.addresses + demand.increments + demand.releases)?, count(demand.writes)?);
+        self.counts.reserve_inserts(addresses).map_err(no_memory)?;
+        self.allocated.reserve_inserts(addresses).map_err(no_memory)?;
+        self.heads.reserve_inserts(heads).map_err(no_memory)?;
+        self.nodes.reserve_inserts(writes).map_err(no_memory)?;
+        if self.scratch.is_none() {
+            self.state.free.reserve_ranges(2 * addresses)?;
+        }
+        Ok(())
+    }
+    /// Room for the DEAD index entry and the head that releasing a ROOT's
+    /// tree can add, taken before the release (snapshot delete).
+    pub fn reserve_root_release(&mut self) -> Result<(), Error> {
+        self.healthy()?;
+        self.state.dead.addresses.reserve_inserts(1).map_err(no_memory)?;
+        self.heads.reserve_inserts(1).map_err(no_memory)?;
+        Ok(())
+    }
+    /// Room for the head that taking a reference to a ROOT's tree opens
+    /// (snapshot create), taken before the increment.
+    pub fn reserve_root_reference(&mut self) -> Result<(), Error> {
+        self.healthy()?;
+        self.heads.reserve_inserts(1).map_err(no_memory)?;
         Ok(())
     }
     /// The planned operation ended: drop its copies, keep the pool's buffers.
@@ -939,7 +988,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         root: &mut BlockPtr,
         key: Key,
         value: Option<&[u8]>,
-    ) -> Result<Option<Arc<[u8]>>, Error> {
+    ) -> Result<Option<btree::Value>, Error> {
         self.healthy()?;
         let result = (|| {
             // The old value is shared, not copied (DEV-79(3b)).
@@ -1075,11 +1124,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 self.apply_head(&mut root, extent, head)?;
             } else if !self.staged.is_empty() {
                 // Promotion during these edits only touches older generations.
+                let mut runs = self.state.quarantine.take_generation(generation)?;
                 let mut staged = core::mem::take(&mut self.staged);
-                let mut runs = self.state.quarantine.take_generation(generation);
                 let result = runs.write(&mut EditStore { txn: self, tree: 2 }, &mut root, generation,
                     &mut staged);
-                self.state.quarantine.put_generation(generation, runs);
+                // The runs go back into the room take_generation took.
+                self.state.quarantine.put_generation(generation, runs)?;
                 result?;
             } else {
                 return Ok(());
@@ -1261,7 +1311,9 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
         }
         #[cfg(test)]
         btree::measurement::mutation(5, 1);
-        self.txn.nodes.insert(h.addr, node);
+        if self.txn.nodes.put(h.addr, node).is_err() {
+            return self.bridge(Err(Error::Tree(btree::Error::allocation(h.addr))));
+        }
         Ok(())
     }
     fn take_pool(&mut self) -> Option<EditPool> {

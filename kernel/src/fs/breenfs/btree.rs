@@ -267,8 +267,56 @@ pub trait NodeStore {
 #[derive(Clone)]
 pub struct Node {
     pub(super) header: NodeHeader,
-    pub(super) items: Vec<(Key, Arc<[u8]>)>,
+    pub(super) items: Vec<(Key, Value)>,
     pub(super) children: Vec<InternalEntry>,
+}
+
+/// An item's payload: a range of one shared, immutable buffer (DEV-88(2)).
+/// A decoded leaf's items share one copy of its payload area, and a planned
+/// change copies its new value before the operation's first change, so
+/// neither a decode nor an edit allocates per item. Both the buffer and its
+/// `Arc` are allocated fallibly.
+#[derive(Clone)]
+pub struct Value {
+    bytes: Arc<Vec<u8>>,
+    start: u32,
+    end: u32,
+}
+impl Value {
+    fn buffer(bytes: &[u8], addr: u64) -> Result<Arc<Vec<u8>>, Error> {
+        let mut copy = Vec::new();
+        copy.try_reserve_exact(bytes.len()).map_err(|_| Error::allocation(addr))?;
+        copy.extend_from_slice(bytes);
+        Arc::try_new(copy).map_err(|_| Error::allocation(addr))
+    }
+    /// A value holding its own copy of `bytes`.
+    pub fn copy(bytes: &[u8]) -> Result<Self, Error> {
+        let end = u32::try_from(bytes.len()).map_err(|_| Error::PayloadTooLarge)?;
+        Ok(Self { bytes: Self::buffer(bytes, 0)?, start: 0, end })
+    }
+    fn range(bytes: &Arc<Vec<u8>>, start: usize, end: usize) -> Self {
+        Self { bytes: bytes.clone(), start: start as u32, end: end as u32 }
+    }
+    /// The shared buffer's identity and size, for cache accounting.
+    pub fn buffer_id(&self) -> (*const Vec<u8>, usize) {
+        (Arc::as_ptr(&self.bytes), self.bytes.capacity())
+    }
+}
+impl core::ops::Deref for Value {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes[self.start as usize..self.end as usize]
+    }
+}
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+impl core::fmt::Debug for Value {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        (**self).fmt(f)
+    }
 }
 
 pub(crate) fn decode_node(bytes: &[u8], ptr: BlockPtr) -> Result<Arc<Node>, Error> {
@@ -452,6 +500,13 @@ fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error
     let reserved = if header.level == 0 { node.items.try_reserve_exact(n) }
         else { node.children.try_reserve_exact(n) };
     reserved.map_err(|_| Error::allocation(header.addr))?;
+    // A leaf's payloads lie after its item headers: one copy of that
+    // area backs each item (DEV-88(2)).
+    let payloads = if header.level == 0 && n != 0 {
+        Some(Value::buffer(&bytes[end..], header.addr)?)
+    } else {
+        None
+    };
     for i in 0..n {
         let start = HEADER + i * width;
         let key = Key::decode(&bytes[start..start + 17])?;
@@ -470,7 +525,8 @@ fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error
                 return Err(Error::InvalidNode);
             }
             used[lo..hi].fill(true);
-            node.items.push((key, Arc::from(&bytes[lo..hi])));
+            let payloads = payloads.as_ref().ok_or(Error::InvalidNode)?;
+            node.items.push((key, Value::range(payloads, lo - end, hi - end)));
         } else {
             let entry = InternalEntry::decode(&bytes[start..start + 37])?;
             if entry.child_generation > header.generation {
@@ -524,7 +580,7 @@ pub fn create_with<S: NodeStore>(
     let refused = Error::allocation(0);
     let mut items = Vec::new();
     items.try_reserve_exact(1).map_err(|_| refused)?;
-    items.push((key, Arc::from(value)));
+    items.push((key, Value::copy(value)?));
     let mut node = Arc::try_new(Node {
         header: NodeHeader { tree, fs_uuid, generation, addr: 0, level: 0, nitems: 0 },
         items,
@@ -604,7 +660,7 @@ pub fn search_in<S: NodeStore, R>(
     store: &S,
     root: BlockPtr,
     key: Key,
-    found: impl FnOnce(u8, Option<&Arc<[u8]>>) -> R,
+    found: impl FnOnce(u8, Option<&Value>) -> R,
 ) -> Result<R, Error> {
     let mut node = read_node(store, root, true, None, None)?;
     let tree = node.header.tree;
@@ -822,7 +878,7 @@ pub struct EditPool {
     shells: Vec<Arc<Node>>,
     // Spare leaves (item room) and internal nodes (child room).
     spares: [Vec<Node>; 2],
-    values: Vec<Arc<[u8]>>,
+    values: Vec<Value>,
     writes: Vec<StagedWrite>,
     // Planned item removal per node address, summed over an operation's
     // changes, so a later change on the same node sees the earlier ones.
@@ -847,6 +903,8 @@ pub struct Demand {
     pub increments: u64,
     /// Nodes released by copy, merge or root collapse.
     pub releases: u64,
+    /// Nodes the changes stage into the transaction's node map.
+    pub writes: u64,
 }
 impl EditPool {
     /// The operation ended: drop its copies and values, and keep a few
@@ -914,7 +972,7 @@ impl EditPool {
         self.copies.iter().find(|node| node.header.addr == ptr.addr
             && node.header.generation == ptr.generation && node.header.level == ptr.level)
     }
-    fn take_value(&mut self, value: &[u8]) -> Option<Arc<[u8]>> {
+    fn take_value(&mut self, value: &[u8]) -> Option<Value> {
         let i = self.values.iter().position(|planned| **planned == *value)?;
         Some(self.values.swap_remove(i))
     }
@@ -1050,8 +1108,8 @@ impl<S: NodeStore> Edit<'_, S> {
             (*node).clone()
         })
     }
-    fn value(&mut self, value: &[u8]) -> Arc<[u8]> {
-        self.pool.as_mut().and_then(|pool| pool.take_value(value)).unwrap_or_else(|| Arc::from(value))
+    fn value(&mut self, value: &[u8]) -> Result<Value, Error> {
+        match self.pool.as_mut().and_then(|pool| pool.take_value(value)) { Some(value) => Ok(value), None => Value::copy(value) }
     }
     fn spare(&mut self, level: u8, room: usize) -> Node {
         self.pool.as_mut().and_then(|pool| pool.take_spare(level, room)).unwrap_or(Node {
@@ -1209,7 +1267,7 @@ impl<S: NodeStore> Edit<'_, S> {
         upper: Option<Key>,
         key: Key,
         value: Option<&[u8]>,
-    ) -> Result<(Links, Option<Arc<[u8]>>), Error> {
+    ) -> Result<(Links, Option<Value>), Error> {
         let mut node = Self::own(node);
         self.store.prepare_node(&mut node)?;
         let old;
@@ -1218,7 +1276,7 @@ impl<S: NodeStore> Edit<'_, S> {
                 Ok(i) => {
                     old = Some(node.items[i].1.clone());
                     if let Some(value) = value {
-                        node.items[i].1 = self.value(value);
+                        node.items[i].1 = self.value(value)?;
                     } else {
                         node.items.remove(i);
                     }
@@ -1227,7 +1285,7 @@ impl<S: NodeStore> Edit<'_, S> {
                     old = None;
                     if let Some(value) = value {
                         node.items.try_reserve(1).map_err(|_| Error::allocation(node.header.addr))?;
-                        let value = self.value(value);
+                        let value = self.value(value)?;
                         node.items.insert(i, (key, value));
                     }
                 }
@@ -1271,7 +1329,7 @@ fn change<S: NodeStore>(
     root: &mut BlockPtr,
     key: Key,
     value: Option<&[u8]>,
-) -> Result<Option<Arc<[u8]>>, Error> {
+) -> Result<Option<Value>, Error> {
     let mut pool = store.take_pool();
     let writes = pool.as_mut().map(|pool| core::mem::take(&mut pool.writes)).unwrap_or_default();
     let mut edit = Edit {
@@ -1299,7 +1357,7 @@ fn edit_tree<S: NodeStore>(
     root: &mut BlockPtr,
     key: Key,
     value: Option<&[u8]>,
-) -> Result<Option<Arc<[u8]>>, Error> {
+) -> Result<Option<Value>, Error> {
     let original = edit.take(*root, true, None, None)?;
     let header = original.header;
     let (links, old) = edit.change(original, true, None, key, value)?;
@@ -1365,7 +1423,7 @@ pub fn insert<S: NodeStore>(
     root: &mut BlockPtr,
     key: Key,
     value: &[u8],
-) -> Result<Option<Arc<[u8]>>, Error> {
+) -> Result<Option<Value>, Error> {
     if value.len() > MAX_PAYLOAD {
         return Err(Error::PayloadTooLarge);
     }
@@ -1377,7 +1435,7 @@ pub fn delete<S: NodeStore>(
     store: &mut S,
     root: &mut BlockPtr,
     key: Key,
-) -> Result<Option<Arc<[u8]>>, Error> {
+) -> Result<Option<Value>, Error> {
     change(store, root, key, None)
 }
 
@@ -1409,9 +1467,10 @@ pub fn plan<S: NodeStore>(
     // The staged-write list is emptied after each change; shells are used up.
     pool.writes.try_reserve(writes).map_err(|_| refused)?;
     pool.want_shells(writes, refused)?;
+    pool.demand.writes += writes as u64;
     if let Some(value) = value {
         pool.values.try_reserve(1).map_err(|_| refused)?;
-        pool.values.push(Arc::from(value));
+        pool.values.push(Value::copy(value)?);
     }
     let mut node = store.read_node(root)?;
     check_bounds(&node, true, None, None)?;

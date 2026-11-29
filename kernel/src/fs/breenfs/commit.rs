@@ -652,7 +652,7 @@ fn fill(
                 if key.item_type == format::ROOT {
                     let mut root = Root::decode(bytes)?;
                     root.root = fill(root.root, pending, done, visiting, generation, uuid)?;
-                    *bytes = Arc::from(root.encode()?);
+                    *bytes = btree::Value::copy(&root.encode()?)?;
                 }
             }
         }

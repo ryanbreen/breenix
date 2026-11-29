@@ -26,6 +26,9 @@ pub struct OrderedMap<K, V> {
     // full[l] counts chunks holding exactly CAP - l entries, for l < HALF:
     // the chunks that n <= HALF inserts can split.
     near_full: [u32; HALF],
+    // Inserts the last reservation still covers: a later reservation of no
+    // more than this needs no new room.
+    promised: usize,
 }
 
 impl<K, V> Default for OrderedMap<K, V> {
@@ -36,7 +39,7 @@ impl<K, V> Default for OrderedMap<K, V> {
 
 impl<K, V> OrderedMap<K, V> {
     pub const fn new() -> Self {
-        Self { chunks: Vec::new(), spare: Vec::new(), len: 0, near_full: [0; HALF] }
+        Self { chunks: Vec::new(), spare: Vec::new(), len: 0, near_full: [0; HALF], promised: 0 }
     }
     pub fn len(&self) -> usize {
         self.len
@@ -49,6 +52,7 @@ impl<K, V> OrderedMap<K, V> {
         self.spare.clear();
         self.len = 0;
         self.near_full = [0; HALF];
+        self.promised = 0;
     }
     fn count(&mut self, len: usize, delta: i32) {
         if len > HALF && len <= CAP {
@@ -70,27 +74,37 @@ impl<K, V> OrderedMap<K, V> {
         } else {
             self.chunks.len().saturating_add(n / (HALF + 1) + 1)
         };
-        bound.min(n) + usize::from(self.chunks.is_empty())
+        // One more chunk: removals between the reservation and the inserts
+        // can empty the map, and its first insert then needs a chunk.
+        bound.min(n) + 1
     }
     /// Room for `n` more inserts: after Ok, the next `n` calls to
     /// `insert_reserved` (or `try_insert`) do not allocate.
+    /// A reservation covers any `n` later inserts, with removals between
+    /// them, so a smaller later request is already covered.
     pub fn reserve_inserts(&mut self, n: usize) -> Result<(), NoMemory> {
+        if n <= self.promised {
+            return Ok(());
+        }
         let splits = self.splits(n);
         self.chunks.try_reserve(splits).map_err(|_| NoMemory)?;
-        if self.spare.len() < splits {
-            self.spare.try_reserve(splits - self.spare.len()).map_err(|_| NoMemory)?;
+        // Room to keep a retired chunk as a spare, as well as the splits'.
+        if self.spare.capacity() < splits + 1 {
+            self.spare.try_reserve(splits + 1 - self.spare.len()).map_err(|_| NoMemory)?;
         }
         while self.spare.len() < splits {
             let mut chunk = Vec::new();
             chunk.try_reserve_exact(CAP).map_err(|_| NoMemory)?;
             self.spare.push(chunk);
         }
+        self.promised = n;
         Ok(())
     }
     /// Release spare chunks beyond what `n` inserts need.
     pub fn trim_spare(&mut self, n: usize) {
         let keep = self.splits(n);
         self.spare.truncate(keep);
+        self.promised = self.promised.min(n);
     }
     fn take_chunk(&mut self) -> Result<Vec<(K, V)>, NoMemory> {
         if let Some(chunk) = self.spare.pop() {
@@ -167,6 +181,7 @@ impl<K: Ord, V> OrderedMap<K, V> {
             self.chunks.push(chunk);
             self.count(1, 1);
             self.len = 1;
+            self.promised = self.promised.saturating_sub(1);
             return Ok(None);
         }
         let c = self.chunk_of(&key);
@@ -180,6 +195,7 @@ impl<K: Ord, V> OrderedMap<K, V> {
             self.count(len, -1);
             self.count(len + 1, 1);
             self.len += 1;
+            self.promised = self.promised.saturating_sub(1);
             return Ok(None);
         }
         // Split: the upper half moves to a new chunk that follows this one.
@@ -201,9 +217,14 @@ impl<K: Ord, V> OrderedMap<K, V> {
         self.count(len, -1);
         self.count(len + 1, 1);
         self.len += 1;
+        self.promised = self.promised.saturating_sub(1);
         Ok(None)
     }
-    /// Insert into room `reserve` set aside. Inserting past that room is a
+    /// `try_insert` that drops the entry on refusal.
+    pub fn put(&mut self, key: K, value: V) -> Result<Option<V>, NoMemory> {
+        self.try_insert(key, value).map_err(|(error, _, _)| error)
+    }
+    /// Insert into room `reserve_inserts` set aside. Inserting past that room is a
     /// defect: it still takes a chunk if the heap gives one, and stops the
     /// kernel otherwise.
     pub fn insert_reserved(&mut self, key: K, value: V) -> Option<V> {
@@ -299,17 +320,80 @@ impl<K: Ord, V> OrderedMap<K, V> {
 impl<K: Ord + Clone, V: Clone> OrderedMap<K, V> {
     /// A copy with the same entries, or NoMemory after freeing what it allocated.
     pub fn try_clone(&self) -> Result<Self, NoMemory> {
-        let mut copy = Self::new();
-        copy.chunks.try_reserve_exact(self.chunks.len()).map_err(|_| NoMemory)?;
+        self.try_clone_with(|value| Ok(value.clone()))
+    }
+}
+
+impl<K: Ord + Clone, V> OrderedMap<K, V> {
+    /// A copy whose values `copy` makes, for values with their own fallible copy.
+    pub fn try_clone_with(&self, mut copy: impl FnMut(&V) -> Result<V, NoMemory>) -> Result<Self, NoMemory> {
+        let mut out = Self::new();
+        out.chunks.try_reserve_exact(self.chunks.len()).map_err(|_| NoMemory)?;
         for chunk in &self.chunks {
             let mut entries = Vec::new();
             entries.try_reserve_exact(CAP).map_err(|_| NoMemory)?;
-            entries.extend(chunk.iter().cloned());
-            copy.chunks.push(entries);
+            for (key, value) in chunk {
+                entries.push((key.clone(), copy(value)?));
+            }
+            out.chunks.push(entries);
         }
-        copy.len = self.len;
-        copy.near_full = self.near_full;
-        Ok(copy)
+        out.len = self.len;
+        out.near_full = self.near_full;
+        Ok(out)
+    }
+    /// Move the entries at or above `key` into a new map. The new map's room
+    /// is taken first, so a refusal leaves this map unchanged.
+    pub fn split_off(&mut self, key: &K) -> Result<Self, NoMemory> {
+        let mut tail = Self::new();
+        if self.chunks.is_empty() {
+            return Ok(tail);
+        }
+        let (c, i) = self.start(Bound::Included(key));
+        let (from, partial) = if c >= self.chunks.len() || i == self.chunks[c].len() {
+            (c + 1, None)
+        } else if i == 0 {
+            (c, None)
+        } else {
+            (c + 1, Some((c, i)))
+        };
+        let from = from.min(self.chunks.len());
+        let moved = self.chunks.len() - from + usize::from(partial.is_some());
+        tail.chunks.try_reserve_exact(moved).map_err(|_| NoMemory)?;
+        if let Some((c, i)) = partial {
+            let mut chunk = Vec::new();
+            chunk.try_reserve_exact(CAP).map_err(|_| NoMemory)?;
+            chunk.extend(self.chunks[c].drain(i..));
+            tail.chunks.push(chunk);
+        }
+        tail.chunks.extend(self.chunks.drain(from..));
+        self.recount();
+        tail.recount();
+        Ok(tail)
+    }
+    fn recount(&mut self) {
+        self.near_full = [0; HALF];
+        self.len = 0;
+        for c in 0..self.chunks.len() {
+            let len = self.chunks[c].len();
+            self.len += len;
+            self.count(len, 1);
+        }
+    }
+}
+
+impl<'a, K, V> IntoIterator for &'a OrderedMap<K, V> {
+    type Item = (&'a K, &'a V);
+    type IntoIter = Range<'a, K, V>;
+    fn into_iter(self) -> Self::IntoIter {
+        let back = (self.chunks.len(), 0);
+        Range { chunks: &self.chunks, front: (0, 0), back }
+    }
+}
+impl<'a, K> IntoIterator for &'a OrderedSet<K> {
+    type Item = &'a K;
+    type IntoIter = core::iter::Map<Range<'a, K, ()>, fn((&'a K, &'a ())) -> &'a K>;
+    fn into_iter(self) -> Self::IntoIter {
+        (&self.map).into_iter().map(|(key, _)| key)
     }
 }
 
@@ -376,6 +460,10 @@ impl<K: Ord> OrderedSet<K> {
     pub fn insert_reserved(&mut self, key: K) -> bool { self.map.insert_reserved(key, ()).is_none() }
     pub fn remove<Q: Ord + ?Sized>(&mut self, key: &Q) -> bool where K: Borrow<Q> { self.map.remove(key).is_some() }
     pub fn pop_first(&mut self) -> Option<K> { self.map.pop_first().map(|(k, _)| k) }
+    pub fn clear(&mut self) { self.map.clear() }
+    pub fn try_clone(&self) -> Result<Self, NoMemory> where K: Clone {
+        Ok(Self { map: self.map.try_clone()? })
+    }
     pub fn range<Q: Ord + ?Sized, R: RangeBounds<Q>>(&self, range: R) -> impl DoubleEndedIterator<Item = &K> + '_
     where K: Borrow<Q> { self.map.range(range).map(|(k, _)| k) }
 }

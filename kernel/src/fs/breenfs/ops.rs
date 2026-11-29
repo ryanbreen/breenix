@@ -9,6 +9,7 @@ use super::{
     format::{
         self, BlockPtr, DirRecord, Extent, Inode, Key, Root, Superblock, Time, Xattr, BLOCK_SIZE,
     },
+    ordered::{NoMemory, OrderedMap, OrderedSet},
     recover, siphash, space,
     txn::{self, Transaction},
 };
@@ -22,6 +23,15 @@ use alloc::{
 
 const MAX_FILE_SIZE: u64 = (1u64 << 63) - 4096;
 type Inodes = Arc<BTreeSet<u64>>;
+/// An unlinked inode awaiting reclaim. `work`: preparation reclaims it (it is
+/// closed, or its ORPHAN item is not yet validated). `unvalidated`: found at
+/// mount and not yet checked. One map holds the three former sets, so opening
+/// or closing an orphan flips a flag without allocating (DEV-88(1)).
+#[derive(Clone, Copy, Debug, Default)]
+struct Orphan {
+    work: bool,
+    unvalidated: bool,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     EIO,
@@ -616,9 +626,9 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // on-disk record of its attachment.
     staging: Option<(u64, Root)>,
     // Shared copy-on-write with a scratch fork, so freeze copies no set.
-    roots: Arc<BTreeMap<u64, Root>>,
+    roots: Arc<OrderedMap<u64, Root>>,
     next_root_id: u64,
-    changed_roots: BTreeSet<u64>,
+    changed_roots: OrderedSet<u64>,
     writable: bool,
     hash_key: [u8; 16],
     cookies: Option<DirectoryCookies>,
@@ -627,9 +637,7 @@ pub struct Files<'a, S: NodeStore + 'a> {
     space_root: BlockPtr,
     data: BTreeMap<u64, Vec<u8>>,
     open_inodes: Inodes,
-    orphans: Inodes,
-    orphan_work: Inodes,
-    unvalidated_orphans: Inodes,
+    orphans: OrderedMap<u64, Orphan>,
     // Cleanup newly deferred by this transaction, funded by its namespace grants.
     orphan_count: u64,
     // Decoded EXTENT items of recently read inodes; see ExtentMaps.
@@ -691,16 +699,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             staging: None,
             roots: Arc::default(),
             next_root_id: sb.next_root_id,
-            changed_roots: BTreeSet::new(),
+            changed_roots: OrderedSet::new(),
             writable: true,
             hash_key: sb.dirhash_key,
             cookies: None,
             space_root: sb.space_root,
             data: BTreeMap::new(),
             open_inodes: Inodes::default(),
-            orphans: Inodes::default(),
-            orphan_work: Inodes::default(),
-            unvalidated_orphans: Inodes::default(),
+            orphans: OrderedMap::new(),
             orphan_count: 0,
             extent_maps: RefCell::default(),
             staged: None,
@@ -729,27 +735,27 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let entries = recover::space_items(&store, sb)?;
         #[cfg(test)]
         super::commit::publication_measurement::files_view(entries.len());
-        let roots: BTreeMap<_, _> = entries
-            .into_iter()
-            .filter(|(k, _)| { preemption_point(); k.item_type == format::ROOT })
-            .map(|(k, bytes)| Ok((k.offset, Root::decode(&bytes)?)))
-            .collect::<Result<_, Error>>()?;
+        let mut roots = OrderedMap::new();
+        for (k, bytes) in entries {
+            preemption_point();
+            if k.item_type == format::ROOT {
+                roots.put(k.offset, Root::decode(&bytes)?).map_err(|_| Error::ENOMEM)?;
+            }
+        }
         let root = roots.get(&root_id).ok_or(Error::ENOENT)?.clone();
         if writable && root.flags & 1 != 0 {
             return Err(Error::EROFS);
         }
         // Initial recovery reads the ORPHAN range once. Continuations retain
         // this index; later publications visit only newly eligible work.
-        let orphans: BTreeSet<_> = btree::range(&store, root.root,
+        let mut orphans = OrderedMap::new();
+        for (key, _) in btree::range(&store, root.root,
             key(ORPHAN_OBJECT, format::ORPHAN, 0),
             key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?
-            .into_iter().map(|(key, _)| key.offset).collect();
-        fn shared<T>(value: T) -> Result<Arc<T>, Error> {
-            Arc::try_new(value).map_err(|_| Error::ENOMEM)
+        {
+            orphans.put(key.offset, Orphan { work: true, unvalidated: true }).map_err(|_| Error::ENOMEM)?;
         }
-        let (roots, orphan_work, unvalidated_orphans) =
-            (shared(roots)?, shared(orphans.clone())?, shared(orphans.clone())?);
-        let orphans = shared(orphans)?;
+        let roots = Arc::try_new(roots).map_err(|_| Error::ENOMEM)?;
         Ok(Self {
             txn: Transaction::new_owned(
                 store,
@@ -762,15 +768,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             staging: None,
             roots,
             next_root_id: sb.next_root_id,
-            changed_roots: BTreeSet::new(),
+            changed_roots: OrderedSet::new(),
             writable,
             hash_key: sb.dirhash_key,
             cookies: None,
             space_root: sb.space_root,
             data: BTreeMap::new(),
             open_inodes: Inodes::default(),
-            orphan_work,
-            unvalidated_orphans,
             orphans,
             orphan_count: 0,
             extent_maps: RefCell::default(),
@@ -800,9 +804,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         for (record, _) in orphans {
             if record.offset >= STAGING_TREE { return Err(Error::EIO); }
             let ino = record.offset | tag;
-            Arc::make_mut(&mut self.orphans).insert(ino);
-            Arc::make_mut(&mut self.orphan_work).insert(ino);
-            Arc::make_mut(&mut self.unvalidated_orphans).insert(ino);
+            self.orphans.put(ino, Orphan { work: true, unvalidated: true }).map_err(|_| Error::ENOMEM)?;
         }
         Ok(())
     }
@@ -953,8 +955,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             Follow::NextInode { dir, next } => self.tree_mut(dir).1.next_inode = next,
             Follow::Orphan { ino } => {
                 self.orphan_count = self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
-                Arc::make_mut(&mut self.orphans).insert(ino);
-                if !self.open_inodes.contains(&ino) { Arc::make_mut(&mut self.orphan_work).insert(ino); }
+                // planning reserved this entry (staged_whole).
+                let open = self.open_inodes.contains(&ino);
+                match self.orphans.get_mut(&ino) {
+                    Some(orphan) => orphan.work |= !open,
+                    None => {
+                        self.orphans.put(ino, Orphan { work: !open, unvalidated: false })
+                            .map_err(|_| Error::ENOMEM)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -1021,6 +1030,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 self.txn.plan_change(root, edit.key, edit.value.as_deref())?;
             }
             self.txn.reserve_planned()?;
+            let orphans = staged.follow.iter().filter(|follow| matches!(follow, Follow::Orphan { .. })).count();
+            self.orphans.reserve_inserts(orphans).map_err(|_| Error::ENOMEM)?;
             Ok(value)
         });
         let value = match planned {
@@ -1078,7 +1089,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             staging: self.staging.clone(),
             roots: self.roots.clone(),
             next_root_id: self.next_root_id,
-            changed_roots: BTreeSet::new(),
+            changed_roots: OrderedSet::new(),
             writable: self.writable,
             hash_key: self.hash_key,
             // Resolve cookies against the scratch tree when it first needs
@@ -1092,9 +1103,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             // freezes again, so the scratch view is not prepared, and N+1's
             // unlinks, opens and closes reach these sets in N's view by
             // replay. Shared here, N's reclaim would copy each set it edits.
-            orphans: Inodes::default(),
-            orphan_work: Inodes::default(),
-            unvalidated_orphans: Inodes::default(),
+            orphans: OrderedMap::new(),
             orphan_count: 0,
             // Built on first read of the scratch tree, as cookies are.
             extent_maps: RefCell::default(),
@@ -1113,15 +1122,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let generation = sb.generation.checked_add(1).ok_or(Error::EIO)?;
         #[cfg(test)]
         super::commit::publication_measurement::files_view(self.changed_roots.len());
+        // The index is made unshared once, then filled in place.
+        self.roots_mut()?;
         for &id in &self.changed_roots {
             preemption_point();
             let root = persisted_root(&store, sb, id)?;
-            if id == self.root_id { self.root = root.clone(); }
-            if id == 1 && self.default.is_some() { self.default = Some(root.clone()); }
+            if id == self.root_id { self.root = root.try_clone()?; }
+            if id == 1 && self.default.is_some() { self.default = Some(root.try_clone()?); }
             if let Some((_, current)) = self.staging.as_mut().filter(|(staged, _)| *staged == id) {
-                *current = root.clone();
+                *current = root.try_clone()?;
             }
-            Arc::make_mut(&mut self.roots).insert(id, root);
+            Arc::get_mut(&mut self.roots).ok_or(Error::EIO)?.put(id, root).map_err(|_| Error::ENOMEM)?;
         }
         let state = self.txn.take_space_state()?;
         self.txn = Transaction::new_owned_continuing(store, sb.space_root, generation, state)?;
@@ -1145,6 +1156,27 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             self.txn.poison();
         }
         result
+    }
+    /// The ROOT index, made unshared first: a scratch fork shares it.
+    fn roots_mut(&mut self) -> Result<&mut OrderedMap<u64, Root>, Error> {
+        if Arc::get_mut(&mut self.roots).is_none() {
+            let copy = self.roots.try_clone_with(|root| root.try_clone().map_err(|_| NoMemory))
+                .map_err(|_| Error::ENOMEM)?;
+            self.roots = Arc::try_new(copy).map_err(|_| Error::ENOMEM)?;
+        }
+        Arc::get_mut(&mut self.roots).ok_or(Error::EIO)
+    }
+    /// Room to record one ROOT in the index and the changed set, taken
+    /// before the operation's first change (DEV-79(3b)).
+    fn reserve_root_records(&mut self) -> Result<(), Error> {
+        self.roots_mut()?.reserve_inserts(1).map_err(|_| Error::ENOMEM)?;
+        self.changed_roots.reserve_inserts(1).map_err(|_| Error::ENOMEM)
+    }
+    /// Record a ROOT into the room `reserve_root_records` took.
+    fn record_root(&mut self, id: u64, root: Root) -> Result<(), Error> {
+        self.roots_mut()?.put(id, root).map_err(|_| Error::ENOMEM)?;
+        self.changed_roots.try_insert(id).map_err(|_| Error::ENOMEM)?;
+        Ok(())
     }
     /// Whether an error has poisoned this view's transaction.
     pub fn poisoned(&self) -> bool {
@@ -1178,11 +1210,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let indexed = root.try_clone()?;
         self.txn.check_root(&root)?;
         self.txn.reserve_root_change()?;
-        Arc::make_mut(&mut self.roots);
+        self.reserve_root_records()?;
+        self.txn.reserve_root_reference()?;
         self.txn.increment(root.root.addr, 4)?;
         self.txn.update_checked_root(id, root)?;
-        Arc::make_mut(&mut self.roots).insert(id, indexed);
-        self.changed_roots.insert(id);
+        self.record_root(id, indexed)?;
         self.next_root_id = next;
         Ok(id)
     }
@@ -1215,11 +1247,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let provisional = record(BlockPtr::default(), name);
         self.txn.check_root(&provisional)?;
         self.txn.reserve_root_change()?;
-        Arc::make_mut(&mut self.roots);
+        self.reserve_root_records()?;
         let root = self.txn.create_tree_with(uuid, key(2, format::INODE, 0), &root_inode(generation, at).encode())?;
         self.txn.update_checked_root(id, record(root, provisional.name))?;
-        Arc::make_mut(&mut self.roots).insert(id, record(root, indexed_name));
-        self.changed_roots.insert(id);
+        self.record_root(id, record(root, indexed_name))?;
         self.next_root_id = next;
         Ok(id)
     }
@@ -1238,10 +1269,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         let root = Root { name: format::copied(to)?, ..root.try_clone()? };
         let indexed = root.try_clone()?;
-        Arc::make_mut(&mut self.roots);
+        self.reserve_root_records()?;
         self.txn.update_root(id, root)?;
-        Arc::make_mut(&mut self.roots).insert(id, indexed);
-        self.changed_roots.insert(id);
+        self.record_root(id, indexed)?;
         Ok(())
     }
     /// Remove the incoming ROOT reference; a zero-count node keeps its children
@@ -1265,10 +1295,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // ROOT and its reference as they were (review C2, DEV-79(3b)).
         let addr = root.root.addr;
         self.txn.reserve_root_change()?;
-        Arc::make_mut(&mut self.roots);
+        self.roots_mut()?;
+        self.txn.reserve_root_release()?;
         self.txn.release(addr, 4, true)?;
         self.txn.delete_root(id)?;
-        Arc::make_mut(&mut self.roots).remove(&id);
+        self.roots_mut()?.remove(&id);
         self.changed_roots.remove(&id);
         Ok(())
     }
@@ -1277,10 +1308,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let inodes = Arc::try_new(inodes).map_err(|_| Error::ENOMEM)?;
         let previous = core::mem::replace(&mut self.open_inodes, inodes);
         for &ino in previous.symmetric_difference(&self.open_inodes) {
-            if self.orphans.contains(&ino) {
-                if self.open_inodes.contains(&ino) && !self.unvalidated_orphans.contains(&ino) {
-                    Arc::make_mut(&mut self.orphan_work).remove(&ino);
-                } else { Arc::make_mut(&mut self.orphan_work).insert(ino); }
+            let open = self.open_inodes.contains(&ino);
+            if let Some(orphan) = self.orphans.get_mut(&ino) {
+                orphan.work = !(open && !orphan.unvalidated);
             }
         }
         Ok(())
@@ -1289,10 +1319,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     pub fn set_inode_open(&mut self, ino: u64, open: bool) {
         if open { Arc::make_mut(&mut self.open_inodes).insert(ino); }
         else { Arc::make_mut(&mut self.open_inodes).remove(&ino); }
-        if self.orphans.contains(&ino) {
-            if open && !self.unvalidated_orphans.contains(&ino) {
-                Arc::make_mut(&mut self.orphan_work).remove(&ino);
-            } else { Arc::make_mut(&mut self.orphan_work).insert(ino); }
+        if let Some(orphan) = self.orphans.get_mut(&ino) {
+            orphan.work = !(open && !orphan.unvalidated);
         }
     }
     pub fn items(&self) -> Result<Vec<(Key, Vec<u8>)>, Error> {
@@ -1931,7 +1959,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         // Walk the work set by cursor: a copy of it would be one allocation
         // proportional to the unlinked inodes, at commit.
         let mut cursor = 0;
-        while let Some(&ino) = self.orphan_work.range(cursor..).next() {
+        while let Some((&ino, _)) = self.orphans.range(cursor..).find(|(_, orphan)| orphan.work) {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
             #[cfg(test)] btree::measurement::orphan_visit();
@@ -1945,15 +1973,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 return Err(Error::EIO);
             }
             if self.open_inodes.contains(&ino) {
-                Arc::make_mut(&mut self.unvalidated_orphans).remove(&ino);
-                Arc::make_mut(&mut self.orphan_work).remove(&ino);
+                if let Some(orphan) = self.orphans.get_mut(&ino) {
+                    *orphan = Orphan { work: false, unvalidated: false };
+                }
                 continue;
             }
             self.delete_inode(ino)?;
             self.delete(ino, k)?;
-            Arc::make_mut(&mut self.orphans).remove(&ino);
-            Arc::make_mut(&mut self.orphan_work).remove(&ino);
-            Arc::make_mut(&mut self.unvalidated_orphans).remove(&ino);
+            self.orphans.remove(&ino);
         }
         Ok(())
     }
@@ -2581,15 +2608,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.begin_preparation();
         self.reclaim_orphans()?;
         self.txn.promote_pending(reuse_bound)?;
-        self.txn.update_root(self.root_id, self.root.clone())?;
-        self.changed_roots.insert(self.root_id);
+        self.txn.update_root(self.root_id, self.root.try_clone()?)?;
+        self.changed_roots.try_insert(self.root_id).map_err(|_| Error::ENOMEM)?;
         if let Some(default) = &self.default {
-            self.txn.update_root(1, default.clone())?;
-            self.changed_roots.insert(1);
+            self.txn.update_root(1, default.try_clone()?)?;
+            self.changed_roots.try_insert(1).map_err(|_| Error::ENOMEM)?;
         }
         if let Some((id, staging)) = &self.staging {
-            self.txn.update_root(*id, staging.clone())?;
-            self.changed_roots.insert(*id);
+            self.txn.update_root(*id, staging.try_clone()?)?;
+            self.changed_roots.try_insert(*id).map_err(|_| Error::ENOMEM)?;
         }
         self.txn.settle()?;
         Ok(&mut self.txn)
