@@ -79,6 +79,24 @@ mod memory_device;
 #[cfg(test)]
 use block::{BlockDevice, BlockError};
 
+// Review C1 on #3362 (DEV-93(3)): a block driver must not allocate to admit
+// a write after setup. A publication's write to a never-written page of the
+// volatile /tmp and /run device must complete with the heap refusing.
+#[test]
+fn ram_disk_first_write_to_a_page_makes_no_allocation() {
+    use memory_device::MemoryDevice;
+
+    const SECTOR: usize = 512;
+    let disk = MemoryDevice::new().unwrap();
+    // Three pages, none written before.
+    let bytes = [0x6b; 24 * SECTOR];
+    let (written, refused) = fail_alloc::fail_nth(0, || disk.write_blocks(4, 24, &bytes));
+    assert_eq!((written, refused), (Ok(()), false), "the write asked the heap for memory");
+    let mut read = [0; 24 * SECTOR];
+    disk.read_blocks(4, 24, &mut read).unwrap();
+    assert_eq!(read, bytes);
+}
+
 #[test]
 fn ram_disk_reserves_all_pages_before_changing_any_sector() {
     use memory_device::MemoryDevice;
