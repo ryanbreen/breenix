@@ -28,17 +28,19 @@ impl Slot {
     }
 }
 
-pub struct FramePool<const N: usize> {
+pub struct FramePool<const N: usize, const PROGRESS: usize = 0> {
     slots: [Slot; N],
+    progress_owners: [AtomicU64; PROGRESS],
     count: AtomicUsize,
     cursor: AtomicUsize,
     provision_lock: spin::Mutex<()>,
 }
 
-impl<const N: usize> FramePool<N> {
+impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
     pub const fn new() -> Self {
         Self {
             slots: [const { Slot::new() }; N],
+            progress_owners: [const { AtomicU64::new(0) }; PROGRESS],
             count: AtomicUsize::new(0),
             cursor: AtomicUsize::new(0),
             provision_lock: spin::Mutex::new(()),
@@ -72,14 +74,23 @@ impl<const N: usize> FramePool<N> {
     }
 
     pub fn take(&'static self) -> Option<Frame> {
-        let count = self.capacity();
+        self.take_from(self.shared_slots())
+    }
+
+    #[cfg(not(any(target_os = "breenix", target_os = "none")))]
+    pub fn take_any(&'static self) -> Option<Frame> {
+        self.take_from(&self.slots[..self.capacity()])
+    }
+
+    fn take_from(&'static self, slots: &'static [Slot]) -> Option<Frame> {
+        let count = slots.len();
         if count == 0 {
             return None;
         }
         let start = self.cursor.fetch_add(1, Ordering::Relaxed) % count;
-        self.slots[start..count]
+        slots[start..]
             .iter()
-            .chain(&self.slots[..start])
+            .chain(&slots[..start])
             .find_map(|slot| {
                 if slot.refs.load(Ordering::Relaxed) == 0
                     && slot
@@ -99,9 +110,47 @@ impl<const N: usize> FramePool<N> {
     }
 
     pub fn has_free(&self) -> bool {
-        self.slots[..self.capacity()]
+        self.shared_slots()
             .iter()
             .any(|slot| slot.refs.load(Ordering::Acquire) == 0)
+    }
+
+    fn shared_slots(&self) -> &[Slot] {
+        &self.slots[..self.progress_start(self.capacity())]
+    }
+
+    fn progress_start(&self, capacity: usize) -> usize {
+        capacity - PROGRESS.min(capacity / 2)
+    }
+
+    // TCP serializes progress admissions and readiness checks with its
+    // connection lock. Releases only decrement refs, so an owner's charge
+    // survives until the last stream, copy or device reference drops.
+    fn progress_slot(&self, owner: u64) -> Option<(&Slot, &AtomicU64)> {
+        let capacity = self.capacity();
+        let slots = &self.slots[self.progress_start(capacity)..capacity];
+        let mut free = None;
+        for (slot, slot_owner) in slots.iter().zip(&self.progress_owners) {
+            if slot.refs.load(Ordering::Acquire) == 0 {
+                if free.is_none() {
+                    free = Some((slot, slot_owner));
+                }
+            } else if slot_owner.load(Ordering::Relaxed) == owner {
+                return None;
+            }
+        }
+        free
+    }
+
+    pub fn has_progress(&self, owner: u64) -> bool {
+        self.progress_slot(owner).is_some()
+    }
+
+    pub fn take_progress(&'static self, owner: u64) -> Option<Frame> {
+        let (slot, slot_owner) = self.progress_slot(owner)?;
+        slot.refs.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).ok()?;
+        slot_owner.store(owner, Ordering::Relaxed);
+        Some(Frame(slot))
     }
 }
 

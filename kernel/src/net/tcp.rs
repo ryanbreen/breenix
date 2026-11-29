@@ -63,8 +63,10 @@ use super::ipv4::{Ipv4Packet, PROTOCOL_TCP};
 use super::packet::{Fragments, Frame, FramePool, Head, FRAME_SIZE};
 use stream::Stream;
 
-static SEND_FRAMES: FramePool<1024> = FramePool::new();
-static COPY_RX_FRAMES: FramePool<256> = FramePool::new();
+// Bulk queues share the main pools. Keep a slice for independent progress
+// when the bulk pools are full, with one live progress frame per connection.
+static SEND_FRAMES: FramePool<1024, 64> = FramePool::new();
+static COPY_RX_FRAMES: FramePool<256, 32> = FramePool::new();
 // Charge retained fragment entries as well as bytes. The normal Ethernet
 // receive window fits in this budget, with room to bring a gap back in order.
 const RX_FRAGMENTS_PER_CONNECTION: usize = 96;
@@ -330,7 +332,8 @@ pub(crate) fn run_timers() -> Option<u64> {
                     conn.keepalive_timeout();
                 }
                 if conn.tx_pool_retry_ms.is_some_and(|deadline| now >= deadline) {
-                    if *tx_available.get_or_insert_with(|| SEND_FRAMES.has_free()) {
+                    let shared_free = *tx_available.get_or_insert_with(|| SEND_FRAMES.has_free());
+                    if conn.has_tx_backing(shared_free) {
                         conn.tx_pool_retry_ms = None;
                         wake_connection_writers(conn);
                     } else {
@@ -1163,6 +1166,10 @@ impl TcpConnection {
         TX_FRAGMENTS_PER_CONNECTION
             .min(SEND_FRAMES.capacity() / 2)
             .saturating_sub(self.tx_buffer.fragment_count())
+    }
+
+    fn has_tx_backing(&self, shared_free: bool) -> bool {
+        shared_free || (self.tx_buffer.is_empty() && SEND_FRAMES.has_progress(self.incarnation))
     }
 
     fn wait_for_tx_pool(&mut self) {
@@ -2140,7 +2147,14 @@ impl TcpConnection {
         let room = limit.saturating_sub(self.rx_buffer.fragment_count());
         if seq != start {
             RX_GAP_SEGMENTS.fetch_add(1, Ordering::Relaxed);
-            self.pending_rx.insert(seq, payload, room.min(RX_GAP_FRAGMENTS))?;
+            // Share the gap budget across connections and both RX sources.
+            // A gap-only workload must leave enough backing for in-order data.
+            self.pending_rx.insert(
+                seq,
+                payload,
+                room.min(RX_GAP_FRAGMENTS),
+                COPY_RX_FRAMES.capacity() / 4,
+            )?;
             return Ok(0);
         }
         let end = start.wrapping_add(payload.len() as u32);
@@ -2816,7 +2830,7 @@ pub fn tcp_poll_events(conn_id: &ConnectionId) -> Option<u16> {
             } else if space > 0 && space >= conn.tx_buffer.len() / 2 {
                 if let Some(waiting) = &mut conn.tx_preparing {
                     *waiting = true;
-                } else if SEND_FRAMES.has_free() {
+                } else if conn.has_tx_backing(SEND_FRAMES.has_free()) {
                     bits |= POLLOUT;
                 } else {
                     conn.wait_for_tx_pool();
@@ -3017,9 +3031,16 @@ impl Inbound<'_> {
         }
     }
 
-    fn retain(&self, offset: usize, len: usize) -> Result<Fragments, ()> {
+    fn retain(
+        &self,
+        offset: usize,
+        len: usize,
+        progress_owner: Option<u64>,
+    ) -> Result<Fragments, ()> {
         match self {
-            Self::Borrowed(bytes) => copy_fragments(&COPY_RX_FRAMES, &bytes[offset..offset + len]),
+            Self::Borrowed(bytes) => copy_rx_fragments(len, progress_owner, |at, out| {
+                out.copy_from_slice(&bytes[offset + at..offset + at + out.len()]);
+            }),
             #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
             Self::Owned {
                 data,
@@ -3033,31 +3054,29 @@ impl Inbound<'_> {
                 } else {
                     // The driver still owns these frames. Keep TCP data in
                     // the copy pool while the driver reposts its own storage.
-                    let mut retained = Fragments::new();
-                    let mut copied = 0;
-                    while copied < len {
-                        let size = (len - copied).min(FRAME_SIZE);
-                        let mut frame = COPY_RX_FRAMES.take().ok_or(())?;
-                        data.copy_range_to(offset + copied, &mut frame.writable()[..size]);
-                        retained.push(frame.into_fragment(0..size))?;
-                        copied += size;
-                    }
-                    Ok(retained)
+                    copy_rx_fragments(len, progress_owner, |at, out| {
+                        data.copy_range_to(offset + at, out);
+                    })
                 }
             }
         }
     }
 }
 
-fn copy_fragments<const N: usize>(
-    pool: &'static FramePool<N>,
-    bytes: &[u8],
+fn copy_rx_fragments(
+    len: usize,
+    progress_owner: Option<u64>,
+    mut copy: impl FnMut(usize, &mut [u8]),
 ) -> Result<Fragments, ()> {
     let mut fragments = Fragments::new();
-    for piece in bytes.chunks(FRAME_SIZE) {
-        let mut frame = pool.take().ok_or(())?;
-        frame.writable()[..piece.len()].copy_from_slice(piece);
-        fragments.push(frame.into_fragment(0..piece.len()))?;
+    for offset in (0..len).step_by(FRAME_SIZE) {
+        let size = (len - offset).min(FRAME_SIZE);
+        let mut frame = COPY_RX_FRAMES
+            .take()
+            .or_else(|| progress_owner.and_then(|owner| COPY_RX_FRAMES.take_progress(owner)))
+            .ok_or(())?;
+        copy(offset, &mut frame.writable()[..size]);
+        fragments.push(frame.into_fragment(0..size))?;
     }
     Ok(fragments)
 }
@@ -3353,7 +3372,8 @@ fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, paylo
         return;
     }
     let advanced = if len != 0 {
-        match payload.retain(trim, len).and_then(|pieces| {
+        let progress_owner = (seq == start && conn.rx_is_empty()).then_some(conn.incarnation);
+        match payload.retain(trim, len, progress_owner).and_then(|pieces| {
             conn.receive_payload(seq, &pieces, pending_fin, payload.retention_limit())
         }) {
             Ok(advanced) => advanced,
@@ -3811,7 +3831,14 @@ pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<Send
                 *waiting = true;
                 return Err(EAGAIN);
             }
-            let Some(frame) = SEND_FRAMES.take() else {
+            let frame = SEND_FRAMES.take().or_else(|| {
+                if conn.tx_buffer.is_empty() {
+                    SEND_FRAMES.take_progress(conn.incarnation)
+                } else {
+                    None
+                }
+            });
+            let Some(frame) = frame else {
                 conn.wait_for_tx_pool();
                 return Err(EAGAIN);
             };
@@ -3827,7 +3854,7 @@ pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<Send
 
 #[cfg(all(test, not(target_os = "none")))]
 pub(crate) fn tcp_send_frame() -> Result<Frame, i32> {
-    SEND_FRAMES.take().ok_or(ENOBUFS)
+    SEND_FRAMES.take_any().ok_or(ENOBUFS)
 }
 
 pub(crate) fn tcp_send_user_frames(

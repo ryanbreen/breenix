@@ -2,9 +2,14 @@
 use super::super::packet::{Fragment, Fragments};
 use super::seq_lt;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 const SACK_BLOCKS: usize = 4;
 const SACK_KIND: u8 = 5;
+
+// Gap admission runs under the TCP table lock. Charge each queued span
+// conservatively, even when multiple spans refer to the same backing.
+static GAP_SPANS: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) struct Span {
     pub seq: u32,
@@ -15,6 +20,12 @@ pub(super) struct Span {
 impl Span {
     fn end(&self) -> u32 {
         self.seq.wrapping_add(self.bytes.len() as u32)
+    }
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        GAP_SPANS.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -69,7 +80,15 @@ impl Pending {
     /// Save the whole segment's uncovered bytes, or leave every existing span
     /// and its SACK ordering alone. Arrival zero marks staged spans, which
     /// stay private under the TCP lock until they get their SACK order.
-    pub fn insert(&mut self, seq: u32, payload: &Fragments, limit: usize) -> Result<(), ()> {
+    pub fn insert(
+        &mut self,
+        seq: u32,
+        payload: &Fragments,
+        limit: usize,
+        shared_limit: usize,
+    ) -> Result<(), ()> {
+        let available = shared_limit.saturating_sub(GAP_SPANS.load(Ordering::Relaxed));
+        let limit = limit.min(self.spans.len() + available);
         let arrival = self.arrival.saturating_add(1);
         let mut next = seq;
         let staged = payload.iter().try_for_each(|piece| {
@@ -113,6 +132,7 @@ impl Pending {
             }
             self.spans.try_reserve(1).map_err(|_| ())?;
             let bytes = payload.slice(offset..offset + uncovered);
+            GAP_SPANS.fetch_add(1, Ordering::Relaxed);
             self.spans.insert(index, Span { seq, bytes, arrival: 0 });
             seq = seq.wrapping_add(uncovered as u32);
             offset += uncovered;
