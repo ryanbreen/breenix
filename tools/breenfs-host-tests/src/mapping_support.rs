@@ -412,7 +412,11 @@ pub struct HostWeakMap(Weak<MapShared>);
 impl HostWeakMap {
     /// Whether the cache has not been freed.
     pub fn alive(&self) -> bool { self.0.strong_count() != 0 }
+    /// Whether the cache is still alive and holds dirty pages.
+    pub fn alive_dirty(&self) -> bool { self.0.upgrade().is_some_and(|state| state.dirty.load(Ordering::Acquire)) }
 }
+/// The kernel's weak cache reference is this host one.
+pub type MapWeak = HostWeakMap;
 #[derive(Clone)]
 pub struct HostBinding(Arc<HostBindingOwner>);
 struct HostBindingOwner { node: Arc<VNode>, id: u64 }

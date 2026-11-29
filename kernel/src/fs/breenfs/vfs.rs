@@ -30,7 +30,7 @@ use crate::{
         BlockDevice, BlockError,
     },
     fs::{attrs::InodeAttrs, errno::Errno, vfs::*},
-    memory::file_map::{FillBatch, FillPage, MapState},
+    memory::file_map::{FillBatch, FillPage, MapState, MapWeak},
     syscall::errno::*,
 };
 use alloc::{
@@ -1195,9 +1195,21 @@ impl<W: Wait + 'static> OpenFiles<W> {
 struct NodePin<W: Wait + 'static> {
     mount: Arc<Mount<W>>,
     touched: Arc<TouchedTimes>,
+    // The VNode's cache, which the mount's cache index may outlive it with.
+    cache: MapWeak,
 }
 impl<W: Wait + 'static> Drop for NodePin<W> {
-    fn drop(&mut self) { self.mount.events.push(&self.touched); }
+    fn drop(&mut self) {
+        self.mount.events.push(&self.touched);
+        // Dirty pages are not reclaimable, and an orphan's are never written
+        // back: its cache leaves the index only when the mount takes this
+        // notification, so the worker is asked to take it now rather than
+        // at the next unrelated open (E3 plan 4.2).
+        if self.cache.alive_dirty() {
+            self.mount.signal.released.store(true, Ordering::Release);
+            self.mount.signal.worker.wake();
+        }
+    }
 }
 const INODE_HEAP_CAP: usize = 2 * 1024 * 1024;
 const INODES_PER_CHUNK: usize = 64;
@@ -3553,16 +3565,18 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// there is one (docs/plans/e3-page-cache.md 4.2).
     fn new_node(&self, ino: u64, inode: Inode, epoch: u64, cached: Option<MapState>) -> Result<Arc<VNode>, Errno> {
         let fs = Arc::try_new(self.clone()).map_err(|_| Errno(ENOMEM))?;
+        let map = match cached {
+            Some(map) => map,
+            None => MapState::new(inode.size, epoch, fs.clone())?,
+        };
         let pin = Arc::try_new(NodePin {
             mount: self.inner.clone(),
             touched: Arc::try_new(TouchedTimes::new(ino)).map_err(|_| Errno(ENOMEM))?,
+            cache: map.downgrade(),
         })
         .map_err(|_| Errno(ENOMEM))?;
         let times = attributes(ino, inode)?.times;
-        let node = match cached {
-            Some(map) => VNode::with_map(self.inner.id, ino, inode.created_generation, inode.size, times, fs, map, pin)?,
-            None => VNode::new(self.inner.id, ino, inode.created_generation, inode.size, times, fs, epoch, pin)?,
-        };
+        let node = VNode::with_map(self.inner.id, ino, inode.created_generation, inode.size, times, fs, map, pin)?;
         Arc::try_new(node).map_err(|_| Errno(ENOMEM))
     }
     fn open_locked(&self, state: &mut MountState<W>, ino: u64) -> Result<Arc<VNode>, Errno> {
@@ -4035,6 +4049,20 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// device publication and completion waits hold no mount lock.
     fn commit_due(&self, now_ns: u64) -> Result<bool, Errno> {
         preemption_point();
+        // A VNode's last release left its cache dirty (`NodePin`): take the
+        // queued node notifications, so its cache can leave the index. A
+        // share that leaves more queued asks for another pass; a refused one
+        // is retried at the next.
+        if self.inner.signal.released.swap(false, Ordering::AcqRel) {
+            let mut state = self.inner.state.lock();
+            let drained = state.retain_open();
+            if drained.is_err() || !state.retained_events.is_empty() {
+                self.inner.signal.released.store(true, Ordering::Release);
+                if drained.is_ok() {
+                    self.inner.signal.worker.wake();
+                }
+            }
+        }
         let (retry_ns, reservation_pressure) = {
             let state = self.inner.state.lock();
             (state.mapping_retry_ns, state.reservation_pressure && !state.publication_blocked())

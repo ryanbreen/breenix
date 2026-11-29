@@ -1818,7 +1818,22 @@ impl MapInner {
     }
 }
 
+/// A weak reference to a cache, which does not keep its pages (`MapState::downgrade`).
+pub(crate) struct MapWeak(Weak<MapShared>);
+
+impl MapWeak {
+    /// Whether the cache is still alive and holds dirty pages.
+    pub(crate) fn alive_dirty(&self) -> bool {
+        self.0.upgrade().is_some_and(|state| state.dirty.load(Ordering::Acquire))
+    }
+}
+
 impl MapState {
+    /// A weak reference to this cache.
+    pub(crate) fn downgrade(&self) -> MapWeak {
+        MapWeak(Arc::downgrade(&self.state))
+    }
+
     pub fn new(
         size: u64,
         durable_epoch: u64,
