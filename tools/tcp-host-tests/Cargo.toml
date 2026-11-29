@@ -19,3 +19,6 @@ doctest = false
 [features]
 boot_tests = []
 btrt = []
+
+[dev-dependencies]
+virtio-net-host-tests = { path = "../virtio-net-host-tests" }

@@ -539,7 +539,7 @@ impl Device {
 
     /// The device's view of notification suppression: ask for a notification
     /// on the next buffer, or ask not to be notified (section 2.7.10.2).
-    fn publish_avail_event(&mut self, q: u32) {
+    pub fn publish_avail_event(&mut self, q: u32) {
         if !self.live(q) {
             return;
         }
@@ -661,6 +661,16 @@ impl Device {
             .filter(|&(_, _, flags)| flags & DESC_F_WRITE != 0)
             .map(|(addr, len, _)| (addr, len))
             .collect()
+    }
+
+    /// Device address of the next writable buffer, for checking the ownership
+    /// handed off at completion.
+    pub fn next_rx_buffer(&mut self, q: u32) -> u64 {
+        let saved = self.queues[q as usize].last_avail;
+        let head = self.take_avail(q).expect("an offered buffer");
+        let addr = self.writable(q, head)[0].0;
+        self.queues[q as usize].last_avail = saved;
+        addr
     }
 
     /// Receive `frame` on receive queue `q` as section 5.1.6.4 says: a header

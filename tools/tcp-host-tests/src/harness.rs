@@ -27,7 +27,9 @@ static BATCHES: Mutex<Vec<(u16, u32, usize, u16)>> = Mutex::new(Vec::new());
 
 /// Run one check at a time, with the clock at `start_ms` and the record empty.
 pub fn lock(start_ms: u64) -> MutexGuard<'static, ()> {
-    let guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     CLOCK_MS.store(start_ms, Ordering::SeqCst);
     REFUSE.store(false, Ordering::SeqCst);
     WIRE.lock().unwrap().clear();
@@ -59,10 +61,22 @@ pub fn batch_output(
     if REFUSE.load(Ordering::SeqCst) {
         return Err(crate::net::BatchError::Refused);
     }
-    assert_eq!((src, dst), (LOCAL_IP, PEER_IP), "a batch left for an address no check uses");
+    assert_eq!(
+        (src, dst),
+        (LOCAL_IP, PEER_IP),
+        "a batch left for an address no check uses"
+    );
     let (header, payload) = TcpHeader::parse(segment).expect("TCP sent an unparseable batch");
-    assert!(payload.len() <= limit, "a {}-byte batch over the {limit}-byte limit", payload.len());
-    assert_eq!(payload.len() % usize::from(mss), 0, "a batch of part segments");
+    assert!(
+        payload.len() <= limit,
+        "a {}-byte batch over the {limit}-byte limit",
+        payload.len()
+    );
+    assert_eq!(
+        payload.len() % usize::from(mss),
+        0,
+        "a batch of part segments"
+    );
     let mut sum: u32 = 0;
     for word in [&src[..2], &src[2..], &dst[..2], &dst[2..]] {
         sum += u32::from(u16::from_be_bytes([word[0], word[1]]));
@@ -89,7 +103,9 @@ pub fn take_batches(local_port: u16) -> Vec<(u32, usize, u16)> {
     let mut batches = BATCHES.lock().unwrap();
     let (mine, rest): (Vec<_>, Vec<_>) = batches.drain(..).partition(|b| b.0 == local_port);
     *batches = rest;
-    mine.into_iter().map(|(_, seq, len, mss)| (seq, len, mss)).collect()
+    mine.into_iter()
+        .map(|(_, seq, len, mss)| (seq, len, mss))
+        .collect()
 }
 
 pub fn now_ms() -> u64 {
@@ -130,8 +146,19 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'sta
     if REFUSE.load(Ordering::SeqCst) {
         return Err("No buffer space");
     }
-    assert_eq!((src, dst), (LOCAL_IP, PEER_IP), "a segment left for an address no check uses");
-    assert_eq!(tcp::tcp_checksum(src, dst, segment), 0, "TCP sent a segment with a bad checksum");
+    if let Some(result) = crate::packet_checks::wire_output(segment) {
+        return result;
+    }
+    assert_eq!(
+        (src, dst),
+        (LOCAL_IP, PEER_IP),
+        "a segment left for an address no check uses"
+    );
+    assert_eq!(
+        tcp::tcp_checksum(src, dst, segment),
+        0,
+        "TCP sent a segment with a bad checksum"
+    );
     let (header, payload) = TcpHeader::parse(segment).expect("TCP sent an unparseable segment");
     WIRE.lock().unwrap().push(Sent {
         src_port: header.src_port,
@@ -181,7 +208,9 @@ impl Flow {
         assert_eq!(sent[0].flags & SYN, SYN);
         let isn = sent[0].seq;
         if lose_syn {
-            let deadline = tcp::tcp_sender_info(&id).expect("the connection").rtx_deadline_ms;
+            let deadline = tcp::tcp_sender_info(&id)
+                .expect("the connection")
+                .rtx_deadline_ms;
             set_clock(deadline);
             tcp::run_timers();
             let resent = take_sent(local_port);
@@ -291,7 +320,10 @@ pub(crate) fn take_sent(local_port: u16) -> Vec<Sent> {
 
 /// Data segments in `sent`, as (sequence number, length).
 pub fn data(sent: &[Sent]) -> Vec<(u32, usize)> {
-    sent.iter().filter(|s| s.len != 0).map(|s| (s.seq, s.len)).collect()
+    sent.iter()
+        .filter(|s| s.len != 0)
+        .map(|s| (s.seq, s.len))
+        .collect()
 }
 
 /// A counter from /proc/net/tcp_stats.

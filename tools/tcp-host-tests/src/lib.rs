@@ -14,9 +14,7 @@ extern crate alloc;
 
 #[path = "../../../kernel/src/syscall/errno.rs"]
 pub mod errno;
-pub mod syscall {
-    pub use crate::errno;
-}
+pub mod syscall;
 
 pub mod harness;
 pub mod net;
@@ -46,29 +44,81 @@ pub mod process {
         }
     }
 
-    pub struct Manager;
+    pub struct Manager {
+        process: Process,
+    }
+    pub struct LockOwner;
+    impl LockOwner {
+        pub fn id(&self) -> u64 {
+            0
+        }
+    }
+    thread_local! {
+        static SOCKET_FD: core::cell::RefCell<Option<crate::ipc::fd::FileDescriptor>> =
+            const { core::cell::RefCell::new(None) };
+    }
+    pub fn with_socket_fd<T>(
+        socket: alloc::sync::Arc<crate::socket::object::Socket>,
+        f: impl FnOnce() -> T,
+    ) -> T {
+        SOCKET_FD.with(|fd| {
+            fd.replace(Some(crate::ipc::fd::FileDescriptor {
+                kind: crate::ipc::fd::FdKind::Socket(socket),
+                flags: 0,
+            }))
+        });
+        let _clear = scopeguard();
+        f()
+    }
+    fn scopeguard() -> impl Drop {
+        struct Clear;
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                SOCKET_FD.with(|fd| fd.replace(None));
+            }
+        }
+        Clear
+    }
     pub struct Process {
         pub thread_group_id: Option<u64>,
         pub cred: Credentials,
-        pub fd_table: FdTable,
+        pub fd_table: crate::ipc::fd::FdTableInner,
+        pub id: ProcessId,
+        pub lock_owner: LockOwner,
     }
     pub struct Credentials {
         pub euid: u32,
         pub egid: u32,
     }
-    pub struct FdTable;
-    impl FdTable {
-        pub fn get(&self, _: i32) -> Option<&crate::ipc::fd::FileDescriptor> {
-            None
-        }
-    }
     impl Manager {
         pub fn find_process_by_thread(&self, _: u64) -> Option<(ProcessId, &Process)> {
-            None
+            Some((self.process.id, &self.process))
+        }
+        pub fn find_process_by_thread_mut(&mut self, _: u64) -> Option<(ProcessId, &mut Process)> {
+            Some((self.process.id, &mut self.process))
         }
     }
     pub fn manager() -> Option<Manager> {
-        None
+        let fd = SOCKET_FD.with(|fd| {
+            fd.borrow().as_ref().map(|entry| {
+                let crate::ipc::fd::FdKind::Socket(sk) = &entry.kind else {
+                    unreachable!()
+                };
+                crate::ipc::fd::FileDescriptor {
+                    kind: crate::ipc::fd::FdKind::Socket(sk.clone()),
+                    flags: entry.flags,
+                }
+            })
+        })?;
+        Some(Manager {
+            process: Process {
+                thread_group_id: None,
+                cred: Credentials { euid: 0, egid: 0 },
+                fd_table: crate::ipc::fd::FdTableInner(fd),
+                id: ProcessId(1),
+                lock_owner: LockOwner,
+            },
+        })
     }
 
     pub mod process {
@@ -168,17 +218,77 @@ pub mod ipc {
         use crate::socket::object::Socket;
         use alloc::sync::Arc;
 
+        #[allow(dead_code)]
         pub enum FdKind {
             Socket(Arc<Socket>),
             Other,
+            Ipc(UnusedIpc),
+        }
+        pub struct UnusedIpc;
+        impl UnusedIpc {
+            pub fn on_close(&self, _: u64) {
+                unreachable!()
+            }
+        }
+        pub mod flags {
+            pub const FD_CLOEXEC: u32 = 1;
+        }
+        pub mod status_flags {
+            pub const O_RDWR: u32 = 2;
+            pub const O_NONBLOCK: u32 = 0o4000;
+        }
+        pub struct FdTableInner(pub FileDescriptor);
+        impl FdTableInner {
+            pub fn get(&self, fd: i32) -> Option<&FileDescriptor> {
+                (fd == 3).then_some(&self.0)
+            }
+            pub fn try_reserve_slot(&mut self) -> Result<i32, i32> {
+                unreachable!()
+            }
+            pub fn release_reserved(&mut self, _: i32) {
+                unreachable!()
+            }
+            pub fn install_held(
+                &mut self,
+                _: i32,
+                _: FileDescriptor,
+            ) -> Result<(), FileDescriptor> {
+                unreachable!()
+            }
+            pub fn close(&mut self, _: i32) -> Result<FileDescriptor, i32> {
+                unreachable!()
+            }
         }
         pub struct FileDescriptor {
             pub kind: FdKind,
+            pub flags: u32,
+        }
+        pub struct Prepared;
+        impl Prepared {
+            pub fn finish(self, _: FdKind) -> FileDescriptor {
+                unreachable!()
+            }
         }
         impl FileDescriptor {
             pub fn status_flags(&self) -> u32 {
                 0
             }
+            pub fn try_with_flags(_: FdKind, _: u32, _: u32) -> Result<Self, i32> {
+                unreachable!()
+            }
+            pub fn prepare_open(_: u32) -> Result<Prepared, u64> {
+                unreachable!()
+            }
+            pub fn try_counted_copies<'a>(
+                _: impl Iterator<Item = Result<&'a Self, i32>>,
+            ) -> Result<Vec<Self>, i32> {
+                unreachable!()
+            }
+        }
+    }
+    pub mod object {
+        pub fn close_owner(_: crate::process::ProcessId, _: Option<u64>) -> u64 {
+            unreachable!()
         }
     }
     pub mod poll {
@@ -225,8 +335,8 @@ mod window_checks;
 mod lookup_checks;
 mod nagle_checks;
 
-#[path = "../../test-support/fail_alloc.rs"]
 mod fail_alloc;
+mod packet_checks;
 
 #[test]
 fn e1_16_send_allocation_failure_precedes_queue_admission() {
@@ -243,7 +353,6 @@ fn e1_16_send_allocation_failure_precedes_queue_admission() {
     assert_eq!(harness::data(&flow.sent()), [(before.send_next, 5)]);
     tcp::tcp_close_connection(&flow.id, true, false).unwrap();
 }
-
 
 #[test]
 fn e1_16_receive_allocation_failure_drops_payload_and_fin_together() {
@@ -281,4 +390,20 @@ fn e1_16_receive_allocation_failure_drops_payload_and_fin_together() {
     assert_eq!(flow.read(32), 15);
     assert_eq!(tcp::tcp_get_state(&flow.id), Some(TcpState::CloseWait));
     tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+}
+
+pub mod fs {
+    pub mod locks {
+        pub fn release_closed(_: u64, _: &crate::ipc::fd::FdKind) {
+            unreachable!()
+        }
+    }
+}
+
+pub mod memory {
+    pub mod layout {
+        pub fn is_valid_user_range(start: u64, len: usize) -> bool {
+            start != 0 && start.checked_add(len as u64).is_some()
+        }
+    }
 }

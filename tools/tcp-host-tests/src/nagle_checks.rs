@@ -107,3 +107,39 @@ fn nagle_retransmits_the_short_flight_without_sending_queued_bytes() {
 fn connected_socket(conn: ConnectionId) -> Arc<Socket> {
     Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(conn))).unwrap()
 }
+
+#[test]
+fn nagle_holds_a_full_mss_that_the_peer_window_cuts_short() {
+    let _serial = harness::lock(4_030_000);
+    let mut flow = Flow::open(40404, 700, false);
+    let start = flow.data_start;
+    flow.write(20);
+    assert_eq!(data(&flow.sent()), [(start, 20)]);
+
+    // A full MSS is queued, but only 79 bytes fit after the unacked flight.
+    flow.set_window(99);
+    flow.ack(start);
+    flow.write(700);
+    assert!(flow.sent().is_empty(), "Nagle checks the on-wire length");
+
+    flow.set_window(65_535);
+    flow.ack(start);
+    assert_eq!(data(&flow.sent()), [(start.wrapping_add(20), 700)]);
+    flow.ack(start.wrapping_add(720));
+}
+
+#[test]
+fn nagle_allows_an_urgent_short_segment_with_data_in_flight() {
+    let _serial = harness::lock(4_040_000);
+    let flow = Flow::connect(40405);
+    let start = flow.data_start;
+    flow.write(20);
+    assert_eq!(data(&flow.sent()), [(start, 20)]);
+
+    assert_eq!(tcp::tcp_sendmsg(&flow.id, b"!", true), Ok(1));
+    let sent = flow.sent();
+    assert_eq!(data(&sent), [(start.wrapping_add(20), 1)]);
+    assert_eq!(sent[0].flags & 0x20, 0x20);
+    assert_eq!(flow.info().send_unack, start);
+    flow.ack(start.wrapping_add(21));
+}
