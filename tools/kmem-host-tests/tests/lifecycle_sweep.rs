@@ -14,7 +14,6 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicIsize, Ordering};
 
 #[allow(dead_code)] // The sweep uses the helpers a clone's preparation uses.
 #[path = "../../../kernel/src/task/fallible.rs"]
@@ -31,10 +30,10 @@ thread_local! {
     /// no count when no allocation is refused.
     static REFUSE_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
     static COUNTING: Cell<bool> = const { Cell::new(false) };
+    /// Bytes this thread holds while counting. Per thread, as counting is:
+    /// the other test in this file counts on its own thread in parallel.
+    static LIVE: Cell<isize> = const { Cell::new(0) };
 }
-
-/// Bytes the sweeping thread holds.
-static LIVE: AtomicIsize = AtomicIsize::new(0);
 
 struct Refusing;
 
@@ -56,14 +55,14 @@ unsafe impl GlobalAlloc for Refusing {
         }
         let block = unsafe { System.alloc(layout) };
         if counting && !block.is_null() {
-            LIVE.fetch_add(layout.size() as isize, Ordering::SeqCst);
+            let _ = LIVE.try_with(|live| live.set(live.get() + layout.size() as isize));
         }
         block
     }
 
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         if COUNTING.try_with(Cell::get).unwrap_or(false) {
-            LIVE.fetch_sub(layout.size() as isize, Ordering::SeqCst);
+            let _ = LIVE.try_with(|live| live.set(live.get() - layout.size() as isize));
         }
         unsafe { System.dealloc(block, layout) }
     }
@@ -108,14 +107,14 @@ fn prepare(tid: u64, parent: &str) -> Result<Prepared, fallible::NoMemory> {
 fn each_refused_preparation_allocation_is_an_error_with_nothing_kept() {
     let mut refused = 0;
     for n in 0.. {
-        LIVE.store(0, Ordering::SeqCst);
+        LIVE.with(|live| live.set(0));
         REFUSE_AFTER.with(|left| left.set(Some(n)));
         COUNTING.with(|on| on.set(true));
         let result = prepare(4242, "bsh-with-a-long-name");
-        let held = LIVE.load(Ordering::SeqCst);
+        let held = LIVE.with(Cell::get);
         let ok = result.is_ok();
         drop(result);
-        let after_drop = LIVE.load(Ordering::SeqCst);
+        let after_drop = LIVE.with(Cell::get);
         COUNTING.with(|on| on.set(false));
         REFUSE_AFTER.with(|left| left.set(None));
         if ok {
