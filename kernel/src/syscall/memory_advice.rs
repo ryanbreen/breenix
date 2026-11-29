@@ -1,5 +1,5 @@
 //! Memory residency, locking and advice for the CLONE_VM address-space owner.
-use super::errno::{EINVAL, ENOMEM, EPERM};
+use super::errno::{EAGAIN, EINVAL, ENOMEM, EPERM};
 use super::memory_common::{get_current_thread_id, PAGE_SIZE};
 use super::SyscallResult;
 #[cfg(target_arch = "aarch64")]
@@ -84,6 +84,17 @@ pub(crate) fn check_limit(process: &Process, additional: u64) -> Result<(), u64>
 pub(crate) fn prepare_future(process: &mut Process, bytes: u64) -> Result<(), u64> {
     if process.memory_locks.future {
         check_limit(process, bytes)?;
+        process.memory_locks.reserve_split()?;
+    }
+    Ok(())
+}
+
+/// `prepare_future` for a new mapping: locking more than RLIMIT_MEMLOCK
+/// allows is EAGAIN, as mmap(2) gives it, and no room to record the lock is
+/// ENOMEM. PM held.
+pub(crate) fn prepare_future_mapping(process: &mut Process, bytes: u64) -> Result<(), u64> {
+    if process.memory_locks.future {
+        check_limit(process, bytes).map_err(|_| EAGAIN as u64)?;
         process.memory_locks.reserve_split()?;
     }
     Ok(())

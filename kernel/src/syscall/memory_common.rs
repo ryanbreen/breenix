@@ -766,12 +766,14 @@ fn unmap_reservation(thread_id: u64, root: u64, token: u64, start: u64, count: u
             return;
         };
         if unmapped == count {
-            // Removing a lock can split one interval; without room for that,
-            // the lock is left.
-            if memory_locks.reserve_split().is_ok() {
-                for vma in vmas.iter().filter(|v| v.reservation == token) {
-                    memory_locks.remove(vma.start.as_u64(), vma.end.as_u64());
-                }
+            // Each removal can split one interval. The publication's
+            // `prepare_future_mapping` left room for one after recording the
+            // lock, so unless another thread used that room meanwhile, the
+            // VMA as published loses its lock with no allocation. A piece
+            // another thread split off needs one more interval, and the
+            // heap's refusal of it leaves that piece's lock.
+            for vma in vmas.iter().filter(|v| v.reservation == token) {
+                let _ = memory_locks.try_remove(vma.start.as_u64(), vma.end.as_u64());
             }
             vmas.retain(|v| {
                 if v.reservation == token {

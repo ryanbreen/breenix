@@ -94,6 +94,18 @@ impl MemoryLocks {
         }
     }
 
+    /// `remove`, with room made first for the one interval it can split
+    /// (`remove` splits at most one). Room the caller reserved earlier is
+    /// used without allocating; otherwise the heap's refusal is ENOMEM and
+    /// nothing is removed.
+    pub fn try_remove(&mut self, start: u64, end: u64) -> Result<(), u64> {
+        if self.ranges.len() == self.ranges.capacity() {
+            self.ranges.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+        }
+        self.remove(start, end);
+        Ok(())
+    }
+
     pub fn clear(&mut self) {
         self.ranges.clear();
         self.future = false;

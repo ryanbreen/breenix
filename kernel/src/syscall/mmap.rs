@@ -208,8 +208,8 @@ pub fn sys_mmap(
         } else {
             length
         };
-        if super::memory_advice::prepare_future(process, lock_bytes).is_err() {
-            return SyscallResult::Err(crate::syscall::errno::EAGAIN as u64);
+        if let Err(errno) = super::memory_advice::prepare_future_mapping(process, lock_bytes) {
+            return SyscallResult::Err(errno);
         }
 
         // Otherwise a free, page-aligned hint is used as it is, and failing
@@ -464,8 +464,10 @@ pub(crate) fn clear_for_mapping(
     }
     // Under mlockall(MCL_FUTURE), room to record the new VMA's lock, which
     // the caller records once it has pushed the VMA.
-    super::memory_advice::prepare_future(process, process.memory_locks.additional(start, end))
-        .map_err(|_| crate::syscall::errno::EAGAIN as u64)?;
+    super::memory_advice::prepare_future_mapping(
+        process,
+        process.memory_locks.additional(start, end),
+    )?;
     if !mapped {
         return Ok(());
     }
