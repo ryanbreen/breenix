@@ -2215,6 +2215,28 @@ impl<W: Wait> MountState<W> {
         operation: Operation,
         empty_file: bool,
     ) -> Result<DataGrant, AdmissionError> {
+        self.reserve_data_and(ino, offset, length, operation, empty_file, 0)
+    }
+    /// A shrink's reservation: its tail page's, and its first trim batch's
+    /// at the price later batches pay, so the space that admits the shrink
+    /// admits its continuations (review M7).
+    fn reserve_shrink(&mut self, ino: u64, floor: u64, mapped_tail: bool) -> Result<DataGrant, AdmissionError> {
+        let result = self.files.metadata_reservation_paths(&[ino], false, true);
+        let paths = self.observed(result)?;
+        let batch = trim_batch_estimate(&paths).ok_or(Errno(ENOSPC))?.blocks().map_err(|_| Errno(ENOSPC))?;
+        self.reserve_data_and(ino, floor, usize::from(mapped_tail), Operation::Truncate, false, batch)
+    }
+    /// `reserve_data`, with `extra` blocks for edits planned outside the
+    /// file's data paths.
+    fn reserve_data_and(
+        &mut self,
+        ino: u64,
+        offset: u64,
+        length: usize,
+        operation: Operation,
+        empty_file: bool,
+        extra: u64,
+    ) -> Result<DataGrant, AdmissionError> {
         self.nodes.get(&ino).ok_or(Errno(EIO))?;
         // The open generation's pages only: a page copied from a frozen
         // generation is a new page of this one and needs its own block.
@@ -2247,7 +2269,7 @@ impl<W: Wait> MountState<W> {
             let first_write_space = self.first_write_space.max(
                 replay.map_or(4 * (2 * paths.space_nodes + paths.space_height), |(_, space)| space));
             let blocks = (1 + metadata + 4 + (first_write_space - self.first_write_space))
-                .checked_add(unpaid).ok_or(Errno(ENOSPC))?;
+                .checked_add(unpaid).and_then(|blocks| blocks.checked_add(extra)).ok_or(Errno(ENOSPC))?;
             self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
             let grant = self.reserve_blocks(blocks, operation)?;
             return Ok(DataGrant { grant, metadata: metadata + 4, first_write_space, funded_debt,
@@ -2279,6 +2301,7 @@ impl<W: Wait> MountState<W> {
         let metadata = estimate.blocks().map_err(|_| Errno(ENOSPC))? - pages;
         let blocks = new_pages.checked_add(metadata.saturating_sub(reserved_metadata))
             .and_then(|blocks| blocks.checked_add(unpaid))
+            .and_then(|blocks| blocks.checked_add(extra))
             .ok_or(Errno(ENOSPC))?;
         if blocks != 0 {
             self.grants.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
@@ -2381,6 +2404,14 @@ impl<W: Wait> MountState<W> {
         let paths = self.observed(result)?;
         let estimate = metadata_estimate(&paths, edits).ok_or(Errno(ENOSPC))?;
         self.reserve_namespace(estimate, operation)
+    }
+    /// One batch of `ino`'s pending trim, priced as the worker prices it
+    /// (review M7).
+    fn reserve_trim_batch(&mut self, ino: u64) -> Result<Grant, AdmissionError> {
+        let result = self.files.metadata_reservation_paths(&[ino], false, true);
+        let paths = self.observed(result)?;
+        let estimate = trim_batch_estimate(&paths).ok_or(Errno(ENOSPC))?;
+        self.reserve_namespace(estimate, Operation::Truncate)
     }
     fn reserve_namespace(&mut self, estimate: Estimate, operation: Operation) -> Result<Grant, AdmissionError> {
         let result = self.files.metadata_estimate();
@@ -4312,7 +4343,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let (mut next, grant) = self.reserve_with_pressure(
                 cost, state, || self.admit_data(ino, BLOCK_SIZE as u64, split, cost), |state| {
                     state.root_change(ino, &self.inner.root_frozen)?;
-                    state.reserve_metadata(&[ino], ops::TRIM_BATCH as u64 + 2, false, true, Operation::Truncate)
+                    state.reserve_trim_batch(ino)
                 })?;
             let _edit = self.inner.costs.span(cost, CostPhase::Edit);
             let result = next.files.trim_step(ino);
@@ -6779,13 +6810,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 } else {
                     (changed, state.files.prepare_inode(node.ino, changed).map_err(errno)?)
                 };
-                let grant = state.reserve_data(
-                    node.ino,
-                    floor,
-                    usize::from(mapped_tail),
-                    if size < inode.size { Operation::Truncate } else { Operation::Allocate },
-                    false,
-                )?;
+                let grant = if size < inode.size {
+                    state.reserve_shrink(node.ino, floor, mapped_tail)?
+                } else {
+                    state.reserve_data(node.ino, floor, usize::from(mapped_tail), Operation::Allocate, false)?
+                };
                 Ok((inode, mapped_tail, Some((grant, prepared)), before))
             },
         )?;
@@ -7708,11 +7737,14 @@ fn metadata_estimate(paths: &super::txn::ReservationPaths, edits: u64) -> Option
         space_nodes: paths.space_nodes,
     })
 }
-/// One trim batch's blocks (DEV-97(3)): its EXTENT items, the TRIM item and
-/// the inode as metadata edits, and a data reference change for each item
-/// and the crossing item's bookend.
+/// One trim batch's blocks (DEV-97(3)), and a data reference change for each
+/// item and the crossing item's bookend. The batch edits three item paths: its
+/// EXTENT items, one contiguous run of the file's keys (16 items of 45 bytes,
+/// within two adjacent leaves), the inode, and the TRIM item in the orphan
+/// object. Each is priced as a full edit path, as reserve_data prices a run's
+/// up to 256 contiguous inserts, rather than one path per item (review M7).
 fn trim_batch_estimate(paths: &super::txn::ReservationPaths) -> Option<Estimate> {
-    let mut estimate = metadata_estimate(paths, ops::TRIM_BATCH as u64 + 2)?;
+    let mut estimate = metadata_estimate(paths, 3)?;
     estimate.space_changes = estimate.space_changes.checked_add(2 * (ops::TRIM_BATCH as u64 + 2))?;
     Some(estimate)
 }
