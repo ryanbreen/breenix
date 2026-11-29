@@ -923,20 +923,53 @@ owner, not a wait.
   read that observes a pending ACK sends it after unlocking, as DEV-86(2c)
   requires.
 
+### PR 6 first and second matched pairs
+
+The four matched pairs used ARM64 QEMU 11.0.3 with HVF, four vCPUs, 2048 MiB
+and legacy VirtIO MMIO v1. Each series used the same Breenix root and workload
+binary digests and alternated samples with its own stock Linux 6.8.0-147 guest.
+Each pair has 100 verified receipts, five per row and guest in each series.
+The tables show medians and min–max ranges. The Linux gap is greater than 1×
+when Breenix is slower. DEV-82(2) compares the Breenix results and flags any
+worse median with disjoint ranges or a worsening greater than 3%.
+
+**Pair 1.** Main `cb4305f32` ran as `e10-6-main-20261129` at load 7.21.
+Head `46d8fb034` ran as `e10-6-head-20261129` at load 5.93.
+
+| Row | Main Breenix [range] | Main Linux [range] | Head Breenix [range] | Head Linux [range] | Breenix change | Gap to Linux, main → head | DEV-82(2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| TCP TX (MB/s) | 271.88 [254.28–276.68] | 352.06 [320.24–359.15] | 122.78 [122.31–126.13] | 358.90 [326.17–362.57] | -54.84% | 1.295× → 2.923× | Regression |
+| TCP RX (MB/s) | 414.54 [410.74–426.44] | 993.65 [851.06–1040.27] | 27.93 [23.16–328.11] | 825.43 [798.55–1013.49] | -93.26% | 2.397× → 29.553× | Regression |
+| SCP up (s) | 0.1706 [0.1437–0.1744] | 0.0834 [0.0785–0.0975] | 4.1895 [0.1513–4.4362] | 0.0843 [0.0806–0.0978] | +2355.89% | 2.045× → 49.689× | Regression |
+| SCP down (s) | 0.1683 [0.1647–0.1944] | 0.1075 [0.1024–0.1124] | 0.2233 [0.1735–0.2253] | 0.1113 [0.1048–0.1136] | +32.68% | 1.565× → 2.007× | Regression |
+| SSH round trip (s) | 0.0197 [0.0184–0.0211] | 0.0625 [0.0594–0.0716] | 0.0203 [0.0184–0.0235] | 0.0618 [0.0575–0.0656] | +3.06% | 0.315× → 0.328× | Regression |
+
+**Pair 2.** Main `cb4305f32` ran as `e10-6-main2-20261129` at load 7.29.
+Head `94587ef7d` ran as `e10-6-head2-20261129` at load 5.50. The head
+recorded 98 RX admission drops, 91 at dispatch backlog and seven at slot
+admission.
+
+| Row | Main Breenix [range] | Main Linux [range] | Head Breenix [range] | Head Linux [range] | Breenix change | Gap to Linux, main → head | DEV-82(2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| TCP TX (MB/s) | 278.44 [274.89–353.55] | 355.62 [325.85–360.50] | 119.48 [117.94–120.42] | 362.61 [329.07–367.10] | -57.09% | 1.277× → 3.035× | Regression |
+| TCP RX (MB/s) | 414.63 [388.76–426.81] | 845.11 [832.18–912.75] | 12.03 [11.22–354.05] | 862.11 [818.09–944.88] | -97.10% | 2.038× → 71.643× | Regression |
+| SCP up (s) | 0.1480 [0.1444–0.1745] | 0.0985 [0.0873–0.1432] | 0.1500 [0.1482–0.1558] | 0.0873 [0.0811–0.0924] | +1.38% | 1.502× → 1.719× | Pass |
+| SCP down (s) | 0.1991 [0.1646–0.1993] | 0.1055 [0.1025–0.1152] | 0.2224 [0.2192–0.2276] | 0.1037 [0.1024–0.1215] | +11.69% | 1.888× → 2.146× | Regression |
+| SSH round trip (s) | 0.0199 [0.0196–0.0213] | 0.0589 [0.0556–0.0643] | 0.0207 [0.0186–0.0222] | 0.0631 [0.0614–0.0716] | +4.02% | 0.338× → 0.329× | Regression |
+
 ### PR 6 third matched pair (DEV-87(2d))
 
-Detached `origin/main` at `cb4305f32` ran first as `e10-6-main3-20261129`, admitted
-at load 8.74. Head `2fa0494db` followed as `e10-6-head3-20261129` at 6.78. Both
-series used matched root and workload digests, five samples per cell and 100
-verified receipts.
+Detached main `cb4305f32` ran as `e10-6-main3-20261129`. Head `2fa0494db`
+ran as `e10-6-head3-20261129`. The host boot slot recorded loads of 8.74
+and 6.78 at acquisition.
 
-| Row | Main Breenix [range] | Head Breenix [range] | Change | DEV-82(2) |
-| --- | ---: | ---: | ---: | --- |
-| TCP TX (MB/s) | 258.89 [253.11–266.57] | 277.07 [272.04–282.27] | +7.02% | Pass |
-| TCP RX (MB/s) | 429.76 [414.09–436.53] | 302.77 [290.05–312.58] | -29.55% | Regression |
-| SCP up (s) | 0.1578 [0.1458–0.1736] | 0.1799 [0.1705–0.1821] | +13.96% | Regression |
-| SCP down (s) | 0.1677 [0.1627–0.1929] | 0.1966 [0.1652–0.2008] | +17.24% | Regression |
-| SSH round trip (s) | 0.0184 [0.0178–0.0201] | 0.0181 [0.0179–0.0223] | -1.79% | Pass |
+| Row | Main Breenix [range] | Main Linux [range] | Head Breenix [range] | Head Linux [range] | Breenix change | Gap to Linux, main → head | DEV-82(2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| TCP TX (MB/s) | 258.89 [253.11–266.57] | 367.08 [329.47–374.83] | 277.07 [272.04–282.27] | 358.46 [314.95–360.64] | +7.02% | 1.418× → 1.294× | Pass |
+| TCP RX (MB/s) | 429.76 [414.09–436.53] | 985.96 [790.90–1043.63] | 302.77 [290.05–312.58] | 842.26 [775.91–1086.44] | -29.55% | 2.294× → 2.782× | Regression |
+| SCP up (s) | 0.1578 [0.1458–0.1736] | 0.0858 [0.0810–0.0967] | 0.1799 [0.1705–0.1821] | 0.0901 [0.0820–0.1397] | +13.96% | 1.841× → 1.997× | Regression |
+| SCP down (s) | 0.1677 [0.1627–0.1929] | 0.1059 [0.0986–0.1226] | 0.1966 [0.1652–0.2008] | 0.1071 [0.1057–0.1165] | +17.24% | 1.583× → 1.836× | Regression |
+| SSH round trip (s) | 0.0184 [0.0178–0.0201] | 0.0638 [0.0557–0.0699] | 0.0181 [0.0179–0.0223] | 0.0625 [0.0601–0.0656] | -1.79% | 0.288× → 0.289× | Pass |
 
 The head recorded 0 admission drops and 0 retransmissions over the series. At
 the head, TX samples took 498 to 531 virtio-net interrupts each, against about
@@ -950,14 +983,12 @@ window-update outputs and lost 17,900 to 25,200 output claims, 5,900 to
 8,600 of them in interrupt context. Interrupt-context receive accounted for
 70 to 81 ms of each 102 to 110 ms sample. The reader and NetRx contend for
 output ownership, and the reader is woken several times more often than on
-main. The next step is to read the receive wake and window-update path end to
-end on main and at the head, as the transmit path was read.
+main. The third review examined the receive wake and window-update path.
 
 ### PR 6 third review (DEV-87(3), DEV-39(2))
 
-The third review's regression Major is the matched pair above. It stays open,
-and the PR stays draft for the operator report DEV-87(3) requires. The
-review's three code Majors are closed check-first:
+The third matched pair prompted the review's regression Major. The review
+closed three code Majors with check-first fixes.
 
 - A refused output's retry request was published after the release. The
   section's end runs a VirtIO completion's softirq, and a completion on another
@@ -990,3 +1021,28 @@ Deviations (DEV-39(2)):
   that allowance only after a frame-pool refusal, and only for a segment that
   extends the queue's in-order prefix inside the offered window. The pool's
   per-connection charge still caps it.
+
+### PR 6 fourth matched pair (DEV-89)
+
+Detached main `cb4305f32` ran first as `e10-6-main4-20261129`, followed in
+the same sitting by head `b91fad7f4` as `e10-6-head4-20261129`. Both used
+`--cases network,tcp-send,tcp-recv`. The quiet-host gate admitted main at
+load 8.38 and the head at 6.38 against a threshold of 9.0.
+
+| Row | Main Breenix [range] | Main Linux [range] | Head Breenix [range] | Head Linux [range] | Breenix change | Gap to Linux, main → head | DEV-82(2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| TCP TX (MB/s) | 260.64 [251.76–275.50] | 354.34 [305.58–364.71] | 280.42 [272.85–282.57] | 355.30 [322.34–362.74] | +7.59% | 1.359× → 1.267× | Pass |
+| TCP RX (MB/s) | 410.91 [397.11–439.73] | 835.24 [807.60–880.75] | 328.44 [323.89–352.03] | 858.69 [809.58–883.70] | -20.07% | 2.033× → 2.614× | Regression |
+| SCP up (s) | 0.1604 [0.1457–0.1722] | 0.0862 [0.0788–0.0990] | 0.1668 [0.1561–0.1843] | 0.0870 [0.0856–0.0931] | +4.04% | 1.861× → 1.919× | Regression |
+| SCP down (s) | 0.1959 [0.1630–0.2053] | 0.1101 [0.1035–0.1196] | 0.1677 [0.1618–0.1976] | 0.1076 [0.1069–0.1126] | -14.40% | 1.779× → 1.558× | Pass |
+| SSH round trip (s) | 0.0182 [0.0181–0.0196] | 0.0655 [0.0614–0.0667] | 0.0185 [0.0174–0.0201] | 0.0648 [0.0603–0.0660] | +1.58% | 0.278× → 0.285× | Pass |
+
+TCP RX throughput fell 20.07% with disjoint ranges. SCP upload took 4.04%
+longer with overlapping ranges. TCP TX, SCP download and SSH round trip pass.
+Both Breenix runs recorded 0 RX admission drops, 0 retransmission timeouts
+and 0 retransmitted segments. Both Linux runs recorded 0 timeouts and
+0 retransmitted segments. PR #3365 stays parked as a draft under DEV-89.
+
+Receipts and serial logs are under `~/Library/Caches/breenix-bench/runs/`.
+The matching Linux and Breenix series and provenance are under
+`~/Library/Caches/breenix-devbox/bench-series/`, using the run IDs above.
