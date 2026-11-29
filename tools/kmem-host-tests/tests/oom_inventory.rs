@@ -601,6 +601,64 @@ fn e1_12_has_no_unreserved_memory_allocations() {
     assert!(sites.is_empty(), "E1-12 allocation sites:\n{}", sites.join("\n"));
 }
 
+/// The files E1-13 converts: process and thread lifecycle (`process/`,
+/// `task/`, `arch_impl/`, exec and the thread-local and descriptor-table
+/// setup it reaches) and signals (`signal/`, `syscall/signal.rs`), plus the
+/// child construction in `syscall/clone.rs`.
+fn e1_13_file(file: &str) -> bool {
+    let Some(path) = file.strip_prefix("kernel/src/") else {
+        return false;
+    };
+    ["process/", "task/", "arch_impl/", "signal/"].iter().any(|dir| path.starts_with(dir))
+        || matches!(
+            path,
+            "syscall/signal.rs" | "syscall/clone.rs" | "exec_elf.rs" | "gdt.rs" | "tls.rs"
+        )
+}
+
+/// E1-13: process and thread lifecycle and signals have no allocation that an
+/// earlier reservation cannot back, and each E1-13 row is converted. Code built
+/// only with a test feature is outside the rule, and so is a site whose only
+/// rows name another conversion PR (DEV-69); a function listed by E1-13 and by
+/// another PR (fork's descriptor preparation is E1-14a's) is E1-13's to clear.
+#[test]
+fn e1_13_has_no_unreserved_lifecycle_allocations() {
+    let inventory = inventory();
+    let rows = inventory["rows"].as_array().unwrap();
+    let sites_of = |row: &Value| -> Vec<(String, String)> {
+        let file = row["file"].as_str().unwrap().to_string();
+        row["functions"].as_array().unwrap().iter()
+            .map(|f| (file.clone(), f.as_str().unwrap().to_string()))
+            .collect()
+    };
+    let mine: BTreeSet<(String, String)> = rows.iter()
+        .filter(|row| row["owner"] == "E1-13")
+        .flat_map(sites_of)
+        .collect();
+    let elsewhere: BTreeSet<(String, String)> = rows.iter()
+        .filter(|row| row["owner"] != "E1-13" && row["owner"] != "E1-4")
+        .flat_map(sites_of)
+        .filter(|site| !mine.contains(site))
+        .collect();
+    let scan = scan_kernel_with_boot_tests(false);
+    let mut sites: Vec<String> = scan.unconditional_apis.iter()
+        .filter(|(site @ (file, _), _)| e1_13_file(file) && !elsewhere.contains(*site))
+        .flat_map(|((file, function), apis)| {
+            apis.iter().map(move |(line, api)| format!("{file}:{line} {function} ({api})"))
+        })
+        .collect();
+    let slab = ("kernel/src/memory/slab.rs".to_string(), "SlabBox::clone".to_string());
+    if scan.sites.contains_key(&slab) {
+        sites.push("kernel/src/memory/slab.rs SlabBox::clone: SignalTable is still cloned infallibly".into());
+    }
+    for row in rows {
+        if row["owner"] == "E1-13" && row["status"] != "converted" {
+            sites.push(format!("row not converted: {} {}", row["file"], row["functions"]));
+        }
+    }
+    assert!(sites.is_empty(), "E1-13 allocation sites ({}):\n{}", sites.len(), sites.join("\n"));
+}
+
 #[test]
 fn e1_19_has_no_unreserved_device_and_ui_allocations() {
     let scan = scan_kernel();
