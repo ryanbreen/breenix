@@ -441,3 +441,25 @@ fn the_page_daemon_waits_a_period_after_a_pass_that_frees_nothing() {
     }
     assert_eq!(early, [true, false], "the rounds' early wake conditions");
 }
+
+/// With only zone 1 (Normal) under pressure, the daemon's pass reclaims
+/// from zone 1 alone, by zone 1's own want, and with two zones under
+/// pressure each gets a pass of its own: a healthy DMA32 zone keeps its
+/// pages. Red at 4ddbaf390, where one pass over both zones took the summed
+/// want, starting at DMA32.
+#[test]
+fn the_page_daemon_reclaims_each_pressured_zone_alone() {
+    let mut daemon = PageDaemon::new();
+    let mut passes = Vec::new();
+    daemon.round(|| [0, 64], |_| {}, |zones, want| {
+        passes.push((zones, want));
+        want
+    });
+    assert_eq!(passes, [(1..2, 64)], "the passes with only Normal under pressure");
+    passes.clear();
+    daemon.round(|| [32, 64], |_| {}, |zones, want| {
+        passes.push((zones, want));
+        want
+    });
+    assert_eq!(passes, [(0..1, 32), (1..2, 64)], "the passes with both zones under pressure");
+}
