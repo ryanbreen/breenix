@@ -421,3 +421,32 @@ fn refused_frozen_layer_leaves_the_generation_to_retry() {
     let cold_node = open(&cold, b"file");
     assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the retry");
 }
+
+// Review C4: while N is frozen, an overwrite records N+1's inode change for
+// replay. Its copy of the stored INODE item is taken after the page edit. A
+// refused copy must not leave the new bytes staged under an ENOMEM.
+#[test]
+fn refused_replay_inode_copy_leaves_the_overwrite_unstaged() {
+    // The stored INODE item's copy: the second 128-byte allocation of the
+    // write, after admission's inode read.
+    const INODE_COPY: usize = 2;
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_067);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, &[b'N'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let (live, handle) = (fs.clone(), node.clone());
+    let (refused, failed, page) = commit_with(&fs, "publication", true, move || {
+        let refused = super::dirty_heap_bound::fail_allocation(Inode::default().encode().len(), INODE_COPY,
+            || write_at(&live, &handle, 0, &[b'X'; BLOCK_SIZE]));
+        let failed = live.inner.state.lock().failed;
+        (refused, failed, read_at(&live, &handle, 0, BLOCK_SIZE))
+    });
+    assert!(refused.is_err(), "the refused inode copy did not fail the write");
+    if !failed {
+        assert_eq!(refused, Err(WriteError::Filesystem(Errno(ENOMEM))));
+        assert!(page == [b'N'; BLOCK_SIZE], "ENOMEM after the overwrite staged its bytes");
+        fs.fsync(&node, false).unwrap();
+    }
+    let (_, cold) = mount(disk.image(), false, 2_415_156_068);
+    let cold_node = open(&cold, b"file");
+    assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the refused overwrite");
+}
