@@ -460,7 +460,14 @@ impl Connection {
             return;
         };
         let retention_limit = payload.retention_limit();
-        let payload = match payload.retain(0, payload.len(), None) {
+        let retained = match payload.retain(0, payload.len(), None) {
+            Err(RxRefusal::FramePool) => match self.contended_progress(&header, payload.len()) {
+                Some(progress) => payload.retain(0, payload.len(), Some(progress)),
+                None => Err(RxRefusal::FramePool),
+            },
+            retained => retained,
+        };
+        let payload = match retained {
             Ok(payload) => payload,
             Err(refusal) => {
                 refusal.record();
@@ -505,6 +512,19 @@ impl Connection {
         } else {
             RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The progress allowance an uncontended arrival would get: a segment
+    /// that extends the in-order data inside the window already offered,
+    /// while the reader's queue was empty at the last publication. The
+    /// pool caps what one connection holds under it.
+    fn contended_progress(&self, header: &TcpHeader, len: usize) -> Option<(u64, usize)> {
+        locked(&self.backlog, "backlog", self.incarnation, |queue| {
+            let frames = queue.progress?;
+            queue
+                .extends(header, len)
+                .then_some((self.incarnation, frames))
+        })
     }
 }
 
@@ -552,6 +572,14 @@ struct Backlog {
     next: u32,
     right: u32,
     dispatch: bool,
+    /// Progress frames an in-order arrival may take while the reader's
+    /// queue is empty, as the uncontended receive path allows.
+    progress: Option<usize>,
+}
+
+fn progress_frames(conn: &TcpConnection) -> Option<usize> {
+    conn.rx_is_empty()
+        .then(|| usize::from(conn.recv_mss).div_ceil(FRAME_SIZE))
 }
 
 impl Backlog {
@@ -561,11 +589,13 @@ impl Backlog {
             next: conn.recv_next,
             right: conn.recv_right,
             dispatch: conn.dispatch.is_some(),
+            progress: progress_frames(conn),
         }
     }
 
     fn publish(&mut self, conn: &TcpConnection) {
         self.next = conn.recv_next;
+        self.progress = progress_frames(conn);
         let dispatch = conn.dispatch.is_some();
         // Submission may already have put a larger offer on the wire.
         // Keep its queue-only edge until finish commits or refuses it.
@@ -579,13 +609,19 @@ impl Backlog {
     /// the contiguous prefix within an already advertised receive window.
     /// The packet's backing remains charged to the existing packet pools.
     fn extends_window(&self, packet: &QueuedRx) -> bool {
+        self.extends(&packet.header, packet.payload.len())
+    }
+
+    /// Whether a segment of `len` payload bytes moves the contiguous prefix
+    /// of the queue within the window already offered.
+    fn extends(&self, header: &TcpHeader, len: usize) -> bool {
         let mut next = self.next;
         loop {
             let previous = next;
             for queued in &self.packets {
                 next = queued.contiguous_end(next, self.right);
             }
-            if packet.contiguous_end(next, self.right) != next {
+            if contiguous_end(header, len, next, self.right) != next {
                 return true;
             }
             if next == previous || next == self.right {
@@ -604,25 +640,31 @@ struct QueuedRx {
 
 impl QueuedRx {
     fn contiguous_end(&self, next: u32, right: u32) -> u32 {
-        let flags = self.header.flags;
-        let seq = self.header.seq_num;
-        let len = self.payload.len() as u32 + u32::from(flags.fin);
-        let end = seq.wrapping_add(len);
-        if len == 0
-            || !flags.ack
-            || flags.syn
-            || flags.rst
-            || seq_lt(next, seq)
-            || !seq_lt(next, end)
-            || !seq_lt(next, right)
-        {
-            return next;
-        }
-        if seq_lt(right, end) {
-            right
-        } else {
-            end
-        }
+        contiguous_end(&self.header, self.payload.len(), next, right)
+    }
+}
+
+/// Where in-order data ending at `next` ends once this segment is added,
+/// clipped to `right`.
+fn contiguous_end(header: &TcpHeader, payload: usize, next: u32, right: u32) -> u32 {
+    let flags = header.flags;
+    let seq = header.seq_num;
+    let len = payload as u32 + u32::from(flags.fin);
+    let end = seq.wrapping_add(len);
+    if len == 0
+        || !flags.ack
+        || flags.syn
+        || flags.rst
+        || seq_lt(next, seq)
+        || !seq_lt(next, end)
+        || !seq_lt(next, right)
+    {
+        return next;
+    }
+    if seq_lt(right, end) {
+        right
+    } else {
+        end
     }
 }
 
