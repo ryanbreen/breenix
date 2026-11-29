@@ -39,7 +39,7 @@ impl CountingDevice {
         Self {
             media: Mutex::new(vec![0; blocks as usize * SIZE]),
             blocks,
-            calls: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::with_capacity(8)),
             fail: Mutex::new(None),
         }
     }
@@ -84,7 +84,8 @@ impl CountingDevice {
 impl BlockDevice for CountingDevice {
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         self.transfer(Call::Read { start: block, count: 1 }, block, 1)?;
-        buf[..SIZE].copy_from_slice(&self.media(block));
+        let media = self.media.lock().unwrap();
+        buf[..SIZE].copy_from_slice(&media[block as usize * SIZE..][..SIZE]);
         Ok(())
     }
 
