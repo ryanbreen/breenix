@@ -2493,9 +2493,10 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - E1-14 can use `block::try_devices` for device discovery errors and E1-20 can use
   `cache_report::try_render` for ENOMEM, because the current devfs and procfs callers still use
   signatures that return a device list and a string directly.
-- Cache admission and write-batch workspace refusals return an I/O error before submission, and a
-  refused batch sheds its dirty entries because the publisher may abandon it. Coalesced reads
-  keep clean copies opportunistically so a refused snapshot cannot cut a multi-run request short.
+- Cache admission refusal returns an I/O error before submission. Refused write coalescing
+  workspace uses the allocation-free cache fallback because the staged snapshots already own
+  their bytes and an I/O error would fail BreenFS publication. Coalesced reads keep clean copies
+  opportunistically so a refused snapshot cannot cut a multi-run request short.
   The existing single-block verified-read contract reports snapshot refusal without publishing it.
 - The system cache uses a static accounting counter because its first access may come from a runtime
   report or mount, while independent host caches share an owned counter with their snapshots.

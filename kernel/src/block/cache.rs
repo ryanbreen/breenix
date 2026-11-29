@@ -1292,21 +1292,9 @@ impl<W: Wait> BufferCache<W> {
         });
         group.requested.store(false, Ordering::Relaxed);
         let Ok((buffers, mut scratch)) = workspace else {
-            // The request has not reached the device. Retire its staged bytes
-            // so an abandoned group cannot pin the cache or shadow the media.
-            self.with(|state| {
-                let mut start = Bound::Included((group.device, 0));
-                loop {
-                    let next = state.buffers.range(start)
-                        .take_while(|(key, _)| key.0 == group.device)
-                        .find(|(_, entry)| belongs(entry))
-                        .map(|(key, _)| *key);
-                    let Some(key) = next else { break };
-                    state.remove(key);
-                    start = Bound::Excluded(key);
-                }
-            });
-            return Err(BlockError::IoError);
+            // A staged batch already owns its bytes. Drain it under the same
+            // admission even if the optional coalescing workspace is refused.
+            return self.submit_one_at_a_time(device, group.device, belongs);
         };
         // Keys iterate in LBA order, so each run is a maximal contiguous slice
         // of at most `limit` blocks and takes one device call. A failed run
@@ -1332,6 +1320,40 @@ impl<W: Wait> BufferCache<W> {
             };
             self.finish_submitted(run, written);
             result = result.and(written);
+        }
+        result
+    }
+
+    fn submit_one_at_a_time(
+        &self,
+        device: &dyn BlockDevice,
+        identity: usize,
+        belongs: impl Fn(&Entry) -> bool,
+    ) -> Result<(), BlockError> {
+        let mut result = Ok(());
+        let mut start = Bound::Included((identity, 0));
+        loop {
+            let next = self.with(|state| {
+                let (key, entry) = state.buffers.range_mut(start)
+                    .take_while(|(key, _)| key.0 == identity)
+                    .find(|(_, entry)| belongs(entry))?;
+                let BufferState::Dirty { buffer, .. } =
+                    core::mem::replace(&mut entry.status, BufferState::InFlight)
+                else { unreachable!("selected dirty buffer") };
+                Some((*key, buffer))
+            });
+            let Some((key, buffer)) = next else { break };
+            let written = self.device_write(device, key.1, 1, &buffer);
+            self.with(|state| {
+                if written.is_ok() {
+                    state.remove(key);
+                } else {
+                    state.buffers.get_mut(&key).expect("submitted cache buffer").status =
+                        BufferState::Failed;
+                }
+            });
+            result = result.and(written);
+            start = Bound::Excluded(key);
         }
         result
     }

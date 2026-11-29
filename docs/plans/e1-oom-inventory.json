@@ -98,8 +98,8 @@
   {
    "file": "kernel/src/block/cache.rs",
    "owner": "E1-18",
-   "error": "BlockError::IoError when admission, write-group construction or submit workspace allocation fails",
-   "rollback": "before any device request is submitted; refused workspace retires the staged group and its charges",
+   "error": "BlockError::IoError when admission or write-group construction fails",
+   "rollback": "admission and group creation refuse before submission; refused coalescing workspace uses already staged snapshots",
    "functions": [
     "BufferCache::enter",
     "BufferCache::submit_admitted",
