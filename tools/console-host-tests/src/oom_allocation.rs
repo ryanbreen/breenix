@@ -51,3 +51,44 @@ fn refused_case_preserves_console_status() {
         assert_eq!(state, control);
     }
 }
+
+#[test]
+fn panel_refusal_preserves_the_previous_render() {
+    use super::panel::Panel;
+    use super::raster::{Font, Layout};
+
+    let layout = Layout {
+        width: 1280,
+        height: 800,
+        bytes_per_pixel: 4,
+        stride_bytes: 5120,
+        reserved: 255,
+        bgr: true,
+        font: Font::for_display(1280, 800),
+    };
+    let mut suite = SuiteStatus::new();
+    assert!(suite.observe(b"SUITE gpu START cases=1", 100));
+    let initial = Panel::new(&layout, suite.clone(), vec![true, false], false, 100)
+        .expect("initial panel");
+    assert!(suite.observe(b"SUITE gpu CASE display/present SKIP msg=fixture", 200));
+    let fresh = suite.clone();
+    let reached = vec![true, true];
+    ATTEMPTS.set(0);
+    let wanted = Panel::new(&layout, fresh, reached, false, 200).expect("updated panel");
+    let count = ATTEMPTS.get();
+    assert!(count > 0);
+    assert!(initial != wanted);
+    // Fail the heading character buffer before the formatted heading itself.
+    // The old implementation aborts at its last allocation.
+    for ordinal in (1..=count).rev() {
+        let fresh = suite.clone();
+        let reached = vec![true, true];
+        ATTEMPTS.set(0);
+        FAIL_AT.set(ordinal);
+        let refused = Panel::new(&layout, fresh, reached, false, 200);
+        FAIL_AT.set(0);
+        assert!(refused.is_none(), "a failed allocation produced a panel");
+        let retry = Panel::new(&layout, suite.clone(), vec![true, true], false, 200);
+        assert!(retry.as_ref() == Some(&wanted));
+    }
+}
