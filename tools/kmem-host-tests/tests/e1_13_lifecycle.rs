@@ -569,3 +569,57 @@ fn exec_sizes_its_close_room_by_its_cloexec_descriptors() {
     }
     assert!(failures.is_empty(), "exec's close room asks for room its commit does not use:\n{}", failures.join("\n"));
 }
+
+/// #3371 second review, Major 3: exec settles its credentials before the
+/// kill. The commit refused with EAGAIN when they had changed since the
+/// image was prepared, after the other threads were ended. Now the kill
+/// checks them, with the descriptor room's top-up, under the same
+/// PROCESS_MANAGER hold that marks the peers (`terminate_peers_for_exec`'s
+/// `before_mark`, `recheck_exec_room`), so a change before it ends nothing.
+/// After it, a marked thread's set*id is refused (`change_credentials`),
+/// and the commit accepts the prepared credentials when they are what an
+/// exec gives with the file-system context still shared: an outside
+/// CLONE_FS sharer that has since exited only removes the reason the
+/// prepared answer kept the old identity (`exec_credentials_hold`).
+#[test]
+fn exec_settles_its_credentials_before_the_kill() {
+    let manager = code("kernel/src/process/manager.rs");
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let delivery = code("kernel/src/signal/delivery.rs");
+    let exec = code("kernel/src/syscall/exec.rs");
+    let mut failures = Vec::new();
+    if !flat(function(&handlers, "change_credentials")).contains("caller.group_exit_code.is_some()") {
+        failures.push("change_credentials lets a thread an exec ended change the process's identity".to_string());
+    }
+    let terminate = flat(function(&delivery, "terminate_peers_for_exec"));
+    match (terminate.find("before_mark(manager)"), terminate.find("exec_victim.store(")) {
+        (Some(check), Some(mark)) if check < mark => {}
+        _ => failures.push("terminate_peers_for_exec marks the peers without a check under the same hold".to_string()),
+    }
+    if !exec.contains("recheck_exec_room(") {
+        failures.push("exec's kill does not recheck its room".to_string());
+    }
+    if manager.contains("fn recheck_exec_room(") {
+        let recheck = flat(function(&manager, "recheck_exec_room"));
+        for step in ["exec_credentials_hold(", "descriptors.cover(", "closes.cover("] {
+            if !recheck.contains(step) {
+                failures.push(format!("recheck_exec_room: no `{step}`"));
+            }
+        }
+    } else {
+        failures.push("no recheck_exec_room".to_string());
+    }
+    if manager.contains("fn exec_credentials_hold(") {
+        if !flat(function(&manager, "exec_credentials_hold")).contains(".after_exec(prepared.image,true)") {
+            failures.push("exec_credentials_hold does not accept the shared-context answer past the kill".to_string());
+        }
+    } else {
+        failures.push("no exec_credentials_hold".to_string());
+    }
+    for (index, body) in bodies(&manager, "exec_process_with_argv").into_iter().enumerate() {
+        if !body.contains("exec_credentials_hold(") {
+            failures.push(format!("exec_process_with_argv #{index}: credentials compared without exec_credentials_hold"));
+        }
+    }
+    assert!(failures.is_empty(), "exec can refuse for credentials after the kill:\n{}", failures.join("\n"));
+}

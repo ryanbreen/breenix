@@ -129,7 +129,8 @@ fn no_enomem_returns_after_the_kill() {
             true,
         ),
         ("commit refused for memory", vec![Ok(LEADER)], vec![Attempt::Refused(ENOMEM)], Err(EINTR), true),
-        ("credentials changed", vec![Ok(LEADER)], vec![Attempt::Refused(EAGAIN)], Err(EAGAIN), false),
+        // A refusal past the kill ends the process whatever its errno (#3371 second review Major 3).
+        ("credentials changed past the kill", vec![Ok(LEADER)], vec![Attempt::Refused(EAGAIN)], Err(EINTR), true),
         ("committed", vec![Ok(LEADER)], vec![Attempt::Committed(0)], Ok(0), false),
         (
             "committed on the second pass",
