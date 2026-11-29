@@ -1,3 +1,5 @@
+#![feature(allocator_api)]
+
 // Host substitutes for pre-live allocations and command DMA. Production slices
 // own the live FIFO state and decide whether reset/reclamation is permitted.
 extern crate alloc;

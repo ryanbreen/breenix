@@ -215,7 +215,7 @@ fn ctxctl_upload_and_readback_precede_start_and_match_embedded_images() {
     let ready=c.start(&mut m).unwrap();
     assert!(ready.elapsed_us>0 && ready.elapsed_us<=BOUND_US);
     assert_eq!(ready.size,0x4000);
-    assert_eq!(ready.status,vec![[0x409800,0x80000000],[0x502800,0x80000000]]);
+    assert_eq!(ready.status,[[0x409800,0x80000000],[0x502800,0x80000000]]);
     assert!(m.events[before..].contains(&Event::Write(0x409100,2)));
     assert!(!m.events.iter().any(|e|matches!(e,Event::Write(0x41a100|0x502100,2))));
     assert!(c.start(&mut m).is_err());

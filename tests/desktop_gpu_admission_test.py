@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 static SLEEPS: AtomicUsize = AtomicUsize::new(0);
 static ADMIT_AT: AtomicUsize = AtomicUsize::new(3);
+static STATUS_CALLS: AtomicUsize = AtomicUsize::new(0);
+static PRESENT_AT: AtomicUsize = AtomicUsize::new(1);
 mod libbreenix {
     pub mod gpu {
         pub mod abi { pub mod status { pub const ADMITTED: u32 = 1; } }
@@ -27,6 +29,25 @@ mod libbreenix {
         pub fn caps() -> (i64, Caps) {
             let n = crate::CALLS.fetch_add(1, crate::Ordering::SeqCst) + 1;
             (0, Caps { status: u32::from(n >= crate::ADMIT_AT.load(crate::Ordering::SeqCst)) })
+        }
+    }
+    pub mod window {
+        pub mod abi {
+            pub mod op { pub const COMPOSITOR_STATUS: u32 = 1; }
+            #[derive(Default)]
+            pub struct CompositorStatus { pub presented: u64 }
+        }
+        pub fn call(op: u32, status: &mut abi::CompositorStatus) -> Result<(), ()> {
+            use crate::{ADMIT_AT, CALLS, Ordering, PRESENT_AT, STATUS_CALLS};
+            assert_eq!(op, abi::op::COMPOSITOR_STATUS);
+            let calls = CALLS.load(Ordering::SeqCst);
+            assert!(calls >= ADMIT_AT.load(Ordering::SeqCst), "GPU has not admitted");
+            let check = STATUS_CALLS.fetch_add(1, Ordering::SeqCst) + 1;
+            if check == 1 {
+                assert_eq!(calls, ADMIT_AT.load(Ordering::SeqCst));
+            }
+            status.presented = u64::from(check >= PRESENT_AT.load(Ordering::SeqCst));
+            Ok(())
         }
     }
     pub mod time {
@@ -40,13 +61,20 @@ mod libbreenix {
 #[test]
 fn pending_device_is_not_terminal_readiness() {
     assert!(desktop_gpu_ready());
-    assert_eq!(CALLS.load(Ordering::SeqCst), 3);
-    assert_eq!(SLEEPS.load(Ordering::SeqCst), 2);
-    CALLS.store(0, Ordering::SeqCst);
-    SLEEPS.store(0, Ordering::SeqCst);
+    assert_eq!(CALLS.swap(0, Ordering::SeqCst), 3);
+    assert_eq!(SLEEPS.swap(0, Ordering::SeqCst), 2);
+    assert_eq!(STATUS_CALLS.swap(0, Ordering::SeqCst), 1);
+
+    PRESENT_AT.store(3, Ordering::SeqCst);
+    assert!(desktop_gpu_ready());
+    assert_eq!(CALLS.swap(0, Ordering::SeqCst), 5);
+    assert_eq!(SLEEPS.swap(0, Ordering::SeqCst), 4);
+    assert_eq!(STATUS_CALLS.swap(0, Ordering::SeqCst), 3);
+
     ADMIT_AT.store(usize::MAX, Ordering::SeqCst);
     assert!(!desktop_gpu_ready());
     assert_eq!(SLEEPS.load(Ordering::SeqCst), 50);
+    assert_eq!(STATUS_CALLS.load(Ordering::SeqCst), 0);
 }
 '''.replace('// HELPER', helper)
         with tempfile.TemporaryDirectory() as tmp:

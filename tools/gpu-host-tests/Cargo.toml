@@ -38,7 +38,10 @@ name = "gt710_controls"
 path = "../../tests/gt710_controls_test.rs"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("testing", "gt710_core_probe", "gt710_clock_probe"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(feature, values("testing", "gt710_core_probe", "gt710_clock_probe"))',
+    'cfg(target_os, values("breenix"))',
+] }
 
 [[test]]
 name = "gt710_adapter"

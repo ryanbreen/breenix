@@ -20,14 +20,13 @@ fn elapsed(_: &str, _:u64, _:u64){}
 fn check(b:bool, s:&str)->CaseResult { if b {Ok(())} else {Err(s.into())} }
 struct State { now:u64, focus_release:u64, packet:usize, pending:Vec<(u64,WindowEvent)>, history:Vec<WindowEvent>, delivered:Vec<u64> }
 static STATE:Mutex<State>=Mutex::new(State { now:0,focus_release:0,packet:0,pending:Vec::new(),history:Vec::new(),delivered:Vec::new() });
-struct Desktop;
+struct Desktop { width: u32, height: u32 }
 struct Client { events:Vec<WindowEvent> }
 fn until(_ms:u64,_s:&str,mut f:impl FnMut()->Result<bool,String>)->CaseResult {
  for _ in 0..=200 { if f()? {return Ok(());} STATE.lock().unwrap().now+=5; }
  Err("deadline".into())
 }
-mod time { pub fn sleep_ms(n:u64)->Result<(),String> {super::STATE.lock().unwrap().now+=n;Ok(())} }
-fn one()->Result<(Desktop,Client),String> {Ok((Desktop,Client {events:Vec::new()}))}
+fn one()->Result<(Desktop,Client),String> {Ok((Desktop { width: 1280, height: 800 },Client {events:Vec::new()}))}
 impl Client {
  fn info(&self)->Result<abi::WinInfo,String> { let mut w=abi::WinInfo::ZERO;w.x=100;w.y=100;w.width=240;w.height=160;Ok(w) }
  fn clear(&mut self)->CaseResult { STATE.lock().unwrap().history.clear();self.events.clear();Ok(()) }
@@ -41,10 +40,18 @@ impl Client {
 '''
 await_event=item(desktop,'    pub fn await_event(')
 program=prelude+await_event+'\n}\nimpl Desktop {\n'
-program+=item(desktop,'    pub fn click(')+'\n'+item(desktop,'    pub fn focus(')
+program+=item(desktop,'    pub fn pointer(')+'\n'+item(desktop,'    pub fn focus(')+'\n}\n'
 program+=r'''
- fn pointer(&self,x:i32,y:i32,_buttons:u32,_wheel:i32)->CaseResult {
-  let mut s=STATE.lock().unwrap();
+mod breenix_suite { pub mod suite {
+ pub fn hostpointer_acked(x:u32,y:u32,width:u32,height:u32,buttons:u32,wheel:i32)->Result<u64,String> {
+  assert_eq!((x,y),(120,120));
+  hostpointer(x,y,width,height,buttons,wheel)?;
+  Ok(crate::now().max(1))
+ }
+ pub fn hostpointer(x:u32,y:u32,width:u32,height:u32,buttons:u32,wheel:i32)->crate::CaseResult {
+  use crate::{kind, WindowEvent};
+  assert_eq!((width,height,wheel),(1280,800,0));
+  let mut s=crate::STATE.lock().unwrap();
   // FIFO source and delivery order. Only the old focus release crosses CLEAR.
   let (at,serial,k,pressed)=match s.packet {
    0=>(0,10,kind::POINTER_BUTTON,1),
@@ -53,10 +60,11 @@ program+=r'''
    3=>(450,40,kind::POINTER_MOVE,0),
    4=>(500,50,kind::POINTER_BUTTON,0),_=>panic!("extra packet")
   };
-  let mut e=WindowEvent::new(k);e.serial=serial;e.pressed=pressed;e.x=x-100;e.y=y-100;
+  let mut e=WindowEvent::new(k);e.serial=serial;e.pressed=pressed;e.x=x as i32-100;e.y=y as i32-100;
+  assert_eq!(buttons, [1, 0, 1, 1, 0][s.packet]);
   s.pending.push((at,e));s.packet+=1;Ok(())
  }
-}
+}}
 '''
 program+=item(cases,'pub fn press_order(')
 program+=r'''

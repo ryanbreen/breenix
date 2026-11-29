@@ -1,9 +1,23 @@
+#![feature(allocator_api)]
+
 extern crate alloc;
 
 #[path = "../../../kernel/src/gpu/gk208/clock.rs"]
 mod clock;
 #[path = "../../../libs/libbreenix/src/crypto/sha256.rs"]
-mod sha;
+pub mod sha256;
+#[path = "../../../kernel/src/gpu/text.rs"]
+pub(crate) mod text;
+
+mod block {
+    pub mod install {
+        pub use crate::sha256;
+    }
+}
+
+mod gpu {
+    pub(crate) use crate::text;
+}
 
 use std::collections::BTreeMap;
 fn registers() -> BTreeMap<u32, u32> {
@@ -137,12 +151,6 @@ fn exercise_decoder() {
     );
 }
 
-fn hash(bytes: &[u8]) -> String {
-    sha::sha256(bytes)
-        .iter()
-        .map(|v| format!("{v:02x}"))
-        .collect()
-}
 fn main() {
     exercise_decoder();
     assert!(clock::export().is_none());

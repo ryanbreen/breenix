@@ -80,6 +80,7 @@ def arm64_test_programs(programs):
     env = dict(os.environ)
     env.pop("CARGO_ENCODED_RUSTFLAGS", None)
     env["__CARGO_TESTS_ONLY_SRC_ROOT"] = str(library)
+    env["BREENIX_LIBC_ARCHIVE"] = str(archive)
     env["RUSTFLAGS"] = (f"-L native={archive.parent} -C link-arg=-T{programs / 'linker.ld'} "
                         f"-C link-arg=--allow-multiple-definition -C default-linker-libraries=no "
                         f"-C metadata=breenix_std_{pin} -Dwarnings")

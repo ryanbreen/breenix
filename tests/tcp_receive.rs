@@ -405,6 +405,7 @@ fn receive_path_scales_only_after_syn_and_reopens_a_closed_window() {
         keepalive: false,
         reuse: false,
         ttl: 64,
+        nodelay: false,
     });
     receive(id, 1000, ack, TcpFlags::ack(), &[], &vec![0; 1396]);
     receive(id, 2396, ack, TcpFlags::ack(), &[], &vec![0; 1396]);
@@ -481,6 +482,7 @@ fn receive_path_read_preserves_pending_ack_unless_window_closed() {
         keepalive: false,
         reuse: false,
         ttl: 64,
+        nodelay: false,
     });
     take_output();
     let payload = [0x5a; 1396];
@@ -591,6 +593,7 @@ fn receive_path_uses_scaled_peer_window_only_after_active_handshake() {
         keepalive: false,
         reuse: false,
         ttl: 64,
+        nodelay: false,
     });
     let data = vec![0; 85_000];
     assert_eq!(tcp::tcp_sendmsg(&id, &data, false), Ok(data.len()));

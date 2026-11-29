@@ -20,7 +20,7 @@ mod time {
 mod boot_ribbon {
     use super::*;
     pub fn drain() {}
-    pub fn reached() -> Vec<bool> { vec![true, false] }
+    pub fn reached() -> Option<Vec<bool>> { Some(vec![true, false]) }
     pub fn suite_status() -> Option<status::SuiteStatus> {
         let mut suite = status::SuiteStatus::default();
         suite.observe(b"SUITE console START cases=88", 0);

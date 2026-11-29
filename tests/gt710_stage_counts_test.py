@@ -23,7 +23,7 @@ class StageCounts(unittest.TestCase):
 #![allow(dead_code)] // Native wait support is unused by the pre-fix producer.
 extern crate alloc;
 use std::{cell::{Cell, RefCell}, collections::BTreeMap};
-const EIO:i64=5; const EINTR:i64=4; const ETIMEDOUT:i64=110;
+const ENOMEM:i64=12; const EIO:i64=5; const EINTR:i64=4; const ETIMEDOUT:i64=110;
 mod arch {pub fn with_interrupts<T>(f:impl FnOnce()->T)->T{f()}}
 mod abi {pub mod backend {pub const GK208:u32=6;}}
 mod dev {pub fn backend()->u32{crate::BACKEND.with(Cell::get)} use std::cell::Cell;}

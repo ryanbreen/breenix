@@ -56,6 +56,10 @@ class X86Gauge(unittest.TestCase):
         mutex = mutex.replace('target_arch = "aarch64"', 'any()').replace('target_arch = "x86_64"', 'all()')
         fixture = r'''
 extern crate alloc;
+#[macro_export]
+macro_rules! serial_println {
+    ($($args:tt)*) => {{ let _ = format_args!($($args)*); }};
+}
 use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};

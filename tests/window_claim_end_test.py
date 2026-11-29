@@ -22,9 +22,9 @@ class ClaimEnd(unittest.TestCase):
         read = item(source, 'pub fn read_events(')
         fixture = r'''
 use std::{collections::BTreeMap, sync::{Arc, atomic::{AtomicUsize, Ordering}}};
-#[derive(Clone, Copy)] struct Event { kind: u32, epoch: u64 }
+#[derive(Clone, Copy)] struct Event { kind: u32, epoch: u64, serial: u64 }
 mod event_kind { pub const COMPOSITOR_CHANGED: u32 = 13; }
-fn kernel_event(kind: u32) -> Event { Event { kind, epoch: 0 } }
+fn kernel_event(kind: u32) -> Event { Event { kind, epoch: 0, serial: 0 } }
 struct Ring(Vec<Event>);
 impl Ring { fn push(&mut self, event: Event) { self.0.push(event); } }
 impl Ring {
@@ -40,7 +40,7 @@ impl Queue { fn wake_up(&self) { self.0.fetch_add(1, Ordering::SeqCst); } }
 #[derive(Default)] struct Waits { events: Queue }
 struct Window { ring: Ring, waits: Arc<Waits> }
 #[derive(Clone, Copy)] struct Held { epoch: u64 }
-struct Registry { claim: Option<Held>, epoch: u64, windows: BTreeMap<u64, Window> }
+struct Registry { claim: Option<Held>, compositor_tree: Option<()>, epoch: u64, windows: BTreeMap<u64, Window> }
 struct Caller;
 struct ReadEvents { id: u64, ptr: u64, capacity: u32, flags: u32, timeout_ns: u64, lost: u64 }
 type WindowEvent = Event;
@@ -49,7 +49,7 @@ const EINVAL: i32 = 22;
 const ENOMEM: i32 = 12;
 mod limits { pub const EVENT_RING: usize = 256; }
 static REGISTRY: std::sync::Mutex<Registry> = std::sync::Mutex::new(Registry {
-    claim: None, epoch: 0, windows: BTreeMap::new(),
+    claim: None, compositor_tree: None, epoch: 0, windows: BTreeMap::new(),
 });
 struct Lock;
 static REGISTRY_KERNEL: Lock = Lock;
@@ -72,6 +72,12 @@ fn wait(_: &Queue, _: &u64, pending: impl FnOnce()->bool)->Result<(),i32> {
     ops::claim_ended(woken);
     Ok(())
 }
+mod events {
+    pub fn completed() {}
+}
+mod pipeline {
+    pub fn record(stage: u32, _: u64, _: u64, _: u64) { assert_eq!(stage, 4); }
+}
 mod ops {
     use super::*;
     use super::REGISTRY_KERNEL as REGISTRY;
@@ -82,12 +88,13 @@ mod ops {
 }
 #[test]
 fn claim_loss_is_observable_without_another_claim() {
-    let mut reg = Registry { claim: Some(Held { epoch: 7 }), epoch: 7, windows: BTreeMap::new() };
+    let mut reg = Registry { claim: Some(Held { epoch: 7 }), compositor_tree: Some(()), epoch: 7, windows: BTreeMap::new() };
     for id in [10, 20] {
         reg.windows.insert(id, Window { ring: Ring(vec![kernel_event(1)]), waits: Arc::default() });
     }
     let woken = ops::end_claim(&mut reg);
     assert!(reg.claim.is_none());
+    assert!(reg.compositor_tree.is_none());
     assert_eq!(reg.epoch, 8);
     assert_eq!(woken.len(), 2);
     for window in reg.windows.values() {

@@ -279,6 +279,38 @@ class CrateFeatureTests(unittest.TestCase):
             self.assertEqual(hc.test_features(crate), [])
 
 
+class Arm64InputTests(unittest.TestCase):
+    def test_program_build_uses_the_archive_staged_by_the_driver(self):
+        path = ROOT / "toolchain/tests/host-check.py"
+        spec = importlib.util.spec_from_file_location("host_input_driver", path)
+        driver = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(driver)
+
+        with tempfile.TemporaryDirectory() as directory:
+            programs = Path(directory)
+            archive = programs / "isolated-libc" / "libc.a"
+
+            cargo_archives = []
+
+            def run(command, **kwargs):
+                if Path(command[0]).name == "cargo":
+                    cargo_archives.append(kwargs["env"].get("BREENIX_LIBC_ARCHIVE"))
+                return driver.subprocess.CompletedProcess(command, 0)
+
+            with (
+                patch.object(driver, "existing"),
+                patch.object(driver, "build_libc", return_value=archive),
+                patch.object(driver, "llvm_tools", return_value=(programs / "clang", programs / "ld.lld")),
+                patch.object(driver.subprocess, "run", side_effect=run),
+                patch.object(driver.shutil, "copyfile"),
+                patch.object(Path, "replace"),
+                patch.dict(os.environ, {"BREENIX_LIBC_ARCHIVE": str(programs / "other-libc.a")}),
+            ):
+                driver.arm64_test_programs(programs)
+
+            self.assertEqual(cargo_archives, [str(archive)])
+
+
 class CoverageTests(unittest.TestCase):
     def test_a_feature_a_script_builds_needs_a_profile(self):
         with tempfile.TemporaryDirectory() as directory:

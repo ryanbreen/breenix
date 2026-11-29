@@ -5,6 +5,7 @@ band geometry and packet encoder come from production. No device timing is claim
 """
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -163,7 +164,7 @@ GEOMETRY
     def test_cost_fields_cover_transfer_phases(self):
         cost = (ROOT / 'kernel/src/gpu/gk208/cost.rs').read_text()
         abi = (ROOT / 'libs/gpu-abi/src/heap_trace.rs').read_text()
-        scorer = (ROOT / 'scripts/metal/gt710-suite').read_text().split('heap_fields = {', 1)[1].split('}', 1)[0]
+        scorer = runpy.run_path(str(ROOT / 'scripts/metal/gt710-suite'))['CASE_HEAP_FIELDS']
         for name in ['user_copy', 'read_prepare', 'upload_convert', 'poison',
                      'transfer_map', 'ce', 'compare', 'copy_out']:
             for suffix in ['_n', '_ns']:
