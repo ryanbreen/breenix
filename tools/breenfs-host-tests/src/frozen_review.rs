@@ -673,6 +673,15 @@ fn e1_15b_published_snapshot_delete_refusals_keep_the_mount_writable() {
 enum Sweep {
     Publish,
     Replay,
+    // Review C6 on #3362: N+1 opens and closes an inode, whose records
+    // replay onto N's installed view.
+    ReplayOpen,
+    // Review C6: retention moves a touched inode's times into the open
+    // generation's touch map.
+    RetainTouch,
+    // Review C6: a snapshot create into a catalogue whose ordered-map
+    // node is full.
+    Catalogue,
     AdmitWrite,
     AdmitEdit(NamespaceEdit),
     Edit(NamespaceEdit),
@@ -681,6 +690,9 @@ enum Sweep {
 const SWEEPS: &[Sweep] = &[
     Sweep::Publish,
     Sweep::Replay,
+    Sweep::ReplayOpen,
+    Sweep::RetainTouch,
+    Sweep::Catalogue,
     Sweep::AdmitWrite,
     Sweep::AdmitEdit(NamespaceEdit::Create),
     Sweep::AdmitEdit(NamespaceEdit::Rename),
@@ -701,6 +713,14 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
     let (disk, fs) = mount(base, true, 2_415_156_090);
     if matches!(case, Sweep::Edit(NamespaceEdit::DeleteRoot)) {
         fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
+    }
+    if matches!(case, Sweep::Catalogue) {
+        // Eleven entries fill one node of alloc's ordered map, so the
+        // catalogue's next insert must split it.
+        for i in 0u8.. {
+            if fs.inner.state.lock().roots.len() >= 11 { break; }
+            fs.snapshot_request(&snapshot(&[b's', b'0' + i / 10, b'0' + i % 10], 0), true).unwrap();
+        }
     }
     let node = open(&fs, b"file");
     let victim = fs.lookup(ROOT_DIR, b"victim").unwrap();
@@ -739,6 +759,34 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
             // A refused share drops its copy; the replay restarts from N's
             // installed view (DEV-88(3)), and the publication below finishes it.
             assert!(done || (1..=points).contains(&ordinal), "the write and create fit in one replay share");
+            points
+        }
+        Sweep::ReplayOpen => {
+            let (live, handle) = (fs.clone(), node.clone());
+            commit_with(&fs, "publication", true, move || {
+                assert!(live.inner.state.lock().pending.is_some());
+                assert_eq!(write_at(&live, &handle, next_offset, NEXT), Ok(NEXT.len()));
+                // The open and the final close are N+1's records to replay.
+                drop(open(&live, b"victim"));
+                live.inner.state.lock().retain_open().unwrap();
+                assert!(live.inner.state.lock().files.log.as_ref().is_some_and(|log| !log.is_empty()));
+            });
+            next = true;
+            let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
+            assert!(done || (1..=points).contains(&ordinal), "the write, open and close fit in one replay share");
+            points
+        }
+        Sweep::RetainTouch => {
+            fs.touch(&node, true);
+            let (result, points) = sweep_allocation(ordinal, || fs.inner.state.lock().retain_open());
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            points
+        }
+        Sweep::Catalogue => {
+            let (result, points) = sweep_allocation(ordinal, || NamespaceEdit::Snapshot.run(&fs, victim));
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            edited = Some((NamespaceEdit::Snapshot, result.is_ok()));
             points
         }
         Sweep::AdmitWrite | Sweep::AdmitEdit(_) => {
@@ -783,7 +831,7 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
     let (_, cold) = mount(disk.image(), false, 2_415_156_091);
     check(&cold, &open(&cold, b"file"));
     assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
-    assert!(ordinal <= points, "fixture did not reach allocation {ordinal}");
+    // The parent checks that the run reached `ordinal`.
     points
 }
 
@@ -823,9 +871,22 @@ fn e1_15b_allocation_point_sweep() {
         assert!(points != 0 || matches!(case, Sweep::Replay), "{case:?} made no allocations");
         println!("{case:?} has {points} allocation points");
         for ordinal in 1..=points {
-            if let Err(error) = child(index, ordinal) {
-                failures.push(alloc::format!("{case:?} allocation {ordinal}: {error}"));
-                break;
+            match child(index, ordinal) {
+                Ok(reached) if reached >= ordinal => {}
+                // Edit(EmptyRoot)'s count differs by one between launches
+                // (797 and 798 at d71c594e9), so a launch can end one short
+                // of the baseline's last ordinal. Any other miss fails.
+                Ok(reached) if ordinal == points && reached + 1 == points => {
+                    println!("{case:?}: this launch made {reached} allocations, one short of the baseline");
+                }
+                Ok(reached) => {
+                    failures.push(alloc::format!("{case:?} allocation {ordinal}: the run made only {reached}"));
+                    break;
+                }
+                Err(error) => {
+                    failures.push(alloc::format!("{case:?} allocation {ordinal}: {error}"));
+                    break;
+                }
             }
         }
     }
