@@ -1715,16 +1715,18 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
         const MAX_ARGS: usize = 64;
         for i in 0..MAX_ARGS {
             let arg_ptr_addr = argv_ptr + (i * core::mem::size_of::<u64>()) as u64;
+            // A failed copy fails the call, as x86's sys_spawn does: only the
+            // NULL entry or MAX_ARGS ends argv.
             let arg_ptr: u64 = match copy_from_user(arg_ptr_addr as *const u64) {
                 Ok(ptr) => ptr,
-                Err(_) => break,
+                Err(errno) => return (-(errno as i64)) as u64,
             };
             if arg_ptr == 0 {
                 break;
             }
             let arg_string = match copy_cstr_from_user(arg_ptr) {
                 Ok(s) => s,
-                Err(_) => break,
+                Err(errno) => return (-(errno as i64)) as u64,
             };
             let mut arg = arg_string.into_bytes();
             if arg.try_reserve_exact(1).is_err() || argv_vec.try_reserve(1).is_err() {
