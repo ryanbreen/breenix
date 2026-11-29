@@ -498,6 +498,60 @@ fn e1_15b_refused_sync_after_a_snapshot_delete_reports_the_delete() {
     for ordinal in 1..=total { case(ordinal); }
 }
 
+/// Mount with an acknowledged write, then park N under held memory.
+fn parked_mount(id: usize) -> (Arc<Disk>, Arc<Fs>, Arc<VNode>, u64) {
+    use super::dirty_heap_bound::refuse_allocation;
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, id);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    super::memory::hold(true);
+    // The first INODE copy is in the dirty drain on this fixture.
+    let (refused, _) = refuse_allocation(Inode::default().encode().len(), 1, || {
+        super::measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true))
+    });
+    assert_eq!(refused, Err(Errno(ENOMEM)), "the refusal was not in preparation");
+    assert!(fs.inner.state.lock().parked.is_some(), "N was not parked");
+    (disk, fs, node, generation)
+}
+
+// Review C7 on #3362: shutdown while N waits for memory. Its sync times out
+// because the heap still refuses, which is not a storage failure: the mount
+// must not latch, admission must reopen, and N must publish once memory frees.
+#[test]
+fn e1_15b_shutdown_under_refusal_keeps_the_mount_and_parked_n() {
+    let (disk, fs, node, generation) = parked_mount(2_415_156_104);
+    let result = fs.shutdown("e1-15b", 0);
+    let (failure, closed) = { let state = fs.inner.state.lock(); (state.failure, state.closed) };
+    super::memory::hold(false);
+    assert_eq!(result, Err(Errno(ENOMEM)), "shutdown did not report the refusal");
+    assert_eq!((failure, closed), (None, false), "shutdown latched or kept admission closed");
+    writable_with_acknowledged_bytes(&fs, &node, "after the refused shutdown");
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "N did not publish once memory freed");
+    let (_, cold) = mount(disk.image(), false, 2_415_156_105);
+    assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX);
+}
+
+// Review C7: a mount that fails while N is parked still completes N. Its
+// shutdown abandons N, waking N's receipts and releasing N's grants, before
+// the worker stops.
+#[test]
+fn e1_15b_shutdown_of_a_failed_mount_abandons_parked_n() {
+    let (_disk, fs, _node, _) = parked_mount(2_415_156_106);
+    let waiter = {
+        let mut state = fs.inner.state.lock();
+        state.fail("host-check", Errno(EIO));
+        state.parked.as_ref().map(|parked| parked.grants.blocks)
+    };
+    super::memory::hold(false);
+    assert!(waiter.is_some());
+    // A failed mount's teardown reports its loss and returns (M1).
+    let _ = fs.shutdown("e1-15b", 0);
+    let state = fs.inner.state.lock();
+    assert!(state.parked.is_none(), "shutdown left N parked with its receipts waiting");
+    assert_eq!(state.reservations.outstanding(), 0, "N's grants were not released");
+}
+
 // Review M9 on #3362: a preparation refused on the commit worker parks N.
 // Parking must not wake the worker, which would run again at once instead of
 // after its retry delay, and under sustained refusal spin through preparation.
