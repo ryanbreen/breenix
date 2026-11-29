@@ -3505,7 +3505,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         let ledger = Arc::try_new(Mutex::new(Ledger::new(durable.global_reserve)))
             .map_err(|_| Errno(ENOMEM))?;
         let generation = AtomicU64::new(durable.generation + 1);
-        let inner = Arc::try_new(Mount {
+        // Allocate first so the compiler can build the enlarged publication
+        // state in its final storage instead of passing a Mount by value to
+        // Arc::try_new on the early boot stack.
+        let mut inner = Arc::<Mount<W>>::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
+        Arc::get_mut(&mut inner).expect("new mount storage is unique").write(Mount {
             events: events.clone(),
             costs: Costs::new(),
             state: MountLock::new(MountState {
@@ -3591,8 +3595,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             bounce: BouncePool::new(),
             #[cfg(any(feature = "breenfs_commit_window", feature = "breenfs_corrupt_inject"))]
             commit_faults: super::commit::faults::Faults::for_mount(boot && writable),
-        })
-        .map_err(|_| Errno(ENOMEM))?;
+        });
+        // SAFETY: the unique allocation was initialized above.
+        let inner = unsafe { inner.assume_init() };
         if writable {
             // Readers' publication holds on the device wake this worker.
             *mounts.writer.lock() = Some(Arc::downgrade(&inner.signal));
