@@ -64,7 +64,7 @@ use super::packet::{Fragments, Frame, FramePool, Head, FRAME_SIZE};
 use stream::Stream;
 
 // Bulk queues share the main pools. Keep a slice for independent progress
-// when the bulk pools are full, with one live progress frame per connection.
+// when the bulk pools are full. TX grants one frame; RX covers one segment.
 static SEND_FRAMES: FramePool<1024, 64> = FramePool::new();
 static COPY_RX_FRAMES: FramePool<256, 32> = FramePool::new();
 // Charge retained fragment entries as well as bytes. The normal Ethernet
@@ -913,13 +913,6 @@ fn local_mss(remote_ip: [u8; 4]) -> u16 {
     }
 }
 
-/// The MSS to send with: this host's, capped by what the peer's SYN offered.
-fn effective_mss(remote_ip: [u8; 4], peer_mss: Option<u16>) -> u16 {
-    local_mss(remote_ip)
-        .min(peer_mss.unwrap_or(DEFAULT_PEER_MSS))
-        .max(1)
-}
-
 /// TCP connection state (RFC 793)
 ///
 /// All variants are part of the complete TCP state machine as defined in RFC 793.
@@ -1001,6 +994,7 @@ pub struct TcpConnection {
     tx_sent: usize,
     /// Maximum segment size
     pub mss: u16,
+    recv_mss: u16,
     /// Process ID that owns this connection (for cleanup on process exit)
     #[allow(dead_code)] // Needed for connection ownership tracking
     pub owner_pid: crate::process::process::ProcessId,
@@ -1169,7 +1163,7 @@ impl TcpConnection {
     }
 
     fn has_tx_backing(&self, shared_free: bool) -> bool {
-        shared_free || (self.tx_buffer.is_empty() && SEND_FRAMES.has_progress(self.incarnation))
+        shared_free || (self.tx_buffer.is_empty() && SEND_FRAMES.has_progress(self.incarnation, 1))
     }
 
     fn wait_for_tx_pool(&mut self) {
@@ -1202,6 +1196,7 @@ impl TcpConnection {
         initial_seq: u32,
         owner_pid: crate::process::process::ProcessId,
     ) -> Self {
+        let recv_mss = local_mss(id.remote_ip);
         TcpConnection {
             id,
             state,
@@ -1225,7 +1220,8 @@ impl TcpConnection {
             tx_preparing: None,
             tx_pool_retry_ms: None,
             tx_sent: 0,
-            mss: ETHERNET_MSS,
+            mss: recv_mss,
+            recv_mss,
             owner_pid,
             send_shutdown: false,
             recv_shutdown: false,
@@ -1369,7 +1365,7 @@ impl TcpConnection {
         let seg = self.segment(self.send_initial, TcpFlags::syn_ack());
         let mut stack = [0; SYN_OPTION_CAPACITY];
         let options = syn_options(
-            local_mss(self.id.remote_ip),
+            self.recv_mss,
             self.recv_shift,
             self.sack_permitted,
             &mut stack,
@@ -1846,7 +1842,7 @@ impl TcpConnection {
         }
         self.sack_permitted = header.sack_permitted;
         self.take_peer_window(header);
-        self.mss = effective_mss(self.id.remote_ip, header.mss_option);
+        self.mss = self.recv_mss.min(header.mss_option.unwrap_or(DEFAULT_PEER_MSS)).max(1);
         // The SMSS is known: the congestion window starts at the initial
         // window for it (RFC 5681 3.1).
         self.cc.start(u32::from(self.mss));
@@ -1954,7 +1950,7 @@ impl TcpConnection {
                 let seg = self.segment(self.send_initial, TcpFlags::syn());
                 let mut stack = [0; SYN_OPTION_CAPACITY];
                 let options =
-                    syn_options(local_mss(self.id.remote_ip), self.recv_shift, true, &mut stack);
+                    syn_options(self.recv_mss, self.recv_shift, true, &mut stack);
                 if transmit(&seg, options, [&[], &[]]) {
                     self.record_window(&seg);
                     count_resend(Some(Resend::Timeout));
@@ -3035,10 +3031,10 @@ impl Inbound<'_> {
         &self,
         offset: usize,
         len: usize,
-        progress_owner: Option<u64>,
+        progress: Option<(u64, usize)>,
     ) -> Result<Fragments, ()> {
         match self {
-            Self::Borrowed(bytes) => copy_rx_fragments(len, progress_owner, |at, out| {
+            Self::Borrowed(bytes) => copy_rx_fragments(len, progress, |at, out| {
                 out.copy_from_slice(&bytes[offset + at..offset + at + out.len()]);
             }),
             #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
@@ -3054,7 +3050,7 @@ impl Inbound<'_> {
                 } else {
                     // The driver still owns these frames. Keep TCP data in
                     // the copy pool while the driver reposts its own storage.
-                    copy_rx_fragments(len, progress_owner, |at, out| {
+                    copy_rx_fragments(len, progress, |at, out| {
                         data.copy_range_to(offset + at, out);
                     })
                 }
@@ -3065,7 +3061,7 @@ impl Inbound<'_> {
 
 fn copy_rx_fragments(
     len: usize,
-    progress_owner: Option<u64>,
+    progress: Option<(u64, usize)>,
     mut copy: impl FnMut(usize, &mut [u8]),
 ) -> Result<Fragments, ()> {
     let mut fragments = Fragments::new();
@@ -3073,7 +3069,7 @@ fn copy_rx_fragments(
         let size = (len - offset).min(FRAME_SIZE);
         let mut frame = COPY_RX_FRAMES
             .take()
-            .or_else(|| progress_owner.and_then(|owner| COPY_RX_FRAMES.take_progress(owner)))
+            .or_else(|| progress.and_then(|(owner, limit)| COPY_RX_FRAMES.take_progress(owner, limit)))
             .ok_or(())?;
         copy(offset, &mut frame.writable()[..size]);
         fragments.push(frame.into_fragment(0..size))?;
@@ -3372,8 +3368,10 @@ fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, paylo
         return;
     }
     let advanced = if len != 0 {
-        let progress_owner = (seq == start && conn.rx_is_empty()).then_some(conn.incarnation);
-        match payload.retain(trim, len, progress_owner).and_then(|pieces| {
+        let progress = (seq == start && conn.rx_is_empty()).then(|| {
+            (conn.incarnation, usize::from(conn.recv_mss).div_ceil(FRAME_SIZE))
+        });
+        match payload.retain(trim, len, progress).and_then(|pieces| {
             conn.receive_payload(seq, &pieces, pending_fin, payload.retention_limit())
         }) {
             Ok(advanced) => advanced,
@@ -3492,7 +3490,7 @@ fn handle_syn_for_listener(
     child.ttl = listener.ttl;
     let seg = child.segment(isn, TcpFlags::syn_ack());
     let mut stack = [0; SYN_OPTION_CAPACITY];
-    let options = syn_options(local_mss(src_ip), child.recv_shift, child.sack_permitted, &mut stack);
+    let options = syn_options(child.recv_mss, child.recv_shift, child.sack_permitted, &mut stack);
     let Some(syn_ack) = try_build_segment(&seg, options, [&[], &[]]) else {
         RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         return;
@@ -3601,7 +3599,7 @@ pub fn tcp_connect(
 
     let isn = generate_isn(&conn_id);
     let mut conn = TcpConnection::new(conn_id, TcpState::SynSent, isn, owner_pid);
-    conn.mss = local_mss(remote_ip);
+    let recv_mss = conn.recv_mss;
     conn.ttl = ttl;
     conn.rcv_cap = (rcvbuf / 2).max(1);
     let shift = window_shift(conn.rcv_cap);
@@ -3627,7 +3625,7 @@ pub fn tcp_connect(
 
     // Send SYN. One lost here is sent again by the retransmission timer.
     let mut stack = [0; SYN_OPTION_CAPACITY];
-    let options = syn_options(local_mss(remote_ip), Some(shift), true, &mut stack);
+    let options = syn_options(recv_mss, Some(shift), true, &mut stack);
     transmit(&syn, options, [&[], &[]]);
 
     Ok(conn_id)
@@ -3833,7 +3831,7 @@ pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<Send
             }
             let frame = SEND_FRAMES.take().or_else(|| {
                 if conn.tx_buffer.is_empty() {
-                    SEND_FRAMES.take_progress(conn.incarnation)
+                    SEND_FRAMES.take_progress(conn.incarnation, 1)
                 } else {
                     None
                 }

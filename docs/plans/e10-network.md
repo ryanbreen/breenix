@@ -709,3 +709,9 @@ concurrency, loss or RTT named in the prediction.
   can hold a whole frame indefinitely. When that budget fills, decline new
   spans with the current ACK and SACK state intact. Gap recovery and
   connection teardown return the charge.
+
+### PR 5 receive follow-up (DEV-83(2), DEV-39(2))
+
+- Size the RX reserve charge from the locally advertised receive MSS, rounded
+  up to whole frames, because the peer's MSS limits our sends and can be
+  smaller than the segments we agreed to receive.
