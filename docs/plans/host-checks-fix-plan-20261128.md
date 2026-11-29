@@ -659,7 +659,9 @@ The failures below are the current instances of the historical clusters. A
 cluster absent from the table had zero failures among its historical members in
 this baseline. New names group failures introduced or exposed since the inventory.
 `target/host-debt-20261129/final-checks.txt` records the scoped final selection.
-The PR body records observed outcomes per cluster.
+The scoped results are in `target/host-debt-20261129/final.md`. The 51 selected
+commands had 50 passes and one named skip, including 49 confirmed repairs
+from the baseline. Only changed checks were rerun after subsequent fixes.
 
 ### Fixture and host-driver resolutions
 
@@ -758,36 +760,37 @@ The PR body records observed outcomes per cluster.
   `breengel_console_observation_test.py` and
   `breengel_scale2_ownership_test.py` remain open for a shared production seam.
 
-### Baseline failures by cluster
+### Baseline and scoped outcomes by cluster
 
-| Cluster | Baseline failures | Selected for final verification |
-| --- | ---: | ---: |
-| `ST-GPU-BEHAVIOR` | 1 | 1 |
-| `ST-GPU-SOURCE-COPIES` | 47 | 11 |
-| `ST-GPU-TEXT-PINS` | 16 | 3 |
-| `ST-GT710-SUITE-FIXTURES` | 1 | 1 |
-| `DEC-ENCODER-REACH` | 1 | 0 |
-| `ST-ROOT-UI-CENSUS` | 3 | 1 |
-| `ST-UI-BEHAVIOR` | 1 | 1 |
-| `ST-UI-SOURCE-COPIES` | 3 | 3 |
-| `ST-UI-TEXT-PINS` | 3 | 1 |
-| `ST-LAUNCHER-FIXTURES` | 1 | 0 |
-| `ST-PY-IMPORT-PATH` | 1 | 0 |
-| `CD-OOM-INVENTORY-ROW` | 1 | 0 |
-| `DEC-TEARDOWN-CENSUS` | 1 | 0 |
-| `ST-CORE-SOURCE-COPIES` | 3 | 0 |
-| `ST-FS-SOURCE-COPIES` | 1 | 0 |
-| `ST-FS-TEXT-PINS` | 2 | 0 |
-| `ST-ROOT-KERNEL-CENSUS` | 2 | 0 |
-| `ARM64-HOST-STAGING` | 1 | 1 |
-| `BLOCK-CURRENT-HOST-BINDINGS` | 2 | 0 |
-| `BUILD-FEATURE-PROFILES` | 4 | 0 |
-| `GPU-CURRENT-HOST-BINDINGS` | 28 | 8 |
-| `NETWORK-HOST-BINDINGS` | 4 | 3 |
-| `OTHER-CURRENT-CHECKS` | 18 | 0 |
-| `SERIAL-AND-TASK-HOST-BINDINGS` | 3 | 2 |
-| `TOOLCHAIN-CURRENT-FIXTURES` | 3 | 0 |
-| `UI-CURRENT-HOST-BINDINGS` | 21 | 13 |
+| Cluster | Baseline failures | Verified repaired | Remaining baseline failures |
+| --- | ---: | ---: | ---: |
+| `ST-GPU-BEHAVIOR` | 1 | 1 | 0 |
+| `ST-GPU-SOURCE-COPIES` | 47 | 11 | 36 |
+| `ST-GPU-TEXT-PINS` | 16 | 3 | 13 |
+| `ST-GT710-SUITE-FIXTURES` | 1 | 1 | 0 |
+| `DEC-ENCODER-REACH` | 1 | 0 | 1 |
+| `ST-ROOT-UI-CENSUS` | 3 | 1 | 2 |
+| `ST-UI-BEHAVIOR` | 1 | 1 | 0 |
+| `ST-UI-SOURCE-COPIES` | 3 | 3 | 0 |
+| `ST-UI-TEXT-PINS` | 3 | 1 | 2 |
+| `ST-LAUNCHER-FIXTURES` | 1 | 0 | 1 |
+| `ST-PY-IMPORT-PATH` | 1 | 0 | 1 |
+| `CD-OOM-INVENTORY-ROW` | 1 | 0 | 1 |
+| `DEC-TEARDOWN-CENSUS` | 1 | 0 | 1 |
+| `ST-CORE-SOURCE-COPIES` | 3 | 0 | 3 |
+| `ST-FS-SOURCE-COPIES` | 1 | 0 | 1 |
+| `ST-FS-TEXT-PINS` | 2 | 0 | 2 |
+| `ST-ROOT-KERNEL-CENSUS` | 2 | 0 | 2 |
+| `ARM64-HOST-STAGING` | 1 | 1 | 0 |
+| `BLOCK-CURRENT-HOST-BINDINGS` | 2 | 0 | 2 |
+| `BUILD-FEATURE-PROFILES` | 4 | 0 | 4 |
+| `GPU-CURRENT-HOST-BINDINGS` | 28 | 8 | 20 |
+| `NETWORK-HOST-BINDINGS` | 4 | 3 | 1 |
+| `OTHER-CURRENT-CHECKS` | 18 | 0 | 18 |
+| `SERIAL-AND-TASK-HOST-BINDINGS` | 3 | 2 | 1 |
+| `TOOLCHAIN-CURRENT-FIXTURES` | 3 | 0 | 3 |
+| `UI-CURRENT-HOST-BINDINGS` | 21 | 13 | 8 |
+| **Total** | **172** | **49** | **123** |
 
 Failures outside the final selection remain at their baseline result. The list
 includes stale harnesses still awaiting a production seam, as well as the
