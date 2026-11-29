@@ -161,10 +161,10 @@
   {
    "file": "kernel/src/block/memory_device.rs",
    "owner": "E1-18",
-   "error": "BlockError::IoError when preparing a write",
-   "rollback": "the request releases its uninstalled frames before changing any sector",
+   "error": "BlockError::OutOfMemory at setup; a write makes no allocation (DEV-93(3))",
+   "rollback": "the pages taken so far are freed and no device exists",
    "functions": [
-    "MemoryDevice::write_blocks"
+    "MemoryDevice::new"
    ],
    "status": "converted"
   },
@@ -408,6 +408,17 @@
    ]
   },
   {
+   "file": "kernel/src/drivers/block_wait.rs",
+   "owner": "E1-18",
+   "error": "no allocation: Waiters::push links a waiter pinned on the writer's stack into the intrusive admission list",
+   "rollback": "nothing to roll back: the waiter unlinks itself under the list lock before its stack storage goes out of scope",
+   "functions": [
+    "AdmissionWait::wait"
+   ],
+   "status": "converted",
+   "reason": "#3368 (DEV-93(3)): block write admission sleeps on a stack wait node and never allocates."
+  },
+  {
    "file": "kernel/src/drivers/fw_cfg.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -644,7 +655,7 @@
    "file": "kernel/src/fs/breenfs/boot.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "mount"
    ],
@@ -654,7 +665,7 @@
    "file": "kernel/src/fs/breenfs/btree.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A namespace operation plans its edits (btree::plan) and the edit draws on that pool, so a refusal comes before its first change. An edit outside a plan fails the open transaction on a refusal. A refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "Edit::change",
     "Edit::pack",
@@ -669,10 +680,43 @@
    "status": "converted"
   },
   {
+   "file": "kernel/src/fs/breenfs/btree.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: a btree read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the operation's first change: plan and copy_into take each copy, shell, spare, value and staged-write room first. A planned change draws on that pool; its own try_reserve calls find the room already there. return_spare keeps a node only in existing capacity, and create_with builds its leaf before the address is allocated",
+   "functions": [
+    "Edit::return_spare",
+    "Edit::split",
+    "EditPool::add_room",
+    "EditPool::add_shrink",
+    "EditPool::want_shells",
+    "EditPool::want_spares",
+    "Value::buffer",
+    "copy_into",
+    "create_with",
+    "edit_tree",
+    "plan"
+   ],
+   "status": "converted",
+   "reason": "E1-15b two-pass B-tree edit (DEV-79(3b))"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/btree.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: a btree/txn/commit read or copy failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "Node::try_clone is an unplanned edit's copy of a shared node (preparation and replay, which restart from their seeds); new_leaf builds an empty root's leaf before its address is allocated, so a refusal comes before the operation's first change",
+   "functions": [
+    "Node::try_clone",
+    "new_leaf"
+   ],
+   "status": "converted",
+   "reason": "E1-15b (DEV-88(2), DEV-79(3b)): node copies and the empty root's leaf are fallible."
+  },
+  {
    "file": "kernel/src/fs/breenfs/commit.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "Committer::try_waiter",
     "Committer::waiter",
@@ -684,20 +728,19 @@
   {
    "file": "kernel/src/fs/breenfs/commit.rs",
    "owner": "E1-15",
-   "error": "none yet: a BTreeMap or BTreeSet build, which alloc gives no fallible insert",
-   "rollback": "the build precedes any change; the fallible ordered map of plan 14.4 replaces it",
+   "error": "ENOMEM: a btree/txn/commit read or copy failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before any change the seed can see: a refused copy or drain run drops only the preparation's copy of frozen N, which waits in MountState::parked unchanged and restarts from its seed once memory frees (DEV-88(3))",
    "functions": [
     "FrozenCommit::prepare"
    ],
-   "status": "ordered-map",
-   "collects": 2,
-   "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
+   "status": "converted",
+   "reason": "E1-15b: the fill maps, the node map and the encoded node map are reservable ordered maps, each reserved before it is filled."
   },
   {
    "file": "kernel/src/fs/breenfs/dirty.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "DirtyPages::shrink",
     "DirtyPages::write",
@@ -707,10 +750,21 @@
    "status": "converted"
   },
   {
+   "file": "kernel/src/fs/breenfs/dirty.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "before any change the seed can see: a refused copy or drain run drops only the preparation's copy of frozen N, which waits in MountState::parked unchanged and restarts from its seed once memory frees (DEV-88(3))",
+   "functions": [
+    "DirtyPages::write_runs_shared"
+   ],
+   "status": "converted",
+   "reason": "E1-15b (DEV-88(3)): preparation drains frozen pages in place, so a restart drains the same pages."
+  },
+  {
    "file": "kernel/src/fs/breenfs/format.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "Appender::write_str",
     "DirRecord::decode",
@@ -732,7 +786,7 @@
    "file": "kernel/src/fs/breenfs/mount.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "mount_root_volume",
     "resolve_cover"
@@ -754,7 +808,7 @@
    "file": "kernel/src/fs/breenfs/node_cache.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "CachedNodeStore::get",
     "CachedNodeStore::new",
@@ -769,7 +823,7 @@
    "file": "kernel/src/fs/breenfs/node_cache.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "DecodedNodes::defer",
     "Held::hold",
@@ -784,7 +838,7 @@
    "file": "kernel/src/fs/breenfs/node_cache.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "Held::bytes"
    ],
@@ -794,7 +848,7 @@
    "file": "kernel/src/fs/breenfs/ops.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "DirectoryCookies::insert",
     "ExtentMap::keep_crcs",
@@ -847,10 +901,88 @@
    "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
   },
   {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ops::Error::ENOMEM",
+   "rollback": "a namespace operation stages its edits, and each copy, encoding and read it needs, before the transaction changes (stage, visit, range), then plans and reserves every edit before it applies the list (apply). apply_follow's orphan-set inserts follow the edits and stay infallible until the ordered maps are converted (ledger 351)",
+   "functions": [
+    "Files::apply",
+    "Files::apply_follow",
+    "Files::follow",
+    "Files::range",
+    "Files::stage",
+    "Files::visit"
+   ],
+   "status": "converted",
+   "reason": "E1-15b staged namespace operations (DEV-79(3b))"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ops::Error::ENOMEM from the staged count list's try_reserve, before the push",
+   "rollback": "the transaction is unchanged: a staged count is applied only by apply_prepared, after planning reserved its room; an unstaged change is the transaction's own fallible increment or release",
+   "functions": [
+    "Files::change_count"
+   ],
+   "status": "converted",
+   "reason": "E1-15b review C2, shrink path (DEV-93(4)): remove_range stages its reference count changes."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ops::Error::ENOMEM from the item list's try_reserve, before the push",
+   "rollback": "the transaction is unchanged: the list is read before remove_range's first change",
+   "functions": [
+    "Files::extents_within"
+   ],
+   "status": "converted",
+   "reason": "E1-15b third review M4: remove_range reads only the items its range reaches."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ops::Error::ENOMEM from the batch list's try_reserve_exact and the trim index's reserve_inserts, before the first change; the TRIM item's insert and delete are Files edits, staged or the transaction's own fallible ones",
+   "rollback": "the transaction is unchanged: the batch list holds at most TRIM_BATCH + 1 entries in its reserved room, and the index entry a TRIM item adds is inserted into room reserved before the first change",
+   "functions": [
+    "Files::trim_batch",
+    "Files::set_trim"
+   ],
+   "status": "converted",
+   "reason": "E1-15b review M3 (DEV-97(3)): a trim runs in bounded batches, each its own unit."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: the trimmed file's refresh entry is a try_reserve before the push, and the dirty set's room a reserve_inserts; both park N as any refused preparation step does (DEV-88(3))",
+   "rollback": "N stays frozen and unchanged: the refusal drops only the preparation's copy",
+   "functions": [
+    "BreenFs::prepare_frozen"
+   ],
+   "status": "converted",
+   "reason": "E1-15b review M3 (DEV-97(3)): install refreshes the inode a publication's trim batch changed."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ordered.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ordered::NoMemory from try_reserve",
+   "rollback": "the map is unchanged: each allocation is a try_reserve before any entry moves. remove_at, the merge and retire_chunk move entries within room already held and keep a spare chunk only in existing capacity",
+   "functions": [
+    "OrderedMap::remove_at",
+    "OrderedMap::reserve_inserts",
+    "OrderedMap::retire_chunk",
+    "OrderedMap::split_off",
+    "OrderedMap::try_clone",
+    "OrderedMap::try_clone_with",
+    "OrderedMap::try_insert"
+   ],
+   "status": "converted",
+   "reason": "plan 14.4's reservable ordered map (E1-15b, DEV-79(3)): reserve_inserts sets aside the chunks n inserts can need, so insert_reserved does not allocate"
+  },
+  {
    "file": "kernel/src/fs/breenfs/recover.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "recover_detailed",
     "space_items"
@@ -861,7 +993,7 @@
    "file": "kernel/src/fs/breenfs/scrub.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "BudgetStore::get",
     "Reader::next",
@@ -873,7 +1005,7 @@
    "file": "kernel/src/fs/breenfs/space.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "FreeIndex::put",
     "Promotion::apply",
@@ -890,7 +1022,7 @@
    "file": "kernel/src/fs/breenfs/txn.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "EditStore::alloc",
     "EditStore::put_decoded",
@@ -906,13 +1038,38 @@
     "View::read_node",
     "outgoing"
    ],
-   "status": "converted"
+   "status": "converted",
+   "reason": "E1-15 converted the refusable calls. Transaction node, count and delayed-reference inserts still use ordered maps without capacity reservation. DEV-79(3) requires edit memory at admission and DEV-80 requires the same for replay of a scratch edit onto the installed tree"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/txn.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: a btree read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "put_decoded_arc stages a node the edit already holds in an Arc; its node-map insert is an ordered-map insert (ledger 351). update_checked_root fills the slot reserve_root_change took, after check_root encoded the record",
+   "functions": [
+    "EditStore::put_decoded_arc",
+    "Transaction::update_checked_root"
+   ],
+   "status": "converted",
+   "reason": "E1-15b: no allocation after an operation's first change except the ordered-map inserts"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/txn.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: a btree/txn/commit read or copy failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "fork_restartable copies the unfrozen state before any map moves, so a refusal leaves N open; restart_copy's refusal leaves N parked and unchanged",
+   "functions": [
+    "Head::try_clone",
+    "Transaction::copy_unfrozen"
+   ],
+   "status": "converted",
+   "reason": "E1-15b (DEV-88(3)): the restartable preparation's copy of N's heads, ROOT changes, promotion and space state."
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "BreenFs::write_group",
     "Fills::keep_resident",
@@ -924,7 +1081,7 @@
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "Fills::want"
    ],
@@ -938,14 +1095,14 @@
    "functions": [
     "BreenFs::commit_generation_up_to"
    ],
-   "reason": "DEV-69 assigns the pressure callback and the ready write-group caller to E1-15 because they are part of BreenFS runtime publication.",
+   "reason": "DEV-69 assigns the pressure callback and the ready write group to E1-15. DEV-79(3) extends the pre-freeze boundary to all preparation storage in E1-15b",
    "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "BreenFs::commit_generation_up_to",
     "BreenFs::create_open",
@@ -962,7 +1119,7 @@
     "BreenFs::writeback_pages",
     "BreenFs::xattr",
     "DeviceMounts::get",
-    "FrozenGeneration::apply_touch",
+    "FrozenGeneration::apply_touches",
     "GenerationView::xattr",
     "Grants::push",
     "InodeCache::insert",
@@ -1000,13 +1157,14 @@
     "SharedLedger::reserve",
     "WritableOwner::claim"
    ],
-   "status": "converted"
+   "status": "converted",
+   "reason": "E1-15 reserves the replay record slot and owned argument copies. DEV-80 requires E1-15b to also reserve the work of replaying each mutation at its admission during the frozen window"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "DeviceMounts::pin",
     "DeviceMounts::select"
@@ -1017,7 +1175,7 @@
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "BreenFs::readdir_in_passes"
    ],
@@ -1027,7 +1185,7 @@
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "BreenFs::edit_pages",
     "BreenFs::stage",
@@ -1043,7 +1201,7 @@
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
     "BouncePool::take",
     "FrameDeferral::want",

@@ -762,7 +762,7 @@ impl<W: Wait> BufferCache<W> {
     fn enter(&self, device: usize) -> Result<Admission<'_, W>, BlockError> {
         let ticket = self.with(|state| {
             if state.devices.get(&device).is_none() {
-                state.devices.reserve_entry().map_err(|_| BlockError::IoError)?;
+                state.devices.reserve_entry()?;
                 state.devices.insert_reserved(device, Queue::default());
             }
             let queue = state.devices.get_mut(&device).unwrap();

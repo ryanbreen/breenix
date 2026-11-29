@@ -19,6 +19,8 @@ mod mount_lock;
 pub mod node_cache;
 #[path = "../../../kernel/src/fs/breenfs/ops.rs"]
 pub mod ops;
+#[path = "../../../kernel/src/fs/breenfs/ordered.rs"]
+pub mod ordered;
 #[path = "../../../kernel/src/fs/breenfs/recover.rs"]
 pub mod recover;
 #[path = "../../../kernel/src/fs/breenfs/reserve.rs"]

@@ -121,7 +121,7 @@ off size field
  52   4  zero
  56   8  total_blocks
  64   8  compat     (unknown bits: mount)
- 72   8  ro_compat  (unknown bits: read-only only)
+ 72   8  ro_compat  (unknown bits: read-only only; bit 0 = TRIM, set while some root holds a TRIM item)
  80   8  incompat   (unknown bits: refuse; v1 = bit 0, BASE)
  88  24  space_root (BlockPtr)
 112   8  free_blocks
@@ -168,6 +168,7 @@ than each key in child *i−1*. Payloads are at most 6144 bytes; trees are at mo
 | INLINE 0x21 | (ino, 0x21, 0) | symlink target, 1–4095 bytes |
 | XATTR 0x30 | (ino, 0x30, SipHash(name)) | records: `name_len u8, value_len u16, name, value` |
 | ORPHAN 0x40 | (0xFFFF_FFFF_FFFF_FF00, 0x40, ino) | empty |
+| TRIM 0x41 | (0xFFFF_FFFF_FFFF_FF00, 0x41, ino) | `size u64`: the file's size; extents at or past it rounded up to 4 KiB await trim batches |
 
 ```
 Inode (128)                            Directory record (10 + n)
@@ -298,7 +299,7 @@ otherwise. EIO from fsync leaves the outcome unknown, as POSIX permits. <!-- cla
 4. A writable mount zeroes valid slots above *M*, writes *M*'s superblock to the slot of *M* in any ring where that
    copy is missing or invalid, and flushes, before its first commit. A read-only mount changes nothing on disk. <!-- claim-lint:ok: Normative recovery contract in docs/fs/breenfs-design.md section 2.5, authorized by E24 coordinator ruling line 217 for #3020. -->
 
-There is no log to replay; orphan reclaim and DEAD reaping resume. Image writers write all eight slots, zeroing
+There is no log to replay; orphan reclaim, pending trims (TRIM items) and DEAD reaping resume. Image writers write all eight slots, zeroing
 unused ones, so a stale superblock from an earlier image never wins. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.5, not a measured result. -->
 
 **fsync.** `fsync`, `fdatasync`, `syncfs`, `sync`, `msync(MS_SYNC)` and `O_SYNC`/`O_DSYNC` writes return after step
@@ -355,7 +356,7 @@ the mount turns read-only and the harness fails. <!-- claim-lint:ok: Normative b
 | Refcount | 2^32 − 1 (overflow: EMLINK) |
 | Inode numbers, root ids | 64-bit, not reused |
 
-The feature masks are the version; v1 sets only incompat bit 0. A change a v1 reader would misread takes a new
+The feature masks are the version; v1 sets incompat bit 0, and ro_compat bit 0 (TRIM) while some root holds a TRIM item, so a writer that predates TRIM mounts read-only. A change a v1 reader would misread takes a new
 incompat bit; new superblock fields use the zero area behind a bit; the checker and extractor refuse unknown incompat
 bits. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.9, not a measured result. -->
 
@@ -404,7 +405,8 @@ quarter full are only warnings.
 - **F6** Every directory's parent chain reaches inode 2. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 3, not a measured result. -->
 - **F7** A regular file's extents are aligned, disjoint and start below `size` rounded up to 4 KiB, with
   `extent_offset + num_blocks ≤ phys_len` and flags 0; `nblocks` is their sum. In full mode, bytes past `size` are
-  zero. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 3, not a measured result. -->
+  zero. A file with a TRIM item, whose `size` the item records, may also hold extents at or past that size rounded up to
+  4 KiB; they await trim batches, count in `nblocks` and keep the bytes they had. While any TRIM item exists, M sets ro_compat bit 0. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 3, not a measured result. -->
 - **F8** A symlink has one INLINE item of length `size` and no extents. Directories, devices, FIFOs and sockets have
   neither; only directories have nonzero size (their entry count).
 - **F9** Xattr names are unique, at offset SipHash(name), within limits.

@@ -316,7 +316,9 @@ impl Drop for CachePage {
 }
 impl MapState {
     pub fn new(size: u64, _epoch: u64, filesystem: Arc<dyn FileSystem>) -> Result<Self, Errno> {
-        let state = Arc::new(MapShared {
+        // Fallible, as production `MapState::new` is, so an allocation sweep
+        // can refuse it.
+        let state = Arc::try_new(MapShared {
                 native: matches!(filesystem.cache_policy(), CachePolicy::Native),
                 filesystem: Mutex::new(Arc::downgrade(&filesystem)),
                 io: SleepRwLock::new(()),
@@ -345,7 +347,7 @@ impl MapState {
                 eviction_pending: AtomicBool::new(false),
                 writeback_requests: AtomicU64::new(0),
                 syncers: AtomicUsize::new(0),
-            });
+            }).map_err(|_| Errno(crate::syscall_errno::ENOMEM))?;
         // As production `MapState::new` does: the pages' descriptors name the
         // cache through this weak reference (docs/plans/e3-page-cache.md 12.3).
         state.inner.lock().pages.owner = Weak::into_raw(Arc::downgrade(&state)) as u64;

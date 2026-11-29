@@ -12,7 +12,8 @@ log = "0.4"
 ufs-abi = { path = "../../libs/ufs-abi" }
 
 [dev-dependencies]
-breenfs = { path = "../breenfs" }
+# The library, and breenfs-check for the review checks that check an image (frozen_review.rs).
+breenfs = { path = "../breenfs", lib = true, artifact = ["bin:breenfs-check"] }
 breenfs-host-tests = { path = "../breenfs-host-tests" }
 
 [lib]

@@ -54,7 +54,6 @@ fn block_error(error: breenfs_host_tests::block::BlockError) -> BlockError {
                 Source::EarlyBootPortOwned => Target::EarlyBootPortOwned,
                 Source::CompletionNotReady => Target::CompletionNotReady,
                 Source::Interrupted => Target::Interrupted,
-                Source::WaiterAllocation => Target::WaiterAllocation,
                 Source::WaitPublication => Target::WaitPublication,
                 Source::AdmissionTimeout => Target::AdmissionTimeout,
                 Source::ControllerAbsent => Target::ControllerAbsent,

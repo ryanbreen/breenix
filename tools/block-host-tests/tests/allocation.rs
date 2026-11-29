@@ -17,7 +17,8 @@ fn read_refusal_precedes_io_and_optional_copies_cannot_fail_the_read() {
         let mut bytes = [0; 2 * SIZE];
         let (result, failed) =
             fail_alloc::fail_nth(nth, || cache.read_blocks(&device, 2, 2, &mut bytes));
-        if result == Err(BlockError::IoError) {
+        // A refused admission is OutOfMemory, not a device failure (E1-15b, 7eeb1ebdb).
+        if result == Err(BlockError::OutOfMemory) {
             assert!(failed);
             assert!(device.take_calls().is_empty());
             assert_eq!(bytes, [0; 2 * SIZE]);

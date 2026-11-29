@@ -8,6 +8,7 @@ use super::{
         self, BlockPtr, Root, Superblock,
         BLOCK_SIZE, NODE_SIZE,
     },
+    ordered::{OrderedMap, OrderedSet},
     txn::Transaction,
 };
 use crate::block::{
@@ -15,7 +16,7 @@ use crate::block::{
     BlockDevice, BlockError,
 };
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::Arc,
     vec::Vec,
 };
@@ -136,7 +137,7 @@ impl Committer {
         self.pending_scrub = Some((generation, errors));
     }
     pub fn read_only(&self) -> bool {
-        self.failed || self.durable.ro_compat != 0
+        self.failed || self.durable.ro_compat & !format::RO_COMPAT_KNOWN != 0
     }
     /// The generation a receipt taken now would name.
     pub fn open_generation(&self) -> u64 {
@@ -165,14 +166,15 @@ impl Committer {
     }
     /// `data` contains private extents, keyed by their starting breenfs block.
     /// The transaction owns their allocated REF records and per-block CRCs.
-    pub fn commit<S: NodeStore>(
+    pub fn commit<S: NodeStore, D: DataRuns>(
         &mut self,
         device: &dyn BlockDevice,
         txn: &mut Transaction<'_, S>,
-        data: &BTreeMap<u64, Vec<u8>>,
+        data: &D,
     ) -> Result<Superblock, Error> {
         self.committing(|mount| {
-            let prepared = mount.prepare(device, txn, data)?;
+            // A bare transaction edits no file tree: it keeps no trim.
+            let prepared = mount.prepare(device, txn, data, super::ops::TrimMark::default())?;
             prepared.write_direct(device, data)?;
             Ok(prepared.sb)
         })
@@ -182,10 +184,23 @@ impl Committer {
         device: &dyn BlockDevice,
         files: &mut super::ops::Files<'_, S>,
     ) -> Result<Superblock, Error> {
+        self.commit_files_trimming(device, files, true)
+    }
+    /// `commit_files`, running a pending trim's batch only when `trim` is set.
+    /// Mount recovery reclaims orphans without one and leaves the trim to
+    /// the mounted writer's publications (review M6).
+    pub(crate) fn commit_files_trimming<S: NodeStore>(
+        &mut self,
+        device: &dyn BlockDevice,
+        files: &mut super::ops::Files<'_, S>,
+        trim: bool,
+    ) -> Result<Superblock, Error> {
         self.committing(|mount| {
-            files.prepare_commit(u64::MAX).map_err(|_| Error::EIO)?;
+            let mut trimmed = None;
+            files.prepare_commit_trimming(u64::MAX, trim.then_some(&mut trimmed)).map_err(|_| Error::EIO)?;
+            let trims = files.trim_mark();
             let (txn, data) = files.commit_buffers();
-            let prepared = mount.prepare(device, txn, data)?;
+            let prepared = mount.prepare(device, txn, data, trims)?;
             prepared.write_direct(device, data)?;
             Ok(prepared.sb)
         })
@@ -274,6 +289,11 @@ impl FrozenCommit {
     pub fn generation(&self) -> u64 {
         self.generation
     }
+    /// The published superblock N's preparation reads beneath its private
+    /// nodes: N-1's.
+    pub fn durable(&self) -> &Superblock {
+        &self.durable
+    }
     /// Run commit steps 1-2 on frozen N, without mount exclusion. N's private
     /// data moves into the result; N's receipts stay here until install.
     pub fn prepare_settled_files<S: NodeStore>(
@@ -281,8 +301,9 @@ impl FrozenCommit {
         device: &dyn BlockDevice,
         files: &mut super::ops::Files<'_, S>,
     ) -> Result<PreparedCommit, Error> {
+        let trims = files.trim_mark();
         let (txn, data) = files.commit_buffers();
-        let mut prepared = self.prepare(device, txn, data)?;
+        let mut prepared = self.prepare(device, txn, data, trims)?;
         prepared.data = core::mem::take(data);
         Ok(prepared)
     }
@@ -295,11 +316,12 @@ impl FrozenCommit {
             waiter.status.store(status, Ordering::Release);
         }
     }
-    fn prepare<S: NodeStore>(
+    fn prepare<S: NodeStore, D: DataRuns>(
         &self,
         device: &dyn BlockDevice,
         txn: &mut Transaction<'_, S>,
-        data: &BTreeMap<u64, Vec<u8>>,
+        data: &D,
+        trims: super::ops::TrimMark,
     ) -> Result<PreparedCommit, Error> {
         let generation = self.generation;
         if txn.generation() != generation || self.durable.total_blocks > partition_blocks(device)? {
@@ -308,7 +330,7 @@ impl FrozenCommit {
         // Step 1: N is frozen and owned by its publication; no mount
         // exclusion covers this deferred-space fixpoint (E24 coordinator 597).
         txn.begin_preparation();
-        let space_root = txn.settle().map_err(|_| Error::EIO)?;
+        let space_root = txn.settle().map_err(txn_error)?;
         let base_free = if self.durable.generation == 0 {
             self.durable.total_blocks - 28
         } else {
@@ -325,12 +347,25 @@ impl FrozenCommit {
         sb.next_root_id = sb.next_root_id.max(txn.next_root_id());
         sb.free_blocks = txn.free_blocks(base_free).ok_or(Error::EIO)?;
         let view = txn.view();
-        let mut expected_data = BTreeSet::new();
+        // ro_compat TRIM is set while some root holds a TRIM item (review C2).
+        // The roots are read only when a trim could have reached a root the
+        // writer does not index: the bit was set, or a trim existed in this
+        // generation, for instance before a snapshot copied it.
+        let trimmed = trims.pending || ((trims.seen || self.durable.ro_compat & format::RO_COMPAT_TRIM != 0)
+            && super::ops::any_trim(&view, space_root).map_err(|error| match error {
+                super::ops::Error::ENOMEM => Error::BlockRead(BlockError::OutOfMemory),
+                super::ops::Error::Metadata(failure) => Error::NodeRead(failure),
+                _ => Error::EIO,
+            })?);
+        sb.ro_compat = sb.ro_compat & !format::RO_COMPAT_TRIM
+            | if trimmed { format::RO_COMPAT_TRIM } else { 0 };
+        // live_data names each allocation once.
+        let mut expected_data = 0;
         for (start, length) in txn.live_data() {
             preemption_point();
             let r = super::space::reference(&view, space_root, start, length)
-                .map_err(|_| Error::EIO)?.ok_or(Error::EIO)?;
-            let bytes = data.get(&start).ok_or(Error::EIO)?;
+                .map_err(space_error)?.ok_or(Error::EIO)?;
+            let bytes = data.run(start).ok_or(Error::EIO)?;
             if r.kind != 3 || r.alloc_generation != generation
                 || length != r.crcs.len() as u64 || bytes.len() != r.crcs.len() * BLOCK_SIZE {
                 return Err(Error::EIO);
@@ -339,9 +374,9 @@ impl FrozenCommit {
                 preemption_point();
                 if crc32c::checksum(chunk) != crc { return Err(Error::EIO); }
             }
-            expected_data.insert(start);
+            expected_data += 1;
         }
-        if expected_data.len() != data.len() {
+        if expected_data != data.count() {
             return Err(Error::EIO);
         }
         if self.durable.generation == 0 && sb.free_blocks < sb.global_reserve {
@@ -349,14 +384,22 @@ impl FrozenCommit {
         }
         // The fixpoint owns decoded nodes. Resolve only this generation's
         // pointers and write their final bytes once, in dependency order.
+        // Each map is reserved before it is filled: a refusal is ENOMEM with
+        // the transaction settled and no block written (DEV-88(3)).
         #[cfg(test)]
         publication_measurement::prepared(txn.writes().map(|(&addr, node)| (addr, node.header.tree)));
-        let mut nodes: BTreeMap<_, _> = txn.writes().map(|(&addr, node)| {
+        let refused = |_| Error::BlockRead(BlockError::OutOfMemory);
+        let count = txn.writes().inspect(|_| preemption_point()).count();
+        let mut nodes = OrderedMap::new();
+        nodes.reserve_inserts(count).map_err(refused)?;
+        for (&addr, node) in txn.writes() {
             preemption_point();
-            (addr, node.clone())
-        }).collect();
-        let mut filled = BTreeMap::new();
-        let mut visiting = BTreeSet::new();
+            nodes.insert_reserved(addr, node.clone());
+        }
+        let mut filled = OrderedMap::new();
+        filled.reserve_inserts(count).map_err(refused)?;
+        let mut visiting = OrderedSet::new();
+        visiting.reserve_inserts(count).map_err(refused)?;
         sb.space_root = fill(space_root, &mut nodes, &mut filled, &mut visiting,
             generation, self.durable.fs_uuid)?;
         // A private FS node retained as DEAD still owns outgoing references.
@@ -365,21 +408,21 @@ impl FrozenCommit {
             fill(node.private_ptr(), &mut nodes, &mut filled, &mut visiting,
                 generation, self.durable.fs_uuid)?;
         }
-        let filled: BTreeMap<_, _> = filled.into_iter().map(|(addr, (_, bytes))| {
+        let mut encoded = OrderedMap::new();
+        encoded.reserve_inserts(filled.len()).map_err(refused)?;
+        while let Some((addr, (_, bytes))) = filled.pop_first() {
             preemption_point();
-            (addr, bytes)
-        }).collect();
+            encoded.insert_reserved(addr, bytes);
+        }
 
         // Validate ranges before issuing step 3, including disjoint node/data
         // extents. Allocation/reuse itself is owned by txn.rs and space.rs.
         let mut end = 20;
         let mut ranges = Vec::new();
-        ranges.try_reserve_exact(filled.len() + data.len())
-            .map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
-        ranges.extend(filled
-            .iter()
-            .chain(data.iter())
-            .map(|(&addr, b)| { preemption_point(); (addr, b.len()) }));
+        ranges.try_reserve_exact(encoded.len() + data.count()).map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
+        ranges.extend(encoded.iter().map(|(&addr, bytes)| (addr, bytes.len()))
+            .chain(data.runs())
+            .inspect(|_| preemption_point()));
         ranges.sort_unstable_by(|a, b| { preemption_point(); a.cmp(b) });
         for (addr, len) in ranges {
             preemption_point();
@@ -395,8 +438,8 @@ impl FrozenCommit {
         }
         Ok(PreparedCommit {
             sb,
-            nodes: filled,
-            data: BTreeMap::new(),
+            nodes: encoded,
+            data: OrderedMap::new(),
             formatting: self.durable.generation == 0,
         })
     }
@@ -406,8 +449,8 @@ impl FrozenCommit {
 /// publication builds G's next Files view. Receipts stay with FrozenCommit.
 pub struct PreparedCommit {
     sb: Superblock,
-    nodes: BTreeMap<u64, Vec<u8>>,
-    data: BTreeMap<u64, Vec<u8>>,
+    nodes: OrderedMap<u64, Vec<u8>>,
+    data: OrderedMap<u64, Vec<u8>>,
     formatting: bool,
 }
 
@@ -450,9 +493,9 @@ impl PreparedCommit {
     fn write_direct(
         &self,
         device: &dyn BlockDevice,
-        data: &BTreeMap<u64, Vec<u8>>,
+        data: &impl DataRuns,
     ) -> Result<(), Error> {
-        for (&addr, bytes) in self.nodes.iter().chain(data.iter()) {
+        for (addr, bytes) in self.nodes.iter().map(|(&addr, bytes)| (addr, bytes.as_slice())).chain(data.each()) {
             write(device, addr, bytes)?;
         }
         device.flush().map_err(|_| Error::EIO)?;
@@ -604,11 +647,12 @@ impl PreparedCommit {
 }
 
 // Dependency order is children, FS roots, SPACE leaves, SPACE ancestors.
+// `done` and `visiting` have room reserved for each node in `pending`.
 fn fill(
     ptr: BlockPtr,
-    pending: &mut BTreeMap<u64, Arc<btree::Node>>,
-    done: &mut BTreeMap<u64, (BlockPtr, Vec<u8>)>,
-    visiting: &mut BTreeSet<u64>,
+    pending: &mut OrderedMap<u64, Arc<btree::Node>>,
+    done: &mut OrderedMap<u64, (BlockPtr, Vec<u8>)>,
+    visiting: &mut OrderedSet<u64>,
     generation: u64,
     uuid: [u8; 16],
 ) -> Result<BlockPtr, Error> {
@@ -617,7 +661,7 @@ fn fill(
         if ptr != (BlockPtr { csum: 0, ..*filled }) { return Err(Error::EIO); }
         return Ok(*filled);
     }
-    if !visiting.insert(ptr.addr) { return Err(Error::EIO); }
+    if !visiting.insert_reserved(ptr.addr) { return Err(Error::EIO); }
     let Some(mut node) = pending.remove(&ptr.addr) else {
         visiting.remove(&ptr.addr);
         return Ok(ptr);
@@ -629,14 +673,17 @@ fn fill(
         return Err(Error::EIO);
     }
     if h.level > 0 || h.tree == 2 {
-        #[cfg(test)]
-        if Arc::strong_count(&node) > 1 {
+        if Arc::get_mut(&mut node).is_none() {
+            #[cfg(test)]
             btree::measurement::edit_cost(|c| {
                 c.copies += 1;
                 c.slots += (node.items.len() + node.children.len()) as u64;
             });
+            // A shared node is copied before its pointers are filled, and
+            // the copy is fallible (DEV-88(3)).
+            node = Arc::try_new(node.try_clone()?).map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
         }
-        let node = Arc::make_mut(&mut node);
+        let node = Arc::get_mut(&mut node).ok_or(Error::EIO)?;
         if h.level > 0 {
             for entry in &mut node.children {
                 let child = BlockPtr {
@@ -652,15 +699,52 @@ fn fill(
                 if key.item_type == format::ROOT {
                     let mut root = Root::decode(bytes)?;
                     root.root = fill(root.root, pending, done, visiting, generation, uuid)?;
-                    *bytes = Arc::from(root.encode()?);
+                    *bytes = btree::Value::copy(&root.encode()?)?;
                 }
             }
         }
     }
     let (filled, bytes) = node.encode()?;
-    done.insert(h.addr, (filled, bytes));
+    done.insert_reserved(h.addr, (filled, bytes));
     visiting.remove(&h.addr);
     Ok(filled)
+}
+/// A generation's private data runs by starting block, as `prepare` reads
+/// them: the publication's reservable map, or a caller's BTreeMap.
+pub trait DataRuns {
+    fn run(&self, start: u64) -> Option<&[u8]>;
+    fn count(&self) -> usize;
+    /// Each run's start and length in bytes, in block order.
+    fn runs(&self) -> impl Iterator<Item = (u64, usize)> + '_;
+    fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_;
+}
+impl DataRuns for BTreeMap<u64, Vec<u8>> {
+    fn run(&self, start: u64) -> Option<&[u8]> { self.get(&start).map(Vec::as_slice) }
+    fn count(&self) -> usize { self.len() }
+    fn runs(&self) -> impl Iterator<Item = (u64, usize)> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.len())) }
+    fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.as_slice())) }
+}
+impl DataRuns for OrderedMap<u64, Vec<u8>> {
+    fn run(&self, start: u64) -> Option<&[u8]> { self.get(&start).map(Vec::as_slice) }
+    fn count(&self) -> usize { self.len() }
+    fn runs(&self) -> impl Iterator<Item = (u64, usize)> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.len())) }
+    fn each(&self) -> impl Iterator<Item = (u64, &[u8])> + '_ { self.iter().map(|(&start, bytes)| (start, bytes.as_slice())) }
+}
+/// A transaction or SPACE failure during preparation: a refused allocation
+/// stays one (`NodeRead` with cause Allocation), so the publication can keep
+/// frozen N for a retry (DEV-88(3)); the rest are EIO.
+fn txn_error(error: super::txn::Error) -> Error {
+    match error {
+        super::txn::Error::Tree(error) => Error::from(error),
+        super::txn::Error::Space(error) => space_error(error),
+        super::txn::Error::Invalid => Error::EIO,
+    }
+}
+fn space_error(error: super::space::Error) -> Error {
+    match error {
+        super::space::Error::Tree(error) => Error::from(error),
+        _ => Error::EIO,
+    }
 }
 
 pub(crate) fn slot_block(total: u64, ring: u8, slot: u8) -> u64 {

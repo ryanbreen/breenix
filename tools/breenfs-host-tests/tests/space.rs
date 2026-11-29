@@ -17,10 +17,15 @@ struct Memory {
     nodes: BTreeMap<u64, Vec<u8>>,
     next: u64,
     reads: Cell<usize>,
+    // When nonzero, the read with this ordinal fails.
+    fail_read: Cell<usize>,
 }
 impl NodeStore for Memory {
     fn get(&self, addr: u64) -> Result<Vec<u8>, btree::Error> {
         self.reads.set(self.reads.get() + 1);
+        if self.reads.get() == self.fail_read.get() {
+            return Err(btree::Error::Store);
+        }
         self.nodes.get(&addr).cloned().ok_or(btree::Error::Store)
     }
     fn put(&mut self, addr: u64, bytes: Vec<u8>) -> Result<(), btree::Error> {
@@ -172,6 +177,37 @@ fn pending_waits_two_generations() {
     promotion.apply(&mut store, &mut root).unwrap();
     assert!(item(&store, root, PENDING, format::PENDING, 100).is_none());
     assert_eq!(item(&store, root, FREE, format::FREE, 100).unwrap(), format::Free { length: 3 }.encode());
+}
+
+/// Review C5 on #3362: promotion scans the found PENDING records twice, once
+/// to count the FREE room it takes and once to move them. A read refused in
+/// the second scan must leave the FREE index and the quarantine as they were,
+/// so a later promotion finds them whole.
+#[test]
+fn refused_second_pending_scan_leaves_free_and_quarantine_unchanged() {
+    let (mut store, mut root) = tree();
+    let pending = Pending { length: 1, released_generation: 3 }.encode();
+    for i in 0..2_000u64 {
+        put(&mut store, &mut root, PENDING, format::PENDING, 10_000 + 2 * i, &pending);
+    }
+    let (mut free, mut quarantine) = space::open(&store, root).unwrap();
+    let census = quarantine.summary().census();
+    // One scan's reads, then refuse a leaf in the middle of the second scan.
+    store.reads.set(0);
+    let pending_key = |offset| Key { object: PENDING, item_type: format::PENDING, offset };
+    btree::visit_range(&store, root, pending_key(0), pending_key(u64::MAX), &mut |_, _| Ok::<_, btree::Error>(true)).unwrap();
+    let scan = store.reads.get();
+    assert!(scan >= 4, "the PENDING records span {scan} nodes");
+    store.reads.set(0);
+    store.fail_read.set(scan + scan / 2 + 1);
+    assert!(quarantine.promote(&store, root, 9, &mut free, u64::MAX).is_err());
+    store.fail_read.set(0);
+    assert_eq!(free.ranges().count(), 0, "the refused scan left ranges in FREE");
+    assert_eq!(quarantine.summary().census(), census, "the refused scan changed the quarantine");
+    let promotion = quarantine.promote(&store, root, 9, &mut free, u64::MAX).unwrap();
+    assert!(!promotion.is_empty());
+    assert_eq!(free.ranges().count(), 2_000);
+    assert_eq!(quarantine.summary().census(), Some((0, 0)));
 }
 
 /// Design 2.5: a transaction allocates FREE before it converts eligible

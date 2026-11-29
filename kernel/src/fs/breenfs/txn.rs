@@ -6,13 +6,14 @@
 //! its unpublished FS roots. Reservation policy and device I/O are higher layers.
 use super::preempt::preemption_point;
 use super::{
-    btree::{self, Node, NodeStore},
+    btree::{self, EditPool, Node, NodeStore, Planned},
     format::{self, BlockPtr, Extent, Free, Key, NodeHeader, Ref, Root},
+    ordered::{NoMemory, OrderedMap, OrderedSet},
     reserve::Estimate,
     space::{self, Kind},
 };
 use alloc::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::VecDeque,
     sync::Arc,
     vec::Vec,
 };
@@ -23,8 +24,8 @@ use core::cell::RefCell;
 /// u64::MAX, so scratch addresses name neither (E24 coordinator 601(1)).
 const SCRATCH_BASE: u64 = 1 << 62;
 
-type Nodes = BTreeMap<u64, Arc<Node>>;
-type PublicationReads = RefCell<Option<BTreeMap<u64, (BlockPtr, Arc<Node>)>>>;
+type Nodes = OrderedMap<u64, Arc<Node>>;
+type PublicationReads = RefCell<Option<OrderedMap<u64, (BlockPtr, Arc<Node>)>>>;
 
 fn read_private(node: &Arc<Node>, ptr: BlockPtr) -> Result<Arc<Node>, btree::Error> {
     if node.private_ptr() != ptr {
@@ -40,9 +41,9 @@ fn read_private(node: &Arc<Node>, ptr: BlockPtr) -> Result<Arc<Node>, btree::Err
 #[derive(Default)]
 pub struct Frozen {
     nodes: Nodes,
-    counts: BTreeMap<(u64, u64), u32>,
-    allocated: BTreeSet<u64>,
-    data_allocations: BTreeMap<u64, u64>,
+    counts: OrderedMap<(u64, u64), u32>,
+    allocated: OrderedSet<u64>,
+    data_allocations: OrderedMap<u64, u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,12 +81,15 @@ pub const REAP_PER_COMMIT: usize = 16;
 /// Mount-owned DEAD address index. Carry it into the next transaction after
 /// publication instead of walking SPACE again. Dropping an aborted transaction
 /// also discards its unpublished index changes; recovery rebuilds it from disk.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct DeadNodes {
-    addresses: BTreeSet<u64>,
+    addresses: OrderedSet<u64>,
 }
 
 impl DeadNodes {
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Self { addresses: self.addresses.try_clone().map_err(no_memory)? })
+    }
     pub fn count(&self) -> u64 {
         self.addresses.len() as u64
     }
@@ -95,7 +99,7 @@ impl DeadNodes {
 /// one, so no transaction walks FREE or PENDING on disk: the DEAD index, the
 /// space-tree node count, the FREE index, the quarantine this mount wrote and
 /// the end of the last data allocation (the goal for a file with no extent).
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct SpaceState {
     dead: DeadNodes,
     space_nodes: u64,
@@ -108,6 +112,17 @@ pub struct SpaceState {
     reuse_bound: Option<alloc::sync::Arc<core::sync::atomic::AtomicU64>>,
 }
 impl SpaceState {
+    /// A copy, for a preparation that may restart (DEV-88(3)).
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Self {
+            dead: self.dead.try_clone()?,
+            space_nodes: self.space_nodes,
+            free: self.free.try_clone()?,
+            quarantine: self.quarantine.try_clone()?,
+            data_goal: self.data_goal,
+            reuse_bound: self.reuse_bound.clone(),
+        })
+    }
     pub fn free(&self) -> &space::FreeIndex {
         &self.free
     }
@@ -128,10 +143,32 @@ struct Head {
     /// Allocated by this transaction: claim FREE and create the REF.
     new: Option<(Kind, Vec<u32>)>,
 }
+impl Head {
+    fn try_clone(&self) -> Result<Self, NoMemory> {
+        let new = match &self.new {
+            Some((kind, crcs)) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(crcs.len()).map_err(|_| NoMemory)?;
+                copy.extend_from_slice(crcs);
+                Some((*kind, copy))
+            }
+            None => None,
+        };
+        Ok(Self { before: self.before, children: self.children, new })
+    }
+}
 
 pub(crate) enum RootChange {
     Delete { id: u64 },
     Put { id: u64, value: Root },
+}
+impl RootChange {
+    fn try_clone(&self) -> Result<Self, Error> {
+        Ok(match self {
+            Self::Delete { id } => Self::Delete { id: *id },
+            Self::Put { id, value } => Self::Put { id: *id, value: value.try_clone()? },
+        })
+    }
 }
 
 /// Read-only node view accepted by the B-tree and space readers.
@@ -140,6 +177,9 @@ pub struct View<'a, S> {
     nodes: &'a Nodes,
     frozen: Option<&'a Nodes>,
     reads: &'a PublicationReads,
+    // A planned operation's copies of shared nodes, identical to the nodes
+    // they copy, so its own reads need no device read (DEV-79(3b)).
+    pool: Option<&'a EditPool>,
 }
 impl<S> View<'_, S> {
     fn private(&self, addr: u64) -> Option<&Arc<Node>> {
@@ -151,12 +191,16 @@ impl<S: NodeStore> NodeStore for View<'_, S> {
         if let Some(node) = self.private(ptr.addr) {
             return read_private(node, ptr);
         }
+        if let Some(copy) = self.pool.and_then(|pool| pool.copy(ptr)) {
+            return Ok(copy.clone());
+        }
         if let Some((key, node)) = self.reads.borrow().as_ref().and_then(|reads| reads.get(&ptr.addr)) {
             if *key == ptr { return Ok(node.clone()); }
         }
         let node = self.base.read_node(ptr)?;
         if let Some(reads) = self.reads.borrow_mut().as_mut() {
-            reads.insert(ptr.addr, (ptr, node.clone()));
+            // A cache: a refused entry is only read again later.
+            let _ = reads.put(ptr.addr, (ptr, node.clone()));
         }
         Ok(node)
     }
@@ -199,17 +243,17 @@ pub struct Transaction<'a, S> {
     reads: PublicationReads,
     free_delta: i64,
     nodes: Nodes,
-    allocated: BTreeSet<u64>,
+    allocated: OrderedSet<u64>,
     allocated_blocks: u64,
-    data_allocations: BTreeMap<u64, u64>,
-    counts: BTreeMap<(u64, u64), u32>,
-    heads: BTreeMap<(u64, u64), Head>,
+    data_allocations: OrderedMap<u64, u64>,
+    counts: OrderedMap<(u64, u64), u32>,
+    heads: OrderedMap<(u64, u64), Head>,
     // Heads allocated by this transaction whose count is back to 0: their
     // settlement claims FREE and quarantines (metadata_estimate).
     released_new: u64,
     root_changes: VecDeque<RootChange>,
     // This generation's releases not yet written to PENDING, coalesced.
-    staged: BTreeMap<u64, u64>,
+    staged: OrderedMap<u64, u64>,
     // PENDING made allocatable in this transaction (the FREE index already
     // has it); settlement applies the SPACE edits.
     promotion: Option<space::Promotion>,
@@ -230,6 +274,12 @@ pub struct Transaction<'a, S> {
     // A scratch fork starts with an empty DEAD index; this records whether
     // the frozen generation's index held any node (`dead_pending`).
     frozen_dead: bool,
+    // What a planned operation's edits draw on (DEV-79(3b)).
+    pool: Option<EditPool>,
+    // Data reference changes the planned operation makes: its own
+    // increments and releases and its EXTENT edits' releases. Each can open
+    // a head and a count entry (review C2).
+    planned_counts: usize,
 }
 /// Tree geometry for the caller's reservation policy.
 pub struct ReservationPaths {
@@ -265,15 +315,15 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             original_space_nodes: state.space_nodes,
             reads: RefCell::new(None),
             free_delta: 0,
-            nodes: BTreeMap::new(),
-            allocated: BTreeSet::new(),
+            nodes: OrderedMap::new(),
+            allocated: OrderedSet::new(),
             allocated_blocks: 0,
-            data_allocations: BTreeMap::new(),
-            counts: BTreeMap::new(),
-            heads: BTreeMap::new(),
+            data_allocations: OrderedMap::new(),
+            counts: OrderedMap::new(),
+            heads: OrderedMap::new(),
             released_new: 0,
             root_changes: VecDeque::new(),
-            staged: BTreeMap::new(),
+            staged: OrderedMap::new(),
             promotion: None,
             promoted: false,
             failure: None,
@@ -284,6 +334,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             frozen: None,
             scratch: None,
             frozen_dead: false,
+            pool: None,
+            planned_counts: 0,
         }
     }
     /// Start the first transaction without inventing a durable generation 0.
@@ -319,7 +371,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         ];
         let mut items = Vec::new();
         items.try_reserve_exact(entries.len()).map_err(no_memory)?;
-        items.extend(entries.into_iter().map(|(key, value)| (key, Arc::from(value))));
+        for (key, value) in entries { items.push((key, btree::Value::copy(&value)?)); }
         let node = Arc::try_new(Node {
             header: NodeHeader { tree: 2, fs_uuid: uuid, addr: 20, generation: 1,
                 ..NodeHeader::default() },
@@ -330,10 +382,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let mut state = SpaceState { space_nodes: 1, ..SpaceState::default() };
         state.free.insert(24, total - 28)?;
         let mut txn = Self::blank(Backing::Owned(base), 1, root, state);
-        txn.nodes.insert(20, node);
-        txn.allocated.insert(20);
+        txn.nodes.put(20, node).map_err(no_memory)?;
+        txn.allocated.try_insert(20).map_err(no_memory)?;
         txn.allocated_blocks = 4;
-        txn.counts.insert((20, 4), 1);
+        txn.counts.put((20, 4), 1).map_err(no_memory)?;
         Ok(txn)
     }
     pub fn new(base: &'a S, space_root: BlockPtr, generation: u64) -> Result<Self, Error> {
@@ -394,6 +446,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             nodes: &self.nodes,
             reads: &self.reads,
             frozen: self.frozen.as_deref().map(|frozen| &frozen.nodes),
+            pool: self.pool.as_ref(),
         }
     }
     pub fn generation(&self) -> u64 {
@@ -427,6 +480,62 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         scratch.scratch = Some(SCRATCH_BASE);
         scratch.frozen_dead = self.dead_pending();
         Ok(scratch)
+    }
+    /// Freeze as `fork` does, and also return the transaction N's preparation
+    /// edits (DEV-88(3)). This transaction stays N's immutable seed: the
+    /// preparation copies its unfrozen state (heads, staged releases, ROOT
+    /// changes, promotion and the space state) before any map moves, and
+    /// shares the frozen layer, so a refused preparation is discarded whole
+    /// and `restart_copy` makes the next one from the seed.
+    pub fn fork_restartable(&mut self, scratch: S, preparation: S) -> Result<(Self, Self), Error> {
+        let mut copy = self.copy_unfrozen(preparation)?;
+        let scratch = self.fork(scratch)?;
+        copy.frozen = self.frozen.clone();
+        Ok((scratch, copy))
+    }
+    /// A fresh preparation of this seed, which `fork_restartable` froze or
+    /// `next_generation` opened (DEV-88(3)): its private maps are empty or in
+    /// the shared frozen layer, so only the unfrozen state is copied.
+    pub fn restart_copy(&self, base: S) -> Result<Self, Error> {
+        if !self.nodes.is_empty() || !self.counts.is_empty() || !self.allocated.is_empty()
+            || !self.data_allocations.is_empty()
+        {
+            return Err(Error::Invalid);
+        }
+        let mut copy = self.copy_unfrozen(base)?;
+        copy.frozen = self.frozen.clone();
+        Ok(copy)
+    }
+    /// Everything but the four private maps and the frozen layer, copied
+    /// fallibly. The copy reads `base` where the seed read its own store.
+    fn copy_unfrozen(&self, base: S) -> Result<Self, Error> {
+        self.healthy()?;
+        if self.scratch.is_some() {
+            return Err(Error::Invalid);
+        }
+        let mut root_changes = VecDeque::new();
+        root_changes.try_reserve_exact(self.root_changes.len()).map_err(no_memory)?;
+        for change in &self.root_changes {
+            root_changes.push_back(change.try_clone()?);
+        }
+        let promotion = self.promotion.as_ref().map(space::Promotion::try_clone).transpose()?;
+        let mut copy = Self::blank(Backing::Owned(base), self.generation, self.original_space, self.state.try_clone()?);
+        copy.space_root = self.space_root;
+        copy.space_nodes = self.space_nodes;
+        copy.original_space_nodes = self.original_space_nodes;
+        copy.free_delta = self.free_delta;
+        copy.allocated_blocks = self.allocated_blocks;
+        copy.heads = self.heads.try_clone_with(Head::try_clone).map_err(no_memory)?;
+        copy.released_new = self.released_new;
+        copy.root_changes = root_changes;
+        copy.staged = self.staged.try_clone().map_err(no_memory)?;
+        copy.promotion = promotion;
+        copy.promoted = self.promoted;
+        copy.changes = self.changes;
+        copy.next_root_id = self.next_root_id;
+        copy.reaped = self.reaped;
+        copy.frozen_dead = self.frozen_dead;
+        Ok(copy)
     }
     /// Whether a DEAD node still holds references to its children, so a live
     /// node can be shared with it even when only one root remains.
@@ -506,7 +615,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     pub(super) fn begin_preparation(&self) {
         if self.reads.borrow().is_none() {
-            self.reads.replace(Some(BTreeMap::new()));
+            self.reads.replace(Some(OrderedMap::new()));
         }
     }
     pub(super) fn free_blocks(&self, base: u64) -> Option<u64> {
@@ -556,11 +665,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if let Some(count) = self.known_count(start, length) {
             return Ok(count);
         }
-        let original = View { base: self.base.get(), nodes: &BTreeMap::new(),
-            frozen: None, reads: &self.reads };
+        let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
+            frozen: None, reads: &self.reads, pool: None };
         let r = space::reference(&original, self.original_space, start, length)?
             .ok_or(Error::Invalid)?;
-        self.counts.insert((start, length), r.refcount);
+        self.counts.put((start, length), r.refcount).map_err(no_memory)?;
         Ok(r.refcount)
     }
     fn reserve(&mut self, length: u64, kind: Kind, crcs: &[u32]) -> Result<u64, Error> {
@@ -606,13 +715,13 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             (start, chosen)
         };
         let crcs = &crcs[..crcs.len().min(length as usize)];
-        self.counts.insert((start, length), 1);
-        if kind == Kind::Data { self.data_allocations.insert(start, length); }
+        self.counts.put((start, length), 1).map_err(no_memory)?;
+        if kind == Kind::Data { self.data_allocations.put(start, length).map_err(no_memory)?; }
         self.allocated_blocks = self.allocated_blocks.checked_add(length).ok_or(Error::Invalid)?;
-        self.allocated.insert(start);
+        self.allocated.try_insert(start).map_err(no_memory)?;
         head_crcs.extend_from_slice(crcs);
         let head = Head { before: 0, children: false, new: Some((kind, head_crcs)) };
-        if self.heads.insert((start, length), head).is_some() {
+        if self.heads.put((start, length), head).map_err(no_memory)?.is_some() {
             return Err(Error::Invalid);
         }
         Ok((start, length))
@@ -623,13 +732,16 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if self.promoted || self.scratch.is_some() {
             return Ok(());
         }
-        self.promoted = true;
-        let original = View { base: self.base.get(), nodes: &BTreeMap::new(),
-            frozen: None, reads: &self.reads };
+        let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
+            frozen: None, reads: &self.reads, pool: None };
         let shared = self.state.reuse_bound.as_ref()
             .map_or(u64::MAX, |bound| bound.load(core::sync::atomic::Ordering::SeqCst));
+        // A refused promotion leaves FREE and the quarantine as they were
+        // (review C5), and a later allocation of this transaction may
+        // promote again.
         let promotion = self.state.quarantine.promote(&original, self.original_space,
             self.generation, &mut self.state.free, bound.min(shared))?;
+        self.promoted = true;
         if !promotion.is_empty() {
             self.promotion = Some(promotion);
         }
@@ -657,8 +769,9 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let result = (|| {
             let before = self.count(start, length)?;
             let count = before.checked_add(1).ok_or(space::Error::EMLINK)?;
-            self.counts.insert((start, length), count);
-            self.heads.entry((start, length)).or_insert(Head { before, children: false, new: None });
+            self.counts.put((start, length), count).map_err(no_memory)?;
+            self.heads.try_get_or_insert_with((start, length), || Head { before, children: false, new: None })
+                .map_err(no_memory)?;
             Ok(())
         })();
         self.result(result)
@@ -670,12 +783,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let result = (|| {
             let before = self.count(start, length)?;
             let count = before.checked_sub(1).ok_or(Error::Invalid)?;
-            self.counts.insert((start, length), count);
+            self.counts.put((start, length), count).map_err(no_memory)?;
             if count == 0 && children {
-                self.state.dead.addresses.insert(start);
+                self.state.dead.addresses.try_insert(start).map_err(no_memory)?;
             }
-            let head = self.heads.entry((start, length))
-                .or_insert(Head { before, children: false, new: None });
+            let head = self.heads.try_get_or_insert_with((start, length),
+                || Head { before, children: false, new: None }).map_err(no_memory)?;
             head.children = children;
             if count == 0 && head.new.is_some() {
                 self.released_new += 1;
@@ -699,7 +812,9 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// A copy of the settled space state, to continue the mount from it.
     pub fn space_state(&self) -> Result<SpaceState, Error> {
         self.settled()?;
-        Ok(SpaceState { space_nodes: self.space_nodes, ..self.state.clone() })
+        let mut state = self.state.try_clone()?;
+        state.space_nodes = self.space_nodes;
+        Ok(state)
     }
     pub(crate) fn take_space_state(&mut self) -> Result<SpaceState, Error> {
         self.settled()?;
@@ -803,10 +918,10 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             if header.tree != 1 {
                 return Err(Error::Invalid);
             }
-            for (start, length) in outgoing(node)? {
+            each_outgoing(node, |start, length| {
                 preemption_point();
-                self.increment(start, length)?;
-            }
+                self.increment(start, length)
+            })?;
         }
         let kind = node_kind(header.tree)?;
         let addr = self.reserve(4, kind, &[])?;
@@ -815,6 +930,48 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         node.header.generation = self.generation;
         Ok(())
     }
+    /// What `prepare` will do with `node`, reading now each count it will
+    /// need (DEV-79(3b)). `incremented`: a shared parent's copy takes a
+    /// reference to this node before its own prepare. Only the count cache
+    /// changes.
+    fn plan_node(&mut self, node: &Node, incremented: bool) -> Result<Planned, Error> {
+        let header = node.header;
+        let private = header.generation == self.generation && self.is_allocated(header.addr);
+        if !private && header.generation >= self.generation {
+            return Err(Error::Invalid);
+        }
+        let count = self.count(header.addr, 4)?.checked_add(u32::from(incremented)).ok_or(Error::Invalid)?;
+        if count == 0 {
+            return Err(Error::Invalid);
+        }
+        let increments = count > 1;
+        if increments {
+            if header.tree != 1 {
+                return Err(Error::Invalid);
+            }
+            each_outgoing(node, |start, length| self.count(start, length).map(|_| ()))?;
+        }
+        Ok(Planned {
+            owned: private && count == 1 && self.nodes.contains_key(&header.addr),
+            increments,
+            moves: !(private && count == 1),
+        })
+    }
+    /// Room for `room` more entries in this transaction's own unshared copy
+    /// of `ptr`, without changing its contents.
+    fn reserve_owned(&mut self, ptr: BlockPtr, room: usize) -> Result<bool, Error> {
+        if self.known_count(ptr.addr, 4) != Some(1) {
+            return Ok(false);
+        }
+        let Some(node) = self.nodes.get_mut(&ptr.addr) else { return Ok(false); };
+        if node.private_ptr() != ptr {
+            return Ok(false);
+        }
+        let Some(node) = Arc::get_mut(node) else { return Ok(false); };
+        let reserved = if ptr.level == 0 { node.items.try_reserve(room) } else { node.children.try_reserve(room) };
+        reserved.map_err(no_memory)?;
+        Ok(true)
+    }
     pub fn create_tree(&mut self, uuid: [u8; 16]) -> Result<BlockPtr, Error> {
         self.healthy()?;
         let generation = self.generation;
@@ -822,18 +979,138 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             .map_err(Error::from);
         self.result(result)
     }
+    /// A new FS tree whose root leaf holds one item (not an EXTENT), built
+    /// before its address is allocated.
+    pub fn create_tree_with(&mut self, uuid: [u8; 16], key: Key, value: &[u8]) -> Result<BlockPtr, Error> {
+        self.healthy()?;
+        if key.item_type == format::EXTENT {
+            return Err(Error::Invalid);
+        }
+        // The leaf, and the room its address takes in the maps and the FREE
+        // index, come before the tree is created (DEV-79(3b)).
+        let node = btree::new_leaf(1, uuid, self.generation, key, value)?;
+        self.reserve_allocations(1)?;
+        let result = btree::place_leaf(&mut EditStore { txn: self, tree: 1 }, node, key, value)
+            .map_err(Error::from);
+        self.result(result)
+    }
+    /// Room for `n` new node addresses: each adds a count, a custody entry, a
+    /// head and a node-map entry, and can split a FREE range in two. Eligible
+    /// PENDING is promoted now when FREE cannot supply them (`reserve_planned`).
+    fn reserve_allocations(&mut self, n: usize) -> Result<(), Error> {
+        if self.scratch.is_none() && !self.state.free.can_supply(4, n as u64) {
+            self.promote_eligible(u64::MAX)?;
+        }
+        self.counts.reserve_inserts(n).map_err(no_memory)?;
+        self.allocated.reserve_inserts(n).map_err(no_memory)?;
+        self.heads.reserve_inserts(n).map_err(no_memory)?;
+        self.nodes.reserve_inserts(n).map_err(no_memory)?;
+        if self.scratch.is_none() {
+            self.state.free.reserve_ranges(2 * n)?;
+        }
+        Ok(())
+    }
+    /// Read the count of the allocation at `start` into the transaction's
+    /// cache, so a later `increment` or `release` of it makes no read
+    /// (DEV-79(3b)). A refusal leaves the transaction healthy and unchanged.
+    pub fn read_count(&mut self, start: u64, length: u64) -> Result<(), Error> {
+        self.healthy()?;
+        self.count(start, length).map(|_| ())
+    }
     /// Insert into an FS tree. EXTENT insertion transfers a caller-owned data
     /// reference; replacement of a different REF releases the old reference.
-    pub fn insert(
-        &mut self,
-        root: &mut BlockPtr,
-        key: Key,
-        value: &[u8],
-    ) -> Result<Option<Vec<u8>>, Error> {
+    pub fn insert(&mut self, root: &mut BlockPtr, key: Key, value: &[u8]) -> Result<Option<btree::Value>, Error> {
         self.change(root, key, Some(value))
     }
-    pub fn delete(&mut self, root: &mut BlockPtr, key: Key) -> Result<Option<Vec<u8>>, Error> {
+    pub fn delete(&mut self, root: &mut BlockPtr, key: Key) -> Result<Option<btree::Value>, Error> {
         self.change(root, key, None)
+    }
+    /// Plan one FS-tree change of an operation, against `root` as it stands
+    /// before the operation's first change (DEV-79(3b)). Reads, copies and
+    /// counts it needs are taken now; the transaction is unchanged.
+    pub fn plan_change(&mut self, root: BlockPtr, key: Key, value: Option<&[u8]>) -> Result<(), Error> {
+        self.healthy()?;
+        if key.item_type == format::EXTENT {
+            let previous = btree::search_in(&self.view(), root, key, |_, old| old.map(|old| extent_ref(old)).transpose())??;
+            let new = value.map(extent_ref).transpose()?;
+            for (start, length) in previous.into_iter().chain(new) {
+                self.count(start, length)?;
+            }
+            // `change` releases a replaced item's different reference.
+            if previous.is_some() && previous != new {
+                self.planned_counts += 1;
+            }
+        }
+        let mut pool = self.pool.take().unwrap_or_default();
+        let result = btree::plan(&mut EditStore { txn: self, tree: 1 }, &mut pool, root, key, value);
+        self.pool = Some(pool);
+        result.map_err(Error::from)
+    }
+    /// Plan an operation's own `increment` or `release` of the data
+    /// allocation at `start`: read its count now, and count the head and
+    /// count entry it can open for `reserve_planned` (review C2).
+    pub fn plan_count_change(&mut self, start: u64, length: u64) -> Result<(), Error> {
+        self.healthy()?;
+        self.count(start, length)?;
+        self.planned_counts += 1;
+        Ok(())
+    }
+    /// After an operation's changes are planned: make sure the FREE index can
+    /// supply each node address they can take, promoting eligible PENDING
+    /// now rather than inside a change.
+    pub fn reserve_planned(&mut self) -> Result<(), Error> {
+        self.healthy()?;
+        let demand = self.pool.as_ref().map(EditPool::demand).unwrap_or_default();
+        if self.scratch.is_none() && !self.state.free.can_supply(4, demand.addresses) {
+            self.promote_eligible(u64::MAX)?;
+        }
+        // Room in the transaction's maps (DEV-88(1)): a new address adds a
+        // count, an allocation and a head, and can split a FREE range in two;
+        // each reference a copy takes or a node a change releases can open a
+        // head; each written node is a node-map entry. Counts of existing
+        // nodes are already cached by planning.
+        let count = |n: u64| usize::try_from(n).map_err(|_| Error::Invalid);
+        let (addresses, heads, writes) = (count(demand.addresses)?,
+            count(demand.addresses + demand.increments + demand.releases)?, count(demand.writes)?);
+        // A data reference change can open a head, and a count entry when
+        // its count came from the frozen layer.
+        let data = self.planned_counts;
+        let (counts, heads) = (addresses.checked_add(data).ok_or(Error::Invalid)?,
+            heads.checked_add(data).ok_or(Error::Invalid)?);
+        self.counts.reserve_inserts(counts).map_err(no_memory)?;
+        self.allocated.reserve_inserts(addresses).map_err(no_memory)?;
+        self.heads.reserve_inserts(heads).map_err(no_memory)?;
+        self.nodes.reserve_inserts(writes).map_err(no_memory)?;
+        if self.scratch.is_none() {
+            self.state.free.reserve_ranges(2 * addresses)?;
+        }
+        Ok(())
+    }
+    /// Room for the DEAD index entry, the head and the count entry that
+    /// releasing a ROOT's tree can add, taken before the release (snapshot
+    /// delete).
+    pub fn reserve_root_release(&mut self) -> Result<(), Error> {
+        self.healthy()?;
+        self.state.dead.addresses.reserve_inserts(1).map_err(no_memory)?;
+        self.heads.reserve_inserts(1).map_err(no_memory)?;
+        // A count read from frozen N is not in this map: the release writes
+        // a new entry (review M1).
+        self.counts.reserve_inserts(1).map_err(no_memory)?;
+        Ok(())
+    }
+    /// Room for the head that taking a reference to a ROOT's tree opens
+    /// (snapshot create), taken before the increment.
+    pub fn reserve_root_reference(&mut self) -> Result<(), Error> {
+        self.healthy()?;
+        self.heads.reserve_inserts(1).map_err(no_memory)?;
+        Ok(())
+    }
+    /// The planned operation ended: drop its copies, keep the pool's buffers.
+    pub fn end_planned(&mut self) {
+        self.planned_counts = 0;
+        if let Some(pool) = self.pool.as_mut() {
+            pool.clear();
+        }
     }
     // Only writer-produced private root leaves qualify. Disk-backed nodes still
     // use the full B-tree decoder; check the complete pointer and CRC here too.
@@ -847,13 +1124,14 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         root: &mut BlockPtr,
         key: Key,
         value: Option<&[u8]>,
-    ) -> Result<Option<Vec<u8>>, Error> {
+    ) -> Result<Option<btree::Value>, Error> {
         self.healthy()?;
         let result = (|| {
-            if self.view().read_node(*root)?.header.tree != 1 {
+            // The old value is shared, not copied (DEV-79(3b)).
+            let (tree, old) = btree::search_in(&self.view(), *root, key, |tree, old| (tree, old.cloned()))?;
+            if tree != 1 {
                 return Err(Error::Invalid);
             }
-            let old = btree::search(&self.view(), *root, key)?;
             if old.as_deref() == value {
                 return Ok(old);
             }
@@ -872,6 +1150,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     return Err(Error::Invalid);
                 }
             }
+            drop(old);
             let mut store = EditStore { txn: self, tree: 1 };
             let old = match value {
                 Some(value) => btree::insert(&mut store, root, key, value)?,
@@ -891,9 +1170,21 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub fn update_root(&mut self, id: u64, value: Root) -> Result<(), Error> {
         self.healthy()?;
         self.root_changes.try_reserve(1).map_err(no_memory)?;
+        self.check_root(&value)?;
+        self.update_checked_root(id, value)
+    }
+    /// That `value` encodes as a ROOT record. An operation that records a
+    /// ROOT after another change checks it before that change (DEV-79(3b)),
+    /// then records it with `update_checked_root`, which does not allocate.
+    pub fn check_root(&self, value: &Root) -> Result<(), Error> {
         let encoded = value.encode().map_err(Error::from)?;
-        let result = Root::decode(&encoded).map_err(Error::from);
-        self.result(result)?;
+        Root::decode(&encoded).map(|_| ()).map_err(Error::from)
+    }
+    /// Record a ROOT that `check_root` accepted, into the room
+    /// `reserve_root_change` took.
+    pub fn update_checked_root(&mut self, id: u64, value: Root) -> Result<(), Error> {
+        self.healthy()?;
+        self.root_changes.try_reserve(1).map_err(no_memory)?;
         let next = id.checked_add(1).ok_or(Error::Invalid);
         self.next_root_id = self.next_root_id.max(self.result(next)?);
         self.root_changes.push_back(RootChange::Put { id, value });
@@ -969,11 +1260,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 self.apply_head(&mut root, extent, head)?;
             } else if !self.staged.is_empty() {
                 // Promotion during these edits only touches older generations.
+                let mut runs = self.state.quarantine.take_generation(generation)?;
                 let mut staged = core::mem::take(&mut self.staged);
-                let mut runs = self.state.quarantine.take_generation(generation);
                 let result = runs.write(&mut EditStore { txn: self, tree: 2 }, &mut root, generation,
                     &mut staged);
-                self.state.quarantine.put_generation(generation, runs);
+                // The runs go back into the room take_generation took.
+                self.state.quarantine.put_generation(generation, runs)?;
                 result?;
             } else {
                 return Ok(());
@@ -1038,20 +1330,30 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// not charged for the oracle's own copies.
     #[cfg(test)]
     fn check_space_state(&self) {
+        // This host check reads SPACE through the heap too. Under a check that
+        // refuses allocations it compares only what it could read.
+        let refused = |error: &Error| matches!(error, Error::Tree(btree::Error::Read(btree::ReadFailure {
+            cause: btree::ReadCause::Allocation, .. })));
         let view = self.view();
         let generation = self.generation;
         let mut indexed = self.state.free.ranges();
         let free = |offset| Key { object: 0xffff_ffff_ffff_ff20, item_type: format::FREE, offset };
-        btree::visit_range(&view, self.space_root, free(0), free(u64::MAX), &mut |key, bytes| {
+        let visited = btree::visit_range(&view, self.space_root, free(0), free(u64::MAX), &mut |key, bytes| {
             let stored = (key.offset, Free::decode(bytes)?.length);
             assert_eq!(indexed.next(), Some(stored), "FREE index diverged from SPACE at generation {generation}");
             Ok::<_, Error>(true)
-        }).unwrap();
+        });
+        match visited {
+            Err(error) if refused(&error) => return,
+            visited => visited.unwrap(),
+        }
         assert_eq!(indexed.next(), None, "FREE index has ranges SPACE lacks at generation {generation}");
         for (start, length, released) in self.state.quarantine.runs() {
             let key = Key { object: 0xffff_ffff_ffff_ff30, item_type: format::PENDING, offset: start };
-            let bytes = btree::search(&view, self.space_root, key).unwrap()
-                .unwrap_or_else(|| panic!("quarantine run {start}+{length} is not in PENDING"));
+            let bytes = match btree::search(&view, self.space_root, key).map_err(Error::from) {
+                Err(error) if refused(&error) => return,
+                found => found.unwrap(),
+            }.unwrap_or_else(|| panic!("quarantine run {start}+{length} is not in PENDING"));
             assert_eq!(format::Pending::decode(&bytes).unwrap(),
                 format::Pending { length, released_generation: released });
         }
@@ -1084,6 +1386,27 @@ fn outgoing(node: &Node) -> Result<Vec<(u64, u64)>, Error> {
         out.push(extent_ref(bytes)?);
     }
     Ok(out)
+}
+/// Visit a node's outgoing references in place, with no list to allocate.
+fn each_outgoing(node: &Node, mut visit: impl FnMut(u64, u64) -> Result<(), Error>) -> Result<(), Error> {
+    if node.header.level != 0 {
+        for entry in &node.children {
+            visit(entry.child_addr, 4)?;
+        }
+        return Ok(());
+    }
+    for (_, bytes) in node.items.iter().filter(|(key, _)| key.item_type == format::EXTENT) {
+        let (start, length) = extent_ref(bytes)?;
+        visit(start, length)?;
+    }
+    Ok(())
+}
+/// A planning error leaves the transaction healthy and unchanged.
+fn unchanged(error: Error) -> btree::Error {
+    match error {
+        Error::Tree(error) | Error::Space(space::Error::Tree(error)) => error,
+        _ => btree::Error::Store,
+    }
 }
 struct EditStore<'t, 'a, S> {
     txn: &'t mut Transaction<'a, S>,
@@ -1118,20 +1441,38 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
         self.read_node(ptr)
     }
     fn put_decoded(&mut self, node: Node) -> Result<(), btree::Error> {
+        // Mid-edit, a refusal leaves the tree half changed: it fails the
+        // transaction, as any other error here does. A planned change
+        // passes its pooled node instead (put_decoded_arc).
+        let addr = node.header.addr;
+        match Arc::try_new(node) {
+            Ok(node) => self.put_decoded_arc(node),
+            Err(_) => self.bridge(Err(Error::Tree(btree::Error::allocation(addr)))),
+        }
+    }
+    fn put_decoded_arc(&mut self, node: Arc<Node>) -> Result<(), btree::Error> {
         let h = node.header;
         if h.generation != self.txn.generation || !self.txn.is_allocated(h.addr) {
             return self.bridge(Err(Error::Invalid));
         }
         #[cfg(test)]
         btree::measurement::mutation(5, 1);
-        // Mid-edit, a refusal leaves the tree half changed: it fails the
-        // transaction, as any other error here does.
-        let node = match Arc::try_new(node) {
-            Ok(node) => node,
-            Err(_) => return self.bridge(Err(Error::Tree(btree::Error::allocation(h.addr)))),
-        };
-        self.txn.nodes.insert(h.addr, node);
+        if self.txn.nodes.put(h.addr, node).is_err() {
+            return self.bridge(Err(Error::Tree(btree::Error::allocation(h.addr))));
+        }
         Ok(())
+    }
+    fn take_pool(&mut self) -> Option<EditPool> {
+        self.txn.pool.take()
+    }
+    fn return_pool(&mut self, pool: EditPool) {
+        self.txn.pool = Some(pool);
+    }
+    fn plan_node(&mut self, node: &Node, incremented: bool) -> Result<Planned, btree::Error> {
+        self.txn.plan_node(node, incremented).map_err(unchanged)
+    }
+    fn reserve_owned(&mut self, ptr: BlockPtr, room: usize) -> Result<bool, btree::Error> {
+        self.txn.reserve_owned(ptr, room).map_err(unchanged)
     }
     fn item_changed(&mut self, key: Key, old: Option<&[u8]>, new: Option<&[u8]>) -> Result<(), btree::Error> {
         if self.tree != 2 || key.item_type != format::FREE { return Ok(()); }

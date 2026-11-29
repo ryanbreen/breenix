@@ -163,14 +163,15 @@ fn reserved_field_problems(raw: &[u8]) -> Vec<String> {
         problems.push("writer is not NUL-padded ASCII".into());
     }
     let (compat, ro_compat) = (u64_at(raw, 64), u64_at(raw, 72));
-    if compat == 0 && ro_compat == 0 && !all_zero(&raw[296..BLOCK]) {
+    // ro_compat TRIM adds no superblock field.
+    if compat == 0 && ro_compat & !super::files::RO_COMPAT_TRIM == 0 && !all_zero(&raw[296..BLOCK]) {
         problems.push("bytes 296..4095 not zero".into());
     }
     problems
 }
 
 /// S2: valid slots share fs_uuid, and a generation's two copies differ only in ring and CRC.
-/// Unknown compat and ro_compat bits are warnings (v1 defines only incompat bit 0).
+// Unknown compat and ro_compat bits are warnings (v1 defines incompat bit 0 and ro_compat bit 0, TRIM).
 pub fn check_agreement(slots: &[Slot], report: &mut Report) {
     if let Some(first) = slots.first() {
         for slot in &slots[1..] {
@@ -199,7 +200,7 @@ pub fn check_agreement(slots: &[Slot], report: &mut Report) {
         }
     }
     for slot in slots {
-        let (compat, ro_compat) = (u64_at(&slot.raw, 64), u64_at(&slot.raw, 72));
+        let (compat, ro_compat) = (u64_at(&slot.raw, 64), u64_at(&slot.raw, 72) & !super::files::RO_COMPAT_TRIM);
         if compat != 0 || ro_compat != 0 {
             report.warning(format!("{} sets unknown compat {compat:#x} or ro_compat {ro_compat:#x} bits", slot.name()));
         }
