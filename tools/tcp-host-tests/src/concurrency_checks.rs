@@ -416,3 +416,50 @@ fn dev87_ack_interrupt_during_submission_runs_after_the_owner_releases() {
         (Some(false), flow.at(1))
     );
 }
+
+#[test]
+fn completion_on_another_cpu_during_a_refused_run_sends_the_output() {
+    const PORT: u16 = 43670;
+    let _clock = harness::lock(6_800_000);
+    let flow = Flow::connect(PORT);
+    tcp::drain_deferred_tx();
+    let completed = Rc::new(Cell::new(false));
+    let releases = Rc::new(Cell::new(0));
+    with_hook(
+        {
+            let completed = completed.clone();
+            move |event| match event {
+                Event::Submit(PORT) if !completed.get() => harness::refuse_output(true),
+                // The write's own drive and the closing drive of its send
+                // permit both find the device full. The second is the last
+                // output pass before a blocking writer sleeps.
+                Event::Releasing(PORT) if !completed.get() => {
+                    releases.set(releases.get() + 1);
+                    if releases.get() != 2 {
+                        return;
+                    }
+                    completed.set(true);
+                    // The device returns its descriptors on another CPU
+                    // after the refusal, while this owner holds the claim.
+                    std::thread::scope(|scope| {
+                        scope
+                            .spawn(|| {
+                                harness::refuse_output(false);
+                                tcp::drain_deferred_tx();
+                            })
+                            .join()
+                            .unwrap();
+                    });
+                }
+                _ => {}
+            }
+        },
+        || flow.write(7),
+    );
+    assert!(completed.get());
+    let sent = harness::data(&flow.sent());
+    abort(&flow);
+    // The room came back with no completion left to come, so a write that
+    // waits for the next one waits for the retransmission timer instead.
+    assert_eq!(sent, [(flow.data_start, 7)]);
+}

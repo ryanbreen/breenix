@@ -955,3 +955,71 @@ fn blocking_send_retries_when_shared_backing_returns() {
         );
     });
 }
+
+#[test]
+fn virtio_completion_at_output_release_sends_the_refused_segment() {
+    use crate::net::tcp::concurrency_probe::{with_hook, Event};
+
+    const PORT: u16 = 40580;
+    let _serial = harness::lock(5_700_000);
+    let flow = Flow::connect(PORT);
+    let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
+    cfg.queue_max = 16;
+    device::install(cfg);
+    net_mmio::init().expect("fake virtio init");
+    device::with(|d| {
+        d.hold_tx = true;
+        d.suppress_notify = true;
+    });
+    WIRE.set(true);
+    let frame = [0u8; 64];
+    let mut filled = 0;
+    while net_mmio::transmit(&frame).is_ok() {
+        filled += 1;
+        assert!(filled <= 16);
+    }
+    drain_device();
+    tcp::drain_deferred_tx();
+    let before = flow.info().send_max;
+    let interrupted = std::rc::Rc::new(Cell::new(false));
+    let submits = std::rc::Rc::new(Cell::new(0));
+    with_hook(
+        {
+            let interrupted = interrupted.clone();
+            move |event| {
+                if event != Event::Submit(PORT) || interrupted.get() {
+                    return;
+                }
+                // The write's own drive and the closing drive of its send
+                // permit both find the ring full. The second is the last
+                // output pass before a blocking writer sleeps.
+                submits.set(submits.get() + 1);
+                if submits.get() == 2 {
+                    interrupted.set(true);
+                    // Another CPU's receive pass ends meanwhile and takes the
+                    // first refusal's retry request; its retry loses the claim.
+                    std::thread::scope(|scope| {
+                        scope.spawn(tcp::drain_deferred_tx).join().unwrap();
+                    });
+                    // The device completes the full ring while the owner
+                    // submits. Its softirq runs when the output section ends.
+                    crate::per_cpu::interrupt(|| {
+                        device::with(|d| d.complete_tx(1, usize::MAX));
+                        assert_ne!(net_mmio::reclaim_tx_completed(), 0);
+                        tcp::drain_deferred_tx();
+                    });
+                }
+            }
+        },
+        || flow.write(7),
+    );
+    let sent = flow.info().send_max;
+    drain_device();
+    device::with(|d| d.complete_tx(1, usize::MAX));
+    net_mmio::reclaim_tx_completed();
+    WIRE.set(false);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    assert!(interrupted.get());
+    // That completion was the last one, so nothing else would retry.
+    assert_eq!(sent, before.wrapping_add(7));
+}

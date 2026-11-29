@@ -232,6 +232,8 @@ impl Connection {
             }
 
             let busy = self.drive_owned(&mut blocked);
+            #[cfg(test)]
+            concurrency_probe::event(concurrency_probe::Event::Releasing(self.id.local_port));
             // Pair with a state holder's attempted claim after unlocking.
             // If it already tried, this RMW acquires its unlock. Otherwise
             // a holder that is still busy will run the ACK when it releases.
@@ -418,6 +420,8 @@ impl Connection {
                 return;
             }
         };
+        #[cfg(test)]
+        concurrency_probe::event(concurrency_probe::Event::Contended(self.id.local_port));
         let queued = locked(&self.backlog, "backlog", self.incarnation, |queue| {
             if !self.live() {
                 RX_BACKLOG_RETIRED_DROPS.fetch_add(1, Ordering::Relaxed);

@@ -15,6 +15,10 @@ pub(crate) enum Event {
     Submit(u16),
     WireOutput(u16),
     Retired(u16),
+    /// An output owner finished its run and still holds the claim.
+    Releasing(u16),
+    /// An arrival found state busy and is about to enter the backlog.
+    Contended(u16),
 }
 
 type Hook = std::rc::Rc<dyn Fn(Event)>;
