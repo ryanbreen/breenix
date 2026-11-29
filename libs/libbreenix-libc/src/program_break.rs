@@ -1,11 +1,12 @@
 //! brk and sbrk over the kernel's program-break call.
 
-/// Change the program break (heap end).
+/// Change the program break (heap end). The kernel returns the new break,
+/// which is `addr` exactly, or the unchanged break when it refuses.
 #[no_mangle]
 pub unsafe extern "C" fn brk(addr: *mut u8) -> i32 {
     let result = libbreenix::memory::brk(addr as u64);
 
-    if result == 0 && !addr.is_null() {
+    if result != addr as u64 && !addr.is_null() {
         crate::pthread::set_errno(libbreenix::Errno::ENOMEM as i32);
         -1
     } else {
