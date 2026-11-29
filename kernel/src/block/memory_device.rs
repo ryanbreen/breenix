@@ -1,4 +1,5 @@
-//! Sparse, boot-local storage for the volatile BreenFS volume.
+//! Boot-local storage for the volatile BreenFS volume. Every page is
+//! allocated when the device is made, so a write never allocates (DEV-93(3)).
 use super::{BlockDevice, BlockError};
 use alloc::vec::Vec;
 use core::{
@@ -19,16 +20,19 @@ static NEXT_ID: AtomicUsize = AtomicUsize::new(0x4d52_0000_0000_0000);
 
 pub(crate) struct MemoryDevice {
     id: usize,
-    pages: Mutex<Vec<Option<Page>>>,
+    pages: Mutex<Vec<Page>>,
 }
 
 impl MemoryDevice {
+    /// A refusal of any page is OutOfMemory, with the pages taken so far freed.
     pub(crate) fn new() -> Result<Self, BlockError> {
         let mut pages = Vec::new();
         pages
             .try_reserve_exact(BYTES / PAGE_SIZE)
             .map_err(|_| BlockError::OutOfMemory)?;
-        pages.resize_with(BYTES / PAGE_SIZE, || None);
+        while pages.len() < BYTES / PAGE_SIZE {
+            pages.push(Page::new()?);
+        }
         Ok(Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             pages: Mutex::new(pages),
@@ -53,7 +57,7 @@ impl MemoryDevice {
         Ok(start..end)
     }
 
-    fn with_page<T>(&self, index: usize, f: impl FnOnce(&mut Option<Page>) -> T) -> T {
+    fn with_page<T>(&self, index: usize, f: impl FnOnce(&mut Page) -> T) -> T {
         // The device can be used from preemptible threads. Keep local
         // scheduling out of the lock for a single page copy.
         crate::arch_without_interrupts(|| f(&mut self.pages.lock()[index]))
@@ -89,9 +93,8 @@ impl BlockDevice for MemoryDevice {
             let offset = at % PAGE_SIZE;
             let len = out.len().min(PAGE_SIZE - offset);
             let (chunk, rest) = out.split_at_mut(len);
-            self.with_page(at / PAGE_SIZE, |page| match page {
-                Some(page) => chunk.copy_from_slice(&page.bytes()[offset..offset + len]),
-                None => chunk.fill(0),
+            self.with_page(at / PAGE_SIZE, |page| {
+                chunk.copy_from_slice(&page.bytes()[offset..offset + len]);
             });
             out = rest;
             at += len;
@@ -101,41 +104,15 @@ impl BlockDevice for MemoryDevice {
 
     fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
         let range = Self::range(start, count, buf.len())?;
-        if range.is_empty() {
-            return Ok(());
-        }
-
-        // Backing stays installed for the device's lifetime. Prepare missing
-        // pages for the whole request before changing existing bytes.
-        let mut prepared = Vec::new();
-        for index in range.start / PAGE_SIZE..range.end.div_ceil(PAGE_SIZE) {
-            if self.with_page(index, |page| page.is_none()) {
-                prepared.try_reserve(1).map_err(|_| BlockError::IoError)?;
-                let page = Page::new().map_err(|_| BlockError::IoError)?;
-                prepared.push((index, page));
-            }
-        }
-        let mut prepared = prepared.into_iter().peekable();
-
         let mut input = &buf[..range.len()];
         let mut at = range.start;
         while !input.is_empty() {
             let offset = at % PAGE_SIZE;
             let len = input.len().min(PAGE_SIZE - offset);
             let (chunk, rest) = input.split_at(len);
-            let index = at / PAGE_SIZE;
-            let mut fresh = if prepared.peek().is_some_and(|(next, _)| *next == index) {
-                prepared.next().map(|(_, page)| page)
-            } else {
-                None
-            };
-            self.with_page(index, |slot| {
-                let page = slot.get_or_insert_with(|| fresh.take().expect("prepared RAM disk page"));
+            self.with_page(at / PAGE_SIZE, |page| {
                 page.bytes_mut()[offset..offset + len].copy_from_slice(chunk);
             });
-            // A page installed by another writer wins. Free unused backing
-            // outside the device lock.
-            drop(fresh);
             input = rest;
             at += len;
         }

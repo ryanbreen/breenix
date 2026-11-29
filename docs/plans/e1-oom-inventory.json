@@ -161,10 +161,10 @@
   {
    "file": "kernel/src/block/memory_device.rs",
    "owner": "E1-18",
-   "error": "BlockError::IoError when preparing a write",
-   "rollback": "the request releases its uninstalled frames before changing any sector",
+   "error": "BlockError::OutOfMemory at setup; a write makes no allocation (DEV-93(3))",
+   "rollback": "the pages taken so far are freed and no device exists",
    "functions": [
-    "MemoryDevice::write_blocks"
+    "MemoryDevice::new"
    ],
    "status": "converted"
   },
