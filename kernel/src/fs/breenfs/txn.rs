@@ -276,6 +276,10 @@ pub struct Transaction<'a, S> {
     frozen_dead: bool,
     // What a planned operation's edits draw on (DEV-79(3b)).
     pool: Option<EditPool>,
+    // Data reference changes the planned operation makes: its own
+    // increments and releases and its EXTENT edits' releases. Each can open
+    // a head and a count entry (review C2).
+    planned_counts: usize,
 }
 /// Tree geometry for the caller's reservation policy.
 pub struct ReservationPaths {
@@ -331,6 +335,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             scratch: None,
             frozen_dead: false,
             pool: None,
+            planned_counts: 0,
         }
     }
     /// Start the first transaction without inventing a durable generation 0.
@@ -1027,14 +1032,28 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         self.healthy()?;
         if key.item_type == format::EXTENT {
             let previous = btree::search_in(&self.view(), root, key, |_, old| old.map(|old| extent_ref(old)).transpose())??;
-            for (start, length) in previous.into_iter().chain(value.map(extent_ref).transpose()?) {
+            let new = value.map(extent_ref).transpose()?;
+            for (start, length) in previous.into_iter().chain(new) {
                 self.count(start, length)?;
+            }
+            // `change` releases a replaced item's different reference.
+            if previous.is_some() && previous != new {
+                self.planned_counts += 1;
             }
         }
         let mut pool = self.pool.take().unwrap_or_default();
         let result = btree::plan(&mut EditStore { txn: self, tree: 1 }, &mut pool, root, key, value);
         self.pool = Some(pool);
         result.map_err(Error::from)
+    }
+    /// Plan an operation's own `increment` or `release` of the data
+    /// allocation at `start`: read its count now, and count the head and
+    /// count entry it can open for `reserve_planned` (review C2).
+    pub fn plan_count_change(&mut self, start: u64, length: u64) -> Result<(), Error> {
+        self.healthy()?;
+        self.count(start, length)?;
+        self.planned_counts += 1;
+        Ok(())
     }
     /// After an operation's changes are planned: make sure the FREE index can
     /// supply each node address they can take, promoting eligible PENDING
@@ -1053,7 +1072,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let count = |n: u64| usize::try_from(n).map_err(|_| Error::Invalid);
         let (addresses, heads, writes) = (count(demand.addresses)?,
             count(demand.addresses + demand.increments + demand.releases)?, count(demand.writes)?);
-        self.counts.reserve_inserts(addresses).map_err(no_memory)?;
+        // A data reference change can open a head, and a count entry when
+        // its count came from the frozen layer.
+        let data = self.planned_counts;
+        let (counts, heads) = (addresses.checked_add(data).ok_or(Error::Invalid)?,
+            heads.checked_add(data).ok_or(Error::Invalid)?);
+        self.counts.reserve_inserts(counts).map_err(no_memory)?;
         self.allocated.reserve_inserts(addresses).map_err(no_memory)?;
         self.heads.reserve_inserts(heads).map_err(no_memory)?;
         self.nodes.reserve_inserts(writes).map_err(no_memory)?;
@@ -1079,6 +1103,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     /// The planned operation ended: drop its copies, keep the pool's buffers.
     pub fn end_planned(&mut self) {
+        self.planned_counts = 0;
         if let Some(pool) = self.pool.as_mut() {
             pool.clear();
         }

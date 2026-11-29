@@ -1271,6 +1271,28 @@ impl<W: Wait + 'static> OpenFiles<W> {
         if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
         Ok(())
     }
+    /// Plan and reserve a shrink's extent trim past `size` and the edit
+    /// storing `inode` with the trimmed nblocks, before the page edit they
+    /// follow (review C2). Returns the inode the plan stores. The records'
+    /// room is the caller's.
+    fn prepare_trim(&mut self, ino: u64, size: u64, mut inode: Inode)
+        -> Result<(Inode, ops::Prepared), ops::Error> {
+        self.files.prepare(|files| {
+            inode.nblocks = files.trim_mappings(ino, size)?;
+            files.put_inode(ino, inode)?;
+            Ok(inode)
+        })
+    }
+    /// Apply what `prepare_trim` planned, with its trim record and the
+    /// inode record `before` names.
+    fn put_prepared_trim(&mut self, ino: u64, size: u64, before: Option<Inode>, inode: Inode,
+        prepared: ops::Prepared) -> Result<(), ops::Error> {
+        self.make_room(2)?;
+        self.files.apply_prepared(prepared)?;
+        self.record(|| Change::Trim { ino, size });
+        if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
+        Ok(())
+    }
     fn record_touches(&mut self, ino: u64, older: Stamps, open: Stamps) -> Result<bool, ops::Error> {
         self.make_room(1)?;
         let changed = apply_inode_touches(&mut self.files, ino, older, open)?;
@@ -1372,12 +1394,6 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.files.rename(from_dir, from, to_dir, to, at)?;
         self.record(|| Change::Rename { from_dir, from: from_copy, to_dir, to: to_copy, at });
         Ok(())
-    }
-    fn trim_mappings(&mut self, ino: u64, size: u64) -> Result<u64, ops::Error> {
-        self.make_room(1)?;
-        let nblocks = self.files.trim_mappings(ino, size)?;
-        self.record(|| Change::Trim { ino, size });
-        Ok(nblocks)
     }
     fn xattr(&mut self, ino: u64, name: &[u8], value: Option<&[u8]>, at: Time) -> Result<(), ops::Error> {
         self.make_room(1)?;
@@ -6589,7 +6605,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let mut admitted = self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize)?;
         let mut staged = Staged::default();
         loop {
-        let (mut state, (mut inode, mapped_tail, grant, before, prepared)) = self.reserve_with_pressure(
+        let (mut state, (inode, mapped_tail, planned, before)) = self.reserve_with_pressure(
             CostOp::Resize, admitted, || self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize), |state| {
                 let inode = state.regular(node.ino)?;
                 check(state.attrs(node.ino)?)?;
@@ -6599,7 +6615,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 if size == inode.size
                     && (!clear_setid || inode.mode & content_privilege(inode.mode) == 0)
                 {
-                    return Ok((inode, false, None, None, None));
+                    return Ok((inode, false, None, None));
                 }
                 let floor = size / BLOCK_SIZE as u64 * BLOCK_SIZE as u64;
                 let mapped_tail = if size < inode.size && size % BLOCK_SIZE as u64 != 0 {
@@ -6610,7 +6626,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     frozen || match self.tail_backed(state, node.ino, floor, &mut staged)? {
                         Some(backed) => backed,
                         // The reservations come after this: stage the cold nodes and retry.
-                        None => return Ok((inode, false, None, None, None)),
+                        None => return Ok((inode, false, None, None)),
                     }
                 } else { false };
                 // Shrinking records the trim and the inode; growing, the inode.
@@ -6618,18 +6634,21 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 state.files.make_room(if size < inode.size { 2 } else { 1 }).map_err(errno)?;
                 // The inode replay record's comparison copy precedes the page edit.
                 let before = state.files.replay_before(node.ino).map_err(errno)?;
-                // Growing stores only the inode: its edit is planned and
-                // reserved here (review C2). A shrink's nblocks follows its
-                // trim, so its inode edit is not planned here.
-                let prepared = if size < inode.size { None } else {
-                    let mut grown = inode;
-                    grown.size = size;
-                    grown.mtime = now();
-                    grown.ctime = grown.mtime;
-                    if clear_setid {
-                        grown.mode &= !content_privilege(grown.mode);
-                    }
-                    Some((grown, state.files.prepare_inode(node.ino, grown).map_err(errno)?))
+                // The inode edit, and a shrink's extent trim with its
+                // reference changes, are planned and reserved here, before
+                // the page edit (review C2). A shrink's nblocks follows its
+                // trim, so the plan computes the inode it stores.
+                let mut changed = inode;
+                changed.size = size;
+                changed.mtime = now();
+                changed.ctime = changed.mtime;
+                if clear_setid {
+                    changed.mode &= !content_privilege(changed.mode);
+                }
+                let prepared = if size < inode.size {
+                    state.files.prepare_trim(node.ino, size, changed).map_err(errno)?
+                } else {
+                    (changed, state.files.prepare_inode(node.ino, changed).map_err(errno)?)
                 };
                 let grant = state.reserve_data(
                     node.ino,
@@ -6638,7 +6657,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     if size < inode.size { Operation::Truncate } else { Operation::Allocate },
                     false,
                 )?;
-                Ok((inode, mapped_tail, Some(grant), before, prepared))
+                Ok((inode, mapped_tail, Some((grant, prepared)), before))
             },
         )?;
         if staged.needs_io() {
@@ -6647,7 +6666,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             continue;
         }
         let _edit = self.inner.costs.span(CostOp::Resize, CostPhase::Edit);
-        let Some(grant) = grant else { return Ok(()); };
+        let Some((grant, (changed, prepared))) = planned else { return Ok(()); };
         if node.map.prepare_resize(inode.size, size).is_err() {
             state.reservations.release(grant.grant);
             return Err(Errno(ENOMEM));
@@ -6672,9 +6691,6 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 continue;
             }
             state.finish_data(node.ino, grant, result)?;
-            let result = state.files.trim_mappings(node.ino, size);
-            let result = state.edited(&[node.ino], result);
-            inode.nblocks = state.after_pages("resize-trim", result)?;
         } else {
             if let Err(error) = state.reserve_dirty(node.ino) {
                 state.reservations.release(grant.grant);
@@ -6683,20 +6699,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             state.finish_data(node.ino, grant, Ok(()))?;
         }
         state.files.replay_bounds = None;
-        let result = match prepared {
-            Some((grown, prepared)) => {
-                inode = grown;
-                state.files.put_prepared_inode(node.ino, before, inode, prepared)
-            }
-            None => {
-                inode.size = size;
-                inode.mtime = now();
-                inode.ctime = inode.mtime;
-                if clear_setid {
-                    inode.mode &= !content_privilege(inode.mode);
-                }
-                state.files.put_recorded_inode(node.ino, before, inode)
-            }
+        let inode = changed;
+        let result = if shrinking {
+            state.files.put_prepared_trim(node.ino, size, before, inode, prepared)
+        } else {
+            state.files.put_prepared_inode(node.ino, before, inode, prepared)
         };
         let result = state.edited(&[node.ino], result);
         let result = if shrinking { state.after_pages("resize-inode", result) } else { result };

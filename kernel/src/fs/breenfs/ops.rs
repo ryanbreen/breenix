@@ -672,6 +672,15 @@ struct StagedEdit {
     key: Key,
     value: Option<Vec<u8>>,
 }
+/// A reference-count change a staged operation makes outside its tree
+/// edits (a trim's bookend reference, or the release of the item it
+/// replaces), applied before the edit at index `at` (review C2).
+struct StagedCount {
+    at: usize,
+    start: u64,
+    length: u64,
+    increment: bool,
+}
 /// Files state a staged operation changes after its edits apply.
 enum Follow {
     NextInode { dir: u64, next: u64 },
@@ -684,6 +693,7 @@ enum Follow {
 #[derive(Default)]
 struct Staged {
     edits: Vec<StagedEdit>,
+    counts: Vec<StagedCount>,
     follow: Vec<Follow>,
 }
 /// Edits `Files::prepare` planned and reserved, for `apply_prepared`.
@@ -960,6 +970,25 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(())
     }
 
+    /// Change the reference count of the allocation at `start`, or stage
+    /// the change after the edits staged so far.
+    fn change_count(&mut self, start: u64, length: u64, increment: bool) -> Result<(), Error> {
+        if let Some(staged) = self.staged.as_mut() {
+            staged.counts.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            staged.counts.push(StagedCount { at: staged.edits.len(), start, length, increment });
+            return Ok(());
+        }
+        self.apply_count(start, length, increment)
+    }
+
+    fn apply_count(&mut self, start: u64, length: u64, increment: bool) -> Result<(), Error> {
+        if increment {
+            Ok(self.txn.increment(start, length)?)
+        } else {
+            Ok(self.txn.release(start, length, false)?)
+        }
+    }
+
     /// Record a Files change that follows the staged edits, or make it now.
     fn follow(&mut self, follow: Follow) -> Result<(), Error> {
         match self.staged.as_mut() {
@@ -1061,6 +1090,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 let root = self.tree(edit.ino).root;
                 self.txn.plan_change(root, edit.key, edit.value.as_deref())?;
             }
+            for count in &staged.counts {
+                self.txn.plan_count_change(count.start, count.length)?;
+            }
             self.txn.reserve_planned()?;
             let orphans = staged.follow.iter().filter(|follow| matches!(follow, Follow::Orphan { .. })).count();
             self.orphans.reserve_inserts(orphans).map_err(|_| Error::ENOMEM)?;
@@ -1079,9 +1111,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Apply what `prepare` planned and reserved, as one unit.
     pub(super) fn apply_prepared(&mut self, Prepared(staged): Prepared) -> Result<(), Error> {
         let applied = self.whole(|files| {
-            for edit in &staged.edits {
+            // Each count change runs where the operation made it, between
+            // its edits, so an EXTENT edit sees the counts it saw.
+            let mut counts = staged.counts.iter().peekable();
+            for (i, edit) in staged.edits.iter().enumerate() {
                 preemption_point();
+                while let Some(count) = counts.next_if(|count| count.at == i) {
+                    files.apply_count(count.start, count.length, count.increment)?;
+                }
                 files.apply(edit.ino, edit.key, edit.value.as_deref())?;
+            }
+            for count in counts {
+                files.apply_count(count.start, count.length, count.increment)?;
             }
             for follow in staged.follow {
                 files.apply_follow(follow)?;
@@ -2455,7 +2496,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 if first >= last {
                     continue;
                 }
-                self.txn.increment(e.phys_start, u64::from(e.phys_len))?;
+                self.change_count(e.phys_start, u64::from(e.phys_len), true)?;
                 let bookend = Extent {
                     extent_offset: e.extent_offset + first as u32,
                     num_blocks: (last - first) as u32,
@@ -2471,8 +2512,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             }
             if k.offset < start {
                 // Same-key replacement retained its old reference in txn::insert.
-                self.txn
-                    .release(e.phys_start, u64::from(e.phys_len), false)?;
+                self.change_count(e.phys_start, u64::from(e.phys_len), false)?;
             } else {
                 self.delete(ino, k)?;
             }

@@ -2731,18 +2731,28 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
     counted 797 and 798 allocations on different launches of one binary. So one launch may end one
     short of the baseline's last ordinal, and that is reported rather than failed. The cause of the
     variation is not identified.
-- Open after the #3362 review answer, for the coordinator:
-  - C3, a refused AHCI waiter during publication writes. Parking N there needs the block cache to
-    let a publisher abandon a hold group: its Dirty entries keep the group, a new group's stage
-    of the same block is refused, and a peer-assisted `OutOfMemory` stays in the group. A refusal
-    after ring 0's superblock is written must instead retry in place. This is a block cache
-    interface change (or a preallocated AHCI write waiter), so it is not made here.
-  - M10, replay's allocations after acknowledgement. The deviation above, replay restarting from
-    N's installed view instead of DEV-80's per-mutation reservation, stands until the coordinator
-    rules on it.
-  - C2's shrinking resize. It still edits pages before its extent trim and inode edit:
-    `remove_range` changes reference counts on the transaction directly, so the trim cannot run
-    in the staged pass until those count changes are staged too.
+- Rulings on the items the #3362 review answer left open:
+  - C3, a refused AHCI waiter during publication writes, goes to the block drivers in a
+    separate PR, not BreenFS (DEV-93(3)): admission is to wait for a slot preallocated at port
+    setup, without allocating.
+  - M10, replay's allocations after acknowledgement, is closed by DEV-92(1a): replay restarts
+    from N's installed view instead of reserving per mutation at admission.
+  - C2's shrinking resize (DEV-93(4)) now plans its extent trim and inode edit before the page
+    edit, the same two passes as write and grow (details below).
+- C2's shrink path (DEV-93(4), DEV-39(2) details):
+  - `remove_range` stages its bookend increments and its explicit release (`StagedCount`) with
+    the position among the staged edits where each was made, and `apply_prepared` applies each
+    one at that position. An EXTENT edit then sees the counts it saw when the operation ran.
+  - Planning reads each staged count (`Transaction::plan_count_change`) and counts it, with each
+    EXTENT edit's release of a different replaced reference, so `reserve_planned` adds a head and
+    a count entry per data reference change. Before, an EXTENT edit's release could open a head
+    the reservation had not counted.
+  - The resize computes the inode it stores before the page edit, so its mtime and ctime are
+    taken there. `prepare_trim` plans the trim and the inode edit, with nblocks from the staged
+    extents, and `put_prepared_trim` applies both and records Trim, then the inode record, in the
+    room taken before the page edit. `OpenFiles::trim_mappings` has no caller left and is removed.
+  - The sweep's Shrink case is the check: it was red on 4a7442dd2 at allocation 29 of 42 (the
+    mount latched at resize-trim). The fix adds planning allocations, so the case has 78.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 
