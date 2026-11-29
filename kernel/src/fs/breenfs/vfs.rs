@@ -745,7 +745,7 @@ struct MountState<W: Wait + 'static> {
     replay_cursor: ReplayCursor,
     // Frozen N whose preparation the heap refused, unchanged since its
     // freeze, until memory frees (DEV-88(3)). Its receipts keep waiting.
-    parked: Option<FrozenGeneration<W>>,
+    parked: Option<Box<FrozenGeneration<W>>>,
     // The memory epoch of the last refused publication step, which a retry
     // waits to see change (`memory::ready`).
     memory_wait: Option<u64>,
@@ -4973,8 +4973,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 injection,
             )
         };
-        let FrozenGeneration { seed, commit, pages, dirty_nodes, grants, mut ledger, .. } = frozen;
-        let mut refresh = dirty_nodes;
+        let mut refresh = core::mem::take(&mut frozen.dirty_nodes);
         for ino in touched { refresh.insert_reserved(ino); }
         // INSTALL (601(4)): the second exclusion section. Swap the published
         // view to N and drop the frozen layer's reference: constant work.
@@ -4999,7 +4998,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 state.durable_pending = Some(durable_pending);
                 // With the free count that excludes N's allocations, stop
                 // charging N's grants for them; each is released below (M3).
-                ledger.retire(grants.blocks);
+                frozen.ledger.retire(frozen.grants.blocks);
                 *self.inner.mounted_root.device.published.lock() = Some(sb.clone());
                 // The publication keeps its own reference: no page is freed here.
                 let installed_pages = state.pending.take();
@@ -5048,20 +5047,19 @@ impl<W: Wait + 'static> BreenFs<W> {
         drop(publication);
         // After the exclusion, on the worker, in this order (601(4)): wake N's
         // receipts, then release N's grants.
-        commit.wake(result.map_err(|_| super::commit::Error::EIO));
+        frozen.commit.wake(result.map_err(|_| super::commit::Error::EIO));
         {
             let _cleanup = self.inner.costs.span(CostOp::Commit, CostPhase::Cleanup);
             let installed = result.is_ok();
-            for grant in grants {
+            for grant in core::mem::take(&mut frozen.grants) {
                 preemption_point();
                 #[cfg(test)] publication_phases::visit(3);
-                if installed { ledger.release_retired(grant); } else { ledger.release(grant); }
+                if installed { frozen.ledger.release_retired(grant); } else { frozen.ledger.release(grant); }
             }
         }
         drop(retired);
         drop(abandoned_replay);
-        drop(seed);
-        drop(pages);
+        drop(frozen);
         preemption_point();
         self.inner.signal.wake_all();
         result.map(|_| true).map_err(|_| Errno(EIO))
@@ -5198,7 +5196,7 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// The heap refused frozen N's preparation (DEV-88(3)). Drop the copy and
     /// keep N, unchanged since its freeze, for a retry once memory frees. N's
     /// receipts keep waiting and the mount stays writable.
-    fn park(&self, mut frozen: FrozenGeneration<W>) -> Result<bool, Errno> {
+    fn park(&self, mut frozen: Box<FrozenGeneration<W>>) -> Result<bool, Errno> {
         let copy = frozen.files.take();
         {
             let mut state = self.mutation_lock(CostOp::Commit);
@@ -5216,9 +5214,12 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// swap or a fixed-size allocation, except the copy of N's space and
     /// Files state that N's preparation edits (DEV-88(3)), which is taken
     /// before anything moves.
-    fn freeze(&self, state: &mut MountState<W>, now_ns: u64) -> Result<FrozenGeneration<W>, Errno> {
+    fn freeze(&self, state: &mut MountState<W>, now_ns: u64) -> Result<Box<FrozenGeneration<W>>, Errno> {
         // The refusable steps precede the receipt transfer, so a refusal
         // leaves each fsync waiter with the committer, whose failure wakes it.
+        // Keep N's two Files views in the same allocation through freeze,
+        // publication and a possible park, off the worker's kernel stack.
+        let generation = Box::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
         let recorded = Arc::try_new(AtomicBool::new(false)).map_err(|_| Errno(ENOMEM))?;
         let mut pages = Arc::try_new(FrozenPages { nodes: OrderedMap::new(), bytes: 0 })
             .map_err(|_| Errno(ENOMEM))?;
@@ -5264,7 +5265,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         state.policy = CommitPolicy::new(now_ns);
         // SeqCst: touch() pairs this store with its slot record (x11c M4).
         self.inner.generation.store(commit.generation() + 1, Ordering::SeqCst);
-        Ok(FrozenGeneration {
+        Ok(Box::write(generation, FrozenGeneration {
             seed,
             files: Some(files),
             recorded,
@@ -5277,11 +5278,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             ledger: state.reservations.clone(),
             reap,
             free_blocks: state.durable.free_blocks,
-        })
+        }))
     }
     /// Frozen N failed before install: fail the mount, N+1's receipts with
     /// it, then N's receipts and grants after the exclusion.
-    fn abandon(&self, mut frozen: FrozenGeneration<W>, branch: &'static str, error: Errno) -> Result<bool, Errno> {
+    fn abandon(&self, mut frozen: Box<FrozenGeneration<W>>, branch: &'static str, error: Errno) -> Result<bool, Errno> {
         let abandoned_replay = {
             let mut state = self.mutation_lock(CostOp::Commit);
             let _excluded = self.inner.costs.span(CostOp::Commit, CostPhase::MountExcluded);

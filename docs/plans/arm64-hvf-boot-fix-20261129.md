@@ -41,3 +41,21 @@ DEV-39(2) deviation. The ruling's proposed MMIO accessor fix does not fit
 the trace because the failing store reached the device-mapped aperture
 after a stack overflow, so the fix removes the oversized mount temporary
 at its source.
+
+## Publication worker
+
+The first stamped fix mounted root and accepted SSH. Before the first timed
+sample, unpacking the benchmark sources caused the `breenfs-commit` thread
+to cross its 128 KiB kernel stack guard. The capture gives FAR
+`0xffff018000021000` and ELR `0xffff0000409ea1fc`
+(`stp x4, x5, [sp, #0x20]` in the synchronous exception save).
+The captured LR is in the frame allocator, and the ELF's freeze and space
+copy path uses 128,768 bytes before the remaining allocator and exception
+frames. The disassembly check reserves 4 KiB for those frames and goes red
+at 132,864 bytes.
+
+Allocate the frozen generation before transferring the receipt boundary or
+moving any map. The two Files views remain in that allocation through
+preparation, publication and an optional park. A refused allocation uses
+the existing retry path with the generation still open. This is a storage
+change within the mount's existing publication design.
