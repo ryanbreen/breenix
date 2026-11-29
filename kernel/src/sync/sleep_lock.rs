@@ -124,6 +124,7 @@ impl Parker {
 
     #[cfg(test)]
     fn wake(&self) {
+        self.host.direct_wakes.fetch_add(1, Ordering::SeqCst);
         let _sleep = self.host.sleep.lock().unwrap();
         self.host.wake.notify_all();
     }
@@ -133,6 +134,9 @@ impl Parker {
 #[derive(Default)]
 struct HostPark {
     parks: core::sync::atomic::AtomicU64,
+    /// Wakes made from the release itself; in the kernel these enter the
+    /// scheduler.
+    direct_wakes: core::sync::atomic::AtomicU64,
     sleep: std::sync::Mutex<()>,
     wake: std::sync::Condvar,
 }
@@ -426,6 +430,12 @@ impl<T> SleepRwLock<T> {
     #[cfg(test)]
     pub fn parks(&self) -> u64 {
         self.parker.host.parks.load(Ordering::SeqCst)
+    }
+
+    /// Host checks: releases that woke contenders directly.
+    #[cfg(test)]
+    pub fn direct_wakes(&self) -> u64 {
+        self.parker.host.direct_wakes.load(Ordering::SeqCst)
     }
 }
 

@@ -11,6 +11,8 @@
 //! - A writer parked behind a reader does not hold off a kernel-mode fault,
 //!   which may not be able to yield the CPU the writer is queued on; a
 //!   user-mode fault still stands aside for it and refaults.
+//! - The exclusive try, taken under PROCESS_MANAGER, releases without waking
+//!   a parked contender directly.
 use crate::memory::address_space_core::{
     install_absent, AddressSpaceCore, Installed, PageInstall, FAULT_LOCK_TRIES,
 };
@@ -314,6 +316,34 @@ fn a_user_fault_stands_aside_for_a_parked_writer() {
     drop(reader);
     writer.join().unwrap();
     assert!(space.fault_mapping_or_yield().is_some());
+}
+
+/// The exclusive try is the acquisition for a holder of PROCESS_MANAGER (the
+/// last row's `retire_tables`, the in-kernel fork fixtures). A parked
+/// contender (a /proc reader on the dying pid, `shmem::invalidate_object`)
+/// must not be woken from that release directly: the wake takes the
+/// scheduler lock, which comes before PROCESS_MANAGER. It still gets the lock.
+#[test]
+fn the_exclusive_try_releases_without_a_direct_wake() {
+    let ledger = Arc::new(Ledger::default());
+    let space = space(&ledger, &[VMA]);
+    let held = space.try_write().expect("the lock is free");
+    let parks_before = space.mapping_parks();
+    let reader = {
+        let space = space.clone();
+        thread::spawn(move || space.read().0.len())
+    };
+    while space.mapping_parks() == parks_before {
+        thread::yield_now();
+    }
+    let direct = space.mapping_direct_wakes();
+    drop(held);
+    assert_eq!(
+        space.mapping_direct_wakes(),
+        direct,
+        "the release under PROCESS_MANAGER woke a contender directly, through the scheduler lock"
+    );
+    assert_eq!(reader.join().unwrap(), 1, "the parked reader got the lock");
 }
 
 #[test]

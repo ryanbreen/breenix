@@ -258,6 +258,12 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     pub fn mapping_parks(&self) -> u64 {
         self.mapping.parks()
     }
+
+    /// Host checks: mapping-lock releases that woke contenders directly.
+    #[cfg(test)]
+    pub fn mapping_direct_wakes(&self) -> u64 {
+        self.mapping.direct_wakes()
+    }
 }
 
 /// A page table a fault installs into: whether a page is mapped, and an
