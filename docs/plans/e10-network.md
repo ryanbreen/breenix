@@ -715,3 +715,9 @@ concurrency, loss or RTT named in the prediction.
 - Size the RX reserve charge from the locally advertised receive MSS, rounded
   up to whole frames, because the peer's MSS limits our sends and can be
   smaller than the segments we agreed to receive.
+- Cap the wire window in bytes of full-sized traffic per remaining slot
+  because TCP has no fragment-count field and short segments may consume a
+  slot each. Keep the earlier window edge for in-flight segments while
+  tracking the last offer for reopening. A peek waiting for more bytes
+  returns the queued prefix at either receive limit because it cannot
+  consume that prefix to free space.
