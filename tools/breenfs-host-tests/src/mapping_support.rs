@@ -1,13 +1,17 @@
 // Pinned host frames for the production file_map writeback entry points.
 use crate::{
     errno::Errno,
-    memory::readahead::{self, Cost, Readahead},
+    memory::{
+        lru::{self, PageLinks},
+        page_tree::{Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag},
+        readahead::{self, Cost, Readahead},
+    },
     vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode},
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
 // The kernel's SpinLock raises the preemption depth, which the host does not model.
 use spin::Mutex as SpinLock;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 const PAGE_SIZE: u64 = 4096;
 const WRITEBACK_PAGES: usize = 64;
@@ -19,7 +23,8 @@ pub struct MapState {
     pub mapped_size: HostMappedSize,
 }
 struct MapShared {
-    filesystem: Arc<dyn FileSystem>,
+    filesystem: Mutex<Weak<dyn FileSystem>>,
+    native: bool,
     inner: Mutex<MapInner>,
     resident: AtomicBool,
     dirty: AtomicBool,
@@ -30,7 +35,7 @@ struct MapShared {
 }
 struct MapInner {
     mapped_size: u64,
-    pages: PageVec<CachePage>,
+    pages: PageMap,
     holes: PageVec<()>,
     poisoned: PageVec<()>,
     bindings: Vec<BindingRec>,
@@ -40,6 +45,7 @@ struct MapInner {
     write_opens: usize,
     writeback_cursor: u64,
     writeback_epoch: u64,
+    stale_view: bool,
 }
 // PageVec and mutation algorithms are extracted from production file_map.rs.
 struct BindingRec {
@@ -84,14 +90,114 @@ impl PhysFrame {
         self.0 as u64
     }
 }
+/// One reference to a host frame (the kernel's leaf reference). Host frames
+/// are page-aligned allocations, each with a `HostDesc` standing for its
+/// frame metadata entry; the last reference frees the frame.
+#[derive(Debug)]
 struct CachePage {
     frame: PhysFrame,
-    _storage: Box<[u8; 4096]>,
-    dirty: bool,
-    gen: u64,
-    written: Option<WritebackReceipt>,
-    icache_clean: bool,
-    readahead: bool,
+}
+/// A host frame's descriptor: the page-cache fields of the kernel's
+/// `FrameMeta` (docs/plans/e3-page-cache.md 4.4), its two `use` words, its
+/// leaf references, and the LRU pool its zone stands for.
+#[derive(Debug, Default)]
+pub struct HostDesc {
+    refs: AtomicU32,
+    next: AtomicU64,
+    slab: AtomicU64,
+    cache: AtomicU64,
+    index: AtomicU64,
+    pflags: AtomicU32,
+    version: AtomicU32,
+    dirty_gen: AtomicU64,
+    pool: AtomicUsize,
+}
+impl HostDesc {
+    fn link_next(&self) -> u64 { self.next.load(Ordering::Relaxed) }
+    fn set_link_next(&self, pfn: u64) { self.next.store(pfn, Ordering::Relaxed) }
+    fn link_prev(&self) -> u64 { self.slab.load(Ordering::Relaxed) }
+    fn set_link_prev(&self, pfn: u64) { self.slab.store(pfn, Ordering::Relaxed) }
+    fn clear_links(&self) {
+        self.next.store(u64::MAX, Ordering::Relaxed);
+        self.slab.store(0, Ordering::Release);
+    }
+    fn cache(&self) -> u64 { self.cache.load(Ordering::Acquire) }
+    fn set_cache(&self, cache: u64, index: u64) {
+        self.index.store(index, Ordering::Relaxed);
+        if cache != 0 {
+            self.pflags.store(0, Ordering::Relaxed);
+        }
+        self.cache.store(cache, Ordering::Release);
+    }
+    fn page_index(&self) -> u64 { self.index.load(Ordering::Relaxed) }
+    fn pflags(&self) -> u32 { self.pflags.load(Ordering::Acquire) }
+    fn pflags_set(&self, bits: u32) { self.pflags.fetch_or(bits, Ordering::AcqRel); }
+    fn pflags_clear(&self, bits: u32) { self.pflags.fetch_and(!bits, Ordering::AcqRel); }
+    fn pflags_exchange(&self, current: u32, new: u32) -> Result<u32, u32> {
+        self.pflags.compare_exchange(current, new, Ordering::AcqRel, Ordering::Acquire)
+    }
+    fn version(&self) -> u32 { self.version.load(Ordering::Acquire) }
+    fn bump_version(&self) { self.version.fetch_add(1, Ordering::AcqRel); }
+    fn dirty_gen(&self) -> u64 { self.dirty_gen.load(Ordering::Acquire) }
+    fn set_dirty_gen(&self, generation: u64) { self.dirty_gen.store(generation, Ordering::Release) }
+}
+type Desc = HostDesc;
+const HOST_FRAME: core::alloc::Layout = match core::alloc::Layout::from_size_align(4096, 4096) {
+    Ok(layout) => layout,
+    Err(_) => panic!("host frame layout"),
+};
+/// Each live host frame's descriptor by pfn. A descriptor outlives its
+/// frame, as frame metadata does, and is reused when the address is.
+static HOST_FRAMES: std::sync::Mutex<alloc::collections::BTreeMap<u64, &'static HostDesc>> =
+    std::sync::Mutex::new(alloc::collections::BTreeMap::new());
+fn desc(frame: PhysFrame) -> &'static Desc {
+    *HOST_FRAMES.lock().unwrap().get(&frame_pfn(frame)).expect("a cache frame has a host descriptor")
+}
+fn frame_ptr(frame: PhysFrame) -> *mut u8 { frame.0 as *mut u8 }
+fn frame_pfn(frame: PhysFrame) -> u64 { frame.0 as u64 / PAGE_SIZE }
+fn frame_of(pfn: u64) -> PhysFrame { PhysFrame((pfn * PAGE_SIZE) as usize) }
+fn frame_refs(frame: PhysFrame) -> u32 { desc(frame).refs.load(Ordering::Acquire) }
+std::thread_local! {
+    /// The LRU pool this thread's new cache pages join: each stands for the
+    /// zones of one test, so a test's reclaim scans only its own pages.
+    static LRU_POOL: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+static NEXT_POOL: AtomicUsize = AtomicUsize::new(1);
+/// Put this thread's new cache pages, and its reclaim scans, on a pool of
+/// LRU lists of their own, so a test's reclaim meets only its own pages.
+pub fn own_lru_pool() {
+    let pool = NEXT_POOL.fetch_add(1, Ordering::Relaxed);
+    LRU_POOL.with(|slot| slot.set(pool));
+}
+fn page_zone(desc: &Desc) -> usize { desc.pool.load(Ordering::Relaxed) }
+static HOST_LRUS: std::sync::Mutex<alloc::collections::BTreeMap<usize, Arc<Mutex<lru::Lru>>>> =
+    std::sync::Mutex::new(alloc::collections::BTreeMap::new());
+std::thread_local! {
+    /// Make the next `with_lru` on this thread find its lists busy.
+    static LRU_BUSY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+/// While `busy` is set, this thread's `try_lock` of its pool's lists fails,
+/// as if another CPU held them.
+pub fn hold_lru_lock(busy: bool) { LRU_BUSY.with(|slot| slot.set(busy)); }
+std::thread_local! {
+    static LRU_WAITS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+/// This thread's waiting acquisitions of the lists' locks.
+pub fn lru_waits() -> usize { LRU_WAITS.with(core::cell::Cell::get) }
+fn with_lru<R>(zone: usize, wait: bool, f: impl FnOnce(&mut lru::Lru) -> R) -> Option<R> {
+    let lists = HOST_LRUS.lock().unwrap().entry(zone).or_insert_with(|| Arc::new(Mutex::new(lru::Lru::new()))).clone();
+    if !wait && LRU_BUSY.with(core::cell::Cell::get) {
+        return None;
+    }
+    if wait {
+        LRU_WAITS.with(|count| count.set(count.get() + 1));
+    }
+    let mut lists = if wait { lists.lock() } else { lists.try_lock()? };
+    Some(f(&mut lists))
+}
+fn lru_zones() -> core::ops::Range<usize> {
+    let pool = LRU_POOL.with(core::cell::Cell::get);
+    pool..pool + 1
 }
 // The readahead worker's queue, its free-memory reading and its waits
 // (docs/plans/e3-page-cache.md 8.2). The queue and the budget it charges are
@@ -152,25 +258,60 @@ impl CachePage {
                 }
             });
         }
-        let storage = Box::new([0; 4096]);
-        Ok(Self { frame: PhysFrame(storage.as_ptr() as usize), _storage: storage,
-            dirty: false, gen: 0, written: None, icache_clean: false, readahead: false })
+        // SAFETY: the layout has a nonzero size.
+        let storage = unsafe { alloc::alloc::alloc_zeroed(HOST_FRAME) };
+        assert!(!storage.is_null(), "host frame allocation");
+        let frame = PhysFrame(storage as usize);
+        let desc = *HOST_FRAMES.lock().unwrap().entry(frame_pfn(frame))
+            .or_insert_with(|| Box::leak(Box::new(HostDesc::default())));
+        desc.refs.store(1, Ordering::Release);
+        desc.clear_links();
+        desc.pool.store(LRU_POOL.with(core::cell::Cell::get), Ordering::Relaxed);
+        Ok(Self { frame })
     }
-    fn ptr(&self) -> *mut u8 { self.frame.0 as *mut u8 }
-    fn zero_from(&self, offset: u64) {
-        assert!(offset < PAGE_SIZE);
-        unsafe { core::ptr::write_bytes(self.ptr().add(offset as usize), 0, (PAGE_SIZE - offset) as usize) };
+    fn retain(frame: PhysFrame) -> Result<Self, &'static str> {
+        desc(frame).refs.fetch_add(1, Ordering::AcqRel);
+        Ok(Self { frame })
+    }
+    /// # Safety
+    /// The caller owns the tree's reference to `frame`.
+    unsafe fn adopt(frame: PhysFrame) -> Self { Self { frame } }
+    fn ptr(&self) -> *mut u8 { frame_ptr(self.frame) }
+}
+std::thread_local! {
+    static QUARANTINE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+/// The byte a quarantined freed frame holds.
+pub const FREED_BYTE: u8 = 0xf5;
+/// While set, this thread's freed host frames are filled with `FREED_BYTE`
+/// and kept instead of returned, so a copy from a freed frame reads that
+/// byte rather than memory the host may have reused.
+pub fn quarantine_frames(on: bool) { QUARANTINE.with(|slot| slot.set(on)); }
+impl Drop for CachePage {
+    fn drop(&mut self) {
+        let desc = desc(self.frame);
+        if desc.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // The allocator's free lists share the descriptor's link words
+            // with the LRU lists, so a frame is freed only once it is off them.
+            assert_eq!(desc.pflags() as u8 & (lru::ON_LRU | lru::ISOLATED), 0, "a frame freed while the LRU links it");
+            if QUARANTINE.with(core::cell::Cell::get) {
+                // SAFETY: the last reference to a host frame; it is kept and not reused while quarantined.
+                unsafe { core::ptr::write_bytes(self.ptr(), FREED_BYTE, PAGE_SIZE as usize) };
+                return;
+            }
+            // SAFETY: the last reference to a frame `allocate` made.
+            unsafe { alloc::alloc::dealloc(self.frame.0 as *mut u8, HOST_FRAME) };
+        }
     }
 }
 impl MapState {
     pub fn new(size: u64, _epoch: u64, filesystem: Arc<dyn FileSystem>) -> Result<Self, Errno> {
         let state = Arc::new(MapShared {
-                filesystem,
+                native: matches!(filesystem.cache_policy(), CachePolicy::Native),
+                filesystem: Mutex::new(Arc::downgrade(&filesystem)),
                 inner: Mutex::new(MapInner {
                     mapped_size: size,
-                    pages: PageVec {
-                        entries: Vec::new(),
-                    },
+                    pages: PageMap::new(),
                     holes: PageVec {
                         entries: Vec::new(),
                     },
@@ -184,6 +325,7 @@ impl MapState {
                     write_opens: 0,
                     writeback_cursor: 0,
                     writeback_epoch: 0,
+                    stale_view: false,
                 }),
                 resident: AtomicBool::new(false),
                 dirty: AtomicBool::new(false),
@@ -192,12 +334,22 @@ impl MapState {
                 writeback_requests: AtomicU64::new(0),
                 syncers: AtomicUsize::new(0),
             });
+        // As production `MapState::new` does: the pages' descriptors name the
+        // cache through this weak reference (docs/plans/e3-page-cache.md 12.3).
+        state.inner.lock().pages.owner = Weak::into_raw(Arc::downgrade(&state)) as u64;
         Ok(Self { mapped_size: HostMappedSize(state.clone()), state })
     }
     pub fn cache_counts(&self) -> (usize, usize, usize) {
         let inner = self.state.inner.lock();
-        (inner.pages.len(), inner.pages.entries.iter().filter(|(_, p)| p.dirty).count(),
-            inner.bindings.len())
+        (inner.pages.len(), inner.pages.dirty(0, u64::MAX).count(), inner.bindings.len())
+    }
+    /// A weak reference to the cache, to see when it is freed.
+    pub fn downgrade(&self) -> HostWeakMap {
+        HostWeakMap(Arc::downgrade(&self.state))
+    }
+    /// The pages the cache's tree holds.
+    pub fn resident_indices(&self) -> Vec<u64> {
+        self.state.inner.lock().pages.keys().collect()
     }
     pub fn may_change_exec_image(&self) -> bool {
         self.has_dirty()
@@ -206,23 +358,15 @@ impl MapState {
     /// these frames below is done by file_map.rs, not by the test's caller.
     pub fn shared_stores(&self, bytes: &[u8], writable: bool) {
         let mut inner = self.state.inner.lock();
-        inner.pages.entries.clear();
+        inner.pages.truncate_from(0);
         for (index, bytes) in bytes.chunks(4096).enumerate() {
-            let mut storage = Box::new([0; 4096]);
-            storage[..bytes.len()].copy_from_slice(bytes);
-            let frame = PhysFrame(storage.as_ptr() as usize);
-            inner.pages.entries.push((
-                index as u64,
-                CachePage {
-                    frame,
-                    _storage: storage,
-                    dirty: true,
-                    gen: 1,
-                    written: None,
-                    icache_clean: false,
-                    readahead: false,
-                },
-            ));
+            let page = CachePage::allocate().unwrap();
+            // SAFETY: a fresh host frame; `bytes` is at most one page.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), page.ptr(), bytes.len()) };
+            let frame = page.frame;
+            inner.pages.try_insert(index as u64, page).unwrap();
+            desc(frame).bump_version();
+            inner.pages.set_dirty(index as u64, true);
         }
         inner.writable_shared = usize::from(writable);
         inner.bindings = if writable {
@@ -257,11 +401,22 @@ impl MapState {
         for rec in bindings {
             rec.leaves.retain(|(index, frame)| {
                 if *index < first || *index >= last { return true; }
-                aliases && pages.get(*index).is_some_and(|p| p.dirty || p.frame != *frame)
+                aliases && pages.get(*index).is_some_and(|p| p.dirty() || p.frame != *frame)
             });
         }
     }
 }
+/// A weak reference to a `MapState`'s shared cache (`MapState::downgrade`).
+#[derive(Clone)]
+pub struct HostWeakMap(Weak<MapShared>);
+impl HostWeakMap {
+    /// Whether the cache has not been freed.
+    pub fn alive(&self) -> bool { self.0.strong_count() != 0 }
+    /// Whether the cache is still alive and holds dirty pages.
+    pub fn alive_dirty(&self) -> bool { self.0.upgrade().is_some_and(|state| state.dirty.load(Ordering::Acquire)) }
+}
+/// The kernel's weak cache reference is this host one.
+pub type MapWeak = HostWeakMap;
 #[derive(Clone)]
 pub struct HostBinding(Arc<HostBindingOwner>);
 struct HostBindingOwner { node: Arc<VNode>, id: u64 }
@@ -281,15 +436,20 @@ pub fn try_bind_host(
     for (index, bytes) in bytes.chunks(4096).enumerate() {
         let index = index as u64;
         if populate {
-            let mut page = CachePage::allocate().unwrap();
-            page._storage[..bytes.len()].copy_from_slice(bytes);
+            let page = CachePage::allocate().unwrap();
+            // SAFETY: a fresh host frame; `bytes` is at most one page.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), page.ptr(), bytes.len()) };
             inner.pages.try_insert(index, page).unwrap();
             inner.holes.remove(index);
         } else if !inner.pages.contains(index) && bytes.iter().all(|byte| *byte == 0) {
             // An unpopulated fixture binding stands for the sparse pages of
             // a file: the pages that read as 00 are recorded as Holes, as a
             // fill reports them (E3-4), and the others stay absent.
-            inner.holes.try_insert(index, ()).unwrap();
+            if !inner.holes.contains(index) {
+                inner.holes.try_reserve(1).unwrap();
+                let slot = inner.holes.lower_bound(index);
+                inner.holes.entries.insert(slot, (index, ()));
+            }
         }
     }
     node.map.refresh(&inner);
@@ -486,10 +646,12 @@ impl HostBinding {
         // `resolve_page` calls); only the page-table install is modeled.
         let frame = inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
         let shared = inner.bindings[slot].shared;
-        let cache = inner.pages.get_mut(index).unwrap();
+        let cache = inner.pages.get(index).unwrap();
         if store.is_some() && shared {
-            cache.dirty = true;
-            cache.gen += 1;
+            // As `resolve_page` marks a store fault on a shared page.
+            cache.desc().bump_version();
+            cache.set(PG_ICACHE_CLEAN | PG_RECEIPT | PG_RECEIPT_GEN, false);
+            inner.pages.set_dirty(index, true);
         }
         let rec = &mut inner.bindings[slot];
         let frame = if shared || store.is_none() && !rec.parked.iter().any(|(i, _)| *i == index) {

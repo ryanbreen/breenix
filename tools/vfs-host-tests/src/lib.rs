@@ -64,12 +64,19 @@ mod vfs_host_tests;
 // The readahead window and budget (E3-5), which the mapping entry points use.
 #[path = "../../../kernel/src/memory/readahead.rs"]
 pub mod page_readahead;
+// The FileCache's radix tree and LRU lists (E3-6), which the cache uses.
+#[path = "../../../kernel/src/memory/page_tree.rs"]
+pub mod cache_tree;
+#[path = "../../../kernel/src/memory/lru.rs"]
+pub mod cache_lru;
 // Share the pinned-frame fixture and production mapping entry points.
 pub mod memory {
     pub fn physical_memory_offset() -> HostOffset { HostOffset }
     pub struct HostOffset;
     impl HostOffset { pub fn as_u64(&self) -> u64 { 0 } }
     pub use super::page_readahead as readahead;
+    pub use super::cache_tree as page_tree;
+    pub use super::cache_lru as lru;
     pub mod file_map { include!("../../breenfs-host-tests/src/mapping_support.rs"); }
 }
 

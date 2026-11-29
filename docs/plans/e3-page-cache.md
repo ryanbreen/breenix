@@ -6,6 +6,9 @@ cache, with the ETXTBSY rule of 10.3 (adopted by DEV-49(1)). E3-4 adds the fill 
 claimed frames through `FileSystem::fill`, and BreenFS's fill reads its runs from the device, not through
 the block cache. E3-5 adds readahead for population and the hints: population fills in windows of at most
 `max` pages, and `POSIX_FADV_WILLNEED` queues windows to a readahead worker under a free-memory budget.
+E3-6 adds the FileCache: the pages are a radix tree of frames with their flags and LRU links in FrameMeta,
+BreenFS's mounts keep each file's cache in a cache index after its last binding and VNode, and the zones'
+LRU lists, the page-cache shrinker and the page daemon reclaim clean pages no binding covers.
 Builders
 append the detail deviations they make under DEV-39(2) to section 22.
 
@@ -2617,3 +2620,119 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   (66 rather than 64 for the four-extent file, 28 rather than 23 for the 29-extent one). E3-4 removed
   the 16-page windows for this cost; a larger `max`, once E4 reports a queue depth, puts fewer window
   ends inside runs.
+- **E3-6, the name (4.1).** The FileCache keeps the name `MapState`, because the name reaches
+  `kernel/src/syscall/`, which DEV-67 gives to the other lane while this PR runs.
+- **E3-6, what the tree holds (4.3).** The tree (`PageMap`) holds the frame entries; Holes and poisoned
+  pages stay in their sorted index sets beside it, because each Hole is inserted by the post-disk hooks
+  from room `prepare_write` and `prepare_resize` reserved in that set, and before E3-11 a Hole exists
+  only for a binding's fault. The tree's `Hole` value kind stays for E3-11's fill-reported Holes.
+- **E3-6, FrameMeta's fields (4.4).** FrameMeta grows to 64 bytes with `cache`, `index`, `pflags`,
+  `version` and `dirty_gen`. There is no `refs` word: the tree's reference, a fill's and a reclaim scan's
+  isolation reference stay the frame's leaf references (`CachePage`), because the frame's lifetime is
+  already counted there and a second count would have to agree with it. `version` is the mapped-store
+  version that today's writeback receipts compare, and `dirty_gen` holds a receipt's generation, with
+  `PG_RECEIPT` standing for a receipt of the current version, because today's per-page `gen` and
+  `written` records have to fit the descriptor until E3-8 replaces them.
+- **E3-6, DIRTY (4.3, 4.4).** `PG_DIRTY` in `pflags` is the page's state and the tree's DIRTY tag mirrors
+  it (`PageMap::set_dirty`), because a scan reads the flag without the tree and writeback finds dirty pages
+  through the tag.
+- **E3-6, the node source (4.3).** Tree nodes come from the kernel heap, which since E1-9 serves a
+  `Node`'s layout from its slab classes, rather than from a cache of their own, because the heap's slab
+  classes are E1's slab caches and the host checks then use the same source code.
+- **E3-6, the reservation (4.3).** A store reserves `PageTree::run_nodes(first, last)`: per level, the nodes
+  that cover the run, and a root chain for growth. `worst_case_nodes` reserves a full path per page, which
+  is about 3,000 nodes for a 1,000-page run where `run_nodes` takes about 20.
+- **E3-6, reaching a page's cache (12.3).** Each descriptor records the address of a weak reference the
+  cache owns (`PageMap::owner`), and a scan upgrades it under the lists' lock, because the cache removes its
+  pages from the lists before it gives that reference back, so the upgrade never meets freed memory and a
+  cache being dropped refuses it. <!-- claim-lint:ok: kernel/src/memory/file_map.rs owner_of and PageMap's Drop; checked by tools/breenfs-host-tests/src/file_cache.rs a_cache_dropped_during_an_isolation_is_freed_after_it. -->
+- **E3-6, the cache's filesystem (4.2).** `MapShared` holds its filesystem weakly, with its cache policy
+  recorded at creation, and a VNode that takes a kept cache over points it at its own filesystem, because a
+  strong reference made a cycle (mount, index, cache, filesystem) that kept an unmounted snapshot alive.
+- **E3-6, the cache index (4.2).** BreenFS's `MountState::caches` maps an inode to its cache and its
+  incarnation (`created_generation`). Each open and create records the VNode's cache; an open of a dead
+  VNode's inode takes the kept cache over unless the incarnation changed. An entry goes at the last close
+  when the inode has no link or the cache is idle, at an unlink or rename over a closed file
+  (`forget_unlinked_cache`), in a bounded sweep of 8 entries per node-notification share once reclaim
+  emptied it, at an observer's adoption, and at teardown and staging-tree removal. The unlinked check reads
+  the inode only in `remove` and `rename`, for an inode with a kept cache and no VNode, because a check in
+  `edited` read inodes on unrelated edits and changed the metadata-cache costs the BreenFS checks pin.
+  Snapshot views (`GenerationView`) keep their per-open VNodes and no index.
+- **E3-6, an observer's adoption (4.2).** An open file drops its clean pages and Holes that no binding
+  covers and no claim holds (`drop_unbound_clean`), and a kept cache no VNode holds goes whole, because
+  before E3-11 a bound page cannot be refilled by its fault.
+- **E3-6, REFERENCED (12.1).** A population (mmap or exec) that finds a page already resident sets
+  `REFERENCED`; the faults that then map a population's own pages do not, because before E3-11 every mapped
+  page is faulted once after its population, and counting that fault made every page look used twice. <!-- claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page. -->
+- **E3-6, putting pages back (12.3).** A page reclaim keeps for its state (a binding, a claim, dirty bytes,
+  a page-table entry) goes back to the active list, and one whose cache's lock was busy to the inactive head,
+  because kept pages left on the inactive list held it above half of the active one, so aging stopped and
+  reclaimable pages stayed on the active list.
+- **E3-6, the lists' lock in direct reclaim (12.3, E1 7.3).** Direct reclaim takes the lists' lock with
+  `try_lock` to isolate, and stops with no progress when it is busy; it then waits for the lock to put its
+  isolated pages back, because a page left isolated is lost to the lists, and the lock's holders only edit
+  lists with interrupts masked. The locks are `IrqSpinLock`s.
+- **E3-6, aging (12.1).** `Lru::age_active` ages while `inactive * 2 < active`, because `inactive <
+  active / 2` rounds a one-page active list to 0 and never ages it. <!-- claim-lint:ok: kernel/src/memory/lru.rs age_active; checked by tools/breenfs-host-tests/src/mapped_writeback.rs populated_pages_survive_eviction_until_the_binding_is_published. -->
+- **E3-6, the page daemon (12.4).** It reads the zones' pressure flags every 200 ms and reclaims back to
+  `high`, rather than waiting for a wake from the allocator, because the allocator crosses `low` inside
+  allocations that may not wake a thread; the allocator's slow path runs the shrinker itself. A retaining
+  filesystem's service start registers the shrinker and starts the daemon. It does not ask mounts to freeze
+  for dirty pages, because before E3-8 the dirty cache pages are mapped stores the writeback service
+  already writes back. <!-- claim-lint:ok: kernel/src/memory/file_map.rs page_daemon and start_page_daemon, a design record of this PR. -->
+- **E3-6, the service pin.** BreenFS's mapping pin on a VNode goes once its cache needs no service
+  (`needs_service`: no binding, claim, poison, dirty page or pending request), and on a failed mount once the
+  cache is empty, and the last binding's drop asks for the service pass that releases it, because clean
+  pages no longer keep the pin and the pass used to come from the unbind's eviction request.
+- **E3-6, MappedOnly and E3-5.** A `MappedOnly` cache (ext2) keeps today's eviction at unbind (6.5, DEV-49
+  Q3). E3-5's window retirement still drops a retired window's unbound pages, because it is how hints stay
+  within their budget, and E3-7's readahead on read revisits it.
+- **E3-6, `/proc/breenix/pagecache`.** It gains `resident_pages`, each zone's `lru_<zone>_inactive` and
+  `lru_<zone>_active`, `reclaim_scanned`, `reclaim_isolated`, `reclaim_freed`, `reclaim_busy` and
+  `daemon_passes`.
+- **E3-6, the checks.** The 16 MiB checks load three bytes of each page through the binding, because a
+  byte-by-byte load of 16 MiB through the host fault model takes about 10 s. A page a binding covers stands
+  for an `mlock`ed one, because before E3-11 reclaim keeps every covered page (12.2). The dropped-cache
+  check drops the index's reference by unlinking the closed file from the scan's hook. Host frames carry a
+  host descriptor table, and each reclaim check puts its pages on LRU lists of its own (`own_lru_pool`). <!-- claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs, the checks this entry describes. -->
+- **E3-6, existing checks.** The checks that pinned eviction at unbind keep their properties under
+  retention: `healthy_cache_returns_to_baseline_after_unmap_and_close`,
+  `mapped_4004_pages_batch_publication_and_settle_within_page_budget`,
+  `mapped_writeback_survives_each_pressure_freeze_cut` and `clean_retirement_does_not_wake_a_create_waiting_for_install`
+  reach their baseline through reclaim after the service settles the writeback;
+  `populated_pages_survive_eviction_until_the_binding_is_published` runs reclaim in the gap #3232 found;
+  `reset_releases_surface_arenas_during_worker_publication` takes a linked file's kept pages through reclaim
+  in 64-page calls; `tests/file_map_orphan_cache_test.py` runs `discard_unobserved` over the tree's methods.
+  The kmem checks that encoded 32-byte entries derive their bounds from `ENTRIES_PER_PAGE` and
+  `size_of::<FrameMeta>()` (Q6).
+- **E3-6, a page removed while isolated (12.3; #3350 review).** `lru_remove` clears the descriptor's owner
+  under the lists' lock, and the scan's putback, under that lock, sends a kept page with no owner off the
+  lists for good, because a page truncated between the verdict and the putback was listed again and then
+  freed by the scan's reference while the lists still linked it.
+- **E3-6, the writeback snapshot's frames (11.3; #3350 review).** The snapshot keeps naming frames without
+  a reference, and the copy, under the map lock, takes only the run's leading pages whose tree entry is
+  still the snapshot's frame, skipping the first that is not, because a second fsync and reclaim in the gap
+  could free a snapshot frame, and a check under the lock costs no allocation in the writeback path.
+- **E3-6, aging within direct reclaim (12.3; #3350 review).** A batch that isolates 0 pages ends a zone only
+  when both of its lists are empty, because a batch that only promoted referenced pages left the inactive
+  list empty with the candidates on the active one and the call's second batch unused.
+- **E3-6, the page daemon's rounds (12.4; #3350 review).** Each zone under pressure gets a pass of its own,
+  by its own deficit, and after a round that freed 0 pages the next wait sleeps its full period, because
+  the summed want was reclaimed from DMA32 first and an already-true early condition made the daemon spin.
+  The round is `PageDaemon::round`, which the host checks drive.
+- **E3-6, an observer's pages kept for bindings (4.2; #3350 review).** An adoption that keeps pages for
+  bindings or claims marks the cache (`stale_view`), and the binding drops and abandoned populations that
+  follow drop the clean pages and Holes no remaining binding or claim covers, because retention had kept
+  the older generation's bytes past the last unmap.
+- **E3-6, the last close of a dirty cache (4.2; #3350 review).** A BreenFS VNode's pin holds a weak
+  reference to its cache, and its drop wakes the mount's worker when that cache is dirty; the worker's
+  pass then takes the queued node notifications, because an orphan's dirty pages are unreclaimable and
+  its cache otherwise left the index only at an unrelated open. A clean cache's close wakes no thread.
+- **E3-6, the service pin on a failed mount (#3350 review).** A failed mount's pass releases the pin on a
+  VNode that external handles hold once its cache has no binding or population, and the index lets go of a
+  failed mount's cache at the last close, because a retaining cache's unbind no longer requests the
+  eviction that pass used to read.
+- **E3-6, the cache index's storage (4.2; #3350 review).** `MountState::caches` is a sorted vector
+  (`CacheIndex`) rather than a `BTreeMap`, with its room reserved by `try_reserve` in `open_locked` before a
+  VNode exists and in `create_open` before the namespace edit, because a `BTreeMap` insert cannot report
+  an allocation failure. The index's interface to the rest of the mount is unchanged.

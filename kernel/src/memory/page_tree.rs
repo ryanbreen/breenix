@@ -353,6 +353,27 @@ impl<S: NodeSource> PageTree<S> {
         0
     }
 
+    /// At most the nodes that stores at every index of `[first, last)`, one
+    /// after another, take from their reservations: for each level of the
+    /// grown tree, the nodes that cover the range, and a new root chain for
+    /// each level the tree grows by. For a run of n pages that is about
+    /// n / 64 nodes, where `worst_case_nodes` would reserve a full path for
+    /// each page.
+    /// claim-lint:ok: tools/pagecache-host-tests/tests/page_tree.rs a_run_reservation_covers_each_store_of_the_run_seed_e3060001.
+    pub fn run_nodes(&self, first: u64, last: u64) -> usize {
+        if first >= last {
+            return 0;
+        }
+        let height = height_for(last - 1).max(self.height);
+        let mut nodes = (height - self.height.min(height)) as usize;
+        for level in 1..=height {
+            let shift = level * SLOT_BITS;
+            let span = if shift >= 64 { 1 } else { ((last - 1) >> shift) - (first >> shift) + 1 };
+            nodes = nodes.saturating_add(span as usize);
+        }
+        nodes
+    }
+
     /// Store `entry` at `index`, returning what the index held. The index's
     /// tags are cleared: they described the entry being replaced. Nodes come
     /// from `reserved`; if it is short, the tree is unchanged.

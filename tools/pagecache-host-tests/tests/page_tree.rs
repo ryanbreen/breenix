@@ -297,3 +297,39 @@ fn a_failed_reservation_or_a_short_one_changes_nothing() {
     clear(&mut tree, &mut source);
     assert_eq!(source.live, 0);
 }
+
+/// E3-6 (plan 4.3): `run_nodes(first, last)` covers storing every index of
+/// `[first, last)` one after another (64 of 64 cases), into an empty tree and into trees that
+/// already hold scattered pages (so some nodes exist and some levels must
+/// grow), for runs at index 0, across node and level boundaries and near
+/// 2^52. A short bound would refuse a store (`NeedNodes`) after the cache's
+/// post-disk hooks had counted on the reservation. 64 cases, seed e3060001.
+#[test]
+fn a_run_reservation_covers_each_store_of_the_run_seed_e3060001() {
+    let mut rng = Lcg(0xe306_0001);
+    let mut source = Source::new();
+    let starts = [0u64, 1, 63, 64, 4095, 4096, 262_143, 1 << 30, (1 << 52) - 4096];
+    for case in 0..64 {
+        let mut tree = PageTree::new();
+        for _ in 0..rng.below(4) {
+            let levels = 1 + rng.below(4) as u32;
+            let index = rng.below(1 << (6 * levels));
+            store(&mut tree, &mut source, index, page(index + 1));
+        }
+        let first = starts[case % starts.len()] + rng.below(64);
+        let len = 1 + rng.below(if case % 2 == 0 { 70 } else { 5000 });
+        let last = (first + len).min(1 << 52);
+        let bound = tree.run_nodes(first, last);
+        let mut reserved = NodeList::new();
+        reserved.fill_from(&mut source, bound).unwrap();
+        for index in first..last {
+            let before = reserved.len();
+            if let Err(error) = tree.store(index, page(index + 1), &mut reserved) {
+                panic!("case {case}: store {index:#x} of [{first:#x}, {last:#x}) with {before} of {bound} left: {error:?}");
+            }
+        }
+        reserved.release(&mut source);
+        clear(&mut tree, &mut source);
+    }
+    assert_eq!(source.live, 0);
+}
