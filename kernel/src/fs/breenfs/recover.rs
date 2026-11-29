@@ -168,11 +168,14 @@ pub(crate) fn recover_detailed(
             // Descendants outside the ORPHAN range are verified on demand.
             // Do not turn mount recovery into a whole-filesystem scrub.
             let orphan_failure = |error, stage, expected| Failure::new(error, stage, root.root.addr, expected);
-            // The orphan object's ORPHAN and TRIM items (DEV-97(3)): one is enough to start.
+            // A pending trim (TRIM item) is consistent as it stands: reads
+            // stop at the recorded size and growth finishes the trim first.
+            // The mounted writer's publications continue it, parking a
+            // refused batch, so recovery reclaims orphans only (review M6).
             if !btree::range_limit(
                 &DeviceStore(device), root.root,
                 super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, 0),
-                super::ops::key(super::ops::ORPHAN_OBJECT, format::TRIM, u64::MAX),
+                super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, u64::MAX),
                 1,
             ).map_err(|error| orphan_failure(error.into(), "orphan-scan", "readable-orphan-range"))?.is_empty()
             {
@@ -181,20 +184,12 @@ pub(crate) fn recover_detailed(
                 if let Some(readers) = &readers {
                     files.set_reuse_bound(readers.reuse_bound.clone());
                 }
-                let mut committer = commit::Committer::new(chosen.clone());
-                // Each commit reclaims the orphans and runs one trim batch,
-                // so a pending trim continues from its record, batch by
-                // batch, before the mount is exposed.
-                loop {
-                    chosen = files
-                        .fsync(device, &mut committer)
-                        .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?;
-                    if let Some(readers) = &readers {
-                        (readers.published)(&chosen);
-                    }
-                    if !files.has_trims() { break; }
-                    files.next_generation(DeviceStore(device), &chosen)
-                        .map_err(|error| orphan_failure(orphan_error(error), "trim-continue", "valid-files-view"))?;
+                let mut committer = commit::Committer::new(chosen);
+                chosen = files
+                    .fsync_reclaiming(device, &mut committer)
+                    .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?;
+                if let Some(readers) = &readers {
+                    (readers.published)(&chosen);
                 }
             }
         }

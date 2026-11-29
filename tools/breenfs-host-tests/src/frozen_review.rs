@@ -1329,7 +1329,7 @@ fn m3_truncating_a_fragmented_file_under_a_heap_cap_completes() {
 
 // DEV-97(3): the image a crash leaves between two trim batches holds the new
 // size and the extents still to trim. It shows no stale byte, and a writable
-// mount finishes the trim before it serves the file.
+// mount continues the trim: a growth finishes it before the file grows.
 #[test]
 fn m3_a_crash_between_trim_batches_resumes_at_mount() {
     use super::dirty_heap_bound::with_heap_cap;
@@ -1354,8 +1354,12 @@ fn m3_a_crash_between_trim_batches_resumes_at_mount() {
     check_image(&crashed, "m3-crashed");
     let (disk, fs) = mount(crashed, true, 2_415_156_124);
     let frag = open(&fs, b"frag");
-    assert_eq!(fs.getattr(frag.ino).unwrap().blocks, BLOCK_SECTORS, "the mount did not finish the trim");
-    // Growing past the old end shows zeros where the trimmed extents were.
+    // The mount serves the file with its trim pending (review M6): its
+    // size is the recorded one and its bytes are the kept block's.
+    assert_eq!(frag.size.load(Ordering::Acquire), block);
+    assert_eq!(read_at(&fs, &frag, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
+    // Growing past the old end finishes the trim first, and shows zeros
+    // where the trimmed extents were.
     assert_eq!(fs.resize(&frag, old_size, false, &|_| Ok(())), Ok(()));
     let bytes = read_at(&fs, &frag, 0, old_size as usize);
     assert!(bytes[..BLOCK_SIZE] == [FRAGMENT; BLOCK_SIZE]);

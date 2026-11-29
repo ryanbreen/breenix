@@ -2971,6 +2971,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.require_writable()?;
         Ok(committer.commit_files(device, self)?)
     }
+    /// `fsync` without a trim batch: mount recovery's orphan commit, which
+    /// leaves pending trims to the mounted writer (review M6).
+    pub(super) fn fsync_reclaiming(
+        &mut self,
+        device: &dyn BlockDevice,
+        committer: &mut Committer,
+    ) -> Result<Superblock, Error> {
+        self.require_writable()?;
+        Ok(committer.commit_files_trimming(device, self, false)?)
+    }
     pub(super) fn begin_preparation(&self) {
         self.txn.begin_preparation();
     }

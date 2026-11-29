@@ -3474,6 +3474,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             None
         };
         drop(publication);
+        // Recovery leaves pending trims to this writer's publications, which
+        // park and retry a refused batch (review M6): ask for the first.
+        let trims_pending = writable && files.has_trims();
         let dead_remaining = roots.iter().filter(|(key, _)| key.item_type == format::DEAD).count() as u64;
         let mut catalogue = OrderedMap::new();
         for (key, bytes) in roots.into_iter().filter(|(key, _)| key.item_type == format::ROOT) {
@@ -3587,6 +3590,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         if writable {
             // Readers' publication holds on the device wake this worker.
             *mounts.writer.lock() = Some(Arc::downgrade(&inner.signal));
+        }
+        if trims_pending {
+            inner.signal.requested.store(true, Ordering::Release);
         }
         Arc::try_new(Self { inner }).map_err(|_| Errno(ENOMEM))
     }

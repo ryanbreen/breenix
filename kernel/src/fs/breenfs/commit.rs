@@ -184,8 +184,20 @@ impl Committer {
         device: &dyn BlockDevice,
         files: &mut super::ops::Files<'_, S>,
     ) -> Result<Superblock, Error> {
+        self.commit_files_trimming(device, files, true)
+    }
+    /// `commit_files`, running a pending trim's batch only when `trim` is set.
+    /// Mount recovery reclaims orphans without one and leaves the trim to
+    /// the mounted writer's publications (review M6).
+    pub(crate) fn commit_files_trimming<S: NodeStore>(
+        &mut self,
+        device: &dyn BlockDevice,
+        files: &mut super::ops::Files<'_, S>,
+        trim: bool,
+    ) -> Result<Superblock, Error> {
         self.committing(|mount| {
-            files.prepare_commit(u64::MAX).map_err(|_| Error::EIO)?;
+            let mut trimmed = None;
+            files.prepare_commit_trimming(u64::MAX, trim.then_some(&mut trimmed)).map_err(|_| Error::EIO)?;
             let trims = files.trim_mark();
             let (txn, data) = files.commit_buffers();
             let prepared = mount.prepare(device, txn, data, trims)?;
