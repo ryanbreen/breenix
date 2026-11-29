@@ -1,12 +1,13 @@
 """Force slot contention through the production x86 admission loop."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
 
 from ahci_poller_race_test import function
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("AHCI_ROOT") or Path(__file__).resolve().parents[1])
 
 HARNESS = r'''
 use std::cell::Cell;
@@ -22,13 +23,7 @@ use read_failure::AhciReadError;
 #[path = "ADMISSION"] mod admission;
 use admission::Admission;
 use task::park_core::IoContext;
-mod drivers {
-    pub mod ahci {
-        #[path = "ADMISSION_WAIT"]
-        pub mod admission_wait;
-    }
-}
-use drivers::ahci::admission_wait::pause_write_admission;
+WAIT_MODULE
 
 const AHCI_TIMEOUT_SECS: u64 = 5;
 // A sleeping caller's completion source: the controller's interrupt here.
@@ -89,6 +84,8 @@ thread_local! {
     static NOW: Cell<u64> = const { Cell::new(0) };
     static RELEASE: Cell<bool> = const { Cell::new(true) };
     static REFUSE_WAITER_ALLOCATION: Cell<bool> = const { Cell::new(false) };
+    static HIGH_PRIORITY_WRITER: Cell<bool> = const { Cell::new(false) };
+    static SAW_INVERSION: Cell<bool> = const { Cell::new(false) };
     static IRQS: Cell<bool> = const { Cell::new(false) };
     static BASELINE: Cell<u32> = const { Cell::new(0) };
     static RECEIPTS: Cell<u32> = const { Cell::new(0) };
@@ -185,7 +182,14 @@ pub mod task {
             if REFUSE_WAITER_ALLOCATION.with(Cell::get) {
                 return Ok(WaitEnd::NoMemory);
             }
-            Ok(owner_runs())
+            let irqs = crate::irq_safe_mutex::IrqState::save_and_mask();
+            let released = release_baseline();
+            let end = owner_runs();
+            // The sleep temporarily enables IRQs.
+            unsafe { crate::arch_disable_interrupts() };
+            retake_baseline(released);
+            irqs.restore();
+            Ok(end)
         }
 
         use std::cell::Cell;
@@ -194,7 +198,15 @@ pub mod task {
         pub fn retry_pause() {
             assert_eq!(preempt_count(), 0, "the owner needs to run");
             crate::IRQS.with(|v| v.set(true));
-            owner_runs();
+            if crate::HIGH_PRIORITY_WRITER.with(Cell::get) {
+                // Both threads are pinned here. A tick picks the runnable
+                // FIFO writer ahead of the SCHED_OTHER owner.
+                crate::SAW_INVERSION.with(|v| v.set(true));
+                NOW.with(|v| v.set(AHCI_TIMEOUT_SECS));
+                WAITED.with(|v| v.set(v.get() + 1));
+            } else {
+                owner_runs();
+            }
         }
 
         fn owner_runs() -> WaitEnd {
@@ -276,6 +288,22 @@ fn contended_publication_write_completes_when_heap_refuses_a_waiter() {
     assert_eq!(per_cpu::preempt_count(), 1);
     assert!(!IRQS.with(Cell::get));
 }
+
+#[test]
+fn pinned_fifo_writer_sleeps_so_the_port_owner_can_complete() {
+    PORT_IO_OWNER[0].store(21, Ordering::Release);
+    BRAKES.with(|v| v.set(1));
+    BASELINE.with(|v| v.set(1));
+    HIGH_PRIORITY_WRITER.with(|v| v.set(true));
+    let written = Device { port_num: 0, dma_index: 0 }.write_blocks(0, 1, &[0x5a; 512]);
+    assert_eq!(written, Ok(()), "the pinned slot owner must get CPU time before the deadline");
+    assert_eq!(*DISK.lock().unwrap(), [0x5a; 512]);
+    assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);
+    assert_eq!(WAITED.with(Cell::get), 1);
+    assert!(!SAW_INVERSION.with(Cell::get), "the writer stayed runnable");
+    assert_eq!(per_cpu::preempt_count(), 1);
+    assert!(!IRQS.with(Cell::get));
+}
 '''
 
 
@@ -290,7 +318,12 @@ class AhciAdmission(unittest.TestCase):
         admission = admission.replace('#[cfg(target_arch = "x86_64")]', '')
         admission = admission.replace('#[cfg(target_arch = "aarch64")]', '#[cfg(any())]')
         harness = HARNESS.replace('READ_FAILURE', str(ROOT / 'kernel/src/block/read_failure.rs'))
-        harness = harness.replace('ADMISSION_WAIT', str(ROOT / 'kernel/src/drivers/ahci/admission_wait.rs'))
+        retry = ROOT / 'kernel/src/drivers/ahci/admission_wait.rs'
+        wait_module = (
+            f'#[path = "{retry}"] mod admission_wait;\nuse admission_wait::pause_write_admission;'
+            if retry.is_file() else ''
+        )
+        harness = harness.replace('WAIT_MODULE', wait_module)
         harness = harness.replace('ADMISSION', str(ROOT / 'kernel/src/drivers/ahci/admission.rs'))
         harness = harness.replace('WRITE_BLOCKS', function(source, 'write_blocks'))
         admission += '\n' + '\n'.join(function(source, name) for name in ('end_port_io', 'write_admission_error'))
