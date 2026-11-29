@@ -2173,7 +2173,7 @@ impl TcpConnection {
     }
 
     /// Append in-order bytes and any newly contiguous queued spans. A queued
-    /// span the incoming segment covers entirely gives way to the incoming
+    /// span that lies inside the incoming segment gives way to the incoming
     /// copy; a span it reaches only in part keeps the first copy we received.
     fn receive_payload<'a>(
         &mut self,
@@ -2213,7 +2213,7 @@ impl TcpConnection {
             if until_fin == 0 {
                 break;
             }
-            // Queued spans the incoming bytes cover entirely give way to them,
+            // Queued spans that lie inside the incoming bytes give way to them,
             // so the segment stays one entry per fragment and each span's
             // slot returns as those bytes are taken.
             let incoming = seq_lt(cursor, end);

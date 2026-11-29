@@ -563,7 +563,7 @@ fn gap_admission_leaves_the_hole_its_slot_at_the_fragment_cap() {
 }
 
 /// A byte-full window that a short read leaves closed (receiver SWS
-/// avoidance) holds the peer at zero, so a peek for more than the queued
+/// avoidance) holds the peer at a window of 0, so a peek for more than the queued
 /// bytes can only return what is queued.
 #[test]
 fn peek_waitall_returns_when_silly_window_avoidance_holds_the_window_closed() {

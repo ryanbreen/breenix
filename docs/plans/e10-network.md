@@ -720,7 +720,10 @@ concurrency, loss or RTT named in the prediction.
   slot each. Keep the earlier window edge for in-flight segments while
   tracking the last offer for reopening. A peek waiting for more bytes
   returns the queued prefix at either receive limit because it cannot
-  consume that prefix to free space.
+  consume that prefix to free space. It also returns when the peer has
+  reached the advertised right edge and the next window update would still
+  offer 0 (receiver SWS avoidance after a short read of a byte-full buffer),
+  because no byte can arrive before a consuming read.
 - Divide the machine-wide gap budget among the connections holding spans
   and the arriving connection, with a minimum share of one and the
   existing per-connection ceiling. Reclaim only the excess after a
@@ -736,6 +739,16 @@ concurrency, loss or RTT named in the prediction.
   acceptable part of a segment), so whenever a slot is free the piece at
   RCV.NXT is accepted and a retransmission that fills a hole is not refused for
   slots while the window is open.
+- A queued span that lies inside an in-order segment gives way to the
+  incoming copy, because keeping the first copy splits the segment into
+  extra stream entries and the slots the window offered cannot hold them. A
+  span the segment reaches only in part still keeps the first copy. RFC
+  9293 does not choose between overlapping copies; a conforming peer sends
+  the same bytes.
+- Out-of-order admission leaves one slot free for the segment at RCV.NXT,
+  because a later span taking the last slot would block the repair until
+  the reader drained the stream. RFC 9293 §3.10.7.4 lets the receiver drop
+  the later segment (holding it is a SHOULD), and the peer sends it again.
 - Receiver silly-window avoidance ([RFC 1122 §4.2.3.3](https://datatracker.ietf.org/doc/html/rfc1122#section-4.2.3.3))
   applies to a closed window again: it reopens only when the reader has freed
   `min(MSS, rcv_cap / 2)` bytes. The one exemption is a window held closed
@@ -761,3 +774,13 @@ Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed he
   retransmission pace. When the fragment limit binds, the advertised right
   edge can move left (the window shrinks), which RFC 9293 §3.8.6
   discourages; the byte-limited window still does not shrink.
+
+Open for a coordinator ruling (the #3364 review of 7b7f0144, Major 2): the
+second known limit above means the offered window can still exceed what
+admission takes when the peer sends short segments. Closing it in general
+needs short in-order segments packed into shared copy frames, so that slots
+are charged by bytes. That adds a second payload copy on that path, against
+PR 5's one copy each way (DEV-82(2)), and changes how the stream holds its
+fragments. The other option is to accept the limit as recorded. This PR fixes
+the review's two concrete cases (the overlapping repair, and a later gap
+segment taking the hole's slot). It stays a draft until the ruling.
