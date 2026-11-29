@@ -45,6 +45,7 @@ struct MapInner {
     write_opens: usize,
     writeback_cursor: u64,
     writeback_epoch: u64,
+    stale_view: bool,
 }
 // PageVec and mutation algorithms are extracted from production file_map.rs.
 struct BindingRec {
@@ -324,6 +325,7 @@ impl MapState {
                     write_opens: 0,
                     writeback_cursor: 0,
                     writeback_epoch: 0,
+                    stale_view: false,
                 }),
                 resident: AtomicBool::new(false),
                 dirty: AtomicBool::new(false),

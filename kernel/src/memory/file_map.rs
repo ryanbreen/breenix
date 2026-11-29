@@ -357,6 +357,10 @@ struct MapInner {
     /// The request generation the traversal at `writeback_cursor` began
     /// under. A traversal that ends under a newer one starts over.
     writeback_epoch: u64,
+    /// An observer adopted a newer generation while bindings or claims held
+    /// some of these pages, which hold the older one's bytes: they go as
+    /// their last binding or claim does (`drop_stale_view`).
+    stale_view: bool,
 }
 
 /// A population's claim on the pages `[first, last)`.
@@ -1488,8 +1492,11 @@ impl Drop for Binding {
                 // The clean pages stay cached after their last binding
                 // (docs/plans/e3-page-cache.md 4.2) until reclaim takes them.
                 // A Hole or a poisoned page no binding covers now is only
-                // known for the bindings' sake: it goes, in place.
+                // known for the bindings' sake: it goes, in place. So do the
+                // pages an observer's adoption kept for the bindings.
                 inner.drop_unbound_holes();
+                inner.drop_stale_view();
+                map.refresh(&inner);
             }
             (
                 removed,
@@ -1716,6 +1723,24 @@ impl MapInner {
         poisoned.retain(|index| held(index));
     }
 
+    /// While `stale_view` is set (an observer adopted a newer generation and
+    /// kept pages its bindings and claims still cover): drop the clean pages
+    /// and Holes no binding or claim covers now, and clear the mark once
+    /// none is left. Allocates nothing.
+    fn drop_stale_view(&mut self) {
+        if !self.stale_view {
+            return;
+        }
+        let MapInner { pages, holes, bindings, populating, .. } = self;
+        let held = |index: u64| {
+            bindings.iter().any(|rec| rec.covers(index))
+                || populating.iter().any(|claim| claim.first <= index && index < claim.last)
+        };
+        holes.retain(|index| held(index));
+        pages.retain(|index, page| page.dirty() || held(index));
+        self.stale_view = !self.bindings.is_empty() || !self.populating.is_empty();
+    }
+
     /// Drop the Hole entries of `[first, last)`: their bytes are about to
     /// change, or have changed. Does not allocate.
     fn drop_holes(&mut self, first: u64, last: u64) {
@@ -1815,6 +1840,7 @@ impl MapState {
                     write_opens: 0,
                     writeback_cursor: 0,
                     writeback_epoch: 0,
+                    stale_view: false,
                 }),
                 binding_gate: spin::RwLock::new(()),
                 binding_waiters: WaitQueueHead::new(),
@@ -1903,17 +1929,13 @@ impl MapState {
     /// An observer mount adopted a newer generation (4.2): drop the clean
     /// pages and Holes that no binding covers and no population claims,
     /// read from the older one. A bound page stays, as it does today, since
-    /// a fault cannot refill it before E3-11. Allocates nothing.
-    /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs an_observer_adopting_a_newer_generation_drops_its_clean_pages.
+    /// a fault cannot refill it before E3-11, and goes once no binding or
+    /// claim covers it (`drop_stale_view`). Allocates nothing.
+    /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs an_observer_adopting_a_newer_generation_drops_its_clean_pages and an_observer_drops_pages_it_kept_for_a_binding_across_an_adoption_at_the_unmap.
     pub(crate) fn drop_unbound_clean(&self) {
         let mut inner = self.state.inner.lock();
-        let MapInner { pages, holes, bindings, populating, .. } = &mut *inner;
-        let held = |index: u64| {
-            bindings.iter().any(|rec| rec.covers(index))
-                || populating.iter().any(|claim| claim.first <= index && index < claim.last)
-        };
-        holes.retain(|index| held(index));
-        pages.retain(|index, page| page.dirty() || held(index));
+        inner.stale_view = true;
+        inner.drop_stale_view();
         self.refresh(&inner);
     }
 
@@ -2382,6 +2404,8 @@ impl MapState {
         if self.retains() {
             let mut inner = self.state.inner.lock();
             inner.drop_unbound_holes();
+            inner.drop_stale_view();
+            self.refresh(&inner);
             return;
         }
         let unbound = {
