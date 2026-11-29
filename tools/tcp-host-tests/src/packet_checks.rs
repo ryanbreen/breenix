@@ -562,6 +562,48 @@ fn gap_admission_leaves_the_hole_its_slot_at_the_fragment_cap() {
     );
 }
 
+/// A segment at RCV.NXT is admitted even when no slot is free: it discards
+/// out-of-order spans, highest sequence first, until it fits (RFC 2018 §8
+/// lets a receiver discard SACKed data it has not acknowledged), and the
+/// ACKs after it stop naming the discarded range.
+#[test]
+fn repair_at_rcv_nxt_discards_the_highest_span_when_no_slot_is_free() {
+    const SEGMENT: usize = 64;
+    const STRIDE: u32 = 2 * SEGMENT as u32;
+    const PREFIX: usize = 64 * SEGMENT;
+
+    let _serial = harness::lock(5_478_000);
+    let mut flow = Flow::connect_sack(40572);
+    for _ in 0..64 {
+        flow.send(SEGMENT);
+    }
+    let hole = flow.peer_next();
+    let span = |i: u32| (hole + i * STRIDE, hole + i * STRIDE + SEGMENT as u32);
+    // Gap admission keeps one slot for RCV.NXT: 31 spans beside 64 unread
+    // segments. The first piece of the hole then takes the last slot.
+    for i in 1..=31 {
+        flow.send_at(span(i).0, &[0x5a; SEGMENT]);
+    }
+    flow.send_at(hole, &[0xa5; SEGMENT]);
+    let full = flow.sent().pop().map(|ack| (ack.window, ack.sack));
+    let drops = harness::stat("rx_admission_drops");
+    flow.send_at(hole + SEGMENT as u32, &[0xa5; SEGMENT]);
+    let repair_drops = harness::stat("rx_admission_drops") - drops;
+    let ack = flow.sent().pop().unwrap();
+    let mut read = vec![0u8; PREFIX + 4 * SEGMENT];
+    let consumed = tcp::tcp_recv(&flow.id, &mut read);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+
+    let newest = |from: u32| (0..4).map(|n| span(from - n)).collect::<Vec<_>>();
+    assert_eq!(full, Some((0, newest(31))), "every slot is held");
+    assert_eq!(
+        (repair_drops, ack.ack.wrapping_sub(hole), ack.sack, consumed),
+        (0, 3 * SEGMENT as u32, newest(30), Ok(PREFIX + 3 * SEGMENT))
+    );
+    assert!(read[PREFIX..PREFIX + 2 * SEGMENT].iter().all(|&byte| byte == 0xa5));
+    assert!(read[PREFIX + 2 * SEGMENT..PREFIX + 3 * SEGMENT].iter().all(|&byte| byte == 0x5a));
+}
+
 /// A byte-full window that a short read leaves closed (receiver SWS
 /// avoidance) holds the peer at a window of 0, so a peek for more than the queued
 /// bytes can only return what is queued.

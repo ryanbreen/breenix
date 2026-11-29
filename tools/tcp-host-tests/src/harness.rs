@@ -138,6 +138,34 @@ pub struct Sent {
     pub len: usize,
     /// The window field, unscaled.
     pub window: u16,
+    /// The SACK option's blocks (RFC 2018 §3), as (left edge, right edge).
+    pub sack: Vec<(u32, u32)>,
+}
+
+/// The blocks of the SACK option (kind 5) in the segment's TCP options.
+fn sack_blocks(segment: &[u8]) -> Vec<(u32, u32)> {
+    let options = &segment[20..usize::from(segment[12] >> 4) * 4];
+    let mut at = 0;
+    while at < options.len() {
+        match options[at] {
+            0 => break,
+            1 => at += 1,
+            kind => {
+                let len = usize::from(options[at + 1]);
+                if kind == 5 {
+                    return options[at + 2..at + len]
+                        .chunks_exact(8)
+                        .map(|block| {
+                            let edge = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap());
+                            (edge(&block[..4]), edge(&block[4..]))
+                        })
+                        .collect();
+                }
+                at += len;
+            }
+        }
+    }
+    Vec::new()
 }
 
 const SYN: u8 = 0x02;
@@ -169,6 +197,7 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'sta
         flags: header.flags.to_byte(),
         len: payload.len(),
         window: header.window_size,
+        sack: sack_blocks(segment),
     });
     Ok(())
 }
@@ -194,14 +223,20 @@ impl Flow {
     /// of `mss` and a 65535-byte window. With `lose_syn`, the first SYN is
     /// lost and the SYN+ACK answers the one the retransmission timer resends.
     pub fn open(local_port: u16, mss: u16, lose_syn: bool) -> Flow {
-        Self::open_to(local_port, PEER_IP, mss, lose_syn)
+        Self::open_to(local_port, PEER_IP, mss, lose_syn, false)
+    }
+
+    /// As `connect`, with SACK-permitted in the SYN+ACK (RFC 2018 §2), so
+    /// our ACKs carry SACK blocks.
+    pub fn connect_sack(local_port: u16) -> Flow {
+        Self::open_to(local_port, PEER_IP, SMSS as u16, false, true)
     }
 
     pub fn loopback(local_port: u16) -> Flow {
-        Self::open_to(local_port, LOOPBACK_IP, tcp::LOOPBACK_MSS, false)
+        Self::open_to(local_port, LOOPBACK_IP, tcp::LOOPBACK_MSS, false, false)
     }
 
-    fn open_to(local_port: u16, peer_ip: [u8; 4], mss: u16, lose_syn: bool) -> Flow {
+    fn open_to(local_port: u16, peer_ip: [u8; 4], mss: u16, lose_syn: bool, sack: bool) -> Flow {
         let id = tcp::tcp_connect(
             [0; 4],
             local_port,
@@ -233,7 +268,9 @@ impl Flow {
             window: PEER_WINDOW,
         };
         let [hi, lo] = mss.to_be_bytes();
-        flow.deliver(flow.peer_seq, flow.data_start, SYN | ACK, &[2, 4, hi, lo]);
+        let options = [2, 4, hi, lo, 1, 1, 4, 2];
+        let options = if sack { &options[..] } else { &options[..4] };
+        flow.deliver(flow.peer_seq, flow.data_start, SYN | ACK, options);
         flow.peer_seq = flow.peer_seq.wrapping_add(1);
         assert_eq!(tcp::tcp_get_state(&id), Some(tcp::TcpState::Established));
         let sent = take_sent(local_port);
