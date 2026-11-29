@@ -464,6 +464,61 @@ fn peek_waitall_returns_at_the_receive_fragment_cap() {
 }
 
 #[test]
+fn peek_waitall_returns_after_gap_repair_at_the_fragment_cap() {
+    const SEGMENT: usize = 64;
+    const PREFIX: usize = 94 * SEGMENT;
+    const FULL: usize = PREFIX + 2 * SEGMENT;
+    const MSG_PEEK: u64 = 0x2;
+    const MSG_WAITALL: u64 = 0x100;
+
+    let _serial = harness::lock(5_475_000);
+    let results = [(40568, SEGMENT), (40569, 3 * SEGMENT)].map(|(port, repair_len)| {
+        let mut flow = Flow::connect(port);
+        let id = flow.id;
+        let socket = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(id))).unwrap();
+        for _ in 0..94 {
+            flow.send(SEGMENT);
+        }
+        let hole = flow.peer_next();
+        let saved = [0x5a; SEGMENT];
+        flow.send_at(hole.wrapping_add(SEGMENT as u32), &saved);
+        // The second repair also covers the saved span and one segment after
+        // it. Only the prefix through the saved span fits in the queues.
+        crate::socket::wait::on_wait(move || {
+            flow.send_at(hole, &vec![0xa5; repair_len]);
+        });
+        let mut bytes = [0; FULL + SEGMENT];
+        let peek = process::with_socket_fd(socket.clone(), || {
+            syscall::socket::sys_recvfrom(
+                3,
+                bytes.as_mut_ptr() as u64,
+                bytes.len() as u64,
+                MSG_PEEK | MSG_WAITALL,
+                0,
+                0,
+            )
+        });
+        let ack = harness::take_sent(id.local_port).pop().unwrap();
+        let mut read = [0; FULL];
+        let consumed = tcp::tcp_recv(&id, &mut read);
+        drop(socket);
+        let mut expected = [0xa5; FULL];
+        expected[PREFIX + SEGMENT..].copy_from_slice(&saved);
+        (
+            peek,
+            ack.ack.wrapping_sub(hole),
+            ack.window,
+            consumed,
+            bytes[..FULL] == expected,
+            read == expected,
+        )
+    });
+    let expected = (SyscallResult::Ok(FULL as u64), (2 * SEGMENT) as u32, 0, Ok(FULL), true, true);
+    assert_eq!(results[0], expected, "adjacent repair");
+    assert_eq!(results[1], expected, "overlapping repair");
+}
+
+#[test]
 fn full_gap_budget_makes_room_for_a_third_connection() {
     let _serial = harness::lock(5_480_000);
     let first = Flow::connect(40565);
