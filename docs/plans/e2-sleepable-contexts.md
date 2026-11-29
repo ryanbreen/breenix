@@ -1652,6 +1652,12 @@ The builder resolved these details against the code. Each has one sentence of re
 - **A mapping-lock holder runs at a raised preemption depth.** `MappingRead` and `MappingWrite` raise it
   after the acquisition (which may still park) and lower it after the release, because a fault taken with
   interrupts masked polls for the lock in E2.8 and may not wait for a holder switched out on its own CPU.
+- **A kernel-mode fault is not held off by a waiting writer; a user-mode fault is.** A kernel-mode fault
+  takes the mapping lock with `SleepRwLock::try_read_ahead_of_waiters` (`AddressSpace::fault_mapping`),
+  and a user-mode fault with `try_read` (`fault_mapping_or_yield`). A busy lock refaults on both
+  architectures, with no loop around the bounded try. The reason: a waiting writer has parked and may be
+  queued on the faulting CPU, which a syscall's user copy (run with preemption held) cannot yield, while a
+  user-mode refault returns to user mode, where that CPU can switch to the writer.
 - **Exclusive sections are today's PROCESS_MANAGER sections.** mmap, munmap, mprotect, brk, madvise, mlock,
   the shm and window mappings and the fork copy hold the mapping lock over exactly the sections that held
   PROCESS_MANAGER, sections that do not sleep and do not touch user memory through the hardware; mmap's file population and
@@ -1670,7 +1676,11 @@ The builder resolved these details against the code. Each has one sentence of re
   `AddressSpace::retire_tables` takes the mapping lock with `try_write` in a loop, not a sleeping
   acquisition, so file bindings keep their custody until the root retires and System V attachments end at
   exit, as before; no thread runs on the space any more, and its other holders hold it briefly, at a raised
-  depth, and take no PROCESS_MANAGER.
+  depth, and take no PROCESS_MANAGER. The try's guard releases with a deferred wake
+  (`SleepWriteGuard::release_deferred`, through `WaitQueueHead::wake_up_deferred`), so a parked contender
+  is not woken through the scheduler lock under PROCESS_MANAGER. This is used instead of the plan's
+  teardown after the release, because exit and exec hand the retired table to the reclaim receipt they
+  build under PROCESS_MANAGER.
 - **The in-kernel fork fixtures fork under PROCESS_MANAGER.** `fixture_fork_memory` only tries the parent's
   mapping lock and fails the fork when it is held, because those fixtures may not release the lock they
   fork under.
@@ -1685,6 +1695,11 @@ The builder resolved these details against the code. Each has one sentence of re
   copy after releasing it, then takes it again to commit: the signal is taken and the handler entered only
   if the row still delivers the same signal with the same action, because a frame written outside the lock
   may race a new signal or a sigaction, and an uncommitted frame below the stack pointer is harmless.
+- **Two of the structure checks are guards, not check-first reds.** `fault_paths_do_not_sleep` passes on
+  the parent, whose fault paths did not sleep either, and `the_fault_try_never_parks` reads a file the
+  parent lacks; the other five fail on the parent on the property, because the parent's fault paths name
+  PROCESS_MANAGER and the frame checks find its writers by the user-memory write they reach. The plan asks
+  for the no-sleep test as a guard of E2.8's rule, and the host checks drive the try's behaviour.
 - **Checks that pinned the moved code moved with it.** The structure and fixture checks that read
   `Process::page_table`, `inherited_cr3`, `transfer_address_space` or the row's mmap fields now read the
   same property where the code lives (`memory::address_space`, the exec swap, `fixture_fork_memory`).
