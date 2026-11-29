@@ -1403,3 +1403,38 @@ fn c1_growth_after_a_shrink_during_a_freeze_finishes_the_replayed_trim() {
     let (_, cold) = mount(image, false, 2_415_156_201);
     assert!(read_at(&cold, &open(&cold, b"file"), 0, expected.len()) == expected, "cold bytes");
 }
+
+/// The superblock of the image's newest valid generation.
+fn newest_superblock(disk: &Disk) -> Superblock {
+    super::super::recover::recover(disk, false).unwrap()
+}
+
+// Review C2 on #3362: a kernel built before TRIM ignores the item, so a
+// writable mount there could grow the file over the extents still to trim,
+// and a later upgrade would replay the old trim over its fsynced writes. The
+// format gives unknown ro_compat bits a read-only mount only (format.md,
+// offset 72), so an image with a trim pending must set the TRIM bit (bit 0),
+// and an image with none must leave it clear.
+#[test]
+fn c2_a_pending_trim_sets_the_read_only_compatible_bit() {
+    const RO_COMPAT_TRIM: u64 = 1;
+    let (disk, fs) = mount(fragmented_image(), true, 2_415_156_202);
+    let node = open(&fs, b"frag");
+    let block = BLOCK_SIZE as u64;
+    assert_eq!(newest_superblock(&disk).ro_compat, 0);
+    assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+    assert_eq!(fs.fsync(&node, false), Ok(()));
+    assert!(fs.getattr(node.ino).unwrap().blocks > BLOCK_SECTORS, "the shrink's publication left no trim pending");
+    assert_eq!(newest_superblock(&disk).ro_compat, RO_COMPAT_TRIM, "a pending trim left ro_compat clear");
+    {
+        // This kernel knows the bit: it mounts the image writable.
+        let (_, again) = mount(disk.image(), true, 2_415_156_203);
+        assert_eq!(again.read_only(), Ok(false));
+    }
+    for _ in 0..FRAGMENTS {
+        if fs.getattr(node.ino).unwrap().blocks == BLOCK_SECTORS { break; }
+        publish_open(&fs);
+    }
+    assert_eq!(fs.getattr(node.ino).unwrap().blocks, BLOCK_SECTORS, "the trim did not finish");
+    assert_eq!(newest_superblock(&disk).ro_compat, 0, "a finished trim left the TRIM bit set");
+}
