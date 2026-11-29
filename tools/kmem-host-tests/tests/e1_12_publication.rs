@@ -244,7 +244,9 @@ fn set_id_bits_are_cleared_after_the_refusals_that_can_come_first() {
     at(&only(mm, "sys_mmap"), "vmas.try_reserve(3)", "sys_mmap");
     let protect = only(mm, "sys_mprotect");
     let what = "sys_mprotect";
-    before(&protect, "mprotect_allowed(", "drop_writer_privilege(", what);
-    before(&protect, "limits::DATA", "drop_writer_privilege(", what);
+    before(&protect, "mprotect_check(", "drop_writer_privilege(", what);
     before(&protect, "plans.try_reserve(", "drop_writer_privilege(", what);
+    let check = only(mm, "mprotect_check");
+    at(&check, "mprotect_allowed(", "mprotect_check");
+    at(&check, "limits::DATA", "mprotect_check");
 }

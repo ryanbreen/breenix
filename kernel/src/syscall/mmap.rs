@@ -243,6 +243,13 @@ pub fn sys_mmap(
             super::memory_common::release_placement(process, start_addr, end_addr);
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         }
+        // Room for the VMA and the pieces a replacement leaves, made before a
+        // file mapping clears set-ID bits; clear_for_mapping reserves again,
+        // which allocates only if another mapping used this room meanwhile.
+        if process.vmas.try_reserve(3).is_err() {
+            super::memory_common::release_placement(process, start_addr, end_addr);
+            return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+        }
         let Some(page_table) = process.page_table.as_mut() else {
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         };
@@ -563,9 +570,6 @@ fn map_file(
     may_write: bool,
 ) -> Result<(u64, bool), u64> {
     use crate::memory::file_map::{self, MapError};
-    if vma.flags.bits() & 3 != 2 && vma.prot.contains(Protection::WRITE) {
-        drop_writer_privilege(&handle)?;
-    }
     let object = handle.clone();
     let abandon = |errno: u64| {
         object.map.abandon_population();
@@ -580,6 +584,18 @@ fn map_file(
         _ => file_map::populate(&handle, pgoff, vma.size() / PAGE_SIZE),
     };
     let _population = population.map_err(|error: MapError| error.errno() as u64)?;
+    // The set-ID clear changes the inode, so the refusals that can come
+    // before it do: the population above, and room for the binding (the
+    // caller reserved room for the VMA). It takes the filesystem lock, which
+    // PROCESS_MANAGER may not hold, and it precedes publication, so no store
+    // can reach the file first.
+    handle
+        .map
+        .reserve_binding()
+        .map_err(|_| abandon(ErrorCode::OutOfMemory as u64))?;
+    if vma.flags.bits() & 3 != 2 && vma.prot.contains(Protection::WRITE) {
+        drop_writer_privilege(&handle).map_err(|errno| abandon(errno))?;
+    }
     let _binding = handle.map.allow_mapping_binding().map_err(|errno| abandon(errno as u64))?;
     let mut vma = Some(vma);
     let mut result = Err(ErrorCode::IoError as u64);
@@ -706,6 +722,55 @@ fn file_vma_errno(error: &'static str) -> u64 {
     }
 }
 
+/// mprotect's checks of `[addr, end_addr)` before any change: every page in
+/// a VMA (ENOMEM), each VMA allowing `prot` (EACCES), RLIMIT_DATA for the
+/// private pages it makes writable (ENOMEM), and room for the two VMA splits
+/// (ENOMEM). Returns how many file VMA parts the range has. PM held.
+fn mprotect_check(
+    process: &mut crate::process::Process,
+    addr: u64,
+    end_addr: u64,
+    new_prot: Protection,
+) -> Result<usize, u64> {
+    let mut cursor = addr;
+    let mut added_data = 0u64;
+    let mut file_parts = 0usize;
+    while cursor < end_addr {
+        let Some(vma) = process
+            .vmas
+            .iter()
+            .find(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
+        else {
+            return Err(super::errno::ENOMEM as u64);
+        };
+        if !crate::ipc::shmem::mprotect_allowed(vma, new_prot) {
+            return Err(super::errno::EACCES as u64);
+        }
+        let next = vma.end.as_u64().min(end_addr);
+        if vma.flags.contains(MmapFlags::PRIVATE)
+            && !vma.prot.contains(Protection::WRITE)
+            && new_prot.contains(Protection::WRITE)
+        {
+            added_data = added_data.saturating_add(next - cursor);
+        }
+        if vma.backing.is_some() {
+            file_parts += 1;
+        }
+        cursor = next;
+    }
+    if added_data != 0
+        && process.data_bytes().saturating_add(added_data)
+            > process.limits.get(crate::process::limits::DATA).soft
+    {
+        return Err(super::errno::ENOMEM as u64);
+    }
+    process
+        .vmas
+        .try_reserve(2)
+        .map_err(|_| super::errno::ENOMEM as u64)?;
+    Ok(file_parts)
+}
+
 /// Syscall 10: mprotect - Change protection of memory region
 ///
 /// Arguments:
@@ -759,17 +824,30 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     };
 
     // Shared file mappings that may become writable clear their files' set-ID
-    // bits first, under the filesystem lock, which PROCESS_MANAGER may not hold.
-    if new_prot.contains(Protection::WRITE) {
-        let writers = {
-            let mut manager_guard = crate::process::manager_for_address_space(current_thread_id);
-            let Some((_, process)) = manager_guard
-                .as_mut()
-                .and_then(|manager| manager.find_address_space_by_thread_mut(current_thread_id))
-            else {
-                return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-            };
-            let mut writers = alloc::vec::Vec::new();
+    // bits under the filesystem lock, which PROCESS_MANAGER may not hold, and
+    // before any store can reach them. The refusals that need no change come
+    // first, in this section: the range's coverage, access and RLIMIT_DATA,
+    // and room for the VMA splits and the file parts. The section that
+    // changes the range checks them again, since another thread may have
+    // changed it meanwhile.
+    let mut plans = alloc::vec::Vec::new();
+    let writers = {
+        let mut manager_guard = crate::process::manager_for_address_space(current_thread_id);
+        let Some((_, process)) = manager_guard
+            .as_mut()
+            .and_then(|manager| manager.find_address_space_by_thread_mut(current_thread_id))
+        else {
+            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
+        };
+        let file_parts = match mprotect_check(process, addr, end_addr, new_prot) {
+            Ok(file_parts) => file_parts,
+            Err(errno) => return SyscallResult::Err(errno),
+        };
+        if plans.try_reserve(file_parts).is_err() {
+            return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+        }
+        let mut writers = alloc::vec::Vec::new();
+        if new_prot.contains(Protection::WRITE) {
             for vma in process.vmas.iter().filter(|v| v.start.as_u64() < end_addr && addr < v.end.as_u64()) {
                 if vma.prot.contains(Protection::WRITE) {
                     continue;
@@ -781,12 +859,12 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
                     writers.push(handle);
                 }
             }
-            writers
-        };
-        for handle in &writers {
-            if let Err(errno) = drop_writer_privilege(handle) {
-                return SyscallResult::Err(errno);
-            }
+        }
+        writers
+    };
+    for handle in &writers {
+        if let Err(errno) = drop_writer_privilege(handle) {
+            return SyscallResult::Err(errno);
         }
     }
 
@@ -809,42 +887,10 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         }
     };
 
-    // Validate complete coverage and the added DATA charge before changing any VMA.
-    let mut cursor = addr;
-    let mut added_data = 0u64;
-    let mut file_parts = 0usize;
-    while cursor < end_addr {
-        let Some(vma) = process
-            .vmas
-            .iter()
-            .find(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
-        else {
-            return SyscallResult::Err(super::errno::ENOMEM as u64);
-        };
-        if !crate::ipc::shmem::mprotect_allowed(vma, new_prot) {
-            return SyscallResult::Err(super::errno::EACCES as u64);
-        }
-        let next = vma.end.as_u64().min(end_addr);
-        if vma.flags.contains(MmapFlags::PRIVATE)
-            && !vma.prot.contains(Protection::WRITE)
-            && new_prot.contains(Protection::WRITE)
-        {
-            added_data = added_data.saturating_add(next - cursor);
-        }
-        if vma.backing.is_some() {
-            file_parts += 1;
-        }
-        cursor = next;
-    }
-    if added_data != 0
-        && process.data_bytes().saturating_add(added_data)
-            > process.limits.get(crate::process::limits::DATA).soft
-    {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
-    }
-    if process.vmas.try_reserve(2).is_err() {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
-    }
+    let file_parts = match mprotect_check(process, addr, end_addr, new_prot) {
+        Ok(file_parts) => file_parts,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
     let crate::process::Process {
         vmas, page_table, id, ..
     } = process;
@@ -861,7 +907,6 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     // a forbidden write into an allowed copy. A refusal undoes the file parts
     // prepared so far, so the PTEs, bindings and VMAs are as they were; the
     // private copies stay, unchanged in content.
-    let mut plans = alloc::vec::Vec::new();
     if plans.try_reserve(file_parts).is_err() {
         return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
     }

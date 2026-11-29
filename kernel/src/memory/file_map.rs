@@ -2158,6 +2158,18 @@ impl MapState {
         self.state.inner.lock().refuse_text_busy(shared, may_write)
     }
 
+    /// Room for one more binding, made before an mmap changes anything the
+    /// refusal of it could not undo. `bind` reserves again, which allocates
+    /// only if another binding used this room meanwhile.
+    pub(crate) fn reserve_binding(&self) -> Result<(), &'static str> {
+        self.state
+            .inner
+            .lock()
+            .bindings
+            .try_reserve(1)
+            .map_err(|_| "Out of memory for file binding")
+    }
+
     /// Bindings that can store into this file without another fault.
     pub(crate) fn writable_shared(&self) -> usize {
         self.state.inner.lock().writable_shared
