@@ -1291,7 +1291,13 @@ pub(crate) fn reclaim(target: usize, wait: bool) -> ReclaimReport {
             drop(held);
             report.freed += freed;
             RECLAIM_FREED.fetch_add(freed as u64, Ordering::Relaxed);
-            if isolated == 0 && with_lru(zone, wait, |lists| lists.inactive_len() == 0).unwrap_or(true) {
+            // A batch that only promoted referenced pages can leave the
+            // inactive list empty with candidates on the active one: the
+            // next batch ages them back, within the call's budget. Only
+            // empty lists end the zone.
+            if isolated == 0
+                && with_lru(zone, wait, |lists| lists.inactive_len() == 0 && lists.active_len() == 0).unwrap_or(true)
+            {
                 break;
             }
         }
