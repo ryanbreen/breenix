@@ -533,7 +533,17 @@ impl OwnedTableFrames {
         }
     }
 
+    /// Room to record one more table frame, made before that frame is taken
+    /// so a refusal has no frame to give back.
+    fn reserve(&mut self) -> Result<(), &'static str> {
+        self.leases
+            .try_reserve(1)
+            .map_err(|_| "Out of memory for page-table custody")
+    }
+
+    /// Record a table frame in room `reserve` made.
     fn record(&mut self, lease: FrameLease) {
+        debug_assert!(self.leases.len() < self.leases.capacity());
         self.leases.push(lease);
         crate::trace_count!(crate::tracing::providers::teardown::PT_TABLE_FRAMES_RECORDED);
     }
@@ -619,6 +629,9 @@ struct TableRecorder<'a>(&'a mut OwnedTableFrames);
 
 unsafe impl FrameAllocator<Size4KiB> for TableRecorder<'_> {
     fn allocate_frame(&mut self) -> Option<PhysFrame> {
+        // A refusal here is the mapper's frame-allocation failure, which its
+        // caller already reports before the leaf is installed.
+        self.0.reserve().ok()?;
         let lease = allocate_frame_leased()?;
         let frame = lease.frame();
         self.0.record(lease);
@@ -658,10 +671,21 @@ pub(crate) struct UnpublishedPageTable {
 }
 
 impl UnpublishedPageTable {
-    pub(crate) fn new(page_table: ProcessPageTable, pid: u64) -> Self {
-        Self {
-            page_table: Some(alloc::boxed::Box::new(page_table)),
-            pid,
+    /// Take custody of `page_table` in a box of its own. If the heap refuses
+    /// the box, the table is released here, as dropping its custody would
+    /// release it, and the refusal is returned.
+    pub(crate) fn new(mut page_table: ProcessPageTable, pid: u64) -> Result<Self, &'static str> {
+        match alloc::boxed::Box::<ProcessPageTable>::try_new_uninit() {
+            Ok(slot) => Ok(Self {
+                page_table: Some(alloc::boxed::Box::write(slot, page_table)),
+                pid,
+            }),
+            Err(_) => {
+                page_table.release_mapped_leaves();
+                let mut budget = u32::MAX;
+                let _ = page_table.retire_bounded(pid, &mut budget);
+                Err("Out of memory for the unpublished page table")
+            }
         }
     }
 
@@ -922,6 +946,7 @@ impl ProcessPageTable {
             let master = &*master_virt.as_ptr::<PageTable>();
             crate::memory::kernel_page_table::inherit_master_slots(master, level_4_table);
 
+            tables.reserve()?;
             let user_pdpt_lease =
                 allocate_frame_leased().ok_or("Failed to allocate PDPT for PML4[0]")?;
             let user_pdpt_frame = user_pdpt_lease.frame();
@@ -2835,7 +2860,10 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             Err(_) => return TestResult::Fail("F4: unpublished page-table construction failed"),
         };
         let unpublished_pid = u64::MAX - 2;
-        let mut unpublished = UnpublishedPageTable::new(page_table, unpublished_pid);
+        let mut unpublished = match UnpublishedPageTable::new(page_table, unpublished_pid) {
+            Ok(unpublished) => unpublished,
+            Err(_) => return TestResult::Fail("F4: unpublished page-table custody refused"),
+        };
         let corrupt_elf = corrupt_executable_fixture();
         let failed_load = crate::arch_impl::aarch64::elf::load_elf_into_page_table(
             &corrupt_elf,
@@ -2915,7 +2943,10 @@ pub fn page_table_custody_disposition_gate_test() -> crate::test_framework::regi
             }
         };
         let unpublished_pid = u64::MAX - 4;
-        let mut unpublished = UnpublishedPageTable::new(page_table, unpublished_pid);
+        let mut unpublished = match UnpublishedPageTable::new(page_table, unpublished_pid) {
+            Ok(unpublished) => unpublished,
+            Err(_) => return TestResult::Fail("F4/x86: unpublished page-table custody refused"),
+        };
         let corrupt_elf = x86_corrupt_executable_fixture();
         let failed_load = crate::elf::load_elf_into_page_table(&corrupt_elf, unpublished.as_mut());
         match failed_load {
