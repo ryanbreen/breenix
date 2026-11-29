@@ -40,10 +40,10 @@ const EINTR: i64 = -4;
 struct Request;
 struct Done { tag: Tag, answer: u32 }
 trait TryCopy {
-    fn try_copy(&self) -> Result<(), i64>;
+    fn try_copy(&self) -> Option<()>;
 }
 impl TryCopy for () {
-    fn try_copy(&self) -> Result<(), i64> { Ok(()) }
+    fn try_copy(&self) -> Option<()> { Some(()) }
 }
 mod virgl {
     use super::*;

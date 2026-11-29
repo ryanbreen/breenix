@@ -8,7 +8,6 @@ fn advance(ns:u64){STATE.with(|s|s.borrow_mut().clock+=ns);}
 fn failing(phase:&str)->bool {STATE.with(|s|s.borrow().fail==phase)}
 fn pause(){advance(5_000_000);}
 fn case_ms_left()->u64 {10000}
-mod time {pub fn sleep_ms(ms:u64)->Result<(),String>{super::advance(ms*1_000_000);Ok(())}}
 mod signal {
  pub const SIGKILL:i32=9;
  pub fn kill(_:i32,_:i32)->Result<(),String>{super::STATE.with(|s|s.borrow_mut().killed=true);Ok(())}

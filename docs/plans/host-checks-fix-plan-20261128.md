@@ -666,6 +666,8 @@ The PR body records observed outcomes per cluster.
 - The BreenGL mode-one scorer now passes the board's full mode catalogue into
   the snapshot validator. Catalogue index 1 is the preferred native raster and
   the admission predicate still requires every row to select index 1.
+  Its viewport rejection control changes the height to 800 because the old
+  edit to 1024 was identical to the valid mode-one witness.
 - Console ribbon fixtures assert the same bitmap inside the fallible result.
   The boundaries check uses the production module's public serial views.
   Boot serial keeps the first start boundary, and the timed serial view moves
@@ -693,6 +695,7 @@ The PR body records observed outcomes per cluster.
   black-box check of the POSIX normal format. This Mac has no native build of
   the patched BusyBox. The check emits a named skip until
   `BREENIX_BUSYBOX_BIN` points to one. A configured but invalid binary fails.
+  [POSIX diff(1p)](https://www.man7.org/linux/man-pages/man1/diff.1p.html)
 
 ### Protected lane B checks
 
