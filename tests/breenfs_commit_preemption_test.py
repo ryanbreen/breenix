@@ -146,7 +146,7 @@ class CommitPreemption(unittest.TestCase):
         txn = strip_comments((BREENFS / 'txn.rs').read_text())
         self.assertIn('self.settle_changes()', function(txn, 'settle'))
         ops = strip_comments((BREENFS / 'ops.rs').read_text())
-        # One orphan map with flags: every entry, with or without work, is one
+        # One orphan map with flags: each entry, with or without work, is one
         # scan item between points.
         self.assert_point_at_boundary(function(ops, 'reclaim_orphans'),
             re.escape('while let Some((&ino, &Orphan { work, .. })) = self.orphans.range(cursor..).next() {')

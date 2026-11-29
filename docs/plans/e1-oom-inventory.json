@@ -408,6 +408,17 @@
    ]
   },
   {
+   "file": "kernel/src/drivers/block_wait.rs",
+   "owner": "E1-18",
+   "error": "no allocation: Waiters::push links a waiter pinned on the writer's stack into the intrusive admission list",
+   "rollback": "nothing to roll back: the waiter unlinks itself under the list lock before its stack storage goes out of scope",
+   "functions": [
+    "AdmissionWait::wait"
+   ],
+   "status": "converted",
+   "reason": "#3368 (DEV-93(3)): block write admission sleeps on a stack wait node and never allocates."
+  },
+  {
    "file": "kernel/src/drivers/fw_cfg.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -904,6 +915,17 @@
    ],
    "status": "converted",
    "reason": "E1-15b staged namespace operations (DEV-79(3b))"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ops::Error::ENOMEM from the staged count list's try_reserve, before the push",
+   "rollback": "the transaction is unchanged: a staged count is applied only by apply_prepared, after planning reserved its room; an unstaged change is the transaction's own fallible increment or release",
+   "functions": [
+    "Files::change_count"
+   ],
+   "status": "converted",
+   "reason": "E1-15b review C2, shrink path (DEV-93(4)): remove_range stages its reference count changes."
   },
   {
    "file": "kernel/src/fs/breenfs/ordered.rs",

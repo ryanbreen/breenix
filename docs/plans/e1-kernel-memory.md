@@ -2753,6 +2753,35 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
     room taken before the page edit. `OpenFiles::trim_mappings` has no caller left and is removed.
   - The sweep's Shrink case is the check: it was red on 4a7442dd2 at allocation 29 of 42 (the
     mount latched at resize-trim). The fix adds planning allocations, so the case has 78.
+- After merging origin/main with #3368 and #3370 (DEV-96(3b)):
+  - C3 is closed in the block drivers. AHCI write admission sleeps on a stack wait node
+    (`drivers/block_wait.rs`) and maps no admission failure to `BlockError::OutOfMemory`, and
+    no block driver returns that error now. `write_cached`'s `DataWrite` arm, which abandoned N,
+    is therefore unreachable from a refused allocation in the driver. The driver check is
+    `contended_publication_write_completes_when_heap_refuses_a_waiter` (`tests/ahci_admission_test.py`).
+    BreenFS's in-memory sweep device cannot reach the driver, so no BreenFS-side check is added.
+  - `tools/vfs-host-tests` compiles the BreenFS core through its own module list. It now declares
+    `ordered`, and its error adapter drops `AhciReadError::WaiterAllocation`, which #3368 removed.
+  - `tests/breenfs_commit_preemption_test.py` follows the loops this PR moved: `drain_dirty`,
+    `replay_share`, `write_runs_shared`, `prepare`'s `for` and `pop_first` loops, both of
+    `promote`'s PENDING walks, and the free `btree::range`. It found two loops without a point,
+    which now have one. `reclaim_orphans` takes one orphan at a time by cursor, because the merged
+    orphan map's `find` skipped entries without work. `prepare` sizes its node maps with a count
+    that reaches a point per write. The test's two failures that origin/main shares (the
+    `commit_generation_up_to` touched loop and the dirty-run bound text) are unchanged.
+  - The OOM inventory gains rows for `AdmissionWait::wait` (an intrusive push with no heap
+    request; from #3368) and `Files::change_count` (the shrink path's staged counts, reserved by
+    `try_reserve` before the push).
+- The #3362 review's Minors, recorded rather than changed (DEV-39(2)):
+  - A refused `reserve_inserts` keeps the chunks it already made as spares, `trim_spare` has no
+    caller, and a refused `reserve_dirty` leaves an empty inode entry. These keep memory until
+    reuse or generation turnover, and lose no data. Trimming on refusal is a follow-up.
+  - The host-only SPACE check in `settle` compares only what it could read while the sweep
+    refuses its reads. Running the whole comparison after the injector exits is a follow-up.
+  - DEV-88(2) asks for one decode allocation. A leaf's items share one payload buffer, as ruled,
+    but the decode makes five fallible requests: the workspace, the payload bytes, the payload's
+    `Arc`, the item vector and the node. Each comes before any state changes. Getting to one
+    would change the node's data structure, so that is left to the coordinator.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 
