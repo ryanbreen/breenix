@@ -203,7 +203,7 @@ impl Ext2Fs {
 
         // Read block group descriptors
         let block_groups = Ext2BlockGroupDesc::read_table(device.as_ref(), &superblock)
-            .map_err(|_| "Failed to read block group descriptors")?;
+            .map_err(block_group::table_error)?;
 
         let failed = alloc::sync::Arc::try_new(AtomicBool::new(false))
             .map_err(|_| "No memory for ext2 mount")?;
@@ -279,7 +279,7 @@ impl Ext2Fs {
         let device = self.device.uncached();
         let superblock = Ext2Superblock::read_from(device).map_err(|_| "Failed to read superblock")?;
         let groups = Ext2BlockGroupDesc::read_table(device, &superblock)
-            .map_err(|_| "Failed to read block group descriptors")?;
+            .map_err(block_group::table_error)?;
         Ok((superblock, groups))
     }
 

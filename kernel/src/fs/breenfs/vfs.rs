@@ -3165,7 +3165,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         for (key, bytes) in roots.iter().filter(|(key, _)| key.item_type == format::ROOT) {
             let root = Root::decode(bytes).map_err(|error| {
                 report(format_args!("stage=breenfs-root-decode space_root={} expected=ROOT-item found={:?}", block, error));
-                Errno(EIO)
+                root_decode_errno(error)
             })?;
             if root_name.map_or(key.offset == root_id, |name| root.name == name) {
                 selected = Some((key.offset, root.flags & 1 != 0));
@@ -3200,7 +3200,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 .map(|root| (key.offset, (root.name, root.flags))))
             .collect::<Result<_, _>>().map_err(|error| {
                 report(format_args!("stage=breenfs-root-index space_root={} expected=ROOT-item found={:?}", block, error));
-                Errno(EIO)
+                root_decode_errno(error)
             })?;
         let committer = writable.then(|| Committer::new(durable.clone()));
         let data = Box::try_new(DataBlocks {
@@ -5320,10 +5320,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let (sb, _pin) = self.inner.mounted_root.device.pin_newest(&self.foreground_lock()?.durable)?;
         let store = CachedNodeStore::new(self.inner.cache.buffers(), self.inner.device.as_ref(), &sb)
             .map_err(|_| Errno(ENOMEM))?;
-        let items = recover::space_items(&store, &sb).map_err(|error| match error {
-            super::commit::Error::BlockRead(BlockError::OutOfMemory) => Errno(ENOMEM),
-            _ => Errno(EIO),
-        })?;
+        // A refused node copy reads as NodeRead(Allocation), and recovery's
+        // own mapping reports it, with a refused buffer, as ENOMEM (review M5).
+        let items = recover::space_items(&store, &sb).map_err(recovery_errno)?;
         Ok(SnapshotStatus {
             root_id: self.inner.root_id,
             flags: if self.inner.frozen { SNAPSHOT_READ_ONLY } else { 0 },
@@ -7159,6 +7158,12 @@ fn read_cause_errno(cause: super::btree::ReadCause) -> Errno {
         ReadCause::Deferred => EAGAIN,
         _ => EIO,
     })
+}
+
+/// A ROOT record that cannot be decoded is corrupt, unless the heap refused
+/// the copy of its name (review M5).
+fn root_decode_errno(error: format::Error) -> Errno {
+    if error == format::Error::NoMemory { Errno(ENOMEM) } else { Errno(EIO) }
 }
 
 fn recovery_errno(error: super::commit::Error) -> Errno {

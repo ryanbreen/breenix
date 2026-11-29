@@ -195,6 +195,8 @@ pub(crate) fn recover_detailed(
 fn orphan_error(error: super::ops::Error) -> Error {
     match error {
         super::ops::Error::Metadata(failure) => Error::NodeRead(failure),
+        // A refused copy is not corruption (E1-15 review M5).
+        super::ops::Error::ENOMEM => no_memory(()),
         _ => Error::EIO,
     }
 }
