@@ -35,8 +35,8 @@ fn e1_16_receive_allocation_sweep() {
         }
         let mut before = [0; 36];
         let before = pending.sack_option(&mut before);
-        // A partially staged segment must roll back all its changes. Three
-        // initial spans leave room for the first piece in the pinned build.
+        // A refused segment must preserve the prior SACK blocks and span count.
+        // Three initial spans leave room for the first piece in the pinned build.
         let (result, refused) =
             crate::fail_alloc::fail_nth(nth, || insert(&mut pending, 106, &around_keep));
         if refused {

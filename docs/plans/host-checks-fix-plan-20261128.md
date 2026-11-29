@@ -665,7 +665,7 @@ The PR body records observed outcomes per cluster.
 
 - The BreenGL mode-one scorer now passes the board's full mode catalogue into
   the snapshot validator. Catalogue index 1 is the preferred native raster and
-  the admission predicate still requires every row to select index 1.
+  the admission predicate still requires the captured mode ID set to equal `{1}`.
   Its viewport rejection control changes the height to 800 because the old
   edit to 1024 was identical to the valid mode-one witness.
 - Console ribbon fixtures assert the same bitmap inside the fallible result.
@@ -676,8 +676,8 @@ The PR body records observed outcomes per cluster.
   check compares the same two status words using the fixed array returned by
   production. The clock fixture uses production diagnostic formatting and
   hashing, with host memory for the read-only BAR. The batch fixture models
-  abandoned waiters in the current receipt table and still requires all 256
-  outstanding request records to remain available for retirement.
+  abandoned waiters in the receipt table and requires 256 outstanding request
+  records to remain available for retirement.
 - Input bindings use the two-device registration call and model retry as EAGAIN.
   ENOMEM takes a different production path that retires a physical report and
   publishes loss. The compositor admission fixture exercises admission at the
