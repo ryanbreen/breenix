@@ -5,7 +5,7 @@
 //! to underlying file objects (pipes, stdio, sockets, etc.).
 
 use crate::memory::slab::{SlabBox, FD_TABLE_SLAB};
-use crate::syscall::errno::ENOMEM;
+use crate::syscall::errno::{EINTR, ENOMEM};
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
@@ -1055,6 +1055,24 @@ pub(crate) fn add_reference(kind: &FdKind) {
     }
 }
 
+/// EINTR when the calling thread may not add to a descriptor table: an
+/// exec by another thread of its process has marked it to end
+/// (`ThreadSignals::exec_victim`), so the thread is dying and its caller
+/// does not see what it would install (E1-13, DEV-101(5)). Additions to a
+/// table run under PROCESS_MANAGER (`SharedFdTable`), as the mark's store
+/// does (`terminate_peers_for_exec`), and exec tops up its descriptor room
+/// (`ExecFdRoom::cover`) in a later hold of that lock, after the marks are
+/// published. So an addition by a thread of the process either comes
+/// before the mark, and is counted in that top-up, or sees the mark and is
+/// refused. A sharer outside the process can still grow the table past
+/// exec's room (DEV-98(2)).
+pub(crate) fn refuse_marked_installer() -> Result<(), i32> {
+    if crate::task::thread::current_thread_exec_victim() {
+        return Err(EINTR);
+    }
+    Ok(())
+}
+
 /// The descriptors of an `FdTable`.
 pub struct FdTableInner {
     /// The file descriptors (None = unused slot)
@@ -1159,8 +1177,14 @@ impl FdTableInner {
     }
 
     /// Install `entry` in slot `fd`, held by `reserve_slot`. Hands the entry
-    /// back when the slot is not held, so nothing it counts is lost.
+    /// back when the slot is not held, so the caller keeps what it counts.
+    /// A thread exec's kill marked gives the slot back and gets the entry
+    /// back (`refuse_marked_installer`).
     pub fn install_held(&mut self, fd: i32, entry: FileDescriptor) -> Result<i32, FileDescriptor> {
+        if refuse_marked_installer().is_err() {
+            self.release_reserved(fd);
+            return Err(entry);
+        }
         let Some(index) = self.reserved.iter().position(|&slot| slot as i32 == fd) else {
             return Err(entry);
         };
@@ -1185,8 +1209,14 @@ impl FdTableInner {
     }
 
     /// Install `entry` in slot `fd`, held by `reserve_slot`. A slot that is
-    /// not held is allocated as `alloc_with_entry` would.
+    /// not held is allocated as `alloc_with_entry` would. A thread exec's
+    /// kill marked gives the slot back and gets EINTR
+    /// (`refuse_marked_installer`).
     pub fn install_reserved(&mut self, fd: i32, entry: FileDescriptor) -> Result<i32, i32> {
+        if let Err(errno) = refuse_marked_installer() {
+            self.release_reserved(fd);
+            return Err(errno);
+        }
         let Some(index) = self.reserved.iter().position(|&slot| slot as i32 == fd) else {
             return self.alloc_with_entry(entry);
         };
@@ -1200,7 +1230,12 @@ impl FdTableInner {
         self.reserved.retain(|&slot| slot as i32 != fd);
     }
 
+    /// The lowest free slot from `start`, growing the table if it takes
+    /// that. EINTR for a thread exec's kill marked
+    /// (`refuse_marked_installer`), EMFILE at the limit, ENOMEM when the
+    /// table cannot grow.
     fn free_slot(&mut self, start: usize) -> Result<usize, i32> {
+        refuse_marked_installer()?;
         if let Some(slot) = (start..self.allocation_limit.min(self.fds.len()))
             .find(|&i| self.fds[i].is_none() && !self.reserved.contains(&i))
         {
@@ -1262,6 +1297,7 @@ impl FdTableInner {
         new_fd: i32,
         descriptor_flags: u32,
     ) -> Result<(i32, Option<FileDescriptor>), i32> {
+        refuse_marked_installer()?;
         if old_fd < 0 || old_fd as usize >= self.fds.len() {
             return Err(9); // EBADF
         }

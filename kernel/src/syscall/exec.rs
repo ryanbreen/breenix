@@ -134,8 +134,10 @@ pub(crate) fn wait_for_other_threads(pid: crate::process::ProcessId) -> Result<c
 
 /// After a committed exec, outside PROCESS_MANAGER: close the FD_CLOEXEC
 /// descriptors the commit's close room had no room for (`close_cloexec`).
-/// A thread of the process may have finished an `open(O_CLOEXEC)` or an
-/// `fcntl` it entered before the kill, after the room was checked. Each is
+/// A thread of the process may have marked a descriptor FD_CLOEXEC with an
+/// `fcntl` it entered before the kill, after the room was checked; a
+/// descriptor it would add then is refused
+/// (`ipc::fd::refuse_marked_installer`). Each is
 /// taken out under one PROCESS_MANAGER hold, with its record locks dropped
 /// as `close_cloexec`'s are, and closed after it, with no allocation; the
 /// new image has not run, and no other thread or row holds the table: the

@@ -3277,13 +3277,44 @@ any refused commit ends the process with SIGKILL. Deviations, one sentence of re
 - The exit path's own list growth (`thread_group_peers` and the others DEV-98(3) names) stays with
   E1-13b.
 
-Open for the coordinator (architecture, DEV-39(2)): the unshare room's top-up past the kill is also
-needed when a thread of the group finishes, after the kill, a system call it entered before it that
-grows a table shared outside the process (a new slot, or a FIFO or procfs path), and a refusal of
-that top-up ends the process. DEV-98(2) makes only an outside sharer's growth fatal. Excluding the
-group's own late installs needs the descriptor table to refuse installs by a marked thread under the
-same lock as the mark, which is a new lock order (PROCESS_MANAGER and the table lock), or a ruling that
-this growth joins the fatal case.
+This round left one item to the coordinator: the unshare room's top-up past the kill was also needed
+when a thread of the group finished, after the kill, a system call it entered before it that grew a
+table shared outside the process (a new slot, or a FIFO or procfs path). DEV-101(5) ruled option (a),
+without a new lock order; the next section answers it.
+
+#### E1-13, DEV-101(5): a marked thread's additions to a descriptor table are refused
+
+Option (a) applies, not (b). The descriptor table has no lock of its own: changes to it are made
+through a row under PROCESS_MANAGER (`SharedFdTable`), and the exec's marks (`exec_victim`, stored in
+`terminate_peers_for_exec`) are made under PROCESS_MANAGER too. So `ipc::fd::refuse_marked_installer`
+reads the calling thread's mark (`task::thread::current_thread_exec_victim`) under the lock that
+already serializes the table, which adds no lock order. The marks are published in the kill's hold,
+and the commit tops up the unshare room (`ExecFdRoom::cover`) in a later hold, so an addition by a
+thread of the process either precedes the mark, and is counted in that top-up, or sees the mark and is
+refused. An outside sharer's growth can still reach the fatal case (DEV-98(2)). Details, one
+sentence of reason each (DEV-39(2)):
+
+- The check is in 4 primitives: `free_slot` (allocations, reservations and `dup_at_least`), `dup2`,
+  `install_held` and `install_reserved`, because `fds` is private to `ipc/fd.rs` and these are the
+  writers a thread's system call adds a slot or a descriptor through; its other writers
+  (`open_closed_stdio`, `unshare_into` and the table constructors) are exec's own steps or fill a
+  table no other row holds yet.
+- The refusal is EINTR, because the thread is ending and its caller does not see the value, and EINTR is
+  what its other refusals give once the kill has marked it (set*id, `terminate_peers_for_exec`).
+- A refused held-slot install gives the slot back itself, because several callers forget their slot
+  guard before the install (`ReservedSlot::install`) or treat the install as one that cannot fail, and
+  a slot left held in a table an outside sharer keeps would stay unusable.
+- Both PTY slave opens (`handle_devpts_open`, `open_tty_slave`) ask the same question before they take
+  the slave reference, in the hold that installs, because their install ignores its result and a
+  refused entry dropped there would leave the slave's open count raised.
+- A marked thread's `fcntl(F_SETFD)` can still mark a descriptor FD_CLOEXEC after the kill; that is
+  not an addition, and `close_remaining_cloexec` closes such a descriptor after the commit.
+
+Check first, in tools/ipc-host-tests on the production `ipc/fd.rs` (`allocation.rs`,
+`a_marked_thread_cannot_grow_the_table_past_execs_room`), with the host's mark set for the peer's
+calls: red on 2695fd12e's kernel code with 5 findings (the held install, a slot past the table's end
+and a dup2 past it are made, the top-up past the kill is refused with ENOMEM, and the refused install's
+slot is not the lowest free one).
 
 ### E1-21: the compile-time end state
 

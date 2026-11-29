@@ -2408,6 +2408,13 @@ fn handle_devpts_open(pty_name: &str, flags: u32, reserved: Option<ReservedSlot>
             Err(errno) => return SyscallResult::Err(errno as u64),
         },
     };
+    // A thread exec's kill marked is refused the install (DEV-101(5)). Asked in
+    // the hold that installs, before the slave reference is taken, so the
+    // install below is not refused with that reference held.
+    if let Err(errno) = crate::ipc::fd::refuse_marked_installer() {
+        slot.give_back(&mut process.fd_table);
+        return SyscallResult::Err(errno as u64);
+    }
     let pair = match crate::tty::pty::open_slave(pty_num, flags, &cred) {
         Ok(pair) => pair,
         Err(e) => {
@@ -2596,6 +2603,11 @@ fn open_tty_slave(
             Err(errno) => return SyscallResult::Err(errno as u64),
         },
     };
+    // As in the /dev/pts open: refused before the slave reference is taken.
+    if let Err(errno) = crate::ipc::fd::refuse_marked_installer() {
+        slot.give_back(&mut process.fd_table);
+        return SyscallResult::Err(errno as u64);
+    }
     if let Err(e) = crate::tty::pty::reopen_slave(pair) {
         slot.give_back(&mut process.fd_table);
         return SyscallResult::Err(e as u64);

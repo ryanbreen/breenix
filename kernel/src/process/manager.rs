@@ -417,9 +417,9 @@ impl ProcessManager {
     /// room grows to the table as it is now (ENOMEM). An error ends no
     /// thread. After the kill, a marked thread's set*id is refused, so only
     /// an outside CLONE_FS sharer's exit changes the credentials, which
-    /// `exec_credentials_hold` accepts; and the table changes only through
-    /// a CLONE_FILES sharer, or a system call a marked thread entered
-    /// before the kill.
+    /// `exec_credentials_hold` accepts; and only a CLONE_FILES sharer
+    /// outside the process adds to the table, because an addition by a
+    /// marked thread is refused (`ipc::fd::refuse_marked_installer`).
     pub(crate) fn recheck_exec_room(&mut self, pid: ProcessId, room: &mut ExecRoom) -> Result<(), u64> {
         const ESRCH: u64 = crate::syscall::errno::ESRCH as u64;
         const EAGAIN: u64 = crate::syscall::errno::EAGAIN as u64;
@@ -5117,11 +5117,13 @@ impl ProcessManager {
             pid.as_u64()
         );
 
-        // Everything else the commit takes was made before the other
+        // The rest of what the commit takes was made before the other
         // threads were ended (`prepare_exec_room`), and checked against the
         // table at the kill (`recheck_exec_room`). A table shared outside the
-        // process may have grown since: growing the unshare room to match is
-        // the commit's last refusal, and it ends the process (DEV-98(2)).
+        // process may have grown since (a marked thread of the process is
+        // refused an addition, `ipc::fd::refuse_marked_installer`): growing the unshare
+        // room to match is the commit's last refusal, and it ends the process
+        // (DEV-98(2)).
         // The close room is not grown: descriptors past it are closed after
         // the commit (`syscall::exec::close_remaining_cloexec`).
         {
@@ -5564,11 +5566,13 @@ impl ProcessManager {
             pid.as_u64()
         );
 
-        // Everything else the commit takes was made before the other
+        // The rest of what the commit takes was made before the other
         // threads were ended (`prepare_exec_room`), and checked against the
         // table at the kill (`recheck_exec_room`). A table shared outside the
-        // process may have grown since: growing the unshare room to match is
-        // the commit's last refusal, and it ends the process (DEV-98(2)).
+        // process may have grown since (a marked thread of the process is
+        // refused an addition, `ipc::fd::refuse_marked_installer`): growing the unshare
+        // room to match is the commit's last refusal, and it ends the process
+        // (DEV-98(2)).
         // The close room is not grown: descriptors past it are closed after
         // the commit (`syscall::exec::close_remaining_cloexec`).
         {

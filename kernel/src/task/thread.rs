@@ -1370,6 +1370,15 @@ pub fn current_thread_signals() -> Option<&'static crate::signal::ThreadSignals>
     current_cpu_thread().map(|thread| &*thread.signals)
 }
 
+/// Whether an exec by another thread of the calling thread's process has
+/// marked it to end (`ThreadSignals::exec_victim`, stored under
+/// PROCESS_MANAGER by `terminate_peers_for_exec`). False from a kernel
+/// thread. Read under PROCESS_MANAGER, it sees the marks published before
+/// that hold (`ipc::fd::refuse_marked_installer`).
+pub fn current_thread_exec_victim() -> bool {
+    current_thread_signals().is_some_and(|signals| signals.exec_victim.load(Ordering::Acquire))
+}
+
 /// The calling thread's own user and system nanoseconds, charged up to now
 /// first. None from a kernel thread.
 pub fn current_thread_cpu_split_ns() -> Option<(u64, u64)> {
