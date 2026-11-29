@@ -68,6 +68,14 @@ mod arch_impl {
     }
 }
 mod drivers {
+    pub mod ahci {
+        pub mod admission_wait {
+            pub fn pause_write_admission() -> bool {
+                crate::run_park_hook();
+                true
+            }
+        }
+    }
     pub mod pci {
         pub struct Device;
     }
@@ -136,10 +144,10 @@ mod task {
             if admit() {
                 return Ok(WaitEnd::Condition);
             }
-            let hook = crate::PARK_HOOK.lock().unwrap().expect("unexpected park");
-            hook();
+            crate::run_park_hook();
             Ok(WaitEnd::Woken)
         }
+        pub fn retry_pause() { crate::run_park_hook(); }
     }
 }
 mod block {
@@ -155,6 +163,10 @@ mod block {
 }
 
 static PARK_HOOK: StdMutex<Option<fn()>> = StdMutex::new(None);
+fn run_park_hook() {
+    let hook = PARK_HOOK.lock().unwrap().expect("unexpected park");
+    hook();
+}
 pub struct WaitQueueHead;
 impl WaitQueueHead {
     pub const fn new() -> Self {

@@ -19,6 +19,7 @@ use super::mmio::{
 use crate::arch_impl::aarch64::cpu::{dsb_sy, Aarch64Cpu};
 use crate::arch_impl::aarch64::gic;
 use crate::arch_impl::traits::{CpuOps, InterruptController};
+use crate::drivers::ahci::admission_wait::pause_write_admission;
 use crate::task::completion::Completion;
 use crate::block::read_failure::VirtioReadFailure;
 use crate::task::waitqueue::WaitQueueHead;
@@ -160,6 +161,14 @@ impl BlockMmioRequestGate {
             }
             if !sleeps {
                 return Err(EARLY_BOOT_BUSY_ERROR);
+            }
+            if write {
+                // The fixed range table already holds a waiting flush's
+                // turn. Let its current owners run without a heap waiter.
+                if !pause_write_admission() {
+                    return Err(PUBLICATION_REFUSED_ERROR);
+                }
+                continue;
             }
             // The attempt runs under the queue lock, atomically with
             // publishing the wait, so a release before the enqueue is seen.
@@ -1174,7 +1183,7 @@ fn transfer(
                 Some(Err(None)) if count > 0 => break,
                 Some(Err(None)) => {
                     // Each slot belongs to another caller: wait for one.
-                    if let Err(reason) = wait_for_slot(device_index, guard.io, next != 0) {
+                    if let Err(reason) = wait_for_slot(device_index, guard.io, kind != request_type::IN, next != 0) {
                         failure = Some(TransferFailure { reason, stage: "slot-wait", slot: None, sector });
                     }
                 }
@@ -1242,7 +1251,7 @@ fn transfer(
 
 /// Wait until a chain slot is free, as admission waits for a range. Early
 /// boot, with one request on the device at a time, never waits.
-fn wait_for_slot(device_index: usize, io: IoContext, submitted: bool) -> Result<(), &'static str> {
+fn wait_for_slot(device_index: usize, io: IoContext, write: bool, submitted: bool) -> Result<(), &'static str> {
     use crate::task::park::{self, WaitEnd, WaitMode};
     let gate = &REQUEST_GATES[device_index];
     let free = || with_engine(device_index, |engine| engine.free_slots() > 0 || engine.is_stopped()).unwrap_or(true);
@@ -1252,10 +1261,16 @@ fn wait_for_slot(device_index: usize, io: IoContext, submitted: bool) -> Result<
     if io != IoContext::Sleepable {
         return Err(EARLY_BOOT_BUSY_ERROR);
     }
+    if write {
+        if !pause_write_admission() {
+            return Err(PUBLICATION_REFUSED_ERROR);
+        }
+        return Ok(());
+    }
     loop {
         match park::wait(&gate.waiters, free, None, WaitMode::Uninterruptible) {
-            // A request with a submitted prefix still owes the device its
-            // remaining chains, even when it cannot allocate a waiter.
+            // Once a prefix completed, retry the remaining reads if
+            // their waiter could not be allocated.
             Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
             Ok(WaitEnd::NoMemory | WaitEnd::Killed) => return Err(PUBLICATION_REFUSED_ERROR),
             Ok(_) => return Ok(()),

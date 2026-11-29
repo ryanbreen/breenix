@@ -26,6 +26,7 @@ use super::blk_queue::{
 use super::pci_transport::VirtioPciDevice;
 use super::queue::{VirtqAvail, VirtqDesc, VirtqUsed, Virtqueue};
 use super::VirtioDevice;
+use crate::drivers::ahci::admission_wait::pause_write_admission;
 use crate::drivers::pci::Device as PciDevice;
 use crate::sync::IrqSpinLock;
 use crate::task::completion::Completion;
@@ -152,6 +153,14 @@ impl BlockRequestGate {
             }
             if !sleeps {
                 return Err("Block request already in progress during early boot");
+            }
+            if write {
+                // The fixed range table already holds a waiting flush's
+                // turn. Let its current owners run without a heap waiter.
+                if !pause_write_admission() {
+                    return Err("Block request waiter publication refused");
+                }
+                continue;
             }
             // The attempt runs under the queue lock, atomically with
             // publishing the wait, so a release before the enqueue is seen.
@@ -863,7 +872,7 @@ impl VirtioBlockDevice {
                     }
                     Err(None) if count > 0 => break,
                     Err(None) => {
-                        if let Err(reason) = self.wait_for_slot(guard.io, next != 0) {
+                        if let Err(reason) = self.wait_for_slot(guard.io, kind != request_type::IN, next != 0) {
                             failure = Some(reason);
                         }
                     }
@@ -939,7 +948,7 @@ impl VirtioBlockDevice {
 
     /// Wait until a chain slot is free, as admission waits for a range.
     /// Early boot, with one request on the device at a time, never waits.
-    fn wait_for_slot(&self, io: IoContext, submitted: bool) -> Result<(), &'static str> {
+    fn wait_for_slot(&self, io: IoContext, write: bool, submitted: bool) -> Result<(), &'static str> {
         use crate::task::park::{self, WaitEnd, WaitMode};
         let free = || self.with_engine(|engine| engine.free_slots() > 0 || engine.is_stopped());
         if free() {
@@ -948,10 +957,16 @@ impl VirtioBlockDevice {
         if io != IoContext::Sleepable {
             return Err("Block request already in progress during early boot");
         }
+        if write {
+            if !pause_write_admission() {
+                return Err("Block request waiter publication refused");
+            }
+            return Ok(());
+        }
         loop {
             match park::wait(&self.request_gate.waiters, free, None, WaitMode::Uninterruptible) {
-                // Once a prefix reached the device, a waiter allocation
-                // failure must not turn the remaining range into an error.
+                // Once a prefix completed, retry the remaining reads if
+                // their waiter could not be allocated.
                 Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
                 Ok(WaitEnd::NoMemory | WaitEnd::Killed) => return Err("Block request waiter publication refused"),
                 Ok(_) => return Ok(()),

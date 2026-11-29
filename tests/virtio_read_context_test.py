@@ -55,6 +55,7 @@ mod spin {
     }
 }
 fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R { f() }
+fn pause_write_admission() -> bool { panic!("the read used write admission") }
 static THREAD: Thread = Thread { kill_custody: AtomicU64::new(1) };
 struct Thread { kill_custody: AtomicU64 }
 impl Thread { @PREDICATE@ }

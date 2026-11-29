@@ -159,7 +159,6 @@ mod task {
             Ok(if crate::CAN_SLEEP.load(crate::Ordering::SeqCst) { IoContext::Sleepable } else { IoContext::EarlyBoot })
         }
         pub fn completion_source_ready(_: BlockSource, _: u32) -> bool { true }
-        pub fn with_baseline_released<R>(f: impl FnOnce() -> R) -> R { f() }
         pub fn retry_pause() { crate::park(); }
         pub fn wait(
             _: &crate::WaitQueueHead,
@@ -223,6 +222,11 @@ fn until(what: &str, mut condition: impl FnMut() -> bool) {
         assert!(start.elapsed() < SAFETY, "harness timed out waiting for: {what}");
         std::thread::yield_now();
     }
+}
+
+fn pause_write_admission() -> bool {
+    task::park::retry_pause();
+    true
 }
 
 static WAIT_GEN: StdMutex<u64> = StdMutex::new(0);

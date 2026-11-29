@@ -22,6 +22,13 @@ use read_failure::AhciReadError;
 #[path = "ADMISSION"] mod admission;
 use admission::Admission;
 use task::park_core::IoContext;
+mod drivers {
+    pub mod ahci {
+        #[path = "ADMISSION_WAIT"]
+        pub mod admission_wait;
+    }
+}
+use drivers::ahci::admission_wait::pause_write_admission;
 
 const AHCI_TIMEOUT_SECS: u64 = 5;
 // A sleeping caller's completion source: the controller's interrupt here.
@@ -33,9 +40,6 @@ static AHCI_ABAR: AtomicU64 = AtomicU64::new(0);
 fn ensure_port_ready(_: u64, _: usize) -> Result<(), &'static str> { panic!("unexpected recovery") }
 // The driver's guard type for the port section (`sync::SpinLockGuard` there).
 type PortIoGuard = MutexGuard<'static, ()>;
-fn end_port_io(port: usize, _guard: PortIoGuard) {
-    PORT_IO_OWNER[port].store(0, Ordering::Release);
-}
 static PORT_IO_OWNER: [AtomicU64; 1] = [AtomicU64::new(21)];
 static PORT_OWNED_SINCE_NS: [AtomicU64; 1] = [AtomicU64::new(0)];
 static PORT_IO_LOCK: [PortLock; 1] = [PortLock(Mutex::new(()))];
@@ -72,7 +76,7 @@ impl Device {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum BlockError { OutOfMemory, Timeout, AhciRead(AhciReadError), DeviceNotReady, OutOfBounds, IoError }
+pub enum BlockError { OutOfMemory, Timeout, AhciRead(AhciReadError), DeviceNotReady, OutOfBounds, IoError }
 
 struct PortLock(Mutex<()>);
 impl PortLock {
@@ -85,8 +89,17 @@ thread_local! {
     static NOW: Cell<u64> = const { Cell::new(0) };
     static RELEASE: Cell<bool> = const { Cell::new(true) };
     static REFUSE_WAITER_ALLOCATION: Cell<bool> = const { Cell::new(false) };
+    static IRQS: Cell<bool> = const { Cell::new(false) };
     static BASELINE: Cell<u32> = const { Cell::new(0) };
     static RECEIPTS: Cell<u32> = const { Cell::new(0) };
+}
+unsafe fn arch_disable_interrupts() { IRQS.with(|v| v.set(false)); }
+mod irq_safe_mutex {
+    pub struct IrqState(bool);
+    impl IrqState {
+        pub fn save_and_mask() -> Self { Self(super::IRQS.with(|v| v.replace(false))) }
+        pub fn restore(&self) { super::IRQS.with(|v| v.set(self.0)); }
+    }
 }
 pub mod per_cpu {
     pub fn preempt_count() -> u32 { super::BRAKES.with(|v| v.get()) }
@@ -176,8 +189,13 @@ pub mod task {
         }
 
         use std::cell::Cell;
-        pub fn with_baseline_released<R>(f: impl FnOnce() -> R) -> R { f() }
-        pub fn retry_pause() { owner_runs(); }
+        pub fn release_baseline() -> u32 { crate::BRAKES.with(|v| v.replace(0)) }
+        pub fn retake_baseline(depth: u32) { crate::BRAKES.with(|v| v.set(depth)); }
+        pub fn retry_pause() {
+            assert_eq!(preempt_count(), 0, "the owner needs to run");
+            crate::IRQS.with(|v| v.set(true));
+            owner_runs();
+        }
 
         fn owner_runs() -> WaitEnd {
             let entry = preempt_count();
@@ -196,6 +214,7 @@ pub mod task {
     }
     pub mod waitqueue {
         pub struct Queue;
+        impl Queue { pub fn wake_up_one(&self) {} }
     }
 }
 
@@ -245,6 +264,8 @@ fn a_context_holding_a_level_is_refused_with_a_receipt() {
 #[test]
 fn contended_publication_write_completes_when_heap_refuses_a_waiter() {
     PORT_IO_OWNER[0].store(21, Ordering::Release);
+    BRAKES.with(|v| v.set(1));
+    BASELINE.with(|v| v.set(1));
     REFUSE_WAITER_ALLOCATION.with(|refuse| refuse.set(true));
     let written = Device { port_num: 0, dma_index: 0 }.write_blocks(0, 1, &[0xa5; 512]);
     REFUSE_WAITER_ALLOCATION.with(|refuse| refuse.set(false));
@@ -252,6 +273,8 @@ fn contended_publication_write_completes_when_heap_refuses_a_waiter() {
     assert_eq!(*DISK.lock().unwrap(), [0xa5; 512]);
     assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);
     assert_eq!(WAITED.with(Cell::get), 1);
+    assert_eq!(per_cpu::preempt_count(), 1);
+    assert!(!IRQS.with(Cell::get));
 }
 '''
 
@@ -267,9 +290,10 @@ class AhciAdmission(unittest.TestCase):
         admission = admission.replace('#[cfg(target_arch = "x86_64")]', '')
         admission = admission.replace('#[cfg(target_arch = "aarch64")]', '#[cfg(any())]')
         harness = HARNESS.replace('READ_FAILURE', str(ROOT / 'kernel/src/block/read_failure.rs'))
+        harness = harness.replace('ADMISSION_WAIT', str(ROOT / 'kernel/src/drivers/ahci/admission_wait.rs'))
         harness = harness.replace('ADMISSION', str(ROOT / 'kernel/src/drivers/ahci/admission.rs'))
         harness = harness.replace('WRITE_BLOCKS', function(source, 'write_blocks'))
-        admission += '\n' + function(source, 'write_admission_error')
+        admission += '\n' + '\n'.join(function(source, name) for name in ('end_port_io', 'write_admission_error'))
         with tempfile.TemporaryDirectory() as scratch:
             test = Path(scratch) / 'admission.rs'
             binary = test.with_suffix('')
