@@ -129,7 +129,7 @@ struct Head {
     new: Option<(Kind, Vec<u32>)>,
 }
 
-enum RootChange {
+pub(crate) enum RootChange {
     Delete { id: u64 },
     Put { id: u64, value: Root },
 }

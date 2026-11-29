@@ -355,3 +355,50 @@ fn refused_rename_destination_keeps_the_source() {
     assert!(read_at(&cold, &node, 0, BLOCK_SIZE) == [b'A'; BLOCK_SIZE], "cold bytes of the source");
     assert!(cold.lookup(ROOT_DIR, NAME).is_err(), "the failed rename named its destination");
 }
+
+fn snapshot(name: &[u8], flags: u32) -> SnapshotRequest {
+    let mut request = SnapshotRequest { flags, name_len: name.len() as u32, name: [0; 256] };
+    request.name[..name.len()].copy_from_slice(name);
+    request
+}
+fn snapshot_names(fs: &Fs) -> Vec<Vec<u8>> {
+    let (mut names, mut cursor) = (Vec::new(), 0);
+    loop {
+        let next = fs.snapshot_next(cursor).unwrap();
+        if next.id == 0 { return names; }
+        names.push(next.root.name[..next.root.name_len as usize].to_vec());
+        cursor = next.id;
+    }
+}
+
+// Review C2: deleting a snapshot drops its tree's reference before the ROOT
+// removal reserves its queue slot. A refused slot must not publish the
+// reference drop with the ROOT still naming the tree.
+#[test]
+fn refused_snapshot_deletion_keeps_the_snapshot_whole() {
+    // The ROOT change queue's first reservation: four records.
+    let queue = 4 * core::mem::size_of::<super::super::txn::RootChange>();
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_063);
+    fs.snapshot_request(&snapshot(b"keep", 0), true).unwrap();
+    let refused = super::dirty_heap_bound::fail_allocation(queue, 1,
+        || fs.snapshot_request(&snapshot(b"keep", 0), false));
+    assert!(refused.is_err(), "the refused ROOT slot did not fail the deletion");
+    if !fs.inner.state.lock().failed {
+        assert_eq!(refused, Err(Errno(ENOMEM)));
+        assert!(snapshot_names(&fs).contains(&b"keep".to_vec()), "ENOMEM after the deletion removed the snapshot");
+    }
+    publish_open(&fs);
+    let (cold_disk, cold) = mount(disk.image(), false, 2_415_156_064);
+    assert!(snapshot_names(&cold).contains(&b"keep".to_vec()), "the cold image lost the snapshot");
+    // Each tree's root node has one reference per ROOT record naming it.
+    let sb = cold.inner.state.lock().durable.clone();
+    let items = super::super::recover::space_items(&super::super::commit::DeviceStore(cold_disk.as_ref()), &sb).unwrap();
+    let roots: Vec<u64> = items.iter().filter(|(key, _)| key.item_type == format::ROOT)
+        .map(|(_, bytes)| Root::decode(bytes).unwrap().root.addr).collect();
+    for &addr in &roots {
+        let named = roots.iter().filter(|&&other| other == addr).count() as u32;
+        let count = items.iter().find(|(key, _)| key.item_type == format::REF && key.object == addr)
+            .map(|(_, bytes)| format::Ref::decode(bytes).unwrap().refcount);
+        assert_eq!(count, Some(named), "root node {addr} is named by {named} ROOT records");
+    }
+}
