@@ -12,7 +12,7 @@ use crate::{
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
 // The kernel's SpinLock raises the preemption depth, which the host does not model.
 use spin::Mutex as SpinLock;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use spin::Mutex;
 const PAGE_SIZE: u64 = 4096;
 const WRITEBACK_PAGES: usize = 64;

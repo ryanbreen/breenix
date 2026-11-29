@@ -67,6 +67,8 @@ fn main() {
         "fn held_runs(",
         // Population is production code; MappingIo is the host BreenFS transfer.
         "struct Claim",
+        "#[derive(Debug, Default)]\nstruct WindowOutcome",
+        "impl WindowOutcome",
         "pub(crate) enum MapError",
         "impl MapError",
         "pub(crate) struct PageClaim",
@@ -87,6 +89,7 @@ fn main() {
         "#[derive(Clone, Copy, PartialEq, Eq)]\nenum Others",
         "fn fill_claimed(",
         "fn merge_batch(",
+        "fn note_window_failure(",
         "fn await_windows(",
         // The readahead worker's queue, its budget and its passes (E3-5).
         "pub(crate) struct ReadaheadJob",

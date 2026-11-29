@@ -2820,3 +2820,20 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   runs the worker's passes itself (`wait_for_windows` in `mapping_support.rs`), as the kernel's worker
   thread runs them meanwhile, because a read that reaches its `READAHEAD` page queues the next window on
   its own thread's host queue, which no other thread drains.
+- **E3-7 review, a failed window's waiters (5.1, 7.1 step 3, 9.2a).** A readahead window's claim carries
+  a `WindowOutcome` (its first unpublished page and errno once a fill of it fails), which the claim and
+  each read waiting on it hold, because until E3-11 a window's pages are not Filling frames on which
+  `FILL_FAILED` could live; a read that waited on a window that failed for one of its pages returns the
+  bytes before that page or the errno. A window dropped or retired, or failed for want of memory, leaves the
+  record empty, because a canceled claim leaves its pages Absent for the demand (5.2). A population that waited
+  on a failed window still fills its pages itself, as before, because it has no partial count to return
+  and a fault's outcome on a failed fill is E3-11's.
+- **E3-7 review, a read's first failed page (7.1 step 3).** A read's fill ends at its first failed page,
+  whether its own fill or a waited window failed there, and still fills or waits for the pages before
+  it, because a page past the demand that fails must not fail a read whose demanded pages another window
+  holds.
+- **E3-7 review, a `read(2)` larger than 64 KiB (7.1, 7.3).** `FileSystem::read` holds `io` for one call,
+  and `sys_read` calls it once per 64 KiB staging chunk (`syscall/regular_read.rs`, #3040), so a larger
+  `read(2)` can see a concurrent write between its chunks, as the old tree's per-chunk mount lock could,
+  because holding `io` across the chunks is a change to `kernel/src/syscall/` (DEV-67's other lane) and
+  E3-15 removes the staging (7.4).

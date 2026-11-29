@@ -72,7 +72,7 @@ use crate::task::thread::ThreadState;
 use crate::sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard, SpinLock};
 use crate::task::waitqueue::WaitQueueHead;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use spin::Mutex;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
@@ -386,6 +386,40 @@ struct Claim {
     /// absent pages are Filling, the worker's to fill, and a demand that
     /// reaches one waits for the claim to end (`await_windows`).
     filling: bool,
+    /// The record of a window's fill failure, for the reads that wait on it
+    /// (5.1). It is a readahead window's alone: demands wait only on those
+    /// claims.
+    outcome: Option<Arc<WindowOutcome>>,
+}
+
+/// What a readahead window's failed fill leaves for the reads that waited on
+/// its claim (docs/plans/e3-page-cache.md 5.1, 7.1 step 3): the first page it
+/// did not publish, and the errno. A window that is dropped or retired
+/// leaves it empty, because a canceled claim leaves its pages Absent for the
+/// demand to fill (5.2). The claim and each waiter hold it, so it outlives
+/// the claim for exactly the waiters of that fill.
+#[derive(Debug, Default)]
+struct WindowOutcome {
+    /// The failed page plus one; 0 while no fill of the window has failed.
+    failed: AtomicU64,
+    errno: AtomicI32,
+}
+
+impl WindowOutcome {
+    /// The window's first fill failure; later ones are not kept. Its one
+    /// writer is the window's own fill, which ends at its first failure.
+    fn fail(&self, page: u64, errno: Errno) {
+        if self.failed.load(Ordering::Relaxed) != 0 {
+            return;
+        }
+        self.errno.store(errno.0, Ordering::Relaxed);
+        let _ = self.failed.compare_exchange(0, page.saturating_add(1), Ordering::Release, Ordering::Relaxed);
+    }
+
+    fn failure(&self) -> Option<(u64, Errno)> {
+        let failed = self.failed.load(Ordering::Acquire);
+        (failed != 0).then(|| (failed - 1, Errno(self.errno.load(Ordering::Relaxed))))
+    }
 }
 
 /// Issues claim ids, under which `MapInner::populating` is searched.
@@ -3606,12 +3640,17 @@ impl Transfer<'_> {
 /// Push a claim on pages `[first, last)`: a readahead window's when `filling`.
 fn claim_pages(map: &MapState, first: u64, last: u64, filling: bool) -> Result<PageClaim, MapError> {
     let id = NEXT_CLAIM.fetch_add(1, Ordering::Relaxed);
+    let outcome = if filling {
+        Some(Arc::try_new(WindowOutcome::default()).map_err(|_| MapError::NoMemory)?)
+    } else {
+        None
+    };
     let mut inner = map.state.inner.lock();
     inner
         .populating
         .try_reserve(1)
         .map_err(|_| MapError::NoMemory)?;
-    inner.populating.push(Claim { id, first, last, stale: None, filling });
+    inner.populating.push(Claim { id, first, last, stale: None, filling, outcome });
     drop(inner);
     Ok(PageClaim { map: map.clone(), id })
 }
@@ -3619,7 +3658,8 @@ fn claim_pages(map: &MapState, first: u64, last: u64, filling: bool) -> Result<P
 /// What a fill does with a page that another readahead window's claim holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Others {
-    /// A demand: wait for the window, then fill what it left absent.
+    /// A demand: wait for the window, then fill what it left absent. A read
+    /// (`keep_prefix`) takes the failure of a window it waited on (5.1).
     Wait,
     /// The worker: leave it to its own window.
     Skip,
@@ -3628,9 +3668,12 @@ enum Others {
 }
 
 /// Fill the absent pages of `[first, end)` that the claim `id` holds, as
-/// `populate_through` describes. With `keep_prefix` (a read, 7.1 step 3), a
-/// batch with a failed page still publishes the pages before it, so the read
-/// can return them.
+/// `populate_through` describes. With `keep_prefix` (a read, 7.1 step 3),
+/// the read's first failed page ends the fill: a page its own fill failed,
+/// or one a window it waited on did not publish. The pages before it are
+/// still filled, or waited on, and published, so the read can return them;
+/// then the fill returns that page's errno. A readahead window's failed fill
+/// records its failure on its claim for those waiters (`WindowOutcome`).
 fn fill_claimed(
     handle: &VNode,
     file: &mut Transfer<'_>,
@@ -3653,12 +3696,23 @@ fn fill_claimed(
                 .iter()
                 .any(|claim| claim.filling && claim.id != id && claim.first <= index && index < claim.last)
     };
+    // A read's first failed page and its errno (`keep_prefix`); the fill
+    // claims only the pages before it.
+    let mut failure: Option<(u64, Errno)> = None;
+    let fail = |failure: &mut Option<(u64, Errno)>, page: u64, errno: Errno| {
+        if failure.is_none_or(|(at, _)| page < at) {
+            *failure = Some((page, errno));
+        }
+    };
+    // The outcomes of the windows a read's deferred pages wait on, each with
+    // its window's end.
+    let mut waited: Vec<(Arc<WindowOutcome>, u64)> = Vec::new();
     let mut range = (first, end);
     loop {
         let (size, last) = {
             let inner = map.state.inner.lock();
             let size = inner.mapped_size;
-            (size, range.1.min(pages(size)))
+            (size, range.1.min(pages(size)).min(failure.map_or(u64::MAX, |(at, _)| at)))
         };
         // The span of the pages left to other windows, for a demand to wait on.
         let mut deferred: Option<(u64, u64)> = None;
@@ -3678,6 +3732,18 @@ fn fill_claimed(
                 while low < last && (known(&inner, low) || windowed(&inner, low, others)) {
                     if others == Others::Wait && !known(&inner, low) {
                         deferred = Some(deferred.map_or((low, low + 1), |(a, _)| (a, low + 1)));
+                        if keep_prefix {
+                            let holders = inner.populating.iter().filter(|claim| {
+                                claim.filling && claim.id != id && claim.first <= low && low < claim.last
+                            });
+                            for claim in holders {
+                                let Some(outcome) = &claim.outcome else { continue };
+                                if !waited.iter().any(|(seen, _)| Arc::ptr_eq(seen, outcome)) {
+                                    waited.try_reserve(1).map_err(|_| MapError::NoMemory)?;
+                                    waited.push((outcome.clone(), claim.last));
+                                }
+                            }
+                        }
                     }
                     // A page a population finds already resident is in use
                     // again (12.1): a second mapping or exec of the file.
@@ -3701,7 +3767,17 @@ fn fill_claimed(
                 FillBatch::new(low, size, (high - low) as usize).map_err(|_| MapError::NoMemory)?;
             #[cfg(test)]
             fill_window::batch(high - low);
-            handle.filesystem.fill(handle, file.get(handle)?, &mut batch).map_err(MapError::Io)?;
+            match file.get(handle).and_then(|io| handle.filesystem.fill(handle, io, &mut batch).map_err(MapError::Io)) {
+                Ok(()) => {}
+                Err(MapError::Io(errno)) if keep_prefix => {
+                    fail(&mut failure, low, errno);
+                    break;
+                }
+                Err(error) => {
+                    note_window_failure(map, id, low, &error);
+                    return Err(error);
+                }
+            }
             FILLS.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
             fill_window::filled(low);
@@ -3739,23 +3815,48 @@ fn fill_claimed(
                 }
                 FILL_PAGES.fetch_add(1, Ordering::Relaxed);
             }
-            join(&mut stale, merge_batch(map, id, read, holes, &failed, keep_prefix)?);
+            let mut failed_page = None;
+            match merge_batch(map, id, read, holes, &failed, keep_prefix.then_some(&mut failed_page)) {
+                Ok(mark) => join(&mut stale, mark),
+                Err(error) => {
+                    note_window_failure(map, id, low, &error);
+                    return Err(error);
+                }
+            }
+            if let Some((page, errno)) = failed_page {
+                fail(&mut failure, page, errno);
+                break;
+            }
             index = high;
         }
         // A mutation after the last merge (a Hole it dropped) marks the claim
         // too; this round's last look takes that mark.
-        join(&mut stale, merge_batch(map, id, Vec::new(), Vec::new(), &[], false)?);
+        join(&mut stale, merge_batch(map, id, Vec::new(), Vec::new(), &[], None)?);
         range = match (stale, deferred) {
-            (None, None) => return Ok(()),
+            (None, None) => return failure.map_or(Ok(()), |(_, errno)| Err(MapError::Io(errno))),
             (Some(marked), None) => marked,
             (None, Some(span)) => span,
             (Some((a, b)), Some((c, d))) => (a.min(c), b.max(d)),
         };
         if let Some(span) = deferred {
             match await_windows(map, id, span) {
-                Ok(true) => {}
+                // A window that failed for a page the read waited on ends the
+                // read there (5.1): its waiters see that fill's outcome.
+                Ok(true) => {
+                    for (outcome, window_last) in waited.drain(..) {
+                        if let Some((page, errno)) = outcome.failure() {
+                            let page = page.max(span.0);
+                            if page < window_last.min(span.1) {
+                                fail(&mut failure, page, errno);
+                            }
+                        }
+                    }
+                }
                 // The context may not park: it fills those pages itself.
-                Ok(false) => others = Others::Fill,
+                Ok(false) => {
+                    others = Others::Fill;
+                    waited.clear();
+                }
                 Err(errno) => return Err(MapError::Io(errno)),
             }
         }
@@ -3767,15 +3868,16 @@ fn fill_claimed(
 /// returns the claim's mark: a mutation changed the marked pages since the
 /// last merge, so this batch's copies of them are discarded and the caller
 /// fills them again. A `failed` run the mark does not cover fails the
-/// population with its errno; with `keep_prefix` the batch's pages before
-/// that run are published first.
+/// population with its errno; with `prefix` (a read) the batch's pages
+/// before that run are published instead, and `prefix` takes the run's
+/// first page and errno.
 fn merge_batch(
     map: &MapState,
     id: u64,
     mut read: Vec<(u64, CachePage)>,
     mut holes: Vec<(u64, ())>,
     failed: &[(u64, u64, Errno)],
-    keep_prefix: bool,
+    prefix: Option<&mut Option<(u64, Errno)>>,
 ) -> Result<Option<(u64, u64)>, MapError> {
     #[cfg(test)]
     fill_window::held(read.len() as u64);
@@ -3789,14 +3891,13 @@ fn merge_batch(
     // A failed run the mark does not cover fails the population with its
     // own errno; the lowest such run's, when several are. The mark is one
     // range, so it covers a run exactly when it covers both its ends.
-    let mut failure = None;
     if let Some(&(low, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
-        if !keep_prefix {
+        let Some(prefix) = prefix else {
             return Err(MapError::Io(errno));
-        }
+        };
         read.retain(|(index, _)| *index < low);
         holes.retain(|(index, _)| *index < low);
-        failure = Some(MapError::Io(errno));
+        *prefix = Some((low, errno));
     }
     let valid = pages(inner.mapped_size);
     let discarded = read.iter().map(|(index, _)| *index).chain(holes.iter().map(|(index, _)| *index))
@@ -3834,9 +3935,18 @@ fn merge_batch(
         !inner.pages.is_empty() || !inner.poisoned.is_empty(),
         Ordering::Release,
     );
-    match failure {
-        Some(error) => Err(error),
-        None => Ok(stale),
+    Ok(stale)
+}
+
+/// A fill of the claim `id` failed at page `page`: a readahead window's
+/// claim records an I/O failure for the reads that wait on it (5.1). A
+/// failure for want of memory is not the fill's outcome but a canceled
+/// window (8.2), and leaves the record empty.
+fn note_window_failure(map: &MapState, id: u64, page: u64, error: &MapError) {
+    let &MapError::Io(errno) = error else { return };
+    let inner = map.state.inner.lock();
+    if let Some(outcome) = inner.populating.iter().find(|claim| claim.id == id).and_then(|claim| claim.outcome.as_ref()) {
+        outcome.fail(page, errno);
     }
 }
 
@@ -4140,8 +4250,9 @@ pub(crate) fn readahead_pass() -> bool {
         }
         READAHEAD_FILLED.fetch_add(1, Ordering::Relaxed);
     } else {
-        // A failed window is dropped: the hint ends, and a demand of its
-        // pages fills them and meets the error itself.
+        // A failed window is dropped: the hint ends. A read that waited on
+        // it takes the failure its claim recorded (`WindowOutcome`); a later
+        // demand fills the pages again.
         READAHEAD_DROPPED.fetch_add(1, Ordering::Relaxed);
     }
     // What the window left cached, a failed one included, since each batch
