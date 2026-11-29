@@ -2221,8 +2221,14 @@ impl<W: Wait> MountState<W> {
     /// at the price later batches pay, so the space that admits the shrink
     /// admits its continuations (review M7).
     fn reserve_shrink(&mut self, ino: u64, floor: u64, mapped_tail: bool) -> Result<DataGrant, AdmissionError> {
-        let result = self.files.metadata_reservation_paths(&[ino], false, true);
-        let paths = self.observed(result)?;
+        // The file's own paths only: the orphan object's path is not read
+        // under the mount lock, where a cold node would wait for I/O
+        // (lock_order). Its uncopied nodes are priced at the most a path has,
+        // the root's level plus one, so the price is no lower than the
+        // worker's for the same batch.
+        let result = self.files.reservation_paths(ino);
+        let mut paths = self.observed(result)?;
+        paths.uncopied_fs_nodes = paths.uncopied_fs_nodes.checked_add(paths.fs_height + 1).ok_or(Errno(ENOSPC))?;
         let batch = trim_batch_estimate(&paths).ok_or(Errno(ENOSPC))?.blocks().map_err(|_| Errno(ENOSPC))?;
         self.reserve_data_and(ino, floor, usize::from(mapped_tail), Operation::Truncate, false, batch)
     }
@@ -5640,7 +5646,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         let _strict = i7::strict();
         self.inner.decoded.begin_pass(core::mem::take(&mut staged.held));
         // One lookup at the tail block, not the file's extent list (review M4).
-        let result = state.files.backs(ino, floor);
+        // The pass also reads the file's reservation paths: reservation_nodes
+        // counts each node holding the file's keys, which the shrink's
+        // reservation and trim batch read after it under the mount lock
+        // (lock_order), and the count collects no list.
+        let result = state.files.reservation_paths(ino).and_then(|_| state.files.backs(ino, floor));
         let (wanted, held) = self.inner.decoded.end_pass();
         staged.held = held;
         if !wanted.is_empty() {
