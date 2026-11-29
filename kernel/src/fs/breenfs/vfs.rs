@@ -697,7 +697,7 @@ struct MountState<W: Wait + 'static> {
     // so a later open finds them. An entry leaves once its cache is idle
     // with no VNode, when the inode loses its last link, at an observer's
     // adoption of a newer generation, and at teardown.
-    caches: BTreeMap<u64, RetainedCache>,
+    caches: CacheIndex,
     // Where the next bounded sweep of `caches` for emptied entries starts.
     cache_sweep: u64,
     events: Arc<NodeEvents>,
@@ -752,9 +752,8 @@ struct MountState<W: Wait + 'static> {
 }
 // The kept caches one share of the node notifications sweeps (`retain_open`).
 const CACHE_SWEEP: usize = 8;
-// Host checks: refuse this thread's growth of a mount's cache index. A
-// growth that can report failure returns ENOMEM; one that cannot is the
-// kernel's allocation-failure panic, which `infallible` stands for.
+// Host checks: refuse this thread's growth of a mount's cache index, as a
+// refused allocation would.
 #[cfg(test)]
 pub(super) mod cache_index_growth {
     use core::cell::Cell;
@@ -769,14 +768,63 @@ pub(super) mod cache_index_growth {
         let _reset = Reset;
         run()
     }
-    pub(super) fn infallible() {
-        assert!(!REFUSED.with(Cell::get), "the cache index grew by an allocation that cannot fail: a refusal panics the kernel");
+    pub(super) fn refused() -> bool {
+        REFUSED.with(Cell::get)
     }
 }
 // One file incarnation's cache in the mount's cache index (4.2).
 struct RetainedCache {
     incarnation: u64,
     map: MapState,
+}
+// The mount's cache index (4.2): entries sorted by inode, in a vector whose
+// growth is reserved fallibly (`reserve`) before the open or create that
+// records an entry changes anything.
+#[derive(Default)]
+struct CacheIndex(Vec<(u64, RetainedCache)>);
+impl CacheIndex {
+    fn find(&self, ino: u64) -> Result<usize, usize> {
+        self.0.binary_search_by_key(&ino, |(key, _)| *key)
+    }
+    fn get(&self, ino: &u64) -> Option<&RetainedCache> {
+        self.find(*ino).ok().map(|slot| &self.0[slot].1)
+    }
+    fn contains_key(&self, ino: &u64) -> bool {
+        self.find(*ino).is_ok()
+    }
+    fn remove(&mut self, ino: &u64) -> Option<RetainedCache> {
+        self.find(*ino).ok().map(|slot| self.0.remove(slot).1)
+    }
+    fn retain(&mut self, mut keep: impl FnMut(&u64, &RetainedCache) -> bool) {
+        self.0.retain(|(ino, kept)| keep(ino, kept));
+    }
+    // The entries from inode `from` on.
+    fn from(&self, from: u64) -> impl Iterator<Item = (&u64, &RetainedCache)> {
+        let slot = self.0.partition_point(|(ino, _)| *ino < from);
+        self.0[slot..].iter().map(|(ino, kept)| (ino, kept))
+    }
+    // Room for one more entry, or ENOMEM.
+    fn reserve(&mut self) -> Result<(), Errno> {
+        if self.0.len() < self.0.capacity() {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if cache_index_growth::refused() {
+            return Err(Errno(ENOMEM));
+        }
+        self.0.try_reserve(1).map_err(|_| Errno(ENOMEM))
+    }
+    // Record `kept` for `ino`, replacing an entry, in room `reserve` made.
+    // With no room reserved the entry is not recorded, rather than grown
+    // into: the cache then lives only as long as its VNodes, as it did
+    // before the index.
+    fn insert(&mut self, ino: u64, kept: RetainedCache) {
+        match self.find(ino) {
+            Ok(slot) => self.0[slot].1 = kept,
+            Err(slot) if self.0.len() < self.0.capacity() => self.0.insert(slot, (ino, kept)),
+            Err(_) => {}
+        }
+    }
 }
 // Mapping pins are held separately until cache retirement or stopped-service
 // teardown. Dirty pages are per generation, in MountState.dirty.
@@ -1627,14 +1675,14 @@ impl<W: Wait> MountState<W> {
         let mut next = 0;
         let mut idle = [0u64; CACHE_SWEEP];
         let mut count = 0;
-        for (&ino, kept) in self.caches.range(from..).take(budget.min(CACHE_SWEEP)) {
+        for (&ino, kept) in self.caches.from(from).take(budget.min(CACHE_SWEEP)) {
             next = ino.saturating_add(1);
             if kept.map.holders() == 1 && kept.map.idle() {
                 idle[count] = ino;
                 count += 1;
             }
         }
-        if self.caches.range(next..).next().is_none() {
+        if self.caches.from(next).next().is_none() {
             next = 0;
         }
         for ino in &idle[..count] {
@@ -3142,7 +3190,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 mount,
                 closed: false,
                 nodes: BTreeMap::new(),
-                caches: BTreeMap::new(),
+                caches: CacheIndex::default(),
                 cache_sweep: 0,
                 events,
                 retained_events: Events::default(),
@@ -3611,6 +3659,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // While N is frozen this open is one of N+1's records: refuse it
         // with ENOMEM before any VNode exists if its page is refused.
         state.files.reserve(1).map_err(errno)?;
+        // Room for this open's cache-index entry, before any VNode exists.
+        state.caches.reserve()?;
         // The cache an earlier open of this incarnation left (4.2). An entry
         // for an earlier incarnation of the inode number is stale.
         let cached = match state.caches.get(&ino) {
@@ -3627,8 +3677,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         // another size drops its unbound pages.
         // claim-lint:ok: kernel/src/fs/breenfs/vfs.rs open_locked and new_node, the only BreenFS paths that make a VNode for a cache the index kept.
         node.map.resync_unbound(inode.size);
-        #[cfg(test)]
-        cache_index_growth::infallible();
         state.caches.insert(ino, RetainedCache { incarnation: inode.created_generation, map: node.map.clone() });
         let entry = state.nodes.entry(ino).or_default();
         entry.node = Arc::downgrade(&node);
@@ -5828,6 +5876,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             let grant = state.reserve_create(dir, false)?;
             Ok((attrs, bits, grant))
         })?;
+        // Room for the new file's cache-index entry, before the namespace edit.
+        if let Err(error) = state.caches.reserve() {
+            state.reservations.release(grant.grant);
+            return Err(error);
+        }
         let mut prepared = None;
         let mut preparation_error = None;
         let epoch = state.durable.generation;
@@ -5861,9 +5914,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         let ino = state.finish_metadata(&[dir], grant, result)?;
         let (node, links) = prepared.ok_or(Errno(EIO))?;
-        // A new incarnation: any cache an earlier one of the number left is not its.
-        #[cfg(test)]
-        cache_index_growth::infallible();
+        // A new incarnation: any cache an earlier one of the number left is
+        // not its. The room was reserved above, under this lock.
         state.caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
         let entry = state.nodes.entry(ino).or_default();
         entry.node = Arc::downgrade(&node);
