@@ -1,0 +1,118 @@
+//! E1-12: a memory syscall that refuses with ENOMEM (or another errno) leaves
+//! the address space as it was: no VMA, page-table, lock or frame change is
+//! published before the last step that can fail (E1 plan, E1-12 row).
+//!
+//! These are structural checks of the kernel source, which the host cannot
+//! run: each names the order of steps a function must keep, read from the
+//! function's own code with comments removed.
+use std::path::{Path, PathBuf};
+
+use syn::spanned::Spanned;
+use syn::visit::Visit;
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// One function of a source file: its name, the `cfg` attributes on it, and
+/// its code with comments and whitespace removed.
+struct Function {
+    name: String,
+    cfg: String,
+    code: String,
+}
+
+struct Collect<'a> {
+    lines: &'a [&'a str],
+    out: Vec<Function>,
+}
+
+impl Collect<'_> {
+    fn add(&mut self, name: String, attrs: &[syn::Attribute], span: proc_macro2::Span) {
+        let cfg = attrs
+            .iter()
+            .filter(|attr| attr.path().is_ident("cfg"))
+            .map(|attr| {
+                let (start, end) = (attr.span().start(), attr.span().end());
+                self.lines[start.line - 1..end.line].concat()
+            })
+            .collect::<String>()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let (start, end) = (span.start().line, span.end().line);
+        let code = self.lines[start - 1..end]
+            .iter()
+            .map(|line| line.split("//").next().unwrap_or(""))
+            .collect::<String>()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        self.out.push(Function { name, cfg, code });
+    }
+}
+
+impl<'ast> Visit<'ast> for Collect<'_> {
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        self.add(item.sig.ident.to_string(), &item.attrs, item.span());
+        syn::visit::visit_item_fn(self, item);
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        self.add(item.sig.ident.to_string(), &item.attrs, item.span());
+        syn::visit::visit_impl_item_fn(self, item);
+    }
+}
+
+/// The code of every function named `name` in `file` whose `cfg` mentions
+/// `cfg` (any function when `cfg` is empty).
+fn code(file: &str, name: &str, cfg: &str) -> Vec<String> {
+    let source = std::fs::read_to_string(repo().join(file)).unwrap();
+    let lines: Vec<&str> = source.lines().collect();
+    let syntax = syn::parse_file(&source).unwrap();
+    let mut collect = Collect { lines: &lines, out: Vec::new() };
+    collect.visit_file(&syntax);
+    let found: Vec<String> = collect
+        .out
+        .into_iter()
+        .filter(|f| f.name == name && f.cfg.contains(cfg))
+        .map(|f| f.code)
+        .collect();
+    assert!(!found.is_empty(), "{file}: no function {name} ({cfg})");
+    found
+}
+
+/// The one function named `name` in `file`.
+fn only(file: &str, name: &str) -> String {
+    let mut found = code(file, name, "");
+    assert_eq!(found.len(), 1, "{file}: {} functions named {name}", found.len());
+    found.pop().unwrap()
+}
+
+/// The offset of the first `needle` in `code`.
+fn at(code: &str, needle: &str, what: &str) -> usize {
+    code.find(needle).unwrap_or_else(|| panic!("{what}: no `{needle}`"))
+}
+
+/// `first` occurs, and before any `second`.
+fn before(code: &str, first: &str, second: &str, what: &str) {
+    let a = at(code, first, what);
+    let b = at(code, second, what);
+    assert!(a < b, "{what}: `{first}` must come before `{second}`");
+}
+
+/// x86 `ProcessPageTable::new` reserves the PDPT's custody record and finds
+/// the master root before it takes the root frame, and gives the root back
+/// if the PDPT frame is refused: a `FrameLease` is a plain token, so a lease
+/// dropped on an error return is a frame claimed for ever.
+#[test]
+fn x86_root_frame_is_returned_on_every_refusal() {
+    let new = code("kernel/src/memory/process_memory.rs", "new", "target_arch=\"x86_64\"")
+        .into_iter()
+        .find(|code| code.contains("inherit_master_slots"))
+        .expect("x86 ProcessPageTable::new");
+    let what = "x86 ProcessPageTable::new";
+    before(&new, "tables.reserve()", "letroot_lease=", what);
+    before(&new, "master_kernel_pml4()", "letroot_lease=", what);
+    at(&new, "return_lease(root_lease)", what);
+}
