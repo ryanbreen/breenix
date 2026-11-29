@@ -760,15 +760,24 @@ concurrency, loss or RTT named in the prediction.
   cannot invite segments below one slot, and a window the byte limit closed
   keeps the full threshold.
 - A segment at RCV.NXT, including a gap repair, is admitted even when no
-  slot is free (DEV-84(2)). While its bytes up to the first span they reach
-  only in part do not fit, the highest queued out-of-order span is
-  discarded, because in-order bytes advance the ACK and let the reader drain
-  and spans do neither. Spans inside the segment are kept, because they give
-  way to it and return their slots as it is taken. RFC 2018 §8 lets a
-  receiver discard SACKed data it has not acknowledged cumulatively. The SACK
-  option is built from the spans left, so later ACKs stop naming the
-  discarded ranges. The discard runs after the stream's entries are
-  reserved, so a reservation that fails for memory leaves the spans intact.
+  slot is free (DEV-84(2)). Whenever the bytes at RCV.NXT do not fit the
+  free slots, the highest queued out-of-order span is discarded and the fit
+  is tried again, because in-order bytes advance the ACK and let the reader
+  drain and spans do neither. The bytes at RCV.NXT are the segment's own, or
+  a queued span that starts there; a span whose urgent byte splits it into
+  two stream entries makes the farther spans give way, and if it is the
+  last span left and cannot be taken, it gives way to the incoming bytes. A
+  span inside the segment returns its slot only once the segment is taken
+  past it. RFC 2018 §8 lets a receiver discard SACKed data it has not
+  acknowledged cumulatively. The SACK option is built from the spans left,
+  so later ACKs stop naming the discarded ranges. The discard runs after the
+  stream's entries are reserved, so a reservation that fails for memory
+  leaves the spans intact.
+- Deviation (DEV-39(2), from the review of `ff27038a3`..`178e71b89`): the
+  discard moved from one check before admission into the admission loop,
+  where each shortfall is found. The check before admission skipped two
+  cases: a span inside a repair's second fragment, which the first fragment
+  cannot reach, and a span at RCV.NXT that needs two entries.
 - The check for that rule (DEV-84(2) asks for the 96 slots held out of
   order past a gap) fills the slots the gap cap leaves with 64 unread
   in-order segments and the hole's first piece, beside 31 spans. Gap
