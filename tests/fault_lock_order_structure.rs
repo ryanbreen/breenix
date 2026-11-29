@@ -295,6 +295,23 @@ fn each_architecture_takes_the_mapping_lock_with_the_bounded_try() {
             });
             assert!(reaches, "{}: `{root}` does not take the mapping lock through `fault_mapping`", path.file);
         }
+        // The bounded try is the whole wait: a lock that stays busy refaults
+        // (the plan's bounded retry, then a refault), so the architecture's
+        // wrapper around the core's try does not loop on it.
+        let wrappers = fn_bodies(&code, "fault_mapping");
+        assert!(!wrappers.is_empty(), "{}: no `fault_mapping` wrapper", path.file);
+        for wrapper in wrappers {
+            for word in ["loop", "while", "for"] {
+                let looping = wrapper
+                    .match_indices(word)
+                    .any(|(at, _)| {
+                        let bytes = wrapper.as_bytes();
+                        (at == 0 || !is_ident(bytes[at - 1]))
+                            && bytes.get(at + word.len()).is_some_and(|&b| !is_ident(b))
+                    });
+                assert!(!looping, "{}: `fault_mapping` loops (`{word}`) around the bounded try", path.file);
+            }
+        }
     }
 }
 

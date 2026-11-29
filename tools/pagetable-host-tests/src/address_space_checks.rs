@@ -8,6 +8,8 @@
 //!   copy does not sleep, installs no entry and refaults until the copy ends.
 //! - Two shared-mode faults on one page: the page-table lock's recheck
 //!   installs one frame and hands the other back.
+//! - A writer parked behind a reader does not hold off a kernel-mode fault,
+//!   which may not be able to yield the CPU the writer is queued on.
 use crate::memory::address_space_core::{
     install_absent, AddressSpaceCore, Installed, PageInstall, FAULT_LOCK_TRIES,
 };
@@ -258,6 +260,43 @@ fn the_fault_try_is_bounded() {
     assert!(FAULT_LOCK_TRIES > 0);
     assert!(space.fault_mapping().is_none());
     assert_eq!(space.mapping_parks(), 0);
+}
+
+/// Hold the mapping lock shared and park a writer behind it; returns the
+/// held guard and the writer, which runs once the guard is released.
+fn park_a_writer(space: &Arc<Space>) -> (impl Drop + '_, thread::JoinHandle<()>) {
+    let reader = space.read();
+    let parks_before = space.mapping_parks();
+    let writer = {
+        let space = space.clone();
+        thread::spawn(move || {
+            let mut mapping = space.write();
+            mapping.0.clear();
+        })
+    };
+    // The writer counts itself waiting before its first park.
+    while space.mapping_parks() == parks_before {
+        thread::yield_now();
+    }
+    (reader, writer)
+}
+
+/// A kernel-mode fault (a syscall's user copy) runs with preemption held and
+/// cannot yield its CPU, where the parked writer may be queued. Only a
+/// holder, which runs at a raised depth until it releases, may hold it off.
+#[test]
+fn a_parked_writer_does_not_hold_off_a_kernel_fault() {
+    let ledger = Arc::new(Ledger::default());
+    let space = space(&ledger, &[VMA]);
+    let (reader, writer) = park_a_writer(&space);
+    let parks = space.mapping_parks();
+    let fault = space.fault_mapping();
+    assert!(fault.is_some(), "a kernel-mode fault waited for a parked writer, which may never run");
+    assert_eq!(space.mapping_parks(), parks, "the fault parked");
+    drop(fault);
+    drop(reader);
+    writer.join().unwrap();
+    assert!(space.fault_mapping().unwrap().0.is_empty(), "the writer ran once the holders released");
 }
 
 #[test]
