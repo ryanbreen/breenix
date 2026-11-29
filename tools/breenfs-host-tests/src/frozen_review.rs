@@ -450,3 +450,19 @@ fn refused_replay_inode_copy_leaves_the_overwrite_unstaged() {
     let cold_node = open(&cold, b"file");
     assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the refused overwrite");
 }
+
+// Review M1: a successful resize must leave the VNode at the new size even
+// when the refresh after the inode edit cannot read the inode back.
+#[test]
+fn resize_publishes_its_size_when_the_refresh_is_refused() {
+    // The refresh's inode read: the third 128-byte allocation of the resize.
+    const REFRESH_COPY: usize = 3;
+    let (_, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_069);
+    let node = open(&fs, b"file");
+    let grown = 3 * BLOCK_SIZE as u64;
+    let resized = super::dirty_heap_bound::fail_allocation(Inode::default().encode().len(), REFRESH_COPY,
+        || fs.resize(&node, grown, false, &|_| Ok(())));
+    assert_eq!(resized, Ok(()), "the refusal was not the refresh's");
+    assert_eq!(node.size.load(Ordering::Acquire), grown, "the VNode kept the old size");
+    assert!(read_at(&fs, &node, 2 * BLOCK_SIZE as u64, BLOCK_SIZE) == [0; BLOCK_SIZE], "an early EOF after the extension");
+}
