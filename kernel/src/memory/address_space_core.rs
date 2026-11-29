@@ -16,7 +16,9 @@
 //! VNode table, `MapState`, the frame ledger and allocator. PROCESS_MANAGER
 //! is not acquired while the mapping lock is held, nor held while sleeping to
 //! acquire it; it may be held while taking the page-table lock, and while
-//! spinning on `try_write` (`AddressSpace::retire_tables`).
+//! spinning on `try_write` (`AddressSpace::retire_tables`). A release wakes
+//! its parked contenders through the scheduler, which comes before
+//! PROCESS_MANAGER, so `try_write`'s guard releases with a deferred wake.
 //!
 //! E2.8 does not let a fault sleep. A fault tries the mapping lock a bounded
 //! number of times and does not park; on contention it keeps today's
@@ -80,6 +82,8 @@ pub struct MappingRead<'a, M, C: LockCpu> {
 pub struct MappingWrite<'a, M, C: LockCpu> {
     guard: Option<SleepWriteGuard<'a, M>>,
     raised: bool,
+    /// Release with a deferred wake (`try_write`, taken under PROCESS_MANAGER).
+    deferred: bool,
     cpu: PhantomData<fn() -> C>,
 }
 
@@ -116,7 +120,13 @@ impl<M, C: LockCpu> DerefMut for MappingWrite<'_, M, C> {
 
 impl<M, C: LockCpu> Drop for MappingWrite<'_, M, C> {
     fn drop(&mut self) {
-        drop(self.guard.take());
+        if let Some(guard) = self.guard.take() {
+            if self.deferred {
+                guard.release_deferred();
+            } else {
+                drop(guard);
+            }
+        }
         if self.raised {
             C::lower();
         }
@@ -218,15 +228,17 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     pub fn write(&self) -> MappingWrite<'_, M, C> {
         let guard = self.mapping.write();
         let raised = raise::<C>();
-        MappingWrite { guard: Some(guard), raised, cpu: PhantomData }
+        MappingWrite { guard: Some(guard), raised, deferred: false, cpu: PhantomData }
     }
 
-    /// The mapping lock exclusive if it is free now.
+    /// The mapping lock exclusive if it is free now, for a holder of
+    /// PROCESS_MANAGER, which may not sleep for it. Its release wakes parked
+    /// contenders through the lock-free wake inbox, not the scheduler lock.
     #[track_caller]
     pub fn try_write(&self) -> Option<MappingWrite<'_, M, C>> {
         let raised = raise::<C>();
         match self.mapping.try_write() {
-            Some(guard) => Some(MappingWrite { guard: Some(guard), raised, cpu: PhantomData }),
+            Some(guard) => Some(MappingWrite { guard: Some(guard), raised, deferred: true, cpu: PhantomData }),
             None => {
                 if raised {
                     C::lower();
@@ -263,6 +275,12 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     #[cfg(test)]
     pub fn mapping_direct_wakes(&self) -> u64 {
         self.mapping.direct_wakes()
+    }
+
+    /// Host checks: mapping-lock releases that woke contenders deferred.
+    #[cfg(test)]
+    pub fn mapping_deferred_wakes(&self) -> u64 {
+        self.mapping.deferred_wakes()
     }
 }
 

@@ -172,7 +172,10 @@ impl AddressSpace {
     /// acquisition, because PROCESS_MANAGER is held. That ends: no thread
     /// runs on the space any more, and each other holder (a /proc reader, a
     /// revocation, a GPU reservation) holds it briefly, at a raised depth, and
-    /// takes no PROCESS_MANAGER while it does.
+    /// takes no PROCESS_MANAGER while it does. The try's guard releases with
+    /// a deferred wake, so a parked contender (a /proc reader, a shm
+    /// invalidation) is not woken through the scheduler lock under
+    /// PROCESS_MANAGER.
     pub fn retire_tables(&self) -> Option<Box<ProcessPageTable>> {
         let mut mapping = loop {
             if let Some(mapping) = self.try_write() {

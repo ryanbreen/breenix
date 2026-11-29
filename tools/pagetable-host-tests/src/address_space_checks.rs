@@ -337,12 +337,14 @@ fn the_exclusive_try_releases_without_a_direct_wake() {
         thread::yield_now();
     }
     let direct = space.mapping_direct_wakes();
+    let deferred = space.mapping_deferred_wakes();
     drop(held);
     assert_eq!(
         space.mapping_direct_wakes(),
         direct,
         "the release under PROCESS_MANAGER woke a contender directly, through the scheduler lock"
     );
+    assert_eq!(space.mapping_deferred_wakes(), deferred + 1, "the parked reader was woken deferred");
     assert_eq!(reader.join().unwrap(), 1, "the parked reader got the lock");
 }
 
