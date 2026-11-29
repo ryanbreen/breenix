@@ -4890,6 +4890,14 @@ impl ProcessManager {
             .try_reserve(1)
             .map_err(|_| "exec allocation failed")?;
 
+        // The new address space's lifetime record, before the unshare below:
+        // the unshare is the last step that can be refused, so a refusal never
+        // leaves the row on a private table its lockless lookup does not see.
+        let new_address_space_lifetime = alloc::sync::Arc::try_new(
+            super::process::AddressSpaceLifetime::new(),
+        )
+        .map_err(|_| "exec allocation failed")?;
+
         // A CLONE_FILES peer keeps the old table. Allocate the private
         // table before transferring the old address space or closing fds.
         self.processes
@@ -4920,12 +4928,6 @@ impl ProcessManager {
         let new_entry_point = loaded_elf.entry_point.as_u64();
         #[cfg(target_arch = "aarch64")]
         let new_entry_point = loaded_elf.entry_point;
-
-        // Re-borrow the process for the remaining updates.
-        let new_address_space_lifetime = alloc::sync::Arc::try_new(
-            super::process::AddressSpaceLifetime::new(),
-        )
-        .map_err(|_| "exec allocation failed")?;
 
         // Rows still on the old address space that share no thread group with
         // this one (CLONE_VM only, vfork) keep it, and own it from here on.
@@ -5348,6 +5350,14 @@ impl ProcessManager {
             .try_reserve(1)
             .map_err(|_| "exec allocation failed")?;
 
+        // The new address space's lifetime record, before the unshare below:
+        // the unshare is the last step that can be refused, so a refusal never
+        // leaves the row on a private table its lockless lookup does not see.
+        let new_address_space_lifetime = alloc::sync::Arc::try_new(
+            super::process::AddressSpaceLifetime::new(),
+        )
+        .map_err(|_| "exec allocation failed")?;
+
         // A CLONE_FILES peer keeps the old table. Allocate the private
         // table before transferring the old address space or closing fds.
         self.processes
@@ -5377,11 +5387,6 @@ impl ProcessManager {
         let new_entry_point = loaded_elf.entry_point.as_u64();
         #[cfg(target_arch = "aarch64")]
         let new_entry_point = loaded_elf.entry_point;
-
-        let new_address_space_lifetime = alloc::sync::Arc::try_new(
-            super::process::AddressSpaceLifetime::new(),
-        )
-        .map_err(|_| "exec allocation failed")?;
 
         // Rows still on the old address space that share no thread group with
         // this one (CLONE_VM only, vfork) keep it, and own it from here on.
