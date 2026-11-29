@@ -2575,6 +2575,8 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 
 - A refused `/proc/kmsg` snapshot leaves the ring head and sequence unchanged. The sequenced reader
   reserves its ring-sized copy and hex output once and reuses them on retries.
+- The full-ring fixture propagates snapshot errors before comparing the same offsets and payload
+  because the readers now return allocation failures to their callers.
 - Proc text renderers append through a fallible writer. The CPU feature flags and xHCI pointer
   formatter write into that buffer directly, and the boot ribbon uses its static marker lengths
   to reserve before scanning.
