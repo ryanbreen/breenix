@@ -294,3 +294,29 @@ fn install_leaves_bounded_work_to_the_next_foreground_call() {
     assert!((0..CREATED).all(|i| cold.lookup(ROOT_DIR, &name(i)).is_ok()), "a change is missing from the cold image");
     assert!(read_at(&cold, &open(&cold, b"file"), 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE]);
 }
+
+// E1-15 (DEV-69): the commit's write group and its pressure callback are
+// allocated before the freeze. A refusal there returns ENOMEM with the open
+// generation unchanged and the mount writable, and the next commit publishes
+// the same bytes. A refusal after the freeze would abandon N and fail the mount.
+#[test]
+fn refused_write_group_leaves_the_generation_to_retry() {
+    // An Arc's allocation is its two counts followed by the value.
+    let group = 2 * core::mem::size_of::<usize>() + core::mem::size_of::<crate::block::cache::HoldGroup>();
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_051);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, &[b'N'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    let refused = super::dirty_heap_bound::fail_allocation(group, 1,
+        || fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(refused, Err(Errno(ENOMEM)), "a refused write group did not return ENOMEM");
+    {
+        let state = fs.inner.state.lock();
+        assert!(!state.failed, "a refused write group failed the mount");
+        assert_eq!(state.durable.generation + 1, generation, "a refused write group published");
+    }
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "the retry did not publish");
+    let (_, cold) = mount(disk.image(), false, 2_415_156_052);
+    let cold_node = open(&cold, b"file");
+    assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the retry");
+}
