@@ -466,6 +466,48 @@ fn e1_15b_replay_refusal_preserves_both_generations() {
     assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
 }
 
+// Review C1 on #3362: after a refused replay step dropped its copy, the copy
+// taken again from N's installed view can be refused too, including in its
+// space maps. That second refusal must also leave the replay to restart,
+// with N+1's record attached and the mount writable.
+#[test]
+fn e1_15b_refused_replay_copy_restarts_the_replay() {
+    use super::dirty_heap_bound::{refuse_allocation, sweep_allocation};
+    // Ordinal 0 counts the second share's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 2, b'A')]), true, 2_415_156_096);
+        let node = open(&fs, b"file");
+        assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+        let (live, handle) = (fs.clone(), node.clone());
+        commit_with(&fs, "publication", true, move || {
+            assert_eq!(write_at(&live, &handle, BLOCK_SIZE as u64, b"next"), Ok(4));
+            live.create(ROOT_DIR, b"next-file", regular()).unwrap();
+        });
+        // Replay starts by reading the stored inode for the accepted write.
+        let (done, refused) = refuse_allocation(Inode::default().encode().len(), 1,
+            || fs.inner.state.lock().materialize());
+        assert!(refused && !done, "the first replay share was not refused");
+        assert!(fs.inner.state.lock().next_files.is_none(), "the refused share kept its copy");
+        let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
+        // Read before any foreground call, which helps the replay along.
+        let attached = fs.inner.state.lock().files.log.is_some();
+        let context = (ordinal, points, done, fs.failure());
+        assert!(done || attached, "N+1's record was detached: {context:?}");
+        writable_with_acknowledged_bytes(&fs, &node, context);
+        assert_eq!(read_at(&fs, &node, BLOCK_SIZE as u64, 4), b"next", "{context:?}");
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_097);
+        let cold_node = open(&cold, b"file");
+        assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX, "{context:?}");
+        assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, 4), b"next", "{context:?}");
+        assert!(cold.lookup(ROOT_DIR, b"next-file").is_ok(), "{context:?}");
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum NamespaceEdit { Create, Rename, Unlink, Snapshot, EmptyRoot, DeleteRoot }
 
