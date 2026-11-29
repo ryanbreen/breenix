@@ -466,6 +466,31 @@ fn e1_15b_replay_refusal_preserves_both_generations() {
     assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
 }
 
+// Review M9 on #3362: a preparation refused on the commit worker parks N.
+// Parking must not wake the worker, which would run again at once instead of
+// after its retry delay, and under sustained refusal spin through preparation.
+#[test]
+fn e1_15b_parking_leaves_the_worker_to_its_retry_delay() {
+    use super::dirty_heap_bound::refuse_allocation;
+    let (_disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_101);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    super::memory::hold(true);
+    let observed = fs.inner.signal.worker.epoch();
+    // The first INODE copy is in the dirty drain on this fixture.
+    let (refused, _) = refuse_allocation(Inode::default().encode().len(), 1, || {
+        super::measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true))
+    });
+    let woke = fs.inner.signal.worker.epoch() != observed;
+    let parked = fs.inner.state.lock().parked.is_some();
+    super::memory::hold(false);
+    assert_eq!(refused, Err(Errno(ENOMEM)), "the refusal was not in preparation");
+    assert!(parked, "N was not parked");
+    assert!(!woke, "parking woke the commit worker");
+    writable_with_acknowledged_bytes(&fs, &node, "after parking");
+}
+
 // Review C1 on #3362: after a refused replay step dropped its copy, the copy
 // taken again from N's installed view can be refused too, including in its
 // space maps. That second refusal must also leave the replay to restart,
