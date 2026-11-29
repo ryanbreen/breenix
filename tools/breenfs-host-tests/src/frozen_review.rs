@@ -1258,3 +1258,102 @@ fn refused_status_read_reports_enomem() {
     let status = super::dirty_heap_bound::fail_allocation(format::NODE_SIZE, 1, || fs.snapshot_status());
     assert_eq!(status.err(), Some(Errno(ENOMEM)));
 }
+
+// Review M3 on #3362 (DEV-97(3)): a shrink planned the EXTENT deletions of
+// its trim into one edit pool, so its temporary heap grew with the file's
+// extent count. The heap allowance below holds one trim batch, not the whole
+// trim, so these checks need the trim to run in bounded batches.
+const FRAGMENTS: u64 = 400;
+const TRIM_HEADROOM: usize = 8 * 1024 * 1024;
+const FRAGMENT: u8 = b'F';
+
+/// An image whose file "frag" maps FRAGMENTS one-block extents, one per
+/// even block, so no two of its extents are adjacent.
+fn fragmented_image() -> Vec<u8> {
+    let total_blocks = 16384u64;
+    let disk = Disk(HostMutex::new(vec![0; total_blocks as usize * BLOCK_SIZE]));
+    let sb = Superblock { fs_uuid: [0x5d; 16], generation: 1, slot: 1, total_blocks, global_reserve: 4096,
+        next_root_id: 2, dirhash_key: [0x34; 16], ..Superblock::default() };
+    let at = Time { seconds: 0, nanos: 0 };
+    {
+        let mut view = Files::format(super::super::commit::DeviceStore(&disk), &sb).unwrap();
+        let ino = view.create(ROOT_DIR, b"frag", 0o644, at).unwrap();
+        for fragment in 0..FRAGMENTS {
+            view.write(&disk, ino, 2 * fragment * BLOCK_SIZE as u64, &[FRAGMENT; BLOCK_SIZE], at).unwrap();
+        }
+        view.fsync(&disk, &mut Committer::format(sb)).unwrap();
+    }
+    disk.0.into_inner().unwrap()
+}
+/// 512-byte sectors of one mapped block.
+const BLOCK_SECTORS: u64 = BLOCK_SIZE as u64 / 512;
+
+#[test]
+fn m3_truncating_a_fragmented_file_under_a_heap_cap_completes() {
+    use super::dirty_heap_bound::with_heap_cap;
+    let (disk, fs) = mount(fragmented_image(), true, 2_415_156_120);
+    let node = open(&fs, b"frag");
+    let block = BLOCK_SIZE as u64;
+    let (truncated, synced, blocks) = with_heap_cap(TRIM_HEADROOM, || {
+        let truncated = fs.resize(&node, block, false, &|_| Ok(()));
+        let synced = fs.fsync(&node, false);
+        // The commit worker publishes the remaining batches; with no worker
+        // thread on the host, this thread runs its passes.
+        for _ in 0..FRAGMENTS {
+            if fs.getattr(node.ino).unwrap().blocks == BLOCK_SECTORS { break; }
+            publish_open(&fs);
+        }
+        (truncated, synced, fs.getattr(node.ino).unwrap().blocks)
+    });
+    assert_eq!(truncated, Ok(()), "the shrink was refused under a heap that holds one trim batch");
+    assert_eq!(synced, Ok(()));
+    assert_eq!(blocks, BLOCK_SECTORS, "the trim did not finish");
+    assert_eq!(read_at(&fs, &node, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
+    let image = disk.image();
+    crate::test_image::check(&image, "m3-trimmed");
+    let (_, cold) = mount(image, false, 2_415_156_121);
+    let frag = open(&cold, b"frag");
+    assert_eq!(cold.getattr(frag.ino).unwrap().blocks, BLOCK_SECTORS);
+    assert_eq!(read_at(&cold, &frag, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
+}
+
+// DEV-97(3): the image a crash leaves between two trim batches holds the new
+// size and the extents still to trim. It shows no stale byte, and a writable
+// mount finishes the trim before it serves the file.
+#[test]
+fn m3_a_crash_between_trim_batches_resumes_at_mount() {
+    use super::dirty_heap_bound::with_heap_cap;
+    let (disk, fs) = mount(fragmented_image(), true, 2_415_156_122);
+    let node = open(&fs, b"frag");
+    let (block, old_size) = (BLOCK_SIZE as u64, node.size.load(Ordering::Acquire));
+    let (truncated, synced) = with_heap_cap(TRIM_HEADROOM, ||
+        (fs.resize(&node, block, false, &|_| Ok(())), fs.fsync(&node, false)));
+    assert_eq!(truncated, Ok(()), "the shrink was refused under a heap that holds one trim batch");
+    assert_eq!(synced, Ok(()));
+    // The crash: the image as the shrink's own publication left it.
+    let crashed = disk.image();
+    drop((node, fs));
+    {
+        let (_, cold) = mount(crashed.clone(), false, 2_415_156_123);
+        let frag = open(&cold, b"frag");
+        assert_eq!(frag.size.load(Ordering::Acquire), block);
+        assert!(cold.getattr(frag.ino).unwrap().blocks > BLOCK_SECTORS,
+            "the shrink's publication left no trim in progress to crash in");
+        assert_eq!(read_at(&cold, &frag, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
+    }
+    crate::test_image::check(&crashed, "m3-crashed");
+    let (disk, fs) = mount(crashed, true, 2_415_156_124);
+    let frag = open(&fs, b"frag");
+    assert_eq!(fs.getattr(frag.ino).unwrap().blocks, BLOCK_SECTORS, "the mount did not finish the trim");
+    // Growing past the old end shows zeros where the trimmed extents were.
+    assert_eq!(fs.resize(&frag, old_size, false, &|_| Ok(())), Ok(()));
+    let bytes = read_at(&fs, &frag, 0, old_size as usize);
+    assert!(bytes[..BLOCK_SIZE] == [FRAGMENT; BLOCK_SIZE]);
+    assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back");
+    assert_eq!(fs.fsync(&frag, false), Ok(()));
+    let image = disk.image();
+    crate::test_image::check(&image, "m3-resumed");
+    let (_, cold) = mount(image, false, 2_415_156_125);
+    let bytes = read_at(&cold, &open(&cold, b"frag"), 0, old_size as usize);
+    assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back after remount");
+}
