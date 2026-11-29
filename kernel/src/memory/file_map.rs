@@ -4987,29 +4987,68 @@ pub(crate) fn shared_writer(vma: &Vma) -> Option<Arc<VNode>> {
     (rec.shared && rec.may_write).then(|| binding.handle.clone())
 }
 
-/// mprotect of `[start, end)`, which must lie within one file VMA; returns
-/// `Ok(false)` when `start` is not in a file VMA. The range is split out and
-/// every entry in it removed, and faults install them again under the new
-/// protection; a private copy is parked in its binding instead of being
-/// lost. Everything that can fail, the private copies' references and the
-/// split with room to park them, runs before the first change, so on error
-/// the PTEs, bindings and VMAs are as they were. If an entry's custody
-/// disagrees, its descriptor is still cleared, the old protection is kept and
-/// the error is returned, as munmap does. PROCESS_MANAGER held.
-pub(crate) fn protect(
+/// mprotect's change of one file VMA's part `[start, end)`, prepared and not
+/// yet made: the part is split out, the private copies its entries hold are
+/// referenced, and the shared write authority it adds is counted. Its
+/// entries, binding and VMA protection are unchanged until `protect_commit`.
+pub(crate) struct ProtectPlan {
+    start: u64,
+    end: u64,
+    handle: Arc<VNode>,
+    copies: Vec<(u64, CachePage)>,
+    gains: bool,
+    cut_start: bool,
+    cut_end: bool,
+}
+
+impl ProtectPlan {
+    /// Undo the plan, when a later part of the same mprotect is refused: the
+    /// gained authority is returned, the copies' references dropped, and the
+    /// split joined back, start first so the original binding takes both
+    /// halves back into the room it had. Nothing allocates.
+    pub(crate) fn abandon(self, vmas: &mut Vec<Vma>) {
+        if self.gains {
+            self.handle.map.state.inner.lock().writable_shared -= 1;
+        }
+        drop(self.copies);
+        if self.cut_start {
+            let _ = rejoin(vmas, self.start);
+        }
+        if self.cut_end {
+            let _ = rejoin(vmas, self.end);
+        }
+    }
+}
+
+/// Prepare mprotect of `[start, end)`, which must lie within one file VMA,
+/// to `prot`. Everything that can fail runs here, before any entry, binding
+/// or protection changes: the entries' custody is checked, the private copies
+/// are referenced, shared write authority it adds is counted (a frozen root
+/// refuses it, DEV-44), and the part is split out with room to park the
+/// copies. On error the PTEs, bindings and VMAs are as they were. Err("Not a
+/// file VMA") when `start` is not in one. PROCESS_MANAGER held.
+pub(crate) fn protect_prepare(
     vmas: &mut Vec<Vma>,
-    pt: &mut ProcessPageTable,
+    pt: &ProcessPageTable,
     start: u64,
     end: u64,
     prot: Protection,
-) -> Result<bool, &'static str> {
-    let Some(binding) = vmas
+) -> Result<ProtectPlan, &'static str> {
+    let Some(vma) = vmas
         .iter()
         .find(|vma| vma.start.as_u64() <= start && start < vma.end.as_u64())
-        .and_then(|vma| vma.backing.as_ref())
     else {
-        return Ok(false);
+        return Err("Not a file VMA");
     };
+    let (vma_start, vma_end) = (vma.start.as_u64(), vma.end.as_u64());
+    let Some(binding) = vma.backing.as_ref() else {
+        return Err("Not a file VMA");
+    };
+    // The commit removes every entry in the part; a disagreeing custody
+    // record is refused now, before any change.
+    if !pt.can_unmap_range(start, end) {
+        return Err("File mapping entry custody disagreed");
+    }
     let handle = binding.handle.clone();
     // Private copies are the entries that do not map their cache page.
     let mut copies = Vec::new();
@@ -5044,17 +5083,45 @@ pub(crate) fn protect(
         }
         gains
     };
-    let undo = |error: &'static str| {
+    if let Err(error) = isolate(vmas, start, end, copies.len()) {
         if gains {
             handle.map.state.inner.lock().writable_shared -= 1;
         }
-        error
+        return Err(error);
+    }
+    Ok(ProtectPlan {
+        start,
+        end,
+        handle,
+        copies,
+        gains,
+        cut_start: start > vma_start,
+        cut_end: end < vma_end,
+    })
+}
+
+/// Make the change `plan` prepared: every entry in the part is removed, and
+/// faults install them again under `prot`; a private copy is parked in its
+/// binding instead of being lost. Nothing allocates: `protect_prepare` made
+/// room to park the copies. PROCESS_MANAGER held since the plan was made.
+pub(crate) fn protect_commit(
+    vmas: &mut [Vma],
+    pt: &mut ProcessPageTable,
+    plan: ProtectPlan,
+    prot: Protection,
+) -> Result<(), &'static str> {
+    let ProtectPlan { start, end, copies, gains, .. } = plan;
+    let Some(index) = vmas
+        .iter()
+        .position(|v| v.backing.is_some() && v.start.as_u64() == start)
+    else {
+        return Err("Not a file VMA");
     };
-    let index = isolate(vmas, start, end, copies.len()).map_err(|error| undo(error))?
-        .ok_or_else(|| undo("Not a file VMA"))?;
-    let binding = vmas[index].backing.as_ref().ok_or_else(|| undo("Not a file VMA"))?;
-    // Commit: nothing below allocates. PROCESS_MANAGER is held throughout,
-    // so no fault observes the binding and the VMA apart.
+    let Some(binding) = vmas[index].backing.as_ref() else {
+        return Err("Not a file VMA");
+    };
+    // PROCESS_MANAGER is held throughout, so no fault observes the binding
+    // and the VMA apart.
     let mut inner = binding.handle.map.state.inner.lock();
     let valid = pages(inner.mapped_size);
     let Some(rec) = inner.rec_mut(binding.id) else {
@@ -5099,7 +5166,7 @@ pub(crate) fn protect(
     drop(inner);
     binding.handle.map.request_writeback();
     vmas[index].prot = prot;
-    Ok(true)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

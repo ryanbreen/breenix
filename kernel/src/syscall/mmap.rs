@@ -812,6 +812,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     // Validate complete coverage and the added DATA charge before changing any VMA.
     let mut cursor = addr;
     let mut added_data = 0u64;
+    let mut file_parts = 0usize;
     while cursor < end_addr {
         let Some(vma) = process
             .vmas
@@ -830,6 +831,9 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         {
             added_data = added_data.saturating_add(next - cursor);
         }
+        if vma.backing.is_some() {
+            file_parts += 1;
+        }
         cursor = next;
     }
     if added_data != 0
@@ -841,43 +845,106 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     if process.vmas.try_reserve(2).is_err() {
         return SyscallResult::Err(super::errno::ENOMEM as u64);
     }
-    let Some(page_table) = process.page_table.as_deref_mut() else {
+    let crate::process::Process {
+        vmas, page_table, id, ..
+    } = process;
+    let Some(page_table) = page_table.as_deref_mut() else {
         return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+    };
+    let pid = id.as_u64();
+
+    // Prepare: everything that can be refused runs before any protection
+    // changes. Each file part is split out with its copies referenced and its
+    // authority counted (file_map::protect_prepare). Each resident shared
+    // copy-on-write page of another VMA gets its private copy now, which
+    // keeps its contents: once a page loses WRITE, its CoW flag must not turn
+    // a forbidden write into an allowed copy. A refusal undoes the file parts
+    // prepared so far, so the PTEs, bindings and VMAs are as they were; the
+    // private copies stay, unchanged in content.
+    let mut plans = alloc::vec::Vec::new();
+    if plans.try_reserve(file_parts).is_err() {
+        return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+    }
+    let abandon = |plans: alloc::vec::Vec<crate::memory::file_map::ProtectPlan>,
+                   vmas: &mut alloc::vec::Vec<Vma>| {
+        for plan in plans.into_iter().rev() {
+            plan.abandon(vmas);
+        }
     };
     let mut cursor = addr;
     while cursor < end_addr {
-        let index = process
-            .vmas
+        let Some(index) = vmas
             .iter()
             .position(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
-            .unwrap();
-        let next = process.vmas[index].end.as_u64().min(end_addr);
-        match crate::memory::file_map::protect(
-            &mut process.vmas,
-            page_table,
-            cursor,
-            next,
-            new_prot,
-        ) {
-            Ok(true) => {
-                cursor = next;
+        else {
+            abandon(plans, vmas);
+            return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+        };
+        let next = vmas[index].end.as_u64().min(end_addr);
+        if vmas[index].backing.is_some() {
+            match crate::memory::file_map::protect_prepare(vmas, page_table, cursor, next, new_prot) {
+                // Room was reserved above for each file part.
+                Ok(plan) => plans.push(plan),
+                Err(error) => {
+                    abandon(plans, vmas);
+                    return SyscallResult::Err(file_vma_errno(error));
+                }
+            }
+            cursor = next;
+            continue;
+        }
+        let shm_private =
+            vmas[index].shm.is_some() && vmas[index].flags.contains(MmapFlags::PRIVATE);
+        let mut from = cursor;
+        while let Some(page) = page_table.next_mapped_page(from, next) {
+            from = page.start_address().as_u64() + PAGE_SIZE;
+            if shm_private {
                 continue;
             }
-            Ok(false) => {}
-            Err(error) => return SyscallResult::Err(file_vma_errno(error)),
+            let Some((_, old_flags)) = page_table.get_page_info(page) else {
+                continue;
+            };
+            if crate::memory::process_memory::is_cow_page(old_flags)
+                && !page_table.resolve_cow_write(page.start_address().as_u64(), pid)
+            {
+                abandon(plans, vmas);
+                return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+            }
         }
-        let (start, end) = (
-            process.vmas[index].start.as_u64(),
-            process.vmas[index].end.as_u64(),
-        );
-        let new_flags = crate::memory::anon_map::page_flags(new_prot);
-        let root = page_table.level_4_frame().start_address().as_u64();
+        cursor = next;
+    }
+
+    // Commit: no step below allocates. The file parts take their new
+    // protection, then each other VMA's pages and the VMA itself.
+    for plan in plans {
+        if let Err(error) =
+            crate::memory::file_map::protect_commit(vmas, page_table, plan, new_prot)
+        {
+            return SyscallResult::Err(file_vma_errno(error));
+        }
+    }
+    let root = page_table.level_4_frame().start_address().as_u64();
+    let new_flags = crate::memory::anon_map::page_flags(new_prot);
+    let mut cursor = addr;
+    while cursor < end_addr {
+        let Some(index) = vmas
+            .iter()
+            .position(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
+        else {
+            return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+        };
+        let next = vmas[index].end.as_u64().min(end_addr);
+        if vmas[index].backing.is_some() {
+            cursor = next;
+            continue;
+        }
+        let (start, end) = (vmas[index].start.as_u64(), vmas[index].end.as_u64());
         let mut from = cursor;
         while let Some(page) = page_table.next_mapped_page(from, next) {
             from = page.start_address().as_u64() + PAGE_SIZE;
             match crate::ipc::shmem::protect_page(
                 page_table,
-                &process.vmas[index],
+                &vmas[index],
                 page.start_address().as_u64(),
                 new_prot,
             ) {
@@ -888,16 +955,8 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
                 Ok(false) => {}
                 Err(errno) => return SyscallResult::Err(errno),
             }
-            let Some((_, old_flags)) = page_table.get_page_info(page) else {
+            if page_table.get_page_info(page).is_none() {
                 continue;
-            };
-            // Once a shared private page loses WRITE, its CoW flag must not
-            // turn a forbidden write into an allowed copy. Privatize resident
-            // CoW pages before changing permissions; untouched pages stay sparse.
-            if crate::memory::process_memory::is_cow_page(old_flags)
-                && !page_table.resolve_cow_write(page.start_address().as_u64(), process.id.as_u64())
-            {
-                return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
             }
             if page_table.update_page_flags(page, new_flags).is_err() {
                 return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
@@ -906,16 +965,17 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         }
         // Leave the untouched prefix/suffix with their original fault permissions.
         let prefix = (start < cursor)
-            .then(|| process.vmas[index].piece(VirtAddr::new(start), VirtAddr::new(cursor)));
-        let suffix = (next < end)
-            .then(|| process.vmas[index].piece(VirtAddr::new(next), VirtAddr::new(end)));
-        process.vmas[index] = process.vmas[index].replacement_piece(VirtAddr::new(cursor), VirtAddr::new(next));
-        process.vmas[index].prot = new_prot;
+            .then(|| vmas[index].piece(VirtAddr::new(start), VirtAddr::new(cursor)));
+        let suffix =
+            (next < end).then(|| vmas[index].piece(VirtAddr::new(next), VirtAddr::new(end)));
+        vmas[index] = vmas[index].replacement_piece(VirtAddr::new(cursor), VirtAddr::new(next));
+        vmas[index].prot = new_prot;
+        // Room for these two was reserved above.
         if let Some(prefix) = prefix {
-            process.vmas.insert(index + 1, prefix);
+            vmas.insert(index + 1, prefix);
         }
         if let Some(suffix) = suffix {
-            process.vmas.insert(index, suffix);
+            vmas.insert(index, suffix);
         }
         cursor = next;
     }
