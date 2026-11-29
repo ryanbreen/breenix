@@ -2854,14 +2854,45 @@ The review found refusals that came after a change was published. Each now comes
   thread IDs are never reused (`allocate_thread_id`) and no exit clears an entry either: the slot
   is one no thread can be dispatched with.
   claim-lint:ok: kernel/src/task/thread.rs allocate_thread_id is a fetch_add counter, and kernel/src/tls.rs writes tls_blocks only in registration.
-- Open item for the coordinator: exec refusing after `end_other_threads` has ended the other
-  threads and rekeyed the caller under the leader's PID. The refusable steps left after the kill
-  are the deferred-close room (sized by the open descriptors at commit), the descriptor-table
-  unshare, `NullStdio` and the old-root and ready-queue room. Closing it moves exec's point of no
-  return, a phase boundary (DEV-39(2)): either the 5 of them are prepared before the kill and
-  stays valid across it (the unshare and the close room depend on descriptors a CLONE_FILES peer
-  can still change), or a refusal after the kill ends the process, as execve(2) describes for a
-  failure past the point of no return.
+- Major 8, ruled by DEV-98(2): exec's point of no return moves to the kill, the first
+  `terminate_peers_for_exec` that marks the other threads. Before it, `prepare_exec_room` makes, in
+  `hold_exec_room`, `NullStdio`, the old-root room, the ready-queue room, the descriptor-table unshare room
+  (`ExecFdRoom`) and the deferred-close room, both sized from the table at that moment, and the
+  new address space's lifetime record. A refusal there returns ENOMEM with no thread ended. After
+  the kill, the commit grows the descriptor room to the table as it is then (`ExecFdRoom::cover`,
+  `DeferredFdCloses::cover`). Only a refused growth there gives `EXEC_PAST_POINT_OF_NO_RETURN`,
+  and exec ends the process with SIGKILL, as execve(2) describes. `syscall::exec_point::run`
+  orders these steps for each of exec's 3 arms, and `tests/exec_point.rs` drives it on the host.
+  Deviations (DEV-39(2)), one sentence of reason each:
+  - The lifetime record is prepared before the kill too, because it was a sixth refusable step
+    after it.
+  - Three more ENOMEM returns after the kill also end the process: the wait for the ended threads,
+    when its wait-queue entry is refused (`PrepareOutcome::OutOfMemory`); a second pass's peer list
+    after `GroupRunning`; and the commit's missing-row errors, which `manager_errno` maps to ENOMEM.
+    The ruling's rule is that no ENOMEM reaches a caller whose threads are gone, and
+    `exec_point::run` applies it to each ENOMEM after the kill rather than to the five steps alone.
+  - A top-up is needed whenever the table outgrew its room, whoever grew it: a CLONE_FILES sharer
+    outside the process, a peer's open that finished before the peer ended, or a peer's
+    clone(CLONE_FILES) that made the table shared. The room check sees only the table, not who
+    changed it.
+  - The ready-queue room is a counted entry (`READY_ROOM_HELD`, `ReadyRoom`), and each runtime
+    reservation of the queue keeps that many entries spare (`try_reserve_ready`), because the queue
+    is shared and other pushes between the preparation and the commit would spend plain spare
+    capacity. The infallible pushes in `publish_init` and `create_process` (boot and boot-test
+    fixtures, not the exec system calls) do not keep the held entries spare.
+  - The old-root room stays reserved on the row (`pending_old_page_tables`), because only exec's
+    commit pushes to it, and `exec_take_over_group` moves the row with its capacity.
+  - The fatal path returns EINTR, which the caller does not see, because SIGKILL left pending on the
+    calling row ends the thread at its return from the system call, as for a peer exec's mark.
+  - Non-ENOMEM errors after the kill are returned as before: EAGAIN when the credentials changed
+    during the preparation, and the errno of a signal that interrupted the wait. The ruling names
+    only ENOMEM.
+  - The room carries the deferred-close room (`ExecRoom::closes`), and a committed exec hands the
+    closes back to its system call (`take_closes`), which closes them as its last step, as before,
+    because the preparation and the commit are separate closures that cannot both borrow one
+    caller-owned value. The boot-test exec oracles, which hold PROCESS_MANAGER, use
+    `prepare_exec_room_locked` and exchange their closes with the room around the commit
+    (`swap_closes`), so no closes are dropped under that hold.
 
 ### E1-21: the compile-time end state
 

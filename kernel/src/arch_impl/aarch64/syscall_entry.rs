@@ -1335,7 +1335,9 @@ fn sys_exec_aarch64(
     argv_ptr: u64,
     envp_ptr: u64,
 ) -> u64 {
-    let mut closes = crate::ipc::fd::DeferredFdCloses::default();
+    // The FD_CLOEXEC descriptors a committed exec closed, closed as the
+    // last step, outside PROCESS_MANAGER.
+    let mut closed: Option<crate::ipc::fd::DeferredFdCloses> = None;
     // Trace: exec syscall entered
     super::trace::trace_exec(b'E');
 
@@ -1432,7 +1434,7 @@ fn sys_exec_aarch64(
         Ok(name) => name,
         Err(errno) => return (-(errno as i64)) as u64,
     };
-    let mut prepared = match crate::process::manager::ProcessManager::prepare_exec_image(
+    let prepared = match crate::process::manager::ProcessManager::prepare_exec_image(
         current_pid,
         process_image,
         Some(&process_name),
@@ -1442,7 +1444,7 @@ fn sys_exec_aarch64(
         image_identity,
         image_cred,
     ) {
-        Ok(image) => Some(image),
+        Ok(image) => image,
         Err(error) => return (-(crate::syscall::exec::manager_errno(error) as i64)) as u64,
     };
     // Room on the reclaim queue for the roots the commit supersedes, held
@@ -1452,16 +1454,17 @@ fn sys_exec_aarch64(
         Ok(room) => Some(room),
         Err(_) => return (-12_i64) as u64, // -ENOMEM
     };
-    // `attempt` gives back no result while another thread of the process still
-    // runs (`ProcessManager::exec_blocked_by_group`); the loop below waits for
-    // that thread again.
-    let mut attempt = |current_pid: crate::process::ProcessId| without_interrupts(|| {
+    // `attempt` gives back `GroupRunning` while another thread of the process
+    // still runs (`ProcessManager::exec_blocked_by_group`); `exec_point::run`
+    // ends that thread and tries again.
+    let attempt = |current_pid: crate::process::ProcessId,
+                   room: &mut Option<crate::process::manager::ExecRoom>| without_interrupts(|| {
         let mut manager_guard = crate::process::manager();
         let previous_ttbr0;
         let exec_result = {
             let Some(manager) = manager_guard.as_mut() else {
                 log::error!("sys_exec_aarch64: Process manager not available");
-                return Some((-12_i64) as u64); // -ENOMEM
+                return crate::syscall::exec_point::Attempt::Refused(12); // ENOMEM, which ends the process
             };
 
             // Trace: calling exec_process_with_argv (process manager)
@@ -1475,7 +1478,7 @@ fn sys_exec_aarch64(
             previous_ttbr0 = read_ttbr0_for_exec();
             super::switch_ttbr0_to_kernel();
 
-            manager.exec_process_with_argv(current_pid, &mut prepared, &mut closes)
+            manager.exec_process_with_argv(current_pid, room.as_mut().expect("exec room prepared"))
         };
 
         let (new_entry_point, new_rsp, commit, superseded) = match exec_result {
@@ -1487,12 +1490,15 @@ fn sys_exec_aarch64(
             Err(e) => {
                 restore_ttbr0_after_failed_exec(previous_ttbr0);
                 if e == crate::process::manager::EXEC_GROUP_RUNNING {
-                    return None;
+                    return crate::syscall::exec_point::Attempt::GroupRunning;
+                }
+                if e == crate::process::manager::EXEC_PAST_POINT_OF_NO_RETURN {
+                    return crate::syscall::exec_point::Attempt::PastNoReturn;
                 }
                 log::error!("sys_exec_aarch64: Failed to exec process: {}", e);
                 // No receipt was produced, so there is nothing to commit; the guard drops on
                 // return from this closure.
-                return Some((-(crate::syscall::exec::manager_errno(e) as i64)) as u64);
+                return crate::syscall::exec_point::Attempt::Refused(crate::syscall::exec::manager_errno(e));
             }
         };
 
@@ -1588,17 +1594,20 @@ fn sys_exec_aarch64(
         // Trace: about to return 0 from exec syscall
         super::trace::trace_exec(b'R');
 
-        Some(0)
+        closed = room.as_mut().map(|room| room.take_closes());
+        crate::syscall::exec_point::Attempt::Committed(0)
     });
-    let mut current_pid = current_pid;
-    let result = loop {
-        current_pid = match crate::syscall::exec::end_other_threads(current_pid) {
-            Ok(pid) => pid,
-            Err(errno) => return (-(errno as i64)) as u64,
-        };
-        if let Some(result) = attempt(current_pid) {
-            break result;
-        }
+    // The room the commit takes is made before the other threads are ended;
+    // past that kill a refusal ends the process (DEV-98(2)).
+    let result = match crate::syscall::exec_point::run(
+        current_pid,
+        |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
+        |pid| crate::syscall::exec::end_other_threads(pid),
+        attempt,
+        |pid| crate::syscall::exec::end_exec_past_point_of_no_return(pid),
+    ) {
+        Ok(result) => result,
+        Err(errno) => return (-(errno as i64)) as u64,
     };
 
     // The new image holds no GPU handles (docs/gui/gpu.md section 1.16); with no lock held.
@@ -1615,6 +1624,7 @@ fn sys_exec_aarch64(
         crate::test_framework::emit_exec_lock_order_counters();
     }
 
+    drop(closed);
     result
 }
 

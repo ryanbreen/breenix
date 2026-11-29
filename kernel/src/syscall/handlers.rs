@@ -1844,7 +1844,9 @@ pub fn sys_execv_with_frame(
     argv_ptr: u64,
     envp_ptr: u64,
 ) -> SyscallResult {
-    let mut closes = crate::ipc::fd::DeferredFdCloses::default();
+    // The FD_CLOEXEC descriptors a committed exec closed, closed as the
+    // last step, outside PROCESS_MANAGER.
+    let mut closed: Option<crate::ipc::fd::DeferredFdCloses> = None;
     // IMPORTANT: Do NOT wrap the entire function in without_interrupts()!
     // ELF loading from ext2 filesystem requires interrupts for VirtIO I/O.
     // Only the final frame manipulation needs to be interrupt-safe.
@@ -1946,7 +1948,7 @@ pub fn sys_execv_with_frame(
             Ok(name) => name,
             Err(errno) => return SyscallResult::Err(errno),
         };
-        let mut prepared = match crate::process::manager::ProcessManager::prepare_exec_image(
+        let prepared = match crate::process::manager::ProcessManager::prepare_exec_image(
             current_pid,
             elf_vec,
             Some(&process_name),
@@ -1956,7 +1958,7 @@ pub fn sys_execv_with_frame(
             image_identity,
             image_cred,
         ) {
-            Ok(image) => Some(image),
+            Ok(image) => image,
             Err(error) => return SyscallResult::Err(super::exec::manager_errno(error)),
         };
         // Room on the reclaim queue for the roots the commit supersedes, held
@@ -1966,25 +1968,31 @@ pub fn sys_execv_with_frame(
             Ok(room) => Some(room),
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
         };
-        // `attempt` gives back no result while another thread of the process
-        // still runs (`ProcessManager::exec_blocked_by_group`); the loop below
-        // waits for that thread again.
+        // `attempt` gives back `GroupRunning` while another thread of the
+        // process still runs (`ProcessManager::exec_blocked_by_group`);
+        // `exec_point::run` ends that thread and tries again.
         // CRITICAL SECTION: manager call, scheduler commit, CR3 install and frame patch —
         // masked together, same shape as the production arm below (#721 K3/K10).
-        let mut attempt = |current_pid: crate::process::ProcessId| crate::arch_without_interrupts(|| {
+        let attempt = |current_pid: crate::process::ProcessId,
+                       room: &mut Option<crate::process::manager::ExecRoom>| crate::arch_without_interrupts(|| {
             let mut manager_guard = crate::process::manager();
             let Some(manager) = manager_guard.as_mut() else {
                 log::error!("sys_execv: Process manager not available");
-                return Some(SyscallResult::Err(12)); // ENOMEM
+                return super::exec_point::Attempt::Refused(12); // ENOMEM, which ends the process
             };
 
             let (new_entry_point, new_rsp, commit, superseded) =
-                match manager.exec_process_with_argv(current_pid, &mut prepared, &mut closes) {
+                match manager.exec_process_with_argv(current_pid, room.as_mut().expect("exec room prepared")) {
                     Ok(value) => value,
-                    Err(e) if e == crate::process::manager::EXEC_GROUP_RUNNING => return None,
+                    Err(e) if e == crate::process::manager::EXEC_GROUP_RUNNING => {
+                        return super::exec_point::Attempt::GroupRunning;
+                    }
+                    Err(e) if e == crate::process::manager::EXEC_PAST_POINT_OF_NO_RETURN => {
+                        return super::exec_point::Attempt::PastNoReturn;
+                    }
                     Err(e) => {
                         log::error!("sys_execv: Failed to exec process: {}", e);
-                        return Some(SyscallResult::Err(super::exec::manager_errno(e)));
+                        return super::exec_point::Attempt::Refused(super::exec::manager_errno(e));
                     }
                 };
 
@@ -2050,17 +2058,20 @@ pub fn sys_execv_with_frame(
                 frame.rsp
             );
 
-            Some(SyscallResult::Ok(0))
+            closed = room.as_mut().map(|room| room.take_closes());
+            super::exec_point::Attempt::Committed(SyscallResult::Ok(0))
         });
-        let mut current_pid = current_pid;
-        let result = loop {
-            current_pid = match super::exec::end_other_threads(current_pid) {
-                Ok(pid) => pid,
-                Err(errno) => return SyscallResult::Err(errno),
-            };
-            if let Some(result) = attempt(current_pid) {
-                break result;
-            }
+        // The room the commit takes is made before the other threads are
+        // ended; past that kill a refusal ends the process (DEV-98(2)).
+        let result = match super::exec_point::run(
+            current_pid,
+            |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
+            |pid| super::exec::end_other_threads(pid),
+            attempt,
+            |pid| super::exec::end_exec_past_point_of_no_return(pid),
+        ) {
+            Ok(result) => result,
+            Err(errno) => return SyscallResult::Err(errno),
         };
         // The old image's windows also end after a committed exec, outside PM.
         if matches!(result, SyscallResult::Ok(0)) {
@@ -2070,6 +2081,7 @@ pub fn sys_execv_with_frame(
         if matches!(result, SyscallResult::Ok(0)) {
             crate::gpu::owner_ended(old_gpu_owner);
         }
+        drop(closed);
         result
     }
 
@@ -2137,7 +2149,7 @@ pub fn sys_execv_with_frame(
             Ok(name) => name,
             Err(errno) => return SyscallResult::Err(errno),
         };
-        let mut prepared = match crate::process::manager::ProcessManager::prepare_exec_image(
+        let prepared = match crate::process::manager::ProcessManager::prepare_exec_image(
             current_pid,
             elf_vec,
             Some(&process_name),
@@ -2147,7 +2159,7 @@ pub fn sys_execv_with_frame(
             image_identity,
             image_cred,
         ) {
-            Ok(image) => Some(image),
+            Ok(image) => image,
             Err(error) => return SyscallResult::Err(super::exec::manager_errno(error)),
         };
         // Room on the reclaim queue for the roots the commit supersedes, held
@@ -2157,25 +2169,31 @@ pub fn sys_execv_with_frame(
             Ok(room) => Some(room),
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
         };
-        // `attempt` gives back no result while another thread of the process
-        // still runs (`ProcessManager::exec_blocked_by_group`); the loop below
-        // waits for that thread again.
+        // `attempt` gives back `GroupRunning` while another thread of the
+        // process still runs (`ProcessManager::exec_blocked_by_group`);
+        // `exec_point::run` ends that thread and tries again.
         // Mask only publication, scheduler commit, CR3 install and frame patch.
         // The replacement image and arguments were built above without PM held.
-        let mut attempt = |current_pid: crate::process::ProcessId| crate::arch_without_interrupts(|| {
+        let attempt = |current_pid: crate::process::ProcessId,
+                       room: &mut Option<crate::process::manager::ExecRoom>| crate::arch_without_interrupts(|| {
             let mut manager_guard = crate::process::manager();
             let Some(manager) = manager_guard.as_mut() else {
                 log::error!("sys_execv: Process manager not available");
-                return Some(SyscallResult::Err(12)); // ENOMEM
+                return super::exec_point::Attempt::Refused(12); // ENOMEM, which ends the process
             };
 
             let (new_entry_point, new_rsp, commit, superseded) =
-                match manager.exec_process_with_argv(current_pid, &mut prepared, &mut closes) {
+                match manager.exec_process_with_argv(current_pid, room.as_mut().expect("exec room prepared")) {
                     Ok(value) => value,
-                    Err(e) if e == crate::process::manager::EXEC_GROUP_RUNNING => return None,
+                    Err(e) if e == crate::process::manager::EXEC_GROUP_RUNNING => {
+                        return super::exec_point::Attempt::GroupRunning;
+                    }
+                    Err(e) if e == crate::process::manager::EXEC_PAST_POINT_OF_NO_RETURN => {
+                        return super::exec_point::Attempt::PastNoReturn;
+                    }
                     Err(e) => {
                         log::error!("sys_execv: Failed to exec process: {}", e);
-                        return Some(SyscallResult::Err(super::exec::manager_errno(e)));
+                        return super::exec_point::Attempt::Refused(super::exec::manager_errno(e));
                     }
                 };
 
@@ -2244,17 +2262,20 @@ pub fn sys_execv_with_frame(
                 frame.rsp
             );
 
-            Some(SyscallResult::Ok(0))
+            closed = room.as_mut().map(|room| room.take_closes());
+            super::exec_point::Attempt::Committed(SyscallResult::Ok(0))
         });
-        let mut current_pid = current_pid;
-        let result = loop {
-            current_pid = match super::exec::end_other_threads(current_pid) {
-                Ok(pid) => pid,
-                Err(errno) => return SyscallResult::Err(errno),
-            };
-            if let Some(result) = attempt(current_pid) {
-                break result;
-            }
+        // The room the commit takes is made before the other threads are
+        // ended; past that kill a refusal ends the process (DEV-98(2)).
+        let result = match super::exec_point::run(
+            current_pid,
+            |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
+            |pid| super::exec::end_other_threads(pid),
+            attempt,
+            |pid| super::exec::end_exec_past_point_of_no_return(pid),
+        ) {
+            Ok(result) => result,
+            Err(errno) => return SyscallResult::Err(errno),
         };
         // The old image's windows also end after a committed exec, outside PM.
         if matches!(result, SyscallResult::Ok(0)) {
@@ -2264,6 +2285,7 @@ pub fn sys_execv_with_frame(
         if matches!(result, SyscallResult::Ok(0)) {
             crate::gpu::owner_ended(old_gpu_owner);
         }
+        drop(closed);
         result
     }
 }

@@ -3012,6 +3012,17 @@
    ]
   },
   {
+   "file": "kernel/src/ipc/fd.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
+   "functions": [
+    "FdTable::unshare_into"
+   ],
+   "status": "converted",
+   "reason": "exec's descriptor-table unshare copies each owned path into a buffer ExecFdRoom::cover reserved with at least its length, which the copy finds by capacity, so the push_str does not allocate (#3371 Major 8, DEV-98(2))."
+  },
+  {
    "file": "kernel/src/ipc/fifo.rs",
    "owner": "E1-17",
    "error": "ENOMEM",

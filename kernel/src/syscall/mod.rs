@@ -11,6 +11,7 @@
 pub mod errno;
 pub(crate) mod display;
 pub(crate) mod exec;
+pub(crate) mod exec_point;
 pub mod memory;
 pub mod memory_advice;
 pub mod memory_common;

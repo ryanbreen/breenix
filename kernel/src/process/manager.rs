@@ -267,7 +267,150 @@ impl ForkCopy {
 /// (`syscall::exec::end_other_threads`), and on this error they wait again.
 pub(crate) const EXEC_GROUP_RUNNING: &str = "exec waits for the other threads of its process";
 
+/// The error an exec commit returns when a CLONE_FILES sharer outside the
+/// process grew the descriptor table after `prepare_exec_room` sized room
+/// for it, and the extra room was refused. The other threads have been
+/// ended by then, so exec ends the process (`syscall::exec_point`).
+pub(crate) const EXEC_PAST_POINT_OF_NO_RETURN: &str = "exec room refused past its point of no return";
+
+/// Entries of the ready queue held for exec commits in progress
+/// (`ReadyRoom`). Each runtime reservation of the queue keeps this many entries of
+/// spare capacity beyond its own (`try_reserve_ready`), so a commit pushes
+/// into its held entry without allocating (E1-13, DEV-98(2)). Raised only
+/// under PROCESS_MANAGER.
+static READY_ROOM_HELD: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// One entry of ready-queue room, counted in `READY_ROOM_HELD` and given
+/// back when dropped unspent.
+pub(crate) struct ReadyRoom {
+    held: bool,
+}
+
+impl ReadyRoom {
+    /// Give the entry to the push that follows, under PROCESS_MANAGER.
+    fn spend(mut self) {
+        if core::mem::replace(&mut self.held, false) {
+            READY_ROOM_HELD.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl Drop for ReadyRoom {
+    fn drop(&mut self) {
+        if self.held {
+            READY_ROOM_HELD.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// What an exec commit takes that can be refused, made before the other
+/// threads of the process are ended (`ProcessManager::prepare_exec_room`,
+/// DEV-98(2)). The commit takes its parts; the room itself is dropped after
+/// PROCESS_MANAGER is released.
+pub(crate) struct ExecRoom {
+    prepared: Option<PreparedExecImage>,
+    /// The FD_CLOEXEC descriptors the commit takes out, closed when the room
+    /// drops or by the caller after `take_closes`.
+    closes: crate::ipc::fd::DeferredFdCloses,
+    held: Option<HeldExecRoom>,
+}
+
+impl ExecRoom {
+    /// The descriptors a committed exec closed, for the caller to close as
+    /// its last step, outside PROCESS_MANAGER.
+    pub(crate) fn take_closes(&mut self) -> crate::ipc::fd::DeferredFdCloses {
+        core::mem::take(&mut self.closes)
+    }
+
+    /// Exchange the room's closes with `closes`: before a commit, so the
+    /// commit adds to the closes a boot-test oracle carries across several
+    /// execs, and after it, to hand them back. The room's own empty closes
+    /// go back into the room, so no closes are dropped under the oracle's
+    /// PROCESS_MANAGER hold.
+    #[cfg(feature = "boot_tests")]
+    pub(crate) fn swap_closes(&mut self, closes: &mut crate::ipc::fd::DeferredFdCloses) {
+        core::mem::swap(&mut self.closes, closes);
+    }
+}
+
+struct HeldExecRoom {
+    null_stdio: crate::ipc::fd::NullStdio,
+    lifetime: alloc::sync::Arc<super::process::AddressSpaceLifetime>,
+    ready: ReadyRoom,
+    descriptors: crate::ipc::fd::ExecFdRoom,
+}
+
 impl ProcessManager {
+    /// Make the room `pid`'s exec commit takes (`hold_exec_room`), before the
+    /// exec system call ends the other threads of its process, taking
+    /// PROCESS_MANAGER for it. A refusal returns ENOMEM with no thread ended,
+    /// and the image is dropped after PROCESS_MANAGER is released.
+    pub(crate) fn prepare_exec_room(pid: ProcessId, prepared: PreparedExecImage) -> Result<ExecRoom, u64> {
+        let mut closes = crate::ipc::fd::DeferredFdCloses::default();
+        let held = crate::process::with_process_manager(|manager| manager.hold_exec_room(pid, &prepared, &mut closes))
+            .unwrap_or(Err("exec allocation failed"))
+            .map_err(crate::syscall::exec::manager_errno)?;
+        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held) })
+    }
+
+    /// `prepare_exec_room` for a caller that holds PROCESS_MANAGER (the
+    /// boot-test exec oracles), where a refusal drops the image.
+    #[cfg(feature = "boot_tests")]
+    pub(crate) fn prepare_exec_room_locked(
+        &mut self,
+        pid: ProcessId,
+        prepared: PreparedExecImage,
+    ) -> Result<ExecRoom, &'static str> {
+        let mut closes = crate::ipc::fd::DeferredFdCloses::default();
+        let held = self.hold_exec_room(pid, &prepared, &mut closes)?;
+        Ok(ExecRoom { prepared: Some(prepared), closes, held: Some(held) })
+    }
+
+    /// The room an exec commit takes that can be refused (E1-13, #3371 review
+    /// Major 8, DEV-98(2)): the image's `NullStdio`, the old root's entry, a
+    /// ready-queue entry, the descriptor-table unshare and the deferred-close
+    /// room (in `closes`) sized from the table now, and the new address
+    /// space's lifetime record. The old root's entry stays with the row, which
+    /// only exec's commit pushes to and which keeps its capacity when
+    /// `exec_take_over_group` rekeys it.
+    fn hold_exec_room(
+        &mut self,
+        pid: ProcessId,
+        prepared: &PreparedExecImage,
+        closes: &mut crate::ipc::fd::DeferredFdCloses,
+    ) -> Result<HeldExecRoom, &'static str> {
+        const NO_MEMORY: &str = "exec allocation failed";
+        // The commit checks the credentials again and refuses if they
+        // changed, so the image's decide whether it needs these.
+        let null_stdio = if prepared.cred.secure() {
+            crate::ipc::fd::NullStdio::try_new().map_err(|_| NO_MEMORY)?
+        } else {
+            crate::ipc::fd::NullStdio::none()
+        };
+        let row = self.processes.live_row_mut(&pid).ok_or("Process not found")?;
+        row.pending_old_page_tables.try_reserve(1).map_err(|_| NO_MEMORY)?;
+        let descriptors = crate::ipc::fd::ExecFdRoom::try_prepare(&row.fd_table).map_err(|_| NO_MEMORY)?;
+        closes.try_reserve(row.fd_table.open_fd_count())?;
+        let lifetime = alloc::sync::Arc::try_new(super::process::AddressSpaceLifetime::new())
+            .map_err(|_| NO_MEMORY)?;
+        let ready = self.reserve_ready_room()?;
+        Ok(HeldExecRoom { null_stdio, lifetime, ready, descriptors })
+    }
+
+    /// Room in the ready queue for one push, beyond the entries exec
+    /// commits hold (`READY_ROOM_HELD`).
+    fn try_reserve_ready(&mut self) -> Result<(), alloc::collections::TryReserveError> {
+        self.ready_queue
+            .try_reserve(READY_ROOM_HELD.load(Ordering::Acquire).saturating_add(1))
+    }
+
+    /// Hold one entry of ready-queue room for an exec commit.
+    fn reserve_ready_room(&mut self) -> Result<ReadyRoom, &'static str> {
+        self.try_reserve_ready().map_err(|_| "exec allocation failed")?;
+        READY_ROOM_HELD.fetch_add(1, Ordering::AcqRel);
+        Ok(ReadyRoom { held: true })
+    }
+
     /// Whether an exec by `pid` must wait before it can run its new image as
     /// the process (POSIX exec, S2): another row of its thread group has not
     /// terminated, or `pid` is a thread of another row's process and that
@@ -848,7 +991,7 @@ impl ProcessManager {
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
     ) -> Result<ProcessId, &'static str> {
-        self.ready_queue.try_reserve(1).map_err(|_| "process allocation failed")?;
+        self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
         self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None)?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
@@ -1104,7 +1247,7 @@ impl ProcessManager {
             .live_row_mut(&parent_pid)
             .ok_or("Parent process not found")?
             .reserve_child()?;
-        self.ready_queue.try_reserve(1).map_err(|_| "spawn allocation failed")?;
+        self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
             .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit))?
@@ -1337,7 +1480,7 @@ impl ProcessManager {
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
     ) -> Result<ProcessId, &'static str> {
-        self.ready_queue.try_reserve(1).map_err(|_| "process allocation failed")?;
+        self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
         self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None)?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
@@ -1627,7 +1770,7 @@ impl ProcessManager {
             .live_row_mut(&parent_pid)
             .ok_or("Parent process not found")?
             .reserve_child()?;
-        self.ready_queue.try_reserve(1).map_err(|_| "spawn allocation failed")?;
+        self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
             .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit))?
@@ -2811,7 +2954,7 @@ impl ProcessManager {
     /// refusal stops the kernel, as before E1-13.
     pub fn add_to_ready_queue(&mut self, pid: ProcessId) {
         if !self.ready_queue.contains(&pid) {
-            self.ready_queue.try_reserve(1).expect("test: ready queue room");
+            self.try_reserve_ready().expect("test: ready queue room");
             crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         }
     }
@@ -4236,7 +4379,7 @@ impl ProcessManager {
 
             // Room in the parent's children and on the ready queue first, so
             // the steps after the insert do not allocate (E1-13).
-            self.ready_queue.try_reserve(1).map_err(|_| "fork allocation failed")?;
+            self.try_reserve_ready().map_err(|_| "fork allocation failed")?;
             self.processes
                 .live_row_mut(&parent_pid)
                 .ok_or("Parent process not found")?
@@ -4293,7 +4436,7 @@ impl ProcessManager {
             .pending_old_page_tables
             .try_reserve(1)
             .map_err(|_| "exec allocation failed")?;
-        self.ready_queue.try_reserve(1).map_err(|_| "exec allocation failed")?;
+        self.try_reserve_ready().map_err(|_| "exec allocation failed")?;
         // The new name is copied before anything changes (E1-13).
         let new_name = match program_name {
             Some(name) => Some(crate::task::fallible::try_string(name).map_err(|_| "exec allocation failed")?),
@@ -4842,8 +4985,7 @@ impl ProcessManager {
     pub(crate) fn exec_process_with_argv(
         &mut self,
         pid: ProcessId,
-        prepared: &mut Option<PreparedExecImage>,
-        closes: &mut crate::ipc::fd::DeferredFdCloses,
+        room: &mut ExecRoom,
     ) -> Result<
         (
             u64,
@@ -4853,17 +4995,6 @@ impl ProcessManager {
         ),
         &'static str,
     > {
-        let closing_capacity = self.processes.live_row(&pid).ok_or("Process not found")?.fd_table.open_fd_count();
-        closes.try_reserve(closing_capacity)?;
-        // Room for the old page table and the ready-queue entry that
-        // publication adds, which has no error return (E1-13).
-        self.processes
-            .live_row_mut(&pid)
-            .ok_or("Process not found")?
-            .pending_old_page_tables
-            .try_reserve(1)
-            .map_err(|_| "exec allocation failed")?;
-        self.ready_queue.try_reserve(1).map_err(|_| "exec allocation failed")?;
         let is_current_process = self.current_pid == Some(pid);
         if is_current_process {
             log::info!(
@@ -4892,7 +5023,7 @@ impl ProcessManager {
         // CLONE_FS sharer has changed them since, the exec is refused rather
         // than committing an identity its auxiliary vector does not report.
         let cred = {
-            let prepared = prepared.as_ref().expect("prepared exec image");
+            let prepared = room.prepared.as_ref().expect("prepared exec image");
             let cred = self
                 .credentials_after_exec(pid, prepared.image)
                 .ok_or("Process not found")?;
@@ -4900,13 +5031,6 @@ impl ProcessManager {
                 return Err("exec credentials changed while its image was prepared");
             }
             cred
-        };
-        // A program running with an identity its caller lacks starts with
-        // descriptors 0 to 2 open (`NullStdio`).
-        let null_stdio = if cred.secure() {
-            crate::ipc::fd::NullStdio::try_new().map_err(|_| "exec allocation failed")?
-        } else {
-            crate::ipc::fd::NullStdio::none()
         };
 
         if self.exec_blocked_by_group(pid) {
@@ -4919,32 +5043,33 @@ impl ProcessManager {
             pid.as_u64()
         );
 
-        self.ready_queue
-            .try_reserve(1)
-            .map_err(|_| "exec allocation failed")?;
+        // Everything else the commit takes was made before the other
+        // threads were ended (`prepare_exec_room`), with the descriptor room
+        // sized from the table then. A CLONE_FILES sharer outside the process
+        // may have grown the table since: growing the room to match is the
+        // commit's last refusal, and it ends the process (DEV-98(2)).
+        {
+            let held = room.held.as_mut().expect("exec room held until its commit");
+            let row = self.processes.live_row(&pid).ok_or("Process not found")?;
+            held.descriptors.cover(&row.fd_table).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
+            room.closes.cover(row.fd_table.open_fd_count()).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
+        }
+        let HeldExecRoom {
+            // A program running with an identity its caller lacks starts
+            // with descriptors 0 to 2 open (`NullStdio`).
+            null_stdio,
+            lifetime: new_address_space_lifetime,
+            ready,
+            descriptors,
+        } = room.held.take().expect("exec room held until its commit");
+
+        // A CLONE_FILES peer keeps the old table. The private copy fills the
+        // room, before the old address space is transferred or fds close.
         self.processes
             .live_row_mut(&pid)
-            .ok_or("Process not found")?
-            .pending_old_page_tables
-            .try_reserve(1)
-            .map_err(|_| "exec allocation failed")?;
-
-        // The new address space's lifetime record, before the unshare below:
-        // the unshare is the last step that can be refused, so a refusal does
-        // not leave the row on a private table its lockless lookup does not see.
-        let new_address_space_lifetime = alloc::sync::Arc::try_new(
-            super::process::AddressSpaceLifetime::new(),
-        )
-        .map_err(|_| "exec allocation failed")?;
-
-        // A CLONE_FILES peer keeps the old table. Allocate the private
-        // table before transferring the old address space or closing fds.
-        self.processes
-            .live_row_mut(&pid)
-            .ok_or("Process not found")?
+            .expect("exec process validated before its room was checked")
             .fd_table
-            .unshare()
-            .map_err(|_| "exec allocation failed")?;
+            .unshare_into(descriptors);
 
         let PreparedExecImage {
             new_page_table,
@@ -4962,7 +5087,7 @@ impl ProcessManager {
             #[cfg(target_arch = "aarch64")]
             initial_tpidr_el0,
             ..
-        } = prepared.take().expect("prepared exec image");
+        } = room.prepared.take().expect("prepared exec image");
         #[cfg(target_arch = "x86_64")]
         let new_entry_point = loaded_elf.entry_point.as_u64();
         #[cfg(target_arch = "aarch64")]
@@ -5026,9 +5151,9 @@ impl ProcessManager {
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
         let ipc_close_pid = crate::ipc::object::close_owner(process.id, process.thread_group_id);
-        process.fd_table.close_cloexec(ipc_close_pid, closes);
+        process.fd_table.close_cloexec(ipc_close_pid, &mut room.closes);
         process.fd_table.open_closed_stdio(null_stdio);
-        closes.release_record_locks(process.lock_owner.id());
+        room.closes.release_record_locks(process.lock_owner.id());
 
         // Replace the page table with the new one
         process.page_table = Some(new_page_table.publish());
@@ -5125,7 +5250,9 @@ impl ProcessManager {
         // (Old page table already deferred into pending_old_page_tables above, #721 M4.)
 
         // Add the process back to the ready queue if it's not already there
+        // Into the entry the exec room holds.
         if !self.ready_queue.contains(&pid) {
+            ready.spend();
             crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         }
 
@@ -5302,8 +5429,7 @@ impl ProcessManager {
     pub(crate) fn exec_process_with_argv(
         &mut self,
         pid: ProcessId,
-        prepared: &mut Option<PreparedExecImage>,
-        closes: &mut crate::ipc::fd::DeferredFdCloses,
+        room: &mut ExecRoom,
     ) -> Result<
         (
             u64,
@@ -5313,17 +5439,6 @@ impl ProcessManager {
         ),
         &'static str,
     > {
-        let closing_capacity = self.processes.live_row(&pid).ok_or("Process not found")?.fd_table.open_fd_count();
-        closes.try_reserve(closing_capacity)?;
-        // Room for the old page table and the ready-queue entry that
-        // publication adds, which has no error return (E1-13).
-        self.processes
-            .live_row_mut(&pid)
-            .ok_or("Process not found")?
-            .pending_old_page_tables
-            .try_reserve(1)
-            .map_err(|_| "exec allocation failed")?;
-        self.ready_queue.try_reserve(1).map_err(|_| "exec allocation failed")?;
         crate::tracing::providers::process::trace_exec_entry(pid.as_u64() as u32);
         let is_current_process = self.current_pid == Some(pid);
         if is_current_process {
@@ -5352,7 +5467,7 @@ impl ProcessManager {
         // CLONE_FS sharer has changed them since, the exec is refused rather
         // than committing an identity its auxiliary vector does not report.
         let cred = {
-            let prepared = prepared.as_ref().expect("prepared exec image");
+            let prepared = room.prepared.as_ref().expect("prepared exec image");
             let cred = self
                 .credentials_after_exec(pid, prepared.image)
                 .ok_or("Process not found")?;
@@ -5360,13 +5475,6 @@ impl ProcessManager {
                 return Err("exec credentials changed while its image was prepared");
             }
             cred
-        };
-        // A program running with an identity its caller lacks starts with
-        // descriptors 0 to 2 open (`NullStdio`).
-        let null_stdio = if cred.secure() {
-            crate::ipc::fd::NullStdio::try_new().map_err(|_| "exec allocation failed")?
-        } else {
-            crate::ipc::fd::NullStdio::none()
         };
 
         if self.exec_blocked_by_group(pid) {
@@ -5379,32 +5487,33 @@ impl ProcessManager {
             pid.as_u64()
         );
 
-        self.ready_queue
-            .try_reserve(1)
-            .map_err(|_| "exec allocation failed")?;
+        // Everything else the commit takes was made before the other
+        // threads were ended (`prepare_exec_room`), with the descriptor room
+        // sized from the table then. A CLONE_FILES sharer outside the process
+        // may have grown the table since: growing the room to match is the
+        // commit's last refusal, and it ends the process (DEV-98(2)).
+        {
+            let held = room.held.as_mut().expect("exec room held until its commit");
+            let row = self.processes.live_row(&pid).ok_or("Process not found")?;
+            held.descriptors.cover(&row.fd_table).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
+            room.closes.cover(row.fd_table.open_fd_count()).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
+        }
+        let HeldExecRoom {
+            // A program running with an identity its caller lacks starts
+            // with descriptors 0 to 2 open (`NullStdio`).
+            null_stdio,
+            lifetime: new_address_space_lifetime,
+            ready,
+            descriptors,
+        } = room.held.take().expect("exec room held until its commit");
+
+        // A CLONE_FILES peer keeps the old table. The private copy fills the
+        // room, before the old address space is transferred or fds close.
         self.processes
             .live_row_mut(&pid)
-            .ok_or("Process not found")?
-            .pending_old_page_tables
-            .try_reserve(1)
-            .map_err(|_| "exec allocation failed")?;
-
-        // The new address space's lifetime record, before the unshare below:
-        // the unshare is the last step that can be refused, so a refusal does
-        // not leave the row on a private table its lockless lookup does not see.
-        let new_address_space_lifetime = alloc::sync::Arc::try_new(
-            super::process::AddressSpaceLifetime::new(),
-        )
-        .map_err(|_| "exec allocation failed")?;
-
-        // A CLONE_FILES peer keeps the old table. Allocate the private
-        // table before transferring the old address space or closing fds.
-        self.processes
-            .live_row_mut(&pid)
-            .ok_or("Process not found")?
+            .expect("exec process validated before its room was checked")
             .fd_table
-            .unshare()
-            .map_err(|_| "exec allocation failed")?;
+            .unshare_into(descriptors);
 
         let PreparedExecImage {
             new_page_table,
@@ -5421,7 +5530,7 @@ impl ProcessManager {
             #[cfg(target_arch = "aarch64")]
             initial_tpidr_el0,
             ..
-        } = prepared.take().expect("prepared exec image");
+        } = room.prepared.take().expect("prepared exec image");
         #[cfg(target_arch = "x86_64")]
         let new_entry_point = loaded_elf.entry_point.as_u64();
         #[cfg(target_arch = "aarch64")]
@@ -5481,9 +5590,9 @@ impl ProcessManager {
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
         let ipc_close_pid = crate::ipc::object::close_owner(process.id, process.thread_group_id);
-        process.fd_table.close_cloexec(ipc_close_pid, closes);
+        process.fd_table.close_cloexec(ipc_close_pid, &mut room.closes);
         process.fd_table.open_closed_stdio(null_stdio);
-        closes.release_record_locks(process.lock_owner.id());
+        room.closes.release_record_locks(process.lock_owner.id());
 
         process.page_table = Some(new_page_table.publish());
         // The row now owns a new address space: it borrows no other row's
@@ -5581,7 +5690,9 @@ impl ProcessManager {
             }
         }
 
+        // Into the entry the exec room holds.
         if !self.ready_queue.contains(&pid) {
+            ready.spend();
             crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         }
 
@@ -5636,7 +5747,7 @@ impl ProcessManager {
             .pending_old_page_tables
             .try_reserve(1)
             .map_err(|_| "exec allocation failed")?;
-        self.ready_queue.try_reserve(1).map_err(|_| "exec allocation failed")?;
+        self.try_reserve_ready().map_err(|_| "exec allocation failed")?;
         // The new name is copied before anything changes (E1-13).
         let new_name = match program_name {
             Some(name) => Some(crate::task::fallible::try_string(name).map_err(|_| "exec allocation failed")?),

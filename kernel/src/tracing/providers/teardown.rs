@@ -2948,7 +2948,11 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
                 )
             })
             .and_then(|image| {
-                manager.exec_process_with_argv(parent_pid, &mut Some(image), &mut closes)
+                let mut room = manager.prepare_exec_room_locked(parent_pid, image)?;
+                room.swap_closes(&mut closes);
+                let committed = manager.exec_process_with_argv(parent_pid, &mut room);
+                room.swap_closes(&mut closes);
+                committed
             });
         let argv_kept = manager
             .get_process(parent_pid)
@@ -3565,7 +3569,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
             let cred = manager
                 .credentials_after_exec(pid, Default::default())
                 .ok_or("Process not found")?;
-            let mut prepared = Some(crate::process::manager::ProcessManager::prepare_exec_image(
+            let prepared = crate::process::manager::ProcessManager::prepare_exec_image(
                 pid,
                 elf,
                 Some("exec_detach_oracle"),
@@ -3574,9 +3578,12 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
                 &[],
                 Default::default(),
                 cred,
-            )?);
-            manager
-                .exec_process_with_argv(pid, &mut prepared, closes)
+            )?;
+            let mut room = manager.prepare_exec_room_locked(pid, prepared)?;
+            room.swap_closes(closes);
+            let committed = manager.exec_process_with_argv(pid, &mut room);
+            room.swap_closes(closes);
+            committed
                 .map(|(_, _, commit, superseded)| {
                     // #721 m1: deliberately not applied. This oracle reads exec
                     // state straight off the process rows, whose threads are not scheduled,

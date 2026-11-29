@@ -33,22 +33,27 @@ static OTHER_THREADS_WAIT: crate::task::waitqueue::WaitQueueHead = crate::task::
 ///
 /// The wait sleeps a millisecond at a time, so lower-priority threads run to
 /// their end, and drives the deferred reclaim that retires the leader's row.
-/// A signal ends it with the errno its wait decided. When another thread's
-/// exec or an exit of the process marked this thread first, it kills no
-/// thread and returns EINTR; the pending SIGKILL ends the thread at its
-/// return from the system call. A refused peer list or reservation kills no
-/// thread and returns ENOMEM.
-pub(crate) fn end_other_threads(pid: crate::process::ProcessId) -> Result<crate::process::ProcessId, u64> {
+/// A signal ends it with the errno its wait decided, and so does a wait
+/// refused for memory, both after the kill (`EndFailure::AfterKill`). When
+/// another thread's exec or an exit of the process marked this thread
+/// first, it kills no thread and returns EINTR; the pending SIGKILL ends the
+/// thread at its return from the system call. A refused peer list or
+/// reservation kills no thread and returns ENOMEM
+/// (`EndFailure::NothingEnded`). `exec_point::run` decides what each means.
+pub(crate) fn end_other_threads(
+    pid: crate::process::ProcessId,
+) -> Result<crate::process::ProcessId, super::exec_point::EndFailure> {
+    use super::exec_point::EndFailure;
     use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
     const INTERVAL_NS: u64 = 1_000_000;
     // The existing kill path defers peers inside a system call and protects
     // their roots until their last dispatch ends.
-    crate::signal::delivery::terminate_peers_for_exec(pid)?;
+    crate::signal::delivery::terminate_peers_for_exec(pid).map_err(EndFailure::NothingEnded)?;
     loop {
         let ended = crate::process::with_process_manager(|manager| {
             (!manager.exec_waits_for_group(pid)).then(|| manager.exec_take_over_group(pid))
         })
-        .ok_or(super::errno::ESRCH as u64)?;
+        .ok_or(EndFailure::AfterKill(super::errno::ESRCH as u64))?;
         match ended {
             Some(None) => return Ok(pid),
             Some(Some((process, leader_row))) => {
@@ -72,9 +77,22 @@ pub(crate) fn end_other_threads(pid: crate::process::ProcessId) -> Result<crate:
         let (sec, nsec) = crate::time::get_monotonic_time_ns();
         let at = sec.saturating_mul(1_000_000_000).saturating_add(nsec).saturating_add(INTERVAL_NS);
         if let WaitEnd::Interrupted(errno) = wait_on(&OTHER_THREADS_WAIT, &IpcDeadline::Monotonic(at), || true) {
-            return Err(errno);
+            return Err(EndFailure::AfterKill(errno));
         }
     }
+}
+
+/// execve(2)'s failure after the point of no return: exec's room was refused
+/// after the other threads of `pid`'s process were ended, so the process
+/// ends with SIGKILL (`exec_point::run`, DEV-98(2)). SIGKILL is left pending
+/// on the calling row, whose thread acts on it at its return from the
+/// system call, as a peer exec marks the thread it runs on.
+pub(crate) fn end_exec_past_point_of_no_return(pid: crate::process::ProcessId) {
+    crate::process::with_process_manager(|manager| {
+        if let Some(row) = manager.get_process_mut(pid) {
+            row.signals.set_pending(crate::signal::constants::SIGKILL);
+        }
+    });
 }
 
 // Strings share one allocation; ranges are offsets within that owned buffer.

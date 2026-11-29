@@ -152,18 +152,23 @@ pub enum FdKind {
 }
 
 impl FdKind {
-    /// Only FIFO and procfs directory descriptors own bytes that need copying.
-    fn prepare_path(&self) -> Result<String, i32> {
-        let mut copy = String::new();
+    /// The bytes a copy of this kind owns: only FIFO and procfs directory
+    /// descriptors have any.
+    fn owned_path(&self) -> Option<&str> {
         match self {
             Self::FifoRead(path, ..)
             | Self::FifoWrite(path, ..)
             | Self::FifoReadWrite(path, ..)
-            | Self::ProcfsDirectory { path, .. } => {
-                copy.try_reserve_exact(path.len()).map_err(|_| ENOMEM)?;
-                copy.push_str(path);
-            }
-            _ => {}
+            | Self::ProcfsDirectory { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+
+    fn prepare_path(&self) -> Result<String, i32> {
+        let mut copy = String::new();
+        if let Some(path) = self.owned_path() {
+            copy.try_reserve_exact(path.len()).map_err(|_| ENOMEM)?;
+            copy.push_str(path);
         }
         Ok(copy)
     }
@@ -612,6 +617,19 @@ impl FdSlots {
         }
     }
 
+    /// Empty slots of the same form and number as these.
+    fn try_empty_like(&self) -> Result<Self, i32> {
+        match self {
+            Self::Slab(_) => Self::try_empty_initial(),
+            Self::Heap(slots) => {
+                let mut empty = Vec::new();
+                empty.try_reserve_exact(slots.len()).map_err(|_| ENOMEM)?;
+                empty.resize_with(slots.len(), || None);
+                Ok(Self::Heap(empty))
+            }
+        }
+    }
+
     fn grow(&mut self, length: usize) -> Result<(), i32> {
         if length <= self.len() {
             return Ok(());
@@ -760,17 +778,8 @@ impl FdTable {
                 .map(|entry| (index, entry))
         });
 
-        let fds = match &self.fds {
-            FdSlots::Slab(_) => FdSlots::try_empty_initial()?,
-            FdSlots::Heap(slots) => {
-                let mut empty = Vec::new();
-                empty.try_reserve_exact(slots.len()).map_err(|_| ENOMEM)?;
-                empty.resize_with(slots.len(), || None);
-                FdSlots::Heap(empty)
-            }
-        };
         let table = Self::try_from_inner(FdTableInner {
-            fds,
+            fds: self.fds.try_empty_like()?,
             allocation_limit: self.allocation_limit,
             // Reservations belong to opens in progress in the source table.
             reserved: Vec::new(),
@@ -876,8 +885,109 @@ impl FdTable {
     /// before it closes FD_CLOEXEC descriptors, so the closes, and every
     /// later change, leave the other rows' table alone.
     pub(crate) fn unshare(&mut self) -> Result<(), i32> {
-        if self.is_shared() {
-            *self = self.prepare_copy(false)?.publish();
+        let mut room = ExecFdRoom::default();
+        room.cover(self)?;
+        self.unshare_into(room);
+        Ok(())
+    }
+
+    /// `unshare` into `room`, which `ExecFdRoom::cover` grew for this table
+    /// as it is now, so it makes no allocation and cannot be refused. The
+    /// room goes unused when no other row shares the table any more.
+    pub(crate) fn unshare_into(&mut self, room: ExecFdRoom) {
+        if !self.is_shared() {
+            return;
+        }
+        let ExecFdRoom { table, mut paths } = room;
+        let mut private = table.expect("exec's descriptor room covers a shared table");
+        {
+            let inner = Arc::get_mut(&mut private.shared)
+                .expect("private fd table")
+                .inner
+                .get_mut();
+            inner.allocation_limit = self.allocation_limit;
+            for (index, slot) in self.fds.iter().enumerate() {
+                let Some(source) = slot.as_ref() else {
+                    continue;
+                };
+                let mut path = String::new();
+                if let Some(owned) = source.kind.owned_path().filter(|owned| !owned.is_empty()) {
+                    let at = paths
+                        .iter()
+                        .position(|(held, buffer)| *held == index && buffer.capacity() >= owned.len())
+                        .expect("exec's descriptor room holds this descriptor's path");
+                    path = core::mem::take(&mut paths[at].1);
+                    path.push_str(owned);
+                }
+                inner.fds[index] = Some(PreparedDescriptor { source, path }.publish());
+            }
+        }
+        *self = private;
+    }
+}
+
+/// Room for exec's descriptor-table unshare (`FdTable::unshare_into`), made
+/// before exec ends the other threads of its process, so the commit after
+/// that kill does not allocate (E1-13, DEV-98(2)). A CLONE_FILES sharer
+/// outside the process can still change the table in between, so the
+/// commit grows the room again (`cover`) to what the table needs then; a
+/// refusal of that growth ends the process (`syscall::exec_point`).
+#[derive(Default)]
+pub(crate) struct ExecFdRoom {
+    /// The private table, with no descriptors and at least the shared
+    /// table's slots.
+    table: Option<FdTable>,
+    /// A buffer for each slot whose descriptor owns a path, by slot index.
+    paths: Vec<(usize, String)>,
+}
+
+impl ExecFdRoom {
+    /// Room sized for `table` as it is now.
+    pub(crate) fn try_prepare(table: &FdTable) -> Result<Self, i32> {
+        let mut room = Self::default();
+        room.cover(table)?;
+        Ok(room)
+    }
+
+    /// Grow the room to what `table` needs now: no room while no other row
+    /// shares it, otherwise its slots and a buffer for each owned path. A
+    /// refusal keeps what was grown, which covers no less than before.
+    pub(crate) fn cover(&mut self, table: &FdTable) -> Result<(), i32> {
+        if !table.is_shared() {
+            return Ok(());
+        }
+        match self.table.as_mut() {
+            None => {
+                self.table = Some(FdTable::try_from_inner(FdTableInner {
+                    fds: table.fds.try_empty_like()?,
+                    allocation_limit: table.allocation_limit,
+                    reserved: Vec::new(),
+                })?);
+            }
+            Some(private) => Arc::get_mut(&mut private.shared)
+                .expect("private fd table")
+                .inner
+                .get_mut()
+                .fds
+                .grow(table.fds.len())?,
+        }
+        let needs = || {
+            table.fds.iter().enumerate().filter_map(|(index, slot)| {
+                let len = slot.as_ref()?.kind.owned_path()?.len();
+                (len > 0).then_some((index, len))
+            })
+        };
+        let missing = |paths: &[(usize, String)], index: usize, len: usize| {
+            !paths.iter().any(|(held, buffer)| *held == index && buffer.capacity() >= len)
+        };
+        let count = needs().filter(|&(index, len)| missing(&self.paths, index, len)).count();
+        self.paths.try_reserve(count).map_err(|_| ENOMEM)?;
+        for (index, len) in needs() {
+            if missing(&self.paths, index, len) {
+                let mut buffer = String::new();
+                buffer.try_reserve_exact(len).map_err(|_| ENOMEM)?;
+                crate::task::fallible::push_reserved(&mut self.paths, (index, buffer));
+            }
         }
         Ok(())
     }
@@ -1388,6 +1498,13 @@ pub struct DeferredFdCloses {
 impl DeferredFdCloses {
     pub fn try_reserve(&mut self, count: usize) -> Result<(), &'static str> {
         self.entries.try_reserve(count).map_err(|_| "Out of memory for exec descriptor closes")
+    }
+
+    /// Grow the room `try_reserve` made to `count` closes, allocating only
+    /// when it holds fewer: exec's commit, for a table a CLONE_FILES sharer
+    /// grew after the room was made (E1-13, DEV-98(2)).
+    pub fn cover(&mut self, count: usize) -> Result<(), &'static str> {
+        self.try_reserve(count)
     }
 
     /// Drop the record locks `owner` holds on the files these descriptors
