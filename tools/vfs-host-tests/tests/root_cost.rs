@@ -73,8 +73,13 @@ fn report(phase: &str, disk: &Disk, cache: &BufferCache<NoWait>, base: isize, fs
     (decodes, io, retained)
 }
 
+// It counts decodes, so it runs where no other check's mount holds the
+// process-wide decoded-node budget (crate::in_own_process).
 #[test]
 fn testdata_root_cost_is_linear_and_unmount_releases_pages() {
+    crate::in_own_process(module_path!(), "testdata_root_cost_is_linear_and_unmount_releases_pages", root_cost);
+}
+fn root_cost() {
     let start = Instant::now();
     let mut source = Vec::new();
     sources(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata"), Path::new(""), &mut source);

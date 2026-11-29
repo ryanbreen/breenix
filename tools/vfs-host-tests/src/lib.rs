@@ -196,3 +196,32 @@ mod mutation_subcost;
 
 #[path = "../tests/attach_geometry.rs"]
 mod attach_geometry;
+
+/// Run test `name` of module `module` (its `module_path!()`) as `body`, in a
+/// child process of this test binary. The checks that count decoded nodes
+/// (manifest_walk, root_cost) need the host's process-wide decoded-node budget
+/// (node_cache.rs) to themselves; run beside the rest of this crate, other
+/// checks' mounts held it (4,188,672 bytes, charged by 30 checks and 4 worker
+/// threads, when root_cost started at 30b75064 under a probe)
+/// and those checks decoded each node twice.
+#[cfg(test)]
+pub(crate) fn in_own_process(module: &str, name: &str, body: impl FnOnce()) {
+    const CHILD: &str = "VFS_HOST_TESTS_OWN_PROCESS";
+    if std::env::var(CHILD).is_ok_and(|child| child == name) {
+        return body();
+    }
+    let path = format!("{}::{name}", module.split_once("::").map_or(module, |(_, rest)| rest));
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &path, "--nocapture", "--test-threads=1"])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    print!("{stdout}");
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed"),
+        "{path} in its own process: {}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
