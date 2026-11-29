@@ -215,6 +215,9 @@ pub struct Transaction<'a, S> {
     promotion: Option<space::Promotion>,
     promoted: bool,
     failure: Option<Error>,
+    // Counts successful changes, so a caller can tell whether an error came
+    // before or after an operation's first change (E1-15 review C1).
+    changes: u64,
     next_root_id: u64,
     state: SpaceState,
     reaped: usize,
@@ -274,6 +277,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
             promotion: None,
             promoted: false,
             failure: None,
+            changes: 0,
             next_root_id: 0,
             state,
             reaped: 0,
@@ -518,9 +522,25 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     fn healthy(&self) -> Result<(), Error> {
         self.failure.map_or(Ok(()), Err)
     }
+    /// Successful changes so far. Every mutating method reports through
+    /// `result` or counts its own change.
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+    /// An operation failed after it changed this transaction: discard it,
+    /// as any error inside an edit already does.
+    pub fn poison(&mut self) {
+        self.failure.get_or_insert(Error::Invalid);
+    }
+    pub fn poisoned(&self) -> bool {
+        self.failure.is_some()
+    }
     fn result<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
         match result {
-            Ok(value) => Ok(value),
+            Ok(value) => {
+                self.changes += 1;
+                Ok(value)
+            }
             Err(error) => {
                 let error = *self.failure.get_or_insert(error);
                 Err(error)
@@ -872,12 +892,14 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         let next = id.checked_add(1).ok_or(Error::Invalid);
         self.next_root_id = self.next_root_id.max(self.result(next)?);
         self.root_changes.push_back(RootChange::Put { id, value });
+        self.changes += 1;
         Ok(())
     }
     pub fn delete_root(&mut self, id: u64) -> Result<(), Error> {
         self.healthy()?;
         self.root_changes.try_reserve(1).map_err(no_memory)?;
         self.root_changes.push_back(RootChange::Delete { id });
+        self.changes += 1;
         Ok(())
     }
     pub fn next_root_id(&self) -> u64 {

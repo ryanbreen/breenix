@@ -1879,6 +1879,13 @@ impl<W: Wait> MountState<W> {
                 _ => {}
             }
         }
+        // An error after the operation's first change poisoned the open
+        // transaction (Files::whole). Fail now, so no reader sees the part
+        // that ran, and report the latch rather than a retryable ENOMEM.
+        let partial = result.is_err() && self.files.poisoned();
+        if partial {
+            self.fail("edited-partial", Errno(EIO));
+        }
         // Refresh only inodes this edit can change. Closed dirty entries stay
         // indexed until publication, without making later edits scan them.
         let _refresh = i7::exception("refresh");
@@ -1903,7 +1910,7 @@ impl<W: Wait> MountState<W> {
         if result.is_ok() {
             self.signal.worker.wake();
         }
-        result.map_err(errno)
+        result.map_err(|error| if partial { Errno(EIO) } else { errno(error) })
     }
     /// Dirty pages plus the private data of the generation being published:
     /// the bytes mutation admission charges against DIRTY_BUDGET.

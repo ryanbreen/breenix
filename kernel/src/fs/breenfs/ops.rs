@@ -971,9 +971,28 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     fn require_writable(&self) -> Result<(), Error> {
         if self.writable { Ok(()) } else { Err(Error::EROFS) }
     }
+    /// Run one operation's edits as a unit (E1-15 review C1). An error after
+    /// the transaction changed leaves part of the operation in it, so the
+    /// transaction is poisoned and that part is never published. An error
+    /// before any change, such as a refused copy, leaves it healthy.
+    fn whole<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        let before = self.txn.changes();
+        let result = op(self);
+        if result.is_err() && self.txn.changes() != before {
+            self.txn.poison();
+        }
+        result
+    }
+    /// Whether an error has poisoned this view's transaction.
+    pub fn poisoned(&self) -> bool {
+        self.txn.poisoned()
+    }
     /// The caller closes dirty-page admission before taking this tree view.
     /// Share only the root; descendants acquire extra references on later COW.
     pub fn snapshot(&mut self, name: &[u8], read_only: bool) -> Result<u64, Error> {
+        self.whole(|files| files.snapshot_edits(name, read_only))
+    }
+    fn snapshot_edits(&mut self, name: &[u8], read_only: bool) -> Result<u64, Error> {
         self.require_writable()?;
         valid_root_name(name)?;
         if self.root.name == name || self.roots.values().any(|root| root.name == name) {
@@ -998,6 +1017,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// Allocate an independent filesystem tree for a staged installation.
     pub fn create_empty_root(&mut self, name: &[u8], at: Time) -> Result<u64, Error> {
+        self.whole(|files| files.create_empty_root_edits(name, at))
+    }
+    fn create_empty_root_edits(&mut self, name: &[u8], at: Time) -> Result<u64, Error> {
         self.require_writable()?;
         valid_root_name(name)?;
         valid_time(at)?;
@@ -1048,6 +1070,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Remove the incoming ROOT reference; a zero-count node keeps its children
     /// under DEAD ownership until a later reaper step (design 2.6).
     pub fn delete_root(&mut self, name: &[u8]) -> Result<(), Error> {
+        self.whole(|files| files.delete_root_edits(name))
+    }
+    fn delete_root_edits(&mut self, name: &[u8]) -> Result<(), Error> {
         self.require_writable()?;
         valid_root_name(name)?;
         if self.root.name == name {
@@ -1480,6 +1505,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         &mut self,
         dir: u64,
         name: &[u8],
+        inode: Inode,
+        target: Option<&[u8]>,
+        at: Time,
+        prepare: impl FnOnce(u64, Inode) -> Result<(), Error>,
+    ) -> Result<u64, Error> {
+        self.whole(|files| files.create_node_prepared_edits(dir, name, inode, target, at, prepare))
+    }
+    fn create_node_prepared_edits(
+        &mut self,
+        dir: u64,
+        name: &[u8],
         mut inode: Inode,
         target: Option<&[u8]>,
         at: Time,
@@ -1560,6 +1596,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(target)
     }
     pub fn link(&mut self, ino: u64, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
+        self.whole(|files| files.link_edits(ino, dir, name, at))
+    }
+    fn link_edits(&mut self, ino: u64, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
         if self.tag(ino) != self.tag(dir) { return Err(Error::EINVAL); }
         let mut inode = self.inode(ino)?;
@@ -1601,6 +1640,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.put_inode(ino, inode)
     }
     pub fn unlink(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
+        self.whole(|files| files.unlink_edits(dir, name, at))
+    }
+    fn unlink_edits(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
         let ino = self.lookup(dir, name)?;
         if inode_kind(self.inode(ino)?.mode)? == 2 {
@@ -1611,6 +1653,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.drop_link(ino, at)
     }
     pub fn rmdir(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
+        self.whole(|files| files.rmdir_edits(dir, name, at))
+    }
+    fn rmdir_edits(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
         let ino = self.lookup(dir, name)?;
         if self.directory(ino)?.size != 0 {
@@ -1621,6 +1666,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.delete_inode(ino)
     }
     pub fn rename(
+        &mut self,
+        from_dir: u64,
+        from: &[u8],
+        to_dir: u64,
+        to: &[u8],
+        at: Time,
+    ) -> Result<(), Error> {
+        self.whole(|files| files.rename_edits(from_dir, from, to_dir, to, at))
+    }
+    fn rename_edits(
         &mut self,
         from_dir: u64,
         from: &[u8],
@@ -2091,6 +2146,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         bytes: &[u8],
         at: Time,
     ) -> Result<usize, Error> {
+        self.whole(|files| files.write_edits(device, ino, offset, bytes, at))
+    }
+    fn write_edits(
+        &mut self,
+        device: &dyn BlockDevice,
+        ino: u64,
+        offset: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<usize, Error> {
         self.require_writable()?;
         let mut inode = self.regular(ino)?;
         valid_time(at)?;
@@ -2134,6 +2199,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Drop whole mappings beyond a VNode's new EOF without allocating data.
     /// The adapter retains and zeroes a partial mapped tail in its dirty map.
     pub fn trim_mappings(&mut self, ino: u64, size: u64) -> Result<u64, Error> {
+        self.whole(|files| files.trim_mappings_edits(ino, size))
+    }
+    fn trim_mappings_edits(&mut self, ino: u64, size: u64) -> Result<u64, Error> {
         self.require_writable()?;
         self.remove_range(
             ino,
@@ -2147,6 +2215,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             .sum())
     }
     pub fn truncate(
+        &mut self,
+        device: &dyn BlockDevice,
+        ino: u64,
+        size: u64,
+        at: Time,
+    ) -> Result<(), Error> {
+        self.whole(|files| files.truncate_edits(device, ino, size, at))
+    }
+    fn truncate_edits(
         &mut self,
         device: &dyn BlockDevice,
         ino: u64,
@@ -2192,6 +2269,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.put_inode(ino, inode)
     }
     pub fn setattr(&mut self, ino: u64, attrs: &SetAttr, at: Time) -> Result<(), Error> {
+        self.whole(|files| files.setattr_edits(ino, attrs, at))
+    }
+    fn setattr_edits(&mut self, ino: u64, attrs: &SetAttr, at: Time) -> Result<(), Error> {
         self.require_writable()?;
         let mut i = self.inode(ino)?;
         valid_time(at)?;
@@ -2238,6 +2318,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(records)
     }
     pub fn xattr(
+        &mut self,
+        ino: u64,
+        name: &[u8],
+        value: Option<&[u8]>,
+        at: Time,
+    ) -> Result<(), Error> {
+        self.whole(|files| files.xattr_edits(ino, name, value, at))
+    }
+    fn xattr_edits(
         &mut self,
         ino: u64,
         name: &[u8],
