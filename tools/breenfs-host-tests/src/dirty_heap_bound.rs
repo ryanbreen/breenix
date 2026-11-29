@@ -24,12 +24,28 @@ const RETAINED_BOUND: usize = MIB;
 
 std::thread_local! {
     static FAIL: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    static ALLOCATION_SWEEP: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     static LIVE: Cell<isize> = const { Cell::new(0) };
     static PEAK: Cell<isize> = const { Cell::new(0) };
     static LARGEST: Cell<usize> = const { Cell::new(0) };
     static VMAP_SIZED: Cell<Option<usize>> = const { Cell::new(None) };
     // Refuse this thread's nth next extent-map cache allocation (0 turns it off).
     static FAIL_NTH: Cell<usize> = const { Cell::new(0) };
+    // Refuse a request that would take this thread's live bytes past the cap.
+    static CAP: Cell<Option<isize>> = const { Cell::new(None) };
+}
+fn over_cap(growth: usize) -> bool {
+    CAP.try_with(|cap| cap.get().is_some_and(|cap| live() + growth as isize > cap)).unwrap_or(false)
+}
+/// Run `run` with this thread's heap capped at its live bytes now plus
+/// `headroom`: a request that would pass the cap is refused.
+pub(super) fn with_heap_cap<T>(headroom: usize, run: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset { fn drop(&mut self) { CAP.with(|cap| cap.set(None)); } }
+    let cap = live() + headroom as isize;
+    CAP.with(|slot| assert!(slot.replace(Some(cap)).is_none()));
+    let _reset = Reset;
+    run()
 }
 fn note_size(size: usize) {
     let _ = LARGEST.try_with(|largest| largest.set(largest.get().max(size)));
@@ -45,11 +61,31 @@ pub(super) fn largest_allocation<T>(run: impl FnOnce() -> T) -> (T, usize) {
     (result, LARGEST.with(|largest| largest.replace(previous.max(largest.get()))))
 }
 fn reject(size: usize) -> bool {
+    if ALLOCATION_SWEEP.try_with(|sweep| {
+        let Some((refuse, seen)) = sweep.get() else { return false; };
+        let next = seen + 1;
+        sweep.set(Some((refuse, next)));
+        refuse == next
+    }).unwrap_or(false) {
+        return true;
+    }
     FAIL.try_with(|fail| match fail.get() {
         Some((target, 1)) if target == size => { fail.set(None); true }
         Some((target, nth)) if target == size => { fail.set(Some((target, nth - 1))); false }
         _ => false,
     }).unwrap_or(false)
+}
+/// Count the heap requests in `run`, refusing the selected one. An ordinal of 0 counts
+/// without refusing. Use a child test process for paths with infallible sites.
+pub(super) fn sweep_allocation<T>(refuse: usize, run: impl FnOnce() -> T) -> (T, usize) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { ALLOCATION_SWEEP.with(|sweep| sweep.set(None)); }
+    }
+    ALLOCATION_SWEEP.with(|sweep| assert!(sweep.replace(Some((refuse, 0))).is_none()));
+    let _reset = Reset;
+    let result = run();
+    (result, ALLOCATION_SWEEP.with(|sweep| sweep.get().unwrap().1))
 }
 fn reject_nth() -> bool {
     if !super::super::ops::cache_allocations::active() {
@@ -74,13 +110,17 @@ pub(super) fn fail_nth_cache_allocation<T>(nth: usize, run: impl FnOnce() -> T) 
     (result, FAIL_NTH.with(Cell::get) == 0)
 }
 pub(super) fn fail_allocation<T>(size: usize, nth: usize, run: impl FnOnce() -> T) -> T {
+    let (result, refused) = refuse_allocation(size, nth, run);
+    assert!(refused, "allocation failure was not reached");
+    result
+}
+pub(super) fn refuse_allocation<T>(size: usize, nth: usize, run: impl FnOnce() -> T) -> (T, bool) {
     struct Reset;
     impl Drop for Reset { fn drop(&mut self) { FAIL.with(|fail| fail.set(None)); } }
     FAIL.with(|fail| { assert!(fail.get().is_none()); fail.set(Some((size, nth))); });
     let _reset = Reset;
     let result = run();
-    FAIL.with(|fail| assert!(fail.get().is_none(), "allocation failure was not reached"));
-    result
+    (result, FAIL.with(|fail| fail.get().is_none()))
 }
 fn charge(delta: isize) {
     let _ = LIVE.try_with(|live| {
@@ -110,7 +150,7 @@ struct Counting;
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         note_size(layout.size());
-        if reject(layout.size()) || reject_nth() { return core::ptr::null_mut(); }
+        if reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
             charge(layout.size() as isize);
@@ -119,7 +159,7 @@ unsafe impl GlobalAlloc for Counting {
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         note_size(layout.size());
-        if reject(layout.size()) || reject_nth() { return core::ptr::null_mut(); }
+        if reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc_zeroed(layout) };
         if !ptr.is_null() {
             charge(layout.size() as isize);
@@ -132,7 +172,7 @@ unsafe impl GlobalAlloc for Counting {
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         note_size(size);
-        if reject(size) || reject_nth() { return core::ptr::null_mut(); }
+        if reject(size) || reject_nth() || over_cap(size.saturating_sub(layout.size())) { return core::ptr::null_mut(); }
         let new = unsafe { System.realloc(ptr, layout, size) };
         if !new.is_null() {
             charge(size as isize - layout.size() as isize);

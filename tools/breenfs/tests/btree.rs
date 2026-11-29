@@ -135,7 +135,7 @@ fn random_ops_match_btreemap() {
             let k = key(n);
             let payload = vec![next(&mut rng) as u8; 6144];
             assert_eq!(
-                btree::insert(&mut store, &mut root, k, &payload).unwrap(),
+                btree::insert(&mut store, &mut root, k, &payload).unwrap().map(|old| old.to_vec()),
                 model.insert(k, payload)
             );
             verify(&store, root, &model);
@@ -149,12 +149,12 @@ fn random_ops_match_btreemap() {
                     let len = lengths[(next(&mut rng) as usize) % lengths.len()];
                     let payload = vec![next(&mut rng) as u8; len];
                     assert_eq!(
-                        btree::insert(&mut store, &mut root, k, &payload).unwrap(),
+                        btree::insert(&mut store, &mut root, k, &payload).unwrap().map(|old| old.to_vec()),
                         model.insert(k, payload)
                     );
                 }
                 2..=3 => assert_eq!(
-                    btree::delete(&mut store, &mut root, k).unwrap(),
+                    btree::delete(&mut store, &mut root, k).unwrap().map(|old| old.to_vec()),
                     model.remove(&k)
                 ),
                 _ => assert_eq!(
@@ -169,13 +169,13 @@ fn random_ops_match_btreemap() {
             let i = next(&mut rng) as usize % model.len();
             let k = *model.keys().nth(i).unwrap();
             assert_eq!(
-                btree::delete(&mut store, &mut root, k).unwrap(),
+                btree::delete(&mut store, &mut root, k).unwrap().map(|old| old.to_vec()),
                 model.remove(&k)
             );
             verify(&store, root, &model);
         }
         assert_eq!(root.level, 0);
-        assert_eq!(btree::delete(&mut store, &mut root, key(0)).unwrap(), None);
+        assert_eq!(btree::delete(&mut store, &mut root, key(0)).unwrap().map(|old| old.to_vec()), None);
         verify(&store, root, &model);
     }
 }

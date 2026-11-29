@@ -9,19 +9,44 @@ use super::{
     format::{
         self, BlockPtr, DirRecord, Extent, Inode, Key, Root, Superblock, Time, Xattr, BLOCK_SIZE,
     },
+    ordered::{NoMemory, OrderedMap, OrderedSet},
     recover, siphash, space,
     txn::{self, Transaction},
 };
 use crate::block::BlockDevice;
 use core::cell::RefCell;
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::Arc,
     vec::Vec,
 };
 
 const MAX_FILE_SIZE: u64 = (1u64 << 63) - 4096;
-type Inodes = Arc<BTreeSet<u64>>;
+/// The EXTENT items one trim batch changes (DEV-97(3)). A batch is its own
+/// unit: a shrink's first, a publication's, or one a growing edit runs. A
+/// write's unit plans up to 256 EXTENT inserts for one run (vfs.rs
+/// `reserve_data`), so a batch's plan fits the room one unit reserves.
+pub(super) const TRIM_BATCH: usize = 16;
+/// What a commit needs to set ro_compat TRIM (review C2): whether a trim is
+/// pending in the trees this view indexes, and whether one was pending at
+/// some point of the generation.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TrimMark {
+    pub pending: bool,
+    pub seen: bool,
+}
+/// The open-inode set, shared copy-on-write with forks and copies; a
+/// change copies it fallibly first (review C6).
+pub(super) type Inodes = Arc<OrderedSet<u64>>;
+/// An unlinked inode awaiting reclaim. `work`: preparation reclaims it (it is
+/// closed, or its ORPHAN item is not yet validated). `unvalidated`: found at
+/// mount and not yet checked. One map holds the three former sets, so opening
+/// or closing an orphan flips a flag without allocating (DEV-88(1)).
+#[derive(Clone, Copy, Debug, Default)]
+struct Orphan {
+    work: bool,
+    unvalidated: bool,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     EIO,
@@ -616,24 +641,94 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // on-disk record of its attachment.
     staging: Option<(u64, Root)>,
     // Shared copy-on-write with a scratch fork, so freeze copies no set.
-    roots: Arc<BTreeMap<u64, Root>>,
+    roots: Arc<OrderedMap<u64, Root>>,
     next_root_id: u64,
-    changed_roots: BTreeSet<u64>,
+    changed_roots: OrderedSet<u64>,
     writable: bool,
     hash_key: [u8; 16],
     cookies: Option<DirectoryCookies>,
     // Non-private extents retain their generation's immutable REF tree. New
     // extents are served from data until the next Files view is opened.
     space_root: BlockPtr,
-    data: BTreeMap<u64, Vec<u8>>,
+    data: OrderedMap<u64, Vec<u8>>,
     open_inodes: Inodes,
-    orphans: Inodes,
-    orphan_work: Inodes,
-    unvalidated_orphans: Inodes,
+    orphans: OrderedMap<u64, Orphan>,
     // Cleanup newly deferred by this transaction, funded by its namespace grants.
     orphan_count: u64,
+    // Pending trims (DEV-97(3)): each file's TRIM item, by inode, with the
+    // size its trim batches cut its extents back to.
+    trims: OrderedMap<u64, u64>,
+    // A trim was pending at some point of this generation, so a snapshot may
+    // have copied its TRIM item to a root this view does not index (review C2).
+    trim_seen: bool,
     // Decoded EXTENT items of recently read inodes; see ExtentMaps.
     extent_maps: RefCell<ExtentMaps>,
+    // A namespace operation's edits while it computes them (DEV-79(3b)).
+    staged: Option<Staged>,
+}
+/// The Files fields a fork or a restartable copy carries over (DEV-88(3)).
+struct CopiedState {
+    root: Root,
+    root_id: u64,
+    default: Option<Root>,
+    staging: Option<(u64, Root)>,
+    roots: Arc<OrderedMap<u64, Root>>,
+    next_root_id: u64,
+    changed_roots: OrderedSet<u64>,
+    writable: bool,
+    hash_key: [u8; 16],
+    space_root: BlockPtr,
+    open_inodes: Inodes,
+    orphans: OrderedMap<u64, Orphan>,
+    orphan_count: u64,
+    trims: OrderedMap<u64, u64>,
+    trim_seen: bool,
+}
+/// One tree change a namespace operation stages before the transaction
+/// changes: the tree (an inode's tag), the inode that selects it, the key and
+/// the new value, or no value to delete.
+struct StagedEdit {
+    tag: u64,
+    ino: u64,
+    key: Key,
+    value: Option<Vec<u8>>,
+}
+/// A reference-count change a staged operation makes outside its tree
+/// edits (a trim's bookend reference, or the release of the item it
+/// replaces), applied before the edit at index `at` (review C2).
+struct StagedCount {
+    at: usize,
+    start: u64,
+    length: u64,
+    increment: bool,
+}
+/// Files state a staged operation changes after its edits apply.
+enum Follow {
+    NextInode { dir: u64, next: u64 },
+    Orphan { ino: u64 },
+    /// The file's TRIM item now holds `end`, or the item is removed.
+    Trim { ino: u64, end: Option<u64> },
+}
+/// A namespace operation's computed changes (DEV-79(3b)). The operation
+/// runs its reads, copies and encodings against this list, which its reads
+/// see over the tree; the transaction stays unchanged until the list is
+/// complete and applied.
+#[derive(Default)]
+struct Staged {
+    edits: Vec<StagedEdit>,
+    counts: Vec<StagedCount>,
+    follow: Vec<Follow>,
+}
+/// Edits `Files::prepare` planned and reserved, for `apply_prepared`.
+pub(super) struct Prepared(Staged);
+impl Staged {
+    fn latest(&self, tag: u64, key: Key) -> Option<Option<&[u8]>> {
+        self.edits.iter().rev().find(|edit| edit.tag == tag && edit.key == key)
+            .map(|edit| edit.value.as_deref())
+    }
+    fn touches(&self, tag: u64, lower: Key, upper: Key) -> bool {
+        self.edits.iter().any(|edit| edit.tag == tag && (lower..=upper).contains(&edit.key))
+    }
 }
 impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Create root 1 in the formatter's sole, unpublished generation.
@@ -657,18 +752,19 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             staging: None,
             roots: Arc::default(),
             next_root_id: sb.next_root_id,
-            changed_roots: BTreeSet::new(),
+            changed_roots: OrderedSet::new(),
             writable: true,
             hash_key: sb.dirhash_key,
             cookies: None,
             space_root: sb.space_root,
-            data: BTreeMap::new(),
+            data: OrderedMap::new(),
             open_inodes: Inodes::default(),
-            orphans: Inodes::default(),
-            orphan_work: Inodes::default(),
-            unvalidated_orphans: Inodes::default(),
+            orphans: OrderedMap::new(),
             orphan_count: 0,
+            trims: OrderedMap::new(),
+            trim_seen: false,
             extent_maps: RefCell::default(),
+            staged: None,
         };
         files.put_inode(
             2,
@@ -694,27 +790,30 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let entries = recover::space_items(&store, sb)?;
         #[cfg(test)]
         super::commit::publication_measurement::files_view(entries.len());
-        let roots: BTreeMap<_, _> = entries
-            .into_iter()
-            .filter(|(k, _)| { preemption_point(); k.item_type == format::ROOT })
-            .map(|(k, bytes)| Ok((k.offset, Root::decode(&bytes)?)))
-            .collect::<Result<_, Error>>()?;
+        let mut roots = OrderedMap::new();
+        for (k, bytes) in entries {
+            preemption_point();
+            if k.item_type == format::ROOT {
+                roots.put(k.offset, Root::decode(&bytes)?).map_err(|_| Error::ENOMEM)?;
+            }
+        }
         let root = roots.get(&root_id).ok_or(Error::ENOENT)?.clone();
         if writable && root.flags & 1 != 0 {
             return Err(Error::EROFS);
         }
         // Initial recovery reads the ORPHAN range once. Continuations retain
         // this index; later publications visit only newly eligible work.
-        let orphans: BTreeSet<_> = btree::range(&store, root.root,
+        let mut orphans = OrderedMap::new();
+        for (key, _) in btree::range(&store, root.root,
             key(ORPHAN_OBJECT, format::ORPHAN, 0),
             key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?
-            .into_iter().map(|(key, _)| key.offset).collect();
-        fn shared<T>(value: T) -> Result<Arc<T>, Error> {
-            Arc::try_new(value).map_err(|_| Error::ENOMEM)
+        {
+            orphans.put(key.offset, Orphan { work: true, unvalidated: true }).map_err(|_| Error::ENOMEM)?;
         }
-        let (roots, orphan_work, unvalidated_orphans) =
-            (shared(roots)?, shared(orphans.clone())?, shared(orphans.clone())?);
-        let orphans = shared(orphans)?;
+        let mut trims = OrderedMap::new();
+        read_trims(&store, &root, 0, &mut trims)?;
+        let trim_seen = !trims.is_empty();
+        let roots = Arc::try_new(roots).map_err(|_| Error::ENOMEM)?;
         Ok(Self {
             txn: Transaction::new_owned(
                 store,
@@ -727,18 +826,19 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             staging: None,
             roots,
             next_root_id: sb.next_root_id,
-            changed_roots: BTreeSet::new(),
+            changed_roots: OrderedSet::new(),
             writable,
             hash_key: sb.dirhash_key,
             cookies: None,
             space_root: sb.space_root,
-            data: BTreeMap::new(),
+            data: OrderedMap::new(),
             open_inodes: Inodes::default(),
-            orphan_work,
-            unvalidated_orphans,
             orphans,
             orphan_count: 0,
+            trims,
+            trim_seen,
             extent_maps: RefCell::default(),
+            staged: None,
         })
     }
     pub fn include_default_tree(&mut self) -> Result<(), Error> {
@@ -756,19 +856,33 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(())
     }
 
-    /// Index a tree's ORPHAN items under its namespace tag.
+    /// Index a tree's ORPHAN and TRIM items under its namespace tag. A refusal
+    /// part way removes the entries it added, so no item of a tree that is
+    /// not included stays indexed (review C3).
     fn include_orphans(&mut self, root: &Root, tag: u64) -> Result<(), Error> {
-        let orphans = btree::range(&self.txn.view(), root.root,
-            key(ORPHAN_OBJECT, format::ORPHAN, 0),
-            key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?;
-        for (record, _) in orphans {
-            if record.offset >= STAGING_TREE { return Err(Error::EIO); }
-            let ino = record.offset | tag;
-            Arc::make_mut(&mut self.orphans).insert(ino);
-            Arc::make_mut(&mut self.orphan_work).insert(ino);
-            Arc::make_mut(&mut self.unvalidated_orphans).insert(ino);
+        let result = (|| {
+            let orphans = btree::range(&self.txn.view(), root.root,
+                key(ORPHAN_OBJECT, format::ORPHAN, 0),
+                key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?;
+            for (record, _) in orphans {
+                if record.offset >= STAGING_TREE { return Err(Error::EIO); }
+                let ino = record.offset | tag;
+                self.orphans.put(ino, Orphan { work: true, unvalidated: true }).map_err(|_| Error::ENOMEM)?;
+            }
+            read_trims(&self.txn.view(), root, tag, &mut self.trims)
+        })();
+        if result.is_err() {
+            self.forget_tagged_work(tag);
         }
+        result?;
+        self.trim_seen |= !self.trims.is_empty();
         Ok(())
+    }
+    /// Remove the ORPHAN and TRIM index entries of namespace tag `tag`. It
+    /// only removes, so it makes no heap request.
+    fn forget_tagged_work(&mut self, tag: u64) {
+        self.orphans.retain(|&ino, _| ino & TREE_TAGS != tag);
+        self.trims.retain(|&ino, _| ino & TREE_TAGS != tag);
     }
 
     pub fn includes_default_tree(&self) -> bool { self.default.is_some() }
@@ -789,33 +903,46 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if root.next_inode >= STAGING_TREE || self.root.next_inode >= STAGING_TREE {
             return Err(Error::EIO);
         }
-        self.forget_staged();
+        self.forget_staged()?;
         self.include_orphans(&root, STAGING_TREE)?;
         self.staging = Some((id, root));
         Ok(())
     }
 
     /// Stop serving the staging tree; returns its root id. Refused while a
-    /// staged orphan awaits reclaim or the tree has changes not yet committed.
+    /// staged orphan or trim awaits its work or the tree has changes not yet committed.
     pub fn exclude_staging_tree(&mut self) -> Result<u64, Error> {
         let (id, root) = self.staging.as_ref().ok_or(Error::EINVAL)?;
         if self.orphans.range(STAGING_TREE..DEFAULT_TREE).next().is_some()
+            || self.trims.range(STAGING_TREE..DEFAULT_TREE).next().is_some()
             || self.roots.get(id) != Some(root)
         {
             return Err(Error::EBUSY);
         }
         let id = *id;
+        self.forget_staged()?;
         self.staging = None;
-        self.forget_staged();
         Ok(id)
+    }
+
+    /// Stop serving a staging tree whose attach failed before its first change
+    /// (review C3): its ORPHAN and TRIM entries are only the index the attach
+    /// built, and the items stay in the draft for its next attach.
+    pub fn abandon_staging_tree(&mut self) -> Result<(), Error> {
+        self.staging.as_ref().ok_or(Error::EINVAL)?;
+        self.forget_staged()?;
+        self.forget_tagged_work(STAGING_TREE);
+        self.staging = None;
+        Ok(())
     }
 
     /// Drop per-inode state of the staging tag. The next attach reuses the
     /// tag for a root whose local inode numbers name other files.
-    fn forget_staged(&mut self) {
+    /// The open set's copy is its only refusable step, and it comes first.
+    fn forget_staged(&mut self) -> Result<(), Error> {
         let staged = |ino: u64| ino & TREE_TAGS == STAGING_TREE;
         if self.open_inodes.iter().any(|&ino| staged(ino)) {
-            Arc::make_mut(&mut self.open_inodes).retain(|&ino| !staged(ino));
+            self.open_set_mut()?.retain(|&ino| !staged(ino));
         }
         let maps = self.extent_maps.get_mut();
         while let Some(at) = maps.maps.iter().position(|map| staged(map.ino)) {
@@ -824,6 +951,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if self.cookies.as_ref().is_some_and(|cache| staged(cache.dir)) {
             self.cookies = None;
         }
+        Ok(())
     }
 
     pub fn includes_staging_tree(&self) -> bool { self.staging.is_some() }
@@ -866,21 +994,207 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
 
     // An EXTENT change is the inode's write generation for its extent map.
     fn insert(&mut self, ino: u64, key: Key, bytes: &[u8]) -> Result<(), Error> {
-        if key.item_type == format::EXTENT {
-            self.extent_maps.get_mut().invalidate(ino);
+        if self.staged.is_some() {
+            let value = format::copied(bytes)?;
+            return self.stage(ino, key, Some(value));
         }
-        let (txn, root) = self.tree_mut(ino);
-        txn.insert(&mut root.root, key, bytes)?;
-        Ok(())
+        self.apply(ino, key, Some(bytes))
     }
 
     fn delete(&mut self, ino: u64, key: Key) -> Result<(), Error> {
+        if self.staged.is_some() {
+            return self.stage(ino, key, None);
+        }
+        self.apply(ino, key, None)
+    }
+
+    fn apply(&mut self, ino: u64, key: Key, value: Option<&[u8]>) -> Result<(), Error> {
         if key.item_type == format::EXTENT {
             self.extent_maps.get_mut().invalidate(ino);
         }
         let (txn, root) = self.tree_mut(ino);
-        txn.delete(&mut root.root, key)?;
+        match value {
+            Some(bytes) => { txn.insert(&mut root.root, key, bytes)?; }
+            None => { txn.delete(&mut root.root, key)?; }
+        }
         Ok(())
+    }
+
+    fn stage(&mut self, ino: u64, key: Key, value: Option<Vec<u8>>) -> Result<(), Error> {
+        let tag = self.tag(ino);
+        let staged = self.staged.as_mut().ok_or(Error::EIO)?;
+        staged.edits.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+        staged.edits.push(StagedEdit { tag, ino, key, value });
+        Ok(())
+    }
+
+    /// Change the reference count of the allocation at `start`, or stage
+    /// the change after the edits staged so far.
+    fn change_count(&mut self, start: u64, length: u64, increment: bool) -> Result<(), Error> {
+        if let Some(staged) = self.staged.as_mut() {
+            staged.counts.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            staged.counts.push(StagedCount { at: staged.edits.len(), start, length, increment });
+            return Ok(());
+        }
+        self.apply_count(start, length, increment)
+    }
+
+    fn apply_count(&mut self, start: u64, length: u64, increment: bool) -> Result<(), Error> {
+        if increment {
+            Ok(self.txn.increment(start, length)?)
+        } else {
+            Ok(self.txn.release(start, length, false)?)
+        }
+    }
+
+    /// Record a Files change that follows the staged edits, or make it now.
+    fn follow(&mut self, follow: Follow) -> Result<(), Error> {
+        match self.staged.as_mut() {
+            Some(staged) => {
+                staged.follow.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                staged.follow.push(follow);
+                Ok(())
+            }
+            None => self.apply_follow(follow),
+        }
+    }
+
+    fn apply_follow(&mut self, follow: Follow) -> Result<(), Error> {
+        match follow {
+            Follow::NextInode { dir, next } => self.tree_mut(dir).1.next_inode = next,
+            Follow::Orphan { ino } => {
+                self.orphan_count = self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
+                // planning reserved this entry (staged_whole).
+                let open = self.open_inodes.contains(&ino);
+                match self.orphans.get_mut(&ino) {
+                    Some(orphan) => orphan.work |= !open,
+                    None => {
+                        self.orphans.put(ino, Orphan { work: !open, unvalidated: false })
+                            .map_err(|_| Error::ENOMEM)?;
+                    }
+                }
+            }
+            // trim_batch reserved a new entry's room before its first change.
+            Follow::Trim { ino, end: Some(end) } => {
+                self.trims.insert_reserved(ino, end);
+                self.trim_seen = true;
+            }
+            Follow::Trim { ino, end: None } => { self.trims.remove(&ino); }
+        }
+        Ok(())
+    }
+
+    /// One item of `ino`'s tree, as the staged edits leave it.
+    fn search(&self, ino: u64, key: Key) -> Result<Option<Vec<u8>>, Error> {
+        if let Some(value) = self.staged.as_ref().and_then(|staged| staged.latest(self.tag(ino), key)) {
+            return value.map(format::copied).transpose().map_err(Error::from);
+        }
+        Ok(btree::search(&self.txn.view(), self.tree(ino).root, key)?)
+    }
+
+    /// Visit `ino`'s items in [lower, upper] as the staged edits leave them.
+    fn visit(
+        &self,
+        ino: u64,
+        lower: Key,
+        upper: Key,
+        visit: &mut dyn FnMut(Key, &[u8]) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        let tag = self.tag(ino);
+        let Some(staged) = self.staged.as_ref().filter(|staged| staged.touches(tag, lower, upper)) else {
+            return btree::visit_range(&self.txn.view(), self.tree(ino).root, lower, upper, visit);
+        };
+        let mut items = btree::range(&self.txn.view(), self.tree(ino).root, lower, upper)?;
+        for edit in staged.edits.iter().filter(|edit| edit.tag == tag && (lower..=upper).contains(&edit.key)) {
+            let at = items.binary_search_by_key(&edit.key, |(key, _)| *key);
+            match (&edit.value, at) {
+                (Some(value), Ok(i)) => items[i].1 = format::copied(value)?,
+                (Some(value), Err(i)) => {
+                    items.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                    items.insert(i, (edit.key, format::copied(value)?));
+                }
+                (None, Ok(i)) => { items.remove(i); }
+                (None, Err(_)) => {}
+            }
+        }
+        for (key, value) in &items {
+            if !visit(*key, value)? { break; }
+        }
+        Ok(())
+    }
+
+    /// Run a namespace operation in two passes (DEV-79(3b)). The first runs
+    /// it against a staged edit list: its reads, copies and encodings, with the
+    /// transaction unchanged, so a refusal there is ENOMEM with the
+    /// transaction as it was. The second applies the list as one unit (`whole`).
+    fn staged_whole<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        let (value, prepared) = self.prepare(op)?;
+        self.apply_prepared(prepared)?;
+        Ok(value)
+    }
+    /// `staged_whole`'s first pass, for a caller with its own change between
+    /// the passes (review C2: a page edit). Run `op` against a staged edit
+    /// list, plan each edit against the trees as they stand and reserve what
+    /// the plans ask of the transaction. A refusal leaves it unchanged. The
+    /// plan stays in the transaction's pool for `apply_prepared`; the next
+    /// `prepare` drops a plan left unapplied.
+    pub(super) fn prepare<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<(T, Prepared), Error> {
+        if self.staged.is_some() {
+            return Err(Error::EIO);
+        }
+        self.txn.end_planned();
+        self.staged = Some(Staged::default());
+        let before = self.txn.changes();
+        let result = op(self);
+        let staged = self.staged.take().unwrap_or_default();
+        debug_assert_eq!(self.txn.changes(), before, "a staged pass changed the transaction");
+        let planned = result.and_then(|value| {
+            for edit in &staged.edits {
+                preemption_point();
+                let root = self.tree(edit.ino).root;
+                self.txn.plan_change(root, edit.key, edit.value.as_deref())?;
+            }
+            for count in &staged.counts {
+                self.txn.plan_count_change(count.start, count.length)?;
+            }
+            self.txn.reserve_planned()?;
+            let orphans = staged.follow.iter().filter(|follow| matches!(follow, Follow::Orphan { .. })).count();
+            self.orphans.reserve_inserts(orphans).map_err(|_| Error::ENOMEM)?;
+            Ok(value)
+        });
+        match planned {
+            Ok(value) => Ok((value, Prepared(staged))),
+            Err(error) => {
+                self.txn.end_planned();
+                // The cookie cache may name an edit that was not applied.
+                self.cookies = None;
+                Err(error)
+            }
+        }
+    }
+    /// Apply what `prepare` planned and reserved, as one unit.
+    pub(super) fn apply_prepared(&mut self, Prepared(staged): Prepared) -> Result<(), Error> {
+        let applied = self.whole(|files| {
+            // Each count change runs where the operation made it, between
+            // its edits, so an EXTENT edit sees the counts it saw.
+            let mut counts = staged.counts.iter().peekable();
+            for (i, edit) in staged.edits.iter().enumerate() {
+                preemption_point();
+                while let Some(count) = counts.next_if(|count| count.at == i) {
+                    files.apply_count(count.start, count.length, count.increment)?;
+                }
+                files.apply(edit.ino, edit.key, edit.value.as_deref())?;
+            }
+            for count in counts {
+                files.apply_count(count.start, count.length, count.increment)?;
+            }
+            for follow in staged.follow {
+                files.apply_follow(follow)?;
+            }
+            Ok(())
+        });
+        self.txn.end_planned();
+        applied
     }
 
     fn namespace_ino(&self, context: u64, local: u64) -> Result<u64, Error> {
@@ -907,40 +1221,96 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// published view. Its data map starts empty: N's private data is written
     /// only by preparation.
     pub fn fork(&mut self, store: S) -> Result<Self, Error> {
-        Ok(Self {
-            txn: self.txn.fork(store)?,
-            root: self.root.clone(),
+        let state = self.copy_state(false)?;
+        let txn = self.txn.fork(store)?;
+        Ok(Self::from_state(state, txn))
+    }
+    /// Freeze as `fork` does, and also return N's preparation view
+    /// (DEV-88(3)). This view stays N's immutable seed. The preparation's
+    /// copy is allocated before the freeze moves any map, so a
+    /// refusal leaves N open and unchanged.
+    pub fn fork_restartable(&mut self, scratch: S, preparation: S) -> Result<(Self, Self), Error> {
+        let copy = self.copy_state(true)?;
+        let fork = self.copy_state(false)?;
+        let (scratch, txn) = self.txn.fork_restartable(scratch, preparation)?;
+        Ok((Self::from_state(fork, scratch), Self::from_state(copy, txn)))
+    }
+    /// A fresh preparation (or replay) of this seed, whose transaction's
+    /// private maps are empty or frozen (DEV-88(3)).
+    pub fn restart_copy(&self, store: S) -> Result<Self, Error> {
+        let state = self.copy_state(true)?;
+        let txn = self.txn.restart_copy(store)?;
+        Ok(Self::from_state(state, txn))
+    }
+    /// The Files state a view over a transaction copy starts from, copied
+    /// fallibly. A scratch fork (`whole` false) starts with empty orphan sets
+    /// and changed roots: the orphan sets decide which orphans preparation
+    /// reclaims, and N+1's unlinks, opens and closes reach them in N's view by
+    /// replay. A restartable copy takes them whole; its seed has no staged
+    /// operation and no private data.
+    fn copy_state(&self, whole: bool) -> Result<CopiedState, Error> {
+        if whole && (self.staged.is_some() || !self.data.is_empty()) {
+            return Err(Error::EIO);
+        }
+        let staging = match &self.staging {
+            Some((id, root)) => Some((*id, root.try_clone()?)),
+            None => None,
+        };
+        let (changed_roots, orphans, orphan_count) = if whole {
+            (self.changed_roots.try_clone().map_err(|_| Error::ENOMEM)?,
+                self.orphans.try_clone().map_err(|_| Error::ENOMEM)?, self.orphan_count)
+        } else {
+            (OrderedSet::new(), OrderedMap::new(), 0)
+        };
+        Ok(CopiedState {
+            root: self.root.try_clone()?,
             root_id: self.root_id,
-            default: self.default.clone(),
-            staging: self.staging.clone(),
+            default: self.default.as_ref().map(Root::try_clone).transpose()?,
+            staging,
             roots: self.roots.clone(),
             next_root_id: self.next_root_id,
-            changed_roots: BTreeSet::new(),
+            changed_roots,
             writable: self.writable,
             hash_key: self.hash_key,
-            // Resolve cookies against the scratch tree when it first needs
-            // them. The publisher keeps its own cache through continuation.
-            cookies: None,
             space_root: self.space_root,
-            data: BTreeMap::new(),
             open_inodes: self.open_inodes.clone(),
-            // The orphan sets decide which orphans preparation reclaims.
-            // The publication loop replays N+1 into N's view before it
-            // freezes again, so the scratch view is not prepared, and N+1's
-            // unlinks, opens and closes reach these sets in N's view by
-            // replay. Shared here, N's reclaim would copy each set it edits.
-            orphans: Inodes::default(),
-            orphan_work: Inodes::default(),
-            unvalidated_orphans: Inodes::default(),
-            orphan_count: 0,
-            // Built on first read of the scratch tree, as cookies are.
-            extent_maps: RefCell::default(),
+            orphans,
+            orphan_count,
+            trims: self.trims.try_clone().map_err(|_| Error::ENOMEM)?,
+            trim_seen: self.trim_seen,
         })
+    }
+    fn from_state(state: CopiedState, txn: Transaction<'a, S>) -> Self {
+        Self {
+            txn,
+            root: state.root,
+            root_id: state.root_id,
+            default: state.default,
+            staging: state.staging,
+            roots: state.roots,
+            next_root_id: state.next_root_id,
+            changed_roots: state.changed_roots,
+            writable: state.writable,
+            hash_key: state.hash_key,
+            // Resolve cookies against the new tree when it first needs them.
+            // The publisher keeps its own cache through continuation.
+            cookies: None,
+            space_root: state.space_root,
+            // N's private data is written only by preparation.
+            data: OrderedMap::new(),
+            open_inodes: state.open_inodes,
+            orphans: state.orphans,
+            orphan_count: state.orphan_count,
+            trims: state.trims,
+            trim_seen: state.trim_seen,
+            // Built on first read, as cookies are.
+            extent_maps: RefCell::default(),
+            staged: None,
+        }
     }
     /// The stored INODE item, whether or not the inode is still linked.
     pub fn stored_inode(&self, ino: u64) -> Result<Inode, Error> {
-        let value = btree::search(&self.txn.view(), self.tree(ino).root, self.inode_key(ino, format::INODE, 0))?
-            .ok_or(Error::ENOENT)?;
+        let value = self.search(ino, self.inode_key(ino, format::INODE, 0))?.ok_or(Error::ENOENT)?;
         self.decode_inode(ino, &value)
     }
     /// Continue from this generation's COW state. The immutable node store
@@ -950,15 +1320,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let generation = sb.generation.checked_add(1).ok_or(Error::EIO)?;
         #[cfg(test)]
         super::commit::publication_measurement::files_view(self.changed_roots.len());
+        // The index is made unshared once, then filled in place.
+        self.roots_mut()?;
         for &id in &self.changed_roots {
             preemption_point();
             let root = persisted_root(&store, sb, id)?;
-            if id == self.root_id { self.root = root.clone(); }
-            if id == 1 && self.default.is_some() { self.default = Some(root.clone()); }
+            if id == self.root_id { self.root = root.try_clone()?; }
+            if id == 1 && self.default.is_some() { self.default = Some(root.try_clone()?); }
             if let Some((_, current)) = self.staging.as_mut().filter(|(staged, _)| *staged == id) {
-                *current = root.clone();
+                *current = root.try_clone()?;
             }
-            Arc::make_mut(&mut self.roots).insert(id, root);
+            Arc::get_mut(&mut self.roots).ok_or(Error::EIO)?.put(id, root).map_err(|_| Error::ENOMEM)?;
         }
         let state = self.txn.take_space_state()?;
         self.txn = Transaction::new_owned_continuing(store, sb.space_root, generation, state)?;
@@ -966,6 +1338,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.next_root_id = sb.next_root_id;
         self.changed_roots.clear();
         self.orphan_count = 0;
+        self.trim_seen = !self.trims.is_empty();
         Ok(())
     }
     fn require_writable(&self) -> Result<(), Error> {
@@ -982,6 +1355,27 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             self.txn.poison();
         }
         result
+    }
+    /// The ROOT index, made unshared first: a scratch fork shares it.
+    fn roots_mut(&mut self) -> Result<&mut OrderedMap<u64, Root>, Error> {
+        if Arc::get_mut(&mut self.roots).is_none() {
+            let copy = self.roots.try_clone_with(|root| root.try_clone().map_err(|_| NoMemory))
+                .map_err(|_| Error::ENOMEM)?;
+            self.roots = Arc::try_new(copy).map_err(|_| Error::ENOMEM)?;
+        }
+        Arc::get_mut(&mut self.roots).ok_or(Error::EIO)
+    }
+    /// Room to record one ROOT in the index and the changed set, taken
+    /// before the operation's first change (DEV-79(3b)).
+    fn reserve_root_records(&mut self) -> Result<(), Error> {
+        self.roots_mut()?.reserve_inserts(1).map_err(|_| Error::ENOMEM)?;
+        self.changed_roots.reserve_inserts(1).map_err(|_| Error::ENOMEM)
+    }
+    /// Record a ROOT into the room `reserve_root_records` took.
+    fn record_root(&mut self, id: u64, root: Root) -> Result<(), Error> {
+        self.roots_mut()?.put(id, root).map_err(|_| Error::ENOMEM)?;
+        self.changed_roots.try_insert(id).map_err(|_| Error::ENOMEM)?;
+        Ok(())
     }
     /// Whether an error has poisoned this view's transaction.
     pub fn poisoned(&self) -> bool {
@@ -1003,17 +1397,24 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             return Err(Error::EIO);
         }
         let next = id.checked_add(1).ok_or(Error::ENOSPC)?;
-        let mut root = self.root.clone();
-        root.source_root = self.root_id;
-        root.created_generation = self.txn.generation();
-        root.flags = u32::from(read_only);
-        root.name = format::copied(name)?;
-        // The ROOT record's queue slot comes before the reference it records.
+        let root = Root {
+            source_root: self.root_id,
+            created_generation: self.txn.generation(),
+            flags: u32::from(read_only),
+            name: format::copied(name)?,
+            ..self.root.try_clone()?
+        };
+        // The record, its copy for the ROOT index, its encoding and its
+        // queue slot come before the reference it records (DEV-79(3b)).
+        let indexed = root.try_clone()?;
+        self.txn.check_root(&root)?;
         self.txn.reserve_root_change()?;
+        self.reserve_root_records()?;
+        self.txn.reserve_root_reference()?;
+        self.txn.read_count(root.root.addr, 4)?;
         self.txn.increment(root.root.addr, 4)?;
-        self.txn.update_root(id, root.clone())?;
-        Arc::make_mut(&mut self.roots).insert(id, root);
-        self.changed_roots.insert(id);
+        self.txn.update_checked_root(id, root)?;
+        self.record_root(id, indexed)?;
         self.next_root_id = next;
         Ok(id)
     }
@@ -1035,19 +1436,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let next = id.checked_add(1).ok_or(Error::ENOSPC)?;
         let generation = self.txn.generation();
         let uuid = self.txn.view().read_node(self.root.root)?.header.fs_uuid;
-        // The name's copy and the ROOT record's queue slot come before the
-        // new tree is allocated.
-        let name = format::copied(name)?;
-        self.txn.reserve_root_change()?;
-        let mut root = self.txn.create_tree(uuid)?;
-        self.txn.insert(&mut root, key(2, format::INODE, 0), &root_inode(generation, at).encode())?;
-        let root = Root {
+        // The names, the ROOT record's encoding and queue slot, and the new
+        // tree's first item come before the tree is allocated (DEV-79(3b)).
+        let record = |root, name| Root {
             root, next_inode: 16, source_root: 0, created_generation: generation,
             ctime: at, flags: 0, name,
         };
-        self.txn.update_root(id, root.clone())?;
-        Arc::make_mut(&mut self.roots).insert(id, root);
-        self.changed_roots.insert(id);
+        let indexed_name = format::copied(name)?;
+        let name = format::copied(name)?;
+        let provisional = record(BlockPtr::default(), name);
+        self.txn.check_root(&provisional)?;
+        self.txn.reserve_root_change()?;
+        self.reserve_root_records()?;
+        let root = self.txn.create_tree_with(uuid, key(2, format::INODE, 0), &root_inode(generation, at).encode())?;
+        self.txn.update_checked_root(id, record(root, provisional.name))?;
+        self.record_root(id, record(root, indexed_name))?;
         self.next_root_id = next;
         Ok(id)
     }
@@ -1064,11 +1467,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if self.roots.values().any(|root| root.name == to) {
             return Err(Error::EEXIST);
         }
-        let mut root = root.clone();
-        root.name = format::copied(to)?;
-        self.txn.update_root(id, root.clone())?;
-        Arc::make_mut(&mut self.roots).insert(id, root);
-        self.changed_roots.insert(id);
+        let root = Root { name: format::copied(to)?, ..root.try_clone()? };
+        let indexed = root.try_clone()?;
+        self.reserve_root_records()?;
+        self.txn.update_root(id, root)?;
+        self.record_root(id, indexed)?;
         Ok(())
     }
     /// Remove the incoming ROOT reference; a zero-count node keeps its children
@@ -1087,37 +1490,83 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if id == 1 || self.staging.as_ref().is_some_and(|(staged, _)| *staged == id) {
             return Err(Error::EBUSY);
         }
-        // The ROOT removal's queue slot comes before the reference drop, so a
-        // refusal leaves the ROOT and its reference as they were (review C2).
+        // The ROOT removal's queue slot, and an unshared ROOT index to remove
+        // it from, come before the reference drop, so a refusal leaves the
+        // ROOT and its reference as they were (review C2, DEV-79(3b)).
+        let addr = root.root.addr;
         self.txn.reserve_root_change()?;
-        self.txn.release(root.root.addr, 4, true)?;
+        self.roots_mut()?;
+        self.txn.reserve_root_release()?;
+        // The tree's count is read and cached here, as snapshot create does,
+        // so the release below makes no read or count-map insert (review C4).
+        self.txn.read_count(addr, 4)?;
+        self.txn.release(addr, 4, true)?;
         self.txn.delete_root(id)?;
-        Arc::make_mut(&mut self.roots).remove(&id);
+        self.roots_mut()?.remove(&id);
         self.changed_roots.remove(&id);
         Ok(())
     }
     /// The mount snapshots live VNodes under its mutex; drops perform no I/O.
     pub fn retain_open_inodes(&mut self, inodes: BTreeSet<u64>) -> Result<(), Error> {
-        let inodes = Arc::try_new(inodes).map_err(|_| Error::ENOMEM)?;
+        let mut set = OrderedSet::new();
+        set.reserve_inserts(inodes.len()).map_err(|_| Error::ENOMEM)?;
+        for ino in inodes { set.insert_reserved(ino); }
+        self.retain_open_set(Arc::try_new(set).map_err(|_| Error::ENOMEM)?)
+    }
+    /// `retain_open_inodes` with a shared snapshot, which a replayed record
+    /// keeps for a restart (DEV-88(3)).
+    pub fn retain_open_set(&mut self, inodes: Inodes) -> Result<(), Error> {
         let previous = core::mem::replace(&mut self.open_inodes, inodes);
-        for &ino in previous.symmetric_difference(&self.open_inodes) {
-            if self.orphans.contains(&ino) {
-                if self.open_inodes.contains(&ino) && !self.unvalidated_orphans.contains(&ino) {
-                    Arc::make_mut(&mut self.orphan_work).remove(&ino);
-                } else { Arc::make_mut(&mut self.orphan_work).insert(ino); }
+        // The inodes in exactly one of the two sets: their orphans' work flags.
+        let mut old = previous.iter().peekable();
+        let mut new = self.open_inodes.iter().peekable();
+        loop {
+            let ino = match (old.peek(), new.peek()) {
+                (None, None) => break,
+                (Some(&&a), Some(&&b)) if a == b => { old.next(); new.next(); continue; }
+                (Some(&&a), Some(&&b)) if a < b => { old.next(); a }
+                (Some(_), Some(&&b)) => { new.next(); b }
+                (Some(&&a), None) => { old.next(); a }
+                (None, Some(&&b)) => { new.next(); b }
+            };
+            let open = self.open_inodes.contains(&ino);
+            if let Some(orphan) = self.orphans.get_mut(&ino) {
+                orphan.work = !(open && !orphan.unvalidated);
             }
         }
         Ok(())
     }
-    /// Update one VNode lifetime without rebuilding the open-inode snapshot.
-    pub fn set_inode_open(&mut self, ino: u64, open: bool) {
-        if open { Arc::make_mut(&mut self.open_inodes).insert(ino); }
-        else { Arc::make_mut(&mut self.open_inodes).remove(&ino); }
-        if self.orphans.contains(&ino) {
-            if open && !self.unvalidated_orphans.contains(&ino) {
-                Arc::make_mut(&mut self.orphan_work).remove(&ino);
-            } else { Arc::make_mut(&mut self.orphan_work).insert(ino); }
+    /// The open-inode set, made unshared first: forks and restartable copies
+    /// share it (review C6). A refused copy leaves the set as it was.
+    fn open_set_mut(&mut self) -> Result<&mut OrderedSet<u64>, Error> {
+        if Arc::get_mut(&mut self.open_inodes).is_none() {
+            let copy = self.open_inodes.try_clone().map_err(|_| Error::ENOMEM)?;
+            self.open_inodes = Arc::try_new(copy).map_err(|_| Error::ENOMEM)?;
         }
+        Arc::get_mut(&mut self.open_inodes).ok_or(Error::EIO)
+    }
+    /// Room to mark one more inode open, with the set unshared, so a
+    /// `set_inode_open(_, true)` after an operation's change makes no heap
+    /// request (create_open, review M2).
+    pub fn reserve_open(&mut self) -> Result<(), Error> {
+        self.open_set_mut()?.reserve_inserts(1).map_err(|_| Error::ENOMEM)
+    }
+    /// Update one VNode lifetime without rebuilding the open-inode snapshot.
+    /// A refusal is ENOMEM with the set unchanged.
+    pub fn set_inode_open(&mut self, ino: u64, open: bool) -> Result<(), Error> {
+        if self.open_inodes.contains(&ino) != open {
+            let set = self.open_set_mut()?;
+            if open {
+                set.reserve_inserts(1).map_err(|_| Error::ENOMEM)?;
+                set.insert_reserved(ino);
+            } else {
+                set.remove(&ino);
+            }
+        }
+        if let Some(orphan) = self.orphans.get_mut(&ino) {
+            orphan.work = !(open && !orphan.unvalidated);
+        }
+        Ok(())
     }
     pub fn items(&self) -> Result<Vec<(Key, Vec<u8>)>, Error> {
         items(&self.txn.view(), self.root.root)
@@ -1283,7 +1732,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     fn bucket(&self, dir: u64, name: &[u8]) -> Result<(Key, Vec<DirRecord>), Error> {
         let k = self.inode_key(dir, format::DIR_ENTRY, siphash::hash(&self.hash_key, name));
-        let bytes = btree::search(&self.txn.view(), self.tree(dir).root, k)?.unwrap_or_default();
+        let bytes = self.search(dir, k)?.unwrap_or_default();
         Ok((k, dir_records(&bytes)?))
     }
     pub fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Error> {
@@ -1422,9 +1871,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             None
         };
         let mut cookie = None;
-        btree::visit_range(
-            &self.txn.view(),
-            self.tree(dir).root,
+        self.visit(
+            dir,
             self.inode_key(dir, format::DIR_INDEX, 0),
             self.inode_key(dir, format::DIR_INDEX, u64::MAX),
             &mut |key, bytes| {
@@ -1463,7 +1911,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let record = records.remove(pos);
         let cookie = self.directory_cookie(dir, &parent, name)?;
         let index = self.inode_key(dir, format::DIR_INDEX, cookie);
-        let indexed = btree::search(&self.txn.view(), self.tree(dir).root, index)?.ok_or(Error::EIO)?;
+        let indexed = self.search(dir, index)?.ok_or(Error::EIO)?;
         if indexed != record.encode()? { return Err(Error::EIO); }
         if records.is_empty() {
             self.delete(dir, k)?;
@@ -1517,7 +1965,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         at: Time,
         prepare: impl FnOnce(u64, Inode) -> Result<(), Error>,
     ) -> Result<u64, Error> {
-        self.whole(|files| files.create_node_prepared_edits(dir, name, inode, target, at, prepare))
+        self.staged_whole(|files| files.create_node_prepared_edits(dir, name, inode, target, at, prepare))
     }
     fn create_node_prepared_edits(
         &mut self,
@@ -1562,7 +2010,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             self.insert(ino, self.inode_key(ino, format::INLINE, 0), target)?;
         }
         self.add_entry(dir, name, ino, kind, at)?;
-        self.tree_mut(dir).1.next_inode = next;
+        self.follow(Follow::NextInode { dir, next })?;
         Ok(ino)
     }
     pub fn create(&mut self, dir: u64, name: &[u8], mode: u32, at: Time) -> Result<u64, Error> {
@@ -1603,7 +2051,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(target)
     }
     pub fn link(&mut self, ino: u64, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
-        self.whole(|files| files.link_edits(ino, dir, name, at))
+        self.staged_whole(|files| files.link_edits(ino, dir, name, at))
     }
     fn link_edits(&mut self, ino: u64, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
@@ -1640,14 +2088,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         inode.ctime = at;
         if inode.nlink == 0 {
             self.insert(ino, key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino)), &[])?;
-            self.orphan_count = self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
-            Arc::make_mut(&mut self.orphans).insert(ino);
-            if !self.open_inodes.contains(&ino) { Arc::make_mut(&mut self.orphan_work).insert(ino); }
+            self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
+            self.follow(Follow::Orphan { ino })?;
         }
         self.put_inode(ino, inode)
     }
     pub fn unlink(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
-        self.whole(|files| files.unlink_edits(dir, name, at))
+        self.staged_whole(|files| files.unlink_edits(dir, name, at))
     }
     fn unlink_edits(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
@@ -1660,7 +2107,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.drop_link(ino, at)
     }
     pub fn rmdir(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
-        self.whole(|files| files.rmdir_edits(dir, name, at))
+        self.staged_whole(|files| files.rmdir_edits(dir, name, at))
     }
     fn rmdir_edits(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
@@ -1680,7 +2127,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         to: &[u8],
         at: Time,
     ) -> Result<(), Error> {
-        self.whole(|files| files.rename_edits(from_dir, from, to_dir, to, at))
+        self.staged_whole(|files| files.rename_edits(from_dir, from, to_dir, to, at))
     }
     fn rename_edits(
         &mut self,
@@ -1754,12 +2201,14 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.put_inode(ino, inode)
     }
     fn reclaim_orphans(&mut self) -> Result<(), Error> {
-        // Walk the work set by cursor: a copy of it would be one allocation
-        // proportional to the unlinked inodes, at commit.
+        // Walk the orphans by cursor: a copy of them would be one allocation
+        // proportional to the unlinked inodes, at commit. Each entry, with or
+        // without work, is one item between points.
         let mut cursor = 0;
-        while let Some(&ino) = self.orphan_work.range(cursor..).next() {
+        while let Some((&ino, &Orphan { work, .. })) = self.orphans.range(cursor..).next() {
             cursor = ino.checked_add(1).ok_or(Error::EIO)?;
             preemption_point();
+            if !work { continue; }
             #[cfg(test)] btree::measurement::orphan_visit();
             let k = key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino));
             let value = btree::search(&self.txn.view(), self.tree(ino).root, k)?.ok_or(Error::EIO)?;
@@ -1771,25 +2220,30 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 return Err(Error::EIO);
             }
             if self.open_inodes.contains(&ino) {
-                Arc::make_mut(&mut self.unvalidated_orphans).remove(&ino);
-                Arc::make_mut(&mut self.orphan_work).remove(&ino);
+                if let Some(orphan) = self.orphans.get_mut(&ino) {
+                    *orphan = Orphan { work: false, unvalidated: false };
+                }
                 continue;
             }
             self.delete_inode(ino)?;
             self.delete(ino, k)?;
-            Arc::make_mut(&mut self.orphans).remove(&ino);
-            Arc::make_mut(&mut self.orphan_work).remove(&ino);
-            Arc::make_mut(&mut self.unvalidated_orphans).remove(&ino);
+            // A trim still pending on the file goes with it.
+            self.set_trim(ino, None)?;
+            self.orphans.remove(&ino);
         }
         Ok(())
     }
     fn range(&self, ino: u64, lower: Key, upper: Key) -> Result<Vec<(Key, Vec<u8>)>, Error> {
-        Ok(btree::range(
-            &self.txn.view(),
-            self.tree(ino).root,
-            lower,
-            upper,
-        )?)
+        if self.staged.as_ref().is_none_or(|staged| !staged.touches(self.tag(ino), lower, upper)) {
+            return Ok(btree::range(&self.txn.view(), self.tree(ino).root, lower, upper)?);
+        }
+        let mut items = Vec::new();
+        self.visit(ino, lower, upper, &mut |key, value| {
+            items.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            items.push((key, format::copied(value)?));
+            Ok(true)
+        })?;
+        Ok(items)
     }
     pub(super) fn extents(&self, ino: u64) -> Result<Vec<(Key, Extent)>, Error> {
         let items = self.range(
@@ -1804,6 +2258,41 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             extents.push((k, Extent::decode(&v)?));
         }
         Ok(extents)
+    }
+    /// The EXTENT items that map a block of `[start, end)`, in file order,
+    /// without visiting the file's other items (review M4). A data REF covers
+    /// at most 256 blocks (design 2.4), so an item that reaches `start`
+    /// begins less than 256 blocks before it.
+    fn extents_within(&self, ino: u64, start: u64, end: u64) -> Result<Vec<(Key, Extent)>, Error> {
+        let block = BLOCK_SIZE as u64;
+        let mut extents = Vec::new();
+        if start >= end {
+            return Ok(extents);
+        }
+        let lower = start.saturating_sub(255 * block);
+        self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
+            self.inode_key(ino, format::EXTENT, end - 1), &mut |k, bytes| {
+                preemption_point();
+                let extent = Extent::decode(bytes)?;
+                if k.offset + u64::from(extent.num_blocks) * block > start {
+                    extents.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                    extents.push((k, extent));
+                }
+                Ok(true)
+            })?;
+        Ok(extents)
+    }
+    /// Whether an EXTENT item maps the block at `offset` (review M4).
+    pub(super) fn backs(&self, ino: u64, offset: u64) -> Result<bool, Error> {
+        let block = BLOCK_SIZE as u64;
+        let mut backed = false;
+        self.visit(ino, self.inode_key(ino, format::EXTENT, offset.saturating_sub(255 * block)),
+            self.inode_key(ino, format::EXTENT, offset), &mut |k, bytes| {
+                preemption_point();
+                backed |= k.offset + u64::from(Extent::decode(bytes)?.num_blocks) * block > offset;
+                Ok(!backed)
+            })?;
+        Ok(backed)
     }
     /// The REF checksums of a data extent on the device.
     fn data_crcs(&self, e: Extent) -> Result<Vec<u32>, ReadError> {
@@ -2075,10 +2564,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let (addr, blocks) = self.txn.allocate_data_run(&crcs[done..], goal)?;
             goal = addr.checked_add(blocks);
             let next = done + blocks as usize;
-            // Publication's data copy: a refusal abandons the generation,
-            // as any failure after its freeze does.
-            self.data
-                .insert(addr, format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?);
+            // Publication's data copy: a refusal drops the preparation's
+            // copy of frozen N, which restarts from its seed (DEV-88(3)).
+            self.data.put(addr, format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?)
+                .map_err(|_| Error::ENOMEM)?;
             self.insert(
                 ino,
                 self.inode_key(ino, format::EXTENT, off + (done * BLOCK_SIZE) as u64),
@@ -2101,27 +2590,26 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     // format change: an item already carries its own extent_offset and
     // num_blocks. Each bookend needs its own reference; txn::delete releases
     // the old one.
-    fn remove_range(&mut self, ino: u64, start: u64, end: u64) -> Result<(), Error> {
+    // Returns the blocks it unmapped.
+    fn remove_range(&mut self, ino: u64, start: u64, end: u64) -> Result<u64, Error> {
         if start >= end {
-            return Ok(());
+            return Ok(0);
         }
         let size = BLOCK_SIZE as u64;
-        for (k, e) in self.extents(ino)? {
+        let mut removed = 0;
+        for (k, e) in self.extents_within(ino, start, end)? {
             preemption_point();
             let blocks = u64::from(e.num_blocks);
-            let extent_end = k.offset + blocks * size;
-            if k.offset >= end || extent_end <= start {
-                continue;
-            }
             // Blocks [0, head) start before `start`; blocks [tail, blocks)
             // start at or after `end`.
             let head = start.saturating_sub(k.offset).div_ceil(size).min(blocks);
             let tail = end.saturating_sub(k.offset).div_ceil(size).min(blocks);
+            removed += tail.saturating_sub(head);
             for (first, last) in [(0, head), (tail, blocks)] {
                 if first >= last {
                     continue;
                 }
-                self.txn.increment(e.phys_start, u64::from(e.phys_len))?;
+                self.change_count(e.phys_start, u64::from(e.phys_len), true)?;
                 let bookend = Extent {
                     extent_offset: e.extent_offset + first as u32,
                     num_blocks: (last - first) as u32,
@@ -2137,13 +2625,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             }
             if k.offset < start {
                 // Same-key replacement retained its old reference in txn::insert.
-                self.txn
-                    .release(e.phys_start, u64::from(e.phys_len), false)?;
+                self.change_count(e.phys_start, u64::from(e.phys_len), false)?;
             } else {
                 self.delete(ino, k)?;
             }
         }
-        Ok(())
+        Ok(removed)
     }
     pub fn write(
         &mut self,
@@ -2175,6 +2662,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             .ok_or(Error::EFBIG)?;
         let start = offset / BLOCK_SIZE as u64 * BLOCK_SIZE as u64;
         let rounded = end.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64;
+        // Blocks past a pending trim's recorded size still map the extents
+        // the trim removes. The VFS finishes the trim before a change reaches
+        // them (DEV-97(3)); a write there would map those bytes back.
+        if self.pending_trim(ino).is_some_and(|recorded| rounded > recorded.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64) {
+            return Err(Error::EIO);
+        }
         let mut blocks = format::zeroed((rounded - start) as usize)?;
         // Boundary blocks retain old bytes. Replaced blocks may be
         // corrupt and must not be read (including dirty-page commit writeback).
@@ -2187,7 +2680,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         let lo = (offset - start) as usize;
         blocks[lo..lo + bytes.len()].copy_from_slice(bytes);
-        self.remove_range(ino, start, rounded)?;
+        let removed = self.remove_range(ino, start, rounded)?;
         for (n, run) in blocks.chunks(256 * BLOCK_SIZE).enumerate() {
             preemption_point();
             self.replace_extent(ino, start + (n * 256 * BLOCK_SIZE) as u64, run)?;
@@ -2195,31 +2688,115 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         inode.size = inode.size.max(end);
         inode.mtime = at;
         inode.ctime = at;
-        inode.nblocks = self
-            .extents(ino)?
-            .iter()
-            .map(|(_, e)| { preemption_point(); u64::from(e.num_blocks) })
-            .sum();
+        // nblocks is the extents' sum (F7): the write unmapped `removed` of
+        // them and maps the blocks of [start, rounded), so the file's other
+        // extents need not be read (review M4).
+        inode.nblocks = inode.nblocks.checked_sub(removed)
+            .and_then(|kept| kept.checked_add((rounded - start) / BLOCK_SIZE as u64))
+            .ok_or(Error::EIO)?;
         self.put_inode(ino, inode)?;
         Ok(bytes.len())
     }
-    /// Drop whole mappings beyond a VNode's new EOF without allocating data.
-    /// The adapter retains and zeroes a partial mapped tail in its dirty map.
-    pub fn trim_mappings(&mut self, ino: u64, size: u64) -> Result<u64, Error> {
-        self.whole(|files| files.trim_mappings_edits(ino, size))
+    /// Drop mappings beyond a VNode's new EOF without allocating data, in
+    /// bounded batches (DEV-97(3)). The adapter retains and zeroes a partial
+    /// mapped tail in its dirty map. This call runs the first batch; when
+    /// extents remain past it, the file's TRIM item records `size` and later
+    /// batches (`trim_step`) finish the trim. Returns the file's nblocks after
+    /// this batch.
+    pub fn trim(&mut self, ino: u64, size: u64) -> Result<u64, Error> {
+        self.whole(|files| {
+            files.require_writable()?;
+            files.trim_batch(ino, size).map(|(nblocks, _)| nblocks)
+        })
     }
-    fn trim_mappings_edits(&mut self, ino: u64, size: u64) -> Result<u64, Error> {
-        self.require_writable()?;
-        self.remove_range(
-            ino,
-            size.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64,
-            u64::MAX,
-        )?;
-        Ok(self
-            .extents(ino)?
-            .iter()
-            .map(|(_, e)| { preemption_point(); u64::from(e.num_blocks) })
-            .sum())
+    /// The next batch of `ino`'s pending trim, with the inode's nblocks
+    /// (DEV-97(3)). Returns whether the trim is still pending after it.
+    pub fn trim_step(&mut self, ino: u64) -> Result<bool, Error> {
+        self.whole(|files| {
+            files.require_writable()?;
+            let Some(&end) = files.trims.get(&ino) else { return Ok(false) };
+            let mut inode = files.stored_inode(ino)?;
+            let (nblocks, more) = files.trim_batch(ino, end)?;
+            inode.nblocks = nblocks;
+            files.put_inode(ino, inode)?;
+            Ok(more)
+        })
+    }
+    /// Whether a file's trim is pending (DEV-97(3)).
+    pub fn has_trims(&self) -> bool { !self.trims.is_empty() }
+    /// This generation's trims, for ro_compat TRIM (review C2).
+    pub(crate) fn trim_mark(&self) -> TrimMark {
+        TrimMark { pending: self.has_trims(), seen: self.trim_seen }
+    }
+    /// The size `ino`'s pending trim cuts its extents back to.
+    pub fn pending_trim(&self, ino: u64) -> Option<u64> { self.trims.get(&ino).copied() }
+    /// The file the next publication's trim batch belongs to.
+    pub fn next_trim(&self) -> Option<u64> { self.trims.first_key_value().map(|(&ino, _)| ino) }
+    /// The COW paths of the next publication's trim batch: its file's items
+    /// and its TRIM item under the orphan object.
+    pub fn next_trim_paths(&self) -> Result<Option<txn::ReservationPaths>, Error> {
+        self.next_trim().map(|ino| self.metadata_reservation_paths(&[ino], false, true)).transpose()
+    }
+    /// One trim batch: at most TRIM_BATCH of `ino`'s EXTENT items at or past
+    /// `size` rounded up to a block change, in key order. The item that
+    /// crosses that offset keeps its head, under its key and reference; the
+    /// others go. The TRIM item then records `size` if extents remain past
+    /// the batch, and goes once a batch reaches the last one. Returns the nblocks after the batch
+    /// and whether extents remain.
+    fn trim_batch(&mut self, ino: u64, size: u64) -> Result<(u64, bool), Error> {
+        let block = BLOCK_SIZE as u64;
+        let start = size.div_ceil(block) * block;
+        // A data REF covers at most 256 blocks (design 2.4), so an item that
+        // crosses `start` begins less than 256 blocks before it.
+        let lower = start.saturating_sub(255 * block);
+        let mut batch = Vec::new();
+        batch.try_reserve_exact(TRIM_BATCH + 1).map_err(|_| Error::ENOMEM)?;
+        // Room for the index entry the TRIM item may add, before any change.
+        if !self.trims.contains_key(&ino) {
+            self.trims.reserve_inserts(1).map_err(|_| Error::ENOMEM)?;
+        }
+        self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
+            self.inode_key(ino, format::EXTENT, u64::MAX), &mut |k, bytes| {
+                preemption_point();
+                let extent = Extent::decode(bytes)?;
+                if k.offset + u64::from(extent.num_blocks) * block > start {
+                    batch.push((k, extent));
+                }
+                Ok(batch.len() <= TRIM_BATCH)
+            })?;
+        let more = batch.len() > TRIM_BATCH;
+        batch.truncate(TRIM_BATCH);
+        let mut nblocks = self.stored_inode(ino)?.nblocks;
+        for (k, e) in batch {
+            preemption_point();
+            let kept = if k.offset < start {
+                // As remove_range's head bookend: a reference for the
+                // bookend, and the release of the one the same-key
+                // replacement retained.
+                let kept = (start - k.offset) / block;
+                self.change_count(e.phys_start, u64::from(e.phys_len), true)?;
+                self.insert(ino, k, &Extent { num_blocks: kept as u32, ..e }.encode())?;
+                self.change_count(e.phys_start, u64::from(e.phys_len), false)?;
+                kept
+            } else {
+                self.delete(ino, k)?;
+                0
+            };
+            nblocks = nblocks.checked_sub(u64::from(e.num_blocks) - kept).ok_or(Error::EIO)?;
+        }
+        self.set_trim(ino, more.then_some(size))?;
+        Ok((nblocks, more))
+    }
+    /// Record `end` in `ino`'s TRIM item; without an `end`, remove the item.
+    fn set_trim(&mut self, ino: u64, end: Option<u64>) -> Result<(), Error> {
+        let k = key(ORPHAN_OBJECT, format::TRIM, ino ^ self.tag(ino));
+        match end {
+            Some(end) if self.trims.get(&ino) == Some(&end) => return Ok(()),
+            Some(end) => self.insert(ino, k, &end.to_le_bytes())?,
+            None if self.trims.contains_key(&ino) => self.delete(ino, k)?,
+            None => return Ok(()),
+        }
+        self.follow(Follow::Trim { ino, end })
     }
     pub fn truncate(
         &mut self,
@@ -2246,13 +2823,15 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if size == inode.size {
             return Ok(());
         }
+        // This whole-file call finishes a pending trim in one unit; the VFS
+        // runs a trim in batches (DEV-97(3)).
+        if let Some(recorded) = self.pending_trim(ino) {
+            self.remove_range(ino, recorded.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64, u64::MAX)?;
+            self.set_trim(ino, None)?;
+        }
         if size < inode.size {
             let floor = size / BLOCK_SIZE as u64 * BLOCK_SIZE as u64;
-            let tail = if size % BLOCK_SIZE as u64 != 0
-                && self.extents(ino)?.iter().any(|(k, e)| {
-                    k.offset <= floor
-                        && floor < k.offset + u64::from(e.num_blocks) * BLOCK_SIZE as u64
-                }) {
+            let tail = if size % BLOCK_SIZE as u64 != 0 && self.backs(ino, floor)? {
                 let mut b = format::zeroed(BLOCK_SIZE)?;
                 self.read(device, ino, floor, &mut b)?;
                 b[(size - floor) as usize..].fill(0);
@@ -2392,33 +2971,55 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.require_writable()?;
         Ok(committer.commit_files(device, self)?)
     }
+    /// `fsync` without a trim batch: mount recovery's orphan commit, which
+    /// leaves pending trims to the mounted writer (review M6).
+    pub(super) fn fsync_reclaiming(
+        &mut self,
+        device: &dyn BlockDevice,
+        committer: &mut Committer,
+    ) -> Result<Superblock, Error> {
+        self.require_writable()?;
+        Ok(committer.commit_files_trimming(device, self, false)?)
+    }
     pub(super) fn begin_preparation(&self) {
         self.txn.begin_preparation();
     }
     /// `reuse_bound` is the device's oldest pinned generation, or `u64::MAX`
-    /// when no reader holds a pin (E2 design 7.1).
+    /// when no reader holds a pin (E2 design 7.1). The generation also runs
+    /// one batch of the lowest pending trim (DEV-97(3)).
     pub fn prepare_commit(&mut self, reuse_bound: u64) -> Result<&mut Transaction<'a, S>, Error> {
+        self.prepare_commit_trimming(reuse_bound, Some(&mut None))
+    }
+    /// `prepare_commit`, running the trim batch only when given `trimmed`,
+    /// which then names the file the batch trimmed. The mount runs one when
+    /// its ledger grants the batch's blocks.
+    pub fn prepare_commit_trimming(&mut self, reuse_bound: u64, trimmed: Option<&mut Option<u64>>)
+        -> Result<&mut Transaction<'a, S>, Error> {
         preemption_point();
         self.require_writable()?;
         self.begin_preparation();
         self.reclaim_orphans()?;
+        if let Some(trimmed) = trimmed {
+            *trimmed = self.next_trim();
+            if let Some(ino) = *trimmed { self.trim_step(ino)?; }
+        }
         self.txn.promote_pending(reuse_bound)?;
-        self.txn.update_root(self.root_id, self.root.clone())?;
-        self.changed_roots.insert(self.root_id);
+        self.txn.update_root(self.root_id, self.root.try_clone()?)?;
+        self.changed_roots.try_insert(self.root_id).map_err(|_| Error::ENOMEM)?;
         if let Some(default) = &self.default {
-            self.txn.update_root(1, default.clone())?;
-            self.changed_roots.insert(1);
+            self.txn.update_root(1, default.try_clone()?)?;
+            self.changed_roots.try_insert(1).map_err(|_| Error::ENOMEM)?;
         }
         if let Some((id, staging)) = &self.staging {
-            self.txn.update_root(*id, staging.clone())?;
-            self.changed_roots.insert(*id);
+            self.txn.update_root(*id, staging.try_clone()?)?;
+            self.changed_roots.try_insert(*id).map_err(|_| Error::ENOMEM)?;
         }
         self.txn.settle()?;
         Ok(&mut self.txn)
     }
     pub(crate) fn commit_buffers(
         &mut self,
-    ) -> (&mut Transaction<'a, S>, &mut BTreeMap<u64, Vec<u8>>) {
+    ) -> (&mut Transaction<'a, S>, &mut OrderedMap<u64, Vec<u8>>) {
         // Reap can also release a private extent, so filter just before
         // serialization after the last settling pass.
         self.data.retain(|addr, _| {
@@ -2469,6 +3070,33 @@ fn valid_time(at: Time) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+/// Whether a root that the space tree at `space_root` names holds a TRIM
+/// item (review C2). Each root costs one lookup of its orphan object's range.
+pub(super) fn any_trim<S: NodeStore>(store: &S, space_root: BlockPtr) -> Result<bool, Error> {
+    let roots = btree::range(store, space_root,
+        key(0xffff_ffff_ffff_ff10, format::ROOT, 0), key(0xffff_ffff_ffff_ff10, format::ROOT, u64::MAX))?;
+    for (_, bytes) in roots {
+        preemption_point();
+        let root = Root::decode(&bytes)?;
+        if !btree::range_limit(store, root.root,
+            key(ORPHAN_OBJECT, format::TRIM, 0), key(ORPHAN_OBJECT, format::TRIM, u64::MAX), 1)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// Index `root`'s TRIM items under namespace tag `tag` (DEV-97(3)).
+fn read_trims<S: NodeStore>(store: &S, root: &Root, tag: u64, trims: &mut OrderedMap<u64, u64>) -> Result<(), Error> {
+    for (record, bytes) in btree::range(store, root.root,
+        key(ORPHAN_OBJECT, format::TRIM, 0), key(ORPHAN_OBJECT, format::TRIM, u64::MAX))?
+    {
+        preemption_point();
+        let end = <[u8; 8]>::try_from(bytes.as_slice()).map_err(|_| Error::EIO)?;
+        if record.offset >= STAGING_TREE { return Err(Error::EIO); }
+        trims.put(record.offset | tag, u64::from_le_bytes(end)).map_err(|_| Error::ENOMEM)?;
+    }
+    Ok(())
 }
 pub(super) fn persisted_root<S: NodeStore>(store: &S, sb: &Superblock, id: u64) -> Result<Root, Error> {
     let bytes = btree::search(store, sb.space_root, key(0xffff_ffff_ffff_ff10, format::ROOT, id))?

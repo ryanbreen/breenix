@@ -116,7 +116,7 @@ impl Tree {
         let mut objects = BTreeSet::new();
         if header.level == 0 {
             for key in Self::leaf_keys(bytes)? {
-                objects.insert(if key.item_type == format::ORPHAN {
+                objects.insert(if key.item_type == format::ORPHAN || key.item_type == format::TRIM {
                     key.offset
                 } else {
                     key.object

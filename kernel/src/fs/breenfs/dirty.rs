@@ -6,7 +6,8 @@ use crate::{
     fs::errno::Errno,
     syscall::errno::{EIO, ENOMEM},
 };
-use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
+use super::ordered::OrderedMap;
+use alloc::{sync::Arc, vec::Vec};
 
 #[cfg(test)]
 pub mod measurement {
@@ -30,12 +31,12 @@ pub mod measurement {
 }
 
 // Pages are shared, never changed in place: a frozen generation's map stays
-// readable while its preparation drains a clone (E24 coordinator 597/601(2)).
+// readable while its preparation drains it in place (E24 coordinator 597/601(2)).
 type Page = Arc<Vec<u8>>;
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct DirtyPages {
-    pages: BTreeMap<u64, Page>,
+    pages: OrderedMap<u64, Page>,
 }
 impl DirtyPages {
     pub fn bytes(&self) -> u64 {
@@ -109,15 +110,19 @@ impl DirtyPages {
     pub fn clear(&mut self) {
         self.pages.clear();
     }
-    // Prepare the touched pages before publishing any of them. Read failures
-    // leave the previous dirty bytes intact, including partial-page overwrites.
+    // Prepare the touched pages, and the map's room for them, before
+    // publishing any of them. Read and allocation failures leave the previous
+    // dirty bytes intact, including partial-page overwrites.
     pub fn write(
         &mut self,
         offset: u64,
         bytes: &[u8],
         mut read: impl FnMut(u64, &mut [u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        let mut prepared = BTreeMap::new();
+        let first = offset / BLOCK_SIZE as u64;
+        let end = (offset + bytes.len() as u64).div_ceil(BLOCK_SIZE as u64);
+        let mut prepared = Vec::new();
+        prepared.try_reserve_exact(end.saturating_sub(first) as usize).map_err(|_| Errno(ENOMEM))?;
         let mut done = 0;
         while done < bytes.len() {
             let pos = offset + done as u64;
@@ -133,13 +138,14 @@ impl DirtyPages {
                 }
             }
             page[within..within + take].copy_from_slice(&bytes[done..done + take]);
-            prepared.insert(index, Arc::try_new(page).map_err(|_| Errno(ENOMEM))?);
+            prepared.push((index, Arc::try_new(page).map_err(|_| Errno(ENOMEM))?));
             done += take;
         }
         // Bulk append rebuilds the existing index even for a one-page write
         // (#3040). Insert the prepared pages into the retained index instead.
+        self.pages.reserve_inserts(prepared.len()).map_err(|_| Errno(ENOMEM))?;
         for (index, page) in prepared {
-            self.pages.insert(index, page);
+            self.pages.insert_reserved(index, page);
         }
         Ok(())
     }
@@ -164,34 +170,50 @@ impl DirtyPages {
         } else {
             None
         };
-        self.pages.split_off(&size.div_ceil(BLOCK_SIZE as u64));
+        if tail.is_some() {
+            self.pages.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
+        }
+        let kept = size.div_ceil(BLOCK_SIZE as u64);
+        self.pages.retain(|&page, _| page < kept);
         if let Some(page) = tail {
-            self.pages.insert(index, page);
+            self.pages.insert_reserved(index, page);
         }
         Ok(())
     }
-    // Move source pages into the transaction's private extents. Runs stop at
-    // a hole, EOF or 256 blocks (the data REF limit in design section 2.4).
-    // Each page is freed once copied, so the dirty map and the transaction
-    // do not both hold the generation's data (E24 ledger 309, C3). Pages past
-    // EOF are dropped; the caller fails the mount if any write fails.
+    // Move source pages into the transaction's private extents, then drop
+    // them, so the dirty map and the transaction do not both hold the
+    // generation's data (E24 ledger 309, C3).
     pub fn write_runs(
         &mut self,
         size: u64,
+        write: impl FnMut(u64, &[u8]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        let result = self.write_runs_shared(size, write);
+        self.pages.clear();
+        result
+    }
+    // Write the pages as runs, leaving them in place. Runs stop at a hole,
+    // EOF or 256 blocks (the data REF limit in design section 2.4). Pages past
+    // EOF are not written. A frozen generation's preparation drains its pages
+    // this way: readers keep them until install, and a refused preparation
+    // drains the same pages again (DEV-88(3)).
+    pub fn write_runs_shared(
+        &self,
+        size: u64,
         mut write: impl FnMut(u64, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
-        while let Some((first, page)) = self.pages.pop_first() {
+        let mut pages = self.pages.iter();
+        while let Some((&first, page)) = pages.next() {
             preemption_point();
             #[cfg(test)]
             measurement::drained();
             let offset = first * BLOCK_SIZE as u64;
             if offset >= size {
-                self.pages.clear();
                 break;
             }
             let remaining = size - offset;
             let limit = remaining.div_ceil(BLOCK_SIZE as u64).min(256) as usize;
-            let following = self.pages.keys().copied()
+            let following = self.pages.range(first + 1..).map(|(&index, _)| index)
                 .zip(first + 1..)
                 .take(limit - 1)
                 .take_while(|(index, next)| index == next)
@@ -206,15 +228,14 @@ impl DirtyPages {
             let mut run = Vec::new();
             run.try_reserve_exact((following + 1) * BLOCK_SIZE)
                 .map_err(|_| Errno(ENOMEM))?;
-            run.extend_from_slice(&page);
-            drop(page);
+            run.extend_from_slice(page);
             for _ in 0..following {
-                let Some((_, page)) = self.pages.pop_first() else {
+                let Some((_, page)) = pages.next() else {
                     return Err(Errno(EIO));
                 };
                 #[cfg(test)]
                 measurement::drained();
-                run.extend_from_slice(&page);
+                run.extend_from_slice(page);
             }
             let length = remaining.min(run.len() as u64) as usize;
             write(offset, &run[..length])?;

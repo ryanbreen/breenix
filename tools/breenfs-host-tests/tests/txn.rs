@@ -388,11 +388,11 @@ fn edits_match_btreemap_and_preserve_old_root() {
             seed ^= seed << 17;
             let k = key(seed % 100);
             if seed % 3 == 0 {
-                assert_eq!(txn.delete(&mut root, k).unwrap(), model.remove(&k));
+                assert_eq!(txn.delete(&mut root, k).unwrap().map(|old| old.to_vec()), model.remove(&k));
             } else {
                 let value = vec![seed as u8; [1, 128, 4096, 6144][(seed >> 8) as usize % 4]];
                 assert_eq!(
-                    txn.insert(&mut root, k, &value).unwrap(),
+                    txn.insert(&mut root, k, &value).unwrap().map(|old| old.to_vec()),
                     model.insert(k, value)
                 );
             }

@@ -371,6 +371,771 @@ fn snapshot_names(fs: &Fs) -> Vec<Vec<u8>> {
     }
 }
 
+const PREFIX: &[u8] = b"acknowledged";
+const DESTINATION: &[u8] = &[b'r'; 61];
+
+fn regular() -> NewNode<'static> {
+    NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }
+}
+
+fn writable_with_acknowledged_bytes(fs: &Fs, node: &VNode, context: impl core::fmt::Debug) {
+    assert_eq!(fs.read_only(), Ok(false), "{context:?}: {:?}", fs.failure());
+    assert_eq!(read_at(fs, node, 0, PREFIX.len()), PREFIX, "{context:?}");
+}
+
+#[test]
+fn e1_15b_preparation_refusal_preserves_open_writes() {
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_080);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    // The first INODE copy is in the dirty drain on this fixture.
+    let (result, refused) = super::dirty_heap_bound::refuse_allocation(
+        Inode::default().encode().len(), 1, || fs.commit_generation_up_to(0, generation, true));
+    writable_with_acknowledged_bytes(&fs, &node, (result, refused));
+    match result {
+        Err(Errno(ENOMEM)) => {
+            assert_eq!(fs.inner.state.lock().durable.generation + 1, generation);
+            assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true));
+        }
+        Ok(true) => {}
+        other => panic!("publication returned {other:?}"),
+    }
+    fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_081);
+    assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX);
+    assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
+}
+
+// DEV-88(3): a refusal in frozen N's preparation keeps N frozen and
+// unchanged, and the mount writable. N's publication runs again only once
+// memory became available after the refusal, not on each call.
+#[test]
+fn e1_15b_refused_preparation_waits_for_memory() {
+    use super::dirty_heap_bound::{refuse_allocation, sweep_allocation};
+    const NEXT: &[u8] = b"next";
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_094);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    super::memory::hold(true);
+    // The first INODE copy is in the dirty drain on this fixture.
+    let (refused, _) = refuse_allocation(Inode::default().encode().len(), 1,
+        || fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(refused, Err(Errno(ENOMEM)), "the refusal was not in preparation");
+    writable_with_acknowledged_bytes(&fs, &node, "after the refusal");
+    assert!(fs.inner.state.lock().pending.is_some(), "N is no longer frozen");
+    // No memory became available: the publication makes no attempt.
+    let (retried, attempts) = sweep_allocation(0, || fs.commit_generation_up_to(0, generation, true));
+    assert_eq!((retried, attempts), (Err(Errno(ENOMEM)), 0), "N retried before memory freed");
+    // A write while N waits joins N+1.
+    assert_eq!(write_at(&fs, &node, BLOCK_SIZE as u64, NEXT), Ok(NEXT.len()));
+    super::memory::hold(false);
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "N did not publish once memory freed");
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_095);
+    let cold_node = open(&cold, b"file");
+    assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX);
+    assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, NEXT.len()), NEXT);
+}
+
+#[test]
+fn e1_15b_replay_refusal_preserves_both_generations() {
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 2, b'A')]), true, 2_415_156_082);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let (live, handle) = (fs.clone(), node.clone());
+    commit_with(&fs, "publication", true, move || {
+        assert_eq!(write_at(&live, &handle, BLOCK_SIZE as u64, b"next"), Ok(4));
+        live.create(ROOT_DIR, b"next-file", regular()).unwrap();
+    });
+    // Replay starts by reading the stored inode for the accepted write.
+    let ((), refused) = super::dirty_heap_bound::refuse_allocation(
+        Inode::default().encode().len(), 1, || { fs.inner.state.lock().materialize(); });
+    writable_with_acknowledged_bytes(&fs, &node, refused);
+    assert_eq!(read_at(&fs, &node, BLOCK_SIZE as u64, 4), b"next");
+    assert!(fs.lookup(ROOT_DIR, b"next-file").is_ok());
+    fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_083);
+    let node = open(&cold, b"file");
+    assert_eq!(read_at(&cold, &node, 0, PREFIX.len()), PREFIX);
+    assert_eq!(read_at(&cold, &node, BLOCK_SIZE as u64, 4), b"next");
+    assert!(cold.lookup(ROOT_DIR, b"next-file").is_ok());
+    assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
+}
+
+// Review M11 on #3362: a snapshot delete syncs after its change, and that
+// sync retains the queued open, close and touch events. A refusal there
+// comes after the snapshot is gone, so the delete must not report ENOMEM.
+#[test]
+fn e1_15b_refused_sync_after_a_snapshot_delete_reports_the_delete() {
+    use super::dirty_heap_bound::sweep_allocation;
+    // Ordinal 0 counts the delete's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_102);
+        fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
+        let node = open(&fs, b"file");
+        // A queued touch: the delete's sync moves it into the touch map.
+        fs.touch(&node, true);
+        let (result, points) = sweep_allocation(ordinal, || NamespaceEdit::DeleteRoot.run(&fs, 0));
+        let named = snapshot_names(&fs).iter().any(|name| name == DESTINATION);
+        let context = (ordinal, points, result, named, fs.failure());
+        match result {
+            Ok(()) => assert!(!named, "{context:?}"),
+            Err(Errno(ENOMEM)) => assert!(named, "ENOMEM after the delete removed the snapshot: {context:?}"),
+            other => panic!("snapshot delete returned {other:?}: {context:?}"),
+        }
+        assert_eq!(fs.read_only(), Ok(false), "{context:?}");
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_103);
+        assert_eq!(snapshot_names(&cold).iter().any(|name| name == DESTINATION), named, "{context:?}");
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
+/// Mount with an acknowledged write, then park N under held memory.
+fn parked_mount(id: usize) -> (Arc<Disk>, Arc<Fs>, Arc<VNode>, u64) {
+    use super::dirty_heap_bound::refuse_allocation;
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, id);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    super::memory::hold(true);
+    // The first INODE copy is in the dirty drain on this fixture.
+    let (refused, _) = refuse_allocation(Inode::default().encode().len(), 1, || {
+        super::measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true))
+    });
+    assert_eq!(refused, Err(Errno(ENOMEM)), "the refusal was not in preparation");
+    assert!(fs.inner.state.lock().parked.is_some(), "N was not parked");
+    (disk, fs, node, generation)
+}
+
+// Review C7 on #3362: shutdown while N waits for memory. Its sync times out
+// because the heap still refuses, which is not a storage failure: the mount
+// must not latch, admission must reopen, and N must publish once memory frees.
+#[test]
+fn e1_15b_shutdown_under_refusal_keeps_the_mount_and_parked_n() {
+    let (disk, fs, node, generation) = parked_mount(2_415_156_104);
+    let result = fs.shutdown("e1-15b", 0);
+    let (failure, closed) = { let state = fs.inner.state.lock(); (state.failure, state.closed) };
+    super::memory::hold(false);
+    assert_eq!(result, Err(Errno(ENOMEM)), "shutdown did not report the refusal");
+    assert_eq!((failure, closed), (None, false), "shutdown latched or kept admission closed");
+    writable_with_acknowledged_bytes(&fs, &node, "after the refused shutdown");
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "N did not publish once memory freed");
+    let (_, cold) = mount(disk.image(), false, 2_415_156_105);
+    assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX);
+}
+
+// Review C2 on #3362 (second review): N installs just after shutdown's sync
+// reaches its deadline, so install clears the memory wait before shutdown
+// reads it. The timeout was still spent waiting for memory: shutdown must
+// report ENOMEM without latching, and the N+1 write it was waiting for must
+// publish afterwards.
+#[test]
+fn e1_15b_shutdown_whose_n_installs_at_its_deadline_keeps_n_plus_1() {
+    const NEXT: &[u8] = b"next";
+    let (disk, fs, node, generation) = parked_mount(2_415_156_110);
+    assert_eq!(write_at(&fs, &node, BLOCK_SIZE as u64, NEXT), Ok(NEXT.len()));
+    let installed = Rc::new(RefCell::new(None));
+    let (seen, worker) = (installed.clone(), fs.clone());
+    super::measurement::on_sync_timeout(Box::new(move || {
+        super::memory::hold(false);
+        let published = super::measurement::as_worker(&worker, || worker.commit_generation_up_to(0, generation, true));
+        let state = worker.inner.state.lock();
+        *seen.borrow_mut() = Some((published, state.parked.is_none(), state.memory_wait.is_none()));
+    }));
+    let result = fs.shutdown("e1-15b", 0);
+    assert_eq!(installed.borrow_mut().take(), Some((Ok(true), true, true)),
+        "N did not install, clearing the memory wait, at the sync's deadline");
+    let (failure, closed) = { let state = fs.inner.state.lock(); (state.failure, state.closed) };
+    assert_eq!(result, Err(Errno(ENOMEM)), "shutdown did not report the memory wait it timed out in");
+    assert_eq!((failure, closed), (None, false), "shutdown latched or kept admission closed");
+    writable_with_acknowledged_bytes(&fs, &node, "after the refused shutdown");
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_111);
+    let cold_node = open(&cold, b"file");
+    assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX);
+    assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, NEXT.len()), NEXT, "the N+1 write was lost");
+}
+
+// Review C7: a mount that fails while N is parked still completes N. Its
+// shutdown abandons N, waking N's receipts and releasing N's grants, before
+// the worker stops.
+#[test]
+fn e1_15b_shutdown_of_a_failed_mount_abandons_parked_n() {
+    let (_disk, fs, _node, _) = parked_mount(2_415_156_106);
+    let waiter = {
+        let mut state = fs.inner.state.lock();
+        state.fail("host-check", Errno(EIO));
+        state.parked.as_ref().map(|parked| parked.grants.blocks)
+    };
+    super::memory::hold(false);
+    assert!(waiter.is_some());
+    // A failed mount's teardown reports its loss and returns (M1).
+    let _ = fs.shutdown("e1-15b", 0);
+    let state = fs.inner.state.lock();
+    assert!(state.parked.is_none(), "shutdown left N parked with its receipts waiting");
+    assert_eq!(state.reservations.outstanding(), 0, "N's grants were not released");
+}
+
+// Review M9 on #3362: a preparation refused on the commit worker parks N.
+// Parking must not wake the worker, which would run again at once instead of
+// after its retry delay, and under sustained refusal spin through preparation.
+#[test]
+fn e1_15b_parking_leaves_the_worker_to_its_retry_delay() {
+    use super::dirty_heap_bound::refuse_allocation;
+    let (_disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_101);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    super::memory::hold(true);
+    let observed = fs.inner.signal.worker.epoch();
+    // The first INODE copy is in the dirty drain on this fixture.
+    let (refused, _) = refuse_allocation(Inode::default().encode().len(), 1, || {
+        super::measurement::as_worker(&fs, || fs.commit_generation_up_to(0, generation, true))
+    });
+    let woke = fs.inner.signal.worker.epoch() != observed;
+    let parked = fs.inner.state.lock().parked.is_some();
+    super::memory::hold(false);
+    assert_eq!(refused, Err(Errno(ENOMEM)), "the refusal was not in preparation");
+    assert!(parked, "N was not parked");
+    assert!(!woke, "parking woke the commit worker");
+    writable_with_acknowledged_bytes(&fs, &node, "after parking");
+}
+
+// Review C1 on #3362: after a refused replay step dropped its copy, the copy
+// taken again from N's installed view can be refused too, including in its
+// space maps. That second refusal must also leave the replay to restart,
+// with N+1's record attached and the mount writable.
+#[test]
+fn e1_15b_refused_replay_copy_restarts_the_replay() {
+    use super::dirty_heap_bound::{refuse_allocation, sweep_allocation};
+    // Ordinal 0 counts the second share's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 2, b'A')]), true, 2_415_156_096);
+        let node = open(&fs, b"file");
+        assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+        let (live, handle) = (fs.clone(), node.clone());
+        commit_with(&fs, "publication", true, move || {
+            assert_eq!(write_at(&live, &handle, BLOCK_SIZE as u64, b"next"), Ok(4));
+            live.create(ROOT_DIR, b"next-file", regular()).unwrap();
+        });
+        // Replay starts by reading the stored inode for the accepted write.
+        let (done, refused) = refuse_allocation(Inode::default().encode().len(), 1,
+            || fs.inner.state.lock().materialize());
+        assert!(refused && !done, "the first replay share was not refused");
+        assert!(fs.inner.state.lock().next_files.is_none(), "the refused share kept its copy");
+        let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
+        // Read before any foreground call, which helps the replay along.
+        let attached = fs.inner.state.lock().files.log.is_some();
+        let context = (ordinal, points, done, fs.failure());
+        assert!(done || attached, "N+1's record was detached: {context:?}");
+        writable_with_acknowledged_bytes(&fs, &node, context);
+        assert_eq!(read_at(&fs, &node, BLOCK_SIZE as u64, 4), b"next", "{context:?}");
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_097);
+        let cold_node = open(&cold, b"file");
+        assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX, "{context:?}");
+        assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, 4), b"next", "{context:?}");
+        assert!(cold.lookup(ROOT_DIR, b"next-file").is_ok(), "{context:?}");
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NamespaceEdit { Create, Rename, Unlink, Snapshot, EmptyRoot, DeleteRoot }
+
+impl NamespaceEdit {
+    fn run(self, fs: &Fs, ino: u64) -> Result<(), Errno> {
+        match self {
+            Self::Create => fs.create(ROOT_DIR, DESTINATION, regular()).map(|_| ()),
+            Self::Rename => fs.rename(ROOT_DIR, b"victim", ROOT_DIR, DESTINATION,
+                RenameMode::Replace, &|_, _, _, _| Ok(())),
+            Self::Unlink => fs.remove(ROOT_DIR, b"victim", Remove {
+                directory: false, expected: ino, owner: 0, parent: fs.getattr(ROOT_DIR)?.attrs,
+            }),
+            Self::Snapshot => fs.snapshot_request(&snapshot(DESTINATION, 0), true),
+            Self::EmptyRoot => fs.snapshot_request(&snapshot(DESTINATION, SNAPSHOT_EMPTY), true),
+            Self::DeleteRoot => fs.snapshot_request(&snapshot(DESTINATION, 0), false),
+        }
+    }
+
+    fn check(self, fs: &Fs, applied: bool) {
+        let victim = fs.lookup(ROOT_DIR, b"victim").is_ok();
+        let destination = fs.lookup(ROOT_DIR, DESTINATION).is_ok();
+        let named = || snapshot_names(fs).iter().any(|name| name == DESTINATION);
+        match self {
+            Self::Create => assert!(victim && destination == applied),
+            Self::Rename => assert!(victim != applied && destination == applied),
+            Self::Unlink => assert_eq!(victim, !applied),
+            Self::Snapshot | Self::EmptyRoot => assert_eq!(named(), applied),
+            Self::DeleteRoot => assert_eq!(named(), !applied),
+        }
+    }
+}
+
+fn namespace_refusals(edit: NamespaceEdit, bytes: usize) {
+    let base = image(16384, 64, &[(b"file", 1, b'A'), (b"victim", 0, 0)]);
+    for nth in 1.. {
+        let (disk, fs) = mount(base.clone(), true, 2_415_156_084);
+        if matches!(edit, NamespaceEdit::DeleteRoot) {
+            fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
+        }
+        let node = open(&fs, b"file");
+        assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+        let ino = fs.lookup(ROOT_DIR, b"victim").unwrap();
+        let (result, refused) = super::dirty_heap_bound::refuse_allocation(bytes, nth, || edit.run(&fs, ino));
+        let context = (edit, bytes, nth, result);
+        writable_with_acknowledged_bytes(&fs, &node, context);
+        let applied = match result {
+            Ok(()) => true,
+            Err(Errno(ENOMEM)) if refused => false,
+            other => panic!("namespace operation returned {other:?}: {context:?}"),
+        };
+        edit.check(&fs, applied);
+        fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_085);
+        assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX, "{context:?}");
+        assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok(), "{context:?}");
+        edit.check(&cold, applied);
+        if !refused { break; }
+    }
+}
+
+#[test]
+fn e1_15b_create_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::Create, DESTINATION.len());
+}
+
+#[test]
+fn e1_15b_rename_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::Rename, DESTINATION.len());
+}
+
+#[test]
+fn e1_15b_unlink_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::Unlink, Inode::default().encode().len());
+}
+
+#[test]
+fn e1_15b_snapshot_create_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::Snapshot, 65 + DESTINATION.len());
+}
+
+#[test]
+fn e1_15b_empty_root_refusals_preserve_acknowledged_writes() {
+    let decoded_node = 2 * core::mem::size_of::<usize>() + core::mem::size_of::<super::super::btree::Node>();
+    namespace_refusals(NamespaceEdit::EmptyRoot, decoded_node);
+}
+
+#[test]
+fn e1_15b_snapshot_delete_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::DeleteRoot, format::NODE_SIZE);
+}
+
+// Review M2 on #3362 (second review): open(O_CREAT) and a pathname socket's
+// bind create and open the inode in one call (create_open). With no file
+// open, the open-inode set takes its first chunk for the new inode. Each
+// refused allocation must be ENOMEM with no name made, live or cold.
+#[test]
+fn e1_15b_create_open_refusals_name_no_file() {
+    use super::dirty_heap_bound::sweep_allocation;
+    // Ordinal 0 counts the call's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_114);
+        let mut made = None;
+        let (result, points) = sweep_allocation(ordinal, || fs.create_open(ROOT_DIR, DESTINATION,
+            NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o600, 0, 0)), &mut |node| { made = Some(node); Ok(()) }));
+        let context = (ordinal, points, result);
+        assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{context:?}");
+        assert_eq!(fs.lookup(ROOT_DIR, DESTINATION).is_ok(), result.is_ok(), "the name and the result disagree: {context:?}");
+        assert_eq!(fs.read_only(), Ok(false), "{context:?}");
+        drop(made);
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_115);
+        assert_eq!(cold.lookup(ROOT_DIR, DESTINATION).is_ok(), result.is_ok(), "cold: {context:?}");
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
+// Review M1 on #3362 (second review): N creates a snapshot and the delete runs
+// in N+1 while N is frozen. The root's count is then N's, not N+1's own, so
+// the release writes a new entry into N+1's count map. Each refused
+// allocation of the delete must be ENOMEM with N+1's transaction healthy, and
+// the mount must publish whichever outcome it reported.
+#[test]
+fn e1_15b_snapshot_delete_while_its_creation_is_frozen_keeps_the_mount_writable() {
+    use super::dirty_heap_bound::sweep_allocation;
+    // Ordinal 0 counts the delete's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_112);
+        let node = open(&fs, b"file");
+        assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+        fs.inner.state.lock().files.snapshot(DESTINATION, false).unwrap();
+        let live = fs.clone();
+        let (result, points, poisoned) = commit_with(&fs, "publication", true, move || {
+            assert!(live.inner.state.lock().pending.is_some(), "N is not frozen");
+            // The delete's step under the mount lock (snapshot_request),
+            // without its sync, which waits for this publication.
+            let (result, points) = sweep_allocation(ordinal, || live.inner.state.lock().files.delete_root(DESTINATION));
+            (result, points, live.inner.state.lock().files.files.poisoned())
+        });
+        let context = (ordinal, points, result);
+        assert!(!poisoned, "a refused delete poisoned N+1: {context:?}");
+        let applied = match result {
+            Ok(()) => true,
+            // A refused read is a metadata allocation failure: by errno.
+            Err(error) if errno(error) == Errno(ENOMEM) => false,
+            Err(_) => panic!("snapshot delete failed: {context:?}"),
+        };
+        writable_with_acknowledged_bytes(&fs, &node, context);
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_113);
+        assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX, "{context:?}");
+        assert_eq!(snapshot_names(&cold).iter().any(|name| name == DESTINATION), !applied, "{context:?}");
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
+// Review C4 on #3362: a snapshot published by an earlier generation has no
+// cached reference count until a change of the live tree copies the shared
+// root. A delete that comes first reads the count from SPACE. Each refused
+// allocation of the delete must be ENOMEM with the ROOT kept and the
+// transaction healthy, so the mount takes later writes and publishes them.
+#[test]
+fn e1_15b_published_snapshot_delete_refusals_keep_the_mount_writable() {
+    use super::dirty_heap_bound::sweep_allocation;
+    let base = {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A'), (b"victim", 0, 0)]), true, 2_415_156_098);
+        fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
+        disk.image()
+    };
+    // Ordinal 0 counts the delete's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(base.clone(), true, 2_415_156_100);
+        // Mount decoded the SPACE nodes for its FREE index. Drop them, as
+        // the cache's own bound can, so the delete decodes the count's leaf.
+        fs.inner.decoded.clear();
+        let (result, points) = sweep_allocation(ordinal, || NamespaceEdit::DeleteRoot.run(&fs, 0));
+        let context = (ordinal, points, result, fs.failure());
+        assert!(!fs.inner.state.lock().files.files.poisoned(), "{context:?}");
+        assert_eq!(fs.read_only(), Ok(false), "{context:?}");
+        let applied = match result {
+            Ok(()) => true,
+            Err(Errno(ENOMEM)) => false,
+            other => panic!("snapshot delete returned {other:?}: {context:?}"),
+        };
+        NamespaceEdit::DeleteRoot.check(&fs, applied);
+        let node = open(&fs, b"file");
+        assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()), "{context:?}");
+        fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_099);
+        assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX, "{context:?}");
+        assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok(), "{context:?}");
+        NamespaceEdit::DeleteRoot.check(&cold, applied);
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Sweep {
+    Publish,
+    Replay,
+    // Review C6 on #3362: N+1 opens and closes an inode, whose records
+    // replay onto N's installed view.
+    ReplayOpen,
+    // Review C6: retention moves a touched inode's times into the open
+    // generation's touch map.
+    RetainTouch,
+    // Review C6: a snapshot create into a catalogue whose ordered-map
+    // node is full.
+    Catalogue,
+    // Review C2 on #3362: a write extends a file whose inode is in a leaf
+    // this generation has not copied, after an acknowledged write elsewhere.
+    ExtendingWrite,
+    // Review C2's shrink path (DEV-93(4)): a resize to a partial block
+    // edits a dirty page past the new EOF and trims a published extent.
+    Shrink,
+    AdmitWrite,
+    AdmitEdit(NamespaceEdit),
+    Edit(NamespaceEdit),
+}
+
+const SWEEPS: &[Sweep] = &[
+    Sweep::Publish,
+    Sweep::Replay,
+    Sweep::ReplayOpen,
+    Sweep::RetainTouch,
+    Sweep::Catalogue,
+    Sweep::ExtendingWrite,
+    Sweep::Shrink,
+    Sweep::AdmitWrite,
+    Sweep::AdmitEdit(NamespaceEdit::Create),
+    Sweep::AdmitEdit(NamespaceEdit::Rename),
+    Sweep::AdmitEdit(NamespaceEdit::Unlink),
+    Sweep::Edit(NamespaceEdit::Create),
+    Sweep::Edit(NamespaceEdit::Rename),
+    Sweep::Edit(NamespaceEdit::Unlink),
+    Sweep::Edit(NamespaceEdit::Snapshot),
+    Sweep::Edit(NamespaceEdit::EmptyRoot),
+    Sweep::Edit(NamespaceEdit::DeleteRoot),
+];
+
+fn sweep_case(case: Sweep, ordinal: usize) -> usize {
+    use super::dirty_heap_bound::sweep_allocation;
+
+    const NEXT: &[u8] = b"later write";
+    let base = image(16384, 64, &[(b"file", 2, b'A'), (b"victim", 0, 0)]);
+    let (disk, fs) = mount(base, true, 2_415_156_090);
+    if matches!(case, Sweep::Edit(NamespaceEdit::DeleteRoot)) {
+        fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
+    }
+    if matches!(case, Sweep::Catalogue) {
+        // Eleven entries fill one node of alloc's ordered map, so the
+        // catalogue's next insert must split it.
+        for i in 0u8.. {
+            if fs.inner.state.lock().roots.len() >= 11 { break; }
+            fs.snapshot_request(&snapshot(&[b's', b'0' + i / 10, b'0' + i % 10], 0), true).unwrap();
+        }
+    }
+    if matches!(case, Sweep::ExtendingWrite) {
+        // Enough inodes that the last one's item is in another leaf than
+        // the acknowledged file's.
+        for i in 0..300u32 {
+            let name = [b'f', b'0' + (i / 100) as u8, b'0' + (i / 10 % 10) as u8, b'0' + (i % 10) as u8];
+            fs.create(ROOT_DIR, &name, regular()).unwrap();
+        }
+    }
+    if matches!(case, Sweep::Shrink) {
+        // Three published blocks, so the shrink keeps block 1 as a partial
+        // tail and trims block 2's extent.
+        fs.create(ROOT_DIR, b"cut", regular()).unwrap();
+        let cut = open(&fs, b"cut");
+        assert_eq!(write_at(&fs, &cut, 0, &[b'C'; 3 * BLOCK_SIZE]), Ok(3 * BLOCK_SIZE));
+    }
+    let node = open(&fs, b"file");
+    let victim = fs.lookup(ROOT_DIR, b"victim").unwrap();
+    // Initialize the host-only publication measurements before injection.
+    publish_open(&fs);
+    i7::take_publishers(fs.inner.mounted_root.device.identity);
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let next_offset = BLOCK_SIZE as u64;
+    let mut next = false;
+    let mut edited = None;
+    let points = match case {
+        Sweep::Publish => {
+            let generation = fs.inner.state.lock().durable.generation + 1;
+            let (result, points) = sweep_allocation(ordinal, || {
+                fs.commit_generation_up_to(0, generation, true)
+            });
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            if result == Err(Errno(ENOMEM)) {
+                assert_eq!(fs.inner.state.lock().durable.generation, generation - 1);
+                assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true));
+            } else {
+                assert_eq!(result, Ok(true));
+            }
+            points
+        }
+        Sweep::Replay => {
+            let (live, handle) = (fs.clone(), node.clone());
+            commit_with(&fs, "publication", true, move || {
+                assert!(live.inner.state.lock().pending.is_some());
+                assert_eq!(write_at(&live, &handle, next_offset, NEXT), Ok(NEXT.len()));
+                NamespaceEdit::Create.run(&live, victim).unwrap();
+            });
+            next = true;
+            edited = Some((NamespaceEdit::Create, true));
+            let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
+            // A refused share drops its copy; the replay restarts from N's
+            // installed view (DEV-88(3)), and the publication below finishes it.
+            assert!(done || (1..=points).contains(&ordinal), "the write and create fit in one replay share");
+            points
+        }
+        Sweep::ReplayOpen => {
+            let (live, handle) = (fs.clone(), node.clone());
+            commit_with(&fs, "publication", true, move || {
+                assert!(live.inner.state.lock().pending.is_some());
+                assert_eq!(write_at(&live, &handle, next_offset, NEXT), Ok(NEXT.len()));
+                // The open and the final close are N+1's records to replay.
+                drop(open(&live, b"victim"));
+                live.inner.state.lock().retain_open().unwrap();
+                assert!(live.inner.state.lock().files.log.as_ref().is_some_and(|log| !log.is_empty()));
+            });
+            next = true;
+            let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
+            assert!(done || (1..=points).contains(&ordinal), "the write, open and close fit in one replay share");
+            points
+        }
+        Sweep::RetainTouch => {
+            fs.touch(&node, true);
+            let (result, points) = sweep_allocation(ordinal, || fs.inner.state.lock().retain_open());
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            points
+        }
+        Sweep::Catalogue => {
+            let (result, points) = sweep_allocation(ordinal, || NamespaceEdit::Snapshot.run(&fs, victim));
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            edited = Some((NamespaceEdit::Snapshot, result.is_ok()));
+            points
+        }
+        Sweep::ExtendingWrite => {
+            let far = open(&fs, b"f299");
+            let (result, points) = sweep_allocation(ordinal, || write_at(&fs, &far, 0, NEXT)
+                .map(|bytes| assert_eq!(bytes, NEXT.len())).map_err(WriteError::errno));
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            let expected: &[u8] = if result.is_ok() { NEXT } else { &[] };
+            assert_eq!(read_at(&fs, &far, 0, NEXT.len()), expected);
+            fs.fsync(&far, false).unwrap();
+            let (_, cold) = mount(disk.image(), false, 2_415_156_107);
+            assert_eq!(read_at(&cold, &open(&cold, b"f299"), 0, NEXT.len()), expected);
+            points
+        }
+        Sweep::Shrink => {
+            let cut = open(&fs, b"cut");
+            // A dirty page past the new EOF, which the shrink edits.
+            let block = BLOCK_SIZE as u64;
+            assert_eq!(write_at(&fs, &cut, 2 * block, &[b'D'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+            let before = read_at(&fs, &cut, 0, 3 * BLOCK_SIZE);
+            let size = BLOCK_SIZE + 100;
+            let (result, points) = sweep_allocation(ordinal, || fs.resize(&cut, size as u64, false, &|_| Ok(())));
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            // A refusal leaves the pages, the extents and the size as they were.
+            let expected = if result.is_ok() { &before[..size] } else { &before[..] };
+            assert_eq!(cut.size.load(Ordering::Acquire), expected.len() as u64, "{ordinal}: {result:?}");
+            assert!(read_at(&fs, &cut, 0, 3 * BLOCK_SIZE) == expected, "{ordinal}: {result:?}");
+            fs.fsync(&cut, false).unwrap();
+            let (_, cold) = mount(disk.image(), false, 2_415_156_108);
+            assert!(read_at(&cold, &open(&cold, b"cut"), 0, 3 * BLOCK_SIZE) == expected, "{ordinal}: cold {result:?}");
+            points
+        }
+        Sweep::AdmitWrite | Sweep::AdmitEdit(_) => {
+            let (live, handle) = (fs.clone(), node.clone());
+            let (result, points) = commit_with(&fs, "publication", true, move || {
+                assert!(live.inner.state.lock().pending.is_some());
+                sweep_allocation(ordinal, || match case {
+                    Sweep::AdmitWrite => write_at(&live, &handle, next_offset, NEXT)
+                        .map(|bytes| assert_eq!(bytes, NEXT.len())).map_err(WriteError::errno),
+                    Sweep::AdmitEdit(edit) => edit.run(&live, victim),
+                    _ => unreachable!(),
+                })
+            });
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            if let Sweep::AdmitEdit(edit) = case {
+                edited = Some((edit, result.is_ok()));
+            } else {
+                next = result.is_ok();
+            }
+            points
+        }
+        Sweep::Edit(edit) => {
+            let (result, points) = sweep_allocation(ordinal, || edit.run(&fs, victim));
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            edited = Some((edit, result.is_ok()));
+            points
+        }
+    };
+    let check = |view: &Fs, node: &VNode| {
+        assert_eq!(read_at(view, node, 0, PREFIX.len()), PREFIX);
+        let expected = if next { NEXT } else { &[b'A'; NEXT.len()] };
+        assert_eq!(read_at(view, node, next_offset, NEXT.len()), expected);
+        if let Some((edit, applied)) = edited {
+            edit.check(view, applied);
+        }
+    };
+    writable_with_acknowledged_bytes(&fs, &node, (case, ordinal));
+    check(&fs, &node);
+    fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_091);
+    check(&cold, &open(&cold, b"file"));
+    assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
+    // The parent checks that the run reached `ordinal`.
+    points
+}
+
+#[test]
+fn e1_15b_allocation_point_sweep() {
+    const CHILD: &str = "BREENFS_E1_15B_ALLOCATION_SWEEP";
+    const POINTS: &str = "BREENFS_ALLOCATION_POINTS=";
+    if let Ok(request) = std::env::var(CHILD) {
+        let (case, ordinal) = request.split_once('/').unwrap();
+        let points = sweep_case(SWEEPS[case.parse::<usize>().unwrap()], ordinal.parse().unwrap());
+        println!("{POINTS}{points}");
+        return;
+    }
+
+    // A refusal in an infallible container can abort. Isolate each ordinal
+    // so the failure is reported with its operation and allocation number.
+    let executable = std::env::current_exe().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = alloc::format!("{module}::e1_15b_allocation_point_sweep");
+    let child = |case, ordinal| {
+        let output = std::process::Command::new(&executable)
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, alloc::format!("{case}/{ordinal}"))
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let points = stdout.lines().find_map(|line| line.strip_prefix(POINTS))
+            .and_then(|points| points.parse::<usize>().ok());
+        if output.status.success() {
+            if let Some(points) = points { return Ok(points); }
+        }
+        Err(alloc::format!("{}\n{}\n{}", output.status, stdout,
+            String::from_utf8_lossy(&output.stderr)))
+    };
+    let mut failures = Vec::new();
+    for (index, case) in SWEEPS.iter().enumerate() {
+        let points = child(index, 0).unwrap_or_else(|error| panic!("{case:?} baseline: {error}"));
+        assert!(points != 0 || matches!(case, Sweep::Replay), "{case:?} made no allocations");
+        println!("{case:?} has {points} allocation points");
+        for ordinal in 1..=points {
+            match child(index, ordinal) {
+                Ok(reached) if reached >= ordinal => {}
+                // Edit(EmptyRoot)'s count differs by one between launches
+                // (797 and 798 at d71c594e9), so a launch can end one short
+                // of the baseline's last ordinal. Any other miss fails.
+                Ok(reached) if ordinal == points && reached + 1 == points => {
+                    println!("{case:?}: this launch made {reached} allocations, one short of the baseline");
+                }
+                Ok(reached) => {
+                    failures.push(alloc::format!("{case:?} allocation {ordinal}: the run made only {reached}"));
+                    break;
+                }
+                Err(error) => {
+                    failures.push(alloc::format!("{case:?} allocation {ordinal}: {error}"));
+                    break;
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 // Review C2: deleting a snapshot drops its tree's reference before the ROOT
 // removal reserves its queue slot. A refused slot must not publish the
 // reference drop with the ROOT still naming the tree.
@@ -455,7 +1220,9 @@ fn refused_replay_inode_copy_leaves_the_overwrite_unstaged() {
 // when the refresh after the inode edit cannot read the inode back.
 #[test]
 fn resize_publishes_its_size_when_the_refresh_is_refused() {
-    // The refresh's inode read: the third 128-byte allocation of the resize.
+    // The refresh's inode read: the third 128-byte allocation of the resize,
+    // after the prepared inode edit's staged copy and planned value, which
+    // the edit then uses (review C2 on #3362).
     const REFRESH_COPY: usize = 3;
     let (_, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_069);
     let node = open(&fs, b"file");
@@ -490,4 +1257,357 @@ fn refused_status_read_reports_enomem() {
     let (_, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_072);
     let status = super::dirty_heap_bound::fail_allocation(format::NODE_SIZE, 1, || fs.snapshot_status());
     assert_eq!(status.err(), Some(Errno(ENOMEM)));
+}
+
+// Review M3 on #3362 (DEV-97(3)): a shrink planned the EXTENT deletions of
+// its trim into one edit pool, so its temporary heap grew with the file's
+// extent count. The heap allowance below holds one trim batch, not the whole
+// trim, so these checks need the trim to run in bounded batches.
+const FRAGMENTS: u64 = 400;
+const TRIM_HEADROOM: usize = 8 * 1024 * 1024;
+const FRAGMENT: u8 = b'F';
+
+/// An image whose file "frag" maps FRAGMENTS one-block extents, one per
+/// even block, so no two of its extents are adjacent.
+fn fragmented_image() -> Vec<u8> {
+    let total_blocks = 16384u64;
+    let disk = Disk(HostMutex::new(vec![0; total_blocks as usize * BLOCK_SIZE]));
+    let sb = Superblock { fs_uuid: [0x5d; 16], generation: 1, slot: 1, total_blocks, global_reserve: 4096,
+        next_root_id: 2, dirhash_key: [0x34; 16], ..Superblock::default() };
+    let at = Time { seconds: 0, nanos: 0 };
+    {
+        let mut view = Files::format(super::super::commit::DeviceStore(&disk), &sb).unwrap();
+        let ino = view.create(ROOT_DIR, b"frag", 0o644, at).unwrap();
+        for fragment in 0..FRAGMENTS {
+            view.write(&disk, ino, 2 * fragment * BLOCK_SIZE as u64, &[FRAGMENT; BLOCK_SIZE], at).unwrap();
+        }
+        view.fsync(&disk, &mut Committer::format(sb)).unwrap();
+    }
+    disk.0.into_inner().unwrap()
+}
+/// 512-byte sectors of one mapped block.
+const BLOCK_SECTORS: u64 = BLOCK_SIZE as u64 / 512;
+/// `breenfs-check --full` passes `bytes`. This module also builds in
+/// vfs-host-tests, so it runs the checker artifact itself.
+fn check_image(bytes: &[u8], tag: &str) {
+    let path = std::env::temp_dir().join(alloc::format!("breenfs-m3-{}-{tag}.img", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_FILE_BREENFS_breenfs-check"))
+        .arg("--full").arg(&path).output().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
+
+#[test]
+fn m3_truncating_a_fragmented_file_under_a_heap_cap_completes() {
+    use super::dirty_heap_bound::with_heap_cap;
+    let (disk, fs) = mount(fragmented_image(), true, 2_415_156_120);
+    let node = open(&fs, b"frag");
+    let block = BLOCK_SIZE as u64;
+    let (truncated, synced, blocks) = with_heap_cap(TRIM_HEADROOM, || {
+        let truncated = fs.resize(&node, block, false, &|_| Ok(()));
+        let synced = fs.fsync(&node, false);
+        // The commit worker publishes the remaining batches; with no worker
+        // thread on the host, this thread runs its passes.
+        for _ in 0..FRAGMENTS {
+            if fs.getattr(node.ino).unwrap().blocks == BLOCK_SECTORS { break; }
+            publish_open(&fs);
+        }
+        (truncated, synced, fs.getattr(node.ino).unwrap().blocks)
+    });
+    assert_eq!(truncated, Ok(()), "the shrink was refused under a heap that holds one trim batch");
+    assert_eq!(synced, Ok(()));
+    assert_eq!(blocks, BLOCK_SECTORS, "the trim did not finish");
+    assert_eq!(read_at(&fs, &node, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
+    let image = disk.image();
+    check_image(&image, "m3-trimmed");
+    let (_, cold) = mount(image, false, 2_415_156_121);
+    let frag = open(&cold, b"frag");
+    assert_eq!(cold.getattr(frag.ino).unwrap().blocks, BLOCK_SECTORS);
+    assert_eq!(read_at(&cold, &frag, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
+}
+
+// DEV-97(3): the image a crash leaves between two trim batches holds the new
+// size and the extents still to trim. It shows no stale byte, and a writable
+// mount continues the trim: a growth finishes it before the file grows.
+#[test]
+fn m3_a_crash_between_trim_batches_resumes_at_mount() {
+    use super::dirty_heap_bound::with_heap_cap;
+    let (disk, fs) = mount(fragmented_image(), true, 2_415_156_122);
+    let node = open(&fs, b"frag");
+    let (block, old_size) = (BLOCK_SIZE as u64, node.size.load(Ordering::Acquire));
+    let (truncated, synced) = with_heap_cap(TRIM_HEADROOM, ||
+        (fs.resize(&node, block, false, &|_| Ok(())), fs.fsync(&node, false)));
+    assert_eq!(truncated, Ok(()), "the shrink was refused under a heap that holds one trim batch");
+    assert_eq!(synced, Ok(()));
+    // The crash: the image as the shrink's own publication left it.
+    let crashed = disk.image();
+    drop((node, fs));
+    {
+        let (_, cold) = mount(crashed.clone(), false, 2_415_156_123);
+        let frag = open(&cold, b"frag");
+        assert_eq!(frag.size.load(Ordering::Acquire), block);
+        assert!(cold.getattr(frag.ino).unwrap().blocks > BLOCK_SECTORS,
+            "the shrink's publication left no trim in progress to crash in");
+        assert_eq!(read_at(&cold, &frag, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
+    }
+    check_image(&crashed, "m3-crashed");
+    let (disk, fs) = mount(crashed, true, 2_415_156_124);
+    let frag = open(&fs, b"frag");
+    // The mount serves the file with its trim pending (review M6): its
+    // size is the recorded one and its bytes are the kept block's.
+    assert_eq!(frag.size.load(Ordering::Acquire), block);
+    assert_eq!(read_at(&fs, &frag, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
+    // Growing past the old end finishes the trim first, and shows zeros
+    // where the trimmed extents were.
+    assert_eq!(fs.resize(&frag, old_size, false, &|_| Ok(())), Ok(()));
+    let bytes = read_at(&fs, &frag, 0, old_size as usize);
+    assert!(bytes[..BLOCK_SIZE] == [FRAGMENT; BLOCK_SIZE]);
+    assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back");
+    assert_eq!(fs.fsync(&frag, false), Ok(()));
+    let image = disk.image();
+    check_image(&image, "m3-resumed");
+    let (_, cold) = mount(image, false, 2_415_156_125);
+    let bytes = read_at(&cold, &open(&cold, b"frag"), 0, old_size as usize);
+    assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back after remount");
+}
+
+// Review C1 on #3362: N+1 shrinks a file whose pages frozen N still holds,
+// then writes past the new end. N's drain maps those pages, so N+1's trim,
+// replayed onto N's installed view, leaves extents pending that N+1's view
+// did not hold. The write must publish, and the bytes between the new end and
+// the write must read as zeros, live and cold.
+#[test]
+fn c1_growth_after_a_shrink_during_a_freeze_finishes_the_replayed_trim() {
+    const PAGES: u64 = 40;
+    let block = BLOCK_SIZE as u64;
+    let (disk, fs) = mount(image(16384, 4096, &[(b"file", 0, 0)]), true, 2_415_156_200);
+    let node = open(&fs, b"file");
+    // One page in each even block: N's drain maps each as its own extent,
+    // more than one trim batch removes.
+    for page in 0..PAGES {
+        assert_eq!(write_at(&fs, &node, 2 * page * block, &[FRAGMENT; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    }
+    let end = 2 * PAGES * block;
+    let (live, handle) = (fs.clone(), node.clone());
+    let (shrunk, grown) = commit_with(&fs, "publication", true, move || {
+        (live.resize(&handle, 0, false, &|_| Ok(())), write_at(&live, &handle, end, b"Z"))
+    });
+    assert_eq!(shrunk, Ok(()));
+    assert_eq!(grown, Ok(1));
+    let mut expected = vec![0; end as usize + 1];
+    expected[end as usize] = b'Z';
+    assert!(read_at(&fs, &node, 0, expected.len()) == expected, "a truncated byte came back after the replay");
+    publish_open(&fs);
+    assert_eq!(fs.read_only(), Ok(false), "the replayed growth failed the mount: {:?}", fs.failure());
+    assert_eq!(fs.fsync(&node, false), Ok(()));
+    assert!(read_at(&fs, &node, 0, expected.len()) == expected, "live bytes after the growth published");
+    let image = disk.image();
+    check_image(&image, "c1-grown");
+    let (_, cold) = mount(image, false, 2_415_156_201);
+    assert!(read_at(&cold, &open(&cold, b"file"), 0, expected.len()) == expected, "cold bytes");
+}
+
+/// The superblock of the image's newest valid generation.
+fn newest_superblock(disk: &Disk) -> Superblock {
+    super::super::recover::recover(disk, false).unwrap()
+}
+
+// Review C2 on #3362: a kernel built before TRIM ignores the item, so a
+// writable mount there could grow the file over the extents still to trim,
+// and a later upgrade would replay the old trim over its fsynced writes. The
+// format gives unknown ro_compat bits a read-only mount only (format.md,
+// offset 72), so an image with a trim pending must set the TRIM bit (bit 0),
+// and an image without one must leave it clear.
+#[test]
+fn c2_a_pending_trim_sets_the_read_only_compatible_bit() {
+    const RO_COMPAT_TRIM: u64 = 1;
+    let (disk, fs) = mount(fragmented_image(), true, 2_415_156_202);
+    let node = open(&fs, b"frag");
+    let block = BLOCK_SIZE as u64;
+    assert_eq!(newest_superblock(&disk).ro_compat, 0);
+    assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+    assert_eq!(fs.fsync(&node, false), Ok(()));
+    assert!(fs.getattr(node.ino).unwrap().blocks > BLOCK_SECTORS, "the shrink's publication left no trim pending");
+    assert_eq!(newest_superblock(&disk).ro_compat, RO_COMPAT_TRIM, "a pending trim left ro_compat clear");
+    {
+        // This kernel knows the bit: it mounts the image writable.
+        let (_, again) = mount(disk.image(), true, 2_415_156_203);
+        assert_eq!(again.read_only(), Ok(false));
+    }
+    for _ in 0..FRAGMENTS {
+        if fs.getattr(node.ino).unwrap().blocks == BLOCK_SECTORS { break; }
+        publish_open(&fs);
+    }
+    assert_eq!(fs.getattr(node.ino).unwrap().blocks, BLOCK_SECTORS, "the trim did not finish");
+    assert_eq!(newest_superblock(&disk).ro_compat, 0, "a finished trim left the TRIM bit set");
+}
+
+/// An image whose file "frag" maps `fragments` one-block extents, one per
+/// even block.
+fn fragmented_image_of(fragments: u64, global_reserve: u64) -> Vec<u8> {
+    let total_blocks = 16384u64;
+    let disk = Disk(HostMutex::new(vec![0; total_blocks as usize * BLOCK_SIZE]));
+    let sb = Superblock { fs_uuid: [0x5e; 16], generation: 1, slot: 1, total_blocks, global_reserve,
+        next_root_id: 2, dirhash_key: [0x35; 16], ..Superblock::default() };
+    let at = Time { seconds: 0, nanos: 0 };
+    {
+        let mut view = Files::format(super::super::commit::DeviceStore(&disk), &sb).unwrap();
+        let ino = view.create(ROOT_DIR, b"frag", 0o644, at).unwrap();
+        for fragment in 0..fragments {
+            view.write(&disk, ino, 2 * fragment * BLOCK_SIZE as u64, &[FRAGMENT; BLOCK_SIZE], at).unwrap();
+        }
+        view.fsync(&disk, &mut Committer::format(sb)).unwrap();
+    }
+    disk.0.into_inner().unwrap()
+}
+
+// Review C3 on #3362: a staging-tree attach indexes the draft's ORPHAN and
+// TRIM items before it reads the draft's root directory. A refused read of
+// that directory must report ENOMEM and leave no staged item indexed and no
+// staging tree served, so the next publication runs only the booted tree's
+// work, and a later attach succeeds.
+#[test]
+fn c3_a_refused_staging_attach_leaves_no_staged_work_indexed() {
+    use super::dirty_heap_bound::refuse_allocation;
+    let (_, fs) = mount(fragmented_image_of(40, 4096), true, 2_415_156_204);
+    let node = open(&fs, b"frag");
+    assert_eq!(fs.resize(&node, 0, false, &|_| Ok(())), Ok(()));
+    // The draft's tree carries the TRIM item; the booted tree's trim then finishes.
+    super::staging_tree::clone_root(&fs, b"draft", 0);
+    for _ in 0..40 {
+        publish_open(&fs);
+        if !fs.inner.state.lock().files.files.has_trims() { break; }
+    }
+    assert!(!fs.inner.state.lock().files.files.has_trims(), "the booted tree's trim did not finish");
+    // The draft root directory's INODE copy.
+    let (attached, refused) = refuse_allocation(Inode::default().encode().len(), 1,
+        || fs.attach_staging(b"draft"));
+    assert!(refused, "the attach read no INODE item");
+    assert_eq!(attached, Err(Errno(ENOMEM)));
+    {
+        let state = fs.inner.state.lock();
+        assert!(!state.files.files.includes_staging_tree(), "the refused attach still serves the draft");
+        assert_eq!(state.files.files.next_trim(), None, "the refused attach left the draft's trim indexed");
+    }
+    publish_open(&fs);
+    assert_eq!(fs.read_only(), Ok(false), "{:?}", fs.failure());
+    assert!(fs.attach_staging(b"draft").is_ok(), "a later attach failed");
+}
+
+// Review M4 on #3362: an unaligned shrink reads whether a block backs its
+// tail page, and its publication writes that page back. Neither may collect
+// the file's extent list, whose size grows with the extent count.
+#[test]
+fn m4_an_unaligned_shrink_collects_no_extent_list() {
+    use super::dirty_heap_bound::largest_allocation;
+    const EXTENTS: u64 = 2000;
+    let (_, fs) = mount(fragmented_image_of(EXTENTS, 4096), true, 2_415_156_205);
+    let node = open(&fs, b"frag");
+    let list = core::mem::size_of::<(format::Key, format::Extent)>() * EXTENTS as usize;
+    let ((shrunk, synced), largest) = largest_allocation(||
+        (fs.resize(&node, 100, false, &|_| Ok(())), fs.fsync(&node, false)));
+    assert_eq!(shrunk, Ok(()));
+    assert_eq!(synced, Ok(()));
+    assert!(largest < list, "the shrink took {largest} bytes at once; the file's extent list is {list}");
+    assert_eq!(read_at(&fs, &node, 0, BLOCK_SIZE), [FRAGMENT; 100]);
+}
+
+/// Grant away the blocks beyond `available` that operations freeing space
+/// may use (design 2.8), as another operation's outstanding grant would.
+fn hold_all_but(fs: &Fs, available: u64) -> Grant {
+    let mut state = fs.inner.state.lock();
+    let free = state.durable.free_blocks;
+    let take = free - state.reservations.0.lock().charged() - available;
+    state.reservations.reserve(free, take, Operation::Truncate).unwrap()
+}
+
+// Review M7 on #3362: a nearly full volume admits a shrink but each later
+// batch of its trim asked the ledger for a fixed 18-edit worst case, larger
+// than the space that admitted the shrink, so the trim did not continue. The
+// space the shrink was granted, and one generation's copy-on-write headroom,
+// carry the trim to its end, and the file can grow again.
+#[test]
+fn m7_the_space_that_admits_a_shrink_finishes_its_trim() {
+    // One generation's copy-on-write headroom: 1 MiB.
+    const HEADROOM: u64 = 256;
+    let block = BLOCK_SIZE as u64;
+    let granted = {
+        let (_, fs) = mount(fragmented_image(), true, 2_415_156_206);
+        let node = open(&fs, b"frag");
+        assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+        let blocks = fs.inner.state.lock().grants.blocks;
+        blocks
+    };
+    let (_, fs) = mount(fragmented_image(), true, 2_415_156_207);
+    let node = open(&fs, b"frag");
+    let old_size = node.size.load(Ordering::Acquire);
+    let held = hold_all_but(&fs, granted + HEADROOM);
+    assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+    for _ in 0..FRAGMENTS {
+        if fs.getattr(node.ino).unwrap().blocks == BLOCK_SECTORS { break; }
+        publish_open(&fs);
+    }
+    let blocks = fs.getattr(node.ino).unwrap().blocks;
+    fs.inner.state.lock().reservations.release(held);
+    assert_eq!(blocks, BLOCK_SECTORS, "the trim stalled with {granted} + {HEADROOM} blocks available");
+    assert_eq!(fs.resize(&node, old_size, false, &|_| Ok(())), Ok(()));
+    let bytes = read_at(&fs, &node, 0, old_size as usize);
+    assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back");
+}
+
+// Review M8 on #3362: a write that starts at RLIMIT_FSIZE is refused for the
+// limit (the caller raises SIGXFSZ), not for the trim it would finish first.
+// With the free blocks granted away, a trim batch cannot be admitted.
+#[test]
+fn m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim() {
+    let block = BLOCK_SIZE as u64;
+    let (_, fs) = mount(fragmented_image(), true, 2_415_156_208);
+    let node = open(&fs, b"frag");
+    assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+    assert!(fs.inner.state.lock().files.pending_trim(node.ino).is_some(), "the shrink left no trim pending");
+    let held = hold_all_but(&fs, 0);
+    let at_limit = |at| fs.write(&node, WriteReq { at, limit: block, clear_setid: false }, b"x").map(|w| w.bytes);
+    let (appended, written) = (at_limit(WriteAt::Append), at_limit(WriteAt::Offset(block)));
+    fs.inner.state.lock().reservations.release(held);
+    assert!(matches!(appended, Err(WriteError::FileSizeLimit)), "append: {appended:?}");
+    assert!(matches!(written, Err(WriteError::FileSizeLimit)), "write at the limit: {written:?}");
+}
+
+// Review M6 on #3362: writable mount recovery ran trim batches for each
+// writable root before it exposed the mount, so a refused batch allocation
+// became EIO and the mount failed, and a trim pending in a root other than
+// the one mounted could fail that mount. A batch refused for memory parks
+// and retries like any publication step (DEV-97(3)), so the mount must come
+// up writable, and its publications finish the booted tree's trim.
+#[test]
+fn m6_a_refused_trim_batch_does_not_fail_a_writable_mount() {
+    use super::dirty_heap_bound::refuse_allocation;
+    let block = BLOCK_SIZE as u64;
+    let image = {
+        let (disk, fs) = mount(fragmented_image(), true, 2_415_156_209);
+        let node = open(&fs, b"frag");
+        assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+        // The writable clone "draft" carries the pending trim too.
+        super::staging_tree::clone_root(&fs, b"draft", 0);
+        assert_eq!(fs.fsync(&node, false), Ok(()));
+        assert!(fs.getattr(node.ino).unwrap().blocks > BLOCK_SECTORS, "no trim pending at the crash");
+        disk.image()
+    };
+    // A trim batch's list: TRIM_BATCH + 1 (Key, Extent) entries.
+    let batch = core::mem::size_of::<(format::Key, format::Extent)>() * (ops::TRIM_BATCH + 1);
+    let (mounted, _) = refuse_allocation(batch, 1, || {
+        let disk = Arc::new(Disk(HostMutex::new(image.clone())));
+        BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 2_415_156_210, 1)
+            .map(|fs| (disk, fs))
+    });
+    let (disk, fs) = mounted.expect("a refused trim batch failed the writable mount");
+    assert_eq!(fs.read_only(), Ok(false));
+    let node = open(&fs, b"frag");
+    for _ in 0..FRAGMENTS {
+        if fs.getattr(node.ino).unwrap().blocks == BLOCK_SECTORS { break; }
+        publish_open(&fs);
+    }
+    assert_eq!(fs.getattr(node.ino).unwrap().blocks, BLOCK_SECTORS, "the mount's publications did not finish the trim");
+    check_image(&disk.image(), "m6-resumed");
 }

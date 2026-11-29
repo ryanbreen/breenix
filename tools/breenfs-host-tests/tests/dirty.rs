@@ -18,6 +18,8 @@ pub mod syscall {
 }
 #[path = "../../../kernel/src/fs/breenfs/dirty.rs"]
 pub mod dirty;
+#[path = "../../../kernel/src/fs/breenfs/ordered.rs"]
+pub mod ordered;
 pub mod format {
     pub use breenfs_host_tests::format::BLOCK_SIZE;
 }
