@@ -68,6 +68,11 @@ mod arch_impl {
         }
     }
 }
+#[path = "block_wait_host.rs"]
+mod block_wait_host;
+#[path = "../../kernel/src/drivers/block_wait.rs"]
+pub(crate) mod block_wait;
+
 mod drivers {
     pub mod ahci {
         pub mod admission_wait {
@@ -77,21 +82,7 @@ mod drivers {
             }
         }
     }
-    pub mod block_wait {
-        pub struct AdmissionWait;
-        impl AdmissionWait {
-            pub const fn new() -> Self { Self }
-            pub fn wait(&self, ready: impl FnOnce() -> bool) -> bool {
-                if !ready() {
-                    crate::run_park_hook();
-                }
-                true
-            }
-            pub fn wake_one(&self) {}
-            pub fn wake_all(&self) {}
-            pub fn wake_all_from_irq(&self) {}
-        }
-    }
+    pub(crate) use crate::block_wait;
     pub mod pci {
         pub struct Device;
     }
@@ -111,19 +102,35 @@ mod sync {
             super::virtio::block::host_cases::before_masked_section();
             self.raw_lock()
         }
+        pub fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, T>> {
+            self.0.0.try_lock().ok()
+        }
         pub fn raw_lock(&self) -> std::sync::MutexGuard<'_, T> {
             self.0.lock()
         }
     }
 }
 mod task {
+    pub mod event_queue {
+        pub use crate::block_wait_host::Hooks;
+    }
+    pub mod park_core {
+        pub use crate::block_wait_host::ParkHooks;
+    }
+    pub mod thread {
+        pub use crate::block_wait_host::{current_kill_pending, KillCustody};
+        pub fn current_wait_must_unwind() -> bool { current_kill_pending() }
+    }
     pub mod waitqueue {
-        pub use crate::WaitQueueHead;
+        pub use crate::{block_wait_host::KernelHooks, WaitQueueHead};
     }
     pub mod completion {
         pub use crate::Completion;
     }
     pub mod park {
+        pub use crate::block_wait_host::Arrival;
+        pub fn release_baseline() {}
+        pub fn retake_baseline(_: ()) {}
         use crate::{Ordering, WaitQueueHead, CAN_SLEEP, REFUSE_WAITER_ALLOCATION};
         #[derive(PartialEq, Eq, Clone, Copy)]
         pub enum IoContext {

@@ -34,6 +34,11 @@ could wait indefinitely.
 - AHCI keeps the four existing tracked completion records per port because
   only those entries can be observed by the interrupt path. Admission uses
   the stack nodes in the per-port list.
+- A woken AHCI writer that leaves admission without taking the port passes
+  the wake on while the port is free (DEV-96(2)). This covers a refusal, a
+  CPU with neither the controller interrupt nor a completion poller
+  (`CompletionNotReady`), and the deadline below. Without it, a second
+  writer slept with the port free until unrelated I/O on that port.
 - AHCI rechecks the five-second write-admission deadline on wake and passes
   on the wake if it times out with the port free. Expiry alone does not wake
   the writer because registering a scheduler deadline can grow the timer
@@ -58,7 +63,39 @@ woken, preserves its entry brake and interrupt mask, and writes the expected
 bytes. The same harness uses `AHCI_ROOT` to select main and reproduce the
 earlier waiter-allocation failure.
 
-The VirtIO PCI and MMIO models hold an overlapping range and both chain
-slots, release them at successive waits, and verify the device write and its
-bytes. The NVMe model verifies the command, DMA payload and completion
-retirement. Validation is host-only under DEV-30.
+A second AHCI case (DEV-96(2)) parks two writers on a port with no
+controller interrupt. The first is woken on a CPU without a poller, or in a
+context that is refused, and leaves. The case checks that the second writer
+is woken and completes. It fails on #3368's merge commit.
+
+The VirtIO PCI, MMIO and NVMe models compile the production
+`drivers/block_wait.rs` against `tests/fixtures/block_wait_host.rs`. That
+fixture gives each simulated thread its own park word, and a sleep fails
+unless the thread was woken before it returns. A deleted wake therefore fails
+a case instead of falling back to a retry.
+
+- The VirtIO write case has a writer sleep three times. The first sleep ends
+  when a flush queued ahead of it is killed and gives its turn back. The
+  second ends when the held range is released. The third ends when a writer
+  on other sectors retires a chain through the driver.
+- Two stop cases park one writer on a chain and one on the held range. Then
+  they stop the queue, either through the abandoned-wait stop or through a
+  used ring whose index runs past the chains published. Both writers must
+  be woken to return the device error.
+- The NVMe model releases its gate and wedges it, one case each.
+
+Deleting any one of these wakes makes a case fail:
+
+- the 7 VirtIO PCI wakes other than the submit-error wake;
+- the 7 VirtIO MMIO wakes other than the submit-error wake;
+- both NVMe wakes;
+- both AHCI write wakes.
+
+Validation is host-only under DEV-30.
+
+Deviation under DEV-39(2): the chain wake after a submission error
+(`SubmitError::Length` or `Full`) has no case. `transfer` cuts a request into
+chunks of `chain_bytes` and the write entry points validate sector lengths
+before submission (`kernel/src/drivers/virtio/block.rs` `transfer` and
+`validate_transfer`), so no request
+through the driver API reaches that arm without corrupting engine state.

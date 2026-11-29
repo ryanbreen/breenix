@@ -1,7 +1,7 @@
 use super::*;
 use crate::blk_queue::{request_type, status, Limits};
 use crate::{
-    fence, AtomicUsize, OnceLock, StdMutex, CAN_SLEEP, PARK_HOOK, REFUSE_WAITER_ALLOCATION,
+    block_wait_host, fence, AtomicUsize, OnceLock, StdMutex, CAN_SLEEP, PARK_HOOK, REFUSE_WAITER_ALLOCATION,
     SHARED_PUBLISH,
 };
 use core::ptr::{read_volatile, write_volatile};
@@ -274,15 +274,31 @@ fn flush_turn() {
     gate.release(held);
 }
 
+/// The writer's three admission sleeps. `block_wait_host` fails a sleep that
+/// returns without a wake, so each step must reach the writer through one
+/// production wake: a flush queued ahead of it gives its turn back
+/// (`cancel_flush`), the held range is released, and a chain retires.
 fn release_write_blocker() {
     let device = dev();
     match PARKS.fetch_add(1, Ordering::SeqCst) {
-        0 => device.request_gate.release(HELD.load(Ordering::SeqCst)),
-        1 => device.with_engine(|engine| {
-            assert_eq!(engine.free_slots(), 0);
-            engine.unreserve(0);
+        // A flush (thread 2) queues behind the held write and is killed
+        // while it waits.
+        0 => block_wait_host::as_thread(2, || {
+            let flush = block_wait_host::during_sleep(block_wait_host::cancel_current, || device.flush());
+            assert!(flush.is_err());
         }),
-        _ => panic!("unexpected third admission wait"),
+        1 => device.request_gate.release(HELD.load(Ordering::SeqCst)),
+        // Slot 1's stand-in owner lets go outside the driver. A writer on
+        // other sectors (thread 3) takes the slot and retires its chain
+        // through the driver.
+        2 => {
+            device.with_engine(|engine| {
+                assert_eq!(engine.free_slots(), 0);
+                engine.unreserve(1);
+            });
+            block_wait_host::as_thread(3, || assert_eq!(device.write_sectors(200, &[0x5a; 512]), Ok(())));
+        }
+        _ => panic!("unexpected fourth admission wait"),
     }
 }
 
@@ -298,9 +314,60 @@ fn write_under_refusal() {
     REFUSE_WAITER_ALLOCATION.store(true, Ordering::SeqCst);
 
     assert_eq!(device.write_sectors(0, &[0xa5; 512]), Ok(()));
-    assert_eq!(PARKS.load(Ordering::SeqCst), 2);
-    assert_eq!(device_log(), [(request_type::OUT, 0)]);
+    assert_eq!(PARKS.load(Ordering::SeqCst), 3);
+    assert_eq!(device_log(), [(request_type::OUT, 200), (request_type::OUT, 0)]);
     assert_eq!(DEVICE.lock().unwrap().as_ref().unwrap().disk[..512], [0xa5; 512]);
+}
+
+/// The stop the case drives: the abandoned-wait stop, or a used ring whose
+/// index runs past the chains published.
+static STOP_BY_INTERRUPT: AtomicBool = AtomicBool::new(false);
+
+fn stop_queue() {
+    let device = dev();
+    if STOP_BY_INTERRUPT.load(Ordering::SeqCst) {
+        {
+            let mut guard = DEVICE.lock().unwrap();
+            let fake = guard.as_mut().unwrap();
+            fake.used_idx = fake.used_idx.wrapping_add(1);
+            wr::<u16>(fake.used + 2, fake.used_idx);
+        }
+        assert!(device.handle_interrupt());
+    } else {
+        device.stop(BlockRequestGuard {
+            gate: &device.request_gate,
+            entry: HELD.load(Ordering::SeqCst),
+            release_on_drop: true,
+            io: IoContext::Sleepable,
+        });
+    }
+}
+
+/// While writer 1 waits for a chain, writer 2 waits for the held range, then
+/// the queue stops. Each must be woken to return the device error; writer 2
+/// has no range of its own to release, so only the stop can wake writer 1.
+fn wait_for_range_then_stop() {
+    assert_eq!(PARKS.fetch_add(1, Ordering::SeqCst), 0, "writer 1 slept twice");
+    let device = dev();
+    block_wait_host::as_thread(2, || {
+        let second = block_wait_host::during_sleep(stop_queue, || device.write_sectors(0, &[0x22; 512]));
+        assert_eq!(second, Err(WEDGED_ERROR));
+    });
+}
+
+fn stop_wakes_writers(by_interrupt: bool) {
+    setup();
+    let device = dev();
+    STOP_BY_INTERRUPT.store(by_interrupt, Ordering::SeqCst);
+    HELD.store(device.request_gate.try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
+    device.with_engine(|engine| {
+        assert_eq!(engine.reserve(0x51), Some(0));
+        assert_eq!(engine.reserve(0x52), Some(1));
+    });
+    *PARK_HOOK.lock().unwrap() = Some(wait_for_range_then_stop);
+    assert_eq!(device.write_sectors(100, &[0x11; 512]), Err(WEDGED_ERROR));
+    assert_eq!(PARKS.load(Ordering::SeqCst), 1);
+    assert!(device_log().is_empty());
 }
 
 pub(crate) fn complete_device_request() {
@@ -314,6 +381,8 @@ fn pci_interleaving() {
         "shared_publish" => shared_publish(),
         "flush_turn" => flush_turn(),
         "write_under_refusal" => write_under_refusal(),
+        "stop_wakes_writers" => stop_wakes_writers(false),
+        "broken_ring_wakes_writers" => stop_wakes_writers(true),
         case => panic!("unknown case {case}"),
     }
 }

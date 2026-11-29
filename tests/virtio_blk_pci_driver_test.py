@@ -38,6 +38,12 @@ class VirtioBlkPciDriver(unittest.TestCase):
     def test_contended_write_survives_refused_waiter_allocation(self):
         self.run_case("write_under_refusal")
 
+    def test_a_stopped_queue_wakes_range_and_chain_writers(self):
+        self.run_case("stop_wakes_writers")
+
+    def test_a_broken_used_ring_wakes_range_and_chain_writers(self):
+        self.run_case("broken_ring_wakes_writers")
+
 
 if __name__ == "__main__":
     unittest.main()
