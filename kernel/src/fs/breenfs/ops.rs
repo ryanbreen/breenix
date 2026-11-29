@@ -1008,6 +1008,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         root.created_generation = self.txn.generation();
         root.flags = u32::from(read_only);
         root.name = format::copied(name)?;
+        // The ROOT record's queue slot comes before the reference it records.
+        self.txn.reserve_root_change()?;
         self.txn.increment(root.root.addr, 4)?;
         self.txn.update_root(id, root.clone())?;
         Arc::make_mut(&mut self.roots).insert(id, root);
@@ -1033,8 +1035,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let next = id.checked_add(1).ok_or(Error::ENOSPC)?;
         let generation = self.txn.generation();
         let uuid = self.txn.view().read_node(self.root.root)?.header.fs_uuid;
-        // The name's copy comes before the new tree is allocated.
+        // The name's copy and the ROOT record's queue slot come before the
+        // new tree is allocated.
         let name = format::copied(name)?;
+        self.txn.reserve_root_change()?;
         let mut root = self.txn.create_tree(uuid)?;
         self.txn.insert(&mut root, key(2, format::INODE, 0), &root_inode(generation, at).encode())?;
         let root = Root {
@@ -1083,6 +1087,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if id == 1 || self.staging.as_ref().is_some_and(|(staged, _)| *staged == id) {
             return Err(Error::EBUSY);
         }
+        // The ROOT removal's queue slot comes before the reference drop, so a
+        // refusal leaves the ROOT and its reference as they were (review C2).
+        self.txn.reserve_root_change()?;
         self.txn.release(root.root.addr, 4, true)?;
         self.txn.delete_root(id)?;
         Arc::make_mut(&mut self.roots).remove(&id);

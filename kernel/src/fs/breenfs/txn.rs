@@ -535,6 +535,11 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     pub fn poisoned(&self) -> bool {
         self.failure.is_some()
     }
+    /// Room for one ROOT change, taken before the edit the record follows.
+    pub fn reserve_root_change(&mut self) -> Result<(), Error> {
+        self.healthy()?;
+        self.root_changes.try_reserve(1).map_err(no_memory)
+    }
     fn result<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
         match result {
             Ok(value) => {
