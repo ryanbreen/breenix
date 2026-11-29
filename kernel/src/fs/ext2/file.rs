@@ -1114,6 +1114,12 @@ pub(super) struct TailBatch {
     pub complete: bool,
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Refuse this thread's next tail batch, as a refused reservation would.
+    pub(super) static REFUSE_TAIL_BATCH: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
 /// Detach at most `limit` allocations from the tail of a block tree. Nothing
 /// is written; only the boundary path's pointer blocks (at most three) change.
 pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
@@ -1131,6 +1137,10 @@ pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
     };
     // The batch's room comes first: at most `limit` blocks, and the
     // boundary path's pointer blocks, one per indirection level.
+    #[cfg(test)]
+    if REFUSE_TAIL_BATCH.with(|refuse| refuse.replace(false)) {
+        return Err(BlockError::OutOfMemory);
+    }
     batch.blocks.try_reserve_exact(limit).map_err(|_| BlockError::OutOfMemory)?;
     batch.edits.try_reserve_exact(3).map_err(|_| BlockError::OutOfMemory)?;
     let mut budget = limit;

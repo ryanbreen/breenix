@@ -619,6 +619,32 @@ pub(crate) mod reclaim_checks {
         assert_eq!(fs.statfs().free_blocks, free - 24);
     }
 
+    // E1-15 review C5: a truncate publishes its shorter EOF before it
+    // reclaims the suffix. A refused tail batch is retried, not reported as
+    // the I/O failure that makes the truncate fail after it took effect.
+    #[test]
+    fn refused_tail_batch_is_retried_after_the_eof_moved() {
+        const BLOCK: u64 = 4096;
+        let (mut fs, data, _, _) = two_orphans();
+        data.lock().unwrap()[3 * 4096..3 * 4096 + 3].copy_from_slice(&[0xff, 0xff, 0x3f]);
+        fs.block_groups[0].bg_free_blocks_count = 490;
+        fs.superblock.s_free_blocks_count = 490;
+        let mut inode = fs.read_inode(1).unwrap();
+        inode.i_block[0] = 20;
+        inode.i_block[1] = 0;
+        inode.i_size = BLOCK as u32;
+        fs.write_inode(1, &inode).unwrap();
+        let free = fs.statfs().free_blocks;
+        let mut reclaim = fs.resize_file_disk(1, 0, false).unwrap().unwrap();
+        assert_eq!(fs.read_inode(1).unwrap().size(), 0, "the shrink did not publish its EOF");
+        file::REFUSE_TAIL_BATCH.with(|refuse| refuse.set(true));
+        let refused = reclaim.finish(&mut fs, 1, &mut 128);
+        assert!(!file::REFUSE_TAIL_BATCH.with(|refuse| refuse.get()), "the reclaim took no tail batch");
+        assert!(matches!(refused, Ok(false)), "a refused tail batch was not left to a retry");
+        assert!(reclaim.finish(&mut fs, 1, &mut 128).ok().unwrap(), "the retry did not finish");
+        assert_eq!(fs.statfs().free_blocks, free + 1, "the suffix block was not freed");
+    }
+
     #[test]
     fn pending_orphans_release_exhausted_space_for_the_next_allocation() {
         let (mut fs, data, _, _) = two_orphans();
