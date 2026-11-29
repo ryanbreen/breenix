@@ -8,7 +8,7 @@ use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
     bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, page_daemon_pass, populate,
-    reclaim, EVICT_BUDGET, RECLAIM_BATCH,
+    quarantine_frames, reclaim, EVICT_BUDGET, FREED_BYTE, RECLAIM_BATCH,
 };
 
 /// A 16 MiB file, the stand-in for the rustc driver (4,096 pages, 16 MiB).
@@ -362,4 +362,47 @@ fn a_page_truncated_while_isolated_is_freed_off_the_lists() {
     assert_eq!((report.isolated, report.freed), (4, 0), "the dirty pages' scan: {report:?}");
     assert_eq!(cached(&node), 0, "pages left after the truncation");
     assert_eq!(page_daemon_pass(64).isolated, 0, "the lists still hold the truncated pages");
+}
+
+/// A writeback snapshot names its pages' frames, then copies them after a
+/// gap with the map lock released. A second fsync in that gap writes the
+/// pages and makes them clean, and reclaim frees them; the first fsync's
+/// copy must then not read those frames. Freed frames are quarantined and
+/// filled with `FREED_BYTE`, so a copy from one writes that byte into the
+/// file. Red at 4ddbaf390, where the file read back `FREED_BYTE`.
+#[test]
+fn a_writeback_copies_no_frame_freed_after_its_snapshot() {
+    own_lru_pool();
+    let (fs, made) = files(3_406_011, &[b"sync"], &[4]);
+    let node = fs.open(made[0].0).unwrap();
+    let length = made[0].1.len() as u64;
+    let store = bind_host(node.clone(), length, true, true, true);
+    for page in 0..4 {
+        store.store(page * BLOCK_SIZE as u64, 0x5a).unwrap();
+    }
+    drop(store);
+    let (second, synced) = (fs.clone(), node.clone());
+    let freed = Arc::new(std::sync::Mutex::new(None));
+    let seen = freed.clone();
+    fill_window::on_snapshot(Some(Box::new(move |_| {
+        if seen.lock().unwrap().is_some() {
+            return;
+        }
+        second.fsync(&synced, false).unwrap();
+        quarantine_frames(true);
+        *seen.lock().unwrap() = Some(reclaim(64, true).freed);
+    })));
+    let result = fs.fsync(&node, false);
+    fill_window::on_snapshot(None);
+    quarantine_frames(false);
+    result.unwrap();
+    assert_eq!(*freed.lock().unwrap(), Some(4), "reclaim in the gap freed the snapshot's pages");
+    let mut bytes = vec![0; length as usize];
+    assert_eq!(fs.read(&node, 0, &mut bytes), Ok(bytes.len()));
+    for page in 0..4 {
+        let at = page * BLOCK_SIZE;
+        assert_ne!(bytes[at], FREED_BYTE, "page {page} was written from a freed frame");
+        assert_eq!(bytes[at], 0x5a, "page {page}'s store");
+        assert!(bytes[at + 1..at + BLOCK_SIZE] == made[0].1[at + 1..at + BLOCK_SIZE], "page {page}'s other bytes");
+    }
 }

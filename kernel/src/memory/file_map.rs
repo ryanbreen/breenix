@@ -2093,6 +2093,8 @@ impl MapState {
             let generation = if length == 0 {
                 None
             } else {
+                #[cfg(test)]
+                fill_window::snapshot(run[0].index);
                 let inner = self.state.inner.lock();
                 for (slot, page) in run.iter().enumerate() {
                     let at = slot * PAGE_SIZE as usize;
@@ -3152,6 +3154,18 @@ pub mod fill_window {
     }
     pub(super) fn judged(pages: u64) {
         run(&JUDGED, pages);
+    }
+    std::thread_local! {
+        static SNAPSHOT: RefCell<Hook> = const { RefCell::new(None) };
+    }
+    /// Run `hook(first)` when this thread's writeback has taken a snapshot
+    /// and released the map lock, before it copies the run from file page
+    /// `first`.
+    pub fn on_snapshot(hook: Hook) {
+        SNAPSHOT.with(|slot| *slot.borrow_mut() = hook);
+    }
+    pub(super) fn snapshot(first: u64) {
+        run(&SNAPSHOT, first);
     }
 }
 

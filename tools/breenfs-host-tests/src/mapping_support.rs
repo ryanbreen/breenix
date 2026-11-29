@@ -277,6 +277,15 @@ impl CachePage {
     unsafe fn adopt(frame: PhysFrame) -> Self { Self { frame } }
     fn ptr(&self) -> *mut u8 { frame_ptr(self.frame) }
 }
+std::thread_local! {
+    static QUARANTINE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+/// The byte a quarantined freed frame holds.
+pub const FREED_BYTE: u8 = 0xf5;
+/// While set, this thread's freed host frames are filled with `FREED_BYTE`
+/// and kept instead of returned, so a copy from a freed frame reads that
+/// byte rather than memory the host may have reused.
+pub fn quarantine_frames(on: bool) { QUARANTINE.with(|slot| slot.set(on)); }
 impl Drop for CachePage {
     fn drop(&mut self) {
         let desc = desc(self.frame);
@@ -284,6 +293,11 @@ impl Drop for CachePage {
             // The allocator's free lists share the descriptor's link words
             // with the LRU lists, so a frame is freed only once it is off them.
             assert_eq!(desc.pflags() as u8 & (lru::ON_LRU | lru::ISOLATED), 0, "a frame freed while the LRU links it");
+            if QUARANTINE.with(core::cell::Cell::get) {
+                // SAFETY: the last reference to a host frame; it is kept, never reused.
+                unsafe { core::ptr::write_bytes(self.ptr(), FREED_BYTE, PAGE_SIZE as usize) };
+                return;
+            }
             // SAFETY: the last reference to a frame `allocate` made.
             unsafe { alloc::alloc::dealloc(self.frame.0 as *mut u8, HOST_FRAME) };
         }
