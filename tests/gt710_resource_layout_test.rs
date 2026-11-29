@@ -1,5 +1,6 @@
 //! Native storage geometry and retirement, exercised with the real allocator/VM.
 #![allow(dead_code)] // Standalone harness includes complete hardware memory modules.
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/memory.rs"] mod memory;
 #[path = "../kernel/src/gpu/gk208/vm.rs"] mod vm;

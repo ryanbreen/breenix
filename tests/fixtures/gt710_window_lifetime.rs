@@ -1,4 +1,5 @@
 #![allow(dead_code)] // Production records include fields exercised by the other native harnesses.
+#![feature(allocator_api)]
 extern crate alloc;
 use std::{cell::{Cell,RefCell},collections::BTreeMap,sync::{Arc,Mutex,MutexGuard,atomic::{AtomicU64,Ordering}}};
 const PAGE:usize=4096;

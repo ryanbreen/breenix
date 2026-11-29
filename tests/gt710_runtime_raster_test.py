@@ -18,6 +18,7 @@ def fixture_source():
     call='e.select_raster(r,s,index).map(|_|())' if 'surface: ' in select else 'e.select_raster(r,s.width,s.height)'
     phases=item((ROOT/'libs/gpu-abi/src/lib.rs').read_text(),'pub mod mode_phase {')
     code=r'''#![allow(dead_code)]
+#![feature(allocator_api)]
 extern crate alloc;
 mod gpu_abi {PHASES}
 use std::collections::BTreeMap;

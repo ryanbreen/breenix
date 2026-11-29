@@ -1,3 +1,4 @@
+#![feature(allocator_api)]
 extern crate alloc;
 use std::{cell::{Cell,RefCell},collections::BTreeMap,sync::{Arc,atomic::{AtomicU64,Ordering}}};
 const PAGE:usize=4096;

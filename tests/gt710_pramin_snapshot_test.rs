@@ -1,4 +1,5 @@
 //! Wide aperture snapshots preserve complete bytes and restore the firmware bank.
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/memory.rs"] pub mod memory;
 struct Aperture { bank:u32, pairs:usize }

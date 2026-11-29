@@ -1,5 +1,6 @@
 //! Native PRESENT must latch the resource itself before returning its fence.
 #![allow(dead_code)] // Hardware modules include APIs beyond this host fixture.
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/memory.rs"] mod memory;
 #[path = "../kernel/src/gpu/gk208/vm.rs"] mod vm;
