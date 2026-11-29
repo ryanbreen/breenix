@@ -24,6 +24,8 @@ pub(super) struct Connection {
     state: Mutex<TcpConnection>,
     rx_pending: AtomicBool,
     backlog: Mutex<Backlog>,
+    /// When work was first handed to the worker since the last output claim.
+    deferred_ns: AtomicU64,
 }
 
 impl Connection {
@@ -41,8 +43,16 @@ impl Connection {
             backlog: Mutex::new(Backlog::new(&conn)),
             state: Mutex::new(conn),
             rx_pending: AtomicBool::new(false),
+            deferred_ns: AtomicU64::new(0),
         })
         .map_err(|_| ENOMEM)
+    }
+
+    /// Stamp the first worker handoff since the last output claim.
+    pub fn note_deferral(&self) {
+        let _ =
+            self.deferred_ns
+                .compare_exchange(0, now_ns(), Ordering::Relaxed, Ordering::Relaxed);
     }
 
     pub fn live(&self) -> bool {
@@ -159,6 +169,8 @@ impl Connection {
                 self.expires.store(expiry, Ordering::Release);
                 if expiry_due(expiry) {
                     effects.retired = self.lifetime.fetch_and(!LIVE, Ordering::AcqRel) & LIVE != 0;
+                    RX_BACKLOG_EXPIRED_DROPS
+                        .fetch_add(queue.packets.len() as u64, Ordering::Relaxed);
                     queue.packets.clear();
                     self.rx_pending.store(false, Ordering::Release);
                 }
@@ -200,9 +212,20 @@ impl Connection {
             if !self.live()
                 || (!self.output_ready.load(Ordering::Acquire)
                     && !self.rx_pending.load(Ordering::Acquire))
-                || self.output_owner.swap(true, Ordering::AcqRel)
             {
                 return;
+            }
+            if self.output_owner.swap(true, Ordering::AcqRel) {
+                OUTPUT_CLAIMS_LOST.fetch_add(1, Ordering::Relaxed);
+                if crate::per_cpu::in_interrupt() {
+                    OUTPUT_IRQ_CLAIMS_LOST.fetch_add(1, Ordering::Relaxed);
+                }
+                return;
+            }
+            let owned = now_ns();
+            let deferred = self.deferred_ns.swap(0, Ordering::Relaxed);
+            if deferred != 0 {
+                TX_DEFERRED_WAIT.add(deferred);
             }
 
             let busy = self.drive_owned(&mut blocked);
@@ -210,6 +233,7 @@ impl Connection {
             // If it already tried, this RMW acquires its unlock. Otherwise
             // a holder that is still busy will run the ACK when it releases.
             self.output_owner.swap(false, Ordering::AcqRel);
+            TX_OWNED.add(owned);
             if !self.live() {
                 return;
             }
@@ -222,9 +246,13 @@ impl Connection {
                     continue;
                 }
                 if !ack {
+                    RX_ACK_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
+                    self.note_deferral();
                     schedule_work();
                 }
             } else if self.output_ready.load(Ordering::Acquire) {
+                TX_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
+                self.note_deferral();
                 if blocked {
                     TX_RETRY.store(true, Ordering::Release);
                 } else {
@@ -289,7 +317,9 @@ impl Connection {
             }
             #[cfg(test)]
             concurrency_probe::event(concurrency_probe::Event::Submit(self.id.local_port));
+            let submitted = now_ns();
             let result = work.submit();
+            TX_SUBMIT.add(submitted);
             self.update_state(true, |conn| work.finish(conn, result));
             if self.lifetime.fetch_and(!PUBLISHING, Ordering::AcqRel) & LIVE == 0 {
                 self.retire();
@@ -329,6 +359,7 @@ impl Connection {
             let Some(packet) = packet else {
                 return;
             };
+            RX_BACKLOG_WAIT.add(packet.queued_ns);
             *remaining -= 1;
             handle_tcp_for_connection(
                 conn,
@@ -351,6 +382,14 @@ impl Connection {
     }
 
     fn receive(self: &Arc<Self>, header: TcpHeader, payload: &Inbound<'_>) {
+        let start = crate::per_cpu::in_interrupt().then(now_ns);
+        self.receive_segment(header, payload);
+        if let Some(start) = start {
+            RX_IRQ_RECEIVE.add(start);
+        }
+    }
+
+    fn receive_segment(self: &Arc<Self>, header: TcpHeader, payload: &Inbound<'_>) {
         // When state is available, retain only the range that TCP accepts.
         // Contended arrivals retain the segment itself to outlive the driver.
         let mut input = Some(header);
@@ -383,6 +422,7 @@ impl Connection {
                 header,
                 payload,
                 retention_limit,
+                queued_ns: now_ns(),
             };
             if queue.packets.len() >= RX_BACKLOG && !queue.extends_window(&packet) {
                 let counter = if queue.dispatch {
@@ -468,6 +508,7 @@ struct QueuedRx {
     header: TcpHeader,
     payload: Fragments,
     retention_limit: usize,
+    queued_ns: u64,
 }
 
 impl QueuedRx {

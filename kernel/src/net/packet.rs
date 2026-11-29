@@ -16,8 +16,8 @@ std::thread_local! {
 }
 
 pub const FRAME_SIZE: usize = 4096;
-// Kept in tcp_stats for comparison with the instrumented head. Lost
-// claims are retried before they can become refusals.
+// Progress claims retried after another socket took the selected slot.
+// A lost claim rescans the reserve instead of refusing.
 pub static PROGRESS_TAKE_RACES: AtomicU64 = AtomicU64::new(0);
 const RUN: usize = 16;
 const PROGRESS_CLAIMED: usize = usize::MAX;
@@ -180,6 +180,7 @@ impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
             }
             // The selected slot changed hands. Rescan the whole reserve
             // before reporting exhaustion.
+            PROGRESS_TAKE_RACES.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
@@ -416,8 +417,11 @@ fn dev86_progress_claim_retries_with_another_slot_free() {
     let frame = POOL.take_progress(1, 1);
     assert!(competing_frame.borrow().is_some());
     assert_eq!(
-        (frame.is_some(), PROGRESS_TAKE_RACES.load(Ordering::Relaxed) - before),
-        (true, 0),
-        "a competing connection took the first slot while the other slot was available"
+        (
+            frame.is_some(),
+            PROGRESS_TAKE_RACES.load(Ordering::Relaxed) - before
+        ),
+        (true, 1),
+        "a claim that lost its slot to a competing connection takes the other free slot"
     );
 }

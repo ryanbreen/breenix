@@ -104,9 +104,52 @@ static RX_SLOT_DROPS: AtomicU64 = AtomicU64::new(0);
 static RX_GAP_SHARE_DROPS: AtomicU64 = AtomicU64::new(0);
 static RX_FRAME_POOL_DROPS: AtomicU64 = AtomicU64::new(0);
 static RX_METADATA_DROPS: AtomicU64 = AtomicU64::new(0);
-// Keep the diagnostic row for comparison with the instrumented head.
-// Immediate ACKs now follow the state owner's release instead of this retry path.
+/// Queued RX, which carries the peer's ACKs, handed to the TCP worker
+/// instead of being drained by a releasing owner.
 static RX_ACK_WORKER_DEFERRALS: AtomicU64 = AtomicU64::new(0);
+/// Deferred output handed to the TCP worker or the next RX poll.
+static TX_WORKER_DEFERRALS: AtomicU64 = AtomicU64::new(0);
+/// Output claims that found another context already owning output, and
+/// the share of them made from interrupt context.
+static OUTPUT_CLAIMS_LOST: AtomicU64 = AtomicU64::new(0);
+static OUTPUT_IRQ_CLAIMS_LOST: AtomicU64 = AtomicU64::new(0);
+/// Queued segments discarded because their connection expired.
+static RX_BACKLOG_EXPIRED_DROPS: AtomicU64 = AtomicU64::new(0);
+
+/// One step of the output or receive path: how often it ran and the
+/// nanoseconds it took, so a throughput change can be attributed to a step.
+struct StepClock {
+    count: AtomicU64,
+    ns: AtomicU64,
+}
+
+impl StepClock {
+    const fn new() -> Self {
+        Self {
+            count: AtomicU64::new(0),
+            ns: AtomicU64::new(0),
+        }
+    }
+
+    fn add(&self, since_ns: u64) {
+        self.count.fetch_add(1, Ordering::Relaxed);
+        self.ns
+            .fetch_add(now_ns().saturating_sub(since_ns), Ordering::Relaxed);
+    }
+}
+
+/// Device submission of one prepared output.
+static TX_SUBMIT: StepClock = StepClock::new();
+/// One output ownership, from the claim to its release.
+static TX_OWNED: StepClock = StepClock::new();
+/// A worker handoff until the next output claim on that connection.
+static TX_DEFERRED_WAIT: StepClock = StepClock::new();
+/// A writer refused for send space until its next admitted write.
+static TX_WRITER_WAIT: StepClock = StepClock::new();
+/// A segment's receive in interrupt context, including the output it drives.
+static RX_IRQ_RECEIVE: StepClock = StepClock::new();
+/// A segment retained in the backlog until a state owner processes it.
+static RX_BACKLOG_WAIT: StepClock = StepClock::new();
 
 enum RxRefusal {
     Slot,
@@ -437,6 +480,13 @@ fn tcp_timer_thread() {
 #[inline]
 fn seq_lt(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) < 0
+}
+
+/// Monotonic nanoseconds, for the step clocks.
+#[inline]
+fn now_ns() -> u64 {
+    let (secs, nanos) = crate::time::get_monotonic_time_ns();
+    secs.saturating_mul(1_000_000_000).saturating_add(nanos)
 }
 
 /// Monotonic milliseconds, on the clock the scheduler's timed sleeps use.
@@ -1034,6 +1084,8 @@ pub struct TcpConnection {
     // Some(true) means another sender needs a wake when the lease ends.
     tx_preparing: Option<bool>,
     tx_pool_retry_ms: Option<u64>,
+    /// When a write was first refused for send space, 0 when none waits.
+    tx_space_wait_ns: u64,
     /// Bytes at the front of `tx_buffer` that have been sent.
     tx_sent: usize,
     /// Maximum segment size
@@ -1269,6 +1321,7 @@ impl TcpConnection {
             tx_buffer: Stream::default(),
             tx_preparing: None,
             tx_pool_retry_ms: None,
+            tx_space_wait_ns: 0,
             tx_sent: 0,
             mss: recv_mss,
             recv_mss,
@@ -2347,6 +2400,22 @@ pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
         ("progress_take_races", &super::packet::PROGRESS_TAKE_RACES),
         ("rx_ack_worker_deferrals", &RX_ACK_WORKER_DEFERRALS),
         ("rx_ack_output_failed", &RX_ACK_OUTPUT_FAILED),
+        ("rx_backlog_expired_drops", &RX_BACKLOG_EXPIRED_DROPS),
+        ("tx_worker_deferrals", &TX_WORKER_DEFERRALS),
+        ("output_claims_lost", &OUTPUT_CLAIMS_LOST),
+        ("output_irq_claims_lost", &OUTPUT_IRQ_CLAIMS_LOST),
+        ("tx_submit", &TX_SUBMIT.count),
+        ("tx_submit_ns", &TX_SUBMIT.ns),
+        ("tx_owned", &TX_OWNED.count),
+        ("tx_owned_ns", &TX_OWNED.ns),
+        ("tx_deferred_wait", &TX_DEFERRED_WAIT.count),
+        ("tx_deferred_wait_ns", &TX_DEFERRED_WAIT.ns),
+        ("tx_writer_wait", &TX_WRITER_WAIT.count),
+        ("tx_writer_wait_ns", &TX_WRITER_WAIT.ns),
+        ("rx_irq_receive", &RX_IRQ_RECEIVE.count),
+        ("rx_irq_receive_ns", &RX_IRQ_RECEIVE.ns),
+        ("rx_backlog_wait", &RX_BACKLOG_WAIT.count),
+        ("rx_backlog_wait_ns", &RX_BACKLOG_WAIT.ns),
     ];
     let mut text = alloc::string::String::new();
     // Each line is a key, ": ", up to 20 decimal digits, and a newline.
@@ -2723,6 +2792,8 @@ impl Effects {
             notice.deliver();
         }
         if self.remaining_rx {
+            RX_ACK_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
+            pin.note_deferral();
             schedule_work();
         }
         flush_timer_kick();
@@ -3617,7 +3688,13 @@ pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<Send
         }
         let take = len.min(conn.tx_space()).min(FRAME_SIZE * super::packet::MAX_FRAGMENTS);
         if take == 0 && len != 0 {
+            if conn.tx_space_wait_ns == 0 {
+                conn.tx_space_wait_ns = now_ns();
+            }
             return Err(EAGAIN);
+        }
+        if take != 0 && conn.tx_space_wait_ns != 0 {
+            TX_WRITER_WAIT.add(core::mem::take(&mut conn.tx_space_wait_ns));
         }
         let first = if take != 0 {
             if let Some(waiting) = &mut conn.tx_preparing {
