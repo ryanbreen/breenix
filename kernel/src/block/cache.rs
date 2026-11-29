@@ -46,6 +46,7 @@ pub enum PressureWait {
 pub enum WriteGroup {
     WriteThrough,
     Hold(Arc<HoldGroup>),
+    Refused,
 }
 
 /// A device-bound transaction owner. The callback asks its commit worker to run;
@@ -62,23 +63,36 @@ pub struct HoldGroup {
 
 impl WriteGroup {
     pub fn hold(device: &dyn BlockDevice, request_commit: Arc<dyn Fn() + Send + Sync>) -> Self {
-        Self::Hold(Arc::new(HoldGroup {
-            device: device.identity(),
+        Self::try_hold(device.identity(), request_commit, None).unwrap_or(Self::Refused)
+    }
+
+    fn try_hold(
+        device: usize,
+        request_commit: Arc<dyn Fn() + Send + Sync>,
+        ready_device: Option<Arc<dyn BlockDevice>>,
+    ) -> Result<Self, BlockError> {
+        Arc::try_new(HoldGroup {
+            device,
             request_commit,
             requested: AtomicBool::new(false),
-            ready_device: None,
+            ready_device,
             assisted_error: Mutex::new(None),
-        }))
+        }).map(Self::Hold).map_err(|_| BlockError::IoError)
     }
 
     /// Stage frozen copy-on-write data that may be submitted by a peer.
     /// The owner still controls the durability barriers and publication.
+    pub fn try_ready_hold(
+        device: Arc<dyn BlockDevice>,
+        request_commit: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, BlockError> {
+        Self::try_hold(device.identity(), request_commit, Some(device))
+    }
+
+    /// BreenFS's current caller checks for Hold before staging any data.
+    /// E1-15 switches it to try_ready_hold before entering publication.
     pub fn ready_hold(device: Arc<dyn BlockDevice>, request_commit: Arc<dyn Fn() + Send + Sync>) -> Self {
-        let Self::Hold(mut group) = Self::hold(device.as_ref(), request_commit) else {
-            unreachable!("Hold constructor");
-        };
-        Arc::get_mut(&mut group).expect("new Hold group").ready_device = Some(device);
-        Self::Hold(group)
+        Self::try_ready_hold(device, request_commit).unwrap_or(Self::Refused)
     }
 }
 
@@ -147,9 +161,26 @@ pub fn bound_for_memory(memory: usize) -> usize {
     (memory / 8).clamp(MIN_BYTES, MAX_BYTES)
 }
 
+#[derive(Clone)]
+enum Resident {
+    Shared(Arc<AtomicUsize>),
+    Static(&'static AtomicUsize),
+}
+
+impl Deref for Resident {
+    type Target = AtomicUsize;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Shared(counter) => counter,
+            Self::Static(counter) => counter,
+        }
+    }
+}
+
 // The charge outlives the cache key when a caller retains a pinned snapshot.
 struct Charge {
-    resident: Arc<AtomicUsize>,
+    resident: Resident,
     size: usize,
 }
 
@@ -468,11 +499,11 @@ impl State {
         (*newer, size)
     }
 
-    fn reserve(
+    fn reserve_charge(
         &mut self,
         size: usize,
         bound: usize,
-        resident: &Arc<AtomicUsize>,
+        resident: &Resident,
     ) -> Option<Charge> {
         let size = size.checked_add(BUFFER_OVERHEAD)?;
         if size > bound {
@@ -567,7 +598,7 @@ pub struct BufferCache<W: Wait> {
     state: Mutex<State>,
     wait: W,
     bound: usize,
-    resident: Arc<AtomicUsize>,
+    resident: Resident,
 }
 
 impl<W: Wait> BufferCache<W> {
@@ -575,9 +606,19 @@ impl<W: Wait> BufferCache<W> {
         Self::with_capacity(wait, bound_for_memory(0))
     }
 
-    /// Use bound_for_memory(total_bytes) for the system cache. Explicit smaller
-    /// budgets also support constrained users and host execution of eviction.
+    /// An independent cache for host fixtures and constrained owners.
     pub fn with_capacity(wait: W, bound: usize) -> Self {
+        let resident =
+            Arc::try_new(AtomicUsize::new(0)).expect("boot: independent block cache accounting");
+        Self::with_resident(wait, bound, Resident::Shared(resident))
+    }
+
+    /// The system cache and its snapshots can share a kernel-lifetime counter.
+    pub fn with_static_resident(wait: W, bound: usize, resident: &'static AtomicUsize) -> Self {
+        Self::with_resident(wait, bound, Resident::Static(resident))
+    }
+
+    fn with_resident(wait: W, bound: usize, resident: Resident) -> Self {
         Self {
             state: Mutex::new(State {
                 buffers: BufferIndex::new(),
@@ -590,7 +631,7 @@ impl<W: Wait> BufferCache<W> {
             }),
             wait,
             bound,
-            resident: Arc::new(AtomicUsize::new(0)),
+            resident,
         }
     }
 
@@ -667,7 +708,7 @@ impl<W: Wait> BufferCache<W> {
             if state.buffers.get(&key).is_some() {
                 return None;
             }
-            state.reserve(bytes.len(), self.bound, &self.resident)
+            state.reserve_charge(bytes.len(), self.bound, &self.resident)
         });
         let Some(charge) = charge else { return };
         let Ok(buffer) = Buffer::try_snapshot(bytes, charge) else { return };
@@ -721,7 +762,7 @@ impl<W: Wait> BufferCache<W> {
     fn enter(&self, device: usize) -> Result<Admission<'_, W>, BlockError> {
         let ticket = self.with(|state| {
             if state.devices.get(&device).is_none() {
-                state.devices.reserve_entry()?;
+                state.devices.reserve_entry().map_err(|_| BlockError::IoError)?;
                 state.devices.insert_reserved(device, Queue::default());
             }
             let queue = state.devices.get_mut(&device).unwrap();
@@ -810,7 +851,7 @@ impl<W: Wait> BufferCache<W> {
     fn begin(&self, key: Key, size: usize) -> Result<Option<Charge>, BlockError> {
         self.with(|state| {
             state.remove(key);
-            let Some(charge) = state.reserve(size, self.bound, &self.resident) else {
+            let Some(charge) = state.reserve_charge(size, self.bound, &self.resident) else {
                 return Ok(None);
             };
             state.insert(key, BufferState::InFlight)?;
@@ -838,8 +879,6 @@ impl<W: Wait> BufferCache<W> {
                     Ok(())
                 }
                 Err(error) => {
-                    // A failed request publishes no bytes, including on verify
-                    // refusal. A later queued reader must issue its own read.
                     state.remove(key);
                     Err(error)
                 }
@@ -887,7 +926,7 @@ impl<W: Wait> BufferCache<W> {
         let mut pressure = false;
         let mut result = Ok(());
         let mut i = 0;
-        'read: while i < count {
+        while i < count {
             // Copy the resident prefix, then measure the miss run behind it.
             let scan = self.with(|state| {
                 let mut hits = 0;
@@ -950,13 +989,11 @@ impl<W: Wait> BufferCache<W> {
             }
             for k in 0..misses {
                 let key = (identity, block + k as u64);
-                if let Err(error) = self.begin(key, size).and_then(|charge| {
-                    pressure |= charge.is_none();
-                    self.finish(key, &bytes[(i + k) * size..][..size], charge, Ok(()))
-                }) {
-                    result = Err(error);
-                    break 'read;
-                }
+                // Clean copies are optional for a completed run. Device
+                // errors have already been returned above.
+                let charge = self.begin(key, size).unwrap_or(None);
+                pressure |= charge.is_none();
+                let _ = self.finish(key, &bytes[(i + k) * size..][..size], charge, Ok(()));
             }
             i += misses;
         }
@@ -1076,6 +1113,9 @@ impl<W: Wait> BufferCache<W> {
         block: u64,
         bytes: &[u8],
     ) -> Result<(), BlockError> {
+        if matches!(group, WriteGroup::Refused) {
+            return Err(BlockError::IoError);
+        }
         let size = Self::size(device, block, bytes.len())?;
         let key = (device.identity(), block);
         let admission = self.enter(key.0)?;
@@ -1111,6 +1151,7 @@ impl<W: Wait> BufferCache<W> {
                 };
                 (result, result == Err(BlockError::OutOfMemory))
             }
+            WriteGroup::Refused => unreachable!("refused before admission"),
         };
         drop(admission);
         if pressure {
@@ -1145,7 +1186,7 @@ impl<W: Wait> BufferCache<W> {
             return Ok(());
         }
         // Evict before allocating the new payload, including for Hold writes.
-        let charge = self.with(|state| state.reserve(bytes.len(), self.bound, &self.resident))
+        let charge = self.with(|state| state.reserve_charge(bytes.len(), self.bound, &self.resident))
             .ok_or(BlockError::OutOfMemory)?;
         let buffer = Buffer::try_snapshot(bytes, charge)?;
         self.with(|state| state.insert(key, BufferState::Dirty { buffer, group }))
@@ -1250,9 +1291,9 @@ impl<W: Wait> BufferCache<W> {
             Ok::<_, BlockError>((buffers, scratch))
         });
         group.requested.store(false, Ordering::Relaxed);
-        // A full heap can also refuse the coalescing workspace. Submit one
-        // existing snapshot at a time without allocating that workspace.
         let Ok((buffers, mut scratch)) = workspace else {
+            // A staged batch already owns its bytes. Drain it under the same
+            // admission even if the optional coalescing workspace is refused.
             return self.submit_one_at_a_time(device, group.device, belongs);
         };
         // Keys iterate in LBA order, so each run is a maximal contiguous slice
@@ -1290,10 +1331,10 @@ impl<W: Wait> BufferCache<W> {
         belongs: impl Fn(&Entry) -> bool,
     ) -> Result<(), BlockError> {
         let mut result = Ok(());
-        let mut start = (identity, 0);
+        let mut start = Bound::Included((identity, 0));
         loop {
             let next = self.with(|state| {
-                let (key, entry) = state.buffers.range_mut(Bound::Included(start))
+                let (key, entry) = state.buffers.range_mut(start)
                     .take_while(|(key, _)| key.0 == identity)
                     .find(|(_, entry)| belongs(entry))?;
                 let BufferState::Dirty { buffer, .. } =
@@ -1301,20 +1342,18 @@ impl<W: Wait> BufferCache<W> {
                 else { unreachable!("selected dirty buffer") };
                 Some((*key, buffer))
             });
-            let Some(next) = next else { break };
-            let block = next.0.1;
-            let written = self.device_write(device, block, 1, &next.1);
+            let Some((key, buffer)) = next else { break };
+            let written = self.device_write(device, key.1, 1, &buffer);
             self.with(|state| {
                 if written.is_ok() {
-                    state.remove(next.0);
+                    state.remove(key);
                 } else {
-                    state.buffers.get_mut(&next.0).expect("submitted cache buffer").status =
+                    state.buffers.get_mut(&key).expect("submitted cache buffer").status =
                         BufferState::Failed;
                 }
             });
             result = result.and(written);
-            let Some(block) = block.checked_add(1) else { break };
-            start = (identity, block);
+            start = Bound::Excluded(key);
         }
         result
     }

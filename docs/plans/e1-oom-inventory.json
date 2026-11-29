@@ -98,25 +98,29 @@
   {
    "file": "kernel/src/block/cache.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "BlockError::IoError when admission or write-group construction fails",
+   "rollback": "admission and group creation refuse before submission; refused coalescing workspace uses already staged snapshots",
    "functions": [
+    "BufferCache::enter",
     "BufferCache::submit_admitted",
-    "BufferCache::with_capacity",
-    "WriteGroup::hold"
-   ]
+    "WriteGroup::try_hold"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/block/cache.rs",
    "owner": "E1-18",
-   "error": "OutOfMemory for a refused read snapshot or index reservation",
-   "rollback": "before publishing a snapshot, the snapshot and its charge drop and the unfinished entry is removed",
+   "error": "OutOfMemory for dirty staging; clean retention can run uncached",
+   "rollback": "dirty staging preserves prior bytes; refused clean snapshots release their charge and publish no entry",
    "functions": [
     "Buffer::try_snapshot",
     "BufferCache::begin",
     "BufferCache::stage",
+    "BufferIndex::merge_leaves",
+    "BufferIndex::try_insert",
     "Index::insert_reserved"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/block/cache.rs",
@@ -125,66 +129,81 @@
    "rollback": "the unused charge drops and no new index entry is installed",
    "functions": [
     "BufferCache::adopt_clean"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/block/cache_report.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "OutOfMemory from try_render; procfs adoption belongs to E1-20",
+   "rollback": "before rendering the report",
    "functions": [
-    "render"
-   ]
+    "try_render"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/block/install.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "storage I/O error if scratch allocation fails",
+   "rollback": "before invalidating the install record; copy and verification reuse prepared scratch",
    "functions": [
-    "Record::parse",
-    "Record::sector",
-    "hex",
     "install",
     "matches",
-    "verify"
-   ]
+    "scratch"
+   ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/block/memory_device.rs",
+   "owner": "E1-18",
+   "error": "BlockError::IoError when preparing a write",
+   "rollback": "the request releases its uninstalled frames before changing any sector",
+   "functions": [
+    "MemoryDevice::write_blocks"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/block/mod.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "I/O error from fallible discovery; boot callers diagnose a refusal or use a boot expectation",
+   "rollback": "the device set is built privately and root and home wrappers exist before the write fence is published",
    "functions": [
-    "devices",
     "discovered",
     "explicit_mount_device",
     "named_home",
+    "named_partition",
     "named_root",
     "provisioning_device",
     "root_devices",
-    "test_root_fixtures"
-   ]
+    "test_root_fixtures",
+    "try_devices"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/block/ramdisk.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "boot: RAM root device; optional test disk open reports a refusal",
+   "rollback": "before publishing the RAM disk or returning its device wrapper",
    "functions": [
     "RamDisk::new",
     "device",
     "test_device"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/block/read_only.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "I/O error from try_device; the explicit boot mount uses the boot allocation rule",
+   "rollback": "before a hardware disk is exposed through the read-only wrapper",
    "functions": [
-    "device"
-   ]
+    "device",
+    "try_device"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/boot/arm_install.rs",
@@ -365,13 +384,13 @@
   {
    "file": "kernel/src/drivers/ahci/mod.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "skip the diagnostic read and report allocation refusal; the online-CPU poller name uses no allocation",
+   "rollback": "before the diagnostic read is issued",
    "functions": [
     "report_first_sectors",
-    "spawn_completion_poller",
-    "start_completion_pollers"
-   ]
+    "spawn_completion_poller"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/drivers/bcm5720/mod.rs",
@@ -414,11 +433,12 @@
   {
    "file": "kernel/src/drivers/nvme/mod.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "attach refusal at boot",
+   "rollback": "list space and a controller reference are allocated before initializing the controller",
    "functions": [
     "init"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/drivers/pci.rs",
@@ -436,22 +456,26 @@
   {
    "file": "kernel/src/drivers/virtio/block.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "attach refusal at boot; slot waiter allocation can refuse a request before its first chain",
+   "rollback": "controller tracking is prepared before activation; a submitted request keeps waiting on slot allocation pressure",
    "functions": [
     "VirtioBlockDevice::transfer",
+    "VirtioBlockDevice::wait_for_slot",
     "init"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/drivers/virtio/block_mmio.rs",
    "owner": "E1-18",
-   "error": "an I/O error to the request",
-   "rollback": "before the request is submitted; no partial request",
+   "error": "slot waiter allocation can refuse a request before its first chain; queue reporting uses stack storage",
+   "rollback": "a submitted request keeps waiting on slot allocation pressure",
    "functions": [
     "report_queue_state",
-    "transfer"
-   ]
+    "transfer",
+    "wait_for_slot"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/drivers/virtio/input_mmio.rs",
@@ -827,6 +851,17 @@
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
+   "error": "EIO if preparing the pressure callback or the ready write group fails",
+   "rollback": "abandon the frozen generation before publication",
+   "functions": [
+    "BreenFs::commit_generation_up_to"
+   ],
+   "scope": "kernel/src/fs/breenfs/vfs.rs:4323-4329 at 4bed3f65",
+   "reason": "DEV-69 assigns the pressure callback and the ready write-group caller to E1-15 because they are part of BreenFS runtime publication."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
    "error": "ENOMEM",
    "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
    "functions": [
@@ -937,7 +972,8 @@
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
     "hardware::devices"
-   ]
+   ],
+   "reason": "E1-14 owns propagating fallible block discovery through the devfs caller."
   },
   {
    "file": "kernel/src/fs/devfs/entries.rs",
@@ -1228,6 +1264,17 @@
    "functions": [
     "Credentials::kernel"
    ]
+  },
+  {
+   "file": "kernel/src/fs/procfs/mod.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM when cache report allocation fails",
+   "rollback": "before producing any diagnostic bytes",
+   "functions": [
+    "read_entry"
+   ],
+   "scope": "ProcEntryType::BlockCache",
+   "reason": "E1-20 owns propagating cache_report::try_render through the procfs read boundary."
   },
   {
    "file": "kernel/src/fs/procfs/mod.rs",

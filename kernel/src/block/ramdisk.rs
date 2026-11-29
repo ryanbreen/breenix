@@ -22,7 +22,10 @@ impl<'a> RamDisk<'a> {
         if bytes.is_empty() || bytes.len() % SECTOR_SIZE != 0 {
             return Err("RAM disk must contain whole nonempty sectors");
         }
-        Ok(Self { len: bytes.len(), bytes: Arc::new(Mutex::new(bytes)) })
+        Ok(Self {
+            len: bytes.len(),
+            bytes: Arc::try_new(Mutex::new(bytes)).map_err(|_| "no memory for the RAM disk")?,
+        })
     }
 
     fn range(&self, start: u64, count: usize, capacity: usize) -> Result<core::ops::Range<usize>, BlockError> {
@@ -116,12 +119,20 @@ pub unsafe fn init(addr: Option<u64>, len: u64) -> Result<(), &'static str> {
 }
 
 pub fn device() -> Option<Box<dyn BlockDevice>> {
-    DISK.get().map(|disk| Box::new(disk.clone()) as Box<dyn BlockDevice>)
+    DISK.get().map(|disk| {
+        Box::try_new(disk.clone()).expect("boot: RAM root device") as Box<dyn BlockDevice>
+    })
 }
 
 /// The BXTEST image the bootloader handed over, if any.
 pub fn test_device() -> Option<Box<dyn BlockDevice>> {
-    TEST_DISK.get().map(|disk| Box::new(disk.clone()) as Box<dyn BlockDevice>)
+    TEST_DISK.get().and_then(|disk| match Box::try_new(disk.clone()) {
+        Ok(device) => Some(device as Box<dyn BlockDevice>),
+        Err(_) => {
+            log::warn!("[block] no memory for the test RAM disk device");
+            None
+        }
+    })
 }
 
 #[cfg(test)]

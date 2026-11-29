@@ -471,6 +471,21 @@ fn e1_17_has_no_unreserved_runtime_allocations() {
 }
 
 #[test]
+fn e1_18_has_no_unreserved_storage_allocations() {
+    let scan = scan_kernel();
+    let sites: Vec<_> = scan.unconditional.iter()
+        .filter(|((file, _), _)| {
+            file.starts_with("kernel/src/block/")
+                || file.starts_with("kernel/src/drivers/ahci/")
+                || file.starts_with("kernel/src/drivers/nvme/")
+                || file.starts_with("kernel/src/drivers/virtio/block")
+        })
+        .map(|((file, function), line)| format!("{file}:{line} {function}"))
+        .collect();
+    assert!(sites.is_empty(), "E1-18 allocation sites:\n{}", sites.join("\n"));
+}
+
+#[test]
 fn every_runtime_allocation_site_has_an_owner() {
     let scan = scan_kernel();
     let rows = rows(&inventory()).unwrap();

@@ -18,7 +18,10 @@
 //! to the end of the sector. The SHA-256 (FIPS 180-4) covers the image after its
 //! first sector, so the record can name the bytes it precedes.
 
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::vec::Vec;
+use core::fmt::{self, Write};
+#[cfg(test)]
+use alloc::vec;
 
 use super::{BlockDevice, BlockError};
 
@@ -33,9 +36,9 @@ const BOOT_MAX: usize = 64;
 
 /// A storage record from a disk's first sector.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Record {
-    Install { boot: String, partition: Option<String> },
-    Root { boot: String, bytes: u64, sha256: [u8; 32] },
+pub enum Record<'a> {
+    Install { boot: &'a str, partition: Option<&'a str> },
+    Root { boot: &'a str, bytes: u64, sha256: [u8; 32] },
 }
 
 fn valid_guid(text: &str) -> bool {
@@ -74,56 +77,80 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
 }
 
 /// Lowercase hexadecimal of a digest.
-pub fn hex(digest: &[u8; 32]) -> String {
-    digest.iter().map(|b| format!("{:02x}", b)).collect()
+pub fn hex(digest: &[u8; 32]) -> impl fmt::Display + '_ {
+    struct Hex<'a>(&'a [u8; 32]);
+    impl fmt::Display for Hex<'_> {
+        fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for byte in self.0 {
+                write!(out, "{byte:02x}")?;
+            }
+            Ok(())
+        }
+    }
+    Hex(digest)
 }
 
-impl Record {
+impl<'a> Record<'a> {
     /// The record a first sector holds, if it holds exactly one valid record.
-    pub fn parse(sector: &[u8]) -> Option<Record> {
+    pub fn parse(sector: &'a [u8]) -> Option<Self> {
         let body = sector.get(..SECTOR)?.strip_prefix(MAGIC)?;
         let end = body.iter().position(|&b| b == b'\n')?;
         if body[end + 1..].iter().any(|&b| b != 0) {
             return None;
         }
         let line = core::str::from_utf8(&body[..end]).ok()?;
-        let words: Vec<&str> = line.split(' ').collect();
-        match words.as_slice() {
-            ["install-root", boot] if valid_boot(boot) => Some(Record::Install { boot: String::from(*boot), partition: None }),
-            ["install-root", boot, partition] if valid_boot(boot) && valid_guid(partition) => {
-                Some(Record::Install { boot: String::from(*boot), partition: Some(String::from(*partition)) })
+        let mut words = line.split(' ');
+        let kind = words.next()?;
+        let boot = words.next().filter(|boot| valid_boot(boot))?;
+        let record = match kind {
+            "install-root" => {
+                let partition = words.next();
+                if partition.is_some_and(|guid| !valid_guid(guid)) {
+                    return None;
+                }
+                Record::Install { boot, partition }
             }
-            ["root", boot, bytes, sha256] if valid_boot(boot) => {
-                let bytes = digits(bytes).filter(|&n| n > SECTOR as u64 && n % SECTOR as u64 == 0)?;
-                Some(Record::Root { boot: String::from(*boot), bytes, sha256: unhex(sha256)? })
+            "root" => {
+                let bytes = digits(words.next()?).filter(|&n| n > SECTOR as u64 && n % SECTOR as u64 == 0)?;
+                Record::Root { boot, bytes, sha256: unhex(words.next()?)? }
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        words.next().is_none().then_some(record)
     }
 
     /// The record as a first sector.
     pub fn sector(&self) -> [u8; SECTOR] {
-        let line = match self {
-            Record::Install { boot, partition: None } => format!("install-root {}\n", boot),
-            Record::Install { boot, partition: Some(partition) } => format!("install-root {} {}\n", boot, partition),
-            Record::Root { boot, bytes, sha256 } => format!("root {} {} {}\n", boot, bytes, hex(sha256)),
-        };
         let mut sector = [0u8; SECTOR];
         sector[..MAGIC.len()].copy_from_slice(MAGIC);
-        sector[MAGIC.len()..MAGIC.len() + line.len()].copy_from_slice(line.as_bytes());
+        struct Output<'a>(&'a mut [u8]);
+        impl Write for Output<'_> {
+            fn write_str(&mut self, text: &str) -> fmt::Result {
+                let (dst, remaining) = core::mem::take(&mut self.0)
+                    .split_at_mut_checked(text.len()).ok_or(fmt::Error)?;
+                dst.copy_from_slice(text.as_bytes());
+                self.0 = remaining;
+                Ok(())
+            }
+        }
+        let mut out = Output(&mut sector[MAGIC.len()..]);
+        match self {
+            Record::Install { boot, partition: None } => writeln!(out, "install-root {boot}"),
+            Record::Install { boot, partition: Some(partition) } => writeln!(out, "install-root {boot} {partition}"),
+            Record::Root { boot, bytes, sha256 } => writeln!(out, "root {boot} {bytes} {}", hex(sha256)),
+        }.expect("storage record fits a sector");
         sector
     }
 }
 
 /// Discover a completed install before allowing its test root to mount or become writable.
-pub fn root_record(disk: &dyn BlockDevice) -> Result<Record, &'static str> {
+pub fn root_record<'a>(disk: &dyn BlockDevice, first: &'a mut [u8; SECTOR]) -> Result<Record<'a>, &'static str> {
     if disk.block_size() != SECTOR {
         return Err("the test root record requires 512-byte sectors");
     }
     let capacity = disk.num_blocks().checked_mul(SECTOR as u64).ok_or("disk size overflow")?;
-    let mut first = [0u8; SECTOR];
-    disk.read_block(0, &mut first).map_err(io)?;
-    match Record::parse(&first) {
+    disk.read_block(0, first).map_err(io)?;
+    match Record::parse(first) {
         Some(record @ Record::Root { bytes, .. }) if bytes <= capacity => Ok(record),
         _ => Err("the test root holds no valid root record"),
     }
@@ -138,6 +165,13 @@ pub struct Installed {
 
 fn io(_: BlockError) -> &'static str {
     "disk I/O failed"
+}
+
+fn scratch() -> Result<Vec<u8>, &'static str> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(CHUNK_SECTORS * SECTOR).map_err(|_| "no memory for storage I/O")?;
+    buffer.resize(CHUNK_SECTORS * SECTOR, 0);
+    Ok(buffer)
 }
 
 /// Copy `ram` onto `disk`: invalidate and flush sector 0 first, then sectors 1 onwards, then the root
@@ -165,9 +199,10 @@ pub fn install(
     if disk.num_blocks() < sectors {
         return Err("the hardware disk is smaller than the RAM disk");
     }
-    let mut source = vec![0u8; CHUNK_SECTORS * SECTOR];
+    let mut source = scratch()?;
+    let mut readback = scratch()?;
     let mut hasher = sha256::Sha256::new();
-    let bytes = sectors * SECTOR as u64;
+    let bytes = sectors.checked_mul(SECTOR as u64).ok_or("disk size overflow")?;
     writes(true);
     let written = (|| {
         // A reinstall must revoke the old record durably before replacing any data.
@@ -184,7 +219,8 @@ pub fn install(
         }
         // Make the replacement data durable before publishing its root record.
         disk.flush().map_err(io)?;
-        let record = Record::Root { boot: String::from(boot), bytes, sha256: hasher.finalize() }.sector();
+        let sha256 = hasher.finalize();
+        let record = Record::Root { boot, bytes, sha256 }.sector();
         disk.write_block(0, &record).map_err(io)?;
         disk.flush().map_err(io)?;
         Ok(record)
@@ -194,18 +230,19 @@ pub fn install(
     let Some(Record::Root { sha256, .. }) = Record::parse(&record) else {
         return Err("the root record does not parse");
     };
-    let verified = verify(ram, disk, &record, &sha256);
+    let verified = verify(ram, disk, &record, &sha256, &mut source, &mut readback);
     Ok(Installed { bytes, sha256, verified })
 }
 
-fn verify(ram: &dyn BlockDevice, disk: &dyn BlockDevice, record: &[u8; SECTOR], sha256: &[u8; 32]) -> Result<(), &'static str> {
+fn verify(
+    ram: &dyn BlockDevice, disk: &dyn BlockDevice, record: &[u8; SECTOR], sha256: &[u8; 32],
+    expected: &mut [u8], found: &mut [u8],
+) -> Result<(), &'static str> {
     let mut first = [0u8; SECTOR];
     disk.read_block(0, &mut first).map_err(io)?;
     if &first != record {
         return Err("the record sector differs");
     }
-    let mut expected = vec![0u8; CHUNK_SECTORS * SECTOR];
-    let mut found = vec![0u8; CHUNK_SECTORS * SECTOR];
     let mut hasher = sha256::Sha256::new();
     let sectors = ram.num_blocks();
     let mut sector = 1;
@@ -233,7 +270,7 @@ pub fn matches(disk: &dyn BlockDevice, bytes: u64, sha256: &[u8; 32]) -> Result<
     if disk.num_blocks() < sectors {
         return Ok(false);
     }
-    let mut buffer = vec![0u8; CHUNK_SECTORS * SECTOR];
+    let mut buffer = scratch()?;
     let mut hasher = sha256::Sha256::new();
     let mut sector = 1;
     while sector < sectors {
@@ -323,7 +360,7 @@ mod tests {
     #[test]
     fn records_round_trip_and_reject_damage() {
         let root = Record::Root { boot: "20261017T000000Z-metal".into(), bytes: 4096, sha256: [0xab; 32] };
-        let partition = Some(String::from("dac951c3-27df-4e3d-8b9e-487906ac2c81"));
+        let partition = Some("dac951c3-27df-4e3d-8b9e-487906ac2c81");
         for record in [
             Record::Install { boot: "20261017T000000Z-metal".into(), partition: None },
             Record::Install { boot: "20261017T000000Z-metal".into(), partition },
@@ -363,7 +400,8 @@ mod tests {
         assert_eq!(done.sha256, sha256::sha256(&ram.bytes.lock()[SECTOR..]));
         assert_eq!(disk.bytes.lock()[SECTOR..300 * SECTOR], ram.bytes.lock()[SECTOR..]);
         assert!(disk.bytes.lock()[300 * SECTOR..].iter().all(|&b| b == 0));
-        let record = Record::parse(&disk.bytes.lock()[..SECTOR]).unwrap();
+        let media = disk.bytes.lock();
+        let record = Record::parse(&media[..SECTOR]).unwrap();
         assert_eq!(record, Record::Root { boot: "20261017T000000Z-metal".into(), bytes: done.bytes, sha256: done.sha256 });
     }
 
@@ -379,7 +417,7 @@ mod tests {
         assert!(!*disk.writable.lock());
         assert!(disk.bytes.lock()[..SECTOR].iter().all(|&b| b == 0));
         assert_eq!(Record::parse(&disk.bytes.lock()[..SECTOR]), None);
-        assert!(root_record(&disk).is_err());
+        assert!(root_record(&disk, &mut [0; SECTOR]).is_err());
     }
 
     #[test]
@@ -394,7 +432,7 @@ mod tests {
             assert!(install(&ram, &disk, "replacement", &mut gate(&disk)).is_err());
             assert!(!*disk.writable.lock());
             assert_eq!(Record::parse(&disk.bytes.lock()[..SECTOR]), None);
-            assert!(root_record(&disk).is_err());
+            assert!(root_record(&disk, &mut [0; SECTOR]).is_err());
             if failure == 1 {
                 assert_eq!(*disk.writes.lock(), 1, "no data write before invalidation is flushed");
             }

@@ -1150,7 +1150,7 @@ fn transfer(
                     return Err(Some(SubmitError::Stopped));
                 }
                 let token = completions.next_completion_token();
-                let slot = engine.reserve(token).ok_or(None)?;
+                let slot = BlkQueue::reserve(engine, token).ok_or(None)?;
                 completions.slots[slot].completion.reset();
                 let write = match &data {
                     Data::Write(buffer) => Some(&buffer[offset..offset + len]),
@@ -1174,7 +1174,7 @@ fn transfer(
                 Some(Err(None)) if count > 0 => break,
                 Some(Err(None)) => {
                     // Each slot belongs to another caller: wait for one.
-                    if let Err(reason) = wait_for_slot(device_index, guard.io) {
+                    if let Err(reason) = wait_for_slot(device_index, guard.io, next != 0) {
                         failure = Some(TransferFailure { reason, stage: "slot-wait", slot: None, sector });
                     }
                 }
@@ -1242,7 +1242,7 @@ fn transfer(
 
 /// Wait until a chain slot is free, as admission waits for a range. Early
 /// boot, with one request on the device at a time, never waits.
-fn wait_for_slot(device_index: usize, io: IoContext) -> Result<(), &'static str> {
+fn wait_for_slot(device_index: usize, io: IoContext, submitted: bool) -> Result<(), &'static str> {
     use crate::task::park::{self, WaitEnd, WaitMode};
     let gate = &REQUEST_GATES[device_index];
     let free = || with_engine(device_index, |engine| engine.free_slots() > 0 || engine.is_stopped()).unwrap_or(true);
@@ -1252,11 +1252,15 @@ fn wait_for_slot(device_index: usize, io: IoContext) -> Result<(), &'static str>
     if io != IoContext::Sleepable {
         return Err(EARLY_BOOT_BUSY_ERROR);
     }
-    match park::wait(&gate.waiters, free, None, WaitMode::Uninterruptible) {
-        Ok(WaitEnd::NoMemory) => Err(PUBLICATION_REFUSED_ERROR),
-        Ok(WaitEnd::Killed) => Err(PUBLICATION_REFUSED_ERROR),
-        Ok(_) => Ok(()),
-        Err(_) => Err(NOT_SLEEPABLE_ERROR),
+    loop {
+        match park::wait(&gate.waiters, free, None, WaitMode::Uninterruptible) {
+            // A request with a submitted prefix still owes the device its
+            // remaining chains, even when it cannot allocate a waiter.
+            Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
+            Ok(WaitEnd::NoMemory | WaitEnd::Killed) => return Err(PUBLICATION_REFUSED_ERROR),
+            Ok(_) => return Ok(()),
+            Err(_) => return Err(NOT_SLEEPABLE_ERROR),
+        }
     }
 }
 
@@ -1431,10 +1435,10 @@ fn report_queue_state(device_index: usize) {
     let sample = crate::arch_without_interrupts(|| {
         queue.engine.try_lock().map(|mut guard| {
             guard.as_mut().map(|engine| {
-                let mut slots = [' '; MAX_CHAINS];
+                let mut slots = [b' '; MAX_CHAINS];
                 let mut tags = [0u32; MAX_CHAINS];
                 for (slot, state) in slots.iter_mut().enumerate().take(engine.chains()) {
-                    *state = engine.slot_state(slot);
+                    *state = engine.slot_state(slot) as u8;
                     tags[slot] = engine.tag(slot);
                 }
                 (engine.device_used_idx(), engine.last_used(), engine.published_idx(),
@@ -1458,7 +1462,7 @@ fn report_queue_state(device_index: usize) {
             log::warn!(
             "VirtIO block {}: used={} last_used={} published={} outstanding={} free_desc={} stopped={} drain_pending={} isr={:#x} status={:#x} slots={}",
             device_index, used, last_used, published, outstanding, free, stopped, pending,
-            interrupt_status, device_status, slots.iter().collect::<alloc::string::String>()
+            interrupt_status, device_status, core::str::from_utf8(&slots).expect("ASCII block slot states")
             );
             for (slot, entry) in COMPLETIONS[device_index].slots.iter().enumerate() {
                 if tags[slot] != 0 {
