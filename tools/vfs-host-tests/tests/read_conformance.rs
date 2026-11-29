@@ -259,10 +259,9 @@ fn reads_equal(fs: &dyn FileSystem, tree: &Tree) {
     expected[8195..8199].copy_from_slice(b"tail");
     let mut bytes = vec![0xa5; expected.len()];
     assert_eq!(fs.read(&file, 0, &mut bytes), Ok(8199));
-    assert_eq!(
-        bytes, expected,
-        "holes and the partial block tail must be zero"
-    );
+    assert_eq!(bytes[..8199], expected[..8199], "the holes must read as zero");
+    // Past the count the buffer is the caller's (E3-7 removed the read's prefill).
+    assert!(bytes[8199..].iter().all(|&b| b == 0xa5), "the read wrote past its count");
     for off in [4096, 8192, 8198, 8199, 12288, u64::MAX] {
         bytes.fill(0xa5);
         let n = fs.read(&file, off, &mut bytes).unwrap();
@@ -270,7 +269,8 @@ fn reads_equal(fs: &dyn FileSystem, tree: &Tree) {
             n,
             8199u64.saturating_sub(off).min(bytes.len() as u64) as usize
         );
-        let mut want = vec![0; bytes.len()];
+        // Past the count the buffer keeps the caller's bytes.
+        let mut want = vec![0xa5; bytes.len()];
         if off < 8199 {
             want[..n].copy_from_slice(&expected[off as usize..off as usize + n]);
         }
@@ -636,7 +636,7 @@ fn repeated_inode_reads_reuse_immutable_metadata_and_empty_reads_stop_at_eof() {
         assert_eq!(fs.getattr(empty), Ok(expected));
         let mut byte = [0xa5];
         assert_eq!(fs.read(&node, 0, &mut byte), Ok(0));
-        assert_eq!(byte, [0]);
+        assert_eq!(byte, [0xa5], "an empty read wrote the buffer");
     }
     assert_eq!(
         cache.counters().hits,
