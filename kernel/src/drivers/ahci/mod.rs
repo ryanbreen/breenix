@@ -430,6 +430,9 @@ fn begin_port_io(
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         (secs * 1_000_000_000 + nanos).saturating_add(AHCI_TIMEOUT_SECS * 1_000_000_000)
     };
+    // Set once this writer has slept on the port's write waiters, so an exit
+    // without the port passes the wake on (`pass_write_wake_on`).
+    let mut woken_writer = false;
     loop {
         if read && crate::task::thread::current_wait_must_unwind() {
             return Err((AhciReadError::Interrupted, PORT_IO_OWNER[port].load(Ordering::Acquire)));
@@ -443,6 +446,7 @@ fn begin_port_io(
             Admission::Acquire(io) => io,
             Admission::Refuse(error) => {
                 drop(guard);
+                pass_write_wake_on(port, woken_writer);
                 crate::task::park::record_io_refusal(crate::task::park_core::classify(context));
                 return Err((error, owner));
             }
@@ -453,6 +457,7 @@ fn begin_port_io(
                     return Err((AhciReadError::AdmissionTimeout, owner));
                 }
                 park_for_port(port, read, owner, deadline)?;
+                woken_writer = !read;
                 continue;
             }
         };
@@ -462,6 +467,7 @@ fn begin_port_io(
         // a poll.
         if io == IoContext::Sleepable && !completion_ready_here() {
             drop(guard);
+            pass_write_wake_on(port, woken_writer);
             return Err((AhciReadError::CompletionNotReady, owner));
         }
         // The overdue scan reads the start before the owner it belongs to.
@@ -497,9 +503,7 @@ fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(
         }
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         if secs * 1_000_000_000 + nanos >= deadline {
-            if PORT_IO_OWNER[port].load(Ordering::Acquire) == 0 {
-                PORT_WRITE_WAITERS[port].wake_one();
-            }
+            pass_write_wake_on(port, true);
             return Err((AhciReadError::AdmissionTimeout, owner));
         }
         return Ok(());
@@ -524,6 +528,16 @@ fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(
         // The context changed between the decision and the wait; the
         // decision refuses it on the next pass.
         Err(_) => Ok(()),
+    }
+}
+
+/// A release wakes one writer. A woken writer that leaves admission without
+/// taking the port (a deadline, a refusal, no completion source on its CPU)
+/// passes that wake on while the port is free, so the next writer does not
+/// sleep with no owner left to release it.
+fn pass_write_wake_on(port: usize, woken: bool) {
+    if woken && PORT_IO_OWNER[port].load(Ordering::Acquire) == 0 {
+        PORT_WRITE_WAITERS[port].wake_one();
     }
 }
 

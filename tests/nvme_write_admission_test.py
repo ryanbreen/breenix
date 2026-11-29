@@ -56,14 +56,18 @@ class NvmeWriteAdmission(unittest.TestCase):
                 "}",
             ])
             (path / "production.rs").write_text("\n".join(parts))
+            (path / "block_wait_host.rs").symlink_to(FIXTURE.with_name("block_wait_host.rs"))
+            (path / "block_wait.rs").symlink_to(driver.parent / "block_wait.rs")
             (path / "model.rs").write_text(FIXTURE.read_text())
             model = path / "model"
             subprocess.run(
                 ["rustc", "--edition=2021", "-Dwarnings", str(path / "model.rs"), "-o", str(model)],
                 check=True, timeout=120,
             )
-            result = subprocess.run([str(model)], capture_output=True, text=True, timeout=10)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for case in ("release", "wedge"):
+                with self.subTest(case=case):
+                    result = subprocess.run([str(model), case], capture_output=True, text=True, timeout=10)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

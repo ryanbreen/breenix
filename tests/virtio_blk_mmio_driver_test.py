@@ -13,8 +13,15 @@ memory, then drives three interleavings in a fixed order:
 - late_clear: owner P takes its result on slot 0; owner X reserves slot 0
   before P's code has finished; P then finishes. X's chain completion must
   still wake X.
-- write_under_refusal: an overlapping range and a full chain ring clear
-  in order while write admission cannot allocate a waiter.
+- write_under_refusal: a queued flush that gives up, an overlapping range
+  and a full chain ring clear in order while write admission cannot
+  allocate a waiter; each clearance must wake the sleeping writer.
+- stop_wakes_writers, broken_ring_wakes_writers: a queue stop, from an
+  abandoned wait or a broken used ring, wakes a writer waiting for a range
+  and one waiting for a chain.
+
+Write admission runs the production drivers/block_wait.rs over
+tests/fixtures/block_wait_host.rs, whose sleep fails unless a wake arrived.
 
 VIRTIO_BLK_ROOT points the harness at another tree (an older head) to show a
 check red on that code.
@@ -77,6 +84,12 @@ use std::time::Duration;
 use core::ptr::{read_volatile, write_volatile};
 #[path = "@BLK_QUEUE@"] mod blk_queue;
 @BLK_WAIT@
+#[path = "@ADMISSION_HOST@"] mod block_wait_host;
+#[path = "@ADMISSION_SOURCE@"] mod block_wait;
+use block_wait::AdmissionWait;
+mod sync {
+    pub use crate::spin::Mutex as IrqSpinLock;
+}
 use blk_queue::*;
 
 const MAX_BLOCK_DEVICES: usize = 1;
@@ -138,9 +151,12 @@ mod arch_impl { pub mod aarch64 {
     }
 } }
 mod task {
+    pub mod event_queue { pub use crate::block_wait_host::Hooks; }
+    pub mod park_core { pub use crate::block_wait_host::ParkHooks; }
+    pub mod waitqueue { pub use crate::block_wait_host::KernelHooks; }
     pub mod thread {
-        pub struct KillCustody;
-        impl KillCustody { pub fn try_enter() -> Option<Self> { Some(KillCustody) } }
+        pub use crate::block_wait_host::{current_kill_pending, KillCustody};
+        pub fn current_wait_must_unwind() -> bool { current_kill_pending() }
         #[derive(PartialEq, Eq, Clone, Copy)] pub enum ThreadState { BlockedOnIO }
     }
     pub mod scheduler { pub fn current_thread_id() -> Option<u64> { Some(73) } }
@@ -149,6 +165,9 @@ mod task {
     // checked after the waiter is registered, so a release after the check
     // wakes it.
     pub mod park {
+        pub use crate::block_wait_host::Arrival;
+        pub fn release_baseline() {}
+        pub fn retake_baseline(_: ()) {}
         #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum IoContext { Sleepable, EarlyBoot }
         #[derive(Clone, Copy, Debug, PartialEq, Eq)] pub enum ParkContext { Sleepable, EarlyBoot }
         #[derive(Debug)] pub struct ParkError;
@@ -229,22 +248,6 @@ fn pause_write_admission() -> bool {
     true
 }
 
-struct AdmissionWait;
-impl AdmissionWait {
-    const fn new() -> Self { Self }
-    fn wait(&self, ready: impl FnOnce() -> bool) -> bool {
-        let generation = *WAIT_GEN.lock().unwrap();
-        SEEN.with(|seen| seen.set(generation));
-        if !ready() {
-            park();
-        }
-        true
-    }
-    fn wake_one(&self) { WaitQueueHead.wake_up_one(); }
-    fn wake_all(&self) { WaitQueueHead.wake_up(); }
-    fn wake_all_from_irq(&self) { self.wake_all(); }
-}
-
 static WAIT_GEN: StdMutex<u64> = StdMutex::new(0);
 static WAIT_CV: Condvar = Condvar::new();
 static PARK_HOOK: StdMutex<Option<fn()>> = StdMutex::new(None);
@@ -261,10 +264,14 @@ impl WaitQueueHead {
 
 /// A parked caller: a scenario's hook stands in for the rest of the system,
 /// or the thread sleeps until a wake after its registration.
+fn run_park_hook() {
+    let hook = PARK_HOOK.lock().unwrap().expect("unexpected admission sleep");
+    hook();
+}
+
 fn park() {
-    let hook = *PARK_HOOK.lock().unwrap();
-    if let Some(hook) = hook {
-        hook();
+    if PARK_HOOK.lock().unwrap().is_some() {
+        run_park_hook();
         return;
     }
     let seen = SEEN.with(|seen| seen.get());
@@ -479,15 +486,81 @@ fn flush_turn() {
     gate.release(held);
 }
 
+/// The writer's three admission sleeps. block_wait_host fails a sleep that
+/// returns without a wake, so each step must reach the writer through one
+/// production wake: a flush queued ahead of it gives its turn back
+/// (cancel_flush), the held range is released, and a chain retires.
 fn write_park() {
     match PARKS.fetch_add(1, Ordering::SeqCst) {
-        0 => REQUEST_GATES[0].release(HELD.load(Ordering::SeqCst)),
-        1 => with_engine(0, |engine| {
-            assert_eq!(engine.free_slots(), 0);
-            engine.unreserve(0);
-        }).unwrap(),
-        _ => panic!("the write parked a third time"),
+        // A flush (thread 2) queues behind the held write and is killed
+        // while it waits.
+        0 => block_wait_host::as_thread(2, || {
+            let flush = block_wait_host::during_sleep(block_wait_host::cancel_current, || flush(0));
+            assert!(flush.is_err());
+        }),
+        1 => REQUEST_GATES[0].release(HELD.load(Ordering::SeqCst)),
+        // Slot 1's stand-in owner lets go outside the driver. A writer on
+        // other sectors (thread 3) takes the slot and retires its chain
+        // through the driver.
+        2 => {
+            with_engine(0, |engine| {
+                assert_eq!(engine.free_slots(), 0);
+                engine.unreserve(1);
+            }).unwrap();
+            block_wait_host::as_thread(3, || assert_eq!(write_sectors(0, 200, &[0x5a; 512]), Ok(())));
+        }
+        _ => panic!("the write parked a fourth time"),
     }
+}
+
+/// The stop the case drives: the abandoned-wait stop, or a used ring whose
+/// index runs past the chains published.
+static STOP_BY_INTERRUPT: AtomicBool = AtomicBool::new(false);
+
+fn stop_queue() {
+    if STOP_BY_INTERRUPT.load(Ordering::SeqCst) {
+        {
+            let mut guard = DEVICE.lock().unwrap();
+            let dev = guard.as_mut().unwrap();
+            dev.used_idx = dev.used_idx.wrapping_add(1);
+            wr::<u16>(dev.base + dev.used + 2, dev.used_idx);
+        }
+        handle_interrupt(0);
+    } else {
+        stop_device(0, BlockMmioRequestGuard {
+            gate: &REQUEST_GATES[0],
+            entry: HELD.load(Ordering::SeqCst),
+            release_on_drop: true,
+            _custody: task::thread::KillCustody::try_enter().unwrap(),
+            io: IoContext::Sleepable,
+        });
+    }
+}
+
+/// While writer 1 waits for a chain, writer 2 waits for the held range, then
+/// the queue stops. Each must be woken to return the device error; writer 2
+/// has no range of its own to release, so only the stop can wake writer 1.
+fn wait_for_range_then_stop() {
+    assert_eq!(PARKS.fetch_add(1, Ordering::SeqCst), 0, "writer 1 slept twice");
+    block_wait_host::as_thread(2, || {
+        let second = block_wait_host::during_sleep(stop_queue, || write_sectors(0, 0, &[0x22; 512]));
+        assert_eq!(second, Err(BLOCK_MMIO_WEDGED_ERROR));
+    });
+}
+
+fn stop_wakes_writers(by_interrupt: bool) {
+    setup(features::FLUSH);
+    AUTO_DEVICE.store(true, Ordering::SeqCst);
+    STOP_BY_INTERRUPT.store(by_interrupt, Ordering::SeqCst);
+    HELD.store(REQUEST_GATES[0].try_admit(0, 8, true).unwrap(), Ordering::SeqCst);
+    with_engine(0, |engine| {
+        assert_eq!(engine.reserve(0x51), Some(0));
+        assert_eq!(engine.reserve(0x52), Some(1));
+    }).unwrap();
+    *PARK_HOOK.lock().unwrap() = Some(wait_for_range_then_stop);
+    assert_eq!(write_sectors(0, 100, &[0x11; 512]), Err(BLOCK_MMIO_WEDGED_ERROR));
+    assert_eq!(PARKS.load(Ordering::SeqCst), 1);
+    assert!(device_log().is_empty());
 }
 
 fn write_under_refusal() {
@@ -502,8 +575,8 @@ fn write_under_refusal() {
     *PARK_HOOK.lock().unwrap() = Some(write_park);
     REFUSE_WAITER_ALLOCATION.store(true, Ordering::SeqCst);
     assert_eq!(write_sectors(0, 0, &[0xa5; 512]), Ok(()));
-    assert_eq!(PARKS.load(Ordering::SeqCst), 2);
-    assert_eq!(device_log(), [(request_type::OUT, 0)]);
+    assert_eq!(PARKS.load(Ordering::SeqCst), 3);
+    assert_eq!(device_log(), [(request_type::OUT, 200), (request_type::OUT, 0)]);
     assert_eq!(DEVICE.lock().unwrap().as_ref().unwrap().disk[..512], [0xa5; 512]);
     assert!(!REQUEST_GATES[0].is_busy());
 }
@@ -549,6 +622,8 @@ fn main() {
         Some("flush_turn") => flush_turn(),
         Some("late_clear") => late_clear(),
         Some("write_under_refusal") => write_under_refusal(),
+        Some("stop_wakes_writers") => stop_wakes_writers(false),
+        Some("broken_ring_wakes_writers") => stop_wakes_writers(true),
         other => panic!("unknown scenario {other:?}"),
     }
 }
@@ -574,6 +649,8 @@ class VirtioBlkMmioDriver(unittest.TestCase):
         wait_module = f'#[path = "{wait}"] mod blk_wait;' if 'blk_wait::' in source else ''
         harness = (HARNESS.replace('@BLK_QUEUE@', str(driver / 'blk_queue.rs'))
                    .replace('@BLK_WAIT@', wait_module)
+                   .replace('@ADMISSION_HOST@', str(Path(__file__).resolve().parent / 'fixtures/block_wait_host.rs'))
+                   .replace('@ADMISSION_SOURCE@', str(driver.parent / 'block_wait.rs'))
                    .replace('@RESERVE@', reserve))
         cls.tmp = tempfile.TemporaryDirectory()
         path = Path(cls.tmp.name)
@@ -601,6 +678,12 @@ class VirtioBlkMmioDriver(unittest.TestCase):
 
     def test_contended_write_completes_when_heap_refuses_a_waiter(self):
         self.run_case('write_under_refusal')
+
+    def test_a_stopped_queue_wakes_range_and_chain_writers(self):
+        self.run_case('stop_wakes_writers')
+
+    def test_a_broken_used_ring_wakes_range_and_chain_writers(self):
+        self.run_case('broken_ring_wakes_writers')
 
 
 if __name__ == '__main__':
