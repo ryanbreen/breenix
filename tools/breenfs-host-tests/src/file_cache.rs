@@ -463,3 +463,33 @@ fn the_page_daemon_reclaims_each_pressured_zone_alone() {
     });
     assert_eq!(passes, [(0..1, 32), (1..2, 64)], "the passes with both zones under pressure");
 }
+
+/// An observer adopts a writer's same-size overwrite while it has the file
+/// mapped: the bound pages stay for the binding (a fault cannot refill them
+/// before E3-11), but they hold the older generation's bytes. Once the last
+/// binding goes, a read and a new map see the new bytes. Red at 4ddbaf390,
+/// where the kept pages outlived the binding, and the read and the map
+/// after the unmap returned the old bytes.
+#[test]
+fn an_observer_drops_pages_it_kept_for_a_binding_across_an_adoption_at_the_unmap() {
+    let disk = Arc::new(Disk::new());
+    let (ino, _, old) = layout(&disk, 0x64, &[(0, 8)]);
+    let length = old.len() as u64;
+    let writer = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 3_406_013, 1).unwrap();
+    let written = writer.open(ino).unwrap();
+    let fs = observer(&disk, 3_406_014);
+    let node = fs.open(ino).unwrap();
+    let binding = bind_host(node.clone(), length, false, false, true);
+    assert_eq!(cached(&node), 8, "the observer's bound pages");
+    let new = vec![b'N'; old.len()];
+    write_at(&writer, &written, 0, &new);
+    writer.fsync(&written, false).unwrap();
+    let mut byte = [0; 1];
+    assert_eq!(fs.read(&node, 0, &mut byte), Ok(1));
+    assert_eq!(cached(&node), 8, "the bound pages across the adoption");
+    drop(binding);
+    let mut bytes = vec![0; old.len()];
+    assert_eq!(fs.read(&node, 0, &mut bytes), Ok(bytes.len()));
+    assert!(bytes == new, "the observer's read after the unmap returned the older generation's bytes");
+    assert!(map_bytes(&node, length).unwrap() == new, "the observer's map after the unmap");
+}
