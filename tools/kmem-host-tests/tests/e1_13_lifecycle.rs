@@ -311,10 +311,10 @@ fn exec_peer_preparation_refusal_is_enomem() {
     if !flat.contains("ENOMEM") {
         failures.push("terminate_peers_for_exec gives no ENOMEM".into());
     }
-    let end = function(&exec, "end_other_threads");
+    let end = function(&exec, "kill_other_threads");
     let end: String = end.chars().filter(|c| !c.is_whitespace()).collect();
-    if end.contains("terminate_peers_for_exec(pid){returnErr(super::errno::EINTRasu64);") {
-        failures.push("end_other_threads maps every preparation failure to EINTR".into());
+    if end.contains("{returnErr(super::errno::EINTRasu64);") {
+        failures.push("kill_other_threads maps every preparation failure to EINTR".into());
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -366,7 +366,7 @@ fn spawn_argv_copy_failures_fail_the_call() {
 /// #3371 review Major 8 (DEV-98(2)): exec prepares the room its commit takes
 /// before it ends the other threads of its process. Each exec arm runs
 /// through `exec_point::run`, whose preparation (`prepare_exec_room`) comes
-/// before its kill (`end_other_threads`) and whose refusal past the kill ends
+/// before its kill (`kill_other_threads`) and whose refusal past the kill ends
 /// the process (`end_exec_past_point_of_no_return`). The preparation
 /// (`hold_exec_room`) makes
 /// the five steps the commit took after the kill (NullStdio, the old-root
@@ -384,7 +384,7 @@ fn exec_prepares_its_room_before_ending_other_threads() {
     ] {
         let runs: Vec<usize> = body.match_indices("exec_point::run(").map(|(at, _)| at).collect();
         let prepares: Vec<usize> = body.match_indices("prepare_exec_room(").map(|(at, _)| at).collect();
-        let kills: Vec<usize> = body.match_indices("end_other_threads(").map(|(at, _)| at).collect();
+        let kills: Vec<usize> = body.match_indices("kill_other_threads(").map(|(at, _)| at).collect();
         let ends = body.matches("end_exec_past_point_of_no_return(").count();
         if runs.len() != arms || prepares.len() != arms || kills.len() != arms || ends != arms {
             failures.push(format!(

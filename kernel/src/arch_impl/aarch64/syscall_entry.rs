@@ -1456,15 +1456,15 @@ fn sys_exec_aarch64(
     });
     // `attempt` gives back `GroupRunning` while another thread of the process
     // still runs (`ProcessManager::exec_blocked_by_group`); `exec_point::run`
-    // ends that thread and tries again.
+    // waits for that thread and tries again.
     let attempt = |current_pid: crate::process::ProcessId,
-                   room: &mut Option<crate::process::manager::ExecRoom>| without_interrupts(|| {
+                   room: &mut crate::process::manager::ExecRoom| without_interrupts(|| {
         let mut manager_guard = crate::process::manager();
         let previous_ttbr0;
         let exec_result = {
             let Some(manager) = manager_guard.as_mut() else {
                 log::error!("sys_exec_aarch64: Process manager not available");
-                return crate::syscall::exec_point::Attempt::Refused(12); // ENOMEM, which ends the process
+                return crate::syscall::exec_point::Attempt::Refused; // which ends the process
             };
 
             // Trace: calling exec_process_with_argv (process manager)
@@ -1478,7 +1478,7 @@ fn sys_exec_aarch64(
             previous_ttbr0 = read_ttbr0_for_exec();
             super::switch_ttbr0_to_kernel();
 
-            manager.exec_process_with_argv(current_pid, room.as_mut().expect("exec room prepared"))
+            manager.exec_process_with_argv(current_pid, room)
         };
 
         let (new_entry_point, new_rsp, commit, superseded) = match exec_result {
@@ -1498,7 +1498,7 @@ fn sys_exec_aarch64(
                 log::error!("sys_exec_aarch64: Failed to exec process: {}", e);
                 // No receipt was produced, so there is nothing to commit; the guard drops on
                 // return from this closure.
-                return crate::syscall::exec_point::Attempt::Refused(crate::syscall::exec::manager_errno(e));
+                return crate::syscall::exec_point::Attempt::Refused;
             }
         };
 
@@ -1594,7 +1594,7 @@ fn sys_exec_aarch64(
         // Trace: about to return 0 from exec syscall
         super::trace::trace_exec(b'R');
 
-        closed = room.as_mut().map(|room| room.take_closes());
+        closed = Some(room.take_closes());
         crate::syscall::exec_point::Attempt::Committed(0)
     });
     // The room the commit takes is made before the other threads are ended;
@@ -1602,7 +1602,8 @@ fn sys_exec_aarch64(
     let result = match crate::syscall::exec_point::run(
         current_pid,
         |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
-        |pid| crate::syscall::exec::end_other_threads(pid),
+        |pid, room| crate::syscall::exec::kill_other_threads(pid, room),
+        |pid| crate::syscall::exec::wait_for_other_threads(pid),
         attempt,
         |pid| crate::syscall::exec::end_exec_past_point_of_no_return(pid, reclaim_room.take()),
     ) {

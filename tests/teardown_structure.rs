@@ -4578,7 +4578,7 @@ const DEFERRED_RECLAIM_DRAIN_SITES: &[(&str, &str, usize)] = &[
     // Ruling S2: an exec waiting for the other threads of its process drives
     // the drain each interval, so the dead leader's row retires and the exec
     // can take it over.
-    ("kernel/src/syscall/exec.rs", "fn end_other_threads", 1),
+    ("kernel/src/syscall/exec.rs", "fn wait_for_other_threads", 1),
     // #653 delta (3): the boot-test arm that drives the nested-refusal residual
     // through the real production entry point. It is a test caller, not a
     // production one, and it is cfg'd to the boot-test profile.

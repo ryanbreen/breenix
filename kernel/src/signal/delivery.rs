@@ -1746,8 +1746,13 @@ pub fn terminate_thread_group_peers(pid: crate::process::ProcessId, exit_code: i
 /// signal of the process: that is ending this thread too, and of two threads
 /// that exec at once exactly one goes on. Kills no thread and returns ENOMEM
 /// when the peer list or the room for their pending signals is refused
-/// (E1-13), which leaves the group intact.
-pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> Result<(), u64> {
+/// (E1-13), which leaves the group intact. `before_mark` runs under the same
+/// hold, after those refusals and before any peer is marked; its error is
+/// returned with no thread killed (exec's room check, #3371 second review).
+pub fn terminate_peers_for_exec(
+    pid: crate::process::ProcessId,
+    before_mark: impl FnOnce(&mut crate::process::ProcessManager) -> Result<(), u64>,
+) -> Result<(), u64> {
     const EINTR: u64 = crate::syscall::errno::EINTR as u64;
     const ENOMEM: u64 = crate::syscall::errno::ENOMEM as u64;
     let current = crate::task::scheduler::current_thread_id();
@@ -1765,6 +1770,9 @@ pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> Result<(), u6
         if !manager.get_process_mut(pid).ok_or(EINTR)?.signals.reserve_exec_pending(capacity) {
             return Err(ENOMEM);
         }
+        // The caller's last check before its point of no return, under the
+        // hold that marks the peers: a refusal leaves the group intact.
+        before_mark(manager)?;
         for peer in &peers {
             if let Some(row) = manager.get_process_mut(*peer) {
                 row.signals.thread.exec_victim.store(true, core::sync::atomic::Ordering::Release);

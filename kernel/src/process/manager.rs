@@ -264,7 +264,8 @@ impl ForkCopy {
 /// The error an exec commit returns while another thread of its process still
 /// runs (`ProcessManager::exec_blocked_by_group`). The exec system calls end
 /// those threads and wait for them before they commit
-/// (`syscall::exec::end_other_threads`), and on this error they wait again.
+/// (`syscall::exec::kill_other_threads`, `wait_for_other_threads`), and on
+/// this error they wait again.
 pub(crate) const EXEC_GROUP_RUNNING: &str = "exec waits for the other threads of its process";
 
 /// The error an exec commit returns when a CLONE_FILES sharer outside the
@@ -338,6 +339,8 @@ struct HeldExecRoom {
     lifetime: alloc::sync::Arc<super::process::AddressSpaceLifetime>,
     ready: ReadyRoom,
     descriptors: crate::ipc::fd::ExecFdRoom,
+    /// The entry the wait for the ended threads registers in.
+    waiter: crate::syscall::exec::OtherThreadsWaitRoom,
 }
 
 impl ProcessManager {
@@ -398,7 +401,49 @@ impl ProcessManager {
         let lifetime = alloc::sync::Arc::try_new(super::process::AddressSpaceLifetime::new())
             .map_err(|_| NO_MEMORY)?;
         let ready = self.reserve_ready_room()?;
-        Ok(HeldExecRoom { null_stdio, lifetime, ready, descriptors })
+        let waiter = crate::syscall::exec::reserve_other_threads_wait().map_err(|_| NO_MEMORY)?;
+        Ok(HeldExecRoom { null_stdio, lifetime, ready, descriptors, waiter })
+    }
+
+    /// Check `pid`'s exec room again at its point of no return, under the
+    /// PROCESS_MANAGER hold that marks the other threads of its process
+    /// (`syscall::exec::kill_other_threads`, #3371 second review Majors 3
+    /// and 4). The credentials an exec of the image gives must still be
+    /// the ones its image was prepared with (EAGAIN), and the descriptor
+    /// room grows to the table as it is now (ENOMEM). An error ends no
+    /// thread. After the kill, a marked thread's set*id is refused, so only
+    /// an outside CLONE_FS sharer's exit changes the credentials, which
+    /// `exec_credentials_hold` accepts; and the table changes only through
+    /// a CLONE_FILES sharer, or a system call a marked thread entered
+    /// before the kill.
+    pub(crate) fn recheck_exec_room(&mut self, pid: ProcessId, room: &mut ExecRoom) -> Result<(), u64> {
+        const ESRCH: u64 = crate::syscall::errno::ESRCH as u64;
+        const EAGAIN: u64 = crate::syscall::errno::EAGAIN as u64;
+        const ENOMEM: u64 = crate::syscall::errno::ENOMEM as u64;
+        let prepared = room.prepared.as_ref().ok_or(ESRCH)?;
+        if !self.exec_credentials_hold(pid, prepared, false).ok_or(ESRCH)? {
+            return Err(EAGAIN);
+        }
+        let held = room.held.as_mut().ok_or(ESRCH)?;
+        let row = self.processes.live_row(&pid).ok_or(ESRCH)?;
+        held.descriptors.cover(&row.fd_table).map_err(|_| ENOMEM)?;
+        room.closes.cover(row.fd_table.cloexec_fd_count()).map_err(|_| ENOMEM)?;
+        Ok(())
+    }
+
+    /// Whether `prepared`'s credentials are the ones an exec of its image by
+    /// `pid` gives now (`credentials_after_exec`). Past the kill
+    /// (`past_kill`), the answer an exec gives with the file-system context
+    /// still shared is accepted too: the kill checked the credentials
+    /// strictly, and since then only an outside CLONE_FS sharer's exit can
+    /// change them, which removes the reason the prepared answer kept the
+    /// caller's identity; committing that answer is what an exec a moment
+    /// earlier gave. None when the row is gone.
+    fn exec_credentials_hold(&self, pid: ProcessId, prepared: &PreparedExecImage, past_kill: bool) -> Option<bool> {
+        if self.credentials_after_exec(pid, prepared.image)? == prepared.cred {
+            return Some(true);
+        }
+        Some(past_kill && self.processes.live_row(&pid)?.cred.after_exec(prepared.image, true) == prepared.cred)
     }
 
     /// The superseded roots the other rows on `pid`'s address space hold:
@@ -461,7 +506,7 @@ impl ProcessManager {
     /// Whether an exec by `pid` cannot commit yet: another thread of its
     /// process still runs (`exec_waits_for_group`), or `pid` has not taken
     /// over its process's row (`exec_take_over_group`). The exec system calls
-    /// do both first (`syscall::exec::end_other_threads`); this keeps a
+    /// do both first (`syscall::exec::wait_for_other_threads`); this keeps a
     /// commit from retiring an address space another thread runs on.
     fn exec_blocked_by_group(&self, pid: ProcessId) -> bool {
         self.exec_waits_for_group(pid)
@@ -2132,7 +2177,7 @@ impl ProcessManager {
     /// (`ProcessCredentials::after_exec`). The working directory counts as
     /// shared when a live row of another process holds it through `CLONE_FS`;
     /// the other threads of the caller's own process end before the image
-    /// runs (`syscall::exec::end_other_threads`).
+    /// runs (`syscall::exec::kill_other_threads`).
     pub(crate) fn credentials_after_exec(
         &self,
         pid: ProcessId,
@@ -5044,19 +5089,18 @@ impl ProcessManager {
             .as_ref()
             .ok_or("Process has no main thread")?
             .id;
-        // The identity the new image runs with. The prepared stack reports the
-        // credentials decided before it was built; if a set*id call or a
-        // CLONE_FS sharer has changed them since, the exec is refused rather
-        // than committing an identity its auxiliary vector does not report.
+        // The identity the new image runs with: the credentials its stack
+        // reports, decided before it was built. The kill checked them under
+        // the hold that marked the other threads (`recheck_exec_room`); a
+        // change since is an outside CLONE_FS sharer's exit, which
+        // `exec_credentials_hold` accepts. A refusal here, past the kill,
+        // ends the process (`syscall::exec_point`).
         let cred = {
             let prepared = room.prepared.as_ref().expect("prepared exec image");
-            let cred = self
-                .credentials_after_exec(pid, prepared.image)
-                .ok_or("Process not found")?;
-            if cred != prepared.cred {
+            if !self.exec_credentials_hold(pid, prepared, true).ok_or("Process not found")? {
                 return Err("exec credentials changed while its image was prepared");
             }
-            cred
+            prepared.cred.clone()
         };
 
         if self.exec_blocked_by_group(pid) {
@@ -5087,7 +5131,10 @@ impl ProcessManager {
             lifetime: new_address_space_lifetime,
             ready,
             descriptors,
+            waiter,
         } = room.held.take().expect("exec room held until its commit");
+        // The wait for the ended threads is over; its entry goes back.
+        drop(waiter);
 
         // A CLONE_FILES peer keeps the old table. The private copy fills the
         // room, before the old address space is transferred or fds close.
@@ -5488,19 +5535,18 @@ impl ProcessManager {
             .as_ref()
             .ok_or("Process has no main thread")?
             .id;
-        // The identity the new image runs with. The prepared stack reports the
-        // credentials decided before it was built; if a set*id call or a
-        // CLONE_FS sharer has changed them since, the exec is refused rather
-        // than committing an identity its auxiliary vector does not report.
+        // The identity the new image runs with: the credentials its stack
+        // reports, decided before it was built. The kill checked them under
+        // the hold that marked the other threads (`recheck_exec_room`); a
+        // change since is an outside CLONE_FS sharer's exit, which
+        // `exec_credentials_hold` accepts. A refusal here, past the kill,
+        // ends the process (`syscall::exec_point`).
         let cred = {
             let prepared = room.prepared.as_ref().expect("prepared exec image");
-            let cred = self
-                .credentials_after_exec(pid, prepared.image)
-                .ok_or("Process not found")?;
-            if cred != prepared.cred {
+            if !self.exec_credentials_hold(pid, prepared, true).ok_or("Process not found")? {
                 return Err("exec credentials changed while its image was prepared");
             }
-            cred
+            prepared.cred.clone()
         };
 
         if self.exec_blocked_by_group(pid) {
@@ -5531,7 +5577,10 @@ impl ProcessManager {
             lifetime: new_address_space_lifetime,
             ready,
             descriptors,
+            waiter,
         } = room.held.take().expect("exec room held until its commit");
+        // The wait for the ended threads is over; its entry goes back.
+        drop(waiter);
 
         // A CLONE_FILES peer keeps the old table. The private copy fills the
         // room, before the old address space is transferred or fds close.

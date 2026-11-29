@@ -1970,19 +1970,19 @@ pub fn sys_execv_with_frame(
         });
         // `attempt` gives back `GroupRunning` while another thread of the
         // process still runs (`ProcessManager::exec_blocked_by_group`);
-        // `exec_point::run` ends that thread and tries again.
+        // `exec_point::run` waits for that thread and tries again.
         // CRITICAL SECTION: manager call, scheduler commit, CR3 install and frame patch —
         // masked together, same shape as the production arm below (#721 K3/K10).
         let attempt = |current_pid: crate::process::ProcessId,
-                       room: &mut Option<crate::process::manager::ExecRoom>| crate::arch_without_interrupts(|| {
+                       room: &mut crate::process::manager::ExecRoom| crate::arch_without_interrupts(|| {
             let mut manager_guard = crate::process::manager();
             let Some(manager) = manager_guard.as_mut() else {
                 log::error!("sys_execv: Process manager not available");
-                return super::exec_point::Attempt::Refused(12); // ENOMEM, which ends the process
+                return super::exec_point::Attempt::Refused; // which ends the process
             };
 
             let (new_entry_point, new_rsp, commit, superseded) =
-                match manager.exec_process_with_argv(current_pid, room.as_mut().expect("exec room prepared")) {
+                match manager.exec_process_with_argv(current_pid, room) {
                     Ok(value) => value,
                     Err(e) if e == crate::process::manager::EXEC_GROUP_RUNNING => {
                         return super::exec_point::Attempt::GroupRunning;
@@ -1992,7 +1992,7 @@ pub fn sys_execv_with_frame(
                     }
                     Err(e) => {
                         log::error!("sys_execv: Failed to exec process: {}", e);
-                        return super::exec_point::Attempt::Refused(super::exec::manager_errno(e));
+                        return super::exec_point::Attempt::Refused;
                     }
                 };
 
@@ -2058,7 +2058,7 @@ pub fn sys_execv_with_frame(
                 frame.rsp
             );
 
-            closed = room.as_mut().map(|room| room.take_closes());
+            closed = Some(room.take_closes());
             super::exec_point::Attempt::Committed(SyscallResult::Ok(0))
         });
         // The room the commit takes is made before the other threads are
@@ -2066,7 +2066,8 @@ pub fn sys_execv_with_frame(
         let result = match super::exec_point::run(
             current_pid,
             |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
-            |pid| super::exec::end_other_threads(pid),
+            |pid, room| super::exec::kill_other_threads(pid, room),
+            |pid| super::exec::wait_for_other_threads(pid),
             attempt,
             |pid| super::exec::end_exec_past_point_of_no_return(pid, reclaim_room.take()),
         ) {
@@ -2171,19 +2172,19 @@ pub fn sys_execv_with_frame(
         });
         // `attempt` gives back `GroupRunning` while another thread of the
         // process still runs (`ProcessManager::exec_blocked_by_group`);
-        // `exec_point::run` ends that thread and tries again.
+        // `exec_point::run` waits for that thread and tries again.
         // Mask only publication, scheduler commit, CR3 install and frame patch.
         // The replacement image and arguments were built above without PM held.
         let attempt = |current_pid: crate::process::ProcessId,
-                       room: &mut Option<crate::process::manager::ExecRoom>| crate::arch_without_interrupts(|| {
+                       room: &mut crate::process::manager::ExecRoom| crate::arch_without_interrupts(|| {
             let mut manager_guard = crate::process::manager();
             let Some(manager) = manager_guard.as_mut() else {
                 log::error!("sys_execv: Process manager not available");
-                return super::exec_point::Attempt::Refused(12); // ENOMEM, which ends the process
+                return super::exec_point::Attempt::Refused; // which ends the process
             };
 
             let (new_entry_point, new_rsp, commit, superseded) =
-                match manager.exec_process_with_argv(current_pid, room.as_mut().expect("exec room prepared")) {
+                match manager.exec_process_with_argv(current_pid, room) {
                     Ok(value) => value,
                     Err(e) if e == crate::process::manager::EXEC_GROUP_RUNNING => {
                         return super::exec_point::Attempt::GroupRunning;
@@ -2193,7 +2194,7 @@ pub fn sys_execv_with_frame(
                     }
                     Err(e) => {
                         log::error!("sys_execv: Failed to exec process: {}", e);
-                        return super::exec_point::Attempt::Refused(super::exec::manager_errno(e));
+                        return super::exec_point::Attempt::Refused;
                     }
                 };
 
@@ -2262,7 +2263,7 @@ pub fn sys_execv_with_frame(
                 frame.rsp
             );
 
-            closed = room.as_mut().map(|room| room.take_closes());
+            closed = Some(room.take_closes());
             super::exec_point::Attempt::Committed(SyscallResult::Ok(0))
         });
         // The room the commit takes is made before the other threads are
@@ -2270,7 +2271,8 @@ pub fn sys_execv_with_frame(
         let result = match super::exec_point::run(
             current_pid,
             |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
-            |pid| super::exec::end_other_threads(pid),
+            |pid, room| super::exec::kill_other_threads(pid, room),
+            |pid| super::exec::wait_for_other_threads(pid),
             attempt,
             |pid| super::exec::end_exec_past_point_of_no_return(pid, reclaim_room.take()),
         ) {
@@ -3696,6 +3698,13 @@ fn change_credentials(
         let Some((pid, caller)) = manager.find_process_by_thread(thread_id) else {
             return SyscallResult::Err(super::errno::ESRCH as u64);
         };
+        // A thread an exec or a group exit has ended does not change the
+        // process's identity: an exec past its kill commits the identity it
+        // checked then (`ProcessManager::recheck_exec_room`). The pending
+        // SIGKILL ends the thread at its return.
+        if caller.group_exit_code.is_some() {
+            return SyscallResult::Err(super::errno::EINTR as u64);
+        }
         let mut credentials = caller.cred.clone();
         if let Err(errno) = change(&mut credentials) {
             return SyscallResult::Err(errno);

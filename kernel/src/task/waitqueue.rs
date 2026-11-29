@@ -130,6 +130,13 @@ impl WaitQueueHead {
         self.queue.prepare_checked(&KernelHooks, wake_time_ns, cond)
     }
 
+    /// Grow the list of registered threads to hold `additional` more
+    /// than it holds now, so registrations into that room do not allocate.
+    /// False when it cannot grow.
+    pub(crate) fn try_reserve_waiters(&self, additional: usize) -> bool {
+        self.queue.try_reserve(&KernelHooks, additional)
+    }
+
     /// End the current thread's wait on this queue, however it ended.
     pub fn finish_wait(&self) {
         self.queue.finish(&KernelHooks);
