@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from ahci_poller_race_test import function
+from virtio_blk_mmio_driver_test import item
 
 ROOT = Path(os.environ.get("AHCI_ROOT") or Path(__file__).resolve().parents[1])
 
@@ -26,8 +27,9 @@ use task::park_core::IoContext;
 WAIT_MODULE
 
 const AHCI_TIMEOUT_SECS: u64 = 5;
-// A sleeping caller's completion source: the controller's interrupt here.
-fn completion_ready_here() -> bool { true }
+static AHCI_IRQ: AtomicU8 = AtomicU8::new(1);
+fn poller_on_this_cpu() -> bool { HAS_POLLER.with(Cell::get) }
+COMPLETION_READY
 const OWNER_WITHOUT_TID: u64 = u64::MAX;
 const PORT_READY: u8 = 0;
 static PORT_RECOVERY: [AtomicU8; 1] = [AtomicU8::new(PORT_READY)];
@@ -88,6 +90,9 @@ thread_local! {
     static SAW_INVERSION: Cell<bool> = const { Cell::new(false) };
     static IRQS: Cell<bool> = const { Cell::new(false) };
     static BASELINE: Cell<u32> = const { Cell::new(0) };
+    static TID: Cell<u64> = const { Cell::new(26) };
+    static HAS_POLLER: Cell<bool> = const { Cell::new(false) };
+    static REFUSE_CONTEXT: Cell<bool> = const { Cell::new(false) };
     static RECEIPTS: Cell<u32> = const { Cell::new(0) };
 }
 unsafe fn arch_disable_interrupts() { IRQS.with(|v| v.set(false)); }
@@ -125,7 +130,7 @@ pub mod task {
     }
     BLOCK_WAIT_EVENT_QUEUE
     pub mod scheduler {
-        pub fn current_thread_id() -> Option<u64> { Some(26) }
+        pub fn current_thread_id() -> Option<u64> { Some(super::super::TID.with(std::cell::Cell::get)) }
     }
     // The park contract's classification as admission relies on it
     // (task::park_core::classify, checked itself in tools/park-host-tests):
@@ -155,7 +160,7 @@ pub mod task {
     pub mod park {
         BLOCK_WAIT_ARRIVAL
         pub fn context_inputs() -> super::park_core::ContextInputs {
-            super::park_core::ContextInputs { depth: crate::per_cpu::preempt_count(), baseline: crate::BASELINE.with(|v| v.get()) }
+            super::park_core::ContextInputs { depth: crate::per_cpu::preempt_count() + u32::from(crate::REFUSE_CONTEXT.with(Cell::get)), baseline: crate::BASELINE.with(|v| v.get()) }
         }
         // The scheduler dispatches: the early-boot token is revoked.
         pub fn early_boot_io_held() -> bool { false }
@@ -308,9 +313,67 @@ fn pinned_fifo_writer_sleeps_so_the_port_owner_can_complete() {
     assert_eq!(per_cpu::preempt_count(), 1);
     assert!(!IRQS.with(Cell::get));
 }
+WAKE_HANDOFF_CASE
+
 '''
 
+WAKE_HANDOFF_CASE = r'''
+#[test]
+fn a_writer_leaving_a_free_port_hands_off_its_wake() {
+    use std::sync::mpsc::sync_channel;
+    use std::time::Duration;
 
+    for (refuse_context, expected) in [
+        (false, AhciReadError::CompletionNotReady),
+        (true, AhciReadError::NotSleepable),
+    ] {
+        AHCI_IRQ.store(0, Ordering::Relaxed);
+        PORT_IO_OWNER[0].store(21, Ordering::Release);
+        std::thread::scope(|scope| {
+            let (parked, notice) = sync_channel(2);
+            let spawn_writer = |tid, has_poller| {
+                let parked = parked.clone();
+                let (resume, scheduled) = sync_channel(1);
+                let writer = scope.spawn(move || {
+                    TID.with(|value| value.set(tid));
+                    HAS_POLLER.with(|value| value.set(has_poller));
+                    task::waitqueue::on_sleep(move || {
+                        parked.send(tid).unwrap();
+                        scheduled.recv_timeout(Duration::from_secs(5)).expect("writer was never scheduled");
+                        REFUSE_CONTEXT.with(|value| value.set(tid == 26 && refuse_context));
+                    });
+                    let (guard, _) = begin_port_io(0, false)?;
+                    end_port_io(0, guard);
+                    Ok(())
+                });
+                assert_eq!(notice.recv_timeout(Duration::from_secs(5)).unwrap(), tid);
+                (resume, writer)
+            };
+            let (resume_first, first) = spawn_writer(26, false);
+            let (resume_second, second) = spawn_writer(27, true);
+            end_port_io(0, PORT_IO_LOCK[0].lock());
+            resume_first.send(()).unwrap();
+            let first_result = first.join();
+            let free_after_first = PORT_IO_OWNER[0].load(Ordering::Acquire) == 0;
+            let second_woken = !task::waitqueue::blocked(27);
+            // Drain the second waiter even when the original wake was lost,
+            // so its stack node is unlinked before checking the regression.
+            if !second_woken {
+                PORT_WRITE_WAITERS[0].wake_one();
+            }
+            resume_second.send(()).unwrap();
+            let second_result = second.join();
+
+            AHCI_IRQ.store(1, Ordering::Relaxed);
+            assert_eq!(first_result.unwrap(), Err((expected, 0)));
+            assert!(free_after_first);
+            assert!(second_woken, "the first writer left the port free with the second still blocked");
+            assert_eq!(second_result.unwrap(), Ok(()));
+        });
+        assert_eq!(PORT_IO_OWNER[0].load(Ordering::Acquire), 0);
+    }
+}
+'''
 
 BLOCK_WAIT = {
     'MODULE': r'''
@@ -372,38 +435,49 @@ mod sync {
     'HOOKS': r'''
         use super::{event_queue::Hooks, park_core::{ParkHooks, WaitWord}};
         use std::sync::atomic::{AtomicBool, Ordering};
-        static WORD: WaitWord = WaitWord::new();
-        static BLOCKED: AtomicBool = AtomicBool::new(false);
+        static WORDS: [WaitWord; 2] = [const { WaitWord::new() }; 2];
+        static BLOCKED: [AtomicBool; 2] = [const { AtomicBool::new(false) }; 2];
+        thread_local! {
+            static ON_SLEEP: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = Default::default();
+        }
+        pub fn on_sleep(hook: impl FnOnce() + 'static) {
+            ON_SLEEP.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        }
+        pub fn blocked(tid: u64) -> bool { BLOCKED[(tid - 26) as usize].load(Ordering::Acquire) }
         pub struct KernelHooks;
         impl Hooks for KernelHooks {
-            fn current_tid(&self) -> Option<u64> { Some(26) }
+            fn current_tid(&self) -> Option<u64> { super::scheduler::current_thread_id() }
             fn mask_irqs(&self) -> crate::irq_safe_mutex::IrqState {
                 crate::irq_safe_mutex::IrqState::save_and_mask()
             }
             fn restore_irqs(&self, saved: crate::irq_safe_mutex::IrqState) { saved.restore(); }
             fn publish_blocked(&self, tid: u64, deadline: Option<u64>, _: usize) -> bool {
-                assert_eq!(tid, 26);
                 assert_eq!(deadline, None, "admission must stay off the scheduler timer heap");
-                assert!(!BLOCKED.swap(true, Ordering::Relaxed));
+                assert!(!BLOCKED[(tid - 26) as usize].swap(true, Ordering::Release));
                 true
             }
-            fn end_wait(&self, _: u64) { BLOCKED.store(false, Ordering::Relaxed); }
+            fn end_wait(&self, tid: u64) { BLOCKED[(tid - 26) as usize].store(false, Ordering::Release); }
             fn wake_task(&self, tid: u64) {
-                assert_eq!(tid, 26);
-                assert!(BLOCKED.swap(false, Ordering::Relaxed));
-                WORD.wake();
+                let index = (tid - 26) as usize;
+                WORDS[index].wake();
+                assert!(BLOCKED[index].swap(false, Ordering::Release));
             }
             fn wake_from_interrupt(&self, tid: u64) { self.wake_task(tid); }
         }
         impl ParkHooks for KernelHooks {
-            fn word(&self) -> Option<&'static WaitWord> { Some(&WORD) }
+            fn word(&self) -> Option<&'static WaitWord> { Some(&WORDS[(self.current_tid()? - 26) as usize]) }
             fn set_irqs(&self, enabled: bool) { crate::IRQS.with(|v| v.set(enabled)); }
             fn sleep(&self) {
                 assert_eq!(crate::per_cpu::preempt_count(), 0);
-                assert!(BLOCKED.load(Ordering::Relaxed), "the writer must leave the run queue");
+                let tid = self.current_tid().unwrap();
+                assert!(blocked(tid), "the writer must leave the run queue");
                 self.set_irqs(true);
-                super::park::owner_runs();
-                assert!(!BLOCKED.load(Ordering::Relaxed), "retiring the owner must wake the writer");
+                if let Some(hook) = ON_SLEEP.with(|slot| slot.borrow_mut().take()) {
+                    hook();
+                } else {
+                    super::park::owner_runs();
+                }
+                assert!(!blocked(tid), "the blocked writer must receive a wake before resuming");
             }
         }
 ''',
@@ -432,6 +506,10 @@ class AhciAdmission(unittest.TestCase):
         harness = harness.replace('WAIT_MODULE', wait_module)
         for name in ('THREAD', 'ARRIVAL', 'WORD', 'EVENT_QUEUE', 'HOOKS'):
             harness = harness.replace(f'BLOCK_WAIT_{name}', BLOCK_WAIT[name] if common_wait.is_file() else '')
+        harness = harness.replace('WAKE_HANDOFF_CASE', WAKE_HANDOFF_CASE if common_wait.is_file() else '')
+        completion = item(source, 'fn completion_ready_here(', optional=True)
+        harness = harness.replace('COMPLETION_READY', completion or
+                                  'fn completion_ready_here() -> bool { AHCI_IRQ.load(Ordering::Relaxed) != 0 || poller_on_this_cpu() }')
         harness = harness.replace('ADMISSION', str(ROOT / 'kernel/src/drivers/ahci/admission.rs'))
         harness = harness.replace('WRITE_BLOCKS', function(source, 'write_blocks'))
         admission += '\n' + '\n'.join(function(source, name) for name in ('end_port_io', 'write_admission_error'))
