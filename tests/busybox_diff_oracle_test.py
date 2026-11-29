@@ -1,7 +1,7 @@
-"""DEV-60(15) black-box check of the built, native BusyBox diff applet.
+"""DEV-60(15) black-box checks of the built BusyBox diff applet.
 
 Set BREENIX_BUSYBOX_BIN to the patched multicall binary for this host.
-The expected text records follow POSIX diff's default output format.
+The expected normal-format records follow POSIX diff's default output format.
 """
 import os
 from pathlib import Path
@@ -10,38 +10,121 @@ import sys
 import tempfile
 
 
+NORMAL_CASES = (
+    (b"1\n2\n3\n", b"1\nx\n3\n", b"2c2\n< 2\n---\n> x\n"),
+    (b"", b"x\n", b"0a1\n> x\n"),
+    (b"", b"x\ny\n", b"0a1,2\n> x\n> y\n"),
+    (b"x\n", b"", b"1d0\n< x\n"),
+    (b"x\ny\n", b"", b"1,2d0\n< x\n< y\n"),
+    (b"a\n", b"x\na\n", b"0a1\n> x\n"),
+    (b"a\n", b"a\nx\ny\n", b"1a2,3\n> x\n> y\n"),
+    (b"a\nx\nb\n", b"a\nb\n", b"2d1\n< x\n"),
+    (b"a\nx\ny\n", b"a\n", b"2,3d1\n< x\n< y\n"),
+    (b"a\nx\ny\nz\n", b"a\nw\nz\n", b"2,3c2\n< x\n< y\n---\n> w\n"),
+    (b"a\nx\nz\n", b"a\ny\nw\nz\n", b"2c2,3\n< x\n---\n> y\n> w\n"),
+    (b"x\ny\n", b"u\nv\n", b"1,2c1,2\n< x\n< y\n---\n> u\n> v\n"),
+    (b"a\nb\nc\n", b"x\nb\ny\n", b"1c1\n< a\n---\n> x\n3c3\n< c\n---\n> y\n"),
+    (
+        b"head\nold one\nold two\nmiddle\nboundary\nremove me\ntail\n",
+        b"head\nnew one\nmiddle\nboundary\ntail\nadd one\nadd two\n",
+        b"2,3c2\n< old one\n< old two\n---\n> new one\n"
+        b"6d4\n< remove me\n7a6,7\n> add one\n> add two\n",
+    ),
+)
+
+
+def expect(result, status, stdout, label):
+    actual = (result.returncode, result.stdout, result.stderr)
+    expected = (status, stdout, b"")
+    if actual != expected:
+        raise AssertionError(f"{label}: expected {expected!r}, got {actual!r}")
+
+
 def check(binary):
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
-        old = root / "old"
-        new = root / "new"
-        old.write_bytes(b"head\nold one\nold two\nmiddle\nboundary\nremove me\ntail\n")
-        new.write_bytes(b"head\nnew one\nmiddle\nboundary\ntail\nadd one\nadd two\n")
 
-        def diff(first, second):
+        def diff(*args):
             return subprocess.run(
-                [binary, "diff", first, second], capture_output=True,
-                env=dict(os.environ, LC_ALL="C"), timeout=10,
+                [binary, "diff", *args], cwd=root, capture_output=True,
+                env=dict(os.environ, LC_ALL="C", TZ="UTC0"), timeout=10,
             )
 
-        actual = diff(old, new)
-        expected = (
-            b"2,3c2\n< old one\n< old two\n---\n> new one\n"
-            b"6d4\n< remove me\n7a6,7\n> add one\n> add two\n"
+        def compare(before, after, output, *options, status=1):
+            for name, contents in (("a", before), ("b", after)):
+                path = root / name
+                path.write_bytes(contents)
+                os.utime(path, (0, 0))
+            expect(diff(*options, "a", "b"), status, output, (options, before, after))
+
+        for before, after, output in NORMAL_CASES:
+            compare(before, after, output)
+        compare(b"a\n", b"a\n", b"", status=0)
+        compare(b"", b"", b"", status=0)
+
+        compare(
+            b"a", b"b",
+            b"1c1\n< a\n\\ No newline at end of file\n"
+            b"---\n> b\n\\ No newline at end of file\n",
         )
-        if (actual.returncode, actual.stdout, actual.stderr) != (1, expected, b""):
-            raise AssertionError(f"default diff expected exit 1 and {expected!r}, got {actual!r}")
-        same = diff(old, old)
-        if (same.returncode, same.stdout, same.stderr) != (0, b"", b""):
-            raise AssertionError(f"identical files expected exit 0 and no output, got {same!r}")
-        missing = diff(old, root / "missing")
-        if missing.returncode <= 1 or not missing.stderr:
-            raise AssertionError(f"missing input expected an error status and diagnostic, got {missing!r}")
+        compare(b"\tx\n", b"y\n", b"1c1\n<         x\n---\n> y\n", "-t")
+        compare(b"x\n", b"y\n", b"1c1\n<\tx\n---\n>\ty\n", "-T")
+        compare(b"a\n", b"b\n", b"Files a and b differ\n", "-q")
+        compare(b"a\n", b"A\n", b"", "-i", status=0)
+        compare(b"a b\n", b"a  b\n", b"", "-b", status=0)
+        compare(b"a b\n", b"ab\n", b"", "-w", status=0)
+        compare(b"a\n\nb\nc\n", b"a\nb\nx\n", b"4c3\n< c\n---\n> x\n", "-B")
+
+        before, after = b"1\n2\n3\n", b"1\nx\n3\n"
+        unified = b"--- a\n+++ b\n@@ -1,3 +1,3 @@\n 1\n-2\n+x\n 3\n"
+        compare(before, after, unified, "-u")
+        compare(before, after, unified, "-U", "3")
+        compare(before, after, b"--- a\n+++ b\n@@ -2 +2 @@\n-2\n+x\n", "-U", "0")
+
+        header = b"*** a Thu Jan  1 00:00:00 1970\n--- b Thu Jan  1 00:00:00 1970\n"
+        context = header + b"***************\n*** 1,3 ****\n  1\n! 2\n  3\n--- 1,3 ----\n  1\n! x\n  3\n"
+        compare(before, after, context, "-c")
+        compare(before, after, context, "-C", "2147483647")
+        compare(before, after, header + b"***************\n*** 2 ****\n! 2\n--- 2 ----\n! x\n", "-C", "0")
+        compare(b"", b"x\n", header + b"***************\n*** 0 ****\n--- 1 ----\n+ x\n", "-c")
+        compare(b"x\n", b"", header + b"***************\n*** 1 ****\n- x\n--- 0 ----\n", "-c")
+
+        before, after = b"a\nb\nc\n", b"x\nb\ny\n"
+        compare(before, after, b"3c\ny\n.\n1c\nx\n.\n", "-e")
+        compare(before, after, b"c1\nx\n.\nc3\ny\n.\n", "-f")
+        compare(b"a\n", b".\na\n", b"0a\n..\n.\n1s/^\\.\\.$/./\n", "-e")
+        compare(b"a\nx\ny\n", b"a\n", b"2,3d\n", "-e")
+        compare(b"a\nx\ny\n", b"a\n", b"d2 3\n", "-f")
+
+        left, right = root / "left", root / "right"
+        left.mkdir()
+        right.mkdir()
+        (left / "f").write_bytes(before)
+        (right / "f").write_bytes(after)
+        normal = b"1c1\n< a\n---\n> x\n3c3\n< c\n---\n> y\n"
+        expect(diff("-r", "left", "right"), 1, b"diff -r left/f right/f\n" + normal, "recursive")
+        expect(diff("-r", "-q", "left", "right"), 1, b"Files left/f and right/f differ\n", "recursive quiet")
+        (right / "f").write_bytes(before)
+        expect(diff("-r", "left", "right"), 0, b"", "recursive identical")
+
+        # A directory operand is resolved to the other operand's basename.
+        # left/b is absent and must be an error even with -s.
+        locked = root / "locked"
+        locked.write_bytes((root / "b").read_bytes())
+        locked.chmod(0)
+        try:
+            for first in ("missing", "left", "locked"):
+                result = diff("-s", first, "b")
+                if result.returncode != 2 or not result.stderr or b"identical" in result.stdout:
+                    raise AssertionError(f"{first}: expected a comparison error, got {result!r}")
+        finally:
+            locked.chmod(0o600)
+
+    print("PASS: BusyBox diff normal commands, format options, recursive output and operand errors")
 
 
 if __name__ == "__main__":
     builtin = os.environ.get("BREENIX_BUSYBOX_BIN")
     if not builtin:
-        print("SKIP: missing BREENIX_BUSYBOX_BIN (a native BusyBox built with Breenix's diff applet)")
-        sys.exit(77)
+        sys.exit("Missing BREENIX_BUSYBOX_BIN (a native BusyBox built with Breenix's diff applet)")
     check(Path(builtin).resolve())
