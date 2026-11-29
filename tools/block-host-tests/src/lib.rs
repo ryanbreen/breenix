@@ -76,9 +76,11 @@ mod fail_alloc;
 #[path = "../../../kernel/src/block/memory_device.rs"]
 mod memory_device;
 
+#[cfg(test)]
+use block::{BlockDevice, BlockError};
+
 #[test]
 fn ram_disk_reserves_all_pages_before_changing_any_sector() {
-    use block::{BlockDevice, BlockError};
     use memory_device::MemoryDevice;
 
     const SECTOR: usize = 512;
