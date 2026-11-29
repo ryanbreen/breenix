@@ -138,7 +138,7 @@ fn clean_node_is_verified_then_cached() {
         let device = Device::new(sector);
         let sb = recover::recover(&device, false).unwrap();
         let cache = BufferCache::new(NoWait);
-        let mut store = CachedNodeStore::new(&cache, &device, &sb);
+        let mut store = CachedNodeStore::new(&cache, &device, &sb).unwrap();
         let before = device.reads.load(Ordering::Relaxed);
         let expected = root_bytes(&device, &sb);
         assert_eq!(store.get(sb.space_root.addr).unwrap(), expected);
@@ -220,7 +220,7 @@ fn invalid_nodes_are_refused_and_retried_from_device() {
         let start = sb.space_root.addr as usize * BLOCK_SIZE;
         device.bytes.lock().unwrap()[start..start + NODE_SIZE].copy_from_slice(&node);
         let cache = BufferCache::new(NoWait);
-        let store = CachedNodeStore::new(&cache, &device, &sb);
+        let store = CachedNodeStore::new(&cache, &device, &sb).unwrap();
         for attempt in 1..=2 {
             let before = device.reads.load(Ordering::Relaxed);
             assert_eq!(
@@ -256,7 +256,7 @@ fn node_miss_is_one_device_request() {
         let device = Device::new(sector);
         let sb = recover::recover(&device, false).unwrap();
         let cache = BufferCache::new(NoWait);
-        let store = CachedNodeStore::new(&cache, &device, &sb);
+        let store = CachedNodeStore::new(&cache, &device, &sb).unwrap();
         let (requests, reads) = (
             device.requests.load(Ordering::Relaxed),
             device.reads.load(Ordering::Relaxed),

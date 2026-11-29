@@ -666,14 +666,14 @@ fn fsync_preparation_error_completes_waiters_and_latches() {
     )
     .unwrap();
     let mut mount = commit::Committer::new(sb);
-    let waiters = [mount.waiter(), mount.waiter()];
+    let waiters = [mount.waiter().unwrap(), mount.waiter().unwrap()];
     fail.store(true, Ordering::Relaxed);
     assert_eq!(files.fsync(&device, &mut mount), Err(ops::Error::EIO));
     assert!(mount.read_only());
     for w in waiters {
         assert_eq!(w.result(), Some(Err(commit::Error::EIO)));
     }
-    assert_eq!(mount.waiter().result(), Some(Err(commit::Error::EIO)));
+    assert_eq!(mount.waiter().unwrap().result(), Some(Err(commit::Error::EIO)));
     assert!(device.events().is_empty());
     fail.store(false, Ordering::Relaxed);
     assert_eq!(files.fsync(&device, &mut mount), Err(ops::Error::EIO));

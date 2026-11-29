@@ -4,7 +4,6 @@
 //! inclusive, so phase totals must not be added as if they were CPU time.
 //! E24 coordinator 583(x10): max_ns is the mount-lifetime maximum completed
 //! span, including time descheduled with exclusion held; it is not a case delta.
-use alloc::string::String;
 use core::fmt::{self, Write};
 use core::sync::atomic::{fence, AtomicU64, Ordering};
 use crate::block::{BlockDevice, BlockError};
@@ -198,7 +197,7 @@ impl Costs {
         slot.seq.store(seq, Ordering::Release);
         refusals.recorded.store(seq, Ordering::Relaxed);
     }
-    fn report_refusals(&self, mount: usize, root: u64, text: &mut String) -> fmt::Result {
+    fn report_refusals(&self, mount: usize, root: u64, text: &mut impl Write) -> fmt::Result {
         let mut kept = [(0u64, [0u64; REFUSAL_FIELDS]); REFUSAL_RING];
         let mut count = 0;
         for slot in &self.refusals.slots {
@@ -244,7 +243,7 @@ impl Costs {
     }
     /// Read-only transport through the existing filesystem state report.
     /// Concurrent slots are sampled independently; no mutation lock is taken.
-    pub fn report(&self, mount: usize, root: u64, text: &mut String) -> fmt::Result {
+    pub fn report(&self, mount: usize, root: u64, text: &mut impl Write) -> fmt::Result {
         for (i, slot) in self.slots.iter().enumerate() {
             let completed = slot.completed.load(Ordering::Acquire);
             let started = slot.started.load(Ordering::Acquire);

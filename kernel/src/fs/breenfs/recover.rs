@@ -63,6 +63,9 @@ pub(crate) fn recover_detailed(
         .map_err(|e| Failure::new(e, "geometry", None, "supported-sector-size-and-length"))?;
     let mut slots = Vec::new();
     let mut invalid = Vec::new();
+    // Eight superblock slots at most, in room taken before any read.
+    slots.try_reserve_exact(8).and_then(|()| invalid.try_reserve_exact(8))
+        .map_err(|e| Failure::new(no_memory(e), "superblock-read", None, "readable-slot"))?;
     let mut uuid = None;
     for ring in 0..2 {
         for slot in 0..4 {
@@ -150,13 +153,16 @@ pub(crate) fn recover_detailed(
         }
         // Resume committed orphan work before exposing a writable mount.
         let space = chosen.space_root.addr;
-        let roots: Vec<_> = space_items(&DeviceStore(device), &chosen)
-            .map_err(|e| Failure::new(e, "orphan-roots", space, "readable-roots"))?
-            .into_iter()
-            .filter(|(k, _)| k.item_type == format::ROOT)
-            .map(|(k, v)| Root::decode(&v).map(|root| (k.offset, root)))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| Failure::new(e.into(), "orphan-roots", space, "valid-root-item"))?;
+        let items = space_items(&DeviceStore(device), &chosen)
+            .map_err(|e| Failure::new(e, "orphan-roots", space, "readable-roots"))?;
+        let mut roots = Vec::new();
+        roots.try_reserve_exact(items.iter().filter(|(k, _)| k.item_type == format::ROOT).count())
+            .map_err(|e| Failure::new(no_memory(e), "orphan-roots", space, "valid-root-item"))?;
+        for (k, v) in items.into_iter().filter(|(k, _)| k.item_type == format::ROOT) {
+            let root = Root::decode(&v)
+                .map_err(|e| Failure::new(e.into(), "orphan-roots", space, "valid-root-item"))?;
+            roots.push((k.offset, root));
+        }
         for (id, root) in roots {
             if root.flags & 1 != 0 { continue; }
             // Descendants outside the ORPHAN range are verified on demand.
@@ -189,6 +195,8 @@ pub(crate) fn recover_detailed(
 fn orphan_error(error: super::ops::Error) -> Error {
     match error {
         super::ops::Error::Metadata(failure) => Error::NodeRead(failure),
+        // A refused copy is not corruption (E1-15 review M5).
+        super::ops::Error::ENOMEM => no_memory(()),
         _ => Error::EIO,
     }
 }
@@ -236,7 +244,9 @@ pub(crate) fn space_items<S: NodeStore>(
     store: &S,
     sb: &Superblock,
 ) -> Result<Vec<(Key, Vec<u8>)>, Error> {
-    let mut todo = alloc::vec![(sb.space_root, sb.generation)];
+    let mut todo = Vec::new();
+    todo.try_reserve(1).map_err(no_memory)?;
+    todo.push((sb.space_root, sb.generation));
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     while let Some((ptr, limit)) = todo.pop() {
@@ -245,6 +255,9 @@ pub(crate) fn space_items<S: NodeStore>(
             return Err(Error::InvalidGeneration);
         }
         let (h, bytes) = node(store, sb, ptr, 2, limit)?;
+        let room = if h.level > 0 { todo.try_reserve(usize::from(h.nitems)) }
+            else { out.try_reserve(usize::from(h.nitems)) };
+        room.map_err(no_memory)?;
         for i in 0..usize::from(h.nitems) {
             preemption_point();
             if h.level > 0 {
@@ -270,7 +283,10 @@ pub(crate) fn space_items<S: NodeStore>(
                     .map_err(tree_error)?
                     .ok_or(Error::InvalidGeneration)?;
                 if item.key.item_type == format::ROOT {
-                    let r = Root::decode(&value).map_err(|_| Error::InvalidGeneration)?;
+                    let r = Root::decode(&value).map_err(|error| match error {
+                        format::Error::NoMemory => Error::from(error),
+                        _ => Error::InvalidGeneration,
+                    })?;
                     node(store, sb, r.root, 1, sb.generation)?;
                 }
                 out.push((item.key, value));
@@ -278,6 +294,11 @@ pub(crate) fn space_items<S: NodeStore>(
         }
     }
     Ok(out)
+}
+
+/// The heap refused memory recovery needs, before its next write (E1-15).
+fn no_memory<T>(_: T) -> Error {
+    Error::BlockRead(crate::block::BlockError::OutOfMemory)
 }
 
 fn tree_error(error: btree::Error) -> Error {

@@ -126,7 +126,7 @@ mod hold {
                     Time::default(),
                 )
                 .unwrap();
-            let receipt = committer.waiter();
+            let receipt = committer.waiter().unwrap();
             let before = dev.events().len();
             let frozen = committer.freeze().unwrap();
             files.prepare_commit(u64::MAX).unwrap();
@@ -217,11 +217,11 @@ fn fsync_waits_for_the_generation_it_joined() {
     let mut committer = Committer::new(sb.clone());
     let mut files = Files::new(DeviceStore(&dev), &sb, 1, true).unwrap();
     files.create(2, b"first", 0o600, Time::default()).unwrap();
-    let first = committer.waiter();
+    let first = committer.waiter().unwrap();
     let frozen = committer.freeze().unwrap();
     files.prepare_commit(u64::MAX).unwrap();
     let prepared = frozen.prepare_settled_files(&dev, &mut files).unwrap();
-    let second = committer.waiter();
+    let second = committer.waiter().unwrap();
     assert_eq!(first.generation(), 2);
     assert_eq!(second.generation(), 3);
     assert_eq!(first.result(), None);
@@ -238,7 +238,7 @@ fn fsync_waits_for_the_generation_it_joined() {
     let frozen = committer.freeze().unwrap();
     files.prepare_commit(u64::MAX).unwrap();
     let prepared = frozen.prepare_settled_files(&dev, &mut files).unwrap();
-    let third = committer.waiter();
+    let third = committer.waiter().unwrap();
     dev.fail.store(true, Ordering::SeqCst);
     let result = prepared.write_cached(&cache, &dev, &group);
     assert_eq!(result, Err(PublicationError {
@@ -250,7 +250,7 @@ fn fsync_waits_for_the_generation_it_joined() {
     frozen.wake(result.map_err(|_| Error::EIO));
     assert!(committer.read_only());
     assert_eq!(first.result(), Some(Ok(())));
-    for receipt in [second, third, committer.waiter()] {
+    for receipt in [second, third, committer.waiter().unwrap()] {
         assert_eq!(receipt.result(), Some(Err(Error::EIO)));
     }
     assert!(committer.freeze().is_err());

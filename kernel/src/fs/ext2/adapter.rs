@@ -34,12 +34,45 @@ impl Ext2Adapter {
         table: &mut crate::fs::vfs::mount_table::MountTable<B>,
         backend: impl Fn() -> B,
     ) -> Result<(), Errno> {
+        let native = self.mount.mount_id;
+        // An entry already holding this id refuses the root's insert; it and
+        // its binds belong to someone else.
+        let foreign = table.get(native).is_some();
+        let registered = Self::insert_root(fs, native, flags, table, backend);
+        if registered.is_err() && !foreign {
+            // The caller still holds the table lock, so no one saw them.
+            self.remove_root(table);
+        }
+        registered
+    }
+    /// Remove this mount's root and its generation binds, binds before the
+    /// root that covers them, so the table does not keep a partial root (E1-15
+    /// review M2).
+    pub fn remove_root<B>(&self, table: &mut crate::fs::vfs::mount_table::MountTable<B>) {
+        let native = self.mount.mount_id;
+        loop {
+            let bind = table.iter()
+                .find(|entry| entry.id != native && entry.bind.is_some_and(|(id, _)| id == native))
+                .map(|entry| entry.id);
+            let Some(bind) = bind else { break };
+            let _ = table.remove(bind, true);
+        }
+        if table.get(native).is_some() {
+            let _ = table.remove(native, true);
+        }
+    }
+    fn insert_root<B>(
+        fs: &Ext2Fs,
+        native: usize,
+        flags: MountFlags,
+        table: &mut crate::fs::vfs::mount_table::MountTable<B>,
+        backend: impl Fn() -> B,
+    ) -> Result<(), Errno> {
         use crate::fs::vfs::mount_table::Entry;
         let ns = fs.namespace();
-        let native = self.mount.mount_id;
         table.insert(Entry::new(
             native,
-            b"/".to_vec(),
+            owned(b"/")?,
             "ext2",
             flags,
             backend(),
@@ -145,6 +178,13 @@ fn generation_binds(ns: ext2::generation::Namespace) -> impl Iterator<Item = (&'
         .filter(move |(_, ino)| ns.root != 2 && *ino != 0)
 }
 
+/// An owned copy of `bytes`, or ENOMEM (E1-15).
+pub(super) fn owned(bytes: &[u8]) -> Result<Vec<u8>, Errno> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len()).map_err(|_| Errno(ENOMEM))?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
+}
 fn component(name: &[u8]) -> Result<(), Errno> {
     if name.len() > 255 {
         return Err(Errno(ENAMETOOLONG));
@@ -520,7 +560,7 @@ impl FileSystem for Ext2Adapter {
                 if !sink(DirEnt {
                     ino: ino.into(),
                     kind: kind(&child)?,
-                    name: name.to_vec(),
+                    name: owned(name)?,
                 }, position + 1)? {
                     return Ok(next);
                 }

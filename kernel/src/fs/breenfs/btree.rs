@@ -197,9 +197,19 @@ impl Error {
         }
     }
 }
+impl Error {
+    /// The heap refused memory a step needs, before that step changed
+    /// anything (E1-15). It maps to ENOMEM and is not a metadata failure.
+    pub fn allocation(addr: u64) -> Self {
+        Self::Read(ReadFailure { cause: ReadCause::Allocation, addr })
+    }
+}
 impl From<format::Error> for Error {
     fn from(error: format::Error) -> Self {
-        Self::Format(error)
+        match error {
+            format::Error::NoMemory => Self::allocation(0),
+            _ => Self::Format(error),
+        }
     }
 }
 
@@ -252,7 +262,8 @@ pub(crate) fn decode_node(bytes: &[u8], ptr: BlockPtr) -> Result<Arc<Node>, Erro
 
 // Only for bytes already CRC-verified by the mount's whole-node buffer cache.
 pub(super) fn decode_verified_node(bytes: &[u8], ptr: BlockPtr) -> Result<Arc<Node>, Error> {
-    Ok(Arc::new(decode(bytes, ptr, NodeHeader::decode_verified(bytes)?)?))
+    Arc::try_new(decode(bytes, ptr, NodeHeader::decode_verified(bytes)?)?)
+        .map_err(|_| Error::allocation(ptr.addr))
 }
 
 // Bounds and parent identity belong to this traversal, not to the cached node.
@@ -422,6 +433,9 @@ fn decode(bytes: &[u8], ptr: BlockPtr, header: NodeHeader) -> Result<Node, Error
         items: Vec::new(),
         children: Vec::new(),
     };
+    let reserved = if header.level == 0 { node.items.try_reserve_exact(n) }
+        else { node.children.try_reserve_exact(n) };
+    reserved.map_err(|_| Error::allocation(header.addr))?;
     for i in 0..n {
         let start = HEADER + i * width;
         let key = Key::decode(&bytes[start..start + 17])?;
@@ -520,15 +534,12 @@ pub fn search<S: NodeStore>(store: &S, root: BlockPtr, key: Key) -> Result<Optio
         same_tree(&node, &child)?;
         node = child;
     }
-    Ok(node
-        .items
-        .binary_search_by_key(&key, |e| e.0)
-        .ok()
-        .map(|i| {
-            #[cfg(test)]
-            measurement::publication(node.header.tree, 0, 1);
-            node.items[i].1.to_vec()
-        }))
+    let Ok(i) = node.items.binary_search_by_key(&key, |e| e.0) else {
+        return Ok(None);
+    };
+    #[cfg(test)]
+    measurement::publication(node.header.tree, 0, 1);
+    Ok(Some(format::copied(&node.items[i].1)?))
 }
 
 /// Count nodes on an inode's paths, or a whole tree for the space bound.
@@ -772,7 +783,8 @@ impl<S: NodeStore> Edit<'_, S> {
             (ptr, Some(bytes))
         };
         let link = entry(if node.len() == 0 { Key::default() } else { node.key(0) }, ptr);
-        self.writes.insert(ptr.addr, (ptr, Arc::new(node), bytes));
+        let node = Arc::try_new(node).map_err(|_| Error::allocation(ptr.addr))?;
+        self.writes.insert(ptr.addr, (ptr, node, bytes));
         Ok(link)
     }
     // Pick the closest byte balance among legal cuts. The payload bound ensures
@@ -822,6 +834,7 @@ impl<S: NodeStore> Edit<'_, S> {
             return Ok(Vec::new());
         }
         let mut links = Vec::new();
+        links.try_reserve_exact(2).map_err(|_| Error::allocation(node.header.addr))?;
         let right = if node.fits() {
             None
         } else {
@@ -865,9 +878,13 @@ impl<S: NodeStore> Edit<'_, S> {
         let (mut left, mut right) = if i == 0 { (child, sibling) } else { (sibling, child) };
         self.store.prepare_node(&mut left)?;
         self.store.prepare_node(&mut right)?;
+        let mut links = Vec::new();
+        let addr = left.header.addr;
+        left.items.try_reserve(right.items.len()).map_err(|_| Error::allocation(addr))?;
+        left.children.try_reserve(right.children.len()).map_err(|_| Error::allocation(addr))?;
+        links.try_reserve_exact(2).map_err(|_| Error::allocation(addr))?;
         left.items.append(&mut right.items);
         left.children.append(&mut right.children);
-        let mut links = Vec::new();
         if !left.fits() {
             right = self.split(&mut left, right.header.addr)?;
             links.push(self.save(right)?);
@@ -892,15 +909,18 @@ impl<S: NodeStore> Edit<'_, S> {
         if node.header.level == 0 {
             match node.items.binary_search_by_key(&key, |e| e.0) {
                 Ok(i) => {
-                    old = Some(if let Some(value) = value {
-                        core::mem::replace(&mut node.items[i].1, Arc::from(value))
+                    // The previous value's copy comes before the item changes.
+                    old = Some(format::copied(&node.items[i].1)?);
+                    if let Some(value) = value {
+                        node.items[i].1 = Arc::from(value);
                     } else {
-                        node.items.remove(i).1
-                    }.to_vec());
+                        node.items.remove(i);
+                    }
                 }
                 Err(i) => {
                     old = None;
                     if let Some(value) = value {
+                        node.items.try_reserve(1).map_err(|_| Error::allocation(node.header.addr))?;
                         node.items.insert(i, (key, Arc::from(value)));
                     }
                 }

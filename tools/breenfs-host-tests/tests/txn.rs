@@ -148,7 +148,7 @@ fn add_ref(store: &mut Memory, space: &mut BlockPtr, addr: u64, kind: u8, count:
             alloc_generation: 1,
             crcs: Vec::new(),
         }
-        .encode(),
+        .encode().unwrap(),
     )
     .unwrap();
 }
@@ -289,7 +289,7 @@ fn shared_leaf_copy_increments_extents() {
             alloc_generation: 1,
             crcs: vec![1, 2, 3, 4],
         }
-        .encode(),
+        .encode().unwrap(),
     )
     .unwrap();
     let old = root;

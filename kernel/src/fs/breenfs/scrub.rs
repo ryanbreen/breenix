@@ -52,16 +52,21 @@ impl<S: Store> NodeStore for BudgetStore<'_, S> {
         let mut nodes = self.nodes.borrow_mut();
         if let Some(i) = nodes.iter().position(|(a, _)| *a == addr) {
             let entry = nodes.remove(i).unwrap();
-            let bytes = entry.1.clone();
+            let bytes = self.record_refusal(format::copied(&entry.1).map_err(btree::Error::from));
             nodes.push_back(entry);
-            return Ok(bytes);
+            return bytes;
         }
         self.charge(NODE_SIZE)?;
         let bytes = self.record_refusal(self.store.get(addr))?;
         if nodes.len() == 16 {
             nodes.pop_front();
         }
-        nodes.push_back((addr, bytes.clone()));
+        // The recent-node window is optional: a refused copy is not kept.
+        if let Ok(copy) = format::copied(&bytes) {
+            if nodes.try_reserve(1).is_ok() {
+                nodes.push_back((addr, copy));
+            }
+        }
         Ok(bytes)
     }
     fn put(&mut self, _: u64, _: Vec<u8>) -> Result<(), btree::Error> {
@@ -153,7 +158,8 @@ impl Scrub {
             return;
         }
         self.errors = self.errors.saturating_add(1);
-        if self.bad.len() < 64 {
+        // The count stays exact when the heap refuses a listed address.
+        if self.bad.len() < 64 && self.bad.try_reserve(1).is_ok() {
             self.bad.push(bad);
         }
     }
@@ -233,7 +239,7 @@ impl Scrub {
             if store.exhausted.get() {
                 break;
             }
-            let (k, value) = match found {
+            let (k, node, value) = match found {
                 Ok(Some(item)) => item,
                 Ok(None) => {
                     self.finish(generation);
@@ -251,8 +257,14 @@ impl Scrub {
                     break;
                 }
             };
+            let value = &node[value];
             let reference = if k.item_type == format::REF {
-                Ref::decode(&value).ok()
+                match Ref::decode(value) {
+                    Ok(reference) => Some(reference),
+                    // A refused copy is not evidence about the bytes on disk.
+                    Err(format::Error::NoMemory) => return Err(btree::Error::allocation(k.object)),
+                    Err(_) => None,
+                }
             } else {
                 None
             };
@@ -386,7 +398,7 @@ impl<S: Store> Reader<'_, S> {
         lower: Key,
         upper: Option<Key>,
         address: u64,
-    ) -> Result<Option<(Key, Vec<u8>)>, Fault> {
+    ) -> Result<Option<(Key, Vec<u8>, core::ops::Range<usize>)>, Fault> {
         let load = || -> Result<_, btree::Error> {
             let bytes = self.store.get(ptr.addr)?;
             let h = verify_node(&bytes, ptr, 2, Some(self.uuid), self.generation)?;
@@ -413,11 +425,9 @@ impl<S: Store> Reader<'_, S> {
                 {
                     continue;
                 }
+                // The node's own buffer carries the item: no copy to refuse.
                 let at = usize::from(item.data_off);
-                return Ok(Some((
-                    k,
-                    bytes[at..at + usize::from(item.data_len)].to_vec(),
-                )));
+                return Ok(Some((k, bytes, at..at + usize::from(item.data_len))));
             }
             let at = 48 + i * 37;
             let entry = InternalEntry::decode(&bytes[at..at + 37]).map_err(|_| Fault {

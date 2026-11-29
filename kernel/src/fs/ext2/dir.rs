@@ -193,7 +193,8 @@ impl<'a> Iterator for DirReader<'a> {
     }
 }
 
-/// Parse all directory entries from a data buffer
+/// Parse the directory entries in a data buffer (the host checks below).
+#[cfg(test)]
 pub fn parse_directory(data: &[u8]) -> Vec<DirEntry> {
     DirReader::new(data).collect()
 }
@@ -204,90 +205,6 @@ pub fn parse_directory(data: &[u8]) -> Vec<DirEntry> {
 /// is not its name.
 pub fn find_entry(data: &[u8], name: &str) -> Option<DirEntry> {
     DirReader::new(data).find(|e| e.name_is_exact && e.name == name)
-}
-
-/// Result of finding a directory entry with its offset
-pub struct DirEntryLocation {
-    /// The directory entry itself
-    pub entry: DirEntry,
-    /// Byte offset of this entry within the directory data
-    pub offset: usize,
-    /// The rec_len of this entry
-    pub rec_len: u16,
-    /// Byte offset of the previous entry (None if this is first)
-    pub prev_offset: Option<usize>,
-    /// The rec_len of the previous entry (if any)
-    pub prev_rec_len: Option<u16>,
-}
-
-/// Find a directory entry by name and return its location info
-///
-/// This is useful for unlink operations where we need to know the exact
-/// position of the entry to remove it.
-pub fn find_entry_location(data: &[u8], name: &str) -> Option<DirEntryLocation> {
-    let mut offset = 0usize;
-    let mut prev_offset: Option<usize> = None;
-    let mut prev_rec_len: Option<u16> = None;
-
-    while offset < data.len() {
-        // Ensure we have at least enough bytes for the header
-        if offset + 8 > data.len() {
-            return None;
-        }
-
-        // Read the entry header fields
-        let inode = u32::from_le_bytes([
-            data[offset],
-            data[offset + 1],
-            data[offset + 2],
-            data[offset + 3],
-        ]);
-        let rec_len = u16::from_le_bytes([data[offset + 4], data[offset + 5]]);
-        let name_len = data[offset + 6];
-        let file_type = data[offset + 7];
-
-        // Validate rec_len
-        if rec_len == 0 || rec_len < 8 {
-            return None;
-        }
-
-        // Check if rec_len would exceed buffer
-        if offset + rec_len as usize > data.len() {
-            return None;
-        }
-
-        // Skip deleted entries (inode == 0)
-        if inode != 0 {
-            // Extract name
-            let name_offset = offset + 8;
-            if name_offset + name_len as usize <= data.len() {
-                let entry_name = &data[name_offset..name_offset + name_len as usize];
-                if let Ok(entry_name_str) = core::str::from_utf8(entry_name) {
-                    if entry_name_str == name {
-                        return Some(DirEntryLocation {
-                            entry: DirEntry {
-                                inode,
-                                file_type,
-                                name: String::from(entry_name_str),
-                                name_is_exact: true,
-                            },
-                            offset,
-                            rec_len,
-                            prev_offset,
-                            prev_rec_len,
-                        });
-                    }
-                }
-            }
-        }
-
-        // Move to next entry
-        prev_offset = Some(offset);
-        prev_rec_len = Some(rec_len);
-        offset += rec_len as usize;
-    }
-
-    None
 }
 
 /// Remove a directory entry by setting its inode to 0 and merging with previous entry if possible

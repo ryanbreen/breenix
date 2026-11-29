@@ -294,3 +294,200 @@ fn install_leaves_bounded_work_to_the_next_foreground_call() {
     assert!((0..CREATED).all(|i| cold.lookup(ROOT_DIR, &name(i)).is_ok()), "a change is missing from the cold image");
     assert!(read_at(&cold, &open(&cold, b"file"), 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE]);
 }
+
+// E1-15 (DEV-69): the commit's write group and its pressure callback are
+// allocated before the freeze. A refusal there returns ENOMEM with the open
+// generation unchanged and the mount writable, and the next commit publishes
+// the same bytes. A refusal after the freeze would abandon N and fail the mount.
+#[test]
+fn refused_write_group_leaves_the_generation_to_retry() {
+    // An Arc's allocation is its two counts followed by the value.
+    let group = 2 * core::mem::size_of::<usize>() + core::mem::size_of::<crate::block::cache::HoldGroup>();
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_051);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, &[b'N'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    let refused = super::dirty_heap_bound::fail_allocation(group, 1,
+        || fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(refused, Err(Errno(ENOMEM)), "a refused write group did not return ENOMEM");
+    {
+        let state = fs.inner.state.lock();
+        assert!(!state.failed, "a refused write group failed the mount");
+        assert_eq!(state.durable.generation + 1, generation, "a refused write group published");
+    }
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "the retry did not publish");
+    let (_, cold) = mount(disk.image(), false, 2_415_156_052);
+    let cold_node = open(&cold, b"file");
+    assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the retry");
+}
+
+// E1-15 review (#3356): each check below refuses one allocation of one
+// production call, chosen by its size and its order among same-sized
+// allocations, and then reads the live mount and the cold image. A refused
+// operation either returns ENOMEM before its first change, or fails the mount
+// so that the cold image still holds the state before the operation.
+
+/// Publish what the live mount holds, if it is still writable.
+fn publish_open(fs: &Fs) {
+    if fs.inner.state.lock().failed { return; }
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "the open generation did not publish");
+}
+
+// Review C1: rename removes its source before it copies the destination's
+// name into the new entry. A refusal of that copy must not leave the file
+// unnamed, live or in the cold image after the next commit.
+#[test]
+fn refused_rename_destination_keeps_the_source() {
+    // A name length no other allocation of this rename has.
+    const NAME: &[u8] = &[b'r'; 61];
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_061);
+    let refused = super::dirty_heap_bound::fail_allocation(NAME.len(), 1,
+        || fs.rename(ROOT_DIR, b"file", ROOT_DIR, NAME, RenameMode::Replace, &|_, _, _, _| Ok(())));
+    assert!(refused.is_err(), "the refused name copy did not fail the rename");
+    if !fs.inner.state.lock().failed {
+        assert_eq!(refused, Err(Errno(ENOMEM)));
+        assert!(fs.lookup(ROOT_DIR, b"file").is_ok(), "ENOMEM after the rename removed its source");
+    }
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_062);
+    let node = open(&cold, b"file");
+    assert!(read_at(&cold, &node, 0, BLOCK_SIZE) == [b'A'; BLOCK_SIZE], "cold bytes of the source");
+    assert!(cold.lookup(ROOT_DIR, NAME).is_err(), "the failed rename named its destination");
+}
+
+fn snapshot(name: &[u8], flags: u32) -> SnapshotRequest {
+    let mut request = SnapshotRequest { flags, name_len: name.len() as u32, name: [0; 256] };
+    request.name[..name.len()].copy_from_slice(name);
+    request
+}
+fn snapshot_names(fs: &Fs) -> Vec<Vec<u8>> {
+    let (mut names, mut cursor) = (Vec::new(), 0);
+    loop {
+        let next = fs.snapshot_next(cursor).unwrap();
+        if next.id == 0 { return names; }
+        names.push(next.root.name[..next.root.name_len as usize].to_vec());
+        cursor = next.id;
+    }
+}
+
+// Review C2: deleting a snapshot drops its tree's reference before the ROOT
+// removal reserves its queue slot. A refused slot must not publish the
+// reference drop with the ROOT still naming the tree.
+#[test]
+fn refused_snapshot_deletion_keeps_the_snapshot_whole() {
+    // The ROOT change queue's first reservation: four records.
+    let queue = 4 * core::mem::size_of::<super::super::txn::RootChange>();
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_063);
+    fs.snapshot_request(&snapshot(b"keep", 0), true).unwrap();
+    let refused = super::dirty_heap_bound::fail_allocation(queue, 1,
+        || fs.snapshot_request(&snapshot(b"keep", 0), false));
+    assert!(refused.is_err(), "the refused ROOT slot did not fail the deletion");
+    if !fs.inner.state.lock().failed {
+        assert_eq!(refused, Err(Errno(ENOMEM)));
+        assert!(snapshot_names(&fs).contains(&b"keep".to_vec()), "ENOMEM after the deletion removed the snapshot");
+    }
+    publish_open(&fs);
+    let (cold_disk, cold) = mount(disk.image(), false, 2_415_156_064);
+    assert!(snapshot_names(&cold).contains(&b"keep".to_vec()), "the cold image lost the snapshot");
+    // Each tree's root node has one reference per ROOT record naming it.
+    let sb = cold.inner.state.lock().durable.clone();
+    let items = super::super::recover::space_items(&super::super::commit::DeviceStore(cold_disk.as_ref()), &sb).unwrap();
+    let roots: Vec<u64> = items.iter().filter(|(key, _)| key.item_type == format::ROOT)
+        .map(|(_, bytes)| Root::decode(bytes).unwrap().root.addr).collect();
+    for &addr in &roots {
+        let named = roots.iter().filter(|&&other| other == addr).count() as u32;
+        let count = items.iter().find(|(key, _)| key.item_type == format::REF && key.object == addr)
+            .map(|(_, bytes)| format::Ref::decode(bytes).unwrap().refcount);
+        assert_eq!(count, Some(named), "root node {addr} is named by {named} ROOT records");
+    }
+}
+
+// Review C3: the frozen layer is allocated before any map moves into it. A
+// refusal there leaves the generation open, as a refused write group does.
+#[test]
+fn refused_frozen_layer_leaves_the_generation_to_retry() {
+    let layer = 2 * core::mem::size_of::<usize>() + core::mem::size_of::<super::super::txn::Frozen>();
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_065);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, &[b'N'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    let refused = super::dirty_heap_bound::fail_allocation(layer, 1,
+        || fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(refused, Err(Errno(ENOMEM)), "a refused frozen layer did not return ENOMEM");
+    assert!(!fs.inner.state.lock().failed, "a refused frozen layer failed the mount");
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "the retry did not publish");
+    let (_, cold) = mount(disk.image(), false, 2_415_156_066);
+    let cold_node = open(&cold, b"file");
+    assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the retry");
+}
+
+// Review C4: while N is frozen, an overwrite records N+1's inode change for
+// replay. Its copy of the stored INODE item is taken after the page edit. A
+// refused copy must not leave the new bytes staged under an ENOMEM.
+#[test]
+fn refused_replay_inode_copy_leaves_the_overwrite_unstaged() {
+    // The stored INODE item's copy: the second 128-byte allocation of the
+    // write, after admission's inode read.
+    const INODE_COPY: usize = 2;
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_067);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, &[b'N'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let (live, handle) = (fs.clone(), node.clone());
+    let (refused, failed, page) = commit_with(&fs, "publication", true, move || {
+        let refused = super::dirty_heap_bound::fail_allocation(Inode::default().encode().len(), INODE_COPY,
+            || write_at(&live, &handle, 0, &[b'X'; BLOCK_SIZE]));
+        let failed = live.inner.state.lock().failed;
+        (refused, failed, read_at(&live, &handle, 0, BLOCK_SIZE))
+    });
+    assert!(refused.is_err(), "the refused inode copy did not fail the write");
+    if !failed {
+        assert_eq!(refused, Err(WriteError::Filesystem(Errno(ENOMEM))));
+        assert!(page == [b'N'; BLOCK_SIZE], "ENOMEM after the overwrite staged its bytes");
+        fs.fsync(&node, false).unwrap();
+    }
+    let (_, cold) = mount(disk.image(), false, 2_415_156_068);
+    let cold_node = open(&cold, b"file");
+    assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the refused overwrite");
+}
+
+// Review M1: a successful resize must leave the VNode at the new size even
+// when the refresh after the inode edit cannot read the inode back.
+#[test]
+fn resize_publishes_its_size_when_the_refresh_is_refused() {
+    // The refresh's inode read: the third 128-byte allocation of the resize.
+    const REFRESH_COPY: usize = 3;
+    let (_, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_069);
+    let node = open(&fs, b"file");
+    let grown = 3 * BLOCK_SIZE as u64;
+    let resized = super::dirty_heap_bound::fail_allocation(Inode::default().encode().len(), REFRESH_COPY,
+        || fs.resize(&node, grown, false, &|_| Ok(())));
+    assert_eq!(resized, Ok(()), "the refusal was not the refresh's");
+    assert_eq!(node.size.load(Ordering::Acquire), grown, "the VNode kept the old size");
+    assert!(read_at(&fs, &node, 2 * BLOCK_SIZE as u64, BLOCK_SIZE) == [0; BLOCK_SIZE], "an early EOF after the extension");
+}
+
+// Review M4: a snapshot's change is in the open generation before its sync
+// asks for a receipt. A refused receipt must not report the snapshot as
+// failed when the next commit publishes it.
+#[test]
+fn refused_receipt_does_not_fail_a_published_snapshot() {
+    // The first receipt is the snapshot's own sync, before its change.
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_070);
+    measurement::refuse_receipt(2);
+    let created = fs.snapshot_request(&snapshot(b"made", 0), true);
+    measurement::refuse_receipt(0);
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_071);
+    let durable = snapshot_names(&cold).contains(&b"made".to_vec());
+    assert_eq!(created.is_ok(), durable, "the snapshot's result {created:?} disagrees with the cold image");
+}
+
+// Review M5: snapshot status reads the durable SPACE tree through the node
+// cache. A refused node buffer is an allocation failure, not an I/O error.
+#[test]
+fn refused_status_read_reports_enomem() {
+    let (_, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_072);
+    let status = super::dirty_heap_bound::fail_allocation(format::NODE_SIZE, 1, || fs.snapshot_status());
+    assert_eq!(status.err(), Some(Errno(ENOMEM)));
+}

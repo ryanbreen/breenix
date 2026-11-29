@@ -39,10 +39,18 @@ impl Ext2Fs {
         // Start at the selected namespace root (inode 2 on a flat partition).
         let mut current_inode_num = self.namespace.root;
 
-        // Collect components so we can detect the final one
-        let components: alloc::vec::Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-
-        for (i, component) in components.iter().enumerate() {
+        // Walk the components in place (E1-15): `start..end` is the current
+        // one, and the path after it is empty for the final component.
+        let mut end = 0;
+        loop {
+            let tail = &path[end..];
+            let start = end + (tail.len() - tail.trim_start_matches('/').len());
+            if start == path.len() {
+                break;
+            }
+            end = path[start..].find('/').map_or(path.len(), |length| start + length);
+            let component = &&path[start..end];
+            let is_final = path[end..].trim_start_matches('/').is_empty();
             // Read the current directory inode
             let current_inode = self.read_inode(current_inode_num)?;
 
@@ -71,50 +79,25 @@ impl Ext2Fs {
 
                     // Check if this resolved to a symlink
                     let resolved_inode = self.read_inode(inode_num)?;
-                    let is_final = i == components.len() - 1;
 
                     if resolved_inode.is_symlink() && (follow_final || !is_final) {
                         // Read symlink target
                         let target = self.read_symlink(inode_num)?;
-
-                        // Build the remaining path (components after this one)
-                        let remaining = if is_final {
-                            alloc::string::String::new()
-                        } else {
-                            let mut r = alloc::string::String::from("/");
-                            for (j, c) in components[i + 1..].iter().enumerate() {
-                                if j > 0 {
-                                    r.push('/');
-                                }
-                                r.push_str(c);
-                            }
-                            r
-                        };
-
-                        if target.starts_with('/') {
-                            // Absolute symlink target
-                            let mut full_path = target;
-                            if !remaining.is_empty() {
-                                full_path.push_str(&remaining);
-                            }
-                            return self.resolve_path_impl(&full_path, follow_final, depth + 1);
-                        } else {
-                            // Relative symlink - resolve relative to parent directory
-                            let mut parent = alloc::string::String::from("/");
-                            for (j, c) in components[..i].iter().enumerate() {
-                                if j > 0 {
-                                    parent.push('/');
-                                }
-                                parent.push_str(c);
-                            }
-                            let mut full_path = parent;
-                            full_path.push('/');
-                            full_path.push_str(&target);
-                            if !remaining.is_empty() {
-                                full_path.push_str(&remaining);
-                            }
-                            return self.resolve_path_impl(&full_path, follow_final, depth + 1);
+                        // The components after this one keep their slashes;
+                        // empty components are skipped on resolution.
+                        let remaining = if is_final { "" } else { &path[end..] };
+                        // A relative target resolves in this component's
+                        // parent directory: the path before it.
+                        let parent = if target.starts_with('/') { "" } else { &path[..start] };
+                        let separator = if parent.is_empty() { "" } else { "/" };
+                        let mut full_path = alloc::string::String::new();
+                        full_path
+                            .try_reserve_exact(parent.len() + separator.len() + target.len() + remaining.len())
+                            .map_err(|_| "No memory for symlink target")?;
+                        for part in [parent, separator, target.as_str(), remaining] {
+                            full_path.push_str(part);
                         }
+                        return self.resolve_path_impl(&full_path, follow_final, depth + 1);
                     }
                 }
                 None => {

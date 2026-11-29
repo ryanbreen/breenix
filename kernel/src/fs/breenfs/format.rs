@@ -21,6 +21,32 @@ pub enum Error {
     Truncated,
     Invalid,
     Checksum,
+    /// The heap refused an owned copy (E1-15). The bytes are not corrupt.
+    NoMemory,
+}
+/// Appends report text with fallible growth, so a refused allocation is a
+/// `fmt::Error` the renderer reports as ENOMEM (E1-15, #3357's renderer rows).
+pub struct Appender<'a>(pub &'a mut alloc::string::String);
+impl core::fmt::Write for Appender<'_> {
+    fn write_str(&mut self, part: &str) -> core::fmt::Result {
+        self.0.try_reserve(part.len()).map_err(|_| core::fmt::Error)?;
+        self.0.push_str(part);
+        Ok(())
+    }
+}
+/// An owned copy of `b`, or NoMemory.
+pub fn copied(b: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(b.len()).map_err(|_| Error::NoMemory)?;
+    copy.extend_from_slice(b);
+    Ok(copy)
+}
+/// A zeroed buffer of `len` bytes, or NoMemory.
+pub fn zeroed(len: usize) -> Result<Vec<u8>, Error> {
+    let mut b = Vec::new();
+    b.try_reserve_exact(len).map_err(|_| Error::NoMemory)?;
+    b.resize(len, 0);
+    Ok(b)
 }
 fn need(b: &[u8], n: usize) -> Result<(), Error> {
     if b.len() < n {
@@ -486,16 +512,23 @@ pub struct DirRecord {
     pub name: Vec<u8>,
 }
 impl DirRecord {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut b = alloc::vec![0;10+self.name.len()];
-        put(&mut b, 0, &self.ino.to_le_bytes());
-        b[8] = self.kind;
-        b[9] = self.name.len() as u8;
-        put(&mut b, 10, &self.name);
-        b
+    pub fn encoded_len(&self) -> usize {
+        10 + self.name.len()
+    }
+    /// Append the record to `out`, whose capacity the caller reserved.
+    pub fn encode_into(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.ino.to_le_bytes());
+        out.extend_from_slice(&[self.kind, self.name.len() as u8]);
+        out.extend_from_slice(&self.name);
+    }
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut b = Vec::new();
+        b.try_reserve_exact(self.encoded_len()).map_err(|_| Error::NoMemory)?;
+        self.encode_into(&mut b);
+        Ok(b)
     }
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
-        let name = Self::decode_name(b)?.to_vec();
+        let name = copied(Self::decode_name(b)?)?;
         Ok(Self {
             ino: u64at(b, 0),
             kind: b[8],
@@ -530,8 +563,8 @@ pub struct Root {
     pub name: Vec<u8>,
 }
 impl Root {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut b = alloc::vec![0;65+self.name.len()];
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut b = zeroed(65 + self.name.len())?;
         put(&mut b, 0, &self.root.encode());
         put(&mut b, 24, &self.next_inode.to_le_bytes());
         put(&mut b, 32, &self.source_root.to_le_bytes());
@@ -540,7 +573,7 @@ impl Root {
         put(&mut b, 60, &self.flags.to_le_bytes());
         b[64] = self.name.len() as u8;
         put(&mut b, 65, &self.name);
-        b
+        Ok(b)
     }
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
         need(b, 65)?;
@@ -556,7 +589,7 @@ impl Root {
             created_generation: u64at(b, 40),
             ctime: get_time(b, 48)?,
             flags: u32at(b, 60),
-            name: b[65..65 + n].to_vec(),
+            name: copied(&b[65..65 + n])?,
         })
     }
 }
@@ -568,15 +601,15 @@ pub struct Ref {
     pub crcs: Vec<u32>,
 }
 impl Ref {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut b = alloc::vec![0;16+self.crcs.len()*4];
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut b = zeroed(16 + self.crcs.len() * 4)?;
         put(&mut b, 0, &self.refcount.to_le_bytes());
         b[4] = self.kind;
         put(&mut b, 8, &self.alloc_generation.to_le_bytes());
         for (i, c) in self.crcs.iter().enumerate() {
             put(&mut b, 16 + i * 4, &c.to_le_bytes());
         }
-        b
+        Ok(b)
     }
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
         need(b, 16)?;
@@ -589,6 +622,7 @@ impl Ref {
             return Err(Error::Invalid);
         }
         let mut crcs = Vec::new();
+        crcs.try_reserve_exact((b.len() - 16) / 4).map_err(|_| Error::NoMemory)?;
         for i in (16..b.len()).step_by(4) {
             crcs.push(u32at(b, i));
         }
@@ -606,13 +640,21 @@ pub struct Xattr {
     pub value: Vec<u8>,
 }
 impl Xattr {
-    pub fn encode(&self) -> Vec<u8> {
-        let mut b = alloc::vec![0;3+self.name.len()+self.value.len()];
-        b[0] = self.name.len() as u8;
-        put(&mut b, 1, &(self.value.len() as u16).to_le_bytes());
-        put(&mut b, 3, &self.name);
-        put(&mut b, 3 + self.name.len(), &self.value);
-        b
+    pub fn encoded_len(&self) -> usize {
+        3 + self.name.len() + self.value.len()
+    }
+    /// Append the record to `out`, whose capacity the caller reserved.
+    pub fn encode_into(&self, out: &mut Vec<u8>) {
+        out.push(self.name.len() as u8);
+        out.extend_from_slice(&(self.value.len() as u16).to_le_bytes());
+        out.extend_from_slice(&self.name);
+        out.extend_from_slice(&self.value);
+    }
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        let mut b = Vec::new();
+        b.try_reserve_exact(self.encoded_len()).map_err(|_| Error::NoMemory)?;
+        self.encode_into(&mut b);
+        Ok(b)
     }
     pub fn decode(b: &[u8]) -> Result<Self, Error> {
         need(b, 3)?;
@@ -623,8 +665,8 @@ impl Xattr {
             return Err(Error::Invalid);
         }
         Ok(Self {
-            name: b[3..3 + n].to_vec(),
-            value: b[3 + n..3 + n + v].to_vec(),
+            name: copied(&b[3..3 + n])?,
+            value: copied(&b[3 + n..3 + n + v])?,
         })
     }
 }

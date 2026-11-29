@@ -9,7 +9,6 @@ use crate::block::{
     BlockDevice, BlockError,
 };
 use alloc::{
-    boxed::Box,
     sync::{Arc, Weak},
     vec::Vec,
 };
@@ -394,7 +393,7 @@ impl DecodedNodes {
 /// address. Decoded entries belong to the mount and carry the node generation.
 pub struct CachedNodeStore<'a, W: Wait> {
     cache: Retained<'a, BufferCache<W>>,
-    device: Box<NodeDevice<'a>>,
+    device: NodeDevice<'a>,
     fs_uuid: [u8; 16],
     generation: u64,
     // The mount owns the generation being published. Once it is durable the
@@ -415,19 +414,19 @@ impl<'a, W: Wait> CachedNodeStore<'a, W> {
         cache: &'a BufferCache<W>,
         device: &'a dyn BlockDevice,
         durable: &Superblock,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Error> {
+        Ok(Self {
             cache: Retained::Borrowed(cache),
-            device: Box::new(NodeDevice {
+            device: NodeDevice {
                 device: Retained::Borrowed(device),
                 total_blocks: durable.total_blocks,
                 identity: view_identity(),
-            }),
+            },
             fs_uuid: durable.fs_uuid,
             generation: durable.generation,
             pending: None,
-            decoded: Arc::new(DecodedNodes::new(metadata_ram_bytes())),
-        }
+            decoded: Arc::try_new(DecodedNodes::new(metadata_ram_bytes())).map_err(|_| allocation(0))?,
+        })
     }
     /// Borrow the system-wide cache while retaining the mount's device.
     pub fn with_device(
@@ -438,11 +437,11 @@ impl<'a, W: Wait> CachedNodeStore<'a, W> {
     ) -> Self {
         Self {
             cache: Retained::Borrowed(cache),
-            device: Box::new(NodeDevice {
+            device: NodeDevice {
                 device: Retained::Shared(device),
                 total_blocks: durable.total_blocks,
                 identity: view_identity(),
-            }),
+            },
             fs_uuid: durable.fs_uuid,
             generation: durable.generation,
             pending: None,
@@ -458,11 +457,11 @@ impl<'a, W: Wait> CachedNodeStore<'a, W> {
     ) -> Self {
         Self {
             cache: Retained::Shared(cache),
-            device: Box::new(NodeDevice {
+            device: NodeDevice {
                 device: Retained::Shared(device),
                 total_blocks: durable.total_blocks,
                 identity: view_identity(),
-            }),
+            },
             fs_uuid: durable.fs_uuid,
             generation: durable.generation,
             pending: None,
@@ -497,7 +496,7 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
             if let Some(node) = self.decoded.held(ptr) {
                 return Ok(node);
             }
-            let Some(buffer) = self.cache.pin(self.device.as_ref(), ptr.addr) else {
+            let Some(buffer) = self.cache.pin(&self.device, ptr.addr) else {
                 return Err(self.decoded.defer(Some(ptr), ptr.addr, ptr.generation));
             };
             let node = btree::decode_verified_node(&buffer, ptr).map_err(|error| error.at_node(ptr.addr))?;
@@ -532,7 +531,7 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
             if let Some(held) = self.decoded.held_raw(addr, self.generation) {
                 return Ok(held);
             }
-            let Some(buffer) = self.cache.pin(self.device.as_ref(), addr) else {
+            let Some(buffer) = self.cache.pin(&self.device, addr) else {
                 return Err(self.decoded.defer(None, addr, self.generation));
             };
             bytes.copy_from_slice(&buffer[..NODE_SIZE]);
@@ -550,7 +549,7 @@ impl<W: Wait> NodeStore for CachedNodeStore<'_, W> {
 
 impl<W: Wait> Drop for CachedNodeStore<'_, W> {
     fn drop(&mut self) {
-        self.cache.discard_clean(self.device.as_ref());
+        self.cache.discard_clean(&self.device);
     }
 }
 

@@ -89,8 +89,8 @@ impl WriteGroup {
         Self::try_hold(device.identity(), request_commit, Some(device))
     }
 
-    /// BreenFS's current caller checks for Hold before staging any data.
-    /// E1-15 switches it to try_ready_hold before entering publication.
+    /// A refused allocation yields `Refused`, which write and submit reject
+    /// with an I/O error. BreenFS calls try_ready_hold before its freeze (E1-15).
     pub fn ready_hold(device: Arc<dyn BlockDevice>, request_commit: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self::try_ready_hold(device, request_commit).unwrap_or(Self::Refused)
     }

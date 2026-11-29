@@ -5,7 +5,7 @@
 
 use super::file::TailBatch;
 use super::{Ext2Fs, Ext2Inode};
-use crate::block::BlockDevice;
+use crate::block::{BlockDevice, BlockError};
 use alloc::collections::BTreeSet;
 use spin::Mutex;
 
@@ -27,6 +27,10 @@ pub(super) fn quarantined<B: BlockDevice + ?Sized>(device: &B, inode: bool, numb
 pub(super) enum ReclaimError {
     /// An I/O step failed; the staged progress resumes on the next attempt.
     Retry,
+    /// The heap refused a tail batch, which returns before it is staged;
+    /// `finish` reports this as more work rather than a failure, because a
+    /// shrink has already published its EOF (E1-15 review C5).
+    NoMemory,
     /// The inode cannot be reclaimed; it stays allocated on disk.
     Abandon(&'static str),
 }
@@ -117,7 +121,7 @@ impl Reclaim {
                 BATCH_BLOCKS.min(*budget),
                 self.keep,
             )
-            .map_err(|_| ReclaimError::Retry)?;
+            .map_err(|error| if error == BlockError::OutOfMemory { ReclaimError::NoMemory } else { ReclaimError::Retry })?;
             *budget -= tail.blocks.len().max(1);
             let mut quarantine = QUARANTINE.lock();
             for block in &tail.blocks {
@@ -170,6 +174,20 @@ impl Reclaim {
     /// `Ok(true)` after the suffix counts persist, and for an orphan after its
     /// inode allocation is released as well.
     pub fn finish(
+        &mut self,
+        fs: &mut Ext2Fs,
+        ino: u32,
+        budget: &mut usize,
+    ) -> Result<bool, ReclaimError> {
+        match self.finish_steps(fs, ino, budget) {
+            // A refused batch leaves the progress as it was; the caller
+            // resumes it as it does after its budget runs out.
+            Err(ReclaimError::NoMemory) => Ok(false),
+            result => result,
+        }
+    }
+
+    fn finish_steps(
         &mut self,
         fs: &mut Ext2Fs,
         ino: u32,
