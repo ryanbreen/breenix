@@ -398,7 +398,7 @@ impl Ext2Fs {
                     barrier |= needs_barrier;
                     ready.push(object.clone());
                 }
-                Err(reclaim::ReclaimError::Retry) => outcome = Finalize::Retry,
+                Err(reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => outcome = Finalize::Retry,
                 Err(reclaim::ReclaimError::Abandon(reason)) => {
                     log::warn!(
                         "ext2: leaving orphan inode {} allocated: {}",
@@ -425,7 +425,7 @@ impl Ext2Fs {
             match self.reclaim_orphan(&object, budget) {
                 Ok(true) | Err(reclaim::ReclaimError::Abandon(_)) => {}
                 Ok(false) => return outcome.merge(Finalize::More),
-                Err(reclaim::ReclaimError::Retry) => outcome = Finalize::Retry,
+                Err(reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => outcome = Finalize::Retry,
             }
         }
         if objects
@@ -533,7 +533,7 @@ impl Ext2Fs {
                 log::warn!("ext2: leaving orphan inode {} allocated: {}", ino, reason);
                 self.live_inodes.remove(object);
             }
-            Ok(false) | Err(reclaim::ReclaimError::Retry) => {}
+            Ok(false) | Err(reclaim::ReclaimError::Retry | reclaim::ReclaimError::NoMemory) => {}
         }
         result
     }
