@@ -215,7 +215,7 @@ pub(crate) fn kill_process_now(victim: ProcessId, exit_code: i32, claimed: Optio
 /// `kill_process_now`, so the withdrawal loses no earlier SIGKILL. A caller
 /// that publishes SIGKILL must therefore claim in the same hold (#1414):
 /// released in between, the publication is the victim's to act on.
-fn claim_kill_locked(
+pub(crate) fn claim_kill_locked(
     manager: &mut crate::process::ProcessManager,
     victim: ProcessId,
     exit_code: i32,

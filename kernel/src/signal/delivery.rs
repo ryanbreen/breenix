@@ -1739,8 +1739,8 @@ pub fn terminate_thread_group_peers(pid: crate::process::ProcessId, exit_code: i
 }
 
 /// POSIX exec by a thread of `pid`'s process ends the process's other
-/// threads: they are marked in one acquisition and killed, as
-/// `terminate_thread_group_peers` does. The process does not exit, so no
+/// threads: they are marked, and SIGKILL is published and claimed on each,
+/// in one acquisition, and they are killed after it. The process does not exit, so no
 /// status is restated. Kills no thread and returns EINTR when `pid` was
 /// itself marked first, by another thread's exec or by an exit or fatal
 /// signal of the process: that is ending this thread too, and of two threads
@@ -1756,7 +1756,7 @@ pub fn terminate_peers_for_exec(
     const EINTR: u64 = crate::syscall::errno::EINTR as u64;
     const ENOMEM: u64 = crate::syscall::errno::ENOMEM as u64;
     let current = crate::task::scheduler::current_thread_id();
-    let peers = crate::process::with_process_manager(|manager| {
+    let (peers, claims) = crate::process::with_process_manager(|manager| {
         let caller = manager.get_process(pid).ok_or(EINTR)?;
         if caller.group_exit_code.is_some() || sigkill_pending(caller) {
             return Err(EINTR);
@@ -1770,6 +1770,9 @@ pub fn terminate_peers_for_exec(
         if !manager.get_process_mut(pid).ok_or(EINTR)?.signals.reserve_exec_pending(capacity) {
             return Err(ENOMEM);
         }
+        // Room for each peer's claim below, refused before any peer is marked.
+        let mut claims = alloc::vec::Vec::new();
+        claims.try_reserve_exact(peers.len()).map_err(|_| ENOMEM)?;
         // The caller's last check before its point of no return, under the
         // hold that marks the peers: a refusal leaves the group intact.
         before_mark(manager)?;
@@ -1795,11 +1798,22 @@ pub fn terminate_peers_for_exec(
                 }
             }
         }
-        Ok(mark_thread_group_peers(manager, peers, 0, current, true))
+        let peers = mark_thread_group_peers(manager, peers, 0, current, true);
+        // SIGKILL is published, and each peer claimed, in the hold that
+        // marks it (#1414). A marked peer inside a system call is refused
+        // its descriptor additions from the next hold on
+        // (`ipc::fd::refuse_marked_installer`), and by then SIGKILL is
+        // pending, so its return to user mode ends it and user mode does
+        // not see the refusal's result. A claimed peer is outside its
+        // sections and cannot enter one (`Thread::claim_for_kill`).
+        for &peer in &peers {
+            claims.push(crate::syscall::signal::claim_kill_locked(manager, peer, 0));
+        }
+        Ok((peers, claims))
     })
     .unwrap_or(Err(EINTR))?;
-    for peer in peers {
-        crate::syscall::signal::kill_process_now(peer, 0, None);
+    for (peer, claimed) in peers.into_iter().zip(claims) {
+        crate::syscall::signal::kill_process_now(peer, 0, Some(claimed));
     }
     Ok(())
 }

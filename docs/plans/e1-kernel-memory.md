@@ -3316,6 +3316,40 @@ calls: red on 2695fd12e's kernel code with 5 findings (the held install, a slot 
 and a dup2 past it are made, the top-up past the kill is refused with ENOMEM, and the refused install's
 slot is not the lowest free one).
 
+#### E1-13, #3371 third review: the callers of the refusal, and SIGKILL in the marking hold
+
+A refused install gives its held slot back itself, so the slot is no longer the caller's, and its
+number may be a CLONE_FILES sharer's by the caller's next PROCESS_MANAGER hold. Two callers still
+treated it as their own, and a marked peer could see the refusal's result:
+
+- Major 1: `syscall::socket::install` now returns how many held slots it filled, and
+  `deliver_rights` returns those, so recvmsg's rollback (`close_own`) after a failed header copy
+  closes the slots this call installed and leaves the others to their holders.
+- Major 2: `ipc::shmem::namespace::Slot::install` counts its hold spent before `install_held`, so
+  its drop does not release the number again.
+- Major 3: `signal::delivery::terminate_peers_for_exec` publishes SIGKILL and claims each peer
+  (`syscall::signal::claim_kill_locked`) in the hold that stores `exec_victim`, and
+  `kill_process_now` acts on that claim. A marked peer in a system call is refused from a later
+  hold, with SIGKILL already pending, so its return to user mode ends it. A claimed peer cannot
+  enter a section (`Thread::claim_for_kill`). This adds no lock order: `kill_process_now` already
+  claims under PROCESS_MANAGER.
+
+Details, one sentence of reason each (DEV-39(2)):
+
+- socket(), socketpair() and accept() fail with EINTR when their install is short
+  (`install_all`), because a short install comes from a marked thread (SIGKILL pending) or a process
+  that is gone, whose caller does not see the value, and reporting a descriptor that was not
+  installed is a false success.
+- The claims' room is a vector reserved before `before_mark`, refused with ENOMEM like the hold's
+  other reservations, because a claim made after the marks must not allocate.
+- The checks for Majors 1 and 2 drive the production `sys_recvmsg`/`deliver_rights` and
+  `ipc/shmem.rs` in regular-read-host-tests and shmem-api-host-tests, with the sharer's
+  reservation made by the stand-in table between the refusal and the caller's next hold; Major 3
+  and the socket calls' results are checked over the source (`tests/exec_victim_install_structure.rs`),
+  because no host crate compiles `signal/delivery.rs` or the socket calls.
+- The recvmsg fixture had not compiled since 634c1e415 added the TCP byte path; it gains stand-ins
+  for that path, which its AF_UNIX socket does not take.
+
 ### E1-21: the compile-time end state
 
 - Change:
