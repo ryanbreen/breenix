@@ -537,3 +537,45 @@ fn arrival_that_loses_its_claim_at_release_is_received_before_preemption() {
         (Some(1), Ok(4), b"late")
     );
 }
+
+#[test]
+fn contended_in_order_arrival_uses_its_progress_frame_under_copy_pool_pressure() {
+    const PORT: u16 = 43672;
+    const SEGMENT: [u8; 64] = [0x77; 64];
+    let _clock = harness::lock(6_900_000);
+    let flow = Flow::connect(PORT);
+    let holders: Vec<_> = (43673..43677).map(Flow::connect).collect();
+    let pool_drops = || harness::stat("rx_frame_pool_drops");
+    let before_fill = pool_drops();
+    // Other connections hold every shared copy frame with unread data.
+    for holder in &holders {
+        for i in 0..96 {
+            holder.send_at(holder.peer_next().wrapping_add(i * 64), &[0x5a; 64]);
+        }
+    }
+    let exhausted = pool_drops() > before_fill;
+    let start = flow.peer_next();
+    let before = pool_drops();
+    let arrived = Rc::new(Cell::new(false));
+    with_hook(
+        {
+            let arrived = arrived.clone();
+            move |event| {
+                // The next in-order segment arrives while a submission owns
+                // the dispatch, so it takes the contended path.
+                if event == Event::Submit(PORT) && !arrived.replace(true) {
+                    flow.send_at(start, &SEGMENT);
+                }
+            }
+        },
+        || flow.write(7),
+    );
+    let drops = pool_drops() - before;
+    let mut bytes = [0; 64];
+    let read = tcp::tcp_recv(&flow.id, &mut bytes);
+    for flow in holders.iter().chain([&flow]) {
+        abort(flow);
+    }
+    assert!(exhausted && arrived.get());
+    assert_eq!((drops, read, bytes), (0, Ok(64), SEGMENT));
+}
