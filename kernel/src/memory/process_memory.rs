@@ -536,8 +536,13 @@ impl OwnedTableFrames {
     /// Room to record one more table frame, made before that frame is taken
     /// so a refusal has no frame to give back.
     fn reserve(&mut self) -> Result<(), &'static str> {
+        self.reserve_many(1)
+    }
+
+    /// Room to record `count` more table frames.
+    fn reserve_many(&mut self, count: usize) -> Result<(), &'static str> {
         self.leases
-            .try_reserve(1)
+            .try_reserve(count)
             .map_err(|_| "Out of memory for page-table custody")
     }
 
@@ -661,6 +666,90 @@ pub(crate) const RETIRE_FRAME_BUDGET: u32 = 64;
 /// capped at the boot/exec budget. The production caller supplies sixteen frame
 /// units, so its descriptor work is capped independently of receipt size.
 const AUDIT_ENTRIES_PER_FRAME: u32 = 1024;
+
+/// `table_prepare` over an address space's tree: tables are linked from
+/// frames taken, with room to record them, before the build starts.
+struct PrepareTables<'a> {
+    table: &'a mut ProcessPageTable,
+    frames: Vec<FrameLease>,
+}
+
+impl crate::memory::table_prepare::BuildOps for PrepareTables<'_> {
+    type Table = PhysAddr;
+
+    fn child(
+        &self,
+        table: PhysAddr,
+        _level: u8,
+        index: usize,
+    ) -> crate::memory::table_prepare::Child<PhysAddr> {
+        use crate::memory::table_prepare::Child;
+        // SAFETY: the walk starts at this address space's root and descends
+        // through its own table descriptors, under PROCESS_MANAGER, with the
+        // fork's copy excluded (assert_unclaimed).
+        let raw = (unsafe { descriptors(table) })[index].load(Ordering::Relaxed);
+        if raw == 0 {
+            return Child::Absent;
+        }
+        // A populated root slot this address space did not make is the shared
+        // kernel hierarchy (map_page's inherited-slot refusal).
+        if table == self.table.level_4_frame.start_address()
+            && !self.table.owned_root_slots.contains(index)
+        {
+            return Child::Blocked;
+        }
+        let entry = descriptor_entry(raw);
+        let flags = entry.flags();
+        if !flags.contains(PageTableFlags::PRESENT) || flags.contains(PageTableFlags::HUGE_PAGE) {
+            return Child::Blocked;
+        }
+        Child::Table(entry.addr())
+    }
+
+    fn install(&mut self, parent: PhysAddr, _level: u8, index: usize) -> PhysAddr {
+        let lease = self
+            .frames
+            .pop()
+            .expect("table_prepare counted each table it builds");
+        let frame = lease.frame();
+        let phys_offset = crate::memory::physical_memory_offset();
+        // SAFETY: the frame is ours and not yet linked; the direct map covers
+        // it. An all-zero table is empty on both architectures.
+        unsafe {
+            core::ptr::write_bytes(
+                (phys_offset + frame.start_address().as_u64()).as_mut_ptr::<u8>(),
+                0,
+                4096,
+            );
+        }
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: a barrier only.
+        unsafe {
+            core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
+        }
+        let mut entry = PageTableEntry::new();
+        #[cfg(target_arch = "aarch64")]
+        entry.set_table(frame.start_address());
+        #[cfg(target_arch = "x86_64")]
+        entry.set_frame(
+            frame,
+            PageTableFlags::PRESENT | PageTableFlags::WRITABLE | PageTableFlags::USER_ACCESSIBLE,
+        );
+        // SAFETY: `child` read this entry as absent under the same exclusion.
+        (unsafe { descriptors(parent) })[index].store(descriptor_value(entry), Ordering::Release);
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: a barrier only.
+        unsafe {
+            core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
+        }
+        // prepare_user_range reserved this record.
+        self.table.tables.record(lease);
+        if parent == self.table.level_4_frame.start_address() {
+            self.table.owned_root_slots.insert(index);
+        }
+        frame.start_address()
+    }
+}
 
 /// Owns an address space until exec publishes it in a Process row.
 /// Failure drops release leaves first, then tables and the root. This needs no
@@ -1397,6 +1486,56 @@ impl ProcessPageTable {
         }
     }
 
+    /// Make every page table and leaf-custody chunk the user pages of
+    /// `[start, end)` need, so mapping them has no step that can fail for want
+    /// of memory. The table frames, and room to record them, are taken before
+    /// the first table is linked, so a refusal links none. Chunks made before
+    /// a refusal stay, empty, as every chunk does until teardown.
+    pub(crate) fn prepare_user_range(&mut self, start: u64, end: u64) -> Result<(), &'static str> {
+        use crate::memory::table_prepare;
+        self.assert_unclaimed();
+        if start >= end || end > USER_STACK_REGION_END {
+            return Err("User range outside the user address space");
+        }
+        let root = self.level_4_frame.start_address();
+        let needed = table_prepare::missing(
+            &PrepareTables { table: self, frames: Vec::new() },
+            root,
+            start..end,
+        )
+        .map_err(|_| "Cannot map under a block mapping or an inherited root slot")?;
+        self.tables.reserve_many(needed)?;
+        let mut frames = Vec::new();
+        frames
+            .try_reserve_exact(needed)
+            .map_err(|_| "Out of memory for page-table frames")?;
+        let give_back = |frames: Vec<FrameLease>| {
+            for lease in frames {
+                let _ = return_lease(lease);
+            }
+        };
+        for _ in 0..needed {
+            let Some(lease) = allocate_frame_leased() else {
+                give_back(frames);
+                return Err("Frame allocator out of memory");
+            };
+            // Room was reserved above.
+            frames.push(lease);
+        }
+        let mut span = start;
+        while span < end {
+            if let Err(error) = self.leaves.try_reserve_page(span) {
+                give_back(frames);
+                return Err(error);
+            }
+            span = (span | (LEAF_CHUNK_PAGES * 4096 - 1)) + 1;
+        }
+        let mut ops = PrepareTables { table: self, frames };
+        table_prepare::build(&mut ops, root, start..end);
+        give_back(ops.frames);
+        Ok(())
+    }
+
     /// Map a page in this process's address space
     pub fn map_page(
         &mut self,
@@ -1473,6 +1612,13 @@ impl ProcessPageTable {
                     );
                     return Err("Page already mapped to different frame");
                 }
+            }
+
+            // Every table the page needs is made first, from frames taken
+            // before any is linked, so the mapper below links nothing and a
+            // refusal leaves the tree as it was.
+            if user_mapping {
+                self.prepare_user_range(page_addr, page_addr + 4096)?;
             }
 
             let leaf_insert = if user_mapping {

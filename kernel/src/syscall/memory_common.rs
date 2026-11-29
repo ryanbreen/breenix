@@ -775,6 +775,13 @@ fn unmap_reservation(thread_id: u64, root: u64, token: u64, start: u64, count: u
             for vma in vmas.iter().filter(|v| v.reservation == token) {
                 let _ = memory_locks.try_remove(vma.start.as_u64(), vma.end.as_u64());
             }
+            let removed = vmas
+                .iter()
+                .filter(|v| v.reservation == token)
+                .fold(None, |span: Option<(u64, u64)>, v| {
+                    let (start, end) = (v.start.as_u64(), v.end.as_u64());
+                    Some(span.map_or((start, end), |(a, b)| (a.min(start), b.max(end))))
+                });
             vmas.retain(|v| {
                 if v.reservation == token {
                     MmapGaps::uncover(mmap_gaps, v.start.as_u64(), v.end.as_u64());
@@ -783,6 +790,23 @@ fn unmap_reservation(thread_id: u64, root: u64, token: u64, start: u64, count: u
                     true
                 }
             });
+            // The tables the removed VMAs used and no surviving VMA needs go
+            // back, as munmap gives them back.
+            if let Some((low, high)) = removed {
+                let floor = vmas
+                    .iter()
+                    .map(|v| v.end.as_u64())
+                    .filter(|end| *end <= low)
+                    .max()
+                    .unwrap_or(0);
+                let ceiling = vmas
+                    .iter()
+                    .map(|v| v.start.as_u64())
+                    .filter(|start| *start >= high)
+                    .min()
+                    .unwrap_or(crate::memory::layout::USER_STACK_REGION_END);
+                page_table.reclaim_empty_tables(low..high, floor..ceiling);
+            }
             return;
         }
         let chunk_end = (unmapped + MAP_CHUNK_PAGES).min(count);

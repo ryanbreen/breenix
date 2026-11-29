@@ -48,6 +48,7 @@ pub mod slab_cache;
 pub mod span_arena;
 pub mod stack;
 pub(crate) mod stack_growth;
+pub mod table_prepare;
 pub mod table_reclaim;
 pub mod tlb;
 #[cfg(target_arch = "x86_64")]
