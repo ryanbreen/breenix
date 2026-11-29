@@ -400,14 +400,17 @@ fn register_idle_thread(cpu: usize) -> Result<(), &'static str> {
 
     let stack_top = VirtAddr::new(STACK_TOP[cpu].load(Ordering::Acquire));
 
-    let mut idle = Box::new(Thread::new(
-        alloc::format!("swapper/{}", cpu),
+    let name = crate::task::fallible::try_format(format_args!("swapper/{}", cpu))
+        .map_err(|_| "no memory for the idle thread's name")?;
+    let idle = Thread::new(
+        name,
         idle_thread_entry,
         stack_top,
         VirtAddr::new(STACK_BOTTOM[cpu].load(Ordering::Relaxed)),
         VirtAddr::zero(),
         ThreadPrivilege::Kernel,
-    )?);
+    )?;
+    let mut idle = Box::try_new(idle).map_err(|_| "no memory for the idle thread")?;
     idle.state = ThreadState::Running;
     idle.has_started = true;
     idle.kernel_stack_top = Some(stack_top);

@@ -93,16 +93,24 @@ fn find(tid: u64) -> *mut ThreadWake {
 }
 
 /// Only the live scheduler, under its lock, may insert a stable boxed thread.
+/// Its wake record was allocated with its admission (`scheduler::Admission`)
+/// or at boot (`scheduler::give_boot_wake`), so linking it does not allocate.
 pub(super) fn insert(thread: &mut Thread) {
     let tid = thread.id();
-    let wake = Arc::new(ThreadWake::new(tid, ptr::from_mut(thread)));
-    wake.timer_group.store(timer_group(thread), Ordering::Relaxed);
-    wake.terminated.store(thread.state == super::ThreadState::Terminated, Ordering::Relaxed);
+    let group = timer_group(thread);
+    let terminated = thread.state == super::ThreadState::Terminated;
+    let stable = ptr::from_mut(thread);
+    let wake = thread
+        .wake
+        .as_ref()
+        .expect("an admitted thread carries its wake record");
+    wake.thread.store(stable, Ordering::Relaxed);
+    wake.timer_group.store(group, Ordering::Relaxed);
+    wake.terminated.store(terminated, Ordering::Relaxed);
     let head = head(tid);
     wake.index_next
         .store(head.load(Ordering::Relaxed), Ordering::Relaxed);
-    head.store(Arc::as_ptr(&wake).cast_mut(), Ordering::SeqCst);
-    thread.wake = Some(wake);
+    head.store(Arc::as_ptr(wake).cast_mut(), Ordering::SeqCst);
 }
 
 /// Caller is retiring the thread under the live scheduler lock. Keep its

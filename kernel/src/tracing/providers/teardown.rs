@@ -2053,10 +2053,7 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
         tls,
         parent_privilege,
     );
-    #[cfg(target_arch = "x86_64")]
-    let mut parent_thread = parent_thread.expect("x86 boot-test fixture thread");
-    #[cfg(target_arch = "aarch64")]
-    let mut parent_thread = parent_thread;
+    let mut parent_thread = parent_thread.expect("boot-test fixture thread");
     parent_thread.owner_pid = Some(parent_pid.as_u64());
     #[cfg(target_arch = "aarch64")]
     let parent_context = parent_thread.context.clone();
@@ -2895,10 +2892,7 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
         tls,
         crate::task::thread::ThreadPrivilege::Kernel,
     );
-    #[cfg(target_arch = "x86_64")]
-    let mut parent_thread = parent_thread.expect("x86 boot-test fixture thread");
-    #[cfg(target_arch = "aarch64")]
-    let mut parent_thread = parent_thread;
+    let mut parent_thread = parent_thread.expect("boot-test fixture thread");
     parent_thread.owner_pid = Some(parent_pid.as_u64());
     parent_process.page_table = Some(parent_page_table);
     parent_process.set_main_thread(parent_thread);
@@ -3509,10 +3503,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
             tls,
             crate::task::thread::ThreadPrivilege::Kernel,
         );
-        #[cfg(target_arch = "x86_64")]
-        let mut thread = thread.expect("x86 boot-test fixture thread");
-        #[cfg(target_arch = "aarch64")]
-        let mut thread = thread;
+        let mut thread = thread.expect("boot-test fixture thread");
         thread.owner_pid = Some(pid.as_u64());
         process.set_main_thread(thread);
         process
@@ -4758,10 +4749,7 @@ pub fn clone_admission_oracle_test() -> crate::test_framework::registry::TestRes
             VirtAddr::new(0x0001_0000),
             crate::task::thread::ThreadPrivilege::Kernel,
         );
-        #[cfg(target_arch = "x86_64")]
-        let mut thread = thread.expect("x86 boot-test fixture thread");
-        #[cfg(target_arch = "aarch64")]
-        let mut thread = thread;
+        let mut thread = thread.expect("boot-test fixture thread");
         thread.owner_pid = Some(pid.as_u64());
         thread.state = state;
         thread
@@ -5049,10 +5037,7 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
             VirtAddr::new(0x0001_0000),
             crate::task::thread::ThreadPrivilege::Kernel,
         );
-        #[cfg(target_arch = "x86_64")]
-        let mut thread = thread.expect("x86 boot-test fixture thread");
-        #[cfg(target_arch = "aarch64")]
-        let mut thread = thread;
+        let mut thread = thread.expect("boot-test fixture thread");
         thread.owner_pid = Some(pid.as_u64());
         thread.state = crate::task::thread::ThreadState::Ready;
         thread
@@ -5755,10 +5740,7 @@ pub fn init_group_refusal_oracle_test() -> crate::test_framework::registry::Test
             VirtAddr::new(0x0001_0000),
             crate::task::thread::ThreadPrivilege::Kernel,
         );
-        #[cfg(target_arch = "x86_64")]
-        let mut thread = thread.expect("x86 boot-test fixture thread");
-        #[cfg(target_arch = "aarch64")]
-        let mut thread = thread;
+        let mut thread = thread.expect("boot-test fixture thread");
         thread.owner_pid = Some(pid.as_u64());
         thread.state = crate::task::thread::ThreadState::Ready;
         thread
@@ -6378,11 +6360,8 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
                                 VirtAddr::new(0x0001_0000),
                                 crate::task::thread::ThreadPrivilege::User,
                             );
-                            #[cfg(target_arch = "x86_64")]
                             let mut parent_thread =
-                                parent_thread.expect("x86 boot-test fixture thread");
-                            #[cfg(target_arch = "aarch64")]
-                            let mut parent_thread = parent_thread;
+                                parent_thread.expect("boot-test fixture thread");
                             parent_thread.owner_pid = Some(parent_pid.as_u64());
                             #[cfg(target_arch = "aarch64")]
                             let parent_context = parent_thread.context.clone();

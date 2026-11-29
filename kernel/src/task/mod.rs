@@ -22,6 +22,7 @@ pub fn start_dispatch_strand_census_kthread() {
 }
 pub mod event_queue;
 pub mod executor;
+pub mod fallible;
 pub mod exit_tally;
 pub mod park;
 pub mod park_core;

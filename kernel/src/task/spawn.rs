@@ -6,7 +6,7 @@
 //! appropriate cfg guards for architecture-specific functionality.
 
 use super::thread::Thread;
-use alloc::{boxed::Box, string::ToString};
+use alloc::boxed::Box;
 
 // On x86_64, ThreadPrivilege is the same for both thread and stack modules
 #[cfg(target_arch = "x86_64")]
@@ -76,18 +76,19 @@ pub fn spawn_thread_with_privilege(
     #[cfg(target_arch = "aarch64")]
     let tls_block = VirtAddr::new(0);
 
-    // Create the thread with specified privilege
+    // Everything the thread and its admission need is allocated before it
+    // is published (E1-13), so a refusal returns with nothing published.
+    let admission = super::scheduler::reserve_admission(privilege)
+        .map_err(|_| "no room to admit the thread")?;
+    let name_copy = super::fallible::try_string(name).map_err(|_| "out of memory")?;
     let thread = Thread::new(
-        name.to_string(),
+        name_copy,
         entry_point,
         stack.top(),
         stack.bottom(),
         tls_block,
         privilege,
-    );
-    #[cfg(target_arch = "x86_64")]
-    let thread = thread?;
-    let thread = Box::new(thread);
+    )?;
 
     let tid = thread.id();
 
@@ -97,7 +98,7 @@ pub fn spawn_thread_with_privilege(
     core::mem::forget(stack);
 
     // Add to scheduler
-    super::scheduler::spawn(thread);
+    super::scheduler::spawn_admitted(thread, admission);
 
     log::info!("Spawned thread '{}' with ID {}", name, tid);
 
@@ -119,18 +120,18 @@ pub fn create_idle_thread() -> Box<Thread> {
     #[cfg(target_arch = "aarch64")]
     let tls_base = 0u64;
 
+    // The boot thread becomes the idle thread before PID 1 runs: a refusal
+    // stops the boot (plan 7.4).
     let thread = Thread::new(
-        "idle".to_string(),
+        super::fallible::try_string("idle").expect("boot: idle thread name"),
         idle_thread_fn,
         VirtAddr::new(0), // Will be set to current RSP/SP
         VirtAddr::new(0), // Will be set appropriately
         VirtAddr::new(tls_base),
         ThreadPrivilege::Kernel,
-    );
-
-    #[cfg(target_arch = "x86_64")]
-    let thread = thread.expect("idle xstate backing");
-    let mut thread = Box::new(thread);
+    )
+    .expect("boot: idle thread");
+    let mut thread = Box::try_new(thread).expect("boot: idle thread box");
 
     // Mark idle thread as already running. The id stays the one `Thread::new`
     // allocated: 0 is the no-thread sentinel and is never a live thread id.

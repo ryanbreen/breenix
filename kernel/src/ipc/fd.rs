@@ -1386,7 +1386,7 @@ pub struct DeferredFdCloses {
 }
 
 impl DeferredFdCloses {
-    pub fn reserve(&mut self, count: usize) -> Result<(), &'static str> {
+    pub fn try_reserve(&mut self, count: usize) -> Result<(), &'static str> {
         self.entries.try_reserve(count).map_err(|_| "Out of memory for exec descriptor closes")
     }
 

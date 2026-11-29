@@ -2,7 +2,6 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -144,6 +143,17 @@ pub(crate) struct PreparedExecImage {
 }
 
 /// Process manager handles all processes in the system
+/// What a spawned child takes from its parent, prepared before the child is
+/// built so the row is complete when it is inserted (E1-13).
+pub(crate) struct SpawnInherit {
+    exe_path: Option<alloc::sync::Arc<Vec<u8>>>,
+    parent: ProcessId,
+    pgid: ProcessId,
+    cwd: crate::fs::namei::SharedWorkingDir,
+    nice: i8,
+    limits: alloc::sync::Arc<super::limits::Limits>,
+}
+
 pub struct ProcessManager {
     /// All processes indexed by PID
     processes: BTreeMap<ProcessId, Process>,
@@ -510,9 +520,10 @@ impl ProcessManager {
         }
 
         // A thread's children stay in its process while any sibling survives.
-        if let Some(survivor) = self.thread_group_peers(exiting).into_iter().find(|peer| {
+        let survivor = self.thread_group_peer_ids(exiting).find(|peer| {
             self.processes.live_row(peer).is_some_and(|row| !row.exit_started)
-        }) {
+        });
+        if let Some(survivor) = survivor {
             for child in children {
                 if *child == survivor { continue; }
                 if let Some(row) = self.processes.live_row_mut(child) {
@@ -832,9 +843,10 @@ impl ProcessManager {
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
     ) -> Result<ProcessId, &'static str> {
+        self.ready_queue.try_reserve(1).map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
-        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid)?;
-        self.ready_queue.push(pid);
+        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None)?;
+        crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
 
@@ -847,7 +859,8 @@ impl ProcessManager {
         argv: &[&[u8]],
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
-    ) -> Result<(), &'static str> {
+        inherit: Option<SpawnInherit>,
+    ) -> Result<Option<Thread>, &'static str> {
         // --- Page table + ELF load (build_process_at's block) ---
         // A filesystem image arrives already read into its own table.
         let (mut page_table, loaded_elf, code_size, image_vmas) = match image.into_loaded(pid.as_u64()) {
@@ -913,7 +926,10 @@ impl ProcessManager {
             }
         }
 
-        let mut process = Process::new(pid, name.clone(), loaded_elf.entry_point);
+        let row_name = crate::task::fallible::try_string(&name).map_err(|_| "process allocation failed")?;
+        let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
+        let mut process = Process::try_new(pid, row_name, loaded_elf.entry_point, fds)
+            .map_err(|_| "process allocation failed")?;
         process.vmas = image_vmas;
         process.cmdline = Some(super::process::cmdline_of(argv)?);
         if let Some(parent_pid) = parent_pid {
@@ -1001,10 +1017,40 @@ impl ProcessManager {
             pid.as_u64(),
             argv.len()
         );
-        crate::task::exit_tally::record_start();
+        self.finish_build(pid, unpublished, inherit)
+    }
 
+    /// Insert a built row, after the last step that can be refused: a spawned
+    /// child takes what it inherits (`inherit`) and the scheduler's copy of
+    /// its main thread is made before the row is inserted (E1-13).
+    fn finish_build(
+        &mut self,
+        pid: ProcessId,
+        mut unpublished: crate::process::unpublished::UnpublishedProcess,
+        inherit: Option<SpawnInherit>,
+    ) -> Result<Option<Thread>, &'static str> {
+        let process = unpublished.as_mut();
+        let copy = match inherit {
+            None => None,
+            Some(inherit) => {
+                process.exe_path = inherit.exe_path;
+                process.parent = Some(inherit.parent);
+                process.pgid = inherit.pgid;
+                process.cwd = inherit.cwd;
+                process.nice = inherit.nice;
+                process.limits = inherit.limits;
+                process
+                    .fd_table
+                    .set_limit(process.limits.get(crate::process::limits::NOFILE).soft);
+                let limits = process.limits.clone();
+                let thread = process.main_thread.as_mut().ok_or("spawned row has no main thread")?;
+                thread.resource_limits = Some(limits);
+                Some(thread.try_publish_to_scheduler().map_err(|_| "spawn allocation failed")?)
+            }
+        };
+        crate::task::exit_tally::record_start();
         self.processes.insert(pid, unpublished.commit());
-        Ok(())
+        Ok(copy)
     }
 
     /// Spawn a new process from an ELF binary, inheriting parent attributes
@@ -1025,7 +1071,7 @@ impl ProcessManager {
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         exe_path: Option<Vec<u8>>,
-    ) -> Result<ProcessId, &'static str> {
+    ) -> Result<(ProcessId, Thread), &'static str> {
         // Capture parent attributes before creating the child.
         if !crate::process::limits::fork_allowed(self, parent_pid) {
             return Err("Process limit exceeded");
@@ -1034,43 +1080,38 @@ impl ProcessManager {
             .map(alloc::sync::Arc::try_new)
             .transpose()
             .map_err(|_| "spawn allocation failed")?;
-        let (parent_pgid, parent_cwd, (cred, nice), limits) = {
+        let (inherit, cred) = {
             let parent = self
                 .processes
                 .live_row(&parent_pid)
                 .ok_or("Parent process not found")?;
-            (
-                parent.pgid,
-                parent.cwd.copy(),
-                (parent.cred.clone(), parent.nice),
-                parent.limits.inherit(),
-            )
+            let inherit = SpawnInherit {
+                exe_path,
+                parent: parent_pid,
+                pgid: parent.pgid,
+                cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
+                nice: parent.nice,
+                limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
+            };
+            (inherit, parent.cred.clone())
         };
-
-        // Create the child process (allocates PID, page table, loads ELF, argv stack).
-        let child_pid = self.create_process_with_argv(name, image, argv, &cred, Some(parent_pid))?;
-
-        // Set up the parent-child relationship and inherit attributes.
-        if let Some(child) = self.processes.live_row_mut(&child_pid) {
-            child.exe_path = exe_path;
-            child.parent = Some(parent_pid);
-            child.pgid = parent_pgid;
-            child.cwd = parent_cwd;
-            child.nice = nice;
-            child.limits = limits;
-            child
-                .fd_table
-                .set_limit(child.limits.get(crate::process::limits::NOFILE).soft);
-            if let Some(thread) = child.main_thread.as_mut() {
-                thread.resource_limits = Some(child.limits.clone());
-            }
-        }
-
+        // Room in the parent's children and on the ready queue, so that
+        // nothing after the row is inserted allocates (E1-13).
+        self.processes
+            .live_row_mut(&parent_pid)
+            .ok_or("Parent process not found")?
+            .reserve_child()?;
+        self.ready_queue.try_reserve(1).map_err(|_| "spawn allocation failed")?;
+        let child_pid = self.allocate_ordinary_pid();
+        let thread = self
+            .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit))?
+            .ok_or("spawned row has no main thread")?;
+        crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
-            parent.children.push(child_pid);
+            parent.add_child(child_pid);
         }
 
-        Ok(child_pid)
+        Ok((child_pid, thread))
     }
 
     /// Create a new process from an ELF binary (ARM64 version)
@@ -1293,9 +1334,10 @@ impl ProcessManager {
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
     ) -> Result<ProcessId, &'static str> {
+        self.ready_queue.try_reserve(1).map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
-        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid)?;
-        self.ready_queue.push(pid);
+        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None)?;
+        crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
 
@@ -1308,7 +1350,8 @@ impl ProcessManager {
         argv: &[&[u8]],
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
-    ) -> Result<(), &'static str> {
+        inherit: Option<SpawnInherit>,
+    ) -> Result<Option<Thread>, &'static str> {
         crate::diag_println!(
             "manager.create_process_with_argv [ARM64]: ENTRY - name='{}', elf_size={}, argc={}",
             name,
@@ -1478,10 +1521,7 @@ impl ProcessManager {
             "manager.create_process_with_argv [ARM64]: SUCCESS - returning PID {}",
             pid.as_u64()
         );
-        crate::task::exit_tally::record_start();
-
-        self.processes.insert(pid, unpublished.commit());
-        Ok(())
+        self.finish_build(pid, unpublished, inherit)
     }
 
     /// `exe_path` is the physical absolute pathname init was read from, which
@@ -1507,6 +1547,7 @@ impl ProcessManager {
             image.into(),
             argv,
             &super::credentials::ProcessCredentials::root(),
+            None,
             None,
         )?;
         self.processes.live_row_mut(&provisional_pid)
@@ -1545,7 +1586,7 @@ impl ProcessManager {
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         exe_path: Option<Vec<u8>>,
-    ) -> Result<ProcessId, &'static str> {
+    ) -> Result<(ProcessId, Thread), &'static str> {
         // Capture parent attributes before creating child
         if !crate::process::limits::fork_allowed(self, parent_pid) {
             return Err("Process limit exceeded");
@@ -1554,41 +1595,35 @@ impl ProcessManager {
             .map(alloc::sync::Arc::try_new)
             .transpose()
             .map_err(|_| "spawn allocation failed")?;
-        let (parent_pgid, parent_cwd, (cred, nice), limits) = {
+        let (inherit, cred) = {
             let parent = self
                 .processes
                 .live_row(&parent_pid)
                 .ok_or("Parent process not found")?;
-            (
-                parent.pgid,
-                parent.cwd.copy(),
-                (parent.cred.clone(), parent.nice),
-                parent.limits.inherit(),
-            )
+            let inherit = SpawnInherit {
+                exe_path,
+                parent: parent_pid,
+                pgid: parent.pgid,
+                cwd: parent.cwd.try_copy().map_err(|_| "spawn allocation failed")?,
+                nice: parent.nice,
+                limits: parent.limits.try_inherit().map_err(|_| "spawn allocation failed")?,
+            };
+            (inherit, parent.cred.clone())
         };
-
-        // Create the child process (allocates PID, page table, loads ELF, etc.)
-        let child_pid = self.create_process_with_argv(name, image, argv, &cred, Some(parent_pid))?;
-
-        // Set up parent-child relationship and inherit attributes
-        if let Some(child) = self.processes.live_row_mut(&child_pid) {
-            child.exe_path = exe_path;
-            child.parent = Some(parent_pid);
-            child.pgid = parent_pgid;
-            child.cwd = parent_cwd;
-            child.nice = nice;
-            child.limits = limits;
-            child
-                .fd_table
-                .set_limit(child.limits.get(crate::process::limits::NOFILE).soft);
-            if let Some(thread) = child.main_thread.as_mut() {
-                thread.resource_limits = Some(child.limits.clone());
-            }
-        }
-
-        // Add child to parent's children list
+        // Room in the parent's children and on the ready queue, so that
+        // nothing after the row is inserted allocates (E1-13).
+        self.processes
+            .live_row_mut(&parent_pid)
+            .ok_or("Parent process not found")?
+            .reserve_child()?;
+        self.ready_queue.try_reserve(1).map_err(|_| "spawn allocation failed")?;
+        let child_pid = self.allocate_ordinary_pid();
+        let thread = self
+            .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit))?
+            .ok_or("spawned row has no main thread")?;
+        crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
-            parent.children.push(child_pid);
+            parent.add_child(child_pid);
         }
 
         crate::diag_println!(
@@ -1597,7 +1632,7 @@ impl ProcessManager {
             parent_pid.as_u64()
         );
 
-        Ok(child_pid)
+        Ok((child_pid, thread))
     }
 
     /// Create the main thread for a process with a specific initial SP (x86_64
@@ -1647,7 +1682,7 @@ impl ProcessManager {
             id: thread_id,
             wake: None,
             park: crate::task::park::ParkState::new(),
-            name: String::from(&process.name),
+            name: crate::task::fallible::try_string(&process.name).map_err(|_| "thread allocation failed")?,
             state: crate::task::thread::ThreadState::Ready,
             context,
             stack_top,
@@ -1679,7 +1714,8 @@ impl ProcessManager {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: crate::task::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0))
+                .map_err(|_| "thread allocation failed")?,
             signal_timers: None,
             owner_pid: Some(process.id.as_u64()),
             cached_ttbr0: 0,
@@ -1746,7 +1782,7 @@ impl ProcessManager {
             id: thread_id,
             wake: None,
             park: crate::task::park::ParkState::new(),
-            name: String::from(&process.name),
+            name: crate::task::fallible::try_string(&process.name).map_err(|_| "thread allocation failed")?,
             state: crate::task::thread::ThreadState::Ready,
             context,
             stack_top,
@@ -1779,7 +1815,8 @@ impl ProcessManager {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: crate::task::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0))
+                .map_err(|_| "thread allocation failed")?,
             signal_timers: None,
             owner_pid: Some(process.id.as_u64()),
             cached_ttbr0: 0,
@@ -2511,19 +2548,41 @@ impl ProcessManager {
     /// with `CLONE_VM` share a group id (`thread_group_id`, or the leader's own
     /// pid), and together they are one POSIX process.
     pub fn thread_group_peers(&self, pid: ProcessId) -> Vec<ProcessId> {
-        let Some(process) = self.processes.live_row(&pid) else {
-            return Vec::new();
-        };
-        let group = process.thread_group_id.unwrap_or(pid.as_u64());
+        self.thread_group_peer_ids(pid).collect()
+    }
+
+    /// `thread_group_peers`, walked in place rather than collected.
+    pub fn thread_group_peer_ids(&self, pid: ProcessId) -> impl Iterator<Item = ProcessId> + '_ {
+        let group = self
+            .processes
+            .live_row(&pid)
+            .map(|process| process.thread_group_id.unwrap_or(pid.as_u64()));
         self.processes
             .iter()
-            .filter(|(&peer, row)| {
-                peer != pid
-                    && !row.is_terminated()
-                    && row.thread_group_id.unwrap_or(peer.as_u64()) == group
+            .filter(move |(&peer, row)| {
+                group.is_some_and(|group| {
+                    peer != pid
+                        && !row.is_terminated()
+                        && row.thread_group_id.unwrap_or(peer.as_u64()) == group
+                })
             })
             .map(|(&peer, _)| peer)
-            .collect()
+    }
+
+    /// Apply `f` to `pid`'s live row and to its live thread-group peers'
+    /// rows, without collecting them (E1-13).
+    pub fn for_each_group_row_mut(&mut self, pid: ProcessId, mut f: impl FnMut(&mut Process)) {
+        let Some(process) = self.processes.live_row(&pid) else {
+            return;
+        };
+        let group = process.thread_group_id.unwrap_or(pid.as_u64());
+        for (&row_pid, row) in self.processes.iter_mut() {
+            let member = row_pid == pid
+                || (!row.is_terminated() && row.thread_group_id.unwrap_or(row_pid.as_u64()) == group);
+            if member && !row.is_tombstone() {
+                f(row);
+            }
+        }
     }
 
     /// Whether `pid` leads a thread group another row of which has not
@@ -2727,9 +2786,12 @@ impl ProcessManager {
     }
 
     /// Add a process to the ready queue
+    /// The test programs' form: their callers have no error return, so a
+    /// refusal stops the kernel, as before E1-13.
     pub fn add_to_ready_queue(&mut self, pid: ProcessId) {
         if !self.ready_queue.contains(&pid) {
-            self.ready_queue.push(pid);
+            self.ready_queue.try_reserve(1).expect("test: ready queue room");
+            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         }
     }
 
@@ -2962,7 +3024,7 @@ impl ProcessManager {
                 parent.name.clone(),
                 parent.entry_point,
                 parent.pgid,
-                parent.cwd.copy(),
+                parent.cwd.try_copy().map_err(|_| "fork allocation failed")?,
                 _parent_thread.clone(),
                 if _parent_thread.privilege == crate::task::thread::ThreadPrivilege::User {
                     Some(crate::arch_impl::x86_64::fpu::FpuState::inherit(_parent_thread.id, _parent_thread.fpu.as_ref())?)
@@ -3015,9 +3077,9 @@ impl ProcessManager {
         // Create the child process with the same entry point
         let parent_row = self.processes.live_row(&parent_pid).ok_or("Parent process not found")?;
         let child_fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "fork allocation failed")?;
-        let mut child_process = Process::fork_child(
-            child_pid, child_name.clone(), parent_entry_point, parent_row, child_fds,
-        );
+        let mut child_process = Process::try_fork_child(
+            child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent_entry_point, parent_row, child_fds,
+        ).map_err(|_| "fork allocation failed")?;
         child_process.exe_path = parent_row.exe_path.clone();
         child_process.cmdline = parent_row.cmdline.clone();
         child_process.cmdline_area = parent_row.cmdline_area;
@@ -3094,7 +3156,9 @@ impl ProcessManager {
                 None, // No parent context - will use parent_thread.context
                 child_process,
                 &mut None,
+                false,
             )
+            .map(|(pid, _)| pid)
         }
     }
 
@@ -3172,13 +3236,13 @@ impl ProcessManager {
         } else {
             crate::ipc::fd::FdTable::try_empty().map_err(|_| "fork allocation failed")?
         };
-        let mut child_process = Process::fork_child(
+        let mut child_process = Process::try_fork_child(
             child_pid,
             crate::syscall::exec::copy_string(&parent.name).map_err(|_| "fork allocation failed")?,
             parent.entry_point,
             parent,
             child_fds,
-        );
+        ).map_err(|_| "fork allocation failed")?;
         child_process.exe_path = parent.exe_path.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
@@ -3190,7 +3254,7 @@ impl ProcessManager {
         child_process.cwd = if clone.share_fs {
             parent.cwd.share()
         } else {
-            parent.cwd.copy()
+            parent.cwd.try_copy().map_err(|_| "fork allocation failed")?
         };
         child_process.clear_child_tid = clone.child_clear_tid;
         child_process.heap_start = address_space.heap_start;
@@ -3331,11 +3395,27 @@ impl ProcessManager {
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn finish_fork(
         &mut self,
+        fork: ForkCopy,
+        copied: Result<(), &'static str>,
+        parent_context: crate::task::thread::CpuContext,
+        abandoned: &mut Option<AbandonedFork>,
+    ) -> Result<(ProcessId, Thread), &'static str> {
+        let (pid, copy) = self.finish_fork_with(fork, copied, parent_context, abandoned, true)?;
+        Ok((pid, copy.ok_or("fork child has no main thread")?))
+    }
+
+    /// `finish_fork`, making the scheduler's copy of the child's main thread
+    /// only when `scheduler_copy` is set: the fixtures that publish the row's
+    /// thread themselves pass false.
+    #[cfg(target_arch = "x86_64")]
+    fn finish_fork_with(
+        &mut self,
         mut fork: ForkCopy,
         copied: Result<(), &'static str>,
         parent_context: crate::task::thread::CpuContext,
         abandoned: &mut Option<AbandonedFork>,
-    ) -> Result<ProcessId, &'static str> {
+        scheduler_copy: bool,
+    ) -> Result<(ProcessId, Option<Thread>), &'static str> {
         let undo = core::mem::replace(&mut fork.undo, SharedUndo(None));
         let (_claim, ended) = self.end_fork_copy(fork, copied, abandoned);
         let (parent_pid, child_pid, parent_thread, child_process, memory) = ended?;
@@ -3355,6 +3435,7 @@ impl ProcessManager {
             Some(parent_context),
             child_process,
             &mut memory,
+            scheduler_copy,
         ));
         Self::abandon_unpublished(memory, abandoned);
         if completed.is_ok() {
@@ -3369,11 +3450,27 @@ impl ProcessManager {
     #[cfg(target_arch = "aarch64")]
     pub(crate) fn finish_fork(
         &mut self,
+        fork: ForkCopy,
+        copied: Result<(), &'static str>,
+        parent_context: crate::task::thread::CpuContext,
+        abandoned: &mut Option<AbandonedFork>,
+    ) -> Result<(ProcessId, Thread), &'static str> {
+        let (pid, copy) = self.finish_fork_with(fork, copied, parent_context, abandoned, true)?;
+        Ok((pid, copy.ok_or("fork child has no main thread")?))
+    }
+
+    /// `finish_fork`, making the scheduler's copy of the child's main thread
+    /// only when `scheduler_copy` is set: the fixtures that publish the row's
+    /// thread themselves pass false.
+    #[cfg(target_arch = "aarch64")]
+    fn finish_fork_with(
+        &mut self,
         mut fork: ForkCopy,
         copied: Result<(), &'static str>,
         parent_context: crate::task::thread::CpuContext,
         abandoned: &mut Option<AbandonedFork>,
-    ) -> Result<ProcessId, &'static str> {
+        scheduler_copy: bool,
+    ) -> Result<(ProcessId, Option<Thread>), &'static str> {
         // NOTE: No logging in this function — it runs under PM lock which disables
         // interrupts on ARM64. Acquiring the logger lock here can deadlock if another
         // thread was preempted while holding it. Use tracing events instead.
@@ -3388,6 +3485,7 @@ impl ProcessManager {
             parent_context,
             child_process,
             &mut memory,
+            scheduler_copy,
         );
         Self::abandon_unpublished(memory, abandoned);
         if completed.is_ok() {
@@ -3412,7 +3510,8 @@ impl ProcessManager {
         parent_context: crate::task::thread::CpuContext,
         mut child_process: Process,
         memory: &mut Option<ForkChildMemory>,
-    ) -> Result<ProcessId, &'static str> {
+        scheduler_copy: bool,
+    ) -> Result<(ProcessId, Option<Thread>), &'static str> {
         use crate::memory::arch_stub::VirtAddr;
 
         // NOTE: No logging in this function — runs under PM lock (interrupts disabled
@@ -3452,13 +3551,13 @@ impl ProcessManager {
         fn dummy_entry() {}
 
         let mut child_thread = Thread::new(
-            format!("{}_main", child_process.name),
+            crate::task::fallible::try_format(format_args!("{}_main", child_process.name)).map_err(|_| "fork allocation failed")?,
             dummy_entry,
             child_stack_top,
             parent_thread.stack_bottom,
             child_tls_block,
             parent_thread.privilege,
-        );
+        )?;
 
         // Set the ID, kernel stack, and owner PID
         child_thread.id = child_thread_id;
@@ -3525,26 +3624,8 @@ impl ProcessManager {
         if let Some(table) = private_fds {
             child_process.fd_table = table.publish();
         }
-        super::fork::copy_process_state(parent, &mut child_process);
-
-        // Add the child to the parent's children list
-        if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
-            parent.children.push(child_pid);
-        }
-
-        // Insert the child process into the process table, its address space
-        // published in it only now: a failure above leaves the table in
-        // unpublished custody, released after the PM unlock.
-        Self::publish_child_memory(&mut child_process, memory);
-        child_process.publish_identity();
-        child_process.publish_fd_table();
-        crate::task::exit_tally::record_start();
-        self.processes.insert(child_pid, child_process);
-
-        // Lock-free trace: fork exit with child PID
-        crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
-
-        Ok(child_pid)
+        super::fork::copy_process_state(parent, &mut child_process)?;
+        self.publish_fork_child(parent_pid, child_pid, child_process, memory, scheduler_copy)
     }
 
     /// Complete the fork operation after page table is created
@@ -3588,7 +3669,8 @@ impl ProcessManager {
         parent_context_override: Option<crate::task::thread::CpuContext>,
         mut child_process: Process,
         memory: &mut Option<ForkChildMemory>,
-    ) -> Result<ProcessId, &'static str> {
+        scheduler_copy: bool,
+    ) -> Result<(ProcessId, Option<Thread>), &'static str> {
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
         let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
@@ -3651,7 +3733,7 @@ impl ProcessManager {
         fn dummy_entry() {}
 
         let mut child_thread = Thread::new_prepared(
-            format!("{}_main", child_process.name),
+            crate::task::fallible::try_format(format_args!("{}_main", child_process.name)).map_err(|_| "fork allocation failed")?,
             dummy_entry,
             child_stack_top,
             parent_thread.stack_bottom,
@@ -3707,16 +3789,36 @@ impl ProcessManager {
         child_process.exe_path = parent.exe_path.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
-        super::fork::copy_process_state(parent, &mut child_process);
+        super::fork::copy_process_state(parent, &mut child_process)?;
+        self.publish_fork_child(parent_pid, child_pid, child_process, memory, scheduler_copy)
+    }
 
-        // Add the child to the parent's children list
+    /// Publish a completed fork child: room in its parent's children list and
+    /// the scheduler's copy of its main thread (`scheduler_copy`) are taken
+    /// first, so a refusal returns before the row is inserted (E1-13). The
+    /// child's address space is published in its row only now: a failure
+    /// above leaves the table in unpublished custody, released after the PM
+    /// unlock.
+    fn publish_fork_child(
+        &mut self,
+        parent_pid: ProcessId,
+        child_pid: ProcessId,
+        mut child_process: Process,
+        memory: &mut Option<ForkChildMemory>,
+        scheduler_copy: bool,
+    ) -> Result<(ProcessId, Option<Thread>), &'static str> {
+        self.processes
+            .live_row_mut(&parent_pid)
+            .ok_or("Parent process not found")?
+            .reserve_child()?;
+        let copy = match (scheduler_copy, child_process.main_thread.as_mut()) {
+            (true, Some(thread)) => Some(thread.try_publish_to_scheduler().map_err(|_| "fork allocation failed")?),
+            (true, None) => return Err("fork child has no main thread"),
+            (false, _) => None,
+        };
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
-            parent.children.push(child_pid);
+            parent.add_child(child_pid);
         }
-
-        // Insert the child process into the process table, its address space
-        // published in it only now: a failure above leaves the table in
-        // unpublished custody, released after the PM unlock.
         Self::publish_child_memory(&mut child_process, memory);
         child_process.publish_identity();
         child_process.publish_fd_table();
@@ -3726,7 +3828,7 @@ impl ProcessManager {
         // Lock-free trace: fork exit with child PID
         crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
 
-        Ok(child_pid)
+        Ok((child_pid, copy))
     }
 
     /// Prepare a private fork table before allocating the child's thread.
@@ -3787,14 +3889,14 @@ impl ProcessManager {
 
         // Capture parent's pgid, sid, and cwd before borrowing page_table
         let parent_pgid = parent.pgid;
-        let parent_cwd = parent.cwd.copy();
+        let parent_cwd = parent.cwd.try_copy().map_err(|_| "fork allocation failed")?;
 
         // Create the child process with the same entry point
         let child_fds = parent.fd_table.prepare_copy(true)
             .map_err(|_| "fork allocation failed")?.publish();
-        let mut child_process = Process::fork_child(
-            child_pid, child_name.clone(), parent.entry_point, parent, child_fds,
-        );
+        let mut child_process = Process::try_fork_child(
+            child_pid, crate::task::fallible::try_string(&child_name).map_err(|_| "fork allocation failed")?, parent.entry_point, parent, child_fds,
+        ).map_err(|_| "fork allocation failed")?;
         child_process.exe_path = parent.exe_path.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
@@ -3825,8 +3927,10 @@ impl ProcessManager {
         log::debug!("fork_process: About to create child page table");
         let child_page_table_result = crate::memory::process_memory::ProcessPageTable::new();
         log::debug!("fork_process: ProcessPageTable::new() returned");
-        let mut child_page_table =
-            Box::new(child_page_table_result.map_err(|_| "Failed to create child page table")?);
+        let mut child_page_table = Box::try_new(
+            child_page_table_result.map_err(|_| "Failed to create child page table")?,
+        )
+        .map_err(|_| "fork allocation failed")?;
         log::debug!("fork_process: Child page table created successfully");
 
         // Each file VMA needs its own binding in the child's address space.
@@ -3991,7 +4095,8 @@ impl ProcessManager {
                 cpu_ticks_total: 0,
                 resource_limits: None,
                 cpu_account: None,
-                signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+                signals: crate::task::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0))
+                    .map_err(|_| "fork allocation failed")?,
                 signal_timers: None,
                 owner_pid: Some(child_pid.as_u64()),
                 cached_ttbr0: parent_thread.cached_ttbr0,
@@ -4038,13 +4143,19 @@ impl ProcessManager {
                 child_process.exe_path = parent.exe_path.clone();
                 child_process.cmdline = parent.cmdline.clone();
                 child_process.cmdline_area = parent.cmdline_area;
-                super::fork::copy_process_state(parent, &mut child_process);
+                super::fork::copy_process_state(parent, &mut child_process)?;
             }
 
             // Set the child thread as the main thread of the child process
             child_process.set_main_thread(child_thread);
 
-            // Add child to parent's children list
+            // Room in the parent's children and on the ready queue first, so
+            // nothing after the insert allocates (E1-13).
+            self.ready_queue.try_reserve(1).map_err(|_| "fork allocation failed")?;
+            self.processes
+                .live_row_mut(&parent_pid)
+                .ok_or("Parent process not found")?
+                .reserve_child()?;
             if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
                 parent.add_child(child_pid);
             }
@@ -4056,7 +4167,7 @@ impl ProcessManager {
             self.processes.insert(child_pid, child_process);
 
             // Add the child to the ready queue so it can be scheduled
-            self.ready_queue.push(child_pid);
+            crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
 
             log::info!(
                 "Fork complete: parent {} -> child {}",
@@ -4088,7 +4199,21 @@ impl ProcessManager {
         closes: &mut crate::ipc::fd::DeferredFdCloses,
     ) -> Result<u64, &'static str> {
         let closing_capacity = self.processes.live_row(&pid).ok_or("Process not found")?.fd_table.open_fd_count();
-        closes.reserve(closing_capacity)?;
+        closes.try_reserve(closing_capacity)?;
+        // Room for the old page table and the ready-queue entry that
+        // publication adds, which has no error return (E1-13).
+        self.processes
+            .live_row_mut(&pid)
+            .ok_or("Process not found")?
+            .pending_old_page_tables
+            .try_reserve(1)
+            .map_err(|_| "exec allocation failed")?;
+        self.ready_queue.try_reserve(1).map_err(|_| "exec allocation failed")?;
+        // The new name is copied before anything changes (E1-13).
+        let new_name = match program_name {
+            Some(name) => Some(crate::task::fallible::try_string(name).map_err(|_| "exec allocation failed")?),
+            None => None,
+        };
         log::debug!(
             "exec_process: Replacing process {} with new program",
             pid.as_u64()
@@ -4230,9 +4355,10 @@ impl ProcessManager {
         )?;
 
         // Re-borrow the process for the remaining updates.
-        let new_address_space_lifetime = alloc::sync::Arc::new(
+        let new_address_space_lifetime = alloc::sync::Arc::try_new(
             super::process::AddressSpaceLifetime::new(),
-        );
+        )
+        .map_err(|_| "exec allocation failed")?;
 
         if self.exec_blocked_by_group(pid) {
             return Err(EXEC_GROUP_RUNNING);
@@ -4280,9 +4406,9 @@ impl ProcessManager {
         process.cmdline = None;
         process.cmdline_area = None;
         process.note_exec();
-        if let Some(name) = program_name {
-            process.name = String::from(name);
+        if let Some(name) = new_name {
             log::debug!("exec_process: Updated process name to '{}'", name);
+            process.name = name;
         }
         process.entry_point = loaded_elf.entry_point;
 
@@ -4436,13 +4562,13 @@ impl ProcessManager {
         if let Some(old_pt) = old_page_table {
             log::debug!("exec_process: Deferring old page table cleanup");
             if let Some(process) = self.processes.live_row_mut(&pid) {
-                process.pending_old_page_tables.push(old_pt);
+                crate::task::fallible::push_reserved(&mut process.pending_old_page_tables, old_pt);
             }
         }
 
         // Add the process back to the ready queue if it's not already there
         if !self.ready_queue.contains(&pid) {
-            self.ready_queue.push(pid);
+            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
             log::info!(
                 "exec_process: Added process {} back to ready queue",
                 pid.as_u64()
@@ -4643,7 +4769,16 @@ impl ProcessManager {
         &'static str,
     > {
         let closing_capacity = self.processes.live_row(&pid).ok_or("Process not found")?.fd_table.open_fd_count();
-        closes.reserve(closing_capacity)?;
+        closes.try_reserve(closing_capacity)?;
+        // Room for the old page table and the ready-queue entry that
+        // publication adds, which has no error return (E1-13).
+        self.processes
+            .live_row_mut(&pid)
+            .ok_or("Process not found")?
+            .pending_old_page_tables
+            .try_reserve(1)
+            .map_err(|_| "exec allocation failed")?;
+        self.ready_queue.try_reserve(1).map_err(|_| "exec allocation failed")?;
         let is_current_process = self.current_pid == Some(pid);
         if is_current_process {
             log::info!(
@@ -4741,9 +4876,10 @@ impl ProcessManager {
         let new_entry_point = loaded_elf.entry_point;
 
         // Re-borrow the process for the remaining updates.
-        let new_address_space_lifetime = alloc::sync::Arc::new(
+        let new_address_space_lifetime = alloc::sync::Arc::try_new(
             super::process::AddressSpaceLifetime::new(),
-        );
+        )
+        .map_err(|_| "exec allocation failed")?;
 
         // Rows still on the old address space that share no thread group with
         // this one (CLONE_VM only, vfork) keep it, and own it from here on.
@@ -4759,7 +4895,7 @@ impl ProcessManager {
         // until this CPU has adopted the new image; no error returns follow.
         if let Some(mut old_pt) = process.page_table.take() {
             old_pt.retain_file_vmas(&mut process.vmas);
-            process.pending_old_page_tables.push(old_pt);
+            crate::task::fallible::push_reserved(&mut process.pending_old_page_tables, old_pt);
         }
 
         // Update the process with new program data
@@ -4903,7 +5039,7 @@ impl ProcessManager {
 
         // Add the process back to the ready queue if it's not already there
         if !self.ready_queue.contains(&pid) {
-            self.ready_queue.push(pid);
+            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         }
 
         // The roots this exec superseded retire through a receipt the caller
@@ -5091,7 +5227,16 @@ impl ProcessManager {
         &'static str,
     > {
         let closing_capacity = self.processes.live_row(&pid).ok_or("Process not found")?.fd_table.open_fd_count();
-        closes.reserve(closing_capacity)?;
+        closes.try_reserve(closing_capacity)?;
+        // Room for the old page table and the ready-queue entry that
+        // publication adds, which has no error return (E1-13).
+        self.processes
+            .live_row_mut(&pid)
+            .ok_or("Process not found")?
+            .pending_old_page_tables
+            .try_reserve(1)
+            .map_err(|_| "exec allocation failed")?;
+        self.ready_queue.try_reserve(1).map_err(|_| "exec allocation failed")?;
         crate::tracing::providers::process::trace_exec_entry(pid.as_u64() as u32);
         let is_current_process = self.current_pid == Some(pid);
         if is_current_process {
@@ -5187,9 +5332,10 @@ impl ProcessManager {
         #[cfg(target_arch = "aarch64")]
         let new_entry_point = loaded_elf.entry_point;
 
-        let new_address_space_lifetime = alloc::sync::Arc::new(
+        let new_address_space_lifetime = alloc::sync::Arc::try_new(
             super::process::AddressSpaceLifetime::new(),
-        );
+        )
+        .map_err(|_| "exec allocation failed")?;
 
         // Rows still on the old address space that share no thread group with
         // this one (CLONE_VM only, vfork) keep it, and own it from here on.
@@ -5341,12 +5487,12 @@ impl ProcessManager {
         if let Some(old_pt) = old_page_table {
             log::debug!("exec_process_with_argv [ARM64]: Deferring old page table cleanup");
             if let Some(process) = self.processes.live_row_mut(&pid) {
-                process.pending_old_page_tables.push(old_pt);
+                crate::task::fallible::push_reserved(&mut process.pending_old_page_tables, old_pt);
             }
         }
 
         if !self.ready_queue.contains(&pid) {
-            self.ready_queue.push(pid);
+            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         }
 
         // The roots this exec superseded retire through a receipt the caller
@@ -5391,7 +5537,21 @@ impl ProcessManager {
         closes: &mut crate::ipc::fd::DeferredFdCloses,
     ) -> Result<(u64, crate::task::scheduler::ExecSchedCommit), &'static str> {
         let closing_capacity = self.processes.live_row(&pid).ok_or("Process not found")?.fd_table.open_fd_count();
-        closes.reserve(closing_capacity)?;
+        closes.try_reserve(closing_capacity)?;
+        // Room for the old page table and the ready-queue entry that
+        // publication adds, which has no error return (E1-13).
+        self.processes
+            .live_row_mut(&pid)
+            .ok_or("Process not found")?
+            .pending_old_page_tables
+            .try_reserve(1)
+            .map_err(|_| "exec allocation failed")?;
+        self.ready_queue.try_reserve(1).map_err(|_| "exec allocation failed")?;
+        // The new name is copied before anything changes (E1-13).
+        let new_name = match program_name {
+            Some(name) => Some(crate::task::fallible::try_string(name).map_err(|_| "exec allocation failed")?),
+            None => None,
+        };
         use crate::arch_impl::aarch64::constants::USER_STACK_REGION_START;
 
         // Lock-free trace: exec entry
@@ -5514,9 +5674,10 @@ impl ProcessManager {
             stack_top.as_u64()
         );
 
-        let new_address_space_lifetime = alloc::sync::Arc::new(
+        let new_address_space_lifetime = alloc::sync::Arc::try_new(
             super::process::AddressSpaceLifetime::new(),
-        );
+        )
+        .map_err(|_| "exec allocation failed")?;
 
         if self.exec_blocked_by_group(pid) {
             return Err(EXEC_GROUP_RUNNING);
@@ -5553,9 +5714,9 @@ impl ProcessManager {
         process.cmdline = None;
         process.cmdline_area = None;
         process.note_exec();
-        if let Some(name) = program_name {
-            process.name = String::from(name);
+        if let Some(name) = new_name {
             log::debug!("exec_process [ARM64]: Updated process name to '{}'", name);
+            process.name = name;
         }
         process.entry_point = VirtAddr::new(new_entry_point);
 
@@ -5705,13 +5866,13 @@ impl ProcessManager {
         if let Some(old_pt) = old_page_table {
             log::debug!("exec_process [ARM64]: Deferring old page table cleanup");
             if let Some(process) = self.processes.live_row_mut(&pid) {
-                process.pending_old_page_tables.push(old_pt);
+                crate::task::fallible::push_reserved(&mut process.pending_old_page_tables, old_pt);
             }
         }
 
         // Add the process back to the ready queue if it's not already there
         if !self.ready_queue.contains(&pid) {
-            self.ready_queue.push(pid);
+            crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
             log::info!(
                 "exec_process [ARM64]: Added process {} back to ready queue",
                 pid.as_u64()
@@ -6007,6 +6168,7 @@ impl ProcessManager {
         )?;
         let copied = fork.copy();
         let mut abandoned = None;
-        self.finish_fork(fork, copied, parent_context, &mut abandoned)
+        self.finish_fork_with(fork, copied, parent_context, &mut abandoned, false)
+            .map(|(pid, _)| pid)
     }
 }

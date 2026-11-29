@@ -1,6 +1,5 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
-use alloc::string::ToString;
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
@@ -64,7 +63,7 @@ pub fn kthread_run<F>(func: F, name: &str) -> Result<KthreadHandle, KthreadError
 where
     F: FnOnce() + Send + 'static,
 {
-    kthread_run_with(func, name, scheduler::spawn)
+    kthread_run_with(func, name, scheduler::spawn_admitted)
 }
 
 /// Create a kernel thread whose per-CPU work requires it to stay on `cpu`.
@@ -74,8 +73,8 @@ pub fn kthread_run_on_cpu<F>(func: F, name: &str, cpu: usize) -> Result<KthreadH
 where
     F: FnOnce() + Send + 'static,
 {
-    kthread_run_with(func, name, move |thread| {
-        scheduler::spawn_on_cpu(thread, cpu)
+    kthread_run_with(func, name, move |thread, admission| {
+        scheduler::spawn_on_cpu_admitted(thread, admission, cpu)
     })
 }
 
@@ -97,7 +96,7 @@ where
 /// row for a thread with 0 dispatches would outlive the probe.
 #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
 pub(crate) fn build_pin_guard_probe_thread() -> Option<Box<Thread>> {
-    Thread::new_kernel("pin-guard-probe".to_string(), kthread_entry, 0)
+    Thread::new_kernel("pin-guard-probe".into(), kthread_entry, 0)
         .ok()
         .map(Box::new)
 }
@@ -111,8 +110,8 @@ pub(crate) fn kthread_run_on_cpu_for_test<F>(
 where
     F: FnOnce() + Send + 'static,
 {
-    kthread_run_with(func, name, move |thread| {
-        scheduler::spawn_on_cpu_for_test(thread, cpu)
+    kthread_run_with(func, name, move |thread, admission: scheduler::Admission| {
+        scheduler::spawn_on_cpu_for_test(admission.into_box(thread), cpu)
     })
 }
 
@@ -128,14 +127,18 @@ pub(crate) fn kthread_run_pinned_where_placed_for_test<F>(
 where
     F: FnOnce() + Send + 'static,
 {
-    kthread_run_with(func, name, move |thread| {
+    kthread_run_with(func, name, move |thread, admission: scheduler::Admission| {
         placed_cpu.store(
-            scheduler::spawn_pinned_where_placed_for_test(thread),
+            scheduler::spawn_pinned_where_placed_for_test(admission.into_box(thread)),
             Ordering::Release,
         );
     })
 }
 
+/// Build a kernel thread running `func` and publish it with `spawn_thread`.
+/// Everything the thread, its start block, its registry row and its
+/// admission need is allocated first (E1-13): a refusal returns
+/// `SpawnFailed` with nothing registered or published.
 fn kthread_run_with<F, S>(
     func: F,
     name: &str,
@@ -143,23 +146,28 @@ fn kthread_run_with<F, S>(
 ) -> Result<KthreadHandle, KthreadError>
 where
     F: FnOnce() + Send + 'static,
-    S: FnOnce(Box<Thread>),
+    S: FnOnce(Thread, scheduler::Admission),
 {
-    let mut thread = Thread::new_kernel(name.to_string(), kthread_entry, 0)
+    use super::fallible::{try_arc, try_box, try_string};
+    let admission = scheduler::reserve_admission(super::thread::ThreadPrivilege::Kernel)
+        .map_err(|_| KthreadError::SpawnFailed)?;
+    let name = try_string(name).map_err(|_| KthreadError::SpawnFailed)?;
+    let mut thread = Thread::new_kernel(name, kthread_entry, 0)
         .map_err(|_| KthreadError::SpawnFailed)?;
 
     let tid = thread.id;
-    let kthread = Arc::new(Kthread {
+    let kthread = try_arc(Kthread {
         tid,
         should_stop: AtomicBool::new(false),
         exit_code: AtomicI32::new(0),
         exited: AtomicBool::new(false),
         parked: AtomicBool::new(false),
-    });
+    })
+    .map_err(|_| KthreadError::SpawnFailed)?;
 
-    let start = Box::new(KthreadStart {
-        func: Some(Box::new(func)),
-    });
+    let func: Box<dyn FnOnce() + Send + 'static> =
+        try_box(func).map_err(|_| KthreadError::SpawnFailed)?;
+    let start = try_box(KthreadStart { func: Some(func) }).map_err(|_| KthreadError::SpawnFailed)?;
     // Pass the KthreadStart pointer as the argument to kthread_entry
     // x86_64: argument passed in RDI register (System V ABI)
     // ARM64: argument passed in X0 register (AAPCS64)
@@ -178,7 +186,7 @@ where
     // the registry entry to exist.
     without_interrupts(|| {
         KTHREAD_REGISTRY.lock().insert(tid, Arc::clone(&kthread));
-        spawn_thread(Box::new(thread));
+        spawn_thread(thread, admission);
     });
 
     Ok(KthreadHandle { inner: kthread })

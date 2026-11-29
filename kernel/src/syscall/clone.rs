@@ -10,7 +10,6 @@
 use super::SyscallResult;
 use crate::process::process::Process;
 use crate::task::thread::{CpuContext, Thread, ThreadPrivilege};
-use alloc::boxed::Box;
 
 /// Clone flags (Linux-compatible)
 const CLONE_VM: u64 = 0x00000100;
@@ -250,9 +249,14 @@ pub fn sys_clone_thread(
     #[cfg(target_arch = "x86_64")]
     crate::task::scheduler::reclaim_terminated_threads();
 
-    // The new thread's thread-index slot, held until it is published.
-    let Some(_thread_slot) = crate::task::scheduler::reserve_thread_slot() else {
-        return SyscallResult::Err(super::errno::EAGAIN as u64);
+    // Everything admitting the new thread allocates, and its thread-index
+    // slot, before the process manager is taken and before any of the child
+    // is published (DEV-68(2)). Every allocation below comes before the row
+    // is inserted or the TID is written, so a refusal returns ENOMEM (or
+    // EAGAIN for a full thread index) with nothing published (E1-13).
+    let admission = match crate::task::scheduler::reserve_admission(ThreadPrivilege::User) {
+        Ok(admission) => admission,
+        Err(refused) => return SyscallResult::Err(refused.errno()),
     };
     let mut manager_guard = crate::process::manager();
     let manager = match manager_guard.as_mut() {
@@ -298,21 +302,23 @@ pub fn sys_clone_thread(
         // Thread group ID: inherit from parent or use parent's pid
         let tg_id = process.thread_group_id.unwrap_or(parent_pid.as_u64());
 
-        (
-            cr3,
-            tg_id,
-            if flags & CLONE_FS != 0 {
-                process.cwd.share()
-            } else {
-                process.cwd.copy()
-            },
-            process.lock_owner.clone(),
-            if flags & CLONE_SIGHAND != 0 {
-                process.signals.new_thread()
-            } else {
-                process.signals.fork()
-            },
-        )
+        let cwd = if flags & CLONE_FS != 0 {
+            process.cwd.share()
+        } else {
+            match process.cwd.try_copy() {
+                Ok(cwd) => cwd,
+                Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+            }
+        };
+        let signals = if flags & CLONE_SIGHAND != 0 {
+            process.signals.try_new_thread()
+        } else {
+            process.signals.try_fork()
+        };
+        let Ok(signals) = signals else {
+            return SyscallResult::Err(super::errno::ENOMEM as u64);
+        };
+        (cr3, tg_id, cwd, process.lock_owner.clone(), signals)
     };
 
     // P5b: refuse a CLONE_VM join into the designated init's thread group. This returns
@@ -326,6 +332,16 @@ pub fn sys_clone_thread(
         #[cfg(feature = "boot_tests")]
         crate::tracing::providers::teardown::emit_init_group_walk(walk);
         return SyscallResult::Err(super::errno::EINVAL as u64);
+    }
+
+    // Room in its creator's children for a new process, before the
+    // descriptor table is borrowed below.
+    if flags & CLONE_THREAD == 0 {
+        let parent = manager.get_process_mut(parent_pid)
+            .expect("parent remains present under PM during clone");
+        if parent.reserve_child().is_err() {
+            return SyscallResult::Err(super::errno::ENOMEM as u64);
+        }
     }
 
     // Prepare a private table before allocating child resources (including
@@ -345,6 +361,33 @@ pub fn sys_clone_thread(
 
     // Allocate child process ID
     let child_pid = manager.allocate_pid();
+
+    // The child's names, its thread's signal words, its FP state and room in
+    // its creator's children, before anything that must be undone.
+    let child_thread_id = crate::task::thread::allocate_thread_id();
+    let enomem = || SyscallResult::Err(super::errno::ENOMEM as u64);
+    let Ok(thread_name) = crate::task::fallible::try_format(format_args!("clone-child-{}", child_thread_id)) else {
+        return enomem();
+    };
+    let Ok(thread_signals) = crate::task::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)) else {
+        return enomem();
+    };
+    let child_name = if flags & CLONE_THREAD != 0 {
+        crate::task::fallible::try_format(format_args!("thread-{}", child_pid.as_u64())).map_err(|_| ())
+    } else {
+        // A process sharing the address space runs the parent's program.
+        let parent = manager.get_process(parent_pid)
+            .expect("parent remains present under PM during clone");
+        crate::task::fallible::try_string(&parent.name).map_err(|_| ())
+    };
+    let Ok(child_name) = child_name else {
+        return enomem();
+    };
+    #[cfg(target_arch = "x86_64")]
+    let fpu = match crate::arch_impl::x86_64::fpu::FpuState::inherit(thread_id, None) {
+        Ok(fpu) => fpu,
+        Err(_) => return enomem(),
+    };
 
     // CLONE_SYSVSEM: the child shares its creator's SEM_UNDO adjustments,
     // from before the row is published until it exits. Without it the child
@@ -366,9 +409,6 @@ pub fn sys_clone_thread(
         }
     };
     let kernel_stack_top = kernel_stack.top();
-
-    // Create child thread
-    let child_thread_id = crate::task::thread::allocate_thread_id();
 
     // Set up CPU context for the child
     // Child starts at fn_ptr with fn_arg in RDI, using child_stack
@@ -406,12 +446,6 @@ pub fn sys_clone_thread(
             creator
         };
         ctx
-    };
-
-    #[cfg(target_arch = "x86_64")]
-    let fpu = match crate::arch_impl::x86_64::fpu::FpuState::inherit(thread_id, None) {
-        Ok(fpu) => fpu,
-        Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
     };
 
     // Set up TLS for child
@@ -464,7 +498,7 @@ pub fn sys_clone_thread(
         id: child_thread_id,
         wake: None,
         park: crate::task::park::ParkState::new(),
-        name: alloc::format!("clone-child-{}", child_thread_id),
+        name: thread_name,
         state: crate::task::thread::ThreadState::Blocked,
         #[cfg(target_arch = "aarch64")]
         wait_site: crate::task::thread::WaitSite::default(),
@@ -502,7 +536,7 @@ pub fn sys_clone_thread(
         cpu_ticks_total: 0,
         resource_limits: None,
         cpu_account: None,
-        signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+        signals: thread_signals,
         signal_timers: None,
         owner_pid: Some(child_pid.as_u64()),
         cached_ttbr0: 0,
@@ -525,25 +559,16 @@ pub fn sys_clone_thread(
 
     let parent = manager.get_process(parent_pid)
         .expect("parent remains present under PM during clone");
-    let child_name = if flags & CLONE_THREAD != 0 {
-        alloc::format!("thread-{}", child_pid.as_u64())
-    } else {
-        // A process sharing the address space runs the parent's program.
-        match crate::syscall::exec::copy_string(&parent.name) {
-            Ok(name) => name,
-            Err(errno) => {
-                if shares_undo {
-                    crate::ipc::sysv::unshare_undo(child_pid);
-                }
-                return SyscallResult::Err(errno);
-            }
-        }
-    };
     let child_fds = match private_fds {
         Some(table) => table.publish(),
         None => parent_fds.share(),
     };
-    let mut child_process = Process::fork_child(child_pid, child_name, entry_point, parent, child_fds);
+    let Ok(mut child_process) = Process::try_fork_child(child_pid, child_name, entry_point, parent, child_fds) else {
+        if shares_undo {
+            crate::ipc::sysv::unshare_undo(child_pid);
+        }
+        return enomem();
+    };
     child_process.forked_without_exec = flags & CLONE_THREAD == 0;
     child_process.limits = parent.limits.clone();
     child_process.cred = parent.cred.clone();
@@ -615,6 +640,22 @@ pub fn sys_clone_thread(
         child_thread.sched = sched.for_child();
     }
     child_process.attach_main_thread_unpublished(child_thread);
+    // The scheduler's copy of the thread, the last allocation, before the row
+    // is inserted.
+    let scheduler_thread = match child_process
+        .main_thread
+        .as_mut()
+        .expect("clone child retains its attached main thread")
+        .try_publish_to_scheduler()
+    {
+        Ok(thread) => thread,
+        Err(_) => {
+            if shares_undo {
+                crate::ipc::sysv::unshare_undo(child_pid);
+            }
+            return enomem();
+        }
+    };
 
     // Add child to process manager. From here the row is published and leaves
     // its lock owner through the terminated-state transition, so it joins now.
@@ -641,20 +682,9 @@ pub fn sys_clone_thread(
     // select it; its exit hook reaps its row (`reap_if_unwaited`, #1712).
     if flags & CLONE_THREAD == 0 {
         if let Some(parent) = manager.get_process_mut(parent_pid) {
-            parent.children.push(child_pid);
+            parent.add_child(child_pid);
         }
     }
-
-    // Get the thread from the newly inserted process to add to scheduler
-    let scheduler_thread = if let Some(process) = manager.get_process_mut(child_pid) {
-        if let Some(ref mut thread) = process.main_thread {
-            Some(Box::new(thread.publish_to_scheduler()))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
 
     drop(manager_guard);
 
@@ -662,10 +692,8 @@ pub fn sys_clone_thread(
         let _ = super::userptr::copy_to_user(ptr, &tid);
     }
 
-    // Add thread to scheduler
-    if let Some(thread_box) = scheduler_thread {
-        crate::task::scheduler::spawn(thread_box);
-    }
+    // Add thread to scheduler, into the room `admission` reserved.
+    crate::task::scheduler::spawn_admitted(scheduler_thread, admission);
 
     // A group kill that ran between the release of PROCESS_MANAGER and the
     // spawn ended the row while its thread was in no scheduler queue, so the

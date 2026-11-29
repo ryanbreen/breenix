@@ -392,9 +392,7 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     };
     let (recipient, signals, fallback) = match to {
         Recipient::Thread => (tid, signals, false),
-        Recipient::Process => crate::task::scheduler::group_signals(tid)
-            .into_iter()
-            .find(|(_, member)| accepts(member))
+        Recipient::Process => crate::task::scheduler::find_group_signals(tid, |_, member| accepts(member))
             .map_or((tid, signals, true), |(member, signals)| (member, signals, false)),
     };
     if to == Recipient::Process && signals.exec_victim.load(Ordering::Acquire) {
@@ -432,9 +430,10 @@ fn send_signal_lockless(target: ProcessId, sig: u32, sender: &Sender, info: &Sig
     if posted
         && (signals.mirror.generation() != Some(generation)
             || (fallback
-                && crate::task::scheduler::group_signals(tid)
-                    .iter()
-                    .any(|(member, other)| *member != recipient && accepts(other))))
+                && crate::task::scheduler::find_group_signals(tid, |member, other| {
+                    member != recipient && accepts(other)
+                })
+                .is_some()))
         && signals.take_sent(sig).is_some()
     {
         return None;
@@ -739,7 +738,9 @@ fn send_signal_to_group_lockless(pgid: ProcessId, sig: u32, sender: Sender, info
     }
     // One row per process: the leader's when it is live, else the lowest.
     let mut targets: alloc::vec::Vec<(u32, u64)> = alloc::vec::Vec::new();
-    for (_, row, signals) in crate::task::scheduler::live_signals() {
+    // A refused list or target sends through the process-manager path, as
+    // any other case this path does not settle does (E1-13).
+    for (_, row, signals) in crate::task::scheduler::live_signals()? {
         if row == 0 {
             // A kernel thread: no process.
             continue;
@@ -756,7 +757,10 @@ fn send_signal_to_group_lockless(pgid: ProcessId, sig: u32, sender: Sender, info
                     target.1 = row;
                 }
             }
-            None => targets.push((identity.tgid, row)),
+            None => {
+                targets.try_reserve(1).ok()?;
+                targets.push((identity.tgid, row));
+            }
         }
     }
     if targets.is_empty() {
@@ -989,13 +993,9 @@ pub fn sys_sigaction(sig: i32, new_act: u64, old_act: u64, sigsetsize: u64) -> S
 
         // Dispositions belong to the process, so every thread of the group
         // sees the change (each thread is its own row here).
-        let mut rows = manager.thread_group_peers(pid);
-        rows.push(pid);
-        for row in rows {
-            if let Some(process) = manager.get_process_mut(row) {
-                process.signals.set_handler(sig, sanitized_action);
-            }
-        }
+        manager.for_each_group_row_mut(pid, |process| {
+            process.signals.set_handler(sig, sanitized_action);
+        });
         log::debug!(
             "Signal {} ({}) handler set to {:#x} for process {} (thread {})",
             sig,
@@ -2039,15 +2039,16 @@ impl Accepted {
 #[cfg(target_arch = "x86_64")]
 fn siblings_hold_none_of(tid: u64, set: u64) -> bool {
     use core::sync::atomic::Ordering;
-    crate::task::scheduler::group_signals(tid).iter().all(|(member, signals)| {
-        *member == tid
+    crate::task::scheduler::find_group_signals(tid, |member, signals| {
+        !(member == tid
             || (signals.mirror.pending()
                 | signals.sent.load(Ordering::Acquire)
                 | signals.timer_pending.load(Ordering::Acquire)
                 | signals.posix_pending.load(Ordering::Acquire))
                 & set
-                == 0
+                == 0)
     })
+    .is_none()
 }
 
 /// x86_64: rt_sigtimedwait's acceptance of a POSIX timer's signal of `set`

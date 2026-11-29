@@ -713,7 +713,6 @@ impl ThreadSignals {
 /// Note: the dispositions and siginfo are boxed to avoid stack overflow. The
 /// table is 3.5KB, which causes stack overflow during process creation if
 /// stored inline.
-#[derive(Clone)]
 pub struct SignalState {
     /// Pending signals bitmap (signals waiting to be delivered). Every change
     /// is published to the thread's `mirror` (`sync_mirror`).
@@ -777,7 +776,17 @@ pub static GROUP_RESETS_PENDING: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
 impl Default for SignalState {
+    /// The boot and test form of `try_new`: a refusal stops the kernel.
     fn default() -> Self {
+        Self::try_new().expect("boot: signal state")
+    }
+}
+
+impl SignalState {
+    /// A new process's signal state: default dispositions, nothing pending,
+    /// nothing blocked. Refused before anything is published when its table
+    /// or thread words cannot be allocated (E1-13).
+    pub fn try_new() -> Result<Self, alloc::alloc::AllocError> {
         let handlers = if let Some(raw) = SIGNAL_HANDLERS_SLAB.alloc() {
             let table = raw as *mut SignalTable;
             unsafe {
@@ -785,12 +794,13 @@ impl Default for SignalState {
                 SlabBox::from_slab(table, &SIGNAL_HANDLERS_SLAB)
             }
         } else {
-            SlabBox::from_box(alloc::boxed::Box::new(SignalTable::new()))
+            let table = alloc::boxed::Box::<SignalTable>::try_new_uninit()?;
+            SlabBox::from_box(alloc::boxed::Box::write(table, SignalTable::new()))
         };
         let state = SignalState {
             pending: 0,
             process_pending: 0,
-            thread: Arc::new(ThreadSignals::with_mask(0)),
+            thread: Arc::try_new(ThreadSignals::with_mask(0))?,
             handlers,
             ignored: DEFAULT_IGNORED_SIGNALS,
             alt_stack: AltStack::default(),
@@ -798,7 +808,7 @@ impl Default for SignalState {
             queued: Vec::new(),
         };
         state.publish_mirror();
-        state
+        Ok(state)
     }
 }
 
@@ -1379,21 +1389,22 @@ impl SignalState {
 
     /// Fork the signal state for a child process
     ///
-    /// Pending signals are NOT inherited, but handlers, mask, and alt stack are
-    #[allow(dead_code)] // Will be used when fork() implementation is complete
-    pub fn fork(&self) -> Self {
+    /// Pending signals are NOT inherited, but handlers, mask, and alt stack
+    /// are. Refused before the child is published when its table copy or
+    /// thread words cannot be allocated (E1-13).
+    pub fn try_fork(&self) -> Result<Self, alloc::alloc::AllocError> {
         let state = SignalState {
             pending: 0,
             process_pending: 0, // Child starts with no pending signals
-            thread: Arc::new(ThreadSignals::with_mask(self.blocked())),
-            handlers: self.handlers.clone(),
+            thread: Arc::try_new(ThreadSignals::with_mask(self.blocked()))?,
+            handlers: self.handlers.try_clone()?,
             ignored: self.ignored,
             alt_stack: self.alt_stack, // Alt stack is inherited per POSIX
             group_resets: 0,
             queued: Vec::new(),
         };
         state.publish_mirror();
-        state
+        Ok(state)
     }
 
     /// Record that delivery reset `sig`'s action to SIG_DFL in this row for
@@ -1413,10 +1424,10 @@ impl SignalState {
     /// Signal state for a new thread of this one's thread group: the creating
     /// thread's dispositions and mask, nothing pending and no alternate stack
     /// (POSIX pthread_create).
-    pub fn new_thread(&self) -> Self {
-        let mut state = self.fork();
+    pub fn try_new_thread(&self) -> Result<Self, alloc::alloc::AllocError> {
+        let mut state = self.try_fork()?;
         state.set_alt_stack(AltStack::default());
-        state
+        Ok(state)
     }
 
     /// Reset signal handlers to default after exec

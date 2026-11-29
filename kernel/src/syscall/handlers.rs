@@ -3,8 +3,6 @@
 //! This module contains the actual implementation of each system call.
 
 use super::SyscallResult;
-#[cfg(target_arch = "x86_64")]
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -1673,14 +1671,13 @@ fn sys_fork_with_parent_context(
         }
     };
 
-    // The child's thread-index slot, held until it is published.
-    let Some(_thread_slot) = crate::task::scheduler::reserve_thread_slot() else {
-        return SyscallResult::Err(super::errno::EAGAIN as u64);
-    };
-
-    let scheduler_slot = match Box::<crate::task::thread::Thread>::try_new_uninit() {
-        Ok(slot) => slot,
-        Err(_) => return SyscallResult::Err(ENOMEM as u64),
+    // Everything admitting the child's thread allocates, and its thread-index
+    // slot, before any of the child is published (DEV-68(2)).
+    let admission = match crate::task::scheduler::reserve_admission(
+        crate::task::thread::ThreadPrivilege::User,
+    ) {
+        Ok(admission) => admission,
+        Err(refused) => return SyscallResult::Err(refused.errno()),
     };
 
     // Window 2: take what the fork needs from the parent under the PM lock
@@ -1734,54 +1731,11 @@ fn sys_fork_with_parent_context(
     };
 
     match fork_result {
-        Ok(child_pid) => {
-            // Extract the child's thread info while STILL under the PM
-            // lock (no logging here either -- see above).
-            let child_info = match *manager_guard {
-                Some(ref mut manager) => manager.get_process_mut(child_pid).and_then(|process| {
-                    process.main_thread.as_mut().map(|thread| {
-                        let thread_id = thread.id;
-                        let tls_block = thread.tls_block;
-                        (
-                            thread_id,
-                            tls_block,
-                            Box::write(scheduler_slot, thread.publish_to_scheduler()),
-                        )
-                    })
-                }),
-                None => None,
-            };
-
-            let Some((child_thread_id, child_tls_block, child_thread)) = child_info else {
-                // Defensive teardown, believed unreachable in practice:
-                // `complete_fork`'s own invariant guarantees `main_thread`
-                // is `Some` whenever `finish_fork`
-                // returns `Ok` (it is set immediately before the row
-                // insert this same call performed). Mirrors sys_spawn's
-                // own Window-3 undo (#713 precheck C2) for defense in
-                // depth rather than leaving a half-published row behind.
-                // claim-lint:ok: "guarantees" here is the invariant
-                // `complete_fork` establishes two statements before its own
-                // `Ok` (set_main_thread, then the row insert) -- read it there;
-                // this arm is defense in depth, not a proof obligation, and is
-                // itself census-pinned in tests/teardown_structure.rs.
-                let retired_row = if let Some(ref mut manager) = *manager_guard {
-                    if let Some(parent) = manager.get_process_mut(parent_pid) {
-                        parent.children.retain(|&pid| pid != child_pid);
-                    }
-                    manager.remove_from_ready_queue(child_pid);
-                    manager.remove_process(child_pid)
-                } else {
-                    None
-                };
-                drop(manager_guard);
-                drop(retired_row);
-                log::error!(
-                    "sys_fork: Child process {} has no main thread after a successful fork",
-                    child_pid.as_u64()
-                );
-                return SyscallResult::Err(ENOMEM as u64);
-            };
+        Ok((child_pid, child_thread)) => {
+            // `finish_fork` made the scheduler's copy of the child's main
+            // thread before it published the row.
+            let child_thread_id = child_thread.id;
+            let child_tls_block = child_thread.tls_block;
 
             if let Some(ref mut manager) = *manager_guard {
                 clone.store_child_tid(manager, child_pid, child_thread_id);
@@ -1815,7 +1769,7 @@ fn sys_fork_with_parent_context(
                 current_thread_id as u16,
                 child_thread_id as u16,
             );
-            crate::task::scheduler::spawn_front(child_thread);
+            crate::task::scheduler::spawn_front_admitted(child_thread, admission);
 
             log::debug!(
                 "sys_fork: Fork successful - parent {} gets child PID {}, thread {}",
@@ -2320,8 +2274,6 @@ pub fn sys_execv_with_frame(
 /// aarch64's raw-syscall encoding, not this arch's `SyscallResult`).
 #[cfg(target_arch = "x86_64")]
 pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
-    // Declared before PM guards: removed FD tables are destroyed after PM unlock.
-    let mut retired_row = None;
     use super::errno::{EFAULT, ENOMEM, ESRCH};
 
     if path_ptr == 0 {
@@ -2454,14 +2406,13 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
     for arg in &argv_vec {
         super::staging::push_reserved(&mut argv_slices, arg.as_slice());
     }
-    let scheduler_slot = match Box::<crate::task::thread::Thread>::try_new_uninit() {
-        Ok(slot) => slot,
-        Err(_) => return SyscallResult::Err(ENOMEM as u64),
-    };
-
-    // The child's thread-index slot, held until it is published.
-    let Some(_thread_slot) = crate::task::scheduler::reserve_thread_slot() else {
-        return SyscallResult::Err(super::errno::EAGAIN as u64);
+    // Everything admitting the child's thread allocates, and its thread-index
+    // slot, before any of the child is published (DEV-68(2)).
+    let admission = match crate::task::scheduler::reserve_admission(
+        crate::task::thread::ThreadPrivilege::User,
+    ) {
+        Ok(admission) => admission,
+        Err(refused) => return SyscallResult::Err(refused.errno()),
     };
 
     // Window 2: create the child under the PM lock. No arch_without_interrupts
@@ -2480,61 +2431,19 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
         }
     };
 
-    let child_pid = match child_pid {
-        Ok(pid) => pid,
+    let (child_pid, scheduler_thread) = match child_pid {
+        Ok(child) => child,
         Err("Process limit exceeded") => return SyscallResult::Err(super::errno::EAGAIN as u64),
         Err("Parent process not found") => return SyscallResult::Err(ESRCH as u64),
         Err(_) => return SyscallResult::Err(ENOMEM as u64),
     };
 
-    // Window 3: publish the child's main thread to the scheduler. A missing
-    // main thread is a hard failure, not a degraded success (#713 precheck
-    // C2) — tear the row down here, under the same lock that discovered the
-    // problem, exactly like ProcessManager::hold_init_publication's own
-    // failure arm.
-    //
-    // Undo all three creation effects, in reverse-chronological (LIFO) order
-    // of when spawn_process/create_process_with_argv performed them: the
-    // parent's `children` entry was pushed LAST (spawn_process), the
-    // ready-queue entry second-to-last (create_process_with_argv), and the
-    // row itself first (build_process_with_argv_at's insert, undone here by
-    // `remove_process`). Leaving the `children` entry dangling would make
-    // the parent's later `waitpid(-1)` block forever instead of returning
-    // ECHILD: the `children.is_empty()` guard would no longer fire, and the
-    // row lookup for the phantom child would just silently skip it.
-    let scheduler_thread = {
-        let mut manager_guard = crate::process::manager();
-        match *manager_guard {
-            Some(ref mut manager) => {
-                let thread = manager.get_process_mut(child_pid).and_then(|process| {
-                    process
-                        .main_thread
-                        .as_mut()
-                        .map(|main_thread| Box::write(scheduler_slot, main_thread.publish_to_scheduler()))
-                });
-                if thread.is_none() {
-                    if let Some(parent) = manager.get_process_mut(parent_pid) {
-                        parent.children.retain(|&pid| pid != child_pid);
-                    }
-                    manager.remove_from_ready_queue(child_pid);
-                    retired_row = manager.remove_process(child_pid);
-                }
-                thread
-            }
-            None => None,
-        }
-    };
-    // #813: PM scope ended; release removed rows before further observations.
-    drop(retired_row);
-
-    let scheduler_thread = match scheduler_thread {
-        Some(thread) => thread,
-        None => return SyscallResult::Err(ENOMEM as u64),
-    };
-
-    // Outside every PM window, matching #713 precheck C6 and creation.rs's own
-    // "spawn() internally uses without_interrupts" note.
-    crate::task::scheduler::spawn(scheduler_thread);
+    // Window 3: publish the child's main thread to the scheduler, into the
+    // room `admission` reserved. `spawn_process` made the scheduler's copy
+    // before it published the row, so nothing here can fail. Outside every PM
+    // window, matching #713 precheck C6 and creation.rs's own "spawn()
+    // internally uses without_interrupts" note.
+    crate::task::scheduler::spawn_admitted(scheduler_thread, admission);
 
     SyscallResult::Ok(child_pid.as_u64())
 }

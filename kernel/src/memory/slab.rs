@@ -247,18 +247,8 @@ impl SlabBox<SignalTable> {
     }
 }
 
-/// Clone for the signal table: `SignalState` derives `Clone`, and
-/// `SignalState::fork` copies its table here. Both are E1-13's callers, which
-/// move to `try_clone`; until then a refusal stops the kernel, as it did
-/// before E1-12.
-impl Clone for SlabBox<SignalTable> {
-    fn clone(&self) -> Self {
-        match self.try_clone() {
-            Ok(copy) => copy,
-            Err(_) => SlabBox::from_box(Box::new((**self).clone())),
-        }
-    }
-}
+// The signal table has no infallible `Clone`: `SignalState::try_fork`, its one
+// copier, calls `try_clone` before the child is published (E1-13).
 
 // ---------------------------------------------------------------------------
 // Static cache declarations
