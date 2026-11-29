@@ -2036,14 +2036,22 @@ fn mount_root_with_flags(
         return Err("Root ext2 mount is pinned");
     }
     let mut fs = fs;
-    // The backend is allocated before activation writes s_state (E1-15).
+    // The backend and the registration, which can be refused, come before
+    // activation writes s_state (E1-15 review M2). Lookups through the new
+    // entries wait on this slot's guard until the install below.
     let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
         .map_err(|_| "No memory for ext2 mount")?;
-    fs.activate("root")?;
     crate::fs::vfs::mount::register_with(|table| {
         backend.register_root(&fs, flags, table,
             || crate::fs::vfs::mount::Backend::Fs(backend.clone()))
     }).map_err(|_| "Mount registration failed")?;
+    if let Err(error) = fs.activate("root") {
+        let _ = crate::fs::vfs::mount::register_with(|table| {
+            backend.remove_root(table);
+            Ok(())
+        });
+        return Err(error);
+    }
     ROOT_MOUNT_ID.store(fs.mount_id, Ordering::Release);
     *installed = Some(fs);
 
@@ -2245,7 +2253,6 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
     let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
         .map_err(|_| "No memory for ext2 mount")?;
     let path = adapter::owned(b"/home").map_err(|_| "No memory for ext2 mount")?;
-    fs.activate("home")?;
     let flags = crate::fs::vfs::mount::HOME_FLAGS;
     let root = u64::from(fs.namespace.root);
     let root_id = crate::fs::vfs::mount::find_mount("/").ok_or("Missing root mount")?;
@@ -2256,6 +2263,12 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
     crate::fs::vfs::mount::register(crate::fs::vfs::mount::MountPoint::new(
         mount_id, path, "ext2", flags, crate::fs::vfs::mount::Backend::Fs(backend.clone()),
         root, cover, parent)).map_err(|_| "Mount registration failed")?;
+    // Registration, which can be refused, precedes activation's s_state
+    // write (E1-15 review M2).
+    if let Err(error) = fs.activate("home") {
+        let _ = crate::fs::vfs::mount::unmount(mount_id, true);
+        return Err(error);
+    }
     HOME_MOUNT_ID.store(fs.mount_id, Ordering::Release);
     *installed = Some(fs);
 
@@ -2284,13 +2297,18 @@ fn mount_explicit_device(
     let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
         .map_err(|_| crate::fs::errno::Errno(crate::syscall::errno::ENOMEM))?;
     let path = adapter::owned(point.path.as_bytes())?;
-    fs.activate(point.path).map_err(errno::errno)?;
     let root = fs.namespace.root.into();
     let mut installed = fs_write_raw(slot).map_err(errno::errno)?;
     mount::register(mount::MountPoint::new(
         point.id, path, "ext2", point.flags,
         mount::Backend::Fs(backend.clone()), root, point.cover, point.parent,
     ))?;
+    // Registration, which can be refused, precedes activation's s_state
+    // write (E1-15 review M2).
+    if let Err(error) = fs.activate(point.path) {
+        let _ = mount::unmount(point.id, true);
+        return Err(errno::errno(error));
+    }
     *installed = Some(fs);
     slot.id.store(point.id, Ordering::Release);
     Ok(backend)
