@@ -11,9 +11,9 @@
 //! assembly routine whose user-access instructions the page-fault (x86_64) and
 //! data-abort (aarch64) handlers recognise through `uaccess_fixup`: a fault
 //! there that the handler cannot resolve as it would for a user-mode access
-//! (a copy-on-write write, or x86_64 user-stack growth) resumes at the
-//! routine's fault exit, so a bad pointer becomes EFAULT instead of a kernel
-//! fault. On aarch64 the routine uses the unprivileged `ldtr`/`sttr` forms, so
+//! (a copy-on-write write, or user-stack growth) resumes at the routine's
+//! fixup, so a bad pointer becomes EFAULT instead of a kernel fault.
+//! On aarch64 the routine uses the unprivileged `ldtr`/`sttr` forms, so
 //! the page must also be readable or writable from EL0; on x86_64 CR0.WP makes
 //! a write to a read-only page fault.
 
@@ -68,11 +68,12 @@ breenix_uaccess_fixup:
 );
 
 // aarch64: the user side of each copy is a single unprivileged access, so only
-// those instructions are recognised; the kernel-side access is not. When both
-// pointers are 8-byte aligned the copy moves words, then the tail in bytes. An
-// aligned word never crosses a page, and x2 counts the bytes still to copy
-// until the access that writes them succeeds, so the copy's fault exit
-// returns exactly the bytes not copied.
+// those instructions are recognised. A byte head aligns the kernel pointer;
+// Normal memory permits the resulting unaligned user word accesses. Bound each
+// word run by the end of the user page (4 KiB granule). Copy a crossing or
+// faulting word byte by byte from its start. Both pointers and x2 (bytes left)
+// advance only after a successful store, so the byte fixup returns the exact
+// remainder.
 #[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
     r#"
@@ -80,8 +81,10 @@ core::arch::global_asm!(
     .global breenix_uaccess_read
     .global breenix_uaccess_write
     .global breenix_uaccess_load8
+    .global breenix_uaccess_load8_fixup
     .global breenix_uaccess_load
     .global breenix_uaccess_store8
+    .global breenix_uaccess_store8_fixup
     .global breenix_uaccess_store
     .global breenix_uaccess_cmpxchg
     .global breenix_uaccess_cmpxchg_load
@@ -92,54 +95,100 @@ core::arch::global_asm!(
     .global breenix_uaccess_fixup
 // breenix_uaccess_read(dst: x0 kernel, src: x1 user, len: x2) -> x0 (the bytes not copied)
 breenix_uaccess_read:
-    orr x4, x0, x1
-    tst x4, #7
-    b.ne 2f
-1:
     cmp x2, #8
-    b.lo 2f
+    b.lo .Lread_tail
+    neg x4, x0
+    and x4, x4, #7
+    cbnz x4, .Lread_bytes
+.Lread_chunk:
+    and x4, x1, #0xfff
+    mov x5, #4096
+    sub x4, x5, x4
+    cmp x4, x2
+    csel x4, x4, x2, lo
+    lsr x4, x4, #3
+    cbz x4, .Lread_edge
+.Lread_word:
 breenix_uaccess_load8:
     ldtr x3, [x1]
     str x3, [x0], #8
     add x1, x1, #8
     sub x2, x2, #8
-    b 1b
-2:
-    cbz x2, 4f
-3:
+    subs x4, x4, #1
+    b.ne .Lread_word
+.Lread_edge:
+    cmp x2, #8
+    b.lo .Lread_tail
+    tst x1, #0xfff
+    b.eq .Lread_chunk
+breenix_uaccess_load8_fixup:
+    mov x4, #8
+    b .Lread_bytes
+.Lread_tail:
+    mov x4, x2
+    cbz x4, .Lread_done
+.Lread_bytes:
 breenix_uaccess_load:
     ldtrb w3, [x1]
     strb w3, [x0], #1
     add x1, x1, #1
-    subs x2, x2, #1
-    b.ne 3b
-4:
+    sub x2, x2, #1
+    subs x4, x4, #1
+    b.ne .Lread_bytes
+    cmp x2, #8
+    b.hs .Lread_chunk
+    cbnz x2, .Lread_tail
+.Lread_done:
     mov x0, #0
     ret
 // breenix_uaccess_write(dst: x0 user, src: x1 kernel, len: x2) -> x0 (the bytes not copied)
 breenix_uaccess_write:
-    orr x4, x0, x1
-    tst x4, #7
-    b.ne 6f
-5:
     cmp x2, #8
-    b.lo 6f
-    ldr x3, [x1], #8
+    b.lo .Lwrite_tail
+    neg x4, x1
+    and x4, x4, #7
+    cbnz x4, .Lwrite_bytes
+.Lwrite_chunk:
+    and x4, x0, #0xfff
+    mov x5, #4096
+    sub x4, x5, x4
+    cmp x4, x2
+    csel x4, x4, x2, lo
+    lsr x4, x4, #3
+    cbz x4, .Lwrite_edge
+.Lwrite_word:
+    ldr x3, [x1]
 breenix_uaccess_store8:
     sttr x3, [x0]
     add x0, x0, #8
+    add x1, x1, #8
     sub x2, x2, #8
-    b 5b
-6:
-    cbz x2, 8f
-7:
-    ldrb w3, [x1], #1
+    subs x4, x4, #1
+    b.ne .Lwrite_word
+.Lwrite_edge:
+    cmp x2, #8
+    b.lo .Lwrite_tail
+    tst x0, #0xfff
+    b.eq .Lwrite_chunk
+breenix_uaccess_store8_fixup:
+    mov x4, #8
+    b .Lwrite_bytes
+.Lwrite_tail:
+    mov x4, x2
+    cbz x4, .Lwrite_done
+.Lwrite_bytes:
+    ldrb w3, [x1]
 breenix_uaccess_store:
     sttrb w3, [x0]
     add x0, x0, #1
-    subs x2, x2, #1
-    b.ne 7b
-8:
+    add x1, x1, #1
+    sub x2, x2, #1
+    subs x4, x4, #1
+    b.ne .Lwrite_bytes
+    cmp x2, #8
+    b.hs .Lwrite_chunk
+    cbnz x2, .Lwrite_tail
+.Lwrite_done:
     mov x0, #0
     ret
 // breenix_uaccess_cmpxchg(word: x0 user, expected: w1, new: w2, seen: x3 kernel)
@@ -191,9 +240,13 @@ extern "C" {
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load8: u8;
     #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_load8_fixup: u8;
+    #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_load: u8;
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_store8: u8;
+    #[cfg(target_arch = "aarch64")]
+    static breenix_uaccess_store8_fixup: u8;
     #[cfg(target_arch = "aarch64")]
     static breenix_uaccess_store: u8;
     #[cfg(target_arch = "aarch64")]
@@ -216,6 +269,16 @@ pub fn uaccess_fixup(pc: u64, addr: u64) -> Option<u64> {
     if addr >= crate::memory::layout::USER_STACK_REGION_END {
         return None;
     }
+    // A word fault resumes at the byte loop with the same pointers and count.
+    #[cfg(target_arch = "aarch64")]
+    {
+        if pc == core::ptr::addr_of!(breenix_uaccess_load8) as u64 {
+            return Some(core::ptr::addr_of!(breenix_uaccess_load8_fixup) as u64);
+        }
+        if pc == core::ptr::addr_of!(breenix_uaccess_store8) as u64 {
+            return Some(core::ptr::addr_of!(breenix_uaccess_store8_fixup) as u64);
+        }
+    }
     // Only the addresses of these assembly labels are taken. A copy's fault
     // exit returns the bytes it did not copy; the others return 1.
     #[cfg(target_arch = "x86_64")]
@@ -227,9 +290,7 @@ pub fn uaccess_fixup(pc: u64, addr: u64) -> Option<u64> {
     ];
     #[cfg(target_arch = "aarch64")]
     let copies = [
-        core::ptr::addr_of!(breenix_uaccess_load8),
         core::ptr::addr_of!(breenix_uaccess_load),
-        core::ptr::addr_of!(breenix_uaccess_store8),
         core::ptr::addr_of!(breenix_uaccess_store),
     ];
     #[cfg(target_arch = "aarch64")]
@@ -448,8 +509,8 @@ pub fn copy_from_user<T: Copy>(ptr: *const T) -> Result<T, u64> {
     // Validate the pointer first
     validate_user_ptr_read(ptr)?;
 
-    // Byte-wise, so the user pointer needs no alignment, and through the
-    // fault-tolerant routine, so an unmapped or unreadable page is EFAULT.
+    // The fault-tolerant copy accepts any alignment and returns EFAULT for
+    // an unmapped or unreadable page.
     let mut value = core::mem::MaybeUninit::<T>::uninit();
     read_user_bytes(
         value.as_mut_ptr() as *mut u8,
@@ -478,8 +539,8 @@ pub fn copy_to_user<T: Copy>(ptr: *mut T, value: &T) -> Result<(), u64> {
     // Validate the pointer first
     validate_user_ptr_write(ptr)?;
 
-    // Byte-wise, so the user pointer needs no alignment, and through the
-    // fault-tolerant routine, so an unmapped or read-only page is EFAULT.
+    // The fault-tolerant copy accepts any alignment and returns EFAULT for
+    // an unmapped or read-only page.
     write_user_bytes(
         ptr as u64,
         value as *const T as *const u8,
