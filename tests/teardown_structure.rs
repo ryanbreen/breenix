@@ -4473,7 +4473,7 @@ const RETURN_LEASE_PRODUCTION_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::fn retire_bounded", 2),
     // G35: live unmap returns empty tables after unlink and invalidation.
     ("kernel/src/memory/process_memory.rs", "impl crate::memory::table_reclaim::TableOps for ReclaimTables<'_>::fn release", 1),
-    // E1-12: frames never linked into a table, which no walker can reach, go
+    // E1-12: frames not yet linked into a table, which no walker can reach, go
     // back on a refusal: the x86 root when its PDPT frame is refused, and
     // the table frames prepare_user_range took before a later refusal.
     ("kernel/src/memory/process_memory.rs", "impl ProcessPageTable::#[cfg(target_arch=x86_64)] fn new", 1),

@@ -714,7 +714,7 @@ impl crate::memory::table_prepare::BuildOps for PrepareTables<'_> {
         let frame = lease.frame();
         let phys_offset = crate::memory::physical_memory_offset();
         // SAFETY: the frame is ours and not yet linked; the direct map covers
-        // it. An all-zero table is empty on both architectures.
+        // it. A table of cleared entries is empty on both architectures.
         unsafe {
             core::ptr::write_bytes(
                 (phys_offset + frame.start_address().as_u64()).as_mut_ptr::<u8>(),
@@ -1486,11 +1486,11 @@ impl ProcessPageTable {
         }
     }
 
-    /// Make every page table and leaf-custody chunk the user pages of
+    /// Make the page tables and leaf-custody chunks the user pages of
     /// `[start, end)` need, so mapping them has no step that can fail for want
     /// of memory. The table frames, and room to record them, are taken before
-    /// the first table is linked, so a refusal links none. Chunks made before
-    /// a refusal stay, empty, as every chunk does until teardown.
+    /// the first table is linked, so after a refusal the tree is as it was.
+    /// Chunks made before a refusal stay, empty, as chunks do until teardown.
     pub(crate) fn prepare_user_range(&mut self, start: u64, end: u64) -> Result<(), &'static str> {
         use crate::memory::table_prepare;
         self.assert_unclaimed();
@@ -1614,8 +1614,8 @@ impl ProcessPageTable {
                 }
             }
 
-            // Every table the page needs is made first, from frames taken
-            // before any is linked, so the mapper below links nothing and a
+            // The tables the page needs are made first, from frames taken
+            // before any is linked, so the mapper below only walks them and a
             // refusal leaves the tree as it was.
             if user_mapping {
                 self.prepare_user_range(page_addr, page_addr + 4096)?;

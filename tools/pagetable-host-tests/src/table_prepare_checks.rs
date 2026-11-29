@@ -1,5 +1,5 @@
 //! `table_prepare`: the count `missing` gives is exactly what `build` makes,
-//! so a caller that takes that many frames first never runs short partway.
+//! so a caller that takes that many frames first has enough for the build.
 use crate::table_prepare::{build, missing, BuildOps, Blocked, Child};
 use std::collections::BTreeMap;
 
@@ -65,7 +65,7 @@ impl BuildOps for Tree {
 }
 
 /// `missing`, then `build`: the tables made match the count, and the range
-/// then lacks none.
+/// then lacks no table.
 fn prepare(tree: &mut Tree, range: std::ops::Range<u64>) -> usize {
     let needed = missing(&*tree, 0, range.clone()).unwrap();
     let before = tree.installed;
@@ -84,7 +84,7 @@ fn an_empty_tree_needs_one_table_per_level_and_span() {
     // last-level table on each side.
     let start = 2 * G1 - M2;
     assert_eq!(prepare(&mut Tree::new(), start..start + 2 * M2), 5);
-    // Across a 512 GiB boundary every level above the root doubles.
+    // Across a 512 GiB boundary each level above the root doubles.
     let start = G512 - 4096;
     assert_eq!(prepare(&mut Tree::new(), start..start + 8192), 6);
 }
@@ -95,7 +95,7 @@ fn existing_tables_are_used_and_not_counted() {
     tree.map(0x4000_0000);
     // The first span's tables exist; the second needs only its last level.
     assert_eq!(prepare(&mut tree, 0x4000_0000..0x4000_0000 + 2 * M2), 1);
-    // A span already prepared needs nothing.
+    // A span already prepared needs no table.
     assert_eq!(prepare(&mut tree, 0x4000_1000..0x4000_2000), 0);
 }
 

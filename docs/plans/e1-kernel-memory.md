@@ -2712,10 +2712,56 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   conversion PR, because those callers still use the infallible form (DEV-69). `gate_sentinels`
   moves to a `test` row, and the `frame_allocator_tests.rs` row, the `VmaList` row and two
   function names leave the inventory because those functions no longer exist.
-- There is no allocation-failure sweep in `pagetable-host-tests`, because the changed paths
-  (page-table custody, frame leases, the census) are kernel-only and that crate includes only
-  `table_reclaim.rs` and `kernel_walk.rs`. The guard is the check. No boot: the changes do not
-  depend on timing, hardware or publication order (DEV-30).
+- `pagetable-host-tests` checks `table_prepare.rs`, the one page-table step the review round
+  made host-buildable: the count of missing tables matches what the build links. The other
+  changed paths (page-table custody, frame leases, the census, the memory syscalls) are
+  kernel-only, so their checks are structural (`tools/kmem-host-tests/tests/e1_12_publication.rs`
+  and the inventory guard). No boot: the changes do not depend on timing, hardware or
+  publication order (DEV-30).
+
+#### E1-12 review round (DEV-39(2))
+
+The review found refusals that came after a change was published. Each now comes first:
+
+- MAP_FIXED. `clear_for_mapping` and `unmap_range` refuse before they remove anything. The
+  eager anonymous path makes the range's page tables and leaf records
+  (`ProcessPageTable::prepare_user_range`) before the clear, and the clear keeps the tables it
+  empties (`EmptyTables::Keep`). The file path registers its binding covering no page
+  (`file_map::bind_pending`) before the clear and widens it after (`Binding::cover`), because a
+  binding with no pages is found by no fault, writeback or eviction. This reverses the order
+  `root_freeze_mmap_structure` asserted (clear, then bind), which the check now asserts as claim,
+  binding, clear, cover.
+- MAP_LOCKED on shared memory charges RLIMIT_MEMLOCK (EAGAIN) and reserves its lock before the
+  clear, records it in the publishing section, and populates as far as it can, because mmap(2)
+  says MAP_LOCKED does not fail the mapping when population runs out of memory. It no longer
+  calls mlock after publication and munmap on refusal.
+- munmap whose ends fall in two file VMAs joins the first split back if the second is refused
+  (`file_map::rejoin`), using the room the split left in the first binding.
+- mprotect prepares the VMAs of its range before changing one: copy-on-write copies, then each file part's
+  custody check, references, authority and split (`file_map::protect_prepare`). A refusal
+  abandons the prepared parts (`ProtectPlan::abandon`). The commit pass needs no allocation.
+- MADV_DONTNEED checks the whole range and copies its shared copy-on-write pages outside a VMA
+  in one pass, then discards in a second. A fork by another thread between the passes can share
+  a page again; its second copy's refusal is the one ENOMEM left after an earlier batch was
+  discarded, because preventing it would hold PROCESS_MANAGER over the whole range.
+- `map_page` and `brk` make their page tables from frames taken before any is linked
+  (`table_prepare`), so a refusal links no table. `map_page` therefore walks the tree twice for
+  a user page; the second walk finds the tables present.
+- The set-ID clear of a shared writable mapping takes the filesystem lock, which
+  PROCESS_MANAGER may not hold, and must precede publication. mmap's population and room for
+  the VMA and binding, and mprotect's coverage, access and RLIMIT_DATA checks and room for its
+  splits, now come before it. The refusals that need PROCESS_MANAGER (another thread's change to
+  the range, room another mapping used meanwhile, mprotect's copies and file splits) can still
+  follow it; clearing set-ID bits only removes privilege.
+- mmap under MCL_FUTURE returns EAGAIN past RLIMIT_MEMLOCK and ENOMEM when the lock record is
+  refused (`prepare_future_mapping`). A failed eager mapping removes its locks through
+  `MemoryLocks::try_remove`, which needs only the interval a removal can split.
+- x86 `ProcessPageTable::new` reserves custody and finds the master root before it takes the
+  root frame, and returns the root when the PDPT frame is refused.
+- libc `brk` succeeds only when the kernel returns the requested break (`program_break.rs`).
+- The teardown censuses pin the new sites: two `return_lease` callers for frames not yet
+  linked into a table, `UnpublishedPageTable::new`'s retirement of its uninstalled table, and
+  `table_prepare`'s root-slot claim.
 
 ### E1-21: the compile-time end state
 

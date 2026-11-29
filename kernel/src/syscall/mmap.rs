@@ -451,8 +451,8 @@ pub(crate) enum EmptyTables {
 /// VMAs that extend past either end, in the same PROCESS_MANAGER section as
 /// the caller's push, so no other thread sees the range empty. Any other
 /// mapping finds the range taken because another thread mapped there after it
-/// was chosen: EEXIST for MAP_FIXED_NOREPLACE, ENOMEM otherwise. Every
-/// refusal comes before the replaced mapping is removed, so a refused
+/// was chosen: EEXIST for MAP_FIXED_NOREPLACE, ENOMEM otherwise. The
+/// refusals come before the replaced mapping is removed, so a refused
 /// MAP_FIXED leaves it, and its data, as they were. `tables` says what the
 /// removal does with the tables it empties.
 pub(crate) fn clear_for_mapping(
@@ -722,8 +722,8 @@ fn file_vma_errno(error: &'static str) -> u64 {
     }
 }
 
-/// mprotect's checks of `[addr, end_addr)` before any change: every page in
-/// a VMA (ENOMEM), each VMA allowing `prot` (EACCES), RLIMIT_DATA for the
+/// mprotect's checks of `[addr, end_addr)` before any change: the range's
+/// pages in VMAs (ENOMEM), each VMA allowing `prot` (EACCES), RLIMIT_DATA for the
 /// private pages it makes writable (ENOMEM), and room for the two VMA splits
 /// (ENOMEM). Returns how many file VMA parts the range has. PM held.
 fn mprotect_check(
@@ -1101,7 +1101,7 @@ pub fn sys_munmap(addr: u64, length: u64) -> SyscallResult {
 /// its binding for the parts outside the range, with their file offsets; the
 /// parts inside are removed with their bindings. If an entry's custody
 /// disagrees, that file VMA and its binding are kept and the error returned.
-/// Every refusal comes before the first page or VMA is removed. PROCESS_MANAGER
+/// The refusals come before the first page or VMA is removed. PROCESS_MANAGER
 /// held.
 pub(crate) fn unmap_range(
     process: &mut crate::process::Process,

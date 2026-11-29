@@ -1521,7 +1521,7 @@ pub struct Binding {
 
 impl Binding {
     /// Widen a binding `bind_pending` registered to cover `vma`, the VMA it
-    /// was registered for. Nothing allocates.
+    /// was registered for, with no allocation.
     pub(crate) fn cover(&self, vma: &Vma) {
         let mut inner = self.handle.map.state.inner.lock();
         if let Some(rec) = inner.rec_mut(self.id) {
@@ -4900,10 +4900,10 @@ pub(crate) fn isolate(
 /// Join the file VMA that ends at `at` with the one that starts there, the
 /// two halves `isolate` cut at `at` earlier in the same PROCESS_MANAGER
 /// section, back into the first: a caller whose later step was refused
-/// undoes its split this way. Nothing allocates, because the first binding's
+/// undoes its split this way. The join needs no allocation: the first binding's
 /// parked copies keep the room the split moved the second's out of, so the
-/// VMAs and bindings are as they were before the split. Err, with nothing
-/// changed, when the two are not halves of one binding.
+/// VMAs and bindings are as they were before the split. Err, with the VMAs
+/// unchanged, when the two are not halves of one binding.
 pub(crate) fn rejoin(vmas: &mut Vec<Vma>, at: u64) -> Result<(), &'static str> {
     const NOT_HALVES: &str = "Not the halves of one file VMA split";
     let left = vmas
@@ -5017,7 +5017,7 @@ impl ProtectPlan {
     /// Undo the plan, when a later part of the same mprotect is refused: the
     /// gained authority is returned, the copies' references dropped, and the
     /// split joined back, start first so the original binding takes both
-    /// halves back into the room it had. Nothing allocates.
+    /// halves back into the room it had, with no allocation.
     pub(crate) fn abandon(self, vmas: &mut Vec<Vma>) {
         if self.gains {
             self.handle.map.state.inner.lock().writable_shared -= 1;
@@ -5056,7 +5056,7 @@ pub(crate) fn protect_prepare(
     let Some(binding) = vma.backing.as_ref() else {
         return Err("Not a file VMA");
     };
-    // The commit removes every entry in the part; a disagreeing custody
+    // The commit removes the part's entries; a disagreeing custody
     // record is refused now, before any change.
     if !pt.can_unmap_range(start, end) {
         return Err("File mapping entry custody disagreed");
@@ -5112,9 +5112,9 @@ pub(crate) fn protect_prepare(
     })
 }
 
-/// Make the change `plan` prepared: every entry in the part is removed, and
+/// Make the change `plan` prepared: the part's entries are removed, and
 /// faults install them again under `prot`; a private copy is parked in its
-/// binding instead of being lost. Nothing allocates: `protect_prepare` made
+/// binding instead of being lost. The commit needs no allocation: `protect_prepare` made
 /// room to park the copies. PROCESS_MANAGER held since the plan was made.
 pub(crate) fn protect_commit(
     vmas: &mut [Vma],

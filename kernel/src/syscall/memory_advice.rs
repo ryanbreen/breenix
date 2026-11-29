@@ -384,9 +384,9 @@ pub fn sys_munlockall() -> SyscallResult {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pass {
     /// Refuse a hole (ENOMEM) or a locked page (EINVAL), and copy each shared
-    /// copy-on-write page a discard would zero, which keeps its contents.
+    /// copy-on-write page a discard would clear, which keeps its contents.
     Check,
-    /// Discard: unmap private anonymous pages and zero the pages outside any
+    /// Discard: unmap private anonymous pages and clear the pages outside any
     /// VMA.
     Discard,
 }
@@ -438,7 +438,7 @@ fn dontneed_pass(thread: u64, start: u64, end: u64, pass: Pass) -> Result<(), u6
                 continue;
             }
             // Heap, stack and writable ELF leaves lack faultable VMAs. Keep
-            // their mapping and supply zero bytes in private custody.
+            // their mapping and clear their bytes in private custody.
             let Some((_, flags)) = table.get_page_info(page) else {
                 continue;
             };
@@ -475,7 +475,7 @@ pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
         let (start, end) = range(addr, length, true)?;
         let thread = get_current_thread_id().ok_or(ENOMEM as u64)?;
         if advice != 4 {
-            // Advice that changes nothing only checks the range is mapped.
+            // Advice that changes no memory only checks the range is mapped.
             let mut cursor = start;
             while cursor < end {
                 let mut guard = crate::process::manager_for_address_space(thread);

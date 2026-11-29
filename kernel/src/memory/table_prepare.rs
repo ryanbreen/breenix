@@ -5,7 +5,7 @@
 //! `1 << (12 + 9 * L)` bytes. A user page needs a last-level table; each
 //! table needs its parent. `missing` counts the tables a range lacks, so a
 //! caller can take that many frames before it links any, and `build` then
-//! links them with no step that can fail: either every table is made or the
+//! links them with no step that can fail: either the tables are made or the
 //! tree is as it was.
 
 use core::ops::Range;
@@ -15,7 +15,7 @@ pub const ROOT_LEVEL: u8 = 3;
 
 /// What an entry of a table above the last level holds.
 pub enum Child<T> {
-    /// Nothing: a table can be made here.
+    /// An empty entry: a table can be made here.
     Absent,
     /// A table this range may use.
     Table(T),

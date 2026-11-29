@@ -64,7 +64,7 @@ impl<'ast> Visit<'ast> for Collect<'_> {
     }
 }
 
-/// The code of every function named `name` in `file` whose `cfg` mentions
+/// The code of the functions named `name` in `file` whose `cfg` mentions
 /// `cfg` (any function when `cfg` is empty).
 fn code(file: &str, name: &str, cfg: &str) -> Vec<String> {
     let source = std::fs::read_to_string(repo().join(file)).unwrap();
@@ -119,7 +119,7 @@ fn x86_root_frame_is_returned_on_every_refusal() {
 
 /// Under mlockall(MCL_FUTURE) mmap refuses a mapping past RLIMIT_MEMLOCK with
 /// EAGAIN (mmap(2)), but a heap refusal of the lock record is ENOMEM, so
-/// neither placement nor the publication check turns every refusal of the
+/// neither placement nor the publication check turns a heap refusal of the
 /// lock preparation into EAGAIN. A failed mapping that removes its VMAs also
 /// removes their locks whenever one more interval fits, rather than only when
 /// the heap grants two more.
@@ -157,7 +157,7 @@ fn munmap_rejoins_its_first_file_split_when_the_second_is_refused() {
 
 /// The mapper links each missing table into its parent before it asks for
 /// the next one, so a refusal partway leaves tables linked that no mapping
-/// asked for. map_page makes every table a user page needs before the
+/// asked for. map_page makes the tables a user page needs before the
 /// mapper runs, from frames taken first; brk makes the tables for its whole
 /// growth before it maps the first page; and a failed eager mmap gives back
 /// the tables its removed VMAs no longer need.
@@ -171,8 +171,8 @@ fn mappings_make_their_tables_before_publishing_any() {
     at(&rollback, "reclaim_empty_tables(", "unmap_reservation");
 }
 
-/// MAP_FIXED removes the mapping it replaces in clear_for_mapping. Every step
-/// that can be refused comes before that, so a refused MAP_FIXED leaves the
+/// MAP_FIXED removes the mapping it replaces in clear_for_mapping. The steps
+/// that can be refused come before that, so a refused MAP_FIXED leaves the
 /// old mapping and its data:
 /// - the eager anonymous path makes its page tables and leaf records first,
 ///   and the clear keeps the tables it empties for the new mapping;
@@ -215,7 +215,7 @@ fn madvise_dontneed_checks_the_whole_range_before_discarding() {
 
 /// mprotect over several VMAs changed each in turn, so a later VMA's refused
 /// private copy or file split returned ENOMEM after earlier pages and VMAs
-/// had their new protection. Every VMA's refusable steps (the anonymous
+/// had their new protection. The VMAs' refusable steps (the anonymous
 /// pages' copy-on-write copies, each file part's references, authority and
 /// split) are made first, and a refusal undoes the file parts already
 /// prepared, before any protection changes.
