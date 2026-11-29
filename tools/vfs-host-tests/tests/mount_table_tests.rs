@@ -251,3 +251,33 @@ fn device_id_comes_from_the_entry() {
     assert_eq!(table.find_mount(b"/dev/mqueue").and_then(|id| table.device_id(id)), Some(0xffff0002));
     assert_eq!(table.device_id(id + 1), None);
 }
+
+// E1-15 review M2: a root registration that fails at a later bind leaves no
+// part of itself in the table, so the mounting caller can report the error
+// without having exposed a root whose filesystem was never installed.
+#[test]
+fn failed_root_registration_leaves_no_entry() {
+    use crate::{ext2::generation::Namespace, host_mounts::{read_mount, write_mount}};
+    let disk = Fixture::new();
+    let fs = Ext2Adapter::new(disk.pin());
+    let dir = |parent, name: &[u8]| fs.create(parent, name, NewNode::Directory {
+        attrs: InodeAttrs::new(0o755, 0, 0),
+    }).unwrap();
+    let generation = dir(2, b"generation");
+    let etc = dir(generation, b"etc");
+    let data = dir(2, b"root");
+    let store = dir(2, b".breenix-shared");
+    let ns = Namespace { root: generation as u32, etc: etc as u32,
+        data: data as u32, shared: store as u32, mutable: [0; 6] };
+    write_mount(disk.pin()).unwrap().as_mut().unwrap().host_set_namespace(ns);
+    // "/etc" registers before "/root", whose path this entry already holds.
+    let mut table = MountTable::new();
+    table.insert(Entry::new(1000, b"/root".to_vec(), "test", MountFlags::default(), (), 2, None, None)).unwrap();
+    let registered = {
+        let guard = read_mount(disk.pin()).unwrap();
+        fs.register_root(guard.as_ref().unwrap(), MountFlags::default(), &mut table, || ())
+    };
+    assert_eq!(registered, Err(Errno(EBUSY)));
+    let left: Vec<_> = table.iter().map(|entry| entry.path.clone()).collect();
+    assert_eq!(left, [b"/root".to_vec()], "a failed root registration left entries");
+}
