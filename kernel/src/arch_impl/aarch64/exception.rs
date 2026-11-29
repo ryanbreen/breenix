@@ -967,7 +967,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             }
 
             // Try to handle as CoW fault first
-            if handle_cow_fault_arm64(far, iss) {
+            if handle_cow_fault_arm64(far, iss, ec == exception_class::DATA_ABORT_LOWER) {
                 // CoW fault handled successfully, return to userspace
                 #[cfg(all(
                     target_arch = "aarch64",
@@ -999,7 +999,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             // An access below the user stack, from EL0 or from the user-copy
             // routine on a syscall's buffer, grows the stack and is retried.
             if (from_el0 || crate::syscall::userptr::uaccess_fixup(frame_ref.elr, far).is_some())
-                && handle_stack_growth_arm64(far, iss)
+                && handle_stack_growth_arm64(far, iss, from_el0)
             {
                 return;
             }
@@ -1015,7 +1015,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 } else {
                     crate::memory::file_map::Access::Read
                 };
-                match file_mapping_fault(far, iss, access).delivered() {
+                match file_mapping_fault(far, iss, access, from_el0).delivered() {
                     crate::memory::file_map::FaultOutcome::NotFile => {}
                     crate::memory::file_map::FaultOutcome::Signal(sig) => {
                         // Raised for the thread: its handler runs on this
@@ -1351,7 +1351,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             let from_el0 = (frame_ref.spsr & 0xF) == 0;
             // An EL0 fetch from a private file mapping, as for data aborts.
             if from_el0 {
-                match file_mapping_fault(far, iss, crate::memory::file_map::Access::Execute).delivered() {
+                match file_mapping_fault(far, iss, crate::memory::file_map::Access::Execute, from_el0).delivered() {
                     crate::memory::file_map::FaultOutcome::NotFile => {}
                     crate::memory::file_map::FaultOutcome::Signal(sig) => {
                         take_el0_fault_signal(frame_ref, sig, crate::memory::anon_map::fault_info(sig, far));
@@ -2798,20 +2798,20 @@ fn contended() -> bool {
     !crate::syscall::userptr::uaccess_nofault()
 }
 
-/// The mapping lock shared for a fault, without sleeping (E2.8, §5.1). The
-/// exception runs with DAIF masked, and each holder runs at a raised
-/// preemption depth and does not sleep while it holds the lock, so the fault
-/// keeps trying; a nofault copy instead gives up after the bounded try.
+/// The mapping lock shared for a fault, without sleeping (E2.8, §5.1): the
+/// core's bounded try, and on contention the caller answers `contended()`,
+/// a refault (or a nofault copy's fixup). An EL0 fault stands aside for a
+/// waiting writer, which its return to EL0 lets this CPU run. An EL1 fault
+/// (a syscall's user copy, with preemption held) cannot yield, so only a
+/// holder, which runs until it releases, holds it off.
 fn fault_mapping(
     space: &crate::memory::address_space::AddressSpace,
+    from_el0: bool,
 ) -> Option<crate::memory::address_space::MappingRead<'_>> {
-    loop {
-        if let Some(mapping) = space.fault_mapping() {
-            return Some(mapping);
-        }
-        if !contended() {
-            return None;
-        }
+    if from_el0 {
+        space.fault_mapping_or_yield()
+    } else {
+        space.fault_mapping()
     }
 }
 
@@ -2824,6 +2824,7 @@ fn file_mapping_fault(
     far: u64,
     iss: u32,
     access: crate::memory::file_map::Access,
+    from_el0: bool,
 ) -> crate::memory::file_map::FaultOutcome {
     use crate::memory::file_map::FaultOutcome;
     if !(0x04..=0x0F).contains(&(iss & 0x3F)) {
@@ -2832,7 +2833,7 @@ fn file_mapping_fault(
     let Some(space) = fault_space() else {
         return FaultOutcome::NotFile;
     };
-    let Some(mapping) = fault_mapping(space) else {
+    let Some(mapping) = fault_mapping(space, from_el0) else {
         return if contended() { FaultOutcome::Resolved } else { FaultOutcome::NotFile };
     };
     match crate::memory::anon_map::handle_fault(space, &mapping, far, access) {
@@ -2850,7 +2851,7 @@ fn file_mapping_fault(
 /// resource limits and VMA overlap check as on x86_64, under the page-table
 /// lock with the mapping lock shared. Returns true if the page is now mapped
 /// (or the access is to be retried).
-fn handle_stack_growth_arm64(far: u64, iss: u32) -> bool {
+fn handle_stack_growth_arm64(far: u64, iss: u32, from_el0: bool) -> bool {
     // Translation fault, level 0 to 3: nothing is mapped at `far`.
     if !(0x04..=0x07).contains(&(iss & 0x3F))
         || !crate::memory::layout::is_user_stack_address(far)
@@ -2860,7 +2861,7 @@ fn handle_stack_growth_arm64(far: u64, iss: u32) -> bool {
     let Some(space) = fault_space() else {
         return false;
     };
-    let Some(mapping) = fault_mapping(space) else {
+    let Some(mapping) = fault_mapping(space, from_el0) else {
         return contended();
     };
     let mut tables = space.tables();
@@ -2895,8 +2896,9 @@ fn el0_fault_raced_mapping(far: u64, iss: u32) -> bool {
     let Some(space) = fault_space() else {
         return false;
     };
-    let Some(_mapping) = fault_mapping(space) else {
-        return false;
+    // A busy lock is retried: the refault returns to EL0 (`contended`).
+    let Some(_mapping) = fault_mapping(space, true) else {
+        return contended();
     };
     let _tables = space.tables();
     let ttbr0: u64;
@@ -2941,7 +2943,7 @@ fn el0_fault_raced_mapping(far: u64, iss: u32) -> bool {
     false
 }
 
-fn handle_cow_fault_arm64(far: u64, iss: u32) -> bool {
+fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool) -> bool {
     use crate::memory::cow_stats;
 
     // Check if this is a CoW fault:
@@ -2966,7 +2968,7 @@ fn handle_cow_fault_arm64(far: u64, iss: u32) -> bool {
     let Some(space) = fault_space() else {
         return false;
     };
-    let Some(_mapping) = fault_mapping(space) else {
+    let Some(_mapping) = fault_mapping(space, from_el0) else {
         return contended();
     };
     cow_stats::MANAGER_PATH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);

@@ -310,7 +310,9 @@ const WRITER: u32 = 1 << 31;
 
 /// A reader-writer lock whose contenders sleep. A waiting writer holds off
 /// new readers, so readers cannot starve it; a reader therefore must not
-/// take the same lock for reading again while it holds it.
+/// take the same lock for reading again while it holds it. The one
+/// exception is `try_read_ahead_of_waiters`, for a reader that cannot yield
+/// to the waiting writer.
 pub struct SleepRwLock<T> {
     state: AtomicU32,
     writers_waiting: AtomicU32,
@@ -344,9 +346,26 @@ impl<T> SleepRwLock<T> {
 
     #[track_caller]
     pub fn try_read(&self) -> Option<SleepReadGuard<'_, T>> {
+        self.try_read_admitting(false)
+    }
+
+    /// Shared access unless a writer holds the lock now, admitted ahead of
+    /// writers that are only waiting. For a reader that polls where it cannot
+    /// yield its CPU (a kernel-mode page fault with preemption held): a
+    /// waiting writer is parked and may be queued on that CPU, where it
+    /// cannot run while the reader polls, while a holding writer runs until
+    /// it releases.
+    #[track_caller]
+    pub fn try_read_ahead_of_waiters(&self) -> Option<SleepReadGuard<'_, T>> {
+        self.try_read_admitting(true)
+    }
+
+    #[track_caller]
+    fn try_read_admitting(&self, ahead_of_waiters: bool) -> Option<SleepReadGuard<'_, T>> {
         let mut state = self.state.load(Ordering::SeqCst);
         loop {
-            if state & WRITER != 0 || self.writers_waiting.load(Ordering::SeqCst) != 0 || state + 1 == WRITER {
+            let held_off = !ahead_of_waiters && self.writers_waiting.load(Ordering::SeqCst) != 0;
+            if state & WRITER != 0 || held_off || state + 1 == WRITER {
                 return None;
             }
             match self.state.compare_exchange_weak(state, state + 1, Ordering::SeqCst, Ordering::Relaxed) {

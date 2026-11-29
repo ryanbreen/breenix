@@ -318,14 +318,20 @@ fn each_architecture_takes_the_mapping_lock_with_the_bounded_try() {
 #[test]
 fn the_fault_try_never_parks() {
     let code = code_only(&repo_text("kernel/src/memory/address_space_core.rs"));
-    let bodies = fn_bodies(&code, "fault_mapping");
-    assert_eq!(bodies.len(), 1, "one fault_mapping");
-    let body = bodies[0];
-    assert!(body.contains("try_read("), "fault_mapping takes the lock with try_read");
-    for name in SLEEPING_NAMES.iter().chain(["park(", ".read("].iter()) {
-        assert!(!body.contains(name), "fault_mapping calls `{name}`");
+    // Both fault entries (kernel-mode and user-mode) are the one bounded try.
+    for entry in ["fault_mapping", "fault_mapping_or_yield"] {
+        let bodies = fn_bodies(&code, entry);
+        assert_eq!(bodies.len(), 1, "one {entry}");
+        assert!(bodies[0].contains("fault_try("), "{entry} goes through fault_try");
     }
-    assert!(body.contains("FAULT_LOCK_TRIES"), "fault_mapping's tries are bounded");
+    let bodies = fn_bodies(&code, "fault_try");
+    assert_eq!(bodies.len(), 1, "one fault_try");
+    let body = bodies[0];
+    assert!(body.contains("try_read"), "fault_try takes the lock with a try_read");
+    for name in SLEEPING_NAMES.iter().chain(["park(", ".read("].iter()) {
+        assert!(!body.contains(name), "fault_try calls `{name}`");
+    }
+    assert!(body.contains("FAULT_LOCK_TRIES"), "fault_try's tries are bounded");
 }
 
 /// The functions that write a signal frame to user memory, by file.

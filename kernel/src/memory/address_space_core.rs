@@ -18,13 +18,21 @@
 //! acquire it; it may be held while taking the page-table lock, and while
 //! spinning on `try_write` (`AddressSpace::retire_tables`).
 //!
-//! E2.8 does not let a fault sleep. `fault_mapping` tries the mapping lock a
-//! bounded number of times and does not park; on contention the fault keeps
-//! today's behaviour, a refault. E2.9 replaces that with a park. Until then
-//! each holder of the mapping lock, shared or exclusive, runs at a raised
+//! E2.8 does not let a fault sleep. A fault tries the mapping lock a bounded
+//! number of times and does not park; on contention it keeps today's
+//! behaviour, a refault. E2.9 replaces that with a park. Until then each
+//! holder of the mapping lock, shared or exclusive, runs at a raised
 //! preemption depth from acquisition to release: a fault taken with
 //! interrupts masked polls for the lock, so its holder may not be
 //! switched out on that CPU. Acquiring it may still park (`read`, `write`).
+//!
+//! A writer that is only waiting has parked and is not running. A user-mode
+//! fault stands aside for it (`fault_mapping_or_yield`): its refault returns
+//! to user mode, where the CPU can switch to the writer. A kernel-mode fault
+//! may run where the CPU cannot switch (a syscall's user copy runs with
+//! preemption held), so a waiting writer does not hold it off
+//! (`fault_mapping`); only a holder does, and a holder runs until it
+//! releases.
 //!
 //! Host builds compile this file unchanged (`tools/pagetable-host-tests`).
 
@@ -161,13 +169,31 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
         self.rows.load(Ordering::Acquire)
     }
 
-    /// The mapping lock shared, for a fault: tried at most `FAULT_LOCK_TRIES`
-    /// times and not parked. No guard means the fault refaults (or, for a
-    /// nofault copy, takes its fixup).
+    /// The mapping lock shared, for a fault that may not be able to yield its
+    /// CPU (a kernel-mode access): tried at most `FAULT_LOCK_TRIES` times and
+    /// not parked, and held off only by a writer that holds the lock, not by
+    /// one that waits. No guard means the fault refaults (or, for a nofault
+    /// copy, takes its fixup).
     pub fn fault_mapping(&self) -> Option<MappingRead<'_, M, C>> {
+        self.fault_try(true)
+    }
+
+    /// The mapping lock shared, for a user-mode fault: tried at most
+    /// `FAULT_LOCK_TRIES` times and not parked, and held off by a waiting
+    /// writer as well, which the refault lets this CPU run.
+    pub fn fault_mapping_or_yield(&self) -> Option<MappingRead<'_, M, C>> {
+        self.fault_try(false)
+    }
+
+    fn fault_try(&self, ahead_of_waiters: bool) -> Option<MappingRead<'_, M, C>> {
         let raised = raise::<C>();
         for _ in 0..FAULT_LOCK_TRIES {
-            if let Some(guard) = self.mapping.try_read() {
+            let guard = if ahead_of_waiters {
+                self.mapping.try_read_ahead_of_waiters()
+            } else {
+                self.mapping.try_read()
+            };
+            if let Some(guard) = guard {
                 return Some(MappingRead { guard: Some(guard), raised, cpu: PhantomData });
             }
             core::hint::spin_loop();
