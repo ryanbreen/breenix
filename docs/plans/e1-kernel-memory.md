@@ -2763,6 +2763,70 @@ The review found refusals that came after a change was published. Each now comes
   linked into a table, `UnpublishedPageTable::new`'s retirement of its uninstalled table, and
   `table_prepare`'s root-slot claim.
 
+#### E1-13 decisions (DEV-39(2), DEV-68, DEV-69, DEV-71, DEV-79, DEV-94(2))
+
+- The scheduler admission interface (DEV-68(2)) is `scheduler::reserve_admission`. It returns an
+  `Admission` holding the scheduler's box for the thread, its wake record, x86-64's publication node
+  and thread-index slot, and one counted entry of room (`ADMISSION_RESERVED`) in the thread list,
+  each per-CPU ready queue, each CPU's timer heap and the interval-timer group list.
+  `spawn_admitted`, `spawn_front_admitted` and `spawn_on_cpu_admitted` publish into it and cannot
+  fail. Boot and test publications keep `scheduler::spawn`, which reserves as it admits and stops the
+  boot on a refusal (7.4). The reserve step takes the scheduler lock, so fork, clone, spawn and
+  kernel-thread creation call it before PROCESS_MANAGER, which nests inside the scheduler lock.
+- x86-64's ready queues are reserved per thread as ARM64's already were, because the room the ruling
+  gives the timer heap is the same per-thread bound and a queue holds distinct threads on both.
+- A timer heap keeps the entries of waits a wake ended early, so one slot per thread (DEV-94(2),
+  #3369) holds only if a full heap first drops those and any repeats. `DeadlineHeap::push` compacts
+  in place (`into_vec`, `retain`, `sort_unstable`, `dedup`, `from`) before it pushes. This keeps the
+  heap a `BinaryHeap` rather than adding removal on wake.
+- Thread reclamation filters the thread list in place (`extract_if`) instead of rebuilding it,
+  because a rebuilt list drops the capacity admission reserved. A pass that cannot allocate its
+  bookkeeping returns before it frees a thread and is retried, as kernel workers are (7.4).
+- A refused allocation in fork, clone and spawn is ENOMEM, and a full x86-64 thread index is EAGAIN.
+  The table's "EAGAIN for fork, clone and thread creation" is narrowed because fork(2) and clone(2)
+  give ENOMEM when the kernel cannot allocate a task's structures, and sys_fork already returned it.
+- fork, clone and spawn make the scheduler's copy of the child's main thread
+  (`Thread::try_publish_to_scheduler`, which copies the name first) before they insert the row:
+  `finish_fork` and `spawn_process` return the copy. The x86 sys_spawn and sys_fork teardown arms
+  for a published row without a main thread are removed, because no such row can be published now.
+- clone and `complete_fork` take the child's descriptor references last, after their refusable steps,
+  because a refusal after them would drop descriptor references under PROCESS_MANAGER (#813).
+- x86-64 fork reserves the child's TLS table entry in `complete_fork`, under PROCESS_MANAGER, because
+  the child's thread ID is allocated there. The reservation takes the TLS lock with interrupts
+  masked and does not log, which #745's reason for moving registration out of that window was.
+  clone's registration failure is now ENOMEM instead of a warning, because dispatch needs it.
+- DEV-68(1)'s two filesystem APIs are `SharedWorkingDir::try_copy` and `try_new` and
+  `LockOwner::try_new`.
+- `SignalState` no longer derives `Clone`, and `SlabBox<SignalTable>` has no infallible `Clone`:
+  `SignalState::try_fork` and `try_new_thread` copy the table with `try_clone` (E1-12's row).
+- The group signal send walks the thread index without collecting (`find_group_signals`), and the
+  process-group send falls back to its process-manager path when its list is refused, because that
+  path settles the cases the lockless one leaves to it. A refused kill claim leaves SIGKILL pending, as
+  a thread in kill custody already does.
+- exec copies its new name and reserves room for the old page table and the ready-queue entry before
+  its publication, which has no error return. Its peer list is fallible and is marked in place.
+- Fault exits drain into fixed per-CPU arrays and take the overflow list whole, because a fault exit
+  cannot be refused.
+- `Work::try_new` is the fallible work-item constructor. Its remaining `Work::new` caller is the AHCI
+  overdue scan in drivers/ahci, so that row is E1-18's (DEV-69(2)); this lane does not edit drivers/.
+  The `block_wait.rs` row #3368 merged without is added for E1-18; its push links an intrusive node.
+- `BTreeMap` inserts stay in the process table and the kernel-thread registry until E1-21a's
+  fallible ordered map (plan 14.4), as in E1-15.
+- Allocations outside the textual list stay, as in E1-15: clones of owned values such as
+  `exe_path`, `cmdline` and `Thread::clone`'s fields, which E1-21's `no_global_oom_handling` build
+  reaches.
+- Open item for the coordinator: the exit and group-kill bookkeeping. `thread_group_peers` for a
+  group kill, `groups_orphaned_by_exit`, `reparent_children_to_init` and `exec_take_over_group`
+  grow lists sized by the live rows, where no error can be returned. Reserving them needs either a
+  cursor walk of the kill path or per-row descendant accounting at fork, which is a structure change
+  (DEV-39(2)). Their row has status `exit-path`, and the guard excepts exactly its `sites` count.
+- The sweep (the brief's "allocation-failure sweeps over fork, clone and exec") has two halves,
+  because the kernel paths do not build on the host. `lifecycle_sweep.rs` refuses each allocation of
+  a clone's preparation in turn through the production `task::fallible` helpers and the
+  `DeadlineHeap` reservation, and `e1_13_lifecycle.rs` holds clone, fork, spawn and exec to making
+  their allocations and refusals before their publication step. No boot: the changes do not depend
+  on timing, hardware or publication order that those checks leave open (DEV-30).
+
 ### E1-21: the compile-time end state
 
 - Change:

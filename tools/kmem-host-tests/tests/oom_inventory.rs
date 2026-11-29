@@ -143,6 +143,8 @@ struct Scan {
     unconditional: BTreeMap<(String, String), usize>,
     /// The unconditional sites of each function: line and allocating API.
     unconditional_apis: BTreeMap<(String, String), Vec<(usize, String)>>,
+    /// The sites of each function, conditional or not: line and API.
+    all_apis: BTreeMap<(String, String), Vec<(usize, String)>>,
     /// Out-of-line modules declared under `#[cfg(test)]`.
     test_modules: BTreeSet<PathBuf>,
     /// The out-of-line module declarations: (declaring file, declared file).
@@ -169,6 +171,7 @@ impl Visitor<'_> {
             self.scan.unconditional.entry(key.clone()).or_insert(line);
             self.scan.unconditional_apis.entry(key.clone()).or_default().push((line, api.to_string()));
         }
+        self.scan.all_apis.entry(key.clone()).or_default().push((line, api.to_string()));
         self.scan.sites.entry(key).or_insert(line);
     }
 
@@ -351,7 +354,7 @@ fn scan_kernel_with_boot_tests(include_boot_tests: bool) -> Scan {
             .visit_file(&parsed);
         scan.test_modules.extend(file_scan.test_modules.iter().cloned());
         scan.children.extend(file_scan.children.iter().cloned());
-        per_file.push((file.clone(), file_scan.sites, file_scan.unconditional, file_scan.unconditional_apis));
+        per_file.push((file.clone(), file_scan.sites, file_scan.unconditional, file_scan.unconditional_apis, file_scan.all_apis));
     }
     // A module declared from a test-only file is test-only too.
     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -367,11 +370,12 @@ fn scan_kernel_with_boot_tests(include_boot_tests: bool) -> Scan {
             break;
         }
     }
-    for (file, sites, unconditional, apis) in per_file {
+    for (file, sites, unconditional, apis, all_apis) in per_file {
         if !test_files.contains(&canonical(&file)) {
             scan.sites.extend(sites);
             scan.unconditional.extend(unconditional);
             scan.unconditional_apis.extend(apis);
+            scan.all_apis.extend(all_apis);
         }
     }
     scan
@@ -621,6 +625,9 @@ fn e1_13_file(file: &str) -> bool {
 /// only with a test feature is outside the rule, and so is a site whose only
 /// rows name another conversion PR (DEV-69); a function listed by E1-13 and by
 /// another PR (fork's descriptor preparation is E1-14a's) is E1-13's to clear.
+/// The one exception is an `exit-path` row, the coordinator's open item for
+/// exit and group-kill bookkeeping: it excepts exactly its `sites` count of
+/// sites in its functions, and any other site there is reported.
 #[test]
 fn e1_13_has_no_unreserved_lifecycle_allocations() {
     let inventory = inventory();
@@ -641,8 +648,25 @@ fn e1_13_has_no_unreserved_lifecycle_allocations() {
         .filter(|site| !mine.contains(site))
         .collect();
     let scan = scan_kernel_with_boot_tests(false);
+    // `BREENIX_OOM_E1_13_DUMP=<file>` lists the sites in E1-13's files,
+    // conditional ones included, for reviewing a row's reservations.
+    if let Ok(dump) = std::env::var("BREENIX_OOM_E1_13_DUMP") {
+        let list: Vec<String> = scan.all_apis.iter()
+            .filter(|(site @ (file, _), _)| e1_13_file(file) && !elsewhere.contains(*site))
+            .flat_map(|((file, function), apis)| {
+                apis.iter().map(move |(line, api)| format!("{file}:{line} {function} ({api})"))
+            })
+            .collect();
+        std::fs::write(dump, list.join("\n")).unwrap();
+    }
+    let exit_path: BTreeSet<(String, String)> = rows.iter()
+        .filter(|row| row["owner"] == "E1-13" && row["status"] == "exit-path")
+        .flat_map(sites_of)
+        .collect();
     let mut sites: Vec<String> = scan.unconditional_apis.iter()
-        .filter(|(site @ (file, _), _)| e1_13_file(file) && !elsewhere.contains(*site))
+        .filter(|(site @ (file, _), _)| {
+            e1_13_file(file) && !elsewhere.contains(*site) && !exit_path.contains(*site)
+        })
         .flat_map(|((file, function), apis)| {
             apis.iter().map(move |(line, api)| format!("{file}:{line} {function} ({api})"))
         })
@@ -652,8 +676,25 @@ fn e1_13_has_no_unreserved_lifecycle_allocations() {
         sites.push("kernel/src/memory/slab.rs SlabBox::clone: SignalTable is still cloned infallibly".into());
     }
     for row in rows {
-        if row["owner"] == "E1-13" && row["status"] != "converted" {
-            sites.push(format!("row not converted: {} {}", row["file"], row["functions"]));
+        if row["owner"] != "E1-13" {
+            continue;
+        }
+        match row["status"].as_str() {
+            Some("converted") => {}
+            Some("exit-path") => {
+                let expected = row["sites"].as_u64()
+                    .unwrap_or_else(|| panic!("exit-path row has no `sites` count: {row}"));
+                let found: usize = sites_of(row).iter()
+                    .map(|site| scan.all_apis.get(site).map_or(0, Vec::len))
+                    .sum();
+                if found as u64 != expected {
+                    sites.push(format!(
+                        "exit-path row {} {} has {found} sites; it names {expected}",
+                        row["file"], row["functions"]
+                    ));
+                }
+            }
+            _ => sites.push(format!("row not converted: {} {}", row["file"], row["functions"])),
         }
     }
     assert!(sites.is_empty(), "E1-13 allocation sites ({}):\n{}", sites.len(), sites.join("\n"));
