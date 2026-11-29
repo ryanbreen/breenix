@@ -452,3 +452,34 @@ fn exec_commit_refuses_only_past_the_point_of_no_return() {
     }
     assert!(failures.is_empty(), "exec's commit can still refuse after the kill:\n{}", failures.join("\n"));
 }
+
+/// The code of `body` with its whitespace removed.
+fn flat(body: &str) -> String {
+    body.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// #3371 second review, Major 1: a non-leader exec keeps the old-root room
+/// it prepared. Killing the leader hands its address space to a row still on
+/// it (`transfer_address_space`), which replaced the heir's list of
+/// superseded roots, and the room exec reserved in it, with the leader's;
+/// the commit's `push_reserved` then asserts. The handoff merges the lists
+/// into room one of them already holds (`fallible::merge_reserved`), and
+/// exec's preparation reserves, on its own row, room for the roots every
+/// other row on its address space still holds as well as its own.
+#[test]
+fn exec_old_root_room_survives_the_address_space_handoff() {
+    let manager = code("kernel/src/process/manager.rs");
+    let mut failures = Vec::new();
+    let transfer = flat(function(&manager, "transfer_address_space"));
+    if transfer.contains("to.pending_old_page_tables=") {
+        failures.push("transfer_address_space replaces the heir's superseded roots and their room".to_string());
+    }
+    if !transfer.contains("merge_reserved(&mutto.pending_old_page_tables,") {
+        failures.push("transfer_address_space does not merge the superseded roots into the heir's room".to_string());
+    }
+    let hold = flat(function(&manager, "hold_exec_room"));
+    if !hold.contains(".pending_old_page_tables.try_reserve(self.old_roots_on_address_space(pid).saturating_add(1))") {
+        failures.push("hold_exec_room reserves no room for the roots the other rows on its address space hold".to_string());
+    }
+    assert!(failures.is_empty(), "exec's old-root room is lost at the handoff:\n{}", failures.join("\n"));
+}
