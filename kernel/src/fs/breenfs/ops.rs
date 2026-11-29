@@ -1044,7 +1044,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// list, plan each edit against the trees as they stand and reserve what
     /// the plans ask of the transaction. A refusal leaves it unchanged. The
     /// plan stays in the transaction's pool for `apply_prepared`; the next
-    /// `prepare` drops a plan that was never applied.
+    /// `prepare` drops a plan left unapplied.
     pub(super) fn prepare<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<(T, Prepared), Error> {
         if self.staged.is_some() {
             return Err(Error::EIO);

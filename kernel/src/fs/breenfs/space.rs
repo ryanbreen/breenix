@@ -656,7 +656,7 @@ impl Quarantine {
         }
         // The eligible generations' runs move to the promotion whole: a
         // copy would be one buffer in proportion to the runs. split_off
-        // takes its room first, so a refusal here also changes nothing.
+        // takes its room first, so a refusal here also leaves both as they were.
         let later = self.released.split_off(&limit.saturating_add(1))?;
         promotion.released = core::mem::replace(&mut self.released, later);
         *free = staged;

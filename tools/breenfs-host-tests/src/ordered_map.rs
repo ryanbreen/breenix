@@ -118,9 +118,9 @@ fn ordered_map_refused_insert_changes_nothing() {
     assert!(result.is_err() && set.is_empty());
 }
 
-// Review M8 on #3362: appended keys put every split in the last chunk, which
-// splits again after HALF more inserts, not HALF + 1. A reservation for n
-// such inserts must still cover them all.
+// Review M8 on #3362: appended keys land in the last chunk, so its splits
+// stack up; it splits again after HALF more inserts, not HALF + 1. A
+// reservation for n such inserts must cover those n inserts.
 #[test]
 fn ordered_map_reservation_covers_appended_splits() {
     for existing in [0u64, 1, 63, 64, 65, 200] {

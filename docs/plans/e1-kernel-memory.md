@@ -2707,6 +2707,42 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   - The latch-branch source check (`failure_latch_error_arms_are_named`) reads the branch names from
     preparation's error tuples and the one `abandon` dispatch, which the restartable preparation
     uses in place of an `abandon` call per step.
+- Review answer on #3362 (DEV-39(2) details):
+  - `OrderedMap::reserve_inserts` bounds repeated splits by HALF inserts each, not HALF + 1. The
+    half that takes a split's insert holds HALF + 1 entries, so it splits again HALF inserts later.
+  - Promotion inserts into a copy of the FREE index and swaps it in only after both PENDING scans,
+    because undoing coalesced inserts after a refused read would itself need room. The copy
+    reserves the room earlier callers held in FREE (`FreeIndex::reserved`).
+  - `Files::open_inodes`, the mount's snapshot catalogue and the touch map move to the ordered
+    map, beyond DEV-88(1)'s list. Open and close replay, snapshot create and retention insert into
+    them after an operation began, and alloc's maps cannot report a refusal there.
+  - `Files::prepare` and `apply_prepared` are `staged_whole`'s two passes, split so a write,
+    a mapped writeback and a growing resize plan their inode edit before the page edit. Each path
+    computes the inode it stores first, because a planned value is matched by its bytes.
+  - The sync after a snapshot change retries after 200 ms while it returns ENOMEM, because the
+    change is made and ENOMEM would report it as refused. fsync waiters wait the same way
+    (DEV-88(3)).
+  - A shutdown whose sync fails for allocation reopens admission and returns ENOMEM, as a refused
+    writeback does. The failing sync is ENOMEM, or ETIMEDOUT with N parked or a refusal recorded.
+    A shutdown of a failed mount abandons a parked N before the worker stops. The scrub that
+    shutdown stopped stays stopped.
+  - `park` wakes the waiters but not the worker, so the worker keeps its 200 ms retry delay.
+  - The allocation sweep's parent checks that each child reached its ordinal. Edit(EmptyRoot)
+    counted 797 and 798 allocations on different launches of one binary. So one launch may end one
+    short of the baseline's last ordinal, and that is reported rather than failed. The cause of the
+    variation is not identified.
+- Open after the #3362 review answer, for the coordinator:
+  - C3, a refused AHCI waiter during publication writes. Parking N there needs the block cache to
+    let a publisher abandon a hold group: its Dirty entries keep the group, a new group's stage
+    of the same block is refused, and a peer-assisted `OutOfMemory` stays in the group. A refusal
+    after ring 0's superblock is written must instead retry in place. This is a block cache
+    interface change (or a preallocated AHCI write waiter), so it is not made here.
+  - M10, replay's allocations after acknowledgement. The deviation above, replay restarting from
+    N's installed view instead of DEV-80's per-mutation reservation, stands until the coordinator
+    rules on it.
+  - C2's shrinking resize. It still edits pages before its extent trim and inode edit:
+    `remove_range` changes reference counts on the transaction directly, so the trim cannot run
+    in the staged pass until those count changes are staged too.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 
