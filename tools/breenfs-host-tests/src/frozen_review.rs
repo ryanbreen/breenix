@@ -526,6 +526,167 @@ fn e1_15b_snapshot_delete_refusals_preserve_acknowledged_writes() {
     namespace_refusals(NamespaceEdit::DeleteRoot, format::NODE_SIZE);
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Sweep {
+    Publish,
+    Replay,
+    AdmitWrite,
+    AdmitEdit(NamespaceEdit),
+    Edit(NamespaceEdit),
+}
+
+const SWEEPS: &[Sweep] = &[
+    Sweep::Publish,
+    Sweep::Replay,
+    Sweep::AdmitWrite,
+    Sweep::AdmitEdit(NamespaceEdit::Create),
+    Sweep::AdmitEdit(NamespaceEdit::Rename),
+    Sweep::AdmitEdit(NamespaceEdit::Unlink),
+    Sweep::Edit(NamespaceEdit::Create),
+    Sweep::Edit(NamespaceEdit::Rename),
+    Sweep::Edit(NamespaceEdit::Unlink),
+    Sweep::Edit(NamespaceEdit::Snapshot),
+    Sweep::Edit(NamespaceEdit::EmptyRoot),
+    Sweep::Edit(NamespaceEdit::DeleteRoot),
+];
+
+fn sweep_case(case: Sweep, ordinal: usize) -> usize {
+    use super::dirty_heap_bound::sweep_allocation;
+
+    const NEXT: &[u8] = b"later write";
+    let base = image(16384, 64, &[(b"file", 2, b'A'), (b"victim", 0, 0)]);
+    let (disk, fs) = mount(base, true, 2_415_156_090);
+    if matches!(case, Sweep::Edit(NamespaceEdit::DeleteRoot)) {
+        fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
+    }
+    let node = open(&fs, b"file");
+    let victim = fs.lookup(ROOT_DIR, b"victim").unwrap();
+    // Initialize the host-only publication measurements before injection.
+    publish_open(&fs);
+    i7::take_publishers(fs.inner.mounted_root.device.identity);
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let next_offset = BLOCK_SIZE as u64;
+    let mut next = false;
+    let mut edited = None;
+    let points = match case {
+        Sweep::Publish => {
+            let generation = fs.inner.state.lock().durable.generation + 1;
+            let (result, points) = sweep_allocation(ordinal, || {
+                fs.commit_generation_up_to(0, generation, true)
+            });
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            if result == Err(Errno(ENOMEM)) {
+                assert_eq!(fs.inner.state.lock().durable.generation, generation - 1);
+                assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true));
+            } else {
+                assert_eq!(result, Ok(true));
+            }
+            points
+        }
+        Sweep::Replay => {
+            let (live, handle) = (fs.clone(), node.clone());
+            commit_with(&fs, "publication", true, move || {
+                assert!(live.inner.state.lock().pending.is_some());
+                assert_eq!(write_at(&live, &handle, next_offset, NEXT), Ok(NEXT.len()));
+                NamespaceEdit::Create.run(&live, victim).unwrap();
+            });
+            next = true;
+            edited = Some((NamespaceEdit::Create, true));
+            let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
+            assert!(done, "the write and create fit in one replay share");
+            points
+        }
+        Sweep::AdmitWrite | Sweep::AdmitEdit(_) => {
+            let (live, handle) = (fs.clone(), node.clone());
+            let (result, points) = commit_with(&fs, "publication", true, move || {
+                assert!(live.inner.state.lock().pending.is_some());
+                sweep_allocation(ordinal, || match case {
+                    Sweep::AdmitWrite => write_at(&live, &handle, next_offset, NEXT)
+                        .map(|bytes| assert_eq!(bytes, NEXT.len())).map_err(WriteError::errno),
+                    Sweep::AdmitEdit(edit) => edit.run(&live, victim),
+                    _ => unreachable!(),
+                })
+            });
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            if let Sweep::AdmitEdit(edit) = case {
+                edited = Some((edit, result.is_ok()));
+            } else {
+                next = result.is_ok();
+            }
+            points
+        }
+        Sweep::Edit(edit) => {
+            let (result, points) = sweep_allocation(ordinal, || edit.run(&fs, victim));
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            edited = Some((edit, result.is_ok()));
+            points
+        }
+    };
+    let check = |view: &Fs, node: &VNode| {
+        assert_eq!(read_at(view, node, 0, PREFIX.len()), PREFIX);
+        let expected = if next { NEXT } else { &[b'A'; NEXT.len()] };
+        assert_eq!(read_at(view, node, next_offset, NEXT.len()), expected);
+        if let Some((edit, applied)) = edited {
+            edit.check(view, applied);
+        }
+    };
+    writable_with_acknowledged_bytes(&fs, &node, (case, ordinal));
+    check(&fs, &node);
+    fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_091);
+    check(&cold, &open(&cold, b"file"));
+    assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
+    assert!(ordinal <= points, "fixture did not reach allocation {ordinal}");
+    points
+}
+
+#[test]
+fn e1_15b_allocation_point_sweep() {
+    const CHILD: &str = "BREENFS_E1_15B_ALLOCATION_SWEEP";
+    const POINTS: &str = "BREENFS_ALLOCATION_POINTS=";
+    if let Ok(request) = std::env::var(CHILD) {
+        let (case, ordinal) = request.split_once('/').unwrap();
+        let points = sweep_case(SWEEPS[case.parse::<usize>().unwrap()], ordinal.parse().unwrap());
+        println!("{POINTS}{points}");
+        return;
+    }
+
+    // A refusal in an infallible container can abort. Isolate each ordinal
+    // so the failure is reported with its operation and allocation number.
+    let executable = std::env::current_exe().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let test = alloc::format!("{module}::e1_15b_allocation_point_sweep");
+    let child = |case, ordinal| {
+        let output = std::process::Command::new(&executable)
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, alloc::format!("{case}/{ordinal}"))
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let points = stdout.lines().find_map(|line| line.strip_prefix(POINTS))
+            .and_then(|points| points.parse::<usize>().ok());
+        if output.status.success() {
+            if let Some(points) = points { return Ok(points); }
+        }
+        Err(alloc::format!("{}\n{}\n{}", output.status, stdout,
+            String::from_utf8_lossy(&output.stderr)))
+    };
+    let mut failures = Vec::new();
+    for (index, case) in SWEEPS.iter().enumerate() {
+        let points = child(index, 0).unwrap_or_else(|error| panic!("{case:?} baseline: {error}"));
+        assert!(points != 0 || matches!(case, Sweep::Replay), "{case:?} made no allocations");
+        println!("{case:?} has {points} allocation points");
+        for ordinal in 1..=points {
+            if let Err(error) = child(index, ordinal) {
+                failures.push(alloc::format!("{case:?} allocation {ordinal}: {error}"));
+                break;
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 // Review C2: deleting a snapshot drops its tree's reference before the ROOT
 // removal reserves its queue slot. A refused slot must not publish the
 // reference drop with the ROOT still naming the tree.

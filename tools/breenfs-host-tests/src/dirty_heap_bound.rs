@@ -24,6 +24,7 @@ const RETAINED_BOUND: usize = MIB;
 
 std::thread_local! {
     static FAIL: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    static ALLOCATION_SWEEP: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     static LIVE: Cell<isize> = const { Cell::new(0) };
     static PEAK: Cell<isize> = const { Cell::new(0) };
     static LARGEST: Cell<usize> = const { Cell::new(0) };
@@ -45,11 +46,31 @@ pub(super) fn largest_allocation<T>(run: impl FnOnce() -> T) -> (T, usize) {
     (result, LARGEST.with(|largest| largest.replace(previous.max(largest.get()))))
 }
 fn reject(size: usize) -> bool {
+    if ALLOCATION_SWEEP.try_with(|sweep| {
+        let Some((refuse, seen)) = sweep.get() else { return false; };
+        let next = seen + 1;
+        sweep.set(Some((refuse, next)));
+        refuse == next
+    }).unwrap_or(false) {
+        return true;
+    }
     FAIL.try_with(|fail| match fail.get() {
         Some((target, 1)) if target == size => { fail.set(None); true }
         Some((target, nth)) if target == size => { fail.set(Some((target, nth - 1))); false }
         _ => false,
     }).unwrap_or(false)
+}
+/// Count every heap request in `run`, refusing the selected one. Zero counts
+/// without refusing. Use a child test process for paths with infallible sites.
+pub(super) fn sweep_allocation<T>(refuse: usize, run: impl FnOnce() -> T) -> (T, usize) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { ALLOCATION_SWEEP.with(|sweep| sweep.set(None)); }
+    }
+    ALLOCATION_SWEEP.with(|sweep| assert!(sweep.replace(Some((refuse, 0))).is_none()));
+    let _reset = Reset;
+    let result = run();
+    (result, ALLOCATION_SWEEP.with(|sweep| sweep.get().unwrap().1))
 }
 fn reject_nth() -> bool {
     if !super::super::ops::cache_allocations::active() {
