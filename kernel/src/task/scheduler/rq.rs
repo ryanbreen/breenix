@@ -2404,30 +2404,53 @@ const RECLAIM_BATCH: usize = 16;
 /// pin is released (`Scheduler::unpinned_free`). Returns the threads to free.
 #[cfg(target_arch = "x86_64")]
 pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>> {
+    use crate::task::fallible::push_reserved;
     splice_spawned(scheduler);
+    // The pass's lists are reserved before it changes anything: a pass that
+    // cannot allocate them reclaims nothing, keeps the unreclaimed count and
+    // is retried by the next one (plan 7.4, kernel workers; E1-13).
+    let dead_now = INDEX
+        .iter()
+        .filter(|slot| live_key(slot.key.load(Ordering::Acquire)) && slot.flags.load(Ordering::Acquire) & DEAD != 0)
+        .count();
     let mut freed = alloc::vec::Vec::new();
+    let mut dead: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+    let mut reclaimed = alloc::vec::Vec::new();
+    if freed.try_reserve(scheduler.unpinned_free.len() + RECLAIM_BATCH).is_err()
+        || dead.try_reserve_exact(dead_now).is_err()
+        || reclaimed.try_reserve_exact(RECLAIM_BATCH).is_err()
+        || scheduler.unpinned_free.try_reserve(RECLAIM_BATCH).is_err()
+        || scheduler.retirement_grace.try_reserve(dead_now).is_err()
+    {
+        return freed;
+    }
     scheduler.collect_unlinked_threads(&mut freed);
     // Taken before the index is read, and what is left added back below: a
     // thread that terminates meanwhile keeps its count (`TERMINATED_UNRECLAIMED`).
     super::TERMINATED_UNRECLAIMED.swap(0, Ordering::AcqRel);
-    let dead: alloc::vec::Vec<u64> = INDEX
-        .iter()
-        .filter_map(|slot| {
-            let key = slot.key.load(Ordering::Acquire);
-            (live_key(key) && slot.flags.load(Ordering::Acquire) & DEAD != 0).then(|| key - 1)
-        })
-        .collect();
+    // Threads that died after the count above do not fit the reserved list;
+    // they keep their count for the next pass.
+    let mut unlisted = 0usize;
+    for slot in INDEX.iter() {
+        let key = slot.key.load(Ordering::Acquire);
+        if live_key(key) && slot.flags.load(Ordering::Acquire) & DEAD != 0 {
+            if dead.len() < dead.capacity() {
+                push_reserved(&mut dead, key - 1);
+            } else {
+                unlisted += 1;
+            }
+        }
+    }
     scheduler.retirement_grace.retain(|grace| dead.contains(&grace.thread_id));
     for &tid in dead.iter() {
         if !scheduler.retirement_grace.iter().any(|grace| grace.thread_id == tid) {
-            scheduler.retirement_grace.push(super::RetirementGrace {
+            push_reserved(&mut scheduler.retirement_grace, super::RetirementGrace {
                 thread_id: tid,
                 after_epoch: super::retirement_grace_target(),
             });
         }
     }
     let me = super::current_cpu_id_raw();
-    let mut reclaimed = alloc::vec::Vec::with_capacity(RECLAIM_BATCH);
     for &tid in dead.iter() {
         if reclaimed.len() == RECLAIM_BATCH {
             break;
@@ -2470,14 +2493,14 @@ pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>>
         remove(tid);
         drop(held);
         scheduler.retirement_grace.retain(|grace| grace.thread_id != tid);
-        reclaimed.push(scheduler.threads.remove(at));
+        push_reserved(&mut reclaimed, scheduler.threads.remove(at));
     }
     let reclaimed_count = reclaimed.len();
     scheduler.unpinned_free.append(&mut reclaimed);
     scheduler.collect_unlinked_threads(&mut freed);
     // What is left to do: terminated threads still indexed, and threads
     // waiting for the last pin to go.
-    let left = dead.len() - reclaimed_count + scheduler.unpinned_free.len();
+    let left = dead.len() + unlisted - reclaimed_count + scheduler.unpinned_free.len();
     super::TERMINATED_UNRECLAIMED.fetch_add(left as u64, Ordering::Release);
     freed
 }

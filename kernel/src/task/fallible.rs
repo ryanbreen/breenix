@@ -65,6 +65,17 @@ pub fn push_reserved<T>(buffer: &mut Vec<T>, value: T) {
     buffer.push(value);
 }
 
+/// `collect` into room reserved for `len` items first; items past `len` are
+/// not taken.
+pub fn try_collect<T>(items: impl Iterator<Item = T>, len: usize) -> Result<Vec<T>, NoMemory> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| NoMemory)?;
+    for item in items.take(len) {
+        out.push(item);
+    }
+    Ok(out)
+}
+
 /// A copy of `items`.
 pub fn try_to_vec<T: Clone>(items: &[T]) -> Result<Vec<T>, NoMemory> {
     let mut copy = Vec::new();

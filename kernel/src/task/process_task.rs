@@ -51,11 +51,12 @@ impl DeferredFaultExitBuffer {
             .all(|slot| slot.load(Ordering::Acquire) == DEFERRED_FAULT_EXIT_EMPTY)
     }
 
-    fn drain(&self, out: &mut alloc::vec::Vec<u64>) {
+    /// Take each queued exit and hand it to `each`, without collecting them.
+    fn drain(&self, mut each: impl FnMut(u64)) {
         for slot in &self.slots {
             let tid = slot.swap(DEFERRED_FAULT_EXIT_EMPTY, Ordering::AcqRel);
             if tid != DEFERRED_FAULT_EXIT_EMPTY {
-                out.push(tid);
+                each(tid);
             }
         }
     }
@@ -1367,12 +1368,24 @@ pub fn drain_deferred_fault_sigsegv_exits() {
     // belongs to task-context reclamation there. x86 calls it from its daemon.
     #[cfg(target_arch = "x86_64")]
     crate::ipc::shmem::drain_signal_pages();
-    let mut tids = alloc::vec::Vec::new();
-    for buf in &DEFERRED_FAULT_EXIT_BUFFERS {
-        buf.drain(&mut tids);
+    // The rings are drained, and the overflow list taken whole, before any
+    // exit is handled, as when they were collected, and without allocating:
+    // a fault exit cannot be refused (E1-13). The overflow's next spill
+    // reserves its room again (`spill_fault_exit`).
+    let mut ring_exits = [[0u64; DEFERRED_FAULT_EXIT_SLOTS]; scheduler::MAX_CPUS];
+    let mut ring_counts = [0usize; scheduler::MAX_CPUS];
+    for (cpu, buf) in DEFERRED_FAULT_EXIT_BUFFERS.iter().enumerate() {
+        buf.drain(|entry| {
+            ring_exits[cpu][ring_counts[cpu]] = entry;
+            ring_counts[cpu] += 1;
+        });
     }
-    crate::arch_without_interrupts(|| tids.append(&mut DEFERRED_FAULT_EXIT_OVERFLOW.lock()));
-    for entry in tids {
+    let overflow = crate::arch_without_interrupts(|| core::mem::take(&mut *DEFERRED_FAULT_EXIT_OVERFLOW.lock()));
+    let rings = ring_exits
+        .iter()
+        .zip(ring_counts.iter())
+        .flat_map(|(exits, &count)| exits[..count].iter().copied());
+    for entry in rings.chain(overflow) {
         let tid = entry & (FAULT_EXIT_NEGATIVE - 1);
         let magnitude = (entry >> FAULT_EXIT_STATUS_SHIFT) as i32;
         let exit_code = if entry & FAULT_EXIT_NEGATIVE != 0 { -magnitude } else { magnitude };
@@ -3900,10 +3913,10 @@ pub fn deferred_fault_ring_overflow_injection() -> bool {
     }
 
     drained.clear();
-    buffer.drain(&mut drained);
+    buffer.drain(|tid| drained.push(tid));
     let quiescent_count = drained.len();
     drained.clear();
-    buffer.drain(&mut drained);
+    buffer.drain(|tid| drained.push(tid));
 
     accepted == DEFERRED_FAULT_EXIT_SLOTS
         && quiescent_count == DEFERRED_FAULT_EXIT_SLOTS

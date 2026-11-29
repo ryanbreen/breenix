@@ -78,8 +78,10 @@ fn setup_kernel_tls() -> Result<(), &'static str> {
     // Register the TLS block with the manager
     // NOTE: TLS_MANAGER was just initialized and we're single-threaded here,
     // so this lock acquisition is safe (no interrupts enabled yet).
+    // Boot, before PID 1 runs: a refusal stops the boot (plan 7.4).
     if let Some(ref mut manager) = *TLS_MANAGER.lock() {
-        manager.tls_blocks.push(tls_block);
+        manager.tls_blocks.try_reserve(1).expect("boot: kernel TLS entry");
+        crate::task::fallible::push_reserved(&mut manager.tls_blocks, tls_block);
     }
 
     // Create TCB for kernel thread
@@ -197,11 +199,13 @@ pub fn allocate_thread_tls_with_stack(stack_pointer: VirtAddr) -> Result<u64, &'
         let mut manager_lock = TLS_MANAGER.lock();
         let manager = manager_lock.as_mut().ok_or("TLS manager not initialized")?;
 
+        // Room for the entry before the block, so a refusal leaks nothing.
+        manager.tls_blocks.try_reserve(1).map_err(|_| "TLS registration allocation failed")?;
         // Allocate TLS block (doesn't lock TLS_MANAGER - we already hold it)
         let tls_block = allocate_tls_block()?;
 
         // Register the TLS block with the manager
-        manager.tls_blocks.push(tls_block);
+        crate::task::fallible::push_reserved(&mut manager.tls_blocks, tls_block);
 
         // Get thread ID
         let thread_id = manager.next_thread_id;
@@ -221,7 +225,25 @@ pub fn allocate_thread_tls_with_stack(stack_pointer: VirtAddr) -> Result<u64, &'
     })
 }
 
-/// Register a thread with a specific TLS block
+/// Make room for thread `thread_id`'s registration, so that
+/// `register_thread_tls` for it does not allocate: fork reserves before it
+/// publishes the child and registers after (E1-13). No logging, so it may be
+/// called under PROCESS_MANAGER.
+pub fn reserve_thread_tls(thread_id: u64) -> Result<(), &'static str> {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut manager_lock = TLS_MANAGER.lock();
+        let manager = manager_lock.as_mut().ok_or("TLS manager not initialized")?;
+        let needed = (thread_id as usize + 1).saturating_sub(manager.tls_blocks.len());
+        manager
+            .tls_blocks
+            .try_reserve(needed)
+            .map_err(|_| "TLS registration allocation failed")
+    })
+}
+
+/// Register a thread with a specific TLS block. Refused, with nothing
+/// registered, when the table cannot grow to hold `thread_id`; after
+/// `reserve_thread_tls(thread_id)` it does not allocate.
 pub fn register_thread_tls(thread_id: u64, tls_block: VirtAddr) -> Result<(), &'static str> {
     // Disable interrupts to prevent deadlock with context switch TLS access
     x86_64::instructions::interrupts::without_interrupts(|| {
@@ -229,8 +251,14 @@ pub fn register_thread_tls(thread_id: u64, tls_block: VirtAddr) -> Result<(), &'
         let manager = manager_lock.as_mut().ok_or("TLS manager not initialized")?;
 
         // Ensure the tls_blocks vector is large enough
+        let needed = (thread_id as usize + 1).saturating_sub(manager.tls_blocks.len());
+        manager
+            .tls_blocks
+            .try_reserve(needed)
+            .map_err(|_| "TLS registration allocation failed")?;
         while manager.tls_blocks.len() <= thread_id as usize {
-            manager.tls_blocks.push(VirtAddr::new(0)); // Add placeholder entries
+            // Add placeholder entries, into the room reserved above.
+            crate::task::fallible::push_reserved(&mut manager.tls_blocks, VirtAddr::new(0));
         }
 
         // Set the TLS block for this thread

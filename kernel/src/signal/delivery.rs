@@ -1729,7 +1729,8 @@ pub fn terminate_thread_group_peers(pid: crate::process::ProcessId, exit_code: i
                 leader.restate_exit_status(exit_code);
             }
         }
-        mark_thread_group_peers(manager, pid, exit_code, current, false)
+        let peers = manager.thread_group_peers(pid);
+        mark_thread_group_peers(manager, peers, exit_code, current, false)
     })
     .unwrap_or_default();
     for peer in peers {
@@ -1751,7 +1752,9 @@ pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> bool {
         if caller.group_exit_code.is_some() || sigkill_pending(caller) {
             return None;
         }
-        let peers = manager.thread_group_peers(pid);
+        // A refused list or reservation, before any peer is excluded,
+        // leaves the group intact (E1-13).
+        let peers = manager.try_thread_group_peers(pid).ok()?;
         // Reserve before excluding any peer: failure leaves the group intact.
         let capacity = peers.iter().filter_map(|peer| manager.get_process(*peer))
             .fold(0usize, |n, row| n.saturating_add(row.signals.exec_pending_capacity()));
@@ -1766,7 +1769,7 @@ pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> bool {
         // A sender either precedes this drain or observes exec_victim after
         // its post and regenerates under PM on the surviving thread.
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        for peer in peers {
+        for &peer in &peers {
             if let Some(row) = manager.get_process_mut(peer) {
                 row.signals.collect_sent_signals();
             }
@@ -1780,7 +1783,7 @@ pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> bool {
                 }
             }
         }
-        Some(mark_thread_group_peers(manager, pid, 0, current, true))
+        Some(mark_thread_group_peers(manager, peers, 0, current, true))
     })
     .flatten();
     let Some(peers) = peers else {
@@ -1792,17 +1795,16 @@ pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> bool {
     true
 }
 
-/// Mark the other live rows of `pid`'s thread group as dying with
+/// Mark `peers`, the other live rows of a thread group, as dying with
 /// `exit_code`, and as killed by an exec when `by_exec`, under
-/// PROCESS_MANAGER, and return the ones to kill.
+/// PROCESS_MANAGER, and return the ones to kill, filtered in place.
 fn mark_thread_group_peers(
     manager: &mut crate::process::ProcessManager,
-    pid: crate::process::ProcessId,
+    mut peers: alloc::vec::Vec<crate::process::ProcessId>,
     exit_code: i32,
     current: Option<u64>,
     by_exec: bool,
 ) -> alloc::vec::Vec<crate::process::ProcessId> {
-    let mut peers = manager.thread_group_peers(pid);
     peers.retain(|&peer| {
         let Some(row) = manager.get_process_mut(peer) else {
             return false;

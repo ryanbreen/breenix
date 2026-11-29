@@ -440,7 +440,8 @@ impl ProcessManager {
             .processes
             .live_row_mut(&provisional_pid)
             .and_then(|process| process.main_thread.as_mut())
-            .map(|main_thread| Box::new(main_thread.publish_to_scheduler()));
+            // Init is published once, at boot: a refusal stops the boot (plan 7.4).
+            .map(|main_thread| Box::try_new(main_thread.publish_to_scheduler()).expect("boot: init thread box"));
         let Some(main_thread) = main_thread else {
             // A failed initial publication owns only its freshly-created stdio
             // descriptors; no pipe/FIFO close notification can be produced here.
@@ -1651,13 +1652,9 @@ impl ProcessManager {
         let thread_id = crate::task::thread::allocate_thread_id();
 
         let actual_tls_block = VirtAddr::new(0x10000 + thread_id * 0x1000);
-        if let Err(e) = crate::tls::register_thread_tls(thread_id, actual_tls_block) {
-            log::warn!(
-                "Failed to register thread {} with TLS system: {}",
-                thread_id,
-                e
-            );
-        }
+        // Dispatch needs the registration (`switch_tls`): a refusal fails
+        // the build before the row is published (E1-13).
+        crate::tls::register_thread_tls(thread_id, actual_tls_block)?;
 
         const USER_STACK_SIZE: usize = 64 * 1024;
         let stack_bottom = stack_top - USER_STACK_SIZE as u64;
@@ -2243,12 +2240,17 @@ impl ProcessManager {
     /// Tombstone-blind, like every other live-process query: once a row is
     /// reaped it is no longer a process anyone may enumerate.
     #[allow(dead_code)]
+    /// The test programs' and self-tests' form: their callers have no error
+    /// return, so a refused list stops the kernel, as before E1-13.
     pub fn all_pids(&self) -> Vec<ProcessId> {
-        self.processes
-            .iter()
-            .filter(|(_, row)| !row.is_tombstone())
-            .map(|(pid, _)| *pid)
-            .collect()
+        let mut pids = Vec::new();
+        pids.try_reserve_exact(self.processes.len()).expect("test: process list");
+        for (pid, row) in self.processes.iter() {
+            if !row.is_tombstone() {
+                crate::task::fallible::push_reserved(&mut pids, *pid);
+            }
+        }
+        pids
     }
 
     /// Get process count. Tombstone-blind.
@@ -2547,8 +2549,17 @@ impl ProcessManager {
     /// The other live rows of `pid`'s thread group: rows created by `clone`
     /// with `CLONE_VM` share a group id (`thread_group_id`, or the leader's own
     /// pid), and together they are one POSIX process.
+    ///
+    /// The group-kill path's form: it cannot return an error, so its list is
+    /// collected as before E1-13 (open item, plan E1-13 decisions).
     pub fn thread_group_peers(&self, pid: ProcessId) -> Vec<ProcessId> {
         self.thread_group_peer_ids(pid).collect()
+    }
+
+    /// `thread_group_peers`, refused when the list cannot be allocated.
+    pub fn try_thread_group_peers(&self, pid: ProcessId) -> Result<Vec<ProcessId>, crate::task::fallible::NoMemory> {
+        let count = self.thread_group_peer_ids(pid).count();
+        crate::task::fallible::try_collect(self.thread_group_peer_ids(pid), count)
     }
 
     /// `thread_group_peers`, walked in place rather than collected.
@@ -2967,11 +2978,16 @@ impl ProcessManager {
     /// delivery, the pty pgid scan and the contract runner all read this, and a
     /// reaped row is not a process any of them may act on.
     #[allow(dead_code)]
+    /// The self-tests' form, as `all_pids`.
     pub fn all_processes(&self) -> Vec<&Process> {
-        self.processes
-            .values()
-            .filter(|row| !row.is_tombstone())
-            .collect()
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(self.processes.len()).expect("test: process list");
+        for row in self.processes.values() {
+            if !row.is_tombstone() {
+                crate::task::fallible::push_reserved(&mut rows, row);
+            }
+        }
+        rows
     }
 
     /// Fork a process - create a child process that's a copy of the parent
@@ -3700,7 +3716,10 @@ impl ProcessManager {
         // registration after it drops the PM guard and before it hands the
         // child to `scheduler::spawn_front`, which is the first moment the
         // child can be dispatched and therefore the first moment
-        // `context_switch`'s `switch_tls` can need it.
+        // `context_switch`'s `switch_tls` can need it. Its room is reserved
+        // here, before the child is published, so that registration does not
+        // allocate; the reservation takes the TLS lock but does not log (E1-13).
+        crate::tls::reserve_thread_tls(child_thread_id)?;
         let child_tls_block = VirtAddr::new(0x10000 + child_thread_id * 0x1000);
 
         // Allocate a kernel stack for the child thread (userspace threads need kernel stacks)
@@ -4027,14 +4046,9 @@ impl ProcessManager {
             // Allocate a TLS block for this thread ID
             let child_tls_block = VirtAddr::new(0x10000 + child_thread_id * 0x1000);
 
-            // Register this thread with the TLS system
-            if let Err(e) = crate::tls::register_thread_tls(child_thread_id, child_tls_block) {
-                log::warn!(
-                    "Failed to register thread {} with TLS system: {}",
-                    child_thread_id,
-                    e
-                );
-            }
+            // Register this thread with the TLS system, before the child is
+            // published: dispatch needs it (E1-13).
+            crate::tls::register_thread_tls(child_thread_id, child_tls_block)?;
 
             // Allocate a kernel stack for the child thread (userspace threads need kernel stacks)
             let (child_kernel_stack_top, child_kernel_stack_allocation) =

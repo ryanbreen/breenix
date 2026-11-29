@@ -1756,7 +1756,8 @@ fn sys_fork_with_parent_context(
             // be dispatched until `spawn_front` below puts it on the ready
             // queue, and `context_switch`'s `switch_tls(thread_id)` (the only
             // consumer of this registration) runs on that dispatch, aborting
-            // it if the thread is unregistered.
+            // it if the thread is unregistered. `complete_fork` reserved its
+            // room before it published the child, so it does not allocate.
             if let Err(e) = crate::tls::register_thread_tls(child_thread_id, child_tls_block) {
                 log::warn!(
                     "sys_fork: Failed to register TLS for child thread {}: {}",

@@ -170,8 +170,13 @@ pub fn totals() -> (u32, u32) {
 
 /// Allocate the snapshot before acquiring the leaf lock.
 /// Called only by the completion reporter, after dropping PROCESS_MANAGER.
+/// A refused snapshot is empty: the report still counts the nonzero exits,
+/// and `FailureList` marks the names it could not list (E1-13).
 pub fn snapshot_failures() -> Vec<ExitFailure> {
-    let mut snapshot = Vec::with_capacity(MAX_FAILURES);
+    let mut snapshot = Vec::new();
+    if snapshot.try_reserve_exact(MAX_FAILURES).is_err() {
+        return snapshot;
+    }
     with_failure_table_interrupts_disabled(|| {
         let failures = USERSPACE_FAILURES.lock();
         snapshot.extend_from_slice(&failures.failures[..failures.len]);

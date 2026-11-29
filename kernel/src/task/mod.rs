@@ -127,7 +127,8 @@ impl Task {
     pub fn new(future: impl Future<Output = ()> + 'static) -> Task {
         Task {
             id: TaskId::new(),
-            future: Box::pin(future),
+            // Executor tasks are spawned at boot: a refusal stops the boot (plan 7.4).
+            future: Box::into_pin(Box::try_new(future).expect("boot: executor task")),
         }
     }
 

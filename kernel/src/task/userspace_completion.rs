@@ -55,7 +55,9 @@ fn report_when_finished() {
                     }
                     let binary = crate::userspace_test::get_test_binary("sigkill_teardown_test");
                     crate::process::creation::create_user_process(
-                        alloc::string::String::from("sigkill_teardown_test"), &binary,
+                        crate::task::fallible::try_string("sigkill_teardown_test")
+                            .expect("test: teardown test name"),
+                        &binary,
                     ).expect("cannot start canonical SIGKILL teardown test");
                     teardown_test_started = true;
                     commit_polls = 0;

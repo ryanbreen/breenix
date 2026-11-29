@@ -351,7 +351,10 @@ pub fn init_online_daemons() {
             continue;
         }
         let handle = KSOFTIRQD[cpu].call_once(|| {
-            let name = alloc::format!("ksoftirqd/{cpu}");
+            // Started once per CPU at bring-up, before PID 1 runs: a refusal stops
+            // the boot (plan 7.4).
+            let name = crate::task::fallible::try_format(format_args!("ksoftirqd/{cpu}"))
+                .expect("boot: ksoftirqd name");
             kthread_run_on_cpu(ksoftirqd_fn, &name, cpu)
                 .expect("could not spawn CPU-local ksoftirqd")
         });

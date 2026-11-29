@@ -1841,7 +1841,8 @@ pub fn try_dump_state() -> Option<SchedulerDumpInfo> {
         per_cpu_previous[cpu] = sched.cpu_state[cpu].previous_thread.unwrap_or(0);
     }
 
-    let threads: alloc::vec::Vec<ThreadDumpEntry> = sched
+    // A dump that cannot allocate its lists is not taken (E1-13).
+    let threads: alloc::vec::Vec<ThreadDumpEntry> = super::fallible::try_collect(sched
         .threads
         .iter()
         .map(|t| {
@@ -1878,14 +1879,14 @@ pub fn try_dump_state() -> Option<SchedulerDumpInfo> {
                 x30,
                 sp,
             }
-        })
-        .collect();
+        }), sched.threads.len())
+    .ok()?;
 
-    let ready_queue_ids: alloc::vec::Vec<u64> = sched
-        .per_cpu_queues
-        .iter()
-        .flat_map(|q| q.iter().copied())
-        .collect();
+    let ready_queue_ids: alloc::vec::Vec<u64> = super::fallible::try_collect(
+        sched.per_cpu_queues.iter().flat_map(|q| q.iter().copied()),
+        ready_queue_len as usize,
+    )
+    .ok()?;
 
     Some(SchedulerDumpInfo {
         current_thread_id,
@@ -3341,6 +3342,10 @@ impl Scheduler {
         for heap in self.timer_heap.heaps.iter_mut() {
             heap.reserve_total(total).map_err(|_| NoMemory)?;
         }
+        // At most one interval-timer group per admitted thread.
+        self.signal_timer_groups
+            .try_reserve(total.saturating_sub(self.signal_timer_groups.len()))
+            .map_err(|_| NoMemory)?;
         Ok(())
     }
 
@@ -3468,23 +3473,43 @@ impl Scheduler {
         // so those calls make no heap call under the scheduler lock (#2038).
         // Threads leave the list only below, which also clears their queue
         // entries, so with no thread terminated no queue entry is stale.
+        //
+        // A pass that cannot allocate its bookkeeping reclaims nothing and is
+        // retried by the next one (plan 7.4, kernel workers). Its lists are
+        // reserved before the thread list changes, and the list is filtered
+        // in place, so the room admission reserved in it stays (DEV-68(2)).
         let mut freed = alloc::vec::Vec::new();
+        if freed.try_reserve(self.unpinned_free.len()).is_err() {
+            return freed;
+        }
         self.collect_unlinked_threads(&mut freed);
-        if self.retirement_grace.is_empty()
-            && !self.threads.iter().any(|thread| thread.state == ThreadState::Terminated)
-        {
+        let terminated = self
+            .threads
+            .iter()
+            .filter(|thread| thread.state == ThreadState::Terminated)
+            .count();
+        if self.retirement_grace.is_empty() && terminated == 0 {
             return freed;
         }
         for queue in self.per_cpu_queues.iter_mut() {
             queue.retain(|&thread_id| self.threads.iter().any(|thread| thread.id() == thread_id));
         }
 
-        let terminated_ids: alloc::vec::Vec<u64> = self
-            .threads
-            .iter()
-            .filter(|thread| thread.state == ThreadState::Terminated)
-            .map(|thread| thread.id())
-            .collect();
+        let mut terminated_ids: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+        let mut reclaimed_ids: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+        let mut reclaimed_threads: alloc::vec::Vec<Box<Thread>> = alloc::vec::Vec::new();
+        if terminated_ids.try_reserve_exact(terminated).is_err()
+            || reclaimed_ids.try_reserve_exact(terminated).is_err()
+            || reclaimed_threads.try_reserve_exact(terminated).is_err()
+            || self.retirement_grace.try_reserve(terminated).is_err()
+            || self.unpinned_free.try_reserve(terminated).is_err()
+            || freed.try_reserve(terminated + self.unpinned_free.len()).is_err()
+        {
+            return freed;
+        }
+        for thread in self.threads.iter().filter(|thread| thread.state == ThreadState::Terminated) {
+            super::fallible::push_reserved(&mut terminated_ids, thread.id());
+        }
         self.retirement_grace
             .retain(|grace| terminated_ids.contains(&grace.thread_id));
         for thread_id in terminated_ids.iter().copied() {
@@ -3493,35 +3518,27 @@ impl Scheduler {
                 .iter()
                 .any(|grace| grace.thread_id == thread_id)
             {
-                self.retirement_grace.push(RetirementGrace {
+                super::fallible::push_reserved(&mut self.retirement_grace, RetirementGrace {
                     thread_id,
                     after_epoch: retirement_grace_target(),
                 });
             }
         }
 
-        let idle_ids: alloc::vec::Vec<u64> = self
-            .cpu_state
-            .iter()
-            .map(|state| state.idle_thread)
-            .collect();
+        let idle_ids: [u64; MAX_CPUS] = core::array::from_fn(|cpu| self.cpu_state[cpu].idle_thread);
         let graces = &self.retirement_grace;
-        let mut reclaimed_ids = alloc::vec::Vec::new();
-        let mut retained_threads = alloc::vec::Vec::with_capacity(self.threads.len());
-        let mut reclaimed_threads = alloc::vec::Vec::new();
-        for thread in self.threads.drain(..) {
+        let mut taken = 0usize;
+        let released = self.threads.extract_if(.., |thread| {
             // All x86 scheduling passes release at most one retired stack.
             // Idle dispatch restarts instead of resuming its destructor, so
             // its non-preemptible release work must stay bounded; the scheduler
             // retains ownership and the same grace proof for every other row.
             #[cfg(target_arch = "x86_64")]
-            if !reclaimed_threads.is_empty() {
-                retained_threads.push(thread);
-                continue;
+            if taken != 0 {
+                return false;
             }
             if thread.state != ThreadState::Terminated || idle_ids.contains(&thread.id()) {
-                retained_threads.push(thread);
-                continue;
+                return false;
             }
 
             let grace_elapsed = graces
@@ -3530,22 +3547,22 @@ impl Scheduler {
                 .map(|grace| retirement_grace_elapsed(&grace.after_epoch))
                 .unwrap_or(false);
             if !grace_elapsed {
-                retained_threads.push(thread);
-                continue;
+                return false;
             }
             if thread
                 .kernel_stack_top
                 .map(|top| crate::memory::kernel_stack::is_kernel_stack_slot_live(top.as_u64()))
                 .unwrap_or(false)
             {
-                retained_threads.push(thread);
-                continue;
+                return false;
             }
-
-            reclaimed_ids.push(thread.id());
-            reclaimed_threads.push(thread);
+            taken += 1;
+            true
+        });
+        for thread in released {
+            super::fallible::push_reserved(&mut reclaimed_ids, thread.id());
+            super::fallible::push_reserved(&mut reclaimed_threads, thread);
         }
-        self.threads = retained_threads;
         #[cfg(target_arch = "aarch64")]
         let indexed = self.drains_wake_inboxes;
         #[cfg(target_arch = "x86_64")]
@@ -6515,7 +6532,21 @@ impl Scheduler {
     /// Register an armed group from a timer syscall or exec publication.
     pub fn register_signal_timers(&mut self, timers: &alloc::sync::Arc<crate::signal::IntervalTimers>, cpu: &alloc::sync::Arc<super::thread::CpuAccount>) {
         if timers.is_active() && !self.signal_timer_groups.iter().any(|(old, _)| old.ptr_eq(&alloc::sync::Arc::downgrade(timers))) {
-            self.signal_timer_groups.push((alloc::sync::Arc::downgrade(timers), alloc::sync::Arc::downgrade(cpu)));
+            // Admission keeps room for one group per admitted thread
+            // (`reserve_admission_capacity`); a full list first drops the
+            // groups that have ended. Past that, a group whose room cannot be
+            // found is counted and left unlisted (E1-13).
+            if self.signal_timer_groups.len() == self.signal_timer_groups.capacity() {
+                self.signal_timer_groups.retain(|(group, _)| group.strong_count() != 0);
+            }
+            if self.signal_timer_groups.try_reserve(1).is_ok() {
+                super::fallible::push_reserved(
+                    &mut self.signal_timer_groups,
+                    (alloc::sync::Arc::downgrade(timers), alloc::sync::Arc::downgrade(cpu)),
+                );
+            } else {
+                SIGNAL_TIMER_GROUPS_REFUSED.fetch_add(1, Ordering::Relaxed);
+            }
         }
         self.publish_timer_deadline();
     }
@@ -8153,6 +8184,10 @@ fn spawn_x86(
 /// hold room for the listed threads plus this many (DEV-68(2), #3369), so
 /// admitting a thread, queueing it and pushing its deadline do not allocate.
 static ADMISSION_RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Interval-timer groups `Scheduler::register_signal_timers` found no room for
+/// even after admission's reservation and pruning (E1-13).
+pub(crate) static SIGNAL_TIMER_GROUPS_REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// One entry of admission room, counted in `ADMISSION_RESERVED` and given
 /// back if its thread is not admitted.
@@ -9871,12 +9906,19 @@ pub fn claim_process_threads_for_kill(pid: u64) -> bool {
     if rq_live() {
         let pin = rq::Pin::new();
         let mut threads = alloc::vec::Vec::new();
+        // A refused list claims nothing, as a thread in kill custody does,
+        // and the kill takes its other path (E1-13).
+        let mut refused = false;
         rq::each_tid_of_pid(pid, |tid| {
             if let Some(thread) = pin.thread(tid) {
-                threads.push(thread);
+                if threads.try_reserve(1).is_ok() {
+                    threads.push(thread);
+                } else {
+                    refused = true;
+                }
             }
         });
-        if threads.iter().any(|thread| thread.in_kill_custody()) {
+        if refused || threads.iter().any(|thread| thread.in_kill_custody()) {
             return false;
         }
         // A thread running on another CPU can still open a section between

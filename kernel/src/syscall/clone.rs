@@ -454,13 +454,14 @@ pub fn sys_clone_thread(
     #[cfg(not(target_arch = "x86_64"))]
     let tls_block = crate::memory::arch_stub::VirtAddr::new(0x10000 + child_thread_id * 0x1000);
 
+    // Dispatch needs the registration (`switch_tls`): a refusal is ENOMEM,
+    // before the child is published (E1-13).
     #[cfg(target_arch = "x86_64")]
-    if let Err(e) = crate::tls::register_thread_tls(child_thread_id, tls_block) {
-        log::warn!(
-            "clone: failed to register TLS for thread {}: {}",
-            child_thread_id,
-            e
-        );
+    if crate::tls::register_thread_tls(child_thread_id, tls_block).is_err() {
+        if shares_undo {
+            crate::ipc::sysv::unshare_undo(child_pid);
+        }
+        return SyscallResult::Err(super::errno::ENOMEM as u64);
     }
 
     #[cfg(target_arch = "x86_64")]
