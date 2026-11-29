@@ -752,6 +752,27 @@ struct MountState<W: Wait + 'static> {
 }
 // The kept caches one share of the node notifications sweeps (`retain_open`).
 const CACHE_SWEEP: usize = 8;
+// Host checks: refuse this thread's growth of a mount's cache index. A
+// growth that can report failure returns ENOMEM; one that cannot is the
+// kernel's allocation-failure panic, which `infallible` stands for.
+#[cfg(test)]
+pub(super) mod cache_index_growth {
+    use core::cell::Cell;
+    std::thread_local! {
+        static REFUSED: Cell<bool> = const { Cell::new(false) };
+    }
+    /// Run `run` with this thread's cache-index growth refused.
+    pub fn refusing<T>(run: impl FnOnce() -> T) -> T {
+        struct Reset;
+        impl Drop for Reset { fn drop(&mut self) { REFUSED.with(|refused| refused.set(false)); } }
+        REFUSED.with(|refused| refused.set(true));
+        let _reset = Reset;
+        run()
+    }
+    pub(super) fn infallible() {
+        assert!(!REFUSED.with(Cell::get), "the cache index grew by an allocation that cannot fail: a refusal panics the kernel");
+    }
+}
 // One file incarnation's cache in the mount's cache index (4.2).
 struct RetainedCache {
     incarnation: u64,
@@ -3606,6 +3627,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         // another size drops its unbound pages.
         // claim-lint:ok: kernel/src/fs/breenfs/vfs.rs open_locked and new_node, the only BreenFS paths that make a VNode for a cache the index kept.
         node.map.resync_unbound(inode.size);
+        #[cfg(test)]
+        cache_index_growth::infallible();
         state.caches.insert(ino, RetainedCache { incarnation: inode.created_generation, map: node.map.clone() });
         let entry = state.nodes.entry(ino).or_default();
         entry.node = Arc::downgrade(&node);
@@ -5839,6 +5862,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let ino = state.finish_metadata(&[dir], grant, result)?;
         let (node, links) = prepared.ok_or(Errno(EIO))?;
         // A new incarnation: any cache an earlier one of the number left is not its.
+        #[cfg(test)]
+        cache_index_growth::infallible();
         state.caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
         let entry = state.nodes.entry(ino).or_default();
         entry.node = Arc::downgrade(&node);

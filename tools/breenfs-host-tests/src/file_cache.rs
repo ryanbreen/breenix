@@ -546,3 +546,28 @@ fn the_service_drains_the_last_close_of_a_dirty_orphan() {
     }
     assert!(!cache.alive(), "the dirty orphan's cache outlived its last close");
 }
+
+/// With the mount's cache index unable to grow, a create and an open each
+/// refuse with ENOMEM, the create before it edits the namespace, and each
+/// succeeds once the index can grow. Red at 4ddbaf390, where the index grew
+/// by an allocation that cannot fail, and create grew it after its
+/// namespace edit.
+#[test]
+fn create_and_open_refuse_a_cache_index_growth_with_enomem() {
+    use super::cache_index_growth::refusing;
+    let (_disk, fs, ino, _, _) = driver(0x65, 3_406_017);
+    let create = || {
+        let mut node = None;
+        fs.create_open(ROOT_DIR, b"new", NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o600, 0, 0)), &mut |made| {
+            node = Some(made);
+            Ok(())
+        })
+        .map(|()| node.expect("the created VNode"))
+    };
+    assert_eq!(refusing(create).err(), Some(Errno(ENOMEM)), "the refused create");
+    assert_eq!(fs.lookup(ROOT_DIR, b"new").err(), Some(Errno(ENOENT)), "the refused create edited the namespace");
+    assert_eq!(refusing(|| fs.open(ino)).err(), Some(Errno(ENOMEM)), "the refused open");
+    let created = create().unwrap();
+    assert_eq!(fs.lookup(ROOT_DIR, b"new"), Ok(created.ino), "the create after the refusal");
+    assert!(fs.open(ino).is_ok(), "the open after the refusal");
+}
