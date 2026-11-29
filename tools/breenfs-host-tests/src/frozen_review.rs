@@ -1508,3 +1508,46 @@ fn m4_an_unaligned_shrink_collects_no_extent_list() {
     assert!(largest < list, "the shrink took {largest} bytes at once; the file's extent list is {list}");
     assert_eq!(read_at(&fs, &node, 0, BLOCK_SIZE), [FRAGMENT; 100]);
 }
+
+/// Grant away all but `available` of the blocks operations that free space
+/// may use (design 2.8), as another operation's outstanding grant would.
+fn hold_all_but(fs: &Fs, available: u64) -> Grant {
+    let mut state = fs.inner.state.lock();
+    let free = state.durable.free_blocks;
+    let take = free - state.reservations.0.lock().charged() - available;
+    state.reservations.reserve(free, take, Operation::Truncate).unwrap()
+}
+
+// Review M7 on #3362: a nearly full volume admits a shrink but each later
+// batch of its trim asked the ledger for a fixed 18-edit worst case, larger
+// than the space that admitted the shrink, so the trim never continued. The
+// space the shrink was granted, and one generation's copy-on-write headroom,
+// carry the trim to its end, and the file can grow again.
+#[test]
+fn m7_the_space_that_admits_a_shrink_finishes_its_trim() {
+    // One generation's copy-on-write headroom: 1 MiB.
+    const HEADROOM: u64 = 256;
+    let block = BLOCK_SIZE as u64;
+    let granted = {
+        let (_, fs) = mount(fragmented_image(), true, 2_415_156_206);
+        let node = open(&fs, b"frag");
+        assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+        let blocks = fs.inner.state.lock().grants.blocks;
+        blocks
+    };
+    let (_, fs) = mount(fragmented_image(), true, 2_415_156_207);
+    let node = open(&fs, b"frag");
+    let old_size = node.size.load(Ordering::Acquire);
+    let held = hold_all_but(&fs, granted + HEADROOM);
+    assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+    for _ in 0..FRAGMENTS {
+        if fs.getattr(node.ino).unwrap().blocks == BLOCK_SECTORS { break; }
+        publish_open(&fs);
+    }
+    let blocks = fs.getattr(node.ino).unwrap().blocks;
+    fs.inner.state.lock().reservations.release(held);
+    assert_eq!(blocks, BLOCK_SECTORS, "the trim stalled with {granted} + {HEADROOM} blocks available");
+    assert_eq!(fs.resize(&node, old_size, false, &|_| Ok(())), Ok(()));
+    let bytes = read_at(&fs, &node, 0, old_size as usize);
+    assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back");
+}
