@@ -259,6 +259,37 @@ fn fork_copies_the_parent_thread_fallibly() {
     assert!(failures.is_empty(), "fork copies the parent's thread or name infallibly:\n{}", failures.join("\n"));
 }
 
+/// #3371 review: CLONE_CHILD_SETTID is stored in the child's address space
+/// before the row is published, where a refused copy-on-write frame can still
+/// fail the clone. A store after `finish_fork` can only ignore the refusal.
+#[test]
+fn clone_stores_the_child_tid_before_publication() {
+    let manager = code("kernel/src/process/manager.rs");
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let mut failures = Vec::new();
+    for name in ["complete_fork", "complete_fork_aarch64"] {
+        let body = function(&manager, name);
+        match (body.find("store_child_set_tid("), body.find("self.processes.insert(")) {
+            (Some(store), Some(insert)) if store < insert => {
+                if !body[store..insert].contains("store_child_set_tid(memory, child_thread_id, child_pid)?") {
+                    failures.push(format!("{name}: the store's refusal does not fail the fork"));
+                }
+            }
+            _ => failures.push(format!("{name}: no CLONE_CHILD_SETTID store before the row insert")),
+        }
+    }
+    for (label, body) in [
+        ("x86 sys_fork_with_parent_context", function(&handlers, "sys_fork_with_parent_context")),
+        ("aarch64 sys_fork_aarch64", function(&arm, "sys_fork_aarch64")),
+    ] {
+        if body.contains("store_child_tid(") {
+            failures.push(format!("{label}: stores CLONE_CHILD_SETTID after the child is published"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// #3371 review: a spawn's argv copy that fails (ENOMEM or EFAULT) fails
 /// the call; it does not end argv early and launch the child with fewer
 /// arguments. Only the NULL entry or the argument limit ends argv.
