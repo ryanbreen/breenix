@@ -27,15 +27,22 @@ mod memory {
 
         pub struct Vma { pub start: Addr, pub end: Addr }
     }
-}
 
-mod process {
-    use crate::memory::vma::Vma;
+    // The address space's mapping metadata (E2.8), as the placement
+    // functions reach it through the held mapping lock.
+    pub mod address_space {
+        use crate::memory::vma::Vma;
 
-    #[derive(Default)]
-    pub struct Process {
-        pub vmas: Vec<Vma>,
-        MMAP_FIELDS
+        #[derive(Default)]
+        pub struct Mapping {
+            pub vmas: Vec<Vma>,
+            MMAP_FIELDS
+        }
+
+        pub struct SpaceMut<'a> {
+            pub mapping: Box<Mapping>,
+            pub held: core::marker::PhantomData<&'a ()>,
+        }
     }
 }
 
@@ -46,16 +53,19 @@ mod syscall {
 }
 
 use memory::vma::{Addr, Vma, MMAP_REGION_END as TOP, MMAP_REGION_START as FLOOR};
-use process::Process;
+use memory::address_space::{Mapping, SpaceMut};
 use syscall::memory_common::{place_below_hint, placement_pending, release_placement, PAGE_SIZE as P};
 
 thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
-fn process_with(ranges: impl IntoIterator<Item = (u64, u64)>) -> Process {
-    Process {
-        mmap_hint: TOP,
-        vmas: ranges.into_iter().map(|(start, end)| Vma { start: Addr(start), end: Addr(end) }).collect(),
-        ..Process::default()
+fn process_with(ranges: impl IntoIterator<Item = (u64, u64)>) -> SpaceMut<'static> {
+    SpaceMut {
+        mapping: Box::new(Mapping {
+            mmap_hint: TOP,
+            vmas: ranges.into_iter().map(|(start, end)| Vma { start: Addr(start), end: Addr(end) }).collect(),
+            ..Mapping::default()
+        }),
+        held: core::marker::PhantomData,
     }
 }
 
@@ -86,9 +96,9 @@ fn placement_does_not_rescan_live_vmas() {
 #[test]
 fn highest_fit_respects_pending_ranges_alignment_and_floor() {
     let mut process = process_with([(TOP - 4 * P, TOP - 2 * P), (FLOOR + 2 * P, TOP - 6 * P)]);
-    process.mmap_hint = FLOOR;
+    process.mapping.mmap_hint = FLOOR;
     assert_eq!(place_below_hint(&mut process, P + 1), Some(TOP - 2 * P));
-    assert_eq!(process.mmap_hint, FLOOR);
+    assert_eq!(process.mapping.mmap_hint, FLOOR);
     assert_eq!(place_below_hint(&mut process, 2 * P), Some(TOP - 6 * P));
     assert!(placement_pending(&process, TOP - 6 * P, TOP - 5 * P));
     assert_eq!(place_below_hint(&mut process, 2 * P), Some(FLOOR));
@@ -106,8 +116,8 @@ class MmapPlacement(unittest.TestCase):
         page_size = re.search(r"^pub const PAGE_SIZE: .*;$", common, re.MULTILINE).group()
         alignment = common[common.index("/// Round down to page size"):common.index("/// Check if address")]
         placement = common[common.index("/// The highest page-aligned range"):common.index("/// Pages mapped per")]
-        process = (ROOT / "kernel/src/process/process.rs").read_text()
-        fields = re.findall(r"^    pub(?:\(crate\))? mmap_\w+: [^\n]+,$", process, re.MULTILINE)
+        space = (ROOT / "kernel/src/memory/address_space.rs").read_text()
+        fields = re.findall(r"^    pub(?:\(crate\))? mmap_\w+: [^\n]+,$", space, re.MULTILINE)
         source = FIXTURE.replace("MMAP_FIELDS", "\n".join(fields)).replace(
             "PLACEMENT_SOURCE", page_size + "\n" + alignment + placement
         )

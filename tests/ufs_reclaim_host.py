@@ -25,7 +25,6 @@ mod process { pub fn process_manager_held_on_current_cpu() -> bool { false } }
 mod tracing { pub mod providers { pub mod teardown {
     pub fn scheduler_scope_active() -> bool { false }
 } } }
-mod ipc { pub mod shmem { pub fn drain_signal_pages() {} } }
 mod socket { pub mod object { pub fn drain_release_queue() {} } }
 mod fs {
 pub mod flock { pub fn wake_deferred() {

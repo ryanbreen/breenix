@@ -8045,7 +8045,7 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
                 body.contains("[ARM64]") == publisher.contains("[ARM64]")
             ).ok_or(())?;
             if !preparation.contains("Ok(PreparedExecImage {")
-                || preparation.contains("process.page_table.take()") {
+                || preparation.contains(".address_space") {
                 return Err(());
             }
             format!("{preparation}\n{publisher}")
@@ -8053,22 +8053,26 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         let carrier = if publisher.contains("prepared.take()") {
             "UnpublishedPageTable::from_box("
         } else { "UnpublishedPageTable::new(" };
+        // E2.8: the new table is published into the new address space, and
+        // the row then swaps to that space, leaving (and retiring, when it was
+        // the last row) the old one. The swap supersedes the old root and
+        // detaches the row from any space it shared; exec joins no space.
         let guard = body.find(carrier).ok_or(())?;
         let load = body.find("load_elf_into_page_table(").ok_or(())?;
-        let supersede = body.find("process.page_table.take()").ok_or(())?;
         let publish = body.find("new_page_table.publish()").ok_or(())?;
-        if !(guard < load && load < supersede && supersede < publish)
+        let swap = ".address_space\n            .replace(new_space.clone())";
+        let supersede = body.find(swap).ok_or(())?;
+        if !(guard < load && load < publish && publish < supersede)
             || body.matches(carrier).count() != 1
-            || body.matches("new_page_table.publish()").count() != 1 {
+            || body.matches("new_page_table.publish()").count() != 1
+            || body.matches(swap).count() != 1
+            || body.contains(".address_space.take()")
+            || body.contains("add_row(") {
             return Err(());
         }
-        let inherited_reset = body.find("process.inherited_cr3 = None;").ok_or(())?;
         let thread_group_reset = body.find("process.thread_group_id = None;").ok_or(())?;
-        if inherited_reset < publish
-            || thread_group_reset < publish
-            || body.matches("process.inherited_cr3 = None;").count() != 1
+        if thread_group_reset < publish
             || body.matches("process.thread_group_id = None;").count() != 1
-            || body.contains("process.inherited_cr3 = Some(")
             || body.contains("process.thread_group_id = Some(")
         {
             return Err(());
@@ -8089,7 +8093,8 @@ fn validate_leaf_custody(sources: &[(String, String)]) -> Result<(), ()> {
         != 1
         || production_group_sources
             .iter()
-            .map(|body| body.matches("inherited_cr3 = Some(").count())
+            // The one address-space join: clone(CLONE_VM)'s `add_row` (E2.8).
+            .map(|body| body.matches(".add_row()").count())
             .sum::<usize>()
             != 1
     {
@@ -12458,7 +12463,7 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         let early_exec_take = replace_nth(
             process_manager,
             "let mut new_page_table = crate::memory::process_memory::UnpublishedPageTable::new(",
-            "let _early_take = process.page_table.take();\n        let mut new_page_table = crate::memory::process_memory::UnpublishedPageTable::new(",
+            "let _early_take = process.address_space.take();\n        let mut new_page_table = crate::memory::process_memory::UnpublishedPageTable::new(",
             n,
         );
         let early_exec_take =
@@ -17840,9 +17845,11 @@ fn fallible_process_construction_holds_unpublished_ownership() {
     // the address space in that window has no owner until the guard arms,
     // which the module doc and commit message both claim is unreachable
     // (E-4).
+    // The publish is the address-space builder's construction (E2.8,
+    // `memory::address_space::Building`), which ends at its closing `);`.
     let republished = manager.replacen(
-        "process.page_table = Some(page_table.publish());\n",
-        "process.page_table = Some(page_table.publish());\n        record_publish_watermark(pid)?;\n",
+        "Some(page_table.publish()),\n            pid.as_u64(),\n        );\n",
+        "Some(page_table.publish()),\n            pid.as_u64(),\n        );\n        record_publish_watermark(pid)?;\n",
         1,
     );
     assert_ne!(republished, manager, "publish-to-guard gap mutation anchor");

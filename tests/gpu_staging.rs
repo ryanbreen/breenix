@@ -31,26 +31,24 @@ impl Limits {
     fn release_gpu_bytes(&self, bytes: u64) { self.held.set(self.held.get().checked_sub(bytes).unwrap()); }
 }
 mod process {
-    use super::*;
     pub mod limits { pub type Limits = crate::Limits; }
-    pub struct ProcessId(u64);
-    impl ProcessId { pub fn new(id: u64) -> Self { Self(id) } }
-    pub struct Process { pub limits: Arc<Limits> }
-    impl Process {
-        pub fn reserve_gpu_bytes(&self, bytes: u64) -> bool {
-            let next = self.limits.held.get() + bytes;
-            if next > self.limits.ceiling.get() { return false; }
-            self.limits.held.set(next);
-            true
+}
+/// The address space of process 1, whose RLIMIT_AS the reservation is checked
+/// against (E2.8 moved the check from the row to its address space).
+mod memory {
+    pub mod address_space {
+        use crate::*;
+        pub struct AddressSpace { limits: Arc<Limits> }
+        pub fn space_of(pid: u64) -> Option<Arc<AddressSpace>> {
+            (pid == 1).then(|| Arc::new(AddressSpace { limits: LIMITS.with(Arc::clone) }))
+        }
+        pub fn reserve_gpu_bytes(space: &AddressSpace, bytes: u64) -> Option<Arc<Limits>> {
+            let next = space.limits.held.get() + bytes;
+            if next > space.limits.ceiling.get() { return None; }
+            space.limits.held.set(next);
+            Some(space.limits.clone())
         }
     }
-    pub struct Manager;
-    impl Manager {
-        pub fn get_process(&self, id: ProcessId) -> Option<Process> {
-            (id.0 == 1).then(|| Process { limits: LIMITS.with(Arc::clone) })
-        }
-    }
-    pub fn with_process_manager<R>(f: impl FnOnce(&Manager) -> R) -> Option<R> { Some(f(&Manager)) }
 }
 struct Pages { bytes: u64 }
 impl Pages {

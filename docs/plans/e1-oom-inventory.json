@@ -3264,6 +3264,16 @@
    ]
   },
   {
+   "file": "kernel/src/ipc/shmem.rs",
+   "owner": "E1-17",
+   "error": "ENOMEM",
+   "rollback": "before any page of the object is invalidated in this pass",
+   "status": "converted",
+   "functions": [
+    "invalidate_object"
+   ]
+  },
+  {
    "file": "kernel/src/ipc/shmem/namespace.rs",
    "owner": "E1-17",
    "error": "ENOMEM",
@@ -3418,6 +3428,15 @@
     "launch_init_from_elf",
     "load_test_binaries_from_ext2",
     "start_init_from_elf"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/address_space.rs",
+   "owner": "E1-13",
+   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published",
+   "functions": [
+    "Mapping::push_vma"
    ]
   },
   {
@@ -4014,7 +4033,6 @@
    "functions": [
     "Process::add_child",
     "Process::with_fd_table",
-    "Process::push_vma",
     "ReaperState::new_process",
     "cmdline_of"
    ]

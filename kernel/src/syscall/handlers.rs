@@ -190,9 +190,9 @@ pub fn sys_exit(exit_code: i32) -> SyscallResult {
                     process.exit_started = true;
                     if let Some(tid_addr) = process.clear_child_tid {
                         let tg_id = process
-                            .address_space_lifetime
+                            .address_space
                             .as_ref()
-                            .map_or(_pid.as_u64(), |owners| owners.id);
+                            .map_or(_pid.as_u64(), |space| space.id());
                         Some((tg_id, tid_addr))
                     } else {
                         None
@@ -3331,8 +3331,9 @@ pub(super) fn poll_ensure_address_space() {
     let manager_guard = crate::process::manager();
     if let Some(ref manager) = *manager_guard {
         if let Some((_pid, process)) = manager.find_process_by_thread(thread_id) {
-            if let Some(ref page_table) = process.page_table {
-                let ttbr0_value = page_table.level_4_frame().start_address().as_u64();
+            // The table of the address space the thread runs on (E2.8).
+            let ttbr0_value = process.cr3_value();
+            if let Some(ttbr0_value) = ttbr0_value {
                 crate::arch_impl::aarch64::ttbr0::restore_process_ttbr0(ttbr0_value);
             }
         }

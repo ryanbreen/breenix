@@ -632,13 +632,34 @@ fn release_process_leaves(process: &mut crate::process::Process) {
 pub(crate) fn defer_remaining_tables(
     process: &mut crate::process::Process,
 ) -> Option<PendingProcessReclaim> {
-    if process.page_table.is_none() && process.pending_old_page_tables.is_empty() {
-        process.vmas.clear();
-        process.mmap_gaps = None;
-        process.memory_locks.clear();
+    let holds_table = process
+        .address_space
+        .as_ref()
+        .is_some_and(|space| space.rows() == 1 && space.tables().table.is_some());
+    if !holds_table && process.pending_old_page_tables.is_empty() {
+        // The row leaves its space; it has no table left to retire here.
+        let _ = take_row_table(process);
         return None;
     }
     Some(defer_process_resources(process))
+}
+
+/// The row leaves its address space (E2.8). When no other row runs on it,
+/// its table comes with it for retirement, the VMAs and their file bindings
+/// moved into the table (`AddressSpace::retire_tables`), as the row's own
+/// fields were before.
+fn take_row_table(
+    process: &mut crate::process::Process,
+) -> Option<alloc::boxed::Box<crate::memory::process_memory::ProcessPageTable>> {
+    let space = process.address_space.take()?;
+    if let Some(thread) = process.main_thread.as_mut() {
+        thread.address_space = None;
+    }
+    if !space.leave_row() {
+        return None;
+    }
+    let table = space.retire_tables();
+    table
 }
 
 /// The roots an exec superseded, for the reclaim pipeline. The row keeps
@@ -684,16 +705,13 @@ pub(crate) fn release_process_resources(process: &mut crate::process::Process) {
         let _ =
             drain_old_page_tables_counted(pid, &mut process.pending_old_page_tables, &mut budget);
     }
+    let page_table = take_row_table(process);
     #[cfg(target_arch = "aarch64")]
-    if let Some(mut page_table) = process.page_table.take() {
-        page_table.retain_file_vmas(&mut process.vmas);
+    if let Some(page_table) = page_table {
         page_table.abandon(AbandonReason::NoProofPipeline);
     }
-    process.vmas.clear();
-    process.mmap_gaps = None;
-    process.memory_locks.clear();
     #[cfg(target_arch = "x86_64")]
-    debug_assert!(process.page_table.is_none());
+    debug_assert!(page_table.is_none());
     process.pending_old_page_tables.clear();
 }
 
@@ -708,15 +726,9 @@ pub(crate) fn defer_process_resources(
     // the same row leaves the count at one after the first `record_reclaim`, and
     // the join refuses to remove a row with an obligation still outstanding.
     process.note_receipt_created();
-    let page_table = process.page_table.take().map(|mut pt| {
-        pt.retain_file_vmas(&mut process.vmas);
-        pt
-    });
-    // The mappings go with the table; their file bindings must not outlive
-    // the row's address space in a zombie.
-    process.vmas.clear();
-    process.mmap_gaps = None;
-    process.memory_locks.clear();
+    // The mappings go with the space; their file bindings do not outlive the
+    // row's address space in a zombie, which keeps no reference to it.
+    let page_table = take_row_table(process);
     #[cfg(target_arch = "x86_64")]
     if let Some(page_table) = page_table.as_ref() {
         clear_shadow_root(page_table.level_4_frame().start_address().as_u64());
@@ -1363,10 +1375,6 @@ pub fn defer_fault_exit(thread_id: u64, exit_code: i32) -> bool {
 
 /// Drain deferred kernel-fault exits from a normal scheduling context.
 pub fn drain_deferred_fault_sigsegv_exits() {
-    // ARM also reaches this drain from exception return; backing allocation
-    // belongs to task-context reclamation there. x86 calls it from its daemon.
-    #[cfg(target_arch = "x86_64")]
-    crate::ipc::shmem::drain_signal_pages();
     let mut tids = alloc::vec::Vec::new();
     for buf in &DEFERRED_FAULT_EXIT_BUFFERS {
         buf.drain(&mut tids);
@@ -2311,7 +2319,7 @@ pub(crate) fn boot_restore_process_resources(
     mut reclaim: PendingProcessReclaim,
 ) -> Result<(), &'static str> {
     if reclaim.pid != process.id.as_u64()
-        || process.page_table.is_some()
+        || process.address_space.is_some()
         || !process.pending_old_page_tables.is_empty()
     {
         abandon_unqueued_reclaim(reclaim);
@@ -2321,7 +2329,11 @@ pub(crate) fn boot_restore_process_resources(
         let _ = process.settle_retirement_receipt();
         return Err("creating-dispatch detached-root restoration was not exclusive");
     }
-    process.page_table = reclaim.page_table.take();
+    let pid = process.id.as_u64();
+    let mapping = crate::memory::address_space::Mapping::new(process.limits.clone(), pid);
+    process.address_space = Some(
+        crate::memory::address_space::Building::new(mapping, reclaim.page_table.take(), pid).finish()?,
+    );
     process.pending_old_page_tables = core::mem::take(&mut reclaim.old_page_tables);
     let _ = process.settle_retirement_receipt();
     Ok(())

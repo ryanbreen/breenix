@@ -1,5 +1,6 @@
 //! Per-process Linux resource limits. All updates are serialized by PROCESS_MANAGER.
 use super::{Process, ProcessId, ProcessManager};
+use crate::memory::address_space::{Mapping, Tables};
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -58,160 +59,174 @@ const DEFAULT_SIGPENDING: u64 = 4096;
 /// Count the user's unreaped tasks under the same lock that publishes a fork.
 /// Zombies retain their charge until wait reaps them; the iterator excludes tombstones.
 pub fn fork_allowed(manager: &ProcessManager, pid: ProcessId) -> bool {
-    if crate::test_control::take(breengel_abi::tc_point::LAUNCH_FORK_FAIL, pid.as_u64()).is_some() {
+if crate::test_control::take(breengel_abi::tc_point::LAUNCH_FORK_FAIL, pid.as_u64()).is_some() {
+    return false;
+}
+let Some(parent) = manager.get_process(pid) else {
+    return false;
+};
+parent.cred.uid == 0
+    || (manager
+        .iter_processes()
+        .filter(|(_, p)| p.cred.uid == parent.cred.uid)
+        .count() as u64)
+        < parent.limits.get(NPROC).soft
+}
+
+/// Grow the user stack down to the page holding `addr`. Growth respects
+/// the soft stack and address-space limits, the stack reservation, and live
+/// VMAs. The bottom moves with each page, so partial growth leaves it at the
+/// lowest page mapped. Stack pages are non-executable. An address at or above
+/// the bottom needs no growth; another thread may have grown the stack past
+/// it first. Returns whether `addr`'s page is mapped now.
+///
+/// The mapping lock is held (shared is enough) and the page-table lock, which
+/// covers the stack bounds and the memory-lock records. `privileged` is the
+/// RLIMIT_MEMLOCK exemption when the caller knows the process's credentials:
+/// a fault reads no process row and passes false.
+pub fn grow_user_stack(
+mapping: &Mapping,
+tables: &mut Tables,
+addr: u64,
+privileged: bool,
+) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    use crate::memory::arch_stub::{Page, PageTableFlags, Size4KiB, VirtAddr};
+    use crate::memory::frame_allocator::{allocate_frame, deallocate_leaf_frame};
+    use crate::memory::stack_growth::permits_stack_growth;
+    #[cfg(target_arch = "x86_64")]
+    use x86_64::{
+        structures::paging::{Page, PageTableFlags, Size4KiB},
+        VirtAddr,
+    };
+
+    let stack_top = tables.stack_top;
+    let stack_bottom = tables.stack_bottom;
+    let page_aligned = addr & !0xFFF;
+    if !permits_stack_growth(
+        stack_bottom..stack_top,
+        page_aligned,
+        mapping.limits.get(STACK).soft,
+        mapping.limits.get(AS).soft,
+        || mapped_bytes(mapping, tables),
+        mapping.vmas.iter().map(|v| v.start.as_u64()..v.end.as_u64()),
+    ) {
         return false;
     }
-    let Some(parent) = manager.get_process(pid) else {
+    if page_aligned < stack_bottom
+        && tables.memory_locks.future
+        && (crate::syscall::memory_advice::check_limit(
+            privileged,
+            &mapping.limits,
+            &tables.memory_locks,
+            tables.memory_locks.additional(page_aligned, stack_bottom),
+        )
+        .is_err()
+            || !tables.memory_locks.can_insert(page_aligned, stack_bottom))
+    {
+        return false;
+    }
+    let Some(page_table) = tables.table.as_mut() else {
         return false;
     };
-    parent.cred.uid == 0
-        || (manager
-            .iter_processes()
-            .filter(|(_, p)| p.cred.uid == parent.cred.uid)
-            .count() as u64)
-            < parent.limits.get(NPROC).soft
+    if addr >= stack_bottom {
+        return page_table.translate(VirtAddr::new(page_aligned)).is_some();
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    let hhdm_base = crate::arch_impl::aarch64::constants::HHDM_BASE;
+    #[cfg(target_arch = "x86_64")]
+    let hhdm_base = crate::memory::physical_memory_offset().as_u64();
+    let flags = PageTableFlags::PRESENT
+        | PageTableFlags::WRITABLE
+        | PageTableFlags::USER_ACCESSIBLE
+        | PageTableFlags::NO_EXECUTE;
+    let mut page_addr = stack_bottom;
+    let mut grown = true;
+    while page_addr > page_aligned {
+        page_addr -= 4096;
+        let Some(frame) = allocate_frame() else {
+            grown = false;
+            break;
+        };
+        // SAFETY: the frame was just allocated and is reached through the
+        // direct map; no other mapping refers to it yet.
+        unsafe {
+            core::ptr::write_bytes(
+                (hhdm_base + frame.start_address().as_u64()) as *mut u8,
+                0,
+                4096,
+            );
+        }
+        let page: Page<Size4KiB> = Page::containing_address(VirtAddr::new(page_addr));
+        if page_table.map_page(page, frame, flags).is_err() {
+            let _ = deallocate_leaf_frame(frame);
+            grown = false;
+            break;
+        }
+        // The page was not present, and x86 caches no translation for a
+        // non-present page, so no other CPU has one to drop.
+        #[cfg(target_arch = "x86_64")]
+        x86_64::instructions::tlb::flush(VirtAddr::new(page_addr));
+        tables.stack_bottom = page_addr;
+    }
+
+    // ARM64: make the new descriptors visible to the table walker before
+    // the access is made. They replace invalid entries, which the TLB
+    // does not hold, so no invalidation is needed.
+    // SAFETY: barriers only.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("dsb ishst", "isb", options(nostack, preserves_flags));
+    }
+    let bottom = tables.stack_bottom;
+    crate::syscall::memory_advice::record_future(tables, bottom, stack_bottom);
+    grown
+}
+
+/// The bytes the address space maps, for RLIMIT_AS: the image, the heap, the
+/// stack, the VMAs, the window memory its thread group is charged and its GPU
+/// reservations. Mapping lock and page-table lock held.
+pub fn mapped_bytes(mapping: &Mapping, tables: &Tables) -> u64 {
+    let bytes = mapping.image_size
+        .saturating_add(mapping.heap_end.saturating_sub(mapping.heap_start))
+        .saturating_add(tables.stack_top.saturating_sub(tables.stack_bottom))
+        .saturating_add(mapping.vmas.iter().map(|v| v.size()).sum::<u64>());
+    // Window remnants this process holds as an evidence holder, and window memory it
+    // owns but has unmapped (docs/gui/breengel.md sections 17.2 and 17.3), count
+    // against its address-space limit too.
+    let bytes = bytes.saturating_add(crate::window::charged_bytes(mapping.group, &mapping.vmas));
+    bytes.saturating_add(mapping.limits.gpu_bytes.load(Ordering::Acquire))
+}
+
+/// Reserve GPU backing against RLIMIT_AS under the mapping lock that mmap,
+/// brk and stack growth also hold.
+pub fn reserve_gpu_bytes(mapping: &Mapping, tables: &Tables, bytes: u64) -> bool {
+    if mapped_bytes(mapping, tables).saturating_add(bytes) > mapping.limits.get(AS).soft {
+        return false;
+    }
+    mapping.limits.gpu_bytes.fetch_add(bytes, Ordering::AcqRel);
+    true
+}
+
+/// The bytes RLIMIT_DATA counts. Mapping lock held.
+pub fn data_bytes(mapping: &Mapping) -> u64 {
+    mapping.image_data_size
+        .saturating_add(mapping.heap_end.saturating_sub(mapping.heap_start))
+        .saturating_add(
+            mapping
+                .vmas
+                .iter()
+                .filter(|v| {
+                    v.flags.contains(crate::memory::vma::MmapFlags::PRIVATE)
+                        && v.prot.contains(crate::memory::vma::Protection::WRITE)
+                })
+                .map(|v| v.size())
+                .sum::<u64>(),
+        )
 }
 
 impl Process {
-    /// Grow the user stack down to the page holding `addr`. Growth respects
-    /// the soft stack and address-space limits, the stack reservation, and
-    /// live VMAs. The bottom moves with each page, so partial growth leaves
-    /// it at the lowest page mapped. Stack pages are non-executable. An
-    /// address at or above the bottom needs no growth; another thread may
-    /// have grown the stack past it first. Returns whether `addr`'s page is
-    /// mapped now. PROCESS_MANAGER held.
-    pub fn grow_user_stack(&mut self, addr: u64) -> bool {
-        #[cfg(target_arch = "aarch64")]
-        use crate::memory::arch_stub::{Page, PageTableFlags, Size4KiB, VirtAddr};
-        use crate::memory::frame_allocator::{allocate_frame, deallocate_leaf_frame};
-        use crate::memory::stack_growth::permits_stack_growth;
-        #[cfg(target_arch = "x86_64")]
-        use x86_64::{
-            structures::paging::{Page, PageTableFlags, Size4KiB},
-            VirtAddr,
-        };
-
-        let stack_top = self.user_stack_top;
-        let stack_bottom = self.user_stack_bottom;
-        let page_aligned = addr & !0xFFF;
-        if !permits_stack_growth(
-            stack_bottom..stack_top,
-            page_aligned,
-            self.limits.get(STACK).soft,
-            self.limits.get(AS).soft,
-            || self.mapped_bytes(),
-            self.vmas.iter().map(|v| v.start.as_u64()..v.end.as_u64()),
-        ) {
-            return false;
-        }
-        if page_aligned < stack_bottom
-            && self.memory_locks.future
-            && (crate::syscall::memory_advice::check_limit(
-                self,
-                self.memory_locks.additional(page_aligned, stack_bottom),
-            )
-            .is_err()
-                || !self.memory_locks.can_insert(page_aligned, stack_bottom))
-        {
-            return false;
-        }
-        let Some(page_table) = self.page_table.as_mut() else {
-            return false;
-        };
-        if addr >= stack_bottom {
-            return page_table.translate(VirtAddr::new(page_aligned)).is_some();
-        }
-
-        #[cfg(target_arch = "aarch64")]
-        let hhdm_base = crate::arch_impl::aarch64::constants::HHDM_BASE;
-        #[cfg(target_arch = "x86_64")]
-        let hhdm_base = crate::memory::physical_memory_offset().as_u64();
-        let flags = PageTableFlags::PRESENT
-            | PageTableFlags::WRITABLE
-            | PageTableFlags::USER_ACCESSIBLE
-            | PageTableFlags::NO_EXECUTE;
-        let mut page_addr = stack_bottom;
-        let mut grown = true;
-        while page_addr > page_aligned {
-            page_addr -= 4096;
-            let Some(frame) = allocate_frame() else {
-                grown = false;
-                break;
-            };
-            // SAFETY: the frame was just allocated and is reached through the
-            // direct map; nothing else refers to it yet.
-            unsafe {
-                core::ptr::write_bytes(
-                    (hhdm_base + frame.start_address().as_u64()) as *mut u8,
-                    0,
-                    4096,
-                );
-            }
-            let page: Page<Size4KiB> = Page::containing_address(VirtAddr::new(page_addr));
-            if page_table.map_page(page, frame, flags).is_err() {
-                let _ = deallocate_leaf_frame(frame);
-                grown = false;
-                break;
-            }
-            // The page was not present, and x86 caches no translation for a
-            // non-present page, so no other CPU has one to drop.
-            #[cfg(target_arch = "x86_64")]
-            x86_64::instructions::tlb::flush(VirtAddr::new(page_addr));
-            self.user_stack_bottom = page_addr;
-        }
-
-        // ARM64: make the new descriptors visible to the table walker before
-        // the access is made. They replace invalid entries, which the TLB
-        // does not hold, so no invalidation is needed.
-        // SAFETY: barriers only.
-        #[cfg(target_arch = "aarch64")]
-        unsafe {
-            core::arch::asm!("dsb ishst", "isb", options(nostack, preserves_flags));
-        }
-        crate::syscall::memory_advice::record_future(self, self.user_stack_bottom, stack_bottom);
-        grown
-    }
-
-    pub fn mapped_bytes(&self) -> u64 {
-        let bytes = self.image_size
-            .saturating_add(self.heap_end.saturating_sub(self.heap_start))
-            .saturating_add(self.user_stack_top.saturating_sub(self.user_stack_bottom))
-            .saturating_add(self.vmas.iter().map(|v| v.size()).sum::<u64>());
-        // Window remnants this process holds as an evidence holder, and window memory it
-        // owns but has unmapped (docs/gui/breengel.md sections 17.2 and 17.3), count
-        // against its address-space limit too.
-        let bytes = bytes.saturating_add(crate::window::charged_bytes(
-            self.thread_group_id.unwrap_or(self.id.as_u64()),
-            &self.vmas,
-        ));
-        let bytes = bytes.saturating_add(self.limits.gpu_bytes.load(Ordering::Acquire));
-        bytes
-    }
-
-    /// Reserve backing under the same process lock as mmap, brk and stack growth.
-    pub fn reserve_gpu_bytes(&self, bytes: u64) -> bool {
-        if self.mapped_bytes().saturating_add(bytes) > self.limits.get(AS).soft {
-            return false;
-        }
-        self.limits.gpu_bytes.fetch_add(bytes, Ordering::AcqRel);
-        true
-    }
-
-    pub fn data_bytes(&self) -> u64 {
-        self.image_data_size
-            .saturating_add(self.heap_end.saturating_sub(self.heap_start))
-            .saturating_add(
-                self.vmas
-                    .iter()
-                    .filter(|v| {
-                        v.flags.contains(crate::memory::vma::MmapFlags::PRIVATE)
-                            && v.prot.contains(crate::memory::vma::Protection::WRITE)
-                    })
-                    .map(|v| v.size())
-                    .sum::<u64>(),
-            )
-    }
-
     /// Consume scheduler-produced CPU signals without taking its lock.
     pub fn check_cpu_limit(&mut self) {
         if self.limits.pending.load(Ordering::Acquire) == 0 {

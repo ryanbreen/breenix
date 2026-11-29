@@ -2479,9 +2479,9 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
 /// thread runs on. Each of the four `exec_process` /
 /// `exec_process_with_argv` bodies refuses to commit while another thread of
 /// its process runs (`exec_blocked_by_group`, an `if` guard returning `Err`)
-/// and hands the old address space to the rows that share it without sharing
-/// the thread group (`transfer_address_space`), both before it takes the old
-/// root. The argv bodies guard before they consume the prepared image, so an
+/// and leaves the old address space to the rows that share it without sharing
+/// the thread group (`AddressSpace::leave_row`, E2.8), both before it retires
+/// the old root (`retire_tables`, only for the last row). The argv bodies guard before they consume the prepared image, so an
 /// exec that has to wait keeps it. This is a per-arch census only in that it
 /// labels which arch failed; the requirement itself is arch-uniform.
 fn validate_exec_group_guard_census(manager: &str) -> Result<(), String> {
@@ -2528,14 +2528,14 @@ fn validate_exec_group_guard_census(manager: &str) -> Result<(), String> {
                 guard_calls.len()
             ));
         }
-        let handoffs = call_offsets(body, &body_mask, "transfer_address_space");
+        let handoffs = call_offsets(body, &body_mask, "leave_row");
         if handoffs.len() != 1 {
             return Err(format!(
-                "{arch} {name} must call transfer_address_space exactly once, found {}",
+                "{arch} {name} must call leave_row exactly once, found {}",
                 handoffs.len()
             ));
         }
-        let retire = code_offsets(body, &body_mask, "process.page_table.take()");
+        let retire = code_offsets(body, &body_mask, "old.retire_tables()");
         if retire.len() != 1 {
             return Err(format!("{arch} {name} lacks its unique retirement boundary"));
         }
@@ -2579,13 +2579,11 @@ fn validate_aarch64_row_unpublished_dispatch(source: &str) -> Result<(), String>
         .ok_or_else(|| "missing set_next_ttbr0_for_thread".to_string())?;
     let set_next_mask = code_mask(set_next);
     let refusal = identifier_offsets(set_next, &set_next_mask, "refuse_unpublished_dispatch");
-    let page_table = identifier_offsets(set_next, &set_next_mask, "page_table");
-    let inherited = identifier_offsets(set_next, &set_next_mask, "inherited_cr3");
+    // The root comes from the row's address space (`cr3_value`, E2.8).
+    let root = identifier_offsets(set_next, &set_next_mask, "cr3_value");
     if refusal.len() != 1
-        || page_table.is_empty()
-        || inherited.is_empty()
-        || refusal[0] >= page_table[0]
-        || refusal[0] >= inherited[0]
+        || root.is_empty()
+        || refusal[0] >= root[0]
         || !set_next.contains("return TtbrResult::RowUnpublished;")
     {
         return Err("aarch64 computes TTBR0 before refusing an unpublished row".to_string());
@@ -3727,7 +3725,7 @@ fn clone_publication_lifecycle_guard_census_reddens_when_either_arch_guard_remov
 
     let bodies = module_function_bodies(&manager);
     let mut mutated = 0;
-    for call in ["self.exec_blocked_by_group(pid)", "self.transfer_address_space(pid);"] {
+    for call in ["self.exec_blocked_by_group(pid)", "old.leave_row()"] {
         for name in ["exec_process", "exec_process_with_argv"] {
             for &body in bodies.get(name).into_iter().flatten() {
                 let arch = if body.contains("[ARM64]") {

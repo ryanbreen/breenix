@@ -4090,15 +4090,11 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
     let frames = (bytes as usize).div_ceil(PAGE);
     let charge = (frames * PAGE) as u64;
     sweep();
-    // Reserve against mappings while holding the same process lock as mmap/brk.
-    // The Pages object carries the reservation until its last DMA hold ends.
-    let charged_limits = crate::process::with_process_manager(|m| {
-        let p = m.get_process(crate::process::ProcessId::new(tgid)).ok_or(EINVAL)?;
-        if !p.reserve_gpu_bytes(charge) {
-            return Err(ENOMEM);
-        }
-        Ok(p.limits.clone())
-    }).ok_or(EINVAL)??;
+    // Reserve against mappings under the mapping lock mmap and brk take
+    // (E2.8). The Pages object carries the reservation until its last DMA
+    // hold ends.
+    let space = crate::memory::address_space::space_of(tgid).ok_or(EINVAL)?;
+    let charged_limits = crate::memory::address_space::reserve_gpu_bytes(&space, charge).ok_or(ENOMEM)?;
     let Some(mut pages) = Pages::new(frames) else {
         charged_limits.release_gpu_bytes(charge);
         return Err(ENOMEM);

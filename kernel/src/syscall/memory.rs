@@ -57,19 +57,16 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
     // lock: frames prepared for a break another thread has since moved are
     // freed and prepared again. `prepared` holds the page they start at.
     let mut prepared: Option<(u64, alloc::vec::Vec<PhysFrame<Size4KiB>>)> = None;
+    // The address space this thread runs on, without PROCESS_MANAGER (E2.8).
+    let Some(address_space) = crate::memory::address_space::current() else {
+        return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
+    };
+    let pid = crate::memory::address_space::current_pid();
     loop {
-        let mut manager_guard = crate::process::manager_for_address_space(current_thread_id);
-        let Some((pid, process)) = manager_guard
-            .as_mut()
-            .and_then(|manager| manager.find_address_space_by_thread_mut(current_thread_id))
-        else {
-            drop(manager_guard);
-            free_prepared(prepared);
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        };
+        let mut space = address_space.change_current();
 
-        let current_break = process.heap_end;
-        let heap_start = process.heap_start;
+        let current_break = space.mapping.heap_end;
+        let heap_start = space.mapping.heap_start;
 
         log::info!(
             "sys_brk: thread={} pid={:?} addr={:#x} heap_start={:#x} heap_end={:#x}",
@@ -86,10 +83,10 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
             || addr < heap_start
             || addr - heap_start > MAX_HEAP_SIZE
             || (addr > current_break
-                && (process.data_bytes().saturating_add(addr - current_break)
-                    > process.limits.get(crate::process::limits::DATA).soft
-                    || process.mapped_bytes().saturating_add(addr - current_break)
-                        > process.limits.get(crate::process::limits::AS).soft));
+                && (space.data_bytes().saturating_add(addr - current_break)
+                    > space.mapping.limits.get(crate::process::limits::DATA).soft
+                    || space.mapped_bytes().saturating_add(addr - current_break)
+                        > space.mapping.limits.get(crate::process::limits::AS).soft));
         // The pages behind the break end at its page-rounded value, which must
         // not reach the stack or other regions.
         let Some(new_top) = addr
@@ -97,7 +94,7 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
             .map(|end| end & !(PAGE_SIZE - 1))
             .filter(|&top| !refused && top <= crate::memory::layout::USERSPACE_CODE_DATA_END)
         else {
-            drop(manager_guard);
+            drop(space);
             free_prepared(prepared);
             return SyscallResult::Ok(current_break);
         };
@@ -105,17 +102,23 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
         // Under mlockall(MCL_FUTURE) the pages grown over are locked; removing
         // the locks on the pages shrunk over can split one interval.
         if (new_top > old_top
-            && super::memory_advice::prepare_future(process, new_top - old_top).is_err())
-            || (new_top < old_top && process.memory_locks.reserve_split().is_err())
+            && super::memory_advice::prepare_future(
+                space.privileged,
+                &space.mapping,
+                &mut space.tables,
+                new_top - old_top,
+            )
+            .is_err())
+            || (new_top < old_top && space.tables.memory_locks.reserve_split().is_err())
         {
-            drop(manager_guard);
+            drop(space);
             free_prepared(prepared);
             return SyscallResult::Ok(current_break);
         }
 
-        let Some(page_table) = process.page_table.as_mut() else {
-            log::error!("sys_brk: No page table for process!");
-            drop(manager_guard);
+        let Some(page_table) = space.tables.table.as_mut() else {
+            log::error!("sys_brk: No page table for space!");
+            drop(space);
             free_prepared(prepared);
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         };
@@ -125,7 +128,7 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
             let frames = match prepared.take() {
                 Some((from, frames)) if from == old_top && frames.len() == needed => frames,
                 stale => {
-                    drop(manager_guard);
+                    drop(space);
                     free_prepared(stale);
                     match allocate_zeroed_frames(needed) {
                         Some(frames) => prepared = Some((old_top, frames)),
@@ -180,7 +183,7 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
                 // The page was not present, so only this CPU's entry is dropped.
                 flush_new_mapping(page.start_address());
             }
-            super::memory_advice::record_future(process, old_top, new_top);
+            super::memory_advice::record_future(&mut space.tables, old_top, new_top);
         } else if new_top < old_top {
             log::info!(
                 "sys_brk: CONTRACTING from {:#x} to {:#x}, unmapping {:#x}..{:#x}",
@@ -190,12 +193,12 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
                 old_top
             );
             unmap_heap_pages(page_table, new_top, old_top);
-            process.memory_locks.remove(new_top, old_top);
+            space.tables.memory_locks.remove(new_top, old_top);
         }
 
-        process.heap_end = addr;
-        process.memory_usage.heap_size = (addr - heap_start) as usize;
-        drop(manager_guard);
+        space.mapping.heap_end = addr;
+        space.mapping.memory_usage.heap_size = (addr - heap_start) as usize;
+        drop(space);
         free_prepared(prepared);
         return SyscallResult::Ok(addr);
     }

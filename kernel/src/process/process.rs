@@ -258,25 +258,10 @@ impl ExitNotificationObligations {
     }
 }
 
-/// Stable identity and counted ownership of a CLONE_VM address space.
-pub(crate) struct AddressSpaceLifetime {
-    pub(crate) id: u64,
-}
-
-impl AddressSpaceLifetime {
-    pub(crate) fn new() -> Self {
-        static NEXT_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
-        Self { id: NEXT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed) }
-    }
-}
-
 /// A process represents a running program and an address-space owner.
 pub struct Process {
     pub reaper: ReaperState,
     pub limits: alloc::sync::Arc<super::limits::Limits>,
-    pub memory_locks: crate::memory::locked::MemoryLocks,
-    pub image_size: u64,
-    pub image_data_size: u64,
     /// Unique process identifier
     #[allow(dead_code)]
     pub id: ProcessId,
@@ -376,36 +361,10 @@ pub struct Process {
     /// Durable P2 notification state, serialized exclusively by the PM lock.
     pub(crate) exit_notifications: ExitNotificationObligations,
 
-    /// Memory usage statistics
-    pub memory_usage: MemoryUsage,
-
-    /// One reference per row that can use this address space. Serialized by PM;
-    /// exit releases it only after handing table custody to a remaining owner.
-    pub(crate) address_space_lifetime: Option<alloc::sync::Arc<AddressSpaceLifetime>>,
-
-    /// Per-process page table
-    pub page_table: Option<Box<ProcessPageTable>>,
-
-    /// Heap start address (page-aligned, set from ELF segments_end)
-    pub heap_start: u64,
-
-    /// Current heap end (program break)
-    pub heap_end: u64,
-
-    /// Disjoint virtual memory areas in descending start-address order.
-    #[allow(dead_code)]
-    pub vmas: alloc::vec::Vec<crate::memory::vma::Vma>,
-
-    /// Next hint address for mmap allocation (grows downward)
-    #[allow(dead_code)]
-    pub mmap_hint: u64,
-
-    /// Ranges mmap placement handed out whose VMAs are not published yet
-    /// (`memory_common::place_below_hint`).
-    pub mmap_pending: alloc::vec::Vec<(u64, u64)>,
-
-    /// Free space in the mmap window derived from `vmas` and `mmap_pending`.
-    pub(crate) mmap_gaps: Option<crate::syscall::memory_common::MmapGaps>,
+    /// The address space this row runs on, shared with its CLONE_VM siblings
+    /// (`memory::address_space`). The row's reference is for teardown and
+    /// /proc; its thread holds its own. Empty once the row's exit released it.
+    pub address_space: Option<alloc::sync::Arc<crate::memory::address_space::AddressSpace>>,
 
     /// Signal handling state (pending, blocked, handlers)
     pub signals: SignalState,
@@ -452,10 +411,6 @@ pub struct Process {
     /// group shares one; a new process gets its own, whose id is its PID.
     pub lock_owner: alloc::sync::Arc<crate::fs::locks::LockOwner>,
 
-    /// Inherited CR3 value for CLONE_VM threads that share a parent's address space.
-    /// When set, context_switch uses this CR3 instead of looking up page_table.
-    pub inherited_cr3: Option<u64>,
-
     /// Address to write 0 to and futex-wake when this thread exits (CLONE_CHILD_CLEARTID).
     pub clear_child_tid: Option<u64>,
 
@@ -464,21 +419,12 @@ pub struct Process {
     /// go to another thread of its process (`reparent_children_to_init`).
     pub exit_started: bool,
 
-    /// Bottom of the user stack (lowest mapped address, grows downward via demand paging)
-    pub user_stack_bottom: u64,
-
-    /// Top of the user stack (highest address, fixed at allocation time)
-    pub user_stack_top: u64,
-
     /// Old page tables from previous exec() calls, pending deferred cleanup.
     /// These cannot be freed immediately during exec because CR3 may still point
     /// to the old table when a timer interrupt fires. They are drained at the
     /// start of the next exec (by which point CR3 has definitely switched) or
     /// when the process exits.
     pub pending_old_page_tables: Vec<Box<ProcessPageTable>>,
-
-    /// Framebuffer mmap info (if this process has an mmap'd framebuffer)
-    pub fb_mmap: Option<FbMmapInfo>,
 
     /// Whether this process has taken over the display (called take_over_display syscall)
     pub has_display_ownership: bool,
@@ -493,10 +439,9 @@ pub struct Process {
     /// may no longer change its process group (setpgid's EACCES).
     pub has_exec: bool,
 
-    /// `terminate` ended this row while another live row of its thread group
-    /// still ran on the address space it owns, so it released nothing. The
-    /// row's exit hook hands the address space to a live row of the group, or
-    /// releases it once none is left (#1321).
+    /// `terminate` ended this row while another row still ran on its address
+    /// space, so it kept its frames. The row's exit hook leaves the space to
+    /// those rows, or releases it once it is the last (#1321).
     pub address_space_release_deferred: bool,
 
     /// The exit status of a fatal signal's default action whose deferred exit
@@ -553,9 +498,6 @@ impl Process {
         Process {
             reaper: ReaperState::new_process(),
             limits: super::limits::Limits::new(),
-            memory_locks: crate::memory::locked::MemoryLocks::default(),
-            image_size: 0,
-            image_data_size: 0,
             id,
             // A process the kernel creates starts in init's process group and
             // session, which init (PID 1) leads, rather than leading its own:
@@ -586,15 +528,7 @@ impl Process {
             retired: false,
             retirement_receipts: 0,
             exit_notifications: ExitNotificationObligations::new(),
-            memory_usage: MemoryUsage::default(),
-            page_table: None,
-            address_space_lifetime: Some(alloc::sync::Arc::new(AddressSpaceLifetime::new())),
-            heap_start: 0,
-            heap_end: 0,
-            vmas: alloc::vec::Vec::new(),
-            mmap_hint: crate::memory::vma::MMAP_REGION_END,
-            mmap_pending: alloc::vec::Vec::new(),
-            mmap_gaps: None,
+            address_space: None,
             signals: SignalState::default(),
             fd_table,
             pending_fifo_opens: Vec::new(),
@@ -603,15 +537,11 @@ impl Process {
             thread_group_id: None,
             exec_id: 0,
             lock_owner: crate::fs::locks::LockOwner::new(id.as_u64()),
-            inherited_cr3: None,
             clear_child_tid: None,
             exit_started: false,
             killed_by_exec: false,
             exec_owner_pending: false,
-            user_stack_bottom: 0,
-            user_stack_top: 0,
             pending_old_page_tables: Vec::new(),
-            fb_mmap: None,
             has_display_ownership: false,
             cpu_ticks: 0,
             job: JobControl::default(),
@@ -648,6 +578,8 @@ impl Process {
         thread.cpu_account = Some(self.cpu.clone());
         thread.signals = self.signals.thread.clone();
         thread.signal_timers = Some(self.itimers.clone());
+        // Before the thread first runs (E2.8): only its own exec replaces it.
+        thread.address_space = self.address_space.clone();
         self.main_thread = Some(thread);
         self.state = ProcessState::Ready;
     }
@@ -660,6 +592,8 @@ impl Process {
         thread.cpu_account = Some(self.cpu.clone());
         thread.signals = self.signals.thread.clone();
         thread.signal_timers = Some(self.itimers.clone());
+        // Before the thread first runs (E2.8): only its own exec replaces it.
+        thread.address_space = self.address_space.clone();
         self.main_thread = Some(thread);
     }
 
@@ -755,10 +689,9 @@ impl Process {
             return;
         }
 
-        // Another live row of the thread group runs on the address space this
-        // row owns: its frames stay until the row's exit hook hands them on.
-        let address_space_shared = self.page_table.is_some() && self.address_space_lifetime.as_ref()
-            .is_some_and(|owners| alloc::sync::Arc::strong_count(owners) > 1);
+        // Another live row runs on this row's address space: its frames stay
+        // until the last row leaves it (`AddressSpace::leave_row`).
+        let address_space_shared = self.address_space.as_ref().is_some_and(|space| space.rows() > 1);
 
         // Close all file descriptors before setting state to Terminated
         // This ensures pipe counts are properly decremented so readers get EOF
@@ -1039,8 +972,12 @@ impl Process {
     /// reference counts. Frames that are no longer shared (refcount reaches 0)
     /// are returned to the frame allocator for reuse.
     pub(crate) fn cleanup_cow_frames(&mut self) {
-        if let Some(page_table) = self.page_table.as_mut() {
-            page_table.release_mapped_leaves();
+        // The page-table lock under PROCESS_MANAGER, in the order the
+        // address space allows (`memory::address_space_core`).
+        if let Some(space) = self.address_space.as_ref() {
+            if let Some(page_table) = space.tables().table.as_mut() {
+                page_table.release_mapped_leaves();
+            }
         }
     }
 
@@ -1221,12 +1158,6 @@ impl Process {
         self.id
     }
 
-    /// Get a reference to the page table
-    #[allow(dead_code)]
-    pub fn page_table(&self) -> Option<&ProcessPageTable> {
-        self.page_table.as_ref().map(|b| b.as_ref())
-    }
-
     /// The status a row that has already terminated reports, changed to
     /// `exit_code`: a thread-group leader that ended with its own exit while
     /// the rest of its group ran on reports the status the process later died
@@ -1239,43 +1170,18 @@ impl Process {
         }
     }
 
-    /// Get the CR3 value for this process.
-    /// Returns the page table's physical frame address, falling back to
-    /// inherited_cr3 for CLONE_VM threads that share a parent's address space.
-    #[cfg(target_arch = "x86_64")]
+    /// Run `f` on the page table of the address space this row runs on, under
+    /// its page-table lock, which PROCESS_MANAGER may hold (E2.8). No result
+    /// when the row has no address space or the space no table.
+    pub fn with_page_table<R>(&self, f: impl FnOnce(&mut ProcessPageTable) -> R) -> Option<R> {
+        let space = self.address_space.as_ref()?;
+        let mut tables = space.tables();
+        tables.table.as_deref_mut().map(f)
+    }
+
+    /// The page-table root this row runs on: its address space's, shared by
+    /// its CLONE_VM siblings.
     pub fn cr3_value(&self) -> Option<u64> {
-        if let Some(ref pt) = self.page_table {
-            Some(pt.level_4_frame().start_address().as_u64())
-        } else {
-            self.inherited_cr3
-        }
-    }
-
-    /// Get the CR3 value for this process (ARM64).
-    #[cfg(not(target_arch = "x86_64"))]
-    pub fn cr3_value(&self) -> Option<u64> {
-        if let Some(ref pt) = self.page_table {
-            Some(pt.level_4_frame().start_address().as_u64())
-        } else {
-            self.inherited_cr3
-        }
-    }
-
-    /// Get mutable access to VMA list
-    #[allow(dead_code)]
-    pub fn vma_list_mut(&mut self) -> &mut alloc::vec::Vec<crate::memory::vma::Vma> {
-        self.mmap_gaps = None;
-        &mut self.vmas
-    }
-
-    /// Publish a VMA after taking any pending placement out of the list.
-    pub(crate) fn push_vma(&mut self, vma: crate::memory::vma::Vma) {
-        crate::syscall::memory_common::MmapGaps::cover(
-            &mut self.mmap_gaps,
-            vma.start.as_u64(),
-            vma.end.as_u64(),
-        );
-        let index = self.vmas.partition_point(|existing| existing.start > vma.start);
-        self.vmas.insert(index, vma);
+        self.address_space.as_ref().map(|space| space.root()).filter(|&root| root != 0)
     }
 }

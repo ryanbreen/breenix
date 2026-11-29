@@ -3,6 +3,8 @@ pub(crate) mod arm64_direct_map;
 pub mod boot_ranges;
 #[cfg(not(target_arch = "x86_64"))]
 pub mod arch_stub;
+pub mod address_space;
+pub mod address_space_core;
 pub mod anon_map;
 pub mod cow_stats;
 pub mod dma;

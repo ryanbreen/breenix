@@ -95,16 +95,18 @@ pub fn sys_fbdraw(cmd_ptr: u64) -> SyscallResult {
     if cmd.op != 6 && cmd.op != 32 {
         return SyscallResult::Err(super::ErrorCode::InvalidArgument as u64);
     }
-    let (fb_mmap, caller_owns_display, is_root) = match get_current_thread_id() {
+    let (caller_owns_display, is_root) = match get_current_thread_id() {
         Some(tid) => match *crate::process::manager() {
             Some(ref mgr) => mgr
                 .find_process_by_thread(tid)
-                .map(|(pid, proc)| (proc.fb_mmap, owns_display(pid, proc), proc.cred.euid == 0))
-                .unwrap_or((None, false, false)),
-            None => (None, false, false),
+                .map(|(pid, proc)| (owns_display(pid, proc), proc.cred.euid == 0))
+                .unwrap_or((false, false)),
+            None => (false, false),
         },
-        None => (None, false, false),
+        None => (false, false),
     };
+    // The framebuffer mapping is the address space's (E2.8).
+    let fb_mmap = crate::memory::address_space::current().and_then(|space| space.read().fb_mmap);
     if !caller_owns_display || (cmd.op == 32 && !is_root) {
         return SyscallResult::Err(super::ErrorCode::PermissionDenied as u64);
     }
@@ -173,14 +175,8 @@ pub fn sys_fbmmap(width_out: u64) -> SyscallResult {
 
 /// Give back a placement `place_below_hint` made for a mapping that failed while
 /// PROCESS_MANAGER was released.
-fn give_back_placement(thread_id: u64, start: u64, end: u64) {
-    let mut guard = crate::process::manager_for_address_space(thread_id);
-    if let Some((_, process)) = guard
-        .as_mut()
-        .and_then(|m| m.find_address_space_by_thread_mut(thread_id))
-    {
-        crate::syscall::memory_common::release_placement(process, start, end);
-    }
+fn give_back_placement(space: &crate::memory::address_space::AddressSpace, start: u64, end: u64) {
+    crate::syscall::memory_common::release_placement(&mut space.change_current(), start, end);
 }
 
 fn fbmmap(width_out: u64) -> SyscallResult {
@@ -269,24 +265,18 @@ fn fbmmap(width_out: u64) -> SyscallResult {
 
     // Phase 1: Quick PM acquisition — reserve address range and check preconditions.
     // Release PM before the expensive frame allocation + zeroing.
+    let Some(space) = crate::memory::address_space::current() else {
+        return SyscallResult::Err(super::ErrorCode::NoSuchProcess as u64);
+    };
     let (start_addr, end_addr) = {
-        let mut manager_guard = crate::process::manager();
-        let manager = match *manager_guard {
-            Some(ref mut m) => m,
-            None => return SyscallResult::Err(super::ErrorCode::NoSuchProcess as u64),
-        };
+        let process = &mut space.change_current();
 
-        let (_pid, process) = match manager.find_process_by_thread_mut(current_thread_id) {
-            Some(p) => p,
-            None => return SyscallResult::Err(super::ErrorCode::NoSuchProcess as u64),
-        };
-
-        if process.fb_mmap.is_some() {
+        if process.mapping.fb_mmap.is_some() {
             return SyscallResult::Err(super::ErrorCode::Busy as u64);
         }
 
         if process.mapped_bytes().saturating_add(mapping_size)
-            > process.limits.get(crate::process::limits::AS).soft
+            > process.mapping.limits.get(crate::process::limits::AS).soft
         {
             return SyscallResult::Err(super::ErrorCode::OutOfMemory as u64);
         }
@@ -312,7 +302,7 @@ fn fbmmap(width_out: u64) -> SyscallResult {
                     for f in &frames {
                         crate::memory::frame_allocator::deallocate_frame(*f);
                     }
-                    give_back_placement(current_thread_id, start_addr, end_addr);
+                    give_back_placement(&space, start_addr, end_addr);
                     return SyscallResult::Err(super::ErrorCode::OutOfMemory as u64);
                 }
             };
@@ -334,38 +324,20 @@ fn fbmmap(width_out: u64) -> SyscallResult {
 
     // Phase 3: Quick PM acquisition — map pre-allocated frames into page table.
     // Only page table entry writes + TLB flushes here (fast).
-    let mut manager_guard = crate::process::manager();
-    let manager = match *manager_guard {
-        Some(ref mut m) => m,
-        None => {
-            for f in &frames {
-                crate::memory::frame_allocator::deallocate_frame(*f);
-            }
-            return SyscallResult::Err(super::ErrorCode::NoSuchProcess as u64);
-        }
-    };
-
-    let (_pid, process) = match manager.find_process_by_thread_mut(current_thread_id) {
-        Some(p) => p,
-        None => {
-            for f in &frames {
-                crate::memory::frame_allocator::deallocate_frame(*f);
-            }
-            return SyscallResult::Err(super::ErrorCode::NoSuchProcess as u64);
-        }
-    };
+    let mut manager_guard = space.change_current();
+    let process = &mut manager_guard;
     // Published below, or refused, with PROCESS_MANAGER held from here on: the placement is
     // no longer waiting either way.
     crate::syscall::memory_common::release_placement(process, start_addr, end_addr);
 
-    if process.vmas.try_reserve(1).is_err() {
+    if process.mapping.vmas.try_reserve(1).is_err() {
         for frame in frames {
             crate::memory::frame_allocator::deallocate_frame(frame);
         }
         return SyscallResult::Err(super::ErrorCode::OutOfMemory as u64);
     }
 
-    let page_table = match process.page_table.as_mut() {
+    let page_table = match process.tables.table.as_mut() {
         Some(pt) => pt,
         None => {
             for f in &frames {
@@ -411,7 +383,7 @@ fn fbmmap(width_out: u64) -> SyscallResult {
     process.push_vma(vma);
 
     // Store FbMmapInfo
-    process.fb_mmap = Some(crate::process::process::FbMmapInfo {
+    process.mapping.fb_mmap = Some(crate::process::process::FbMmapInfo {
         user_addr: start_addr,
         width: pane_width,
         height,

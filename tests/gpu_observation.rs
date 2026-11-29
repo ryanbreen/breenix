@@ -79,7 +79,8 @@ fn readback_stages_through_charged_frames_not_heap() {
     assert!(charged < allocated, "staging allocates frames before charging them");
     assert!(charge.contains("QuotaCharge::try_new(&quota, bytes, copy).ok_or(ENOMEM)?"));
     assert!(quota_charge.contains("held.checked_add(bytes).filter(|&total| total <= MEMORY_QUOTA)"));
-    assert!(charge.contains("if !p.reserve_gpu_bytes(bytes)"));
+    // RLIMIT_AS is reserved against the process's address space (E2.8).
+    assert!(charge.contains("crate::memory::address_space::reserve_gpu_bytes(&space, bytes)"));
 }
 
 #[test]

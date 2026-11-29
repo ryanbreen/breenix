@@ -83,6 +83,20 @@ pub mod process {
         panic!("process lookup is outside the fixture")
     }
 }
+pub mod memory {
+    pub mod address_space {
+        pub struct AddressSpace;
+        pub fn space_of(_: u64) -> Option<std::sync::Arc<AddressSpace>> {
+            panic!("process lookup is outside the fixture")
+        }
+        pub fn reserve_gpu_bytes(
+            _: &AddressSpace,
+            _: u64,
+        ) -> Option<std::sync::Arc<crate::process::limits::Limits>> {
+            panic!("process budget is outside the fixture")
+        }
+    }
+}
 thread_local! { static QUOTA:Quota = Arc::new(Counts::default()); }
 struct Charge {
     _reservation: QuotaCharge,

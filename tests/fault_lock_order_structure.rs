@@ -6,12 +6,12 @@
 //!   functions they call, name neither PROCESS_MANAGER nor its acquisitions
 //!   (`manager()`, `try_manager`, `poll_manager`, `with_process_manager`)
 //!   nor `find_process_by_cr3*`.
-//! - No E2.8 fault path sleeps: none calls `park::wait` or takes the mapping
+//! - No E2.8 fault path sleeps: no path calls `park::wait` or takes the mapping
 //!   lock with a sleeping acquisition, and each architecture's fault paths
 //!   take it through the bounded `fault_mapping` try.
 //! - A signal frame is written only after PROCESS_MANAGER is released: the
 //!   frame writers take no `Process`, reach no PROCESS_MANAGER acquisition,
-//!   and every caller drops its process-manager guard before it writes.
+//!   and each caller drops its process-manager guard before it writes.
 //!
 //! Host-side only: a text read of the tree.
 //! Run: `cargo test --test fault_lock_order_structure`.
@@ -96,7 +96,7 @@ fn is_ident(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// The bodies of every `fn name` in `code` (several under different cfgs).
+/// The bodies of each `fn name` in `code` (several under different cfgs).
 fn fn_bodies<'a>(code: &'a str, name: &str) -> Vec<&'a str> {
     let needle = format!("fn {name}");
     let bytes = code.as_bytes();
@@ -159,7 +159,7 @@ fn defined_fns(code: &str) -> BTreeSet<String> {
     names
 }
 
-/// `roots` with every same-file function they call, transitively: a call is
+/// `roots` with each same-file function they call, transitively: a call is
 /// a defined function's name followed by `(` that is not itself a definition
 /// and not a method of another type (`x.name(` counts, `Other::name(` does
 /// not unless the root's file defines `name` and the path is `Self` or a
@@ -316,10 +316,10 @@ const FRAME_WRITERS: &[(&str, &[&str])] = &[("kernel/src/signal/delivery.rs", &[
 
 /// The return paths that deliver a caught signal, and so write frames.
 const FRAME_CALLERS: &[(&str, &str)] = &[
-    ("kernel/src/syscall/handler.rs", "check_and_deliver_signals_on_syscall_return"),
-    ("kernel/src/interrupts/context_switch.rs", "check_and_deliver_signals_for_current_thread"),
+    ("kernel/src/syscall/handler.rs", "deliver_signals_on_syscall_return"),
+    ("kernel/src/interrupts/context_switch.rs", "deliver_signals_on_user_return"),
     ("kernel/src/arch_impl/aarch64/context_switch.rs", "check_and_deliver_signals_for_current_thread_arm64"),
-    ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "check_and_deliver_signals_aarch64"),
+    ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "deliver_signals_aarch64"),
 ];
 
 #[test]

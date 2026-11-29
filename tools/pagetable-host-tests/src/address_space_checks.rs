@@ -5,7 +5,7 @@
 //! - A fault holding its reference and the mapping lock shared across a
 //!   munmap and an exec teardown: neither frees a frame until the fault ends.
 //! - A fork copy holds the mapping lock exclusive: a parent fault during the
-//!   copy does not sleep, installs nothing and refaults until the copy ends.
+//!   copy does not sleep, installs no entry and refaults until the copy ends.
 //! - Two shared-mode faults on one page: the page-table lock's recheck
 //!   installs one frame and hands the other back.
 use crate::memory::address_space_core::{

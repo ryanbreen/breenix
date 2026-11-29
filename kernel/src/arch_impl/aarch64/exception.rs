@@ -294,29 +294,6 @@ fn take_el0_fault_signal(
     }
 }
 
-/// A fault signal `sig` already raised for the EL0 thread (a file or
-/// anonymous mapping that cannot back the access): a handler runs on this
-/// exception's return; the default action ends the process. A busy process
-/// manager leaves the access to fault again.
-fn act_on_raised_el0_fault_signal(frame: &mut Aarch64ExceptionFrame, sig: u32) {
-    let Some(thread_id) = crate::syscall::memory_common::get_current_thread_id() else {
-        return;
-    };
-    let Some(guard) = crate::process::try_manager() else {
-        return;
-    };
-    let caught = guard
-        .as_ref()
-        .and_then(|manager| manager.find_process_by_thread(thread_id))
-        .is_some_and(|(_, process)| process.signals.get_handler(sig).is_handler());
-    drop(guard);
-    if caught {
-        crate::arch_impl::aarch64::context_switch::check_and_deliver_signals_for_current_thread_arm64(frame);
-    } else {
-        end_process_for_el0_fault(frame, crate::signal::delivery::fault_death_exit_code(sig));
-    }
-}
-
 /// The signal and si_code of an EL0 data or instruction abort the kernel did
 /// not resolve, from its fault status code (ESR ISS bits 0-5, DFSC/IFSC).
 fn el0_abort_signal(fsc: u32) -> (u32, i32) {
@@ -624,8 +601,11 @@ fn resolve_el0_fault_victim(page_table_phys: u64) -> Option<(crate::process::Pro
                 (pid, process.is_terminated(), runs_here)
             })
         });
+        // The row on the faulting address space: a CLONE_VM sibling's when
+        // the faulting thread's own row has left it.
         let cr3_victim = pm
-            .find_process_by_cr3_mut(page_table_phys)
+            .iter_processes()
+            .find(|(_, process)| !process.is_tombstone() && process.cr3_value() == Some(page_table_phys))
             .map(|(pid, process)| (pid, process.is_terminated()));
         (tid_owner, cr3_victim)
     });
@@ -987,7 +967,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             }
 
             // Try to handle as CoW fault first
-            if handle_cow_fault_arm64(far, iss, ec == exception_class::DATA_ABORT_LOWER) {
+            if handle_cow_fault_arm64(far, iss) {
                 // CoW fault handled successfully, return to userspace
                 #[cfg(all(
                     target_arch = "aarch64",
@@ -1018,9 +998,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
 
             // An access below the user stack, from EL0 or from the user-copy
             // routine on a syscall's buffer, grows the stack and is retried.
-            if (from_el0
-                || (crate::syscall::userptr::uaccess_fixup(frame_ref.elr, far).is_some()
-                    && !crate::process::process_manager_held_on_current_cpu()))
+            if (from_el0 || crate::syscall::userptr::uaccess_fixup(frame_ref.elr, far).is_some())
                 && handle_stack_growth_arm64(far, iss)
             {
                 return;
@@ -1037,13 +1015,13 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 } else {
                     crate::memory::file_map::Access::Read
                 };
-                match file_mapping_fault(far, iss, access, from_el0).delivered() {
+                match file_mapping_fault(far, iss, access).delivered() {
                     crate::memory::file_map::FaultOutcome::NotFile => {}
                     crate::memory::file_map::FaultOutcome::Signal(sig) => {
                         // Raised for the thread: its handler runs on this
                         // return, or its default action ends the process.
                         if from_el0 {
-                            act_on_raised_el0_fault_signal(frame_ref, sig);
+                            take_el0_fault_signal(frame_ref, sig, crate::memory::anon_map::fault_info(sig, far));
                             return;
                         }
                     }
@@ -1373,10 +1351,10 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             let from_el0 = (frame_ref.spsr & 0xF) == 0;
             // An EL0 fetch from a private file mapping, as for data aborts.
             if from_el0 {
-                match file_mapping_fault(far, iss, crate::memory::file_map::Access::Execute, true).delivered() {
+                match file_mapping_fault(far, iss, crate::memory::file_map::Access::Execute).delivered() {
                     crate::memory::file_map::FaultOutcome::NotFile => {}
                     crate::memory::file_map::FaultOutcome::Signal(sig) => {
-                        act_on_raised_el0_fault_signal(frame_ref, sig);
+                        take_el0_fault_signal(frame_ref, sig, crate::memory::anon_map::fault_info(sig, far));
                         return;
                     }
                     _ => return,
@@ -2799,44 +2777,67 @@ fn exception_class_name(ec: u32) -> &'static str {
     }
 }
 
-/// Resolve a fault in a private file mapping (`memory::file_map`). Only
-/// translation, access-flag and permission faults can be a missing or
-/// insufficient file-page entry. An EL0 access that cannot complete raises its
-/// signal in the faulting thread's process. A user-copy fault taken inside a
-/// PROCESS_MANAGER section on this CPU cannot wait for it.
-fn file_mapping_fault(
-    far: u64,
-    iss: u32,
-    access: crate::memory::file_map::Access,
-    from_el0: bool,
-) -> crate::memory::file_map::FaultOutcome {
-    use crate::memory::file_map::{handle_fault, FaultOutcome};
-    if !(0x04..=0x0F).contains(&(iss & 0x3F))
-        || (!from_el0 && crate::process::process_manager_held_on_current_cpu())
-    {
-        return FaultOutcome::NotFile;
-    }
+/// The address space a fault taken under TTBR0 resolves in: the faulting
+/// thread's own (`memory::address_space::current_for_fault`), read without a
+/// lock, when TTBR0's table is its root. A kernel access through any other
+/// table is not resolved here.
+fn fault_space() -> Option<&'static crate::memory::address_space::AddressSpace> {
     let ttbr0: u64;
     // SAFETY: reading TTBR0_EL1 has no side effects.
     unsafe {
         core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nomem, nostack));
     }
     let root = ttbr0 & !0xFFFF_0000_0000_0FFF;
-    let thread = if from_el0 {
-        crate::syscall::memory_common::get_current_thread_id()
-    } else {
-        None
-    };
-    match crate::memory::anon_map::handle_fault(root, far, access, thread, || {
-        Some(crate::process::manager())
-    }) {
-        FaultOutcome::NotFile => {}
-        outcome => return outcome,
+    crate::memory::address_space::current_for_fault().filter(|space| space.root() == root)
+}
+
+/// The fault's answer when the mapping lock stayed busy: retry the access,
+/// or, for a copy that may not wait (`write_user_bytes_nofault`), take its
+/// fault exit.
+fn contended() -> bool {
+    !crate::syscall::userptr::uaccess_nofault()
+}
+
+/// The mapping lock shared for a fault, without sleeping (E2.8, §5.1). The
+/// exception runs with DAIF masked, and each holder runs at a raised
+/// preemption depth and does not sleep while it holds the lock, so the fault
+/// keeps trying; a nofault copy instead gives up after the bounded try.
+fn fault_mapping(
+    space: &crate::memory::address_space::AddressSpace,
+) -> Option<crate::memory::address_space::MappingRead<'_>> {
+    loop {
+        if let Some(mapping) = space.fault_mapping() {
+            return Some(mapping);
+        }
+        if !contended() {
+            return None;
+        }
     }
-    let mut guard = crate::process::manager();
-    match guard.as_mut() {
-        Some(manager) => handle_fault(manager, root, far, access, thread),
-        None => FaultOutcome::NotFile,
+}
+
+/// Resolve a fault in a private anonymous, shared-memory or file mapping
+/// (`memory::anon_map`, `memory::file_map`) of the faulting thread's address
+/// space. Only translation, access-flag and permission faults can be a
+/// missing or insufficient entry. The signal of an EL0 access that cannot
+/// complete is the caller's to raise.
+fn file_mapping_fault(
+    far: u64,
+    iss: u32,
+    access: crate::memory::file_map::Access,
+) -> crate::memory::file_map::FaultOutcome {
+    use crate::memory::file_map::FaultOutcome;
+    if !(0x04..=0x0F).contains(&(iss & 0x3F)) {
+        return FaultOutcome::NotFile;
+    }
+    let Some(space) = fault_space() else {
+        return FaultOutcome::NotFile;
+    };
+    let Some(mapping) = fault_mapping(space) else {
+        return if contended() { FaultOutcome::Resolved } else { FaultOutcome::NotFile };
+    };
+    match crate::memory::anon_map::handle_fault(space, &mapping, far, access) {
+        FaultOutcome::NotFile => crate::memory::file_map::handle_fault(space, &mapping, far, access),
+        outcome => outcome,
     }
 }
 
@@ -2846,10 +2847,9 @@ fn file_mapping_fault(
 /// `USER_STACK_REGION_START`. A translation fault in the reserved stack
 /// window can grow the stack across multiple pages, such as when a function
 /// first touches a large local array. `grow_user_stack` applies the same
-/// resource limits and VMA overlap check as on x86_64.
-///
-/// The caller must not hold PROCESS_MANAGER on this CPU. Returns true if
-/// the page is now mapped.
+/// resource limits and VMA overlap check as on x86_64, under the page-table
+/// lock with the mapping lock shared. Returns true if the page is now mapped
+/// (or the access is to be retried).
 fn handle_stack_growth_arm64(far: u64, iss: u32) -> bool {
     // Translation fault, level 0 to 3: nothing is mapped at `far`.
     if !(0x04..=0x07).contains(&(iss & 0x3F))
@@ -2857,36 +2857,18 @@ fn handle_stack_growth_arm64(far: u64, iss: u32) -> bool {
     {
         return false;
     }
-
-    let ttbr0: u64;
-    // SAFETY: reading TTBR0_EL1 has no side effects.
-    unsafe {
-        core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nomem, nostack));
-    }
-    let page_table_phys = ttbr0 & !0xFFFF_0000_0000_0FFF;
-
-    // The stack of an address space a fork is copying grows once the copy is
-    // done (`memory::fork_copy`): the access runs again and faults again,
-    // without taking the lock on each pass; the check under it decides.
-    if crate::memory::fork_copy::copying(page_table_phys) {
-        return true;
-    }
-    let mut guard = crate::process::manager();
-    let Some(pm) = guard.as_mut() else {
+    let Some(space) = fault_space() else {
         return false;
     };
-    // The stack of an address space a fork is copying grows once the copy is
-    // done (`memory::fork_copy`): the access runs again and faults again.
-    if crate::memory::fork_copy::copying(page_table_phys) {
-        return true;
-    }
-    let Some((_pid, process)) = pm.find_process_by_cr3_mut(page_table_phys) else {
-        return false;
+    let Some(mapping) = fault_mapping(space) else {
+        return contended();
     };
+    let mut tables = space.tables();
     // A fault at or above the bottom: another thread sharing this address
-    // space faulted below the same bottom and grew the stack before this CPU
-    // took PROCESS_MANAGER. The access is retried if its page is mapped now.
-    process.grow_user_stack(far)
+    // space faulted below the same bottom and grew the stack first. The
+    // access is retried if its page is mapped now. A fault reads no process
+    // row, so RLIMIT_MEMLOCK has no root exemption.
+    crate::process::limits::grow_user_stack(&mapping, &mut tables, far, false)
 }
 
 /// Handle CoW (Copy-on-Write) page fault for ARM64
@@ -2894,11 +2876,12 @@ fn handle_stack_growth_arm64(far: u64, iss: u32) -> bool {
 /// Returns true if the fault was handled (page was copied or made writable)
 /// Returns false if this wasn't a CoW fault or couldn't be handled
 /// Whether an EL0 data abort at `far` raced a mapping change another CPU made
-/// under the process manager. A copy-on-write break clears the entry, flushes
-/// every CPU and maps the new frame (break-before-make), so another thread of
-/// the process touching the page in between takes a translation fault. The
-/// walk runs once the process manager is free, which the change holds
-/// throughout; when the page now allows the access, the fault was spurious:
+/// under the address space's locks. A copy-on-write break clears the entry,
+/// flushes the other CPUs' translations and maps the new frame
+/// (break-before-make), so another thread of the process touching the page in between takes a translation
+/// fault. The walk runs holding the mapping lock shared and the page-table
+/// lock, which the change holds throughout; when the page now allows the
+/// access, the fault was spurious:
 /// this CPU's entry for the page is dropped and the access is retried, as
 /// Linux does when the entry is valid by the time it looks.
 fn el0_fault_raced_mapping(far: u64, iss: u32) -> bool {
@@ -2909,9 +2892,13 @@ fn el0_fault_raced_mapping(far: u64, iss: u32) -> bool {
         return false;
     }
     let write = (iss >> 6) & 1 == 1;
-    // An EL0 fault interrupted no holder on this CPU, so this waits only for
-    // one on another CPU.
-    let _guard = crate::process::manager();
+    let Some(space) = fault_space() else {
+        return false;
+    };
+    let Some(_mapping) = fault_mapping(space) else {
+        return false;
+    };
+    let _tables = space.tables();
     let ttbr0: u64;
     unsafe {
         core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nomem, nostack));
@@ -2954,11 +2941,7 @@ fn el0_fault_raced_mapping(far: u64, iss: u32) -> bool {
     false
 }
 
-fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool) -> bool {
-    // An EL1 write under PM cannot wait for its own interrupted holder.
-    if !from_el0 && crate::process::process_manager_held_on_current_cpu() {
-        return false;
-    }
+fn handle_cow_fault_arm64(far: u64, iss: u32) -> bool {
     use crate::memory::cow_stats;
 
     // Check if this is a CoW fault:
@@ -2975,54 +2958,21 @@ fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool) -> bool {
     // Track CoW fault count
     cow_stats::TOTAL_FAULTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 
-    // Get current TTBR0 (user page table base)
-    let ttbr0: u64;
-    unsafe {
-        core::arch::asm!("mrs {}, ttbr0_el1", out(reg) ttbr0, options(nomem, nostack));
-    }
-
-    // Mask off ASID to get physical address
-    let page_table_phys = ttbr0 & !0xFFFF_0000_0000_0FFF;
-
     // Lock-free trace: CoW fault entry (pid unknown yet, page index from far)
     crate::tracing::providers::process::trace_cow_fault(0, (far >> 12) as u16);
 
-    // While a fork copies this address space the write is retried without
-    // taking the lock on each pass; the check under the lock decides.
-    if crate::memory::fork_copy::copying(page_table_phys) {
-        return true;
-    }
-
-    // Acquire process manager lock (blocking, with interrupts disabled on ARM64).
-    // This is safe because CoW faults from EL0 guarantee the current CPU doesn't
-    // hold PROCESS_MANAGER — we were in userspace when the fault occurred.
-    // Using try_manager() (non-blocking) would fail under SMP contention when
-    // another CPU holds the lock during fork/exec, killing the faulting process.
-    let mut guard = crate::process::manager();
+    // The mapping lock shared excludes a fork copying this address space and
+    // a protection change; the page-table lock covers the break (E2.8).
+    let Some(space) = fault_space() else {
+        return false;
+    };
+    let Some(_mapping) = fault_mapping(space) else {
+        return contended();
+    };
     cow_stats::MANAGER_PATH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    let pm = match guard.as_mut() {
-        Some(pm) => pm,
-        None => return false,
+    let mut tables = space.tables();
+    let Some(page_table) = tables.table.as_deref_mut() else {
+        return false;
     };
-
-    // A fork copying this address space keeps it unchanged until it is done
-    // (`memory::fork_copy`): the write runs again and faults again.
-    if crate::memory::fork_copy::copying(page_table_phys) {
-        return true;
-    }
-
-    // Find process by page table
-    let (pid, process) = match pm.find_process_by_cr3_mut(page_table_phys) {
-        Some(p) => p,
-        None => {
-            return false;
-        }
-    };
-
-    let page_table = match &mut process.page_table {
-        Some(pt) => pt,
-        None => return false,
-    };
-
-    page_table.resolve_cow_write(far, pid.as_u64())
+    page_table.resolve_cow_write(far, crate::memory::address_space::current_pid())
 }

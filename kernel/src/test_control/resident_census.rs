@@ -37,9 +37,19 @@ fn sample(manager: &ProcessManager) -> Census {
     let mut census = Census::new();
     let mut table_budget = TABLE_FRAME_BUDGET;
     for (pid, process) in manager.iter_processes() {
-        // Shared-VM rows have no owned page table. Count that address space once,
-        // under its owner, and omit rows that have already given up their memory.
-        let Some(table) = process.page_table.as_ref() else { continue };
+        // CLONE_VM rows share one address space. Count it once, under the
+        // first row on it, and omit rows that have already given up their
+        // memory. Its tables are read under the page-table lock (E2.8).
+        let Some(space) = process.address_space.as_ref() else { continue };
+        if manager
+            .iter_processes()
+            .take_while(|(earlier, _)| *earlier != pid)
+            .any(|(_, row)| row.address_space.as_ref().is_some_and(|seen| alloc::sync::Arc::ptr_eq(seen, space)))
+        {
+            continue;
+        }
+        let tables_guard = space.tables();
+        let Some(table) = tables_guard.table.as_ref() else { continue };
         if !census.has_room() {
             break;
         }

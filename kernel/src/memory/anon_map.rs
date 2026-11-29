@@ -1,4 +1,5 @@
-//! First-touch backing for private anonymous VMAs, including kernel user copies.
+//! First-touch backing for private anonymous VMAs, including kernel user copies,
+//! resolved under the address space's locks (E2.8), not PROCESS_MANAGER.
 #[cfg(target_arch = "aarch64")]
 use super::arch_stub::{Page, PageTableFlags, PhysFrame, Size4KiB, VirtAddr};
 use super::file_map::{Access, FaultOutcome};
@@ -9,193 +10,121 @@ use x86_64::{
     VirtAddr,
 };
 
-/// Allocate and zero outside PM, then revalidate the reservation before publishing.
-///
-/// `acquire` takes PROCESS_MANAGER for each of the two sections. When it
-/// returns `None` (the lock stayed busy and the fault is to be retried, as the
-/// x86 page-fault handler's bounded wait reports) nothing is published and the
-/// access is reported `Resolved`, so it runs again and faults again.
-pub(crate) fn handle_fault<G>(
-    root: u64,
+/// Resolve a first touch of a private anonymous or shared-memory VMA of
+/// `space`, whose mapping lock the caller holds shared
+/// (`AddressSpace::fault_mapping`, E2.8), so the VMA cannot change meanwhile.
+/// The frame is allocated and zeroed under the mapping lock alone and
+/// installed under the page-table lock only if the page is still absent
+/// (`install_absent`): another fault on the same page may have installed it
+/// first. No PROCESS_MANAGER, and no sleep: the signal of an access that
+/// cannot complete is the caller's to raise.
+pub(crate) fn handle_fault(
+    space: &super::address_space::AddressSpace,
+    mapping: &super::address_space::Mapping,
     address: u64,
     access: Access,
-    user_thread: Option<u64>,
-    mut acquire: impl FnMut() -> Option<G>,
-) -> FaultOutcome
-where
-    G: core::ops::DerefMut<Target = Option<crate::process::ProcessManager>>,
-{
-    if crate::process::process_manager_held_on_current_cpu() {
+) -> FaultOutcome {
+    let vmas = &mapping.vmas;
+    let Some(vma) = covering_vma(vmas, address) else {
         return FaultOutcome::NotFile;
-    }
-    // A fork copying this address space keeps it unchanged until it is
-    // done (`fork_copy`): the access runs again and faults again, without
-    // taking the lock on each pass. The checks under the lock decide.
-    if super::fork_copy::copying(root) {
-        return FaultOutcome::Resolved;
-    }
+    };
+    let one = core::slice::from_ref(vma);
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
-    let snapshot = {
-        let Some(guard) = acquire() else {
-            return FaultOutcome::Resolved;
+    if let Some((object, offset, prot)) = crate::ipc::shmem::population_snapshot(one, address) {
+        let prepared = if permitted(prot, access) {
+            object.ensure_page(offset)
+        } else {
+            Ok(())
         };
-        if super::fork_copy::copying(root) {
-            return FaultOutcome::Resolved;
-        }
-        let Some((pid, owner)) = guard.as_ref().and_then(|m| m.find_process_by_cr3(root)) else {
-            return FaultOutcome::NotFile;
-        };
-        let Some(vma) = covering_vma(&owner.vmas, address) else {
-            return FaultOutcome::NotFile;
-        };
-        let vmas = core::slice::from_ref(vma);
-        // Object allocation/zeroing must run after releasing PM. The second
-        // section revalidates the VMA, its protection, and the current EOF.
-        let shm = crate::ipc::shmem::population_snapshot(vmas, address);
-        if let Some((object, offset, prot)) = shm {
-            drop(guard);
-            let prepared = if permitted(prot, access) {
-                object.ensure_page(offset)
-            } else {
-                Ok(())
-            };
-            let Some(mut guard) = acquire() else {
-                return FaultOutcome::Resolved;
-            };
-            if super::fork_copy::copying(root) {
-                return FaultOutcome::Resolved;
-            }
-            let Some(manager) = guard.as_mut() else {
-                return FaultOutcome::NotFile;
-            };
-            let outcome = if let Some((_, owner)) = manager.find_process_by_cr3_mut(root) {
-                match owner.page_table.as_deref_mut() {
-                    Some(table) if !reserved_and_absent(table, &owner.vmas, address) => {
-                        let same_mapping = owner.vmas.iter().any(|v| {
-                            v.contains(VirtAddr::new(address))
-                                && v.shm
-                                    .as_ref()
-                                    .is_some_and(|m| alloc::sync::Arc::ptr_eq(m.object(), &object))
-                                && permitted(v.prot, access)
-                        });
-                        if same_mapping && prepared == Err(crate::syscall::errno::ENOMEM as u64) {
-                            out_of_memory()
-                        } else {
-                            resolve_shm_page(table, &owner.vmas, address, access)
-                        }
-                    }
-                    _ => FaultOutcome::Resolved,
-                }
-            } else {
-                FaultOutcome::NotFile
-            };
-            if let (Some(signal), Some(tid)) = (outcome.raised(), user_thread) {
-                if let Some((_, process)) = manager.find_process_by_thread_mut(tid) {
-                    let info = match signal {
-                        crate::signal::constants::SIGBUS => crate::signal::types::SigInfo::fault(
-                            crate::signal::constants::BUS_ADRERR,
-                            address,
-                        ),
-                        crate::signal::constants::SIGSEGV => crate::signal::types::SigInfo::fault(
-                            crate::signal::constants::SEGV_ACCERR,
-                            address,
-                        ),
-                        _ => crate::signal::types::SigInfo::kernel(),
-                    };
-                    process.signals.force_signal(signal, info);
-                }
-            }
-            return outcome;
-        }
-        let Some(table) = owner.page_table.as_deref() else {
+        let mut tables = space.tables();
+        let Some(table) = tables.table.as_deref_mut() else {
             return FaultOutcome::NotFile;
         };
         if reserved_and_absent(table, vmas, address) {
             return FaultOutcome::Resolved;
         }
-        let Some(prot) = anonymous_protection(vmas, address) else {
-            return FaultOutcome::NotFile;
-        };
-        if table.translate(page.start_address()).is_some() && permitted(prot, access) {
-            return FaultOutcome::NotFile;
+        if permitted(prot, access) && prepared == Err(crate::syscall::errno::ENOMEM as u64) {
+            return out_of_memory();
         }
-        (pid, table.address_space(), prot)
-    };
-    let frame = if permitted(snapshot.2, access) {
-        zeroed_frame()
-    } else {
-        None
-    };
-    let outcome = {
-        let Some(mut guard) = acquire() else {
-            if let Some(frame) = frame {
-                let _ = super::frame_allocator::deallocate_leaf_frame(frame);
-            }
-            return FaultOutcome::Resolved;
-        };
-        let Some(manager) = guard.as_mut() else {
-            if let Some(frame) = frame {
-                let _ = super::frame_allocator::deallocate_leaf_frame(frame);
-            }
-            return FaultOutcome::NotFile;
-        };
-        if super::fork_copy::copying(root) {
-            if let Some(frame) = frame {
-                let _ = super::frame_allocator::deallocate_leaf_frame(frame);
-            }
-            return FaultOutcome::Resolved;
-        }
-        let outcome = match manager.get_process_mut(snapshot.0) {
-            Some(owner) => {
-                let prot = anonymous_protection(&owner.vmas, address);
-                match owner.page_table.as_deref_mut() {
-                    Some(table) if table.address_space() == snapshot.1 => match prot {
-                        Some(prot) if !permitted(prot, access) => {
-                            FaultOutcome::Signal(crate::signal::constants::SIGSEGV)
-                        }
-                        Some(prot) => {
-                            if table.translate(page.start_address()).is_some() {
-                                FaultOutcome::Resolved
-                            } else if let Some(frame) = frame {
-                                if table.map_page(page, frame, page_flags(prot)).is_ok() {
-                                    crate::syscall::memory_common::flush_new_mapping(
-                                        page.start_address(),
-                                    );
-                                    return FaultOutcome::Resolved;
-                                }
-                                out_of_memory()
-                            } else {
-                                out_of_memory()
-                            }
-                        }
-                        None => FaultOutcome::NotFile,
-                    },
-                    _ => FaultOutcome::NotFile,
-                }
-            }
-            None => FaultOutcome::NotFile,
-        };
-        if let (Some(signal), Some(tid)) = (outcome.raised(), user_thread) {
-            if let Some((_, process)) = manager.find_process_by_thread_mut(tid) {
-                // SIGSEGV is a mapping that forbids the access; SIGKILL is no
-                // memory to back it.
-                let info = if signal == crate::signal::constants::SIGSEGV {
-                    crate::signal::types::SigInfo::fault(
-                        crate::signal::constants::SEGV_ACCERR,
-                        address,
-                    )
-                } else {
-                    crate::signal::types::SigInfo::kernel()
-                };
-                process.signals.force_signal(signal, info);
-            }
-        }
-        outcome
-    };
-    if let Some(frame) = frame {
-        let _ = super::frame_allocator::deallocate_leaf_frame(frame);
+        return resolve_shm_page(table, vmas, address, access);
     }
-    outcome
+    let Some(prot) = anonymous_protection(one, address) else {
+        return FaultOutcome::NotFile;
+    };
+    {
+        let tables = space.tables();
+        let Some(table) = tables.table.as_deref() else {
+            return FaultOutcome::NotFile;
+        };
+        if reserved_and_absent(table, one, address) {
+            return FaultOutcome::Resolved;
+        }
+        if !permitted(prot, access) {
+            return FaultOutcome::Signal(crate::signal::constants::SIGSEGV);
+        }
+        if table.translate(page.start_address()).is_some() {
+            // Present and permitted: copy-on-write's, or a stale entry.
+            return FaultOutcome::NotFile;
+        }
+    }
+    let Some(frame) = zeroed_frame() else {
+        return out_of_memory();
+    };
+    let mut tables = space.tables();
+    let Some(table) = tables.table.as_deref_mut() else {
+        let _ = super::frame_allocator::deallocate_leaf_frame(frame);
+        return FaultOutcome::NotFile;
+    };
+    let mut install = Install { table, flags: page_flags(prot) };
+    match super::address_space::install_absent(&mut install, address, frame) {
+        super::address_space::Installed::Installed => {
+            crate::syscall::memory_common::flush_new_mapping(page.start_address());
+            FaultOutcome::Resolved
+        }
+        super::address_space::Installed::AlreadyMapped(frame) => {
+            let _ = super::frame_allocator::deallocate_leaf_frame(frame);
+            FaultOutcome::Resolved
+        }
+        super::address_space::Installed::Failed(frame) => {
+            let _ = super::frame_allocator::deallocate_leaf_frame(frame);
+            out_of_memory()
+        }
+    }
+}
+
+/// A process page table as `install_absent` sees it, mapping with `flags`.
+struct Install<'a> {
+    table: &'a mut super::process_memory::ProcessPageTable,
+    flags: PageTableFlags,
+}
+
+impl super::address_space::PageInstall for Install<'_> {
+    type Frame = PhysFrame<Size4KiB>;
+
+    fn mapped(&self, address: u64) -> bool {
+        self.table.translate(VirtAddr::new(address & !0xfff)).is_some()
+    }
+
+    fn install(&mut self, address: u64, frame: Self::Frame) -> Result<(), Self::Frame> {
+        let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
+        self.table.map_page(page, frame, self.flags).map_err(|_| frame)
+    }
+}
+
+/// The siginfo a user access that a fault could not resolve raises with
+/// `signal`: an access a mapping forbids is SEGV_ACCERR, a page past a
+/// file's or object's end BUS_ADRERR, and no memory to back it (SIGKILL) the
+/// kernel's.
+pub(crate) fn fault_info(signal: u32, address: u64) -> crate::signal::types::SigInfo {
+    match signal {
+        crate::signal::constants::SIGBUS => {
+            crate::signal::types::SigInfo::fault(crate::signal::constants::BUS_ADRERR, address)
+        }
+        crate::signal::constants::SIGSEGV => {
+            crate::signal::types::SigInfo::fault(crate::signal::constants::SEGV_ACCERR, address)
+        }
+        _ => crate::signal::types::SigInfo::kernel(),
+    }
 }
 
 /// Whether `address` lies in a VMA whose pages `map_prepared_frames` is still
@@ -248,47 +177,6 @@ fn zeroed_frame() -> Option<PhysFrame<Size4KiB>> {
     Some(frame)
 }
 
-fn resolve_page(
-    table: &mut super::process_memory::ProcessPageTable,
-    vmas: &[super::vma::Vma],
-    address: u64,
-    access: Access,
-) -> FaultOutcome {
-    let outcome = resolve_shm_page(table, vmas, address, access);
-    if !matches!(outcome, FaultOutcome::NotFile) {
-        return outcome;
-    }
-    let Some(vma) = vmas.iter().find(|v| {
-        v.contains(VirtAddr::new(address))
-            && v.flags.contains(MmapFlags::ANONYMOUS)
-            && v.flags.contains(MmapFlags::PRIVATE)
-    }) else {
-        return FaultOutcome::NotFile;
-    };
-    let permitted = match access {
-        Access::Read => vma.prot.contains(Protection::READ) || vma.prot.contains(Protection::WRITE),
-        Access::Write => vma.prot.contains(Protection::WRITE),
-        Access::Execute => vma.prot.contains(Protection::EXEC),
-    };
-    if !permitted {
-        return FaultOutcome::Signal(crate::signal::constants::SIGSEGV);
-    }
-    let flags = page_flags(vma.prot);
-    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
-    if table.translate(page.start_address()).is_some() {
-        return FaultOutcome::NotFile;
-    }
-    let Some(frame) = zeroed_frame() else {
-        return out_of_memory();
-    };
-    if table.map_page(page, frame, flags).is_err() {
-        let _ = super::frame_allocator::deallocate_leaf_frame(frame);
-        return out_of_memory();
-    }
-    crate::syscall::memory_common::flush_new_mapping(page.start_address());
-    FaultOutcome::Resolved
-}
-
 /// Install the VMA's execute permission as well as its write permission.
 pub(crate) fn page_flags(prot: Protection) -> PageTableFlags {
     let mut flags = crate::syscall::memory_common::prot_to_page_flags(prot);
@@ -301,88 +189,13 @@ pub(crate) fn page_flags(prot: Protection) -> PageTableFlags {
     flags
 }
 
+/// Why a signal frame could not be written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PrepareWriteError {
+    /// The stack cannot hold the frame: the process dies of SIGSEGV.
     Fault,
-    /// No leaf yet: defer until the cache/size transition can make progress.
+    /// The copy would have had to wait: the signal stays pending.
     Retry,
-}
-
-/// Populate through the address-space owner while PROCESS_MANAGER is held.
-/// Its live VMAs authorize mmap pages; its stack bounds and limits authorize
-/// growth. CLONE_VM delivery uses this same owner's metadata, never the
-/// sibling's snapshot. No user VA access, PM reacquisition or disk I/O occurs.
-/// Resident CoW is resolved by the subsequent permission-checked table copy.
-pub(crate) fn prepare_write(
-    owner: &mut crate::process::Process,
-    start: u64,
-    length: usize,
-) -> Result<(), PrepareWriteError> {
-    if !crate::memory::layout::is_valid_user_range(start, length) {
-        return Err(PrepareWriteError::Fault);
-    }
-    let Some(end) = start.checked_add(length as u64) else {
-        return Err(PrepareWriteError::Fault);
-    };
-    let mut address = start & !4095;
-    while address < end {
-        let table = owner
-            .page_table
-            .as_deref_mut()
-            .ok_or(PrepareWriteError::Fault)?;
-        let vma = owner
-            .vmas
-            .iter()
-            .find(|v| v.contains(VirtAddr::new(address)));
-        let has_vma = vma.is_some();
-        let is_shm = vma.is_some_and(|v| v.shm.is_some());
-        if vma.is_some_and(|v| !v.prot.contains(Protection::WRITE)) {
-            return Err(PrepareWriteError::Fault);
-        }
-        if reserved_and_absent(table, &owner.vmas, address) {
-            return Err(PrepareWriteError::Retry);
-        }
-        if table.translate(VirtAddr::new(address)).is_none() {
-            if is_shm {
-                crate::ipc::shmem::request_signal_page(owner, address)
-                    .map_err(|e| if e == crate::syscall::errno::EAGAIN as u64 { PrepareWriteError::Retry } else { PrepareWriteError::Fault })?;
-            }
-            let table = owner
-                .page_table
-                .as_deref_mut()
-                .ok_or(PrepareWriteError::Fault)?;
-            if !has_vma {
-                // Only grow below the recorded bottom. An absent page above
-                // it may have been unmapped and must not be resurrected.
-                if address >= owner.user_stack_bottom || !owner.grow_user_stack(address) {
-                    return Err(PrepareWriteError::Fault);
-                }
-            } else {
-                let outcome = match resolve_page(table, &owner.vmas, address, Access::Write) {
-                    FaultOutcome::NotFile => {
-                        super::file_map::resolve_page(table, &owner.vmas, address, Access::Write)
-                    }
-                    outcome => outcome,
-                };
-                if !matches!(outcome, FaultOutcome::Resolved) {
-                    return Err(PrepareWriteError::Fault);
-                }
-            }
-            // A cache lock or EOF transition can request a retry without a
-            // leaf. Leave the signal pending and release PM, rather than
-            // copying, killing the process or spinning under that lock.
-            if owner
-                .page_table
-                .as_deref()
-                .and_then(|t| t.translate(VirtAddr::new(address)))
-                .is_none()
-            {
-                return Err(PrepareWriteError::Retry);
-            }
-        }
-        address += 4096;
-    }
-    Ok(())
 }
 
 /// No frame for the page: counted in `/proc/breenix/kmem`, and SIGKILL for

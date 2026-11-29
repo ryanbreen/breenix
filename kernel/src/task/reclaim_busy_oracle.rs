@@ -167,30 +167,23 @@ fn retire_through_exit_path(pid: crate::process::ProcessId) -> Result<(), &'stat
     Ok(())
 }
 
-/// The leader's root and address-space lifetime.
+/// The leader's root and address space (E2.8).
 fn address_space_of(
     pid: crate::process::ProcessId,
 ) -> Option<(
     u64,
-    alloc::sync::Arc<crate::process::process::AddressSpaceLifetime>,
+    alloc::sync::Arc<crate::memory::address_space::AddressSpace>,
 )> {
     let manager_guard = crate::process::manager();
     let row = manager_guard.as_ref()?.get_process(pid)?;
-    Some((
-        row.page_table
-            .as_ref()?
-            .level_4_frame()
-            .start_address()
-            .as_u64(),
-        row.address_space_lifetime.clone()?,
-    ))
+    Some((row.cr3_value()?, row.address_space.clone()?))
 }
 
 /// A CLONE_VM-only child of the leader, as `clone` builds one without
 /// CLONE_THREAD: on the leader's root, sharing its lifetime, in no thread group.
 fn insert_clone_vm_member(
     leader_root: u64,
-    lifetime: &alloc::sync::Arc<crate::process::process::AddressSpaceLifetime>,
+    space: &alloc::sync::Arc<crate::memory::address_space::AddressSpace>,
 ) -> Option<crate::process::ProcessId> {
     #[cfg(not(target_arch = "x86_64"))]
     use crate::memory::arch_stub::VirtAddr;
@@ -221,9 +214,11 @@ fn insert_clone_vm_member(
     #[cfg(target_arch = "aarch64")]
     let mut thread = thread;
     thread.owner_pid = Some(pid.as_u64());
+    // On the leader's address space, one more row on it, as `clone` joins it.
+    debug_assert_eq!(space.root(), leader_root);
+    process.address_space = Some(space.clone());
+    space.add_row();
     process.set_main_thread(thread);
-    process.inherited_cr3 = Some(leader_root);
-    process.address_space_lifetime = Some(lifetime.clone());
     manager.insert_process(pid, process);
     Some(pid)
 }

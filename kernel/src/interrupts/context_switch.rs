@@ -1509,12 +1509,22 @@ fn deliver_signals_on_user_return(
 
     // Track if signal termination happened (for parent notification after borrow ends)
     let mut signal_termination_info: Option<crate::signal::delivery::ParentNotification> = None;
+    // A caught signal chosen under the lock, whose frame is written after it.
+    let mut planned = None;
+    let (terminated_site, process_terminated_site) = match at {
+        UserReturn::Dispatch => (
+            DispatchAbandonSite::IdleSignalTerminatedUser,
+            DispatchAbandonSite::IdleProcessTerminatedUser,
+        ),
+        UserReturn::NoSwitch => (
+            DispatchAbandonSite::IdleSignalTerminatedOnReturn,
+            DispatchAbandonSite::IdleProcessTerminatedOnReturn,
+        ),
+    };
 
     if let Some(ref mut manager) = *manager_guard {
         // Find the process for this thread
-        if let Some((_pid, process, shared_table)) =
-            manager.find_process_and_shared_table_by_thread_mut(thread_id)
-        {
+        if let Some((_pid, process)) = manager.find_process_by_thread_mut(thread_id) {
             // Note: Debug logging removed from hot path - use GDB if debugging is needed
             crate::signal::delivery::check_and_fire_alarm(process);
             crate::signal::delivery::collect_itimer_signals(process);
@@ -1546,23 +1556,8 @@ fn deliver_signals_on_user_return(
                 }
 
                 // Deliver signals
-                let signal_result = crate::signal::delivery::deliver_pending_signals(
-                    process,
-                    shared_table,
-                    interrupt_frame,
-                    saved_regs,
-                );
+                let signal_result = crate::signal::delivery::deliver_pending_signals(process);
 
-                let (terminated_site, process_terminated_site) = match at {
-                    UserReturn::Dispatch => (
-                        DispatchAbandonSite::IdleSignalTerminatedUser,
-                        DispatchAbandonSite::IdleProcessTerminatedUser,
-                    ),
-                    UserReturn::NoSwitch => (
-                        DispatchAbandonSite::IdleSignalTerminatedOnReturn,
-                        DispatchAbandonSite::IdleProcessTerminatedOnReturn,
-                    ),
-                };
                 match signal_result {
                     crate::signal::delivery::SignalDeliveryResult::Terminated(notification) => {
                         // Signal terminated the process
@@ -1589,6 +1584,9 @@ fn deliver_signals_on_user_return(
                             trace_dispatch_abandon(process_terminated_site);
                         }
                     }
+                    crate::signal::delivery::SignalDeliveryResult::Handler(plan) => {
+                        planned = Some(plan);
+                    }
                     crate::signal::delivery::SignalDeliveryResult::NoAction => {}
                 }
             }
@@ -1601,6 +1599,44 @@ fn deliver_signals_on_user_return(
         // Notify parent if signal terminated a child
         if let Some(notification) = signal_termination_info {
             crate::signal::delivery::notify_parent_of_termination_deferred(&notification);
+        }
+
+        // A caught signal's frame, written with PROCESS_MANAGER released and
+        // committed under it (E2.8), in this return's context: the nofault
+        // copy, with interrupts masked. A copy that would wait, or a commit
+        // that finds the lock busy, leaves the signal pending, retried as
+        // soon as interrupts are enabled again.
+        if let Some(plan) = planned {
+            let mut user_return = crate::signal::delivery::X86UserReturn {
+                rip: interrupt_frame.instruction_pointer.as_u64(),
+                rsp: interrupt_frame.stack_pointer.as_u64(),
+                rflags: interrupt_frame.cpu_flags.bits(),
+            };
+            let mut regs = saved_regs.clone();
+            match crate::signal::delivery::install_planned_frame(&plan, &mut user_return, &mut regs) {
+                Ok(()) if crate::signal::delivery::commit_planned_frame_for_thread(&plan) => {
+                    *saved_regs = regs;
+                    crate::arch_impl::x86_64::fpu::reset_current();
+                    // The installer accepted both addresses as canonical.
+                    unsafe {
+                        interrupt_frame.as_mut().update(|frame| {
+                            frame.instruction_pointer = x86_64::VirtAddr::new(user_return.rip);
+                            frame.stack_pointer = x86_64::VirtAddr::new(user_return.rsp);
+                            frame.cpu_flags =
+                                x86_64::registers::rflags::RFlags::from_bits_truncate(user_return.rflags);
+                        });
+                    }
+                }
+                Err(crate::memory::anon_map::PrepareWriteError::Fault) => {
+                    // The thread is no longer runnable; the exit worker drains its exit.
+                    let _ = crate::signal::delivery::planned_frame_fault(&plan);
+                    crate::task::scheduler::set_need_resched();
+                    setup_idle_return(interrupt_frame);
+                    crate::task::scheduler::switch_to_idle();
+                    trace_dispatch_abandon(terminated_site);
+                }
+                _ => scheduler::retry_after_interrupts_x86(),
+            }
         }
     }
 }

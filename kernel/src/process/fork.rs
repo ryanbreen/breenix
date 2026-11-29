@@ -261,9 +261,6 @@ pub fn copy_process_memory(
     let pages_copied = copy_user_pages(parent_page_table, child_page_table)?;
     log::info!("copy_process_memory: copied {} user pages", pages_copied);
 
-    // Copy heap metadata
-    child_process.heap_start = child_process.heap_start; // Already set, but be explicit
-    child_process.heap_end = child_process.heap_end;
 
     // Adjust child's stack pointer relative to parent's
     copy_stack_state(parent_thread, child_thread)?;

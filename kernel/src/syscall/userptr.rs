@@ -347,20 +347,20 @@ pub fn write_user_bytes(dst: u64, src: *const u8, len: usize) -> Result<(), u64>
     }
 }
 
-/// Set, per CPU, while `write_user_bytes_nofault` copies: the fault handler
-/// takes the copy's fault exit at once instead of resolving the fault.
-#[cfg(target_arch = "x86_64")]
+/// Set, per CPU, while `write_user_bytes_nofault` copies: a fault the
+/// address space cannot resolve at once takes the copy's fault exit.
 static NOFAULT: [core::sync::atomic::AtomicBool; crate::task::scheduler::MAX_CPUS] =
     [const { core::sync::atomic::AtomicBool::new(false) }; crate::task::scheduler::MAX_CPUS];
 
-/// `write_user_bytes` for a caller with interrupts masked that cannot wait
-/// for what resolving a fault takes (PROCESS_MANAGER, a frame): a fault on
-/// any page -- copy-on-write, a stack page not grown yet, an unmapped one --
-/// ends the copy with EFAULT, the bytes before it written, and the caller
-/// takes the path that can wait.
-#[cfg(target_arch = "x86_64")]
+/// `write_user_bytes` for a caller with interrupts masked that cannot wait:
+/// signal-frame writes on the return to user mode (E2.8). A fault the
+/// address space resolves without waiting -- copy-on-write, a stack page not
+/// grown yet, a first touch -- is resolved under its locks as for any user
+/// copy, and the copy goes on. A fault that finds the mapping lock busy
+/// past its bounded try, or one no mapping resolves, ends the copy with EFAULT,
+/// the bytes before it written, and the caller takes its failure path.
 pub fn write_user_bytes_nofault(dst: u64, src: *const u8, len: usize) -> Result<(), u64> {
-    let flag = &NOFAULT[crate::per_cpu::cpu_id()];
+    let flag = &NOFAULT[crate::task::scheduler::current_cpu()];
     flag.store(true, core::sync::atomic::Ordering::Relaxed);
     let result = write_user_bytes(dst, src, len);
     flag.store(false, core::sync::atomic::Ordering::Relaxed);
@@ -369,10 +369,9 @@ pub fn write_user_bytes_nofault(dst: u64, src: *const u8, len: usize) -> Result<
 
 /// Whether this CPU is inside `write_user_bytes_nofault`. Called from the
 /// page fault handler: no locks, no allocation, no output.
-#[cfg(target_arch = "x86_64")]
 pub fn uaccess_nofault() -> bool {
     NOFAULT
-        .get(crate::per_cpu::cpu_id())
+        .get(crate::task::scheduler::current_cpu())
         .is_some_and(|flag| flag.load(core::sync::atomic::Ordering::Relaxed))
 }
 
