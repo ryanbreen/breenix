@@ -2259,6 +2259,41 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Ok(extents)
     }
+    /// The EXTENT items that map a block of `[start, end)`, in file order,
+    /// without visiting the file's other items (review M4). A data REF covers
+    /// at most 256 blocks (design 2.4), so an item that reaches `start`
+    /// begins less than 256 blocks before it.
+    fn extents_within(&self, ino: u64, start: u64, end: u64) -> Result<Vec<(Key, Extent)>, Error> {
+        let block = BLOCK_SIZE as u64;
+        let mut extents = Vec::new();
+        if start >= end {
+            return Ok(extents);
+        }
+        let lower = start.saturating_sub(255 * block);
+        self.visit(ino, self.inode_key(ino, format::EXTENT, lower),
+            self.inode_key(ino, format::EXTENT, end - 1), &mut |k, bytes| {
+                preemption_point();
+                let extent = Extent::decode(bytes)?;
+                if k.offset + u64::from(extent.num_blocks) * block > start {
+                    extents.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                    extents.push((k, extent));
+                }
+                Ok(true)
+            })?;
+        Ok(extents)
+    }
+    /// Whether an EXTENT item maps the block at `offset` (review M4).
+    pub(super) fn backs(&self, ino: u64, offset: u64) -> Result<bool, Error> {
+        let block = BLOCK_SIZE as u64;
+        let mut backed = false;
+        self.visit(ino, self.inode_key(ino, format::EXTENT, offset.saturating_sub(255 * block)),
+            self.inode_key(ino, format::EXTENT, offset), &mut |k, bytes| {
+                preemption_point();
+                backed |= k.offset + u64::from(Extent::decode(bytes)?.num_blocks) * block > offset;
+                Ok(!backed)
+            })?;
+        Ok(backed)
+    }
     /// The REF checksums of a data extent on the device.
     fn data_crcs(&self, e: Extent) -> Result<Vec<u32>, ReadError> {
         let r = space::reference(
@@ -2555,22 +2590,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     // format change: an item already carries its own extent_offset and
     // num_blocks. Each bookend needs its own reference; txn::delete releases
     // the old one.
-    fn remove_range(&mut self, ino: u64, start: u64, end: u64) -> Result<(), Error> {
+    // Returns the blocks it unmapped.
+    fn remove_range(&mut self, ino: u64, start: u64, end: u64) -> Result<u64, Error> {
         if start >= end {
-            return Ok(());
+            return Ok(0);
         }
         let size = BLOCK_SIZE as u64;
-        for (k, e) in self.extents(ino)? {
+        let mut removed = 0;
+        for (k, e) in self.extents_within(ino, start, end)? {
             preemption_point();
             let blocks = u64::from(e.num_blocks);
-            let extent_end = k.offset + blocks * size;
-            if k.offset >= end || extent_end <= start {
-                continue;
-            }
             // Blocks [0, head) start before `start`; blocks [tail, blocks)
             // start at or after `end`.
             let head = start.saturating_sub(k.offset).div_ceil(size).min(blocks);
             let tail = end.saturating_sub(k.offset).div_ceil(size).min(blocks);
+            removed += tail.saturating_sub(head);
             for (first, last) in [(0, head), (tail, blocks)] {
                 if first >= last {
                     continue;
@@ -2596,7 +2630,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 self.delete(ino, k)?;
             }
         }
-        Ok(())
+        Ok(removed)
     }
     pub fn write(
         &mut self,
@@ -2646,7 +2680,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         let lo = (offset - start) as usize;
         blocks[lo..lo + bytes.len()].copy_from_slice(bytes);
-        self.remove_range(ino, start, rounded)?;
+        let removed = self.remove_range(ino, start, rounded)?;
         for (n, run) in blocks.chunks(256 * BLOCK_SIZE).enumerate() {
             preemption_point();
             self.replace_extent(ino, start + (n * 256 * BLOCK_SIZE) as u64, run)?;
@@ -2654,11 +2688,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         inode.size = inode.size.max(end);
         inode.mtime = at;
         inode.ctime = at;
-        inode.nblocks = self
-            .extents(ino)?
-            .iter()
-            .map(|(_, e)| { preemption_point(); u64::from(e.num_blocks) })
-            .sum();
+        // nblocks is the extents' sum (F7): the write unmapped `removed` of
+        // them and maps every block of [start, rounded), so the file's other
+        // extents need not be read (review M4).
+        inode.nblocks = inode.nblocks.checked_sub(removed)
+            .and_then(|kept| kept.checked_add((rounded - start) / BLOCK_SIZE as u64))
+            .ok_or(Error::EIO)?;
         self.put_inode(ino, inode)?;
         Ok(bytes.len())
     }
@@ -2796,11 +2831,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         if size < inode.size {
             let floor = size / BLOCK_SIZE as u64 * BLOCK_SIZE as u64;
-            let tail = if size % BLOCK_SIZE as u64 != 0
-                && self.extents(ino)?.iter().any(|(k, e)| {
-                    k.offset <= floor
-                        && floor < k.offset + u64::from(e.num_blocks) * BLOCK_SIZE as u64
-                }) {
+            let tail = if size % BLOCK_SIZE as u64 != 0 && self.backs(ino, floor)? {
                 let mut b = format::zeroed(BLOCK_SIZE)?;
                 self.read(device, ino, floor, &mut b)?;
                 b[(size - floor) as usize..].fill(0);

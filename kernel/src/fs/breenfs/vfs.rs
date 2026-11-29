@@ -5596,16 +5596,15 @@ impl<W: Wait + 'static> BreenFs<W> {
     ) -> Result<Option<bool>, Errno> {
         let _strict = i7::strict();
         self.inner.decoded.begin_pass(core::mem::take(&mut staged.held));
-        let result = state.files.extents(ino);
+        // One lookup at the tail block, not the file's extent list (review M4).
+        let result = state.files.backs(ino, floor);
         let (wanted, held) = self.inner.decoded.end_pass();
         staged.held = held;
         if !wanted.is_empty() {
             staged.nodes.append(wanted).map_err(|_| Errno(ENOMEM))?;
             return Ok(None);
         }
-        Ok(Some(state.observed(result)?.iter().any(|(k, e)| {
-            k.offset <= floor && floor < k.offset + u64::from(e.num_blocks) * BLOCK_SIZE as u64
-        })))
+        Ok(Some(state.observed(result)?))
     }
     /// After an edit refused for a cold page (design 7.3a row 1): pin the
     /// durable generation, release the lock, and read the nodes and pages the
