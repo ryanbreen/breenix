@@ -400,3 +400,104 @@ fn a_failed_fill_returns_the_prefix_then_eio() {
     disk.fail_at(None);
     assert!(read_all(&fs, &node, 4 * BS) == bytes, "the file after the device recovered");
 }
+
+/// What a reader thread whose read may fail reports to the thread that runs
+/// the worker.
+enum Tried {
+    Parked,
+    Done(Result<usize, Errno>, Vec<u8>),
+}
+/// Read `length` bytes of `node` from offset 0 on a new thread, which reports
+/// `Parked` when it waits on a readahead window's claim and `Done` with the
+/// read's result and buffer at the end.
+fn try_reader(fs: Arc<Fs>, node: Arc<VNode>, length: usize, tx: std::sync::mpsc::Sender<Tried>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let parked = tx.clone();
+        fill_window::on_wait(Some(Box::new(move |_| {
+            let _ = parked.send(Tried::Parked);
+        })));
+        let mut buf = vec![0u8; length];
+        let read = fs.read(&node, 0, &mut buf);
+        let _ = tx.send(Tried::Done(read, buf));
+    })
+}
+
+/// Run the worker's passes; at its first fill, after the fill and before its
+/// merge, run `before` and then start `try_reader` for `length` bytes, and
+/// hold the worker until the reader has parked on the window or finished.
+/// Returns the reader's reports in order.
+fn read_during_the_workers_merge(
+    fs: &Arc<Fs>,
+    node: &Arc<VNode>,
+    length: usize,
+    before: impl FnOnce() + 'static,
+) -> Vec<Tried> {
+    let (tx, rx) = channel();
+    let rx = Rc::new(rx);
+    let spawned: Rc<core::cell::RefCell<Option<thread::JoinHandle<()>>>> = Rc::default();
+    let first = Rc::new(core::cell::RefCell::new(None));
+    let (handle, seen, messages) = (spawned.clone(), first.clone(), rx.clone());
+    let (reader_fs, file) = (fs.clone(), node.clone());
+    let mut before = Some(before);
+    fill_window::on_filled(Some(Box::new(move |_| {
+        let Some(before) = before.take() else { return };
+        before();
+        *handle.borrow_mut() = Some(try_reader(reader_fs.clone(), file.clone(), length, tx.clone()));
+        *seen.borrow_mut() = Some(messages.recv().unwrap());
+    })));
+    while readahead_pass() {}
+    fill_window::on_filled(None);
+    spawned.borrow_mut().take().expect("the worker filled no window").join().unwrap();
+    let mut reports: Vec<Tried> = first.borrow_mut().take().into_iter().collect();
+    reports.extend(rx.try_iter());
+    reports
+}
+
+/// A reader waits on the worker's window, and the worker's fill of it fails
+/// once: the reader returns that fill's EIO, the outcome of the fill it
+/// waited for (5.1, 7.1 step 3), and the next read fills the pages again and
+/// returns the file (the failure is not kept). A fixed interleaving: the
+/// worker's fill fails, then, before its merge, the device recovers and the
+/// reader parks on the window. Red on the old tree, whose reader filled the
+/// pages again once the failed window's claim ended, and returned the file.
+#[test]
+fn a_reader_that_waited_on_a_failed_window_returns_its_errno() {
+    let (disk, fs, node, bytes, blocks) = mounted(0x7d, 3_407_013, &[(0, 16)]);
+    let first = *blocks.first().expect("the file has data blocks");
+    advise_willneed(&node, 0, 16);
+    disk.fail_at(Some((first, BlockError::IoError)));
+    let device = disk.clone();
+    let reports = read_during_the_workers_merge(&fs, &node, bytes.len(), move || device.fail_at(None));
+    assert!(matches!(reports.first(), Some(Tried::Parked)), "the reader did not wait on the worker's window");
+    let Some(Tried::Done(read, _)) = reports.get(1) else { panic!("the reader did not finish once") };
+    assert_eq!(*read, Err(Errno(EIO)), "the read that waited on the failed window");
+    assert!(read_all(&fs, &node, bytes.len()) == bytes, "the next read, after the device recovered");
+}
+
+/// The worker fills page 0 of a two-page file whose pages are two extents
+/// apart, and the device fails page 1's block. A 4 KiB read at offset 0
+/// claims a window of both pages (a first read at offset 0 takes twice its
+/// request, 8.1): page 0 is the worker's to fill, and the read's own fill of
+/// page 1, past its demand, fails. A fixed interleaving: the worker holds its
+/// merge until the reader has parked or finished. The read waits for page 0
+/// and returns its bytes. Red on the old tree, which returned page 1's EIO
+/// before it waited for page 0.
+#[test]
+fn a_failed_page_past_the_demand_does_not_fail_a_read_of_a_windowed_page() {
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, bytes) = layout(&disk, 0x7e, &[(0, 1), (1, 1)]);
+    assert_eq!(extents.len(), 2, "the fixture needs two extents");
+    let bad = extents[1].1.phys_start + u64::from(extents[1].1.extent_offset);
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 3_407_014, 1).unwrap();
+    let node = fs.open(ino).unwrap();
+    advise_willneed(&node, 0, 1);
+    disk.fail_at(Some((bad, BlockError::IoError)));
+    let reports = read_during_the_workers_merge(&fs, &node, BS, || {});
+    let done = reports.iter().find_map(|report| match report {
+        Tried::Done(read, buf) => Some((*read, buf)),
+        Tried::Parked => None,
+    });
+    let (read, buf) = done.expect("the reader did not finish");
+    assert_eq!(read, Ok(BS), "the read of page 0, whose window's page 1 failed");
+    assert!(buf[..] == bytes[..BS], "the read's page 0 differs from the file");
+}
