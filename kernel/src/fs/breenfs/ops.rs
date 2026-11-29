@@ -686,6 +686,8 @@ struct Staged {
     edits: Vec<StagedEdit>,
     follow: Vec<Follow>,
 }
+/// Edits `Files::prepare` planned and reserved, for `apply_prepared`.
+pub(super) struct Prepared(Staged);
 impl Staged {
     fn latest(&self, tag: u64, key: Key) -> Option<Option<&[u8]>> {
         self.edits.iter().rev().find(|edit| edit.tag == tag && edit.key == key)
@@ -1033,16 +1035,26 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// transaction unchanged, so a refusal there is ENOMEM with the
     /// transaction as it was. The second applies the list as one unit (`whole`).
     fn staged_whole<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        let (value, prepared) = self.prepare(op)?;
+        self.apply_prepared(prepared)?;
+        Ok(value)
+    }
+    /// `staged_whole`'s first pass, for a caller with its own change between
+    /// the passes (review C2: a page edit). Run `op` against a staged edit
+    /// list, plan each edit against the trees as they stand and reserve what
+    /// the plans ask of the transaction. A refusal leaves it unchanged. The
+    /// plan stays in the transaction's pool for `apply_prepared`; the next
+    /// `prepare` drops a plan that was never applied.
+    pub(super) fn prepare<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<(T, Prepared), Error> {
         if self.staged.is_some() {
             return Err(Error::EIO);
         }
+        self.txn.end_planned();
         self.staged = Some(Staged::default());
         let before = self.txn.changes();
         let result = op(self);
         let staged = self.staged.take().unwrap_or_default();
         debug_assert_eq!(self.txn.changes(), before, "a staged pass changed the transaction");
-        // Plan each edit against the trees as they stand, then reserve what
-        // the plans ask of the transaction: a refusal here leaves it unchanged.
         let planned = result.and_then(|value| {
             for edit in &staged.edits {
                 preemption_point();
@@ -1054,15 +1066,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             self.orphans.reserve_inserts(orphans).map_err(|_| Error::ENOMEM)?;
             Ok(value)
         });
-        let value = match planned {
-            Ok(value) => value,
+        match planned {
+            Ok(value) => Ok((value, Prepared(staged))),
             Err(error) => {
                 self.txn.end_planned();
                 // The cookie cache may name an edit that was not applied.
                 self.cookies = None;
-                return Err(error);
+                Err(error)
             }
-        };
+        }
+    }
+    /// Apply what `prepare` planned and reserved, as one unit.
+    pub(super) fn apply_prepared(&mut self, Prepared(staged): Prepared) -> Result<(), Error> {
         let applied = self.whole(|files| {
             for edit in &staged.edits {
                 preemption_point();
@@ -1071,7 +1086,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             for follow in staged.follow {
                 files.apply_follow(follow)?;
             }
-            Ok(value)
+            Ok(())
         });
         self.txn.end_planned();
         applied

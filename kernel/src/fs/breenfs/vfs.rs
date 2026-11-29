@@ -1257,6 +1257,20 @@ impl<W: Wait + 'static> OpenFiles<W> {
         if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
         Ok(())
     }
+    /// Plan and reserve the edit storing `inode`, before a page edit that
+    /// it follows (review C2). The record's room is the caller's.
+    /// The stored bytes are planned exactly, so the edit draws its value from the plan.
+    fn prepare_inode(&mut self, ino: u64, inode: Inode) -> Result<ops::Prepared, ops::Error> {
+        self.files.prepare(|files| files.put_inode(ino, inode)).map(|((), prepared)| prepared)
+    }
+    /// Store the inode `prepare_inode` planned, with the replay record `before` names.
+    fn put_prepared_inode(&mut self, ino: u64, before: Option<Inode>, inode: Inode, prepared: ops::Prepared)
+        -> Result<(), ops::Error> {
+        self.make_room(1)?;
+        self.files.apply_prepared(prepared)?;
+        if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
+        Ok(())
+    }
     fn record_touches(&mut self, ino: u64, older: Stamps, open: Stamps) -> Result<bool, ops::Error> {
         self.make_room(1)?;
         let changed = apply_inode_touches(&mut self.files, ino, older, open)?;
@@ -4235,31 +4249,41 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut staged = Staged::default();
         let mut admitted = state;
         loop {
-        let (mut state, (mut inode, offset, length, end, grant, before)) = self.reserve_with_pressure(
+        let (mut state, (inode, offset, length, grant, before, prepared)) = self.reserve_with_pressure(
             cost, admitted,
             || self.admit_data(node.ino, touched_bytes(bytes.len()), split, cost),
             |state| {
-                let inode = state.regular(node.ino)?;
+                let mut inode = state.regular(node.ino)?;
                 let offset = match req.at {
                     WriteAt::Offset(offset) => offset,
                     WriteAt::Append => inode.size,
                 };
                 if bytes.is_empty() || (req.limit != u64::MAX && offset >= req.limit) {
-                    return Ok((inode, offset, 0, offset, None, None));
+                    return Ok((inode, offset, 0, None, None, None));
                 }
                 let length = (req.limit - offset).min(bytes.len() as u64) as usize;
                 let end = offset.checked_add(length as u64)
                     .filter(|end| *end <= (1 << 63) - 4096).ok_or(Errno(EFBIG))?;
-                let (grant, before) = if length == 0 { (None, None) } else {
+                let (grant, before, prepared) = if length == 0 { (None, None, None) } else {
                     // The inode record follows the page edit: reserve it, and
                     // read the inode its replay record compares against, first.
                     state.root_change(node.ino, &self.inner.root_frozen)?;
                     state.files.make_room(1).map_err(errno)?;
                     let before = state.files.replay_before(node.ino).map_err(errno)?;
-                    (Some(state.reserve_data(node.ino, offset, length, Operation::Allocate,
-                        inode.size == 0 && inode.nblocks == 0)?), before)
+                    let first_data = inode.size == 0 && inode.nblocks == 0;
+                    // The inode this write stores, and its tree edit planned
+                    // and reserved, before any page changes (review C2).
+                    inode.size = inode.size.max(end);
+                    inode.mtime = now();
+                    inode.ctime = inode.mtime;
+                    if req.clear_setid {
+                        inode.mode &= !content_privilege(inode.mode);
+                    }
+                    let prepared = state.files.prepare_inode(node.ino, inode).map_err(errno)?;
+                    (Some(state.reserve_data(node.ino, offset, length, Operation::Allocate, first_data)?),
+                        before, Some(prepared))
                 };
-                Ok((inode, offset, length, end, grant, before))
+                Ok((inode, offset, length, grant, before, prepared))
             },
         )?;
         let _edit = self.inner.costs.span(cost, CostPhase::Edit);
@@ -4284,16 +4308,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             continue;
         }
         state.finish_data(node.ino, grant, result)?;
-        inode.size = inode.size.max(end);
-        inode.mtime = now();
-        inode.ctime = inode.mtime;
-        if req.clear_setid {
-            inode.mode &= !content_privilege(inode.mode);
-        }
-        match state.files.put_recorded_inode(node.ino, before, inode) {
+        let prepared = prepared.ok_or(Errno(EIO))?;
+        match state.files.put_prepared_inode(node.ino, before, inode, prepared) {
             Err(error) => {
                 // The pages already hold the new bytes and no step undoes
-                // that edit, so the inode edit's failure fails the mount.
+                // that edit, so the inode edit's failure fails the mount. Its
+                // memory was reserved above, so this is a storage failure or
+                // a case planning missed.
                 state.fail("write-inode", Errno(EIO));
                 let _ = state.edited::<()>(&[node.ino], Err(error));
                 node.map.transition(node.size.load(Ordering::Acquire));
@@ -6568,7 +6589,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let mut admitted = self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize)?;
         let mut staged = Staged::default();
         loop {
-        let (mut state, (mut inode, mapped_tail, grant, before)) = self.reserve_with_pressure(
+        let (mut state, (mut inode, mapped_tail, grant, before, prepared)) = self.reserve_with_pressure(
             CostOp::Resize, admitted, || self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize), |state| {
                 let inode = state.regular(node.ino)?;
                 check(state.attrs(node.ino)?)?;
@@ -6578,7 +6599,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 if size == inode.size
                     && (!clear_setid || inode.mode & content_privilege(inode.mode) == 0)
                 {
-                    return Ok((inode, false, None, None));
+                    return Ok((inode, false, None, None, None));
                 }
                 let floor = size / BLOCK_SIZE as u64 * BLOCK_SIZE as u64;
                 let mapped_tail = if size < inode.size && size % BLOCK_SIZE as u64 != 0 {
@@ -6589,7 +6610,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     frozen || match self.tail_backed(state, node.ino, floor, &mut staged)? {
                         Some(backed) => backed,
                         // The reservations come after this: stage the cold nodes and retry.
-                        None => return Ok((inode, false, None, None)),
+                        None => return Ok((inode, false, None, None, None)),
                     }
                 } else { false };
                 // Shrinking records the trim and the inode; growing, the inode.
@@ -6597,6 +6618,19 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 state.files.make_room(if size < inode.size { 2 } else { 1 }).map_err(errno)?;
                 // The inode replay record's comparison copy precedes the page edit.
                 let before = state.files.replay_before(node.ino).map_err(errno)?;
+                // Growing stores only the inode: its edit is planned and
+                // reserved here (review C2). A shrink's nblocks follows its
+                // trim, so its inode edit is not planned here.
+                let prepared = if size < inode.size { None } else {
+                    let mut grown = inode;
+                    grown.size = size;
+                    grown.mtime = now();
+                    grown.ctime = grown.mtime;
+                    if clear_setid {
+                        grown.mode &= !content_privilege(grown.mode);
+                    }
+                    Some((grown, state.files.prepare_inode(node.ino, grown).map_err(errno)?))
+                };
                 let grant = state.reserve_data(
                     node.ino,
                     floor,
@@ -6604,7 +6638,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     if size < inode.size { Operation::Truncate } else { Operation::Allocate },
                     false,
                 )?;
-                Ok((inode, mapped_tail, Some(grant), before))
+                Ok((inode, mapped_tail, Some(grant), before, prepared))
             },
         )?;
         if staged.needs_io() {
@@ -6648,14 +6682,22 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             }
             state.finish_data(node.ino, grant, Ok(()))?;
         }
-        inode.size = size;
-        inode.mtime = now();
-        inode.ctime = inode.mtime;
-        if clear_setid {
-            inode.mode &= !content_privilege(inode.mode);
-        }
         state.files.replay_bounds = None;
-        let result = state.files.put_recorded_inode(node.ino, before, inode);
+        let result = match prepared {
+            Some((grown, prepared)) => {
+                inode = grown;
+                state.files.put_prepared_inode(node.ino, before, inode, prepared)
+            }
+            None => {
+                inode.size = size;
+                inode.mtime = now();
+                inode.ctime = inode.mtime;
+                if clear_setid {
+                    inode.mode &= !content_privilege(inode.mode);
+                }
+                state.files.put_recorded_inode(node.ino, before, inode)
+            }
+        };
         let result = state.edited(&[node.ino], result);
         let result = if shrinking { state.after_pages("resize-inode", result) } else { result };
         if result.is_ok() {
@@ -6699,22 +6741,26 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let mut admitted = self.admit(touched_bytes(bounce.len()), CostOp::Writeback)?;
         let mut staged = Staged::default();
         loop {
-        let (mut state, (mut inode, length, grant, before)) = self.reserve_with_pressure(
+        let (mut state, (inode, length, grant, before, prepared)) = self.reserve_with_pressure(
             CostOp::Writeback, admitted, || self.admit(touched_bytes(bounce.len()), CostOp::Writeback), |state| {
                 if !mapping.writable {
                     return Err(Errno(EROFS).into());
                 }
-                let inode = state.regular(node.ino)?;
+                let mut inode = state.regular(node.ino)?;
                 let length = inode.size.saturating_sub(offset).min(bounce.len() as u64) as usize;
                 if length == 0 {
-                    return Ok((inode, length, None, None));
+                    return Ok((inode, length, None, None, None));
                 }
                 state.root_change(node.ino, &self.inner.root_frozen)?;
                 state.files.make_room(1).map_err(errno)?;
                 // The inode replay record's comparison copy precedes the page edit.
                 let before = state.files.replay_before(node.ino).map_err(errno)?;
+                // The inode edit is planned and reserved before the page edit (review C2).
+                inode.mtime = now();
+                inode.ctime = inode.mtime;
+                let prepared = state.files.prepare_inode(node.ino, inode).map_err(errno)?;
                 let grant = state.reserve_data(node.ino, offset, length, Operation::Allocate, false)?;
-                Ok((inode, length, Some(grant), before))
+                Ok((inode, length, Some(grant), before, Some(prepared)))
             },
         )?;
         let _edit = self.inner.costs.span(CostOp::Writeback, CostPhase::Edit);
@@ -6734,10 +6780,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             continue;
         }
         state.finish_data(node.ino, grant, result)?;
-        inode.mtime = now();
-        inode.ctime = inode.mtime;
         state.files.replay_bounds = None;
-        let result = state.files.put_recorded_inode(node.ino, before, inode);
+        let prepared = prepared.ok_or(Errno(EIO))?;
+        let result = state.files.put_prepared_inode(node.ino, before, inode, prepared);
         let result = state.edited(&[node.ino], result);
         state.after_pages("writeback-inode", result)?;
         mapping.staged_generation.set(Some(state.open_generation()));

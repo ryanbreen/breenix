@@ -1088,9 +1088,10 @@ fn refused_replay_inode_copy_leaves_the_overwrite_unstaged() {
 // when the refresh after the inode edit cannot read the inode back.
 #[test]
 fn resize_publishes_its_size_when_the_refresh_is_refused() {
-    // The refresh's inode read: the second 128-byte allocation of the resize,
-    // after the inode edit's new value buffer (btree::Value, E1-15b).
-    const REFRESH_COPY: usize = 2;
+    // The refresh's inode read: the third 128-byte allocation of the resize,
+    // after the prepared inode edit's staged copy and planned value, which
+    // the edit then uses (review C2 on #3362).
+    const REFRESH_COPY: usize = 3;
     let (_, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_069);
     let node = open(&fs, b"file");
     let grown = 3 * BLOCK_SIZE as u64;
