@@ -66,3 +66,86 @@ fn the_scheduler_pushes_deadlines_only_into_reserved_heaps() {
     let reserve = function(&scheduler, "reserve_admission_capacity");
     assert!(reserve.contains("timer_heap"), "admission does not reserve timer-heap room:\n{reserve}");
 }
+
+/// The allocating and refusable steps a lifecycle path must take before it
+/// publishes the child or the new image: the infallible allocators the scan
+/// knows, the scheduler copy, and the fallible forms E1-13 added.
+const ALLOCATING_STEPS: &[&str] = &[
+    "Box::new(", "Box::try_new", "Arc::new(", "Arc::try_new", "format!(", "String::from(",
+    ".push(", ".insert(", ".extend(", ".to_vec(", ".collect(", "vec![",
+    "publish_to_scheduler(", "try_publish_to_scheduler(", "reserve_admission(",
+    "try_reserve", "try_format(", "try_string(", "try_box(", "try_arc(", "try_copy(",
+    "try_fork(", "try_fork_child(", "try_inherit(", "try_root(", "try_to_vec(", "try_collect(",
+];
+
+/// The allocation-failure sweep's structural half (E1-13 decisions): in each
+/// fork, clone, spawn and exec path, every allocation and every refusal comes
+/// before the step that publishes the child row, writes its TID or commits
+/// the new image. After that step the path takes no allocating step (the
+/// pushes it makes go into room reserved earlier, through `push_reserved` or
+/// `add_child`) and, for the row publications, has no error return.
+#[test]
+fn lifecycle_paths_allocate_only_before_publication() {
+    let manager = code("kernel/src/process/manager.rs");
+    let clone = code("kernel/src/syscall/clone.rs");
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    // (label, function body, publication step, whether a refusal may follow)
+    let mut paths: Vec<(String, String, &str, bool)> = Vec::new();
+    paths.push(("sys_clone_thread".into(), function(&clone, "sys_clone_thread").into(), "manager.insert_process(", false));
+    for (label, body) in [
+        ("x86 sys_fork_with_parent_context", function(&handlers, "sys_fork_with_parent_context")),
+        ("aarch64 sys_fork_aarch64", function(&arm, "sys_fork_aarch64")),
+    ] {
+        paths.push((label.into(), body.into(), "finish_fork(", true));
+    }
+    for (label, body) in [
+        ("x86 sys_spawn", function(&handlers, "sys_spawn")),
+        ("aarch64 sys_spawn_aarch64", function(&arm, "sys_spawn_aarch64")),
+    ] {
+        paths.push((label.into(), body.into(), "spawn_process(", true));
+    }
+    // Both architectures' bodies of the manager functions.
+    let bodies = |name: &str| -> Vec<String> {
+        manager
+            .match_indices(&format!("fn {name}("))
+            .map(|(at, _)| {
+                let line_start = manager[..at].rfind('\n').map_or(0, |i| i + 1);
+                let indent: String = manager[line_start..at].chars().take_while(|c| *c == ' ').collect();
+                let close = format!("\n{indent}}}\n");
+                let end = manager[at..].find(&close).map_or(manager.len(), |i| at + i + close.len());
+                manager[at..end].to_string()
+            })
+            .collect()
+    };
+    for (name, publication, refusal_after) in [
+        ("complete_fork", "self.processes.insert(", false),
+        ("complete_fork_aarch64", "self.processes.insert(", false),
+        ("build_process_with_argv_at", "self.processes.insert(", false),
+        ("exec_process", "self.transfer_address_space(", true),
+        ("exec_process_with_argv", "self.transfer_address_space(", true),
+    ] {
+        let found = bodies(name);
+        assert!(!found.is_empty(), "manager.rs has no fn {name}");
+        for (index, body) in found.into_iter().enumerate() {
+            paths.push((format!("{name} #{index}"), body, publication, refusal_after));
+        }
+    }
+    let mut failures = Vec::new();
+    for (label, body, publication, refusal_after) in &paths {
+        let Some(at) = body.find(publication) else {
+            failures.push(format!("{label}: no publication step `{publication}`"));
+            continue;
+        };
+        let after = &body[at + publication.len()..];
+        for step in ALLOCATING_STEPS {
+            if after.contains(step) {
+                failures.push(format!("{label}: `{step}` after `{publication}`"));
+            }
+        }
+        if !refusal_after && (after.contains(")?") || after.contains("return Err") || after.contains("return SyscallResult::Err")) {
+            failures.push(format!("{label}: a refusal after `{publication}`"));
+        }
+    }
+    assert!(failures.is_empty(), "lifecycle steps after publication:\n{}", failures.join("\n"));
+}
