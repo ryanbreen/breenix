@@ -73,32 +73,39 @@ fn drain_device() {
 }
 
 fn deliver_to_tcp(flow: &Flow, payload: &[u8]) -> usize {
+    deliver_to_tcp_at(flow, flow.peer_next(), payload)
+}
+
+fn deliver_to_tcp_at(flow: &Flow, seq: u32, payload: &[u8]) -> usize {
     let segment = tcp::build_tcp_packet_with_checksum(
         PEER_IP,
         net::LOCAL_IP,
         flow.id.remote_port,
         flow.id.local_port,
-        flow.peer_next(),
+        seq,
         flow.info().send_unack,
         tcp::TcpFlags::ack(),
         65_535,
         payload,
     );
     let mut frame = [0u8; HEADERS + PAYLOAD];
+    let frame = &mut frame[..L2_L3 + segment.len()];
     frame[L2_L3..].copy_from_slice(&segment);
     let addr = device::with(|d| {
         let addr = d.next_rx_buffer(0) as usize + d.header_len() + HEADERS;
-        assert!(d.deliver(0, &frame));
+        assert!(d.deliver(0, frame));
         addr
     });
     addr
 }
 
-fn receive_dma() {
+fn receive_dma() -> bool {
     let frame = net_mmio::receive().expect("RX completion");
-    receive_dma_with_refill(&frame, frame.replenished);
+    let replenished = frame.replenished;
+    receive_dma_with_refill(&frame, replenished);
     drop(frame);
     net_mmio::recycle_rx_buffers();
+    replenished
 }
 
 fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
@@ -358,6 +365,95 @@ fn connection_ack_releases_fragment_admission() {
     first.write(64);
     tcp::tcp_close_connection(&first.id, true, false).unwrap();
     tcp::tcp_close_connection(&second.id, true, false).unwrap();
+}
+
+#[test]
+fn shared_pressure_keeps_a_borrowed_receiver_moving() {
+    let _serial = harness::lock(5_400_000);
+    let mut slow: Vec<_> = (40510..40514).map(Flow::connect).collect();
+    for flow in &mut slow {
+        for _ in 0..96 {
+            flow.send(64);
+        }
+    }
+    let mut reader = Flow::connect(40514);
+    let reads: Vec<_> = (0..2)
+        .map(|_| {
+            reader.send(64);
+            tcp::tcp_recv(&reader.id, &mut [0; 64])
+        })
+        .collect();
+    for flow in slow.iter().chain([&reader]) {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!(reads, [Ok(64), Ok(64)], "reader can recycle its frame under pressure");
+}
+
+#[test]
+fn shared_pressure_keeps_mmio_receive_moving() {
+    let _serial = harness::lock(5_500_000);
+    let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
+    cfg.queue_max = 16;
+    device::install(cfg);
+    net_mmio::init().expect("fake virtio init");
+
+    let gaps: Vec<_> = (40520..40523).map(Flow::connect).collect();
+    let drops = harness::stat("rx_admission_drops");
+    for flow in &gaps {
+        for i in 1..=32 {
+            deliver_to_tcp_at(flow, flow.peer_next().wrapping_add(i * 2), &[0x3c]);
+            receive_dma();
+        }
+    }
+    let gap_drops = harness::stat("rx_admission_drops") - drops;
+
+    let slow: Vec<_> = (40523..40529).map(Flow::connect).collect();
+    let packet = [0x5a; 64];
+    for flow in &slow {
+        for i in 0..96 {
+            deliver_to_tcp_at(flow, flow.peer_next().wrapping_add(i * 64), &packet);
+            receive_dma();
+        }
+    }
+    let reader = Flow::connect(40529);
+    deliver_to_tcp_at(&reader, reader.peer_next(), &packet);
+    let replenished = receive_dma();
+    let mut bytes = [0; 64];
+    let read = tcp::tcp_recv(&reader.id, &mut bytes);
+    for flow in slow.iter().chain(&gaps).chain([&reader]) {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert!(!replenished, "the reader needed the copy pool to make progress");
+    assert_eq!((gap_drops, read, bytes), (32, Ok(64), packet));
+}
+
+#[test]
+fn shared_pressure_keeps_a_fresh_writer_moving() {
+    let _serial = harness::lock(5_600_000);
+    let slow: Vec<_> = (40530..40550).map(Flow::connect).collect();
+    let packet = [0x5a; 64];
+    for flow in &slow {
+        for _ in 0..64 {
+            if tcp::tcp_sendmsg(&flow.id, &packet, false) == Err(crate::errno::EAGAIN) {
+                break;
+            }
+        }
+    }
+    let writer = Flow::connect(40550);
+    let ready = || {
+        tcp::tcp_poll_events(&writer.id).unwrap() & crate::ipc::poll::events::POLLOUT as u16 != 0
+    };
+    let write = || tcp::tcp_sendmsg(&writer.id, &packet, false);
+    let first = (ready(), write());
+    let blocked = (ready(), write());
+    writer.ack(writer.info().send_max);
+    let after_ack = (ready(), write());
+    for flow in slow.iter().chain([&writer]) {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!(first, (true, Ok(64)));
+    assert_eq!(blocked, (false, Err(crate::errno::EAGAIN)));
+    assert_eq!(after_ack, (true, Ok(64)));
 }
 
 #[test]
