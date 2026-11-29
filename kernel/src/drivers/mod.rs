@@ -11,6 +11,7 @@ pub mod watchdog_round;
 #[cfg(all(target_arch = "aarch64", feature = "watchdog_fault_inject", not(any(feature = "testing", feature = "boot_tests"))))]
 mod watchdog_fault_intent;
 pub mod ahci;
+mod block_wait;
 #[cfg(target_arch = "x86_64")]
 pub mod bcm5720;
 pub mod device_class;

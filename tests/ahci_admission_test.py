@@ -119,9 +119,11 @@ pub mod block {
 }
 pub mod task {
     pub mod thread {
+        BLOCK_WAIT_THREAD
         pub enum ThreadState { BlockedOnIO }
         pub fn current_wait_must_unwind() -> bool { false }
     }
+    BLOCK_WAIT_EVENT_QUEUE
     pub mod scheduler {
         pub fn current_thread_id() -> Option<u64> { Some(26) }
     }
@@ -129,6 +131,7 @@ pub mod task {
     // (task::park_core::classify, checked itself in tools/park-host-tests):
     // a context may park when its depth is its baseline.
     pub mod park_core {
+        BLOCK_WAIT_WORD
         #[derive(Clone, Copy, Default)]
         pub struct ContextInputs { pub depth: u32, pub baseline: u32 }
         #[derive(Clone, Copy)]
@@ -150,6 +153,7 @@ pub mod task {
     // its own rules are checked in tools/park-host-tests): a context may park
     // when its depth is its baseline, and a wait returns at the entry depth.
     pub mod park {
+        BLOCK_WAIT_ARRIVAL
         pub fn context_inputs() -> super::park_core::ContextInputs {
             super::park_core::ContextInputs { depth: crate::per_cpu::preempt_count(), baseline: crate::BASELINE.with(|v| v.get()) }
         }
@@ -158,9 +162,8 @@ pub mod task {
         pub fn record_io_refusal(_: super::park_core::ParkContext) {
             crate::RECEIPTS.with(|v| v.set(v.get() + 1));
         }
-        use crate::{AHCI_TIMEOUT_SECS, BASELINE, NOW, PORT_IO_LOCK, PORT_IO_OWNER, RELEASE, REFUSE_WAITER_ALLOCATION, WAITED};
+        use crate::{AHCI_TIMEOUT_SECS, BASELINE, NOW, PORT_IO_LOCK, RELEASE, REFUSE_WAITER_ALLOCATION, WAITED};
         use crate::per_cpu::*;
-        use std::sync::atomic::Ordering;
 
         #[derive(Debug, PartialEq)]
         pub enum ParkError { NotSleepable }
@@ -209,11 +212,11 @@ pub mod task {
             }
         }
 
-        fn owner_runs() -> WaitEnd {
+        pub(super) fn owner_runs() -> WaitEnd {
             let entry = preempt_count();
-            let _port = PORT_IO_LOCK[0].lock();
+            let port = PORT_IO_LOCK[0].lock();
             let end = if RELEASE.with(|v| v.get()) {
-                PORT_IO_OWNER[0].store(0, Ordering::Release);
+                crate::end_port_io(0, port);
                 WaitEnd::Woken
             } else {
                 NOW.with(|v| v.set(AHCI_TIMEOUT_SECS));
@@ -225,6 +228,7 @@ pub mod task {
         }
     }
     pub mod waitqueue {
+        BLOCK_WAIT_HOOKS
         pub struct Queue;
         impl Queue { pub fn wake_up_one(&self) {} }
     }
@@ -307,6 +311,105 @@ fn pinned_fifo_writer_sleeps_so_the_port_owner_can_complete() {
 '''
 
 
+
+BLOCK_WAIT = {
+    'MODULE': r'''
+#[allow(dead_code)] // Only AHCI's single-slot wake is driven by this fixture.
+#[path = "BLOCK_WAIT_SOURCE"] mod block_wait;
+use block_wait::AdmissionWait;
+static PORT_WRITE_WAITERS: [AdmissionWait; 1] = [AdmissionWait::new()];
+mod sync {
+    pub struct IrqSpinLock<T>(std::sync::Mutex<T>);
+    impl<T> IrqSpinLock<T> {
+        pub const fn new(value: T) -> Self { Self(std::sync::Mutex::new(value)) }
+        pub fn lock(&self) -> std::sync::MutexGuard<'_, T> { self.0.try_lock().unwrap() }
+        pub fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, T>> { self.0.try_lock().ok() }
+    }
+}
+''',
+    'THREAD': r'''
+        pub struct KillCustody;
+        impl KillCustody { pub fn try_enter() -> Option<Self> { Some(Self) } }
+        impl Drop for KillCustody { fn drop(&mut self) {} }
+        pub fn current_kill_pending() -> bool { false }
+''',
+    'ARRIVAL': r'''
+        #[derive(Clone, Copy)]
+        pub enum Arrival { Killed }
+''',
+    'WORD': r'''
+        use std::sync::atomic::{AtomicBool, Ordering};
+        pub struct WaitWord(AtomicBool);
+        impl WaitWord {
+            pub const fn new() -> Self { Self(AtomicBool::new(false)) }
+            pub fn begin(&self) -> u64 { self.0.store(false, Ordering::Relaxed); 1 }
+            pub fn arrive(&self, _: u64, _: super::park::Arrival) { self.wake(); }
+            pub fn commit(&self, _: u64) -> Result<(), ()> {
+                if self.0.load(Ordering::Relaxed) { Err(()) } else { Ok(()) }
+            }
+            pub fn finish(&self, _: u64) {}
+            pub fn wake(&self) { self.0.store(true, Ordering::Relaxed); }
+        }
+        pub trait ParkHooks {
+            fn word(&self) -> Option<&'static WaitWord>;
+            fn set_irqs(&self, enabled: bool);
+            fn sleep(&self);
+        }
+''',
+    'EVENT_QUEUE': r'''
+    pub mod event_queue {
+        pub trait Hooks {
+            fn current_tid(&self) -> Option<u64>;
+            fn mask_irqs(&self) -> crate::irq_safe_mutex::IrqState;
+            fn restore_irqs(&self, saved: crate::irq_safe_mutex::IrqState);
+            fn publish_blocked(&self, tid: u64, deadline: Option<u64>, site: usize) -> bool;
+            fn end_wait(&self, tid: u64);
+            fn wake_task(&self, tid: u64);
+            fn wake_from_interrupt(&self, tid: u64);
+        }
+    }
+''',
+    'HOOKS': r'''
+        use super::{event_queue::Hooks, park_core::{ParkHooks, WaitWord}};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static WORD: WaitWord = WaitWord::new();
+        static BLOCKED: AtomicBool = AtomicBool::new(false);
+        pub struct KernelHooks;
+        impl Hooks for KernelHooks {
+            fn current_tid(&self) -> Option<u64> { Some(26) }
+            fn mask_irqs(&self) -> crate::irq_safe_mutex::IrqState {
+                crate::irq_safe_mutex::IrqState::save_and_mask()
+            }
+            fn restore_irqs(&self, saved: crate::irq_safe_mutex::IrqState) { saved.restore(); }
+            fn publish_blocked(&self, tid: u64, deadline: Option<u64>, _: usize) -> bool {
+                assert_eq!(tid, 26);
+                assert_eq!(deadline, None, "admission must stay off the scheduler timer heap");
+                assert!(!BLOCKED.swap(true, Ordering::Relaxed));
+                true
+            }
+            fn end_wait(&self, _: u64) { BLOCKED.store(false, Ordering::Relaxed); }
+            fn wake_task(&self, tid: u64) {
+                assert_eq!(tid, 26);
+                assert!(BLOCKED.swap(false, Ordering::Relaxed));
+                WORD.wake();
+            }
+            fn wake_from_interrupt(&self, tid: u64) { self.wake_task(tid); }
+        }
+        impl ParkHooks for KernelHooks {
+            fn word(&self) -> Option<&'static WaitWord> { Some(&WORD) }
+            fn set_irqs(&self, enabled: bool) { crate::IRQS.with(|v| v.set(enabled)); }
+            fn sleep(&self) {
+                assert_eq!(crate::per_cpu::preempt_count(), 0);
+                assert!(BLOCKED.load(Ordering::Relaxed), "the writer must leave the run queue");
+                self.set_irqs(true);
+                super::park::owner_runs();
+                assert!(!BLOCKED.load(Ordering::Relaxed), "retiring the owner must wake the writer");
+            }
+        }
+''',
+}
+
+
 class AhciAdmission(unittest.TestCase):
     def test_x86_slot_contention_from_preemptible_thread(self):
         path = ROOT / 'kernel/src/drivers/ahci/mod.rs'
@@ -323,7 +426,12 @@ class AhciAdmission(unittest.TestCase):
             f'#[path = "{retry}"] mod admission_wait;\nuse admission_wait::pause_write_admission;'
             if retry.is_file() else ''
         )
+        common_wait = ROOT / 'kernel/src/drivers/block_wait.rs'
+        if common_wait.is_file():
+            wait_module = BLOCK_WAIT['MODULE'].replace('BLOCK_WAIT_SOURCE', str(common_wait))
         harness = harness.replace('WAIT_MODULE', wait_module)
+        for name in ('THREAD', 'ARRIVAL', 'WORD', 'EVENT_QUEUE', 'HOOKS'):
+            harness = harness.replace(f'BLOCK_WAIT_{name}', BLOCK_WAIT[name] if common_wait.is_file() else '')
         harness = harness.replace('ADMISSION', str(ROOT / 'kernel/src/drivers/ahci/admission.rs'))
         harness = harness.replace('WRITE_BLOCKS', function(source, 'write_blocks'))
         admission += '\n' + '\n'.join(function(source, name) for name in ('end_port_io', 'write_admission_error'))

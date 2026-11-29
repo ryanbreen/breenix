@@ -7152,7 +7152,7 @@ fn read_cause_errno(cause: super::btree::ReadCause) -> Errno {
     use crate::block::read_failure::AhciReadError;
     use super::btree::ReadCause;
     Errno(match cause {
-        ReadCause::Allocation | ReadCause::Ahci(AhciReadError::WaiterAllocation) => ENOMEM,
+        ReadCause::Allocation => ENOMEM,
         ReadCause::Ahci(AhciReadError::Interrupted) => EINTR,
         ReadCause::Ahci(AhciReadError::WaitPublication) => EAGAIN,
         ReadCause::Ahci(AhciReadError::AdmissionTimeout) => ETIMEDOUT,

@@ -94,12 +94,26 @@ const PAYLOAD: [u8; 512] = [0xa5; 512];
 static CONTROLLER: OnceLock<NvmeController> = OnceLock::new();
 static OWNER: Mutex<Option<RequestGuard<'static>>> = Mutex::new(None);
 
-// The deterministic interleaving lets the existing owner retire during the
-// allocation-free pause. The waiter-allocation path above always refuses.
+// The deterministic interleaving retires the existing owner when the
+// allocation-free admission path waits. The allocating path injects refusal.
 #[allow(dead_code)] // origin/main has no allocation-free pause.
 fn pause_write_admission() -> bool {
     drop(OWNER.lock().unwrap().take().expect("one busy admission"));
     true
+}
+
+#[allow(dead_code)] // The main driver has no intrusive admission queue.
+struct AdmissionWait;
+#[allow(dead_code)] // The fixture drives the successful gate release.
+impl AdmissionWait {
+    const fn new() -> Self {
+        Self
+    }
+    fn wait(&self, ready: impl FnOnce() -> bool) -> bool {
+        ready() || pause_write_admission()
+    }
+    fn wake_one(&self) {}
+    fn wake_all(&self) {}
 }
 
 fn complete_device_write() {

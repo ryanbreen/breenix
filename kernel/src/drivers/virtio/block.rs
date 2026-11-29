@@ -26,7 +26,7 @@ use super::blk_queue::{
 use super::pci_transport::VirtioPciDevice;
 use super::queue::{VirtqAvail, VirtqDesc, VirtqUsed, Virtqueue};
 use super::VirtioDevice;
-use crate::drivers::ahci::admission_wait::pause_write_admission;
+use crate::drivers::block_wait::AdmissionWait;
 use crate::drivers::pci::Device as PciDevice;
 use crate::sync::IrqSpinLock;
 use crate::task::completion::Completion;
@@ -63,6 +63,8 @@ struct BlockRequestGate {
     ranges: Mutex<RangeTable<MAX_ADMITTED>>,
     /// Callers waiting for a range or for a chain slot.
     waiters: crate::task::waitqueue::WaitQueueHead,
+    write_ranges: AdmissionWait,
+    write_chains: AdmissionWait,
 }
 
 struct BlockRequestGuard<'a> {
@@ -85,6 +87,8 @@ impl BlockRequestGate {
             wedged: AtomicBool::new(false),
             ranges: Mutex::new(RangeTable::new()),
             waiters: crate::task::waitqueue::WaitQueueHead::new(),
+            write_ranges: AdmissionWait::new(),
+            write_chains: AdmissionWait::new(),
         }
     }
 
@@ -131,6 +135,7 @@ impl BlockRequestGate {
         if queued {
             // A flush that gave up: requests waiting behind it go ahead.
             x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().cancel_flush(&mut queued));
+            self.write_ranges.wake_all();
             self.waiters.wake_up();
         }
         entry.map(|(entry, io)| BlockRequestGuard { gate: self, entry, release_on_drop: true, io })
@@ -154,29 +159,22 @@ impl BlockRequestGate {
             if !sleeps {
                 return Err("Block request already in progress during early boot");
             }
-            if write {
-                // The fixed range table already holds a waiting flush's
-                // turn. Let its current owners run without a heap waiter.
-                if !pause_write_admission() {
+            let mut admitted = None;
+            let ready = || {
+                if self.wedged.load(Ordering::Acquire) {
+                    return true;
+                }
+                admitted = self.attempt(start, end, write, flush.as_deref_mut(), true);
+                admitted.is_some()
+            };
+            let ended = if write {
+                if !self.write_ranges.wait(ready) {
                     return Err("Block request waiter publication refused");
                 }
-                continue;
-            }
-            // The attempt runs under the queue lock, atomically with
-            // publishing the wait, so a release before the enqueue is seen.
-            let mut admitted = None;
-            let ended = park::wait(
-                &self.waiters,
-                || {
-                    if self.wedged.load(Ordering::Acquire) {
-                        return true;
-                    }
-                    admitted = self.attempt(start, end, write, flush.as_deref_mut(), true);
-                    admitted.is_some()
-                },
-                None,
-                WaitMode::Uninterruptible,
-            );
+                Ok(WaitEnd::Woken)
+            } else {
+                park::wait(&self.waiters, ready, None, WaitMode::Uninterruptible)
+            };
             if let Some(entry) = admitted {
                 return Ok((entry, io));
             }
@@ -191,6 +189,8 @@ impl BlockRequestGate {
 
     fn release(&self, entry: usize) {
         x86_64::instructions::interrupts::without_interrupts(|| self.ranges.lock().release(entry));
+        // One range can unblock several disjoint requests or a flush.
+        self.write_ranges.wake_all();
         self.waiters.wake_up();
     }
 }
@@ -201,6 +201,8 @@ impl BlockRequestGuard<'_> {
     fn wedge(mut self) {
         self.release_on_drop = false;
         self.gate.wedged.store(true, Ordering::Release);
+        self.gate.write_ranges.wake_all();
+        self.gate.write_chains.wake_all();
         self.gate.waiters.wake_up();
     }
 }
@@ -877,7 +879,11 @@ impl VirtioBlockDevice {
                         }
                     }
                     Err(Some(SubmitError::Stopped)) => failure = Some(WEDGED_ERROR),
-                    Err(Some(_)) => failure = Some("Block request does not fit its chain"),
+                    Err(Some(_)) => {
+                        self.request_gate.write_chains.wake_one();
+                        self.request_gate.waiters.wake_up();
+                        failure = Some("Block request does not fit its chain");
+                    }
                 }
             }
             if published && self.with_engine(|engine| engine.publish()) {
@@ -937,6 +943,7 @@ impl VirtioBlockDevice {
                     });
                 }
             }
+            self.request_gate.write_chains.wake_one();
             self.request_gate.waiters.wake_up();
         }
         if failure.is_none() && kind == request_type::FLUSH {
@@ -958,7 +965,7 @@ impl VirtioBlockDevice {
             return Err("Block request already in progress during early boot");
         }
         if write {
-            if !pause_write_admission() {
+            if !self.request_gate.write_chains.wait(free) {
                 return Err("Block request waiter publication refused");
             }
             return Ok(());
@@ -1043,6 +1050,8 @@ impl VirtioBlockDevice {
         }
         if broken {
             self.request_gate.wedged.store(true, Ordering::Release);
+            self.request_gate.write_ranges.wake_all_from_irq();
+            self.request_gate.write_chains.wake_all_from_irq();
             self.request_gate.waiters.wake_up();
         }
 

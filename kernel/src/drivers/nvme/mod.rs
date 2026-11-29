@@ -31,7 +31,7 @@
 //! Every wait is bounded by an elapsed-time deadline on the TSC monotonic
 //! clock, which `kernel_main` calibrates before drivers are initialized.
 
-use crate::drivers::ahci::admission_wait::pause_write_admission;
+use super::block_wait::AdmissionWait;
 use crate::drivers::pci::{self, Device as PciDevice};
 use crate::task::completion::Completion;
 use alloc::sync::Arc;
@@ -218,6 +218,7 @@ struct RequestGate {
     locked: AtomicBool,
     wedged: AtomicBool,
     waiters: crate::task::waitqueue::WaitQueueHead,
+    write_waiters: AdmissionWait,
 }
 
 struct RequestGuard<'a> {
@@ -234,6 +235,7 @@ impl RequestGate {
             locked: AtomicBool::new(false),
             wedged: AtomicBool::new(false),
             waiters: crate::task::waitqueue::WaitQueueHead::new(),
+            write_waiters: AdmissionWait::new(),
         }
     }
 
@@ -261,17 +263,16 @@ impl RequestGate {
             if io != IoContext::Sleepable {
                 return Err("NVMe command already in progress");
             }
+            let ready = || !self.locked.load(Ordering::Acquire) || self.wedged.load(Ordering::Acquire);
             if write {
-                // The controller owns its DMA and completion state from
-                // attach. Retry the claim without allocating a waiter.
-                if !pause_write_admission() {
+                if !self.write_waiters.wait(ready) {
                     return Err("NVMe command already in progress");
                 }
                 continue;
             }
             match park::wait(
                 &self.waiters,
-                || !self.locked.load(Ordering::Acquire) || self.wedged.load(Ordering::Acquire),
+                ready,
                 None,
                 WaitMode::Uninterruptible,
             ) {
@@ -287,6 +288,7 @@ impl RequestGuard<'_> {
     fn wedge(mut self) {
         self.release_on_drop = false;
         self.gate.wedged.store(true, Ordering::Release);
+        self.gate.write_waiters.wake_all();
         self.gate.waiters.wake_up();
     }
 }
@@ -295,6 +297,7 @@ impl Drop for RequestGuard<'_> {
     fn drop(&mut self) {
         if self.release_on_drop {
             self.gate.locked.store(false, Ordering::Release);
+            self.gate.write_waiters.wake_one();
             self.gate.waiters.wake_up_one();
         }
     }

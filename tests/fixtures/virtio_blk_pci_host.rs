@@ -77,6 +77,21 @@ mod drivers {
             }
         }
     }
+    pub mod block_wait {
+        pub struct AdmissionWait;
+        impl AdmissionWait {
+            pub const fn new() -> Self { Self }
+            pub fn wait(&self, ready: impl FnOnce() -> bool) -> bool {
+                if !ready() {
+                    crate::run_park_hook();
+                }
+                true
+            }
+            pub fn wake_one(&self) {}
+            pub fn wake_all(&self) {}
+            pub fn wake_all_from_irq(&self) {}
+        }
+    }
     pub mod pci {
         pub struct Device;
     }

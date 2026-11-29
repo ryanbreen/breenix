@@ -31,9 +31,8 @@ type PortIoGuard = SpinLockGuard<'static, ()>;
 use crate::task::completion::{Completion, WaitStage};
 
 mod admission;
-pub(super) mod admission_wait;
 use admission::Admission;
-use admission_wait::pause_write_admission;
+use super::block_wait::AdmissionWait;
 use crate::task::park::IoContext;
 mod command_ring;
 use command_ring::{CommandRing, Event, EventKind};
@@ -272,10 +271,9 @@ pub fn ahci_irq() -> u32 {
 /// For level-triggered, clearing PORT_IS de-asserts the line; no SPI clear needed.
 static AHCI_IRQ_EDGE: AtomicBool = AtomicBool::new(true);
 
-/// The 32 command-list slots per port have dedicated waiter and completion
-/// records. Port setup initializes them before the first command.
-static AHCI_COMPLETIONS: [[Completion; MAX_CMD_SLOTS]; MAX_PORTS] =
-    [const { [const { Completion::new() }; MAX_CMD_SLOTS] }; MAX_PORTS];
+/// Completion records for the command slots tracked by the driver.
+static AHCI_COMPLETIONS: [[Completion; AHCI_MAX_CONCURRENT]; MAX_PORTS] =
+    [const { [const { Completion::new() }; AHCI_MAX_CONCURRENT] }; MAX_PORTS];
 
 /// Count ISR invocations (for diagnostic/timeout reporting).
 static AHCI_ISR_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -413,6 +411,9 @@ fn io_tid() -> Option<u64> {
 static PORT_IO_WAITERS: [crate::task::waitqueue::WaitQueueHead; MAX_PORTS] =
     [const { crate::task::waitqueue::WaitQueueHead::new() }; MAX_PORTS];
 
+static PORT_WRITE_WAITERS: [AdmissionWait; MAX_PORTS] =
+    [const { AdmissionWait::new() }; MAX_PORTS];
+
 /// Acquire exclusive ownership of a port's slot-0 I/O lifecycle.
 ///
 /// Returns with the port mutex held, the caller recorded as its owner, and
@@ -490,11 +491,16 @@ fn begin_port_io(
 fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(), (AhciReadError, u64)> {
     use crate::task::park::{self, WaitEnd, WaitMode};
     if !read {
-        // Slot 0 still belongs to the issuer through retirement. Let that
-        // thread run and retry on an interrupt, without registering a
-        // heap waiter or adding a scheduler timer entry.
-        if PORT_IO_OWNER[port].load(Ordering::Acquire) != 0 && !pause_write_admission() {
+        // The owner releases the slot after command retirement or recovery.
+        if !PORT_WRITE_WAITERS[port].wait(|| PORT_IO_OWNER[port].load(Ordering::Acquire) == 0) {
             return Err((AhciReadError::WaitPublication, owner));
+        }
+        let (secs, nanos) = crate::time::get_monotonic_time_ns();
+        if secs * 1_000_000_000 + nanos >= deadline {
+            if PORT_IO_OWNER[port].load(Ordering::Acquire) == 0 {
+                PORT_WRITE_WAITERS[port].wake_one();
+            }
+            return Err((AhciReadError::AdmissionTimeout, owner));
         }
         return Ok(());
     }
@@ -525,6 +531,7 @@ fn park_for_port(port: usize, read: bool, owner: u64, deadline: u64) -> Result<(
 fn end_port_io(port: usize, port_guard: PortIoGuard) {
     PORT_IO_OWNER[port].store(0, Ordering::Release);
     drop(port_guard);
+    PORT_WRITE_WAITERS[port].wake_one();
     PORT_IO_WAITERS[port].wake_up_one();
 }
 

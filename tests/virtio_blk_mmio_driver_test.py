@@ -229,6 +229,22 @@ fn pause_write_admission() -> bool {
     true
 }
 
+struct AdmissionWait;
+impl AdmissionWait {
+    const fn new() -> Self { Self }
+    fn wait(&self, ready: impl FnOnce() -> bool) -> bool {
+        let generation = *WAIT_GEN.lock().unwrap();
+        SEEN.with(|seen| seen.set(generation));
+        if !ready() {
+            park();
+        }
+        true
+    }
+    fn wake_one(&self) { WaitQueueHead.wake_up_one(); }
+    fn wake_all(&self) { WaitQueueHead.wake_up(); }
+    fn wake_all_from_irq(&self) { self.wake_all(); }
+}
+
 static WAIT_GEN: StdMutex<u64> = StdMutex::new(0);
 static WAIT_CV: Condvar = Condvar::new();
 static PARK_HOOK: StdMutex<Option<fn()>> = StdMutex::new(None);
