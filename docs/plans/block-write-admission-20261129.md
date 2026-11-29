@@ -20,16 +20,31 @@ allocation-free admission path as write.
 - VirtIO retains its fixed range table, flush turn and chain pool, and NVMe
   retains its single owner and controller DMA page.
 
-The retry leaves a contender runnable. A higher-priority writer and a
-lower-priority owner pinned to the same CPU can therefore encounter a
-priority inversion. The host fixtures model the owner running and do not
-measure scheduler latency.
+## Review hold
+
+`retry_pause` leaves the waiting writer runnable. On a shared CPU, a
+SCHED_FIFO or SCHED_RR writer can stay ahead of a SCHED_OTHER owner in the
+scheduler's rank order, preventing the owner from releasing the resource.
+AHCI can then return its five-second admission timeout, and the VirtIO and
+NVMe admission loops have no deadline. Replacing this retry with a sleep on
+preallocated slot state requires deciding how admission waiters are stored
+and linked into the park path under DEV-39(2). PR #3368 remains draft
+pending that coordinator ruling and a deterministic check of the two
+priorities.
+
+The pre-existing completion deadline insertion can grow the scheduler timer
+heap after the I/O is submitted and remains tracked in
+[#3369](https://github.com/ryanbreen/breenix/issues/3369).
 
 ## Verification
 
 The AHCI host model forces a busy port and refuses registration of an
-allocating waiter before driving the production write entry point. The VirtIO
-MMIO model holds an overlapping range and both of its chain slots, frees room at
-successive waits, and checks the resulting device write and sector contents.
-The models inject refusal at the wait API and model hardware completion.
-Validation is host-only under DEV-30.
+allocating waiter before driving the production write entry point. The
+VirtIO PCI and MMIO cases hold an overlapping range and both chain slots,
+release them at successive waits, and verify the device write and its bytes.
+The NVMe fixture starts with a held gate because the private lock signature
+changed, so the same case can drive the production write entry point on both
+trees and verify the submitted command, its payload, and CQ retirement.
+The models inject refusal at the admission wait API and let the current
+owner run at fixed points. The scheduler interleaving remains open under the
+review hold. Validation is host-only under DEV-30.
