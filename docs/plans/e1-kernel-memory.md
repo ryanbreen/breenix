@@ -2586,6 +2586,8 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - Stage-control and per-PID teardown output reserve space before firing test points or registering a PID.
   The already allocation-free capture recorders, serial log producers and test-control tables keep
   their existing buffers. The serial command worker discards an unfinished line on refusal.
+- The notice host fixture checks the lifetime, reuse and truncation of lines queued in static nodes
+  because the removed heap-owned notice's drop-time drain and decimal suffix have no production callers.
 - E1-14 owns fallible VFS mount snapshots for `/proc/mounts` and the filesystem reports.
   E1-15 owns the BreenFS and ext2 report renderers. E1-12 owns the frame-census text sizing in
   `memory/`. Procfs preserves ENOMEM from those existing result boundaries.

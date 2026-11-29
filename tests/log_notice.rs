@@ -1,79 +1,58 @@
-//! Notices (`kernel/src/log_notice.rs`): a posted line survives its owner
-//! moving, is written before its owner is freed, carries its own newline, and
-//! the bounded COM1 writer's fallback posts a line whole or not at all.
-
-extern crate alloc;
+//! Static notices own their queued bytes until the drain writes them. The
+//! bounded COM1 fallback posts whole lines and reserves slots for stage lines.
 
 #[path = "../kernel/src/log_notice.rs"]
 mod log_notice;
 
-/// What the kernel's writers do with the list: here, collect the lines.
-mod serial {
-    pub fn write_notices() {
-        crate::log_notice::take(|line| crate::WRITTEN.lock().unwrap().push(line.to_vec()));
-    }
-}
-
-use log_notice::{Node, Notice};
+use log_notice::Node;
 use std::sync::Mutex;
-
-static WRITTEN: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
 /// The list is global: one test at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-const UDP: &str = "UDP: Delivered packet to socket on port ";
-
 fn written() -> Vec<String> {
-    serial::write_notices();
-    WRITTEN
-        .lock()
-        .unwrap()
-        .drain(..)
-        .map(|line| String::from_utf8(line).unwrap())
-        .collect()
+    let mut lines = Vec::new();
+    log_notice::take(|line| lines.push(std::str::from_utf8(line).unwrap().to_owned()));
+    lines
 }
 
 #[test]
-fn a_notice_that_moves_while_posted_is_written_whole() {
+fn a_notice_is_written_whole_after_its_source_moves() {
     let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     written();
-    let mut sockets = vec![Notice::new()];
-    sockets[0].post(UDP, 54321);
-    // Moving the notices (the Vec grows, then a swap) must not move the posted line.
-    for _ in 0..64 {
-        sockets.push(Notice::new());
-    }
-    sockets.swap(0, 63);
-    sockets[63].post(UDP, 1);
-    assert_eq!(written(), vec![format!("{UDP}54321\n")]);
+    static NOTICE: Node = Node::new();
+    let text = String::from("original line");
+    assert!(NOTICE.post_again(&text));
+    let mut moved = Box::new(text);
+    moved.replace_range(.., "replacement");
+    assert!(!NOTICE.post_again(&moved));
+    assert_eq!(written(), ["original line\n"]);
     assert!(!log_notice::pending());
 }
 
 #[test]
-fn dropping_a_posted_notice_writes_its_line_first() {
+fn a_notice_waits_for_the_drain_after_its_source_is_dropped() {
     let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     written();
-    let notice = Notice::new();
-    notice.post(UDP, 7);
-    let moved = Box::new(notice);
-    drop(moved);
+    static NOTICE: Node = Node::new();
+    let text = String::from("queued line");
+    assert!(NOTICE.post_again(&text));
+    drop(text);
+    assert!(log_notice::pending());
+    assert_eq!(written(), ["queued line\n"]);
     assert!(!log_notice::pending());
-    assert_eq!(written(), vec![format!("{UDP}7\n")]);
+    assert!(NOTICE.post_again("next line"));
+    assert_eq!(written(), ["next line\n"]);
 }
 
 #[test]
-fn a_long_line_is_cut_and_keeps_its_newline() {
+fn a_long_line_is_cut_on_a_character_boundary_and_keeps_its_newline() {
     let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     written();
-    let notice = Notice::new();
-    let long = "x".repeat(200);
-    notice.post(&long, 12345);
-    let lines = written();
-    assert_eq!(lines.len(), 1);
-    let line = &lines[0];
-    assert!(line.ends_with("12345\n"), "{line:?}");
-    assert_eq!(line.matches('\n').count(), 1);
+    static NOTICE: Node = Node::new();
+    let prefix = "x".repeat(79);
+    assert!(NOTICE.post_again(&format!("{prefix}é12345")));
+    assert_eq!(written(), [format!("{prefix}\n")]);
 }
 
 #[test]
@@ -146,7 +125,14 @@ fn diagnostic_record_defers_a_complete_long_line_and_refuses_busy_or_oversized()
     let line = "x".repeat(400);
     assert!(RECORD.post_again(format_args!("{line}")));
     assert!(!RECORD.post_again(format_args!("must not replace pending evidence")));
-    assert_eq!(written(), vec![format!("{line}\n")]);
+    log_notice::record_suppressed_kthread_exit();
+    assert_eq!(
+        written(),
+        [
+            format!("{line}\n"),
+            "[PREEMPT_FAULT reason=kthread_exit_suppressed exits=1]\n".into(),
+        ]
+    );
     assert!(!RECORD.post_again(format_args!("{}", "x".repeat(512))));
     assert!(written().is_empty(), "oversized evidence must not be truncated");
     assert!(RECORD.post_again(format_args!("reused {}", 42)));
