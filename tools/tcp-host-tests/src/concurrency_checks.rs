@@ -463,3 +463,77 @@ fn completion_on_another_cpu_during_a_refused_run_sends_the_output() {
     // waits for the next one waits for the retransmission timer instead.
     assert_eq!(sent, [(flow.data_start, 7)]);
 }
+
+#[test]
+fn arrival_that_loses_its_claim_at_release_is_received_before_preemption() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    const PORT: u16 = 43671;
+    let _clock = harness::lock(6_850_000);
+    let flow = Flow::connect(PORT);
+    let seq = flow.peer_next();
+    tcp::drain_deferred_tx();
+    let drained = || harness::stat("rx_backlog_wait");
+    let before = drained();
+    let contended = Arc::new(AtomicBool::new(false));
+    let go = Arc::new(AtomicBool::new(false));
+    let submitted = Rc::new(Cell::new(false));
+    let arrival = Rc::new(core::cell::RefCell::new(None));
+    let at_preemption = Rc::new(Cell::new(None));
+    with_hook(
+        {
+            let submitted = submitted.clone();
+            let arrival = arrival.clone();
+            let at_preemption = at_preemption.clone();
+            move |event| match event {
+                Event::Submit(PORT) => submitted.set(true),
+                // The owner's last state pass of its run: the arrival on
+                // another CPU finds state busy, and enters the backlog only
+                // after that pass found it empty.
+                Event::LastDrain(PORT) if submitted.get() && !contended.load(Ordering::SeqCst) => {
+                    let (signal, go) = (contended.clone(), go.clone());
+                    *arrival.borrow_mut() = Some(std::thread::spawn(move || {
+                        with_hook(
+                            move |event| {
+                                if event == Event::Contended(PORT) {
+                                    signal.store(true, Ordering::SeqCst);
+                                    while !go.load(Ordering::SeqCst) {
+                                        std::hint::spin_loop();
+                                    }
+                                }
+                            },
+                            || flow.send_at(seq, b"late"),
+                        );
+                    }));
+                    while !contended.load(Ordering::SeqCst) {
+                        std::hint::spin_loop();
+                    }
+                }
+                Event::Releasing(PORT) => {
+                    let Some(arrival) = arrival.borrow_mut().take() else {
+                        return;
+                    };
+                    // Its output claim is lost to this owner.
+                    go.store(true, Ordering::SeqCst);
+                    arrival.join().unwrap();
+                    let at_preemption = at_preemption.clone();
+                    crate::per_cpu::at_next_preemption_point(move || {
+                        at_preemption.set(Some(drained() - before));
+                    });
+                }
+                _ => {}
+            }
+        },
+        || flow.write(7),
+    );
+    let mut bytes = [0; 4];
+    let read = tcp::tcp_recv(&flow.id, &mut bytes);
+    abort(&flow);
+    // A switch at the first preemptible point would otherwise leave the
+    // segment queued with no owner and no worker until this thread runs.
+    assert_eq!(
+        (at_preemption.get(), read, &bytes),
+        (Some(1), Ok(4), b"late")
+    );
+}

@@ -323,6 +323,7 @@ pub mod per_cpu {
         static BH_DISABLED: Cell<u32> = const { Cell::new(0) };
         static SERVING: Cell<bool> = const { Cell::new(false) };
         static PENDING: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+        static PREEMPTION: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
     }
 
     pub fn in_interrupt() -> bool {
@@ -335,6 +336,18 @@ pub mod per_cpu {
 
     pub fn bh_enable() {
         BH_DISABLED.set(BH_DISABLED.get() - 1);
+        if preempt_count() == 0 {
+            if let Some(switch) = PREEMPTION.take() {
+                switch();
+            }
+        }
+    }
+
+    /// The scheduler may switch this thread out at the next point where
+    /// re-enabling bottom halves makes it preemptible; `switch` observes
+    /// the state the thread leaves behind there.
+    pub fn at_next_preemption_point(switch: impl FnOnce() + 'static) {
+        PREEMPTION.set(Some(Box::new(switch)));
     }
 
     pub fn preempt_count() -> u32 {
