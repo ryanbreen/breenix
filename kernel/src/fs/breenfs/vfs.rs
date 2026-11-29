@@ -2413,12 +2413,15 @@ fn read_run(device: &dyn BlockDevice, run: &DeferredRun) -> Result<Vec<u8>, Errn
     Ok(blocks)
 }
 
-/// A file read's passes (design 7.2).
+/// A read-only mount's file read in passes (design 7.2). Each byte comes
+/// from one source: the open generation's page, the frozen generation's, or
+/// the Files view, which zeroes the gaps between extents itself. A
+/// read-only mount takes no mapped store, so no cache page is newer than
+/// those (E3-7 removed the overlay of cache pages).
 struct ReadOp<'b> {
     ino: u64,
     off: u64,
     buf: &'b mut [u8],
-    map: &'b crate::memory::file_map::MapState,
     fills: Fills,
 }
 impl<W: Wait + 'static> PassOp<W> for ReadOp<'_> {
@@ -2428,13 +2431,9 @@ impl<W: Wait + 'static> PassOp<W> for ReadOp<'_> {
         let (ino, off) = (self.ino, self.off);
         let size = state.regular(ino)?.size;
         if off >= size || self.buf.is_empty() {
-            self.buf.fill(0);
             return Ok(0);
         }
         let length = (size - off).min(self.buf.len() as u64) as usize;
-        // Bytes past EOF read as 00; Files zeroes holes itself, and the
-        // pages copied below cover the rest.
-        self.buf[length..].fill(0);
         let mut done = 0;
         while done < length {
             let pos = off + done as u64;
@@ -2471,7 +2470,6 @@ impl<W: Wait + 'static> PassOp<W> for ReadOp<'_> {
         if !self.fills.wanted.is_empty() {
             return Ok(0);
         }
-        self.map.overlay(off, &mut self.buf[..length]).map_err(|_| Errno(EIO))?;
         Ok(length)
     }
     fn wants_data(&self) -> bool {
@@ -2511,7 +2509,8 @@ impl<W: Wait + 'static> PassOp<W> for ViewRead<'_> {
         if !self.fills.wanted.is_empty() {
             return Ok(0);
         }
-        self.buf[read..].fill(0);
+        // The bytes past `read` are not the file's: they are left as the
+        // caller gave them (E3-7, docs/plans/e3-page-cache.md 7.1).
         Ok(read)
     }
     fn wants_data(&self) -> bool {
@@ -5706,15 +5705,18 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         })
     }
 
+    /// E3-7 (docs/plans/e3-page-cache.md 7.1, 7.3): a writable mount reads
+    /// through the file's cache, under its I/O lock and no mount lock while
+    /// the pages are cached; a miss fills through `fill`. A read-only mount
+    /// reads in passes: its view can move to another writer's newer
+    /// generation, which its passes adopt before they read (4.2).
     fn read(&self, node: &VNode, off: u64, buf: &mut [u8]) -> Result<usize, Errno> {
         self.check_node(node)?;
-        let length = self.passes(&mut ReadOp {
-            ino: node.ino,
-            off,
-            buf,
-            map: &node.map,
-            fills: Fills::default(),
-        })?;
+        let length = if self.inner.writable {
+            crate::memory::file_map::read_cached(node, off, buf)?
+        } else {
+            self.passes(&mut ReadOp { ino: node.ino, off, buf, fills: Fills::default() })?
+        };
         // An empty read, or one at or past EOF, leaves atime alone.
         if length != 0 {
             self.touch(node, true);

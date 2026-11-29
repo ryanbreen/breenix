@@ -69,7 +69,7 @@ use crate::memory::{
 };
 use crate::process::{Process, ProcessId, ProcessManager};
 use crate::task::thread::ThreadState;
-use crate::sync::{SleepRwLock, SleepWriteGuard, SpinLock};
+use crate::sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard, SpinLock};
 use crate::task::waitqueue::WaitQueueHead;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -287,6 +287,8 @@ struct MapShared {
     /// take it.
     /// claim-lint:ok: tests/page_cache_lock_order_structure.rs pins its takers and their order.
     io: SleepRwLock<()>,
+    /// The readahead state of the reads through this cache (8.1, E3-7).
+    stream: SpinLock<Readahead>,
     inner: Mutex<MapInner>,
     /// Exec copies exclude new mmap publication without holding the page-map lock.
     binding_gate: spin::RwLock<()>,
@@ -1853,6 +1855,7 @@ impl MapState {
                 native: matches!(filesystem.cache_policy(), CachePolicy::Native),
                 filesystem: Mutex::new(Arc::downgrade(&filesystem)),
                 io: SleepRwLock::new(()),
+                stream: SpinLock::new(Readahead::new()),
                 inner: Mutex::new(MapInner {
                     mapped_size: size,
                     pages: PageMap::new(),
@@ -1882,6 +1885,11 @@ impl MapState {
         };
         map.state.inner.lock().pages.owner = Weak::into_raw(Arc::downgrade(&map.state)) as u64;
         Ok(map)
+    }
+
+    /// Hold the I/O lock shared (7.3), for a read through the cache.
+    fn io_shared(&self) -> SleepReadGuard<'_, ()> {
+        self.state.io.read()
     }
 
     /// Hold the I/O lock exclusive (7.3), for a write from its first part to
@@ -1980,6 +1988,20 @@ impl MapState {
         let mut inner = self.state.inner.lock();
         inner.stale_view = true;
         inner.drop_stale_view();
+        self.refresh(&inner);
+    }
+
+    /// A read's claim ended (`read_cached`): the Holes and poisoned pages
+    /// that bindings and claims do not hold go (`drop_unbound_holes`).
+    /// A Hole is a sorted-set entry that reclaim does not visit before
+    /// E3-11's tree entries, so the Holes a read of a sparse file finds are
+    /// not kept for it; its next read fills them again. Does not allocate.
+    fn drop_unheld_holes(&self) {
+        let mut inner = self.state.inner.lock();
+        if inner.holes.is_empty() && inner.poisoned.is_empty() {
+            return;
+        }
+        inner.drop_unbound_holes();
         self.refresh(&inner);
     }
 
@@ -3410,6 +3432,121 @@ fn read_ahead(node: &Arc<VNode>, end: u64, miss: Option<u64>, hit: Option<u64>, 
     }
 }
 
+/// `read(2)` of a file through its cache (docs/plans/e3-page-cache.md 7.1,
+/// E3-7), for a filesystem whose cache policy is `Native`. Holding the
+/// incarnation's I/O lock shared (7.3), and between its steps only that,
+/// it copies each byte of `buf` below the cache's EOF from one source: a
+/// cache page, or 00 for a Hole. An absent page is claimed with the rest of
+/// its readahead window (8.1) and filled outside the map lock (6.1); a page
+/// a readahead window's claim holds is waited on (8.2). A page whose fill
+/// fails ends the read with the bytes before it, or with its errno when
+/// it is the first page (POSIX `read`). Returns the bytes read, fewer than
+/// `buf.len()` only at EOF or at a failed page.
+pub(crate) fn read_cached(node: &VNode, offset: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+    let map = &node.map;
+    let _io = map.io_shared();
+    let size = map.state.inner.lock().mapped_size;
+    if buf.is_empty() || offset >= size {
+        return Ok(0);
+    }
+    let length = (size - offset).min(buf.len() as u64) as usize;
+    let buf = &mut buf[..length];
+    let last = pages(offset + length as u64);
+    // The bytes of the pages before `index`.
+    let copied = |index: u64| (index.saturating_mul(PAGE_SIZE).saturating_sub(offset) as usize).min(length);
+    let mut transfer = Transfer::Lazy(None);
+    let mut index = offset / PAGE_SIZE;
+    loop {
+        let (miss, trigger) = copy_cached(map, offset, buf, index, last, None);
+        if let Some(at) = trigger {
+            read_ahead_from(node, at);
+        }
+        if miss >= last {
+            return Ok(length);
+        }
+        let window = map.state.stream.lock().on_miss(miss, last - miss, readahead_max());
+        let claim = claim_pages(map, window.start, window.end(), false).map_err(|error| Errno(error.errno()))?;
+        let filled = fill_claimed(node, &mut transfer, claim.id, window.start, window.end(), Others::Wait, true);
+        if filled.is_ok() && window.trigger != readahead::NO_TRIGGER {
+            if let Some(page) = map.state.inner.lock().pages.get(window.trigger) {
+                page.set(PG_READAHEAD, true);
+            }
+        }
+        // The claim keeps the window's pages from reclaim until they are copied.
+        let (reached, _) = copy_cached(map, offset, buf, miss, last, Some((window.start, window.end())));
+        drop(claim);
+        map.drop_unheld_holes();
+        match filled {
+            Ok(()) if reached > miss => index = reached,
+            // A fill that published no page for the page it was claimed for
+            // is a fault of the cache, not 00 bytes (5.1).
+            Ok(()) => return if copied(miss) != 0 { Ok(copied(miss)) } else { Err(Errno(crate::syscall::errno::EIO)) },
+            Err(error) => return if copied(reached) != 0 { Ok(copied(reached)) } else { Err(Errno(error.errno())) },
+        }
+    }
+}
+
+/// Copy pages `[from, last)` of `map` into `buf`, which holds the file's
+/// bytes from `offset`, while each is a cache page or a Hole (whose bytes are
+/// 00), one page per map lock hold. Returns the first page it did not copy,
+/// and the first copied page marked READAHEAD (8.2). A copied page is
+/// referenced (12.1) unless `fresh` holds it: the read's own fill, whose copy
+/// is the page's first use, as a population's own pages are (E3-6).
+fn copy_cached(
+    map: &MapState,
+    offset: u64,
+    buf: &mut [u8],
+    from: u64,
+    last: u64,
+    fresh: Option<(u64, u64)>,
+) -> (u64, Option<u64>) {
+    let end = offset + buf.len() as u64;
+    let mut trigger = None;
+    let mut index = from;
+    while index < last {
+        let start = offset.max(index * PAGE_SIZE);
+        let stop = end.min((index + 1) * PAGE_SIZE);
+        let target = &mut buf[(start - offset) as usize..(stop - offset) as usize];
+        let inner = map.state.inner.lock();
+        if inner.poisoned.contains(index) {
+            // Its bytes are unknown: Absent, to be read again (5.1).
+            break;
+        }
+        if let Some(page) = inner.pages.get(index) {
+            // SAFETY: the map lock keeps the frame in the tree; the range
+            // lies within the page and within `buf`.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    page.ptr().add((start % PAGE_SIZE) as usize),
+                    target.as_mut_ptr(),
+                    target.len(),
+                );
+            }
+            if !fresh.is_some_and(|(low, high)| low <= index && index < high) {
+                mark_referenced(page.frame);
+            }
+            if trigger.is_none() && page.has(PG_READAHEAD) {
+                trigger = Some(index);
+            }
+        } else if inner.holes.contains(index) {
+            target.fill(0);
+        } else {
+            break;
+        }
+        drop(inner);
+        index += 1;
+    }
+    (index, trigger)
+}
+
+/// A read reached the READAHEAD page `at` (8.2): queue the stream's next
+/// window to the worker. The queued window holds the file as an open does
+/// (`VNode::share`).
+fn read_ahead_from(node: &VNode, at: u64) {
+    let Ok(shared) = node.share() else { return };
+    read_ahead(&shared, at, None, Some(at), &node.map.state.stream);
+}
+
 /// Claim pages `[first, first + count)` and fill the absent ones through the
 /// file's `FileSystem::fill`, with the transfer `file`, which the caller
 /// holds (exec holds its image's). Each run of absent pages, neither
@@ -3439,8 +3576,31 @@ pub(crate) fn populate_through(
     // Claim the range before looking at the cache, so a page found resident
     // here is still resident when the binding is published.
     let claim = claim_pages(&handle.map, first, end, false)?;
-    fill_claimed(handle, file, claim.id, first, end, Others::Wait)?;
+    fill_claimed(handle, &mut Transfer::Held(file), claim.id, first, end, Others::Wait, false)?;
     Ok(claim)
+}
+
+/// The transfer a fill hands to `FileSystem::fill`: one its caller holds
+/// (population and the readahead worker), or one a read opens at its first
+/// batch (`read_cached`), since a read that finds its pages in other
+/// windows only waits for them and needs no transfer.
+enum Transfer<'a> {
+    Held(&'a dyn MappingIo),
+    Lazy(Option<Box<dyn MappingIo>>),
+}
+
+impl Transfer<'_> {
+    fn get(&mut self, handle: &VNode) -> Result<&dyn MappingIo, MapError> {
+        match self {
+            Transfer::Held(file) => Ok(*file),
+            Transfer::Lazy(slot) => {
+                if slot.is_none() {
+                    *slot = Some(handle.filesystem.mapping_io(handle).map_err(MapError::Io)?);
+                }
+                slot.as_deref().ok_or(MapError::NoMemory)
+            }
+        }
+    }
 }
 
 /// Push a claim on pages `[first, last)`: a readahead window's when `filling`.
@@ -3468,14 +3628,17 @@ enum Others {
 }
 
 /// Fill the absent pages of `[first, end)` that the claim `id` holds, as
-/// `populate_through` describes.
+/// `populate_through` describes. With `keep_prefix` (a read, 7.1 step 3), a
+/// batch with a failed page still publishes the pages before it, so the read
+/// can return them.
 fn fill_claimed(
     handle: &VNode,
-    file: &dyn MappingIo,
+    file: &mut Transfer<'_>,
     id: u64,
     first: u64,
     end: u64,
     mut others: Others,
+    keep_prefix: bool,
 ) -> Result<(), MapError> {
     let map = &handle.map;
     let max = u64::from(readahead_max());
@@ -3538,7 +3701,7 @@ fn fill_claimed(
                 FillBatch::new(low, size, (high - low) as usize).map_err(|_| MapError::NoMemory)?;
             #[cfg(test)]
             fill_window::batch(high - low);
-            handle.filesystem.fill(handle, file, &mut batch).map_err(MapError::Io)?;
+            handle.filesystem.fill(handle, file.get(handle)?, &mut batch).map_err(MapError::Io)?;
             FILLS.fetch_add(1, Ordering::Relaxed);
             #[cfg(test)]
             fill_window::filled(low);
@@ -3576,12 +3739,12 @@ fn fill_claimed(
                 }
                 FILL_PAGES.fetch_add(1, Ordering::Relaxed);
             }
-            join(&mut stale, merge_batch(map, id, read, holes, &failed)?);
+            join(&mut stale, merge_batch(map, id, read, holes, &failed, keep_prefix)?);
             index = high;
         }
         // A mutation after the last merge (a Hole it dropped) marks the claim
         // too; this round's last look takes that mark.
-        join(&mut stale, merge_batch(map, id, Vec::new(), Vec::new(), &[])?);
+        join(&mut stale, merge_batch(map, id, Vec::new(), Vec::new(), &[], false)?);
         range = match (stale, deferred) {
             (None, None) => return Ok(()),
             (Some(marked), None) => marked,
@@ -3604,13 +3767,15 @@ fn fill_claimed(
 /// returns the claim's mark: a mutation changed the marked pages since the
 /// last merge, so this batch's copies of them are discarded and the caller
 /// fills them again. A `failed` run the mark does not cover fails the
-/// population with its errno.
+/// population with its errno; with `keep_prefix` the batch's pages before
+/// that run are published first.
 fn merge_batch(
     map: &MapState,
     id: u64,
     mut read: Vec<(u64, CachePage)>,
     mut holes: Vec<(u64, ())>,
     failed: &[(u64, u64, Errno)],
+    keep_prefix: bool,
 ) -> Result<Option<(u64, u64)>, MapError> {
     #[cfg(test)]
     fill_window::held(read.len() as u64);
@@ -3624,8 +3789,14 @@ fn merge_batch(
     // A failed run the mark does not cover fails the population with its
     // own errno; the lowest such run's, when several are. The mark is one
     // range, so it covers a run exactly when it covers both its ends.
-    if let Some(&(_, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
-        return Err(MapError::Io(errno));
+    let mut failure = None;
+    if let Some(&(low, _, errno)) = failed.iter().find(|(low, high, _)| !(marked(*low) && marked(*high - 1))) {
+        if !keep_prefix {
+            return Err(MapError::Io(errno));
+        }
+        read.retain(|(index, _)| *index < low);
+        holes.retain(|(index, _)| *index < low);
+        failure = Some(MapError::Io(errno));
     }
     let valid = pages(inner.mapped_size);
     let discarded = read.iter().map(|(index, _)| *index).chain(holes.iter().map(|(index, _)| *index))
@@ -3663,7 +3834,10 @@ fn merge_batch(
         !inner.pages.is_empty() || !inner.poisoned.is_empty(),
         Ordering::Release,
     );
-    Ok(stale)
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(stale),
+    }
 }
 
 /// Wait until no other readahead window's claim holds a page of
@@ -3955,7 +4129,9 @@ pub(crate) fn readahead_pass() -> bool {
         .filesystem
         .mapping_io(&node)
         .map_err(MapError::Io)
-        .and_then(|file| fill_claimed(&node, &*file, job.claim.id, job.first, job.last, Others::Skip));
+        .and_then(|file| {
+            fill_claimed(&node, &mut Transfer::Held(&*file), job.claim.id, job.first, job.last, Others::Skip, false)
+        });
     if filled.is_ok() {
         if job.trigger != readahead::NO_TRIGGER {
             if let Some(page) = node.map.state.inner.lock().pages.get(job.trigger) {

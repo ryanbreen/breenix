@@ -436,11 +436,12 @@ fn a_read_only_read_does_not_fetch_a_run_abandoned_for_cold_metadata() {
     let first = files.fsync(disk.as_ref(), &mut Committer::format(template)).unwrap();
 
     let fs = observer(&disk, 3_405_004);
-    let node = fs.open(ino).unwrap();
+    // The file stays open across the passes, as a reader's descriptor holds it.
+    let _open = fs.open(ino).unwrap();
     disk.take_reads();
     let mut buf = [0xee; BLOCK_SIZE];
     let mut op = PublishCold {
-        read: ReadOp { ino, off: 0, buf: &mut buf, map: &node.map, fills: Fills::default() },
+        read: ReadOp { ino, off: 0, buf: &mut buf, fills: Fills::default() },
         disk: &disk,
         before: Some(first),
         abandoned: None,

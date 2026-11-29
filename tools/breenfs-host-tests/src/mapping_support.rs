@@ -6,7 +6,7 @@ use crate::{
         page_tree::{Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag},
         readahead::{self, Cost, Readahead},
     },
-    sync::{SleepRwLock, SleepWriteGuard},
+    sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard},
     vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode},
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
@@ -28,6 +28,8 @@ struct MapShared {
     native: bool,
     /// The production I/O lock (docs/plans/e3-page-cache.md 7.3).
     io: SleepRwLock<()>,
+    /// The reads' readahead state (8.1).
+    stream: SpinLock<Readahead>,
     inner: Mutex<MapInner>,
     resident: AtomicBool,
     dirty: AtomicBool,
@@ -230,7 +232,12 @@ fn wake_readahead_worker() {}
 fn wake_window_waiters() {}
 fn wait_for_windows(held: impl Fn() -> bool) -> Result<bool, Errno> {
     while held() {
-        std::thread::yield_now();
+        // A window this thread queued (a read's next window, E3-7) is run
+        // here, as the kernel's worker thread would run it meanwhile; one
+        // another thread queued is that thread's to run.
+        if !readahead_pass() {
+            std::thread::yield_now();
+        }
     }
     Ok(true)
 }
@@ -313,6 +320,7 @@ impl MapState {
                 native: matches!(filesystem.cache_policy(), CachePolicy::Native),
                 filesystem: Mutex::new(Arc::downgrade(&filesystem)),
                 io: SleepRwLock::new(()),
+                stream: SpinLock::new(Readahead::new()),
                 inner: Mutex::new(MapInner {
                     mapped_size: size,
                     pages: PageMap::new(),

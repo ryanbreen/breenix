@@ -9,6 +9,9 @@ the block cache. E3-5 adds readahead for population and the hints: population fi
 E3-6 adds the FileCache: the pages are a radix tree of frames with their flags and LRU links in FrameMeta,
 BreenFS's mounts keep each file's cache in a cache index after its last binding and VNode, and the zones'
 LRU lists, the page-cache shrinker and the page daemon reclaim clean pages no binding covers.
+E3-7 reads through the cache: a writable BreenFS mount's `read` copies each byte from the file's cache
+under its I/O lock, a `SleepRwLock` that writes and truncations take exclusive, and fills a miss with
+the rest of its readahead window.
 Builders
 append the detail deviations they make under DEV-39(2) to section 22.
 
@@ -2736,3 +2739,84 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   (`CacheIndex`) rather than a `BTreeMap`, with its room reserved by `try_reserve` in `open_locked` before a
   VNode exists and in `create_open` before the namespace edit, because a `BTreeMap` insert cannot report
   an allocation failure. The index's interface to the rest of the mount is unchanged.
+- **E3-7, which mounts read through the cache (7.1).** A writable BreenFS mount's `read` goes through
+  `file_map::read_cached`; a read-only mount keeps its passes (`ReadOp`), and snapshot views keep
+  theirs (`ViewRead`). A read-only mount can adopt another mount's newer generation at any pass
+  (`observe_publication`), which changes its files' sizes and bytes with no hook on the cache's
+  `mapped_size`, so a read that took no mount lock could not see the adoption; a snapshot view's
+  VNodes are per open, so its cache would serve one open only.
+- **E3-7, the overlay and `DataReader` (7.1, 14).** BreenFS's passes no longer overlay cache pages or
+  zero-fill the buffer, because a read-only mount takes no mapped store, so no cache page is newer than
+  its own sources. `MapState::overlay` stays for ext2, which calls it (DEV-49 Q3), and `DataReader`
+  stays for the read-only and snapshot passes; a writable mount's read reaches the device only through
+  `fill` (E3-4).
+- **E3-7, the I/O lock (4.1, 7.3).** `io` is a `SleepRwLock<()>` in each cache (`MapShared::io`).
+  BreenFS's `write` takes it exclusive from a write's first part to its last, and `resize` for a truncation, both
+  before admission, because those are the BreenFS operations that change a file's bytes or size; mapped
+  writeback (`writeback_pages`) copies bytes the cache already holds and does not take it.
+- **E3-7, the size `read(2)` asks for.** `sys_read` still sizes each call with `getattr`, which takes
+  the mount lock once per system call before `FileSystem::read`, because that code is in
+  `kernel/src/syscall/`, which DEV-67 gives to the other lane; `FileSystem::read` itself takes no mount
+  lock for a cached file (the check counts at that interface), and a later syscall-lane change can size
+  the request from the cache.
+- **E3-7, the read's readahead state (8.1).** The reads of a file share one `Readahead` in its cache
+  (`MapShared::stream`) rather than one per open file description, because `FileSystem::read` receives
+  no description and changing its interface reaches `kernel/src/syscall/` (DEV-67); two descriptions
+  that read one file sequentially at different offsets can reset each other's window.
+- **E3-7, a read's claim (7.1, 8.2).** A read claims its window as a population claims its range, not as
+  Filling for other readers, so two reads that miss one page each fill it and the first merge keeps its
+  frame, because two reads that each waited for the other's claimed window would deadlock; demands wait
+  only on the worker's windows (`Others::Wait`), whose filler waits on no window (`Others::Skip`). The read copies the
+  window's pages before it drops the claim, so reclaim cannot take them in between.
+- **E3-7, the read's transfer (6.1).** A read opens its `MappingIo` transfer at its first fill batch
+  (`Transfer::Lazy`), because BreenFS's `mapping_io` takes the mount lock, and a read whose pages are in
+  the worker's windows only waits on them (the check with a third thread holding the mount lock).
+- **E3-7, the window past a read's demand (8.1, 8.2).** A read fills its whole window synchronously and
+  marks the window's first page past the demand `READAHEAD`; a later read that copies that page queues
+  the stream's next window to the worker. Before E4, `max` is 16 pages (E3-5), so a 64 KiB `read(2)`
+  chunk demands its whole window and queues no further window; 4 KiB reads queue windows.
+- **E3-7, the queued window's VNode (8.2).** A window a read queues holds the file through
+  `VNode::share`, a second VNode with the same backend pin, because `FileSystem::read` receives
+  `&VNode` and a queued job holds an `Arc<VNode>`; the pin keeps the inode open until the worker runs
+  the job, as an open does.
+- **E3-7, the readahead budget (8.2).** The windows a read queues are charged, and retired when the
+  budget runs short, as E3-5's `WILLNEED` windows are, because they are hints under the same budget; a
+  retired page is clean and unbound, and its next read fills it again.
+- **E3-7, REFERENCED (12.1).** A read that copies a page its own fill just read sets no `REFERENCED`,
+  as a population's own pages do (E3-6), because that copy is the page's first use; a copy of a page
+  that was already cached sets it.
+- **E3-7, the Holes a read finds.** After a read's claim ends, the Holes and poisoned pages no binding
+  covers and no claim holds are dropped (`drop_unheld_holes`), because the Hole set is a sorted vector
+  that reclaim does not visit before E3-11's tree entries; a later read of a hole fills it again,
+  which reads no data block.
+- **E3-7, a failed fill (7.1 step 3).** `fill_claimed` takes `keep_prefix`, and a read's batch with a
+  failed page still publishes the pages before it, so the read returns those bytes and the next read,
+  which starts at the failed page, returns its errno; population still fails whole, as before. A fill
+  that reports success but publishes no page for the page the read missed is EIO, not 00 bytes.
+- **E3-7, the checks.** The mount-lock count is an observer of the mount locks' acquisitions on the
+  reading thread (`preempt::context`), and the interleavings detect a parked thread through the locks'
+  host park counts (`SleepRwLock::parks`, added for the checks, and `MountLock::parks`), so no check
+  waits on time. The dirty-layer check freezes G with `during_publication` (E3-4's helper). The lock
+  order of section 15 is pinned by `tests/page_cache_lock_order_structure.rs`, which reads the source:
+  PROCESS_MANAGER stands for `as.mapping` until E2.8.
+- **E3-7, existing checks.** Two E2.5 checks in `lock_order.rs`
+  (`a_pinned_generation_keeps_its_released_blocks_pending` and
+  `a_publication_hold_lets_a_reader_finish_while_commits_keep_arriving`) published a write of a file
+  while a `read` of that file was in the device. From E3-7 that write waits for the read's I/O lock
+  (7.3), so on the writer's own mount their reader A is a population of the page, a fill that holds no
+  I/O lock and can still meet that commit; their read-only variants keep `read`. The first also drops
+  the page its warm-up read read ahead, so A's request is still the data block.
+- **E3-7, the bytes past a read's count (7.1).** Snapshot views' passes (`ViewRead`) also stop filling
+  the buffer past the bytes they read, so a BreenFS read writes only within its count, and the
+  `vfs-host-tests` checks that pinned the old fill of that tail (`trait_adapter`'s EOF tail, `equal_bytes` in
+  `write_conformance.rs`, and `reads_equal` and the empty read in `read_conformance.rs`) now check that
+  the caller's bytes past the count are unchanged, because 7.1 removes the prefill (audit T8) and POSIX
+  `read` returns the count, not the rest of the buffer.
+- **E3-7, exec's header read.** `exec_populates_only_the_pages_its_loads_map` counts 3 pages handed to
+  fills, not 2, because exec reads its ELF header through `read`, which now fills page 0 and reads page 1
+  ahead (a first read at offset 0 takes twice its request, 8.1); the gap's 254 other pages are
+  still not filled (the count would be higher).
+- **E3-7, the host worker.** A demand in the host checks that waits on a window its own thread queued
+  runs the worker's passes itself (`wait_for_windows` in `mapping_support.rs`), as the kernel's worker
+  thread runs them meanwhile, because a read that reaches its `READAHEAD` page queues the next window on
+  its own thread's host queue, which no other thread drains.

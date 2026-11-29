@@ -402,7 +402,7 @@ fn equal_bytes(fs: &dyn FileSystem, node: &VNode, expected: &[u8]) {
     let mut actual = vec![0xcc; expected.len() + 13];
     assert_eq!(fs.read(node, 0, &mut actual), Ok(expected.len()));
     assert_eq!(&actual[..expected.len()], expected);
-    assert!(actual[expected.len()..].iter().all(|&b| b == 0));
+    assert!(actual[expected.len()..].iter().all(|&b| b == 0xcc), "the read wrote past its count");
 }
 
 #[test]

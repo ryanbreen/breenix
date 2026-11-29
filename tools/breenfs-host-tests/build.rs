@@ -77,6 +77,12 @@ fn main() {
         "pub(crate) fn populate_stream(",
         "fn read_ahead(",
         "pub(crate) fn populate_through(",
+        "enum Transfer<'a>",
+        "impl Transfer<'_>",
+        // The read through the cache (E3-7) is production.
+        "pub(crate) fn read_cached(",
+        "fn copy_cached(",
+        "fn read_ahead_from(",
         "fn claim_pages(",
         "#[derive(Clone, Copy, PartialEq, Eq)]\nenum Others",
         "fn fill_claimed(",
@@ -185,8 +191,10 @@ fn main() {
     for marker in [
         "    fn refresh(",
         // The I/O lock (E3-7, docs/plans/e3-page-cache.md 7.3).
+        "    fn io_shared(",
         "    pub(crate) fn io_exclusive(",
         "    pub(crate) fn io_parks(",
+        "    fn drop_unheld_holes(",
         "    pub(crate) fn overlay(",
         "    pub(crate) fn resync_unbound(",
         "    pub(crate) fn prepare_write(",

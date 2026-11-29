@@ -400,6 +400,10 @@ fn exec_populates_only_the_pages_its_loads_map() {
     assert_eq!(resident, 2, "exec populated the pages between its loads, which no load maps");
     assert_eq!(filled_bytes(before), 2 * PAGE as usize, "exec read the hole between its loads");
     // A fill of the gap reports its 255 pages as Holes, which hold no frame
-    // and are not Data, so count the pages exec handed to fills.
-    assert_eq!(fill_window::batch_pages() - handed, 2, "exec filled the hole between its loads");
+    // and are not Data, so count the pages exec handed to fills: page 256
+    // for its data load, and pages 0-1 for its header read, which goes
+    // through the cache from E3-7 and reads one page ahead (a first read at
+    // offset 0 takes twice its request, docs/plans/e3-page-cache.md 8.1);
+    // the text load then finds page 0 cached.
+    assert_eq!(fill_window::batch_pages() - handed, 3, "exec filled the hole between its loads");
 }
