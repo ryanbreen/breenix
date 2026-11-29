@@ -320,3 +320,38 @@ fn refused_write_group_leaves_the_generation_to_retry() {
     let cold_node = open(&cold, b"file");
     assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the retry");
 }
+
+// E1-15 review (#3356): each check below refuses one allocation of one
+// production call, chosen by its size and its order among same-sized
+// allocations, and then reads the live mount and the cold image. A refused
+// operation either returns ENOMEM with nothing changed, or fails the mount
+// so that the cold image still holds the state before the operation.
+
+/// Publish what the live mount holds, if it is still writable.
+fn publish_open(fs: &Fs) {
+    if fs.inner.state.lock().failed { return; }
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "the open generation did not publish");
+}
+
+// Review C1: rename removes its source before it copies the destination's
+// name into the new entry. A refusal of that copy must not leave the file
+// unnamed, live or in the cold image after the next commit.
+#[test]
+fn refused_rename_destination_keeps_the_source() {
+    // A name length no other allocation of this rename has.
+    const NAME: &[u8] = &[b'r'; 61];
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_061);
+    let refused = super::dirty_heap_bound::fail_allocation(NAME.len(), 1,
+        || fs.rename(ROOT_DIR, b"file", ROOT_DIR, NAME, RenameMode::Replace, &|_, _, _, _| Ok(())));
+    assert!(refused.is_err(), "the refused name copy did not fail the rename");
+    if !fs.inner.state.lock().failed {
+        assert_eq!(refused, Err(Errno(ENOMEM)));
+        assert!(fs.lookup(ROOT_DIR, b"file").is_ok(), "ENOMEM after the rename removed its source");
+    }
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_062);
+    let node = open(&cold, b"file");
+    assert!(read_at(&cold, &node, 0, BLOCK_SIZE) == [b'A'; BLOCK_SIZE], "cold bytes of the source");
+    assert!(cold.lookup(ROOT_DIR, NAME).is_err(), "the failed rename named its destination");
+}
