@@ -380,6 +380,93 @@ pub fn sys_munlockall() -> SyscallResult {
     })())
 }
 
+/// Which pass of MADV_DONTNEED `dontneed_pass` makes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Refuse a hole (ENOMEM) or a locked page (EINVAL), and copy each shared
+    /// copy-on-write page a discard would zero, which keeps its contents.
+    Check,
+    /// Discard: unmap private anonymous pages and zero the pages outside any
+    /// VMA.
+    Discard,
+}
+
+/// One pass of MADV_DONTNEED over `[start, end)`, holding PM for a batch of
+/// 64 pages at a time. The check pass changes no contents, so a refusal there
+/// leaves the range as it was. Between the passes another thread may change
+/// the range; the discard pass then treats a page no longer mapped as unmapped
+/// after this call, and discards a page locked since, as if the lock came
+/// after. A page outside any VMA that a fork shared again since the check is
+/// copied once more, and only that copy's refusal can return ENOMEM after an
+/// earlier batch was discarded.
+fn dontneed_pass(thread: u64, start: u64, end: u64, pass: Pass) -> Result<(), u64> {
+    let mut cursor = start;
+    while cursor < end {
+        let mut guard = crate::process::manager_for_address_space(thread);
+        let (_, p) = guard
+            .as_mut()
+            .and_then(|m| m.find_address_space_by_thread_mut(thread))
+            .ok_or(ENOMEM as u64)?;
+        let stop = end.min(cursor.saturating_add(64 * PAGE_SIZE));
+        let mut leaves = crate::memory::process_memory::LeafBatch::new();
+        while cursor < stop {
+            let page_start = cursor;
+            cursor += PAGE_SIZE;
+            if !covered(p, page_start, page_start + PAGE_SIZE) {
+                if pass == Pass::Check {
+                    return Err(ENOMEM as u64);
+                }
+                continue;
+            }
+            if pass == Pass::Check && p.memory_locks.overlaps(page_start, page_start + PAGE_SIZE) {
+                return Err(EINVAL as u64);
+            }
+            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_start));
+            let vma = p.vmas.iter().find(|v| v.contains(page.start_address()));
+            let anonymous = vma.is_some_and(|v| {
+                v.flags.contains(MmapFlags::ANONYMOUS) && v.flags.contains(MmapFlags::PRIVATE)
+            });
+            let non_vma = vma.is_none();
+            let table = p.page_table.as_deref_mut().ok_or(ENOMEM as u64)?;
+            if anonymous {
+                if pass == Pass::Discard && table.get_page_info(page).is_some() {
+                    leaves.push(table.unmap_page_deferred(page).map_err(|_| ENOMEM as u64)?);
+                }
+                continue;
+            }
+            if !non_vma {
+                continue;
+            }
+            // Heap, stack and writable ELF leaves lack faultable VMAs. Keep
+            // their mapping and supply zero bytes in private custody.
+            let Some((_, flags)) = table.get_page_info(page) else {
+                continue;
+            };
+            let cow = crate::memory::process_memory::is_cow_page(flags);
+            if !flags.contains(PageTableFlags::WRITABLE) && !cow {
+                continue;
+            }
+            if cow && !table.resolve_cow_write(page_start, p.id.as_u64()) {
+                return Err(ENOMEM as u64);
+            }
+            if pass == Pass::Discard {
+                let (frame, _) = table.get_page_info(page).ok_or(ENOMEM as u64)?;
+                let offset = crate::memory::physical_memory_offset().as_u64();
+                // SAFETY: the leaf has exclusive writable custody under PM.
+                unsafe {
+                    core::ptr::write_bytes(
+                        (offset + frame.start_address().as_u64()) as *mut u8,
+                        0,
+                        PAGE_SIZE as usize,
+                    );
+                }
+            }
+        }
+        leaves.finish();
+    }
+    Ok(())
+}
+
 pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
     if !matches!(advice, 0..=4 | 8..=11) {
         return SyscallResult::Err(EINVAL as u64);
@@ -387,64 +474,26 @@ pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
     result((|| {
         let (start, end) = range(addr, length, true)?;
         let thread = get_current_thread_id().ok_or(ENOMEM as u64)?;
-        // Validate and discard a bounded batch per PM section.
-        let mut cursor = start;
-        while cursor < end {
-            let mut guard = crate::process::manager_for_address_space(thread);
-            let (_, p) = guard
-                .as_mut()
-                .and_then(|m| m.find_address_space_by_thread_mut(thread))
-                .ok_or(ENOMEM as u64)?;
-            let stop = end.min(cursor.saturating_add(64 * PAGE_SIZE));
-            let mut leaves = crate::memory::process_memory::LeafBatch::new();
-            while cursor < stop {
-                if !covered(p, cursor, cursor + PAGE_SIZE) {
+        if advice != 4 {
+            // Advice that changes nothing only checks the range is mapped.
+            let mut cursor = start;
+            while cursor < end {
+                let mut guard = crate::process::manager_for_address_space(thread);
+                let (_, p) = guard
+                    .as_mut()
+                    .and_then(|m| m.find_address_space_by_thread_mut(thread))
+                    .ok_or(ENOMEM as u64)?;
+                let stop = end.min(cursor.saturating_add(64 * PAGE_SIZE));
+                if !covered(p, cursor, stop) {
                     return Err(ENOMEM as u64);
                 }
-                if advice == 4 {
-                    if p.memory_locks.overlaps(cursor, cursor + PAGE_SIZE) {
-                        return Err(EINVAL as u64);
-                    }
-                    let page = Page::<Size4KiB>::containing_address(VirtAddr::new(cursor));
-                    let vma = p.vmas.iter().find(|v| v.contains(page.start_address()));
-                    let anonymous = vma.is_some_and(|v| {
-                        v.flags.contains(MmapFlags::ANONYMOUS) && v.flags.contains(MmapFlags::PRIVATE)
-                    });
-                    let non_vma = vma.is_none();
-                    let table = p.page_table.as_deref_mut().ok_or(ENOMEM as u64)?;
-                    if anonymous && table.get_page_info(page).is_some() {
-                        leaves.push(table.unmap_page_deferred(page).map_err(|_| ENOMEM as u64)?);
-                    } else if non_vma {
-                        // Heap, stack and writable ELF leaves lack faultable VMAs.
-                        // Keep their mapping and supply zero bytes in private custody.
-                        if let Some((_, flags)) = table.get_page_info(page) {
-                            if flags.contains(PageTableFlags::WRITABLE)
-                                || crate::memory::process_memory::is_cow_page(flags)
-                            {
-                                if crate::memory::process_memory::is_cow_page(flags)
-                                    && !table.resolve_cow_write(cursor, p.id.as_u64())
-                                {
-                                    return Err(ENOMEM as u64);
-                                }
-                                let (frame, _) = table.get_page_info(page).ok_or(ENOMEM as u64)?;
-                                let offset = crate::memory::physical_memory_offset().as_u64();
-                                // SAFETY: the leaf has exclusive writable custody under PM.
-                                unsafe {
-                                    core::ptr::write_bytes(
-                                        (offset + frame.start_address().as_u64()) as *mut u8,
-                                        0,
-                                        PAGE_SIZE as usize,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                cursor += PAGE_SIZE;
+                cursor = stop;
             }
-            leaves.finish();
+            return Ok(());
         }
-        Ok(())
+        // MADV_DONTNEED refuses before it discards anything.
+        dontneed_pass(thread, start, end, Pass::Check)?;
+        dontneed_pass(thread, start, end, Pass::Discard)
     })())
 }
 
