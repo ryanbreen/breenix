@@ -9,6 +9,7 @@
 //! Device output, the scheduler and the timer thread's sleep are outside these
 //! checks; they settle the protocol's decisions, not its timing on a guest.
 #![cfg(test)]
+#![feature(allocator_api)]
 extern crate alloc;
 
 #[path = "../../../kernel/src/syscall/errno.rs"]
@@ -30,14 +31,93 @@ pub mod time {
 }
 
 pub mod process {
+    pub use process::ProcessId;
+
+    pub fn process_manager_held_on_current_cpu() -> bool {
+        false
+    }
+
+    pub mod privilege {
+        pub enum Operation {
+            LowPort,
+        }
+        pub fn require(_: Operation) -> Result<(), i32> {
+            unreachable!("the TCP fixture only uses unprivileged ports")
+        }
+    }
+
+    pub struct Manager;
+    pub struct Process {
+        pub thread_group_id: Option<u64>,
+        pub cred: Credentials,
+        pub fd_table: FdTable,
+    }
+    pub struct Credentials {
+        pub euid: u32,
+        pub egid: u32,
+    }
+    pub struct FdTable;
+    impl FdTable {
+        pub fn get(&self, _: i32) -> Option<&crate::ipc::fd::FileDescriptor> {
+            None
+        }
+    }
+    impl Manager {
+        pub fn find_process_by_thread(&self, _: u64) -> Option<(ProcessId, &Process)> {
+            None
+        }
+    }
+    pub fn manager() -> Option<Manager> {
+        None
+    }
+
     pub mod process {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub struct ProcessId(pub u64);
+        impl ProcessId {
+            pub fn new(id: u64) -> Self {
+                Self(id)
+            }
+            pub fn as_u64(self) -> u64 {
+                self.0
+            }
+        }
     }
 }
 
 /// No scheduler runs here: a block returns at once, and wakes find no thread.
 pub mod task {
+    pub mod waitqueue {
+        pub struct WaitQueueHead;
+        impl WaitQueueHead {
+            pub fn new() -> Self {
+                Self
+            }
+            pub fn wake_up(&self) {}
+        }
+    }
+
+    pub mod process_task {
+        pub fn close_extracted_fd(_: crate::ipc::fd::FileDescriptor) {
+            unreachable!("the TCP fixture has no stashed descriptors");
+        }
+    }
+
+    pub mod softirqd {
+        pub fn current_cpu() -> usize {
+            0
+        }
+    }
+
+    pub mod thread {
+        #[derive(PartialEq, Eq)]
+        pub enum ThreadPrivilege {
+            User,
+        }
+        pub struct Thread {
+            pub privilege: ThreadPrivilege,
+        }
+    }
     pub mod scheduler {
         #[derive(Debug, PartialEq, Eq)]
         pub enum WakeOutcome {
@@ -46,12 +126,15 @@ pub mod task {
         }
         pub struct Current;
         impl Current {
+            pub fn current_thread_mut(&mut self) -> Option<&mut super::thread::Thread> {
+                None
+            }
             pub fn block_current_for_timer(&mut self, _deadline_ns: u64) {}
             pub fn block_current(&mut self) {}
             pub fn block_current_for_io(&mut self) {}
         }
-        pub fn with_current<R>(f: impl FnOnce(&mut Current) -> R) -> R {
-            f(&mut Current)
+        pub fn with_current<R>(f: impl FnOnce(&mut Current) -> R) -> Option<R> {
+            Some(f(&mut Current))
         }
         pub fn current_thread_id() -> Option<u64> {
             Some(1)
@@ -81,6 +164,23 @@ pub mod task {
 }
 
 pub mod ipc {
+    pub mod fd {
+        use crate::socket::object::Socket;
+        use alloc::sync::Arc;
+
+        pub enum FdKind {
+            Socket(Arc<Socket>),
+            Other,
+        }
+        pub struct FileDescriptor {
+            pub kind: FdKind,
+        }
+        impl FileDescriptor {
+            pub fn status_flags(&self) -> u32 {
+                0
+            }
+        }
+    }
     pub mod poll {
         pub mod events {
             pub const POLLIN: i16 = 0x0001;
@@ -93,18 +193,21 @@ pub mod ipc {
     }
 }
 
-/// The checks give connections no socket, so the notices reach no waiter.
-pub mod socket {
-    pub mod object {
-        pub struct Socket {
-            pub common: SocketCommon,
-        }
-        pub struct SocketCommon;
-        impl SocketCommon {
-            pub fn notify(&self) {}
-            pub fn notify_readable(&self) {}
-            pub fn notify_writable(&self) {}
-            pub fn set_error(&self, _error: i32) {}
+pub mod socket;
+
+pub mod per_cpu {
+    pub fn in_interrupt() -> bool {
+        false
+    }
+}
+
+pub mod tracing {
+    pub const MAX_CPUS: usize = 1;
+    pub mod providers {
+        pub mod teardown {
+            pub fn scheduler_scope_active() -> bool {
+                false
+            }
         }
     }
 }
@@ -120,6 +223,7 @@ mod offload_checks;
 mod window_checks;
 
 mod lookup_checks;
+mod nagle_checks;
 
 #[path = "../../test-support/fail_alloc.rs"]
 mod fail_alloc;
