@@ -485,3 +485,22 @@ fn exec_old_root_room_survives_the_address_space_handoff() {
     }
     assert!(failures.is_empty(), "exec's old-root room is lost at the handoff:\n{}", failures.join("\n"));
 }
+
+/// #3371 second review, Major 6: an exec ended past its point of no return
+/// dies before its thread runs a user handler. Leaving SIGKILL pending on
+/// the row alone lets x86-64's return, when PROCESS_MANAGER is busy, skip
+/// the kill (`exit_if_killed_on_syscall_return` reads the thread's
+/// kill-pending mark) and deliver a caught signal lock-free
+/// (`deliver_current_lockless`). The fatal end marks the calling thread
+/// kill-pending after it publishes SIGKILL, as a deferred kill does.
+#[test]
+fn a_fatal_exec_marks_its_thread_kill_pending() {
+    let exec = code("kernel/src/syscall/exec.rs");
+    let body = flat(function(&exec, "end_exec_past_point_of_no_return"));
+    let pending = body.find("set_pending(crate::signal::constants::SIGKILL)");
+    let marked = body.find(".mark_kill_pending()");
+    match (pending, marked) {
+        (Some(pending), Some(marked)) if pending < marked => {}
+        _ => panic!("end_exec_past_point_of_no_return leaves SIGKILL pending without marking its thread kill-pending"),
+    }
+}
