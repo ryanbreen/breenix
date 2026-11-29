@@ -747,7 +747,7 @@ concurrency, loss or RTT named in the prediction.
   cannot invite segments below one slot, and a window the byte limit closed
   keeps the full threshold.
 
-Known limits (review Minors 1 and 2 of #3364, recorded and not fixed here):
+Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed here):
 
 - The copy RX progress reserve is 32 frames, and a loopback connection's
   grant is `16,384 / 4,096 = 4` frames. With the 224 shared frames full, at
