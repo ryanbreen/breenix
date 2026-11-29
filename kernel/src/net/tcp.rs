@@ -1307,6 +1307,14 @@ impl TcpConnection {
         self.rx_fragment_room() == 0 || self.rcv_space() == 0
     }
 
+    /// No byte can arrive until the reader consumes: the queues are full, or
+    /// the peer has reached the right edge (admission stops there) and the
+    /// next window update would still offer 0, as receiver SWS avoidance
+    /// keeps it after a short read of a byte-full buffer.
+    fn receive_held(&self) -> bool {
+        self.receive_full() || (self.advertised_space() == 0 && self.rcv_window(false) == 0)
+    }
+
     fn recv_shift(&self, syn: bool) -> u8 {
         if syn || self.peer_shift.is_none() {
             0
@@ -3454,7 +3462,7 @@ fn handle_tcp_for_connection<'a>(
         conn.close_now();
         return;
     }
-    let was_full = conn.receive_full();
+    let was_held = conn.receive_held();
     let advanced = if len != 0 {
         conn.rx_fragment_limit = payload.retention_limit();
         let progress = (seq == start && conn.rx_is_empty()).then(|| {
@@ -3467,7 +3475,7 @@ fn handle_tcp_for_connection<'a>(
             Err(()) => {
                 (conn.rcv_up, conn.oob) = urgent_before;
                 RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
-                if !was_full && conn.receive_full() && !conn.rx_is_empty() {
+                if !was_held && conn.receive_held() && !conn.rx_is_empty() {
                     wake_connection_readers(conn);
                 }
                 conn.send_ack();
@@ -3491,7 +3499,7 @@ fn handle_tcp_for_connection<'a>(
             _ => {}
         }
     }
-    if advanced != 0 || reached_fin || (!was_full && conn.receive_full() && !conn.rx_is_empty()) {
+    if advanced != 0 || reached_fin || (!was_held && conn.receive_held() && !conn.rx_is_empty()) {
         wake_connection_readers(conn);
     }
 
@@ -4104,7 +4112,7 @@ fn recv_status(conn: &mut TcpConnection, cap: usize, min: usize) -> Result<RecvR
     }
     let queued = conn.rx_buffer.len();
     let ended = conn.peer_fin || conn.recv_shutdown || conn.state == TcpState::Closed;
-    if queued > 0 && (queued >= min.min(cap) || ended || conn.receive_full()) {
+    if queued > 0 && (queued >= min.min(cap) || ended || conn.receive_held()) {
         return Ok(RecvResult::Data(cap.min(queued)));
     }
     if conn.peer_fin || conn.recv_shutdown {
