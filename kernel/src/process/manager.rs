@@ -327,9 +327,13 @@ impl ExecRoom {
     /// commit adds to the closes a boot-test oracle carries across several
     /// execs, and after it, to hand them back. The room's own empty closes
     /// go back into the room, so no closes are dropped under the oracle's
-    /// PROCESS_MANAGER hold.
+    /// PROCESS_MANAGER hold. The carried closes first take room for as many
+    /// closes as the room holds, which the commit fills without growing
+    /// (`FdTable::close_cloexec`); a refusal leaves the descriptors past it
+    /// in the table, as the exec system calls' leftovers are.
     #[cfg(feature = "boot_tests")]
     pub(crate) fn swap_closes(&mut self, closes: &mut crate::ipc::fd::DeferredFdCloses) {
+        let _ = closes.try_reserve(self.closes.room());
         core::mem::swap(&mut self.closes, closes);
     }
 }
@@ -5114,15 +5118,16 @@ impl ProcessManager {
         );
 
         // Everything else the commit takes was made before the other
-        // threads were ended (`prepare_exec_room`), with the descriptor room
-        // sized from the table then. A CLONE_FILES sharer outside the process
-        // may have grown the table since: growing the room to match is the
-        // commit's last refusal, and it ends the process (DEV-98(2)).
+        // threads were ended (`prepare_exec_room`), and checked against the
+        // table at the kill (`recheck_exec_room`). A table shared outside the
+        // process may have grown since: growing the unshare room to match is
+        // the commit's last refusal, and it ends the process (DEV-98(2)).
+        // The close room is not grown: descriptors past it are closed after
+        // the commit (`syscall::exec::close_remaining_cloexec`).
         {
             let held = room.held.as_mut().expect("exec room held until its commit");
             let row = self.processes.live_row(&pid).ok_or("Process not found")?;
             held.descriptors.cover(&row.fd_table).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
-            room.closes.cover(row.fd_table.cloexec_fd_count()).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
         }
         let HeldExecRoom {
             // A program running with an identity its caller lacks starts
@@ -5560,15 +5565,16 @@ impl ProcessManager {
         );
 
         // Everything else the commit takes was made before the other
-        // threads were ended (`prepare_exec_room`), with the descriptor room
-        // sized from the table then. A CLONE_FILES sharer outside the process
-        // may have grown the table since: growing the room to match is the
-        // commit's last refusal, and it ends the process (DEV-98(2)).
+        // threads were ended (`prepare_exec_room`), and checked against the
+        // table at the kill (`recheck_exec_room`). A table shared outside the
+        // process may have grown since: growing the unshare room to match is
+        // the commit's last refusal, and it ends the process (DEV-98(2)).
+        // The close room is not grown: descriptors past it are closed after
+        // the commit (`syscall::exec::close_remaining_cloexec`).
         {
             let held = room.held.as_mut().expect("exec room held until its commit");
             let row = self.processes.live_row(&pid).ok_or("Process not found")?;
             held.descriptors.cover(&row.fd_table).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
-            room.closes.cover(row.fd_table.cloexec_fd_count()).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
         }
         let HeldExecRoom {
             // A program running with an identity its caller lacks starts

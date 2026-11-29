@@ -1380,8 +1380,15 @@ impl FdTableInner {
     /// Close all file descriptors marked with FD_CLOEXEC.
     /// Called during exec() per POSIX semantics.
     /// Properly decrements pipe/fifo reference counts.
+    ///
+    /// Takes them into the room `closes` holds, without allocating. Any past
+    /// that room stay in the table, still marked, for the exec to close
+    /// after its commit (`take_one_cloexec`, `exec::close_remaining_cloexec`).
     pub fn close_cloexec(&mut self, pid: crate::process::ProcessId, closes: &mut DeferredFdCloses) {
         for i in 0..self.fds.len() {
+            if closes.entries.len() == closes.entries.capacity() {
+                return;
+            }
             let should_close = self.fds[i]
                 .as_ref()
                 .map(|fd| (fd.flags & flags::FD_CLOEXEC) != 0)
@@ -1391,10 +1398,25 @@ impl FdTableInner {
                     if let FdKind::Ipc(object) = &entry.kind {
                         object.on_close(pid);
                     }
-                    closes.entries.push((i, entry));
+                    crate::task::fallible::push_reserved(&mut closes.entries, (i, entry));
                 }
             }
         }
+    }
+
+    /// Take the lowest descriptor still marked FD_CLOEXEC out of the table,
+    /// for its caller to close outside PROCESS_MANAGER: one `close_cloexec`
+    /// had no room for. `pid` is the IPC close owner, as for `close_cloexec`.
+    pub fn take_one_cloexec(&mut self, pid: crate::process::ProcessId) -> Option<(usize, FileDescriptor)> {
+        let index = self
+            .fds
+            .iter()
+            .position(|slot| slot.as_ref().is_some_and(|fd| fd.flags & flags::FD_CLOEXEC != 0))?;
+        let entry = self.fds[index].take()?;
+        if let FdKind::Ipc(object) = &entry.kind {
+            object.on_close(pid);
+        }
+        Some((index, entry))
     }
 
     /// Set file status flags (for F_SETFL) on the open file description, so
@@ -1510,9 +1532,17 @@ impl DeferredFdCloses {
         self.entries.try_reserve(count).map_err(|_| "Out of memory for exec descriptor closes")
     }
 
+    /// The closes this holds room for beyond those it holds (boot-test exec
+    /// oracles, `ExecRoom::swap_closes`).
+    #[cfg(feature = "boot_tests")]
+    pub fn room(&self) -> usize {
+        self.entries.capacity() - self.entries.len()
+    }
+
     /// Grow the room `try_reserve` made to `count` closes, allocating only
-    /// when it holds fewer: exec's commit, for a table a CLONE_FILES sharer
-    /// grew after the room was made (E1-13, DEV-98(2)).
+    /// when it holds fewer: exec's check at its kill (`recheck_exec_room`),
+    /// for a table that changed after the room was made (E1-13, DEV-98(2)).
+    /// The commit does not grow it: `close_cloexec` stops at the room.
     pub fn cover(&mut self, count: usize) -> Result<(), &'static str> {
         self.try_reserve(count)
     }

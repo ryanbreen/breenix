@@ -1614,6 +1614,7 @@ fn sys_exec_aarch64(
     // The new image holds no GPU handles (docs/gui/gpu.md section 1.16); with no lock held.
     if result == 0 {
         crate::gpu::owner_ended(old_gpu_owner);
+        crate::syscall::exec::close_remaining_cloexec();
     }
 
     // The exec lock-order counters are only live after an exec has actually run. This is the only

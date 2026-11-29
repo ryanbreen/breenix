@@ -446,7 +446,8 @@ fn exec_commit_refuses_only_past_the_point_of_no_return() {
         let flat: String = body.chars().filter(|c| !c.is_whitespace()).collect();
         let covers = flat.matches(".cover(").count();
         let fatal = flat.matches(".map_err(|_|EXEC_PAST_POINT_OF_NO_RETURN)?;").count();
-        if covers < 2 || covers != fatal {
+        // The unshare room's; the close room is not topped up past the kill.
+        if covers < 1 || covers != fatal {
             failures.push(format!("{label}: {covers} room top-ups, {fatal} of them past the point of no return"));
         }
     }
@@ -551,16 +552,25 @@ fn exec_sizes_its_close_room_by_its_cloexec_descriptors() {
     let manager = code("kernel/src/process/manager.rs");
     let fd = code("kernel/src/ipc/fd.rs");
     let mut failures = Vec::new();
-    let mut bodies_read = vec![("hold_exec_room".to_string(), function(&manager, "hold_exec_room").to_string())];
-    for (index, body) in bodies(&manager, "exec_process_with_argv").into_iter().enumerate() {
-        bodies_read.push((format!("exec_process_with_argv #{index}"), body));
+    // The room is sized at the preparation and topped up at the kill
+    // (`recheck_exec_room`); the commit does not size it (see
+    // `exec_closes_past_its_close_room_without_a_refusal`).
+    let mut sizing = vec![("hold_exec_room".to_string(), function(&manager, "hold_exec_room").to_string())];
+    if manager.contains("fn recheck_exec_room(") {
+        sizing.push(("recheck_exec_room".to_string(), function(&manager, "recheck_exec_room").to_string()));
     }
-    for (label, body) in &bodies_read {
-        if body.contains("open_fd_count()") {
-            failures.push(format!("{label}: close room sized by open_fd_count"));
-        }
+    for (label, body) in &sizing {
         if !body.contains("cloexec_fd_count()") {
             failures.push(format!("{label}: close room not sized by cloexec_fd_count"));
+        }
+    }
+    let mut readers = sizing.clone();
+    for (index, body) in bodies(&manager, "exec_process_with_argv").into_iter().enumerate() {
+        readers.push((format!("exec_process_with_argv #{index}"), body));
+    }
+    for (label, body) in &readers {
+        if body.contains("open_fd_count()") {
+            failures.push(format!("{label}: close room sized by open_fd_count"));
         }
     }
     let counts = fd.contains("fn cloexec_fd_count(") && flat(function(&fd, "cloexec_fd_count")).contains("flags::FD_CLOEXEC");

@@ -132,6 +132,34 @@ pub(crate) fn wait_for_other_threads(pid: crate::process::ProcessId) -> Result<c
     }
 }
 
+/// After a committed exec, outside PROCESS_MANAGER: close the FD_CLOEXEC
+/// descriptors the commit's close room had no room for (`close_cloexec`).
+/// A thread of the process may have finished an `open(O_CLOEXEC)` or an
+/// `fcntl` it entered before the kill, after the room was checked. Each is
+/// taken out under one PROCESS_MANAGER hold, with its record locks dropped
+/// as `close_cloexec`'s are, and closed after it, with no allocation; the
+/// new image has not run, and no other thread or row holds the table: the
+/// commit made it private (`FdTable::unshare_into`).
+pub(crate) fn close_remaining_cloexec() {
+    let Some(thread) = crate::task::scheduler::current_thread_id() else {
+        return;
+    };
+    loop {
+        let next = crate::process::with_process_manager(|manager| {
+            let (_, process) = manager.find_process_by_thread_mut(thread)?;
+            let owner = crate::ipc::object::close_owner(process.id, process.thread_group_id);
+            let entry = process.fd_table.take_one_cloexec(owner)?;
+            crate::fs::locks::release_closed(process.lock_owner.id(), &entry.1.kind);
+            Some(entry)
+        })
+        .flatten();
+        let Some(entry) = next else {
+            return;
+        };
+        crate::task::process_task::close_extracted_fds(core::iter::once(entry));
+    }
+}
+
 /// execve(2)'s failure after the point of no return: exec's room was refused
 /// after the other threads of `pid`'s process were ended, so the process
 /// ends with SIGKILL (`exec_point::run`, DEV-98(2)). SIGKILL is left pending

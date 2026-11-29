@@ -2081,6 +2081,7 @@ pub fn sys_execv_with_frame(
         // Exec, like exit, drops the old image's GPU handles outside the manager lock.
         if matches!(result, SyscallResult::Ok(0)) {
             crate::gpu::owner_ended(old_gpu_owner);
+            super::exec::close_remaining_cloexec();
         }
         drop(closed);
         result
@@ -2286,6 +2287,7 @@ pub fn sys_execv_with_frame(
         // Exec, like exit, drops the old image's GPU handles outside the manager lock.
         if matches!(result, SyscallResult::Ok(0)) {
             crate::gpu::owner_ended(old_gpu_owner);
+            super::exec::close_remaining_cloexec();
         }
         drop(closed);
         result
