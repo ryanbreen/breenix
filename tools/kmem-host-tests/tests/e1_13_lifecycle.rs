@@ -662,3 +662,50 @@ fn exec_waits_for_the_ended_threads_without_a_refusal() {
     }
     assert!(failures.is_empty(), "exec's wait past the kill can be refused or interrupted:\n{}", failures.join("\n"));
 }
+
+/// #3371 second review, Majors 2 and 4: past the kill, the close room is
+/// not topped up. A thread of the group can still finish an
+/// `open(O_CLOEXEC)` or `fcntl` it entered before the kill, with no
+/// outside sharer, and a refused top-up ended the process for it. The
+/// commit queues the FD_CLOEXEC descriptors its room holds
+/// (`close_cloexec` stops at the room), and the exec closes any left
+/// after the commit, outside PROCESS_MANAGER, one at a time with no
+/// allocation (`close_remaining_cloexec`).
+#[test]
+fn exec_closes_past_its_close_room_without_a_refusal() {
+    let manager = code("kernel/src/process/manager.rs");
+    let fd = code("kernel/src/ipc/fd.rs");
+    let exec = code("kernel/src/syscall/exec.rs");
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let mut failures = Vec::new();
+    for (index, body) in bodies(&manager, "exec_process_with_argv").into_iter().enumerate() {
+        if flat(&body).contains("room.closes.cover(") {
+            failures.push(format!("exec_process_with_argv #{index}: tops up the close room past the kill"));
+        }
+    }
+    let close = flat(function(&fd, "close_cloexec"));
+    if close.contains("closes.entries.push(") {
+        failures.push("close_cloexec pushes past the room it was given".to_string());
+    }
+    if exec.contains("fn close_remaining_cloexec(") {
+        let rest = flat(function(&exec, "close_remaining_cloexec"));
+        for step in ["take_one_cloexec(", "close_extracted_fds(core::iter::once(", "release_closed("] {
+            if !rest.contains(step) {
+                failures.push(format!("close_remaining_cloexec: no `{step}`"));
+            }
+        }
+    } else {
+        failures.push("no close_remaining_cloexec".to_string());
+    }
+    for (label, body, arms) in [
+        ("x86 sys_execv_with_frame", function(&handlers, "sys_execv_with_frame"), 2),
+        ("aarch64 sys_exec_aarch64", function(&arm, "sys_exec_aarch64"), 1),
+    ] {
+        let calls = body.matches("close_remaining_cloexec(").count();
+        if calls != arms {
+            failures.push(format!("{label}: {calls} of {arms} arms close the descriptors left past the room"));
+        }
+    }
+    assert!(failures.is_empty(), "exec's close room can still be refused past the kill:\n{}", failures.join("\n"));
+}
