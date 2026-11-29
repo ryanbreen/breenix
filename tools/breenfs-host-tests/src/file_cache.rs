@@ -8,7 +8,7 @@ use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
     bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, page_daemon_pass, populate,
-    quarantine_frames, reclaim, EVICT_BUDGET, FREED_BYTE, RECLAIM_BATCH,
+    quarantine_frames, reclaim, PageDaemon, EVICT_BUDGET, FREED_BYTE, RECLAIM_BATCH,
 };
 
 /// A 16 MiB file, the stand-in for the rustc driver (4,096 pages, 16 MiB).
@@ -423,4 +423,21 @@ fn direct_reclaim_ages_promoted_pages_within_its_budget() {
     let report = reclaim(RECLAIM_BATCH, false);
     assert!(report.freed > 0, "direct reclaim freed nothing: {report:?}");
     assert!(report.scanned <= 2 * RECLAIM_BATCH, "pages looked at: {report:?}");
+}
+
+/// Under sustained pressure with nothing reclaimable, each pass frees 0.
+/// The round after such a pass waits its full period: its wait's early
+/// condition is false, so the daemon does not run pass after pass. Red at
+/// 4ddbaf390, where the early condition was the pressure itself, already
+/// true, and the daemon spun.
+#[test]
+fn the_page_daemon_waits_a_period_after_a_pass_that_frees_nothing() {
+    let mut daemon = PageDaemon::new();
+    let wants = || [RECLAIM_BATCH, 0];
+    let mut early = Vec::new();
+    for _ in 0..2 {
+        let ran = daemon.round(wants, |ready| early.push(ready()), |_, _| 0);
+        assert_eq!(ran, Some(0), "the round's pass");
+    }
+    assert_eq!(early, [true, false], "the rounds' early wake conditions");
 }
