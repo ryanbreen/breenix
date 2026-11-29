@@ -354,6 +354,19 @@ impl FreeIndex {
     /// could turn the node-sized ranges into smaller holes while most of the
     /// space is free, and settlement could not copy a node
     /// (tests/space.rs goal_inside_a_free_range_leaves_room_for_nodes).
+    /// Whether `count` successive allocations of `length` blocks can each be
+    /// chosen from this index (DEV-79(3b)): each takes `length` from a range
+    /// that holds at least that much.
+    pub fn can_supply(&self, length: u64, count: u64) -> bool {
+        let mut supplied = 0u64;
+        for &(range, _) in self.by_length.iter().rev() {
+            preemption_point();
+            if range < length { break; }
+            supplied = supplied.saturating_add(range / length);
+            if supplied >= count { return true; }
+        }
+        count == 0
+    }
     pub fn choose(&self, length: u64, goal: Option<u64>, short: bool) -> Option<(u64, u64)> {
         if length == 0 {
             return None;

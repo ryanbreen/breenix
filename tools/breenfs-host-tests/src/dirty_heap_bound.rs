@@ -60,7 +60,7 @@ fn reject(size: usize) -> bool {
         _ => false,
     }).unwrap_or(false)
 }
-/// Count every heap request in `run`, refusing the selected one. Zero counts
+/// Count the heap requests in `run`, refusing the selected one. An ordinal of 0 counts
 /// without refusing. Use a child test process for paths with infallible sites.
 pub(super) fn sweep_allocation<T>(refuse: usize, run: impl FnOnce() -> T) -> (T, usize) {
     struct Reset;

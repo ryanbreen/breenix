@@ -634,6 +634,40 @@ pub struct Files<'a, S: NodeStore + 'a> {
     orphan_count: u64,
     // Decoded EXTENT items of recently read inodes; see ExtentMaps.
     extent_maps: RefCell<ExtentMaps>,
+    // A namespace operation's edits while it computes them (DEV-79(3b)).
+    staged: Option<Staged>,
+}
+/// One tree change a namespace operation stages before the transaction
+/// changes: the tree (an inode's tag), the inode that selects it, the key and
+/// the new value, or no value to delete.
+struct StagedEdit {
+    tag: u64,
+    ino: u64,
+    key: Key,
+    value: Option<Vec<u8>>,
+}
+/// Files state a staged operation changes after its edits apply.
+enum Follow {
+    NextInode { dir: u64, next: u64 },
+    Orphan { ino: u64 },
+}
+/// A namespace operation's computed changes (DEV-79(3b)). The operation
+/// runs its reads, copies and encodings against this list, which its reads
+/// see over the tree; the transaction stays unchanged until the list is
+/// complete and applied.
+#[derive(Default)]
+struct Staged {
+    edits: Vec<StagedEdit>,
+    follow: Vec<Follow>,
+}
+impl Staged {
+    fn latest(&self, tag: u64, key: Key) -> Option<Option<&[u8]>> {
+        self.edits.iter().rev().find(|edit| edit.tag == tag && edit.key == key)
+            .map(|edit| edit.value.as_deref())
+    }
+    fn touches(&self, tag: u64, lower: Key, upper: Key) -> bool {
+        self.edits.iter().any(|edit| edit.tag == tag && (lower..=upper).contains(&edit.key))
+    }
 }
 impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// Create root 1 in the formatter's sole, unpublished generation.
@@ -669,6 +703,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             unvalidated_orphans: Inodes::default(),
             orphan_count: 0,
             extent_maps: RefCell::default(),
+            staged: None,
         };
         files.put_inode(
             2,
@@ -739,6 +774,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphans,
             orphan_count: 0,
             extent_maps: RefCell::default(),
+            staged: None,
         })
     }
     pub fn include_default_tree(&mut self) -> Result<(), Error> {
@@ -866,21 +902,148 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
 
     // An EXTENT change is the inode's write generation for its extent map.
     fn insert(&mut self, ino: u64, key: Key, bytes: &[u8]) -> Result<(), Error> {
-        if key.item_type == format::EXTENT {
-            self.extent_maps.get_mut().invalidate(ino);
+        if self.staged.is_some() {
+            let value = format::copied(bytes)?;
+            return self.stage(ino, key, Some(value));
         }
-        let (txn, root) = self.tree_mut(ino);
-        txn.insert(&mut root.root, key, bytes)?;
-        Ok(())
+        self.apply(ino, key, Some(bytes))
     }
 
     fn delete(&mut self, ino: u64, key: Key) -> Result<(), Error> {
+        if self.staged.is_some() {
+            return self.stage(ino, key, None);
+        }
+        self.apply(ino, key, None)
+    }
+
+    fn apply(&mut self, ino: u64, key: Key, value: Option<&[u8]>) -> Result<(), Error> {
         if key.item_type == format::EXTENT {
             self.extent_maps.get_mut().invalidate(ino);
         }
         let (txn, root) = self.tree_mut(ino);
-        txn.delete(&mut root.root, key)?;
+        match value {
+            Some(bytes) => { txn.insert(&mut root.root, key, bytes)?; }
+            None => { txn.delete(&mut root.root, key)?; }
+        }
         Ok(())
+    }
+
+    fn stage(&mut self, ino: u64, key: Key, value: Option<Vec<u8>>) -> Result<(), Error> {
+        let tag = self.tag(ino);
+        let staged = self.staged.as_mut().ok_or(Error::EIO)?;
+        staged.edits.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+        staged.edits.push(StagedEdit { tag, ino, key, value });
+        Ok(())
+    }
+
+    /// Record a Files change that follows the staged edits, or make it now.
+    fn follow(&mut self, follow: Follow) -> Result<(), Error> {
+        match self.staged.as_mut() {
+            Some(staged) => {
+                staged.follow.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                staged.follow.push(follow);
+                Ok(())
+            }
+            None => self.apply_follow(follow),
+        }
+    }
+
+    fn apply_follow(&mut self, follow: Follow) -> Result<(), Error> {
+        match follow {
+            Follow::NextInode { dir, next } => self.tree_mut(dir).1.next_inode = next,
+            Follow::Orphan { ino } => {
+                self.orphan_count = self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
+                Arc::make_mut(&mut self.orphans).insert(ino);
+                if !self.open_inodes.contains(&ino) { Arc::make_mut(&mut self.orphan_work).insert(ino); }
+            }
+        }
+        Ok(())
+    }
+
+    /// One item of `ino`'s tree, as the staged edits leave it.
+    fn search(&self, ino: u64, key: Key) -> Result<Option<Vec<u8>>, Error> {
+        if let Some(value) = self.staged.as_ref().and_then(|staged| staged.latest(self.tag(ino), key)) {
+            return value.map(format::copied).transpose().map_err(Error::from);
+        }
+        Ok(btree::search(&self.txn.view(), self.tree(ino).root, key)?)
+    }
+
+    /// Visit `ino`'s items in [lower, upper] as the staged edits leave them.
+    fn visit(
+        &self,
+        ino: u64,
+        lower: Key,
+        upper: Key,
+        visit: &mut dyn FnMut(Key, &[u8]) -> Result<bool, Error>,
+    ) -> Result<(), Error> {
+        let tag = self.tag(ino);
+        let Some(staged) = self.staged.as_ref().filter(|staged| staged.touches(tag, lower, upper)) else {
+            return btree::visit_range(&self.txn.view(), self.tree(ino).root, lower, upper, visit);
+        };
+        let mut items = btree::range(&self.txn.view(), self.tree(ino).root, lower, upper)?;
+        for edit in staged.edits.iter().filter(|edit| edit.tag == tag && (lower..=upper).contains(&edit.key)) {
+            let at = items.binary_search_by_key(&edit.key, |(key, _)| *key);
+            match (&edit.value, at) {
+                (Some(value), Ok(i)) => items[i].1 = format::copied(value)?,
+                (Some(value), Err(i)) => {
+                    items.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+                    items.insert(i, (edit.key, format::copied(value)?));
+                }
+                (None, Ok(i)) => { items.remove(i); }
+                (None, Err(_)) => {}
+            }
+        }
+        for (key, value) in &items {
+            if !visit(*key, value)? { break; }
+        }
+        Ok(())
+    }
+
+    /// Run a namespace operation in two passes (DEV-79(3b)). The first runs
+    /// it against a staged edit list: its reads, copies and encodings, with the
+    /// transaction unchanged, so a refusal there is ENOMEM with the
+    /// transaction as it was. The second applies the list as one unit (`whole`).
+    fn staged_whole<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        if self.staged.is_some() {
+            return Err(Error::EIO);
+        }
+        self.staged = Some(Staged::default());
+        let before = self.txn.changes();
+        let result = op(self);
+        let staged = self.staged.take().unwrap_or_default();
+        debug_assert_eq!(self.txn.changes(), before, "a staged pass changed the transaction");
+        // Plan each edit against the trees as they stand, then reserve what
+        // the plans ask of the transaction: a refusal here leaves it unchanged.
+        let planned = result.and_then(|value| {
+            for edit in &staged.edits {
+                preemption_point();
+                let root = self.tree(edit.ino).root;
+                self.txn.plan_change(root, edit.key, edit.value.as_deref())?;
+            }
+            self.txn.reserve_planned()?;
+            Ok(value)
+        });
+        let value = match planned {
+            Ok(value) => value,
+            Err(error) => {
+                self.txn.end_planned();
+                // The cookie cache may name an edit that was not applied.
+                self.cookies = None;
+                return Err(error);
+            }
+        };
+        let applied = self.whole(|files| {
+            for edit in &staged.edits {
+                preemption_point();
+                files.apply(edit.ino, edit.key, edit.value.as_deref())?;
+            }
+            for follow in staged.follow {
+                files.apply_follow(follow)?;
+            }
+            Ok(value)
+        });
+        self.txn.end_planned();
+        applied
     }
 
     fn namespace_ino(&self, context: u64, local: u64) -> Result<u64, Error> {
@@ -935,12 +1098,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphan_count: 0,
             // Built on first read of the scratch tree, as cookies are.
             extent_maps: RefCell::default(),
+            staged: None,
         })
     }
     /// The stored INODE item, whether or not the inode is still linked.
     pub fn stored_inode(&self, ino: u64) -> Result<Inode, Error> {
-        let value = btree::search(&self.txn.view(), self.tree(ino).root, self.inode_key(ino, format::INODE, 0))?
-            .ok_or(Error::ENOENT)?;
+        let value = self.search(ino, self.inode_key(ino, format::INODE, 0))?.ok_or(Error::ENOENT)?;
         self.decode_inode(ino, &value)
     }
     /// Continue from this generation's COW state. The immutable node store
@@ -1003,16 +1166,22 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             return Err(Error::EIO);
         }
         let next = id.checked_add(1).ok_or(Error::ENOSPC)?;
-        let mut root = self.root.clone();
-        root.source_root = self.root_id;
-        root.created_generation = self.txn.generation();
-        root.flags = u32::from(read_only);
-        root.name = format::copied(name)?;
-        // The ROOT record's queue slot comes before the reference it records.
+        let root = Root {
+            source_root: self.root_id,
+            created_generation: self.txn.generation(),
+            flags: u32::from(read_only),
+            name: format::copied(name)?,
+            ..self.root.try_clone()?
+        };
+        // The record, its copy for the ROOT index, its encoding and its
+        // queue slot come before the reference it records (DEV-79(3b)).
+        let indexed = root.try_clone()?;
+        self.txn.check_root(&root)?;
         self.txn.reserve_root_change()?;
+        Arc::make_mut(&mut self.roots);
         self.txn.increment(root.root.addr, 4)?;
-        self.txn.update_root(id, root.clone())?;
-        Arc::make_mut(&mut self.roots).insert(id, root);
+        self.txn.update_checked_root(id, root)?;
+        Arc::make_mut(&mut self.roots).insert(id, indexed);
         self.changed_roots.insert(id);
         self.next_root_id = next;
         Ok(id)
@@ -1035,18 +1204,21 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let next = id.checked_add(1).ok_or(Error::ENOSPC)?;
         let generation = self.txn.generation();
         let uuid = self.txn.view().read_node(self.root.root)?.header.fs_uuid;
-        // The name's copy and the ROOT record's queue slot come before the
-        // new tree is allocated.
-        let name = format::copied(name)?;
-        self.txn.reserve_root_change()?;
-        let mut root = self.txn.create_tree(uuid)?;
-        self.txn.insert(&mut root, key(2, format::INODE, 0), &root_inode(generation, at).encode())?;
-        let root = Root {
+        // The names, the ROOT record's encoding and queue slot, and the new
+        // tree's first item come before the tree is allocated (DEV-79(3b)).
+        let record = |root, name| Root {
             root, next_inode: 16, source_root: 0, created_generation: generation,
             ctime: at, flags: 0, name,
         };
-        self.txn.update_root(id, root.clone())?;
-        Arc::make_mut(&mut self.roots).insert(id, root);
+        let indexed_name = format::copied(name)?;
+        let name = format::copied(name)?;
+        let provisional = record(BlockPtr::default(), name);
+        self.txn.check_root(&provisional)?;
+        self.txn.reserve_root_change()?;
+        Arc::make_mut(&mut self.roots);
+        let root = self.txn.create_tree_with(uuid, key(2, format::INODE, 0), &root_inode(generation, at).encode())?;
+        self.txn.update_checked_root(id, record(root, provisional.name))?;
+        Arc::make_mut(&mut self.roots).insert(id, record(root, indexed_name));
         self.changed_roots.insert(id);
         self.next_root_id = next;
         Ok(id)
@@ -1064,10 +1236,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if self.roots.values().any(|root| root.name == to) {
             return Err(Error::EEXIST);
         }
-        let mut root = root.clone();
-        root.name = format::copied(to)?;
-        self.txn.update_root(id, root.clone())?;
-        Arc::make_mut(&mut self.roots).insert(id, root);
+        let root = Root { name: format::copied(to)?, ..root.try_clone()? };
+        let indexed = root.try_clone()?;
+        Arc::make_mut(&mut self.roots);
+        self.txn.update_root(id, root)?;
+        Arc::make_mut(&mut self.roots).insert(id, indexed);
         self.changed_roots.insert(id);
         Ok(())
     }
@@ -1087,10 +1260,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if id == 1 || self.staging.as_ref().is_some_and(|(staged, _)| *staged == id) {
             return Err(Error::EBUSY);
         }
-        // The ROOT removal's queue slot comes before the reference drop, so a
-        // refusal leaves the ROOT and its reference as they were (review C2).
+        // The ROOT removal's queue slot, and an unshared ROOT index to remove
+        // it from, come before the reference drop, so a refusal leaves the
+        // ROOT and its reference as they were (review C2, DEV-79(3b)).
+        let addr = root.root.addr;
         self.txn.reserve_root_change()?;
-        self.txn.release(root.root.addr, 4, true)?;
+        Arc::make_mut(&mut self.roots);
+        self.txn.release(addr, 4, true)?;
         self.txn.delete_root(id)?;
         Arc::make_mut(&mut self.roots).remove(&id);
         self.changed_roots.remove(&id);
@@ -1283,7 +1459,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     fn bucket(&self, dir: u64, name: &[u8]) -> Result<(Key, Vec<DirRecord>), Error> {
         let k = self.inode_key(dir, format::DIR_ENTRY, siphash::hash(&self.hash_key, name));
-        let bytes = btree::search(&self.txn.view(), self.tree(dir).root, k)?.unwrap_or_default();
+        let bytes = self.search(dir, k)?.unwrap_or_default();
         Ok((k, dir_records(&bytes)?))
     }
     pub fn lookup(&self, dir: u64, name: &[u8]) -> Result<u64, Error> {
@@ -1422,9 +1598,8 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             None
         };
         let mut cookie = None;
-        btree::visit_range(
-            &self.txn.view(),
-            self.tree(dir).root,
+        self.visit(
+            dir,
             self.inode_key(dir, format::DIR_INDEX, 0),
             self.inode_key(dir, format::DIR_INDEX, u64::MAX),
             &mut |key, bytes| {
@@ -1463,7 +1638,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let record = records.remove(pos);
         let cookie = self.directory_cookie(dir, &parent, name)?;
         let index = self.inode_key(dir, format::DIR_INDEX, cookie);
-        let indexed = btree::search(&self.txn.view(), self.tree(dir).root, index)?.ok_or(Error::EIO)?;
+        let indexed = self.search(dir, index)?.ok_or(Error::EIO)?;
         if indexed != record.encode()? { return Err(Error::EIO); }
         if records.is_empty() {
             self.delete(dir, k)?;
@@ -1517,7 +1692,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         at: Time,
         prepare: impl FnOnce(u64, Inode) -> Result<(), Error>,
     ) -> Result<u64, Error> {
-        self.whole(|files| files.create_node_prepared_edits(dir, name, inode, target, at, prepare))
+        self.staged_whole(|files| files.create_node_prepared_edits(dir, name, inode, target, at, prepare))
     }
     fn create_node_prepared_edits(
         &mut self,
@@ -1562,7 +1737,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             self.insert(ino, self.inode_key(ino, format::INLINE, 0), target)?;
         }
         self.add_entry(dir, name, ino, kind, at)?;
-        self.tree_mut(dir).1.next_inode = next;
+        self.follow(Follow::NextInode { dir, next })?;
         Ok(ino)
     }
     pub fn create(&mut self, dir: u64, name: &[u8], mode: u32, at: Time) -> Result<u64, Error> {
@@ -1603,7 +1778,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(target)
     }
     pub fn link(&mut self, ino: u64, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
-        self.whole(|files| files.link_edits(ino, dir, name, at))
+        self.staged_whole(|files| files.link_edits(ino, dir, name, at))
     }
     fn link_edits(&mut self, ino: u64, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
@@ -1640,14 +1815,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         inode.ctime = at;
         if inode.nlink == 0 {
             self.insert(ino, key(ORPHAN_OBJECT, format::ORPHAN, ino ^ self.tag(ino)), &[])?;
-            self.orphan_count = self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
-            Arc::make_mut(&mut self.orphans).insert(ino);
-            if !self.open_inodes.contains(&ino) { Arc::make_mut(&mut self.orphan_work).insert(ino); }
+            self.orphan_count.checked_add(1).ok_or(Error::EIO)?;
+            self.follow(Follow::Orphan { ino })?;
         }
         self.put_inode(ino, inode)
     }
     pub fn unlink(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
-        self.whole(|files| files.unlink_edits(dir, name, at))
+        self.staged_whole(|files| files.unlink_edits(dir, name, at))
     }
     fn unlink_edits(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
@@ -1660,7 +1834,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.drop_link(ino, at)
     }
     pub fn rmdir(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
-        self.whole(|files| files.rmdir_edits(dir, name, at))
+        self.staged_whole(|files| files.rmdir_edits(dir, name, at))
     }
     fn rmdir_edits(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), Error> {
         self.require_writable()?;
@@ -1680,7 +1854,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         to: &[u8],
         at: Time,
     ) -> Result<(), Error> {
-        self.whole(|files| files.rename_edits(from_dir, from, to_dir, to, at))
+        self.staged_whole(|files| files.rename_edits(from_dir, from, to_dir, to, at))
     }
     fn rename_edits(
         &mut self,
@@ -1784,12 +1958,16 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(())
     }
     fn range(&self, ino: u64, lower: Key, upper: Key) -> Result<Vec<(Key, Vec<u8>)>, Error> {
-        Ok(btree::range(
-            &self.txn.view(),
-            self.tree(ino).root,
-            lower,
-            upper,
-        )?)
+        if self.staged.as_ref().is_none_or(|staged| !staged.touches(self.tag(ino), lower, upper)) {
+            return Ok(btree::range(&self.txn.view(), self.tree(ino).root, lower, upper)?);
+        }
+        let mut items = Vec::new();
+        self.visit(ino, lower, upper, &mut |key, value| {
+            items.try_reserve(1).map_err(|_| Error::ENOMEM)?;
+            items.push((key, format::copied(value)?));
+            Ok(true)
+        })?;
+        Ok(items)
     }
     pub(super) fn extents(&self, ino: u64) -> Result<Vec<(Key, Extent)>, Error> {
         let items = self.range(

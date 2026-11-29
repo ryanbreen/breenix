@@ -2520,14 +2520,14 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - The prepared commit's shared slot is reserved with the write group, while preparation's other
   allocations follow the freeze and keep the abandon path, because unfreezing a generation would move
   the publication phase boundary. The same holds for a refusal while N+1's record replays onto
-  installed N. Open item for the coordinator (review C3 on #3356): a restartable preparation and
-  replay. Before E1-15 these allocations were infallible, so a refusal stopped the kernel.
+  installed N. DEV-79 and DEV-80 rule on the follow-up to review C3 on #3356 below. Before E1-15
+  these allocations were infallible, so a refusal stopped the kernel.
 - The frozen layer of `Transaction::fork` and freeze's page map are the only refusable steps of the
   freeze, and both come before any map moves, so their refusal returns ENOMEM with the generation open
   and its commit requests restored, as a refused write group does (review C3).
 - A refusal inside a B-tree edit fails the open transaction, as any error there already does, because
   undoing a half-applied copy-on-write edit or reserving each edit's node memory first would change the
-  transaction's structures. This is an open item for the coordinator. Until it lands, a refusal
+  transaction's structures. DEV-79 rules on the follow-up below. Until it lands, a refusal
   mid-edit fails the mount when the edit returns (below), and writes acknowledged since the last durable
   generation are lost with it.
 - An operation that fails after its first transaction change poisons the transaction, and `edited`
@@ -2559,7 +2559,7 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   offers no fallible insert and replacing the maps (transaction nodes and counts, roots, orphans, the
   ext2 quarantine) is a data-structure change across the subsystem. The three functions that build
   one by `collect` have `ordered-map` rows; the inserts are conditional sites in their converted rows.
-  Open item for the coordinator, with the fallible ordered map. Each `ordered-map` row names its
+  DEV-79(4) assigns the fallible ordered map to E1-21a. Each `ordered-map` row names its
   `collects` count, and the guard excepts only that many `collect` sites in its function (review M6).
 - The inventory scan skips `reserve` and `reserve_exact` calls whose arity is not one, because the
   collections' methods take one argument and BreenFS's block-reservation ledgers share the name. The
@@ -2590,10 +2590,75 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - The BreenFS and ext2 report renderers #3357 gave E1-15 append through `format::Appender` and ext2's
   `ReportText`, which reserve before each append, because the `FileSystem` report methods take a
   `String` that E1-14 owns. A refusal is ENOMEM ("No memory for ext2 report" in ext2).
-- There is no allocation-failure sweep, because a refusal at an infallible site in the same call stops
+- E1-15 used selected allocation refusals because a refusal at an infallible site in the same call stops
   the host test process. Each review finding instead has a check that refuses one chosen allocation
   (by size and order, or through a `cfg(test)` seam for the sync receipt and the ext2 tail batch) and
   reads the live mount and the cold image. No boot: the host checks settle each effect (DEV-30).
+
+#### E1-15b publication and edit reservations (DEV-79, DEV-80)
+
+- DEV-79(3) moves the publication boundary after the reservation of preparation memory. A
+  refusal leaves the open generation, its receipts and its acknowledged writes available for retry.
+  Rename, create, unlink and snapshot create and delete also reserve worst-case B-tree edit
+  capacity, including split nodes and new records, before their first change. The read-only latch
+  is for I/O errors and corruption.
+- DEV-80 charges N+1's edit and replay storage to each mutation admitted while N is frozen.
+  Admission returns ENOMEM before changing the scratch view if either reservation is refused.
+  Replay consumes the admitted mutations' reservations in order after N installs. There is no
+  fixed limit on the number of admissions.
+- The host allocation sweep counts requests on a successful fixture and refuses each ordinal in
+  a fresh child. A child that aborts identifies an allocation that still has no refusal path.
+  The live checks cover writability and operation results, and a cold remount checks that
+  acknowledged writes and namespace changes survived publication.
+- Create, link, unlink, rmdir and rename run in two passes (`Files::staged_whole`). The first pass
+  runs the operation against a staged edit list, which its reads see over the tree (`search`,
+  `visit`, `range`). Its reads, copies and encodings happen there, with the transaction unchanged.
+  Files state that follows the edits (the next inode number, the orphan sets) is recorded as a
+  follow-up. Then each staged edit is planned against the trees as they stand
+  (`Transaction::plan_change`, `btree::plan`), the plans are reserved (`reserve_planned`), and
+  only then is the list applied as one unit.
+- `btree::plan` fills an `EditPool` with what a change can draw on:
+  - owned copies, with room, of the shared nodes on the path and next to it;
+  - room in place in the transaction's own unshared nodes (`reserve_owned`);
+  - empty `Arc` shells for each written node;
+  - spare nodes for split halves and a new root;
+  - the new item value;
+  - room in the staged-write list.
+  `prepare_node`'s counts, including the references a shared copy takes, are read into the count
+  cache during planning. A change running with the pool makes no heap request while the pool
+  holds what it needs, and falls back to the heap only when planning missed a case.
+- Design details (DEV-39(2)):
+  - Planning reserves both neighbours of a child that can fall below a quarter full. The editor
+    picks the neighbour by index in the current parent, and an earlier change of the same
+    operation can split that parent.
+  - `btree::insert` and `delete`, and `Transaction::insert` and `delete`, return the old value as
+    the shared `Arc<[u8]>`. A copy after the operation's first change would be a refusable
+    allocation.
+  - `reserve_planned` promotes eligible PENDING before the first change when the FREE index
+    cannot supply the planned worst-case node addresses. Design 2.5 promotes only when one
+    allocation finds FREE short, but promotion reads PENDING and allocates, so it must come before
+    the first change.
+  - Snapshot create checks its ROOT encoding (`check_root`) and copies the record for the ROOT
+    index before it takes the reference. It then records the ROOT with `update_checked_root`.
+    Snapshot rename and delete make the ROOT index unshared before their change. An empty root's
+    tree is created with its first inode (`create_tree_with`), built before the address is
+    allocated.
+  - The ordered map's reservation method is `reserve_inserts`, because the inventory scan reads a
+    one-argument `reserve` as alloc's infallible one.
+- Plan 14.4's reservable ordered map is `fs/breenfs/ordered.rs`: sorted 64-entry chunks under a
+  directory searched by first key. Its allocations are `try_reserve` calls. `reserve_inserts(n)` sets
+  aside the chunks and directory room that n inserts can split into, so `insert_reserved` does
+  not allocate. Its host tests are a model check against alloc's map, no heap request inside a
+  reservation, and an unchanged map after each refused allocation.
+- Open for the coordinator (ledger lines 351, 352 and 358):
+  - The transaction's node, count, head, allocation and FREE-index maps are still alloc's
+    `BTreeMap` and `BTreeSet`, whose inserts abort on refusal, and DEV-79(4) assigns their
+    replacement to E1-21a.
+  - Node items are `Arc<[u8]>`, which has no fallible constructor, so each node decode and each new
+    value can abort.
+  - Preparation's reservation before the freeze needs its edits planned under the mount exclusion
+    (or a restartable preparation).
+  - Until those are ruled, the publication, replay and snapshot-sync cases of the sweep stay red.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 

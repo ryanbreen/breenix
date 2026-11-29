@@ -563,6 +563,18 @@ pub struct Root {
     pub name: Vec<u8>,
 }
 impl Root {
+    /// A copy, or NoMemory for the name's copy.
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Self {
+            root: self.root,
+            next_inode: self.next_inode,
+            source_root: self.source_root,
+            created_generation: self.created_generation,
+            ctime: self.ctime,
+            flags: self.flags,
+            name: copied(&self.name)?,
+        })
+    }
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut b = zeroed(65 + self.name.len())?;
         put(&mut b, 0, &self.root.encode());

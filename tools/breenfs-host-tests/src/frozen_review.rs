@@ -771,8 +771,9 @@ fn refused_replay_inode_copy_leaves_the_overwrite_unstaged() {
 // when the refresh after the inode edit cannot read the inode back.
 #[test]
 fn resize_publishes_its_size_when_the_refresh_is_refused() {
-    // The refresh's inode read: the third 128-byte allocation of the resize.
-    const REFRESH_COPY: usize = 3;
+    // The refresh's inode read: the first 128-byte allocation of the resize,
+    // since its inode edit shares the old value instead of copying it (E1-15b).
+    const REFRESH_COPY: usize = 1;
     let (_, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_069);
     let node = open(&fs, b"file");
     let grown = 3 * BLOCK_SIZE as u64;

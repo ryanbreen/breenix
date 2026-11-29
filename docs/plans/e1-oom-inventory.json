@@ -643,7 +643,7 @@
    "file": "kernel/src/fs/breenfs/btree.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
-   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A namespace operation plans its edits (btree::plan) and the edit draws on that pool, so a refusal comes before its first change. Edits outside a plan, and publication allocations after the freeze, keep the E1-15 behaviour: a refusal fails the open transaction or abandons the generation",
    "functions": [
     "Edit::change",
     "Edit::pack",
@@ -656,6 +656,23 @@
     "search"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/btree.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: a btree read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the operation's first change: plan and copy_into take each copy, shell, spare, value and staged-write room first. A planned change draws on that pool; its own try_reserve calls find the room already there. return_spare keeps a node only in existing capacity, and create_with builds its leaf before the address is allocated",
+   "functions": [
+    "Edit::return_spare",
+    "Edit::split",
+    "EditPool::add_shrink",
+    "copy_into",
+    "create_with",
+    "edit_tree",
+    "plan"
+   ],
+   "status": "converted",
+   "reason": "E1-15b two-pass B-tree edit (DEV-79(3b))"
   },
   {
    "file": "kernel/src/fs/breenfs/commit.rs",
@@ -674,7 +691,7 @@
    "file": "kernel/src/fs/breenfs/commit.rs",
    "owner": "E1-15",
    "error": "none yet: a BTreeMap or BTreeSet build, which alloc gives no fallible insert",
-   "rollback": "the build precedes any change; the fallible ordered map of plan 14.4 replaces it",
+   "rollback": "the build runs before disk writes but after freeze in the current mount path. DEV-79(3) requires its storage before freeze. DEV-79(4) assigns the fallible ordered map in plan 14.4 to E1-21a",
    "functions": [
     "FrozenCommit::prepare"
    ],
@@ -836,6 +853,37 @@
    "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
   },
   {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ops::Error::ENOMEM",
+   "rollback": "a namespace operation stages its edits, and each copy, encoding and read it needs, before the transaction changes (stage, visit, range), then plans and reserves every edit before it applies the list (apply). apply_follow's orphan-set inserts follow the edits and stay infallible until the ordered maps are converted (ledger 351)",
+   "functions": [
+    "Files::apply",
+    "Files::apply_follow",
+    "Files::follow",
+    "Files::range",
+    "Files::stage",
+    "Files::visit"
+   ],
+   "status": "converted",
+   "reason": "E1-15b staged namespace operations (DEV-79(3b))"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ordered.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ordered::NoMemory from try_reserve",
+   "rollback": "the map is unchanged: each allocation is a try_reserve before any entry moves. remove_at, the merge and retire_chunk move entries within room already held and keep a spare chunk only in existing capacity",
+   "functions": [
+    "OrderedMap::remove_at",
+    "OrderedMap::reserve_inserts",
+    "OrderedMap::retire_chunk",
+    "OrderedMap::try_clone",
+    "OrderedMap::try_insert"
+   ],
+   "status": "converted",
+   "reason": "plan 14.4's reservable ordered map (E1-15b, DEV-79(3)): reserve_inserts sets aside the chunks n inserts can need, so insert_reserved does not allocate"
+  },
+  {
    "file": "kernel/src/fs/breenfs/recover.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
@@ -895,7 +943,20 @@
     "View::read_node",
     "outgoing"
    ],
-   "status": "converted"
+   "status": "converted",
+   "reason": "E1-15 converted the refusable calls. Transaction node, count and delayed-reference inserts still use ordered maps without capacity reservation. DEV-79(3) requires edit memory at admission and DEV-80 requires the same for replay of a scratch edit onto the installed tree"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/txn.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: a btree read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "put_decoded_arc stages a node the edit already holds in an Arc; its node-map insert is an ordered-map insert (ledger 351). update_checked_root fills the slot reserve_root_change took, after check_root encoded the record",
+   "functions": [
+    "EditStore::put_decoded_arc",
+    "Transaction::update_checked_root"
+   ],
+   "status": "converted",
+   "reason": "E1-15b: no allocation after an operation's first change except the ordered-map inserts"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
@@ -927,7 +988,7 @@
    "functions": [
     "BreenFs::commit_generation_up_to"
    ],
-   "reason": "DEV-69 assigns the pressure callback and the ready write-group caller to E1-15 because they are part of BreenFS runtime publication.",
+   "reason": "DEV-69 assigns the pressure callback and the ready write group to E1-15. DEV-79(3) extends the pre-freeze boundary to all preparation storage in E1-15b",
    "status": "converted"
   },
   {
@@ -989,7 +1050,8 @@
     "SharedLedger::reserve",
     "WritableOwner::claim"
    ],
-   "status": "converted"
+   "status": "converted",
+   "reason": "E1-15 reserves the replay record slot and owned argument copies. DEV-80 requires E1-15b to also reserve the work of replaying each mutation at its admission during the frozen window"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
