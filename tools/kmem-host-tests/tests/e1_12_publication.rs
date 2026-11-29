@@ -139,3 +139,18 @@ fn mmap_lock_refusals_keep_their_errno_and_rollback_drops_the_lock() {
     assert!(!rollback.contains("reserve_split()"), "{what}: removal waits on two more intervals");
     at(&rollback, "try_remove(", what);
 }
+
+/// munmap of a range whose ends fall inside two different file VMAs splits
+/// the first, then the second. The second split can be refused, so
+/// unmap_range joins the first split back before it returns the error, and
+/// the address space keeps the VMAs and reverse-map bindings it had.
+#[test]
+fn munmap_rejoins_its_first_file_split_when_the_second_is_refused() {
+    let code = only("kernel/src/syscall/mmap.rs", "unmap_range");
+    let what = "unmap_range";
+    let first = at(&code, "file_map::isolate(", what);
+    let second = first + 1 + at(&code[first + 1..], "file_map::isolate(", what);
+    let rejoin = at(&code, "file_map::rejoin(", what);
+    assert!(rejoin > second, "{what}: the rejoin must follow the second split");
+    at(&only("kernel/src/memory/file_map.rs", "rejoin"), "bindings", "file_map::rejoin");
+}
