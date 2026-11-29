@@ -788,7 +788,8 @@ fn lru_insert(frame: PhysFrame) {
 
 /// A page leaves its cache's tree: off its list, unless a reclaim scan has
 /// it isolated, which then takes it off (`reclaim`). Its descriptor stops
-/// naming the cache.
+/// naming the cache under the lists' lock, so a scan's putback, which reads
+/// the owner under that lock, sees the removal and does not list it again.
 fn lru_remove(frame: PhysFrame) {
     let desc = desc(frame);
     let pfn = frame_pfn(frame);
@@ -797,10 +798,10 @@ fn lru_remove(frame: PhysFrame) {
         if bits & lru::ON_LRU != 0 {
             let _ = lists.remove(&mut DescLinks, pfn);
         }
+        desc.set_cache(0, 0);
         bits & lru::ISOLATED != 0
     })
     .unwrap_or(false);
-    desc.set_cache(0, 0);
     if !isolated {
         desc.clear_links();
     }
@@ -1258,10 +1259,17 @@ pub(crate) fn reclaim(target: usize, wait: bool) -> ReclaimReport {
             // the lock this call took once: it waits here even in direct
             // reclaim, since its holders only edit lists, with interrupts
             // masked, and a page left isolated would be lost to the lists.
+            // A kept page whose cache took it out of its tree since the
+            // verdict (`lru_remove` clears the owner under this lock) is
+            // gone: listing it again would leave the scan's reference, now
+            // its last, to free a frame the lists still link.
             let _ = with_lru(zone, true, |lists| {
                 for (slot, &pfn) in batch[..isolated].iter().enumerate() {
                     if !scanned(slot, &held) {
                         continue;
+                    }
+                    if matches!(verdicts[slot], Verdict::Keep { .. }) && desc(frame_of(pfn)).cache() == 0 {
+                        verdicts[slot] = Verdict::Gone;
                     }
                     match verdicts[slot] {
                         Verdict::Evicted | Verdict::Gone => {
