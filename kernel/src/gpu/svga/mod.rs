@@ -1487,3 +1487,6 @@ pub fn flush_rect(tag: Tag, ctx: u32, fence: u64, x: u32, y: u32, w: u32, h: u32
     b.c.update_screen_rect(x, y, w, h);
     Some(Request::new(tag, Some(fence), Some(cid), b))
 }
+
+#[cfg(test)]
+mod reset_test;
