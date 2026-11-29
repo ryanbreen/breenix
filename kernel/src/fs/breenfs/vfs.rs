@@ -5905,7 +5905,26 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         self.stop_scrub(deadline)?;
         let result = mapped.and_then(|()| self.sync_generation(Some(deadline), true));
         if let Err(error) = result {
-            self.inner.state.lock().fail("shutdown-sync", error);
+            let mut state = self.inner.state.lock();
+            // An allocation refusal is not a storage failure (DEV-79(3b),
+            // review C7): the sync's retention was refused, or its deadline
+            // passed while N waits for memory. Reopen admission and report
+            // ENOMEM, so the caller can retry teardown, as after a refused
+            // writeback above. The scrub stopped above stays stopped.
+            let refused = !state.failed && (error == Errno(ENOMEM)
+                || (error == Errno(ETIMEDOUT) && (state.parked.is_some() || state.memory_wait.is_some())));
+            if refused {
+                state.closed = false;
+                state.reap_shutdown = false;
+                return Err(Errno(ENOMEM));
+            }
+            state.fail("shutdown-sync", error);
+        }
+        // A generation parked for memory still holds receipts and grants:
+        // abandon it here, before the worker stops (review C7).
+        let parked = self.inner.state.lock().parked.take();
+        if let Some(parked) = parked {
+            let _ = self.abandon(parked, "parked", Errno(EIO));
         }
         signal.stop.store(true, Ordering::Release);
         signal.worker.wake();
