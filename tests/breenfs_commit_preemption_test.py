@@ -23,14 +23,18 @@ MAX_WORK_ITEMS_PER_POINT = 256
 LOOPS = {
     'vfs.rs': {
         'mapped_nodes': ('for entry in state.nodes.values()',),
-        'drain_pages': ('for &ino in &self.dirty_nodes',),
+        'drain_dirty': ('for &ino in &self.dirty_nodes',),
         'commit_generation_up_to': ('for ino in touched',
                                     'for (start, count) in prepared.data_ranges()',
                                     'for grant in grants'),
         'abandon': ('for grant in frozen.grants',),
-        'materialize': ('while steps < MATERIALIZE_STEPS', 'while steps < MATERIALIZE_STEPS'),
+        # The refresh walk; the replay walk is replay_share's (E1-15b).
+        'materialize': ('while steps < MATERIALIZE_STEPS',),
+        'replay_share': ('while *steps < MATERIALIZE_STEPS',),
     },
-    'dirty.rs': {'write_runs': ('while let Some((first, page)) = self.pages.pop_first()',)},
+    # Preparation drains pages in place (write_runs_shared); write_runs is
+    # that walk followed by a clear.
+    'dirty.rs': {'write_runs_shared': ('while let Some((&first, page)) = pages.next()',)},
     'txn.rs': {'settle_changes': ('loop',)},
     'commit.rs': {
         'wake': ('for waiter in &self.waiters',),
@@ -53,15 +57,23 @@ class CommitPreemption(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 self.assertRegex(without_point, pattern)
 
+    def assert_point_at_each(self, code, boundary, count):
+        """Each of `count` occurrences of `boundary` is followed by a point."""
+        with self.subTest(boundary=boundary):
+            self.assertEqual(len(re.findall(boundary, code)), count)
+            self.assertEqual(len(re.findall(rf'({boundary})\s*preemption_point\(\);', code)), count)
+
     def test_prepare_preempts_for_each_staged_node(self):
         source = strip_comments((BREENFS / 'commit.rs').read_text())
         prepare = function(source, 'prepare')
         for iteration in (
-            'txn.writes().map(|(&addr, node)|',
+            'for (&addr, node) in txn.writes()',
             'while let Some((_, node)) = nodes.first_key_value()',
-            'filled.into_iter().map(|(addr, (_, bytes))|',
+            'while let Some((addr, (_, bytes))) = filled.pop_first()',
         ):
             self.assert_point_at_boundary(prepare, re.escape(iteration) + r'\s*\{')
+        # Sizing the node maps walks the transaction's writes once more.
+        self.assertIn('txn.writes().inspect(|_| preemption_point()).count()', prepare)
 
     def test_fill_preempts_for_each_decoded_child_and_leaf_item(self):
         source = strip_comments((BREENFS / 'commit.rs').read_text())
@@ -82,11 +94,15 @@ class CommitPreemption(unittest.TestCase):
         space = strip_comments((BREENFS / 'space.rs').read_text())
         btree = strip_comments((BREENFS / 'btree.rs').read_text())
         promotion = function(space, 'promote')
-        self.assert_point_at_boundary(promotion,
-            re.escape('btree::visit_range(base, root, pending_key(0), pending_key(u64::MAX), &mut |key, bytes|') + r'\s*\{')
+        # Promotion walks PENDING twice: once to check, once to fill FREE's copy.
+        self.assert_point_at_each(promotion,
+            re.escape('btree::visit_range(base, root, pending_key(0), pending_key(u64::MAX), &mut |key, bytes|') + r'\s*\{',
+            2)
         self.assert_point_at_boundary(promotion,
             re.escape('for (&start, &length) in &released.runs') + r'\s*\{')
-        self.assertIn('range_limit(store, root, lower, upper, usize::MAX)', function(btree, 'range'))
+        # The free function, not Value::range.
+        free_range = btree[re.search(r'\bpub fn range<', btree).start():]
+        self.assertIn('range_limit(store, root, lower, upper, usize::MAX)', function(free_range, 'range'))
         self.assertIn(
             'visit_range_ordered(store, root, lower, upper, false, visit)',
             function(btree, 'visit_range'),
@@ -130,8 +146,10 @@ class CommitPreemption(unittest.TestCase):
         txn = strip_comments((BREENFS / 'txn.rs').read_text())
         self.assertIn('self.settle_changes()', function(txn, 'settle'))
         ops = strip_comments((BREENFS / 'ops.rs').read_text())
+        # One orphan map with flags: every entry, with or without work, is one
+        # scan item between points.
         self.assert_point_at_boundary(function(ops, 'reclaim_orphans'),
-            re.escape('while let Some(&ino) = self.orphan_work.range(cursor..).next() {')
+            re.escape('while let Some((&ino, &Orphan { work, .. })) = self.orphans.range(cursor..).next() {')
             + r'\s*' + re.escape('cursor = ino.checked_add(1).ok_or(Error::EIO)?;'))
         dirty = (BREENFS / 'dirty.rs').read_text()
         self.assertIn(f'run.len() < {MAX_WORK_ITEMS_PER_POINT} * BLOCK_SIZE', dirty)
