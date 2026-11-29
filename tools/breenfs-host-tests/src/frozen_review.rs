@@ -743,6 +743,48 @@ fn e1_15b_snapshot_delete_refusals_preserve_acknowledged_writes() {
     namespace_refusals(NamespaceEdit::DeleteRoot, format::NODE_SIZE);
 }
 
+// Review M1 on #3362 (second review): N creates a snapshot and the delete runs
+// in N+1 while N is frozen. The root's count is then N's, not N+1's own, so
+// the release writes a new entry into N+1's count map. Each refused
+// allocation of the delete must be ENOMEM with N+1's transaction healthy, and
+// the mount must publish whichever outcome it reported.
+#[test]
+fn e1_15b_snapshot_delete_while_its_creation_is_frozen_keeps_the_mount_writable() {
+    use super::dirty_heap_bound::sweep_allocation;
+    // Ordinal 0 counts the delete's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_112);
+        let node = open(&fs, b"file");
+        assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+        fs.inner.state.lock().files.snapshot(DESTINATION, false).unwrap();
+        let live = fs.clone();
+        let (result, points, poisoned) = commit_with(&fs, "publication", true, move || {
+            assert!(live.inner.state.lock().pending.is_some(), "N is not frozen");
+            // The delete's step under the mount lock (snapshot_request),
+            // without its sync, which waits for this publication.
+            let (result, points) = sweep_allocation(ordinal, || live.inner.state.lock().files.delete_root(DESTINATION));
+            (result, points, live.inner.state.lock().files.files.poisoned())
+        });
+        let context = (ordinal, points, result);
+        assert!(!poisoned, "a refused delete poisoned N+1: {context:?}");
+        let applied = match result {
+            Ok(()) => true,
+            // A refused read is a metadata allocation failure: by errno.
+            Err(error) if errno(error) == Errno(ENOMEM) => false,
+            Err(_) => panic!("snapshot delete failed: {context:?}"),
+        };
+        writable_with_acknowledged_bytes(&fs, &node, context);
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_113);
+        assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX, "{context:?}");
+        assert_eq!(snapshot_names(&cold).iter().any(|name| name == DESTINATION), !applied, "{context:?}");
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
 // Review C4 on #3362: a snapshot published by an earlier generation has no
 // cached reference count until a change of the live tree copies the shared
 // root. A delete that comes first reads the count from SPACE. Each refused
