@@ -623,3 +623,42 @@ fn exec_settles_its_credentials_before_the_kill() {
     }
     assert!(failures.is_empty(), "exec can refuse for credentials after the kill:\n{}", failures.join("\n"));
 }
+
+/// #3371 second review, Major 2 and Major 3's second part: past the kill,
+/// exec waits for the ended threads with no refusal, and a caught signal
+/// does not return it to the old image. The wait registered a wait-queue
+/// entry that could be refused (ENOMEM, which ended the process), ended
+/// for any signal (`wait_on`), and each later pass asked for the peer list
+/// again. Now the kill runs once, before `exec_point::run`'s loop
+/// (`kill_other_threads`); the loop only waits (`wait_for_other_threads`),
+/// on an entry exec's room holds (`reserve_other_threads_wait`), and only
+/// a fatal signal ends the wait (`wait_prepared_killable`).
+#[test]
+fn exec_waits_for_the_ended_threads_without_a_refusal() {
+    let manager = code("kernel/src/process/manager.rs");
+    let exec = code("kernel/src/syscall/exec.rs");
+    let point = code("kernel/src/syscall/exec_point.rs");
+    let mut failures = Vec::new();
+    if exec.contains("fn wait_for_other_threads(") {
+        let wait = flat(function(&exec, "wait_for_other_threads"));
+        if !wait.contains("wait_prepared_killable(") {
+            failures.push("wait_for_other_threads: a caught signal ends the wait".to_string());
+        }
+        for refused in ["wait_on(", "terminate_peers_for_exec("] {
+            if wait.contains(refused) {
+                failures.push(format!("wait_for_other_threads: `{refused}`"));
+            }
+        }
+    } else {
+        failures.push("no wait_for_other_threads".to_string());
+    }
+    if !function(&manager, "hold_exec_room").contains("reserve_other_threads_wait(") {
+        failures.push("hold_exec_room holds no entry for the wait".to_string());
+    }
+    let run = flat(function(&point, "run"));
+    match run.find("loop{") {
+        Some(at) if run[..at].contains("kill(") && !run[at..].contains("kill(") => {}
+        _ => failures.push("exec_point::run does not kill once, before its loop".to_string()),
+    }
+    assert!(failures.is_empty(), "exec's wait past the kill can be refused or interrupted:\n{}", failures.join("\n"));
+}

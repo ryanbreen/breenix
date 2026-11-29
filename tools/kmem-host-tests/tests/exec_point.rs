@@ -152,3 +152,13 @@ fn no_enomem_returns_after_the_kill() {
         }
     }
 }
+
+/// #3371 second review, Major 2: the other threads are told to end once. A
+/// commit that finds one still running waits again and asks for no second
+/// peer list, whose refusal past the kill would end the process.
+#[test]
+fn a_second_pass_asks_for_no_second_peer_list() {
+    let (result, log) = run(|_| Ok(()), vec![Ok(LEADER), Ok(LEADER)], vec![Attempt::GroupRunning, Attempt::Committed(0)]);
+    assert_eq!(result, Ok(0));
+    assert_eq!(log.kills, 1, "the second pass asked for the peer list again");
+}
