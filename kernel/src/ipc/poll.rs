@@ -316,9 +316,6 @@ pub fn tcp_rx_publication(fd_entry: &FileDescriptor) -> Option<(u64, usize)> {
         return None;
     };
     let conn_id = tcp.connection()?;
-    crate::net::tcp::with_tcp_connections(|connections| {
-        connections
-            .get(&conn_id)
-            .map(|conn| (conn.rx_publish_ns(), conn.rx_len()))
-    })
+    crate::net::tcp::tcp_snapshot(&conn_id)
+        .map(|snapshot| (snapshot.rx_publish_ns, snapshot.rx_len))
 }

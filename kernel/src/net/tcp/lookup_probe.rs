@@ -31,20 +31,21 @@ pub(super) fn reserve(index: Index) -> Result<(), i32> {
     Ok(())
 }
 
-/// Isolate the global table from tests in the harness that keep their flows.
-pub(crate) struct Fixture(TcpTables);
+/// Isolate the test's index memberships from other scripted peers.
+pub(crate) struct Fixture {
+    _tables: ownership::fixtures::Tables,
+}
 
 impl Fixture {
     pub(crate) fn new() -> Self {
-        Self(with_tcp(|tables| {
-            core::mem::replace(tables, TcpTables::new())
-        }))
+        Self {
+            _tables: ownership::fixtures::Tables::take(),
+        }
     }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        with_tcp(|tables| core::mem::swap(tables, &mut self.0));
         FAIL.set(None);
     }
 }
@@ -58,26 +59,36 @@ pub(crate) fn seed_wildcard(
         port,
         generation: 0,
     };
-    with_tcp(|tables| {
-        tables
-            .insert_listener(ListenSocket {
-                id,
-                backlog: 4,
-                owner_pid,
-                reuse: false,
-                ttl: 64,
-                rcv_cap: DEFAULT_RCVBUF / 2,
-                owner: None,
-            })
-            .unwrap()
-    });
+    let listener = Listener::try_new(ListenSocket {
+        id,
+        backlog: 4,
+        owner_pid,
+        reuse: false,
+        ttl: 64,
+        rcv_cap: DEFAULT_RCVBUF / 2,
+        owner: None,
+        closed: false,
+        option_revision: 0,
+        pending: Vec::new(),
+        ready: VecDeque::new(),
+    })
+    .unwrap();
+    ownership::insert_listener(listener, true).unwrap();
     id
 }
 
+pub(crate) fn tuple_shard(id: &ConnectionId) -> usize {
+    ownership::connection_shard(id)
+}
+
+pub(crate) fn port_shard(port: u16) -> usize {
+    ownership::port_shard(port)
+}
+
 pub(crate) fn parent(id: &ConnectionId) -> Option<ListenerId> {
-    with_tcp_connections(|conns| conns.get(id).and_then(|conn| conn.parent))
+    read_connection(id, |conn| conn.parent).flatten()
 }
 
 pub(crate) fn has_listener(id: ListenerId) -> bool {
-    with_tcp(|tables| tables.listener(id).is_some())
+    ownership::listener(id).is_some()
 }

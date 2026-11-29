@@ -246,11 +246,9 @@ or next-deadline selection. Use the wheel's populated buckets to find the next
 deadline. Measure pacing resolution before making it the default.
 [Varghese and Lauck, Hashed and Hierarchical Timing Wheels](https://www.cs.columbia.edu/~nahum/w6998/papers/sosp87-timing-wheels.pdf).
 
-### Lock order pending coordinator ruling
+### Lock order (ruled by DEV-83)
 
-The current TCP table lock serializes state, index changes and listener
-admission. Splitting it introduces the order below. PRs 6, 7, 11 and 12
-require a coordinator ruling on it under DEV-39(2).
+DEV-83(3) approves this order for PRs 6, 7, 11 and 12.
 
 - A socket owner may take its own backlog gate while holding socket state for
   the empty-check and release handoff. RX enqueues under the gate and drops it
@@ -276,8 +274,12 @@ require a coordinator ruling on it under DEV-39(2).
   taking any socket state lock. Receive readers pin a reference from a
   snapshot and revalidate before delivery.
 
-These are the only nestings proposed among E10 network locks. Routing,
-device submission and notifications run after the network locks are released.
+- Mask interrupts when acquiring a lock the receive path may take in
+  interrupt or completion context: the backlog gate, a timer-wheel lock
+  used in those contexts, and UDP snapshot publication.
+
+These are the approved nestings among E10 network locks. Release the
+network locks before routing, device submission, wakes or notifications.
 
 ### Socket memory, readiness and local delivery
 
@@ -805,3 +807,242 @@ Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed he
   advertised right edge can move left (the window shrinks), which RFC 9293
   §3.8.6 discourages. The byte-limited window moves left only by window-scale
   rounding, less than `2^shift` bytes per window update.
+
+
+### PR 6 details (DEV-39(2), DEV-83, DEV-85)
+
+- Bind and listener indexes select one of 16 shards by port so both exact
+  and wildcard listeners on that port are available under one acquisition.
+  Established shards mix the local and remote ports and remote address so
+  children of one listener can occupy different shards. The existing
+  keyed buckets still compare the complete key.
+- Bind entries carry the incarnation reference and read its published reuse
+  and expiry values because a bind conflict check cannot acquire protocol
+  state from a shard. Unlink compares the pinned incarnation in both indexes.
+- A listener reserves both its pending slot and room in the ready queue
+  before publishing a child to the established index. Closing detaches both
+  queues before taking any child lock. Pooling pending and ready capacity
+  preserves the existing backlog limit when applications change it.
+- The RX backlog keeps the 32-segment contention limit for segments that do
+  not extend the contiguous prefix, because in-order data within the advertised
+  window already has packet-pool backing and dropping it at that limit leaves
+  a hole. Direct RX retains only the accepted range. A contended arrival
+  retains the driver-owned fragments or copies borrowed data into the existing
+  pool before its driver buffer expires. After submission the output owner
+  drains pending arrivals in 16-segment state passes.
+- A receive lease tries the existing bounded drain after releasing its frame
+  snapshot lock if arrivals queued while it held the lock, because the
+  following user copy can fault before the lease returns to TCP.
+- The output owner stamps one packet or offload batch before submitting it.
+  An ACK arriving during submission waits on that incarnation's RX backlog
+  until the owner commits the flight or records the refusal, so a full ring
+  leaves the unsent range out of the flight. Once a submission has claimed
+  publication, close keeps the old tuple reserved until that submission
+  returns. Prepared work that has yet to claim publication is cancelled by
+  close. TCP and DMA continue to retire their references independently.
+- Gap charges use the existing atomic global count. A bounded array of
+  atomic holder hints carries the incarnation, span count and requested
+  target. The holder sheds the highest spans on its own next pass and
+  teardown returns any remaining charges. This replaces synchronous peer
+  eviction under DEV-85(2). The in-order repair rule from DEV-84 still applies.
+- Option snapshots carry their publication order because the fd's option lock
+  and TCP state must be acquired separately. The descriptor reserves
+  bind, connect, listen and disconnect transitions before releasing its own
+  metadata lock for network work. For diagnostics the snapshot adapter pins
+  through the index and copies the requested fields under just one state lock.
+- PR 6 keeps the timer scan and pins entries before visiting their state.
+  The timer wheel and its visit-count check are PR 7.
+- The production lock probes verify ordering and interrupt masking in the
+  scripted host peers. The rig's `network,tcp-send,tcp-recv` selection also
+  measures the bundled SSH round-trip row. Its case list has no concurrent
+  flows row.
+
+### PR 6 regression diagnosis (DEV-86)
+
+The first matched pair recorded 146 head RX admission drops and 0 on main.
+Three slow TCP RX samples recorded 13 to 14 drops each, while the two faster
+samples recorded 0. The diagnostic run predicts that if submission is
+blocking receive progress, those drops will appear at the 32-segment backlog
+limit while a dispatch is outstanding. If the copied RX path is starved
+instead, the frame-pool counter will rise. Since DEV-87 the progress-take
+counter counts each claim that is retried after another socket took its
+slot. The ACK worker counter counts queued RX handed to the TCP worker by
+`drive()` or by a state release. Ordinary delayed ACK deadlines retain their
+existing timer.
+
+The ARM64 QEMU diagnostic series at `cd219f4a4` passed quiet admission at
+load 2.80. TCP RX recorded 41 dispatch backlog drops and 13 slot drops over
+five verified samples. The drops occurred in the three slow samples. The one slow
+SCP upload recorded 25 dispatch backlog drops and no other admission loss.
+The two rows recorded 2,306 immediate ACK worker deferrals. Progress-take
+races, gate overflow outside dispatch, gap-share refusals, frame-pool refusals
+and metadata-allocation refusals each recorded 0. The slot counter covers
+both the in-order stream and the per-socket out-of-order admission limit.
+
+The fixed-peer check reproduces both counters when losing segment 33 creates
+a hole and the next 33 segments hit the gap limit (check-first `c925bf637`).
+The backlog now preserves
+the contiguous prefix beyond its ordinary cap through the already advertised
+right edge. The releasing owner drains it, and the check verifies the full
+stream byte for byte. The existing short-segment limit still governs in-flight
+data that genuinely exceeds the receive stream's fragment credit.
+
+DEV-39(2) detail from the follow-up review: the existing backlog edge also
+covers a larger window from an output that has claimed publication, because
+the peer can act on that offer before submission returns and TCP commits
+the window.
+
+An immediate ACK follows the state release when another CPU holds state.
+The output claim pairs with release and a state recheck, because the state
+holder can finish before the old output owner relinquishes the claim. A
+device refusal keeps the existing retry behavior. Progress frame claims
+publish the owner before exposing the live reference and rescan after a
+lost claim, because each socket serializes its own charge while sharing the
+reserve with other sockets.
+
+### PR 6 transmit attribution (DEV-87)
+
+The saved head2 TCP TX receipts kept CPU0 busy for the whole sample, as main2
+did, with about 5,050 virtio-net interrupts per 32 MB sample against about 520
+on main. Main sent the whole window under the table guard, which masks IRQs on
+ARM64 and disables bottom halves on x86, so ACKs waited in the RX ring for one
+NetRx pass. The head submitted with both enabled. The instrumented series
+`e10-6-txdiag-20261129` at `8c3b7ac74` recorded about 22,000 submissions per
+sample. About 20,100 output claims were lost in interrupt context, and about
+18,000 ACKs were queued behind an outstanding dispatch for a total of 159 ms.
+Worker handoffs numbered 0 to 3 per sample and writer space waits 0 to 2.
+The added cost was one interrupt and receive per few segments on top of the
+owner, not a wait.
+
+- Deviation (DEV-39(2)): output ownership runs with bottom halves disabled from
+  before the claim until after the release, and the release runs the softirqs
+  raised meanwhile where an interrupt return would. This restores the batching
+  that the table guard gave, and the owner cannot be preempted while it holds
+  the flag. No lock is added, and the DEV-83(3) order is unchanged.
+- The state reads behind the DEV-85(3) snapshot adapter are not read-only: a
+  read that observes a pending ACK sends it after unlocking, as DEV-86(2c)
+  requires.
+
+### PR 6 first and second matched pairs
+
+The four matched pairs used ARM64 QEMU 11.0.3 with HVF, four vCPUs, 2048 MiB
+and legacy VirtIO MMIO v1. Each series used the same Breenix root and workload
+binary digests and alternated samples with its own stock Linux 6.8.0-147 guest.
+Each pair has 100 verified receipts, five per row and guest in each series.
+The tables show medians and min–max ranges. The Linux gap is greater than 1×
+when Breenix is slower. DEV-82(2) compares the Breenix results and flags any
+worse median with disjoint ranges or a worsening greater than 3%.
+
+**Pair 1.** Main `cb4305f32` ran as `e10-6-main-20261129` at load 7.21.
+Head `46d8fb034` ran as `e10-6-head-20261129` at load 5.93.
+
+| Row | Main Breenix [range] | Main Linux [range] | Head Breenix [range] | Head Linux [range] | Breenix change | Gap to Linux, main → head | DEV-82(2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| TCP TX (MB/s) | 271.88 [254.28–276.68] | 352.06 [320.24–359.15] | 122.78 [122.31–126.13] | 358.90 [326.17–362.57] | -54.84% | 1.295× → 2.923× | Regression |
+| TCP RX (MB/s) | 414.54 [410.74–426.44] | 993.65 [851.06–1040.27] | 27.93 [23.16–328.11] | 825.43 [798.55–1013.49] | -93.26% | 2.397× → 29.553× | Regression |
+| SCP up (s) | 0.1706 [0.1437–0.1744] | 0.0834 [0.0785–0.0975] | 4.1895 [0.1513–4.4362] | 0.0843 [0.0806–0.0978] | +2355.89% | 2.045× → 49.689× | Regression |
+| SCP down (s) | 0.1683 [0.1647–0.1944] | 0.1075 [0.1024–0.1124] | 0.2233 [0.1735–0.2253] | 0.1113 [0.1048–0.1136] | +32.68% | 1.565× → 2.007× | Regression |
+| SSH round trip (s) | 0.0197 [0.0184–0.0211] | 0.0625 [0.0594–0.0716] | 0.0203 [0.0184–0.0235] | 0.0618 [0.0575–0.0656] | +3.06% | 0.315× → 0.328× | Regression |
+
+**Pair 2.** Main `cb4305f32` ran as `e10-6-main2-20261129` at load 7.29.
+Head `94587ef7d` ran as `e10-6-head2-20261129` at load 5.50. The head
+recorded 98 RX admission drops, 91 at dispatch backlog and seven at slot
+admission.
+
+| Row | Main Breenix [range] | Main Linux [range] | Head Breenix [range] | Head Linux [range] | Breenix change | Gap to Linux, main → head | DEV-82(2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| TCP TX (MB/s) | 278.44 [274.89–353.55] | 355.62 [325.85–360.50] | 119.48 [117.94–120.42] | 362.61 [329.07–367.10] | -57.09% | 1.277× → 3.035× | Regression |
+| TCP RX (MB/s) | 414.63 [388.76–426.81] | 845.11 [832.18–912.75] | 12.03 [11.22–354.05] | 862.11 [818.09–944.88] | -97.10% | 2.038× → 71.643× | Regression |
+| SCP up (s) | 0.1480 [0.1444–0.1745] | 0.0985 [0.0873–0.1432] | 0.1500 [0.1482–0.1558] | 0.0873 [0.0811–0.0924] | +1.38% | 1.502× → 1.719× | Pass |
+| SCP down (s) | 0.1991 [0.1646–0.1993] | 0.1055 [0.1025–0.1152] | 0.2224 [0.2192–0.2276] | 0.1037 [0.1024–0.1215] | +11.69% | 1.888× → 2.146× | Regression |
+| SSH round trip (s) | 0.0199 [0.0196–0.0213] | 0.0589 [0.0556–0.0643] | 0.0207 [0.0186–0.0222] | 0.0631 [0.0614–0.0716] | +4.02% | 0.338× → 0.329× | Regression |
+
+### PR 6 third matched pair (DEV-87(2d))
+
+Detached main `cb4305f32` ran as `e10-6-main3-20261129`. Head `2fa0494db`
+ran as `e10-6-head3-20261129`. The host boot slot recorded loads of 8.74
+and 6.78 at acquisition.
+
+| Row | Main Breenix [range] | Main Linux [range] | Head Breenix [range] | Head Linux [range] | Breenix change | Gap to Linux, main → head | DEV-82(2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| TCP TX (MB/s) | 258.89 [253.11–266.57] | 367.08 [329.47–374.83] | 277.07 [272.04–282.27] | 358.46 [314.95–360.64] | +7.02% | 1.418× → 1.294× | Pass |
+| TCP RX (MB/s) | 429.76 [414.09–436.53] | 985.96 [790.90–1043.63] | 302.77 [290.05–312.58] | 842.26 [775.91–1086.44] | -29.55% | 2.294× → 2.782× | Regression |
+| SCP up (s) | 0.1578 [0.1458–0.1736] | 0.0858 [0.0810–0.0967] | 0.1799 [0.1705–0.1821] | 0.0901 [0.0820–0.1397] | +13.96% | 1.841× → 1.997× | Regression |
+| SCP down (s) | 0.1677 [0.1627–0.1929] | 0.1059 [0.0986–0.1226] | 0.1966 [0.1652–0.2008] | 0.1071 [0.1057–0.1165] | +17.24% | 1.583× → 1.836× | Regression |
+| SSH round trip (s) | 0.0184 [0.0178–0.0201] | 0.0638 [0.0557–0.0699] | 0.0181 [0.0179–0.0223] | 0.0625 [0.0601–0.0656] | -1.79% | 0.288× → 0.289× | Pass |
+
+The head recorded 0 admission drops and 0 retransmissions over the series. At
+the head, TX samples took 498 to 531 virtio-net interrupts each, against about
+5,000 at `8c3b7ac74`. They lost 0 to 23 output claims each, and at most one ACK
+per sample waited in the backlog. PR 6 stays draft (DEV-87(3)).
+
+Open RX finding from the saved receipts: head TCP RX samples made 2,785 to
+3,928 context switches and 859 to 1,333 reschedule IPIs on CPU1, against 460
+to 605 and 269 to 350 on main. Each sample sent 9,447 to 10,024 ACK or
+window-update outputs and lost 17,900 to 25,200 output claims, 5,900 to
+8,600 of them in interrupt context. Interrupt-context receive accounted for
+70 to 81 ms of each 102 to 110 ms sample. The reader and NetRx contend for
+output ownership, and the reader is woken several times more often than on
+main. The third review examined the receive wake and window-update path.
+
+### PR 6 third review (DEV-87(3), DEV-39(2))
+
+The third matched pair prompted the review's regression Major. The review
+closed three code Majors with check-first fixes.
+
+- A refused output's retry request was published after the release. The
+  section's end runs a VirtIO completion's softirq, and a completion on another
+  CPU can run while the owner holds the claim. Either one could return the room
+  and find no request, which left the last drive before a writer slept waiting
+  for the retransmission timer. Checks: `7a4cbe491`. Fixes: `748b8e566` and
+  `61ef16c1f`.
+- An arrival that lost its claim just before release waited on a releasing
+  thread that could be preempted before it read the backlog. Check:
+  `254575994`. Fix: `748b8e566`.
+- A contended borrowed in-order segment was dropped under shared copy-pool
+  pressure with its progress frame free. Check: `02f746ecc`. Fix:
+  `c2c2dd317`.
+
+Deviations (DEV-39(2)):
+
+- The release decision runs inside the output section. Bottom halves are
+  re-enabled only after it has acted, so it cannot be split by preemption. A
+  thread makes at most eight output runs in one section, then schedules the
+  worker before leaving it. This lets the CPU's deferred interrupts run while
+  the worker covers the preemptible stretch. No lock is added, and the
+  DEV-83(3) order is unchanged.
+- `drain_deferred_tx` counts its passes. A refused owner compares the count it
+  read before the refusal with the count after it publishes its request. This
+  is the existing request flag with a sequence count beside it, not a new
+  interface. A pass counted after the request is published swaps it, and an
+  earlier pass makes the owner retry itself.
+- The backlog publishes the uncontended path's progress allowance (the reader's
+  queue empty, one MSS of frames) beside its edges. The contended path uses
+  that allowance only after a frame-pool refusal, and only for a segment that
+  extends the queue's in-order prefix inside the offered window. The pool's
+  per-connection charge still caps it.
+
+### PR 6 fourth matched pair (DEV-89)
+
+Detached main `cb4305f32` ran first as `e10-6-main4-20261129`, followed in
+the same sitting by head `b91fad7f4` as `e10-6-head4-20261129`. Both used
+`--cases network,tcp-send,tcp-recv`. The quiet-host gate admitted main at
+load 8.38 and the head at 6.38 against a threshold of 9.0.
+
+| Row | Main Breenix [range] | Main Linux [range] | Head Breenix [range] | Head Linux [range] | Breenix change | Gap to Linux, main → head | DEV-82(2) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| TCP TX (MB/s) | 260.64 [251.76–275.50] | 354.34 [305.58–364.71] | 280.42 [272.85–282.57] | 355.30 [322.34–362.74] | +7.59% | 1.359× → 1.267× | Pass |
+| TCP RX (MB/s) | 410.91 [397.11–439.73] | 835.24 [807.60–880.75] | 328.44 [323.89–352.03] | 858.69 [809.58–883.70] | -20.07% | 2.033× → 2.614× | Regression |
+| SCP up (s) | 0.1604 [0.1457–0.1722] | 0.0862 [0.0788–0.0990] | 0.1668 [0.1561–0.1843] | 0.0870 [0.0856–0.0931] | +4.04% | 1.861× → 1.919× | Regression |
+| SCP down (s) | 0.1959 [0.1630–0.2053] | 0.1101 [0.1035–0.1196] | 0.1677 [0.1618–0.1976] | 0.1076 [0.1069–0.1126] | -14.40% | 1.779× → 1.558× | Pass |
+| SSH round trip (s) | 0.0182 [0.0181–0.0196] | 0.0655 [0.0614–0.0667] | 0.0185 [0.0174–0.0201] | 0.0648 [0.0603–0.0660] | +1.58% | 0.278× → 0.285× | Pass |
+
+TCP RX throughput fell 20.07% with disjoint ranges. SCP upload took 4.04%
+longer with overlapping ranges. TCP TX, SCP download and SSH round trip pass.
+Both Breenix runs recorded 0 RX admission drops, 0 retransmission timeouts
+and 0 retransmitted segments. Both Linux runs recorded 0 timeouts and
+0 retransmitted segments. PR #3365 stays parked as a draft under DEV-89.
+
+Receipts and serial logs are under `~/Library/Caches/breenix-bench/runs/`.
+The matching Linux and Breenix series and provenance are under
+`~/Library/Caches/breenix-devbox/bench-series/`, using the run IDs above.

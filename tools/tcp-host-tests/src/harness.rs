@@ -200,11 +200,14 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'sta
         window: header.window_size,
         sack: sack_blocks(segment),
     });
+    use tcp::concurrency_probe::{event, Event};
+    event(Event::WireOutput(header.src_port));
     Ok(())
 }
 
 /// A connection this host opened to the scripted peer, which acknowledges what
 /// the check tells it to and sends no data.
+#[derive(Clone, Copy)]
 pub struct Flow {
     pub id: ConnectionId,
     /// The first sequence number of our data.

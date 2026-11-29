@@ -9,8 +9,18 @@ std::thread_local! {
     pub static FRAME_CLONES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static BEFORE_PROGRESS_CLAIM: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { core::cell::RefCell::new(None) };
+}
+
 pub const FRAME_SIZE: usize = 4096;
+// Progress claims retried after another socket took the selected slot.
+// A lost claim rescans the reserve instead of refusing.
+pub static PROGRESS_TAKE_RACES: AtomicU64 = AtomicU64::new(0);
 const RUN: usize = 16;
+const PROGRESS_CLAIMED: usize = usize::MAX;
 
 struct Slot {
     virt: AtomicU64,
@@ -123,20 +133,22 @@ impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
         capacity - PROGRESS.min(capacity / 2)
     }
 
-    // TCP serializes progress admissions and readiness checks with its
-    // connection lock. Releases only decrement refs, so an owner's charge
-    // survives until the last stream, copy or device reference drops.
+    // A socket serializes its own progress admissions and readiness checks.
+    // Other sockets can claim slots concurrently. A claim publishes its
+    // owner before making the first reference visible, and the charge lasts
+    // through the final stream, copy or device reference.
     fn progress_slot(&self, owner: u64, limit: usize) -> Option<(&Slot, &AtomicU64)> {
         let capacity = self.capacity();
         let slots = &self.slots[self.progress_start(capacity)..capacity];
         let mut free = None;
         let mut charged = 0;
         for (slot, slot_owner) in slots.iter().zip(&self.progress_owners) {
-            if slot.refs.load(Ordering::Acquire) == 0 {
+            let refs = slot.refs.load(Ordering::Acquire);
+            if refs == 0 {
                 if free.is_none() {
                     free = Some((slot, slot_owner));
                 }
-            } else if slot_owner.load(Ordering::Relaxed) == owner {
+            } else if refs != PROGRESS_CLAIMED && slot_owner.load(Ordering::Relaxed) == owner {
                 charged += 1;
                 if charged >= limit {
                     return None;
@@ -151,10 +163,25 @@ impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
     }
 
     pub fn take_progress(&'static self, owner: u64, limit: usize) -> Option<Frame> {
-        let (slot, slot_owner) = self.progress_slot(owner, limit)?;
-        slot.refs.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).ok()?;
-        slot_owner.store(owner, Ordering::Relaxed);
-        Some(Frame(slot))
+        loop {
+            let (slot, slot_owner) = self.progress_slot(owner, limit)?;
+            #[cfg(test)]
+            if let Some(interleave) = BEFORE_PROGRESS_CLAIM.with(core::cell::RefCell::take) {
+                interleave();
+            }
+            if slot
+                .refs
+                .compare_exchange(0, PROGRESS_CLAIMED, Ordering::Acquire, Ordering::Relaxed)
+                .is_ok()
+            {
+                slot_owner.store(owner, Ordering::Relaxed);
+                slot.refs.store(1, Ordering::Release);
+                return Some(Frame(slot));
+            }
+            // The selected slot changed hands. Rescan the whole reserve
+            // before reporting exhaustion.
+            PROGRESS_TAKE_RACES.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -370,4 +397,31 @@ impl Fragments {
             at += bytes.len();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn dev86_progress_claim_retries_with_another_slot_free() {
+    use std::{cell::RefCell, rc::Rc};
+
+    static POOL: FramePool<4, 2> = FramePool::new();
+    assert_eq!(POOL.provision(4), 4);
+    let competing_frame = Rc::new(RefCell::new(None));
+    let competing_claim = competing_frame.clone();
+    BEFORE_PROGRESS_CLAIM.with(|hook| {
+        hook.replace(Some(Box::new(move || {
+            competing_claim.replace(POOL.take_progress(2, 1));
+        })));
+    });
+    let before = PROGRESS_TAKE_RACES.load(Ordering::Relaxed);
+    let frame = POOL.take_progress(1, 1);
+    assert!(competing_frame.borrow().is_some());
+    assert_eq!(
+        (
+            frame.is_some(),
+            PROGRESS_TAKE_RACES.load(Ordering::Relaxed) - before
+        ),
+        (true, 1),
+        "a claim that lost its slot to a competing connection takes the other free slot"
+    );
 }

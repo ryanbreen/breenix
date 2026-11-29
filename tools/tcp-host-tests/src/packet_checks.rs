@@ -776,39 +776,79 @@ fn peek_waitall_returns_when_silly_window_avoidance_holds_the_window_closed() {
 }
 
 #[test]
-fn full_gap_budget_makes_room_for_a_third_connection() {
+fn tcp_concurrency_full_gap_budget_requests_trim_on_holder_next_pass() {
     let _serial = harness::lock(5_480_000);
-    let first = Flow::connect(40565);
-    let second = Flow::connect(40566);
-    let third = Flow::connect(40567);
+    let first = Flow::connect_sack(40565);
+    let second = Flow::connect_sack(40566);
+    let third = Flow::connect_sack(40567);
     let drops = harness::stat("rx_admission_drops");
-    for (flow, spans) in [(&first, 32), (&second, 31)] {
-        for i in 1..=spans {
+    for flow in [&first, &second] {
+        for i in 1..=32 {
             flow.send_at(flow.peer_next().wrapping_add(i * 2), &[0x5a]);
         }
     }
-    third.send_at(third.peer_next().wrapping_add(2), &[0xa5]);
     assert_eq!(harness::stat("rx_admission_drops"), drops, "64 spans fit");
-    // The second span needs to reclaim a slot from the largest holder.
-    third.send_at(third.peer_next().wrapping_add(4), &[0xa5]);
-    // Repair around both spans without covering them, so the bytes read
-    // show that each span was kept.
+    first.sent();
+
+    let third_seq = third.peer_next().wrapping_add(2);
+    third.send_at(third_seq, &[0xa5]);
+    let dropped = harness::stat("rx_admission_drops") - drops;
+    let rejected_sack = third.sent().last().unwrap().sack.clone();
+
+    // Visiting the largest holder lets it trim its own highest spans. Its
+    // next SACK keeps the hole's nearest spans and omits the farthest one.
+    // Ask for an ACK without filling the hole.
+    let first_seq = first.peer_next();
+    first.send_at(first_seq.wrapping_sub(1), &[0]);
+    let sack = first.sent().last().unwrap().sack.clone();
+
+    third.send_at(third_seq, &[0xa5]);
     third.send_at(third.peer_next(), &[1, 2]);
-    third.send_at(third.peer_next().wrapping_add(3), &[4]);
-    let mut bytes = [0; 5];
+    let mut bytes = [0; 3];
     let third_read = tcp::tcp_recv(&third.id, &mut bytes);
-    // The first connection keeps the nearest 31 spans. Its farthest span
-    // would extend this repair by one byte if it still held the slot.
-    first.send_at(first.peer_next(), &[0; 64]);
-    let first_read = first.read(65);
-    second.send_at(second.peer_next(), &[0; 62]);
-    let second_read = second.read(63);
     for flow in [&first, &second, &third] {
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     }
-    assert_eq!(third_read, Ok(5));
-    assert_eq!(bytes, [1, 2, 0xa5, 4, 0xa5]);
-    assert_eq!((first_read, second_read), (64, 63));
+    assert_eq!(dropped, 1);
+    assert!(rejected_sack.is_empty());
+    assert!(!sack.is_empty());
+    assert!(sack
+        .iter()
+        .all(|&(_, end)| end.wrapping_sub(first_seq) <= 43));
+    assert_eq!(third_read, Ok(3));
+    assert_eq!(bytes, [1, 2, 0xa5]);
+}
+
+#[test]
+fn tcp_concurrency_gap_holder_close_returns_requested_credit_once() {
+    let _serial = harness::lock(5_490_000);
+    let first = Flow::connect(43641);
+    let second = Flow::connect(43642);
+    let third = Flow::connect(43643);
+    let fourth = Flow::connect(43644);
+    let drops = || harness::stat("rx_admission_drops");
+    let fill = |flow: &Flow| {
+        for i in 1..=32 {
+            flow.send_at(flow.peer_next().wrapping_add(i * 2), &[0x5a]);
+        }
+    };
+    fill(&first);
+    fill(&second);
+
+    let before_request = drops();
+    third.send_at(third.peer_next().wrapping_add(2), &[0x5a]);
+    let requested = drops() - before_request;
+    tcp::tcp_close_connection(&first.id, true, false).unwrap();
+
+    let before_fill = drops();
+    fill(&third);
+    let refill_drops = drops() - before_fill;
+    fourth.send_at(fourth.peer_next().wrapping_add(2), &[0x5a]);
+    let at_capacity = drops() - before_fill;
+    for flow in [&second, &third, &fourth] {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!((requested, refill_drops, at_capacity), (1, 0, 1));
 }
 
 #[test]
@@ -846,9 +886,9 @@ fn shared_pressure_keeps_mmio_receive_moving() {
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     }
     assert!(!replenished, "the reader needed the copy pool to make progress");
-    // The third holder can retain a third of the 64-span budget by
-    // reclaiming slots from the first two. Its remaining arrivals hit its share.
-    assert_eq!((gap_drops, read, bytes), (32 - 64 / 3, Ok(64), packet));
+    // Only the third holder runs once the budget fills, so the first two
+    // keep their 64 spans until a later pass can service the trim request.
+    assert_eq!((gap_drops, read, bytes), (32, Ok(64), packet));
 }
 
 #[test]
@@ -914,4 +954,72 @@ fn blocking_send_retries_when_shared_backing_returns() {
             SyscallResult::Err(crate::errno::EAGAIN as u64)
         );
     });
+}
+
+#[test]
+fn virtio_completion_at_output_release_sends_the_refused_segment() {
+    use crate::net::tcp::concurrency_probe::{with_hook, Event};
+
+    const PORT: u16 = 40580;
+    let _serial = harness::lock(5_700_000);
+    let flow = Flow::connect(PORT);
+    let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
+    cfg.queue_max = 16;
+    device::install(cfg);
+    net_mmio::init().expect("fake virtio init");
+    device::with(|d| {
+        d.hold_tx = true;
+        d.suppress_notify = true;
+    });
+    WIRE.set(true);
+    let frame = [0u8; 64];
+    let mut filled = 0;
+    while net_mmio::transmit(&frame).is_ok() {
+        filled += 1;
+        assert!(filled <= 16);
+    }
+    drain_device();
+    tcp::drain_deferred_tx();
+    let before = flow.info().send_max;
+    let interrupted = std::rc::Rc::new(Cell::new(false));
+    let submits = std::rc::Rc::new(Cell::new(0));
+    with_hook(
+        {
+            let interrupted = interrupted.clone();
+            move |event| {
+                if event != Event::Submit(PORT) || interrupted.get() {
+                    return;
+                }
+                // The write's own drive and the closing drive of its send
+                // permit both find the ring full. The second is the last
+                // output pass before a blocking writer sleeps.
+                submits.set(submits.get() + 1);
+                if submits.get() == 2 {
+                    interrupted.set(true);
+                    // Another CPU's receive pass ends meanwhile and takes the
+                    // first refusal's retry request; its retry loses the claim.
+                    std::thread::scope(|scope| {
+                        scope.spawn(tcp::drain_deferred_tx).join().unwrap();
+                    });
+                    // The device completes the full ring while the owner
+                    // submits. Its softirq runs when the output section ends.
+                    crate::per_cpu::interrupt(|| {
+                        device::with(|d| d.complete_tx(1, usize::MAX));
+                        assert_ne!(net_mmio::reclaim_tx_completed(), 0);
+                        tcp::drain_deferred_tx();
+                    });
+                }
+            }
+        },
+        || flow.write(7),
+    );
+    let sent = flow.info().send_max;
+    drain_device();
+    device::with(|d| d.complete_tx(1, usize::MAX));
+    net_mmio::reclaim_tx_completed();
+    WIRE.set(false);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    assert!(interrupted.get());
+    // That completion was the last one, so no later completion retries it.
+    assert_eq!(sent, before.wrapping_add(7));
 }

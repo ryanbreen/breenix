@@ -157,6 +157,14 @@ pub mod task {
         pub fn current_cpu() -> usize {
             0
         }
+
+        pub fn is_initialized() -> bool {
+            true
+        }
+
+        pub fn do_softirq() -> bool {
+            crate::per_cpu::run_softirqs()
+        }
     }
 
     pub mod thread {
@@ -305,9 +313,76 @@ pub mod ipc {
 
 pub mod socket;
 
+/// One CPU's interrupt state, per test thread. A device interrupt raises a
+/// softirq that runs at interrupt exit, or later at the end of a section
+/// that disabled bottom halves.
 pub mod per_cpu {
+    use std::cell::{Cell, RefCell};
+
+    std::thread_local! {
+        static BH_DISABLED: Cell<u32> = const { Cell::new(0) };
+        static SERVING: Cell<bool> = const { Cell::new(false) };
+        static PENDING: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+        static PREEMPTION: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+    }
+
     pub fn in_interrupt() -> bool {
-        false
+        SERVING.get()
+    }
+
+    pub fn bh_disable() {
+        BH_DISABLED.set(BH_DISABLED.get() + 1);
+    }
+
+    pub fn bh_enable() {
+        BH_DISABLED.set(BH_DISABLED.get() - 1);
+        if preempt_count() == 0 {
+            if let Some(switch) = PREEMPTION.take() {
+                switch();
+            }
+        }
+    }
+
+    /// The scheduler may switch this thread out at the next point where
+    /// re-enabling bottom halves makes it preemptible; `switch` observes
+    /// the state the thread leaves behind there.
+    pub fn at_next_preemption_point(switch: impl FnOnce() + 'static) {
+        PREEMPTION.set(Some(Box::new(switch)));
+    }
+
+    pub fn preempt_count() -> u32 {
+        BH_DISABLED.get() + u32::from(SERVING.get())
+    }
+
+    /// Whether the scheduler could switch this thread out here.
+    pub fn preemptible() -> bool {
+        preempt_count() == 0
+    }
+
+    pub fn softirq_pending() -> u32 {
+        PENDING.with_borrow(|pending| u32::from(!pending.is_empty()))
+    }
+
+    /// A device interrupt on this CPU whose softirq is `softirq`.
+    pub fn interrupt(softirq: impl FnOnce() + 'static) {
+        PENDING.with_borrow_mut(|pending| pending.push(Box::new(softirq)));
+        crate::task::softirqd::do_softirq();
+    }
+
+    pub(crate) fn run_softirqs() -> bool {
+        if preempt_count() != 0 {
+            return false;
+        }
+        let mut ran = false;
+        while let Some(softirq) =
+            PENDING.with_borrow_mut(|pending| (!pending.is_empty()).then(|| pending.remove(0)))
+        {
+            SERVING.set(true);
+            softirq();
+            SERVING.set(false);
+            ran = true;
+        }
+        ran
     }
 }
 
@@ -322,8 +397,27 @@ pub mod tracing {
     }
 }
 
+std::thread_local! {
+    static IRQ_MASKED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
 pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IRQ_MASKED.set(self.0);
+        }
+    }
+    let _restore = Restore(IRQ_MASKED.replace(true));
     f()
+}
+
+pub(crate) fn interrupts_masked() -> bool {
+    IRQ_MASKED.get()
+}
+
+pub fn arch_interrupts_enabled() -> bool {
+    !IRQ_MASKED.get()
 }
 
 pub fn arch_halt_with_interrupts() {}
@@ -332,6 +426,7 @@ mod newreno_checks;
 mod offload_checks;
 mod window_checks;
 
+mod concurrency_checks;
 mod lookup_checks;
 mod nagle_checks;
 

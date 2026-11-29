@@ -18,7 +18,7 @@ struct Entry<T> {
 /// Values live in a dense vector. Chains use indices so growth can rebuild the
 /// heads without moving values, and removal can repair the slot moved into the
 /// hole without scanning either chain. Callers compare the full key and hold
-/// the TCP lock throughout reservation, insertion, lookup and removal.
+/// the shard lock throughout reservation, insertion, lookup and removal.
 pub(super) struct Buckets<T> {
     key: [u8; 16],
     heads: Vec<usize>,
@@ -42,23 +42,8 @@ impl<T> Buckets<T> {
         &self.entries[index].value
     }
 
-    pub fn get_mut(&mut self, index: usize) -> &mut T {
-        &mut self.entries[index].value
-    }
-
-    pub fn get_with_others_mut(&mut self, index: usize) -> (&mut T, impl Iterator<Item = &mut T>) {
-        let (before, rest) = self.entries.split_at_mut(index);
-        let (entry, after) = rest.split_first_mut().unwrap();
-        let others = before.iter_mut().chain(after).map(|entry| &mut entry.value);
-        (&mut entry.value, others)
-    }
-
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.entries.iter().map(|entry| &entry.value)
-    }
-
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.entries.iter_mut().map(|entry| &mut entry.value)
     }
 
     fn bucket(&self, hash: u64) -> usize {

@@ -106,20 +106,36 @@ fn indexed_demux_and_bind_consult_only_their_buckets() {
     let wildcard = lookup_probe::seed_wildcard(listen_port, ProcessId(1));
 
     // Same buckets, different complete keys, inserted after the wanted entry.
+    let shard = |remote_port| {
+        lookup_probe::tuple_shard(&ConnectionId {
+            local_ip: LOCAL_IP,
+            local_port: target,
+            remote_ip: PEER_IP,
+            remote_port,
+        })
+    };
     let peer = (PEER_PORT + 1..u16::MAX)
-        .find(|&port| tuple_hash(target, port) & 255 == tuple_hash(target, PEER_PORT) & 255)
+        .find(|&port| {
+            shard(port) == shard(PEER_PORT)
+                && tuple_hash(target, port) & 255 == tuple_hash(target, PEER_PORT) & 255
+        })
         .unwrap();
     let other = active(target, peer).unwrap();
-    // The 96 unrelated endpoints of each kind grow the combined bind
-    // index to 512 buckets in this fixture.
-    let bind_collision = (60001..u16::MAX)
-        .find(|&port| port_hash(port) & 511 == port_hash(bind_port) & 511)
+    // Choose a collision within the bind shard, across any growth caused
+    // by the unrelated endpoints.
+    let bind_collision = (1025..u16::MAX)
+        .find(|&port| {
+            port != bind_port
+                && lookup_probe::port_shard(port) == lookup_probe::port_shard(bind_port)
+                && port_hash(port) & 255 == port_hash(bind_port) & 255
+        })
         .unwrap();
     tcp_bind_port(LOCAL_IP, bind_collision, false).unwrap();
     let listener_collision = (60001..u16::MAX)
         .find(|&port| {
-            listener_hash(LOCAL_IP, port) & 255 == listener_hash(LOCAL_IP, listen_port) & 255
-                && port_hash(port) & 511 != port_hash(bind_port) & 511
+            lookup_probe::port_shard(port) == lookup_probe::port_shard(listen_port)
+                && listener_hash(LOCAL_IP, port) & 63 == listener_hash(LOCAL_IP, listen_port) & 63
+                && port_hash(port) & 7 != port_hash(bind_port) & 7
         })
         .unwrap();
     listen(LOCAL_IP, listener_collision).unwrap();

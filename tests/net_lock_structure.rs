@@ -771,10 +771,16 @@ fn validate_unmatched_tcp_rst_is_dropped(source: &str) -> Result<(), String> {
     let handle_mask = code_mask(handle);
 
     let listener_return = handle
-        .find("if listener_found")
+        .find("if let Some(listener) = ownership::listener_for")
         .ok_or_else(|| "handle_tcp lost its listener-found return".to_string())?;
-    let (_, listener_return_close) = braced_block_span(handle, &handle_mask, listener_return)
-        .ok_or_else(|| "cannot parse handle_tcp listener-found return".to_string())?;
+    let (listener_return_open, listener_return_close) =
+        braced_block_span(handle, &handle_mask, listener_return)
+            .ok_or_else(|| "cannot parse handle_tcp listener-found return".to_string())?;
+    if !normalized_code(&handle[listener_return_open..=listener_return_close])
+        .ends_with("return; }")
+    {
+        return Err("handle_tcp listener branch must return after handling".to_string());
+    }
     let send_rst = handle
         .find("send_rst(local_ip, ip.src_ip, &header);")
         .ok_or_else(|| "handle_tcp lost its no-socket RST response".to_string())?;
@@ -818,7 +824,6 @@ fn every_cross_context_net_static_is_guarded_or_declared_thread_only() {
     // static needs no edit here. Update this floor only when a listed static is legitimately
     // deleted.
     const DISCOVERY_FLOOR: &[&str] = &[
-        "TCP_CONNECTIONS",
         "ARP_CACHE",
         "NET_CONFIG",
         "LOOPBACK_QUEUE",
