@@ -665,6 +665,7 @@
     "FrozenCommit::prepare"
    ],
    "status": "ordered-map",
+   "collects": 2,
    "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
   },
   {
@@ -805,6 +806,7 @@
     "Files::new"
    ],
    "status": "ordered-map",
+   "collects": 2,
    "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
   },
   {
@@ -3155,6 +3157,7 @@
     "BreenFs::mount_with"
    ],
    "status": "ordered-map",
+   "collects": 1,
    "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
   },
   {

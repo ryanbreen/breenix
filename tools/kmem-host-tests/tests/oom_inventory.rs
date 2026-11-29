@@ -139,6 +139,8 @@ struct Scan {
     sites: BTreeMap<(String, String), usize>,
     /// Sites whose allocation cannot be backed by an earlier reservation.
     unconditional: BTreeMap<(String, String), usize>,
+    /// Every such site in each function: its line and the allocating API.
+    unconditional_apis: BTreeMap<(String, String), Vec<(usize, String)>>,
     /// Out-of-line modules declared under `#[cfg(test)]`.
     test_modules: BTreeSet<PathBuf>,
     /// The out-of-line module declarations: (declaring file, declared file).
@@ -155,13 +157,14 @@ struct Visitor<'a> {
 }
 
 impl Visitor<'_> {
-    fn record(&mut self, line: usize, unconditional: bool) {
+    fn record(&mut self, line: usize, unconditional: bool, api: &str) {
         if self.test_depth > 0 || self.in_fn == 0 {
             return;
         }
         let key = (self.rel.clone(), self.scope.join("::"));
         if unconditional {
             self.scan.unconditional.entry(key.clone()).or_insert(line);
+            self.scan.unconditional_apis.entry(key.clone()).or_default().push((line, api.to_string()));
         }
         self.scan.sites.entry(key).or_insert(line);
     }
@@ -179,7 +182,7 @@ impl Visitor<'_> {
     fn macro_body(&mut self, mac: &syn::Macro) {
         let name = mac.path.segments.last().map(|s| s.ident.to_string()).unwrap_or_default();
         if ALLOCATING_MACROS.contains(&name.as_str()) {
-            self.record(line_of(mac.path.segments.last().unwrap().ident.span()), true);
+            self.record(line_of(mac.path.segments.last().unwrap().ident.span()), true, &name);
         }
         let parser = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated;
         if let Ok(exprs) = mac.parse_body_with(parser) {
@@ -296,7 +299,8 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
             let segments: Vec<String> = path.path.segments.iter().map(|s| s.ident.to_string()).collect();
             if let [.., ty, function] = segments.as_slice() {
                 if ALLOCATING_CALLS.iter().any(|(t, f)| t == ty && f == function) {
-                    self.record(line_of(path.path.segments.last().unwrap().ident.span()), true);
+                    self.record(line_of(path.path.segments.last().unwrap().ident.span()), true,
+                        &format!("{ty}::{function}"));
                 }
             }
         }
@@ -313,7 +317,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
                 name.as_str(),
                 "reserve" | "reserve_exact" | "collect" | "to_vec" | "to_string" | "to_owned"
             );
-            self.record(line_of(call.method.span()), unconditional);
+            self.record(line_of(call.method.span()), unconditional, &name);
         }
         syn::visit::visit_expr_method_call(self, call);
     }
@@ -340,7 +344,7 @@ fn scan_kernel() -> Scan {
             .visit_file(&parsed);
         scan.test_modules.extend(file_scan.test_modules.iter().cloned());
         scan.children.extend(file_scan.children.iter().cloned());
-        per_file.push((file.clone(), file_scan.sites, file_scan.unconditional));
+        per_file.push((file.clone(), file_scan.sites, file_scan.unconditional, file_scan.unconditional_apis));
     }
     // A module declared from a test-only file is test-only too.
     let canonical = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
@@ -356,10 +360,11 @@ fn scan_kernel() -> Scan {
             break;
         }
     }
-    for (file, sites, unconditional) in per_file {
+    for (file, sites, unconditional, apis) in per_file {
         if !test_files.contains(&canonical(&file)) {
             scan.sites.extend(sites);
             scan.unconditional.extend(unconditional);
+            scan.unconditional_apis.extend(apis);
         }
     }
     scan
@@ -490,9 +495,11 @@ fn e1_18_has_no_unreserved_storage_allocations() {
 
 /// E1-15: BreenFS and ext2 have no allocation that an earlier reservation
 /// cannot back, and each of their inventory rows is converted. The only
-/// exceptions are named rows: an `ordered-map` row builds a `BTreeMap` or
-/// `BTreeSet`, which `alloc` gives no fallible insert (plan 14.4), and a
-/// `test` row is built only with a test feature.
+/// exceptions are named rows: a `test` row is built only with a test feature,
+/// and an `ordered-map` row names the `collect` builds of a `BTreeMap` or
+/// `BTreeSet` in its function, which `alloc` gives no fallible insert (plan
+/// 14.4). Such a row excepts exactly its `collects` count of `collect` sites;
+/// any other unconditional site in that function is reported.
 #[test]
 fn e1_15_has_no_unreserved_filesystem_allocations() {
     let filesystem = |file: &str| {
@@ -500,19 +507,43 @@ fn e1_15_has_no_unreserved_filesystem_allocations() {
     };
     let inventory = inventory();
     let rows = inventory["rows"].as_array().unwrap();
-    let excepted: BTreeSet<(String, String)> = rows.iter()
-        .filter(|row| (row["owner"] == "E1-15" && row["status"] == "ordered-map") || row["owner"] == "test")
-        .flat_map(|row| {
-            let file = row["file"].as_str().unwrap().to_string();
-            row["functions"].as_array().unwrap().iter()
-                .map(move |f| (file.clone(), f.as_str().unwrap().to_string()))
-        })
+    let functions = |row: &Value| -> Vec<(String, String)> {
+        let file = row["file"].as_str().unwrap().to_string();
+        row["functions"].as_array().unwrap().iter()
+            .map(|f| (file.clone(), f.as_str().unwrap().to_string()))
+            .collect()
+    };
+    let test_only: BTreeSet<(String, String)> = rows.iter()
+        .filter(|row| row["owner"] == "test")
+        .flat_map(functions)
         .collect();
+    let mut ordered: BTreeMap<(String, String), u64> = BTreeMap::new();
+    for row in rows.iter().filter(|row| row["owner"] == "E1-15" && row["status"] == "ordered-map") {
+        let collects = row["collects"].as_u64()
+            .unwrap_or_else(|| panic!("ordered-map row has no `collects` count: {row}"));
+        for site in functions(row) {
+            ordered.insert(site, collects);
+        }
+    }
     let scan = scan_kernel();
-    let mut sites: Vec<_> = scan.unconditional.iter()
-        .filter(|(site @ (file, _), _)| filesystem(file) && !excepted.contains(*site))
-        .map(|((file, function), line)| format!("{file}:{line} {function}"))
-        .collect();
+    let mut sites: Vec<String> = Vec::new();
+    for (site @ (file, function), line) in &scan.unconditional {
+        if !filesystem(file) || test_only.contains(site) {
+            continue;
+        }
+        let Some(&collects) = ordered.get(site) else {
+            sites.push(format!("{file}:{line} {function}"));
+            continue;
+        };
+        let apis = &scan.unconditional_apis[site];
+        let builds = apis.iter().filter(|(_, api)| api == "collect").count() as u64;
+        for (line, api) in apis.iter().filter(|(_, api)| api != "collect") {
+            sites.push(format!("{file}:{line} {function} ({api} beside its ordered-map row)"));
+        }
+        if builds != collects {
+            sites.push(format!("{file}:{line} {function} has {builds} collect sites; its ordered-map row names {collects}"));
+        }
+    }
     for row in rows {
         if row["owner"] == "E1-15" && row["status"] != "converted" && row["status"] != "ordered-map" {
             sites.push(format!("row not converted: {} {}", row["file"], row["functions"]));
