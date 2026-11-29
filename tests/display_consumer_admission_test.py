@@ -29,6 +29,11 @@ pub mod gpu {
     #[derive(Clone, Copy)]
     pub struct Mode { pub width: u32, pub height: u32, pub scale: u32 }
     pub struct Modes { pub current: u32, pub modes: [Mode; 1] }
+    impl Modes {
+        pub fn current_mode(&self) -> Option<Mode> {
+            self.modes.get(self.current as usize).copied()
+        }
+    }
     pub fn caps() -> (i64, Caps) {
         let ok = std::env::var_os("REFUSE_CAPS").is_none();
         READY.store(ok, Ordering::SeqCst);

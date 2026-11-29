@@ -43,8 +43,8 @@ struct ProcessRow {
 }
 struct Core(ProcessRow);
 impl Core {
-    fn proc_mut(&mut self, _: u64) -> &mut ProcessRow {
-        &mut self.0
+    fn create_proc(&mut self, _: u64) -> Result<&mut ProcessRow, i64> {
+        Ok(&mut self.0)
     }
 }
 fn with_core<R>(_: impl FnOnce(&mut Core) -> R) -> Option<R> {

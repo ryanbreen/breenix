@@ -104,7 +104,7 @@ fn reached_guard_matches_independent_boot_prefix_parse() {
     }).collect();
     // Green regression guard on the old sticky store; the other three tests
     // expose its overflow, as coordinator ledger line 596 specifies (#2824).
-    assert_eq!(boot_ribbon::reached(), expected);
+    assert_eq!(boot_ribbon::reached(), Some(expected));
 }
 
 #[test]

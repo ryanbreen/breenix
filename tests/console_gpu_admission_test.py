@@ -83,7 +83,9 @@ mod core {pub mod screen{pub fn describe()->(u64,u64){(0,0)}}pub mod console{use
 """.replace('DESCRIBE',describe))
         core=(ROOT/'kernel/src/gpu/mod.rs').read_text()
         self.assertIn('screen::await_binding()',item(core,'pub fn take_display('))
-        self.assertIn('screen::await_binding()',item(core,'fn read_back('))
+        readback = item(core, 'fn read_back(')
+        self.assertIn('read_back_impl(tgid, a, observer, arg, None)', readback)
+        self.assertIn('screen::await_binding()', item(core, 'fn read_back_impl('))
 
     def test_update_errors_and_decisive_case_lines_survive(self):
         console=(ROOT/'kernel/src/console/mod.rs').read_text()

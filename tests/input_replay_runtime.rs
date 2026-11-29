@@ -1,4 +1,6 @@
 //! Execute the production replay descriptor with only authority and the driver replaced.
+#![feature(allocator_api)]
+
 extern crate alloc;
 extern crate self as spin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -37,7 +39,9 @@ mod window {
     }
 }
 mod syscall {
-    pub mod errno { pub const EPERM:i32=1; pub const ENODEV:i32=19; pub const EINVAL:i32=22; pub const ENOSYS:i32=38; }
+    pub mod errno {
+        pub use breengel_abi::errno::{EINVAL, ENODEV, ENOMEM, ENOSYS, EPERM};
+    }
     pub mod fs {
         pub const S_IFREG:u32=0o100000;
         #[derive(Default)] pub struct Stat { pub st_mode:u32, pub st_nlink:u64, pub st_blksize:i64 }

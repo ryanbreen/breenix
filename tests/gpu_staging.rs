@@ -13,7 +13,9 @@ struct Proc { quota: quota::Quota }
 #[derive(Default)]
 struct Core { procs: BTreeMap<u64, Proc> }
 impl Core {
-    fn proc_mut(&mut self, tgid: u64) -> &mut Proc { self.procs.entry(tgid).or_default() }
+    fn create_proc(&mut self, tgid: u64) -> Result<&mut Proc, i64> {
+        Ok(self.procs.entry(tgid).or_default())
+    }
 }
 thread_local! {
     static CORE: RefCell<Core> = RefCell::new(Core::default());
@@ -74,12 +76,12 @@ mod quota;
 mod staging;
 
 fn setup(bytes: u64, limit: u64) {
-    with_core(|c| { c.procs.clear(); c.proc_mut(1).quota.held.store(bytes, Ordering::Relaxed); });
+    with_core(|c| { c.procs.clear(); c.create_proc(1).unwrap().quota.held.store(bytes, Ordering::Relaxed); });
     LIMITS.with(|l| { l.held.set(0); l.ceiling.set(limit); });
     FAIL_FRAMES.with(|f| f.set(false));
 }
 fn held() -> (u64, u64) {
-    (with_core(|c| c.proc_mut(1).quota.held.load(Ordering::Relaxed)).unwrap(), LIMITS.with(|l| l.held.get()))
+    (with_core(|c| c.create_proc(1).unwrap().quota.held.load(Ordering::Relaxed)).unwrap(), LIMITS.with(|l| l.held.get()))
 }
 #[test]
 fn quota_refusal_preserves_resource_bytes_and_never_reserves_process_memory() {

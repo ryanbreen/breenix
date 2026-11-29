@@ -18,6 +18,7 @@ class ConsoleBacking(unittest.TestCase):
         self.assertNotIn('Pages::new(',readback)
         self.assertIn('native_console_backing(surface)',readback)
         harness=r'''
+#![feature(allocator_api)]
 use std::{cell::Cell,sync::{Arc,Mutex,MutexGuard}};
 const PAGE:usize=4096;
 thread_local! {static ALLOCS:Cell<usize>=const{Cell::new(0)};}
@@ -25,7 +26,13 @@ struct Storage(Mutex<Option<Arc<Pages>>>);
 impl Storage {fn lock(&self)->MutexGuard<'_,Option<Arc<Pages>>>{self.0.lock().unwrap()}}
 static NATIVE_CONSOLE_BACKING:Storage=Storage(Mutex::new(None));
 struct Pages(usize);
-impl Pages {fn new(n:usize)->Option<Self>{ALLOCS.with(|v|v.set(v.get()+1));Some(Self(n))}fn bytes(&self)->usize{self.0*PAGE}}
+impl Pages {
+ fn new(n:usize)->Option<Self>{ALLOCS.with(|v|v.set(v.get()+1));Some(Self(n))}
+ fn bytes(&self)->usize{self.0*PAGE}
+ fn identify(&self, label: &str, owner: u64, resource: u64) {
+  assert_eq!((label, owner, resource), ("native-console-readback", 0, 0));
+ }
+}
 mod gk208 {pub struct ConsoleSurface {pub width:usize,pub height:usize}}
 // FUNCTION
 fn main(){

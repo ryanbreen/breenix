@@ -4,6 +4,22 @@ extern crate self as input_abi;
 pub use libbreenix::input::abi::{kind, syn, Capability};
 use std::sync::Mutex;
 
+mod syscall {
+    pub mod errno {
+        pub use breengel_abi::errno::ENOMEM;
+    }
+}
+
+mod tracing {
+    pub mod counter {
+        pub struct TraceCounter;
+        impl TraceCounter {
+            pub const fn new(_: &'static str, _: &'static str) -> Self { Self }
+            pub fn increment(&self) {}
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Device {
     Keyboard,
@@ -35,13 +51,18 @@ mod stream {
     pub static REMOVED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
     pub static BLOCKED: Mutex<bool> = Mutex::new(false);
     pub fn wake_service() {}
-    pub fn drain_hardware(d: Device, events: &[Event], stamp: u64, lost: bool) -> bool {
+    pub fn drain_hardware(
+        d: Device,
+        events: &[Event],
+        stamp: u64,
+        lost: bool,
+    ) -> Result<(), u64> {
         assert_eq!(stamp, 123);
         if *BLOCKED.lock().unwrap() {
-            return false;
+            return Err(libbreenix::Errno::EAGAIN as u64);
         }
         LOG.lock().unwrap().push((d.id, events.to_vec(), lost));
-        true
+        Ok(())
     }
     pub fn remove_hardware(d: Device) -> bool {
         REMOVED.lock().unwrap().push(d.id);

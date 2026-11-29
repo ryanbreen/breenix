@@ -38,14 +38,13 @@ class InputDiagnostics(unittest.TestCase):
 type Verdict<T = ()> = Result<T, String>;
 type CaseResult = Result<(), breenix_suite::suite::CaseError>;
 mod breenix_suite { pub mod suite {
-use std::fmt::Write;
 pub static RECORDS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 #[derive(Debug, PartialEq)] pub enum CaseError { Fail(String) }
 fn record(kind: &str, rest: &str) {
     let mut records = RECORDS.lock().unwrap();
     if records.len() < 12 { records.push(format!("{kind} {rest}")); }
 }
-IS_WORD
+#[path = "SUITE_VALUES"] mod values;
 VALUE
 }}
 MEASURED
@@ -73,7 +72,7 @@ fn main() {
     assert_eq!(measured(|| Ok(())), Ok(()));
     assert!(breenix_suite::suite::RECORDS.lock().unwrap().is_empty());
 }
-'''.replace('IS_WORD', function(suite, 'is_word')).replace('VALUE\n', function(suite, 'value') + '\n').replace('MEASURED', measured)
+'''.replace('SUITE_VALUES', str(ROOT / 'libs/libbreenix/src/suite_values.rs')).replace('VALUE\n', function(suite, 'value') + '\n').replace('MEASURED', measured)
             source = directory / 'producer.rs'
             source.write_text(harness)
             built = subprocess.run(['rustc', '--edition=2021', str(source), '-o', str(directory / 'producer')],

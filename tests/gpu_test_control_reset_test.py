@@ -19,6 +19,7 @@ class DisarmGauge(unittest.TestCase):
                      'pub fn reset_irq_masked(')
         harness = r'''
 use std::sync::atomic::{AtomicU64,AtomicBool,Ordering};
+fn arch_without_interrupts<T>(action: impl FnOnce() -> T) -> T { action() }
 struct Point(AtomicBool);
 impl Point { fn disarm(&self) { self.0.store(false,Ordering::Relaxed); } }
 static POINT_TABLE:[Point;2]=[Point(AtomicBool::new(true)),Point(AtomicBool::new(true))];

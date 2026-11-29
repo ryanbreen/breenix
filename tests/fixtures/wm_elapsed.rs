@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 type CaseResult = Result<(), String>;
 #[derive(Default)]
-struct State { clock:u64, fail:&'static str, case:&'static str, killed:bool, output:Vec<u8> }
+struct State { clock:u64, fail:&'static str, case:&'static str, killed:bool, output:Vec<u8>, pointer_requests:u32 }
 thread_local! {static STATE:RefCell<State> = RefCell::new(State::default());}
 fn now()->u64 {STATE.with(|s|s.borrow().clock)}
 fn advance(ns:u64){STATE.with(|s|s.borrow_mut().clock+=ns);}
@@ -15,6 +15,15 @@ mod signal {
 }
 mod breenix_suite {pub mod suite {
  pub fn running_case()->Option<&'static str>{Some(crate::STATE.with(|s|s.borrow().case))}
+ pub fn hostpointer_acked(x:u32,y:u32,w:u32,h:u32,buttons:u32,wheel:i32)->Result<u64,String>{
+  assert_eq!((x,y,w,h,wheel),(30,30,1280,800,0));
+  crate::STATE.with(|state| {
+   let mut state=state.borrow_mut();
+   assert_eq!(buttons,1-state.pointer_requests);
+   state.pointer_requests+=1;
+  });
+  Ok(crate::now().max(1))
+ }
 }}
 mod guest_fs {
  pub struct OpenOptions;
@@ -56,11 +65,10 @@ impl Client {
  }
  AWAIT
 }
-struct Desktop {wm:Child}
+struct Desktop {wm:Child, width:u32, height:u32}
 impl Desktop {
- fn launch(_:bool)->Result<Self,String>{Ok(Self{wm:Child{pid:42,reap_ns:0}})}
+ fn launch(_:bool)->Result<Self,String>{Ok(Self{wm:Child{pid:42,reap_ns:0},width:1280,height:800})}
  fn shown(&mut self,_:&Client)->CaseResult{Ok(())}
- fn pointer(&self,_:i32,_:i32,_:u32,_:i32)->CaseResult{Ok(())}
  FOCUS
 }
 fn children(_:i32,_:&str)->Result<Vec<i32>,String> {
@@ -99,6 +107,7 @@ fn expected(case:&str,wait:&str,ms:&str,deadline:&str)->Vec<String>{["VALUE","wm
   reset("pointer/press-order",fail);
   let mut d=Desktop::launch(false).unwrap();let mut c=Client::start(11).unwrap();
   assert_eq!(d.focus(&mut c).is_ok(),fail.is_empty());
+  assert_eq!(STATE.with(|s|s.borrow().pointer_requests),2);
   let r=rows();assert_eq!(r.len(),if fail.is_empty(){2}else{1},"{r:?}");
   assert_eq!(r[0][3],"positive-click");assert_eq!(r[0][5],"1000.000");
   if fail.is_empty(){

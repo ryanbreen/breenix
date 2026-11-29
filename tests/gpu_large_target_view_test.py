@@ -29,15 +29,10 @@ const A:u32=1;const B:u32=2;const C:u32=3;
 struct Present {fence:u64}
 fn present_view(_:u64,_:u64)->Result<Option<Present>,String>{Ok(VIEW.load(SeqCst).then_some(Present{fence:17}))}
 mod format {pub const B8G8R8A8:u32=0;}
-mod abi {
- pub mod op {pub const MODES:u32=1;}
- #[derive(Clone,Copy)] pub struct Mode {pub width:u32,pub height:u32}
- pub struct Modes {pub current:u32,pub count:u32,pub modes:[Mode;1]}
- impl Modes {pub const ZERO:Self=Self{current:0,count:0,modes:[Mode{width:0,height:0};1]};}
-}
+use gpu_abi::{self as abi, Plain};
 mod gpu {pub fn call_with(op:u32,m:&mut super::abi::Modes)->i64 {
  assert_eq!(op,super::abi::op::MODES);m.count=1;
- m.modes[0]=super::abi::Mode{width:super::WIDTH.load(super::SeqCst),height:super::HEIGHT.load(super::SeqCst)};0
+ m.modes[0]=super::abi::Mode{width:super::WIDTH.load(super::SeqCst),height:super::HEIGHT.load(super::SeqCst),scale:1,reserved:0};0
 }}
 // HELPERS
 // PREFIX
@@ -54,6 +49,10 @@ fn main(){
         priority=['taskpolicy','-b'] if sys.platform=='darwin' else []
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp);(p/'view.rs').write_text(harness)
-            subprocess.run(priority+['rustc','--edition=2021','-Adead_code',str(p/'view.rs'),'-o',str(p/'view')],check=True)
+            abi = p/'libgpu_abi.rlib'
+            subprocess.run(priority+['rustc','--edition=2021','-Dwarnings','--crate-name','gpu_abi',
+                '--crate-type','rlib',str(ROOT/'libs/gpu-abi/src/lib.rs'),'-o',str(abi)],check=True)
+            subprocess.run(priority+['rustc','--edition=2021','-Adead_code','-Dwarnings',
+                '--extern',f'gpu_abi={abi}',str(p/'view.rs'),'-o',str(p/'view')],check=True)
             subprocess.run([str(p/'view')],check=True)
 if __name__=='__main__': unittest.main()

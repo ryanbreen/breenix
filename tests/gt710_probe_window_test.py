@@ -1,7 +1,9 @@
 """Exercise the production diagnostic window with counted protected snapshots."""
+from contextlib import nullcontext
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,14 +102,16 @@ fn run(corrupt: bool, fail: bool) -> Result<(), &'static str> {
     }
 }
 '''.replace('BLOCK', block)
-        evidence = Path(sys.argv[1])
-        evidence.mkdir(parents=True, exist_ok=True)
-        path = evidence / 'probe-window.rs'
-        binary = evidence / 'probe-window'
-        path.write_text(fixture)
-        priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
-        subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test', str(path), '-o', str(binary)], check=True)
-        subprocess.run([str(binary)], check=True)
+        evidence_directory = nullcontext(sys.argv[1]) if len(sys.argv) > 1 else tempfile.TemporaryDirectory()
+        with evidence_directory as directory:
+            evidence = Path(directory)
+            evidence.mkdir(parents=True, exist_ok=True)
+            path = evidence / 'probe-window.rs'
+            binary = evidence / 'probe-window'
+            path.write_text(fixture)
+            priority = ['taskpolicy', '-b'] if sys.platform == 'darwin' else []
+            subprocess.run(priority + ['rustc', '--edition=2021', '-Dwarnings', '--test', str(path), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True)
 
 
 if __name__ == '__main__':

@@ -59,7 +59,7 @@ fn first_restored_frame_includes_the_captured_done_and_elapsed_time() {
     time::NOW.store(999999,std::sync::atomic::Ordering::Relaxed);
     let mut screen=Screen {layout,panel:None,panel_dirty:false,panel_updated_ms:None,ribbon_drop:false};
     screen.refresh_panel(0);
-    let reached=boot_ribbon::reached();
+    let reached=boot_ribbon::reached().expect("fixture stage snapshot");
     let suite=boot_ribbon::suite_status().unwrap();
     assert_eq!(suite.elapsed(999999),(1,1));
     let expected=panel::Panel::new(&screen.layout,suite,reached,false,999999);

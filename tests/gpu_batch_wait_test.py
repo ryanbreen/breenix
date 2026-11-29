@@ -39,6 +39,12 @@ const EINTR: i64 = -4;
 #[derive(Clone, Copy)] enum Tag { Sync(u64), Submit { serial: u64, last: bool }, Background }
 struct Request;
 struct Done { tag: Tag, answer: u32 }
+trait TryCopy {
+    fn try_copy(&self) -> Result<(), i64>;
+}
+impl TryCopy for () {
+    fn try_copy(&self) -> Result<(), i64> { Ok(()) }
+}
 mod virgl {
     use super::*;
     pub fn ctx_attach(tag: Tag, ctx: u32, id: u32) -> Request {
@@ -149,6 +155,7 @@ impl Core {
     }
     fn device_fence(&mut self) -> u64 { self.serial() }
     fn settle(&mut self, _: u32) {}
+    fn take_done(&mut self, serial: &u64) -> Option<Done> { self.done.remove(serial) }
     fn fault(&mut self) { panic!("unexpected fault") }
     fn sync_ended(&mut self, serial: u64, _: Option<Done>) { self.syncs.remove(&serial); }
     fn submit_returned(&mut self, _: u64, _: bool, _: Done) {}

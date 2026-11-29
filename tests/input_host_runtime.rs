@@ -34,17 +34,28 @@ pub mod input {
         pub static DEVICES: Mutex<Vec<Description>> = Mutex::new(Vec::new());
         pub static EVENTS: Mutex<Vec<(u32, Vec<Event>)>> = Mutex::new(Vec::new());
         pub static BLOCKED: AtomicBool = AtomicBool::new(false);
-        pub fn register_hardware(d: Description) -> Result<Device, &'static str> {
+        pub fn register_hardware_devices<const N: usize>(
+            descriptions: [Description; N],
+        ) -> Result<[Device; N], &'static str> {
             let mut devices = DEVICES.lock().unwrap();
-            let device = Device { id: devices.len() as u32 + 1, keyboard: d.keyboard };
-            devices.push(d); Ok(device)
+            Ok(descriptions.map(|description| {
+                let device = Device {
+                    id: devices.len() as u32 + 1,
+                    keyboard: description.keyboard,
+                };
+                devices.push(description);
+                device
+            }))
         }
         pub fn wake_service() {}
         pub fn notify_host() {}
-        pub fn drain_hardware(d: Device, events: &[Event], _: u64, lost: bool) -> bool {
+        pub fn drain_hardware(d: Device, events: &[Event], _: u64, lost: bool) -> Result<(), u64> {
             assert!(!lost);
-            if BLOCKED.load(Ordering::Relaxed) { return false; }
-            EVENTS.lock().unwrap().push((d.id, events.to_vec())); true
+            if BLOCKED.load(Ordering::Relaxed) {
+                return Err(libbreenix::Errno::EAGAIN as u64);
+            }
+            EVENTS.lock().unwrap().push((d.id, events.to_vec()));
+            Ok(())
         }
     }
 }
