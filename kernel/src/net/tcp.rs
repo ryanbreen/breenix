@@ -976,6 +976,8 @@ pub struct TcpConnection {
     ttl: u8,
     /// The owner set SO_KEEPALIVE.
     keepalive: bool,
+    /// TCP_NODELAY disables Nagle for new data on this connection.
+    nodelay: bool,
     /// When the last acceptable segment arrived, for keepalive.
     last_recv_ms: u64,
     /// Keepalive probes sent without an answer.
@@ -1151,6 +1153,7 @@ impl TcpConnection {
             reuse: false,
             ttl: super::ipv4::DEFAULT_TTL,
             keepalive: false,
+            nodelay: false,
             last_recv_ms: now_ms(),
             keepalive_probes: 0,
             fin_queued: false,
@@ -1488,6 +1491,7 @@ impl TcpConnection {
             self.repair = None;
         }
         let smss = u32::from(self.mss);
+        let mss = usize::from(self.mss);
         if self.tx_sent < self.tx_buffer.len()
             && self.send_unack == self.send_max
             && now_ms().saturating_sub(self.last_send_ms) > self.rto_ms
@@ -1504,31 +1508,44 @@ impl TcpConnection {
                 self.arm_retransmit();
                 return true;
             }
-            let want = (self.tx_buffer.len() - self.tx_sent).min(self.mss as usize);
+            let seq = self.send_next;
+            let new_data = !seq_lt(seq, self.send_max);
+            let mut want = (self.tx_buffer.len() - self.tx_sent).min(mss);
+            if !new_data {
+                // A rewound cursor may reach the end of the old flight
+                // mid-segment. Admit any subsequent new data separately.
+                want = want.min(self.send_max.wrapping_sub(seq) as usize);
+            }
+            let len = want.min(room);
+            // RFC 9293 3.7.4: hold short new data while any is in flight.
+            // Urgent notification and the data ahead of a FIN bypass Nagle.
+            if new_data
+                && len < mss
+                && self.send_unack != self.send_max
+                && !self.nodelay
+                && !self.fin_queued
+                && !self.snd_up.is_some_and(|up| seq_lt(seq, up))
+            {
+                return true;
+            }
             // `tx_sent` is what has left from `send_unack` to `send_next`: the
             // flight the congestion window admits against. A segment goes only
             // whole; one may whenever the flight is empty, so a window below
             // the SMSS cannot stall the connection.
             let allowance = (self.cc.cwnd() as usize).saturating_sub(self.tx_sent);
             let limited = allowance < want && self.tx_sent != 0;
-            if limited
-                && (seq_lt(self.send_next, self.send_max)
-                    || !self.recovery.limited_transmit_allows(want as u32, smss))
-            {
+            if limited && (!new_data || !self.recovery.limited_transmit_allows(want as u32, smss)) {
                 // The congestion window is full, and Limited Transmit does not
                 // apply: it sends only new data, one segment for each of the
                 // first two duplicates. The next ACK opens the window.
                 return true;
             }
-            let len = want.min(room);
-            let seq = self.send_next;
             // New data with at least two whole segments allowed by both windows
             // goes to a device that segments as one batch, debiting the flight
             // for the batch and counting the segments it stands for. A short
             // tail, a resend, urgent data and Limited Transmit go segment by
             // segment, as the data does when the route cannot take a batch.
-            let new_data = !seq_lt(seq, self.send_max);
-            if !limited && new_data && len == self.mss as usize && self.snd_up.is_none() {
+            if !limited && new_data && len == mss && self.snd_up.is_none() {
                 if let Some(limit) = super::tcp_batch_limit(self.id.remote_ip) {
                     let queued = self.tx_buffer.len() - self.tx_sent;
                     let segments = room.min(allowance).min(queued).min(limit) / len;
@@ -1555,7 +1572,7 @@ impl TcpConnection {
             if limited {
                 self.recovery.limited_transmit_sent(len as u32);
             }
-            if seq_lt(seq, self.send_max) {
+            if !new_data {
                 count_resend(self.resend);
             }
             self.tx_sent += len;
@@ -2586,15 +2603,17 @@ pub struct ConnOptions {
     pub rcvbuf: usize,
     pub sndbuf: usize,
     pub keepalive: bool,
+    pub nodelay: bool,
     pub reuse: bool,
     pub ttl: u8,
 }
 
-/// Bring a connection up to date with its socket's options.
-pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOptions) {
+/// Apply the socket's options. True if enabling NODELAY ran queued output and
+/// the caller should drain any resulting loopback packets after releasing its locks.
+pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOptions) -> bool {
     with_tcp_connections(|connections| {
         let Some(conn) = connections.get_mut(conn_id) else {
-            return;
+            return false;
         };
         // Read under the table lock: an older setter must never apply a
         // snapshot after a newer setter has updated this connection.
@@ -2609,10 +2628,16 @@ pub fn tcp_set_options(conn_id: &ConnectionId, options: impl FnOnce() -> ConnOpt
             conn.keepalive_probes = 0;
         }
         conn.keepalive = options.keepalive;
+        let flush = options.nodelay && !conn.nodelay && conn.has_output();
+        conn.nodelay = options.nodelay;
+        if flush {
+            conn.push_output();
+        }
         if let Some(deadline) = conn.keepalive_deadline() {
             note_timer_deadline(deadline);
         }
-    });
+        flush
+    })
 }
 
 /// Options inherited when the listener's handshake created this connection.

@@ -142,19 +142,18 @@ fn is_local_addr(addr: [u8; 4]) -> bool {
     addr == [0; 4] || addr[0] == 127 || addr == crate::net::config().ip_addr
 }
 
-/// Bring the connection up to date with the socket's SO_RCVBUF, SO_SNDBUF,
-/// SO_KEEPALIVE and SO_REUSEADDR: when it is made, and whenever one of them
-/// is set (`option_set`).
-fn apply_options(sk: &Socket, conn: &ConnectionId) {
+/// Apply the socket's options when a connection is made and as they change.
+fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
     tcp::tcp_set_options(conn, || {
         sk.common.with_opts(|o| tcp::ConnOptions {
             rcvbuf: o.rcvbuf,
             sndbuf: o.sndbuf,
             keepalive: o.keepalive,
+            nodelay: o.nodelay,
             reuse: o.reuseaddr,
             ttl: o.ttl,
         })
-    });
+    })
 }
 
 /// SO_LINGER with a positive time: wait, at most that long, for the peer to
@@ -525,7 +524,11 @@ impl ProtoOps for TcpSock {
 
     fn option_set(&self, sk: &Socket, _level: i32, _name: i32) {
         match self.state() {
-            TcpSockState::Connected(conn) => apply_options(sk, &conn),
+            TcpSockState::Connected(conn) => {
+                if apply_options(sk, &conn) {
+                    crate::net::drain_loopback_queue();
+                }
+            }
             TcpSockState::Listening { id, .. } => {
                 tcp::tcp_set_listener_options(id, || sk.common.with_opts(|o| (o.ttl, o.rcvbuf)));
             }

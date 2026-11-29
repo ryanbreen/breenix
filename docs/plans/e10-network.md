@@ -608,3 +608,29 @@ concurrency, loss or RTT named in the prediction.
   owners of each kind grow the combined bind index to 512 buckets.
 - Run the default QEMU matrix for this A/B pair because DEV-45 and DEV-49
   require at least 31 measured Breenix rows per series.
+
+### PR 4 details (DEV-39(2))
+
+- Use `send_max` as the flight high-water mark and cap a replay there because
+  timeout, persist, and PMTU handling can rewind `send_next` into sent data.
+- Use the actual segment length after bounding it by the peer window because
+  a full MSS in the queue may fit only as a short segment on the wire.
+- Bypass Nagle for urgent data and the data ahead of a queued FIN because the
+  existing urgent notification and orderly shutdown depend on sending those
+  bytes under the ordinary window limits.
+- Carry NODELAY in the existing option snapshot at connect, accept, and live
+  update because the accepted socket already inherits listener options and
+  application writes start after the snapshot.
+- A live enable runs output under the TCP table lock and reports the attempt to
+  the socket adapter because local packets must be drained after releasing the
+  locks, and device refusals use the existing TX retry path.
+- Set NODELAY in the daemon's connection child before session construction
+  because the accepted fd has passed peer admission there and a setup failure
+  can exit the child without affecting the listener.
+- Exercise the production socket option dispatch with the scripted TCP peer
+  and compile the two SSH setup paths with an ABI recorder because those
+  fixtures can withhold ACKs and observe fd and write order deterministically.
+- Drain each check's flight at teardown because the timer pass and its
+  retransmission counters are shared by the TCP host fixtures.
+- Select only `network,tcp-send,tcp-recv` because DEV-74 names the five rows
+  emitted by those three cases.
