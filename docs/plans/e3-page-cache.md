@@ -2837,3 +2837,127 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   `read(2)` can see a concurrent write between its chunks, as the old tree's per-chunk mount lock could,
   because holding `io` across the chunks is a change to `kernel/src/syscall/` (DEV-67's other lane) and
   E3-15 removes the staging (7.4).
+
+## 23. Rustc launch regression (DEV-99(2), November 29)
+
+### Kernel mechanism
+
+The slow repeat launches paid to populate the driver's file mappings again.
+Before E3-6, dropping a file mapping requested an eviction pass. The BreenFS
+worker retired clean, unbound frames even with free memory. When the worker had retired only part of the mapping,
+the next mmap filled the missing ranges. That made the second through fifth launches sensitive to worker timing
+and left the standalone driver mmap row cold repeatedly. The dynamic loader
+maps a whole-file view before it maps the PT_LOAD segments
+(`libs/ld-breenix/src/runtime.rs`). Eager population therefore makes a
+268,348,968-byte driver expensive to open when its pages have been evicted.
+
+E3-6's FileCache change landed as `32fa79e58`. A native BreenFS mount now retains clean file pages in
+its cache index across unmap and last close, with pressure-driven reclaim
+(`Binding::drop` and `MapState::retains` in `kernel/src/memory/file_map.rs`,
+and `release_cache` in `kernel/src/fs/breenfs/vfs.rs`). Its existing
+check-first commit `d64fee3d1` drove unmap, the production eviction pass, then a
+second map of the same 16 MiB file. The old implementation issued 256 data
+requests and the fix issued 0. The reopen check moved from 0 to 4,096 of 4,096
+resident pages. Both checks live in
+`tools/breenfs-host-tests/src/file_cache.rs`. The root-cause lane changes this
+plan because the cache-retention repair is already on main.
+[FileCache PR #3350](https://github.com/ryanbreen/breenix/pull/3350)
+
+The E6 staging change rebuilt the **target sysroot** and updated the linker
+inputs for code compiled by the hosted tools. Extraction from the
+`3c0ed7e9`, `4754aa3e` and `713577c8` images gave the same SHA-256 for the
+hosted compiler (`f8f83ae1…`), driver (`67cbf4ea…`) and shared libc
+(`572bc860…`). Staging readback on `c815da40d` verified the same digests.
+The interpreter builds differ. The fixed-kernel image swap below measures the
+whole image, including that interpreter and the rebuilt sysroot.
+
+### Historical receipt evidence
+
+The two November 27 series use the same launch command and time to first
+output. In `e4-1-20261127-before-breenix`, sample 1 took 1.208 s and the
+next four took 47.7–61.8 ms. In
+`e9-1-origin-main-06759999-20261127-breenix`, sample 1 took 1.265 s and the
+next four took 48.4–52.3 ms. Their block cache reported 4,197 and 4,283
+device reads on the first samples, then 3–128 on later samples. This is a
+different residency state within the same measurement, with a warm median
+and a cold first launch. Both series completed 5 of 5 version probes.
+Their guest restarts occurred later in the run.
+
+The initial E6 comparison moved the median of `rustc -vV` from 0.413 s
+[0.254, 0.956] at `3c0ed7e9` to 0.938 s [0.172, 0.968] at `89310a49`.
+The ranges overlap, the first samples were 0.956 s and 0.957 s, and the
+kernel at `89310a49` also lacks the resident-run retry fix present at
+`3c0ed7e9` (`f2546f4cb`). With that retry fix present again at `4754aa3e`,
+the median reached 2.678 s and it was 1.818 s at `35e9cce0`. Those runs
+still used eviction on unbind. E3-5 also split population into at most
+16-page batches, each with a new BreenFS fill pass. The historical counters
+cannot apportion the additional time between fill passes, inserting
+batches into the old sorted page vector, and device waits.
+
+The saved ARM64 rig pair for E3-6 shows the kernel fix directly. These
+receipts are local under `~/Library/Caches/breenix-bench/runs/` and were
+absent from the Vigil series list used by DEV-99. The first sample was
+0.971 s before E3-6 and 0.978 s after it. Samples 2–5 fell from 1.716–3.344 s
+to 28–31 ms, with virtio-blk interrupts dropping from 887–2,905 to 0–149
+per launch. The first-output and hello-object rows moved with it, and the
+E3-7 follow-up kept the 28–29 ms warm launches.
+
+`/proc/block/cache` counts I/O routed through the block cache.
+BreenFS's `DataBlocks::read_blocks` submits file data straight to the
+device, so a small block-cache read delta can accompany thousands of
+virtio-blk completions. At E3-6, the warm version probes still took 1,363
+COW faults on the uncontaminated before samples and the after samples.
+The main difference was cache refills, with the first cold launch still
+paying the eager mmap cost. E3-11 covers that cold path.
+
+### Controlled ARM64 rig runs
+
+The foreground rig used the usual four vCPUs, 2 GiB of RAM, virtio-blk and
+QEMU 11.0.3 with HVF. The three successful acquisitions passed the quiet
+check at loads 5.91, 8.28 and 7.32. The harness and bbench binaries were
+held fixed, the images and kernels were checked against their SHA-256
+records, and each leg alternated five Breenix samples with five from its
+own stock Linux guest.
+
+| Kernel | Root image | rustc -vV, s | First output, s | Hello object, s |
+| --- | --- | ---: | ---: | ---: |
+| `3c0ed7e9` | Pre-E6 `3c0ed7e9` | 0.990 [0.155, 1.024] | 0.985 [0.150, 1.019] | 0.373 [0.256, 0.480] |
+| `3c0ed7e9` | Current `c815da40d` | 0.928 [0.264, 0.946] | 0.924 [0.260, 0.941] | 0.501 [0.374, 0.611] |
+| E3-7 `ebbb15e4` | Same current image | 0.0299 [0.0299, 0.9706] | 0.0259 [0.0258, 0.9662] | 0.0540 [0.0512, 0.2289] |
+
+On the fixed pre-E6 kernel, the launch and first-output ranges overlap.
+The hello-object median moved from 0.373 to 0.501 s, also with overlapping
+ranges. On the fixed current image, changing the kernel preserved a
+roughly 1 s cold launch and reduced the four subsequent version probes
+to roughly 30 ms. Linux's `rustc -vV` medians were 3.63, 3.32 and 3.44 ms in
+the three legs.
+
+The second version probe on the fixed current image took 0.946 s before
+cache retention and 30.1 ms after. The cache recorded 67,140 filled
+pages before and 0 after. The corresponding timed receipts show
+4,430 versus one virtio-blk interrupt. The old sample includes three
+unrelated execs, so its aggregate COW count of 1,437 includes background
+work. An ordinary old-kernel probe with one exec measured 1,364 COW
+faults, the same as the retaining kernel's one-exec probe. These are
+system counter deltas from procfs, including the eager mmap population
+counters. Privileged trace counters were unavailable to the rig's SSH
+account, so this does not provide per-syscall timings.
+
+The three successful capture directories end in
+`old-both-20261129`, `old-kernel-20261129` and
+`retaining-kernel-20261129`, under the `rustc-launch-rca-` prefix. Each
+keeps the input lineage, receipts and serial output.
+
+### Current-main verification
+
+The latest kernel `c815da40d` aborted QEMU in `hvf_handle_exception`
+before mounting either image. The all-row `rustc-launch-main-20261129`
+attempt from a detached build of origin/main stopped at the same marker
+and produced no series. The crossover therefore used the saved
+`3c0ed7e9` and `ebbb15e4` kernel artifacts to measure the retention
+mechanism with a fixed current image. The boot failure is tracked
+separately. [Issue #3373](https://github.com/ryanbreen/breenix/issues/3373)
+
+The current-main failure blocks the matched head run and the two Vigil
+pairs. The saved crossover supplies causal evidence for the historical
+regression, with current-origin/main performance still unmeasured.
