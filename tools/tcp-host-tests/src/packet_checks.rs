@@ -483,11 +483,11 @@ fn peek_waitall_returns_after_gap_repair_at_the_fragment_cap() {
         let saved = [0x5a; SEGMENT];
         flow.send_at(hole.wrapping_add(SEGMENT as u32), &saved);
         // The second repair also covers the saved span and one segment after
-        // it. Only the prefix through the saved span fits in the queues.
+        // it. It replaces the span it covers, so its 192 bytes take one slot.
         crate::socket::wait::on_wait(move || {
             flow.send_at(hole, &vec![0xa5; repair_len]);
         });
-        let mut bytes = [0; FULL + SEGMENT];
+        let mut bytes = [0u8; FULL + SEGMENT];
         let peek = process::with_socket_fd(socket.clone(), || {
             syscall::socket::sys_recvfrom(
                 3,
@@ -499,23 +499,67 @@ fn peek_waitall_returns_after_gap_repair_at_the_fragment_cap() {
             )
         });
         let ack = harness::take_sent(id.local_port).pop().unwrap();
-        let mut read = [0; FULL];
+        let mut read = [0u8; FULL + SEGMENT];
         let consumed = tcp::tcp_recv(&id, &mut read);
         drop(socket);
-        let mut expected = [0xa5; FULL];
-        expected[PREFIX + SEGMENT..].copy_from_slice(&saved);
+        let queued = PREFIX + repair_len.max(2 * SEGMENT);
+        let mut expected = vec![0xa5; queued];
+        if repair_len == SEGMENT {
+            expected[PREFIX + SEGMENT..].copy_from_slice(&saved);
+        }
         (
             peek,
             ack.ack.wrapping_sub(hole),
             ack.window,
             consumed,
-            bytes[..FULL] == expected,
-            read == expected,
+            bytes[..queued] == expected[..],
+            read[..queued] == expected[..],
         )
     });
-    let expected = (SyscallResult::Ok(FULL as u64), (2 * SEGMENT) as u32, 0, Ok(FULL), true, true);
-    assert_eq!(results[0], expected, "adjacent repair");
-    assert_eq!(results[1], expected, "overlapping repair");
+    let adjacent = (SyscallResult::Ok(FULL as u64), (2 * SEGMENT) as u32, 0, Ok(FULL), true, true);
+    // One slot stays free; the right edge offered before the repair holds.
+    let overlapping = (
+        SyscallResult::Ok((FULL + SEGMENT) as u64),
+        (3 * SEGMENT) as u32,
+        (SMSS as usize - 3 * SEGMENT) as u16,
+        Ok(FULL + SEGMENT),
+        true,
+        true,
+    );
+    assert_eq!(results[0], adjacent, "adjacent repair");
+    assert_eq!(results[1], overlapping, "overlapping repair");
+}
+
+/// A later out-of-order segment may not take the last slot the repair at
+/// RCV.NXT needs (RFC 9293 3.10.7.4 lets a receiver drop it; the peer sends
+/// it again, and the repair makes progress now).
+#[test]
+fn gap_admission_leaves_the_hole_its_slot_at_the_fragment_cap() {
+    const SEGMENT: usize = 64;
+    const PREFIX: usize = 94 * SEGMENT;
+
+    let _serial = harness::lock(5_476_000);
+    let mut flow = Flow::connect(40571);
+    for _ in 0..94 {
+        flow.send(SEGMENT);
+    }
+    let hole = flow.peer_next();
+    flow.send_at(hole.wrapping_add(SEGMENT as u32), &[0x5a; SEGMENT]);
+    let offer = flow.sent().pop().map(|ack| ack.window);
+    let drops = harness::stat("rx_admission_drops");
+    flow.send_at(hole.wrapping_add(3 * SEGMENT as u32), &[0x5a; SEGMENT]);
+    let later_drops = harness::stat("rx_admission_drops") - drops;
+    flow.send_at(hole, &[0xa5; SEGMENT]);
+    let ack = flow.sent().pop().unwrap();
+    let mut read = vec![0u8; PREFIX + 4 * SEGMENT];
+    let consumed = tcp::tcp_recv(&flow.id, &mut read);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+
+    assert_eq!(offer, Some(SMSS as u16), "one slot is offered");
+    assert_eq!(
+        (later_drops, ack.ack.wrapping_sub(hole), consumed),
+        (1, (2 * SEGMENT) as u32, Ok(PREFIX + 2 * SEGMENT))
+    );
 }
 
 /// A byte-full window that a short read leaves closed (receiver SWS
