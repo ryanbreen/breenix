@@ -33,23 +33,8 @@ pub(crate) fn with_submission_chunk(test: impl FnOnce(encode::Chunk, &mut Device
     chunk.transient.push(sid);
     let mut registers = [0; 256];
     let fence = Arc::new(PageTree::new(Arc::new(Pages::new(1).unwrap())).unwrap());
-    let mut device = Device {
-        registers: registers.as_mut_ptr() as u64,
-        profile: Profile {
-            dx: 0, bgra: 0, rgba: 0, r8: 0, width: 0, height: 0,
-            screen_width: 0, screen_height: 0, contexts: 0, surfaces: 0,
-        },
-        pending: VecDeque::with_capacity(1),
-        tables: Vec::new(),
-        fence: Some((15, Arc::clone(&fence))),
-        next_id: 1,
-        next_slot: 0,
-        stopped: false,
-        reset: Reset::Idle,
-        reset_backing: ResetBacking::reserve().unwrap(),
-        cleaning: false,
-        service_dma: None,
-    };
+    let mut device = idle_device(&mut registers);
+    device.fence = Some((15, Arc::clone(&fence)));
     if test(chunk, &mut device) {
         let (address, _, _) = reported_buffer(&registers);
         complete(address);
@@ -62,6 +47,26 @@ pub(crate) fn with_submission_chunk(test: impl FnOnce(encode::Chunk, &mut Device
     assert_eq!(device.outstanding(), 0);
     assert_eq!(transient(Some(pages)), Some((sid, mob)), "submission leaked transient IDs");
     IDS.lock().take().unwrap();
+}
+
+fn idle_device(registers: &mut [u32; 256]) -> Device {
+    Device {
+        registers: registers.as_mut_ptr() as u64,
+        profile: Profile {
+            dx: 0, bgra: 0, rgba: 0, r8: 0, width: 0, height: 0,
+            screen_width: 0, screen_height: 0, contexts: 0, surfaces: 0,
+        },
+        pending: VecDeque::with_capacity(1),
+        tables: Vec::new(),
+        fence: None,
+        next_id: 1,
+        next_slot: 0,
+        stopped: false,
+        reset: Reset::Idle,
+        reset_backing: ResetBacking::reserve().unwrap(),
+        cleaning: false,
+        service_dma: None,
+    }
 }
 
 fn reported_buffer(registers: &[u32]) -> (u64, u64, usize) {
@@ -161,10 +166,8 @@ fn reset_confirms_only_after_bounded_batches_using_one_dma_buffer() {
     }
 }
 
-#[test]
-fn transient_metadata_refusal_preserves_the_surface_id() {
-    let _fixture = FIXTURE.lock().unwrap();
-    *IDS.lock() = Some(Ids {
+fn empty_ids() -> Ids {
+    Ids {
         sids: Pool::new(1, 2).unwrap(),
         mobs: Pool::new(1, 2).unwrap(),
         cids: Pool::new(1, 2).unwrap(),
@@ -177,7 +180,54 @@ fn transient_metadata_refusal_preserves_the_surface_id() {
         screen_sid: None,
         screen_max: (2560, 1600),
         orphans: false,
-    });
+    }
+}
+
+#[test]
+fn resource_retirement_fits_its_dma_reservation() {
+    let _fixture = FIXTURE.lock().unwrap();
+    *IDS.lock() = Some(empty_ids());
+    let tag = Tag::Background;
+    let id = 1;
+    let pages = Arc::new(Pages::new(1).unwrap());
+    let reserved = Retirement::resource().unwrap();
+    let mut registers = [0; 256];
+    let mut device = idle_device(&mut registers);
+
+    let create = resource_create(
+        tag,
+        id,
+        gpu_abi::kind::TARGET,
+        gpu_abi::format::B8G8R8A8,
+        1,
+        1,
+        true,
+    )
+    .unwrap();
+    let attach = attach_backing(tag, id, Arc::clone(&pages)).unwrap();
+    let scanout = set_scanout(tag, id, 1, 1).unwrap();
+    for mut req in [create, attach, scanout] {
+        req.prepare().unwrap();
+        req.admit();
+        assert!(device.send(req).is_ok());
+        complete(reported_buffer(&registers).0);
+        assert!(matches!(device.reap(), Reap::Done(_)));
+    }
+
+    let req = resource_unref(tag, id, pages, reserved);
+    assert!(device.send(req).is_ok());
+    let (address, _, len) = reported_buffer(&registers);
+    assert_eq!(len, 64);
+    complete(address);
+    assert!(matches!(device.reap(), Reap::Done(_)));
+    let ids = IDS.lock().take().unwrap();
+    assert!(ids.res.get(&id).is_none());
+}
+
+#[test]
+fn transient_metadata_refusal_preserves_the_surface_id() {
+    let _fixture = FIXTURE.lock().unwrap();
+    *IDS.lock() = Some(empty_ids());
     crate::REFUSE_HEAP.set(true);
     let refused = transient(None);
     crate::REFUSE_HEAP.set(false);
