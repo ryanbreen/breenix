@@ -2,6 +2,28 @@ use super::*;
 use crate::gpu::dma::refuse_frames;
 
 #[test]
+fn submit_refuses_each_missing_dma_buffer_before_queueing() {
+    use crate::gpu::dma::{frame_attempts, refuse_frame_at};
+
+    let build = || -> Option<Request> {
+        submit(Tag::Sync(3), 7, Some(5), WordBuf::new()).into()
+    };
+    refuse_frame_at(0);
+    let accepted = build().unwrap();
+    let count = frame_attempts();
+    assert_eq!(count, 2);
+    assert_eq!(accepted.segment_count(), 2);
+    assert_eq!(accepted.command_type(), cmd::SUBMIT_3D);
+    for ordinal in 1..=count {
+        refuse_frame_at(ordinal);
+        assert!(build().is_none());
+        assert_eq!(frame_attempts(), ordinal);
+    }
+    refuse_frame_at(0);
+    assert!(build().is_some());
+}
+
+#[test]
 fn context_destroy_uses_storage_reserved_before_frame_refusal() {
     let id = 19;
     let request = reserve_ctx_destroy(Tag::Sync(2), id).unwrap();

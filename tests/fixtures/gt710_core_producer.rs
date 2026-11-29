@@ -81,7 +81,7 @@ pub mod gk208 {
     #[allow(dead_code)] // Producer harness omits the storage/VM acknowledgement path.
     #[path = "../../kernel/src/gpu/gk208/adapter.rs"] pub mod adapter;
     pub mod channel {pub fn elapsed(begin:u64)->u64 {crate::timer::rdtsc().wrapping_sub(begin)/(crate::timer::frequency_hz()/1_000_000)}}
-    pub mod bulk {pub fn line(s:String)->Result<(),&'static str>{println!("{s}");Ok(())}}
+    pub mod bulk {pub fn line_text(s:&str)->Result<(),&'static str>{println!("{s}");Ok(())}}
     pub mod gr {
         #[path = "../../kernel/src/gpu/gk208/gr/error.rs"] pub mod error;
         pub mod draw {#[derive(Clone,Copy)] pub struct Draw {pub target_va:u64}}

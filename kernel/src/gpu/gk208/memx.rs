@@ -96,9 +96,53 @@
 //! Adapted from checked MIT nouveau v6.8 bios/{rammap,timing,ramcfg,M0203,pll,gpio}.c,
 //! clk/pllgt215.c, fb/{ramgk104,sddr3}.c, ramfuc.h, pmu/{memx,gt215}.c and fuc/os.h.
 //! Production selects runtime targets within the reference PLL mode-1 limit.
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use super::modeset;
-type Config = BTreeMap<&'static str,u32>;
+const CONFIG_FIELDS: usize = RAMMAP.len() + RAMCFG.len() + TIMING.len() + TIMING_NAMES.len();
+
+#[derive(Clone)]
+struct Config {
+    entries: [(&'static str, u32); CONFIG_FIELDS],
+    len: usize,
+}
+
+impl Config {
+    fn new() -> Self {
+        Self { entries: [("", 0); CONFIG_FIELDS], len: 0 }
+    }
+
+    fn insert(&mut self, name: &'static str, value: u32) {
+        match self.entries[..self.len].binary_search_by_key(&name, |&(key, _)| key) {
+            Ok(at) => self.entries[at].1 = value,
+            Err(at) => {
+                self.entries.copy_within(at..self.len, at + 1);
+                self.entries[at] = (name, value);
+                self.len += 1;
+            }
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&u32> {
+        let at = self.entries[..self.len].binary_search_by(|&(key, _)| key.cmp(name)).ok()?;
+        Some(&self.entries[at].1)
+    }
+}
+
+impl core::ops::Index<&str> for Config {
+    type Output = u32;
+
+    fn index(&self, name: &str) -> &u32 {
+        self.get(name).expect("MEMX field absent")
+    }
+}
+
+#[cfg(target_os = "none")]
+impl core::fmt::Debug for Config {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_map().entries(self.entries[..self.len].iter().copied()).finish()
+    }
+}
+
 type Field = (&'static str,usize,usize,u32,u32);
 const RAMMAP: &[Field] = &[
     ("rammap_min",0,2,0xffff,0),
@@ -208,8 +252,10 @@ fn tables(r:&[u8],strap:u32)->Result<Tables,&'static str> {
  let h=word(r,map+1,1)? as usize;let b=word(r,map+2,1)? as usize;
  let s=word(r,map+3,1)? as usize;let n=word(r,map+4,1)? as usize;
  if word(r,map,1)?!=0x11 || h<6 || b<0x12 || s<10 || index as usize>=n || word(r,timing,1)?!=0x20 {return Err("DDR3 table geometry");}
+ let count=word(r,map+5,1)? as usize;
  let mut configs=Vec::new();
- for i in 0..word(r,map+5,1)? as usize {
+ configs.try_reserve_exact(count).map_err(|_|"memx config allocation")?;
+ for i in 0..count {
   let q=map+h+i*(b+s*n);let cfg=q+b+index as usize*s;let mut c=Config::new();
   fields(r,q,RAMMAP,&mut c)?;fields(r,cfg,RAMCFG,&mut c)?;
   let ti=word(r,cfg,1)? as usize;
@@ -236,7 +282,9 @@ fn tables(r:&[u8],strap:u32)->Result<Tables,&'static str> {
  let dcb=word(r,0x36,2)? as usize;let gpio=word(r,dcb+10,2)? as usize;let mut gpios=Vec::new();
  if gpio!=0 {
   if word(r,gpio,1)?!=0x41 {return Err("memx GPIO version");}
-  for i in 0..word(r,gpio+2,1)? as usize {
+  let count=word(r,gpio+2,1)? as usize;
+  gpios.try_reserve_exact(count).map_err(|_|"memx GPIO allocation")?;
+  for i in 0..count {
    let q=gpio+word(r,gpio+1,1)? as usize+i*word(r,gpio+3,1)? as usize;
    let info=word(r,q,4)?;let tag=(info>>8)&255;let logs=word(r,q+4,1)?;
    if tag==0x18 || tag==0x2e {gpios.push((tag,0xd610+(info&63)*4,[(((logs>>4)&3)^2)<<12,(((logs>>6)&3)^2)<<12]));}
@@ -286,8 +334,14 @@ fn pll(c:&Config,freq:u32)->Result<[u32;4],&'static str> {
 pub struct Op {pub code:u32,pub args:Vec<u32>}
 pub struct Plan {pub ops:Vec<Op>,pub cpu_before:Vec<(u32,u32)>,pub cpu_after:Vec<(u32,u32)>,pub coefficients:[u32;4]}
 impl Plan {
- pub fn words(&self)->Vec<u32> {
+ pub fn words(&self)->Result<Vec<u32>,&'static str> {
   let mut out=Vec::new();let mut method=0;let mut cache=Vec::new();
+  let words = self.ops.iter().try_fold(0usize, |n, op| {
+   n.checked_add(1)?.checked_add(op.args.len())
+  }).ok_or("MEMX script size overflow")?;
+  out.try_reserve_exact(words).map_err(|_| "MEMX command stream allocation")?;
+  let cache_words = self.ops.iter().map(|op| op.args.len()).max().unwrap_or(0).max(63);
+  cache.try_reserve_exact(cache_words.min(words)).map_err(|_| "MEMX method cache allocation")?;
   fn flush(out:&mut Vec<u32>,method:&mut u32,cache:&mut Vec<u32>) {
    if *method!=0 {out.push(((cache.len() as u32)<<16)|*method);out.append(cache);*method=0;}
   }
@@ -296,14 +350,39 @@ impl Plan {
    method=op.code;cache.extend_from_slice(&op.args);
    if op.code==4 || op.code==5 {flush(&mut out,&mut method,&mut cache);}
   }
-  flush(&mut out,&mut method,&mut cache);out
+  flush(&mut out,&mut method,&mut cache);Ok(out)
  }
 }
-struct Script<'a,F:FnMut(u32)->u32> {read:&'a mut F,state:BTreeMap<u32,u32>,ops:Vec<Op>}
+struct Script<'a,F:FnMut(u32)->u32> {read:&'a mut F,state:Vec<(u32,u32)>,ops:Vec<Op>,failed:bool}
 impl<F:FnMut(u32)->u32> Script<'_,F> {
- fn r(&mut self,a:u32)->u32 {self.state.get(&a).copied().unwrap_or_else(||(self.read)(a))}
- fn cmd(&mut self,code:u32,args:&[u32]) {self.ops.push(Op {code,args:args.to_vec()});}
- fn w(&mut self,a:u32,v:u32) {self.state.insert(a,v);self.cmd(3,&[a,v]);}
+ fn r(&mut self,a:u32)->u32 {
+  self.state.binary_search_by_key(&a, |&(address, _)| address)
+   .map_or_else(|_| (self.read)(a), |at| self.state[at].1)
+ }
+ fn cmd(&mut self,code:u32,args:&[u32]) {
+  if self.failed {return;}
+  let mut owned = Vec::new();
+  if self.ops.try_reserve(1).is_err() || owned.try_reserve_exact(args.len()).is_err() {
+   self.failed = true;
+   return;
+  }
+  owned.extend_from_slice(args);
+  self.ops.push(Op {code, args: owned});
+ }
+ fn w(&mut self,a:u32,v:u32) {
+  if self.failed {return;}
+  match self.state.binary_search_by_key(&a, |&(address, _)| address) {
+   Ok(at) => self.state[at].1 = v,
+   Err(at) => {
+    if self.state.try_reserve(1).is_err() {
+     self.failed = true;
+     return;
+    }
+    self.state.insert(at, (a, v));
+   }
+  }
+  self.cmd(3,&[a,v]);
+ }
  fn m(&mut self,a:u32,mask:u32,data:u32) {let old=self.r(a);let new=(old&!mask)|data;if old!=new {self.w(a,new);}}
  fn ns(&mut self,n:u32) {self.cmd(5,&[n]);}
  fn dll(&mut self) {let v=self.r(0x10f300);self.w(0x10f300,v|0x100);self.m(0x10f300,0x100,0);}
@@ -311,12 +390,15 @@ impl<F:FnMut(u32)->u32> Script<'_,F> {
   for &(t,a,v) in gpios {if t==tag {let old=self.r(a);self.m(a,0x3000,v[index]);if old!=self.r(a) {self.w(0xd604,1);self.ns(if tag==0x18 {64000}else{20000});}}}
  }
 }
-fn prog(t:&Tables,c:&Config,read:&mut impl FnMut(u32)->u32)->Vec<(u32,u32)> {
- PROG.iter().map(|&(a,fs)| {
+fn prog(t:&Tables,c:&Config,read:&mut impl FnMut(u32)->u32)->Result<Vec<(u32,u32)>,&'static str> {
+ let mut registers=Vec::new();
+ registers.try_reserve_exact(PROG.len()).map_err(|_| "MEMX CPU program allocation")?;
+ registers.extend(PROG.iter().map(|&(a,fs)| {
   let mut mask=0;let mut data=0;
   for &(name,bits,shift) in fs {if t.configs.iter().any(|d|d[name]!=t.configs[0][name]) {mask|=bits;data|=c[name]<<shift;}}
   (a,(read(a)&!mask)|data)
- }).collect()
+ }));
+ Ok(registers)
 }
 /// K4 authorizes only the first xition of a future 900000 kHz request.
 /// Current register values are read through the caller at calculation time.
@@ -343,7 +425,7 @@ pub fn calculate_pass(r:&[u8],strap:u32,former:u32,target:u32,intermediate:bool,
  }
  let coefficients=pll(&t.pll,freq)?;
  let [m,n,p,fn_]=coefficients;let rcoef=(p<<16)|(n<<8)|m;
- let mut s=Script {read,state:BTreeMap::new(),ops:Vec::new()};
+ let mut s=Script {read,state:Vec::new(),ops:Vec::new(),failed:false};
  let cl=c["t1"]&31;let cwl=(c["t1"]&0xf80)>>7;let wr=(c["t2"]&0x7f0000)>>16;
  let cl=match cl {5..=11=>(cl-4)*2,12..=14=>(cl-12)*2+1,_=>return Err("DDR3 CL")};
  let cwl=match cwl {5..=10=>cwl-5,_=>return Err("DDR3 CWL")};
@@ -405,8 +487,9 @@ pub fn calculate_pass(r:&[u8],strap:u32,former:u32,target:u32,intermediate:bool,
  s.m(0x10f830,0x1000000,0x1000000);s.m(0x10f830,0x1000000,0);
  s.m(0x10f200,0x80000000,0x80000000);s.w(0x10f318,1);s.m(0x10f200,0x80000000,0);s.ns(1000);
  s.cmd(2,&[]);s.w(0x62c000,0x0f0f0f00);s.m(0x10f200,0x800,c["rammap_11_08_01"]<<11);
+ if s.failed {return Err("MEMX script allocation");}
  let ops=s.ops;
- let cpu_before=prog(&t,&select(&t,1000)?,read);let cpu_after=prog(&t,&select(&t,freq)?,read);
+ let cpu_before=prog(&t,&select(&t,1000)?,read)?;let cpu_after=prog(&t,&select(&t,freq)?,read)?;
  Ok(Plan {ops,cpu_before,cpu_after,coefficients})
 }
 /// Single synchronous caller, serialized by the existing GPU owner. Polling
@@ -469,9 +552,10 @@ mod limits_test {
  use super::*;
  #[test]
  fn invalid_pll_limits_return_errors_without_panicking() {
-  let good=Config::from([("refclk",27000),("min_freq",600000),("max_freq",1200000),
+  let mut good=Config::new();
+  for (name,value) in [("refclk",27000),("min_freq",600000),("max_freq",1200000),
    ("min_inputfreq",10000),("max_inputfreq",50000),("min_m",1),("max_m",31),
-   ("min_n",1),("max_n",255),("min_p",1),("max_p",63)]);
+   ("min_n",1),("max_n",255),("min_p",1),("max_p",63)] {good.insert(name,value);}
   assert!(pll(&good,900000).is_ok());
   for name in ["refclk","min_freq","max_freq","min_inputfreq","max_inputfreq","min_m","max_m","min_n","max_n","min_p","max_p"] {
    let mut c=good.clone();c.insert(name,0);

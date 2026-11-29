@@ -1,11 +1,13 @@
 //! Pre-install execution on the sole native startup owner's live device.
 use super::{ProbeResults, PROBE_BYTES as BYTES, PROBE_HEIGHT as H, PROBE_WIDTH as W};
-use crate::gk208::{adapter, bulk, encode, hash, hex};
+use crate::gk208::{adapter, bulk, encode};
 use crate::gpu::{
     dev::{self, Reap, Request, Tag},
     dma::Pages,
 };
-use alloc::{format, sync::Arc, vec, vec::Vec};
+use crate::gpu::text::{Hex, Text};
+use core::fmt::{self, Write};
+use alloc::{sync::Arc, vec::Vec};
 use gpu_abi::{
     capability as c, format as f, kind, pipeline,
     stream::{self, Resolver, SourceInfo, TargetInfo},
@@ -15,6 +17,7 @@ const BGRA: u32 = 0xffff_0001;
 const RGBA: u32 = 0xffff_0002;
 const R8: u32 = 0xffff_0003;
 const OUTPUT: u32 = 0xffff_0004;
+const PROBE_FILL: &[u8; BYTES] = &[0x3d; BYTES];
 
 struct Image {
     id: u32,
@@ -66,6 +69,11 @@ impl Runner<'_> {
         (Tag::Sync(self.caller), self.caller)
     }
     fn image(&mut self, id: u32, format: u32) -> Result<Image, &'static str> {
+        let pitch = (W * f::bytes(format)).next_multiple_of(64);
+        let backing = Arc::try_new(
+            Pages::new((pitch as usize * H as usize).div_ceil(4096))
+                .ok_or("native CAPS backing exhausted")?,
+        ).map_err(|_| "native CAPS backing reference allocation")?;
         let (tag, _) = self.next();
         self.execute(dev::resource_create(
             tag,
@@ -80,11 +88,6 @@ impl Runner<'_> {
             H,
             false,
         ))?;
-        let pitch = (W * f::bytes(format)).next_multiple_of(64);
-        let backing = Arc::new(
-            Pages::new((pitch as usize * H as usize).div_ceil(4096))
-                .ok_or("native CAPS backing exhausted")?,
-        );
         let (tag, _) = self.next();
         self.execute(dev::attach_backing(tag, id, backing.clone()))?;
         Ok(Image {
@@ -119,9 +122,13 @@ impl Runner<'_> {
         ))
     }
     fn read(&mut self, image: &Image) -> Result<[Vec<u8>; 2], &'static str> {
-        let mut images = [vec![0; BYTES], vec![0; BYTES]];
+        let mut images = [Vec::new(), Vec::new()];
+        for bytes in &mut images {
+            bytes.try_reserve_exact(BYTES).map_err(|_| "native CAPS readback allocation")?;
+        }
         for (poison, bytes) in [0x55, 0xaa].into_iter().zip(&mut images) {
-            image.backing.write(0, &vec![poison; BYTES]);
+            bytes.resize(BYTES, poison);
+            image.backing.write(0, bytes);
             image.backing.maintain(0, BYTES, false);
             let (tag, fence) = self.next();
             self.execute(dev::transfer_from_host(
@@ -143,10 +150,10 @@ impl Runner<'_> {
         Ok(images)
     }
     fn draw(&mut self, mut frame: encode::Frame) -> Result<(), &'static str> {
-        let pages = Arc::new(
+        let pages = Arc::try_new(
             Pages::new(frame.data.len().div_ceil(4096))
                 .ok_or("native CAPS draw backing exhausted")?,
-        );
+        ).map_err(|_| "native CAPS draw reference allocation")?;
         pages.write(0, &frame.data);
         pages.maintain(0, frame.data.len(), false);
         // Leave room for the publisher's parking state and release in its
@@ -159,10 +166,12 @@ impl Runner<'_> {
         Ok(())
     }
     fn render(&mut self, image: &Image) -> Result<(), &'static str> {
-        self.upload(image, &vec![0x3d; BYTES])?;
+        self.upload(image, PROBE_FILL)?;
         let view = View::new(image, None)?;
         // One solid draw per pixel supplies its unique colour input.
         let mut words = Vec::new();
+        words.try_reserve_exact(4 + 9 * BYTES / 4)
+            .map_err(|_| "native CAPS render stream allocation")?;
         stream::encode::begin(&mut words, u64::from(image.id));
         for (n, pixel) in include_bytes!("colour.bgra").chunks_exact(4).enumerate() {
             let (x, y) = (n as i32 % W as i32, n as i32 / W as i32);
@@ -176,9 +185,10 @@ impl Runner<'_> {
         self.draw(encode::translate(words.as_slice(), &view)?)
     }
     fn sample(&mut self, source: &Image, destination: &Image) -> Result<(), &'static str> {
-        self.upload(destination, &vec![0x3d; BYTES])?;
+        self.upload(destination, PROBE_FILL)?;
         let view = View::new(destination, Some(source))?;
         let mut words = Vec::new();
+        words.try_reserve_exact(4 + 12).map_err(|_| "native CAPS sample stream allocation")?;
         stream::encode::begin(&mut words, u64::from(destination.id));
         stream::encode::draw_sampled(
             &mut words,
@@ -281,6 +291,10 @@ fn run_epoch(device: &mut adapter::Device, epoch: Option<u64>) -> Result<(), &'s
             }
             c::R8_SAMPLE => {
                 let mut both = [Vec::new(), Vec::new()];
+                let planes = include_bytes!("r8.inputs").len() / (W * H) as usize;
+                for bytes in &mut both {
+                    bytes.try_reserve_exact(planes * BYTES).map_err(|_| "native CAPS plane allocation")?;
+                }
                 for plane in include_bytes!("r8.inputs").chunks_exact((W * H) as usize) {
                     r.upload(&r8, plane)?;
                     r.sample(&r8, &output)?;
@@ -291,14 +305,14 @@ fn run_epoch(device: &mut adapter::Device, epoch: Option<u64>) -> Result<(), &'s
                 Ok(both)
             }
             c::INTEGER_OPS => {
-                r.upload(&output, &vec![0x3d; BYTES])?;
+                r.upload(&output, PROBE_FILL)?;
                 let target = encode::target(OUTPUT, f::B8G8R8A8)
                     .ok_or("native CAPS integer target absent")?;
                 r.draw(encode::probe_frame(target, None)?)?;
                 r.read(&output)
             }
             c::TEXEL_FETCH => {
-                r.upload(&output, &vec![0x3d; BYTES])?;
+                r.upload(&output, PROBE_FILL)?;
                 let view = View::new(&output, Some(&bgra))?;
                 r.draw(encode::probe_frame(view.target, view.source)?)?;
                 r.read(&output)
@@ -324,25 +338,33 @@ fn run_epoch(device: &mut adapter::Device, epoch: Option<u64>) -> Result<(), &'s
         r.device.set_probe_results(probes);
         let expected = super::probe_expected(id).unwrap();
         let phase = if epoch.is_some() { "caps-reprobe" } else { "caps-probe" };
-        let incarnation = epoch.map(|e| format!(",\"epoch\":{e}")).unwrap_or_default();
         // Startup uploads the complete paired images. A fresh run hashes its
         // actual readbacks; only exact images can reference those startup bytes.
         // Failed or inexact observations retain their own bytes for diagnosis.
-        let images = if epoch.is_some() && first == expected && second == expected {
-            format!("\"first_sha256\":\"{}\",\"second_sha256\":\"{}\"", hash(&first), hash(&second))
-        } else {
-            format!("\"first\":\"{}\",\"second\":\"{}\"", hex(&first), hex(&second))
+        let exact = first == expected && second == expected;
+        let sha256 = crate::block::install::sha256::sha256;
+        let mut row = Text::default();
+        let mut write = || -> fmt::Result {
+            write!(row, "{{\"schema\":1,\"phase\":\"{phase}\"")?;
+            if let Some(epoch) = epoch { write!(row, ",\"epoch\":{epoch}")?; }
+            write!(row, concat!(",\"capability\":{},\"width\":{},\"height\":{},\"completed\":{},",
+                "\"exact\":{},\"error\":\"{}\",\"expected_sha256\":\"{}\","),
+                id, W, H, completed, completed && exact, error, Hex(&sha256(expected)))?;
+            if epoch.is_some() && exact {
+                write!(row, "\"first_sha256\":\"{}\",\"second_sha256\":\"{}\"}}",
+                    Hex(&sha256(&first)), Hex(&sha256(&second)))
+            } else {
+                write!(row, "\"first\":\"{}\",\"second\":\"{}\"}}", Hex(&first), Hex(&second))
+            }
         };
-        let row = format!(concat!("{{\"schema\":1,\"phase\":\"{}\"{},\"capability\":{},\"width\":{},\"height\":{},",
-            "\"completed\":{},\"exact\":{},\"error\":\"{}\",\"expected_sha256\":\"{}\",{}}}"),
-            phase, incarnation, id, W, H, completed,
-            completed && first == expected && second == expected, error, hash(expected), images);
-        let digest = hash(row.as_bytes());
+        write().map_err(|_| "native CAPS evidence allocation")?;
+        let row = row.finish();
+        let digest = sha256(row.as_bytes());
         bulk::line(row)?;
         if let Some(epoch) = epoch {
-            crate::serial_println!("GT710_CAPS_REPROBE id={} epoch={} sha256={}", id, epoch, digest);
+            crate::serial_println!("GT710_CAPS_REPROBE id={} epoch={} sha256={}", id, epoch, Hex(&digest));
         } else {
-            crate::serial_println!("GT710_CAPS_PROBE id={} sha256={}", id, digest);
+            crate::serial_println!("GT710_CAPS_PROBE id={} sha256={}", id, Hex(&digest));
         }
         if r.device.outstanding() != 0 || r.device.needs_reset() {
             return Err(c::name(id));

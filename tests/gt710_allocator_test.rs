@@ -1,5 +1,6 @@
 //! Original allocator checks: charges reflect physical storage, never BAR aliases.
 #![allow(dead_code)] // This standalone harness imports the complete hardware memory module.
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/memory.rs"]
 mod memory;

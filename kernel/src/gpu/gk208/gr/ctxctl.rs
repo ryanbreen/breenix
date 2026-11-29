@@ -672,7 +672,7 @@ fn csdata(
 
 #[derive(Debug)]
 pub struct Ready {
-    pub status: Vec<[u32; 2]>,
+    pub status: [[u32; 2]; 2],
     pub elapsed_us: u64,
     pub size: u32,
 }
@@ -770,7 +770,7 @@ impl Controller {
         }
         self.size = size;
         Ok(Ready {
-            status: alloc::vec![
+            status: [
                 [FECS + 0x800, io.read(FECS + 0x800)],
                 [GPCCS + 0x800, io.read(GPCCS + 0x800)]
             ],

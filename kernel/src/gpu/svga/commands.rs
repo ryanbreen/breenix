@@ -20,6 +20,7 @@ impl Commands {
     pub fn bytes(&self) -> u32 { (self.words.len() * 4) as u32 }
     pub fn into_words(self) -> Vec<u32> { self.words }
     pub fn is_empty(&self) -> bool { self.words.is_empty() }
+    pub(super) fn clear(&mut self) { self.words.clear(); }
     pub fn command(&mut self, id: u32, payload: &[u32]) {
         self.words.extend_from_slice(&[id, (payload.len() * 4) as u32]);
         self.words.extend_from_slice(payload);
@@ -68,10 +69,6 @@ impl Commands {
     }
     pub fn fence(&mut self, mob: u32, value: u64) {
         self.command(cmd::MOB_FENCE64, &[value as u32, (value >> 32) as u32, mob, 0]);
-    }
-    /// DX_MOB_FENCE_64 at a byte offset of the fence MOB.
-    pub fn fence_at(&mut self, mob: u32, offset: u32, value: u64) {
-        self.command(cmd::MOB_FENCE64, &[value as u32, (value >> 32) as u32, mob, offset]);
     }
     pub fn nop_error(&mut self) { self.command(cmd::NOP_ERROR, &[]); }
     pub fn destroy_screen(&mut self) { self.command(cmd::DESTROY_SCREEN, &[0]); }
@@ -137,22 +134,22 @@ impl Commands {
     /// of buffer 1, one record per instance.
     pub fn dx_define_element_layout(&mut self, id: u32, vectors: u32) {
         use wire::{format, value};
-        let mut words = alloc::vec![id, 0, 0, format::R32G32_FLOAT, value::INPUT_PER_VERTEX, 0, 0];
+        self.words.extend_from_slice(&[cmd::DX_DEFINE_ELEMENTLAYOUT, (7 + vectors * 6) * 4]);
+        self.words.extend_from_slice(&[id, 0, 0, format::R32G32_FLOAT, value::INPUT_PER_VERTEX, 0, 0]);
         for r in 1..=vectors {
-            words.extend_from_slice(&[1, 16 * (r - 1), format::R32G32B32A32_UINT, value::INPUT_PER_INSTANCE, 1, r]);
+            self.words.extend_from_slice(&[1, 16 * (r - 1), format::R32G32B32A32_UINT, value::INPUT_PER_INSTANCE, 1, r]);
         }
-        self.command(cmd::DX_DEFINE_ELEMENTLAYOUT, &words);
     }
     /// Blending off on the eight render targets, write mask 0xf, logic op off.
     pub fn dx_define_blend_state(&mut self, id: u32) {
         use wire::value::*;
-        let mut words = alloc::vec![id, 0];
-        for _ in 0..8 {
+        let mut words = [0; 2 + 3 * 8];
+        words[0] = id;
+        for target in words[2..].chunks_exact_mut(3) {
             // blendEnable, srcBlend, destBlend, blendOp; the alpha triple and write mask;
             // logicOpEnable, logicOp, padding (one byte each, little-endian).
-            words.push(BLEND_ONE << 8 | BLEND_ZERO << 16 | BLENDEQ_ADD << 24);
-            words.push(BLEND_ONE | BLEND_ZERO << 8 | BLENDEQ_ADD << 16 | WRITE_ALL << 24);
-            words.push(0);
+            target[0] = BLEND_ONE << 8 | BLEND_ZERO << 16 | BLENDEQ_ADD << 24;
+            target[1] = BLEND_ONE | BLEND_ZERO << 8 | BLENDEQ_ADD << 16 | WRITE_ALL << 24;
         }
         self.command(cmd::DX_DEFINE_BLEND_STATE, &words);
     }

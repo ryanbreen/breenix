@@ -44,7 +44,7 @@ thread_local!{static NOW:std::cell::Cell<u64>=const{std::cell::Cell::new(EPOCH)}
 fn arch_without_interrupts<T>(f:impl FnOnce()->T)->T{f()}
 mod signal{pub fn monotonic_nanos()->u64{super::NOW.with(|n|{let t=n.get();n.set(t+100);t})}}
 mod window{pub mod pipeline{pub fn at(_:u64,_:u64,_:u64,_:u64,_:u64){}}}
-mod presentation_trace{pub fn record<const N:usize>(r:[u64;N],_:u64){assert!(r[7]>=r[1]);}}
+mod presentation_trace{pub fn record<const N:usize>(r:[u64;N],_:u64,_:u64){assert!(r[7]>=r[1]);}}
 mod vblank_clock{ CLOCK }
 PENDING
 SAMPLE
@@ -74,7 +74,7 @@ fn setup()->(Evo,Registers,RasterMode){
 }
 fn apply(e:&mut Evo,r:&mut Registers,next:&RasterMode){
  let mut attach=modeset::head_methods(&next.timing,0,0,1,0x10000,5120).unwrap();
- attach.extend([(0x84,0x80000000),(0x80,0)]);e.apply_raster(r,next,&attach).unwrap();
+ attach.extend([(0x84,0x80000000),(0x80,0)]);e.apply_raster(r,next.clone(),&attach).unwrap();
 }
 #[test]fn same_timing_keeps_phase_and_retires_each_next_edge(){
  let (mut e,mut r,next)=setup();let phase=e.latch_phase;

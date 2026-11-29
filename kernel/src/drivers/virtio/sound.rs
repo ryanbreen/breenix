@@ -668,7 +668,7 @@ static SOUND_DEVICE: IrqSpinLock<Option<Arc<VirtioSoundDevice>>> = IrqSpinLock::
 
 /// Initialize the VirtIO sound driver
 pub fn init() -> Result<(), &'static str> {
-    let devices = crate::drivers::pci::find_virtio_sound_devices();
+    let devices = crate::drivers::pci::find_virtio_sound_devices()?;
 
     if devices.is_empty() {
         return Err("No VirtIO sound devices found");
@@ -677,8 +677,13 @@ pub fn init() -> Result<(), &'static str> {
     log::info!("VirtIO sound: Found {} device(s)", devices.len());
 
     let pci_dev = &devices[0];
-    let sound_dev = Arc::new(VirtioSoundDevice::new(pci_dev)?);
-    *SOUND_DEVICE.lock() = Some(sound_dev);
+    // The device can see its queues by the time new returns. Reserve the
+    // ownership record first so an allocation refusal cannot release live DMA.
+    let mut sound_dev = Arc::<VirtioSoundDevice>::try_new_uninit()
+        .map_err(|_| "VirtIO sound device allocation")?;
+    let device = VirtioSoundDevice::new(pci_dev)?;
+    Arc::get_mut(&mut sound_dev).unwrap().write(device);
+    *SOUND_DEVICE.lock() = Some(unsafe { sound_dev.assume_init() });
 
     log::info!("VirtIO sound: Driver initialized");
     Ok(())

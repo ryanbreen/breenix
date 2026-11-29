@@ -24,18 +24,51 @@
  * 	    Martin Peres
  */
 //! C1 startup measurements. No clock/PLL/voltage/timing writes.
-use alloc::{format, string::String, vec::Vec};
+use alloc::string::String;
+use core::fmt;
+use crate::gpu::text::{Hex, render};
+use super::clock::Reading;
 use super::Registers;
 use crate::drivers::pci;
 
-fn pairs(raw:&[(u32,u32)])->String { raw.iter().map(|(a,v)|format!("[{a},{v}]")).collect::<Vec<_>>().join(",") }
-fn reading(v:Result<u32,&'static str>)->String {
-    match v {Ok(v)=>format!("{{\"value\":{v},\"status\":\"ok\"}}"),Err(e)=>format!("{{\"value\":null,\"status\":\"{e}\"}}")}
+pub(super) struct Pairs<'a>(pub(super) &'a [(u32, u32)]);
+impl fmt::Display for Pairs<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, (address, value)) in self.0.iter().enumerate() {
+            if i != 0 { f.write_str(",")?; }
+            write!(f, "[{address},{value}]")?;
+        }
+        Ok(())
+    }
 }
+
+struct Domains<'a>(&'a [(&'static str, Result<u32, &'static str>)]);
+impl fmt::Display for Domains<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, (name, reading)) in self.0.iter().enumerate() {
+            if i != 0 { f.write_str(",")?; }
+            write!(f, "\"{name}\":{}", Reading(*reading))?;
+        }
+        Ok(())
+    }
+}
+
+struct Slot(Option<u32>, bool);
+impl fmt::Display for Slot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.0, self.1) {
+            (Some(slot), true) => write!(f, "{slot:#x}"),
+            (Some(slot), false) => write!(f, "{slot}"),
+            (None, true) => f.write_str("none"),
+            (None, false) => f.write_str("null"),
+        }
+    }
+}
+
 fn publish(kind:&str,row:String)->Result<(),&'static str> {
-    let digest=super::hash(row.as_bytes());let bytes=row.len();
+    let digest=crate::block::install::sha256::sha256(row.as_bytes());let bytes=row.len();
     super::bulk::line(row)?;
-    crate::serial_println!("GT710_{}_BULK bytes={} sha256={}",kind,bytes,digest);Ok(())
+    crate::serial_println!("GT710_{}_BULK bytes={} sha256={}",kind,bytes,Hex(&digest));Ok(())
 }
 fn pcie(device:&pci::Device)->Result<String,&'static str> {
     let read=|o|pci::pci_read_config_dword(device.bus,device.device,device.function,o);
@@ -52,37 +85,46 @@ fn pcie(device:&pci::Device)->Result<String,&'static str> {
     let flags=read(c)>>16;let dev=read(c+4);let link=read(c+12);let cs=read(c+16);
     let slot=if flags&0x100!=0 {Some(read(c+20))}else{None};
     crate::serial_println!("GT710_PCIE bdf={:02x}:{:02x}.{} cap={:#x} flags={:#x} device={:#x} link_cap={:#x} link_control={:#x} link_status={:#x} slot={}",
-        device.bus,device.device,device.function,c,flags,dev,link,cs&65535,cs>>16,slot.map_or_else(||String::from("none"),|s|format!("{s:#x}")));
-    Ok(format!("{{\"bdf\":\"{:02x}:{:02x}.{}\",\"cap_offset\":{},\"flags\":{},\"device_cap\":{},\"link_cap\":{},\"link_control\":{},\"link_status\":{},\"slot_cap\":{}}}",device.bus,device.device,device.function,c,flags,dev,link,cs&65535,cs>>16,slot.map_or_else(||String::from("null"),|s|format!("{s}"))))
+        device.bus,device.device,device.function,c,flags,dev,link,cs&65535,cs>>16,Slot(slot, true));
+    render(format_args!("{{\"bdf\":\"{:02x}:{:02x}.{}\",\"cap_offset\":{},\"flags\":{},\"device_cap\":{},\"link_cap\":{},\"link_control\":{},\"link_status\":{},\"slot_cap\":{}}}",device.bus,device.device,device.function,c,flags,dev,link,cs&65535,cs>>16,Slot(slot, false)))
 }
 pub(super) fn startup(regs:&mut Registers,device:&pci::Device)->Result<(),&'static str> {
     // The full 256 KiB PROM window is private bulk data (docs/gui/gt710-c1.md).
     let rom=super::rom::read_full(regs)?;
     super::c2::initialize(regs,&rom)?;
-    let row=format!("GT710_VBIOS_V1 {{\"bytes\":{},\"sha256\":\"{}\",\"hex\":\"{}\"}}",rom.len(),super::hash(&rom),super::hex(&rom));
+    let digest = crate::block::install::sha256::sha256(&rom);
+    let row = render(format_args!("GT710_VBIOS_V1 {{\"bytes\":{},\"sha256\":\"{}\",\"hex\":\"{}\"}}",
+        rom.len(), Hex(&digest), Hex(&rom)))?;
     publish("VBIOS",row)?;
     let (raw,domains)=super::clock::sample_domains(|a|regs.read(a as usize));
     for (n,f) in &domains {
         match f {Ok(v)=>crate::serial_println!("GT710_CLOCK domain={} khz={} status=ok",n,v),Err(e)=>crate::serial_println!("GT710_CLOCK domain={} khz=null status={}",n,e)}
     }
-    let mut sensor_raw=Vec::new();
-    let temp=super::sensor::temperature(|a| {
-        let v=regs.read(a as usize);sensor_raw.push((a,v));v
+    let mut sensor_raw = [(0, 0); 6];
+    let mut samples = 0;
+    let temp = super::sensor::temperature(|a| {
+        let v = regs.read(a as usize);
+        sensor_raw[samples] = (a, v);
+        samples += 1;
+        v
     });
-    crate::serial_println!("GT710_TEMPERATURE reading={} restored={}",reading(temp.value),temp.restored);
-    let sensor_raw=pairs(&sensor_raw);
-    let mut voltage_raw:Vec<_>=(0..32).map(|n|{let a=0xd610+n*4;(a,regs.read(a as usize))}).collect();
-    for a in [0x20340,0x20344] {voltage_raw.push((a,regs.read(a as usize)));}
-    let mut ports=alloc::vec![pcie(device)?];
-    let bridges:Vec<_>=pci::get_devices().ok_or("PCI inventory absent")?.into_iter().filter(|d| {
-        if d.raw_class!=6 || d.subclass!=4 {return false;}
-        let buses=pci::pci_read_config_dword(d.bus,d.device,d.function,0x18);
-        (buses>>8)&255==u32::from(device.bus)
-    }).collect();
-    if bridges.len()!=1 {return Err("GPU upstream port ambiguous or absent");}
-    ports.push(pcie(&bridges[0])?);
-    let ds=domains.iter().map(|(n,f)|format!("\"{}\":{}",n,reading(*f))).collect::<Vec<_>>().join(",");
-    publish("C1",format!("GT710_CLOCK_C1 {{\"schema\":1,\"phase\":\"startup\",\"raw\":[{}],\"domains\":{{{}}},\"temperature\":{},\"sensor_restored\":{},\"sensor_raw\":[{}],\"sensor_writes\":[{}],\"voltage_raw\":[{}],\"pcie\":[{}]}}",pairs(&raw),ds,reading(temp.value),temp.restored,sensor_raw,"",pairs(&voltage_raw),ports.join(",")))?;
+    crate::serial_println!("GT710_TEMPERATURE reading={} restored={}", Reading(temp.value), temp.restored);
+    let voltage_raw: [(u32, u32); 34] = core::array::from_fn(|n| {
+        let a = if n < 32 { 0xd610 + n as u32 * 4 } else { 0x20340 + (n as u32 - 32) * 4 };
+        (a, regs.read(a as usize))
+    });
+    let endpoint = pcie(device)?;
+    let mut bridges = pci::get_devices().ok_or("PCI inventory absent")?.into_iter().filter(|d| {
+        if d.raw_class != 6 || d.subclass != 4 { return false; }
+        let buses = pci::pci_read_config_dword(d.bus, d.device, d.function, 0x18);
+        (buses >> 8) & 255 == u32::from(device.bus)
+    });
+    let bridge = bridges.next().ok_or("GPU upstream port ambiguous or absent")?;
+    if bridges.next().is_some() { return Err("GPU upstream port ambiguous or absent"); }
+    let upstream = pcie(&bridge)?;
+    publish("C1", render(format_args!("GT710_CLOCK_C1 {{\"schema\":1,\"phase\":\"startup\",\"raw\":[{}],\"domains\":{{{}}},\"temperature\":{},\"sensor_restored\":{},\"sensor_raw\":[{}],\"sensor_writes\":[],\"voltage_raw\":[{}],\"pcie\":[{},{}]}}",
+        Pairs(&raw), Domains(&domains), Reading(temp.value), temp.restored,
+        Pairs(&sensor_raw[..samples]), Pairs(&voltage_raw), endpoint, upstream))?)?;
     super::thermal::initialize(regs,&rom);
     Ok(())
 }

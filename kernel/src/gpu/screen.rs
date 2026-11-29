@@ -26,7 +26,7 @@ struct Backing {
     pages: Arc<Pages>,
 }
 
-static BACKING: conquer_once::spin::OnceCell<Backing> = conquer_once::spin::OnceCell::uninit();
+static BACKING: spin::Once<Backing> = spin::Once::new();
 static TARGET: crate::irq_safe_mutex::IrqSafeMutex<Option<Target>> = crate::irq_safe_mutex::IrqSafeMutex::new(None);
 /// The device resource of the kernel's screen, for MODES' `console_resource`.
 static RESOURCE: AtomicU64 = AtomicU64::new(0);
@@ -155,13 +155,10 @@ impl Target {
             .flatten()
             .ok_or(EIO)?;
         with_core(|c| {
+            c.hold_scanout(b.id)?;
             c.display.known = false;
-            if c.display.holds.insert(b.id) {
-                if let Some(r) = c.resources.get_mut(&b.id) {
-                    r.holds += 1;
-                }
-            }
-        });
+            Ok::<_, i64>(())
+        }).ok_or(ENODEV)??;
         exec_ok(|t| dev::set_scanout(t, self.context, b.id, w, h), self.context, &[b.id])?;
         let fence = with_core(|c| c.device_fence()).ok_or(ENODEV)?;
         let d = exec_ok(|t| dev::flush_resource(t, self.context, fence, b.id, w, h), self.context, &[b.id])?;
@@ -174,16 +171,16 @@ impl Target {
             // exposing the raw device fence or claiming an unfenced binding.
             b.fence = with_core(|c| -> Result<u64, i64> {
                 let ctx = c.contexts.get_mut(&self.context).ok_or(EIO)?;
+                ctx.reserve_fence()?;
                 ctx.issued += 1;
                 let n = ctx.issued;
-                ctx.early.insert(n);
-                while ctx.early.remove(&(ctx.done_upto + 1)) { ctx.done_upto += 1; }
+                ctx.early.insert_reserved(n, ());
+                while ctx.early.remove(&(ctx.done_upto + 1)).is_some() { ctx.done_upto += 1; }
                 Ok((u64::from(ctx.ns) << 32) | u64::from(n))
             }).ok_or(ENODEV)??;
         }
         b.answer = d.answer;
-        display::restored(b);
-        Ok(())
+        display::restored(b)
     }
 
     /// Show the kernel's screen: bind it, the first time ending the firmware framebuffer's
@@ -259,9 +256,10 @@ pub fn open() -> Option<(usize, usize)> {
     let mode = with_core(|c| (c.status == abi::status::ADMITTED)
         .then_some(c.display.modes[display::KERNEL_MODE])).flatten()?;
     let bytes = mode.width as usize * mode.height as usize * 4;
-    let backing = BACKING.try_get_or_init(|| Backing {
-        mode,
-        pages: Arc::new(Pages::new(bytes.div_ceil(PAGE)).unwrap_or_else(Pages::none)),
+    let backing = BACKING.try_call_once(|| {
+        let pages = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or(ENOMEM)?)
+            .map_err(|_| ENOMEM)?;
+        Ok::<_, i64>(Backing { mode, pages })
     }).ok()?;
     if backing.mode != mode || backing.pages.bytes() < bytes {
         return None;
@@ -349,8 +347,9 @@ pub fn settle() -> Result<(u32, u64), &'static str> {
     // An uploaded SVGA surface may still use its MOB as the source of its pixels.
     // Poison only a separate destination, then GPU-copy the band before reading it back.
     let readback = if dev::is_svga() {
-        Some(Arc::new(Pages::new((band as usize * pitch).div_ceil(PAGE))
-            .ok_or("no frames for the screen's read-back surface")?))
+        Some(Arc::try_new(Pages::new((band as usize * pitch).div_ceil(PAGE))
+            .ok_or("no frames for the screen's read-back surface")?)
+            .map_err(|_| "screen read-back allocation")?)
     } else { None };
     #[cfg(target_arch = "x86_64")]
     let sample = !SAMPLED_READBACK.swap(true, Ordering::AcqRel);

@@ -33,7 +33,7 @@ use crate::{
     drivers::pci,
     task::{kthread, scheduler, thread::ThreadState},
 };
-use alloc::{collections::VecDeque, vec, vec::Vec};
+use alloc::{collections::VecDeque, vec::Vec};
 use core::{
     ptr::{read_volatile, write_volatile},
     sync::atomic::{fence, AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
@@ -278,12 +278,13 @@ impl Dma {
         platform::invalidate(self.virt + offset, 4);
         rd(self.virt, offset)
     }
-    fn copy(&self, offset: usize, len: usize) -> Vec<u8> {
-        assert!(offset + len <= self.bytes);
-        platform::invalidate(self.virt + offset, len);
-        (offset..offset + len)
-            .map(|i| unsafe { read_volatile((self.virt + i) as *const u8) })
-            .collect()
+    fn read(&self, offset: usize, out: &mut [u8]) {
+        assert!(offset + out.len() <= self.bytes);
+        platform::invalidate(self.virt + offset, out.len());
+        for (i, byte) in out.iter_mut().enumerate() {
+            // SAFETY: the range is inside the DMA buffer.
+            *byte = unsafe { read_volatile((self.virt + offset + i) as *const u8) };
+        }
     }
     fn put8(&self, offset: usize, value: u8) {
         assert!(offset < self.bytes);
@@ -592,7 +593,9 @@ fn start(device: pci::Device) -> Result<(), &'static str> {
         size
     );
     let op = base + caplen;
-    let mut protocols = vec![Protocol::default(); ports as usize + 1];
+    let mut protocols = Vec::new();
+    protocols.try_reserve_exact(ports as usize + 1).map_err(|_| "xHCI protocol table allocation")?;
+    protocols.resize(ports as usize + 1, Protocol::default());
     handoff_and_protocols(base, size, hcc, op, &mut protocols)?;
     // 4.2, 5.4.1: no Operational/Runtime writes while CNR; stop and wait
     // for HCHalted before HCRST; then wait for HCRST=0 AND CNR=0.
@@ -1074,9 +1077,10 @@ impl Controller {
             self.events.get32(at), self.events.get32(at + 8), self.events.get32(at + 12),
             INTERRUPTS.load(Ordering::Acquire), WORK.pending(), rd(self.op, USBSTS),
             rd(self.ir, IMAN), rd(self.ir, ERDP), rd(self.ir, ERDP + 4), now());
-        log::warn!("[xhci] delivery snapshot {} gpu_irq_masked_max_us={}",
-            platform::interrupt_delivery_snapshot(&self.pci),
-            crate::tracing::providers::gpu::GPU_IRQ_MASKED_MAX_US.aggregate());
+        platform::interrupt_delivery_snapshot(&self.pci, |snapshot| {
+            log::warn!("[xhci] delivery snapshot {} gpu_irq_masked_max_us={}", snapshot,
+                crate::tracing::providers::gpu::GPU_IRQ_MASKED_MAX_US.aggregate());
+        });
         let next = ((self.consumer.index + 1) % EVENT_TRBS) * 16;
         log::warn!("[xhci] following event={:#x}/{:#x}/{:#x}",
             self.events.get32(next), self.events.get32(next + 8), self.events.get32(next + 12));
@@ -1389,15 +1393,19 @@ impl Controller {
         len: u16,
         first: u16,
     ) -> Result<Vec<u8>, &'static str> {
+        let mut descriptor = Vec::new();
+        descriptor.try_reserve_exact(len as usize).map_err(|_| "xHCI descriptor allocation")?;
+        descriptor.resize(len as usize, 0);
         let attempt = core::cell::Cell::new(first);
         let request = setup(len);
         let event = self.ep0_transfer(device, request, &|device: &mut Device| {
             // Each Data Stage TRB is contained in a 64 KiB boundary (4.11.2.2).
             // The DMA allocation need not itself be 64 KiB aligned, so split there.
             let len = attempt.replace(len);
-            let mut pointers = vec![device
-                .ep0
-                .push(Trb::new(2, setup(len), 8, (1 << 6) | (3 << 16)))];
+            let mut pointers = Vec::new();
+            // A 16-bit transfer spans at most two 64 KiB data fragments.
+            pointers.try_reserve_exact(4).map_err(|_| "xHCI EP0 pointer allocation")?;
+            pointers.push(device.ep0.push(Trb::new(2, setup(len), 8, (1 << 6) | (3 << 16))));
             let mut offset = 0usize;
             while offset < len as usize {
                 let phys = device.data.phys + offset as u64;
@@ -1420,7 +1428,7 @@ impl Controller {
                 offset += count;
             }
             pointers.push(device.ep0.push(Trb::new(4, 0, 0, 1 << 5))); // OUT status + IOC
-            pointers
+            Ok(pointers)
         })?;
         if event.code() != 1 {
             log::error!(
@@ -1433,7 +1441,8 @@ impl Controller {
         if event.status & 0x00ff_ffff != 0 {
             return Err("EP0 transfer identity or length mismatch");
         }
-        Ok(device.data.copy(0, len as usize))
+        device.data.read(0, &mut descriptor);
+        Ok(descriptor)
     }
     /// One control transfer on EP0, its TDs queued by `queue` (which returns
     /// their TRB addresses), for the setup packet `request`. A transfer that
@@ -1443,7 +1452,7 @@ impl Controller {
         &mut self,
         device: &mut Device,
         request: u64,
-        queue: &dyn Fn(&mut Device) -> Vec<u64>,
+        queue: &dyn Fn(&mut Device) -> Result<Vec<u64>, &'static str>,
     ) -> Result<Trb, &'static str> {
         recovery::transfer(&mut Ep0 { controller: self, device, request, queue })
     }
@@ -1495,14 +1504,14 @@ struct Ep0<'a> {
     controller: &'a mut Controller,
     device: &'a mut Device,
     request: u64,
-    queue: &'a dyn Fn(&mut Device) -> Vec<u64>,
+    queue: &'a dyn Fn(&mut Device) -> Result<Vec<u64>, &'static str>,
 }
 impl recovery::Control for Ep0<'_> {
     fn slot(&self) -> u8 { self.device.slot }
-    fn submit(&mut self) -> Vec<u64> {
-        let pointers = (self.queue)(self.device);
+    fn submit(&mut self) -> Result<Vec<u64>, &'static str> {
+        let pointers = (self.queue)(self.device)?;
         self.controller.ring_doorbell(self.device.slot, 1);
-        pointers
+        Ok(pointers)
     }
     fn wait(&mut self, pointers: &[u64]) -> Result<Trb, &'static str> {
         self.controller.event_any(pointers, 32)

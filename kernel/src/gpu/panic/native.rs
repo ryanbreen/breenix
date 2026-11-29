@@ -73,7 +73,8 @@ pub(super) fn prepare() -> Result<(), i64> {
         frame.chunks.iter().filter(|c| c.source.is_some() && c.copy.is_none())
             .map(|c| c.words.as_slice()), frame.data.len()).map_err(|_| EIO)?;
     frame.batch_draws(1400).map_err(|_| ENOMEM)?;
-    let backing = Arc::new(Pages::new(frame.data.len().div_ceil(PAGE)).ok_or(ENOMEM)?);
+    let backing = Arc::try_new(Pages::new(frame.data.len().div_ceil(PAGE)).ok_or(ENOMEM)?)
+        .map_err(|_| ENOMEM)?;
     backing.write(0, &frame.data);
     backing.maintain(0, backing.bytes(), false);
     let draws = enc::prepare(frame, backing.clone()).map_err(|_| EIO)?;
@@ -85,6 +86,8 @@ pub(super) fn prepare() -> Result<(), i64> {
     .ok_or(EIO)?;
     let display = gk208::ce_terminal_display(c.target).map_err(|_| EIO)?;
     let mut encoded = Vec::new();
+    let readbacks = if cfg!(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance")) { 2 } else { 0 };
+    encoded.try_reserve_exact(1 + draws.len() + readbacks).map_err(|_| ENOMEM)?;
     // First idle release establishes device execution drain, after GP_GET.
     encoded.push(queue.draw(&[], 1).map_err(|_| EIO)?);
     for d in &draws {
@@ -101,7 +104,9 @@ pub(super) fn prepare() -> Result<(), i64> {
         .ok_or(EIO)?;
     #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
     {
-        let pages: Vec<_> = (0..pixels.count()).map(|i| pixels.page_addr(i)).collect();
+        let mut pages = Vec::new();
+        pages.try_reserve_exact(pixels.count()).map_err(|_| ENOMEM)?;
+        pages.extend((0..pixels.count()).map(|i| pixels.page_addr(i)));
         let plan = gk208::emergency::readback(c.target, &pixels, &pages).map_err(|_| EIO)?;
         for _ in 0..2 {
             encoded.push(
@@ -117,7 +122,7 @@ pub(super) fn prepare() -> Result<(), i64> {
     }
     // New mappings must be attached before the final channel-directory bind.
     let bytes = encoded.iter().map(|w| w.len() * 4).sum::<usize>();
-    let commands = Arc::new(Pages::new(bytes.div_ceil(PAGE)).ok_or(ENOMEM)?);
+    let commands = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
     let (address, hold) = gk208::emergency::map_commands(commands.clone()).map_err(|_| EIO)?;
     // Bind the command and readback mappings before publishing the immutable snapshot.
     with_core(|core| match core.dev.as_ref() {
@@ -127,6 +132,7 @@ pub(super) fn prepare() -> Result<(), i64> {
     .ok_or(EIO)?
     .map_err(|_| EIO)?;
     let mut packets = Vec::new();
+    packets.try_reserve_exact(encoded.len()).map_err(|_| ENOMEM)?;
     let mut offset = 0;
     for (i, w) in encoded.iter().enumerate() {
         for v in w {
@@ -149,7 +155,7 @@ pub(super) fn prepare() -> Result<(), i64> {
         packets.remove(packets.len() - 2),
         packets.remove(packets.len() - 1),
     ];
-    let screen = Box::into_raw(Box::new(Screen {
+    let screen = Box::into_raw(Box::try_new(Screen {
         #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
         text_layout: Layout::new(c.glyph_width, c.width, c.height).map_err(|_| EIO)?,
         console: c,
@@ -167,7 +173,7 @@ pub(super) fn prepare() -> Result<(), i64> {
         backing: pixels,
         #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
         reads,
-    }));
+    }).map_err(|_| ENOMEM)?);
     // Exercise a runtime timing change after packet preparation, on the
     // existing diagnostic profile and outside its timer-triggered panic.
     #[cfg(feature = "capture_panic_oracle")]

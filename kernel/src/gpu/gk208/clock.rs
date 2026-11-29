@@ -29,26 +29,51 @@
 //! clk/gk104.c:46-220, engine/device/base.c:3344-3359,
 //! therm/g84.c:29-38 and fuse/gf100.c:27-45. Full paths in THIRD_PARTY_NOTICES.
 //! Host means nv_clk_src_href (host reference), not an inferred hub clock.
-use alloc::vec::Vec;
+use core::{fmt, ops::Deref};
 #[cfg(target_os = "none")]
 #[path = "perf.rs"]
 pub(super) mod perf;
 
 pub struct Sample {
-    pub raw: Vec<(u32, u32)>,
+    pub raw: Readings,
     pub gpc_khz: Result<u32, &'static str>,
     pub memory_khz: Result<u32, &'static str>,
     pub host_khz: Result<u32, &'static str>,
     pub temperature_c: Result<u32, &'static str>,
 }
 
+// The fixed reader visits one strap, at most eight register paths of up to
+// twelve words, and the shared memory and sensor registers. The decoder has no
+// loops over device-supplied addresses.
+pub struct Readings {
+    words: [(u32, u32); 128],
+    len: usize,
+}
+
+impl Readings {
+    const fn new() -> Self { Self { words: [(0, 0); 128], len: 0 } }
+}
+
+impl Deref for Readings {
+    type Target = [(u32, u32)];
+
+    fn deref(&self) -> &Self::Target { &self.words[..self.len] }
+}
+
+impl fmt::Debug for Readings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&**self, f)
+    }
+}
+
 // Memoize each word: the raw evidence and the decoder see the same observation.
-struct Reader<F> { read: F, raw: Vec<(u32, u32)>, crystal: u32 }
+struct Reader<F> { read: F, raw: Readings, crystal: u32 }
 impl<F: FnMut(u32) -> u32> Reader<F> {
     fn reg(&mut self, address: u32) -> u32 {
         if let Some((_, value)) = self.raw.iter().find(|(a, _)| *a == address) { return *value; }
         let value = (self.read)(address);
-        self.raw.push((address, value));
+        self.raw.words[self.raw.len] = (address, value);
+        self.raw.len += 1;
         value
     }
     fn vco(&mut self, source: u32) -> Result<u32, &'static str> {
@@ -139,7 +164,7 @@ impl<F: FnMut(u32) -> u32> Reader<F> {
 }
 
 pub fn sample(read: impl FnMut(u32) -> u32) -> Sample {
-    let mut reader = Reader { read, raw: Vec::new(), crystal: 0 };
+    let mut reader = Reader { read, raw: Readings::new(), crystal: 0 };
     reader.crystal = match reader.reg(0x101000) & 0x400040 {
         0 => 13500, 0x40 => 14318, 0x400000 => 27000, _ => 25000,
     };
@@ -153,25 +178,23 @@ pub fn sample(read: impl FnMut(u32) -> u32) -> Sample {
 /// MIT clk/gk104.c:46-220; raw words and computed kHz share one snapshot.
 #[cfg(any(feature = "gt710_clock_probe", test))]
 pub fn sample_domains(read: impl FnMut(u32) -> u32)
-    -> (Vec<(u32, u32)>, Vec<(&'static str, Result<u32, &'static str>)>) {
-    let mut r = Reader { read, raw: Vec::new(), crystal: 0 };
+    -> (Readings, [(&'static str, Result<u32, &'static str>); 12]) {
+    let mut r = Reader { read, raw: Readings::new(), crystal: 0 };
     r.crystal = match r.reg(0x101000) & 0x400040 {
         0 => 13500, 0x40 => 14318, 0x400000 => 27000, _ => 25000,
     };
-    let mut domains = alloc::vec![("crystal", Ok(r.crystal)), ("href", Ok(100000))];
-    for (name, index) in [("gpc",0), ("rop",1), ("hubk07",2), ("hubk06",7),
-        ("hubk01",8), ("pmu",12), ("vdec",14)] {
-        domains.push((name,r.clk(index)));
-    }
-    domains.push(("memory", r.memory()));
-    domains.push(("mpll", r.pll(0x132000)));
-    domains.push(("mpll_ref", r.pll(0x132020)));
+    let domains = [
+        ("crystal", Ok(r.crystal)), ("href", Ok(100000)),
+        ("gpc", r.clk(0)), ("rop", r.clk(1)), ("hubk07", r.clk(2)), ("hubk06", r.clk(7)),
+        ("hubk01", r.clk(8)), ("pmu", r.clk(12)), ("vdec", r.clk(14)),
+        ("memory", r.memory()), ("mpll", r.pll(0x132000)), ("mpll_ref", r.pll(0x132020)),
+    ];
     (r.raw, domains)
 }
 
 // These helpers decode register observations through C1's reader.
 fn probe_reader(read:impl FnMut(u32)->u32)->Reader<impl FnMut(u32)->u32> {
-    let mut r=Reader {read,raw:Vec::new(),crystal:0};
+    let mut r=Reader {read,raw:Readings::new(),crystal:0};
     r.crystal=match r.reg(0x101000)&0x400040 {0=>13500,0x40=>14318,0x400000=>27000,_=>25000};r
 }
 pub fn gpc_reference(read:impl FnMut(u32)->u32)->Result<u32,&'static str> {
@@ -192,7 +215,9 @@ pub fn gpc_pll_step(read:impl FnMut(u32)->u32)->Result<u32,&'static str> {
 #[cfg(target_os = "none")]
 mod runtime {
     use super::*;
-    use alloc::{boxed::Box, format, string::String};
+    use alloc::{boxed::Box, string::String};
+    use crate::gpu::text::{Text, Hex, render};
+    use core::fmt::Write;
     use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
     static BAR: AtomicUsize = AtomicUsize::new(0);
     static SLOT: AtomicUsize = AtomicUsize::new(0);
@@ -200,49 +225,70 @@ mod runtime {
     // One immutable bounded decode, published once; the ROM image is not retained.
     static PERFORMANCE: AtomicPtr<Result<perf::Table, &'static str>> = AtomicPtr::new(core::ptr::null_mut());
     pub fn initialize_performance(rom: &[u8]) {
-        let table = Box::into_raw(Box::new(perf::decode(rom)));
+        let Ok(table) = Box::try_new(perf::decode(rom)) else { return };
+        let table = Box::into_raw(table);
         if PERFORMANCE.compare_exchange(core::ptr::null_mut(), table, Ordering::Release, Ordering::Relaxed).is_err() {
             // SAFETY: compare_exchange refused publication; this run retains sole ownership.
             unsafe { drop(Box::from_raw(table)); }
         }
     }
     pub fn initialize(base: usize) { BAR.store(base, Ordering::Release); }
-    fn reading(value: Result<u32, &'static str>) -> String {
-        match value {
-            Ok(value) => format!("{{\"value\":{},\"status\":\"ok\"}}", value),
-            Err(reason) => format!("{{\"value\":null,\"status\":\"{}\"}}", reason),
+    pub(crate) struct Reading(pub(crate) Result<u32, &'static str>);
+    impl fmt::Display for Reading {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self.0 {
+                Ok(value) => write!(f, "{{\"value\":{},\"status\":\"ok\"}}", value),
+                Err(reason) => write!(f, "{{\"value\":null,\"status\":\"{}\"}}", reason),
+            }
         }
     }
     pub fn export() -> Option<(String, String)> {
         let base = BAR.load(Ordering::Acquire);
         if base == 0 { return None; }
-        let phase = match SLOT.fetch_add(1, Ordering::Relaxed) { 0 => "startup", 1 => "final", _ => return None };
-        let row = record(base, "GT710_CLOCK_V1", phase);
-        let anchor = format!("GT710_CLOCK_BULK phase={} bytes={} sha256={}", phase, row.len(), super::super::hash(row.as_bytes()));
-        Some((row, anchor))
+        loop {
+            let slot = SLOT.load(Ordering::Relaxed);
+            let phase = match slot { 0 => "startup", 1 => "final", _ => return None };
+            let row = record(base, "GT710_CLOCK_V1", phase).ok()?;
+            let digest = crate::block::install::sha256::sha256(row.as_bytes());
+            let anchor = render(format_args!("GT710_CLOCK_BULK phase={} bytes={} sha256={}", phase, row.len(), Hex(&digest))).ok()?;
+            if SLOT.compare_exchange(slot, slot + 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                return Some((row, anchor));
+            }
+        }
     }
     /// Read current clocks without consuming either boot upload slot.
     pub fn observe() -> Option<String> {
         let base = BAR.load(Ordering::Acquire);
-        (base != 0).then(|| record(base, "GT710_CLOCK_SAMPLE_V1", "live"))
+        (base != 0).then(|| record(base, "GT710_CLOCK_SAMPLE_V1", "live").ok()).flatten()
     }
-    fn record(base: usize, prefix: &str, phase: &str) -> String {
+    fn record(base: usize, prefix: &str, phase: &str) -> Result<String, &'static str> {
         let sample = sample(|address| {
             // SAFETY: inventory retains the checked uncached 16 MiB BAR0
             // mapping; source-defined offsets above lie inside it. Reads only.
             unsafe { core::ptr::read_volatile((base + address as usize) as *const u32) }
         });
-        let raw: Vec<_> = sample.raw.iter().map(|(a, v)| format!("[{},{}]", a, v)).collect();
         let table = PERFORMANCE.load(Ordering::Acquire);
         let table = if table.is_null() { Err("not-initialized") } else {
             // SAFETY: the successful publication retains its immutable allocation
             // for the device lifetime. No path mutates or releases it.
             unsafe { (&*table).as_ref().map_err(|e| *e) }
         };
-        let performance = perf::record(table, sample.gpc_khz, sample.memory_khz);
-        format!("{} {{\"schema\":1,\"phase\":\"{}\",\"host_source\":\"href\",\"raw\":[{}],\"gpc_khz\":{},\"memory_khz\":{},\"host_khz\":{},\"temperature_c\":{},\"performance\":{}}}",
-            prefix, phase, raw.join(","), reading(sample.gpc_khz), reading(sample.memory_khz), reading(sample.host_khz), reading(sample.temperature_c), performance)
+        let performance = perf::record(table, sample.gpc_khz, sample.memory_khz)?;
+        let mut text = Text::default();
+        let mut write = || -> fmt::Result {
+            write!(text, "{} {{\"schema\":1,\"phase\":\"{}\",\"host_source\":\"href\",\"raw\":[", prefix, phase)?;
+            for (i, (a, value)) in sample.raw.iter().enumerate() {
+                if i != 0 { text.write_char(',')?; }
+                write!(text, "[{a},{value}]")?;
+            }
+            write!(text, "],\"gpc_khz\":{},\"memory_khz\":{},\"host_khz\":{},\"temperature_c\":{},\"performance\":{}}}",
+                Reading(sample.gpc_khz), Reading(sample.memory_khz), Reading(sample.host_khz), Reading(sample.temperature_c), performance)
+        };
+        write().map_err(|_| "clock record allocation")?;
+        Ok(text.finish())
     }
 }
 #[cfg(target_os = "none")]
 pub use runtime::{initialize, initialize_performance, export, observe};
+#[cfg(all(target_os = "none", feature = "gt710_clock_probe"))]
+pub(super) use runtime::Reading;

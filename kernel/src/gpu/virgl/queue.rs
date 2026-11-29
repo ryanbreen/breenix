@@ -46,13 +46,18 @@ impl Queue {
         if size <= PANIC_DESCRIPTORS || !size.is_power_of_two() {
             return None;
         }
+        let mut free = Vec::new();
+        free.try_reserve_exact((size - PANIC_DESCRIPTORS) as usize).ok()?;
+        let mut chain = Vec::new();
+        chain.try_reserve_exact(size as usize).ok()?;
+        chain.resize(size as usize, 0);
         let mut q = Queue {
             size,
             desc: Pages::new(1)?,
             avail: Pages::new(1)?,
             used: Pages::new(1)?,
-            free: Vec::new(),
-            chain: alloc::vec![0; size as usize],
+            free,
+            chain,
             next_avail: 0,
             last_used: 0,
         };

@@ -261,7 +261,7 @@
 //! NVIDIA cl927d.h, nouveau gf119.c/pllgt215.c and rnndb nv_evo.xml;
 //! revisions and complete licenses are recorded in THIRD_PARTY_NOTICES.
 use super::edid::Timing;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 pub fn switch_sequence(modes: &[Timing]) -> Result<[Timing; 3], &'static str> {
     let high = *super::edid::native_raster(modes)?;
@@ -282,7 +282,9 @@ pub fn display_modes(timings: &[Timing]) -> Result<Vec<(u32, u32, u32)>, &'stati
     let low = switch_sequence(timings).ok().map(|s| s[0])
         .or_else(|| timings.iter().copied().find(|t| (t.width,t.height)!=(high.width,high.height)))
         .map(|t| (t.width,t.height,1));
-    let mut modes = vec![low.unwrap_or(scaled), native];
+    let mut modes = Vec::new();
+    modes.try_reserve_exact(10).map_err(|_| "display mode storage allocation")?;
+    modes.extend([low.unwrap_or(scaled), native]);
     for t in timings {
         let mode = (t.width, t.height, 1);
         if modes.len() < 9 && !modes.contains(&mode) { modes.push(mode); }
@@ -327,7 +329,7 @@ pub fn head_methods(
     }
     let pair = |x, y| x | y << 16;
     let h = head * 0x300;
-    let mut m = vec![
+    let methods = [
         (0x200 + sor * 0x20, protocol << 8 | 1 << head),
         (0x400 + h, 0),
         (
@@ -382,8 +384,10 @@ pub fn head_methods(
         (0x4d0 + h, 0),
         (0x4d4 + h, 0),
     ];
-    m.shrink_to_fit();
-    Ok(m)
+    let mut output = Vec::new();
+    output.try_reserve_exact(methods.len()).map_err(|_| "head method allocation")?;
+    output.extend(methods);
+    Ok(output)
 }
 /// NV927D viewport fields are 15 bits (cl927d.h:1417-1434). The two
 /// native raster admits only the full extent at 1:1 or exact 2:1 reduction.
@@ -645,7 +649,9 @@ pub fn bar1_small_pages(base:u64, span:u64, table:u64) -> Result<([u32;2],Vec<u6
         || base.checked_add(span).is_none_or(|end|end>1<<40) {
         return Err("invalid bounded BAR small-page table");
     }
-    let mut ptes=vec![0;BAR1_WINDOW/4096];
+    let mut ptes = Vec::new();
+    ptes.try_reserve_exact(BAR1_WINDOW / 4096).map_err(|_| "BAR1 table allocation")?;
+    ptes.resize(BAR1_WINDOW / 4096, 0);
     for (i,pte) in ptes[..(span/4096) as usize].iter_mut().enumerate() {
         *pte=((base+i as u64*4096)>>8)|1;
     }
@@ -818,6 +824,21 @@ pub enum Op {
         destination: usize,
         keep: u32,
     },
+}
+
+pub(super) fn try_clone_scripts(scripts: &[Vec<Op>; 4]) -> Result<[Vec<Op>; 4], &'static str> {
+    fn copy(ops: &[Op]) -> Result<Vec<Op>, &'static str> {
+        let mut output = Vec::new();
+        output.try_reserve_exact(ops.len()).map_err(|_| "display script allocation")?;
+        for op in ops {
+            output.push(match op {
+                Op::Call(body) => Op::Call(copy(body)?),
+                op => op.clone(),
+            });
+        }
+        Ok(output)
+    }
+    Ok([copy(&scripts[0])?, copy(&scripts[1])?, copy(&scripts[2])?, copy(&scripts[3])?])
 }
 /// Execute a predecoded display script on the boot CPU.
 pub fn execute_ops(a: &mut impl Io, ops: &[Op]) {

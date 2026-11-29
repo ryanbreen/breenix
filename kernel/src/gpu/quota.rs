@@ -84,7 +84,7 @@ impl Charge {
     /// Charge `bytes` to process `tgid`; ENOMEM when its quota or `RLIMIT_AS` cannot take them.
     /// `copy` for `SUBMIT`'s copies and vertex storage, reported apart from staging.
     pub(super) fn new(tgid: u64, bytes: u64, copy: bool) -> Result<Charge, i64> {
-        let quota = with_core(|c| c.proc_mut(tgid).quota.clone()).ok_or(ENODEV)?;
+        let quota = with_core(|c| c.create_proc(tgid).map(|p| p.quota.clone())).ok_or(ENODEV)??;
         let charged = QuotaCharge::try_new(&quota, bytes, copy).ok_or(ENOMEM)?;
         let limits = crate::process::with_process_manager(|m| {
             let p = m.get_process(crate::process::ProcessId::new(tgid)).ok_or(EINVAL)?;

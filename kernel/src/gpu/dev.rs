@@ -5,7 +5,6 @@
 //! 1.8, ruling 47): VirtIO response types on VirGL, command-buffer statuses on SVGA3D.
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use gpu_abi::{backend, kind};
@@ -106,6 +105,28 @@ pub enum Request {
     Gk208(crate::gk208::adapter::Request),
 }
 
+/// Backing allocated at object creation, consumed when the object retires.
+pub(super) enum Retirement {
+    Virgl(virgl::Request),
+    Svga(svga::Retirement),
+}
+
+impl Retirement {
+    pub(super) fn resource(self, serial: u64, id: u32, pages: Arc<Pages>) -> Request {
+        match self {
+            Self::Virgl(req) => Request::Virgl(virgl::resource_unref(req, serial, id, pages)),
+            Self::Svga(reserved) => Request::Svga(svga::resource_unref(Tag::Sync(serial), id, pages, reserved)),
+        }
+    }
+
+    pub(super) fn context(self, serial: u64, id: u32) -> Request {
+        match self {
+            Self::Virgl(req) => Request::Virgl(req),
+            Self::Svga(reserved) => Request::Svga(svga::ctx_destroy(Tag::Sync(serial), id, reserved)),
+        }
+    }
+}
+
 /// A request the device has returned: the answer, the fence it echoes, and whether the
 /// answer carries a fence at all.
 pub struct Done {
@@ -143,6 +164,24 @@ pub enum Reap {
 }
 
 impl Request {
+    /// Fallible preparation before the core publishes this request. SVGA
+    /// dispatch consumes this storage before it assigns the physical fence.
+    pub(super) fn prepare(&mut self) -> Result<(), i64> {
+        if let Self::Svga(req) = self {
+            req.prepare().map_err(|err| match err {
+                svga::Error::NoMemory => crate::syscall::errno::ENOMEM as i64,
+                _ => crate::syscall::errno::EIO as i64,
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn admit(&mut self) {
+        if let Self::Svga(req) = self {
+            req.admit();
+        }
+    }
+
     pub fn tag(&self) -> Tag {
         match self {
             Request::Virgl(r) => r.tag,
@@ -270,21 +309,12 @@ impl Device {
             Device::Gk208(d) => d.reset_done(),
         }
     }
-    pub fn restart(&mut self) -> (Vec<Request>, Result<(), &'static str>) {
+    pub(super) fn retire_reset_requests(&mut self, mut retire: impl FnMut(Request)) {
         match self {
-            Device::Virgl(d) => {
-                let (held, up) = d.restart();
-                (held.into_iter().map(Request::Virgl).collect(), up)
-            }
+            Device::Virgl(d) => d.retire_reset_requests(|req| retire(Request::Virgl(req))),
+            Device::Svga(d) => d.retire_reset_requests(|req| retire(Request::Svga(req))),
             #[cfg(target_arch = "x86_64")]
-            Device::Gk208(d) => {
-                let (held, up) = d.restart();
-                (held.into_iter().map(Request::Gk208).collect(), up)
-            },
-            Device::Svga(d) => {
-                let (held, up) = d.restart();
-                (held.into_iter().map(Request::Svga).collect(), up)
-            }
+            Device::Gk208(_) => {}
         }
     }
     /// The VirGL control queue's notification address; 0 on SVGA3, whose submission is the
@@ -312,10 +342,12 @@ pub fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
 }
 
 pub fn ctx_destroy(tag: Tag, ctx: u32) -> Option<Request> {
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (tag, ctx);
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::resource::ctx_destroy(tag, ctx).map(Request::Gk208),
-        backend::SVGA3D_DX => Some(Request::Svga(svga::ctx_destroy(tag, ctx))),
+
         _ => None,
     }
 }
@@ -324,7 +356,7 @@ pub fn ctx_attach(tag: Tag, ctx: u32, resource: u32) -> Option<Request> {
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::resource::ctx_attach(tag, ctx, resource).map(Request::Gk208),
-        backend::SVGA3D_DX => Some(Request::Svga(svga::ctx_attach(tag))), backend::VIRGL => Some(Request::Virgl(virgl::ctx_attach(tag, ctx, resource))), _ => None }
+        backend::SVGA3D_DX => Some(Request::Svga(svga::ctx_attach(tag))), backend::VIRGL => virgl::ctx_attach(tag, ctx, resource).map(Request::Virgl), _ => None }
 }
 
 /// A resource of BGL kind `k` and format `f`: VirGL's target, format and bind for it, or
@@ -349,7 +381,7 @@ pub fn resource_create(tag: Tag, id: u32, k: u32, f: u32, width: u32, height: u3
         kind::TARGET => (target::TEXTURE_2D, bind::RENDER_TARGET | bind::SAMPLER_VIEW | if scanout { bind::SCANOUT } else { 0 }),
         _ => (target::TEXTURE_2D, bind::SAMPLER_VIEW),
     };
-    Some(Request::Virgl(virgl::resource_create(tag, id, t, vformat, b, width, height)))
+    virgl::resource_create(tag, id, t, vformat, b, width, height).map(Request::Virgl)
 }
 
 pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request> {
@@ -360,10 +392,12 @@ pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request>
 }
 
 pub fn resource_unref(tag: Tag, id: u32, backing: Option<Arc<Pages>>) -> Option<Request> {
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (tag, id, backing);
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::resource::resource_unref(tag, id, backing).map(Request::Gk208),
-        backend::SVGA3D_DX => Some(Request::Svga(svga::resource_unref(tag, id, backing))), _ => None }
+        _ => None }
 }
 
 /// An upload of the box `(x, y, w, h)` of resource `id`'s backing (at `offset`, `stride`
@@ -374,7 +408,7 @@ pub fn transfer_to_host(tag: Tag, ctx: u32, fence: u64, id: u32, backing: Arc<Pa
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::transfer(tag,fence,id,backing,[x,y,w,h],offset,stride,true).map(Request::Gk208),
-        backend::SVGA3D_DX => svga::upload(tag, ctx, fence, id, backing).map(Request::Svga), backend::VIRGL => Some(Request::Virgl(virgl::transfer_to_host(tag, ctx, fence, id, backing, x, y, w, h, offset, stride))), _ => None }
+        backend::SVGA3D_DX => svga::upload(tag, ctx, fence, id, backing).map(Request::Svga), backend::VIRGL => virgl::transfer_to_host(tag, ctx, fence, id, backing, x, y, w, h, offset, stride).map(Request::Virgl), _ => None }
 }
 
 /// Initialize a fresh image before its handle is visible. Native CE fills a
@@ -395,11 +429,11 @@ pub fn undefined_command(tag: Tag, ctx: u32, fence: u64) -> Option<Request> {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::encode::undefined_command(tag, ctx, fence).map(Request::Gk208),
         backend::SVGA3D_DX => svga::undefined_command(tag, ctx, fence).map(Request::Svga),
-        backend::VIRGL => Some(Request::Virgl(virgl::undefined_command(tag, ctx, fence))), _ => None }
+        backend::VIRGL => virgl::undefined_command(tag, ctx, fence).map(Request::Virgl), _ => None }
 }
 
-pub fn submit_virgl(tag: Tag, ctx: u32, fence: Option<u64>, words: WordBuf) -> Request {
-    Request::Virgl(virgl::submit(tag, ctx, fence, words))
+pub fn submit_virgl(tag: Tag, ctx: u32, fence: Option<u64>, words: WordBuf) -> Option<Request> {
+    virgl::submit(tag, ctx, fence, words).map(Request::Virgl)
 }
 
 pub fn submit_svga(tag: Tag, ctx: u32, fence: Option<u64>, chunk: svga::encode::Chunk) -> Option<Request> {
@@ -410,14 +444,14 @@ pub fn set_scanout(tag: Tag, ctx: u32, resource: u32, width: u32, height: u32) -
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::set_scanout(tag,ctx,resource,width,height).map(Request::Gk208),
-        backend::SVGA3D_DX => svga::set_scanout(tag, resource, width, height).map(Request::Svga), backend::VIRGL => Some(Request::Virgl(virgl::set_scanout(tag, ctx, resource, width, height))), _ => None }
+        backend::SVGA3D_DX => svga::set_scanout(tag, resource, width, height).map(Request::Svga), backend::VIRGL => virgl::set_scanout(tag, ctx, resource, width, height).map(Request::Virgl), _ => None }
 }
 
 pub fn flush_resource(tag: Tag, ctx: u32, fence: u64, resource: u32, width: u32, height: u32) -> Option<Request> {
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::flush_resource(tag,ctx,fence,resource,width,height).map(Request::Gk208),
-        backend::SVGA3D_DX => svga::flush_resource(tag, ctx, fence, width, height).map(Request::Svga), backend::VIRGL => Some(Request::Virgl(virgl::flush_resource(tag, ctx, fence, resource, width, height))), _ => None }
+        backend::SVGA3D_DX => svga::flush_resource(tag, ctx, fence, width, height).map(Request::Svga), backend::VIRGL => virgl::flush_resource(tag, ctx, fence, resource, width, height).map(Request::Virgl), _ => None }
 }
 
 /// Read a BGRA kernel screen rectangle. VirGL transfers into its attached backing;
@@ -435,7 +469,7 @@ pub fn transfer_from_host(tag: Tag, ctx: u32, fence: u64, id: u32, backing: Arc<
         svga::readback(tag, ctx, fence, id, None, gpu_abi::format::B8G8R8A8, x, y, w, h, backing)
             .map(|(request, _, _)| Request::Svga(request))
         },
-        backend::VIRGL => Some(Request::Virgl(virgl::transfer_from_host(tag, ctx, fence, id, backing, x, y, w, h, offset, stride))),
+        backend::VIRGL => virgl::transfer_from_host(tag, ctx, fence, id, backing, x, y, w, h, offset, stride).map(Request::Virgl),
         _ => None,
     }
 }
@@ -445,7 +479,7 @@ pub fn flush_rect(tag: Tag, ctx: u32, fence: u64, id: u32, x: u32, y: u32, w: u3
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::flush_rect(tag, ctx, fence, id, x, y, w, h).map(Request::Gk208),
-        backend::SVGA3D_DX => svga::flush_rect(tag, ctx, fence, x, y, w, h).map(Request::Svga), backend::VIRGL => Some(Request::Virgl(virgl::flush_rect(tag, ctx, fence, id, x, y, w, h))), _ => None }
+        backend::SVGA3D_DX => svga::flush_rect(tag, ctx, fence, x, y, w, h).map(Request::Svga), backend::VIRGL => virgl::flush_rect(tag, ctx, fence, id, x, y, w, h).map(Request::Virgl), _ => None }
 }
 
 /// A native byte-preserving region copy, including overlap staging. The fixed

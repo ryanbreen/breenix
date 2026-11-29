@@ -691,25 +691,22 @@ impl ShellFrameBuffer {
         }
 
         let stride_bytes = self.fb.stride * self.fb.bytes_per_pixel;
-        let db = super::double_buffer::DoubleBufferedFrameBuffer::new(
+        let Some(mut db) = super::double_buffer::DoubleBufferedFrameBuffer::new(
             hw_ptr as *mut u8,
             hw_len,
             stride_bytes,
             self.fb.height,
-        );
+        ) else {
+            log::warn!("ARM64 framebuffer shadow allocation refused");
+            return;
+        };
 
-        // Copy current hardware buffer content to shadow buffer so existing
-        // screen content (split-screen layout, text) is preserved.
-        self.double_buffer = Some(db);
-
-        if let Some(ref mut db) = self.double_buffer {
-            let shadow = db.buffer_mut();
-            let src = hw_ptr as *const u8;
-            let copy_len = shadow.len().min(hw_len);
-            unsafe {
-                core::ptr::copy_nonoverlapping(src, shadow.as_mut_ptr(), copy_len);
-            }
+        // Preserve the firmware pixels before publishing the new buffer.
+        let shadow = db.buffer_mut();
+        unsafe {
+            core::ptr::copy_nonoverlapping(hw_ptr as *const u8, shadow.as_mut_ptr(), shadow.len());
         }
+        self.double_buffer = Some(db);
 
         crate::serial_println!(
             "[arm64-fb] Upgraded to double buffering: {}x{} shadow buffer ({} KB)",

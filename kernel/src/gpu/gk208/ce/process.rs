@@ -79,7 +79,8 @@ impl Session {
         let mut b=Channel::new(&mut regs,&mut self.layout,self.total,1,&status,userd)?;
         let seed=timer::rdtsc() as u32;
         for (i,c) in [&mut a,&mut b].into_iter().enumerate() {
-            let data:Vec<_>=(0..SIZE).map(|n|pattern(n,if i==0 {seed}else{!seed})).collect();
+            let mut data = capture_buffer()?;
+            data.extend((0..SIZE).map(|n|pattern(n,if i==0 {seed}else{!seed})));
             fill(&mut regs,self.total,c.source.range.start,&data)?;
             fill(&mut regs,self.total,c.dest.range.start,&[0xcc;SIZE])?;
         }
@@ -98,7 +99,7 @@ impl Session {
     }
     fn status(&mut self)->Result<String,&'static str> {
         test_ownership()?;
-        let Some(w)=self.work.as_mut() else {return Ok(String::from("ready\n"));};
+        let Some(w)=self.work.as_mut() else {return render(format_args!("ready\n"));};
         let mut regs=Registers(self.registers);let e=&w.engine;
         let completed=w.a.completed(&mut regs,self.total,&e,w.request,0)?.0.is_some();
         let held=w.a.context.holds()[0];
@@ -106,7 +107,7 @@ impl Session {
         let before=self.layout.allocator.stats();
         if self.layout.allocator.release(w.a.commands).is_ok() || self.layout.allocator.release(w.a.dest).is_ok()
             || self.layout.allocator.stats()!=before {return Err("waiting CE storage was released");}
-        Ok(format!("waiting held={} completed={}\n",held,u32::from(completed)))
+        render(format_args!("waiting held={} completed={}\n",held,u32::from(completed)))
     }
     fn drain(&mut self)->Result<String,&'static str> {
         test_ownership()?;
@@ -122,7 +123,7 @@ impl Session {
             for (i,c) in [&mut w.a,&mut w.b].into_iter().enumerate() {
                 system_fill(c,poison);
                 c.execute(&mut regs,self.total,&e,self.bar,rect(DEST,SYSTEM,8192,1,8192,8192))?;
-                let bytes=system_bytes(c);
+                let bytes=system_bytes(c)?;
                 if bytes.iter().enumerate().any(|(n,v)|*v!=pattern(n,if i==0 {w.seed}else{!w.seed})) {
                     return Err("killed wait or surviving channel full compare failed");
                 }
@@ -134,11 +135,17 @@ impl Session {
         w.a.retire(&mut regs,&mut self.layout,self.total)?;w.b.retire(&mut regs,&mut self.layout,self.total)?;self.layout.allocator.release(w.userd)?;
         if self.layout.allocator.stats()!=w.baseline {return Err("deferred destruction baseline differs");}
         regs.write(0x2254,w.old[0]);regs.write(0x2140,w.old[1]);regs.write(0x204,w.old[2]);
-        Ok(String::from("drained compares=2 survivor=1 baseline=1\n"))
+        render(format_args!("drained compares=2 survivor=1 baseline=1\n"))
     }
 }
+fn proc_text(row: &str) -> Result<Vec<u8>, i32> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(row.len()).map_err(|_| -12)?;
+    bytes.extend_from_slice(row.as_bytes());
+    Ok(bytes)
+}
 fn recovery_read()->Result<Vec<u8>,i32> {
-    if !RECOVERY_STARTED.load(Ordering::Acquire) && SESSION.lock().is_none() {return Ok(b"unavailable\n".to_vec());}
+    if !RECOVERY_STARTED.load(Ordering::Acquire) && SESSION.lock().is_none() {return proc_text("unavailable\n");}
     if !RECOVERY_STARTED.swap(true,Ordering::AcqRel) {
         let started=crate::task::kthread::kthread_run(|| {
             // Finish any console receipt before moving its session out, as
@@ -162,7 +169,11 @@ fn recovery_read()->Result<Vec<u8>,i32> {
     }
     loop {
         if RECOVERY_READY.load(Ordering::Acquire) {
-            return Ok(match RECOVERY_RESULT.lock().as_ref().ok_or(-5)? {Ok(s)=>s.as_bytes().to_vec(),Err(why)=>format!("GT710_RECOVERY_ERROR {}\n",why).into_bytes()});
+            return match RECOVERY_RESULT.lock().as_ref().ok_or(-5)? {
+                Ok(row) => proc_text(row),
+                Err(why) => render(format_args!("GT710_RECOVERY_ERROR {}\n", why))
+                    .map(String::into_bytes).map_err(|_| -12),
+            };
         }
         let outcome=RECOVERY_WAITERS.prepare_to_wait_checked(ThreadState::BlockedOnIO,None,||!RECOVERY_READY.load(Ordering::Acquire));
         crate::syscall::blocking_io::wait_prepared(&RECOVERY_WAITERS,outcome).map_err(|e|-e)?;
@@ -170,7 +181,7 @@ fn recovery_read()->Result<Vec<u8>,i32> {
 }
 pub(crate) fn proc_read(op:u8)->Result<Vec<u8>,i32> {
     #[cfg(feature = "gt710_clock_probe")]
-    if op==0 {return Ok(b"full-clocks-probe\n".to_vec());}
+    if op==0 {return proc_text("full-clocks-probe\n");}
     if !crate::test_control::enabled() {return Err(-38);}
     if op==3 {return recovery_read();}
     if op==1 {
@@ -189,7 +200,7 @@ pub(crate) fn proc_read(op:u8)->Result<Vec<u8>,i32> {
                 let mut session=SESSION.lock();let s=session.as_mut().ok_or(-19)?;
                 let w=s.work.as_mut().ok_or(-5)?;let mut regs=Registers(s.registers);
                 if w.a.completed(&mut regs,s.total,&w.engine,w.request,0).map_err(|_|-5)?.0.is_some() {
-                    return Ok(b"completed\n".to_vec());
+                    return proc_text("completed\n");
                 }
             }
             let (seconds,nanos)=crate::time::timer::get_monotonic_time_ns();
@@ -201,9 +212,9 @@ pub(crate) fn proc_read(op:u8)->Result<Vec<u8>,i32> {
         }
     }
     let mut session=SESSION.lock();
-    let Some(s)=session.as_mut() else {return Ok(b"unavailable\n".to_vec());};
+    let Some(s)=session.as_mut() else {return proc_text("unavailable\n");};
     if op==2 {return s.drain().inspect_err(|e|crate::serial_println!("GT710_PROCESS_ERROR drain {}",e)).map(String::into_bytes).map_err(|_|-5);}
-    if !WAITING.load(Ordering::Acquire) {return Ok(b"ready\n".to_vec());}
+    if !WAITING.load(Ordering::Acquire) {return proc_text("ready\n");}
     s.status().map(String::into_bytes).map_err(|_|-5)
 }
 

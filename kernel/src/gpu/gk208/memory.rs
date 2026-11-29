@@ -91,7 +91,7 @@
 //! E21 PR 5.1: physical VRAM inventory and guarded allocation; engine VM is pending.
 //! Hardware fields adapted from the individually checked MIT nouveau v6.8 files
 //! listed in THIRD_PARTY_NOTICES. Called on the boot CPU before GPU clients exist.
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 #[path = "allocator.rs"]
 pub mod allocator;
 
@@ -310,12 +310,16 @@ fn reference(refs: &mut Vec<Range>, total: u64, start: u64, size: u64) -> Result
         return Err("inherited instance outside VRAM");
     }
     if !refs.contains(&r) {
+        refs.try_reserve(1).map_err(|_| "VRAM reference allocation")?;
         refs.push(r);
     }
     Ok(())
 }
 pub fn discover<A: Access>(a: &mut A, aperture: u64) -> Result<Inventory, &'static str> {
     let mut registers = Vec::new();
+    // Topology, up to 16 FBPAs, display control, nine channel pairs and two BARs.
+    registers.try_reserve_exact(3 + 16 + 1 + 9 * 2 + 2)
+        .map_err(|_| "VRAM register snapshot allocation")?;
     let fbps = a.read(0x22438);
     let disabled = a.read(0x22554);
     registers.extend([(0x22438, fbps), (0x22554, disabled)]);
@@ -473,18 +477,15 @@ pub fn discover<A: Access>(a: &mut A, aperture: u64) -> Result<Inventory, &'stat
     if upper <= aperture {
         return Err("inherited storage leaves no verified bootstrap interval");
     }
+    let mut reserved = Vec::new();
+    reserved.try_reserve_exact(2).map_err(|_| "VRAM inventory allocation")?;
+    reserved.extend([
+        Range { start: 0, size: aperture },
+        Range { start: upper, size: total - upper },
+    ]);
     Ok(Inventory {
         total,
-        reserved: vec![
-            Range {
-                start: 0,
-                size: aperture,
-            },
-            Range {
-                start: upper,
-                size: total - upper,
-            },
-        ],
+        reserved,
         references,
         registers,
     })

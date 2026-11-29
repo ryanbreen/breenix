@@ -71,6 +71,7 @@ use crate::gpu_completion as completion;
 #[cfg(target_arch = "x86_64")]
 use crate::gk208::timing::{Submit as SubmitTrace, submit_cost::Phase as SubmitPhase};
 mod present_answers;
+pub(crate) mod rows;
 mod display;
 pub mod console;
 pub mod panic;
@@ -90,6 +91,8 @@ pub mod arch_rules;
 #[path = "gk208/dma_policy.rs"]
 pub mod dma_policy;
 pub mod dma;
+#[cfg(target_arch = "x86_64")]
+pub(crate) mod text;
 #[cfg(target_arch="x86_64")]
 pub(crate) mod heap;
 #[cfg(target_arch = "x86_64")]
@@ -100,7 +103,10 @@ pub mod dev;
 pub mod virgl;
 pub mod svga;
 
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
+#[cfg(target_arch = "x86_64")]
+use alloc::boxed::Box;
+use alloc::collections::VecDeque;
+use rows::Rows;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -201,7 +207,7 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
             })
         }).flatten();
         #[cfg(target_arch = "x86_64")]
-        let retired_pins = core.as_mut().map(|c| core::mem::take(&mut c.retired_pins));
+        let retired_pins = core.as_mut().and_then(|c| c.retired_pins.take());
         #[cfg(target_arch = "x86_64")]
         let r = (r, retired_pins);
         (r, kick)
@@ -212,21 +218,25 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
     }
     crate::per_cpu::preempt_enable();
     #[cfg(target_arch = "x86_64")]
-    let (r, retired_pins) = r;
+    let (r, mut retired_pins) = r;
     // A pin's last Target can re-enter resource retirement. Drop it with neither
     // the core lock nor its preemption hold, also avoiding registry/core nesting.
     #[cfg(target_arch = "x86_64")]
-    drop(retired_pins);
+    while let Some(mut batch) = retired_pins {
+        retired_pins = batch.next.take();
+        drop(batch);
+    }
     r
 }
 
 /// Cold ownership metadata, without pumping requests or retiring sampling pins.
-pub(crate) fn ownership_census() -> alloc::string::String {
+pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i64> {
     use core::fmt::Write;
     crate::per_cpu::preempt_disable();
     let capacity = panic::lock(&CORE).as_ref().map_or(0, |c| c.resources.len().min(4096));
     crate::per_cpu::preempt_enable();
-    let mut rows = Vec::with_capacity(capacity);
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(capacity).map_err(|_| ENOMEM)?;
     crate::per_cpu::preempt_disable();
     let counts = {
         let core = panic::lock(&CORE);
@@ -250,12 +260,19 @@ pub(crate) fn ownership_census() -> alloc::string::String {
         })
     };
     crate::per_cpu::preempt_enable();
-    let mut text = alloc::format!("gpu-core counts={counts:?} omitted={}\n",
+    let mut text = alloc::string::String::new();
+    text.try_reserve_exact(192 + rows.len() * 768).map_err(|_| ENOMEM)?;
+    let _ = writeln!(text, "gpu-core counts={counts:?} omitted={}",
         counts.map_or(0, |c| c.0.saturating_sub(rows.len())));
     for (id, owner, handle, owner_present, pages, refs, holds, writers, dropped, reading, cpu_reading, width, height, ctx, window_hold, sync_holds, submit_holds, display_holds, context_holds, lost, invalid, epoch) in rows {
         let _ = writeln!(text, "gpu-core resource={id} owner={owner} handle={handle} owner_present={owner_present} pages={pages} backing_refs={refs} holds={holds} writers={writers} dropped={dropped} reading={reading} cpu_reading={cpu_reading} width={width} height={height} last_ctx={ctx} window_hold={window_hold} sync_holds={sync_holds} submit_holds={submit_holds} display_holds={display_holds} context_holds={context_holds} lost={lost} invalid={invalid} epoch={epoch}");
     }
-    text
+    Ok(text)
+}
+
+// E1-20 propagates census refusal at the procfs read boundary.
+pub(crate) fn ownership_census() -> alloc::string::String {
+    try_ownership_census().unwrap_or_default()
 }
 
 /// Notify the device of the requests [`Core::flush`] made available, after the core's lock
@@ -323,8 +340,8 @@ struct Totals {
 }
 
 struct Proc {
-    contexts: BTreeMap<u64, u32>,
-    resources: BTreeMap<u64, u32>,
+    contexts: Rows<u64, u32>,
+    resources: Rows<u64, u32>,
     totals: Totals,
     /// Bytes charged to the process's GPU memory quota (`quota`): resource backing,
     /// staging, and `SUBMIT`'s copies and vertex storage while they are held.
@@ -350,12 +367,12 @@ struct Ctx {
     busy: bool,
     device_alive: bool,
     /// VirGL reserves CTX_DESTROY and its receipt before sending CTX_CREATE.
-    destroy: Option<(u64, virgl::Request)>,
+    destroy: Option<(u64, dev::Retirement)>,
     issued: u32,
     done_upto: u32,
-    early: BTreeSet<u32>,
+    early: Rows<u32, ()>,
     /// Fences that completed other than OK, with their status and the device's answer.
-    outcomes: BTreeMap<u32, (u32, u32)>,
+    outcomes: Rows<u32, (u32, u32)>,
     /// Submissions whose result has not reached callers, in fence order.
     inflight: VecDeque<u64>,
     totals: Totals,
@@ -409,6 +426,15 @@ fn catalogue_mask() -> u32 {
 }
 
 impl Ctx {
+    /// An issued fence may complete behind an older fence, or leave a permanent error.
+    /// Reserve for the whole unresolved suffix before admitting one more fence.
+    fn reserve_fence(&mut self) -> Result<(), i64> {
+        let unresolved = (self.issued - self.done_upto) as usize;
+        self.early.try_reserve(unresolved.saturating_sub(self.early.len()) + 1).map_err(|_| ENOMEM)?;
+        self.outcomes.try_reserve(unresolved + 1).map_err(|_| ENOMEM)?;
+        Ok(())
+    }
+
     /// Programs whose warm-up completed: two per warmed rendering pipeline, and each
     /// `probe_int` routine's pair from its first PROBE.
     fn warmed(&self) -> u32 {
@@ -433,7 +459,13 @@ struct WarmStep {
 /// Test point 31's fence-depth mode: how many more submissions to keep, and the ones kept.
 struct Depth {
     left: u32,
-    kept: Vec<u64>,
+    kept: [Option<u64>; limits::IN_FLIGHT],
+}
+
+#[cfg(target_arch = "x86_64")]
+struct RetiredPins {
+    _pins: Vec<Arc<crate::window::present::Pin>>,
+    next: Option<Box<Self>>,
 }
 
 struct Sub {
@@ -465,7 +497,7 @@ struct Sub {
     /// Native sampling excludes these fronts from the window's writable pool
     /// through device completion and fence publication, independently of callers.
     #[cfg(target_arch = "x86_64")]
-    sampled: Vec<Arc<crate::window::present::Pin>>,
+    sampled: Option<Box<RetiredPins>>,
     /// A `PRESENT`'s bind and flush rather than a `SUBMIT`.
     present: Option<display::Presenting>,
     /// The charge for its translated device chunks, released when it retires.
@@ -490,8 +522,6 @@ struct SyncReq {
     /// The resources whose `reading` mark the request keeps if its waiter leaves: a
     /// readback's target, and the resource its transfer names when that is another.
     reading: Vec<u32>,
-    /// Its waiter has left; its answer is dropped when it comes.
-    abandoned: bool,
     /// The watchdog or a reset has failed its wait.
     failed: bool,
     /// Why: `fence_status::DEVICE_HUNG` (the watchdog) or `DEVICE_RESET` (a reset decided
@@ -524,7 +554,7 @@ struct Res {
     pitch: u32,
     backing: Arc<Pages>,
     /// VirGL reserves the command and its receipt before creating the device resource.
-    unref: Option<(u64, virgl::Request)>,
+    unref: Option<(u64, dev::Retirement)>,
     /// The reset epoch it was created in.
     epoch: u64,
     generation: u64,
@@ -604,24 +634,24 @@ struct Core {
     display: display::State,
     /// The control queue's size, kept while the device is out for a reset.
     queue_size: usize,
-    /// A device whose reset was never confirmed, with every request it was given or that
-    /// was queued for it: none of their memory is ever released.
-    wedged: Option<(Device, Vec<Request>)>,
+    /// A device with an unconfirmed reset. Its queued requests remain in backlog.
+    wedged: Option<Device>,
     status: u32,
     reason: CoreFailure,
     /// Each profile capability the device has, indexed by capability id.
     have: [bool; capability::LAST as usize + 1],
     caps: abi::Caps,
-    procs: BTreeMap<u64, Proc>,
-    contexts: BTreeMap<u32, Ctx>,
-    resources: BTreeMap<u32, Res>,
-    subs: BTreeMap<u64, Sub>,
-    syncs: BTreeMap<u64, SyncReq>,
-    done: BTreeMap<u64, Done>,
+    procs: Rows<u64, Proc>,
+    contexts: Rows<u32, Ctx>,
+    resources: Rows<u32, Res>,
+    subs: Rows<u64, Sub>,
+    syncs: Rows<u64, SyncReq>,
+    /// Pending or completed answers for callers that are still waiting.
+    done: Rows<u64, Option<Done>>,
     /// Requests not yet in the control queue, in order, with the reset epoch they were
     /// queued in.
     backlog: VecDeque<(u64, Request)>,
-    /// Unused retirement reservations for VirGL resources and contexts. The backlog's free capacity
+    /// Unused retirement reservations for virtual resources and contexts. The backlog's free capacity
     /// covers these slots even when ordinary requests are admitted.
     retirement_slots: usize,
     /// Counts reset decisions.
@@ -658,7 +688,7 @@ struct Core {
     canvas: Vec<(u32, crate::console::CanvasHold)>,
     /// Completed native sampling pins, dropped outside the core/registry locks.
     #[cfg(target_arch = "x86_64")]
-    retired_pins: Vec<Vec<Arc<crate::window::present::Pin>>>,
+    retired_pins: Option<Box<RetiredPins>>,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -697,7 +727,6 @@ pub fn init() {
             DOORBELL.store(dev.doorbell(), Ordering::Release);
             arch::configure_irq(&dev);
             core.queue_size = dev.queue_size();
-            core.display.modes = display::PANEL_MODES.to_vec();
             core.dev = Some(Device::Virgl(dev));
         }
         Err(e) => {
@@ -740,7 +769,7 @@ pub(crate) fn install_native(device: crate::gk208::adapter::Device, modes: Vec<a
         with_core(|core| {
             if core.dev.is_some() { return Err("GPU core already has a device"); }
             core.queue_size = queue_size;
-            core.display.modes = modes;
+            core.display.modes = modes.into();
             core.status = caps.status;
             core.caps = caps;
             core.dev = Some(Device::Gk208(retained.take().unwrap()));
@@ -803,7 +832,6 @@ pub fn init_vmware() {
                 device.profile.contexts, device.profile.surfaces, core.status, core.reason
             );
             core.queue_size = device.queue_size();
-            core.display.modes = display::PANEL_MODES.to_vec();
             core.dev = Some(Device::Svga(device));
         }
         Err(error) => {
@@ -862,12 +890,12 @@ impl Core {
             reason: "no GPU core backend".into(),
             have: [false; capability::LAST as usize + 1],
             caps,
-            procs: BTreeMap::new(),
-            contexts: BTreeMap::new(),
-            resources: BTreeMap::new(),
-            subs: BTreeMap::new(),
-            syncs: BTreeMap::new(),
-            done: BTreeMap::new(),
+            procs: Rows::new(),
+            contexts: Rows::new(),
+            resources: Rows::new(),
+            subs: Rows::new(),
+            syncs: Rows::new(),
+            done: Rows::new(),
             backlog: VecDeque::new(),
             retirement_slots: 0,
             epoch: 0,
@@ -892,7 +920,7 @@ impl Core {
             hung_dropped: 0,
             canvas: Vec::new(),
             #[cfg(target_arch = "x86_64")]
-            retired_pins: Vec::new(),
+            retired_pins: None,
         }
     }
 
@@ -1159,15 +1187,17 @@ impl Core {
         }
     }
 
-    fn insert_res(&mut self, id: u32, r: Res, unref: Option<virgl::Request>) -> Result<(), i64> {
+    fn insert_res(&mut self, id: u32, r: Res, unref: Option<dev::Retirement>) -> Result<(), i64> {
         self.insert_resources([(id, r, unref)])
     }
 
     /// Reserve the backlog space for this batch before publishing its resources.
-    fn insert_resources<const N: usize>(&mut self, resources: [(u32, Res, Option<virgl::Request>); N]) -> Result<(), i64> {
+    fn insert_resources<const N: usize>(&mut self, resources: [(u32, Res, Option<dev::Retirement>); N]) -> Result<(), i64> {
+        self.resources.try_reserve(N).map_err(|_| ENOMEM)?;
         let slots = resources.iter().filter(|(_, _, unref)| unref.is_some()).count();
         if slots != 0 {
             self.reserve_backlog(slots)?;
+            self.syncs.try_reserve(slots).map_err(|_| ENOMEM)?;
             self.retirement_slots += slots;
         }
         for (id, mut r, unref) in resources {
@@ -1178,7 +1208,7 @@ impl Core {
             }
             #[cfg(target_arch = "x86_64")]
             r.backing.identify("core-resource", id, 0);
-            if self.resources.insert(id, r).is_none() {
+            if self.resources.insert_reserved(id, r).is_none() {
                 gauge(&GPU_RESOURCES, 1);
             }
         }
@@ -1186,23 +1216,35 @@ impl Core {
     }
 
     fn insert_ctx(&mut self, id: u32, x: Ctx) {
-        if self.contexts.insert(id, x).is_none() {
+        if self.contexts.insert_reserved(id, x).is_none() {
             gauge(&GPU_CONTEXTS, 1);
         }
     }
 
-    fn proc_mut(&mut self, tgid: u64) -> &mut Proc {
-        self.procs.entry(tgid).or_insert_with(|| Proc {
-            contexts: BTreeMap::new(),
-            resources: BTreeMap::new(),
-            totals: Totals::default(),
-            quota: Quota::default(),
-            creating: false,
-            prepared_context: None,
-            #[cfg(target_arch = "x86_64")]
-            framebuffer: None,
-            presents: 0,
-        })
+    fn create_proc(&mut self, tgid: u64) -> Result<&mut Proc, i64> {
+        if !self.procs.contains_key(&tgid) {
+            let quota = Arc::try_new(quota::Counts::default()).map_err(|_| ENOMEM)?;
+            self.procs.try_insert(tgid, Proc {
+                contexts: Rows::new(),
+                resources: Rows::new(),
+                totals: Totals::default(),
+                quota,
+                creating: false,
+                prepared_context: None,
+                #[cfg(target_arch = "x86_64")]
+                framebuffer: None,
+                presents: 0,
+            }).map_err(|_| ENOMEM)?;
+        }
+        self.procs.get_mut(&tgid).ok_or(EIO)
+    }
+
+    fn reserve_handle(&mut self, tgid: u64) -> Result<(), i64> {
+        let p = self.procs.get_mut(&tgid).ok_or(EIO)?;
+        if p.resources.len() >= RESOURCE_QUOTA {
+            return Err(EAGAIN);
+        }
+        p.resources.try_reserve(1).map_err(|_| ENOMEM)
     }
 
     fn ctx_of(&self, tgid: u64, handle: u64) -> Option<u32> {
@@ -1292,12 +1334,16 @@ impl Core {
             self.unsendable(req);
             return None;
         }
-        if self.reserve_backlog(1).is_err() {
+        if self.reserve_backlog(1)
+            .and_then(|()| self.syncs.try_reserve(1).map_err(|_| ENOMEM))
+            .and_then(|()| req.prepare()).is_err()
+        {
             self.unsendable(req);
             return None;
         }
         let serial = self.serial();
         req.set_tag(Tag::Sync(serial));
+        req.admit();
         self.background_receipt(serial);
         self.backlog.push_back((epoch.min(self.epoch), req));
         self.flush();
@@ -1305,16 +1351,15 @@ impl Core {
     }
 
     fn background_receipt(&mut self, serial: u64) {
-        self.syncs.insert(serial, SyncReq {
+        self.syncs.insert_reserved(serial, SyncReq {
             ctx: 0, sent_ns: None, upload: None, created: None, holds: Vec::new(), reading: Vec::new(),
-            abandoned: true, failed: false, why: 0, warm: None,
+            failed: false, why: 0, warm: None,
         });
     }
 
-    /// Consume an already reserved backlog entry and receipt for a VirGL retirement.
-    fn queue_retirement(&mut self, epoch: u64, serial: u64, req: virgl::Request) -> Option<u64> {
+    /// Consume an already reserved backlog entry and receipt for a resource or context retirement.
+    fn queue_retirement(&mut self, epoch: u64, serial: u64, req: Request) -> Option<u64> {
         self.retirement_slots -= 1;
-        let req = Request::Virgl(req);
         if !self.can_queue(&req) {
             self.syncs.remove(&serial);
             self.unsendable(req);
@@ -1328,12 +1373,12 @@ impl Core {
     /// A request that can no longer reach a device: kept for ever while a device that may
     /// still use memory it names was never confirmed reset.
     fn unsendable(&mut self, req: Request) {
-        match self.wedged.as_mut() {
-            Some((_, keep)) => {
-                if keep.try_reserve(1).is_ok() { keep.push(req); }
-                else { core::mem::forget(req); } // uncertain DMA remains pinned
-            },
-            None => drop(req),
+        if self.wedged.is_some() {
+            if self.backlog.try_reserve(1).is_ok() {
+                self.backlog.push_back((self.epoch, req));
+            } else {
+                core::mem::forget(req); // uncertain DMA remains pinned
+            }
         }
     }
 
@@ -1346,7 +1391,7 @@ impl Core {
     }
 
     /// Enroll DMA holds without notifying the device from a waiting caller.
-    fn queue_sync(&mut self, serial: u64, req: Request, ctx: u32, holds: &[u32], reading: &[u32], warm: Option<u64>) -> Result<(), i64> {
+    fn queue_sync(&mut self, serial: u64, mut req: Request, ctx: u32, holds: &[u32], reading: &[u32], warm: Option<u64>) -> Result<(), i64> {
         if !self.can_queue(&req) {
             return Err(EIO);
         }
@@ -1359,6 +1404,14 @@ impl Core {
         held.try_reserve_exact(holds.len()).map_err(|_| ENOMEM)?;
         readers.try_reserve_exact(reading.len()).map_err(|_| ENOMEM)?;
         self.reserve_backlog(1)?;
+        self.syncs.try_reserve(1).map_err(|_| ENOMEM)?;
+        if warm.is_none() {
+            self.done.try_reserve(1).map_err(|_| ENOMEM)?;
+        }
+        req.prepare()?;
+        if warm.is_none() {
+            self.done.insert_reserved(serial, None);
+        }
         held.extend_from_slice(holds);
         readers.extend_from_slice(reading);
         for id in holds {
@@ -1367,10 +1420,11 @@ impl Core {
             }
         }
         let upload = req.is_upload().then(|| holds.first().copied().zip(req.fence())).flatten();
-        self.syncs.insert(serial, SyncReq {
-            upload, created: None, ctx, sent_ns: None, holds: held, reading: readers, abandoned: warm.is_some(), failed: false,
+        self.syncs.insert_reserved(serial, SyncReq {
+            upload, created: None, ctx, sent_ns: None, holds: held, reading: readers, failed: false,
             why: 0, warm,
         });
+        req.admit();
         self.backlog.push_back((self.epoch, req));
         Ok(())
     }
@@ -1405,7 +1459,8 @@ impl Core {
         let Some((ctx, rid, backing, pitch)) = target else { return false; };
         let serial = self.serial();
         let fence = self.device_fence();
-        let req = Request::Virgl(virgl::transfer_from_host(Tag::Sync(serial), ctx, fence, rid, backing, 0, 0, 1, 1, 0, pitch));
+        let Some(req) = virgl::transfer_from_host(Tag::Sync(serial), ctx, fence, rid, backing, 0, 0, 1, 1, 0, pitch)
+            .map(Request::Virgl) else { return false; };
         if !self.dev.as_ref().is_some_and(|d| d.has_room(req.segment_count())) { return false; }
         if let Some(r) = self.resources.get_mut(&rid) { r.reading = true; r.progress_context = Some(ctx); }
         if self.queue_sync(serial, req, ctx, &[rid], &[rid], None).is_ok() {
@@ -1419,11 +1474,12 @@ impl Core {
 
     /// The waiter of `serial` left: drop its answer if it came, or when it comes.
     fn abandon(&mut self, serial: u64) {
-        if self.done.remove(&serial).is_none() {
-            if let Some(s) = self.syncs.get_mut(&serial) {
-                s.abandoned = true;
-            }
-        }
+        self.done.remove(&serial);
+    }
+
+    fn take_done(&mut self, serial: &u64) -> Option<Done> {
+        self.done.get(serial)?.as_ref()?;
+        self.done.remove(serial).flatten()
     }
 
     /// A request of the warm-up step came back: `ok` is whether the device accepted it, absent
@@ -1665,9 +1721,8 @@ impl Core {
         // A normal request can be the last device reader after its CPU
         // owner has returned. Keep a still-active CPU owner's mark intact.
         for &id in &s.reading { self.end_reading(id); }
-        if !s.abandoned {
-            let d = d.unwrap_or_else(|| Done::none(Tag::Sync(serial)));
-            self.done.insert(serial, d);
+        if let Some(slot) = self.done.get_mut(&serial) {
+            *slot = Some(d.unwrap_or_else(|| Done::none(Tag::Sync(serial))));
         }
         self.settle(s.ctx);
         notify();
@@ -1715,7 +1770,7 @@ impl Core {
         if let Some((ctx, result)) = ready {
             // A depth that ended while the completion read was pending no longer holds it.
             let keep = self.contexts.get(&ctx).and_then(|c| c.depth.as_ref())
-                .is_some_and(|d| d.kept.contains(&serial));
+                .is_some_and(|d| d.kept.contains(&Some(serial)));
             if !keep { self.publish(serial, result.0, result.1); }
         }
         self.retire_if_done(serial);
@@ -1756,10 +1811,10 @@ impl Core {
             #[cfg(target_arch = "x86_64")]
             if ok { ctx.native_probe_mask |= sub.native_probe_mask; }
             if !ok {
-                ctx.outcomes.insert(n, (status, answer));
+                ctx.outcomes.insert_reserved(n, (status, answer));
             }
-            ctx.early.insert(n);
-            while ctx.early.remove(&(ctx.done_upto + 1)) {
+            ctx.early.insert_reserved(n, ());
+            while ctx.early.remove(&(ctx.done_upto + 1)).is_some() {
                 ctx.done_upto += 1;
                 // In fence order, an OK ends a run of device errors.
                 match ctx.outcomes.get(&ctx.done_upto) {
@@ -1821,8 +1876,9 @@ impl Core {
         }
         let held = core::mem::take(&mut sub.held);
         #[cfg(target_arch = "x86_64")]
-        if !sub.sampled.is_empty() {
-            self.retired_pins.push(core::mem::take(&mut sub.sampled));
+        if let Some(mut batch) = sub.sampled.take() {
+            batch.next = self.retired_pins.take();
+            self.retired_pins = Some(batch);
         }
         if let Some(arena) = self.contexts.get_mut(&sub.ctx).and_then(|ctx| ctx.vertex_arena.as_mut()) {
             arena.ranges.release(serial);
@@ -1838,10 +1894,11 @@ impl Core {
     /// Test point 31's fence-depth mode ends: a fifth SUBMIT waits at the four-in-flight
     /// limit, so the kept answers are published, in fence order.
     fn release_depth(&mut self, id: u32) {
-        let Some(depth) = self.contexts.get_mut(&id).and_then(|c| c.depth.take()) else { return };
-        let mut kept: Vec<(u32, u64)> = depth.kept.iter().filter_map(|s| self.subs.get(s).map(|x| (x.n, *s))).collect();
-        kept.sort_unstable();
-        for (_, serial) in kept {
+        let Some(mut depth) = self.contexts.get_mut(&id).and_then(|c| c.depth.take()) else { return };
+        depth.kept.sort_unstable_by_key(|serial| {
+            serial.and_then(|serial| self.subs.get(&serial)).map(|sub| sub.n).unwrap_or(u32::MAX)
+        });
+        for serial in depth.kept.into_iter().flatten() {
             if let Some((status, answer)) = self.subs.get_mut(&serial).filter(|s| s.requests == 0).and_then(|s| s.result.take()) {
                 self.publish(serial, status, answer);
             }
@@ -1889,7 +1946,7 @@ impl Core {
                 self.syncs.remove(&serial);
                 return None;
             }
-            let req = virgl::resource_unref(req, serial, id, r.backing);
+            let req = req.resource(serial, id, r.backing);
             return self.queue_retirement(r.epoch, serial, req);
         }
         // Backing owns its charges, including through other CPU or device holds.
@@ -1925,7 +1982,7 @@ impl Core {
         let dropped = c.dropped;
         if destroy {
             if let Some((serial, req)) = c.destroy.take() {
-                let _ = self.queue_retirement(self.epoch, serial, req);
+                let _ = self.queue_retirement(self.epoch, serial, req.context(serial, id));
             } else if let Some(req) = dev::ctx_destroy(Tag::Background, id) {
                 self.background(req);
             }
@@ -1938,6 +1995,10 @@ impl Core {
                 let _ = dev::ctx_destroy(Tag::Background, id);
             }
             if let Some(c) = self.contexts.remove(&id) {
+                if let Some((serial, _)) = c.destroy {
+                    self.retirement_slots -= 1;
+                    self.syncs.remove(&serial);
+                }
                 gauge(&GPU_CONTEXTS, -1);
                 if let Some(arena) = c.vertex_arena { self.unhold(arena.id); }
                 for scratch in c.private_scratch { self.unhold(scratch.id); }
@@ -1972,24 +2033,29 @@ impl Core {
                 return;
             }
         }
-        let hung: Vec<(u64, u32, u64)> = self
-            .subs
-            .iter()
-            .filter(|(_, s)| (!s.published || s.present.is_some())
+        use core::ops::Bound::{Excluded, Unbounded};
+        let mut after = Unbounded;
+        while let Some((&serial, sub)) = self.subs.from_bound(after)
+            .find(|(_, s)| (!s.published || s.present.is_some())
                 && s.sent_ns.is_some_and(|at| now.saturating_sub(at) >= limits::WATCHDOG_NS))
-            .map(|(&serial, s)| (serial, s.ctx, s.sent_ns.unwrap_or(now)))
-            .collect();
-        for (serial, ctx, sent) in hung {
+        {
+            after = Excluded(serial);
+            let (ctx, sent) = (sub.ctx, sub.sent_ns.unwrap_or(now));
             self.note_hung(serial, true, ctx, sent, now);
-            self.quarantine(ctx, now);
         }
-        let late: Vec<u64> = self
-            .syncs
-            .iter()
-            .filter(|(_, s)| !s.failed && s.sent_ns.is_some_and(|at| now.saturating_sub(at) >= limits::WATCHDOG_NS))
-            .map(|(&serial, _)| serial)
-            .collect();
-        for serial in late {
+        let mut after = Unbounded;
+        while let Some((&serial, sub)) = self.subs.from_bound(after)
+            .find(|(_, s)| (!s.published || s.present.is_some())
+                && s.sent_ns.is_some_and(|at| now.saturating_sub(at) >= limits::WATCHDOG_NS))
+        {
+            after = Excluded(serial);
+            self.quarantine(sub.ctx, now);
+        }
+        let mut after = Unbounded;
+        while let Some((&serial, _)) = self.syncs.from_bound(after).find(|(_, s)| {
+            !s.failed && s.sent_ns.is_some_and(|at| now.saturating_sub(at) >= limits::WATCHDOG_NS)
+        }) {
+            after = Excluded(serial);
             if let Some(s) = self.syncs.get(&serial) {
                 let (ctx, sent) = (s.ctx, s.sent_ns.unwrap_or(now));
                 self.note_hung(serial, false, ctx, sent, now);
@@ -2061,8 +2127,11 @@ impl Core {
                 c.state = CtxState::Quarantined;
             }
             c.depth = None;
-            let pending: Vec<u64> = c.inflight.iter().copied().collect();
-            for serial in pending {
+            let mut pending = [None; limits::IN_FLIGHT];
+            for (dst, &serial) in pending.iter_mut().zip(&c.inflight) {
+                *dst = Some(serial);
+            }
+            for serial in pending.into_iter().flatten() {
                 self.publish(serial, fence_status::DEVICE_HUNG, 0);
             }
             self.settle(id);
@@ -2136,10 +2205,8 @@ impl Core {
 
     /// The device confirmed the reset: nothing it was given, and nothing queued for it
     /// before the decision, is in use any more. Every resource from before is lost.
-    fn finish_reset(&mut self, dev: Device, held: Vec<Request>, up: Result<(), &'static str>) {
-        for req in held {
-            self.ended(req);
-        }
+    fn finish_reset(&mut self, mut dev: Device, up: Result<(), &'static str>) {
+        dev.retire_reset_requests(|req| self.ended(req));
         let epoch = self.epoch;
         let queued = self.backlog.len();
         for _ in 0..queued {
@@ -2150,8 +2217,10 @@ impl Core {
                 self.backlog.push_back((at, req));
             }
         }
-        let old: Vec<u32> = self.resources.iter().filter(|(_, r)| r.epoch < epoch).map(|(&id, _)| id).collect();
-        for id in old {
+        use core::ops::Bound::{Excluded, Unbounded};
+        let mut previous = Unbounded;
+        while let Some((&id, _)) = self.resources.from_bound(previous).find(|(_, r)| r.epoch < epoch) {
+            previous = Excluded(id);
             if let Some(r) = self.resources.get_mut(&id) {
                 r.lost = true;
                 if let Some((serial, _)) = r.unref.take() {
@@ -2192,8 +2261,7 @@ impl Core {
     /// The device did not complete the reset: it may still use everything it was given,
     /// so nothing is released, and the core refuses further work.
     fn reset_failed(&mut self, dev: Device) {
-        let queued: Vec<Request> = self.backlog.drain(..).map(|(_, r)| r).collect();
-        self.wedged = Some((dev, queued));
+        self.wedged = Some(dev);
         self.resetting = false;
         self.status = abi::status::DEVICE_FAILED;
         self.reason = "GPU device reset did not complete".into();
@@ -2578,7 +2646,7 @@ fn await_sync_traced(serial: u64,
     #[cfg(target_arch = "x86_64")] fence_driven: bool,
 ) -> Result<Done, (i64, u32)> {
     let outcome = wait_for_traced(None, true, |c| {
-        if let Some(d) = c.done.remove(&serial) {
+        if let Some(d) = c.take_done(&serial) {
             return Some(Ok(d));
         }
         c.syncs.get(&serial).filter(|s| s.failed).map(|s| Err(s.why))
@@ -2624,7 +2692,8 @@ fn native_console_backing(surface: &crate::gk208::ConsoleSurface) -> Result<Arc<
         }
         return Ok(backing.clone());
     }
-    let backing = Arc::new(Pages::new(bytes.div_ceil(PAGE)).ok_or("native console readback allocation")?);
+    let backing = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or("native console readback allocation")?)
+        .map_err(|_| "native console readback allocation")?;
     backing.identify("native-console-readback", 0, 0);
     *storage = Some(backing.clone());
     Ok(backing)
@@ -2726,32 +2795,44 @@ pub(crate) fn native_spans_readback(id: u32, width: u32, height: u32, backing: A
 /// success answer or EIO; a signal or a kill ends the wait, and the pairs not yet answered
 /// then fail with EINTR. A context that ends also fails its unanswered pairs with EIO,
 /// including requests still in the backlog, whose watchdog clock has not started.
-fn attach_all(pairs: &[(u32, u32)]) -> Vec<Result<(), i64>> {
+fn attach_all(pairs: &[(u32, u32)]) -> Result<Vec<Result<(), i64>>, i64> {
     if pairs.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if !ensure_reaper() {
-        return alloc::vec![Err(ENOMEM); pairs.len()];
+        return Err(ENOMEM);
     }
-    let Some(serials) = with_core(|c| pairs.iter().map(|_| c.serial()).collect::<Vec<u64>>()) else {
-        return alloc::vec![Err(ENODEV); pairs.len()];
-    };
-    let reqs: Vec<Option<Request>> =
-        pairs.iter().zip(&serials).map(|(&(ctx, id), &serial)| dev::ctx_attach(Tag::Sync(serial), ctx, id)).collect();
+    let mut serials = Vec::new();
+    let mut reqs = Vec::new();
+    let mut out = Vec::new();
+    let mut results = Vec::new();
+    serials.try_reserve_exact(pairs.len()).map_err(|_| ENOMEM)?;
+    reqs.try_reserve_exact(pairs.len()).map_err(|_| ENOMEM)?;
+    out.try_reserve_exact(pairs.len()).map_err(|_| ENOMEM)?;
+    results.try_reserve_exact(pairs.len()).map_err(|_| ENOMEM)?;
+    with_core(|c| serials.extend((0..pairs.len()).map(|_| c.serial()))).ok_or(ENODEV)?;
+    for (&(ctx, id), &serial) in pairs.iter().zip(&serials) {
+        let request = dev::ctx_attach(Tag::Sync(serial), ctx, id);
+        if request.is_none() && dev::backend() == abi::backend::VIRGL {
+            return Err(ENOMEM);
+        }
+        reqs.push(request);
+    }
     // A pair that could not be queued has its outcome already.
-    let mut out: Vec<Option<Result<(), i64>>> = with_core(|c| {
-        reqs.into_iter()
-            .zip(pairs.iter().zip(&serials))
-            .map(|(req, (&(ctx, _), &serial))| match req { Some(req) => c.start_sync(serial, req, ctx, &[], &[], None).err().map(Err), None => Some(Err(EIO)) })
-            .collect()
-    })
-    .unwrap_or_else(|| alloc::vec![Some(Err(ENODEV)); pairs.len()]);
+    with_core(|c| {
+        for (req, (&(ctx, _), &serial)) in reqs.into_iter().zip(pairs.iter().zip(&serials)) {
+            out.push(match req {
+                Some(req) => c.start_sync(serial, req, ctx, &[], &[], None).err().map(Err),
+                None => Some(Err(EIO)),
+            });
+        }
+    }).ok_or(ENODEV)?;
     let _ = wait_for(None, true, |c| {
         for ((slot, serial), &(ctx, _)) in out.iter_mut().zip(&serials).zip(pairs) {
             if slot.is_some() {
                 continue;
             }
-            if let Some(d) = c.done.remove(serial) {
+            if let Some(d) = c.take_done(serial) {
                 *slot = Some(if dev::ok(d.answer) { Ok(()) } else { Err(EIO) });
             } else if c.syncs.get(serial).is_some_and(|s| s.failed)
                 || !c.contexts.get(&ctx).is_some_and(|x| matches!(x.state, CtxState::Creating | CtxState::Live) && !x.dropped)
@@ -2770,7 +2851,8 @@ fn attach_all(pairs: &[(u32, u32)]) -> Vec<Result<(), i64>> {
             }
         });
     }
-    out.into_iter().map(|o| o.unwrap_or(Err(EINTR))).collect()
+    results.extend(out.into_iter().map(|o| o.unwrap_or(Err(EINTR))));
+    Ok(results)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2962,35 +3044,48 @@ fn reset_device(tid: u64) {
     }
     dev.begin_reset();
     let start = now_ns();
-    while !dev.reset_done() && now_ns().saturating_sub(start) < RESET_BUDGET_NS {
+    let confirmed = loop {
+        if dev.reset_done() {
+            break true;
+        }
+        if now_ns().saturating_sub(start) >= RESET_BUDGET_NS {
+            break false;
+        }
         reaper_block(tid, EVENTS.load(Ordering::Acquire), SENT.load(Ordering::Acquire), Some(now_ns() + 1_000_000));
+    };
+    if !confirmed {
+        with_core(move |c| c.reset_failed(dev));
+        return;
     }
-    if dev.reset_done() {
-        let (held, up) = dev.restart();
+    let up = match &mut dev {
+        Device::Virgl(device) => device.restart(),
+        Device::Svga(device) => device.restart(),
         #[cfg(target_arch = "x86_64")]
-        let up = match (&mut dev, up) {
-            (Device::Gk208(device), Ok(())) => device.reprobe(),
-            (_, up) => up,
-        };
-        #[cfg(target_arch = "x86_64")]
-        if matches!(&dev, Device::Gk208(_)) {
-            if let Err(error) = up {
+        Device::Gk208(device) => {
+            let (held, up) = device.restart();
+            if let Err(error) = up.and_then(|()| device.reprobe()) {
                 // A fresh native probe may already have published work. A
                 // reset of the old epoch cannot release that new backing.
                 crate::serial_println!("GT710_NATIVE_REPROBE_REFUSAL {}", error);
                 with_core(move |c| {
-                    let epoch = c.epoch;
-                    c.backlog.extend(held.into_iter().map(|r| (epoch, r)));
                     c.reset_failed(dev);
+                    for req in held {
+                        c.unsendable(Request::Gk208(req));
+                    }
                     c.reason = error.into();
                 });
                 return;
             }
+            with_core(move |c| {
+                for req in held {
+                    c.ended(Request::Gk208(req));
+                }
+                c.finish_reset(dev, Ok(()));
+            });
+            return;
         }
-        with_core(move |c| c.finish_reset(dev, held, up));
-    } else {
-        with_core(move |c| c.reset_failed(dev));
-    }
+    };
+    with_core(move |c| c.finish_reset(dev, up));
 }
 
 /// An attributed native MMU fault is an adapter recovery, not a core reset.
@@ -3091,9 +3186,11 @@ fn warm_next() -> Option<u64> {
         }
         let id = warm_context(c, &warming)?;
         let ctx = c.contexts.get_mut(&id)?;
+        let objects = ctx.objects.try_copy()?;
+        let dx = ctx.dx.try_copy()?;
         ctx.busy = true;
         let pipeline = (!ctx.warm & ctx.warm_required).trailing_zeros();
-        Some((ctx.id, pipeline, ctx.objects.clone(), ctx.dx.clone(), [ctx.vb, ctx.scratch, ctx.scratch_texture]))
+        Some((ctx.id, pipeline, objects, dx, [ctx.vb, ctx.scratch, ctx.scratch_texture]))
     })
     .flatten();
     let Some((id, pipeline, mut objects, mut dx_objects, internal)) = picked else { return None };
@@ -3129,40 +3226,42 @@ fn warm_next() -> Option<u64> {
                 c.warm_step = Some(WarmStep { ctx: id, pipeline, left: 1, refused: true, lost: false });
                 c.warm_returned(Some(false));
             } else {
-                if let Some(ctx) = c.contexts.get_mut(&id) {
-                    ctx.objects = objects;
-                    ctx.dx = dx_objects;
-                }
-                c.warm_started_ns = Some(now_ns());
+                let mut reqs = Vec::new();
                 let count = match &chunks {
                     Chunks::Virgl(v) => v.len(),
                     Chunks::Svga(v) => v.len(),
                     #[cfg(target_arch = "x86_64")]
                     Chunks::Gk208(v) => v.len(),
                 };
-                c.warm_step = Some(WarmStep { ctx: id, pipeline, left: count as u32, refused: false, lost: false });
-                let reqs: Vec<(u64, u64, Option<Request>)> = match chunks {
-                    Chunks::Virgl(v) => v.into_iter().map(|words| {
-                        let (serial, fence) = (c.serial(), c.device_fence());
-                        (serial, fence, Some(dev::submit_virgl(Tag::Sync(serial), id, Some(fence), words)))
-                    }).collect(),
-                    #[cfg(target_arch = "x86_64")]
-                    Chunks::Gk208(v) => v.into_iter().map(|chunk| {
-                        let (serial,fence) = (c.serial(),c.device_fence());
-                        (serial,fence,Some(dev::submit_gk208(Tag::Sync(serial),fence,chunk)))
-                    }).collect(),
-                    Chunks::Svga(v) => v.into_iter().map(|chunk| {
-                        let (serial, fence) = (c.serial(), c.device_fence());
-                        (serial, fence, dev::submit_svga(Tag::Sync(serial), id, Some(fence), chunk))
-                    }).collect(),
-                };
-                for (serial, fence, req) in reqs {
-                    let Some(req) = req else {
-                        c.warm_returned(None);
-                        continue;
-                    };
-                    if c.start_sync(serial, req, id, &internal, &[], Some(fence)).is_err() {
-                        c.warm_returned(None);
+                if reqs.try_reserve_exact(count).is_ok() {
+                    match chunks {
+                        Chunks::Virgl(v) => reqs.extend(v.into_iter().map(|words| {
+                            let (serial, fence) = (c.serial(), c.device_fence());
+                            (serial, fence, dev::submit_virgl(Tag::Sync(serial), id, Some(fence), words))
+                        })),
+                        #[cfg(target_arch = "x86_64")]
+                        Chunks::Gk208(v) => reqs.extend(v.into_iter().map(|chunk| {
+                            let (serial, fence) = (c.serial(), c.device_fence());
+                            (serial, fence, Some(dev::submit_gk208(Tag::Sync(serial), fence, chunk)))
+                        })),
+                        Chunks::Svga(v) => reqs.extend(v.into_iter().map(|chunk| {
+                            let (serial, fence) = (c.serial(), c.device_fence());
+                            (serial, fence, dev::submit_svga(Tag::Sync(serial), id, Some(fence), chunk))
+                        })),
+                    }
+                    if reqs.iter().all(|(_, _, request)| request.is_some()) {
+                        if let Some(ctx) = c.contexts.get_mut(&id) {
+                            ctx.objects = objects;
+                            ctx.dx = dx_objects;
+                        }
+                        c.warm_started_ns = Some(now_ns());
+                        c.warm_step = Some(WarmStep { ctx: id, pipeline, left: count as u32, refused: false, lost: false });
+                        for (serial, fence, req) in reqs {
+                            let queued = req.is_some_and(|req| c.start_sync(serial, req, id, &internal, &[], Some(fence)).is_ok());
+                            if !queued {
+                                c.warm_returned(None);
+                            }
+                        }
                     }
                 }
             }
@@ -3186,20 +3285,17 @@ fn group_live(m: &crate::process::ProcessManager, tgid: u64, except: Option<crat
 /// Reclaim the GPU state of processes whose threads have exited (PIDs are not reused): a
 /// backstop for the exit hooks below.
 fn sweep() {
-    let tgids: Vec<u64> = with_core(|c| c.procs.keys().copied().collect()).unwrap_or_default();
-    if tgids.is_empty() {
-        return;
-    }
-    let dead: Vec<u64> = crate::process::with_process_manager(|m| {
-        tgids.into_iter().filter(|&tgid| tgid != 0 && !group_live(m, tgid, None)).collect()
-    })
-    .unwrap_or_default();
-    if !dead.is_empty() {
-        with_core(|c| {
-            for tgid in dead {
-                c.reclaim(tgid);
-            }
-        });
+    use core::ops::Bound::Excluded;
+    let mut after = 0;
+    loop {
+        let next = with_core(|c| c.procs.from_bound(Excluded(after)).next()
+            .map(|(&tgid, _)| tgid)).flatten();
+        let Some(tgid) = next else { break };
+        after = tgid;
+        let dead = crate::process::with_process_manager(|m| !group_live(m, tgid, None)).unwrap_or(false);
+        if dead {
+            with_core(|c| c.reclaim(tgid));
+        }
     }
 }
 
@@ -3414,13 +3510,16 @@ struct CreationGuard {
 impl CreationGuard {
     fn acquire(tgid: u64) -> Result<Self, i64> {
         wait_for(None, true, |c| {
-            let p = c.proc_mut(tgid);
+            let p = match c.create_proc(tgid) {
+                Ok(p) => p,
+                Err(e) => return Some(Err(e)),
+            };
             if p.creating {
                 return None;
             }
             p.creating = true;
-            Some(())
-        }).map_err(|_| EINTR)?;
+            Some(Ok(()))
+        }).map_err(|_| EINTR)??;
         Ok(Self { owner: tgid })
     }
 }
@@ -3437,11 +3536,11 @@ impl Drop for CreationGuard {
 }
 
 /// Allocate the DMA storage outside the GPU core lock: the buddy may reclaim.
-fn reserve_unref() -> Result<Option<virgl::Request>, i64> {
-    if dev::backend() == abi::backend::VIRGL {
-        virgl::reserve_resource_unref().map(Some).ok_or(ENOMEM)
-    } else {
-        Ok(None)
+fn reserve_unref() -> Result<Option<dev::Retirement>, i64> {
+    match dev::backend() {
+        abi::backend::VIRGL => virgl::reserve_resource_unref().map(dev::Retirement::Virgl).map(Some).ok_or(ENOMEM),
+        abi::backend::SVGA3D_DX => svga::Retirement::resource().map(dev::Retirement::Svga).map(Some).ok_or(ENOMEM),
+        _ => Ok(None),
     }
 }
 
@@ -3544,7 +3643,7 @@ pub fn prepare_window_renderer_for(tgid: u64, reserve_next: bool, required: u32)
     let made = if needs_context {
         let (handle, _) = create_context_with_requirements(tgid, required).map_err(|e| e as i32)?;
         let kept = with_core(|c| {
-            let p = c.proc_mut(tgid);
+            let Some(p) = c.procs.get_mut(&tgid) else { return false; };
             if p.prepared_context.is_some() { false } else { p.prepared_context = Some(handle); true }
         }).unwrap_or(false);
         if kept { Some(handle) } else { destroy_context(tgid, handle); None }
@@ -3590,14 +3689,18 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
         return Err(ENOMEM);
     }
     // Reserve the context and its internal resources.
-    let vb_pages = Arc::new(Pages::new(encode::VERTEX_BUFFER_BYTES as usize / PAGE).ok_or(ENOMEM)?);
-    let scratch_pages = Arc::new(Pages::new(1).ok_or(ENOMEM)?);
+    let vb_pages = Arc::try_new(Pages::new(encode::VERTEX_BUFFER_BYTES as usize / PAGE).ok_or(ENOMEM)?)
+        .map_err(|_| ENOMEM)?;
+    let scratch_pages = Arc::try_new(Pages::new(1).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
+    let unbacked = Arc::try_new(Pages::none()).map_err(|_| ENOMEM)?;
     let (vb_unref, scratch_unref, texture_unref) = (reserve_unref()?, reserve_unref()?, reserve_unref()?);
     let (id, vb, scratch, scratch_texture) = with_core(|c| {
-        let p = c.proc_mut(tgid);
+        let p = c.procs.get_mut(&tgid).ok_or(EIO)?;
         if p.contexts.len() >= limits::CONTEXTS {
             return Err(EAGAIN);
         }
+        p.contexts.try_reserve(1).map_err(|_| ENOMEM)?;
+        c.contexts.try_reserve(1).map_err(|_| ENOMEM)?;
         let id = c.next_ctx;
         c.next_ctx += 1;
         let ns = c.next_ns;
@@ -3624,7 +3727,7 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
             (
                 // Device-only: no transfer names it, so it has no guest backing.
                 scratch_texture,
-                new_res(0, kind::TEXTURE, format::B8G8R8A8, 1, 1, 0, 256, Arc::new(Pages::none()), epoch),
+                new_res(0, kind::TEXTURE, format::B8G8R8A8, 1, 1, 0, 256, unbacked, epoch),
                 texture_unref,
             ),
         ])?;
@@ -3646,8 +3749,8 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
                 destroy: None,
                 issued: 0,
                 done_upto: 0,
-                early: BTreeSet::new(),
-                outcomes: BTreeMap::new(),
+                early: Rows::new(),
+                outcomes: Rows::new(),
                 inflight: VecDeque::new(),
                 totals: Totals::default(),
                 objects: encode::Objects::new(),
@@ -3692,7 +3795,7 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
                 return Err(EIO);
             }
             let h = c.handle();
-            c.proc_mut(tgid).contexts.insert(h, id);
+            c.procs.get_mut(&tgid).ok_or(EIO)?.contexts.insert_reserved(h, id);
             let ctx = c.contexts.get_mut(&id).ok_or(EIO)?;
             ctx.state = CtxState::Live;
             ctx.warm_after = now_ns().saturating_add(WARM_GRACE_NS);
@@ -3740,8 +3843,8 @@ fn create_internal_resource(ctx: u32, resource: u32, build: impl FnOnce(Tag) -> 
 /// 1.4.1, program warm-up).
 fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<Pages>, scratch_pages: &Arc<Pages>) -> Result<(), i64> {
     let [vb, scratch, scratch_texture] = internal;
-    if dev::backend() == abi::backend::VIRGL {
-        create_virgl_context(id)?;
+    if dev::backend() != abi::backend::GK208 {
+        create_virtual_context(id)?;
     } else {
         // Counted as alive from the request on, so a failed creation queues
         // the native destroy behind it whatever the device made of it.
@@ -3769,34 +3872,28 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
     create_internal_resource(id, scratch_texture, |t| dev::resource_create(t, scratch_texture, kind::TEXTURE, format::B8G8R8A8, 1, 1, false))?;
     exec_ok(|t| dev::ctx_attach(t, id, scratch_texture), id, &[])?;
     // The process's live resources, held so none is freed before it is attached.
-    let theirs: Vec<u32> = with_core(|c| {
-        let ids: Vec<u32> = c
-            .procs
-            .get(&tgid)
-            .map(|p| {
-                p.resources
-                    .values()
-                    .copied()
-                    .filter(|rid| c.resources.get(rid).is_some_and(|r| !r.lost && !r.dropped))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for rid in &ids {
+    let pairs = with_core(|c| {
+        let mut pairs = Vec::new();
+        if let Some(p) = c.procs.get(&tgid) {
+            pairs.try_reserve_exact(p.resources.len()).map_err(|_| ENOMEM)?;
+            pairs.extend(p.resources.values().copied()
+                .filter(|rid| c.resources.get(rid).is_some_and(|r| !r.lost && !r.dropped))
+                .map(|rid| (id, rid)));
+        }
+        for (_, rid) in &pairs {
             if let Some(r) = c.resources.get_mut(rid) {
                 r.holds += 1;
             }
         }
-        ids
-    })
-    .unwrap_or_default();
-    let pairs: Vec<(u32, u32)> = theirs.iter().map(|&rid| (id, rid)).collect();
-    let attached = attach_all(&pairs).into_iter().find(Result::is_err).unwrap_or(Ok(()));
+        Ok::<_, i64>(pairs)
+    }).ok_or(ENODEV)??;
+    let attached = attach_all(&pairs);
     with_core(|c| {
-        for &rid in &theirs {
+        for &(_, rid) in &pairs {
             c.unhold(rid);
         }
     });
-    attached?;
+    attached?.into_iter().find(Result::is_err).unwrap_or(Ok(()))?;
     let chunks: Vec<Request> = if dev::backend() == abi::backend::GK208 {
         #[cfg(target_arch = "x86_64")]
         {
@@ -3804,6 +3901,7 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
             let source = crate::gk208::encode::target(scratch_texture, format::B8G8R8A8).ok_or(EIO)?;
             let chunks = crate::gk208::encode::warm(target, source, None, None, abi::pipeline::SOLID).ok_or(ENOMEM)?;
             let mut requests = Vec::new();
+            requests.try_reserve_exact(chunks.len()).map_err(|_| ENOMEM)?;
             for chunk in chunks {
                 let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
                 requests.push(dev::submit_gk208(Tag::Sync(serial), fence, chunk));
@@ -3815,18 +3913,24 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
     } else if dev::is_svga() {
         let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
         let chunk = svga::encode::chunk(svga::encode::warm_base()).ok_or(ENOMEM)?;
-        alloc::vec![dev::submit_svga(Tag::Sync(serial), id, Some(fence), chunk).ok_or(EIO)?]
+        let mut requests = Vec::new();
+        requests.try_reserve_exact(1).map_err(|_| ENOMEM)?;
+        requests.push(dev::submit_svga(Tag::Sync(serial), id, Some(fence), chunk).ok_or(EIO)?);
+        requests
     } else {
-        let mut objects = with_core(|c| c.contexts.get(&id).map(|ctx| ctx.objects.clone())).flatten().ok_or(EIO)?;
+        let mut objects = with_core(|c| {
+            c.contexts.get(&id).ok_or(EIO)?.objects.try_copy().ok_or(ENOMEM)
+        }).ok_or(ENODEV)??;
         let mut enc = encode::Enc::new();
         encode::warm_base(&mut enc, &mut objects, vb, scratch, wire::format::B8G8R8A8_UNORM);
         let chunks = enc.finish().filter(|v| !v.is_empty()).ok_or(ENOMEM)?;
-        with_core(|c| if let Some(ctx) = c.contexts.get_mut(&id) { ctx.objects = objects; });
         let mut reqs = Vec::new();
+        reqs.try_reserve_exact(chunks.len()).map_err(|_| ENOMEM)?;
         for words in chunks {
             let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
-            reqs.push(dev::submit_virgl(Tag::Sync(serial), id, Some(fence), words));
+            reqs.push(dev::submit_virgl(Tag::Sync(serial), id, Some(fence), words).ok_or(ENOMEM)?);
         }
+        with_core(|c| if let Some(ctx) = c.contexts.get_mut(&id) { ctx.objects = objects; });
         reqs
     };
     for req in chunks {
@@ -3867,11 +3971,17 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
     Ok(())
 }
 
-fn create_virgl_context(id: u32) -> Result<(), i64> {
+fn create_virtual_context(id: u32) -> Result<(), i64> {
     // Allocate the DMA buffers outside the core lock, before publishing either command.
     let (serial, receipt) = with_core(|c| (c.serial(), c.serial())).ok_or(ENODEV)?;
-    let destroy = virgl::reserve_ctx_destroy(Tag::Sync(receipt), id).ok_or(ENOMEM)?;
-    let create = virgl::ctx_create(Tag::Sync(serial), id).ok_or(ENOMEM)?;
+    let (destroy, create) = if dev::is_svga() {
+        let destroy = dev::Retirement::Svga(svga::Retirement::context().ok_or(ENOMEM)?);
+        (destroy, dev::ctx_create(Tag::Sync(serial), id).ok_or(ENOMEM)?)
+    } else {
+        let destroy = dev::Retirement::Virgl(virgl::reserve_ctx_destroy(Tag::Sync(receipt), id).ok_or(ENOMEM)?);
+        let create = Request::Virgl(virgl::ctx_create(Tag::Sync(serial), id).ok_or(ENOMEM)?);
+        (destroy, create)
+    };
     with_core(|c| {
         if !c.contexts.get(&id).is_some_and(|ctx| ctx.state == CtxState::Creating) {
             return Err(EIO);
@@ -3879,7 +3989,8 @@ fn create_virgl_context(id: u32) -> Result<(), i64> {
         // Queue CREATE while leaving room for the future DESTROY. Both the
         // reservation and the live bit are installed before the first flush.
         c.reserve_backlog(2)?;
-        c.queue_sync(serial, Request::Virgl(create), id, &[], &[], None)?;
+        c.syncs.try_reserve(2).map_err(|_| ENOMEM)?;
+        c.queue_sync(serial, create, id, &[], &[], None)?;
         c.background_receipt(receipt);
         c.retirement_slots += 1;
         let ctx = c.contexts.get_mut(&id).unwrap();
@@ -3999,17 +4110,18 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
     };
     pages.charge_to(charged_limits);
     let (id, quota_charge) = with_core(|c| {
-        let p = c.proc_mut(tgid);
+        let p = c.procs.get_mut(&tgid).ok_or(EIO)?;
         if p.resources.len() >= RESOURCE_QUOTA {
             return Err(EAGAIN);
         }
+        p.resources.try_reserve(1).map_err(|_| ENOMEM)?;
         let q = QuotaCharge::try_new(&p.quota, charge, false).ok_or(ENOMEM)?;
         let id = c.next_res;
         c.next_res += 1;
         Ok((id, q))
     }).ok_or(ENODEV)??;
     pages.charge_quota(quota_charge);
-    let pages = Arc::new(pages);
+    let pages = Arc::try_new(pages).map_err(|_| ENOMEM)?;
     let unref = reserve_unref()?;
     let width = if a.kind == kind::BUFFER { a.size as u32 } else { a.width };
     let height = if a.kind == kind::BUFFER { 1 } else { a.height };
@@ -4031,32 +4143,39 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
     if outcome.is_ok() && dev::backend() == abi::backend::GK208 && a.kind != kind::BUFFER {
         outcome = initialize_native_image(id, pages.clone(), width, height, pitch);
     }
-    let ctxs: Vec<u32> = with_core(|c| {
-        c.procs.get(&tgid).map(|p| p.contexts.values().copied().collect()).unwrap_or_default()
-    })
-    .unwrap_or_default();
     if outcome.is_ok() {
-        let pairs: Vec<(u32, u32)> = ctxs.iter().map(|&ctx| (ctx, id)).collect();
-        for (&ctx, attached) in ctxs.iter().zip(attach_all(&pairs)) {
-            if let Err(e) = attached {
-                // A context that ended meanwhile needs no attachment.
-                let ended = with_core(|c| !c.contexts.get(&ctx).is_some_and(|x| x.state == CtxState::Live && x.device_alive && !x.dropped))
-                    .unwrap_or(true);
-                if !ended {
-                    outcome = Err(e);
-                    break;
+        outcome = (|| {
+            let pairs = with_core(|c| {
+                let mut pairs = Vec::new();
+                if let Some(p) = c.procs.get(&tgid) {
+                    pairs.try_reserve_exact(p.contexts.len()).map_err(|_| ENOMEM)?;
+                    pairs.extend(p.contexts.values().map(|&ctx| (ctx, id)));
+                }
+                Ok::<_, i64>(pairs)
+            }).ok_or(ENODEV)??;
+            let attached = attach_all(&pairs)?;
+            for ((ctx, _), attached) in pairs.into_iter().zip(attached) {
+                if let Err(e) = attached {
+                    // A context that ended meanwhile needs no attachment.
+                    let ended = with_core(|c| !c.contexts.get(&ctx).is_some_and(|x| x.state == CtxState::Live && x.device_alive && !x.dropped))
+                        .unwrap_or(true);
+                    if !ended {
+                        return Err(e);
+                    }
                 }
             }
-        }
+            Ok(())
+        })();
     }
     let handle = with_core(|c| {
+        let publish = outcome.is_ok() && c.procs.contains_key(&tgid);
         if let Some(r) = c.resources.get_mut(&id) {
             r.holds -= 1;
-            r.dropped = outcome.is_err();
+            r.dropped = !publish;
         }
-        if outcome.is_ok() {
+        if publish {
             let h = c.handle();
-            c.proc_mut(tgid).resources.insert(h, id);
+            c.procs.get_mut(&tgid)?.resources.insert_reserved(h, id);
             Some(h)
         } else {
             c.free_if_unused(id);
@@ -4132,10 +4251,11 @@ struct View {
 }
 
 impl View {
-    fn of(c: &Core, tgid: u64) -> View {
+    fn of(c: &Core, tgid: u64) -> Result<View, i64> {
         let mut entries = Vec::new();
         if let Some(p) = c.procs.get(&tgid) {
-            for (&handle, &id) in &p.resources {
+            entries.try_reserve_exact(p.resources.len()).map_err(|_| ENOMEM)?;
+            for (&handle, &id) in p.resources.iter() {
                 if let Some(r) = c.resources.get(&id) {
                     if !r.lost {
                         entries.push(Entry {
@@ -4154,7 +4274,7 @@ impl View {
                 }
             }
         }
-        View { entries }
+        Ok(View { entries })
     }
 
     /// Add a composition's source aliases, each a sample-only entry for the target it names.
@@ -4165,12 +4285,14 @@ impl View {
             return Ok(());
         }
         self.entries.try_reserve(aliases.len()).map_err(|_| ENOMEM)?;
-        let found: Vec<Entry> = with_core(|c| {
-            aliases.iter().filter_map(|x| {
+        let mut found = Vec::new();
+        found.try_reserve_exact(aliases.len()).map_err(|_| ENOMEM)?;
+        with_core(|c| {
+            found.extend(aliases.iter().filter_map(|x| {
                 let r = c.resources.get(&x.id).filter(|r| !r.lost && r.kind == kind::TARGET)?;
                 Some(Entry { handle: x.handle, id: x.id, kind: r.kind, format: r.format, width: r.width,
                     height: r.height, size: r.size, invalid: r.invalid, backing: None, sample_only: true })
-            }).collect()
+            }));
         }).ok_or(ENODEV)?;
         if found.len() != aliases.len() || found.iter().any(|e| self.get(e.handle).is_some()) {
             return Err(EINVAL);
@@ -4350,7 +4472,7 @@ fn native_blend_scratch(tgid: u64, sizes: [[u32; 2]; 2]) -> Result<NativeScratch
         let layout = crate::gk208::resource::Layout::new(width, height, 4).map_err(|_| ENOMEM)?;
         // Reserve before allocation. The registry keeps this guard even when
         // mapping or later invalidation fails, independently of Sub's lifetime.
-        let charge = Arc::new(Charge::new(tgid, layout.allocation_bytes(), true)?);
+        let charge = Arc::try_new(Charge::new(tgid, layout.allocation_bytes(), true)?).map_err(|_| ENOMEM)?;
         let (target, hold) = crate::gk208::resource::blend_staging(
             format as u32, width, height, charge).map_err(|_| EIO)?;
         scratch.targets[format] = Some(target);
@@ -4380,7 +4502,7 @@ fn native_cached_blend_scratch(tgid: u64, sizes: [[u32; 2]; 2], written: &[u32])
             None => {
                 let mut sizes = [[0; 2]; 2];
                 sizes[slot] = [width, height];
-                let new = Arc::new(native_blend_scratch(tgid, sizes)?);
+                let new = Arc::try_new(native_blend_scratch(tgid, sizes)?).map_err(|_| ENOMEM)?;
                 let mut replacement = Vec::new();
                 replacement.try_reserve_exact(1).map_err(|_| ENOMEM)?;
                 replacement.push(new.clone());
@@ -4413,7 +4535,7 @@ fn native_spans(tgid: u64, scratch: &mut NativeScratch, data: &crate::gk208::enc
     // Their combined reservation follows the same fence/reset holds.
     let backing_bytes = (u64::from(layout.pitch) * u64::from(data.height)).next_multiple_of(PAGE as u64);
     let bytes = layout.allocation_bytes().checked_add(backing_bytes).ok_or(ENOMEM)?;
-    let charge = Arc::new(Charge::new(tgid, bytes, true)?);
+    let charge = Arc::try_new(Charge::new(tgid, bytes, true)?).map_err(|_| ENOMEM)?;
     let (target, hold) = crate::gk208::resource::span_staging(data, charge)
         .map_err(|e| if e == "native crossing upload backing allocation" { ENOMEM } else { EIO })?;
     scratch.targets[2] = Some(target);
@@ -4429,7 +4551,7 @@ fn native_warm_scratch(tgid: u64) -> Result<NativeScratch, i64> {
     use crate::gk208::{encode as native, resource};
     let mut scratch = native_blend_scratch(tgid, [[1, 1], [0, 0]])?;
     let layout = resource::Layout::new(1, 1, 1).map_err(|_| ENOMEM)?;
-    let charge = Arc::new(Charge::new(tgid, layout.allocation_bytes(), true)?);
+    let charge = Arc::try_new(Charge::new(tgid, layout.allocation_bytes(), true)?).map_err(|_| ENOMEM)?;
     let (mask, hold) = resource::blend_staging(format::R8, 1, 1, charge).map_err(|_| EIO)?;
     scratch.targets[1] = Some(mask);
     scratch.holds.push(hold);
@@ -4535,10 +4657,14 @@ impl encode::Bindings for Resolved<'_> {
 }
 
 /// The resources a validated stream names: written targets, every resource, full clears.
-fn named(words: &WordBuf, view: &View) -> (Vec<u32>, Vec<u32>, Vec<u32>, Option<u32>) {
+fn named(words: &WordBuf, view: &View) -> Result<(Vec<u32>, Vec<u32>, Vec<u32>, Option<u32>), i64> {
     let mut written = Vec::new();
     let mut all = Vec::new();
     let mut whole = Vec::new();
+    // Each list contains only distinct resource IDs from this view.
+    written.try_reserve_exact(view.entries.len()).map_err(|_| ENOMEM)?;
+    all.try_reserve_exact(view.entries.len()).map_err(|_| ENOMEM)?;
+    whole.try_reserve_exact(view.entries.len()).map_err(|_| ENOMEM)?;
     let mut last_written = None;
     let mut target = None;
     let mut whole_clip = true;
@@ -4614,7 +4740,7 @@ fn named(words: &WordBuf, view: &View) -> (Vec<u32>, Vec<u32>, Vec<u32>, Option<
         }
         at += len.max(2);
     }
-    (written, all, whole, last_written)
+    Ok((written, all, whole, last_written))
 }
 
 /// Read-only validator view for point 24's planted pipeline modifier.
@@ -4739,7 +4865,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         Err(e) => return Err(e),
     };
     let words = WordBuf::from_user(a.stream, a.length as usize)?;
-    let mut view = with_core(|c| View::of(c, tgid)).ok_or(ENODEV)?;
+    let mut view = with_core(|c| View::of(c, tgid)).ok_or(ENODEV)??;
     view.add_aliases(aliases)?;
     let snap = match Snapshot::take(&words, &view, tgid) {
         Ok(snap) => snap,
@@ -4779,7 +4905,17 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
     if let Some(extra) = extra.as_mut() {
         (extra.check)(&words, &view)?;
     }
-    let (written, mut named_ids, whole, last_written) = named(&words, &view);
+    let (written, mut named_ids, whole, last_written) = named(&words, &view)?;
+    let mut published_written = Vec::new();
+    let mut held = Vec::new();
+    published_written.try_reserve_exact(written.len()).map_err(|_| ENOMEM)?;
+    published_written.extend_from_slice(&written);
+    // Point 29 can add one sampled texture, and the encoder has four private buffers.
+    held.try_reserve_exact(named_ids.len().checked_add(5).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
+    named_ids.try_reserve(1).map_err(|_| ENOMEM)?;
+    let mut admitted_ids = Vec::new();
+    admitted_ids.try_reserve_exact(named_ids.len()).map_err(|_| ENOMEM)?;
+    admitted_ids.extend_from_slice(&named_ids);
     #[cfg(target_arch = "x86_64")]
     let sampled_pins = {
         let mut pins = Vec::new();
@@ -4787,7 +4923,9 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             pins.try_reserve_exact(aliases.len()).map_err(|_| ENOMEM)?;
             pins.extend(aliases.iter().filter(|x| named_ids.contains(&x.id)).map(|x| x.pin.clone()));
         }
-        pins
+        if pins.is_empty() { None } else {
+            Some(Box::try_new(RetiredPins { _pins: pins, next: None }).map_err(|_| ENOMEM)?)
+        }
     };
     #[cfg(target_arch = "x86_64")]
     { drop(phase.take()); phase = trace.map(|t| t.scope(SubmitPhase::Admission)); }
@@ -4832,12 +4970,23 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             c.trace_admission(id, 7, trace);
             return None;
         }
-        ctx.busy = true;
-        ctx.issued += 1;
-        let n = ctx.issued;
+        let n = ctx.issued + 1;
+        if let Err(e) = c.contexts.get_mut(&id)?.reserve_fence() {
+            return Some(Err(e));
+        }
+        for rid in &written {
+            if let Some(r) = c.resources.get_mut(rid) {
+                if r.accepted.try_reserve(1).is_err() { return Some(Err(ENOMEM)); }
+            }
+        }
         let serial = c.serial();
         let fence = c.device_fence();
-        let writer = Arc::new(window_targets::Writer::new(id, n, serial, fence));
+        let Ok(writer) = Arc::try_new(window_targets::Writer::new(id, n, serial, fence)) else {
+            return Some(Err(ENOMEM));
+        };
+        let ctx = c.contexts.get_mut(&id)?;
+        ctx.busy = true;
+        ctx.issued = n;
         for rid in &named_ids {
             let Some(r) = c.resources.get_mut(rid) else { return Some(Err(EINVAL)); };
             r.holds += 1;
@@ -4860,7 +5009,6 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
     };
     #[cfg(target_arch = "x86_64")]
     { drop(phase.take()); phase = trace.map(|t| t.scope(SubmitPhase::Setup)); }
-    let admitted_ids = named_ids.clone();
     let release_slot = |accepted: bool| {
         with_core(|c| {
             if !accepted {
@@ -4873,16 +5021,16 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
                     if !arena.accepted { ctx.vertex_arena.take() } else { None }
                 });
                 if let Some(arena) = abandoned { c.unhold(arena.id); }
-                let unused = if let Some(ctx) = c.contexts.get_mut(&id) {
-                    let unused: Vec<u32> = ctx.private_scratch.iter().filter(|s| !s.accepted).map(|s| s.id).collect();
-                    ctx.private_scratch.retain(|s| s.accepted);
-                    unused
-                } else { Vec::new() };
-                for rid in unused { c.unhold(rid); }
+                while let Some(rid) = c.contexts.get_mut(&id).and_then(|ctx| {
+                    let at = ctx.private_scratch.iter().position(|s| !s.accepted)?;
+                    Some(ctx.private_scratch.remove(at).id)
+                }) {
+                    c.unhold(rid);
+                }
                 if let Some(ctx) = c.contexts.get_mut(&id) {
-                    ctx.outcomes.insert(writer.n, (fence_status::DEVICE_ERROR, 0));
-                    ctx.early.insert(writer.n);
-                    while ctx.early.remove(&(ctx.done_upto + 1)) { ctx.done_upto += 1; }
+                    ctx.outcomes.insert_reserved(writer.n, (fence_status::DEVICE_ERROR, 0));
+                    ctx.early.insert_reserved(writer.n, ());
+                    while ctx.early.remove(&(ctx.done_upto + 1)).is_some() { ctx.done_upto += 1; }
                 }
                 for rid in &written {
                     if let Some(r) = c.resources.get_mut(rid) {
@@ -4960,10 +5108,10 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             }
         }
     } else {0};
-    let extras: Vec<u32> = vertex_buffer.into_iter().chain(copy_scratch.into_iter().filter(|&r| r != 0)).chain((data_texture!=0).then_some(data_texture)).collect();
+    let extras = [vertex_buffer.unwrap_or(0), copy_scratch[0], copy_scratch[1], data_texture];
     let drop_vertex_buffer = || {
         with_core(|c| {
-            for &rid in &extras {
+            for rid in extras.into_iter().filter(|&rid| rid != 0) {
                 c.unhold(rid);
             }
         });
@@ -4971,28 +5119,53 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
     // The context's busy slot serializes object allocation; translation can allocate
     // and process a large stream without holding the global core lock.
     let state = with_core(|c| {
-        c.contexts.get(&id).map(|ctx| {
-            (
-                ctx.objects.clone(),
-                ctx.dx.clone(),
-                ctx.vb,
-                ctx.scratch,
-                ctx.scratch_texture,
-            )
-        })
-    })
-    .flatten();
-    let Some((mut objects, mut dx_objects, default_vb, scratch, scratch_texture)) = state else {
-        drop_vertex_buffer();
-        release_slot(false);
-        return Err(EIO);
+        let ctx = c.contexts.get(&id).ok_or(EIO)?;
+        Ok::<_, i64>((
+            ctx.objects.try_copy().ok_or(ENOMEM)?,
+            ctx.dx.try_copy().ok_or(ENOMEM)?,
+            ctx.vb,
+            ctx.scratch,
+            ctx.scratch_texture,
+        ))
+    }).unwrap_or(Err(ENODEV));
+    let (mut objects, mut dx_objects, default_vb, scratch, scratch_texture) = match state {
+        Ok(state) => state,
+        Err(e) => {
+            drop_vertex_buffer();
+            release_slot(false);
+            return Err(e);
+        }
     };
-    let private_ids: Vec<u32> = with_core(|c| c.contexts.get(&id).map(|ctx| ctx.private_scratch.iter().map(|s| s.id).collect())).flatten().unwrap_or_default();
-    let keeps = |rid: &u32| *rid != scratch && *rid != scratch_texture && !view.has_id(*rid) && !private_ids.contains(rid);
-    let stale: Vec<u32> = if svga {
-        dx_objects.resources().filter(keeps).collect()
-    } else {
-        objects.resources().filter(keeps).collect()
+    let stale = (|| {
+        let private_ids = with_core(|c| -> Result<Vec<u32>, i64> {
+            let mut ids = Vec::new();
+            if let Some(ctx) = c.contexts.get(&id) {
+                ids.try_reserve_exact(ctx.private_scratch.len()).map_err(|_| ENOMEM)?;
+                ids.extend(ctx.private_scratch.iter().map(|s| s.id));
+            }
+            Ok(ids)
+        }).ok_or(ENODEV)??;
+        let keeps = |rid: &u32| *rid != scratch && *rid != scratch_texture && !view.has_id(*rid) && !private_ids.contains(rid);
+        let mut stale = Vec::new();
+        let mut append = |rid| {
+            stale.try_reserve(1).map_err(|_| ENOMEM)?;
+            stale.push(rid);
+            Ok::<_, i64>(())
+        };
+        if svga {
+            dx_objects.resources().filter(keeps).try_for_each(&mut append)?;
+        } else {
+            objects.resources().filter(keeps).try_for_each(&mut append)?;
+        }
+        Ok::<_, i64>(stale)
+    })();
+    let stale = match stale {
+        Ok(stale) => stale,
+        Err(e) => {
+            drop_vertex_buffer();
+            release_slot(false);
+            return Err(e);
+        }
     };
     let mut suppression = None;
     let mut suppress = None;
@@ -5070,7 +5243,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
                 // Reserve payload and bounded method storage before translating.
                 let bytes = crate::gk208::encode::reservation_bytes(&words, &plan, corrupt.is_some())
                     .ok_or(ENOMEM)?;
-                let charge = Arc::new(Charge::new(tgid, bytes, true)?);
+                let charge = Arc::try_new(Charge::new(tgid, bytes, true)?).map_err(|_| ENOMEM)?;
                 // Native scratch uses the same validated per-format plan as the
                 // virtual encoders, with native layout and retirement ownership.
                 let mut scratch = native_cached_blend_scratch(tgid, plan.scratch, &written)?;
@@ -5122,7 +5295,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
                 let _cost = crate::gk208::cost::phase(crate::gk208::cost::Slot::FramePrepare);
                 let _timing = crate::gk208::timing::phase(111);
                 let allocating = trace.map(|t| t.scope(SubmitPhase::FrameAlloc));
-                let backing = Arc::new(Pages::new(frame.data.len().div_ceil(PAGE)).ok_or(ENOMEM)?);
+                let backing = Arc::try_new(Pages::new(frame.data.len().div_ceil(PAGE)).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
                 if let Some(t) = trace { t.bytes(crate::gk208::timing::submit_cost::Bytes::FrameZero, backing.bytes() as u64); }
                 drop(allocating);
                 {
@@ -5149,20 +5322,24 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
     let (chunk_charge, chunks) = if let Some(chunks) = native_chunks {
         chunks
     } else if svga {
-        let sized = svga::encode::translate(&mut dx_objects.clone(), &stale, &words, &resolved, dx_extras(), None, None);
+        let sized = dx_objects.try_copy().and_then(|mut objects| {
+            svga::encode::translate(&mut objects, &stale, &words, &resolved, dx_extras(), None, None)
+        });
         let Some((sized, _)) = sized else {
             release_slot(false);
             return refuse(a, 0, stream::error::NO_MEMORY, ENOMEM);
         };
         // Surface sizes are known now. Recount with their definitions, uploads and
         // destruction present, so chunk boundaries match the allocation pass.
-        let sized = svga::encode::translate(&mut dx_objects.clone(), &stale, &words, &resolved,
-            dx_extras(), None, Some(sized.sizes));
+        let sized = dx_objects.try_copy().and_then(|mut objects| {
+            svga::encode::translate(&mut objects, &stale, &words, &resolved,
+                dx_extras(), None, Some(sized.sizes))
+        });
         let Some((sized, _)) = sized else {
             release_slot(false);
             return refuse(a, 0, stream::error::NO_MEMORY, ENOMEM);
         };
-        let charge = match Charge::new(tgid, sized.sizes.bytes(), true) {
+        let charge = match Charge::new(tgid, sized.sizes.bytes(), true).and_then(|charge| Arc::try_new(charge).map_err(|_| ENOMEM)) {
             Ok(charge) => charge,
             Err(e) => {
                 release_slot(false);
@@ -5175,11 +5352,15 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             release_slot(false);
             return refuse(a, 0, stream::error::NO_MEMORY, ENOMEM);
         };
-        (alloc::sync::Arc::new(charge), Some(Chunks::Svga(out.chunks)))
+        (charge, Some(Chunks::Svga(out.chunks)))
     } else {
         // Size first-use programs and user commands before sending either.
         // The sizing object state includes the programs the warm-up will create.
-        let mut sized_objects = objects.clone();
+        let Some(mut sized_objects) = objects.try_copy() else {
+            drop_vertex_buffer();
+            release_slot(false);
+            return refuse(a, 0, stream::error::NO_MEMORY, ENOMEM);
+        };
         let warm_bytes = (|| -> Result<u64, i64> {
             let mut bytes = 0u64;
             let mut at = 0;
@@ -5199,8 +5380,9 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         let chunk_charge = match warm_bytes.and_then(|warm| {
             sizing.backing_bytes().and_then(|bytes| bytes.checked_add(warm))
                 .and_then(|bytes| bytes.checked_add(pages(encode::vertex_bytes(plan.drawn + u64::from(corrupt.is_some()))))).ok_or(ENOMEM)
-        }).and_then(|bytes| Charge::new(tgid, bytes, true)) {
-            Ok(charge) => alloc::sync::Arc::new(charge),
+        }).and_then(|bytes| Charge::new(tgid, bytes, true))
+            .and_then(|charge| Arc::try_new(charge).map_err(|_| ENOMEM)) {
+            Ok(charge) => charge,
             Err(e) => {
                 drop_vertex_buffer();
                 release_slot(false);
@@ -5218,17 +5400,18 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
                     let mut enc = encode::Enc::new();
                     encode::warm_probe(&mut enc, &mut objects, default_vb, scratch, &words, at, FLIP_Y);
                     let chunks = enc.finish().filter(|v| !v.is_empty()).ok_or(ENOMEM)?;
+                    let prepared_state = objects.try_copy().ok_or(ENOMEM)?;
                     for mut chunk in chunks {
                         chunk.charge_copy(chunk_charge.clone());
                         let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
-                        let req = virgl::submit(Tag::Sync(serial), id, Some(fence), chunk);
+                        let req = virgl::submit(Tag::Sync(serial), id, Some(fence), chunk).ok_or(ENOMEM)?;
                         warm_sent = true;
                         let done = exec_req(serial, Request::Virgl(req), id, &[default_vb, scratch, scratch_texture], &[])?;
                         if !virgl::ok(done.answer) || !done.matches_fence(fence) {
                             return Err(EIO);
                         }
                     }
-                    with_core(|c| if let Some(ctx) = c.contexts.get_mut(&id) { ctx.objects = objects.clone(); });
+                    with_core(|c| if let Some(ctx) = c.contexts.get_mut(&id) { ctx.objects = prepared_state; });
                 }
                 at += words.word(at + 1) as usize;
             }
@@ -5303,8 +5486,8 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             named_ids.push(other.id);
         }
     }
-    let mut held = named_ids.clone();
-    held.extend(extras.iter().copied());
+    held.extend_from_slice(&named_ids);
+    held.extend(extras.into_iter().filter(|&rid| rid != 0));
     // Recheck the context and the resources after translation, then hand the whole
     // submission to the device's queue at once: nothing of a refused submission is sent,
     // and nothing of an accepted one is left unsent.
@@ -5330,17 +5513,19 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         }
         // Reserve native request metadata before consuming controls or admitting work.
         // Large valid streams must return ENOMEM instead of growing an infallible Vec.
+        let chunks_len = match &chunks {
+            Chunks::Virgl(chunks) => chunks.len().max(1),
+            Chunks::Svga(chunks) => chunks.len(),
+            #[cfg(target_arch = "x86_64")]
+            Chunks::Gk208(chunks) => chunks.len(),
+        };
+        // Include the optional fault request while preserving outstanding
+        // retirement reservations.
+        let count = chunks_len.checked_add(1).ok_or(ENOMEM)?;
         let mut reqs: Vec<Request> = Vec::new();
-        #[cfg(target_arch = "x86_64")]
-        if let Chunks::Gk208(chunks) = &chunks {
-            let count = chunks.len().checked_add(1).ok_or(ENOMEM)?;
-            reqs.try_reserve_exact(count).map_err(|_| ENOMEM)?;
-            c.reserve_backlog(count)?;
-        }
-        if let Chunks::Virgl(chunks) = &chunks {
-            // Preserve teardown slots before consuming submission test controls.
-            c.reserve_backlog(chunks.len().max(1) + 1)?;
-        }
+        reqs.try_reserve_exact(count).map_err(|_| ENOMEM)?;
+        c.reserve_backlog(count)?;
+        c.subs.try_reserve(1).map_err(|_| ENOMEM)?;
         // Test point 27, `device-error`: the chunks are followed by a fenced command of a
         // type VirtIO does not define, which the device can only refuse, and that command
         // carries the fence. Taken only once the submission is certain to be sent.
@@ -5350,30 +5535,16 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             extra.as_ref().is_some_and(|e| e.device_error),
             Tag::Submit { ctx: id, serial, last: true }, id, fence)?;
         let forced = error_request.is_some();
-        let ctx = c.contexts.get_mut(&id).ok_or(EINVAL)?;
-        // Test point 31's fence-depth mode: this context's next four answers are kept.
-        if ctx.depth.is_none()
-            && crate::test_control::take_if(test_point::WITHHOLD_FENCE, 0, |p| {
-                p == test_point::WITHHOLD_DEPTH
-            })
-            .is_some()
-        {
-            ctx.depth = Some(Depth { left: limits::IN_FLIGHT as u32, kept: Vec::new() });
-        }
-        if let Some(d) = ctx.depth.as_mut().filter(|d| d.left > 0) {
-            d.left -= 1;
-            d.kept.push(serial);
-        }
         match chunks {
             Chunks::Virgl(chunks) => {
                 let count = chunks.len();
                 for (i, words) in chunks.into_iter().enumerate() {
                     let last = i + 1 == count && !forced;
-                    reqs.push(dev::submit_virgl(Tag::Submit { ctx: id, serial, last }, id, last.then_some(fence), words));
+                    reqs.push(dev::submit_virgl(Tag::Submit { ctx: id, serial, last }, id, last.then_some(fence), words).ok_or(ENOMEM)?);
                 }
                 if reqs.is_empty() && !forced {
                     // An empty translation still needs a fenced command to complete in order.
-                    reqs.push(dev::submit_virgl(Tag::Submit { ctx: id, serial, last: true }, id, Some(fence), WordBuf::new()));
+                    reqs.push(dev::submit_virgl(Tag::Submit { ctx: id, serial, last: true }, id, Some(fence), WordBuf::new()).ok_or(ENOMEM)?);
                 }
             }
             #[cfg(target_arch = "x86_64")]
@@ -5393,7 +5564,26 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             }
         }
         if let Some(request) = error_request { reqs.push(request); }
+        for req in &mut reqs {
+            req.prepare()?;
+        }
         let ctx = c.contexts.get_mut(&id).ok_or(EINVAL)?;
+        // Test point 31's fence-depth mode: this context's next four answers are kept.
+        if ctx.depth.is_none()
+            && crate::test_control::take_if(test_point::WITHHOLD_FENCE, 0, |p| {
+                p == test_point::WITHHOLD_DEPTH
+            })
+            .is_some()
+        {
+            ctx.depth = Some(Depth { left: limits::IN_FLIGHT as u32, kept: [None; limits::IN_FLIGHT] });
+        }
+        if let Some(d) = ctx.depth.as_mut().filter(|d| d.left > 0) {
+            let index = limits::IN_FLIGHT - d.left as usize;
+            d.kept[index] = Some(serial);
+            d.left -= 1;
+        }
+        let ctx = c.contexts.get_mut(&id).ok_or(EINVAL)?;
+        ctx.inflight.try_reserve(1).map_err(|_| ENOMEM)?;
         if svga {
             ctx.dx = dx_objects;
         } else {
@@ -5415,11 +5605,11 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             }
         };
         count_in(&mut ctx.totals);
-        count_in(&mut c.proc_mut(tgid).totals);
+        if let Some(p) = c.procs.get_mut(&tgid) { count_in(&mut p.totals); }
         for rid in named_ids.iter().filter(|rid| !admitted_ids.contains(rid)) {
             if let Some(r) = c.resources.get_mut(rid) { r.holds += 1; }
         }
-        c.subs.insert(serial, Sub {
+        c.subs.insert_reserved(serial, Sub {
             deliberate_error: forced,
             writer: Some(writer.clone()),
             ctx: id,
@@ -5433,7 +5623,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             requests: reqs.len() as u32,
             published: false,
             result: None,
-            written: written.clone(),
+            written: published_written,
             whole,
             held,
             #[cfg(target_arch = "x86_64")]
@@ -5446,7 +5636,10 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             native_probe_mask,
         });
         let epoch = c.epoch;
-        c.backlog.extend(reqs.into_iter().map(|r| (epoch, r)));
+        for mut req in reqs {
+            req.admit();
+            c.backlog.push_back((epoch, req));
+        }
         // No fallible preparation remains: these faults now affect a queued submission.
         if let Some(point) = error_point { point.fire(); }
         if let Some(fault) = corruption { fault.fire(); }
@@ -5493,7 +5686,7 @@ fn vertex_buffer_for(tgid: u64, ctx: u32, serial: u64, bytes: u64) -> Result<Opt
         let context = c.contexts.get_mut(&ctx)?;
         if context.state != CtxState::Live || context.dropped { return Some(Err(EIO)); }
         let arena = context.vertex_arena.as_mut()?;
-        let offset = arena.ranges.reserve(serial, requested)?;
+        let offset = arena.ranges.pin_range(serial, requested)?;
         let (rid, capacity) = (arena.id, if arena.ready { 0 } else { arena.ranges.capacity });
         let Some(r) = c.resources.get_mut(&rid) else {
             arena.ranges.release(serial);
@@ -5504,7 +5697,7 @@ fn vertex_buffer_for(tgid: u64, ctx: u32, serial: u64, bytes: u64) -> Result<Opt
     };
     let replace = |recent: u32| -> Result<(u32, u32, u32), i64> {
         let mut ranges = vertex_arena::Ranges::new(recent.into()).ok_or(ENOMEM)?;
-        let offset = ranges.reserve(serial, requested).ok_or(ENOMEM)?;
+        let offset = ranges.pin_range(serial, requested).ok_or(ENOMEM)?;
         let capacity = ranges.capacity;
         // Context ownership and this submission's access.
         private_vertex_storage(tgid, ctx, capacity, 2, Some(ranges)).map(|rid| (rid, offset, capacity))
@@ -5554,12 +5747,13 @@ fn private_vertex_storage(tgid: u64, ctx: u32, capacity: u32, holds: u32, ranges
     let charge = Charge::new(tgid, capacity as u64, true)?;
     let mut backing = Pages::none();
     backing.charge_copy(charge);
+    let backing = Arc::try_new(backing).map_err(|_| ENOMEM)?;
     let unref = reserve_unref()?;
     with_core(|c| {
         if !c.contexts.get(&ctx).is_some_and(|x| x.state == CtxState::Live && !x.dropped) { return Err(EIO); }
         let rid = c.next_res;
         c.next_res += 1;
-        let mut r = new_res(0, kind::BUFFER, format::B8G8R8A8, 0, 0, capacity as u64, 0, Arc::new(backing), c.epoch);
+        let mut r = new_res(0, kind::BUFFER, format::B8G8R8A8, 0, 0, capacity as u64, 0, backing, c.epoch);
         r.dropped = true;
         r.lost = true;
         r.holds = holds;
@@ -5595,21 +5789,31 @@ fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i
         let class_ids = || context.private_scratch.iter().filter(|s| s.class == class).map(|s| s.id);
         let (w, h) = class_ids().filter_map(|id| c.resources.get(&id))
             .fold((w, h), |(w, h), r| (w.max(r.width), h.max(r.height)));
-        let idle: Vec<u32> = class_ids().filter(|id| c.resources.get(id).is_some_and(|r| r.holds == 1)).collect();
-        if let Some(context) = c.contexts.get_mut(&ctx) { context.private_scratch.retain(|s| !idle.contains(&s.id)); }
-        for rid in idle { c.unhold(rid); }
+        let mut idle = [0; limits::IN_FLIGHT];
+        let mut count = 0;
+        for rid in class_ids().filter(|id| c.resources.get(id).is_some_and(|r| r.holds == 1)) {
+            idle[count] = rid;
+            count += 1;
+        }
+        let idle = &idle[..count];
+        if let Some(context) = c.contexts.get_mut(&ctx) {
+            context.private_scratch.retain(|s| !idle.contains(&s.id));
+        }
+        for &rid in idle { c.unhold(rid); }
         (w, h)
     }).unwrap_or((w, h));
     let bytes = (w as u64 * 4).next_multiple_of(256).checked_mul(h as u64).ok_or(ENOMEM)?;
     let charge = Charge::new(tgid, bytes.div_ceil(PAGE as u64) * PAGE as u64, true)?;
     let mut backing = Pages::none(); backing.charge_copy(charge);
+    let backing = Arc::try_new(backing).map_err(|_| ENOMEM)?;
     let unref = reserve_unref()?;
     with_core(|c| {
-        let context = c.contexts.get(&ctx).ok_or(EIO)?;
+        let context = c.contexts.get_mut(&ctx).ok_or(EIO)?;
         if context.state != CtxState::Live || context.dropped { return Err(EIO); }
         if context.private_scratch.iter().filter(|s| s.class == class).count() >= limits::IN_FLIGHT { return Err(ENOMEM); }
+        context.private_scratch.try_reserve(1).map_err(|_| ENOMEM)?;
         let rid = c.next_res; c.next_res += 1;
-        let mut r = new_res(0, kind::TEXTURE, format::B8G8R8A8, w, h, 0, 0, Arc::new(backing), c.epoch);
+        let mut r = new_res(0, kind::TEXTURE, format::B8G8R8A8, w, h, 0, 0, backing, c.epoch);
         r.dropped = true; r.lost = true; r.holds = 2;
         c.insert_res(rid, r, unref)?;
         c.contexts.get_mut(&ctx).ok_or(EIO)?.private_scratch.push(PrivateScratch { id: rid, class, accepted: false });
@@ -5620,7 +5824,7 @@ fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i
 /// Start a private resource only after the submission's full quota is reserved.
 fn create_private(ctx: u32, id: u32, target: u32, vformat: u32, bind: u32, w: u32, h: u32) -> Result<(), i64> {
     with_core(|c| { if let Some(r) = c.resources.get_mut(&id) { r.lost = false; } });
-    exec_ok(|t| Some(dev::Request::Virgl(virgl::resource_create(t, id, target, vformat, bind, w, h))), 0, &[id])?;
+    exec_ok(|t| virgl::resource_create(t, id, target, vformat, bind, w, h).map(dev::Request::Virgl), 0, &[id])?;
     exec_ok(|t| dev::ctx_attach(t, ctx, id), ctx, &[id])?;
     Ok(())
 }
@@ -5719,7 +5923,7 @@ fn op_upload(arg: u64, len: u64) -> Result<u64, i64> {
         if let Some(x) = c.contexts.get_mut(&ctx) {
             add(&mut x.totals);
         }
-        add(&mut c.proc_mut(tgid).totals);
+        if let Some(p) = c.procs.get_mut(&tgid) { add(&mut p.totals); }
     };
     // Stage the clipped source rows before changing any backing or sending a request.
     // Frames count against both guest-backing quota and RLIMIT_AS for this call.
@@ -6024,6 +6228,17 @@ fn screen_proof_enabled() -> bool {
 static DISPLAY_CRC_SUMMARY: spin::Mutex<Option<alloc::string::String>> = spin::Mutex::new(None);
 
 #[cfg(target_arch = "x86_64")]
+struct SecondaryCrc(Option<u32>);
+
+#[cfg(target_arch = "x86_64")]
+impl core::fmt::Display for SecondaryCrc {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        if let Some(value) = self.0 { core::fmt::Display::fmt(&text::Hex(&value.to_be_bytes()), f) }
+        else { f.write_str("none") }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 pub(crate) fn record_display_crc_failure(detail: alloc::string::String) {
     *DISPLAY_CRC_SUMMARY.lock() = Some(detail);
 }
@@ -6032,7 +6247,12 @@ pub(crate) fn record_display_crc_failure(detail: alloc::string::String) {
 pub fn display_crc_summary() -> Result<alloc::string::String, i64> {
     if !crate::test_control::enabled() { return Err(38); }
     if dev::backend() != abi::backend::GK208 { return Err(ENODEV); }
-    DISPLAY_CRC_SUMMARY.lock().clone().ok_or(61)
+    let snapshot = DISPLAY_CRC_SUMMARY.lock();
+    let snapshot = snapshot.as_deref().ok_or(61)?;
+    let mut copy = alloc::string::String::new();
+    copy.try_reserve_exact(snapshot.len()).map_err(|_| ENOMEM)?;
+    copy.push_str(snapshot);
+    Ok(copy)
 }
 
 /// Who observes target 0, the scanout.
@@ -6441,7 +6661,14 @@ fn read_back_impl(tgid: u64, a: &mut abi::Readback, observer: Observer, arg: Opt
                     abi::screen_crc::Binding {resource:u64::from(device_resource),present_fence:present.fence},
                     [a.width,a.height]).map_err(|error| {
                         let mut detail = DISPLAY_CRC_SUMMARY.lock();
-                        if detail.is_none() { *detail = Some(alloc::format!("error={}", error.replace(' ', "_"))); }
+                        if detail.is_none() {
+                            let mut summary = alloc::string::String::new();
+                            if summary.try_reserve_exact("error=".len() + error.len()).is_ok() {
+                                summary.push_str("error=");
+                                summary.extend(error.chars().map(|c| if c == ' ' { '_' } else { c }));
+                                *detail = Some(summary);
+                            }
+                        }
                         EIO
                     })?;
                 if !captured.eligible() { return Err(EIO); }
@@ -6449,10 +6676,11 @@ fn read_back_impl(tgid: u64, a: &mut abi::Readback, observer: Observer, arg: Opt
                 crate::syscall::userptr::write_user_bytes(request.record, bytes.as_ptr(), bytes.len()).map_err(|_| EFAULT)?;
                 let sample = captured.samples[1];
                 let c = &captured.output_config;
-                *DISPLAY_CRC_SUMMARY.lock() = Some(alloc::format!(
+                let crc2 = if captured.secondary_absent { None } else { Some(sample.crc2) };
+                *DISPLAY_CRC_SUMMARY.lock() = text::render(format_args!(
                     "backend=6 head={} out=sor{} raster={}x{} resource={} present_fence={} crc={:08x} crc2={} entries={} status={}\n",
                     c.rg,c.sor,c.raster[0],c.raster[1],device_resource,present.fence,
-                    sample.crc,if captured.secondary_absent { "none".into() } else { alloc::format!("{:08x}",sample.crc2) },captured.samples.len(),captured.status));
+                    sample.crc, SecondaryCrc(crc2),captured.samples.len(),captured.status)).ok();
             }
             #[cfg(not(target_arch = "x86_64"))]
             { let _ = request; return Err(ENODEV); }
@@ -6492,7 +6720,7 @@ fn read_back_impl(tgid: u64, a: &mut abi::Readback, observer: Observer, arg: Opt
                 ctx.totals.readbacks += 1;
             }
         }
-        c.proc_mut(tgid).totals.readbacks += 1;
+        if let Some(p) = c.procs.get_mut(&tgid) { p.totals.readbacks += 1; }
     });
     Ok(serial)
 }
@@ -6549,7 +6777,7 @@ fn device_frames(tgid: u64, bytes: usize) -> Result<Arc<Pages>, i64> {
     let charge = Charge::new(tgid, (frames * PAGE) as u64, false)?;
     let mut pages = Pages::new(frames).ok_or(ENOMEM)?;
     pages.charge_copy(charge);
-    Ok(Arc::new(pages))
+    Arc::try_new(pages).map_err(|_| ENOMEM)
 }
 
 /// Test point 21's resource: another live target of the process, idle, with the same row
@@ -7078,11 +7306,13 @@ pub fn vt_resumed() {
 pub fn evidence_modes() -> Option<alloc::string::String> {
     with_core(|c| {
         use core::fmt::Write;
-        let mut row = alloc::format!("GT710_EVIDENCE_MODES {{\"default\":{},\"modes\":[", display::KERNEL_MODE);
+        let mut row = alloc::string::String::new();
+        row.try_reserve_exact(64 + c.display.modes.len() * 36).ok()?;
+        write!(row, "GT710_EVIDENCE_MODES {{\"default\":{},\"modes\":[", display::KERNEL_MODE).ok()?;
         for (index, mode) in c.display.modes.iter().enumerate() {
             let _ = write!(row, "{}[{},{},{}]", if index == 0 { "" } else { "," }, mode.width, mode.height, mode.scale);
         }
         row.push_str("]}\n");
-        row
-    })
+        Some(row)
+    }).flatten()
 }

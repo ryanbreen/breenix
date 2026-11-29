@@ -51,7 +51,7 @@ fn history_formats_into_one_output_allocation_without_per_row_temporaries() {
         }
         ALLOCATIONS.with(|n| n.set(0));
         COUNTING.with(|v| v.set(true));
-        let actual = history.format();
+        let actual = history.try_format().unwrap();
         COUNTING.with(|v| v.set(false));
         let allocations = ALLOCATIONS.with(Cell::get);
         assert_eq!(actual, expected, "history wire bytes or retained ordering changed");
@@ -64,7 +64,7 @@ fn history_formats_into_one_output_allocation_without_per_row_temporaries() {
 fn compositor_line_contains_w16_snapshot() {
     let status = CompositorStatus { claim_epoch: 1, epoch: 2, handled_serial: 3, presented: 4,
         scene_version: 5, composites: 6, next_deadline_ns: 7, owner: 8, flags: 1, reserved: [0; 2] };
-    assert_eq!(format_status(&status), "claim_epoch=1 epoch=2 handled_serial=3 presented=4 scene_version=5 composites=6 next_deadline_ns=7 owner=8 flags=1\n");
+    assert_eq!(format_status(&status).unwrap(), "claim_epoch=1 epoch=2 handled_serial=3 presented=4 scene_version=5 composites=6 next_deadline_ns=7 owner=8 flags=1\n");
 }
 
 #[test]
@@ -75,7 +75,7 @@ fn history_retains_newest_entries_in_order_across_wrap() {
         history.push(HistoryEntry { composite_serial: i as u64, presented_ns: 10000 + i as u64,
             window_id: 2, commit_id: 3, pixel_generation: 4 });
     }
-    let text = history.format();
+    let text = history.try_format().unwrap();
     let lines: Vec<_> = text.lines().collect();
     assert_eq!(lines.len(), HISTORY_CAPACITY);
     for (i, line) in lines.iter().enumerate() {

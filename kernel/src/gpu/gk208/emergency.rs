@@ -331,7 +331,11 @@ impl Queue {
     pub(crate) fn draw(&self, input: &[u32], nonce: u32) -> Result<Vec<u32>, &'static str> {
         let mut payload = super::encode::channel_words(input, self.quarantine)?;
         super::encode::channel_programs(&mut payload, &self.parking)?;
-        let mut words = super::gr::channel::bind().to_vec();
+        let bind = super::gr::channel::bind();
+        let mut words = Vec::new();
+        words.try_reserve_exact(bind.len() + payload.len() + 3 * 5)
+            .map_err(|_| "terminal draw command allocation")?;
+        words.extend(bind);
         words.extend(payload);
         for (offset, value) in [
             (4, self.epoch as u32),
@@ -557,14 +561,19 @@ impl Display {
 pub(crate) fn map_commands(
     backing: alloc::sync::Arc<crate::gpu::dma::Pages>,
 ) -> Result<(u64, super::resource::Hold), &'static str> {
-    let pages: Vec<_> = (0..backing.count()).map(|i| backing.page_addr(i)).collect();
+    let mut pages = Vec::new();
+    pages.try_reserve_exact(backing.count()).map_err(|_| "terminal command page allocation")?;
+    pages.extend((0..backing.count()).map(|i| backing.page_addr(i)));
     super::ce::with_resources(|r, a, io| {
         let id = r.draw_buffer(a, io, backing.bytes() as u32)?;
-        r.attach(a, io, id, backing.clone(), &pages, backing.bytes() as u64)?;
-        let hold = r.hold(id)?;
-        let address = r.address(id).ok_or("terminal commands absent")?;
+        let result = (|| {
+            r.attach(a, io, id, backing.clone(), &pages, backing.bytes() as u64)?;
+            let hold = r.hold(id)?;
+            let address = r.address(id).ok_or("terminal commands absent")?;
+            Ok((address, hold))
+        })();
         r.unref(id)?;
-        Ok((address, hold))
+        result
     })
 }
 #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]

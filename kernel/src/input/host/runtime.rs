@@ -40,68 +40,73 @@ pub fn init() -> Result<(), &'static str> {
     if armed() {
         return Ok(());
     }
-    let mut keys: Vec<_> = (0..=255)
-        .filter_map(crate::drivers::hid_boot::report::usage_code)
-        .collect();
-    keys.extend([29, 42, 56, 125, 97, 54, 100, 126]);
-    keys.sort_unstable();
-    keys.dedup();
-    let capabilities = keys
-        .into_iter()
-        .map(|code| Capability {
+    DEVICES.try_call_once(|| {
+        let mut keys = Vec::new();
+        keys.try_reserve_exact(256 + 8).map_err(|_| "host keyboard key allocation")?;
+        keys.extend((0..=255).filter_map(crate::drivers::hid_boot::report::usage_code));
+        keys.extend([29, 42, 56, 125, 97, 54, 100, 126]);
+        keys.sort_unstable();
+        keys.dedup();
+        let mut capabilities = Vec::new();
+        capabilities.try_reserve_exact(keys.len()).map_err(|_| "host keyboard capabilities allocation")?;
+        capabilities.extend(keys.into_iter().map(|code| Capability {
             kind: kind::KEY,
             code,
             minimum: 0,
             maximum: 1,
-        })
-        .collect();
-    let keyboard = stream::register_hardware(Description {
-        capabilities,
-        keyboard: Some(crate::input::Device::HostKeyboard),
+        }));
+        let keyboard_desc = Description {
+            capabilities,
+            keyboard: Some(crate::input::Device::HostKeyboard),
+        };
+        let known = [
+            Capability {
+                kind: kind::ABS,
+                code: axis::X,
+                minimum: 0,
+                maximum: 32767
+            },
+            Capability {
+                kind: kind::ABS,
+                code: axis::Y,
+                minimum: 0,
+                maximum: 32767
+            },
+            Capability {
+                kind: kind::KEY,
+                code: key::BUTTON_LEFT,
+                minimum: 0,
+                maximum: 1
+            },
+            Capability {
+                kind: kind::KEY,
+                code: key::BUTTON_RIGHT,
+                minimum: 0,
+                maximum: 1
+            },
+            Capability {
+                kind: kind::KEY,
+                code: key::BUTTON_MIDDLE,
+                minimum: 0,
+                maximum: 1
+            },
+            Capability {
+                kind: kind::REL,
+                code: axis::WHEEL,
+                minimum: i32::MIN,
+                maximum: i32::MAX
+            },
+        ];
+        let mut capabilities = Vec::new();
+        capabilities.try_reserve_exact(known.len()).map_err(|_| "host pointer capabilities allocation")?;
+        capabilities.extend_from_slice(&known);
+        let pointer_desc = Description {
+            capabilities,
+            keyboard: None,
+        };
+        let [keyboard, pointer] = stream::register_hardware_devices([keyboard_desc, pointer_desc])?;
+        Ok::<_, &'static str>(Devices { keyboard, pointer })
     })?;
-    let capabilities = alloc::vec![
-        Capability {
-            kind: kind::ABS,
-            code: axis::X,
-            minimum: 0,
-            maximum: 32767
-        },
-        Capability {
-            kind: kind::ABS,
-            code: axis::Y,
-            minimum: 0,
-            maximum: 32767
-        },
-        Capability {
-            kind: kind::KEY,
-            code: key::BUTTON_LEFT,
-            minimum: 0,
-            maximum: 1
-        },
-        Capability {
-            kind: kind::KEY,
-            code: key::BUTTON_RIGHT,
-            minimum: 0,
-            maximum: 1
-        },
-        Capability {
-            kind: kind::KEY,
-            code: key::BUTTON_MIDDLE,
-            minimum: 0,
-            maximum: 1
-        },
-        Capability {
-            kind: kind::REL,
-            code: axis::WHEEL,
-            minimum: i32::MIN,
-            maximum: i32::MAX
-        },
-    ];
-    let pointer = stream::register_hardware(Description {
-        capabilities,
-        keyboard: None,
-    })?;
-    DEVICES.call_once(|| Devices { keyboard, pointer });
     ARMED.store(true, Ordering::Release);
     stream::wake_service();
     Ok(())
@@ -263,12 +268,12 @@ pub(crate) fn drain_one() -> bool {
     }
     if let Some(flight) = &service.flight {
         at.at(Site::Publish);
-        if !stream::drain_hardware(
+        if stream::drain_hardware(
             flight.device,
             &flight.events[..flight.len],
             flight.time_ns,
             false,
-        ) {
+        ).is_err() {
             return false;
         }
         if flight.keyboard {

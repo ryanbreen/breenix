@@ -1,7 +1,5 @@
 //! Bounded per-draw cost records for the coordinator's corpus diagnostic.
 use alloc::{string::String, vec::Vec};
-#[cfg(target_os = "none")]
-use alloc::format;
 use core::fmt::Write;
 
 #[path = "submit_cost.rs"]
@@ -372,9 +370,13 @@ mod runtime {
         fn drop(&mut self) { self.trace.split.switch(self.previous, crate::signal::monotonic_nanos()); }
     }
     pub fn export() -> Option<(String, String)> {
+        let mut anchor = String::new();
+        anchor.try_reserve_exact(160).ok()?;
         let batch = BATCH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         let text = with(|r| r.drain(batch))?;
-        let anchor = format!("GT710_TIMING_BULK batch={} bytes={} sha256={}", batch, text.len(), super::super::hash(text.as_bytes()));
+        let digest = crate::block::install::sha256::sha256(text.as_bytes());
+        write!(anchor, "GT710_TIMING_BULK batch={} bytes={} sha256={}",
+            batch, text.len(), crate::gpu::text::Hex(&digest)).ok()?;
         Some((text, anchor))
     }
 }

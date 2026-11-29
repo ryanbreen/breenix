@@ -14,6 +14,7 @@ class PraminConcurrency(unittest.TestCase):
         impl=item(registers,'impl memory::Access for Registers')
         locking=item(impl,'    fn with_pramin') if '    fn with_pramin' in impl else ''
         harness=r'''
+#![feature(allocator_api)]
 extern crate alloc;
 #[path="MEMORY"] mod memory;
 use std::sync::{Arc,Mutex,mpsc};

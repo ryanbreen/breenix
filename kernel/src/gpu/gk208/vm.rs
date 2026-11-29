@@ -147,6 +147,14 @@ impl Space {
             .chain(core::iter::once(self.directory))
             .chain(self.tables.iter().map(|(_, a, _, _)| *a))
     }
+    /// A context reserves pins before a mapping can contribute new tables.
+    pub(super) fn new_table_count(&self, va: u64, bytes: u64) -> Result<usize, &'static str> {
+        self.validate(va, Range { start: 0, size: bytes })?;
+        let last = (va + bytes - 1) / COVERAGE;
+        Ok((va / COVERAGE..=last)
+            .filter(|index| !self.tables.iter().any(|(existing, _, _, _)| existing == index))
+            .count())
+    }
     pub fn table_ranges(&self) -> impl Iterator<Item = (u64, Range)> + '_ {
         self.tables.iter().map(|(i, a, _, _)| (*i, a.range))
     }
@@ -360,15 +368,11 @@ impl Space {
     /// An uncertain directory publication retains the table and its charge.
     pub(super) fn reclaim_empty(&mut self, a: &mut Allocator, io: &mut impl Io,
         alias: Option<u64>,
-    ) -> Result<Vec<u64>, &'static str> {
+    ) -> Result<(), &'static str> {
         if !self.usable() { return Err("VM retained after uncertain device operation"); }
-        let mut empty = Vec::new();
-        empty.try_reserve_exact(self.tables.len()).map_err(|_| "VM reclamation scratch allocation")?;
-        empty.extend(self.tables.iter().filter(|(_, _, pages, _)| *pages == 0)
-            .map(|(index, _, _, _)| *index));
-        if empty.is_empty() { return Ok(empty); }
+        if !self.tables.iter().any(|(_, _, pages, _)| *pages == 0) { return Ok(()); }
         let result = (|| {
-            for &index in &empty {
+            for (index, _, _, _) in self.tables.iter().filter(|(_, _, pages, _)| *pages == 0) {
                 io.write(self.directory.range.start + index * 8, 0)?;
                 if let Some(alias) = alias { io.write(alias + index * 8, 0)?; }
             }
@@ -380,12 +384,16 @@ impl Space {
             self.poisoned = true;
             return Err(error);
         }
-        for &index in &empty {
-            let at = self.tables.iter().position(|(i, _, _, _)| *i == index).unwrap();
-            a.release(self.tables[at].1)?;
-            self.tables.remove(at);
+        let mut at = 0;
+        while at < self.tables.len() {
+            if self.tables[at].2 == 0 {
+                a.release(self.tables[at].1)?;
+                self.tables.remove(at);
+            } else {
+                at += 1;
+            }
         }
-        Ok(empty)
+        Ok(())
     }
     /// Detach while storage is still pinned. A failed invalidate retains it.
     pub(super) fn detach(&mut self, io: &mut impl Io) -> Result<(), &'static str> {
@@ -433,7 +441,7 @@ impl Space {
         self.detached = false;
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Fault {
     pub unit: u8,
     pub raw: [u32; 4],
@@ -445,9 +453,27 @@ pub struct Fault {
     pub hub: bool,
     pub write: bool,
 }
-pub fn faults(io: &mut impl Io) -> (u32, Vec<Fault>) {
+pub struct FaultRecords {
+    records: [Fault; 32],
+    len: usize,
+}
+
+impl core::ops::Deref for FaultRecords {
+    type Target = [Fault];
+
+    fn deref(&self) -> &Self::Target { &self.records[..self.len] }
+}
+
+impl IntoIterator for FaultRecords {
+    type Item = Fault;
+    type IntoIter = core::iter::Take<core::array::IntoIter<Fault, 32>>;
+
+    fn into_iter(self) -> Self::IntoIter { self.records.into_iter().take(self.len) }
+}
+
+pub fn faults(io: &mut impl Io) -> (u32, FaultRecords) {
     let mask = io.register(0x259c);
-    let mut records = Vec::new();
+    let mut records = FaultRecords { records: [Fault::default(); 32], len: 0 };
     for unit in 0..32 {
         if mask & (1 << unit) == 0 {
             continue;
@@ -455,7 +481,7 @@ pub fn faults(io: &mut impl Io) -> (u32, Vec<Fault>) {
         let r = 0x2800 + unit * 16;
         let raw = core::array::from_fn(|i| io.register(r + i * 4));
         let bits = raw[3];
-        records.push(Fault {
+        records.records[records.len] = Fault {
             unit: unit as u8,
             raw,
             instance: u64::from(raw[0]) << 12,
@@ -465,7 +491,8 @@ pub fn faults(io: &mut impl Io) -> (u32, Vec<Fault>) {
             gpc: ((bits >> 24) & 31) as u8,
             hub: bits & 64 != 0,
             write: bits & 128 != 0,
-        });
+        };
+        records.len += 1;
     }
     (mask, records)
 }

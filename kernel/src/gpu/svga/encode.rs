@@ -17,7 +17,14 @@
 //! charged before anything is allocated (section 1.16): the command frames, and those
 //! surfaces' bytes.
 
-use alloc::collections::BTreeMap;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+use crate::gpu::rows::Rows;
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+#[allow(dead_code)]
+#[path = "../rows.rs"]
+mod host_rows;
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+use host_rows::Rows;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -58,11 +65,10 @@ pub fn fragment_texts() -> impl Iterator<Item = &'static [u8]> {
 
 /// A context's DX objects: the views it keeps for resources, which shader pairs it has
 /// defined, and its DX context id.
-#[derive(Clone)]
 pub struct Objects {
     pub cid: u32,
-    rtv: BTreeMap<u32, u32>,
-    srv: BTreeMap<u32, u32>,
+    rtv: Rows<u32, u32>,
+    srv: Rows<u32, u32>,
     free_rtv: Vec<u32>,
     free_srv: Vec<u32>,
     next_rtv: u32,
@@ -74,8 +80,8 @@ impl Objects {
     pub fn new(cid: u32) -> Objects {
         Objects {
             cid,
-            rtv: BTreeMap::new(),
-            srv: BTreeMap::new(),
+            rtv: Rows::new(),
+            srv: Rows::new(),
             free_rtv: Vec::new(),
             free_srv: Vec::new(),
             next_rtv: 0,
@@ -83,6 +89,26 @@ impl Objects {
             shaders: 0,
         }
     }
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    pub fn try_copy(&self) -> Option<Self> {
+        let mut free_rtv = Vec::new();
+        let mut free_srv = Vec::new();
+        free_rtv.try_reserve_exact(self.free_rtv.len()).ok()?;
+        free_srv.try_reserve_exact(self.free_srv.len()).ok()?;
+        free_rtv.extend_from_slice(&self.free_rtv);
+        free_srv.extend_from_slice(&self.free_srv);
+        Some(Self {
+            cid: self.cid,
+            rtv: self.rtv.try_copy().ok()?,
+            srv: self.srv.try_copy().ok()?,
+            free_rtv,
+            free_srv,
+            next_rtv: self.next_rtv,
+            next_srv: self.next_srv,
+            shaders: self.shaders,
+        })
+    }
+
     /// The resources whose views this context keeps.
     pub fn resources(&self) -> impl Iterator<Item = u32> + '_ {
         self.rtv.keys().chain(self.srv.keys()).copied()
@@ -186,7 +212,7 @@ impl Backing {
             if n == 0 {
                 Some(None)
             } else {
-                Some(Some(Arc::new(Pages::new(n.div_ceil(PAGE))?)))
+                Some(Some(Arc::try_new(Pages::new(n.div_ceil(PAGE))?).ok()?))
             }
         };
         Some(Backing { vertices: pages(s.vertices)?, constants: pages(s.constants)?, data: pages(s.data)? })
@@ -279,6 +305,10 @@ impl Tx<'_> {
             self.sizes.transport_bytes += (b.len_bytes() + 24).div_ceil(PAGE) * PAGE + PAGE;
             return;
         }
+        if self.chunks.try_reserve(1).is_err() {
+            self.failed = true;
+            return;
+        }
         match chunk(b) {
             Some(c) => self.chunks.push(c),
             None => self.failed = true,
@@ -357,13 +387,19 @@ impl Tx<'_> {
         let sid = super::sid_of(res.id)?;
         let v = self.o.take_srv()?;
         self.b.c.dx_define_srv(v, sid, svga_format(res.format));
-        self.o.srv.insert(res.id, v);
+        if self.o.srv.try_insert(res.id, v).is_err() {
+            self.failed = true;
+            return None;
+        }
         Some(v)
     }
 
     /// A view of one of this translation's own surfaces, ended with the translation.
     fn own_view(&mut self, sid: u32, format: u32) -> Option<u32> {
-        let v = self.o.take_srv()?;
+        let Some(v) = self.o.take_srv() else {
+            self.failed = true;
+            return None;
+        };
         self.b.c.dx_define_srv(v, sid, format);
         self.own_srv.push(v);
         Some(v)
@@ -393,7 +429,10 @@ impl Tx<'_> {
                     return false;
                 };
                 self.b.c.dx_define_rtv(v, sid, svga_format(t.format));
-                self.o.rtv.insert(t.id, v);
+                if self.o.rtv.try_insert(t.id, v).is_err() {
+                    self.failed = true;
+                    return false;
+                }
                 v
             }
         };
@@ -418,6 +457,10 @@ impl Tx<'_> {
             (None, None) => return,
         };
         let mut surfaces = Vec::new();
+        if surfaces.try_reserve_exact(3).is_err() {
+            self.failed = true;
+            return;
+        }
         if layout.vertices > 0 {
             surfaces.push((self.vb, wire::bind::VERTEX, wire::format::BUFFER, layout.vertices.div_ceil(PAGE) * PAGE, 1, 0));
         }
@@ -451,6 +494,9 @@ impl Tx<'_> {
     /// End the translation: its own views and surfaces destroyed at the end of its last
     /// buffer, which owns the surfaces the translation reserved.
     fn finish(mut self) -> Option<Output> {
+        if self.o.free_srv.try_reserve(self.own_srv.len()).is_err() {
+            return self.abandon();
+        }
         for v in core::mem::take(&mut self.own_srv) {
             self.b.c.dx_destroy_srv(v);
             self.o.free_srv.push(v);
@@ -497,7 +543,9 @@ impl Tx<'_> {
 
 /// Destroy the views of resources in `stale`, which no longer exist, so a context keeps
 /// views only of live resources.
-pub fn forget_surfaces(b: &mut Builder, o: &mut Objects, stale: &[u32]) {
+fn forget_surfaces(b: &mut Builder, o: &mut Objects, stale: &[u32]) -> Option<()> {
+    o.free_rtv.try_reserve(stale.len()).ok()?;
+    o.free_srv.try_reserve(stale.len()).ok()?;
     for id in stale {
         if let Some(v) = o.rtv.remove(id) {
             b.c.dx_destroy_rtv(v);
@@ -508,6 +556,7 @@ pub fn forget_surfaces(b: &mut Builder, o: &mut Objects, stale: &[u32]) {
             o.free_srv.push(v);
         }
     }
+    Some(())
 }
 
 /// The fixed state the context's draws use, defined once after its creation: the input
@@ -537,7 +586,13 @@ pub struct Output {
 }
 
 fn start<'o>(o: &'o mut Objects, backing: Option<Backing>, layout: Option<Sizes>, data: bool) -> Option<Tx<'o>> {
+    // Vertex and constant surfaces, optional data and one scratch per format.
     let mut transient = Vec::new();
+    let mut defined = Vec::new();
+    let mut own_srv = Vec::new();
+    transient.try_reserve_exact(5).ok()?;
+    defined.try_reserve_exact(5).ok()?;
+    own_srv.try_reserve_exact(3).ok()?;
     let mut reserve = || -> Option<u32> {
         let (sid, _) = super::transient(None)?;
         transient.push(sid);
@@ -562,9 +617,9 @@ fn start<'o>(o: &'o mut Objects, backing: Option<Backing>, layout: Option<Sizes>
         data: data_sid.map(|s| (s, 0)),
         bound: None,
         target: None,
-        own_srv: Vec::new(),
+        own_srv,
         transient,
-        defined: Vec::new(),
+        defined,
         srv: None,
         failed: false,
     })
@@ -621,7 +676,10 @@ pub fn translate(
         }
     }
     tx.prelude();
-    forget_surfaces(&mut tx.b, tx.o, stale);
+    if forget_surfaces(&mut tx.b, tx.o, stale).is_none() {
+        tx.abandon();
+        return None;
+    }
     fixed_state(&mut tx.b);
     let data_view = match tx.data {
         Some((sid, _)) => match tx.own_view(sid, wire::format::RGBA) {
@@ -641,7 +699,10 @@ pub fn translate(
         if w == 0 || h == 0 {
             return None;
         }
-        let (sid, _) = super::transient(None)?;
+        let Some((sid, _)) = super::transient(None) else {
+            tx.failed = true;
+            return None;
+        };
         tx.transient.push(sid);
         tx.defined.push(sid);
         let f = if i == 1 { wire::format::RGBA } else { wire::format::BGRA };
@@ -656,6 +717,10 @@ pub fn translate(
     let mut scissor = None;
     let mut corrupted = false;
     let mut rects: Vec<[u32; 4]> = Vec::new();
+    if rects.try_reserve_exact(venc::RECTS_PER_WRITE).is_err() {
+        tx.abandon();
+        return None;
+    }
     let mut at = 0usize;
     while at < words.len() {
         let code = words.word(at);
@@ -670,6 +735,10 @@ pub fn translate(
                 if let Some(t) = b.target(handle) {
                     if tx.begin(&t) {
                         if !written.contains(&t.id) {
+                            if written.try_reserve(1).is_err() {
+                                tx.abandon();
+                                return None;
+                            }
                             written.push(t.id);
                         }
                         current = Some(t);
@@ -754,6 +823,10 @@ pub fn translate(
                         None => tx.b.c.dx_copy_region(ds, dx, dy, ss, sx, sy, w, h),
                     }
                     if !written.contains(&d.id) {
+                        if written.try_reserve(1).is_err() {
+                            tx.abandon();
+                            return None;
+                        }
                         written.push(d.id);
                     }
                     tx.boundary();
@@ -939,7 +1012,7 @@ pub fn warm_pipeline(o: &mut Objects, scratch: &TargetRes, scratch_texture: &Sou
     // and the packed-glyph path to the client's first draw.
     let glyph = if bitmap {
         let made = (|| {
-            let pages = Arc::new(Pages::new(1)?);
+            let pages = Arc::try_new(Pages::new(1)?).ok()?;
             pages.write(0, &[255]);
             let (sid, _) = super::transient(Some(pages))?;
             tx.transient.push(sid);

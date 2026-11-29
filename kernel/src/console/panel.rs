@@ -17,7 +17,12 @@ impl Panel {
     pub fn new(layout: &Layout, suite: SuiteStatus, reached: Vec<bool>, drop_stage: bool, now_ms: u64) -> Option<Self> {
         let geometry = layout.panel()?;
         let mode = suite.mode(!reached.is_empty() && reached.iter().all(|&v| v));
-        let heading = suite.heading(now_ms).unwrap_or_default().chars().collect();
+        let mut heading = Vec::new();
+        if mode == PanelMode::Suite {
+            let text = suite.heading(now_ms)?;
+            heading.try_reserve_exact(text.chars().count()).ok()?;
+            heading.extend(text.chars());
+        }
         let ribbon = Ribbon::new(layout, reached, drop_stage);
         Some(Self { geometry, suite, heading, mode, ribbon })
     }

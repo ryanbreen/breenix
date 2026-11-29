@@ -1,4 +1,5 @@
 #![allow(dead_code)] // Production records include fields exercised by the other native harnesses.
+#![feature(allocator_api)]
 extern crate alloc;
 use std::{cell::{Cell,RefCell},collections::BTreeMap,sync::{Arc,Mutex,MutexGuard,atomic::{AtomicU64,Ordering}}};
 const PAGE:usize=4096;
@@ -65,7 +66,7 @@ fn create_context_with_catalogue(owner:u64,warm:bool)->Result<(u64,u32),i64>{
 }
 struct CreationGuard;
 impl CreationGuard {fn acquire(_:u64)->Result<Self,i64>{Ok(Self)}}
-fn attach_all(_: &[(u32,u32)])->Vec<Result<(),i64>>{vec![Ok(())]}
+fn attach_all(_: &[(u32,u32)])->Result<Vec<Result<(),i64>>,i64>{Ok(vec![Ok(())])}
 mod tracing {pub mod providers {pub mod gpu {
     pub static GPU_RESOURCE_BYTES:()=(); pub fn gauge(_: &(),_:i64){}
 }}}
@@ -402,7 +403,7 @@ fn native_device_holds_outlive_window_and_unref_receipt(){
     assert!(held.contains("backing_refs=1"));assert!(held.contains("dropped=true"));
     drop(hold);
     // The native request owner collects after releasing its access token.
-    gk208::ce::with_resources(|r,a,io|r.collect(a,io)).unwrap();
+    gk208::ce::with_resources(|r,a,io|r.reclaim(a,io)).unwrap();
     assert_eq!(usage(7),0);
     targets::release_context(7);end_gpu_owner();drain_receipts();
     assert_eq!(gk208::resource::ownership_census(),baseline);

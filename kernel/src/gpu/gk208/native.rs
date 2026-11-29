@@ -192,7 +192,10 @@
 //! Hardware mechanisms adapted from the checked MIT sources in THIRD_PARTY_NOTICES.
 use super::{board, edid, memory, modeset, Registers};
 use crate::{arch_impl::x86_64::timer, drivers::pci};
-use alloc::{format, string::String, vec::Vec};
+use alloc::vec::Vec;
+#[cfg(any(feature = "testing", feature = "gt710_core_probe"))]
+use alloc::string::String;
+use crate::gpu::text::{Hex, Text, render};
 use core::fmt::Write;
 use modeset::Io;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -414,7 +417,6 @@ pub(in crate::gk208) fn console_bar_offset(console: &ConsoleSurface, displacemen
 }
 
 /// Retain the owned EVO channel and its post-takeover command cursor.
-#[derive(Clone)]
 pub(super) struct RasterMode {
     pub(super) timing: edid::Timing,
     pll: modeset::Pll,
@@ -584,25 +586,33 @@ impl Evo {
         let blank=regs.read(0x64041c+h);let end=regs.read(0x640420+h);
         if self.raster_known && (end&0xffff).checked_sub(blank&0xffff)==Some(selected.width)
             && (end>>16).checked_sub(blank>>16)==Some(selected.height) {return Ok(false);}
-        let next=self.rasters.iter().find(|r|r.timing==selected)
-            .ok_or("runtime raster recipe absent")?.clone();
+        let copy = |r: &RasterMode| -> Result<RasterMode, &'static str> {
+            Ok(RasterMode { timing: r.timing, pll: r.pll.clone(),
+                scripts: modeset::try_clone_scripts(&r.scripts)? })
+        };
+        let next = copy(self.rasters.iter().find(|r| r.timing == selected)
+            .ok_or("runtime raster recipe absent")?)?;
         let mut attach=modeset::head_methods(&selected,self.head,self.sor,self.protocol,
             surface.address,u64::from(surface.pitch))?;
         for (method,value) in surface.methods(self.head)?.into_iter().take(5) {
             attach.iter_mut().find(|(m,_)|*m==method).ok_or("attach surface method absent")?.1=value;
         }
-        attach.extend(modeset::Viewport::new(&selected,width,height)?.methods(self.head)?);
+        let view = modeset::Viewport::new(&selected,width,height)?.methods(self.head)?;
+        attach.try_reserve_exact(view.len() + 2).map_err(|_| "raster attach command allocation")?;
+        attach.extend(view);
         attach.extend([(0x84,0x80000000),(0x80,0)]);
         // Retain the old timing and complete surface/viewport before detaching.
         let previous=self.rasters.iter().find(|r|
             Some(r.timing.width)==(end&0xffff).checked_sub(blank&0xffff)
             && Some(r.timing.height)==(end>>16).checked_sub(blank>>16)
-            && r.timing.clock_khz*1000==regs.read(0x640450+h)).cloned();
+            && r.timing.clock_khz*1000==regs.read(0x640450+h)).map(copy).transpose()?;
         let rollback=previous.as_ref().map(|old| {
             let mut methods=modeset::head_methods(&old.timing,self.head,self.sor,self.protocol,
                 u64::from(regs.read(0x640460+h))<<8,
                 u64::from((old.timing.width*4+255)&!255))?;
-            for method in [0x460,0x468,0x46c,0x470,0x474,0x42c,0x494,0x4b0,0x4b8,0x4bc,0x4c0,0x4c4,0x4c8] {
+            let saved = [0x460,0x468,0x46c,0x470,0x474,0x42c,0x494,0x4b0,0x4b8,0x4bc,0x4c0,0x4c4,0x4c8];
+            methods.try_reserve_exact(saved.len() + 2).map_err(|_| "raster rollback command allocation")?;
+            for method in saved {
                 let value=regs.read(0x640000+h+method as usize);
                 if let Some(entry)=methods.iter_mut().find(|(m,_)|*m==method+self.head*0x300) {entry.1=value;}
                 else {methods.push((method+self.head*0x300,value));}
@@ -611,7 +621,7 @@ impl Evo {
             Ok::<_, &'static str>(methods)
         }).transpose()?;
         if self.raster_known {modeset::pause_underflow(regs,self.head)?;}
-        if let Err(error)=self.apply_raster(regs,&next,&attach) {
+        if let Err(error)=self.apply_raster(regs,next,&attach) {
             self.mode_error(regs, error);
             if let (Some(old),Some(methods))=(previous,rollback) {
                 // The failed new raster may have armed reporting before failing
@@ -621,7 +631,7 @@ impl Evo {
                 let underflow=0x616308+self.head as usize*0x800;
                 let status=regs.read(underflow);
                 modeset::Io::write(regs,underflow,(status&!0x111)|0x10);
-                if self.apply_raster(regs,&old,&methods).is_ok() {return Err(error);}
+                if self.apply_raster(regs,old,&methods).is_ok() {return Err(error);}
             }
             self.raster_known=false;
             return Err("runtime raster switch and rollback failed");
@@ -629,7 +639,7 @@ impl Evo {
         Ok(true)
     }
 
-    fn apply_raster(&mut self, regs:&mut Registers, next:&RasterMode, attach:&[(u32,u32)])
+    fn apply_raster(&mut self, regs:&mut Registers, next:RasterMode, attach:&[(u32,u32)])
         -> Result<(), &'static str> {
         let timing_changed = regs.read(0x640414 + self.head as usize * 0x300)
             != (next.timing.htotal | (next.timing.vtotal << 16))
@@ -640,8 +650,8 @@ impl Evo {
             return Err("runtime raster recovery requires paused healthy reporting");
         }
         write_words(regs,self.total,self.notifier,&[0,0,0,0])?;
-        let mut detach=modeset::detach_methods(self.head,self.sor)?.to_vec();
-        detach.extend([(0x84,0x80000000),(0x80,0)]);
+        let [iso, output] = modeset::detach_methods(self.head,self.sor)?;
+        let detach = [iso, output, (0x84,0x80000000), (0x80,0)];
         self.mode_phase(regs, gpu_abi::mode_phase::RASTER_GET);
         self.submit_mode(regs,&detach)?;
         self.mode_phase(regs, gpu_abi::mode_phase::RASTER_NOTIFIER);
@@ -651,7 +661,7 @@ impl Evo {
         modeset::wait(regs,0x640004,u32::MAX,self.put)?;
         write_words(regs,self.total,self.notifier,&[0,0,0,0])?;
         // Keep the outgoing recipe consistent even if the new attach times out.
-        self.coefficients=next.pll.clone();self.scripts=next.scripts.clone();
+        self.coefficients=next.pll;self.scripts=next.scripts;
         self.mode_phase(regs, gpu_abi::mode_phase::RASTER_GET);
         self.submit_mode(regs,attach)?;
         self.mode_phase(regs, gpu_abi::mode_phase::RASTER_NOTIFIER);
@@ -945,10 +955,14 @@ impl Evo {
         // completion in a disjoint 16-byte slot of the owned notifier page.
         methods.iter_mut().find(|(m, _)| *m == 0x84)
             .ok_or("terminal notifier control absent")?.1 |= 16;
-        let mut detach=modeset::detach_methods(self.head,self.sor)?.to_vec();
+        let detach_methods = modeset::detach_methods(self.head,self.sor)?;
+        let mut detach = Vec::new();
+        detach.try_reserve_exact(detach_methods.len() + 2).map_err(|_| "terminal detach allocation")?;
+        detach.extend(detach_methods);
         detach.extend([(0x84,0x80000010),(0x80,0)]);
         let mut attach=modeset::head_methods(&preferred.timing,self.head,self.sor,self.protocol,
             surface.address,u64::from(surface.pitch))?;
+        attach.try_reserve_exact(view_methods.len() + 2).map_err(|_| "terminal attach allocation")?;
         for &(method,value) in &surface_methods[..5] {
             attach.iter_mut().find(|(m,_)|*m==method).ok_or("terminal attach surface method absent")?.1=value;
         }
@@ -960,11 +974,16 @@ impl Evo {
         let mut words=Vec::new();
         words.try_reserve_exact(count*2).map_err(|_|"terminal EVO packet allocation")?;
         words.extend(methods.iter().chain(&detach).chain(&attach).flat_map(|&(m,v)|[0x40000|m,v]));
+        let scripts = modeset::try_clone_scripts(&preferred.scripts)?;
+        let mut outgoing = Vec::new();
+        outgoing.try_reserve_exact(self.rasters.len()).map_err(|_| "terminal raster recovery allocation")?;
+        for raster in &self.rasters {
+            outgoing.push((raster.timing.clock_khz * 1000, modeset::try_clone_scripts(&raster.scripts)?));
+        }
         write_words(&mut Registers(registers),self.total,self.push+2048,&words)?;
         modeset::bar_flush(&mut Registers(registers))?;
         let raster=super::emergency::Raster { limits:self.limits,
-            pll:preferred.pll.clone(),scripts:preferred.scripts.clone(),
-            outgoing:self.rasters.iter().map(|r|(r.timing.clock_khz*1000,r.scripts.clone())).collect(),
+            pll:preferred.pll.clone(),scripts,outgoing,
             detach,attach };
         Ok(super::emergency::Display { registers, total: self.total,
             push: self.push, notifier: self.notifier + 16, head: self.head, sor: self.sor,
@@ -1357,7 +1376,7 @@ pub(super) fn takeover(
                 e.offset,
                 e.opcode,
                 e.reason,
-                super::hex(excerpt)
+                Hex(excerpt)
             );
             e.reason
         })?;
@@ -1377,11 +1396,18 @@ pub(super) fn takeover(
         layout.pitch,
         t.width,t.height,
     )?;
+    let mut init = Vec::new();
+    init.try_reserve_exact(methods.len() + 3).map_err(|_| "takeover command allocation")?;
+    init.push((0x88, 2));
+    init.extend(methods);
+    init.extend([(0x84, 0x80000000), (0x80, 0)]);
     // Decode each selected mode's board scripts before the takeover boundary.
     let prepared = (|| {
         let mut switches = Vec::new();
         if measuring() {
-            for timing in modeset::switch_sequence(modes)? {
+            let timings = modeset::switch_sequence(modes)?;
+            switches.try_reserve_exact(timings.len()).map_err(|_| "raster switch allocation")?;
+            for timing in timings {
                 let pitch = (u64::from(timing.width)*4+255)&!255;
                 if pitch*u64::from(timing.height)>surface.size {
                     return Err("advertised mode exceeds private scanout");
@@ -1515,9 +1541,6 @@ pub(super) fn takeover(
     write_words(regs,total,notifier,&[0,0,0,0])?;
     let notifier_before = read_word(regs, total, notifier)?;
     let mut put = 0;
-    let mut init = alloc::vec![(0x88, 2)];
-    init.extend(methods);
-    init.extend([(0x84, 0x80000000), (0x80, 0)]);
     let inherited_attached = regs.read(0x640200 + route.sor as usize * 32) & (1 << head) != 0;
     submit(regs, total, evo, &mut put, &init)?;
     let after = complete(
@@ -1618,7 +1641,7 @@ pub(super) fn takeover(
     let mut digest = crate::block::install::sha256::Sha256::new();
     let mut data_bytes = 0usize;
     for y in 0..t.height {
-        let mut line = String::new();
+        let mut line = Text::default();
         let mut runs: Vec<(usize, u32)> = Vec::new();
         for x in 0..layout.pitch / 4 {
             // SAFETY: BAR1 now maps these bounded owned VRAM pages, WC on each alias.
@@ -1647,34 +1670,25 @@ pub(super) fn takeover(
             if let Some((n, _)) = runs.last_mut().filter(|(_, v)| *v == actual) {
                 *n += 1;
             } else {
+                runs.try_reserve(1).map_err(|_| "pixel run allocation")?;
                 runs.push((1, actual));
             }
         }
         for (i, (n, v)) in runs.iter().enumerate() {
             if i != 0 {
-                line.push(',');
+                line.write_char(',').map_err(|_| "pixel record allocation")?;
             }
-            let _ = write!(line, "{n:x}:{v:08x}");
+            write!(line, "{n:x}:{v:08x}").map_err(|_| "pixel record allocation")?;
         }
-        super::bulk::line(format!("GT710_PIX {} {}", y, line))?;
+        super::bulk::line(render(format_args!("GT710_PIX {} {}", y, line.finish()))?)?;
     }
     let raster_before = regs.read(0x616340 + head as usize * 0x800);
     regs.delay_us(50000);
     let raster_after = regs.read(0x616340 + head as usize * 0x800);
-    let mut active = String::new();
-    for r in [
-        0x404, 0x414, 0x418, 0x41c, 0x420, 0x450, 0x460, 0x468, 0x46c, 0x470, 0x474, 0x498, 0x4a0,
-    ] {
-        if !active.is_empty() {
-            active.push(',');
-        }
-        let reg = 0x640000 + h + r;
-        let _ = write!(active, "[{},{}]", reg, regs.read(reg));
-    }
+    let active = active_snapshot(regs, head, u32::from(route.sor));
     let sor_reg = 0x640200 + route.sor as usize * 32;
-    let _ = write!(active, ",[{},{}]", sor_reg, regs.read(sor_reg));
-    let timing=format!("{{\"width\":{},\"height\":{},\"clock_khz\":{},\"hsync_start\":{},\"hsync_end\":{},\"htotal\":{},\"vsync_start\":{},\"vsync_end\":{},\"vtotal\":{},\"flags\":{}}}",t.width,t.height,t.clock_khz,t.hsync_start,t.hsync_end,t.htotal,t.vsync_start,t.vsync_end,t.vtotal,t.flags);
-    let report=format!(concat!("{{\"schema\":1,\"phase\":\"native\",\"bdf\":\"{:02x}:{:02x}.{}\",",
+    let timing=render(format_args!("{{\"width\":{},\"height\":{},\"clock_khz\":{},\"hsync_start\":{},\"hsync_end\":{},\"htotal\":{},\"vsync_start\":{},\"vsync_end\":{},\"vtotal\":{},\"flags\":{}}}",t.width,t.height,t.clock_khz,t.hsync_start,t.hsync_end,t.htotal,t.vsync_start,t.vsync_end,t.vtotal,t.flags))?;
+    let report=render(format_args!(concat!("{{\"schema\":1,\"phase\":\"native\",\"bdf\":\"{:02x}:{:02x}.{}\",",
         "\"head\":{},\"sor\":{},\"protocol\":{},\"timing\":{},\"surface\":{},\"pitch\":{},\"seed\":{},\"active\":[{}],\"quiesce_before\":{:?},\"quiesce_after\":{:?},",
         "\"notifier_before\":{},\"notifier_after\":{},\"put\":{},\"get\":{},\"errors\":{},\"underflow\":{},",
         "\"power\":{},\"power_status\":{},\"raster_before\":{},\"raster_after\":{},\"instance\":{},\"push\":{},",
@@ -1683,8 +1697,8 @@ pub(super) fn takeover(
         device.bus,device.device,device.function,head,route.sor,protocol,timing,surface.start,layout.pitch,seed,active,quiesce_before,quiesce_after,
         notifier_before,after,put,regs.read(0x640004),regs.read(0x61009c),regs.read(0x616308+head as usize*0x800),
         regs.read(0x61c004+route.sor as usize*0x800),regs.read(0x61c030+route.sor as usize*0x800),raster_before,raster_after,instance,evo,
-        skipped_address,skipped_notifier,clean,crate::firmware_writes::count()-firmware_baseline,data_bytes,super::hex(&digest.finalize()),old_bar,regs.read(0x1704),super::hex(pll_record),limits.reg,limits.reference,
-        regs.read(limits.reg as usize+4),regs.read(limits.reg as usize+16));
+        skipped_address,skipped_notifier,clean,crate::firmware_writes::count()-firmware_baseline,data_bytes,Hex(&digest.finalize()),old_bar,regs.read(0x1704),Hex(pll_record),limits.reg,limits.reference,
+        regs.read(limits.reg as usize+4),regs.read(limits.reg as usize+16)))?;
     crate::serial_println!("GT710_MODE {}", report);
     // NV927D core UPDATE latches HEAD_SET_OFFSET; notifier bit 0 is DONE.
     // Source: NVIDIA open-gpu-doc cl927d.h (MIT), pinned in THIRD_PARTY_NOTICES.
@@ -1743,21 +1757,21 @@ pub(super) fn takeover(
                         if let Some((count,_))=runs.last_mut().filter(|(count,first)|
                             actual==0xff000000|(first.wrapping_add(*count as u32)&0xffffff)) {
                             *count+=1;
-                        } else {runs.push((1,actual));}
+                        } else {runs.try_reserve(1).map_err(|_| "pixel run allocation")?; runs.push((1,actual));}
                     }
-                    let mut line=String::new();
+                    let mut line=Text::default();
                     for (i,(count,first)) in runs.iter().enumerate() {
-                        if i!=0 {line.push(',');}
-                        let _=write!(line,"{count:x}:{first:08x}");
+                        if i!=0 {line.write_char(',').map_err(|_| "pixel record allocation")?;}
+                        write!(line,"{count:x}:{first:08x}").map_err(|_| "pixel record allocation")?;
                     }
-                    super::bulk::line(format!("GT710_FLIP_PIX {} {} {} {}",mode,step,y,line))?;
+                    super::bulk::line(render(format_args!("GT710_FLIP_PIX {} {} {} {}",mode,step,y,line.finish()))?)?;
                 }
             }
             let raster_before=snapshot.raster_before;
             let raster_after=snapshot.raster_after;
-            let timing_json=format!("{{\"width\":{},\"height\":{},\"clock_khz\":{},\"hsync_start\":{},\"hsync_end\":{},\"htotal\":{},\"vsync_start\":{},\"vsync_end\":{},\"vtotal\":{},\"flags\":{}}}",
+            let timing_json=render(format_args!("{{\"width\":{},\"height\":{},\"clock_khz\":{},\"hsync_start\":{},\"hsync_end\":{},\"htotal\":{},\"vsync_start\":{},\"vsync_end\":{},\"vtotal\":{},\"flags\":{}}}",
                 timing.width,timing.height,timing.clock_khz,timing.hsync_start,timing.hsync_end,timing.htotal,
-                timing.vsync_start,timing.vsync_end,timing.vtotal,timing.flags);
+                timing.vsync_start,timing.vsync_end,timing.vtotal,timing.flags))?;
             crate::serial_println!(concat!("GT710_FLIP {{\"schema\":1,\"phase\":\"flip\",\"mode\":{},\"step\":{},\"bdf\":\"{:02x}:{:02x}.{}\",",
                 "\"head\":{},\"sor\":{},\"protocol\":{},\"timing\":{},\"surface\":{},\"pitch\":{},\"seed\":{},\"before_active\":[{}],\"active\":[{}],",
                 "\"put_before\":{},\"put\":{},\"get\":{},\"notifier_before\":{},\"notifier_after\":{},\"errors\":{},\"underflow\":{},",
@@ -1767,7 +1781,7 @@ pub(super) fn takeover(
                 active_snapshot(regs,head,u32::from(route.sor)),put_before,*put,regs.read(0x640004),notifier_before,notifier_after,
                 regs.read(0x61009c),regs.read(0x616308+head as usize*0x800),regs.read(0x61c004+route.sor as usize*0x800),
                 regs.read(0x61c030+route.sor as usize*0x800),raster_before,raster_after,instance,evo,
-                crate::firmware_writes::count()-firmware_baseline,bytes,super::hex(&digest.finalize()),super::hex(pll_record),limits.reg,limits.reference,
+                crate::firmware_writes::count()-firmware_baseline,bytes,Hex(&digest.finalize()),Hex(pll_record),limits.reg,limits.reference,
                 regs.read(limits.reg as usize+4),regs.read(limits.reg as usize+16));
         }
         Ok(())
@@ -1781,8 +1795,8 @@ pub(super) fn takeover(
         modeset::pause_underflow(regs, head)?;
         crate::serial_println!("GT710_MODE_STAGE switch={} detach clock={}",step,timing.clock_khz);
         write_words(regs,total,notifier,&[0,0,0,0])?;
-        let mut detach = modeset::detach_methods(head,u32::from(route.sor))?.to_vec();
-        detach.extend([(0x84,0x80000000),(0x80,0)]);
+        let [iso, output] = modeset::detach_methods(head,u32::from(route.sor))?;
+        let detach = [iso, output, (0x84,0x80000000), (0x80,0)];
         submit(regs,total,evo,&mut put,&detach)?;
         let detached_notifier = complete(regs,total,notifier,&limits,prior_pll,
             (head,u32::from(route.sor),true,false),prior_ops)?;
@@ -1807,7 +1821,9 @@ pub(super) fn takeover(
         }
         write_words(regs,total,notifier,&[0,0,0,0])?;
         let notifier_before = read_word(regs,total,notifier)?;
-        let mut attach = words.clone();
+        let mut attach = Vec::new();
+        attach.try_reserve_exact(words.len() + 2).map_err(|_| "raster switch attach allocation")?;
+        attach.extend_from_slice(words);
         attach.extend([(0x84,0x80000000),(0x80,0)]);
         submit(regs,total,evo,&mut put,&attach)?;
         let notifier_after = complete(regs,total,notifier,&limits,pll,(head,u32::from(route.sor),false,true),ops)?;
@@ -1828,23 +1844,23 @@ pub(super) fn takeover(
                 if let Some((count,_)) = runs.last_mut().filter(|(count,first)|
                     actual==0xff000000|((first.wrapping_add(*count as u32))&0xffffff)) {
                     *count+=1;
-                } else { runs.push((1,actual)); }
+                } else { runs.try_reserve(1).map_err(|_| "pixel run allocation")?; runs.push((1,actual)); }
             }
-            let mut line = String::new();
+            let mut line = Text::default();
             for (i,(count,first)) in runs.iter().enumerate() {
-                if i!=0 { line.push(','); }
-                let _ = write!(line,"{count:x}:{first:08x}");
+                if i!=0 { line.write_char(',').map_err(|_| "pixel record allocation")?; }
+                write!(line,"{count:x}:{first:08x}").map_err(|_| "pixel record allocation")?;
             }
-            super::bulk::line(format!("GT710_SWITCH_PIX {} {} {}",step,y,line))?;
+            super::bulk::line(render(format_args!("GT710_SWITCH_PIX {} {} {}",step,y,line.finish()))?)?;
         }
         let raster_before = regs.read(0x616340+head as usize*0x800);
         regs.delay_us(50000);
         let raster_after = regs.read(0x616340+head as usize*0x800);
         let active = active_snapshot(regs,head,u32::from(route.sor));
-        let timing_json = format!("{{\"width\":{},\"height\":{},\"clock_khz\":{},\"hsync_start\":{},\"hsync_end\":{},\"htotal\":{},\"vsync_start\":{},\"vsync_end\":{},\"vtotal\":{},\"flags\":{}}}",
+        let timing_json = render(format_args!("{{\"width\":{},\"height\":{},\"clock_khz\":{},\"hsync_start\":{},\"hsync_end\":{},\"htotal\":{},\"vsync_start\":{},\"vsync_end\":{},\"vtotal\":{},\"flags\":{}}}",
             timing.width,timing.height,timing.clock_khz,timing.hsync_start,timing.hsync_end,timing.htotal,
-            timing.vsync_start,timing.vsync_end,timing.vtotal,timing.flags);
-        let report = format!(concat!("{{\"schema\":1,\"phase\":\"switch\",\"step\":{},\"bdf\":\"{:02x}:{:02x}.{}\",",
+            timing.vsync_start,timing.vsync_end,timing.vtotal,timing.flags))?;
+        let report = render(format_args!(concat!("{{\"schema\":1,\"phase\":\"switch\",\"step\":{},\"bdf\":\"{:02x}:{:02x}.{}\",",
             "\"head\":{},\"sor\":{},\"protocol\":{},\"timing\":{},\"surface\":{},\"pitch\":{},\"seed\":{},",
             "\"before_active\":[{}],\"active\":[{}],\"put_before\":{},\"put\":{},\"get\":{},",
             "\"detached_output\":{},\"detached_iso\":{},\"detached_power\":{},\"detached_link\":{},\"detached_notifier\":{},\"notifier_before\":{},\"notifier_after\":{},",
@@ -1855,8 +1871,8 @@ pub(super) fn takeover(
             before_active,active,put_before,put,regs.read(0x640004),detached_output,detached_iso,detached_power,detached_link,detached_notifier,notifier_before,notifier_after,
             regs.read(0x61009c),regs.read(0x616308+head as usize*0x800),regs.read(0x61c004+route.sor as usize*0x800),
             regs.read(0x61c030+route.sor as usize*0x800),raster_before,raster_after,instance,evo,
-            crate::firmware_writes::count()-firmware_baseline,pitch*u64::from(timing.height),super::hex(&digest.finalize()),
-            super::hex(pll_record),limits.reg,limits.reference,regs.read(limits.reg as usize+4),regs.read(limits.reg as usize+16));
+            crate::firmware_writes::count()-firmware_baseline,pitch*u64::from(timing.height),Hex(&digest.finalize()),
+            Hex(pll_record),limits.reg,limits.reference,regs.read(limits.reg as usize+4),regs.read(limits.reg as usize+16)))?;
         crate::serial_println!("GT710_SWITCH {}",report);
         if step==2 {
             flip_probe(regs,&mut put,0,timing,*pitch,pll,ops).inspect_err(|reason| {
@@ -1883,14 +1899,15 @@ pub(super) fn takeover(
             .find(|(timing,_,_,_,_)| regs.read(0x640450+h)==timing.clock_khz*1000)
             .map(|(_,_,_,pll,ops)|(pll,ops)).unwrap_or((&coefficients,&scripts));
         write_words(regs,total,notifier,&[0,0,0,0])?;
-        let mut detach = modeset::detach_methods(head,u32::from(route.sor))?.to_vec();
-        detach.extend([(0x84,0x80000000),(0x80,0)]);
+        let [iso, output] = modeset::detach_methods(head,u32::from(route.sor))?;
+        let detach = [iso, output, (0x84,0x80000000), (0x80,0)];
         submit(regs,total,evo,&mut put,&detach)?;
         complete(regs,total,notifier,&limits,old_pll,
             (head,u32::from(route.sor),attached,false),old_ops)?;
         modeset::wait(regs,0x640004,u32::MAX,put)?;
         write_words(regs,total,notifier,&[0,0,0,0])?;
         let mut preferred = modeset::head_methods(t,head,u32::from(route.sor),protocol,surface.start,layout.pitch)?;
+        preferred.try_reserve_exact(2).map_err(|_| "preferred attach allocation")?;
         preferred.extend([(0x84,0x80000000),(0x80,0)]);
         submit(regs,total,evo,&mut put,&preferred)?;
         let completion=complete(regs,total,notifier,&limits,&coefficients,
@@ -1992,17 +2009,24 @@ pub(super) fn logical_console(regs:&mut Registers,layout:&mut memory::Layout,
         logical:true,vram:allocation.range.start,phys:old.phys-(old.pointer-bar) as u64+OFFSET,..old})
 }
 
-fn active_snapshot(regs: &Registers, head: u32, sor: u32) -> String {
-    let h=head as usize*0x300;
-    let mut result=String::new();
-    for r in [0x404,0x414,0x418,0x41c,0x420,0x450,0x460,0x468,0x46c,0x470,0x474,0x498,0x4a0] {
-        if !result.is_empty() { result.push(','); }
-        let r=0x640000+h+r;
-        let _=write!(result,"[{},{}]",r,regs.read(r));
+struct ActiveRegisters([(usize, u32); 14]);
+impl core::fmt::Display for ActiveRegisters {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (index, (reg, value)) in self.0.iter().enumerate() {
+            if index != 0 { f.write_str(",")?; }
+            write!(f, "[{reg},{value}]")?;
+        }
+        Ok(())
     }
-    let r=0x640200+sor as usize*32;
-    let _=write!(result,",[{},{}]",r,regs.read(r));
-    result
+}
+
+fn active_snapshot(regs: &Registers, head: u32, sor: u32) -> ActiveRegisters {
+    let h = head as usize * 0x300;
+    let methods = [0x404,0x414,0x418,0x41c,0x420,0x450,0x460,0x468,0x46c,0x470,0x474,0x498,0x4a0];
+    ActiveRegisters(core::array::from_fn(|i| {
+        let reg = if i < methods.len() { 0x640000 + h + methods[i] } else { 0x640200 + sor as usize * 32 };
+        (reg, regs.read(reg))
+    }))
 }
 
 pub(super) fn console_receipt(evo: &Evo, regs: &mut Registers, console: ConsoleSurface,
@@ -2088,7 +2112,9 @@ impl CoreProducer {
             }
             // Caps implements Plain: repr(C), integer fields, no undefined padding.
             let bytes: [u8; 512] = unsafe { core::mem::transmute(caps) };
-            self.rows.push_str(&super::core_record::caps(&bytes));
+            let row = super::core_record::caps(&bytes)?;
+            self.rows.try_reserve(row.len()).map_err(|_| "native CAPS evidence allocation")?;
+            self.rows.push_str(&row);
             self.caps_emitted = true;
             self.caps_snapshot = Some(caps);
         }
@@ -2187,9 +2213,11 @@ impl CoreProducer {
         })();
         let elapsed_us = super::channel::elapsed(start);
         let recorded = if submitted { identity } else { crate::gpu_completion::Request { sequence: 0, ..identity } };
-        self.rows.push_str(&Completion { name, control: control.name(), request: recorded, sample, kind, answer,
+        let row = Completion { name, control: control.name(), request: recorded, sample, kind, answer,
             elapsed_us, outcome: if result.is_err() { "error" } else if control == Control::Clean { "done" }
-                else if submitted { "rejected" } else { "refused" } }.encode());
+                else if submitted { "rejected" } else { "refused" } }.encode()?;
+        self.rows.try_reserve(row.len()).map_err(|_| "native completion evidence allocation")?;
+        self.rows.push_str(&row);
         result?;
         Ok(CoreReceipt { request: identity, sample, elapsed_us })
     }
@@ -2199,8 +2227,9 @@ impl CoreProducer {
             if let Some(caps) = self.caps_snapshot { crate::gpu::record_native_refusal(caps); }
         }
         // bulk::line contributes one trailing LF; retain exactly the bytes hashed.
-        super::bulk::line(self.rows.trim_end_matches('\n').into())?;
-        crate::serial_println!("{}", super::core_record::anchor(self.rows.as_bytes()));
+        let anchor = super::core_record::anchor(self.rows.as_bytes())?;
+        super::bulk::line_text(self.rows.trim_end_matches('\n'))?;
+        crate::serial_println!("{}", anchor);
         Ok(())
     }
 }
@@ -2340,11 +2369,14 @@ pub(super) fn capture_crc(evo: &mut Evo, regs: &mut Registers, notifier: u64,
     let result = super::display_crc::perturb_checkpoint(&mut io,state,binding,head,sor)
         .and_then(|()| super::display_crc::capture(&mut io,checkpoint,binding,mode,head,sor,4));
     if let Err(error) = result.as_ref() {
-        let detail = super::display_crc::failure_snapshot(&mut io, error, head, sor);
         let selected = io.armed;
-        crate::gpu::record_display_crc_failure(alloc::format!(
-            "{detail} source_active={:08x} source_assembly={:08x} context_active={:08x} context_assembly={:08x}",
-            selected[0], selected[1], selected[2], selected[3]));
+        if let Ok(detail) = super::display_crc::failure_snapshot(&mut io, error, head, sor) {
+            if let Ok(detail) = crate::gpu::text::render(format_args!(
+                "{detail} source_active={:08x} source_assembly={:08x} context_active={:08x} context_assembly={:08x}",
+                selected[0], selected[1], selected[2], selected[3])) {
+                crate::gpu::record_display_crc_failure(detail);
+            }
+        }
     }
     result
 }

@@ -12,7 +12,14 @@
 //! program's derivation and each grammar fact it relies on, with the experiment that
 //! showed it, is in `docs/gui/provenance/gpu-core.md`.
 
-use alloc::collections::BTreeMap;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+use crate::gpu::rows::Rows;
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+#[allow(dead_code)]
+#[path = "../rows.rs"]
+mod host_rows;
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+use host_rows::Rows;
 use alloc::vec::Vec;
 
 use gpu_abi::float::{ratio_bits, scaled_int_bits};
@@ -121,6 +128,10 @@ impl Enc {
             return;
         }
         if self.cur.len() > 0 && self.cur.len() + 1 + len > CHUNK_WORDS {
+            if self.chunks.try_reserve(1).is_err() {
+                self.oom = true;
+                return;
+            }
             let full = core::mem::replace(&mut self.cur, WordBuf::new());
             self.chunks.push(full);
         }
@@ -184,6 +195,7 @@ impl Enc {
             return None;
         }
         if self.cur.len() > 0 {
+            self.chunks.try_reserve(1).ok()?;
             self.chunks.push(self.cur);
         }
         Some(self.chunks)
@@ -259,7 +271,6 @@ const _: () = assert!(PROBE_ROUTINES == gpu_abi::probe::COUNT as usize);
 
 /// The per-context VirGL object handles, from one allocator that never reuses a handle
 /// across object types (`docs/gui/gpu.md` section 1.6, VirGL object handles).
-#[derive(Clone)]
 pub struct Objects {
     next: u32,
     pub blend: u32,
@@ -275,9 +286,9 @@ pub struct Objects {
     pub sampler: u32,
     pub elements: u32,
     /// The surface object of each target resource this context has drawn into.
-    pub surfaces: BTreeMap<u32, u32>,
+    pub surfaces: Rows<u32, u32>,
     /// The sampler view of each resource this context has sampled.
-    pub views: BTreeMap<u32, u32>,
+    pub views: Rows<u32, u32>,
 }
 
 impl Objects {
@@ -295,9 +306,29 @@ impl Objects {
             probe: [(0, 0); PROBE_ROUTINES],
             sampler: 0,
             elements: 0,
-            surfaces: BTreeMap::new(),
-            views: BTreeMap::new(),
+            surfaces: Rows::new(),
+            views: Rows::new(),
         }
+    }
+
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    pub fn try_copy(&self) -> Option<Self> {
+        Some(Self {
+            next: self.next,
+            blend: self.blend,
+            dsa: self.dsa,
+            rasterizer: self.rasterizer,
+            vs: self.vs,
+            fs: self.fs,
+            copy_vs: self.copy_vs,
+            copy_fs: self.copy_fs,
+            catalogue: self.catalogue,
+            probe: self.probe,
+            sampler: self.sampler,
+            elements: self.elements,
+            surfaces: self.surfaces.try_copy().ok()?,
+            views: self.views.try_copy().ok()?,
+        })
     }
 
     /// The resources whose surfaces or views this context keeps.
@@ -369,7 +400,11 @@ fn setup(enc: &mut Enc, o: &mut Objects, vertex_buffer: u32) {
 fn shader(enc: &mut Enc, handle: u32, p: &Program) {
     let terminated = p.text.ends_with(&[0]);
     let bytes = p.text.len() + usize::from(!terminated);
-    let mut text: Vec<u32> = Vec::with_capacity(bytes.div_ceil(4));
+    let mut text = Vec::new();
+    if text.try_reserve_exact(bytes.div_ceil(4)).is_err() {
+        enc.oom = true;
+        return;
+    }
     for chunk in p.text.chunks(4) {
         let mut b = [0u8; 4];
         b[..chunk.len()].copy_from_slice(chunk);
@@ -494,7 +529,10 @@ fn bind_view_at(enc: &mut Enc, o: &mut Objects, res: &SourceRes, slot: u32) {
             // CREATE_OBJECT SAMPLER_VIEW: handle, resource, format, first and last layer 0,
             // first and last level 0, the identity swizzle.
             enc.cmd(ccmd::CREATE_OBJECT, obj::SAMPLER_VIEW, &[v, res.id, res.format, 0, 0, wire::SWIZZLE_IDENTITY]);
-            o.views.insert(res.id, v);
+            if o.views.try_insert(res.id, v).is_err() {
+                enc.oom = true;
+                return;
+            }
             v
         }
     };
@@ -605,7 +643,11 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
         data_words += bytes/4;
     }
     let mut at = 0usize;
-    let mut verts: Vec<u32> = Vec::with_capacity(RECTS_PER_WRITE * 12);
+    let mut verts = Vec::new();
+    if verts.try_reserve_exact(RECTS_PER_WRITE * 12).is_err() {
+        enc.oom = true;
+        return Vec::new();
+    }
     let mut offset = vertex_offset;
     let mut bound = false;
     let mut programs = Bound::None;
@@ -626,12 +668,16 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                             let s = o.take();
                             // CREATE_OBJECT SURFACE: handle, resource, format, level 0, layers 0.
                             enc.cmd(ccmd::CREATE_OBJECT, obj::SURFACE, &[s, t.id, t.format, 0, 0]);
-                            o.surfaces.insert(t.id, s);
+                            if o.surfaces.try_insert(t.id, s).is_err() {
+                                enc.oom = true;
+                                return Vec::new();
+                            }
                             s
                         }
                     };
                     bind_target(enc, surface, flip_y);
                     if !written.contains(&t.id) {
+                        if written.try_reserve(1).is_err() { enc.oom = true; return Vec::new(); }
                         written.push(t.id);
                     }
                     current = Some(t);
@@ -730,6 +776,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                         copy_region(enc, d.id, dx, dy, s.id, sx, sy, w, h);
                     }
                     if !written.contains(&d.id) {
+                        if written.try_reserve(1).is_err() { enc.oom = true; return Vec::new(); }
                         written.push(d.id);
                     }
                 }
@@ -757,6 +804,10 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     // Up to a vertex write's worth of instances, then one draw per instance,
                     // each with its own texel offset.
                     let mut batch: Vec<(u32, u32)> = Vec::new();
+                    if batch.try_reserve_exact((count - done).min(RECTS_PER_WRITE)).is_err() {
+                        enc.oom = true;
+                        return Vec::new();
+                    }
                     verts.clear();
                     while done < count && batch.len() < RECTS_PER_WRITE {
                         let base = at + 6 + 6 * done;
@@ -834,15 +885,19 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     let base=at+d::HEADER+d::INSTANCE*n;
                     let i=d::Instance { rect:core::array::from_fn(|k|words.word(base+k) as i32), params:core::array::from_fn(|k|words.word(base+4+k)) };
                     let Some(r)=d::source_clip(p,i,tex.map(|s|stream::SourceInfo{width:s.width,height:s.height,format:0,invalid:false})).and_then(|i|d::clip(p,i,t.info.width,t.info.height,scissor)) else {continue;};
-                    let mut constants=Vec::with_capacity(34);
-                    constants.extend([pipe::SHADER_FRAGMENT,0]);
-                    constants.extend(i.params);
-                    constants.extend([0;4]);
-                    if p>=10 && p!=gpu_abi::pipeline::GRADIENT_V {constants.extend(rgba_floats(words.word(at+3)));}
-                    else {constants.extend([words.word(at+3),0,0,0]);}
-                    constants.extend([tex.map_or(0,|x|x.width),tex.map_or(0,|x|x.height),
-                        tables[..table_count].iter().find(|&&(h,_,_)|h==buffer).map_or(0,|e|e.2),data_width.trailing_zeros()]);
-                    constants.extend([0;4]);
+                    let mut constants = [0; 34];
+                    constants[0] = pipe::SHADER_FRAGMENT;
+                    constants[2..18].copy_from_slice(&i.params);
+                    let colour = if p >= 10 && p != gpu_abi::pipeline::GRADIENT_V {
+                        rgba_floats(words.word(at + 3))
+                    } else {
+                        [words.word(at + 3), 0, 0, 0]
+                    };
+                    constants[22..26].copy_from_slice(&colour);
+                    constants[26] = tex.map_or(0, |x| x.width);
+                    constants[27] = tex.map_or(0, |x| x.height);
+                    constants[28] = tables[..table_count].iter().find(|&&(h, _, _)| h == buffer).map_or(0, |e| e.2);
+                    constants[29] = data_width.trailing_zeros();
                     enc.cmd(ccmd::SET_CONSTANT_BUFFER,0,&constants);
                     bind_vertices(enc,&mut bound,vertex_buffer);
                     offset=draw_vertices(enc,vertex_buffer,offset,&quad(r),1);
@@ -860,10 +915,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     // warms it. The objects are kept only if the submission is sent.
                     // Validation admitted only defined routines (`gpu_abi::probe::valid`).
                     bind_programs(enc, o, &mut programs, Bound::Probe(words.word(at + 2)));
-                    let mut constants = Vec::with_capacity(22);
-                    constants.extend_from_slice(&[pipe::SHADER_FRAGMENT, 0]);
-                    constants.extend((8..24).map(|k| words.word(at + k)));
-                    constants.extend_from_slice(&[words.word(at + 3), words.word(at + 2), 0, 0]);
+                    let constants = probe_constants(words, at);
                     enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &constants);
                     bind_vertices(enc, &mut bound, vertex_buffer);
                     offset = draw_vertices(enc, vertex_buffer, offset, &quad(r), 1);
@@ -903,7 +955,7 @@ pub fn warm_base(enc: &mut Enc, o: &mut Objects, vertex_buffer: u32, scratch: u3
     setup(enc, o, vertex_buffer);
     let s = o.take();
     enc.cmd(ccmd::CREATE_OBJECT, obj::SURFACE, &[s, scratch, format, 0, 0]);
-    o.surfaces.insert(scratch, s);
+    enc.oom |= o.surfaces.try_insert(scratch, s).is_err();
 }
 
 /// One step of the catalogue's asynchronous warm-up: rendering pipeline `p`'s programs,
@@ -972,6 +1024,17 @@ pub fn warm_pipeline(
     draw_vertices(enc, vertex_buffer, p * 48, &quad([0, 0, 1, 1]), 1);
 }
 
+fn probe_constants(words: &(impl Words + ?Sized), at: usize) -> [u32; 22] {
+    let mut constants = [0; 22];
+    constants[0] = pipe::SHADER_FRAGMENT;
+    for (offset, slot) in constants[2..18].iter_mut().enumerate() {
+        *slot = words.word(at + offset + 8);
+    }
+    constants[18] = words.word(at + 3);
+    constants[19] = words.word(at + 2);
+    constants
+}
+
 /// Compile and draw one first-use PROBE on private scratch, under its own fence.
 pub fn warm_probe(enc: &mut Enc, o: &mut Objects, vertex_buffer: u32, scratch: u32,
     words: &(impl Words + ?Sized), at: usize, flip_y: bool) {
@@ -981,11 +1044,7 @@ pub fn warm_probe(enc: &mut Enc, o: &mut Objects, vertex_buffer: u32, scratch: u
     };
     bind_target(enc, surface, flip_y);
     bind_programs(enc, o, &mut Bound::None, Bound::Probe(words.word(at + 2)));
-    let mut constants = Vec::with_capacity(22);
-    constants.extend_from_slice(&[pipe::SHADER_FRAGMENT, 0]);
-    constants.extend((8..24).map(|k| words.word(at + k)));
-    constants.extend_from_slice(&[words.word(at + 3), words.word(at + 2), 0, 0]);
-    enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &constants);
+    enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &probe_constants(words, at));
     bind_vertices(enc, &mut false, vertex_buffer);
     draw_vertices(enc, vertex_buffer, 0, &quad([0, 0, 1, 1]), 1);
 }

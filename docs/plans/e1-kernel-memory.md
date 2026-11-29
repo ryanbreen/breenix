@@ -2509,6 +2509,68 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - Boot attachment reserves controller tracking before starting an individual controller; PCI discovery
   and AHCI poller thread construction remain in the existing PCI and task bootstrap APIs.
 
+#### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
+
+- `gpu/dev.rs` now splits preparation, admission and dispatch. Callers reserve the SVGA
+  command header and payload before queueing, then commit the screen plan at admission
+  because another queued binding can depend on that plan. Dispatch assigns the fence slot
+  and consumes the prepared DMA and a slot from the device's probe-time queue reservation.
+- SVGA requests take ownership of the encoder's transient ID vector and store single-object
+  release records inline because a second vector can allocate before request preparation.
+- Virtual context and resource retirement use the existing core backlog and receipt
+  reservation, with SVGA reserving its own command and effect storage at creation. The
+  VirGL reservation still wraps its native UNREF or DESTROY request.
+- Window commit prepares damage, history capacity and the seal's writer references before
+  installing a pending frame. The publisher walks window IDs and takes ready state in place
+  because copying pending damage during publication could allocate after acceptance.
+  Presentation keeps the existing 16-rectangle limit and bounding-rectangle collapse in
+  inline storage, so publishing a ready commit merges damage without allocating.
+- Hardware input prepares both reader views before updating the ledger, device state or
+  reader queues. A refused physical batch advances the detachment barrier, increments
+  `input_oom_batches` and marks the next report from that device with loss. A loss-only
+  report stays queued until it can be delivered.
+- SVGA applies the original queue's terminal effects once, then builds teardown batches
+  from the remaining old-generation objects, keeping each object's commands together in
+  context, surface and screen order. Attachment reserves one 524,288-byte DMA payload,
+  header and matching command/effect scratch, reused after each completion because the
+  surface table and per-owner quotas allow more objects than one command buffer can hold.
+  Reset is confirmed only when the last batch has completed and no teardown remains.
+  Orphan cleanup borrows the same reservation while active and returns it during the
+  initial drain. The virtual backends retire confirmed requests from their existing
+  queues, and the core retains a failed reset's backlog in place, so neither operation
+  needs a second queue to hold the same requests.
+- xHCI uses the existing posted-slot and 16-bit transfer bounds for report and EP0
+  workspace. The input stream reserves device and reader rows before registration and
+  keeps room for each admitted key recipient's eventual release.
+- Native CE encoders reserve their method storage from the packet widths and the plan's
+  existing launch count. PROM reading reserves the header before selecting the aperture
+  and restores the selector if it cannot reserve the remaining bytes. VT-d mapping reserves
+  bookkeeping before mapping the first unit, and retains the map result once mapping begins
+  because a later retry could otherwise duplicate successful mappings from a partial attempt.
+- GPU attachment batches distinguish failure to prepare the batch from per-request
+  completion, so callers can release held resources on either failure. Console and private
+  window work prepare the command headers and responses before publishing encoder state.
+  VirGL terminal submission reads descriptors from the retained request under its existing
+  descriptor limit because the requests already retain the same buffers.
+- The native resource registry reserves its key-ordered entry and retirement history
+  before programming mappings. Retirement scans the stored entries and empty tables
+  in place because a failed heap allocation must not retain a resource after confirmed
+  invalidation. Native contexts reserve the address range's additional table pins before
+  mapping and attach the pins to their existing residency after publication.
+- GK208 register capture uses the existing clock topology and VM fault mask to bound inline
+  observation storage. Variable probe buffers reserve their full extent before use, and evidence
+  writers report allocation failure while retaining the existing record and digest formats.
+- GPU and window registries reserve rows in key order to preserve lookup and teardown order
+  with the current limits. Synchronous GPU requests install a pending answer row at admission,
+  and each issued fence reserves its possible out-of-order and error records. The window
+  registry reserves a potential remnant for each live window because exit must be able
+  to transfer its front buffer under memory pressure. Native submissions carry a preallocated
+  sampling-pin batch so completion can release pins outside the core lock.
+- E1-20 owns the procfs caller rows for diagnostic reads and frame censuses because those
+  callers must thread the fallible renderers through the existing read errno boundary.
+  The legacy String-returning entry points use an empty snapshot on allocation refusal
+  until E1-20 changes those callers.
+
 ### E1-21: the compile-time end state
 
 - Change:

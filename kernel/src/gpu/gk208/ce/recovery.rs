@@ -163,8 +163,8 @@ fn compare(
     c: &mut Channel,
     seed: u32,
 ) -> Result<String, &'static str> {
-    let mut digests = Vec::new();
-    for poison in [0x55, 0xaa] {
+    let mut digests = [[0u8; 32]; 2];
+    for (digest, poison) in digests.iter_mut().zip([0x55, 0xaa]) {
         system_fill(c, poison);
         c.execute(
             regs,
@@ -173,13 +173,13 @@ fn compare(
             bar,
             rect(SOURCE, SYSTEM, SIZE as u32, 1, SIZE as u32, SIZE as u32),
         )?;
-        let data = system_bytes(c);
+        let data = system_bytes(c)?;
         if data.iter().enumerate().any(|(n, v)| *v != pattern(n, seed)) {
             return Err("recovery complete poisoned compare differs");
         }
-        digests.push(format!("\"{}\"", super::super::hash(&data)));
+        *digest = crate::block::install::sha256::sha256(&data);
     }
-    Ok(format!("[{}]", digests.join(",")))
+    render(format_args!("[\"{}\",\"{}\"]", Hex(&digests[0]), Hex(&digests[1])))
 }
 fn gate(
     regs: &mut Registers,
@@ -252,9 +252,8 @@ pub(super) fn probe(s: &mut super::process::Session) -> Result<String, &'static 
     words(&mut regs, s.total, active_source.range.start, &[nonce])?;
     words(&mut regs, s.total, active_dest.range.start, &[!nonce])?;
     for (i, c) in [&mut a, &mut b].into_iter().enumerate() {
-        let data: Vec<_> = (0..SIZE)
-            .map(|n| pattern(n, if i == 0 { seed } else { !seed }))
-            .collect();
+        let mut data = capture_buffer()?;
+        data.extend((0..SIZE).map(|n| pattern(n, if i == 0 { seed } else { !seed })));
         fill(&mut regs, s.total, c.source.range.start, &data)?;
     }
     modeset::bar_flush(&mut regs)?;
@@ -264,9 +263,8 @@ pub(super) fn probe(s: &mut super::process::Session) -> Result<String, &'static 
     let mut fresh_a = Channel::new(&mut regs, &mut s.layout, s.total, 0, &status, fresh_userd)?;
     let mut fresh_b = Channel::new(&mut regs, &mut s.layout, s.total, 1, &status, fresh_userd)?;
     for (i, c) in [&mut fresh_a, &mut fresh_b].into_iter().enumerate() {
-        let data: Vec<_> = (0..SIZE)
-            .map(|n| pattern(n, if i == 0 { seed } else { !seed }))
-            .collect();
+        let mut data = capture_buffer()?;
+        data.extend((0..SIZE).map(|n| pattern(n, if i == 0 { seed } else { !seed })));
         fill(&mut regs, s.total, c.source.range.start, &data)?;
     }
     activate_pair(&mut regs, s.total, &e, s.bi, s.bd, s.pte, &mut a, &mut b)?;
@@ -328,11 +326,12 @@ pub(super) fn probe(s: &mut super::process::Session) -> Result<String, &'static 
     let local_pending = regs.read(0x2284 + e.run as usize * 8) & 0x100000;
     let local_busy = regs.read(0x2640 + e.engine as usize * 8) & 0xc0000000;
     let local_errors = regs.read(0x259c) | regs.read(e.base + 0x908) & 7;
-    let fault=format!("{{\"instance\":{},\"invalid\":{},\"raw\":{:?},\"mask\":{},\"held\":{},\"rejected\":{},\"removed\":{},\"runlist\":[1],\"binding\":{},\"survivor_context\":{},\"survivor_epoch\":{},\"survivor_after_context\":{},\"survivor_after_epoch\":{},\"survivor_digests\":{},\"reset_us\":{},\"reset_bit\":{},\"reset_disabled\":{},\"reset_enabled\":{},\"pending\":{},\"busy\":{},\"errors\":{},\"confirmed\":true}}",instance,invalid,raw,mask,fault_held,refused,binding==0,binding,survivor_context,survivor_epoch,survivor_after_context,survivor_after_epoch,survivor,local_us,e.reset,local_disabled,local_enabled,local_pending,local_busy,local_errors);
+    let fault=render(format_args!("{{\"instance\":{},\"invalid\":{},\"raw\":{:?},\"mask\":{},\"held\":{},\"rejected\":{},\"removed\":{},\"runlist\":[1],\"binding\":{},\"survivor_context\":{},\"survivor_epoch\":{},\"survivor_after_context\":{},\"survivor_after_epoch\":{},\"survivor_digests\":{},\"reset_us\":{},\"reset_bit\":{},\"reset_disabled\":{},\"reset_enabled\":{},\"pending\":{},\"busy\":{},\"errors\":{},\"confirmed\":true}}",instance,invalid,raw,mask,fault_held,refused,binding==0,binding,survivor_context,survivor_epoch,survivor_after_context,survivor_after_epoch,survivor,local_us,e.reset,local_disabled,local_enabled,local_pending,local_busy,local_errors))?;
     a.retire(&mut regs, &mut s.layout, s.total)?;
     b.drain(&mut regs, &e)?;
     let mut a = Channel::new(&mut regs, &mut s.layout, s.total, 0, &status, userd)?;
-    let data: Vec<_> = (0..SIZE).map(|n| pattern(n, seed)).collect();
+    let mut data = capture_buffer()?;
+    data.extend((0..SIZE).map(|n| pattern(n, seed)));
     fill(&mut regs, s.total, a.source.range.start, &data)?;
     modeset::bar_flush(&mut regs)?;
     activate_pair(&mut regs, s.total, &e, s.bi, s.bd, s.pte, &mut a, &mut b)?;
@@ -368,12 +367,18 @@ pub(super) fn probe(s: &mut super::process::Session) -> Result<String, &'static 
     }
     // Keep a second pending request on the other context while reset fails
     // its outstanding fence. Its acquire stays withheld until reset.
-    let held_b = b.context.hold(Consumer::Queued)?;
     let seq = b.queue.next()?;
     let rectangle = rect(0x1000000, 0x2000000, 8192, 2048, 8192, 8192);
-    let mut commands = vec![(1 << 29) | (4 << 16) | 4, 0, (COMMAND + 9216) as u32, 1, 0x1001];
-    for _ in 0..7 { commands.extend(copy::transfer(rectangle)?); }
-    commands.extend(copy::encode(rectangle, COMMAND + 8192 + u64::from(super::super::queue::Queue::slot(seq)) * 16, b.epoch, seq)?);
+    let transfer = copy::transfer(rectangle)?;
+    let completion = copy::encode(rectangle,
+        COMMAND + 8192 + u64::from(super::super::queue::Queue::slot(seq)) * 16, b.epoch, seq)?;
+    let mut commands = Vec::new();
+    commands.try_reserve_exact(5 + 7 * transfer.len() + completion.len())
+        .map_err(|_| "CE recovery command allocation")?;
+    commands.extend([(1 << 29) | (4 << 16) | 4, 0, (COMMAND + 9216) as u32, 1, 0x1001]);
+    for _ in 0..7 { commands.extend_from_slice(&transfer); }
+    commands.extend(completion);
+    let held_b = b.context.hold(Consumer::Queued)?;
     b.push(&mut regs, s.total, s.bar, &commands, true)?;
     let request_b = b.request(seq, active_dest.range.start, 1);
     loop {
@@ -538,9 +543,9 @@ pub(super) fn probe(s: &mut super::process::Session) -> Result<String, &'static 
         compare(&mut regs, s.total, &e, s.bar, &mut fresh_a, seed)?,
         compare(&mut regs, s.total, &e, s.bar, &mut fresh_b, !seed)?,
     ];
-    let active_record = format!("{{\"busy\":{},\"word\":{},\"nonce\":{},\"held\":{},\"reset_us\":{},\"reset_disabled\":{},\"reset_enabled\":{},\"reset_bit\":{},\"fresh_digests\":{}}}", active_busy, active_word, nonce, before[1], reset_us, disabled, enabled, e.reset, fresh[1]);
+    let active_record = render(format_args!("{{\"busy\":{},\"word\":{},\"nonce\":{},\"held\":{},\"reset_us\":{},\"reset_disabled\":{},\"reset_enabled\":{},\"reset_bit\":{},\"fresh_digests\":{}}}", active_busy, active_word, nonce, before[1], reset_us, disabled, enabled, e.reset, fresh[1]))?;
     let total_us = elapsed(start);
-    let watchdog=format!("{{\"quarantine_us\":{},\"no_progress_us\":{},\"total_us\":{},\"held_at_quarantine\":{},\"held_before_reset\":{:?},\"failed_reset_held\":{:?},\"failed_reset_rejected\":{},\"failed_reset_observation\":{:?},\"rejected\":{},\"removed\":{},\"runlist\":[1],\"binding\":{},\"success_before_reset\":{},\"hardware_completed\":{:?},\"hardware_fences\":{:?},\"expected_fences\":{:?},\"survivor_digests\":{},\"reset_us\":{},\"reset_bit\":{},\"reset_disabled\":{},\"reset_enabled\":{},\"pending\":{},\"busy\":{},\"errors\":{},\"confirmed\":true,\"old_epochs\":{:?},\"new_epochs\":{:?},\"old_fences_eio\":{:?},\"stale_accepted\":{},\"bindings\":{:?},\"fresh_digests\":[{},{}]}}",quarantine_us,decision-progress,total_us,held_at_quarantine,before,failed_held,failed_reset_rejected,failed_reset_observation,refused,binding==0,binding,hardware_completed.iter().any(|v|*v),hardware_completed,hardware_fences,expected_fences,survivor,reset_us,e.reset,disabled,enabled,reset_pending,reset_busy,reset_errors,old_epochs,new_epochs,old_eio,stale_accepted,bindings,fresh[0],fresh[1]);
+    let watchdog=render(format_args!("{{\"quarantine_us\":{},\"no_progress_us\":{},\"total_us\":{},\"held_at_quarantine\":{},\"held_before_reset\":{:?},\"failed_reset_held\":{:?},\"failed_reset_rejected\":{},\"failed_reset_observation\":{:?},\"rejected\":{},\"removed\":{},\"runlist\":[1],\"binding\":{},\"success_before_reset\":{},\"hardware_completed\":{:?},\"hardware_fences\":{:?},\"expected_fences\":{:?},\"survivor_digests\":{},\"reset_us\":{},\"reset_bit\":{},\"reset_disabled\":{},\"reset_enabled\":{},\"pending\":{},\"busy\":{},\"errors\":{},\"confirmed\":true,\"old_epochs\":{:?},\"new_epochs\":{:?},\"old_fences_eio\":{:?},\"stale_accepted\":{},\"bindings\":{:?},\"fresh_digests\":[{},{}]}}",quarantine_us,decision-progress,total_us,held_at_quarantine,before,failed_held,failed_reset_rejected,failed_reset_observation,refused,binding==0,binding,hardware_completed.iter().any(|v|*v),hardware_completed,hardware_fences,expected_fences,survivor,reset_us,e.reset,disabled,enabled,reset_pending,reset_busy,reset_errors,old_epochs,new_epochs,old_eio,stale_accepted,bindings,fresh[0],fresh[1]))?;
     fresh_a.drain(&mut regs, &e)?;
     fresh_b.drain(&mut regs, &e)?;
     words(&mut regs, s.total, s.pte, &[0, 0])?;
@@ -558,7 +563,7 @@ pub(super) fn probe(s: &mut super::process::Session) -> Result<String, &'static 
     if s.layout.allocator.stats() != baseline {
         return Err("native recovery baseline differs");
     }
-    Ok(format!("GT710_RECOVERY {{\"schema\":1,\"seed\":{},\"worker\":true,\"poisons\":[85,170],\"baseline\":{},\"after\":{},\"firmware_writes\":{},\"fault\":{},\"watchdog\":{},\"active_reset\":{}}}\n",seed,stats(baseline),stats(s.layout.allocator.stats()),crate::firmware_writes::count(),fault,watchdog,active_record))
+    render(format_args!("GT710_RECOVERY {{\"schema\":1,\"seed\":{},\"worker\":true,\"poisons\":[85,170],\"baseline\":{},\"after\":{},\"firmware_writes\":{},\"fault\":{},\"watchdog\":{},\"active_reset\":{}}}\n",seed,stats(baseline),stats(s.layout.allocator.stats()),crate::firmware_writes::count(),fault,watchdog,active_record))
 }
 
 /// Shared CE reset pulse and read-back, also used for the GR-runlist CE2.

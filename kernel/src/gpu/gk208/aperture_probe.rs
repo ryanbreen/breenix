@@ -32,7 +32,8 @@ use crate::{
     arch_impl::x86_64::{pat, timer},
     drivers::pci,
 };
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
+use crate::gpu::text::render;
 impl aperture::Io for Registers {
     fn drain_wc(&mut self) {
         crate::gpu_cache::drain_wc();
@@ -75,7 +76,7 @@ fn view(
     bar: u8,
     table: Range,
     r: Range,
-) -> Result<String, &'static str> {
+) -> Result<super::Digest, &'static str> {
     let (pde, ptes) = modeset::bar1_small_pages(r.start, r.size, table.start + 8192)?;
     words(
         regs,
@@ -99,18 +100,14 @@ fn view(
         size: 16,
     })?;
     let expected = [table.start + 4096, (modeset::BAR1_WINDOW - 1) as u64];
-    if binding
-        != expected
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect::<Vec<_>>()
+    if !binding.into_iter().eq(expected.iter().flat_map(|v| v.to_le_bytes()))
     {
         return Err("CPU BAR instance readback differs");
     }
-    if p.bytes(Range {
+    if !p.bytes(Range {
         start: table.start + 4096,
         size: 8,
-    })? != pde.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>()
+    })?.into_iter().eq(pde.iter().flat_map(|v| v.to_le_bytes()))
     {
         return Err("CPU BAR PDE readback differs");
     }
@@ -118,11 +115,7 @@ fn view(
         start: table.start + 8192,
         size: ptes.len() as u64 * 8,
     })?;
-    if bytes
-        != ptes
-            .iter()
-            .flat_map(|v| v.to_le_bytes())
-            .collect::<Vec<_>>()
+    if !bytes.iter().copied().eq(ptes.iter().flat_map(|v| v.to_le_bytes()))
     {
         return Err("CPU BAR SPT readback differs");
     }
@@ -130,9 +123,10 @@ fn view(
     aperture::activate(regs, bar, table.start, table.start + 4096)?;
     Ok(super::hash(&bytes))
 }
-fn fault(regs: &mut Registers) -> (u32, String) {
+fn fault(regs: &mut Registers) -> Result<(u32, String), &'static str> {
     let mask = regs.read(0x259c);
     let mut records = Vec::new();
+    records.try_reserve_exact(mask.count_ones() as usize).map_err(|_| "aperture fault rows allocation")?;
     for i in 0..32 {
         if mask & (1 << i) != 0 {
             records.push([
@@ -144,7 +138,7 @@ fn fault(regs: &mut Registers) -> (u32, String) {
             ]);
         }
     }
-    (mask, format!("{:?}", records))
+    Ok((mask, render(format_args!("{records:?}"))?))
 }
 pub fn probe(
     regs: &mut Registers,
@@ -156,6 +150,7 @@ pub fn probe(
     let pages = system_dma::Pages::new(3, &statuses)?;
     let seed = (timer::rdtsc() as u32) | 1;
     let mut types = Vec::new();
+    types.try_reserve_exact(6).map_err(|_| "aperture types allocation")?;
     if !pat::supported() || pat::programmed_mask() & 1 == 0 {
         return Err("CPU PAT unavailable for GPU apertures");
     }
@@ -175,6 +170,7 @@ pub fn probe(
     crate::console::display::linear::map_native_write_combining(bar.address, bar.size)?;
     types.push(checked_type(bar2 as u64, modeset::BAR1_WINDOW as u64, 1)?);
     let mut dma = Vec::new();
+    dma.try_reserve_exact(3).map_err(|_| "aperture DMA rows allocation")?;
     for i in 0..3 {
         types.push(checked_type(pages.va(i), 4096, 0)?);
         for offset in (0..4096).step_by(4) {
@@ -198,18 +194,18 @@ pub fn probe(
                 return Err("coherent system page CPU readback differs");
             }
         }
-        dma.push(format!(
+        dma.push(render(format_args!(
             "[{},{},\"{}\"]",
             pages.address(i),
             dma_policy::coherent_pte(pages.address(i))?,
             super::hash(bytes)
-        ));
+        ))?);
     }
     let baseline = layout.allocator.stats();
     let total = baseline.reserved + baseline.charged + baseline.free;
     let before = [regs.read(0x1704), regs.read(0x1714)];
     let pramin = regs.read(0x1700);
-    let (faults_before, records_before) = fault(regs);
+    let (faults_before, records_before) = fault(regs)?;
     if faults_before != 0 {
         return Err("pending fault before CPU aperture test");
     }
@@ -224,6 +220,7 @@ pub fn probe(
     let peak = layout.allocator.stats();
     let ranges = [a.range, b.range];
     let mut guards = Vec::new();
+    guards.try_reserve_exact(8).map_err(|_| "aperture guard allocation")?;
     for allocation in [a, b, tables[0], tables[1]] {
         guards.extend([
             Range {
@@ -258,6 +255,7 @@ pub fn probe(
         )?;
     }
     let mut views = Vec::new();
+    views.try_reserve_exact(6).map_err(|_| "aperture views allocation")?;
     let result = (|| {
         for (bar, pointer) in [(1u8, bar1), (2, bar2)] {
             // Fill both allocations before changing windows; distinct physical
@@ -275,6 +273,7 @@ pub fn probe(
                 let table = tables[bar as usize - 1].range;
                 let table_hash = view(regs, total, bar, table, r)?;
                 let mut hashes = Vec::new();
+                hashes.try_reserve_exact(2).map_err(|_| "aperture digest allocation")?;
                 for direction in [0, bar as usize] {
                     if direction != 0 {
                         for offset in (0..r.size).step_by(4) {
@@ -304,7 +303,7 @@ pub fn probe(
                         }
                         hash.update(&actual.to_le_bytes());
                     }
-                    hashes.push(super::hex(&hash.finalize()));
+                    hashes.push(super::Digest(hash.finalize()));
                     // A is revisited in A-B-A; reset it to the first direction.
                     if direction != 0 && index == 0 {
                         for offset in (0..r.size).step_by(4) {
@@ -312,7 +311,7 @@ pub fn probe(
                         }
                     }
                 }
-                views.push(format!("{{\"bar\":{},\"index\":{},\"instance\":{},\"directory\":{},\"table\":{},\"binding\":[{},{}],\"pde\":[0,{}],\"ptes_sha256\":\"{}\",\"sha256\":[\"{}\",\"{}\"]}}",bar,index,table.start,table.start+4096,table.start+8192,table.start+4096,modeset::BAR1_WINDOW-1,((table.start+8192)>>8)|1,table_hash,hashes[0],hashes[1]));
+                views.push(render(format_args!("{{\"bar\":{},\"index\":{},\"instance\":{},\"directory\":{},\"table\":{},\"binding\":[{},{}],\"pde\":[0,{}],\"ptes_sha256\":\"{}\",\"sha256\":[\"{}\",\"{}\"]}}",bar,index,table.start,table.start+4096,table.start+8192,table.start+4096,modeset::BAR1_WINDOW-1,((table.start+8192)>>8)|1,table_hash,hashes[0],hashes[1]))?);
             }
             let mut p = memory::Pramin::new(regs, total);
             for (index, r) in ranges.into_iter().enumerate() {
@@ -363,7 +362,7 @@ pub fn probe(
     if guard_before != guard_after {
         return Err("CPU aperture changed protected VRAM");
     }
-    let (faults_after, records_after) = fault(regs);
+    let (faults_after, records_after) = fault(regs)?;
     if faults_after != 0 {
         return Err("GPU fault during CPU aperture test");
     }
@@ -374,6 +373,6 @@ pub fn probe(
     if after != baseline {
         return Err("CPU aperture charge reclamation differs");
     }
-    Ok(format!("{{\"schema\":1,\"bdf\":\"{:02x}:{:02x}.{}\",\"seed\":{},\"baseline\":{},\"peak\":{},\"after\":{},\"scratch\":[[{},{}],[{},{}]],\"tables\":[[{},{}],[{},{}]],\"views\":[{}],\"dma\":[{}],\"dma_bits\":40,\"dma_access\":\"pending-m6\",\"translation\":\"pending-m6\",\"dmar_status\":{:?},\"memory_types\":{:?},\"bar_before\":{:?},\"bar_after\":{:?},\"pramin_before\":{},\"pramin_after\":{},\"guard_bytes\":{},\"guard_before\":\"{}\",\"guard_after\":\"{}\",\"faults_before\":{},\"faults_after\":{},\"fault_records_before\":{},\"fault_records_after\":{}",
-        device.bus,device.device,device.function,seed,stats(baseline),stats(peak),stats(after),a.range.start,a.range.size,b.range.start,b.range.size,tables[0].range.start,tables[0].range.size,tables[1].range.start,tables[1].range.size,views.join(","),dma.join(","),statuses,types,before,[regs.read(0x1704),regs.read(0x1714)],pramin,regs.read(0x1700),guard_bytes,guard_before,guard_after,faults_before,faults_after,records_before,records_after))
+    render(format_args!("{{\"schema\":1,\"bdf\":\"{:02x}:{:02x}.{}\",\"seed\":{},\"baseline\":{},\"peak\":{},\"after\":{},\"scratch\":[[{},{}],[{},{}]],\"tables\":[[{},{}],[{},{}]],\"views\":[{}],\"dma\":[{}],\"dma_bits\":40,\"dma_access\":\"pending-m6\",\"translation\":\"pending-m6\",\"dmar_status\":{:?},\"memory_types\":{:?},\"bar_before\":{:?},\"bar_after\":{:?},\"pramin_before\":{},\"pramin_after\":{},\"guard_bytes\":{},\"guard_before\":\"{}\",\"guard_after\":\"{}\",\"faults_before\":{},\"faults_after\":{},\"fault_records_before\":{},\"fault_records_after\":{}",
+        device.bus,device.device,device.function,seed,stats(baseline),stats(peak),stats(after),a.range.start,a.range.size,b.range.start,b.range.size,tables[0].range.start,tables[0].range.size,tables[1].range.start,tables[1].range.size,super::Rows(&views),super::Rows(&dma),statuses,types,before,[regs.read(0x1704),regs.read(0x1714)],pramin,regs.read(0x1700),guard_bytes,guard_before,guard_after,faults_before,faults_after,records_before,records_after))
 }

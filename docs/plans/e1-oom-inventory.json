@@ -450,7 +450,8 @@
     "find_network_devices",
     "find_virtio_block_devices",
     "find_virtio_net_devices",
-    "find_virtio_sound_devices"
+    "find_virtio_sound_devices",
+    "matching_devices"
    ]
   },
   {
@@ -1305,7 +1306,8 @@
     "lookup",
     "read_entry",
     "thread_ids"
-   ]
+   ],
+   "reason": "E1-20 owns propagating the fallible GPU, window and input diagnostic renderers through read_entry and generate_frames because these caller sites belong to procfs."
   },
   {
    "file": "kernel/src/fs/procfs/net.rs",
@@ -1526,6 +1528,7 @@
    "rollback": "before the driver publishes the unit of work",
    "functions": [
     "Core::display_reset",
+    "Core::hold_scanout",
     "Core::presented",
     "State::new",
     "back",
@@ -1551,6 +1554,15 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/dma.rs",
+   "owner": "E1-19",
+   "error": "None",
+   "rollback": "reserve DMA run metadata before reporting backing",
+   "functions": [
+    "Pages::try_runs"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/dma_owner.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -1558,7 +1570,8 @@
    "functions": [
     "Allocation::drop",
     "Allocation::new",
-    "census"
+    "census",
+    "try_census"
    ]
   },
   {
@@ -1618,6 +1631,15 @@
    "rollback": "before the driver publishes the unit of work",
    "functions": [
     "line"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/bulk.rs",
+   "owner": "E1-19",
+   "error": "diagnostic error",
+   "rollback": "reserve the complete record before appending to retained evidence",
+   "functions": [
+    "line_text"
    ]
   },
   {
@@ -1711,6 +1733,15 @@
     "present_complete",
     "proc_read",
     "recovery_read"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/ce/process.rs",
+   "owner": "E1-19",
+   "error": "diagnostic error",
+   "rollback": "discard the incomplete proc record",
+   "functions": [
+    "proc_text"
    ]
   },
   {
@@ -1973,6 +2004,24 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/gk208/gr/mod.rs",
+   "owner": "E1-19",
+   "error": "probe error",
+   "rollback": "reserve the byte extent before filling it",
+   "functions": [
+    "filled_bytes"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/gr/mod.rs",
+   "owner": "E1-19",
+   "error": "probe error",
+   "rollback": "discard the incomplete row list",
+   "functions": [
+    "prepare_rows"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/gk208/gr/stall.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2062,6 +2111,15 @@
     "head_methods",
     "logical_head_methods",
     "script_decode::decode"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/modeset.rs",
+   "owner": "E1-19",
+   "error": "modeset error",
+   "rollback": "copy board operations before changing display ownership",
+   "functions": [
+    "try_clone_scripts::copy"
    ]
   },
   {
@@ -2175,6 +2233,15 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/gk208/resource.rs",
+   "owner": "E1-19",
+   "error": "probe error",
+   "rollback": "reserve the dry-run report without changing live ownership",
+   "functions": [
+    "Resources::reclaim"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/gk208/rom.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2253,6 +2320,15 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/gk208/vm_probe.rs",
+   "owner": "E1-19",
+   "error": "probe error",
+   "rollback": "reserve the requested extent before writing the staging buffer",
+   "functions": [
+    "zero_bytes"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/heap.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2268,7 +2344,8 @@
    "rollback": "reserve the map entries before publishing the resource and its retirement receipt",
    "functions": [
     "Core::background_receipt",
-    "Core::insert_resources"
+    "Core::insert_resources",
+    "try_ownership_census"
    ]
   },
   {
@@ -2331,6 +2408,15 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-19",
+   "error": "no diagnostic row",
+   "rollback": "discard the incomplete CRC summary",
+   "functions": [
+    "display_crc_summary"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/panic.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2355,6 +2441,33 @@
    "rollback": "before the driver publishes the unit of work",
    "functions": [
     "Answers::register"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/rows.rs",
+   "owner": "E1-19",
+   "error": "no allocation",
+   "rollback": "admission already reserved the row",
+   "functions": [
+    "Rows::insert_reserved"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/rows.rs",
+   "owner": "E1-19",
+   "error": "allocation error",
+   "rollback": "existing rows are unchanged on allocation refusal",
+   "functions": [
+    "Rows::try_insert"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/rows.rs",
+   "owner": "E1-19",
+   "error": "allocation error",
+   "rollback": "discard the unpublished copy",
+   "functions": [
+    "Rows::try_copy"
    ]
   },
   {
@@ -2400,12 +2513,22 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/svga/encode.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished encoder state",
+   "functions": [
+    "Objects::try_copy"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/svga/mod.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
    "rollback": "before the driver publishes the unit of work",
    "functions": [
     "Builder::mark",
+    "Device::clean_orphans",
     "Device::init_objects",
     "Device::init_tables",
     "Device::reap",
@@ -2414,6 +2537,7 @@
     "Ids::collect",
     "Pool::give",
     "Request::drop",
+    "Retirement::request",
     "apply",
     "attach_backing",
     "ctx_create",
@@ -2456,6 +2580,15 @@
     "src_tokens",
     "translate",
     "vertex"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/text.rs",
+   "owner": "E1-19",
+   "error": "formatting error",
+   "rollback": "reserve each fragment before appending to the private record",
+   "functions": [
+    "Text::write_str"
    ]
   },
   {
@@ -2516,7 +2649,8 @@
    "functions": [
     "Context::get",
     "Target::execute_taken",
-    "Target::make"
+    "Target::make",
+    "Target::seal_writes"
    ]
   },
   {
@@ -2525,6 +2659,7 @@
    "error": "a counted drop, or the call's errno",
    "rollback": "before the driver publishes the unit of work",
    "functions": [
+    "append_lossy",
     "reached",
     "serial",
     "serial_timed"
@@ -2575,14 +2710,17 @@
    "error": "the input batch is dropped whole and counted",
    "rollback": "before the batch is published to readers",
    "functions": [
+    "Batch::push",
     "InputFile::create",
     "InputFile::inject",
     "InputFile::ioctl",
     "InputFile::open",
     "InputFile::read_with_status",
+    "InputIndex::insert_reserved",
     "State::publish",
     "State::release_grab",
     "State::remove_device",
+    "State::save_derivation",
     "batch",
     "drain_hardware",
     "encode",
@@ -2590,6 +2728,7 @@
     "register_hardware",
     "release_service",
     "retire_descriptors",
+    "try_ledger",
     "wake_readers"
    ]
   },
@@ -4522,7 +4661,9 @@
    "functions": [
     "Damage::add",
     "Damage::rects",
-    "ownership_census"
+    "Damage::try_add",
+    "ownership_census",
+    "try_ownership_census"
    ]
   },
   {
@@ -4563,7 +4704,8 @@
    "rollback": "before the new buffer is published; the last committed frame stays on screen",
    "functions": [
     "snapshot",
-    "text"
+    "text",
+    "try_text"
    ]
   },
   {

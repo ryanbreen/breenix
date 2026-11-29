@@ -23,7 +23,8 @@ pub mod scene;
 pub mod status;
 pub mod status_pages;
 
-use alloc::{collections::BTreeMap, collections::VecDeque, sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use crate::gpu::rows::Rows;
 
 use breengel_abi::errno::{EPERM, ESRCH};
 use breengel_abi::{limits, Meta, Rect};
@@ -112,20 +113,14 @@ impl Damage {
         matches!(self, Damage::Rects(r) if r.iter().all(|r| r.is_empty()))
     }
 
-    /// Add `other`, keeping at most `limits::MAX_DAMAGE` rectangles: past that the union
-    /// is replaced by its bounding rectangle.
-    pub fn add(&mut self, other: &Damage) {
+    pub fn try_add(&mut self, other: &Damage) -> Result<(), i32> {
         match (&mut *self, other) {
             (Damage::Full, _) => {}
             (_, Damage::Full) => *self = Damage::Full,
             (Damage::Rects(mine), Damage::Rects(theirs)) => {
-                for r in theirs.iter().filter(|r| !r.is_empty()) {
-                    if mine.try_reserve(1).is_err() {
-                        *self = Damage::Full;
-                        return;
-                    }
-                    mine.push(*r);
-                }
+                let added = theirs.iter().filter(|r| !r.is_empty());
+                mine.try_reserve(added.clone().count()).map_err(|_| breengel_abi::errno::ENOMEM)?;
+                mine.extend(added.copied());
                 if mine.len() > limits::MAX_DAMAGE {
                     let b = bounds(mine);
                     mine.clear();
@@ -133,15 +128,10 @@ impl Damage {
                 }
             }
         }
+        Ok(())
     }
 
-    /// The rectangles of the damage in a `width` x `height` window.
-    pub fn rects(&self, width: u32, height: u32) -> Vec<Rect> {
-        match self {
-            Damage::Full => alloc::vec![Rect::new(0, 0, width as i32, height as i32)],
-            Damage::Rects(r) => r.iter().copied().filter(|r| !r.is_empty()).collect(),
-        }
-    }
+
 }
 
 /// The bounding rectangle of `rects` (none empty).
@@ -172,7 +162,6 @@ pub struct Waits {
     pub gate: WaitQueueHead,
 }
 
-#[derive(Clone)]
 pub struct Pending {
     pub uid: u64,
     pub commit_id: u64,
@@ -289,12 +278,12 @@ pub struct Remnant {
 
 pub struct Registry {
     pub compositor_tree: Option<compositor_tree::ClaimTree<Arc<Mem>>>,
-    pub windows: BTreeMap<u64, Window>,
+    pub windows: Rows<u64, Window>,
     pub next_window: u64,
     pub next_uid: u64,
     pub claim: Option<Claim>,
     pub epoch: u64,
-    pub remnants: BTreeMap<u64, Remnant>,
+    pub remnants: Rows<u64, Remnant>,
     pub scene_version: u64,
     pub present: present::State,
     pub snapshot: Option<scene::Reservation>,
@@ -305,12 +294,12 @@ impl Registry {
     const fn new() -> Registry {
         Registry {
             compositor_tree: None,
-            windows: BTreeMap::new(),
+            windows: Rows::new(),
             next_window: 1,
             next_uid: 1,
             claim: None,
             epoch: 0,
-            remnants: BTreeMap::new(),
+            remnants: Rows::new(),
             scene_version: 1,
             present: present::State::new(),
             snapshot: None,
@@ -359,17 +348,20 @@ impl Registry {
 pub static REGISTRY: IrqSafeMutex<Registry> = IrqSafeMutex::new(Registry::new());
 
 /// Cold metadata snapshot; copy identities/counts without cloning pixel owners.
-pub(crate) fn ownership_census() -> alloc::string::String {
+pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i32> {
+    use breengel_abi::errno::ENOMEM;
     use core::fmt::Write;
     let (buffer_capacity, remnant_capacity) = {
         let reg = REGISTRY.lock();
         (reg.windows.values().map(|w| w.buffers.len()).sum::<usize>().min(4096), reg.remnants.len().min(4096))
     };
-    let mut buffers = Vec::with_capacity(buffer_capacity);
-    let mut remnants = Vec::with_capacity(remnant_capacity);
+    let mut buffers = Vec::new();
+    let mut remnants = Vec::new();
+    buffers.try_reserve_exact(buffer_capacity).map_err(|_| ENOMEM)?;
+    remnants.try_reserve_exact(remnant_capacity).map_err(|_| ENOMEM)?;
     let counts = {
         let reg = REGISTRY.lock();
-        for (&id, w) in &reg.windows {
+        for (&id, w) in reg.windows.iter() {
             for b in &w.buffers {
                 if buffers.len() == buffers.capacity() { break; }
                 buffers.push((id, w.owner, b.uid, b.mem.handle(), Arc::strong_count(&b.mem), b.pins, b.state));
@@ -382,7 +374,9 @@ pub(crate) fn ownership_census() -> alloc::string::String {
         (reg.windows.len(), reg.remnants.len(), reg.claim.map(|c| c.holder),
             reg.windows.values().map(|w| w.buffers.len()).sum::<usize>())
     };
-    let mut text = alloc::format!("window-owners counts={counts:?} omitted_buffers={} omitted_remnants={}\n",
+    let mut text = alloc::string::String::new();
+    text.try_reserve_exact(224 + buffers.len() * 224 + remnants.len() * 144).map_err(|_| ENOMEM)?;
+    let _ = writeln!(text, "window-owners counts={counts:?} omitted_buffers={} omitted_remnants={}",
         counts.3.saturating_sub(buffers.len()), counts.1.saturating_sub(remnants.len()));
     for (id, owner, uid, handle, refs, pins, state) in buffers {
         let _ = writeln!(text, "window-buffer window={id} owner={owner} uid={uid} handle={handle} refs={refs} pins={pins} state={state:?}");
@@ -390,7 +384,12 @@ pub(crate) fn ownership_census() -> alloc::string::String {
     for (id, holder, handle, refs) in remnants {
         let _ = writeln!(text, "window-remnant window={id} holder={holder} handle={handle} refs={refs}");
     }
-    text
+    Ok(text)
+}
+
+// E1-20 propagates census refusal at the procfs read boundary.
+pub(crate) fn ownership_census() -> alloc::string::String {
+    try_ownership_census().unwrap_or_default()
 }
 
 /// The authority rules of section 17.4, as `allow` arguments of `Registry::window`.

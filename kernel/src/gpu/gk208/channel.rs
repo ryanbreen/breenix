@@ -182,7 +182,8 @@ use super::{
     vm_control, Registers,
 };
 use crate::{arch_impl::x86_64::timer, drivers::pci};
-use alloc::{format, vec::Vec};
+use alloc::vec::Vec;
+use crate::gpu::text::render;
 const VA: u64 = 0x100000;
 const USERD_OFFSET: u64 = (8 << 20) - 4096;
 pub(super) struct VmIo<'a> {
@@ -309,6 +310,8 @@ pub fn probe(
     layout: &mut memory::Layout,
     console: &super::ConsoleSurface,
 ) -> Result<(), &'static str> {
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(2).map_err(|_| "channel sample allocation")?;
     let baseline = layout.allocator.stats();
     let total = baseline.reserved + baseline.charged + baseline.free;
     if timer::frequency_hz() < 1_000_000 {
@@ -320,7 +323,7 @@ pub fn probe(
             return Err("inherited FIFO channel remains bound");
         }
     }
-    let top: Vec<u32> = (0..64).map(|i| regs.read(0x22700 + i * 4)).collect();
+    let top: [u32; 64] = core::array::from_fn(|i| regs.read(0x22700 + i * 4));
     let (mut eng, mut run) = (None, None);
     let mut selected = None;
     for &word in &top {
@@ -351,10 +354,11 @@ pub fn probe(
     regs.write(0x204, u32::MAX);
     let implemented = regs.read(0x204);
     regs.write(0x204, enabled);
-    let pbdmas: Vec<[u32; 2]> = (0..32)
-        .filter(|i| implemented & (1 << i) != 0)
-        .map(|i| [i as u32, regs.read(0x2390 + i * 4)])
-        .collect();
+    let mut pbdmas = Vec::new();
+    pbdmas.try_reserve_exact(implemented.count_ones() as usize)
+        .map_err(|_| "channel PBDMA snapshot allocation")?;
+    pbdmas.extend((0..32).filter(|i| implemented & (1 << i) != 0)
+        .map(|i| [i as u32, regs.read(0x2390 + i * 4)]));
     let pbdma = pbdmas
         .iter()
         .find(|p| p[1] & (1 << runlist) != 0)
@@ -485,7 +489,6 @@ pub fn probe(
     let state = regs.read(0x800004);
     let epoch = timer::rdtsc() | 1;
     let seed = (epoch as u32) & 0x7fffffff | 0x100;
-    let mut samples = Vec::new();
     for sequence in 1..=2u32 {
         let expected = seed.wrapping_add(sequence);
         let offset = u64::from(sequence - 1) * 128;
@@ -510,7 +513,7 @@ pub fn probe(
         if !completion.accepted {
             return Err("host semaphore watchdog expired; storage retained");
         }
-        samples.push(format!("{{\"sequence\":{},\"epoch\":{},\"expected\":{},\"before\":{},\"after\":{},\"get_before\":{},\"put\":{},\"get\":{},\"reference\":{}}}",sequence,completion.epoch,expected,before,completion.value,get_before,sequence,completion.get,completion.reference));
+        samples.push(render(format_args!("{{\"sequence\":{},\"epoch\":{},\"expected\":{},\"before\":{},\"after\":{},\"get_before\":{},\"put\":{},\"get\":{},\"reference\":{}}}",sequence,completion.epoch,expected,before,completion.value,get_before,sequence,completion.get,completion.reference))?);
         // SAFETY: matching native epoch, payload and GPGet observed for this host-only ticket.
         unsafe {
             context.finish_device(ticket)?;
@@ -581,8 +584,8 @@ pub fn probe(
         regs.delay_us(10);
     }
     let missing = completion_wait(regs, total, semaphore, pbdma, epoch, expected, 3, 10000)?;
-    let suppressed=format!("{{\"epoch\":{},\"expected\":{},\"observed\":{},\"get\":{},\"put\":{},\"reference\":{},\"elapsed_us\":{},\"accepted\":{}}}",
-        missing.epoch,expected,missing.value,missing.get,read(regs,total,userd+0x8c)?,missing.reference,missing.elapsed_us,missing.accepted);
+    let suppressed=render(format_args!("{{\"epoch\":{},\"expected\":{},\"observed\":{},\"get\":{},\"put\":{},\"reference\":{},\"elapsed_us\":{},\"accepted\":{}}}",
+        missing.epoch,expected,missing.value,missing.get,read(regs,total,userd+0x8c)?,missing.reference,missing.elapsed_us,missing.accepted))?;
     if missing.accepted {
         return Err("missing host release reported success");
     }
@@ -613,8 +616,8 @@ pub fn probe(
     if !completion.accepted {
         return Err("clean host completion failed after negative controls");
     }
-    let clean=format!("{{\"sequence\":4,\"epoch\":{},\"expected\":{},\"before\":{},\"after\":{},\"get_before\":{},\"put\":{},\"get\":{},\"reference\":{}}}",
-        completion.epoch,clean_expected,clean_before,completion.value,clean_get_before,read(regs,total,userd+0x8c)?,completion.get,completion.reference);
+    let clean=render(format_args!("{{\"sequence\":4,\"epoch\":{},\"expected\":{},\"before\":{},\"after\":{},\"get_before\":{},\"put\":{},\"get\":{},\"reference\":{}}}",
+        completion.epoch,clean_expected,clean_before,completion.value,clean_get_before,read(regs,total,userd+0x8c)?,completion.get,completion.reference))?;
     // SAFETY: the exact native epoch/payload, GPGet and reference completed.
     unsafe {
         context.finish_device(ticket)?;
@@ -631,7 +634,7 @@ pub fn probe(
     {
         return Err("PBDMA native identity changed; storage retained");
     }
-    let progress=format!("{{\"source\":\"pbdma-live\",\"pbdma\":{},\"channel\":{},\"userd_low\":{},\"userd_high\":{}}}",pbdma,current,control_low,control_high);
+    let progress=render(format_args!("{{\"source\":\"pbdma-live\",\"pbdma\":{},\"channel\":{},\"userd_low\":{},\"userd_high\":{}}}",pbdma,current,control_low,control_high))?;
     let faults = regs.read(0x259c);
     let errors = [
         regs.read(0x40108 + pbdma * 0x2000),
@@ -673,6 +676,6 @@ pub fn probe(
         return Err("channel reclamation mismatch");
     }
     crate::serial_println!("GT710_CHANNEL {{\"schema\":1,\"bdf\":\"{:02x}:{:02x}.{}\",\"chipset\":262,\"host_class\":41071,\"channel\":0,\"epoch\":{},\"instance\":{},\"directory\":{},\"userd\":{},\"ring\":{},\"push\":{},\"semaphore\":{},\"top\":{:?},\"pbdmas\":{:?},\"runlist\":{},\"engine\":{},\"bind\":{},\"state\":{},\"fault\":{},\"pbdma_errors\":{:?},\"samples\":[{}],\"withheld\":{{\"epoch\":{},\"expected\":{},\"observed\":{},\"get\":{},\"put\":{},\"elapsed_us\":{},\"accepted\":false}},\"stale\":{{\"epoch\":{},\"expected\":{},\"observed\":{},\"get\":{},\"put\":{},\"reference\":{},\"elapsed_us\":{},\"accepted\":{}}},\"progress\":{},\"suppressed\":{},\"clean\":{},\"drain\":{{\"runlist_count\":0,\"pending\":{},\"preempt\":{},\"binding\":{}}},\"retained_on_failure\":true,\"firmware_writes\":{},\"ce\":\"pending-6.2\",\"vm_probes\":\"pending-6.2\",\"reset\":\"pending-6.5\",\"baseline\":{},\"after\":{}}}",
-        device.bus,device.device,device.function,epoch,instance,directory,userd,ring,push,semaphore,top,pbdmas,runlist,engine,bind,state,faults,errors,samples.join(","),epoch,expected,withheld,gpget,gpput,withheld_elapsed,stale_result.epoch,stale_value,stale_observed,gpget,gpput,stale_result.reference,stale_result.elapsed_us,stale_result.accepted,progress,suppressed,clean,pending,preempt,binding,crate::firmware_writes::count()-console.firmware_baseline,stats(baseline),stats(layout.allocator.stats()));
+        device.bus,device.device,device.function,epoch,instance,directory,userd,ring,push,semaphore,top,pbdmas,runlist,engine,bind,state,faults,errors,super::Rows(&samples),epoch,expected,withheld,gpget,gpput,withheld_elapsed,stale_result.epoch,stale_value,stale_observed,gpget,gpput,stale_result.reference,stale_result.elapsed_us,stale_result.accepted,progress,suppressed,clean,pending,preempt,binding,crate::firmware_writes::count()-console.firmware_baseline,stats(baseline),stats(layout.allocator.stats()));
     Ok(())
 }

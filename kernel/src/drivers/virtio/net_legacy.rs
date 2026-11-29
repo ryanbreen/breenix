@@ -157,15 +157,19 @@ impl NetDevice {
 
 /// Find the legacy VirtIO network device and bring it up.
 pub fn init() -> Result<(), &'static str> {
-    let pci_dev = crate::drivers::pci::get_devices()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|dev| dev.is_virtio_net() && dev.device_id == crate::drivers::pci::VIRTIO_NET_DEVICE_ID_LEGACY)
+    let pci_dev = crate::drivers::pci::find_device(
+        crate::drivers::pci::VIRTIO_VENDOR_ID, crate::drivers::pci::VIRTIO_NET_DEVICE_ID_LEGACY)
         .ok_or("VirtIO net: no legacy device on the PCI bus")?;
     if !matches!(pci_dev.interrupt_line, 10 | 11) {
         return Err("VirtIO net: interrupt line is not 10 or 11");
     }
     let io_bar = pci_dev.get_io_bar().ok_or("VirtIO net: no I/O BAR")?;
+    let mut rx_buffers = Vec::new();
+    rx_buffers.try_reserve_exact(RX_BUFFERS).map_err(|_| "VirtIO net RX buffer tracking")?;
+    let mut tx_buffers = Vec::new();
+    tx_buffers.try_reserve_exact(TX_BUFFERS).map_err(|_| "VirtIO net TX buffer tracking")?;
+    let mut tx_free = Vec::new();
+    tx_free.try_reserve_exact(TX_BUFFERS).map_err(|_| "VirtIO net TX free list")?;
     pci_dev.enable_bus_master();
     pci_dev.enable_io_space();
 
@@ -192,11 +196,11 @@ pub fn init() -> Result<(), &'static str> {
         device,
         rx,
         tx,
-        rx_buffers: Vec::with_capacity(RX_BUFFERS),
+        rx_buffers,
         rx_by_desc: [NO_BUFFER; 256],
-        tx_buffers: Vec::with_capacity(TX_BUFFERS),
+        tx_buffers,
         tx_by_desc: [NO_BUFFER; 256],
-        tx_free: Vec::with_capacity(TX_BUFFERS),
+        tx_free,
     };
     let rx_count = match net.fill_buffers() {
         Ok(count) => count,

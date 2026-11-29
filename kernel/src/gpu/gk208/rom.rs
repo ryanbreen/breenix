@@ -45,7 +45,7 @@
  */
 //! Direct PROM access for a POSTed GK208B, independent of inherited VRAM windows.
 extern crate alloc;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 pub trait Access {
     fn read(&self, reg: usize) -> u32;
@@ -53,12 +53,14 @@ pub trait Access {
 }
 
 pub fn read(regs: &mut impl Access) -> Result<Vec<u8>, &'static str> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(512).map_err(|_| "PROM header allocation")?;
+    data.resize(512, 0u8);
     // Nouveau shadowrom.c and pci/{base,nv40}.c (MIT): bit 0 selects
     // shadow ROM; clear it for the PROM aperture, then restore the exact value.
     let saved = regs.read(0x88050);
     regs.write(0x88050, saved & !1);
     let result = (|| {
-        let mut data = vec![0u8; 512];
         for p in (0..512).step_by(4) {
             data[p..p + 4].copy_from_slice(&regs.read(0x300000 + p).to_le_bytes());
         }
@@ -73,6 +75,7 @@ pub fn read(regs: &mut impl Access) -> Result<Vec<u8>, &'static str> {
         if !(512..=256 * 1024).contains(&len) {
             return Err("PROM length bound");
         }
+        data.try_reserve_exact(len - data.len()).map_err(|_| "PROM image allocation")?;
         data.resize(len, 0);
         for p in (512..len).step_by(4) {
             data[p..p + 4].copy_from_slice(&regs.read(0x300000 + p).to_le_bytes());

@@ -207,6 +207,15 @@ pub fn capture(
     sor: u32,
     handle: u32,
 ) -> Result<Record, &'static str> {
+    let copy_name = |name: &str| -> Result<alloc::string::String, &'static str> {
+        let mut copy = alloc::string::String::new();
+        copy.try_reserve_exact(name.len()).map_err(|_| "CRC record name allocation")?;
+        copy.push_str(name);
+        Ok(copy)
+    };
+    let suite = copy_name(checkpoint.suite)?;
+    let case = copy_name(checkpoint.case)?;
+    let checkpoint = copy_name(checkpoint.checkpoint)?;
     let mut arm = modeset::crc_methods(head, sor, handle, true)?;
     // The observation pins a static frame. Request CRCs during snooze too;
     // NVIDIA MIT open-gpu-doc 9fdf5c4062007929d9f4e6cbad9c9771fe61b880,
@@ -328,9 +337,9 @@ pub fn capture(
         return Err("CRC output error or deadline");
     }
     Ok(Record {
-        suite: checkpoint.suite.into(),
-        case: checkpoint.case.into(),
-        checkpoint: checkpoint.checkpoint.into(),
+        suite,
+        case,
+        checkpoint,
         output_config: config,
         binding_before: expected,
         binding_after,
@@ -345,16 +354,25 @@ pub fn capture(
 
 /// Read a bounded snapshot after an observation fails and attempts cleanup.
 /// The success path does not request this diagnostic snapshot.
-pub fn failure_snapshot(io: &mut impl Io, error: &str, head: u32, sor: u32) -> alloc::string::String {
-    use core::fmt::Write;
-    let mut text = alloc::format!("error={} head={head} sor={sor}", error.replace(' ', "_"));
+#[cfg(any(target_os = "none", test))]
+pub fn failure_snapshot(io: &mut impl Io, error: &str, head: u32, sor: u32)
+    -> Result<alloc::string::String, core::fmt::Error> {
+    use crate::gpu::text::Text;
+    use core::fmt::{self, Write};
+    let word = |out: &mut Text, error: &str| -> fmt::Result {
+        error.chars().try_for_each(|ch| out.write_char(if ch == ' ' { '_' } else { ch }))
+    };
+    let mut text = Text::default();
+    text.write_str("error=")?;
+    word(&mut text, error)?;
+    write!(text, " head={head} sor={sor}")?;
     for register in [0x61009c, 0x6100ac, 0x616308 + head as usize * 0x800, 0x640004] {
         let value = io.read(register);
-        let _ = write!(text, " r{register:06x}={value:08x}");
+        write!(text, " r{register:06x}={value:08x}")?;
     }
     match io.context_status() {
-        Ok(status) => { let _ = write!(text, " status={status:08x}"); }
-        Err(error) => { let _ = write!(text, " status_error={}", error.replace(' ', "_")); }
+        Ok(status) => write!(text, " status={status:08x}")?,
+        Err(error) => { text.write_str(" status_error=")?; word(&mut text, error)?; }
     }
     // Keep the viewport, output route and dithering bank pairs.
     for method in [0x200 + sor * 0x20, 0x404 + head * 0x300,
@@ -362,16 +380,16 @@ pub fn failure_snapshot(io: &mut impl Io, error: &str, head: u32, sor: u32) -> a
         0x4b8 + head * 0x300, 0x4bc + head * 0x300, 0x4c0 + head * 0x300] {
         let active = io.read(0x640000 + method as usize);
         let assembly = io.read(0x660000 + method as usize);
-        let _ = write!(text, " method={method:08x} active={active:08x} assembly={assembly:08x}");
+        write!(text, " method={method:08x} active={active:08x} assembly={assembly:08x}")?;
     }
     for index in 0..5 {
         match io.sample(index) {
-            Ok(Some(sample)) => { let _ = write!(text, " sample{index}={:08x}:{:08x}", sample.crc, sample.crc2); }
-            Ok(None) => { let _ = write!(text, " sample{index}=unwritten"); }
-            Err(error) => { let _ = write!(text, " sample{index}={}", error.replace(' ', "_")); }
+            Ok(Some(sample)) => write!(text, " sample{index}={:08x}:{:08x}", sample.crc, sample.crc2)?,
+            Ok(None) => write!(text, " sample{index}=unwritten")?,
+            Err(error) => { write!(text, " sample{index}=")?; word(&mut text, error)?; }
         }
     }
-    text
+    Ok(text.finish())
 }
 
 /// Driver boundary for a suite checkpoint whose binding is pinned by the shared
