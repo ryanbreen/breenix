@@ -2689,7 +2689,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         inode.mtime = at;
         inode.ctime = at;
         // nblocks is the extents' sum (F7): the write unmapped `removed` of
-        // them and maps every block of [start, rounded), so the file's other
+        // them and maps the blocks of [start, rounded), so the file's other
         // extents need not be read (review M4).
         inode.nblocks = inode.nblocks.checked_sub(removed)
             .and_then(|kept| kept.checked_add((rounded - start) / BLOCK_SIZE as u64))

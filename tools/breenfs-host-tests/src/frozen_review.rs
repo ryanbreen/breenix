@@ -1375,7 +1375,7 @@ fn m3_a_crash_between_trim_batches_resumes_at_mount() {
 // Review C1 on #3362: N+1 shrinks a file whose pages frozen N still holds,
 // then writes past the new end. N's drain maps those pages, so N+1's trim,
 // replayed onto N's installed view, leaves extents pending that N+1's view
-// never held. The write must publish, and the bytes between the new end and
+// did not hold. The write must publish, and the bytes between the new end and
 // the write must read as zeros, live and cold.
 #[test]
 fn c1_growth_after_a_shrink_during_a_freeze_finishes_the_replayed_trim() {
@@ -1383,7 +1383,7 @@ fn c1_growth_after_a_shrink_during_a_freeze_finishes_the_replayed_trim() {
     let block = BLOCK_SIZE as u64;
     let (disk, fs) = mount(image(16384, 4096, &[(b"file", 0, 0)]), true, 2_415_156_200);
     let node = open(&fs, b"file");
-    // One page in every other block: N's drain maps each as its own extent,
+    // One page in each even block: N's drain maps each as its own extent,
     // more than one trim batch removes.
     for page in 0..PAGES {
         assert_eq!(write_at(&fs, &node, 2 * page * block, &[FRAGMENT; BLOCK_SIZE]), Ok(BLOCK_SIZE));
@@ -1418,7 +1418,7 @@ fn newest_superblock(disk: &Disk) -> Superblock {
 // and a later upgrade would replay the old trim over its fsynced writes. The
 // format gives unknown ro_compat bits a read-only mount only (format.md,
 // offset 72), so an image with a trim pending must set the TRIM bit (bit 0),
-// and an image with none must leave it clear.
+// and an image without one must leave it clear.
 #[test]
 fn c2_a_pending_trim_sets_the_read_only_compatible_bit() {
     const RO_COMPAT_TRIM: u64 = 1;
@@ -1513,7 +1513,7 @@ fn m4_an_unaligned_shrink_collects_no_extent_list() {
     assert_eq!(read_at(&fs, &node, 0, BLOCK_SIZE), [FRAGMENT; 100]);
 }
 
-/// Grant away all but `available` of the blocks operations that free space
+/// Grant away the blocks beyond `available` that operations freeing space
 /// may use (design 2.8), as another operation's outstanding grant would.
 fn hold_all_but(fs: &Fs, available: u64) -> Grant {
     let mut state = fs.inner.state.lock();
@@ -1524,7 +1524,7 @@ fn hold_all_but(fs: &Fs, available: u64) -> Grant {
 
 // Review M7 on #3362: a nearly full volume admits a shrink but each later
 // batch of its trim asked the ledger for a fixed 18-edit worst case, larger
-// than the space that admitted the shrink, so the trim never continued. The
+// than the space that admitted the shrink, so the trim did not continue. The
 // space the shrink was granted, and one generation's copy-on-write headroom,
 // carry the trim to its end, and the file can grow again.
 #[test]
@@ -1558,7 +1558,7 @@ fn m7_the_space_that_admits_a_shrink_finishes_its_trim() {
 
 // Review M8 on #3362: a write that starts at RLIMIT_FSIZE is refused for the
 // limit (the caller raises SIGXFSZ), not for the trim it would finish first.
-// With every block granted away, a trim batch cannot be admitted.
+// With the free blocks granted away, a trim batch cannot be admitted.
 #[test]
 fn m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim() {
     let block = BLOCK_SIZE as u64;
@@ -1574,7 +1574,7 @@ fn m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim() {
     assert!(matches!(written, Err(WriteError::FileSizeLimit)), "write at the limit: {written:?}");
 }
 
-// Review M6 on #3362: writable mount recovery ran trim batches for every
+// Review M6 on #3362: writable mount recovery ran trim batches for each
 // writable root before it exposed the mount, so a refused batch allocation
 // became EIO and the mount failed, and a trim pending in a root other than
 // the one mounted could fail that mount. A batch refused for memory parks
