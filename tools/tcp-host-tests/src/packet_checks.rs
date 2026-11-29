@@ -102,7 +102,6 @@ fn receive_dma() {
 }
 
 fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
-    let data = frame.frames.slice(L2_L3, frame.frames.len() - L2_L3);
     let ip = net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: net::LOCAL_IP,
@@ -111,7 +110,9 @@ fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
     tcp::handle_tcp(
         &ip,
         tcp::TcpInput::Owned {
-            data,
+            data: &frame.frames,
+            offset: L2_L3,
+            len: frame.frames.len() - L2_L3,
             replenished,
         },
     );

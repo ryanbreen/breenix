@@ -203,14 +203,12 @@ pub(super) fn handle_ipv4_frames(
     frame: &crate::drivers::virtio::net_mmio::RxFrame,
 ) {
     let _ = handle_ipv4_packet(ip, false, || {
-        let data = frame.frames.slice(
-            super::ethernet::ETHERNET_HEADER_SIZE + ip.header.len(),
-            ip.total_length as usize - ip.header.len(),
-        );
         super::tcp::handle_tcp(
             ip,
             super::tcp::TcpInput::Owned {
-                data,
+                data: &frame.frames,
+                offset: super::ethernet::ETHERNET_HEADER_SIZE + ip.header.len(),
+                len: ip.total_length as usize - ip.header.len(),
                 replenished: frame.replenished,
             },
         );

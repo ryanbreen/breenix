@@ -1122,8 +1122,8 @@ impl TcpConnection {
         if take == 0 {
             return 0;
         }
-        for piece in bytes.slice(offset, take).iter() {
-            self.rx_buffer.push(piece.clone());
+        for (piece, range) in bytes.ranges(offset, take) {
+            self.rx_buffer.push(piece.slice(range));
         }
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         self.rx_publish_ns = secs.saturating_mul(1_000_000_000).saturating_add(nanos);
@@ -2985,7 +2985,9 @@ enum Inbound<'a> {
     Borrowed(&'a [u8]),
     #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     Owned {
-        data: Fragments,
+        data: &'a Fragments,
+        offset: usize,
+        len: usize,
         replenished: bool,
     },
 }
@@ -2995,7 +2997,7 @@ impl Inbound<'_> {
         match self {
             Self::Borrowed(bytes) => bytes.len(),
             #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
-            Self::Owned { data, .. } => data.len(),
+            Self::Owned { len, .. } => *len,
         }
     }
 
@@ -3019,7 +3021,13 @@ impl Inbound<'_> {
         match self {
             Self::Borrowed(bytes) => copy_fragments(&COPY_RX_FRAMES, &bytes[offset..offset + len]),
             #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
-            Self::Owned { data, replenished } => {
+            Self::Owned {
+                data,
+                offset: start,
+                replenished,
+                ..
+            } => {
+                let offset = start + offset;
                 if *replenished {
                     Ok(data.slice(offset, len))
                 } else {
@@ -3030,8 +3038,7 @@ impl Inbound<'_> {
                     while copied < len {
                         let size = (len - copied).min(FRAME_SIZE);
                         let mut frame = COPY_RX_FRAMES.take().ok_or(())?;
-                        data.slice(offset + copied, size)
-                            .copy_to(&mut frame.writable()[..size]);
+                        data.copy_range_to(offset + copied, &mut frame.writable()[..size]);
                         retained.push(frame.into_fragment(0..size))?;
                         copied += size;
                     }
@@ -3055,12 +3062,15 @@ fn copy_fragments<const N: usize>(
     Ok(fragments)
 }
 
-/// A TCP segment can arrive in a borrowed buffer or in DMA-owned fragments.
+/// A TCP segment can arrive in a borrowed buffer or as a range of DMA-owned
+/// fragments that the driver pins for the duration of this call.
 pub enum TcpInput<'a> {
     Borrowed(&'a [u8]),
     #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     Owned {
-        data: Fragments,
+        data: &'a Fragments,
+        offset: usize,
+        len: usize,
         replenished: bool,
     },
 }
@@ -3084,24 +3094,35 @@ pub fn handle_tcp<'a>(ip: &Ipv4Packet, data: impl Into<TcpInput<'a>>) {
             (header, Inbound::Borrowed(payload))
         }
         #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
-        TcpInput::Owned { data, replenished } => {
-            let seed = pseudo_header_sum(ip.src_ip, ip.dst_ip, data.len());
-            if checksum_fragments(seed, data.iter().map(|piece| piece.bytes())) != 0 {
+        TcpInput::Owned {
+            data,
+            offset,
+            len,
+            replenished,
+        } => {
+            let mut chunks = data
+                .ranges(offset, len)
+                .map(|(piece, range)| &piece.bytes()[range]);
+            let first = chunks.next();
+            let seed = pseudo_header_sum(ip.src_ip, ip.dst_ip, len);
+            if checksum_fragments(seed, first.into_iter().chain(chunks)) != 0 {
                 RX_CHECKSUM_REJECTED.fetch_add(1, Ordering::Relaxed);
                 return;
             }
             // The first buffer fits a TCP header of up to 60 bytes.
-            let Some(first) = data.iter().next() else {
+            let Some(first) = first else {
                 return;
             };
-            let Some((header, tail)) = TcpHeader::parse(first.bytes()) else {
+            let Some((header, tail)) = TcpHeader::parse(first) else {
                 return;
             };
             let header_len = first.len() - tail.len();
             (
                 header,
                 Inbound::Owned {
-                    data: data.slice(header_len, data.len() - header_len),
+                    data,
+                    offset: offset + header_len,
+                    len: len - header_len,
                     replenished,
                 },
             )

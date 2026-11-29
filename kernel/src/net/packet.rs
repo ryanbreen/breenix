@@ -267,32 +267,54 @@ impl Fragments {
             .map(|entry| entry.as_ref().unwrap())
     }
 
-    pub fn slice(&self, mut offset: usize, mut len: usize) -> Self {
+    /// Borrow only the parts of fragments intersecting this byte range.
+    pub fn ranges(
+        &self,
+        mut offset: usize,
+        mut len: usize,
+    ) -> impl Iterator<Item = (&Fragment, Range<usize>)> {
         debug_assert!(offset <= self.len && len <= self.len - offset);
-        let mut selected = Self::new();
-        for piece in self.iter() {
+        let mut pieces = self.iter();
+        core::iter::from_fn(move || {
             if len == 0 {
-                break;
+                return None;
             }
-            if offset >= piece.len() {
-                offset -= piece.len();
-                continue;
+            for piece in pieces.by_ref() {
+                if offset >= piece.len() {
+                    offset -= piece.len();
+                    continue;
+                }
+                let take = (piece.len() - offset).min(len);
+                let range = offset..offset + take;
+                len -= take;
+                offset = 0;
+                return Some((piece, range));
             }
-            let take = (piece.len() - offset).min(len);
+            None
+        })
+    }
+
+    pub fn slice(&self, offset: usize, len: usize) -> Self {
+        let mut selected = Self::new();
+        for (piece, range) in self.ranges(offset, len) {
             // A slice uses at most as many entries as its source.
-            selected.push(piece.slice(offset..offset + take)).unwrap();
-            len -= take;
-            offset = 0;
+            selected.push(piece.slice(range)).unwrap();
         }
         selected
     }
 
     #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     pub fn copy_to(&self, out: &mut [u8]) {
+        self.copy_range_to(0, out);
+    }
+
+    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+    pub fn copy_range_to(&self, offset: usize, out: &mut [u8]) {
         let mut at = 0;
-        for piece in self.iter() {
-            out[at..at + piece.len()].copy_from_slice(piece.bytes());
-            at += piece.len();
+        for (piece, range) in self.ranges(offset, out.len()) {
+            let bytes = &piece.bytes()[range];
+            out[at..at + bytes.len()].copy_from_slice(bytes);
+            at += bytes.len();
         }
     }
 }

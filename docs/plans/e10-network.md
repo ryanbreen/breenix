@@ -640,6 +640,10 @@ concurrency, loss or RTT named in the prediction.
 - The TCP syscall handoff fills the final frame ranges through the existing
   user-copy primitives. A send checks the connection incarnation again
   after copy-in because another thread can disconnect and reuse the tuple.
+- IPv4 and TCP parse borrowed ranges of the received frame because making
+  separate owning slices at each layer adds frame reference traffic before
+  TCP can retain the payload. Publish the selected ranges directly to the
+  stream so a temporary slice does not take a second set of references.
 - A TCP read reserves the stream prefix during the socket wait's readiness
   check and copies after the wait ends because the second check runs with
   preemption disabled. A failed copy leaves its fragment and the remaining
