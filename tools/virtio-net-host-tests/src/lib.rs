@@ -9,6 +9,7 @@
 //! its device in statics and is initialised once.
 
 pub mod device;
+pub mod net;
 pub mod support;
 
 /// The kernel's `serial_println!`, discarded.
@@ -62,6 +63,37 @@ pub mod arch_impl {
 }
 
 pub mod memory {
+    pub mod dma {
+        use std::alloc::{alloc_zeroed, dealloc, Layout};
+
+        pub enum Limit { Any }
+        pub struct DmaBuffer {
+            ptr: *mut u8,
+            layout: Layout,
+        }
+        unsafe impl Send for DmaBuffer {}
+        unsafe impl Sync for DmaBuffer {}
+        impl DmaBuffer {
+            pub fn virt(&self) -> *mut u8 { self.ptr }
+            pub fn bus(&self) -> u64 { self.ptr as u64 }
+            pub fn leak(self) -> (*mut u8, u64) { (self.ptr, self.bus()) }
+            pub fn free(self) {
+                unsafe { dealloc(self.ptr, self.layout) };
+            }
+        }
+        pub fn alloc(bytes: usize, _: Limit) -> Option<DmaBuffer> {
+            let frames = bytes.div_ceil(4096);
+            if frames == 0 || !crate::device::allocation_allowed(frames) { return None; }
+            let layout = Layout::from_size_align(frames * 4096, 4096).ok()?;
+            let ptr = unsafe { alloc_zeroed(layout) };
+            (!ptr.is_null()).then_some(DmaBuffer { ptr, layout })
+        }
+        pub fn bus_of(virt: u64) -> u64 { virt }
+        pub fn queue_page_number(bus: u64) -> Result<u32, &'static str> {
+            u32::try_from(bus >> 12).map_err(|_| "DMA address out of range")
+        }
+    }
+
     #[derive(Clone, Copy)]
     pub struct VirtAddr(u64);
     impl VirtAddr {

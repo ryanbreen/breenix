@@ -16,11 +16,26 @@ pub mod addr {
         Unix,
         Inet { addr: [u8; 4], port: u16 },
     }
+    pub fn read_sockaddr(_: u64, _: u32, _: u16) -> Result<SockAddr, i32> {
+        unreachable!()
+    }
+    pub fn write_sockaddr(_: &SockAddr, _: u64, _: u64) -> Result<(), i32> {
+        unreachable!()
+    }
 }
 
 pub mod wait {
     use super::object::Socket;
     use crate::errno::EAGAIN;
+    use core::cell::RefCell;
+
+    thread_local! {
+        static ON_WAIT: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+    }
+
+    pub fn on_wait(hook: impl FnOnce() + 'static) {
+        ON_WAIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
 
     pub fn now_ns() -> u64 {
         crate::harness::now_ms() * 1_000_000
@@ -28,24 +43,55 @@ pub mod wait {
 
     pub fn wait_until<R>(
         _: &Socket,
-        _: bool,
+        nonblock: bool,
         _: Option<u64>,
         mut check: impl FnMut() -> Option<Result<R, i32>>,
     ) -> Result<R, i32> {
-        check().unwrap_or(Err(EAGAIN))
+        if let Some(result) = check() {
+            return result;
+        }
+        if !nonblock {
+            let hook = ON_WAIT.with(|slot| slot.borrow_mut().take());
+            if let Some(hook) = hook {
+                hook();
+                return check().unwrap_or(Err(EAGAIN));
+            }
+        }
+        Err(EAGAIN)
     }
 }
 
 // No TCP test constructs a socket from another protocol.
-pub struct UnusedProtocol(core::convert::Infallible);
+pub struct UnusedProtocol<const UNIX: bool>(core::convert::Infallible);
 
-impl UnusedProtocol {
+impl UnusedProtocol<true> {
+    pub fn supports_kind(_: u16) -> bool {
+        unreachable!()
+    }
+    pub fn new<T>(_: T) -> Self {
+        unreachable!()
+    }
+    pub fn new_pair(
+        _: u16,
+        _: object::UCred,
+    ) -> Result<
+        (
+            alloc::sync::Arc<object::Socket>,
+            alloc::sync::Arc<object::Socket>,
+        ),
+        i32,
+    > {
+        unreachable!()
+    }
+}
+
+impl<const UNIX: bool> UnusedProtocol<UNIX> {
     pub fn detach(&mut self) -> Self {
         match self.0 {}
     }
 }
 
-impl object::ProtoOps for UnusedProtocol {
+impl<const UNIX: bool> object::ProtoOps for UnusedProtocol<UNIX> {
     fn bind(&self, _: &alloc::sync::Arc<object::Socket>, _: &addr::SockAddr) -> Result<(), i32> {
         match self.0 {}
     }
@@ -89,9 +135,14 @@ impl object::ProtoOps for UnusedProtocol {
 }
 
 pub mod udp {
-    pub use super::UnusedProtocol as UdpSock;
+    pub type UdpSock = super::UnusedProtocol<false>;
+    impl UdpSock {
+        pub fn new() -> Result<Self, i32> {
+            unreachable!()
+        }
+    }
 }
 
 pub mod unix {
-    pub use super::UnusedProtocol as UnixSock;
+    pub type UnixSock = super::UnusedProtocol<true>;
 }

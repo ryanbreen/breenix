@@ -83,16 +83,24 @@ pub fn tcp_batch_limit(_dst: [u8; 4]) -> Option<usize> {
     crate::harness::batch_limit()
 }
 
-/// A batch for the device to segment: recorded, or refused while the harness
-/// refuses output.
-pub fn send_tcp_batch(
+/// Route the production transport head and fragments to the selected test wire.
+pub fn send_tcp_fragments(
     src: [u8; 4],
     dst: [u8; 4],
     _ttl: u8,
-    segment: &[u8],
-    mss: u16,
+    head: packet::Head,
+    fragments: &packet::Fragments,
+    mss: Option<u16>,
 ) -> Result<(), BatchError> {
-    crate::harness::batch_output(src, dst, segment, mss)
+    if let Some(result) = crate::packet_checks::wire_fragments(head.bytes(), fragments, mss) {
+        return result;
+    }
+    let mss = mss.ok_or(BatchError::Unavailable)?;
+    let mut segment = head.bytes().to_vec();
+    let prefix = segment.len();
+    segment.resize(prefix + fragments.len(), 0);
+    fragments.copy_to(&mut segment[prefix..]);
+    crate::harness::batch_output(src, dst, &segment, mss)
 }
 
 pub mod ipv4 {
@@ -124,3 +132,5 @@ pub mod icmp {
         }
     }
 }
+
+pub use virtio_net_host_tests::net::packet;

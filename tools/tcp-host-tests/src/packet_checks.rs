@@ -1,0 +1,493 @@
+//! Exercise the socket syscall, TCP and the MMIO rings with one scripted peer.
+//! Device DMA and user access are the only external operations in the trace.
+
+use crate::{
+    fail_alloc,
+    harness::{self, Flow, PEER_IP, SMSS},
+    net::{self, tcp},
+    process,
+    socket::{
+        object::{Socket, SocketProto},
+        tcp::TcpSock,
+    },
+    syscall::{self, SyscallResult},
+};
+use core::cell::Cell;
+use virtio_net_host_tests::{
+    device::{self, f, Config},
+    drivers::virtio::net_mmio,
+};
+
+const L2_L3: usize = 34;
+const HEADERS: usize = L2_L3 + 20;
+const PAYLOAD: usize = SMSS as usize;
+
+thread_local! {
+    static WIRE: Cell<bool> = const { Cell::new(false) };
+    static COPY: Cell<Option<(usize, usize, usize)>> = const { Cell::new(None) };
+    static COPY_BYTES: Cell<usize> = const { Cell::new(0) };
+}
+
+pub fn user_copy(dst: usize, src: usize, len: usize) {
+    COPY.set(Some((dst, src, len)));
+    COPY_BYTES.set(COPY_BYTES.get() + len);
+}
+
+pub fn wire_output(segment: &[u8]) -> Option<Result<(), &'static str>> {
+    if !WIRE.get() {
+        return None;
+    }
+    let mut frame = [0u8; HEADERS + PAYLOAD];
+    frame[12..14].copy_from_slice(&0x800u16.to_be_bytes());
+    frame[L2_L3..L2_L3 + segment.len()].copy_from_slice(segment);
+    Some(net_mmio::transmit(&frame[..L2_L3 + segment.len()]))
+}
+
+pub fn wire_fragments(
+    head: &[u8],
+    fragments: &net::packet::Fragments,
+    mss: Option<u16>,
+) -> Option<Result<(), net::BatchError>> {
+    if !WIRE.get() {
+        return None;
+    }
+    let mut frame = [0u8; L2_L3 + 60];
+    frame[12..14].copy_from_slice(&0x800u16.to_be_bytes());
+    frame[L2_L3..L2_L3 + head.len()].copy_from_slice(head);
+    let offload = mss.map(|mss| net_mmio::TxOffload::Tcp4 { mss });
+    Some(
+        net_mmio::transmit_fragments(&frame[..L2_L3 + head.len()], fragments, offload).map_err(
+            |error| match error {
+                net_mmio::OffloadError::Unsupported(_) => net::BatchError::Unavailable,
+                net_mmio::OffloadError::Device(_) => net::BatchError::Refused,
+            },
+        ),
+    )
+}
+
+fn drain_device() {
+    device::with(|d| {
+        d.process_tx(1);
+        assert!(d.errors.is_empty(), "{:?}", d.errors);
+    });
+}
+
+fn deliver_to_tcp(flow: &Flow, payload: &[u8]) -> usize {
+    deliver_to_tcp_at(flow, flow.peer_next(), payload)
+}
+
+fn deliver_to_tcp_at(flow: &Flow, seq: u32, payload: &[u8]) -> usize {
+    let segment = tcp::build_tcp_packet_with_checksum(
+        PEER_IP,
+        net::LOCAL_IP,
+        flow.id.remote_port,
+        flow.id.local_port,
+        seq,
+        flow.info().send_unack,
+        tcp::TcpFlags::ack(),
+        65_535,
+        payload,
+    );
+    let mut frame = [0u8; HEADERS + PAYLOAD];
+    let frame = &mut frame[..L2_L3 + segment.len()];
+    frame[L2_L3..].copy_from_slice(&segment);
+    let addr = device::with(|d| {
+        let addr = d.next_rx_buffer(0) as usize + d.header_len() + HEADERS;
+        assert!(d.deliver(0, frame));
+        addr
+    });
+    addr
+}
+
+fn receive_dma() -> bool {
+    let frame = net_mmio::receive().expect("RX completion");
+    let replenished = frame.replenished;
+    receive_dma_with_refill(&frame, replenished);
+    drop(frame);
+    net_mmio::recycle_rx_buffers();
+    replenished
+}
+
+fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
+    let ip = net::ipv4::Ipv4Packet {
+        src_ip: PEER_IP,
+        dst_ip: net::LOCAL_IP,
+        payload: &[],
+    };
+    tcp::handle_tcp(
+        &ip,
+        tcp::TcpInput::Owned {
+            data: &frame.frames,
+            offset: L2_L3,
+            len: frame.frames.len() - L2_L3,
+            replenished,
+        },
+    );
+}
+
+// Fill the real virtqueue with device-owned copies, then queue a full
+// segment in smaller writes. The sender may retry when descriptors return.
+fn send_with_ring_full(flow: &Flow, payload: &[u8; PAYLOAD], stride: usize) -> Vec<u64> {
+    let frame = [0u8; 64];
+    let mut filled = 0;
+    while net_mmio::transmit(&frame).is_ok() {
+        filled += 1;
+        assert!(filled <= 16);
+    }
+    drain_device();
+    let before = flow.info().send_max;
+    let wire_before = device::with(|d| d.tx.len());
+    let mut addresses = Vec::new();
+    for part in payload.chunks(stride) {
+        assert_eq!(
+            syscall::socket::sys_sendto(3, part.as_ptr() as u64, part.len() as u64, 0, 0, 0),
+            SyscallResult::Ok(part.len() as u64),
+        );
+        addresses.push(COPY.get().unwrap().0 as u64);
+    }
+    assert_eq!(
+        flow.info().send_max,
+        before,
+        "a refused segment must stay unsent"
+    );
+    assert_eq!(device::with(|d| d.tx.len()), wire_before);
+    device::with(|d| d.complete_tx(1, usize::MAX));
+    assert_ne!(net_mmio::reclaim_tx_completed(), 0);
+    tcp::drain_deferred_tx();
+    drain_device();
+    let sent = flow.info().send_max;
+    assert_eq!(sent, before.wrapping_add(PAYLOAD as u32));
+    flow.ack(sent);
+
+    let dma_addresses = device::with(|d| {
+        let packet = &d.tx[wire_before];
+        assert_eq!(&packet.bytes[d.header_len() + HEADERS..], payload);
+        assert_eq!(
+            tcp::tcp_checksum(
+                net::LOCAL_IP,
+                PEER_IP,
+                &packet.bytes[d.header_len() + L2_L3..]
+            ),
+            0
+        );
+        packet
+            .descriptors
+            .iter()
+            .filter_map(|&(addr, _, _)| addresses.contains(&addr).then_some(addr))
+            .collect()
+    });
+    device::with(|d| d.complete_tx(1, usize::MAX));
+    net_mmio::reclaim_tx_completed();
+    dma_addresses
+}
+
+fn assert_dma_keeps_frame_after_ack(bus: u64) {
+    let mut all_free = Vec::new();
+    while let Ok(frame) = tcp::tcp_send_frame() {
+        assert_ne!(
+            frame.bus(),
+            bus,
+            "ACK freed backing while DMA still owned it"
+        );
+        all_free.push(frame);
+    }
+    device::with(|d| d.complete_tx(1, 1));
+    assert_eq!(net_mmio::reclaim_tx_completed(), 1);
+    assert_eq!(
+        tcp::tcp_send_frame().unwrap().bus(),
+        bus,
+        "DMA retirement frees the last reference"
+    );
+}
+
+#[test]
+fn packet_storage_moves_between_user_tcp_and_dma() {
+    let _serial = harness::lock(5_000_000);
+    let flow = Flow::connect(40501);
+    let followup = Flow::connect(40507);
+    let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
+    let payload = core::array::from_fn::<_, PAYLOAD, _>(|i| (i % 251) as u8);
+    let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
+    cfg.queue_max = 16;
+    device::install(cfg);
+    net_mmio::init().expect("fake virtio init");
+    device::with(|d| {
+        d.hold_tx = true;
+        d.suppress_notify = true;
+        d.publish_avail_event(1);
+    });
+    WIRE.set(true);
+    process::with_socket_fd(sk.clone(), || {
+        COPY_BYTES.set(0);
+        let (sent, tx_allocs) = fail_alloc::count(|| {
+            syscall::socket::sys_sendto(3, payload.as_ptr() as u64, payload.len() as u64, 0, 0, 0)
+        });
+        assert_eq!(sent, SyscallResult::Ok(PAYLOAD as u64));
+        let tx_copy_bytes = COPY_BYTES.get();
+        let tx_destination = COPY.get().unwrap().0;
+        // Put the TCP and DMA retirements in the reverse order.
+        drain_device();
+        flow.ack(flow.at(1));
+        let tx_direct = device::with(|d| {
+            let packet = &d.tx[0];
+            let start = d.header_len() + HEADERS;
+            assert_eq!(&packet.bytes[start..], payload);
+            assert_eq!(
+                tcp::tcp_checksum(
+                    net::LOCAL_IP,
+                    PEER_IP,
+                    &packet.bytes[d.header_len() + L2_L3..]
+                ),
+                0
+            );
+            let mut offset = start;
+            for &(addr, len, _) in &packet.descriptors {
+                let len = len as usize;
+                if offset < len {
+                    assert_eq!(
+                        unsafe {
+                            core::slice::from_raw_parts(
+                                (addr as usize + offset) as *const u8,
+                                PAYLOAD.min(len - offset),
+                            )
+                        },
+                        &payload[..PAYLOAD.min(len - offset)]
+                    );
+                    return addr as usize + offset == tx_destination;
+                }
+                offset -= len;
+            }
+            false
+        });
+
+        assert!(tx_direct, "the driver must gather the user-filled frame");
+        assert_dma_keeps_frame_after_ack(tx_destination as u64);
+
+        let rx_source = deliver_to_tcp(&flow, &payload);
+        let mut received = [0u8; PAYLOAD];
+        let mut arrival_clones = 0;
+        COPY_BYTES.set(0);
+        let (read, rx_allocs) = fail_alloc::count(|| {
+            net::packet::FRAME_CLONES.set(0);
+            receive_dma();
+            arrival_clones = net::packet::FRAME_CLONES.get();
+            syscall::socket::sys_recvfrom(3, received.as_mut_ptr() as u64, PAYLOAD as u64, 0, 0, 0)
+        });
+        assert_eq!(read, SyscallResult::Ok(PAYLOAD as u64));
+        assert_eq!(received, payload);
+        assert!(
+            arrival_clones <= 2,
+            "one in-order DMA frame took {arrival_clones} reference acquisitions before copy-out"
+        );
+        let rx_direct = COPY.get().unwrap().1 == rx_source;
+        let rx_copy_bytes = COPY_BYTES.get();
+        let odd_join_direct = send_with_ring_full(&flow, &payload, 733).len() == 2;
+        assert!(
+            send_with_ring_full(&flow, &payload, 81).is_empty(),
+            "a chain larger than the ring must use the copy buffers",
+        );
+        assert_eq!(
+            (tx_copy_bytes, rx_direct.then_some(rx_copy_bytes), tx_allocs, rx_allocs, tx_direct, odd_join_direct),
+            (PAYLOAD, Some(PAYLOAD), 0, 0, true, true),
+            "(TX user copy bytes, RX bytes copied from DMA, TX heap, RX heap, TX directly from user copy, odd TX fragments directly from user copy)"
+        );
+
+        let mut rx = [0; PAYLOAD];
+        deliver_to_tcp(&followup, &payload);
+        let held = net_mmio::receive().unwrap();
+        receive_dma_with_refill(&held, false);
+        drop(held);
+        net_mmio::recycle_rx_buffers();
+        assert_eq!(tcp::tcp_recv(&followup.id, &mut rx), Ok(PAYLOAD));
+        assert_eq!(rx, payload);
+        tcp::tcp_close_connection(&followup.id, true, false).unwrap();
+    });
+    WIRE.set(false);
+    drop(sk);
+}
+
+#[test]
+fn connection_reads_release_fragment_admission() {
+    let _serial = harness::lock(5_100_000);
+    let mut first = Flow::connect(40502);
+    let mut second = Flow::connect(40503);
+
+    // A slow reader consumes the fragment allowance before its byte window.
+    for _ in 0..96 {
+        first.send(64);
+    }
+    let drops = harness::stat("rx_admission_drops");
+    let first_overflow = [0x5a; 64];
+    first.send(first_overflow.len());
+    assert_eq!(harness::stat("rx_admission_drops"), drops + 1);
+
+    second.send(64);
+    assert_eq!(second.read(64), 64);
+    assert_eq!(first.read(64), 64);
+    // The next write to the freed slot is accepted at the original sequence.
+    let segment = tcp::build_tcp_packet_with_checksum(
+        PEER_IP,
+        net::LOCAL_IP,
+        first.id.remote_port,
+        first.id.local_port,
+        first.peer_next().wrapping_sub(64),
+        first.info().send_unack,
+        tcp::TcpFlags::ack(),
+        65_535,
+        &first_overflow,
+    );
+    let ip = net::ipv4::Ipv4Packet {
+        src_ip: PEER_IP,
+        dst_ip: net::LOCAL_IP,
+        payload: &segment,
+    };
+    tcp::handle_tcp(&ip, segment.as_slice());
+    assert_eq!(first.read(96 * 64), 96 * 64);
+    tcp::tcp_close_connection(&first.id, true, false).unwrap();
+    tcp::tcp_close_connection(&second.id, true, false).unwrap();
+}
+
+#[test]
+fn connection_ack_releases_fragment_admission() {
+    let _serial = harness::lock(5_200_000);
+    let first = Flow::connect(40504);
+    let second = Flow::connect(40505);
+
+    for _ in 0..64 {
+        first.write(64);
+    }
+    assert_eq!(
+        tcp::tcp_sendmsg(&first.id, &[0x5a; 64], false),
+        Err(crate::errno::EAGAIN)
+    );
+    second.write(64);
+    first.ack(first.info().send_max);
+    first.write(64);
+    tcp::tcp_close_connection(&first.id, true, false).unwrap();
+    tcp::tcp_close_connection(&second.id, true, false).unwrap();
+}
+
+#[test]
+fn shared_pressure_keeps_a_borrowed_receiver_moving() {
+    let _serial = harness::lock(5_400_000);
+    let mut slow: Vec<_> = (40510..40514).map(Flow::connect).collect();
+    for flow in &mut slow {
+        for _ in 0..96 {
+            flow.send(64);
+        }
+    }
+    let mut reader = Flow::connect(40514);
+    let reads: Vec<_> = (0..2)
+        .map(|_| {
+            reader.send(64);
+            tcp::tcp_recv(&reader.id, &mut [0; 64])
+        })
+        .collect();
+    for flow in slow.iter().chain([&reader]) {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!(reads, [Ok(64), Ok(64)], "reader can recycle its frame under pressure");
+}
+
+#[test]
+fn shared_pressure_keeps_mmio_receive_moving() {
+    let _serial = harness::lock(5_500_000);
+    let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
+    cfg.queue_max = 16;
+    device::install(cfg);
+    net_mmio::init().expect("fake virtio init");
+
+    let gaps: Vec<_> = (40520..40523).map(Flow::connect).collect();
+    let drops = harness::stat("rx_admission_drops");
+    for flow in &gaps {
+        for i in 1..=32 {
+            deliver_to_tcp_at(flow, flow.peer_next().wrapping_add(i * 2), &[0x3c]);
+            receive_dma();
+        }
+    }
+    let gap_drops = harness::stat("rx_admission_drops") - drops;
+
+    let slow: Vec<_> = (40523..40529).map(Flow::connect).collect();
+    let packet = [0x5a; 64];
+    for flow in &slow {
+        for i in 0..96 {
+            deliver_to_tcp_at(flow, flow.peer_next().wrapping_add(i * 64), &packet);
+            receive_dma();
+        }
+    }
+    let reader = Flow::connect(40529);
+    deliver_to_tcp_at(&reader, reader.peer_next(), &packet);
+    let replenished = receive_dma();
+    let mut bytes = [0; 64];
+    let read = tcp::tcp_recv(&reader.id, &mut bytes);
+    for flow in slow.iter().chain(&gaps).chain([&reader]) {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert!(!replenished, "the reader needed the copy pool to make progress");
+    assert_eq!((gap_drops, read, bytes), (32, Ok(64), packet));
+}
+
+#[test]
+fn shared_pressure_keeps_a_fresh_writer_moving() {
+    let _serial = harness::lock(5_600_000);
+    let slow: Vec<_> = (40530..40550).map(Flow::connect).collect();
+    let packet = [0x5a; 64];
+    for flow in &slow {
+        for _ in 0..64 {
+            if tcp::tcp_sendmsg(&flow.id, &packet, false) == Err(crate::errno::EAGAIN) {
+                break;
+            }
+        }
+    }
+    let writer = Flow::connect(40550);
+    let ready = || {
+        tcp::tcp_poll_events(&writer.id).unwrap() & crate::ipc::poll::events::POLLOUT as u16 != 0
+    };
+    let write = || tcp::tcp_sendmsg(&writer.id, &packet, false);
+    let first = (ready(), write());
+    let blocked = (ready(), write());
+    writer.ack(writer.info().send_max);
+    let after_ack = (ready(), write());
+    for flow in slow.iter().chain([&writer]) {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!(first, (true, Ok(64)));
+    assert_eq!(blocked, (false, Err(crate::errno::EAGAIN)));
+    assert_eq!(after_ack, (true, Ok(64)));
+}
+
+#[test]
+fn blocking_send_retries_when_shared_backing_returns() {
+    let _serial = harness::lock(5_300_000);
+    let flow = Flow::connect(40506);
+    let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
+    tcp::tcp_set_owner(&flow.id, std::sync::Arc::downgrade(&sk));
+    let mut held = Vec::new();
+    while let Ok(frame) = tcp::tcp_send_frame() {
+        held.push(frame);
+    }
+    let held = std::rc::Rc::new(core::cell::RefCell::new(held));
+    let release = held.clone();
+    let before = sk.common.seq();
+    let socket = sk.clone();
+    crate::socket::wait::on_wait(move || {
+        drop(release.borrow_mut().pop().unwrap());
+        let retry = tcp::run_timers().expect("pressure arms a retry");
+        harness::set_clock(retry);
+        tcp::run_timers();
+        assert_ne!(socket.common.seq(), before, "a shared release wakes the socket");
+    });
+    process::with_socket_fd(sk, || {
+        let payload = [0x5a; 64];
+        COPY_BYTES.set(0);
+        assert_eq!(
+            syscall::socket::sys_sendto(3, payload.as_ptr() as u64, payload.len() as u64, 0, 0, 0),
+            SyscallResult::Ok(payload.len() as u64)
+        );
+        assert_eq!(COPY_BYTES.get(), payload.len());
+        assert_eq!(
+            syscall::socket::sys_sendto(3, payload.as_ptr() as u64, payload.len() as u64, 0x40, 0, 0),
+            SyscallResult::Err(crate::errno::EAGAIN as u64)
+        );
+    });
+}

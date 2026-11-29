@@ -16,6 +16,7 @@ pub mod ethernet;
 pub mod icmp;
 pub mod ipv4;
 pub(crate) mod loopback_pump;
+pub(crate) mod packet;
 mod rx_claim;
 mod rx_poll;
 
@@ -875,6 +876,7 @@ pub fn register_net_softirq() {
 /// Initialize the network stack
 #[cfg(target_arch = "x86_64")]
 pub fn init() {
+    tcp::provision_packet_frames();
     DHCP_POLICY.store(!crate::drivers::fw_cfg::present(), core::sync::atomic::Ordering::Release);
 
     // Register NET_RX softirq handler FIRST - before any network operations
@@ -906,6 +908,7 @@ pub fn init() {
 /// Initialize the network stack (ARM64 version)
 #[cfg(target_arch = "aarch64")]
 pub fn init() {
+    tcp::provision_packet_frames();
     // Register NET_RX softirq handler FIRST - before any network operations
     // This ensures the handler is ready before virtio-net can raise the softirq
     register_net_softirq();
@@ -1300,7 +1303,7 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
             let Some(data) = net_mmio::receive() else {
                 break;
             };
-            process_packet(data);
+            process_packet_frames(&data);
             processed = true;
             remaining -= 1;
         }
@@ -1340,19 +1343,51 @@ pub fn current_packet_src_mac() -> [u8; 6] {
     src_mac
 }
 
+#[cfg(target_arch = "aarch64")]
+fn process_packet_frames(packet: &net_mmio::RxFrame) {
+    let frames = &packet.frames;
+    let Some(first) = frames.iter().next() else {
+        return;
+    };
+    let bytes = first.bytes();
+    let Some(frame) = ethernet::EthernetFrame::parse(bytes) else {
+        return;
+    };
+    if frame.ethertype == ethernet::ETHERTYPE_IPV4 {
+        let available = frames.len() - ethernet::ETHERNET_HEADER_SIZE;
+        if let Some(ip) = ipv4::Ipv4Packet::parse_prefix(frame.payload, available) {
+            if ip.protocol == ipv4::PROTOCOL_TCP {
+                begin_frame(&frame, frames.len());
+                ipv4::handle_ipv4_frames(&ip, packet);
+                return;
+            }
+        }
+    }
+    if frames.count() == 1 {
+        process_packet(bytes);
+    } else {
+        // Non-TCP protocols still take their packet as one borrowed slice.
+        let mut data = Vec::new();
+        if data.try_reserve_exact(frames.len()).is_ok() {
+            data.resize(frames.len(), 0);
+            frames.copy_to(&mut data);
+            process_packet(&data);
+        }
+    }
+}
+
+fn begin_frame(frame: &ethernet::EthernetFrame, len: usize) {
+    crate::random::add_event(crate::random::Event::NetRx, len as u64);
+    crate::tracing::providers::net_rx::count_frame();
+    let _guard = net_lock_guard();
+    *CURRENT_PACKET_SRC_MAC.lock() = frame.src_mac;
+}
+
 /// Process a received Ethernet frame
 /// Source-MAC state is also read from thread context, so its NetRx write is guarded.
 fn process_packet(data: &[u8]) {
-    crate::random::add_event(crate::random::Event::NetRx, data.len() as u64);
     if let Some(frame) = ethernet::EthernetFrame::parse(data) {
-        crate::tracing::providers::net_rx::count_frame();
-        // Save source MAC so TCP can use it for SYN-ACK routing
-        {
-            let _guard = net_lock_guard();
-            let mut current_src_mac = CURRENT_PACKET_SRC_MAC.lock();
-            *current_src_mac = frame.src_mac;
-            drop(current_src_mac);
-        }
+        begin_frame(&frame, data.len());
         match frame.ethertype {
             ethernet::ETHERTYPE_ARP => {
                 if let Some(arp_packet) = arp::ArpPacket::parse(frame.payload) {
@@ -1421,31 +1456,68 @@ fn device_tso_max_frame() -> Option<usize> {
     None
 }
 
-/// Send `segment`, a TCP header without options and the payload of several
-/// segments, whose checksum field holds the pseudo-header sum, as one IPv4
-/// packet the device cuts into segments of `mss` payload bytes. Only to a
-/// next hop whose link address is known: a batch is not queued behind ARP.
-pub fn send_tcp_batch(
+/// Route a TCP head and fragments when the outgoing device can gather them.
+#[cfg(target_arch = "aarch64")]
+pub(super) fn send_tcp_fragments(
     src: [u8; 4],
     dst: [u8; 4],
     ttl: u8,
-    segment: &[u8],
-    mss: u16,
+    mut head: packet::Head,
+    fragments: &packet::Fragments,
+    mss: Option<u16>,
 ) -> Result<(), BatchError> {
-    if tcp_batch_limit(dst).is_none_or(|limit| segment.len() > limit + tcp::TCP_HEADER_MIN_SIZE) {
+    let cfg = config();
+    if net_pci::is_initialized()
+        || e1000::is_initialized()
+        || is_local_addr_in(&cfg, dst)
+        || is_broadcast_addr_in(&cfg, dst)
+    {
         return Err(BatchError::Unavailable);
     }
-    let cfg = config();
+    let src_mac = net_mmio::mac_address().ok_or(BatchError::Unavailable)?;
     let same_subnet =
         (0..4).all(|i| dst[i] & cfg.subnet_mask[i] == cfg.ip_addr[i] & cfg.subnet_mask[i]);
     let next_hop = if same_subnet { dst } else { cfg.gateway };
-    let mac = arp::lookup(&next_hop).ok_or(BatchError::Unavailable)?;
-    let packet = ipv4::Ipv4Packet::try_build(src, dst, ipv4::PROTOCOL_TCP, ttl, segment)
-        .map_err(|_| BatchError::Refused)?;
-    send_ethernet_checked(&mac, ethernet::ETHERTYPE_IPV4, &packet, Some(mss)).map_err(|e| match e {
-        SendError::Invalid(_) => BatchError::Unavailable,
-        SendError::NoBufs | SendError::Device(_) => BatchError::Refused,
+    let dst_mac = arp::lookup(&next_hop).ok_or(BatchError::Unavailable)?;
+    if uses_dhcp() && !dhcp::lease().is_some_and(|lease| lease.ip_addr == src) {
+        return Err(BatchError::Refused);
+    }
+    let total = ipv4::IPV4_HEADER_MIN_SIZE + head.bytes().len() + fragments.len();
+    if mss.is_none() && total > ethernet::ETHERNET_MTU {
+        return Err(BatchError::Unavailable);
+    }
+    let total = u16::try_from(total).map_err(|_| BatchError::Unavailable)?;
+    ipv4::Ipv4Packet::write_header(
+        head.prepend(ipv4::IPV4_HEADER_MIN_SIZE),
+        src,
+        dst,
+        ipv4::PROTOCOL_TCP,
+        ttl,
+        total,
+    );
+    ethernet::EthernetFrame::write_header(
+        head.prepend(ethernet::ETHERNET_HEADER_SIZE),
+        &src_mac,
+        &dst_mac,
+        ethernet::ETHERTYPE_IPV4,
+    );
+    let offload = mss.map(|mss| net_mmio::TxOffload::Tcp4 { mss });
+    net_mmio::transmit_fragments(head.bytes(), fragments, offload).map_err(|e| match e {
+        net_mmio::OffloadError::Unsupported(_) => BatchError::Unavailable,
+        net_mmio::OffloadError::Device(_) => BatchError::Refused,
     })
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn send_tcp_fragments(
+    _src: [u8; 4],
+    _dst: [u8; 4],
+    _ttl: u8,
+    _head: packet::Head,
+    _fragments: &packet::Fragments,
+    _mss: Option<u16>,
+) -> Result<(), BatchError> {
+    Err(BatchError::Unavailable)
 }
 
 /// Send an Ethernet frame

@@ -28,9 +28,14 @@
 //! The device's addresses and what was negotiated are written once, at the end
 //! of `init`, into `DEVICE`.
 
-use super::mmio::{device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE};
-use super::net_tx_queue::{need_event, split_queue_size, TxError, TxQueue, TxRing, MAX_CHAIN, USED_F_NO_NOTIFY};
+use super::mmio::{
+    device_id, VirtioMmioDevice, VIRTIO_MMIO_BASE, VIRTIO_MMIO_COUNT, VIRTIO_MMIO_SIZE,
+};
+use super::net_tx_queue::{
+    need_event, split_queue_size, TxError, TxQueue, TxRing, MAX_CHAIN, USED_F_NO_NOTIFY,
+};
 use crate::irq_safe_mutex::IrqSafeMutex;
+use crate::net::packet::{Fragments, Frame, FramePool};
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -71,11 +76,14 @@ const MAX_PAIRS: usize = 8;
 const MAX_DEPTH: u16 = 1024;
 /// Smallest queue the driver shrinks to when memory is short.
 const MIN_DEPTH: u16 = 16;
-/// Pages of rings, copy buffers and staging the driver may hold.
+/// Pages of rings and packet backing the driver may hold.
 const DMA_BUDGET_PAGES: usize = 2048;
 /// One copy buffer per descriptor: half a page.
 const BUF: usize = 2048;
 const PAGE: usize = 4096;
+/// Spare RX frames keep the ring posted as the application drains TCP.
+const RX_RESERVE: usize = 192;
+static RX_FRAMES: FramePool<DMA_BUDGET_PAGES> = FramePool::new();
 /// Copy buffers come in runs of this many contiguous pages.
 const CHUNK_PAGES: usize = 16;
 const BUFS_PER_CHUNK: usize = CHUNK_PAGES * PAGE / BUF;
@@ -331,44 +339,50 @@ struct DeviceInfo {
 static DEVICE: spin::Once<DeviceInfo> = spin::Once::new();
 
 /// A transmit queue's memory, as `TxQueue` publishes to it.
-struct MmioTxRing(Ring);
+struct MmioTxRing {
+    ring: Ring,
+    pins: [Option<Frame>; MAX_DEPTH as usize],
+}
 
 impl TxRing for MmioTxRing {
     fn write_desc(&mut self, slot: u16, addr: u64, len: u32) {
-        self.0.write_desc(slot, addr, len, 0, 0);
+        self.ring.write_desc(slot, addr, len, 0, 0);
     }
     fn write_desc_next(&mut self, slot: u16, addr: u64, len: u32, next: u16) {
-        self.0.write_desc(slot, addr, len, DESC_F_NEXT, next);
+        self.ring.write_desc(slot, addr, len, DESC_F_NEXT, next);
     }
     fn write_avail_entry(&mut self, pos: u16, slot: u16) {
-        self.0.write_avail_entry(pos, slot);
+        self.ring.write_avail_entry(pos, slot);
     }
     fn barrier_before_avail_idx(&mut self) {
         barrier::write();
     }
     fn write_avail_idx(&mut self, idx: u16) {
-        self.0.write_avail_idx(idx);
+        self.ring.write_avail_idx(idx);
     }
     fn barrier_before_notify(&mut self) {
         barrier::full();
     }
     fn read_used_idx(&mut self) -> u16 {
-        self.0.read_used_idx()
+        self.ring.read_used_idx()
     }
     fn read_used_id(&mut self, pos: u16) -> u32 {
-        self.0.read_used_elem(pos).0
+        self.ring.read_used_elem(pos).0
     }
     fn read_avail_event(&mut self) -> u16 {
-        self.0.read_avail_event()
+        self.ring.read_avail_event()
     }
     fn read_used_flags(&mut self) -> u16 {
-        self.0.read_used_flags()
+        self.ring.read_used_flags()
     }
     fn write_used_event(&mut self, idx: u16) {
-        self.0.write_used_event(idx);
+        self.ring.write_used_event(idx);
     }
     fn write_avail_flags(&mut self, flags: u16) {
-        self.0.write_avail_flags(flags);
+        self.ring.write_avail_flags(flags);
+    }
+    fn retire_descriptor(&mut self, slot: u16) {
+        self.pins[usize::from(slot)] = None;
     }
     fn full_barrier(&mut self) {
         barrier::full();
@@ -381,12 +395,20 @@ struct TxState {
     pool: Pool,
 }
 
-/// One receive queue (section 5.1.6.3 and 5.1.6.4). Buffer `b` is `BUF` bytes
-/// at `pool.addr(b)`, offered as descriptor `b`, or as descriptors `2b` (the
-/// header) and `2b + 1` (the frame) when the header needs its own.
+/// One completed packet. Under refill pressure the stack may process its
+/// control information, but must release the packet before the ring can
+/// repost these same frames.
+pub struct RxFrame {
+    pub frames: Fragments,
+    pub replenished: bool,
+}
+
+/// One receive queue (section 5.1.6.3 and 5.1.6.4). Buffer `b` is one
+/// frame, offered as descriptor `b`, or as descriptors `2b` (the header)
+/// and `2b + 1` (the frame) when the header needs its own.
 struct RxState {
     ring: Ring,
-    pool: Pool,
+    frames: [Option<Frame>; MAX_DEPTH as usize],
     /// Descriptors per buffer: 1, or 2 with a separate header.
     descs_per_buf: u16,
     buffers: u16,
@@ -400,8 +422,6 @@ struct RxState {
     /// frames handed up, and of completions dropped.
     held: [u16; MAX_DEPTH as usize],
     held_len: usize,
-    /// Where a frame merged from several buffers is assembled.
-    staging: u64,
     neg: Negotiated,
     /// Completions dropped as malformed.
     dropped: u64,
@@ -410,7 +430,7 @@ struct RxState {
 impl RxState {
     const EMPTY: RxState = RxState {
         ring: Ring::EMPTY,
-        pool: Pool::EMPTY,
+        frames: [const { None }; MAX_DEPTH as usize],
         descs_per_buf: 1,
         buffers: 0,
         avail_idx: 0,
@@ -419,7 +439,6 @@ impl RxState {
         posted: [0; POSTED_WORDS],
         held: [0; MAX_DEPTH as usize],
         held_len: 0,
-        staging: 0,
         neg: Negotiated { features: 0, hdr_len: 10, separate_header: false, max_frame: MAX_PACKET_SIZE },
         dropped: 0,
     };
@@ -439,7 +458,7 @@ impl RxState {
 
     /// Write buffer `b`'s descriptors.
     fn write_buffer_descs(&self, b: u16) {
-        let phys = crate::memory::dma::bus_of(self.pool.addr(b));
+        let phys = self.frames[usize::from(b)].as_ref().unwrap().bus();
         if self.descs_per_buf == 1 {
             self.ring.write_desc(b, phys, BUF as u32, DESC_F_WRITE, 0);
         } else {
@@ -477,11 +496,17 @@ impl RxState {
 
     /// Give back the returned buffers. Returns whether to notify the device.
     fn recycle(&mut self) -> bool {
+        let mut still_held = 0;
         for i in 0..self.held_len {
             let b = self.held[i];
-            self.offer(b);
+            if self.frames[usize::from(b)].as_ref().unwrap().is_unique() {
+                self.offer(b);
+            } else {
+                self.held[still_held] = b;
+                still_held += 1;
+            }
         }
-        self.held_len = 0;
+        self.held_len = still_held;
         self.publish()
     }
 
@@ -498,23 +523,21 @@ impl RxState {
         (id % dpb == 0 && b < u32::from(self.buffers) && self.is_posted(b as u16)).then_some(b as u16)
     }
 
-    /// The next frame on this queue; or, once the used ring is empty and
-    /// the device has been asked to interrupt for the next one, no frame. A frame stays
-    /// valid until this queue's next `next_frame` or `recycle`.
-    fn next_frame(&mut self) -> Option<&'static [u8]> {
+    /// Take the device-owned references back and replace the buffers before
+    /// offering their descriptors again. When refill cannot replace a packet's
+    /// buffers, they stay off the ring only during synchronous processing.
+    fn next_frame(&mut self) -> Option<RxFrame> {
         if self.buffers == 0 {
             return None;
         }
         let size = self.ring.size;
+        let hdr = self.neg.hdr_len;
         loop {
             let mut used = self.ring.read_used_idx();
             if used == self.last_used {
                 if !self.neg.has(features::EVENT_IDX) {
                     return None;
                 }
-                // Section 2.7.14: ask for an interrupt on the next buffer,
-                // then look again, since a buffer used before the request was
-                // seen raises no interrupt.
                 self.ring.write_used_event(self.last_used);
                 barrier::full();
                 used = self.ring.read_used_idx();
@@ -522,91 +545,79 @@ impl RxState {
                     return None;
                 }
             }
-            let hdr = self.neg.hdr_len;
             let (id, len) = self.ring.read_used_elem(self.last_used % size);
             let Some(b) = self.buffer_of(id) else {
-                // Not a buffer the device holds, so there is no buffer to give back.
                 self.last_used = self.last_used.wrapping_add(1);
                 self.dropped += 1;
                 continue;
             };
-            let len = len as usize;
-            let base = self.pool.addr(b);
-            let count = if self.neg.has(features::MRG_RXBUF) {
-                unsafe { u16::from_le(read_volatile((base + 10) as *const u16)) }
+            let first = self.frames[usize::from(b)].as_ref().unwrap().bytes();
+            let count = if self.neg.has(features::MRG_RXBUF) && len as usize >= hdr {
+                usize::from(u16::from_le_bytes([first[10], first[11]]))
             } else {
                 1
             };
             let max_buffers = (hdr + self.neg.max_frame).div_ceil(BUF);
-            if len < hdr || len > BUF || count == 0 || usize::from(count) > max_buffers {
+            if count == 0 || count > max_buffers || len as usize <= hdr || len as usize > BUF {
                 self.last_used = self.last_used.wrapping_add(1);
                 self.hold(b);
                 self.dropped += 1;
                 continue;
             }
-            if count == 1 {
-                self.last_used = self.last_used.wrapping_add(1);
-                self.hold(b);
-                if len - hdr > self.neg.max_frame {
-                    self.dropped += 1;
-                    continue;
-                }
-                // SAFETY: the buffer is held until `recycle`.
-                return Some(unsafe { core::slice::from_raw_parts((base + hdr as u64) as *const u8, len - hdr) });
-            }
-            // A merged frame: the `count` buffers the header names must be visible,
-            // as the device publishes them together (section 5.1.6.4.1).
-            if used.wrapping_sub(self.last_used) < count {
+            if usize::from(used.wrapping_sub(self.last_used)) < count {
                 return None;
             }
-            if let Some(frame) = self.merge(count, hdr) {
-                return Some(frame);
-            }
-        }
-    }
 
-    /// Take the `count` used entries of a merged frame. Each but the last must
-    /// fill its buffer and the total must fit the largest frame; otherwise
-    /// the frame is dropped, its buffers held for `recycle`.
-    fn merge(&mut self, count: u16, hdr: usize) -> Option<&'static [u8]> {
-        let size = self.ring.size;
-        // Frame bytes assembled so far.
-        let mut written = 0usize;
-        let mut valid = self.staging != 0;
-        for i in 0..count {
-            let (id, len) = self.ring.read_used_elem(self.last_used.wrapping_add(i) % size);
-            let len = len as usize;
-            let Some(b) = self.buffer_of(id) else {
-                // Not ours, so it is not held; the frame is lost.
-                valid = false;
-                continue;
-            };
-            self.hold(b);
-            let last = i + 1 == count;
-            // The first entry's length was checked to cover the header.
-            let skip = if i == 0 { hdr } else { 0 };
-            if len > BUF || (!last && len != BUF) || len <= skip || written + len - skip > self.neg.max_frame {
-                valid = false;
-            }
-            if valid {
-                // SAFETY: the buffer is held, and the staging area holds
-                // `max_frame` bytes, which `written + len - skip` stays within.
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        (self.pool.addr(b) + skip as u64) as *const u8,
-                        (self.staging + written as u64) as *mut u8,
-                        len - skip,
-                    )
+            let mut pieces = [(0u16, 0usize); 16];
+            let mut total = 0;
+            let mut valid = true;
+            for (i, part) in pieces[..count].iter_mut().enumerate() {
+                let (id, len) = self.ring.read_used_elem(self.last_used % size);
+                self.last_used = self.last_used.wrapping_add(1);
+                let Some(b) = self.buffer_of(id) else {
+                    valid = false;
+                    continue;
                 };
-                written += len - skip;
+                self.hold(b);
+                let len = len as usize;
+                let skip = if i == 0 { hdr } else { 0 };
+                if len <= skip || len > BUF || (i + 1 < count && len != BUF) {
+                    valid = false;
+                    continue;
+                }
+                *part = (b, len);
+                total += len - skip;
             }
+            if !valid || total > self.neg.max_frame {
+                self.dropped += 1;
+                continue;
+            }
+
+            let mut replacement = [const { None }; 16];
+            for slot in &mut replacement[..count] {
+                *slot = RX_FRAMES.take();
+            }
+            let replenished = replacement[..count].iter().all(Option::is_some);
+            let mut frames = Fragments::new();
+            for (i, ((b, len), replacement)) in
+                pieces[..count].iter().zip(&mut replacement).enumerate()
+            {
+                let slot = &mut self.frames[usize::from(*b)];
+                let frame = if replenished {
+                    let old = core::mem::replace(slot, replacement.take()).unwrap();
+                    self.write_buffer_descs(*b);
+                    old
+                } else {
+                    slot.as_ref().unwrap().clone()
+                };
+                let skip = if i == 0 { hdr } else { 0 };
+                frames.push(frame.into_fragment(skip..*len)).unwrap();
+            }
+            return Some(RxFrame {
+                frames,
+                replenished,
+            });
         }
-        self.last_used = self.last_used.wrapping_add(count);
-        if !valid {
-            self.dropped += 1;
-            return None;
-        }
-        Some(unsafe { core::slice::from_raw_parts(self.staging as *const u8, written) })
     }
 }
 
@@ -621,7 +632,10 @@ struct CtrlState {
 
 const RX_EMPTY: IrqSafeMutex<RxState> = IrqSafeMutex::new(RxState::EMPTY);
 const TX_EMPTY: IrqSafeMutex<TxState> = IrqSafeMutex::new(TxState {
-    queue: TxQueue::new(MmioTxRing(Ring::EMPTY)),
+    queue: TxQueue::new(MmioTxRing {
+        ring: Ring::EMPTY,
+        pins: [const { None }; MAX_DEPTH as usize],
+    }),
     pool: Pool::EMPTY,
 });
 
@@ -684,8 +698,9 @@ fn queue_depth(device: &VirtioMmioDevice, queue: u32) -> u16 {
 }
 
 /// Pages one queue pair of `depth` entries takes.
-fn pair_pages(depth: u16, staging: usize) -> usize {
-    2 * Ring::pages(depth) + 2 * Pool::pages(depth) + staging
+fn pair_pages(depth: u16, separate_header: bool) -> usize {
+    let rx = usize::from(depth) / if separate_header { 2 } else { 1 };
+    2 * Ring::pages(depth) + rx + Pool::pages(depth)
 }
 
 /// The `QueuePFN` a v1 device takes for a ring at `base`
@@ -716,7 +731,14 @@ fn place_queue(device: &VirtioMmioDevice, version: u32, queue: u32, ring: &Ring,
 }
 
 /// Allocate and place queue pair `k` at `depth`. False when memory ran out.
-fn setup_pair(device: &VirtioMmioDevice, version: u32, k: usize, depth: u16, neg: &Negotiated, staging_pages: usize) -> bool {
+fn setup_pair(
+    device: &VirtioMmioDevice,
+    version: u32,
+    k: usize,
+    depth: u16,
+    neg: &Negotiated,
+    assigned: &mut usize,
+) -> bool {
     let rx_index = 2 * k as u32;
     let rx_depth = depth.min(queue_depth(device, rx_index));
     let tx_depth = depth.min(queue_depth(device, rx_index + 1));
@@ -733,35 +755,34 @@ fn setup_pair(device: &VirtioMmioDevice, version: u32, k: usize, depth: u16, neg
     let (Ok(rx_page), Ok(tx_page)) = (legacy_page(version, rx_ring), legacy_page(version, tx_ring)) else {
         return false;
     };
-    let (Some(rx_pool), Some(tx_pool)) = (Pool::alloc(rx_depth / dpb), Pool::alloc(tx_depth)) else {
+    let Some(tx_pool) = Pool::alloc(tx_depth) else {
         return false;
     };
-    let staging = if staging_pages != 0 {
-        match alloc_pages(staging_pages) {
-            Some(s) => s,
-            None => return false,
-        }
-    } else {
-        0
-    };
+    let buffers = rx_depth / dpb;
+    let required = *assigned + usize::from(buffers);
+    if RX_FRAMES.provision(required) < required {
+        return false;
+    }
 
     let rx_ring = Ring::at(rx_ring, rx_depth);
     {
         let mut rx = RXQ[k].lock();
-        *rx = RxState::EMPTY;
         rx.ring = rx_ring;
-        rx.pool = rx_pool;
         rx.descs_per_buf = dpb;
-        rx.buffers = rx_depth / dpb;
-        rx.staging = staging;
+        rx.buffers = buffers;
         rx.neg = *neg;
+        for slot in &mut rx.frames[..usize::from(buffers)] {
+            *slot = RX_FRAMES.take();
+            assert!(slot.is_some(), "reserved receive frame");
+        }
     }
+    *assigned = required;
     place_queue(device, version, rx_index, &rx_ring, rx_page);
 
     let tx_ring = Ring::at(tx_ring, tx_depth);
     {
         let mut tx = TXQ[k].lock();
-        tx.queue = TxQueue::new(MmioTxRing(tx_ring));
+        tx.queue.ring_mut().ring = tx_ring;
         tx.queue.configure(tx_depth, tx_depth);
         tx.queue.start(neg.has(features::EVENT_IDX));
         tx.pool = tx_pool;
@@ -817,7 +838,9 @@ fn control(device: &VirtioMmioDevice, queue: u32, ctrl: &mut CtrlState, class: u
 
 /// Bring the device up: returns its MAC address, what was negotiated, the
 /// queue pairs set up, and the pairs the device confirmed for transmission.
-fn init_device(device: &mut VirtioMmioDevice) -> Result<([u8; 6], Negotiated, usize, usize), &'static str> {
+fn init_device(
+    device: &mut VirtioMmioDevice,
+) -> Result<([u8; 6], Negotiated, usize, usize), &'static str> {
     use super::mmio::status;
     let version = device.version();
     crate::serial_println!("[virtio-net] Device version: {}", version);
@@ -888,19 +911,16 @@ fn init_device(device: &mut VirtioMmioDevice) -> Result<([u8; 6], Negotiated, us
     } else {
         1
     };
-    let staging_pages = if neg.has(features::MRG_RXBUF) && neg.hdr_len + neg.max_frame > BUF {
-        neg.max_frame.div_ceil(PAGE)
-    } else {
-        0
-    };
     // Halve the depth until the wanted pairs fit the budget together: a pair
     // per CPU comes before deeper queues on fewer of them.
+    let budget = DMA_BUDGET_PAGES - RX_RESERVE;
+    let mut assigned = 0;
     let mut depth = queue_depth(device, 0).max(queue_depth(device, 1));
-    while depth > MIN_DEPTH && want * pair_pages(depth, staging_pages) > DMA_BUDGET_PAGES {
+    while depth > MIN_DEPTH && want * pair_pages(depth, neg.separate_header) > budget {
         depth /= 2;
     }
-    let mut pairs = want.min((DMA_BUDGET_PAGES / pair_pages(depth, staging_pages).max(1)).max(1));
-    while !setup_pair(device, version, 0, depth, &neg, staging_pages) {
+    let mut pairs = want.min((budget / pair_pages(depth, neg.separate_header).max(1)).max(1));
+    while !setup_pair(device, version, 0, depth, &neg, &mut assigned) {
         if depth <= MIN_DEPTH {
             device.write_status(status::FAILED);
             return Err("No memory for the virtio-net queues");
@@ -908,11 +928,12 @@ fn init_device(device: &mut VirtioMmioDevice) -> Result<([u8; 6], Negotiated, us
         depth /= 2;
     }
     for k in 1..pairs {
-        if !setup_pair(device, version, k, depth, &neg, staging_pages) {
+        if !setup_pair(device, version, k, depth, &neg, &mut assigned) {
             pairs = k;
             break;
         }
     }
+    RX_FRAMES.provision(assigned + RX_RESERVE);
     // The control queue follows the device's queue pairs (section 5.1.2); it
     // is needed only to ask for more than one.
     let mut ctrl = None;
@@ -1002,7 +1023,12 @@ pub enum TxOffload {
 /// The virtio_net_hdr bytes for `offload` on `frame`, or why the frame cannot
 /// be offloaded. The header lengths and the TCP checksum offsets come from the
 /// frame itself, checked against it.
-fn offload_header(neg: &Negotiated, frame: &[u8], offload: TxOffload) -> Result<[u8; 12], &'static str> {
+fn offload_header(
+    neg: &Negotiated,
+    frame: &[u8],
+    frame_len: usize,
+    offload: TxOffload,
+) -> Result<[u8; 12], &'static str> {
     let TxOffload::Tcp4 { mss } = offload;
     if !neg.has(features::CSUM) {
         return Err("checksum offload not negotiated");
@@ -1013,7 +1039,12 @@ fn offload_header(neg: &Negotiated, frame: &[u8], offload: TxOffload) -> Result<
     let ip = &frame[ETHERNET_HEADER..];
     let ihl = usize::from(ip[0] & 0x0f) * 4;
     let total = usize::from(u16::from_be_bytes([ip[2], ip[3]]));
-    if ip[0] >> 4 != 4 || ihl < 20 || ip[9] != 6 || total != ip.len() || ip.len() < ihl + 20 {
+    if ip[0] >> 4 != 4
+        || ihl < 20
+        || ip[9] != 6
+        || total != frame_len - ETHERNET_HEADER
+        || ip.len() < ihl + 20
+    {
         return Err("not a whole IPv4 TCP packet");
     }
     let tcp_header = usize::from(ip[ihl + 12] >> 4) * 4;
@@ -1021,8 +1052,8 @@ fn offload_header(neg: &Negotiated, frame: &[u8], offload: TxOffload) -> Result<
     if tcp_header < 20 || headers > frame.len() {
         return Err("TCP header runs past the frame");
     }
-    let segment = frame.len() - headers > usize::from(mss);
-    if segment && (!neg.has(features::HOST_TSO4) || frame.len() > MAX_TSO_FRAME) {
+    let segment = frame_len - headers > usize::from(mss);
+    if segment && (!neg.has(features::HOST_TSO4) || frame_len > MAX_TSO_FRAME) {
         return Err("segmentation offload cannot take this frame");
     }
     let csum_start = (ETHERNET_HEADER + ihl) as u16;
@@ -1060,7 +1091,8 @@ pub fn tso_max_frame() -> Option<usize> {
 /// caller then sends it in software.
 pub fn transmit_offload(frame: &[u8], offload: TxOffload) -> Result<(), OffloadError> {
     let info = DEVICE.get().ok_or(OffloadError::Device("Network device not initialized"))?;
-    let header = offload_header(&info.neg, frame, offload).map_err(OffloadError::Unsupported)?;
+    let header = offload_header(&info.neg, frame, frame.len(), offload)
+        .map_err(OffloadError::Unsupported)?;
     submit(info, frame, &header).map_err(|e| match e {
         TxError::TooLong => OffloadError::Unsupported("Packet too large"),
         other => OffloadError::Device(tx_error_text(other)),
@@ -1084,43 +1116,139 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
     submit(info, data, &[0; 12]).map_err(tx_error_text)
 }
 
-/// Copy the header and `frame` into a transmit queue's buffers and publish
-/// them as one chain, the header in a descriptor of its own when the device
-/// needs that, then notify the device if it asked.
-fn submit(info: &DeviceInfo, frame: &[u8], header: &[u8; 12]) -> Result<(), TxError> {
-    let k = tx_queue_for(frame, info.tx_pairs);
-    let hdr = &header[..info.neg.hdr_len];
-    let separate = info.neg.separate_header;
-    let count = if separate {
-        1 + frame.len().div_ceil(BUF)
-    } else {
-        (hdr.len() + frame.len()).div_ceil(BUF)
+/// Submit a linear head and immutable DMA fragments. The ring holds its own
+/// reference to each payload descriptor until it takes back a used chain.
+pub fn transmit_fragments(
+    head: &[u8],
+    fragments: &Fragments,
+    offload: Option<TxOffload>,
+) -> Result<(), OffloadError> {
+    let info = DEVICE
+        .get()
+        .ok_or(OffloadError::Device("Network device not initialized"))?;
+    let frame_len = head.len() + fragments.len();
+    let header = match offload {
+        Some(offload) => offload_header(&info.neg, head, frame_len, offload)
+            .map_err(OffloadError::Unsupported)?,
+        None if frame_len <= info.neg.max_frame => [0; 12],
+        None => return Err(OffloadError::Unsupported("Packet too large")),
     };
+    let k = tx_queue_for(head, info.tx_pairs);
     let mut guard = TXQ[k].lock();
     let state = &mut *guard;
+    let hdr = &header[..info.neg.hdr_len];
+    let separate = info.neg.separate_header;
     let pool = state.pool;
-    let submitted = state.queue.submit_chain(count, |slots, out| {
-        let mut copied = 0usize;
+    let pad = &[0u8; 60][..60usize.saturating_sub(frame_len)];
+    let count = 1 + usize::from(separate) + fragments.count() + usize::from(!pad.is_empty());
+    let idx = if head.len() + hdr.len() <= BUF
+        && count <= MAX_CHAIN
+        && count <= usize::from(state.queue.size())
+    {
+        state.queue.submit_chain_with(count, |ring, slots, out| {
+            let mut linear = 0;
+            if separate {
+                let addr = pool.addr(slots[0]);
+                write_tx_buffer(addr, hdr);
+                out[0] = (crate::memory::dma::bus_of(addr), hdr.len() as u32);
+                linear = 1;
+            }
+            let addr = pool.addr(slots[linear]);
+            let prefix = if separate { 0 } else { hdr.len() };
+            if !separate {
+                write_tx_buffer(addr, hdr);
+            }
+            write_tx_buffer(addr + prefix as u64, head);
+            out[linear] = (
+                crate::memory::dma::bus_of(addr),
+                (prefix + head.len()) as u32,
+            );
+            for (i, fragment) in fragments.iter().enumerate() {
+                let slot = i + linear + 1;
+                ring.pins[usize::from(slots[slot])] = Some(fragment.frame.clone());
+                out[slot] = (fragment.bus(), fragment.len() as u32);
+            }
+            if !pad.is_empty() {
+                let addr = pool.addr(slots[count - 1]);
+                write_tx_buffer(addr, pad);
+                out[count - 1] = (crate::memory::dma::bus_of(addr), pad.len() as u32);
+            }
+        })
+    } else {
+        // The device can take a frame but its ring cannot describe this
+        // many fragments. Coalesce into the preallocated copy buffers.
+        let pieces = core::iter::once(head)
+            .chain(fragments.iter().map(|f| f.bytes()))
+            .chain(core::iter::once(pad));
+        submit_copy(state, hdr, separate, frame_len + pad.len(), pieces)
+    }
+    .map_err(|e| match e {
+        TxError::TooLong => OffloadError::Unsupported(tx_error_text(e)),
+        other => OffloadError::Device(tx_error_text(other)),
+    })?;
+    if state.queue.should_notify(idx) {
+        notify(info.base_virt, 2 * k as u32 + 1);
+    }
+    Ok(())
+}
+
+fn write_tx_buffer(addr: u64, bytes: &[u8]) {
+    // SAFETY: callers have reserved the descriptor and its copy storage.
+    // That storage stays private to this queue until the publication barrier.
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), addr as *mut u8, bytes.len()) };
+}
+
+fn submit_copy<'a>(
+    state: &mut TxState,
+    hdr: &[u8],
+    separate: bool,
+    len: usize,
+    mut pieces: impl Iterator<Item = &'a [u8]>,
+) -> Result<u16, TxError> {
+    let count = if separate {
+        1 + len.div_ceil(BUF)
+    } else {
+        (hdr.len() + len).div_ceil(BUF)
+    };
+    let pool = state.pool;
+    state.queue.submit_chain(count, |slots, out| {
+        let mut piece = &[][..];
         for (i, (&slot, out)) in slots.iter().zip(out.iter_mut()).enumerate() {
             let buf = pool.addr(slot);
-            let mut at = 0usize;
+            let mut at = 0;
             if i == 0 {
-                // SAFETY: the slot's buffer is ours until the device returns it.
-                unsafe { core::ptr::copy_nonoverlapping(hdr.as_ptr(), buf as *mut u8, hdr.len()) };
+                write_tx_buffer(buf, hdr);
                 at = hdr.len();
             }
             if !(separate && i == 0) {
-                let n = (BUF - at).min(frame.len() - copied);
-                unsafe {
-                    core::ptr::copy_nonoverlapping(frame[copied..].as_ptr(), (buf + at as u64) as *mut u8, n)
-                };
-                copied += n;
-                at += n;
+                while at < BUF {
+                    if piece.is_empty() {
+                        let Some(next) = pieces.next() else { break };
+                        piece = next;
+                        continue;
+                    }
+                    let n = (BUF - at).min(piece.len());
+                    write_tx_buffer(buf + at as u64, &piece[..n]);
+                    at += n;
+                    piece = &piece[n..];
+                }
             }
             *out = (crate::memory::dma::bus_of(buf), at as u32);
         }
-    });
-    let idx = submitted?;
+    })
+}
+
+fn submit(info: &DeviceInfo, frame: &[u8], header: &[u8; 12]) -> Result<(), TxError> {
+    let k = tx_queue_for(frame, info.tx_pairs);
+    let mut guard = TXQ[k].lock();
+    let state = &mut *guard;
+    let idx = submit_copy(
+        state,
+        &header[..info.neg.hdr_len],
+        info.neg.separate_header,
+        frame.len(),
+        core::iter::once(frame),
+    )?;
     if state.queue.should_notify(idx) {
         notify(info.base_virt, 2 * k as u32 + 1);
     }
@@ -1133,13 +1261,9 @@ pub fn reclaim_tx_completed() -> usize {
     TXQ[..info.tx_pairs].iter().map(|q| q.lock().queue.reclaim()).sum()
 }
 
-/// The next received frame on any active queue (non-blocking). It stays valid
-/// until the next `receive` that looks at its queue, or `recycle_rx_buffers`.
-///
-/// A queue with no further frame gives back the buffers it holds: its earlier
-/// frames are no longer valid, and a drain that drops each completion it finds
-/// hands up no frame, so its caller has no batch to recycle.
-pub fn receive() -> Option<&'static [u8]> {
+/// The next completed frame, with owned references to the device's old
+/// buffers. The queue publishes replacements in batches.
+pub fn receive() -> Option<RxFrame> {
     let info = DEVICE.get()?;
     let start = RX_NEXT.load(Ordering::Relaxed);
     for i in 0..info.rx_pairs {

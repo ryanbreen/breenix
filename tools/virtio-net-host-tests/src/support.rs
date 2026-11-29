@@ -41,7 +41,9 @@ pub fn frame_number(frame: &[u8]) -> u32 {
 pub fn drain() -> Vec<Vec<u8>> {
     let mut frames = Vec::new();
     while let Some(frame) = net_mmio::receive() {
-        frames.push(frame.to_vec());
+        let mut bytes = vec![0; frame.frames.len()];
+        frame.frames.copy_to(&mut bytes);
+        frames.push(bytes);
     }
     if !frames.is_empty() {
         net_mmio::recycle_rx_buffers();
