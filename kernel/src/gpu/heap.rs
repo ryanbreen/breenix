@@ -26,7 +26,6 @@ pub(crate) fn record() -> Result<Vec<u8>, i32> {
         words[16] = c.contexts.values().map(|ctx| {
             ctx.inflight.capacity() * core::mem::size_of::<u64>()
                 + ctx.private_scratch.capacity() * core::mem::size_of::<PrivateScratch>()
-                + ctx.depth.as_ref().map_or(0, |d| d.kept.capacity() * core::mem::size_of::<u64>())
                 + ctx.native_warm_scratch.as_ref().map_or(0, |s| s.holds.capacity() * core::mem::size_of::<crate::gk208::resource::Hold>())
         }).sum::<usize>() as u64;
         if let Some(Device::Gk208(device)) = &c.dev {

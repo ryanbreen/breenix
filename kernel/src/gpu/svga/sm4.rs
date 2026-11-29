@@ -53,6 +53,12 @@ pub struct Error {
     pub what: &'static str,
 }
 
+const NO_MEMORY: &str = "SM4 allocation refused";
+
+impl Error {
+    pub fn no_memory(&self) -> bool { self.what == NO_MEMORY }
+}
+
 /// SM4 opcodes (`D3D10_SB_OPCODE_TYPE`, numbered in the enumeration's order).
 mod op {
     pub const ADD: u32 = 0;
@@ -166,6 +172,9 @@ pub fn translate(text: &[u8]) -> Result<Program, Error> {
     let text = core::str::from_utf8(&text[..end]).map_err(|_| Error { line: 0, what: "text is not UTF-8" })?;
     let t = parse(text)?;
     let mut w: Vec<u32> = Vec::new();
+    let base = 2 + 4 * t.views.len() + 4 + 3 * CONSTANTS as usize + 3 + 2 + 1
+        + 4 + 5 * (CONSTANTS as usize + 2);
+    w.try_reserve_exact(base).map_err(|_| Error { line: 0, what: NO_MEMORY })?;
     // Version token (D3D10_SB_TOKENIZED_PROGRAM_TYPE in bits 16-31, major 4, minor 0) and
     // the length token, which counts the program's tokens, these two included.
     w.push(match t.stage {
@@ -198,6 +207,8 @@ pub fn translate(text: &[u8]) -> Result<Program, Error> {
     for &(line, s) in &t.body {
         instruction(&mut w, &t, line, s)?;
     }
+    w.try_reserve(1 + 4 + 5 * (CONSTANTS as usize + 2))
+        .map_err(|_| Error { line: 0, what: NO_MEMORY })?;
     inst(&mut w, op::RET, &[]);
     let code_words = w.len();
     w[1] = code_words as u32;
@@ -224,8 +235,13 @@ fn signature(w: &mut Vec<u32>, input: u32, output: u32) {
 /// The vertex program each pipeline binds a copy of: the vertex position (input 0) moves
 /// to the position output, and the draw's constants (inputs 1 to `CONSTANTS`, from the
 /// per-instance stream) to outputs 1 to `CONSTANTS`, the fragment program's inputs.
-pub fn vertex() -> Program {
-    let mut w: Vec<u32> = alloc::vec![0x0001_0040, 0];
+pub fn vertex() -> Option<Program> {
+    let mut w = Vec::new();
+    let constants = CONSTANTS as usize;
+    let words = 2 + 3 * (constants + 1) + 4 + 3 * constants + 5 * (constants + 1) + 1
+        + 4 + 10 * (constants + 1);
+    w.try_reserve_exact(words).ok()?;
+    w.extend_from_slice(&[0x0001_0040, 0]);
     for r in 0..=CONSTANTS {
         inst(&mut w, op::DCL_INPUT, &[FOUR | (0xf << 4) | operand(file::INPUT, 1), r]);
     }
@@ -244,7 +260,7 @@ pub fn vertex() -> Program {
     let code_words = w.len();
     w[1] = code_words as u32;
     signature(&mut w, 0, NAME_POSITION);
-    Program { stage: Stage::Vertex, words: w, code_words }
+    Some(Program { stage: Stage::Vertex, words: w, code_words })
 }
 
 /// Append an instruction token (opcode, its length in bits 24-30) and its operands.
@@ -283,6 +299,7 @@ fn parse(text: &str) -> Result<Text<'_>, Error> {
         } else if s.starts_with("IMM[") {
             immediate(&mut t, s).map_err(err)?;
         } else {
+            t.body.try_reserve(1).map_err(|_| err(NO_MEMORY))?;
             t.body.push((line, s));
         }
     }
@@ -320,7 +337,10 @@ fn declaration(t: &mut Text<'_>, s: &str) -> Result<(), &'static str> {
         ("TEMP", _) if first == 0 && tail.is_empty() => t.temps = last + 1,
         // TXF ignores sampler state (the TGSI documentation, TXF); SM4's `ld` takes no sampler.
         ("SAMP", Stage::Pixel) if first == last && tail.is_empty() => {}
-        ("SVIEW", Stage::Pixel) if first == last && tail == ", 2D, FLOAT" => t.views.push(first),
+        ("SVIEW", Stage::Pixel) if first == last && tail == ", 2D, FLOAT" => {
+            t.views.try_reserve(1).map_err(|_| NO_MEMORY)?;
+            t.views.push(first);
+        }
         _ => return Err("unsupported declaration"),
     }
     Ok(())
@@ -356,6 +376,7 @@ fn immediate(t: &mut Text<'_>, s: &str) -> Result<(), &'static str> {
     if n != 4 {
         return Err("an immediate needs four values");
     }
+    t.imms.try_reserve(1).map_err(|_| NO_MEMORY)?;
     t.imms.push(out);
     Ok(())
 }
@@ -518,8 +539,23 @@ fn instruction(w: &mut Vec<u32>, t: &Text<'_>, line: usize, s: &str) -> Result<(
         Some((n, a)) => (n, a.trim()),
         None => (s, ""),
     };
-    let operands: Vec<&str> = if args.is_empty() { Vec::new() } else { args.split(',').map(str::trim).collect() };
-    let mut toks: Vec<u32> = Vec::new();
+    let mut operands = [""; 4];
+    let count = if args.is_empty() {
+        0
+    } else {
+        let mut count = 0;
+        for operand in args.split(',') {
+            let slot = operands.get_mut(count).ok_or_else(|| err("too many operands"))?;
+            *slot = operand.trim();
+            count += 1;
+        }
+        count
+    };
+    let operands = &operands[..count];
+    let mut toks = Vec::new();
+    // UMUL is the largest encoding: null register, two destination words,
+    // then up to five words for each source.
+    toks.try_reserve_exact(13).map_err(|_| err(NO_MEMORY))?;
     let opcode = match name {
         // UMUL: the low 32 bits of the unsigned product; SM4's umul writes the high half to its
         // first destination, discarded here into the null register.
@@ -586,6 +622,7 @@ fn instruction(w: &mut Vec<u32>, t: &Text<'_>, line: usize, s: &str) -> Result<(
     if toks.len() + 1 > 127 {
         return Err(err("instruction too long"));
     }
+    w.try_reserve(1 + toks.len()).map_err(|_| err(NO_MEMORY))?;
     inst(w, opcode, &toks);
     Ok(())
 }

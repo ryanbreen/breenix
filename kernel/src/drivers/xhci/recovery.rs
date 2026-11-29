@@ -10,7 +10,7 @@ pub(super) const DEVICE_RESETS: u32 = 2;
 
 pub(super) trait Control {
     fn slot(&self) -> u8;
-    fn submit(&mut self) -> Vec<u64>;
+    fn submit(&mut self) -> Result<Vec<u64>, &'static str>;
     fn wait(&mut self, pointers: &[u64]) -> Result<Trb, &'static str>;
     fn recover(&mut self) -> Result<(), &'static str>;
     fn retry(&mut self, event: Trb, attempt: u32, after_ns: u64);
@@ -25,7 +25,7 @@ fn identity(event: Trb, slot: u8) -> Result<(), &'static str> {
 
 pub(super) fn transfer(control: &mut impl Control) -> Result<Trb, &'static str> {
     for attempt in 1..=spec::EP0_ATTEMPTS {
-        let pointers = control.submit();
+        let pointers = control.submit()?;
         let mut event = control.wait(&pointers)?;
         identity(event, control.slot())?;
         if event.code() == 13 {

@@ -124,8 +124,8 @@ pub fn sys_fbdraw(cmd_ptr: u64) -> SyscallResult {
             };
         }
         return match crate::console::read_display_pixel(cmd.p1 as usize, cmd.p2 as usize) {
-            Some(pixel) => SyscallResult::Ok(pixel as u64),
-            None => SyscallResult::Err(super::ErrorCode::Busy as u64),
+            Ok(pixel) => SyscallResult::Ok(pixel as u64),
+            Err(errno) => SyscallResult::Err(errno as u64),
         };
     }
     let Some(pane) = fb_mmap.filter(|pane| pane.whole_screen) else {

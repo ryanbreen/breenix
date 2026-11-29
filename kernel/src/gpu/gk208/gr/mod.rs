@@ -131,7 +131,7 @@ pub fn probe_static_inputs() -> Result<(), &'static str> {
         for word in words {
             hash.update(&word.to_le_bytes());
         }
-        if super::hex(&hash.finalize()) != expected {
+        if !super::Digest(hash.finalize()).matches_hex(expected) {
             return Err("GR static firmware integrity mismatch");
         }
     }
@@ -139,7 +139,8 @@ pub fn probe_static_inputs() -> Result<(), &'static str> {
 }
 
 use super::{memory, Registers};
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
+use crate::gpu::text::{Text, render};
 
 impl binding::TrapIo for Registers {
     fn read(&mut self, address: usize) -> u32 { Registers::read(self, address) }
@@ -186,47 +187,56 @@ pub(super) fn interrupt_snapshot(
 ) {
     use crate::drivers::pci;
     // MIT rnndb bus/pmc.xml, fifo/gf100_pfifo.xml and gr/ctxctl.xml.
-    let mut words: Vec<[u32; 2]> = [
+    let common = [
         0x100, 0x140, 0x160, 0x200, 0x204, 0x2100, 0x2140, 0x2274,
         0x2284, 0x259c, 0x2630, 0x2634, 0x2640, 0x2644, 0x800000, 0x800004, 0x400100, 0x400108, 0x40013c,
         0x409008, 0x409018, 0x40901c, 0x409b00, 0x409b04, 0x409c18, 0x409c24,
-    ]
-    .into_iter()
-    .map(|a| [a, regs.read(a as usize)])
-    .collect();
-    // MIT FIFO gf100.c:696-714: read fault records without acknowledging
-    // them, before a failed preempt or outer power-state restore obscures GR.
+    ];
+    let mut words = [[0u32; 2]; 26 + 32 * 4 + 3 * 9];
+    let common = common.map(|address| [address, regs.read(address as usize)]);
+    let enabled = common[4][1];
+    let mut used = common.len();
+    words[..used].copy_from_slice(&common);
+    let mut save = |address: u32| {
+        words[used] = [address, regs.read(address as usize)];
+        used += 1;
+    };
+    // Read fault records before preemption or power restoration can obscure them.
     let faults = regs.read(0x259c);
     for unit in 0..32 {
         if faults & (1 << unit) != 0 {
-            for offset in [0, 4, 8, 12] {
-                let address = 0x2800 + unit * 16 + offset;
-                words.push([address, regs.read(address as usize)]);
-            }
+            for offset in [0, 4, 8, 12] { save(0x2800 + unit * 16 + offset); }
         }
     }
-    let enabled = words.iter().find(|w| w[0] == 0x204).unwrap()[1];
     for i in 0..3 {
         if enabled & (1 << i) != 0 {
             for offset in [0x00, 0x14, 0x28, 0x108, 0x10c, 0x120, 0x13c, 0x148, 0x14c] {
-                let address = 0x40000 + i * 0x2000 + offset;
-                words.push([address, regs.read(address as usize)]);
+                save(0x40000 + i * 0x2000 + offset);
             }
         }
     }
+    struct Route<'a>(&'a pci::Device);
+    impl core::fmt::Display for Route<'_> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            let d = self.0;
+            let read = |offset| pci::pci_read_config_word(d.bus, d.device, d.function, offset);
+            let msi = d.find_msi_capability().map(|c| read(c + 2));
+            let msix = d.find_msix_capability().map(|c| read(c + 2));
+            write!(f, "{{\"bdf\":\"{:02x}:{:02x}.{}\",\"line_pin\":{},\"command\":{},\"msi\":",
+                d.bus, d.device, d.function, read(0x3c), read(4))?;
+            if let Some(msi) = msi { write!(f, "{msi}")?; } else { f.write_str("null")?; }
+            f.write_str(",\"msix\":")?;
+            if let Some(msix) = msix { write!(f, "{msix}")?; } else { f.write_str("null")?; }
+            f.write_str("}")
+        }
+    }
     let xhci = pci::find_by_class(pci::DeviceClass::SerialBus, 3, 0x30);
-    let routes:Vec<String> = core::iter::once(device).chain(xhci.as_ref()).map(|d| {
-        let read=|offset|pci::pci_read_config_word(d.bus,d.device,d.function,offset);
-        let msi=d.find_msi_capability().map(|c|format!("{}",read(c+2))).unwrap_or_else(||"null".into());
-        let msix=d.find_msix_capability().map(|c|format!("{}",read(c+2))).unwrap_or_else(||"null".into());
-        format!("{{\"bdf\":\"{:02x}:{:02x}.{}\",\"line_pin\":{},\"command\":{},\"msi\":{},\"msix\":{}}}",
-            d.bus,d.device,d.function,read(0x3c),read(4),msi,msix)
-    }).collect();
+    let routes = [Route(device), Route(xhci.as_ref().unwrap_or(device))];
     crate::serial_println!(
         "GT710_GR_IRQ {{\"phase\":\"{}\",\"registers\":{:?},\"routes\":[{}]}}",
         phase,
-        words,
-        routes.join(",")
+        &words[..used],
+        super::Rows(&routes[..1 + usize::from(xhci.is_some())])
     );
 }
 
@@ -412,6 +422,21 @@ fn initialize_inner(
     }
 }
 
+fn prepare_rows<T>(input: impl ExactSizeIterator<Item = Result<T, &'static str>>)
+    -> Result<Vec<T>, &'static str> {
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(input.len()).map_err(|_| "GR evidence rows allocation")?;
+    for row in input { rows.push(row?); }
+    Ok(rows)
+}
+
+fn filled_bytes(size: usize, fill: u8) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_| "GR probe buffer allocation")?;
+    bytes.resize(size, fill);
+    Ok(bytes)
+}
+
 fn probe_inner(
     regs: &mut Registers,
     device: &crate::drivers::pci::Device,
@@ -570,7 +595,7 @@ fn probe_inner(
         };
         // Preserve raw saves even when the byte check fails. No serial image dump.
         let artifact = hardware.emit_images();
-        let runnable_bytes = hardware.runnable_header.clone();
+        let runnable_bytes = core::mem::take(&mut hardware.runnable_header);
         let firmware_hashes = hardware.controller.readback_sha256;
         Ok::<_, &'static str>((generated, graphics, artifact, runnable_bytes, firmware_hashes))
     })();
@@ -602,7 +627,7 @@ fn probe_inner(
     let golden = generated.map_err(|error| error.reason)?;
     let graphics = graphics.ok_or("GR channel record missing")?;
     let (image_bulk_bytes, artifact_estimate) = artifact?;
-    let firmware: Vec<String> = [
+    let firmware = prepare_rows([
         ("fecs.code.bin", firmware::FECS_CODE_BIN_SHA256),
         ("fecs.data.bin", firmware::FECS_DATA_BIN_SHA256),
         ("gpccs.code.bin", firmware::GPCCS_CODE_BIN_SHA256),
@@ -611,33 +636,33 @@ fn probe_inner(
     .into_iter()
     .enumerate()
     .map(|(i, (name, hash))| {
-        format!(
+        render(format_args!(
             "\"{}\":{{\"sha256\":\"{}\",\"readback_sha256\":\"{}\"}}",
             name,
             hash,
-            super::hex(&firmware_hashes[i])
-        )
+            crate::gpu::text::Hex(&firmware_hashes[i])
+        ))
     })
-    .collect();
+    )?;
     // Snapshot startup elapsed separately from the deliberately bounded stale
     // control, which consumes its timeout and cannot be scored as a success.
     let elapsed = ready.elapsed_us;
-    let queries: Vec<String> = golden.queries.iter().map(|q| format!(
+    let queries = prepare_rows(golden.queries.iter().map(|q| render(format_args!(
         "{{\"method\":{},\"poison\":{},\"reply\":{},\"size\":{},\"elapsed_us\":{},\"bound_us\":{}}}",
-        q.method,q.poison,q.reply,q.size,q.elapsed_us,ctxctl::BOUND_US)).collect();
-    let lists: Vec<String> = tables::INIT_LISTS
+        q.method,q.poison,q.reply,q.size,q.elapsed_us,ctxctl::BOUND_US))))?;
+    let lists = prepare_rows(tables::INIT_LISTS
         .iter()
         .map(|l| {
-            format!(
+            render(format_args!(
                 "{{\"name\":\"{}\",\"count\":{},\"sha256\":\"{}\"}}",
                 l.name, l.count, l.sha256
-            )
+            ))
         })
-        .collect();
+        )?;
     for receipt in &golden.lists {
         let expected = &tables::INIT_LISTS[receipt.index];
         if receipt.count != expected.count
-            || super::hex(&receipt.sha256) != expected.sha256
+            || !super::Digest(receipt.sha256).matches_hex(expected.sha256)
             || receipt.packs.len() != expected.packs.len()
             || receipt
                 .packs
@@ -648,41 +673,41 @@ fn probe_inner(
             return Err("GR context replay digest differs");
         }
     }
-    let buffers: Vec<String> = golden.buffers[..4]
+    let buffers = prepare_rows(golden.buffers[..4]
         .iter()
         .map(|b| {
-            format!(
+            render(format_args!(
                 "{{\"name\":\"{}\",\"va\":{},\"bytes\":{},\"align\":{}}}",
                 b.spec.name, b.va, b.spec.bytes, b.spec.align
-            )
+            ))
         })
-        .collect();
-    let saves: Vec<String> = [85, 170]
+        )?;
+    let saves = prepare_rows([85, 170]
         .into_iter()
         .enumerate()
         .map(|(n, p)| {
-            format!(
+            render(format_args!(
                 "{{\"poison\":{},\"va\":{},\"sha256\":\"{}\",\"image_sha256\":\"{}\"}}",
                 p,
                 golden.buffers[4 + n].va,
-                super::hex(&golden.hashes[n]),
+                crate::gpu::text::Hex(&golden.hashes[n]),
                 super::hash(&golden.images[n])
-            )
+            ))
         })
-        .collect();
+        )?;
     let layout_words = &golden.layout;
-    let units = layout_units(layout_words);
-    let context_fields = format!("\"schema\":1,\"bdf\":\"{:02x}:{:02x}.{}\",\"chipset\":{},\"firmware\":{{{}}},\"status\":{:?},\"elapsed_us\":{},\"bound_us\":{},\"fecs_size\":{},\"queries\":[{}],\"withheld_start\":{{\"started\":{},\"ready\":{},\"poison\":{},\"reply\":{},\"accepted\":{}}},\"stale_reply\":{{\"method\":{},\"poison\":{},\"planted\":{},\"reply\":{},\"accepted\":{}}},\"topology_raw\":{:?},\"topology\":{{\"gpc_nr\":{},\"tpc_nr\":{:?},\"tpc_mask\":{:?}}},\"init_lists\":[{}],\"global_buffers\":[{}],\"golden_bytes\":{},\"saved_end\":{},\"save_layout\":{{\"gpc\":{},\"strands\":{},\"strand_base\":{},\"strand_words\":{},\"units\":{}}},\"saves\":[{}],\"runnable_header\":{{\"count\":{},\"va\":{},\"words\":{:?},\"sha256\":\"{}\"}},\"image_bulk_bytes\":{},\"bulk_artifact_estimate\":{},\"baseline\":{},\"after\":{},\"firmware_writes\":{},\"draw\":\"pending-7.4\",\"shaders\":\"pending-7.3\",\"context_switch\":\"pending-7.5\"",
+    let units = layout_units(layout_words)?;
+    let context_fields = render(format_args!("\"schema\":1,\"bdf\":\"{:02x}:{:02x}.{}\",\"chipset\":{},\"firmware\":{{{}}},\"status\":{:?},\"elapsed_us\":{},\"bound_us\":{},\"fecs_size\":{},\"queries\":[{}],\"withheld_start\":{{\"started\":{},\"ready\":{},\"poison\":{},\"reply\":{},\"accepted\":{}}},\"stale_reply\":{{\"method\":{},\"poison\":{},\"planted\":{},\"reply\":{},\"accepted\":{}}},\"topology_raw\":{:?},\"topology\":{{\"gpc_nr\":{},\"tpc_nr\":{:?},\"tpc_mask\":{:?}}},\"init_lists\":[{}],\"global_buffers\":[{}],\"golden_bytes\":{},\"saved_end\":{},\"save_layout\":{{\"gpc\":{},\"strands\":{},\"strand_base\":{},\"strand_words\":{},\"units\":{}}},\"saves\":[{}],\"runnable_header\":{{\"count\":{},\"va\":{},\"words\":{:?},\"sha256\":\"{}\"}},\"image_bulk_bytes\":{},\"bulk_artifact_estimate\":{},\"baseline\":{},\"after\":{},\"firmware_writes\":{},\"draw\":\"pending-7.4\",\"shaders\":\"pending-7.3\",\"context_switch\":\"pending-7.5\"",
         device.bus,device.device,device.function,(regs.read(0) >> 20) & 0x1ff,
-        firmware.join(","),ready.status,elapsed,ctxctl::BOUND_US,ready.size,queries.join(","),
+        super::Rows(&firmware),ready.status,elapsed,ctxctl::BOUND_US,ready.size,super::Rows(&queries),
         withheld.started,withheld.ready,withheld.poison,withheld.reply,withheld.accepted,
         stale.method,stale.poison,stale.planted,stale.reply,stale.accepted,
-        raw,topology.gpc_nr,&topology.tpc_nr[..1],&topology.tpc_mask[..1],lists.join(","),buffers.join(","),
+        raw,topology.gpc_nr,&topology.tpc_nr[..1],&topology.tpc_mask[..1],super::Rows(&lists),super::Rows(&buffers),
         ready.size,golden.saved_end,layout_words.gpc,layout_words.strands,layout_words.strand_base,layout_words.strand_words,units,
-        saves.join(","),golden.patches.len(),golden.buffers[3].va,golden.header,super::hash(&runnable_bytes),image_bulk_bytes,artifact_estimate,
+        super::Rows(&saves),golden.patches.len(),golden.buffers[3].va,golden.header,super::hash(&runnable_bytes),image_bulk_bytes,artifact_estimate,
         super::inventory::stats(baseline),super::inventory::stats(layout.allocator.stats()),
-        crate::firmware_writes::count()-console.firmware_baseline);
-    crate::serial_println!("{}", channel::format_record(&context_fields, &graphics));
+        crate::firmware_writes::count()-console.firmware_baseline))?;
+    crate::serial_println!("{}", channel::format_record(&context_fields, &graphics)?);
     crate::serial_println!(
         "GT710_GR_STAGE startup controls_us={}",
         withheld.elapsed_us + stale.elapsed_us
@@ -758,7 +783,7 @@ impl Hardware<'_> {
         Ok(())
     }
     fn emit_images(&mut self) -> Result<(usize, usize), &'static str> {
-        let mut rows = String::new();
+        let mut rows = Text::default();
         use core::fmt::Write;
         for (poison, image) in &self.captures {
             for (i, chunk) in image.chunks(256).enumerate() {
@@ -767,11 +792,12 @@ impl Hardware<'_> {
                     "GT710_GR_IMAGE {} {} {}",
                     poison,
                     i * 256,
-                    super::hex(chunk)
+                    crate::gpu::text::Hex(chunk)
                 )
                 .map_err(|_| "GR image formatting")?;
             }
         }
+        let rows = rows.finish();
         if rows.is_empty() {
             return Err("GR images missing");
         }
@@ -780,7 +806,7 @@ impl Hardware<'_> {
             .ok_or("GR artifact overflow")?;
         let bytes = rows.len();
         let digest = super::hash(rows.as_bytes());
-        super::bulk::line(rows.trim_end_matches('\n').into())?;
+        super::bulk::line_text(rows.trim_end_matches('\n'))?;
         crate::serial_println!("GT710_GR_IMAGE_BULK {} {}", bytes, digest);
         Ok((bytes, estimate))
     }
@@ -822,7 +848,7 @@ struct ShaderEvidence {
 }
 impl ShaderEvidence {
     fn emit(&self, code_address: u64, r: &binding::Receipt, error: Option<&str>) -> Result<(), &'static str> {
-        let assets: Vec<String> = [
+        let assets = prepare_rows([
             ("vertex.bin", &include_bytes!("../../../../assets/kepler/diagnostic-triangle-vertex.bin")[..]),
             ("vertex.sph", &include_bytes!("../../../../assets/kepler/diagnostic-triangle-vertex.sph")[..]),
             ("vertex.json", &include_bytes!("../../../../assets/kepler/diagnostic-triangle-vertex.json")[..]),
@@ -831,20 +857,20 @@ impl ShaderEvidence {
             ("fragment.sph", &include_bytes!("../../../../assets/kepler/diagnostic-triangle-fragment.sph")[..]),
             ("fragment.json", &include_bytes!("../../../../assets/kepler/diagnostic-triangle-fragment.json")[..]),
             ("fragment.asm", &include_bytes!("../../../../assets/kepler/diagnostic-triangle-fragment.asm")[..]),
-        ].into_iter().map(|(name, bytes)| format!("\"{}\":\"{}\"", name, super::hash(bytes))).collect();
-        let release = r.observation.as_ref().map(|o| format!(
+        ].into_iter().map(|(name, bytes)| render(format_args!("\"{}\":\"{}\"", name, super::hash(bytes)))))?;
+        let release = r.observation.as_ref().map(|o| render(format_args!(
             "{{\"target\":{},\"method\":6924,\"operation\":268496912,\"epoch\":{},\"nonce\":{},\"observed\":{},\"observed_epoch\":{},\"consumed\":{},\"accepted\":{},\"elapsed_us\":{}}}",
             r.target, r.epoch, r.nonce, o.value, o.epoch, o.consumed, o.accepted, o.elapsed_us,
-        )).unwrap_or_else(|| "null".into());
-        let error = error.map(|s| format!("\"{}\"", s)).unwrap_or_else(|| "null".into());
+        ))).transpose()?;
+        let error = error.map(|s| render(format_args!("\"{}\"", s))).transpose()?;
         let digest = super::hash(self.rows.as_bytes());
-        super::bulk::line(self.rows.trim_end_matches('\n').into())?;
+        super::bulk::line_text(self.rows.trim_end_matches('\n'))?;
         crate::serial_println!("GT710_SHADER_BULK {} {}", self.rows.len(), digest);
         crate::serial_println!(
             "GT710_SHADER {{\"schema\":1,\"assets\":{{{}}},\"class_id\":41367,\"subchannel\":{},\"code_address\":{},\"segment_bytes\":{},\"offsets\":[{},{}],\"gprs\":[{},{}],\"readbacks\":[{}],\"release\":{},\"trap_registers\":{:?},\"trap_before\":{:?},\"trap_after\":{:?},\"error\":{},\"draw\":\"pending-7.4\"}}",
-            assets.join(","), channel::SUBCHANNEL, code_address, shaders::SEGMENT_SIZE,
+            super::Rows(&assets), channel::SUBCHANNEL, code_address, shaders::SEGMENT_SIZE,
             shaders::VERTEX_OFFSET, shaders::FRAGMENT_OFFSET, shaders::VERTEX_GPRS, shaders::FRAGMENT_GPRS,
-            self.readbacks.join(","), release, binding::TRAP_REGISTERS, r.before, r.after, error,
+            super::Rows(&self.readbacks), release.as_deref().unwrap_or("null"), binding::TRAP_REGISTERS, r.before, r.after, error.as_deref().unwrap_or("null"),
         );
         Ok(())
     }
@@ -860,8 +886,9 @@ fn draw_probe(
     // Mesa 24.3.4 nvc0_screen.c:1274-1283 (MIT): poly_cache storage.
     // The context and backing list keep it pinned through FIFO drain and reset.
     let quarantine = graphics.allocate_draw(hardware, "draw-quarantine", 1 << 20, 1 << 17)?;
-    let vertex_bytes: Vec<u8> = draw::VERTEX_WORDS.iter().flat_map(|w| w.to_le_bytes()).collect();
-    let mut controls = alloc::vec![0; shaders::CODE_REGION_SIZE - shaders::SEGMENT_SIZE];
+    let vertex_bytes = draw::VERTEX_WORDS.map(u32::to_le_bytes);
+    let vertex_bytes = vertex_bytes.as_flattened();
+    let mut controls = filled_bytes(shaders::CODE_REGION_SIZE - shaders::SEGMENT_SIZE, 0)?;
     for (offset, header, code) in [
         (shaders::CONSTANT_COLOUR_FRAGMENT_OFFSET, &shaders::CONSTANT_COLOUR_FRAGMENT_HEADER[..], &shaders::CONSTANT_COLOUR_FRAGMENT_CODE[..]),
         (shaders::DROP_COLOUR_VERTEX_OFFSET, &shaders::DROP_COLOUR_VERTEX_HEADER[..], &shaders::DROP_COLOUR_VERTEX_CODE[..]),
@@ -877,7 +904,8 @@ fn draw_probe(
             return Err("draw input CE readbacks differ from upload");
         }
     }
-    let background = alloc::vec![0; 64 * 256];
+    const BACKGROUND: &[u8; 64 * 256] = &[0; 64 * 256];
+    evidence.draws.try_reserve(5).map_err(|_| "GR draw capture allocation")?;
     for (name, vp, fp) in [
         ("triangle", shaders::VERTEX_OFFSET, shaders::FRAGMENT_OFFSET),
         ("fragment-control", shaders::VERTEX_OFFSET, shaders::CONSTANT_COLOUR_FRAGMENT_OFFSET),
@@ -886,7 +914,7 @@ fn draw_probe(
         ("after-vertex", shaders::VERTEX_OFFSET, shaders::FRAGMENT_OFFSET),
     ] {
         // Supply uniform background bytes for the CE transfer.
-        graphics.upload(hardware, target.va, &background)?;
+        graphics.upload(hardware, target.va, BACKGROUND)?;
         let mut receipt = binding::Receipt {
             target: 0, epoch: 0, nonce: 0, before: [0; 4], after: [0; 4], observation: None,
         };
@@ -897,7 +925,7 @@ fn draw_probe(
         }, &mut receipt);
         evidence.draws.push(DrawCapture { name, receipt, images: None });
         result?;
-        let images = graphics.readback(hardware, target.va, background.len())?;
+        let images = graphics.readback(hardware, target.va, BACKGROUND.len())?;
         let capture = evidence.draws.last_mut().ok_or("draw capture absent")?;
         let equal = images[0] == images[1];
         capture.images = Some(images);
@@ -908,6 +936,8 @@ fn draw_probe(
 }
 
 /// Use the already published pair; keep both owners until the shared teardown.
+const EMPTY_PIXELS: &[u8; 16384] = &[0; 16384];
+
 fn contexts_probe(
     hardware: &mut Hardware<'_>, graphics: &mut channel::Session, code_address: u64,
 ) -> Result<(), &'static str> {
@@ -915,6 +945,8 @@ fn contexts_probe(
     let mut evidence = ContextsEvidence::default();
     let result = (|| {
         let mut requests = Vec::new();
+        requests.try_reserve_exact(2).map_err(|_| "GR context request allocation")?;
+        evidence.channels.try_reserve_exact(2).map_err(|_| "GR context evidence allocation")?;
         for (index, session) in [&mut *graphics, &mut *second].into_iter().enumerate() {
             // B has its own CODE_ADDRESS/stage bindings, installed once only.
             if index == 1 {
@@ -929,13 +961,17 @@ fn contexts_probe(
             let vertices = session.allocate_draw(hardware, "context-vertices", 96, 4096)?;
             let quarantine = session.allocate_draw(hardware, "context-quarantine", 1 << 20, 1 << 17)?;
             let words = if index == 0 { draw::VERTEX_WORDS } else { draw::FULL_VIEWPORT_VERTEX_WORDS };
-            let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-            session.upload(hardware, vertices.va, &bytes)?;
+            let bytes = words.map(u32::to_le_bytes);
+            let bytes = bytes.as_flattened();
+            session.upload(hardware, vertices.va, bytes)?;
             let pair = session.readback(hardware, vertices.va, bytes.len())?;
             if pair[0] != bytes || pair[1] != bytes { return Err("context vertex upload mismatch"); }
-            session.upload(hardware, target.va, &alloc::vec![0; 16384])?;
+            session.upload(hardware, target.va, EMPTY_PIXELS)?;
             if index == 1 {
-                let mut bytes = Vec::from(&shaders::GRADIENT_FRAGMENT_HEADER[..]);
+                let mut bytes = Vec::new();
+                bytes.try_reserve_exact(shaders::GRADIENT_FRAGMENT_HEADER.len() + shaders::GRADIENT_FRAGMENT_CODE.len())
+                    .map_err(|_| "GR gradient shader allocation")?;
+                bytes.extend_from_slice(shaders::GRADIENT_FRAGMENT_HEADER);
                 bytes.extend_from_slice(shaders::GRADIENT_FRAGMENT_CODE);
                 let va = code_address + u64::from(draw::GRADIENT_PROGRAM);
                 session.upload(hardware, va, &bytes)?;
@@ -949,9 +985,9 @@ fn contexts_probe(
             let fragment_sha = if index == 0 {
                 super::hash(include_bytes!("../../../../assets/kepler/diagnostic-triangle-fragment.bin"))
             } else { super::hash(shaders::GRADIENT_FRAGMENT_CODE) };
-            evidence.channels.push(format!(
+            evidence.channels.push(render(format_args!(
                 "{{\"id\":\"{}\",\"instance\":{},\"image\":{},\"target\":{},\"release\":{},\"epoch\":{},\"vertex_sha256\":\"{}\",\"fragment_sha256\":\"{}\"}}",
-                if index == 0 { "a" } else { "b" }, instance, image, physical, release, epoch, vertex_sha, fragment_sha));
+                if index == 0 { "a" } else { "b" }, instance, image, physical, release, epoch, vertex_sha, fragment_sha))?);
             requests.push(draw::Draw {
                 target_va: target.va, pitch: 256, width: 64, height: 64,
                 vertex_va: vertices.va, quarantine_va: quarantine.va,
@@ -969,10 +1005,16 @@ fn contexts_probe(
 }
 
 /// Alternate saved contexts, then reject one-shot controls and redraw cleanly.
+fn digest_pair(images: &[Vec<u8>; 2]) -> Result<[String; 2], &'static str> {
+    let row = |image: &[u8]| crate::gpu::text::render(format_args!("{}", super::hash(image)));
+    Ok([row(&images[0])?, row(&images[1])?])
+}
+
 fn contexts_sequence(
     hardware: &mut Hardware<'_>, a: &mut channel::Session, b: &mut channel::Session,
     requests: [draw::Draw; 2], evidence: &mut ContextsEvidence,
 ) -> Result<(), &'static str> {
+    evidence.frames.try_reserve(8).map_err(|_| "GR context frame allocation")?;
     for (index, name, variant, full) in [
         (0, "a-v1", "v1", true), (1, "b-gradient", "gradient", true),
         (0, "a-v2", "v2", false), (1, "b-restored", "gradient", false),
@@ -984,15 +1026,15 @@ fn contexts_sequence(
         // Clear stale pixels so restored draws must actually render, and the
         // suppressed control exposes the background.
         if matches!(name, "a-v2" | "b-restored" | "suppress" | "corrupt") {
-            active.upload(hardware, request.target_va, &alloc::vec![0; 16384])?;
+            active.upload(hardware, request.target_va, EMPTY_PIXELS)?;
         }
         if name == "a-v2" {
-            let bytes: Vec<u8> = draw::V2_VERTEX_WORDS.iter().flat_map(|w| w.to_le_bytes()).collect();
-            active.upload(hardware, request.vertex_va, &bytes)?;
+            let bytes = draw::V2_VERTEX_WORDS.map(u32::to_le_bytes);
+            active.upload(hardware, request.vertex_va, bytes.as_flattened())?;
         }
         let peer_images = peer.readback(hardware, requests[1-index].target_va, 16384)?;
         if peer_images[0] != peer_images[1] { return Err("context peer P/~P mismatch before draw"); }
-        let peer_before = peer_images.each_ref().map(|image| super::hash(image));
+        let peer_before = digest_pair(&peer_images)?;
         let mut receipt = binding::Receipt {
             target: 0, epoch: 0, nonce: 0, before: [0; 4], after: [0; 4], observation: None,
         };
@@ -1014,7 +1056,7 @@ fn contexts_sequence(
         let images = active.readback(hardware, request.target_va, 16384)?;
         let peer_after = peer.readback(hardware, requests[1-index].target_va, 16384)?;
         let frame = evidence.frames.last_mut().ok_or("context frame absent")?;
-        frame.peer_after = peer_after.each_ref().map(|image| super::hash(image));
+        frame.peer_after = digest_pair(&peer_after)?;
         let same = images[0] == images[1];
         frame.accepted = same && context_pixels(&images[0], variant);
         frame.images = Some(images);
@@ -1027,6 +1069,23 @@ fn contexts_sequence(
 }
 
 /// Present the final clean target without teaching EVO another method.
+fn pixel_runs(row: &mut Text, bytes: &[u8]) -> core::fmt::Result {
+    use core::fmt::Write;
+    let mut words = bytes.chunks_exact(4).map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()));
+    let Some(mut current) = words.next() else { return row.write_char('\n'); };
+    let mut count = 1usize;
+    for word in words {
+        if word == current {
+            count += 1;
+        } else {
+            write!(row, "{count:x}:{current:08x},")?;
+            current = word;
+            count = 1;
+        }
+    }
+    writeln!(row, "{count:x}:{current:08x}")
+}
+
 fn present_probe(
     hardware: &mut Hardware<'_>, graphics: &mut channel::DrawSession,
     evo: &mut super::native::Evo, evidence: &mut DrawEvidence,
@@ -1059,28 +1118,18 @@ fn present_probe(
         let snapshot = evo.flip(hardware.regs,second.start)?;
         let images = graphics.readback(hardware,scanout,pitch*height)?;
         if images[0] != images[1] { return Err("present CE P/~P readbacks differ"); }
-        let mut rows = String::new();
+        let mut rows = Text::default();
         let mut readbacks = Vec::new();
+        readbacks.try_reserve_exact(2).map_err(|_| "present readback evidence allocation")?;
         for (poison,image) in [85,170].into_iter().zip(&images) {
-            for (row,bytes) in image.chunks_exact(pitch).enumerate() {
-                let mut runs: Vec<(usize,u32)> = Vec::new();
-                for pixel in bytes.chunks_exact(4) {
-                    let value = u32::from_le_bytes(pixel.try_into().unwrap());
-                    if let Some((count,_)) = runs.last_mut().filter(|(_,word)| *word == value) {
-                        *count += 1;
-                    } else { runs.push((1,value)); }
-                }
-                write!(rows,"GT710_DRAW_IMAGE present {} {} ",poison,row).map_err(|_| "present row formatting")?;
-                for (i,(count,word)) in runs.iter().enumerate() {
-                    if i != 0 { rows.push(','); }
-                    write!(rows,"{count:x}:{word:08x}").map_err(|_| "present run formatting")?;
-                }
-                rows.push('\n');
+            for (row, bytes) in image.chunks_exact(pitch).enumerate() {
+                write!(rows, "GT710_DRAW_IMAGE present {} {} ", poison, row).map_err(|_| "present row formatting")?;
+                pixel_runs(&mut rows, bytes).map_err(|_| "present run formatting")?;
             }
-            readbacks.push(format!("{{\"case\":\"present\",\"poison\":{},\"bytes\":{},\"sha256\":\"{}\"}}",
-                poison,image.len(),super::hash(image)));
+            readbacks.push(render(format_args!("{{\"case\":\"present\",\"poison\":{},\"bytes\":{},\"sha256\":\"{}\"}}",
+                poison,image.len(),super::hash(image)))?);
         }
-        evidence.present_rows = rows;
+        evidence.present_rows = rows.finish();
         evidence.present_readbacks = readbacks;
         Ok((snapshot,receipt.epoch,receipt.nonce))
     })();
@@ -1138,64 +1187,59 @@ fn context_pixels(image: &[u8], variant: &str) -> bool {
             (52,9,[122,119,91,255]), (53,9,[118,125,89,255]), (51,10,[124,109,97,255]),
         ])
     } else { return false; };
-    let mut mask = Vec::with_capacity(4096);
-    for pixel in image.chunks_exact(4) {
+    let mut mask = [0u8; 4096];
+    for (bit, pixel) in mask.iter_mut().zip(image.chunks_exact(4)) {
         match pixel[3] {
-            0 if pixel == [0; 4] => mask.push(0),
-            255 => mask.push(1),
+            0 if pixel == [0; 4] => (),
+            255 => *bit = 1,
             _ => return false,
         }
     }
-    super::hash(&mask) == coverage && samples.iter().all(|(x,y,bgra)| {
+    super::hash(&mask).matches_hex(coverage) && samples.iter().all(|(x,y,bgra)| {
         image[(y*64+x)*4..(y*64+x+1)*4] == *bgra
     })
 }
 impl ContextsEvidence {
     fn emit(&self, error: Option<&str>) -> Result<(), &'static str> {
         use core::fmt::Write;
-        let mut rows = String::new();
+        let mut rows = Text::default();
         let mut readbacks = Vec::new();
         let mut frames = Vec::new();
+        readbacks.try_reserve_exact(self.frames.len() * 2).map_err(|_| "context readback evidence allocation")?;
+        frames.try_reserve_exact(self.frames.len()).map_err(|_| "context frame evidence allocation")?;
         for frame in &self.frames {
             if let Some(images) = &frame.images {
                 for (poison, image) in [85, 170].into_iter().zip(images) {
                     for (y, row) in image.chunks_exact(256).enumerate() {
-                        let mut runs = Vec::new();
-                        for pixel in row.chunks_exact(4) {
-                            let word = u32::from_le_bytes(pixel.try_into().map_err(|_| "context pixel length")?);
-                            match runs.last_mut() {
-                                Some((count, last)) if *last == word => *count += 1,
-                                _ => runs.push((1u32, word)),
-                            }
-                        }
-                        let encoded = runs.iter().map(|(count, word)| format!("{:x}:{:08x}", count, word)).collect::<Vec<_>>().join(",");
-                        writeln!(rows, "GT710_CTX_IMAGE {} {} {} {}", frame.name, poison, y, encoded)
+                        write!(rows, "GT710_CTX_IMAGE {} {} {} ", frame.name, poison, y)
                             .map_err(|_| "context row formatting")?;
+                        pixel_runs(&mut rows, row).map_err(|_| "context run formatting")?;
                     }
-                    readbacks.push(format!("{{\"case\":\"{}\",\"poison\":{},\"bytes\":{},\"sha256\":\"{}\"}}",
-                        frame.name, poison, image.len(), super::hash(image)));
+                    readbacks.push(render(format_args!("{{\"case\":\"{}\",\"poison\":{},\"bytes\":{},\"sha256\":\"{}\"}}",
+                        frame.name, poison, image.len(), super::hash(image)))?);
                 }
             }
             let r = &frame.receipt;
-            let receipt = r.observation.as_ref().map(|o| format!(
+            let receipt = r.observation.as_ref().map(|o| render(format_args!(
                 "{{\"target\":{},\"epoch\":{},\"nonce\":{},\"observed_epoch\":{},\"observed\":{},\"consumed\":{},\"accepted\":{}}}",
-                r.target, r.epoch, r.nonce, o.epoch, o.value, o.consumed, o.accepted)).unwrap_or_else(|| "null".into());
-            frames.push(format!(
+                r.target, r.epoch, r.nonce, o.epoch, o.value, o.consumed, o.accepted))).transpose()?;
+            frames.push(render(format_args!(
                 "{{\"case\":\"{}\",\"channel\":\"{}\",\"variant\":\"{}\",\"current_before\":{},\"current_after\":{},\"trap_before\":{:?},\"trap_after\":{:?},\"peer_before\":{:?},\"peer_after\":{:?},\"accepted\":{},\"receipt\":{}}}",
                 frame.name, frame.channel, frame.variant, frame.current[0], frame.current[1],
-                r.before, r.after, frame.peer_before, frame.peer_after, frame.accepted, receipt));
+                r.before, r.after, frame.peer_before, frame.peer_after, frame.accepted, receipt.as_deref().unwrap_or("null")))?);
         }
+        let rows = rows.finish();
         let estimate = super::bulk::used().checked_add(rows.len()).ok_or("context bulk overflow")?;
         if estimate > 2 << 20 { return Err("context bulk exceeds 2 MiB"); }
         if !rows.is_empty() {
             let digest = super::hash(rows.as_bytes());
-            super::bulk::line(rows.trim_end_matches('\n').into())?;
+            super::bulk::line_text(rows.trim_end_matches('\n'))?;
             crate::serial_println!("GT710_CTX_BULK {} {}", rows.len(), digest);
         }
-        let error = error.map(|e| format!("{:?}", e)).unwrap_or_else(|| "null".into());
+        let error = error.map(|e| render(format_args!("{:?}", e))).transpose()?;
         crate::serial_println!(
             "GT710_CONTEXTS {{\"schema\":1,\"class_id\":41367,\"current_register\":4233984,\"trap_registers\":{:?},\"channels\":[{}],\"frames\":[{}],\"readbacks\":[{}],\"error\":{}}}",
-            binding::TRAP_REGISTERS, self.channels.join(","), frames.join(","), readbacks.join(","), error);
+            binding::TRAP_REGISTERS, super::Rows(&self.channels), super::Rows(&frames), super::Rows(&readbacks), error.as_deref().unwrap_or("null"));
         Ok(())
     }
 }
@@ -1217,9 +1261,11 @@ struct DrawCapture {
 impl DrawEvidence {
     fn emit(&self, error: Option<&str>) -> Result<(), &'static str> {
         use core::fmt::Write;
-        let mut rows = String::new();
+        let mut rows = Text::default();
         let mut readbacks = Vec::new();
         let mut releases = Vec::new();
+        readbacks.try_reserve_exact(self.draws.len() * 2).map_err(|_| "draw readback evidence allocation")?;
+        releases.try_reserve_exact(self.draws.len()).map_err(|_| "draw release evidence allocation")?;
         let mut before = [0; 4];
         let mut after = [0; 4];
         // Preserve unit 4's wire order; the execution order is fragment first.
@@ -1230,40 +1276,41 @@ impl DrawEvidence {
             if let Some(images) = &capture.images {
                 for (poison, image) in [85, 170].into_iter().zip(images) {
                     for (i, chunk) in image.chunks(256).enumerate() {
-                        writeln!(rows, "GT710_DRAW_IMAGE {} {} {} {}", name, poison, i * 256, super::hex(chunk))
+                        writeln!(rows, "GT710_DRAW_IMAGE {} {} {} {}", name, poison, i * 256, crate::gpu::text::Hex(chunk))
                             .map_err(|_| "draw image formatting")?;
                     }
-                    readbacks.push(format!("{{\"case\":\"{}\",\"poison\":{},\"bytes\":{},\"sha256\":\"{}\"}}",
-                        name, poison, image.len(), super::hash(image)));
+                    readbacks.push(render(format_args!("{{\"case\":\"{}\",\"poison\":{},\"bytes\":{},\"sha256\":\"{}\"}}",
+                        name, poison, image.len(), super::hash(image)))?);
                 }
             }
         }
         for capture in &self.draws {
             let r = &capture.receipt;
             if let Some(o) = &r.observation {
-                releases.push(format!(
+                releases.push(render(format_args!(
                     "{{\"target\":{},\"epoch\":{},\"nonce\":{},\"observed\":{},\"observed_epoch\":{},\"consumed\":{},\"accepted\":{},\"elapsed_us\":{},\"trap_before\":{:?},\"trap_after\":{:?}}}",
-                    r.target, r.epoch, r.nonce, o.value, o.epoch, o.consumed, o.accepted, o.elapsed_us, r.before, r.after));
+                    r.target, r.epoch, r.nonce, o.value, o.epoch, o.consumed, o.accepted, o.elapsed_us, r.before, r.after))?);
             }
         }
-        rows.push_str(&self.present_rows);
-        readbacks.extend(self.present_readbacks.iter().cloned());
+        rows.write_str(&self.present_rows).map_err(|_| "draw present evidence allocation")?;
+        let rows = rows.finish();
         // Retain headroom for pending golden-context rows in the shared buffer.
         let estimate = super::bulk::used().checked_add(rows.len()).and_then(|n| n.checked_add(512 * 1024))
             .ok_or("draw artifact estimate overflow")?;
         if estimate >= 2 << 20 { return Err("draw artifact estimate exceeds 2 MiB"); }
         if !rows.is_empty() {
             let digest = super::hash(rows.as_bytes());
-            super::bulk::line(rows.trim_end_matches('\n').into())?;
+            super::bulk::line_text(rows.trim_end_matches('\n'))?;
             crate::serial_println!("GT710_DRAW_BULK {} {}", rows.len(), digest);
         }
-        let trap_capture = self.trap_capture.as_ref().map(|c| format!(
-            "{{\"registers\":{:?},\"values\":{:?},\"status\":{:?}}}", c.registers, c.values, c.status))
-            .unwrap_or_else(|| "null".into());
-        let error = error.map(|e| format!("{:?}", e)).unwrap_or_else(|| "null".into());
+        let trap_capture = self.trap_capture.as_ref().map(|c| render(format_args!(
+            "{{\"registers\":{:?},\"values\":{:?},\"status\":{:?}}}", c.registers, c.values, c.status))).transpose()?;
+        let error = error.map(|e| render(format_args!("{:?}", e))).transpose()?;
         crate::serial_println!(
-            "GT710_DRAW {{\"schema\":1,\"class_id\":41367,\"readbacks\":[{}],\"releases\":[{}],\"trap_registers\":{:?},\"trap_before\":{:?},\"trap_after\":{:?},\"trap_capture\":{},\"error\":{}}}",
-            readbacks.join(","), releases.join(","), binding::TRAP_REGISTERS, before, after, trap_capture, error);
+            "GT710_DRAW {{\"schema\":1,\"class_id\":41367,\"readbacks\":[{}{}{}],\"releases\":[{}],\"trap_registers\":{:?},\"trap_before\":{:?},\"trap_after\":{:?},\"trap_capture\":{},\"error\":{}}}",
+            super::Rows(&readbacks), if readbacks.is_empty() || self.present_readbacks.is_empty() { "" } else { "," },
+            super::Rows(&self.present_readbacks), super::Rows(&releases), binding::TRAP_REGISTERS, before, after,
+            trap_capture.as_deref().unwrap_or("null"), error.as_deref().unwrap_or("null"));
         Ok(())
     }
 }
@@ -1275,53 +1322,55 @@ struct ShaderUpload<'a, 'b> {
 impl shaders::UploadIo for ShaderUpload<'_, '_> {
     type Error = &'static str;
     fn poison(&mut self, byte: u8) -> Result<(), Self::Error> {
-        self.hardware.fill(self.buffer, &alloc::vec![byte; shaders::SEGMENT_SIZE]).map_err(|e| e.reason)
+        self.hardware.fill(self.buffer, &filled_bytes(shaders::SEGMENT_SIZE, byte)?).map_err(|e| e.reason)
     }
     fn upload(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
         self.hardware.reader.as_mut().ok_or("shader CE reader absent")?.upload(
             self.hardware.regs, self.hardware.total, self.buffer.va, bytes)
     }
     fn readback(&mut self, case: shaders::UploadCase, expected: &[u8]) -> Result<(), Self::Error> {
+        self.evidence.readbacks.try_reserve(2).map_err(|_| "shader readback evidence allocation")?;
         let images = self.hardware.reader.as_mut().ok_or("shader CE reader absent")?.image(
             self.hardware.regs, self.hardware.total, self.buffer.va, expected.len())?;
         for (index, image) in images.iter().enumerate() {
             use core::fmt::Write;
             for (i, chunk) in image.chunks(256).enumerate() {
-                writeln!(self.evidence.rows, "GT710_SHADER_IMAGE {:?} {} {} {}", case, [85, 170][index], i * 256, super::hex(chunk))
+                self.evidence.rows.try_reserve(128 + chunk.len() * 2).map_err(|_| "shader image evidence allocation")?;
+                writeln!(self.evidence.rows, "GT710_SHADER_IMAGE {:?} {} {} {}", case, [85, 170][index], i * 256, crate::gpu::text::Hex(chunk))
                     .map_err(|_| "shader image formatting")?;
             }
-            self.evidence.readbacks.push(format!(
+            self.evidence.readbacks.push(render(format_args!(
                 "{{\"case\":\"{:?}\",\"poison\":{},\"bytes\":{},\"sha256\":\"{}\"}}",
                 case, [85, 170][index], image.len(), super::hash(image),
-            ));
+            ))?);
             if image != expected { return Err("shader CE upload bytes differ"); }
         }
         Ok(())
     }
 }
-fn layout_units(layout: &context::SaveLayout) -> String {
-    let units: Vec<String> = layout
-        .units
-        .iter()
-        .map(|u| {
-            let strands: Vec<String> = u
-                .strands
-                .iter()
-                .map(|s| format!("{{\"base\":{},\"words\":{}}}", s.base, s.words))
-                .collect();
-            format!(
-                "{{\"controller\":{},\"mmio_base\":{},\"mmio_words\":{},\"strands\":[{}]}}",
-                u.controller,
-                u.mmio_base,
-                u.mmio_words,
-                strands.join(",")
-            )
-        })
-        .collect();
-    format!("[{}]", units.join(","))
+fn layout_units(layout: &context::SaveLayout) -> Result<String, &'static str> {
+    use core::fmt::Write;
+    let mut row = Text::default();
+    let mut write = || -> core::fmt::Result {
+        row.write_char('[')?;
+        for (index, unit) in layout.units.iter().enumerate() {
+            if index != 0 { row.write_char(',')?; }
+            write!(row, "{{\"controller\":{},\"mmio_base\":{},\"mmio_words\":{},\"strands\":[",
+                unit.controller, unit.mmio_base, unit.mmio_words)?;
+            for (index, strand) in unit.strands.iter().enumerate() {
+                if index != 0 { row.write_char(',')?; }
+                write!(row, "{{\"base\":{},\"words\":{}}}", strand.base, strand.words)?;
+            }
+            row.write_str("]}")?;
+        }
+        row.write_char(']')
+    };
+    write().map_err(|_| "GR layout evidence allocation")?;
+    Ok(row.finish())
 }
 impl context::Io for Hardware<'_> {
     fn allocate(&mut self, spec: context::Spec) -> Result<context::Buffer, context::Error> {
+        self.backing.try_reserve(1).map_err(|_| "GR backing metadata allocation")?;
         let a = self.layout.allocator.allocate(
             spec.bytes,
             spec.align.max(4096),
@@ -1353,7 +1402,7 @@ impl context::Io for Hardware<'_> {
         if pairs.len() * 8 > b.spec.bytes as usize {
             return Err("GR patch list exceeds backing".into());
         }
-        let mut data = alloc::vec![0;b.spec.bytes as usize];
+        let mut data = filled_bytes(b.spec.bytes as usize, 0)?;
         for (i, p) in pairs.iter().enumerate() {
             for j in 0..2 {
                 data[i * 8 + j * 4..i * 8 + j * 4 + 4].copy_from_slice(&p[j].to_le_bytes());
@@ -1378,7 +1427,7 @@ impl context::Io for Hardware<'_> {
         Ok(())
     }
     fn poison(&mut self, b: context::Buffer, byte: u8) -> Result<(), context::Error> {
-        self.fill(b, &alloc::vec![byte;b.spec.bytes as usize])
+        self.fill(b, &filled_bytes(b.spec.bytes as usize, byte)?)
     }
     fn request(&mut self, method: u32, poison: u32) -> Result<ctxctl::Reply, context::Error> {
         let instance = 0x80000000 | (self.context.space().instance.range.start >> 12) as u32;
@@ -1403,16 +1452,17 @@ impl context::Io for Hardware<'_> {
             b.spec.bytes as usize,
         )?;
         if b.spec.name == "golden-55" || b.spec.name == "golden-aa" {
-            self.captures.push((
-                if b.spec.name == "golden-55" { 85 } else { 170 },
-                images[0].clone(),
-            ));
+            self.captures.try_reserve(1).map_err(|_| "GR capture metadata allocation")?;
+            let mut image = Vec::new();
+            image.try_reserve_exact(images[0].len()).map_err(|_| "GR capture image allocation")?;
+            image.extend_from_slice(&images[0]);
+            self.captures.push((if b.spec.name == "golden-55" { 85 } else { 170 }, image));
         }
         Ok(images)
     }
     fn capture_layout(&mut self) -> Result<context::SaveLayout, context::Error> {
         let layout = context::SaveLayout::capture(self)?;
-        crate::serial_println!("GT710_GR_LAYOUT {{\"units\":{}}}", layout_units(&layout));
+        crate::serial_println!("GT710_GR_LAYOUT {{\"units\":{}}}", layout_units(&layout)?);
         Ok(layout)
     }
     fn runnable(
@@ -1421,7 +1471,8 @@ impl context::Io for Hardware<'_> {
         image: &[u8],
         header: [u32; 2],
     ) -> Result<[u32; 2], context::Error> {
-        let mut data = image.to_vec();
+        let mut data = filled_bytes(image.len(), 0)?;
+        data.copy_from_slice(image);
         data[..256].fill(0);
         data[..4].copy_from_slice(&header[0].to_le_bytes());
         data[4..8].copy_from_slice(&header[1].to_le_bytes());
@@ -1430,7 +1481,9 @@ impl context::Io for Hardware<'_> {
         if first != data || second != data {
             return Err("runnable context CE bytes differ".into());
         }
-        self.runnable_header = first[..256].to_vec();
+        self.runnable_header.clear();
+        self.runnable_header.try_reserve_exact(256).map_err(|_| "GR runnable header allocation")?;
+        self.runnable_header.extend_from_slice(&first[..256]);
         Ok([
             u32::from_le_bytes(first[..4].try_into().unwrap()),
             u32::from_le_bytes(first[4..8].try_into().unwrap()),

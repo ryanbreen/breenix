@@ -25,7 +25,7 @@
 //! mappings, pinned guest backing and retirement. No pixels are produced here.
 #[path = "present.rs"]
 pub mod present;
-use alloc::{collections::{BTreeMap, BTreeSet, VecDeque}, sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use super::{memory::allocator::{Allocation, Allocator, Kind, Pin}, vm::{self, Io, Space}};
 
 pub const GOB_WIDTH: u32 = 64;
@@ -135,8 +135,8 @@ struct Entry<B> {
 /// One native storage address space; channel attachment may retain aliases in
 /// the channel's private space. No userspace address or method is accepted.
 pub struct Resources<B> {
-    entries: BTreeMap<u32, Entry<B>>,
-    contexts: BTreeSet<u32>,
+    entries: Vec<(u32, Entry<B>)>,
+    contexts: Vec<u32>,
     space: Option<Space>,
     vram_bytes: u64,
     alias: Option<u64>,
@@ -150,8 +150,30 @@ pub struct Resources<B> {
 }
 impl<B> Default for Resources<B> { fn default() -> Self { Self::new() } }
 impl<B> Resources<B> {
+    fn entry_position(&self, id: u32) -> Result<usize, usize> {
+        self.entries.binary_search_by_key(&id, |(key, _)| *key)
+    }
+
+    fn entry(&self, id: u32) -> Option<&Entry<B>> {
+        self.entry_position(id).ok().map(|at| &self.entries[at].1)
+    }
+
+    fn entry_mut(&mut self, id: u32) -> Option<&mut Entry<B>> {
+        self.entry_position(id).ok().map(|at| &mut self.entries[at].1)
+    }
+
+    // The sorted registry reserves an entry before mapping can reach the device.
+    // Retirement may run with the heap exhausted, so this also reserves history
+    // for the live entries and the incoming entry.
+    fn reserve_entry(&mut self) -> Result<(), &'static str> {
+        self.entries.try_reserve(1).map_err(|_| "native resource registry allocation")?;
+        let additional = self.entries.len().saturating_add(1)
+            .min(128usize.saturating_sub(self.retired.len()));
+        self.retired.try_reserve(additional).map_err(|_| "native retirement history allocation")
+    }
+
     pub const fn new() -> Self {
-        Self { entries: BTreeMap::new(), contexts: BTreeSet::new(), space: None, vram_bytes: 0, alias: None, alias_current: false, alias_pdes_valid: false, channel: 0, incarnation: None, alias_indices: Vec::new(), temporary: u32::MAX - 1, retired: VecDeque::new() }
+        Self { entries: Vec::new(), contexts: Vec::new(), space: None, vram_bytes: 0, alias: None, alias_current: false, alias_pdes_valid: false, channel: 0, incarnation: None, alias_indices: Vec::new(), temporary: u32::MAX - 1, retired: VecDeque::new() }
     }
     #[cfg(target_os="none")]
     pub(in crate::gk208) fn heap_footprint(&self) -> [usize; 7] {
@@ -159,17 +181,17 @@ impl<B> Resources<B> {
         [self.entries.len(), self.retired.len(),
             self.retired.capacity() * core::mem::size_of::<Retired>()
                 + self.retired.iter().map(|r| region_bytes(&r.regions)).sum::<usize>(),
-            self.entries.values().map(|e| region_bytes(&e.regions) + e.backing_pages.capacity()).sum(),
+            self.entries.iter().map(|(_, entry)| entry).map(|e| region_bytes(&e.regions) + e.backing_pages.capacity()).sum(),
             self.space.as_ref().map_or(0, |s| s.heap_vector_bytes()), self.contexts.len(),
             self.alias_indices.capacity() * core::mem::size_of::<u64>()]
     }
     pub fn vram_bytes(&self) -> u64 { self.vram_bytes }
-    pub fn layout(&self, id: u32) -> Option<Layout> { self.entries.get(&id)?.layout }
-    pub fn address(&self, id: u32) -> Option<u64> { Some(self.entries.get(&id)?.va) }
+    pub fn layout(&self, id: u32) -> Option<Layout> { self.entry(id)?.layout }
+    pub fn address(&self, id: u32) -> Option<u64> { Some(self.entry(id)?.va) }
     pub fn pte_address(&self, va: u64) -> Option<u64> { self.space.as_ref()?.pte_address(va) }
     /// Released-address history stores metadata without backing or allocation pins.
     pub fn owner(&self, address: u64) -> Option<VaOwner> {
-        for (&id, e) in &self.entries {
+        for &(id, ref e) in &self.entries {
             if let Some(o) = owner_at(id,e.va,e.bytes,e.role,&e.regions,address,e.mapped,e.dropped,false) { return Some(o); }
             if let Some(va) = e.backing_va {
                 let page = (address.saturating_sub(va)/4096) as usize;
@@ -190,7 +212,7 @@ impl<B> Resources<B> {
         None
     }
     pub fn describe_frame(&mut self, id: u32, regions: Vec<FrameRegion>) -> Result<(), &'static str> {
-        let e = self.entries.get_mut(&id).ok_or("native frame absent")?;
+        let e = self.entry_mut(id).ok_or("native frame absent")?;
         if regions.iter().any(|r| r.start >= r.end || r.end > e.bytes) { return Err("native frame region extent"); }
         e.role = "frame";
         e.regions = regions;
@@ -212,7 +234,7 @@ impl<B> Resources<B> {
         let mut ranges = Vec::new();
         ranges.try_reserve_exact(self.entries.len().checked_mul(2).ok_or("native VA scratch extent")?)
             .map_err(|_| "native VA scratch allocation")?;
-        ranges.extend(self.entries.values().flat_map(|e| {
+        ranges.extend(self.entries.iter().map(|(_, entry)| entry).flat_map(|e| {
             core::iter::once((e.va, e.bytes.next_multiple_of(4096)))
                 .chain(e.backing_va.map(|va| (va, e.backing_bytes)))
         }));
@@ -233,22 +255,28 @@ impl<B> Resources<B> {
     pub fn import_linear(&mut self, a: &mut Allocator, io: &mut impl Io,
         id: u32, allocation: Allocation,
     ) -> Result<u64, &'static str> {
-        if let Some(e) = self.entries.get(&id) {
-            return if e.mapped && !e.dropped && e.bytes == allocation.range.size {
-                Ok(e.va)
-            } else { Err("native display mapping uncertain") };
-        }
+        let position = match self.entry_position(id) {
+            Ok(at) => {
+                let e = &self.entries[at].1;
+                return if e.mapped && !e.dropped && e.bytes == allocation.range.size {
+                    Ok(e.va)
+                } else { Err("native display mapping uncertain") };
+            }
+            Err(at) => at,
+        };
         let bytes = allocation.range.size;
         let va = self.vacant_va(bytes, 4096)?;
+        self.reserve_entry()?;
+        let reference = Arc::try_new(()).map_err(|_| "native resource reference allocation")?;
         let pin = a.pin(allocation)?;
-        self.entries.insert(id, Entry { role: "display", regions: Vec::new(), layout: None, scanout: None, bytes, va, allocation: None,
+        self.entries.insert(position, (id, Entry { role: "display", regions: Vec::new(), layout: None, scanout: None, bytes, va, allocation: None,
             pin: Some(pin), _charge: None, backing: None, mapped: false, dropped: false,
-            reference: Arc::new(()), backing_va: None, backing_bytes: 0, backing_mapped: false, backing_pages: Vec::new() });
+            reference, backing_va: None, backing_bytes: 0, backing_mapped: false, backing_pages: Vec::new() }));
         let before = a.stats().charged;
         let result = (|| self.space(a, io)?.map(a, io, va, allocation.range, vm::Flags::default()))();
         self.account(before, a.stats().charged);
         result?;
-        self.entries.get_mut(&id).unwrap().mapped = true;
+        self.entry_mut(id).unwrap().mapped = true;
         Ok(va)
     }
     pub fn create(&mut self, a: &mut Allocator, io: &mut impl Io, id: u32,
@@ -257,16 +285,16 @@ impl<B> Resources<B> {
         self.create_aligned(a, io, id, kind, format, width, height, 4096, None, false)
     }
     pub fn scanout_allocation(&self, id: u32) -> Option<super::memory::Range> {
-        Some(self.entries.get(&id)?.allocation?.range)
+        Some(self.entry(id)?.allocation?.range)
     }
     pub fn scanout(&self, id: u32) -> Option<present::Surface> {
-        let e=self.entries.get(&id)?;
+        let e=self.entry(id)?;
         if e.dropped || !e.mapped {return None;}
         e.scanout
     }
     /// Include dropped entries while display/request pins still retain them.
     pub fn scanouts(&self) -> impl Iterator<Item = present::Surface> + '_ {
-        self.entries.values().filter(|e| e.mapped).filter_map(|e| e.scanout)
+        self.entries.iter().map(|(_, entry)| entry).filter(|e| e.mapped).filter_map(|e| e.scanout)
     }
     pub fn create_scanout(&mut self, a: &mut Allocator, io: &mut impl Io,
         id:u32, format:u32, width:u32, height:u32,
@@ -277,7 +305,8 @@ impl<B> Resources<B> {
         kind: u32, format: u32, width: u32, height: u32, alignment: u64,
         charge: Option<Arc<dyn Send + Sync>>, scanout: bool,
     ) -> Result<(), &'static str> {
-        if id == 0 || self.entries.contains_key(&id) { return Err("duplicate native resource"); }
+        if id == 0 { return Err("duplicate native resource"); }
+        let Err(position) = self.entry_position(id) else { return Err("duplicate native resource"); };
         let layout = match (kind, format) {
             (1 | 2, 0 | 1) => Some(Layout::new(width, height, 4)?),
             (2, 2) => Some(Layout::new(width, height, 1)?),
@@ -287,6 +316,8 @@ impl<B> Resources<B> {
         if scanout && kind!=1 {return Err("scanout requires a target");}
         let bytes = layout.map_or(u64::from(width), Layout::allocation_bytes);
         let va = self.vacant_va(bytes, alignment)?;
+        self.reserve_entry()?;
+        let reference = Arc::try_new(()).map_err(|_| "native resource reference allocation")?;
         let before = a.stats().charged;
         let result = (|| {
             // Insert before publication so even a partial failed mapping keeps
@@ -298,11 +329,11 @@ impl<B> Resources<B> {
                     width,height,pitch:l.pitch,block_height:l.block_height,format,dma:3})
             } else {None};
             let pin = allocation.map(|v| a.pin(v)).transpose()?;
-            self.entries.insert(id, Entry { role: match kind { 1 => "target", 2 => "texture", _ => "buffer" }, regions: Vec::new(), layout, scanout, bytes, va, allocation, pin,
-                _charge: charge, backing: None, mapped: false, dropped: false, reference: Arc::new(()), backing_va: None, backing_bytes: 0, backing_mapped: false, backing_pages: Vec::new() });
+            self.entries.insert(position, (id, Entry { role: match kind { 1 => "target", 2 => "texture", _ => "buffer" }, regions: Vec::new(), layout, scanout, bytes, va, allocation, pin,
+                _charge: charge, backing: None, mapped: false, dropped: false, reference, backing_va: None, backing_bytes: 0, backing_mapped: false, backing_pages: Vec::new() }));
             if let Some(allocation) = allocation {
                 self.space(a, io)?.map_kind(a, io, va, allocation.range, vm::Flags::default(), 0xfe)?;
-                self.entries.get_mut(&id).unwrap().mapped = true;
+                self.entry_mut(id).unwrap().mapped = true;
             }
             Ok(())
         })();
@@ -312,7 +343,7 @@ impl<B> Resources<B> {
     pub fn attach(&mut self, a: &mut Allocator, io: &mut impl Io, id: u32,
         backing: Arc<B>, pages: &[u64], bytes: u64,
     ) -> Result<(), &'static str> {
-        let entry = self.entries.get(&id).ok_or("native resource absent")?;
+        let entry = self.entry(id).ok_or("native resource absent")?;
         let required = entry.layout.map_or(entry.bytes, |l| u64::from(l.pitch) * u64::from(l.height));
         if entry.dropped || entry.backing.is_some() || bytes < required {
             return Err("invalid native resource backing");
@@ -322,7 +353,7 @@ impl<B> Resources<B> {
             || pages.iter().any(|p| *p % 4096 != 0 || *p >= vm::LIMIT)) {
             return Err("invalid pinned native buffer");
         }
-        self.entries.get_mut(&id).unwrap().backing = Some(backing);
+        self.entry_mut(id).unwrap().backing = Some(backing);
         let before = a.stats().charged;
         let result = (|| {
             if buffer {
@@ -331,7 +362,7 @@ impl<B> Resources<B> {
                 for (i, band) in pages.chunks(256).enumerate() {
                     self.space(a, io)?.map_system(a, io, va + i as u64 * 256 * 4096, band)?;
                 }
-                self.entries.get_mut(&id).unwrap().mapped = true;
+                self.entry_mut(id).unwrap().mapped = true;
             }
             Ok(())
         })();
@@ -339,12 +370,12 @@ impl<B> Resources<B> {
         result
     }
     pub fn hold(&self, id: u32) -> Result<Hold, &'static str> {
-        let e = self.entries.get(&id).filter(|e| !e.dropped).ok_or("native resource absent")?;
+        let e = self.entry(id).filter(|e| !e.dropped).ok_or("native resource absent")?;
         Ok(Hold { _reference: e.reference.clone() })
     }
     /// Reuse a confirmed mapping only for the identical retained backing.
     pub fn mapped_backing(&self, id: u32, backing: &Arc<B>) -> Option<u64> {
-        let e = self.entries.get(&id).filter(|e| !e.dropped)?;
+        let e = self.entry(id).filter(|e| !e.dropped)?;
         if !e.backing.as_ref().is_some_and(|b| Arc::ptr_eq(b, backing)) { return None; }
         if e.layout.is_none() { return e.mapped.then_some(e.va); }
         (e.backing_mapped && e.backing_pages.iter().all(|&mapped| mapped))
@@ -368,7 +399,7 @@ impl<B> Resources<B> {
         backing: &Arc<B>, bytes: u64, mut page: impl FnMut(usize) -> u64,
         offset: u64, stride: u32, row_bytes: u32, rows: u32,
     ) -> Result<u64, &'static str> {
-        let e = self.entries.get(&id).filter(|e| !e.dropped).ok_or("native resource absent")?;
+        let e = self.entry(id).filter(|e| !e.dropped).ok_or("native resource absent")?;
         if !e.backing.as_ref().is_some_and(|b| Arc::ptr_eq(b,backing))
             || bytes == 0 || bytes % 4096 != 0 || rows == 0 || row_bytes == 0
             || row_bytes > stride
@@ -387,13 +418,13 @@ impl<B> Resources<B> {
             let mut mapped = Vec::new();
             mapped.try_reserve_exact((bytes/4096) as usize).map_err(|_| "native backing page metadata")?;
             mapped.resize((bytes/4096) as usize, false);
-            let e = self.entries.get_mut(&id).unwrap();
+            let e = self.entry_mut(id).unwrap();
             e.backing_pages = mapped;
             e.backing_va = Some(va);
             e.backing_bytes = bytes;
             va
         };
-        self.entries.get_mut(&id).unwrap().backing_mapped = false;
+        self.entry_mut(id).unwrap().backing_mapped = false;
         let before = a.stats().charged;
         let result = (|| {
             let mut y = 0;
@@ -411,21 +442,21 @@ impl<B> Resources<B> {
                     y += 1;
                 }
                 while at < end {
-                    if self.entries[&id].backing_pages[at] { at += 1; continue; }
+                    if self.entry(id).unwrap().backing_pages[at] { at += 1; continue; }
                     // Bound each VM publication as before, without allocating a
                     // page list for the untouched part of a large target.
                     let mut pages = [0;256];
                     let mut n = 0;
-                    while at+n < end && n < pages.len() && !self.entries[&id].backing_pages[at+n] {
+                    while at+n < end && n < pages.len() && !self.entry(id).unwrap().backing_pages[at+n] {
                         pages[n] = page(at+n);
                         n += 1;
                     }
                     self.space(a,io)?.map_system(a,io,va+at as u64*4096,&pages[..n])?;
-                    self.entries.get_mut(&id).unwrap().backing_pages[at..at+n].fill(true);
+                    self.entry_mut(id).unwrap().backing_pages[at..at+n].fill(true);
                     at += n;
                 }
             }
-            self.entries.get_mut(&id).unwrap().backing_mapped = true;
+            self.entry_mut(id).unwrap().backing_mapped = true;
             Ok(va)
         })();
         self.account(before,a.stats().charged);
@@ -433,7 +464,7 @@ impl<B> Resources<B> {
     }
     pub fn channel(&self) -> u64 { self.channel }
     pub fn identity(&self, id: u32) -> Option<u64> {
-        self.entries.get(&id).filter(|e| !e.dropped).map(|_| u64::from(id))
+        self.entry(id).filter(|e| !e.dropped).map(|_| u64::from(id))
     }
     /// Share only this owner's high-VA SPTs with the existing native channel.
     /// Tables stay in this owner; collection invalidates the two directories
@@ -443,6 +474,13 @@ impl<B> Resources<B> {
         let Some(space) = self.space.as_ref() else { return Err("native resource VM absent"); };
         if !space.usable() { return Err("native resource VM uncertain"); }
         if self.alias_current && self.incarnation == Some((instance, epoch)) { return Ok(()); }
+        let retained = self.incarnation == Some((instance, epoch));
+        let needed = space.table_ranges()
+            .filter(|(index, _)| !retained || !self.alias_indices.contains(index))
+            .count();
+        let needed = if retained { needed } else { needed.saturating_sub(self.alias_indices.len()) };
+        self.alias_indices.try_reserve(needed)
+            .map_err(|_| "native PDE alias tracking allocation")?;
         // Cache only a confirmed publication; a failed bind must retry.
         self.alias_current = false;
         self.alias = Some(directory);
@@ -516,7 +554,7 @@ impl<B> Resources<B> {
         self.temporary = id.checked_sub(1).ok_or("native staging IDs exhausted")?;
         let result = self.create_aligned(a,io,id,2,format,width,height,4096,Some(charge),false);
         if result.is_err() {
-            if let Some(e) = self.entries.get_mut(&id) { e.dropped = true; }
+            if let Some(e) = self.entry_mut(id) { e.dropped = true; }
         }
         result.map(|()| id)
     }
@@ -532,7 +570,7 @@ impl<B> Resources<B> {
         }
         match self.charged_staging(a, io, 1, width, height, charge) {
             Ok(id) => Ok(id),
-            Err(e) => { let _ = self.collect(a, io); Err(e) }
+            Err(e) => { let _ = self.reclaim(a, io); Err(e) }
         }
     }
     /// Map the pinned linear source and describe the same tiled image the TIC
@@ -550,21 +588,19 @@ impl<B> Resources<B> {
             [0, 0, l.width, l.height])
     }
     pub fn unref(&mut self, id: u32) -> Result<(), &'static str> {
-        self.entries.get_mut(&id).ok_or("native resource absent")?.dropped = true;
+        self.entry_mut(id).ok_or("native resource absent")?.dropped = true;
         Ok(())
     }
-    pub fn collect(&mut self, a: &mut Allocator, io: &mut impl Io) -> Result<(), &'static str> {
+    pub fn reclaim(&mut self, a: &mut Allocator, io: &mut impl Io) -> Result<(), &'static str> {
         let before = a.stats().charged;
         let result = (|| {
-            let mut ready = Vec::new();
-            ready.try_reserve_exact(self.entries.len()).map_err(|_| "native retirement scratch allocation")?;
-            ready.extend(self.entries.iter().filter(|(_,e)| e.dropped && Arc::strong_count(&e.reference) == 1)
-                .map(|(id,_)| *id));
-            let additional = ready.len().min(128usize.saturating_sub(self.retired.len()));
-            self.retired.try_reserve(additional).map_err(|_| "native retirement history allocation")?;
-            if !ready.is_empty() { self.alias_current = false; }
-            for id in ready {
-                let e = &self.entries[&id];
+            let mut at = 0;
+            while let Some((_, e)) = self.entries.get(at) {
+                if !e.dropped || Arc::strong_count(&e.reference) != 1 {
+                    at += 1;
+                    continue;
+                }
+                self.alias_current = false;
                 if e.mapped {
                     self.space.as_mut().ok_or("native resource mapping absent")?
                         .unmap(io, e.va, e.bytes.next_multiple_of(4096))?;
@@ -585,7 +621,7 @@ impl<B> Resources<B> {
                     }
                 }
                 if let Some(directory) = self.alias { io.invalidate(directory)?; }
-                let mut e = self.entries.remove(&id).unwrap();
+                let (id, mut e) = self.entries.remove(at);
                 e.pin.take();
                 if let Some(allocation) = e.allocation { a.release(allocation)?; }
                 // Keep a bounded address history after successful invalidation
@@ -596,8 +632,8 @@ impl<B> Resources<B> {
                     role: e.role, regions: e.regions });
             }
             if let Some(space) = self.space.as_mut() {
-                let removed = space.reclaim_empty(a, io, self.alias)?;
-                self.alias_indices.retain(|index| !removed.contains(index));
+                space.reclaim_empty(a, io, self.alias)?;
+                self.alias_indices.retain(|index| space.table_ranges().any(|(live, _)| live == *index));
             }
             if self.entries.is_empty() {
                 if let Some(directory) = self.alias {
@@ -639,19 +675,25 @@ mod native {
     // registry mutations; engine work uses the separate release receipts.
     pub fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
         ce::with_resources(|r, _, _| {
-            if ctx == 0 || !r.contexts.insert(ctx) { return Err("native context already registered"); }
+            if ctx == 0 { return Err("native context already registered"); }
+            let Err(at) = r.contexts.binary_search(&ctx) else { return Err("native context already registered"); };
+            r.contexts.try_reserve(1).map_err(|_| "native context registry allocation")?;
+            r.contexts.insert(at, ctx);
             Ok(())
         }).ok()?;
         Some(Request::storage(tag, None))
     }
     pub fn ctx_destroy(tag: Tag, ctx: u32) -> Option<Request> {
-        ce::with_resources(|r, _, _| { r.contexts.remove(&ctx); Ok(()) }).ok()?;
+        ce::with_resources(|r, _, _| {
+            if let Ok(at) = r.contexts.binary_search(&ctx) { r.contexts.remove(at); }
+            Ok(())
+        }).ok()?;
         Some(Request::storage(tag, None))
     }
     pub fn ctx_attach(tag: Tag, ctx: u32, id: u32) -> Option<Request> {
         ce::with_resources(|r, _, _| {
-            if !r.contexts.contains(&ctx) || r.identity(id).is_none() { return Err("native context attachment absent"); }
-            if let Some(backing) = r.entries.get(&id).and_then(|e| e.backing.as_ref()) {
+            if r.contexts.binary_search(&ctx).is_err() || r.identity(id).is_none() { return Err("native context attachment absent"); }
+            if let Some(backing) = r.entry(id).and_then(|e| e.backing.as_ref()) {
                 backing.identify("native-resource", id, ctx);
             }
             Ok(())
@@ -660,23 +702,32 @@ mod native {
     }
     pub fn context_id(ctx: u32) -> Option<u32> {
         ce::with_resources(|r, _, _| {
-            if !r.contexts.contains(&ctx) || r.channel == 0 { return Err("native context identity absent"); }
+            if r.contexts.binary_search(&ctx).is_err() || r.channel == 0 { return Err("native context identity absent"); }
             u32::try_from(r.channel).map_err(|_| "native channel identity overflow")
         }).ok()
     }
     pub(crate) fn ownership_census() -> alloc::string::String {
+        try_ownership_census().unwrap_or_default()
+    }
+    pub(crate) fn try_ownership_census() -> Result<alloc::string::String, &'static str> {
+        use crate::gpu::text::{Text, render};
+        use core::fmt::Write;
+        const OOM: &str = "native ownership census allocation";
         ce::with_resources(|r, _, _| {
-            use core::fmt::Write;
-            let mut text = alloc::format!("native-registry entries={} contexts={} channel={} vram_bytes={}\n",
-                r.entries.len(), r.contexts.len(), r.channel, r.vram_bytes());
-            for (&id, e) in r.entries.iter().take(4096) {
-                let _ = writeln!(text, "native-registry resource={} role={} pages={} backing_refs={} device_refs={} dropped={} mapped={} backing_mapped={}",
+            let mut text = Text::default();
+            writeln!(text, "native-registry entries={} contexts={} channel={} vram_bytes={}",
+                r.entries.len(), r.contexts.len(), r.channel, r.vram_bytes()).map_err(|_| OOM)?;
+            for &(id, ref e) in r.entries.iter().take(4096) {
+                writeln!(text, "native-registry resource={} role={} pages={} backing_refs={} device_refs={} dropped={} mapped={} backing_mapped={}",
                     id, e.role, e.backing.as_ref().map_or(0, |b| b.count()),
                     e.backing.as_ref().map_or(0, Arc::strong_count),
-                    Arc::strong_count(&e.reference), e.dropped, e.mapped, e.backing_mapped);
+                    Arc::strong_count(&e.reference), e.dropped, e.mapped, e.backing_mapped).map_err(|_| OOM)?;
             }
-            Ok(text)
-        }).unwrap_or_else(|e| alloc::format!("native-registry unavailable={}\n", e))
+            Ok(text.finish())
+        }).or_else(|e| {
+            if e == OOM { return Err(e); }
+            render(format_args!("native-registry unavailable={}\n", e))
+        })
     }
     pub fn resource_id(id: u32) -> Option<u32> {
         ce::with_resources(|r, _, _| {
@@ -706,7 +757,7 @@ mod native {
         ce::with_resources(|r, a, io| {
             // Creation can have failed before a native entry was allocated.
             if r.address(id).is_some() { r.unref(id)?; }
-            r.collect(a, io)
+            r.reclaim(a, io)
         }).ok()?;
         Some(Request::storage(tag, backing))
     }
@@ -739,7 +790,7 @@ pub(crate) fn retire_blend_staging(ids: impl IntoIterator<Item = Option<u32>>, h
     let _ = super::ce::with_resources(|r, a, io| {
         for id in ids.into_iter().flatten() { r.unref(id)?; }
         holds.clear();
-        r.collect(a, io)
+        r.reclaim(a, io)
     });
 }
 
@@ -753,8 +804,9 @@ pub(crate) fn span_staging(data: &super::encode::Spans, charge: Arc<dyn Send + S
     if data.bytes.len() > bytes { return Err("oversized native packed spans"); }
     let layout = Layout::new(data.width, data.height, 4)?;
     let backing_bytes = layout.pitch as usize * data.height as usize;
-    let backing = Arc::new(crate::gpu::dma::Pages::new(backing_bytes.div_ceil(4096))
-        .ok_or("native crossing upload backing allocation")?);
+    let backing = Arc::try_new(crate::gpu::dma::Pages::new(backing_bytes.div_ceil(4096))
+        .ok_or("native crossing upload backing allocation")?)
+        .map_err(|_| "native crossing upload reference allocation")?;
     backing.identify("native-spans-upload", 0, 0);
     let row_bytes = data.width as usize * 4;
     for (y, row) in data.bytes.chunks(row_bytes).enumerate() {
@@ -778,7 +830,7 @@ pub(crate) fn span_staging(data: &super::encode::Spans, charge: Arc<dyn Send + S
             Ok(plan) => Ok((target, r.hold(id)?, plan)),
             Err(error) => {
                 r.unref(id)?;
-                let _ = r.collect(a, io);
+                let _ = r.reclaim(a, io);
                 Err(error)
             }
         }
@@ -797,12 +849,20 @@ pub(crate) fn span_staging(data: &super::encode::Spans, charge: Arc<dyn Send + S
         use core::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let (offset, expected_byte, actual) = mismatch.map_or_else(
-            || (alloc::string::String::from("null"), alloc::string::String::from("null"), alloc::string::String::from("null")),
-            |(at,e,a)| (alloc::format!("{}",at),alloc::format!("{}",e),alloc::format!("{}",a)));
-        let text = alloc::format!("GT710_SPANS_V1 {{\"id\":{},\"resource\":{},\"width\":{},\"height\":{},\"bytes\":{},\"first_mismatch\":{},\"expected\":{},\"actual\":{},\"expected_sha256\":\"{}\",\"first_sha256\":\"{}\",\"second_sha256\":\"{}\"}}",
-            id,target.id,data.width,data.height,images[0].len(),offset,expected_byte,actual,
-            super::hash(&expected),super::hash(&images[0]),super::hash(&images[1]));
+        struct Nullable<T>(Option<T>);
+        impl<T: core::fmt::Display> core::fmt::Display for Nullable<T> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                match &self.0 {
+                    Some(value) => core::fmt::Display::fmt(value, f),
+                    None => f.write_str("null"),
+                }
+            }
+        }
+        let (offset, expected_byte, actual) = mismatch.map_or((None, None, None),
+            |(at, expected, actual)| (Some(at), Some(expected), Some(actual)));
+        let text = crate::gpu::text::render(format_args!("GT710_SPANS_V1 {{\"id\":{},\"resource\":{},\"width\":{},\"height\":{},\"bytes\":{},\"first_mismatch\":{},\"expected\":{},\"actual\":{},\"expected_sha256\":\"{}\",\"first_sha256\":\"{}\",\"second_sha256\":\"{}\"}}",
+            id,target.id,data.width,data.height,images[0].len(),Nullable(offset),Nullable(expected_byte),Nullable(actual),
+            super::hash(&expected),super::hash(&images[0]),super::hash(&images[1])))?;
         let digest = super::hash(text.as_bytes());
         let bytes = text.len();
         super::bulk::line(text)?;

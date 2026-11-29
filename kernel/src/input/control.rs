@@ -1,7 +1,7 @@
 //! Suite-latched completion replay, harvested from e753f9a2.
 //! USB HID and the ARM input driver register the same bus-independent interface.
 use crate::{ipc::object::IpcFile, syscall::{errno::*, userptr}};
-use alloc::{sync::Arc, vec::Vec};
+use alloc::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Receipt {
@@ -31,20 +31,22 @@ fn authorize() -> Result<(), u64> {
     Ok(())
 }
 #[derive(Debug)]
-struct State { reply: Vec<u8>, at: usize }
+struct State { reply: Option<[u8; 64]>, at: usize }
 #[derive(Debug)]
 pub struct Control { state: spin::Mutex<State> }
 
 pub fn open(path: &str) -> Result<Option<Arc<dyn IpcFile>>, u64> {
     if path != "/proc/breenix/input-replay" { return Ok(None); }
     authorize()?;
-    Ok(Some(Arc::new(Control { state: spin::Mutex::new(State { reply: Vec::new(), at: 0 }) })))
+    let control = Arc::try_new(Control { state: spin::Mutex::new(State { reply: None, at: 0 }) })
+        .map_err(|_| ENOMEM as u64)?;
+    Ok(Some(control))
 }
 fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
-fn replay(bytes: &[u8]) -> Result<Vec<u8>, u64> {
-    if bytes.len() != 64 { return Err(EINVAL as u64); }
+fn replay(bytes: &[u8]) -> Result<[u8; 64], u64> {
+    let mut reply: [u8; 64] = bytes.try_into().map_err(|_| EINVAL as u64)?;
     let which = u32_at(bytes, 0);
     if ![1, 2, 0x101, 0x102].contains(&which)
         || bytes[4..8] != [0; 4]
@@ -67,7 +69,6 @@ fn replay(bytes: &[u8]) -> Result<Vec<u8>, u64> {
         2 => driver.replay_pointer(x, y, suppress),
         _ => Err(EINVAL as u64),
     }?;
-    let mut reply = bytes.to_vec();
     for (at, value) in [(32, receipt.calls), (36, receipt.posted), (40, receipt.ring)] {
         reply[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
@@ -84,8 +85,9 @@ impl IpcFile for Control {
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         authorize()?;
         let mut state = self.state.lock();
-        let n = count.min(state.reply.len() - state.at);
-        userptr::write_user_bytes(buf, state.reply[state.at..].as_ptr(), n)?;
+        let reply = state.reply.as_slice().first().map_or(&[][..], |reply| &reply[..]);
+        let n = count.min(reply.len() - state.at);
+        userptr::write_user_bytes(buf, reply[state.at..].as_ptr(), n)?;
         state.at += n;
         Ok(n as u64)
     }
@@ -95,7 +97,7 @@ impl IpcFile for Control {
         // survive the wait's preemption release.
         let reply = replay(bytes)?;
         let mut state = self.state.lock();
-        state.reply = reply;
+        state.reply = Some(reply);
         state.at = 0;
         Ok(bytes.len() as u64)
     }

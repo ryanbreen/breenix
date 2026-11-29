@@ -1,7 +1,8 @@
 //! Pure serial-derived suite state and B36 panel geometry, without drawing or I/O.
 //! The console renderer can consume this model in thread context.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
+use core::fmt::Write;
 
 pub const BACKGROUND: [u8; 3] = [12, 19, 31];
 pub const TEXT: [u8; 3] = [214, 225, 244];
@@ -54,8 +55,11 @@ impl SuiteStatus {
         };
         match record {
             Record::Start { id, total } => {
+                let mut suite = String::new();
+                if suite.try_reserve_exact(id.len()).is_err() { return false; }
+                suite.push_str(id);
                 *self = Self {
-                    suite: String::from(id),
+                    suite,
                     total,
                     started_ms: now_ms,
                     ..Self::default()
@@ -69,12 +73,17 @@ impl SuiteStatus {
                 {
                     return false;
                 }
+                let mut case = String::new();
+                if case.try_reserve_exact(name.len()).is_err() || self.cases.try_reserve(1).is_err() {
+                    return false;
+                }
+                case.push_str(name);
                 match outcome {
                     Outcome::Pass => self.passed += 1,
                     Outcome::Fail => self.failed += 1,
                     Outcome::Skip => self.skipped += 1,
                 }
-                self.cases.push((String::from(name), outcome));
+                self.cases.push((case, outcome));
             }
             Record::Done { id, counts } => {
                 if id != self.suite
@@ -134,7 +143,11 @@ impl SuiteStatus {
             return None;
         }
         let (minutes, seconds) = self.elapsed(now_ms);
-        let mut text = format!(
+        let case = self.current_case().unwrap_or("waiting");
+        let mut text = String::new();
+        // The fixed labels and eight decimal fields fit in 256 bytes.
+        text.try_reserve_exact(self.suite.len() + case.len() + 256).ok()?;
+        write!(text,
             "{}: {} passed · {} failed · {} pending of {} · {}:{:02} · case: {}",
             self.suite,
             self.passed,
@@ -143,10 +156,10 @@ impl SuiteStatus {
             self.total,
             minutes,
             seconds,
-            self.current_case().unwrap_or("waiting")
-        );
+            case
+        ).ok()?;
         if self.skipped > 0 {
-            text.push_str(&format!(" · {} skipped", self.skipped));
+            write!(text, " · {} skipped", self.skipped).ok()?;
         }
         Some(text)
     }

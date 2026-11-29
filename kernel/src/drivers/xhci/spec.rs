@@ -95,6 +95,10 @@ impl Posted {
     pub fn free(&self) -> impl Iterator<Item = usize> + '_ {
         self.tds.iter().enumerate().filter(|(_, td)| td.is_none()).map(|(slot, _)| slot)
     }
+    pub fn first_free(&self) -> Option<usize> {
+        self.free().next()
+    }
+
     /// The posted TD the controller reaches first among those `completed`
     /// does not name, and its slot: the oldest, in a ring at `base` whose
     /// producer's next TRB is `enqueue`.
@@ -137,6 +141,18 @@ pub fn ring_next(base: u64, index: usize, cycle: bool) -> (u64, bool) {
     } else {
         (base + ((index + 1) * 16) as u64, cycle)
     }
+}
+
+/// Completion addresses of this pipe's still-posted TDs, indexed by buffer slot.
+pub fn completed_slots<'a>(posted: &Posted, events: impl Iterator<Item = &'a Trb>) -> [u64; POSTED_TDS] {
+    let mut completed = [0; POSTED_TDS];
+    for event in events {
+        let at = event.parameter & !15;
+        if let Some(slot) = posted.slot(at) {
+            completed[slot] = at;
+        }
+    }
+    completed
 }
 
 /// Bytes between a pipe's buffer slots for `request`-byte reports: whole

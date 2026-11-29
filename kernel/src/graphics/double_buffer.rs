@@ -256,11 +256,12 @@ impl DoubleBufferedFrameBuffer {
     /// * `hardware_len` - Length of the hardware buffer in bytes
     /// * `stride` - Bytes per scanline
     /// * `height` - Number of scanlines
-    pub fn new(hardware_ptr: *mut u8, hardware_len: usize, stride: usize, height: usize) -> Self {
-        let mut shadow_buffer = Vec::with_capacity(hardware_len);
+    pub fn new(hardware_ptr: *mut u8, hardware_len: usize, stride: usize, height: usize) -> Option<Self> {
+        let mut shadow_buffer = Vec::new();
+        shadow_buffer.try_reserve_exact(hardware_len).ok()?;
         shadow_buffer.resize(hardware_len, 0);
 
-        Self {
+        Some(Self {
             hardware_ptr,
             hardware_len,
             shadow_buffer,
@@ -268,7 +269,7 @@ impl DoubleBufferedFrameBuffer {
             dirty_regions: DirtyRegionTracker::new(),
             stride,
             height,
-        }
+        })
     }
 
     /// Get mutable access to the shadow buffer for rendering.
@@ -513,7 +514,7 @@ mod tests {
     #[test]
     fn double_buffer_new_not_dirty() {
         let mut buf = [0u8; 100];
-        let db = DoubleBufferedFrameBuffer::new(buf.as_mut_ptr(), buf.len(), 10, 10);
+        let db = DoubleBufferedFrameBuffer::new(buf.as_mut_ptr(), buf.len(), 10, 10).unwrap();
         assert!(!db.dirty);
         assert!(db.dirty_regions.is_empty());
     }
@@ -521,7 +522,7 @@ mod tests {
     #[test]
     fn double_buffer_mark_region_sets_dirty() {
         let mut buf = [0u8; 100];
-        let mut db = DoubleBufferedFrameBuffer::new(buf.as_mut_ptr(), buf.len(), 10, 10);
+        let mut db = DoubleBufferedFrameBuffer::new(buf.as_mut_ptr(), buf.len(), 10, 10).unwrap();
         db.mark_region_dirty(1, 2, 4);
         assert!(db.dirty);
         assert!(!db.dirty_regions.is_empty());
@@ -530,7 +531,7 @@ mod tests {
     #[test]
     fn double_buffer_flush_clears_dirty() {
         let mut buf = [0u8; 100];
-        let mut db = DoubleBufferedFrameBuffer::new(buf.as_mut_ptr(), buf.len(), 10, 10);
+        let mut db = DoubleBufferedFrameBuffer::new(buf.as_mut_ptr(), buf.len(), 10, 10).unwrap();
         db.mark_region_dirty(1, 0, 2);
         db.flush();
         assert!(!db.dirty);
@@ -540,7 +541,7 @@ mod tests {
     #[test]
     fn double_buffer_flush_copies_dirty_bytes() {
         let mut hw_buf = [0u8; 100];
-        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10);
+        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10).unwrap();
 
         let shadow = db.buffer_mut();
         shadow[23] = 0xAA;
@@ -558,7 +559,7 @@ mod tests {
     #[test]
     fn double_buffer_flush_only_copies_dirty_region() {
         let mut hw_buf = [0u8; 100];
-        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10);
+        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10).unwrap();
 
         let shadow = db.buffer_mut();
         shadow[5] = 0x11;
@@ -576,7 +577,7 @@ mod tests {
     #[test]
     fn double_buffer_flush_full_copies_everything() {
         let mut hw_buf = [0u8; 100];
-        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10);
+        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10).unwrap();
 
         let shadow = db.buffer_mut();
         shadow[5] = 0x11;
@@ -593,7 +594,7 @@ mod tests {
     #[test]
     fn double_buffer_coordinate_interpretation() {
         let mut hw_buf = [0u8; 100];
-        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10);
+        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10).unwrap();
 
         let shadow = db.buffer_mut();
         shadow[52] = 0xDE;
@@ -616,7 +617,7 @@ mod tests {
             *byte = idx as u8;
         }
 
-        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10);
+        let mut db = DoubleBufferedFrameBuffer::new(hw_buf.as_mut_ptr(), hw_buf.len(), 10, 10).unwrap();
         db.scroll_hardware_up(10);
 
         assert_eq!(hw_buf[0], 10);

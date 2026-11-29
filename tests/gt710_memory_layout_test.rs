@@ -1,4 +1,5 @@
 //! The display carveout excludes inherited storage and has disjoint guarded objects.
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/memory.rs"]
 pub mod memory;

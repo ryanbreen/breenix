@@ -209,9 +209,9 @@ pub(super) fn prepare() -> Result<(), i64> {
     .ok_or(EIO)?;
     let mut c = console::Console::new()?;
     c.draw()?;
-    let mut objects = with_core(|core| Some(core.contexts.get(&c.context)?.objects.clone()))
-        .flatten()
-        .ok_or(EIO)?;
+    let mut objects = with_core(|core| {
+        core.contexts.get(&c.context).ok_or(EIO)?.objects.try_copy().ok_or(ENOMEM)
+    }).ok_or(ENODEV)??;
     #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
     let (backing, pitch) = with_core(|core| {
         let r = core.resources.get(&c.target)?;
@@ -221,9 +221,12 @@ pub(super) fn prepare() -> Result<(), i64> {
     .ok_or(EIO)?;
     let text_layout = Layout::new(c.glyph_width, c.width, c.height).map_err(|_| EIO)?;
     let mut stream = Vec::new();
+    stream.try_reserve_exact(7 + abi::draw::HEADER + abi::draw::INSTANCE * CELLS)
+        .map_err(|_| ENOMEM)?;
     stream::encode::begin(&mut stream, c.target as u64);
     stream::encode::clear(&mut stream, BG);
-    let mut instances = Vec::with_capacity(CELLS);
+    let mut instances = Vec::new();
+    instances.try_reserve_exact(CELLS).map_err(|_| ENOMEM)?;
     for row in 0..ROWS {
         for col in 0..COLS {
             let x = 40 + col as u32 * text_layout.cell_width;
@@ -267,9 +270,12 @@ pub(super) fn prepare() -> Result<(), i64> {
             swap: None,
         },
     );
+    let chunks = enc.finish().ok_or(ENOMEM)?;
     let mut draws = Vec::new();
-    let mut glyphs = Vec::with_capacity(CELLS);
-    for words in enc.finish().ok_or(ENOMEM)? {
+    draws.try_reserve_exact(chunks.len()).map_err(|_| ENOMEM)?;
+    let mut glyphs = Vec::new();
+    glyphs.try_reserve_exact(CELLS).map_err(|_| ENOMEM)?;
+    for words in chunks {
         let mut at = 0;
         while at < words.len() {
             let header = words.word(at);
@@ -277,6 +283,7 @@ pub(super) fn prepare() -> Result<(), i64> {
             // The catalogue encoder's SET_CONSTANT_BUFFER carries shader/index,
             // then params; param 2 is the atlas x origin (encode::translate).
             if header & 0xff == wire::ccmd::SET_CONSTANT_BUFFER && len == 34 {
+                if glyphs.len() == CELLS { return Err(EIO); }
                 glyphs.push((draws.len(), at + 5));
             }
             at += 1 + len;
@@ -287,7 +294,7 @@ pub(super) fn prepare() -> Result<(), i64> {
             c.context,
             Some(fence),
             words,
-        )));
+        ).ok_or(ENOMEM)?));
     }
     if glyphs.len() != CELLS {
         return Err(EIO);
@@ -306,7 +313,7 @@ pub(super) fn prepare() -> Result<(), i64> {
         c.target,
         c.width,
         c.height,
-    ));
+    ).ok_or(ENOMEM)?);
     let flush = Command::new(virgl::flush_resource(
         Tag::Background,
         c.context,
@@ -314,10 +321,10 @@ pub(super) fn prepare() -> Result<(), i64> {
         c.target,
         c.width,
         c.height,
-    ));
+    ).ok_or(ENOMEM)?);
     #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
-    let reads = [1, 2].map(|i| {
-        Command::new(virgl::transfer_from_host(
+    let read = |i: usize| {
+        virgl::transfer_from_host(
             Tag::Background,
             c.context,
             fences[i],
@@ -329,11 +336,13 @@ pub(super) fn prepare() -> Result<(), i64> {
             c.height,
             0,
             pitch as u32,
-        ))
-    });
+        ).map(Command::new).ok_or(ENOMEM)
+    };
+    #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
+    let reads = [read(1)?, read(2)?];
     #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
     let first = Pages::new(backing.count()).ok_or(ENOMEM)?;
-    let screen = Box::into_raw(Box::new(Screen {
+    let screen = Box::into_raw(Box::try_new(Screen {
         #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
         text_layout,
         #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
@@ -352,7 +361,7 @@ pub(super) fn prepare() -> Result<(), i64> {
         first,
         #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
         pitch,
-    }));
+    }).map_err(|_| ENOMEM)?);
     let old = with_core(|core| {
         // Publication shares the reset decision's lock, so stale resources cannot
         // be republished after reset invalidation.

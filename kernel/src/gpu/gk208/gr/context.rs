@@ -88,7 +88,7 @@
 //! gf100.c, hub.fuc/com.fuc/macros.fuc; indexed ports: MIT rnndb falcon.xml.
 use super::{ctxctl, tables, topology::Topology};
 use crate::block::install::sha256::Sha256;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Spec {
@@ -276,7 +276,7 @@ impl SaveLayout {
 #[derive(Debug)]
 pub struct Golden {
     pub buffers: Vec<Buffer>,
-    pub patches: Vec<[u32; 2]>,
+    pub patches: [[u32; 2]; 18],
     pub lists: Vec<Receipt>,
     pub images: [Vec<u8>; 2],
     pub runnable: Vec<u8>,
@@ -286,9 +286,15 @@ pub struct Golden {
     pub queries: Vec<ctxctl::Reply>,
     pub header: [u32; 2],
 }
-fn hash(data: &[u8]) -> [u8; 32] {
+fn hash_written(data: &[u8], written: &[bool]) -> [u8; 32] {
     let mut h = Sha256::new();
-    h.update(data);
+    let mut start = 0;
+    while let Some(first) = written[start..].iter().position(|&used| used) {
+        start += first;
+        let count = written[start..].iter().take_while(|&&used| used).count();
+        h.update(&data[start..start + count]);
+        start += count;
+    }
     h.finalize()
 }
 fn word(hash: &mut Sha256, value: u32) {
@@ -331,6 +337,7 @@ fn replay(io: &mut impl ctxctl::Access, index: usize) -> Result<Receipt, Error> 
     word(&mut h, list.packs.len() as u32);
     let mut count = 0;
     let mut packs = Vec::new();
+    packs.try_reserve_exact(list.packs.len()).map_err(|_| "GR pack receipt allocation")?;
     let mut previous = None;
     if index == 1 {
         io.write(0x400208, 0x80000000);
@@ -381,11 +388,11 @@ fn replay(io: &mut impl ctxctl::Access, index: usize) -> Result<Receipt, Error> 
         packs,
     })
 }
-fn patches(io: &mut impl ctxctl::Access, b: &[Buffer], tpcs: u32) -> Vec<[u32; 2]> {
+fn patches(io: &mut impl ctxctl::Access, b: &[Buffer], tpcs: u32) -> [[u32; 2]; 18] {
     let bundle = (b[0].va >> 8) as u32;
     let pool = (b[1].va >> 8) as u32;
     let attrib = (b[2].va >> 12) as u32;
-    vec![
+    [
         [0x40800c, pool],
         [0x408010, 0x80000000],
         [0x419004, pool],
@@ -472,6 +479,15 @@ pub fn generate(io: &mut impl Io, t: &Topology<'_>, size: u32) -> Result<Golden,
         return Err("invalid FECS image size".into());
     }
     let mut buffers = Vec::new();
+    let mut lists = Vec::new();
+    let mut queries = Vec::new();
+    let mut layouts = Vec::new();
+    let mut runnable = Vec::new();
+    buffers.try_reserve_exact(7).map_err(|_| "GR context buffer metadata allocation")?;
+    lists.try_reserve_exact(8).map_err(|_| "GR context list allocation")?;
+    queries.try_reserve_exact(4).map_err(|_| "GR context query allocation")?;
+    layouts.try_reserve_exact(2).map_err(|_| "GR context layout allocation")?;
+    runnable.try_reserve_exact(size as usize).map_err(|_| "GR runnable image allocation")?;
     for (name, bytes, align) in [
         ("bundle", 0x3000, 0x100),
         ("pagepool", 0x8000, 0x100),
@@ -514,7 +530,6 @@ pub fn generate(io: &mut impl Io, t: &Topology<'_>, size: u32) -> Result<Golden,
     // the VM/header only; it does not restore saved graphics state (hub.fuc).
     io.point(buffers[6])?;
     check_size(&io.request(1, 0x11111111)?, size)?;
-    let mut lists = Vec::new();
     for index in [3, 4, 8, 5, 6, 7] {
         lists.push(replay(io, index)?);
     }
@@ -544,8 +559,6 @@ pub fn generate(io: &mut impl Io, t: &Topology<'_>, size: u32) -> Result<Golden,
     // gk104 r418800 is disabled in the permitted source, so it has no writes.
     io.patch(buffers[3], &patches)?;
     let mut images = [Vec::new(), Vec::new()];
-    let mut queries = Vec::new();
-    let mut layouts = Vec::new();
     for (n, poison) in [0x55, 0xaa].into_iter().enumerate() {
         let image = buffers[4 + n];
         io.poison(image, poison)?;
@@ -596,21 +609,8 @@ pub fn generate(io: &mut impl Io, t: &Topology<'_>, size: u32) -> Result<Golden,
             images[1][i],
         ));
     }
-    let hashes = images.each_ref().map(|image| {
-        hash(
-            &image
-                .iter()
-                .zip(&written)
-                .filter_map(|(&v, &used)| used.then_some(v))
-                .collect::<Vec<_>>(),
-        )
-    });
-    let mut runnable = images[0].clone();
-    for (v, &used) in runnable.iter_mut().zip(&written) {
-        if !used {
-            *v = 0;
-        }
-    }
+    let hashes = images.each_ref().map(|image| hash_written(image, &written));
+    runnable.extend(images[0].iter().zip(&written).map(|(&byte, &used)| if used { byte } else { 0 }));
     let header = [patches.len() as u32, (buffers[3].va >> 8) as u32];
     if io.runnable(buffers[6], &runnable, header)? != header {
         return Err("runnable header differs".into());

@@ -535,7 +535,7 @@ pub(crate) fn warm(target: Target, source: Target, snapshot: Option<Target>,
     spans: Option<Target>, pipe: u32) -> Option<Vec<super::adapter::EncodedDraw>> {
     let mut frame = warm_frame(target, source, snapshot, spans, pipe)?;
     frame.compact().ok()?;
-    let backing = alloc::sync::Arc::new(crate::gpu::dma::Pages::new(frame.data.len().div_ceil(4096))?);
+    let backing = alloc::sync::Arc::try_new(crate::gpu::dma::Pages::new(frame.data.len().div_ceil(4096))?).ok()?;
     backing.write(0, &frame.data);
     backing.maintain(0, frame.data.len(), false);
     prepare(frame, backing).ok()
@@ -1705,7 +1705,7 @@ pub(in crate::gk208) struct Storage {
 impl Drop for Storage {
     fn drop(&mut self) {
         self.holds.clear();
-        let _ = super::ce::with_resources(|r, a, io| r.collect(a, io));
+        let _ = super::ce::with_resources(|r, a, io| r.reclaim(a, io));
     }
 }
 #[cfg(target_os = "none")]
@@ -1720,6 +1720,7 @@ pub(crate) fn prepare_traced(
     trace: Option<&super::timing::Submit>,
 ) -> Result<Vec<super::adapter::EncodedDraw>, &'static str> {
     use alloc::sync::Arc;
+    let mut storage = Arc::<Storage>::try_new_uninit().map_err(|_| NO_MEMORY)?;
     let regions_phase = trace.map(|t| t.scope(super::timing::submit_cost::Phase::FrameRegions));
     let mut pages = Vec::new();
     pages.try_reserve_exact(backing.count()).map_err(|_| NO_MEMORY)?;
@@ -1796,12 +1797,14 @@ pub(crate) fn prepare_traced(
     })?;
     drop(mapping);
     let _relocating = trace.map(|t| t.scope(super::timing::submit_cost::Phase::FrameRelocate));
-    let storage = Arc::new(Storage {
+    Arc::get_mut(&mut storage).unwrap().write(Storage {
         _backing: backing,
         holds,
         resource: id,
         address,
     });
+    // SAFETY: the sole owner initialized the allocation above.
+    let storage = unsafe { storage.assume_init() };
     frame.relocate(address)?;
     draws.extend(frame
         .chunks

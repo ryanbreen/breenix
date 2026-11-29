@@ -1,3 +1,4 @@
+#![feature(allocator_api)]
 #![allow(dead_code)] // Production records include fields exercised by other core tests.
 extern crate alloc;
 use std::{cell::{Cell, RefCell}, collections::{BTreeMap,VecDeque}, sync::Arc};
@@ -28,8 +29,8 @@ struct Device; struct Request; struct SyncReq{failed:bool,why:u32}
 mod dev{pub fn backend()->u32{6}}
 // SUB
 #[derive(Default)] struct Core{procs:BTreeMap<u64,Proc>,resources:BTreeMap<u32,Res>,subs:BTreeMap<u64,Sub>,
-    contexts:BTreeMap<u32,Context>,backlog:VecDeque<(u64,Request)>,wedged:Option<(Device,Vec<Request>)>,
-    resetting:bool,status:u32,reason:&'static str,syncs:BTreeMap<u64,SyncReq>,retired_pins:Vec<Vec<Arc<window::present::Pin>>>}
+    contexts:BTreeMap<u32,Context>,backlog:VecDeque<(u64,Request)>,wedged:Option<Device>,
+    resetting:bool,status:u32,reason:&'static str,syncs:BTreeMap<u64,SyncReq>,retired_pins:Option<Box<RetiredPins>>}
 impl Core {
     // RES_OF
     // RETIRE
@@ -47,7 +48,7 @@ fn setup()->(View,Vec<Alias>){
         for id in [19,20,23]{c.resources.insert(id,Res{kind:kind::TARGET,format:format::B8G8R8A8,
             width:64,height:64,size:0,invalid:false,lost:false,backing:Arc::new(Pages)});}
     });
-    (with_core(|c|View::of(c,7)).unwrap(),vec![Alias{handle:ALIAS,id:23,/* ALIAS_PIN */}])
+    (with_core(|c|View::of(c,7)).unwrap().unwrap(),vec![Alias{handle:ALIAS,id:23,/* ALIAS_PIN */}])
 }
 fn frame(source:u64,command:u32)->WordBuf{
     let mut w=Vec::new();stream::encode::begin(&mut w,OWN);
@@ -58,7 +59,7 @@ fn frame(source:u64,command:u32)->WordBuf{
     }
     stream::encode::begin(&mut w,OUTPUT);stream::encode::copy(&mut w,OWN,[0,0,64,64],OUTPUT,[0,0]);WordBuf(w)
 }
-fn sampling(aliases:&[Alias],named_ids:&[u32])->Result<Vec<Arc<window::present::Pin>>,i64>{
+fn sampling(aliases:&[Alias],named_ids:&[u32])->Result<Option<Box<RetiredPins>>,i64>{
     // SAMPLE_PREPARE
 }
 fn resolved(view:&View)->Resolved<'_>{Resolved{view,snap:&Snapshot,native_scratch:Cell::new([None;3])}}
@@ -69,15 +70,15 @@ fn resolved(view:&View)->Resolved<'_>{Resolved{view,snap:&Snapshot,native_scratc
         let scene=scene_of(&w,&view,OWN,OUTPUT,64,64).unwrap();assert_eq!(scene.sampled,vec![ALIAS]);
         let native=gk208::encode::translate(&w,&resolved(&view)).unwrap();
         assert_eq!(native.chunks[0].source,Some(23));assert_eq!(native.chunks[0].target,19);
-        let (written,all,_,_)=named(&w,&view);assert!(all.contains(&23));assert!(!written.contains(&23));
-        for tgid in [7,8]{let plain=with_core(|c|View::of(c,tgid)).unwrap();
+        let (written,all,_,_)=named(&w,&view).unwrap();assert!(all.contains(&23));assert!(!written.contains(&23));
+        for tgid in [7,8]{let plain=with_core(|c|View::of(c,tgid)).unwrap().unwrap();
             for h in [ALIAS,23,FOREIGN]{
                 // Give the foreign process an owned destination too, so its source
                 // refusal cannot be masked by an absent BEGIN target.
                 let mut plain=View{entries:plain.entries.iter().map(|e|Entry{handle:e.handle,id:e.id,kind:e.kind,
                     format:e.format,width:e.width,height:e.height,size:e.size,invalid:e.invalid,
                     backing:e.backing.clone(),sample_only:e.sample_only}).collect()};
-                if tgid==8 {let own=with_core(|c|View::of(c,7)).unwrap();plain.entries.extend(own.entries);plain.entries.sort_by_key(|e|e.handle);}
+                if tgid==8 {let own=with_core(|c|View::of(c,7)).unwrap().unwrap();plain.entries.extend(own.entries);plain.entries.sort_by_key(|e|e.handle);}
                 if h==FOREIGN && tgid==8 {continue;}
                 let r=stream::validate(&frame(h,command),&resolved(&plain)).err().unwrap();assert_eq!(r.error,4);
             }
@@ -101,7 +102,8 @@ fn resolved(view:&View)->Resolved<'_>{Resolved{view,snap:&Snapshot,native_scratc
 #[test] fn sampled_pool_pins_end_only_after_requests_and_publication(){
     for (requests,published) in [(2,false),(2,true),(0,false),(0,true)]{
         let pin=Arc::new(window::present::Pin);let weak=Arc::downgrade(&pin);
-        let pins=vec![pin.clone()];assert_eq!(pins.len(),1);
+        let pins=Some(Box::new(RetiredPins{_pins:vec![pin.clone()],next:None}));
+        assert_eq!(pins.as_ref().unwrap()._pins.len(),1);
         let mut c=Core::default();c.subs.insert(9,Sub{requests,published,/* SAMPLE_INIT */..Sub::default()});
         // RELEASE_LOCAL
         drop(pin);
@@ -111,7 +113,7 @@ fn resolved(view:&View)->Resolved<'_>{Resolved{view,snap:&Snapshot,native_scratc
             c.subs.get_mut(&9).unwrap().requests=0;c.subs.get_mut(&9).unwrap().published=true;c.retire_if_done(9);}
         // Deferred outside the core lock: a pin can drop its Target, re-enter
         // core resource retirement, and wake the window pool.
-        c.retired_pins.clear();assert!(weak.upgrade().is_none());
+        drop(c.retired_pins.take());assert!(weak.upgrade().is_none());
     }
 }
 #[derive(Clone,PartialEq)] struct Key{uid:u64,incarnation:u64,pixel_gen:u64}
@@ -133,9 +135,9 @@ fn snapshot_check(reg:&Registry,reservation:&Reservation)->Result<(),i64>{
 
 #[test] fn submission_preparation_keeps_only_sampled_alias_pins(){
     let (_,aliases)=setup();
-    assert_eq!(sampling(&aliases,&[]).unwrap().len(),0);
-    let held=sampling(&aliases,&[23]).unwrap();assert_eq!(held.len(),1);
+    assert!(sampling(&aliases,&[]).unwrap().is_none());
+    let held=sampling(&aliases,&[23]).unwrap().unwrap();assert_eq!(held._pins.len(),1);
     // Dropping the call-local alias vector still leaves the submission's exact pin.
-    let weak=Arc::downgrade(&held[0]);drop(aliases);assert!(weak.upgrade().is_some());
+    let weak=Arc::downgrade(&held._pins[0]);drop(aliases);assert!(weak.upgrade().is_some());
     drop(held);assert!(weak.upgrade().is_none());
 }

@@ -162,7 +162,10 @@ pub fn read_string(name: &str) -> Option<alloc::string::String> {
     let n = size.min(buf.len());
     // Trim any trailing null/whitespace
     let s = core::str::from_utf8(&buf[..n]).ok()?;
-    let mut value = alloc::string::String::from(s.trim_end_matches('\0').trim());
+    let s = s.trim_end_matches('\0').trim();
+    let mut value = alloc::string::String::new();
+    value.try_reserve_exact(s.len() + 3 * usize::from(size > buf.len())).ok()?;
+    value.push_str(s);
     if size > buf.len() {
         value.push_str("...");
     }

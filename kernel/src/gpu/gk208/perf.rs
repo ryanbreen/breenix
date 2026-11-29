@@ -27,7 +27,9 @@
 //! MIT nouveau Linux v6.8 e8f897f4afef0031fe618a8e94127a0934896aba:
 //! subdev/bios/bit.c:bit_entry; bios/perf.c:nvbios_perf_table, perf_entry,
 //! perfEp, perfSp; clk/gk104.c:gk104_clk.domains; clk/base.c:nvkm_pstate_info.
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
+#[path = "../text.rs"]
+mod text;
 use core::fmt::Write;
 
 #[derive(Debug)]
@@ -97,6 +99,7 @@ pub fn decode(r: &[u8]) -> Result<Table, &'static str> {
     let stride = base + size * count;
     let raw = bytes(r, offset, header + stride * levels)?;
     let mut decoded = Vec::new();
+    decoded.try_reserve_exact(levels).map_err(|_| "performance level allocation")?;
     for i in 0..levels {
         let p = header + i * stride;
         let pstate = raw[p];
@@ -120,10 +123,13 @@ pub fn decode(r: &[u8]) -> Result<Table, &'static str> {
             memory_khz,
         });
     }
+    let mut raw_bytes = Vec::new();
+    raw_bytes.try_reserve_exact(raw.len()).map_err(|_| "performance table allocation")?;
+    raw_bytes.extend_from_slice(raw);
     Ok(Table {
         bit_version,
         offset,
-        raw: raw.to_vec(),
+        raw: raw_bytes,
         levels: decoded,
     })
 }
@@ -154,24 +160,27 @@ pub fn record(
     table: Result<&Table, &'static str>,
     gpc: Result<u32, &'static str>,
     memory: Result<u32, &'static str>,
-) -> String {
+) -> Result<String, &'static str> {
+    use text::{Hex, Text, render};
     let t = match table {
         Ok(t) => t,
-        Err(reason) => return format!("{{\"status\":\"{reason}\"}}"),
+        Err(reason) => return render(format_args!("{{\"status\":\"{reason}\"}}")),
     };
-    let raw: String = t.raw.iter().map(|v| format!("{v:02x}")).collect();
-    let mut levels = String::new();
-    for l in &t.levels {
-        if !levels.is_empty() {
-            levels.push(',');
+    let mut row = Text::default();
+    let mut encode = || -> core::fmt::Result {
+        write!(row, "{{\"status\":\"ok\",\"bit_version\":{},\"offset\":{},\"raw\":\"{}\",\"levels\":[",
+            t.bit_version, t.offset, Hex(&t.raw))?;
+        for (i, l) in t.levels.iter().enumerate() {
+            if i != 0 { row.write_char(',')?; }
+            write!(row, "{{\"pstate\":{},\"gpc_khz\":{},\"core_khz\":{},\"memory_khz\":{}}}",
+                l.pstate, l.gpc_khz, l.core_khz, l.memory_khz)?;
         }
-        let _ = write!(
-            levels,
-            "{{\"pstate\":{},\"gpc_khz\":{},\"core_khz\":{},\"memory_khz\":{}}}",
-            l.pstate, l.gpc_khz, l.core_khz, l.memory_khz
-        );
-    }
-    let (pstate, status) = t.current(gpc, memory);
-    let pstate = pstate.map_or_else(|| String::from("null"), |p| format!("{p}"));
-    format!("{{\"status\":\"ok\",\"bit_version\":{},\"offset\":{},\"raw\":\"{}\",\"levels\":[{}],\"current\":{{\"pstate\":{},\"status\":\"{}\"}}}}", t.bit_version,t.offset,raw,levels,pstate,status)
+        let (pstate, status) = t.current(gpc, memory);
+        row.write_str("],\"current\":{\"pstate\":")?;
+        if let Some(pstate) = pstate { write!(row, "{pstate}")?; }
+        else { row.write_str("null")?; }
+        write!(row, ",\"status\":\"{status}\"}}}}")
+    };
+    encode().map_err(|_| "performance record allocation")?;
+    Ok(row.finish())
 }

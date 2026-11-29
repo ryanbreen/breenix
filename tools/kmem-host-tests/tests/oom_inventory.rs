@@ -522,6 +522,22 @@ fn e1_15_has_no_unreserved_filesystem_allocations() {
 }
 
 #[test]
+fn e1_19_has_no_unreserved_device_and_ui_allocations() {
+    let scan = scan_kernel();
+    let sites: Vec<_> = scan.unconditional.iter()
+        .filter(|((file, _), _)| {
+            let path = file.strip_prefix("kernel/src/").unwrap_or(file);
+            let subsystem = path.split('/').next().unwrap();
+            matches!(subsystem, "drivers" | "gpu" | "console" | "tty" | "graphics" | "window" | "input" | "keyboard")
+                && !["drivers/ahci/", "drivers/nvme/", "drivers/virtio/block"].iter()
+                    .any(|prefix| path.starts_with(prefix))
+        })
+        .map(|((file, function), line)| format!("{file}:{line} {function}"))
+        .collect();
+    assert!(sites.is_empty(), "E1-19 allocation sites:\n{}", sites.join("\n"));
+}
+
+#[test]
 fn every_runtime_allocation_site_has_an_owner() {
     let scan = scan_kernel();
     let rows = rows(&inventory()).unwrap();

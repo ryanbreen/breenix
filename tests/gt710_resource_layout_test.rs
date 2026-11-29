@@ -1,5 +1,6 @@
 //! Native storage geometry and retirement, exercised with the real allocator/VM.
 #![allow(dead_code)] // Standalone harness includes complete hardware memory modules.
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/memory.rs"] mod memory;
 #[path = "../kernel/src/gpu/gk208/vm.rs"] mod vm;
@@ -8,6 +9,32 @@ extern crate alloc;
 use memory::allocator::Allocator;
 use resource::{Layout, Resources};
 use std::{collections::BTreeMap, sync::Arc};
+
+mod allocation {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! { pub static REFUSE: Cell<bool> = const { Cell::new(false) }; }
+
+    struct RefusingAllocator;
+
+    unsafe impl GlobalAlloc for RefusingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            if REFUSE.try_with(Cell::get).unwrap_or(false) {
+                std::ptr::null_mut()
+            } else {
+                unsafe { System.alloc(layout) }
+            }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            unsafe { System.dealloc(ptr, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: RefusingAllocator = RefusingAllocator;
+}
 
 #[derive(Default)]
 struct Model { words: BTreeMap<u64, u64>, writes: usize, reads: usize, flushes: usize, invalidates: usize, fail: bool }
@@ -21,6 +48,26 @@ impl vm::Io for Model {
         self.invalidates += 1; if self.fail { Err("invalidate failed") } else { Ok(0) }
     }
     fn register(&mut self, _: usize) -> u32 { 0 }
+}
+
+#[test]
+fn last_resource_retires_without_heap_after_its_device_holds_end() {
+    let mut vram = Allocator::new(1 << 30, &[]).unwrap();
+    let baseline = vram.stats();
+    let mut io = Model::default();
+    let mut resources = Resources::<Vec<u8>>::new();
+    resources.create(&mut vram, &mut io, 7, 1, 1, 48, 17).unwrap();
+    let va = resources.address(7).unwrap();
+    resources.unref(7).unwrap();
+
+    allocation::REFUSE.set(true);
+    let result = resources.reclaim(&mut vram, &mut io);
+    allocation::REFUSE.set(false);
+
+    assert_eq!(result, Ok(()));
+    assert!(resources.address(7).is_none());
+    assert!(resources.owner(va).unwrap().released);
+    assert_eq!(vram.stats(), baseline);
 }
 
 #[test]
@@ -67,12 +114,12 @@ fn unref_with_a_held_fence_releases_no_vram_mapping_or_backing() {
     let used = a.stats(); let charged = r.vram_bytes();
     assert!(charged >= 8192); assert_eq!(Arc::strong_count(&backing), 2);
     let writes = io.writes; let invalidates = io.invalidates;
-    r.unref(7).unwrap(); r.collect(&mut a, &mut io).unwrap();
+    r.unref(7).unwrap(); r.reclaim(&mut a, &mut io).unwrap();
     assert_eq!(a.stats(), used); assert_eq!(r.vram_bytes(), charged);
     assert_eq!(io.writes, writes); assert_eq!(io.invalidates, invalidates);
     assert_eq!(Arc::strong_count(&backing), 2);
     assert!(r.hold(7).is_err());
-    drop(held); r.collect(&mut a, &mut io).unwrap();
+    drop(held); r.reclaim(&mut a, &mut io).unwrap();
     assert_eq!(a.stats(), baseline); assert_eq!(r.vram_bytes(), 0);
     assert_eq!(Arc::strong_count(&backing), 1);
 }
@@ -98,8 +145,8 @@ fn native_formats_and_pinned_buffers_keep_their_storage_classes() {
     assert_eq!(io.words[&r.pte_address(va).unwrap()], (0x12345000 >> 8) | 1 | (1<<32) | (2<<33));
     let held = r.hold(6).unwrap();
     for id in 1..=6 { r.unref(id).unwrap(); }
-    r.collect(&mut a,&mut io).unwrap(); assert_eq!(Arc::strong_count(&backing), 2);
-    drop(held); r.collect(&mut a,&mut io).unwrap();
+    r.reclaim(&mut a,&mut io).unwrap(); assert_eq!(Arc::strong_count(&backing), 2);
+    drop(held); r.reclaim(&mut a,&mut io).unwrap();
     assert_eq!(a.stats(),baseline); assert_eq!(Arc::strong_count(&backing),1);
 }
 
@@ -110,7 +157,7 @@ fn failed_unmap_retains_storage_and_all_charges() {
     r.create(&mut a,&mut io,1,1,1,1,1).unwrap();
     let before=a.stats(); let charged=r.vram_bytes();
     r.unref(1).unwrap(); io.fail=true;
-    assert!(r.collect(&mut a,&mut io).is_err());
+    assert!(r.reclaim(&mut a,&mut io).is_err());
     assert_eq!(a.stats(),before); assert_eq!(r.vram_bytes(),charged);
 }
 
@@ -139,10 +186,10 @@ fn transfer_backing_alias_and_staging_stay_pinned_until_completion() {
     assert_ne!(io.words[&pde],0);
     r.unref(7).unwrap();r.unref(staged).unwrap();
     let used=a.stats();let writes=io.writes;
-    r.collect(&mut a,&mut io).unwrap();
+    r.reclaim(&mut a,&mut io).unwrap();
     assert_eq!(a.stats(),used);assert_eq!(io.writes,writes);
     assert_eq!(Arc::strong_count(&backing),2);
-    drop(held);r.collect(&mut a,&mut io).unwrap();
+    drop(held);r.reclaim(&mut a,&mut io).unwrap();
     assert_eq!(a.stats(),baseline);assert_eq!(r.vram_bytes(),0);
     assert_eq!(io.words[&pde],0);assert_eq!(Arc::strong_count(&backing),1);
 }
@@ -160,7 +207,7 @@ fn uncertain_backing_mapping_is_never_reused_or_bound() {
     assert!(r.map_backing(&mut a,&mut io,7,&backing,&[0x12345000],4096).is_err());
     assert!(r.bind(&mut io,0x30000000,0x123000,17).is_err());
     let used=a.stats();r.unref(7).unwrap();
-    assert!(r.collect(&mut a,&mut io).is_err());
+    assert!(r.reclaim(&mut a,&mut io).is_err());
     assert_eq!(a.stats(),used);assert_eq!(Arc::strong_count(&backing),2);
 }
 
@@ -173,7 +220,7 @@ fn context_vertex_buffer_accepts_the_shared_r8_format() {
     let backing = Arc::new(vec![0; 128 * 1024]);
     let pages: Vec<_> = (0..32).map(|i| 0x100000 + i * 4096).collect();
     r.attach(&mut a, &mut io, 7, backing, &pages, 128 * 1024).unwrap();
-    r.unref(7).unwrap(); r.collect(&mut a, &mut io).unwrap();
+    r.unref(7).unwrap(); r.reclaim(&mut a, &mut io).unwrap();
     assert_eq!(r.vram_bytes(), 0);
 }
 
@@ -188,7 +235,7 @@ fn native_console_mapping_pins_existing_linear_storage_without_owning_it() {
     assert_eq!(r.import_linear(&mut a,&mut io,id,surface).unwrap(),va);
     assert!(a.release(surface).is_err(),"mapped scanout must remain pinned");
     assert_eq!((a.stats().display,a.stats().charged-r.vram_bytes()),(baseline.display,baseline.charged));
-    r.unref(id).unwrap();r.collect(&mut a,&mut io).unwrap();
+    r.unref(id).unwrap();r.reclaim(&mut a,&mut io).unwrap();
     assert_eq!(a.stats(),baseline);a.release(surface).unwrap();
 }
 
@@ -212,11 +259,11 @@ fn fault_owner_survives_release_without_retaining_backing() {
     let va=r.address(41).unwrap();
     r.describe_frame(41,vec![resource::FrameRegion {start:4096,end:4352,name:"constants",command:7}]).unwrap();
     let held=r.hold(41).unwrap();
-    r.unref(41).unwrap();r.collect(&mut a,&mut io).unwrap();
+    r.unref(41).unwrap();r.reclaim(&mut a,&mut io).unwrap();
     let owner=r.owner(va+4096).unwrap();
     assert_eq!((owner.resource,owner.role,owner.region,owner.command),(41,"frame","constants",Some(7)));
     assert!(owner.unref && owner.mapped && !owner.released);
-    drop(held);r.collect(&mut a,&mut io).unwrap();
+    drop(held);r.reclaim(&mut a,&mut io).unwrap();
     let owner=r.owner(va+4096).unwrap();
     assert_eq!((owner.resource,owner.region,owner.command),(41,"constants",Some(7)));
     assert!(owner.unref && !owner.mapped && owner.released);
@@ -240,7 +287,7 @@ fn fault_owner_distinguishes_texture_and_transfer_backing() {
     let upload=r.map_backing(&mut a,&mut io,9,&backing,&[0x100000],4096).unwrap();
     assert_eq!(r.owner(image).unwrap().role,"texture");
     assert_eq!(r.owner(upload).unwrap().region,"transfer-backing");
-    r.unref(9).unwrap();r.collect(&mut a,&mut io).unwrap();
+    r.unref(9).unwrap();r.reclaim(&mut a,&mut io).unwrap();
     assert!(r.owner(image).unwrap().released);
     assert!(r.owner(upload).unwrap().released);
 }
@@ -265,9 +312,9 @@ fn repeated_draws_reuse_retired_va_with_a_live_console() {
         let used=a.stats();
         if let Some(previous)=steady { assert_eq!(used,previous,"draw VM charge must plateau"); }
         steady=Some(used);
-        r.unref(id).unwrap(); r.collect(&mut a,&mut io).unwrap();
+        r.unref(id).unwrap(); r.reclaim(&mut a,&mut io).unwrap();
     }
-    drop(held); r.collect(&mut a,&mut io).unwrap();
+    drop(held); r.reclaim(&mut a,&mut io).unwrap();
     let id=r.draw_buffer(&mut a,&mut io,128*1024).unwrap();
     assert_eq!(r.address(id),Some(held_va));
 }
@@ -285,7 +332,7 @@ fn empty_tables_are_reclaimed_while_console_and_its_alias_remain_live() {
     let high=(va+(128<<20)-1)/(1<<27); let directory=0x30000000;
     r.bind(&mut io,directory,0x123000,17).unwrap();
     assert_ne!(io.words[&(directory+high*8)],0);
-    r.unref(id).unwrap(); r.collect(&mut a,&mut io).unwrap();
+    r.unref(id).unwrap(); r.reclaim(&mut a,&mut io).unwrap();
     assert_eq!(a.stats(),baseline,"an empty table must return its VRAM charge");
     assert_eq!(r.vram_bytes(),charge);
     assert_eq!(io.words[&(directory+high*8)],0,"channel alias must detach before table reuse");
@@ -332,7 +379,7 @@ fn span_ce_upload_geometry_matches_the_sampled_image() {
         let transfer=&packets[&0x400];
         assert_eq!((transfer[2],transfer[3]),((address>>32) as u32,address as u32));
         assert_eq!(&transfer[4..],&[l.pitch,0,width,height]);
-        r.unref(id).unwrap();r.collect(&mut a,&mut io).unwrap();
+        r.unref(id).unwrap();r.reclaim(&mut a,&mut io).unwrap();
     }
 }
 
@@ -354,7 +401,7 @@ fn unchanged_alias_reuses_publication_but_mapping_epoch_and_failed_bind_do_not()
         "changed PTEs require invalidation, but an owned unchanged PDE needs no PCIe read/write");
     let before=sample(&io);r.bind(&mut io,directory,0x123000,18).unwrap();
     assert!(io.invalidates>before.2,"a reset incarnation needs fresh publication");
-    r.unref(2).unwrap();r.collect(&mut a,&mut io).unwrap();
+    r.unref(2).unwrap();r.reclaim(&mut a,&mut io).unwrap();
     let before=sample(&io);r.bind(&mut io,directory,0x123000,18).unwrap();
     assert!(io.invalidates>before.2,"retirement must invalidate the publication cache");
     r.create(&mut a,&mut io,3,1,1,64,64).unwrap();io.fail=true;
@@ -363,5 +410,5 @@ fn unchanged_alias_reuses_publication_but_mapping_epoch_and_failed_bind_do_not()
     assert!(io.invalidates>before.2,"failed publication must retry, never cache success");
     assert!(io.reads>before.0,"uncertain alias publication must revalidate PDE contents");
     let before=sample(&io);r.bind(&mut io,directory,0x123000,18).unwrap();assert_eq!(sample(&io),before);
-    r.unref(1).unwrap();r.unref(3).unwrap();r.collect(&mut a,&mut io).unwrap();
+    r.unref(1).unwrap();r.unref(3).unwrap();r.reclaim(&mut a,&mut io).unwrap();
 }

@@ -16,7 +16,8 @@
 //! Native latch completion (48): resource, latch ns, completed ns, observed ns.
 //! Scene descriptor read (49): change count, 0, 0, read ns.
 //! Native latch prediction (50): resource, latch ns, predicted latch ns, accept ns.
-use alloc::{string::String, vec::Vec};
+use alloc::{collections::VecDeque, string::String, vec::Vec};
+use breengel_abi::errno::ENOMEM;
 use core::fmt::Write;
 const CAPACITY: usize = 32768;
 type Row = [u64; 5];
@@ -53,9 +54,10 @@ pub(super) fn frame_stage(sample: &breengel_abi::FrameStage) {
     }
 }
 
-fn snapshot() -> Vec<Row> {
+fn snapshot() -> Result<Vec<Row>, i32> {
     // Copy a bounded tail before formatting; no formatter holds the writer lock.
-    let mut rows = Vec::with_capacity(CAPACITY);
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(CAPACITY).map_err(|_| ENOMEM)?;
     {
         let ring = RING.lock();
         let count = ring.count.min(rows.capacity() as u64) as usize;
@@ -63,30 +65,51 @@ fn snapshot() -> Vec<Row> {
             rows.push(ring.rows[(ring.count as usize - count + i) % CAPACITY]);
         }
     };
-    rows
+    Ok(rows)
 }
-pub fn full_text() -> String {
+
+const ROW_BYTES: usize = 5 * 20 + 5;
+
+pub fn try_full_text() -> Result<String, i32> {
+    let rows = snapshot()?;
     let mut out = String::new();
-    for r in snapshot() {
+    out.try_reserve_exact(rows.len() * ROW_BYTES).map_err(|_| ENOMEM)?;
+    for r in rows {
         let _ = writeln!(out, "{} {} {} {} {}", r[0], r[1], r[2], r[3], r[4]);
     }
-    out
+    Ok(out)
 }
-pub fn text() -> String {
-    let rows = snapshot();
+
+pub fn try_text() -> Result<String, i32> {
+    let rows = snapshot()?;
     // Keep the last input window's path rather than unrelated animation draws.
     // Selection and formatting are read-side work, after the bounded ring copy.
     let target = rows.iter().rev().find(|r| r[0] == 3 && r[3] != 0).map(|r| r[1]);
-    let frames: Vec<_> = rows.iter().filter(|r| r[0] == 9 && Some(r[1]) == target)
-        .map(|r| r[3]).collect();
-    let selected: Vec<_> = rows.iter().filter(|r| target.is_none() || r[0] <= 4
+    let mut frames = Vec::new();
+    for row in rows.iter().filter(|r| r[0] == 9 && Some(r[1]) == target) {
+        frames.try_reserve(1).map_err(|_| ENOMEM)?;
+        frames.push(row[3]);
+    }
+    const TAIL_ROWS: usize = 256;
+    let mut selected = VecDeque::new();
+    selected.try_reserve_exact(TAIL_ROWS).map_err(|_| ENOMEM)?;
+    for row in rows.iter().filter(|r| target.is_none() || r[0] <= 4
         || (Some(r[1]) == target && matches!(r[0], 5..=9 | 13 | 14))
-        || (matches!(r[0], 10..=12) && frames.contains(&r[1]))).collect();
+        || (matches!(r[0], 10..=12) && frames.contains(&r[1]))) {
+        if selected.len() == TAIL_ROWS { selected.pop_front(); }
+        selected.push_back(row);
+    }
     let mut out = String::new();
-    for r in &selected[selected.len().saturating_sub(256)..] {
+    out.try_reserve_exact(selected.len() * ROW_BYTES + 128).map_err(|_| ENOMEM)?;
+    for r in selected {
         let _ = writeln!(out, "{} {} {} {} {}", r[0], r[1], r[2], r[3], r[4]);
     }
     let [requests, irqs, late] = crate::time::wakeup::stats();
     let _ = writeln!(out, "fine_wake_requests={} fine_wake_irqs={} fine_wake_late_max_ns={}", requests, irqs, late);
-    out
+    Ok(out)
 }
+
+// E1-20 propagates these errors at the procfs read boundary.
+pub fn full_text() -> String { try_full_text().unwrap_or_default() }
+
+pub fn text() -> String { try_text().unwrap_or_default() }

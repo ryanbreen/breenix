@@ -74,7 +74,18 @@
 
 //! Kernel-only A0B5 pitch and tiled transfers. cla0b5.h and cla06f.h
 //! (MIT, pinned in THIRD_PARTY_NOTICES) define the method fields.
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
+
+const TRANSFER_WORDS: usize = 2 + 9 + 2;
+const RELEASE_WORDS: usize = 4 + 2;
+const ZERO_WORDS: usize = 7 + 4 + 9 + 2;
+const MAX_COPY_WORDS: usize = 7 + 7 + 2 + 9 + 2;
+
+fn command_words(words: usize) -> Result<Vec<u32>, &'static str> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(words).map_err(|_| "CE command allocation failed")?;
+    Ok(out)
+}
 #[derive(Clone, Copy)]
 pub struct Rect {
     pub src: u64,
@@ -99,10 +110,14 @@ fn method(out: &mut Vec<u32>, address: u32, values: &[u32]) {
 }
 /// The data launch alone: a flushed, non-pipelined transfer with no release.
 pub fn transfer(r: Rect) -> Result<Vec<u32>, &'static str> {
+    transfer_with_releases(r, 0)
+}
+
+fn transfer_with_releases(r: Rect, releases: usize) -> Result<Vec<u32>, &'static str> {
     let s = end(r.src, r.src_pitch, r.width, r.height)?;
     let d = end(r.dst, r.dst_pitch, r.width, r.height)?;
     if r.src < d && r.dst < s { return Err("CE overlap requires staging"); }
-    let mut out = vec![];
+    let mut out = command_words(TRANSFER_WORDS + releases * RELEASE_WORDS)?;
     method(&mut out, 0, &[0xa0b5]);
     method(&mut out, 0x400, &[(r.src >> 32) as u32, r.src as u32,
         (r.dst >> 32) as u32, r.dst as u32, r.src_pitch, r.dst_pitch, r.width, r.height]);
@@ -115,7 +130,7 @@ pub fn encode(r: Rect, semaphore: u64, epoch: u64, sequence: u32) -> Result<Vec<
     if semaphore % 4 != 0 || semaphore > (1 << 40) - 12 || epoch == 0 {
         return Err("invalid CE completion record");
     }
-    let mut out = transfer(r)?;
+    let mut out = transfer_with_releases(r, 3)?;
     for (offset, value) in [(4, epoch as u32), (8, (epoch >> 32) as u32), (0, sequence)] {
         release(&mut out, semaphore + offset, value);
     }
@@ -138,7 +153,7 @@ pub fn probe_encode(r: Rect, semaphore: u64, epoch: u64, sequence: u32,
         || semaphore % 16 != 0 || semaphore > (1 << 40) - 16 || epoch == 0 || sequence == 0 {
         return Err("invalid CE control");
     }
-    let mut out = transfer(r)?;
+    let mut out = transfer_with_releases(r, 3 + usize::from(control != Control::WithheldRelease))?;
     let written_epoch = if control == Control::StaleEpoch { epoch.wrapping_sub(1) } else { epoch };
     release(&mut out, semaphore + 4, written_epoch as u32);
     release(&mut out, semaphore + 8, (written_epoch >> 32) as u32);
@@ -306,7 +321,10 @@ pub fn encode_plan(plan: Plan, semaphore: u64, epoch: u64, sequence: u32) -> Res
     if semaphore % 4 != 0 || semaphore > (1<<40)-record_bytes || epoch == 0 || sequence == 0 {
         return Err("invalid CE completion record");
     }
-    let mut out = vec![];
+    let releases = 3 + usize::from(plan.stale_fence);
+    let copies = plan.copies.iter().flatten().count();
+    let mut out = command_words(2 + usize::from(plan.zero.is_some()) * ZERO_WORDS
+        + copies * MAX_COPY_WORDS + releases * RELEASE_WORDS)?;
     method(&mut out,0,&[0xa0b5]);
     if let Some(image) = plan.zero {
         let (destination, pitch, layout) = surface(&mut out, Surface::Tiled(image, [0, 0]), false, false);

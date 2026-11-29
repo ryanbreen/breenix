@@ -3,21 +3,18 @@
 //! No regular queue bookkeeping or request ownership is changed: interrupted normal
 //! chains and their DMA buffers stay held. A timeout also retains the terminal chain.
 use super::{
-    queue::{Segment, PANIC_DESCRIPTORS},
+    queue::PANIC_DESCRIPTORS,
     wire, Payload, Request,
 };
 use crate::gpu::dma::{self, PAGE};
-use alloc::vec::Vec;
 use core::sync::atomic::{fence, Ordering};
 
 pub(crate) struct Command {
     request: Request,
-    segments: Vec<Segment>,
 }
 impl Command {
     pub(crate) fn new(request: Request) -> Self {
-        let segments = request.segments().collect();
-        Self { request, segments }
+        Self { request }
     }
     /// Only the terminal owner patches these preallocated command pages, before send.
     pub(crate) fn patch(&self, word: usize, value: u32) {
@@ -75,7 +72,9 @@ impl Queue {
     /// One request at a time; reuse the reserved descriptors only after their head
     /// returns. Other heads belong to the frozen normal queue and are left intact.
     pub(crate) fn exec(&self, c: &Command, deadline: u64) -> bool {
-        if c.segments.len() > PANIC_DESCRIPTORS as usize || self.doorbell == 0 {
+        let segments = c.request.segments();
+        let count = segments.len();
+        if count > PANIC_DESCRIPTORS as usize || self.doorbell == 0 {
             return false;
         }
         let head = self.size - PANIC_DESCRIPTORS;
@@ -90,10 +89,10 @@ impl Queue {
             )
         };
         c.request.publish();
-        for (i, s) in c.segments.iter().enumerate() {
+        for (i, s) in segments.enumerate() {
             let id = head + i as u16;
             let d = self.desc + id as u64 * 16;
-            let next = i + 1 < c.segments.len();
+            let next = i + 1 < count;
             // SAFETY: descriptors excluded from Queue::reset's normal free list.
             unsafe {
                 core::ptr::write_volatile(d as *mut u64, s.addr);

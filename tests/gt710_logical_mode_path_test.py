@@ -23,6 +23,7 @@ class LogicalModePath(unittest.TestCase):
         selection=selection.replace('super::super::present::','present::')
         fixture=r'''
 #![allow(dead_code)] // Production modules include hardware APIs outside this fixture.
+#![feature(allocator_api)]
 extern crate alloc;
 #[macro_export] macro_rules! serial_println {($($arg:tt)*)=>{let _=format!($($arg)*);};}
 use std::collections::BTreeMap;

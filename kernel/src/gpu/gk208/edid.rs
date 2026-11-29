@@ -104,6 +104,10 @@ pub fn parse(e: &[u8]) -> Result<Vec<Timing>, &'static str> {
         return Err("EDID length/checksum");
     }
     let mut modes = Vec::new();
+    // Four base descriptors, two standard modes, and at most six CTA
+    // detailed records per extension at the earliest valid start.
+    modes.try_reserve_exact(4 + 2 + 6 * usize::from(e[126]))
+        .map_err(|_| "EDID timing allocation")?;
     for d in e[54..126].chunks_exact(18) {
         detailed(d, &mut modes)?;
     }

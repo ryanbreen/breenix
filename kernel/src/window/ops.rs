@@ -120,9 +120,13 @@ fn room_for(bytes: u64) -> Result<(), i32> {
     }
 }
 
-fn uids(n: usize) -> Vec<u64> {
+fn uids(n: usize) -> [u64; limits::MAX_BUFFERS as usize] {
     let mut reg = REGISTRY.lock();
-    (0..n).map(|_| reg.uid()).collect()
+    let mut ids = [0; limits::MAX_BUFFERS as usize];
+    for id in &mut ids[..n] {
+        *id = reg.uid();
+    }
+    ids
 }
 
 /// Undo mappings made for a window that will not exist.
@@ -172,7 +176,7 @@ pub fn create(caller: &Caller, a: &mut Create) -> Result<u64, i32> {
     let keys = uids(count);
     let mut buffers: Vec<Buffer> = Vec::new();
     buffers.try_reserve_exact(count).map_err(|_| ENOMEM)?;
-    for &uid in keys.iter() {
+    for &uid in &keys[..count] {
         match new_buffer(uid, a.width, a.height, false) {
             Ok(b) => buffers.push(b),
             Err(e) => {
@@ -202,6 +206,12 @@ pub fn create(caller: &Caller, a: &mut Create) -> Result<u64, i32> {
         unmap_all(&buffers, Some((&tree, tree_addr)));
         return Err(EAGAIN);
     }
+    let remnants = reg.windows.len() + 1;
+    if reg.windows.try_reserve(1).is_err() || reg.remnants.try_reserve(remnants).is_err() {
+        drop(reg);
+        unmap_all(&buffers, Some((&tree, tree_addr)));
+        return Err(ENOMEM);
+    }
     let id = reg.next_window;
     reg.next_window += 1;
     a.id = id;
@@ -212,7 +222,7 @@ pub fn create(caller: &Caller, a: &mut Create) -> Result<u64, i32> {
     }
     a.tree = tree_addr;
     a.tree_kib = tree_kib;
-    reg.windows.insert(
+    reg.windows.insert_reserved(
         id,
         Window {
             id,
@@ -348,11 +358,15 @@ pub fn list(caller: &Caller, l: &List) -> Result<u64, i32> {
         Vec::new()
     } else {
         crate::process::with_process_manager(|m| {
-            m.all_processes().iter()
-                .filter(|p| !p.is_terminated() && p.cred.euid == caller.euid)
-                .map(|p| p.thread_group_id.unwrap_or(p.id.as_u64()))
-                .collect()
-        }).unwrap_or_default()
+            let mut ids = Vec::new();
+            for (pid, process) in m.iter_processes() {
+                if !process.is_terminated() && process.cred.euid == caller.euid {
+                    ids.try_reserve(1).map_err(|_| ENOMEM)?;
+                    ids.push(process.thread_group_id.unwrap_or(pid.as_u64()));
+                }
+            }
+            Ok::<_, i32>(ids)
+        }).transpose()?.unwrap_or_default()
     };
     let backend = crate::gpu::window_targets::backend_code();
     let entries: Vec<WinInfo> = {
@@ -388,17 +402,17 @@ fn pick_free(w: &Window) -> Option<usize> {
 
 /// The damage of every pixel commit after `base` up to the front, or `Full` when `base` is none
 /// or any of those commits has left the log.
-fn since(w: &Window, base: u64) -> Damage {
+fn since(w: &Window, base: u64) -> Result<Damage, i32> {
     if base == 0 || base < w.log_floor {
-        return Damage::Full;
+        return Ok(Damage::Full);
     }
     let mut d = Damage::none();
     for (id, damage) in w.log.iter() {
         if *id > base && *id <= w.front_commit {
-            d.add(damage);
+            d.try_add(damage)?;
         }
     }
-    d
+    Ok(d)
 }
 
 /// A pause inside the replay copy (`acquire-stall`), a capture copy (`capture-stall`) or a
@@ -425,7 +439,7 @@ pub(super) fn stall() {
 fn replay(window: u64, src: &Target, dst: &Target, rects: &[Rect]) -> Result<(), i32> {
     let pause = crate::test_control::take(breengel_abi::tc_point::ACQUIRE_STALL, window).is_some();
     let mut first = true;
-    for r in rects {
+    for r in rects.iter().filter(|r| !r.is_empty()) {
         let half = r.h / 2;
         dst.copy_from(src, &[Rect::new(r.x,r.y,r.w,half)])?;
         if first && pause { stall(); }
@@ -462,7 +476,7 @@ pub fn acquire(caller: &Caller, a: &mut Acquire) -> Result<u64, i32> {
                 let (width, height, front_commit) = (w.width, w.height, w.front_commit);
                 let (tree, tree_addr, tree_len) = (w.tree.clone(), w.tree_addr, w.tree_len());
                 let set = match w.front {
-                    Some(_) if w.buffers[i].base != front_commit => since(w, w.buffers[i].base),
+                    Some(_) if w.buffers[i].base != front_commit => since(w, w.buffers[i].base)?,
                     _ => Damage::none(),
                 };
                 let source = match (w.front, set.is_empty()) {
@@ -490,9 +504,13 @@ pub fn acquire(caller: &Caller, a: &mut Acquire) -> Result<u64, i32> {
                 .is_some_and(|w| w.pending.is_some() || pick_free(w).is_none())
         })?;
     };
-    let rects = set.rects(width, height);
+    let full = [Rect::new(0, 0, width as i32, height as i32)];
+    let rects = match &set {
+        Damage::Full => &full[..],
+        Damage::Rects(rects) => rects.as_slice(),
+    };
     let replayed = match source.as_ref() {
-        Some(src) => replay(a.id, src.mem(), &dst, &rects),
+        Some(src) => replay(a.id, src.mem(), &dst, rects),
         None => Ok(()),
     };
     drop(source);
@@ -634,7 +652,7 @@ pub fn commit(caller: &Caller, c: &mut Commit, meta: Meta, out: u64) -> Result<u
     if c.reserved != 0 || c.damage_count as usize > limits::MAX_DAMAGE {
         return Err(EINVAL);
     }
-    let given: Vec<Rect> = c.damage[..c.damage_count as usize].to_vec();
+    let given = &c.damage[..c.damage_count as usize];
     let out_len = core::mem::size_of::<Commit>() as u64;
     let gate = Gate::enter(c.id, caller)?;
     // Check, claim the buffer for this commit, and settle what it publishes.
@@ -655,17 +673,21 @@ pub fn commit(caller: &Caller, c: &mut Commit, meta: Meta, out: u64) -> Result<u
             return Err(EFAULT);
         }
         let base = b.base;
-        let mut damage = Damage::Rects(given);
-        if w.front.is_none() {
-            damage = Damage::Full;
-        } else if base != w.front_commit {
-            let missed = since(w, base);
-            damage.add(&missed);
-        }
-        let damage = match damage {
-            Damage::Rects(r) if r.len() > limits::MAX_DAMAGE => Damage::Rects(alloc::vec![super::bounds(&r)]),
-            d => d,
+        let damage = if w.front.is_none() {
+            Damage::Full
+        } else {
+            let mut rects = Vec::new();
+            rects.try_reserve_exact(given.len()).map_err(|_| ENOMEM)?;
+            rects.extend_from_slice(given);
+            let mut damage = Damage::Rects(rects);
+            if base != w.front_commit {
+                damage.try_add(&since(w, base)?)?;
+            }
+            damage
         };
+        if w.log.len() < limits::DAMAGE_LOG {
+            w.log.try_reserve(1).map_err(|_| ENOMEM)?;
+        }
         c.commit_id = w.accepted_id + 1;
         c.pixel_gen = w.accepted_pixel_gen + u64::from(!damage.is_empty());
         let b = &mut w.buffers[c.buffer as usize];
@@ -680,12 +702,19 @@ pub fn commit(caller: &Caller, c: &mut Commit, meta: Meta, out: u64) -> Result<u
     };
     let tree_addr = tree_page - c.buffer as u64 * tree_len;
     let offset = c.buffer as u64 * tree_len;
+    if let Err(e) = mem::protect_range(&tree, tree_addr, offset, tree_len, false) {
+        release(uid);
+        return Err(e);
+    }
     let seal = match buf_mem.seal_writes() {
         Ok(seal) => seal,
-        Err(e) => { release(uid); return Err(e); }
+        Err(e) => {
+            let _ = mem::protect_range(&tree, tree_addr, offset, tree_len, true);
+            release(uid);
+            return Err(e);
+        }
     };
-    let protected = mem::protect_range(&tree, tree_addr, offset, tree_len, false);
-    let result = protected.and_then(|()| seal.outcome().unwrap_or(Ok(())))
+    let result = seal.outcome().unwrap_or(Ok(()))
         .and_then(|()| crate::syscall::window::copy_out(out, &*c));
     if let Err(e) = result {
         let _ = buf_mem.seal(false);
@@ -715,24 +744,35 @@ pub fn commit(caller: &Caller, c: &mut Commit, meta: Meta, out: u64) -> Result<u
 /// Called by kgpu outside its core lock and by window operations before observing publication.
 /// Taking only metadata/Arcs here keeps registry, core and process locks unnested.
 pub fn publish_ready() {
-    let (pending, draining): (Vec<_>, Vec<_>) = {
-        let reg = REGISTRY.lock();
-        (reg.windows.values().filter_map(|w| w.pending.as_ref().and_then(|p|
-            w.buffers.iter().find(|b| b.uid == p.uid).map(|b| (w.id, p.clone(), b.mem.clone())))).collect(),
-         reg.windows.values().flat_map(|w| w.buffers.iter().filter(|b| b.draining)
-            .map(move |b| (w.id, b.uid, b.mem.clone()))).collect())
-    };
+    use core::ops::Bound::Excluded;
+
+    let mut cursor = 0;
     let mut decided = false;
-    for (id, pending, target) in pending {
-        let Some(outcome) = pending.seal.outcome() else { continue; };
-        let outcome = outcome.and_then(|()| target.identity().map(|_| ()));
-        let waits = {
+    loop {
+        let (id, pending, draining) = {
+            let reg = REGISTRY.lock();
+            let Some((&id, w)) = reg.windows.from_bound(Excluded(cursor)).next() else { break };
+            let pending = w.pending.as_ref().and_then(|p| {
+                w.buffers.iter().find(|b| b.uid == p.uid)
+                    .map(|b| (p.uid, p.commit_id, p.seal.clone(), b.mem.clone()))
+            });
+            let draining = core::array::from_fn::<_, { limits::MAX_BUFFERS as usize }, _>(|i| {
+                w.buffers.get(i).filter(|b| b.draining).map(|b| (b.uid, b.mem.clone()))
+            });
+            (id, pending, draining)
+        };
+        cursor = id;
+        let publish = || {
+            let (uid, commit_id, seal, target) = pending?;
+            let outcome = seal.outcome()?.and_then(|()| target.identity().map(|_| ()));
             let mut reg = REGISTRY.lock();
-            let Some(w) = reg.windows.get_mut(&id) else { continue; };
-            if w.gate || !w.pending.as_ref().is_some_and(|p| p.uid == pending.uid && p.commit_id == pending.commit_id) { continue; }
-            let Some(index) = w.buffers.iter().position(|b| b.uid == pending.uid) else { continue; };
+            let w = reg.windows.get_mut(&id)?;
+            if w.gate || !w.pending.as_ref().is_some_and(|p| p.uid == uid && p.commit_id == commit_id) {
+                return None;
+            }
+            let index = w.buffers.iter().position(|b| b.uid == uid)?;
+            let pending = w.pending.take().unwrap();
             super::pipeline::record(46, w.id, pending.commit_id, pending.meta.processed_serial);
-            w.pending = None;
             if outcome.is_err() {
                 w.buffers[index].draining = true;
                 w.buffers[index].base = 0;
@@ -759,32 +799,37 @@ pub fn publish_ready() {
                 if w.log.len() == limits::DAMAGE_LOG {
                     if let Some((evicted, _)) = w.log.pop_front() { w.log_floor = evicted; }
                 }
-                let rects = pending.damage.rects(w.width, w.height).len() as u64;
+                let rects = match &pending.damage {
+                    Damage::Full => 1,
+                    Damage::Rects(rects) => rects.iter().filter(|rect| !rect.is_empty()).count() as u64,
+                };
                 w.present.pending.add(&pending.damage);
                 w.log.push_back((pending.commit_id, pending.damage));
                 crate::tracing::providers::window::count_damage_rects(rects);
             }
-            w.waits.clone()
+            Some(w.waits.clone())
         };
-        decided = true;
-        waits.gate.wake_up();
-        waits.acquire.wake_up();
+        if let Some(waits) = publish() {
+            decided = true;
+            waits.gate.wake_up();
+            waits.acquire.wake_up();
+        }
+        for (uid, target) in draining.into_iter().flatten() {
+            if !target.idle() { continue; }
+            let waits = {
+                let mut reg = REGISTRY.lock();
+                let Some(w) = reg.windows.get_mut(&id) else { continue; };
+                if let Some(b) = w.buffer_mut(uid).filter(|b| b.draining) {
+                    b.draining = false;
+                    if b.pins == 0 { b.state = BufState::Free; }
+                }
+                w.waits.clone()
+            };
+            waits.acquire.wake_up();
+        }
     }
     if decided {
         super::scene::changed();
-    }
-    for (id, uid, target) in draining {
-        if !target.idle() { continue; }
-        let waits = {
-            let mut reg = REGISTRY.lock();
-            let Some(w) = reg.windows.get_mut(&id) else { continue; };
-            if let Some(b) = w.buffer_mut(uid).filter(|b| b.draining) {
-                b.draining = false;
-                if b.pins == 0 { b.state = BufState::Free; }
-            }
-            w.waits.clone()
-        };
-        waits.acquire.wake_up();
     }
 }
 
@@ -977,7 +1022,7 @@ pub fn resize(caller: &Caller, r: &mut Resize, out: u64) -> Result<u64, i32> {
     if buffers.try_reserve_exact(count).is_err() {
         return refuse(ENOMEM);
     }
-    for &uid in keys.iter() {
+    for &uid in &keys[..count] {
         match new_buffer(uid, r.width, r.height, false) {
             Ok(b) => buffers.push(b),
             Err(e) => {
@@ -1050,7 +1095,7 @@ pub fn resize(caller: &Caller, r: &mut Resize, out: u64) -> Result<u64, i32> {
         w.height = r.height;
         w.log.clear();
         w.log_floor = w.front_commit;
-        w.present.pending = Damage::Full;
+        w.present.pending.set_full();
         let shown = w.present.shown;
         let mut ev = kernel_event(event_kind::RESIZED);
         ev.width = r.width;
@@ -1479,29 +1524,36 @@ pub fn release_remnant(caller: &Caller, id: u64) -> Result<u64, i32> {
 pub fn group_gone(tgid: u64, at_exit: bool) {
     publish_ready();
     super::scene::invalidate(tgid);
-    let mut gone: Vec<Window> = Vec::new();
-    let mut freed: Vec<Remnant> = Vec::new();
+    let mut gone: [Option<Window>; limits::MAX_WINDOWS_PER_PROCESS] = [const { None }; limits::MAX_WINDOWS_PER_PROCESS];
+    let mut freed: [Option<Remnant>; limits::MAX_REMNANTS] = [const { None }; limits::MAX_REMNANTS];
     let mut readers = None;
     // The room each evidence holder has under its `RLIMIT_AS`, read before the registry is
     // taken (the process manager is never taken under it). A remnant that does not fit is not
     // kept.
-    let mut rooms: Vec<(u64, u64)> = Vec::new();
+    let mut rooms = [(0, 0); limits::MAX_WINDOWS_PER_PROCESS];
+    let mut holders = 0;
     if at_exit {
-        let mut holders: Vec<u64> = REGISTRY
-            .lock()
-            .windows
-            .values()
-            .filter(|w| w.owner == tgid)
-            .filter_map(|w| w.holder.filter(|&h| h != tgid))
-            .collect();
-        holders.sort_unstable();
-        holders.dedup();
-        rooms = holders.into_iter().map(|h| (h, room_of(h))).collect();
+        {
+            let reg = REGISTRY.lock();
+            for holder in reg.windows.values().filter(|w| w.owner == tgid)
+                .filter_map(|w| w.holder.filter(|&h| h != tgid))
+            {
+                if !rooms[..holders].iter().any(|&(known, _)| known == holder) {
+                    rooms[holders].0 = holder;
+                    holders += 1;
+                }
+            }
+        }
+        for (holder, room) in &mut rooms[..holders] {
+            *room = room_of(*holder);
+        }
     }
     {
         let mut reg = REGISTRY.lock();
-        let ids: Vec<u64> = reg.windows.values().filter(|w| w.owner == tgid).map(|w| w.id).collect();
-        for id in ids {
+        let mut slots = gone.iter_mut();
+        loop {
+            let id = reg.windows.values().find_map(|w| (w.owner == tgid).then_some(w.id));
+            let Some(id) = id else { break; };
             if let Some(w) = reg.windows.remove(&id) {
                 super::pipeline::record(17, w.id, w.owner, if at_exit { 1 } else { 2 });
                 if w.registered { reg.geometry_changed(); }
@@ -1513,7 +1565,7 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
                         let tree_len = w.tree_len();
                         let tree_offset = w.front.map_or(0, |f| f as u64 * tree_len);
                         let charge = pixels.as_ref().map_or(0, |m| m.len()) + w.tree.len();
-                        let room = rooms.iter_mut().find(|(h, _)| *h == holder).map(|(_, room)| room);
+                        let room = rooms[..holders].iter_mut().find(|(h, _)| *h == holder).map(|(_, room)| room);
                         if kept < limits::MAX_REMNANTS && room.as_ref().is_some_and(|room| charge <= **room) {
                             if let Some(room) = room {
                                 *room -= charge;
@@ -1529,22 +1581,20 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
                                 tree_len,
                                 charge,
                             };
-                            reg.remnants.insert(id, remnant);
+                            reg.remnants.insert_reserved(id, remnant);
                         }
                     }
                 }
-                gone.push(w);
+                *slots.next().expect("per-owner window limit") = Some(w);
             }
         }
         if reg.claim.is_some_and(|c| c.holder == tgid) {
             readers = Some(end_claim(&mut reg));
         }
         if at_exit {
-            let held: Vec<u64> = reg.remnants.iter().filter(|(_, r)| r.holder == tgid).map(|(id, _)| *id).collect();
-            for id in held {
-                if let Some(r) = reg.remnants.remove(&id) {
-                    freed.push(r);
-                }
+            let mut slots = freed.iter_mut();
+            while let Some(id) = reg.remnants.iter().find(|(_, r)| r.holder == tgid).map(|(&id, _)| id) {
+                *slots.next().expect("per-owner remnant limit") = reg.remnants.remove(&id);
             }
             for w in reg.windows.values_mut() {
                 if w.holder == Some(tgid) {
@@ -1553,7 +1603,7 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
             }
         }
     }
-    for w in gone.iter() {
+    for w in gone.iter().flatten() {
         w.waits.acquire.wake_up();
         w.waits.events.wake_up();
     }
@@ -1581,29 +1631,19 @@ fn room_of(tgid: u64) -> u64 {
 
 /// Destroy the windows of owners with no live thread left (a backstop for the exit hooks).
 pub fn sweep_dead_owners() {
-    let owners: Vec<u64> = {
-        let reg = REGISTRY.lock();
-        let mut v: Vec<u64> = reg.windows.values().map(|w| w.owner).collect();
-        v.sort_unstable();
-        v.dedup();
-        v
-    };
-    if owners.is_empty() {
-        return;
-    }
-    let dead: Vec<u64> = crate::process::with_process_manager(|m| {
-        owners
-            .iter()
-            .copied()
-            .filter(|&tgid| {
-                !m.all_processes().iter().any(|p| {
-                    p.thread_group_id.unwrap_or(p.id.as_u64()) == tgid && !p.is_terminated()
-                })
+    let mut after = None;
+    loop {
+        let next = REGISTRY.lock().windows.values().map(|w| w.owner)
+            .filter(|&owner| after.is_none_or(|last| owner > last)).min();
+        let Some(tgid) = next else { break };
+        after = Some(tgid);
+        let dead = crate::process::with_process_manager(|m| {
+            !m.iter_processes().any(|(pid, process)| {
+                process.thread_group_id.unwrap_or(pid.as_u64()) == tgid && !process.is_terminated()
             })
-            .collect()
-    })
-    .unwrap_or_default();
-    for tgid in dead {
-        group_gone(tgid, true);
+        }).unwrap_or(false);
+        if dead {
+            group_gone(tgid, true);
+        }
     }
 }

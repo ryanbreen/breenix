@@ -38,14 +38,17 @@ impl Allocator {
     pub fn new(total:u64, reserved:&[Range]) -> Result<Self,&'static str> {
         if total==0 || total>1<<32 || total%PAGE!=0 {return Err("invalid VRAM extent");}
         let mut merged:Vec<Range>=Vec::new();
-        let mut ranges=reserved.to_vec();
+        let mut ranges = Vec::new();
+        ranges.try_reserve_exact(reserved.len()).map_err(|_| "VRAM reservation allocation")?;
+        ranges.extend_from_slice(reserved);
+        merged.try_reserve_exact(ranges.len()).map_err(|_| "VRAM reservation merge allocation")?;
         for r in &mut ranges {
             let end=r.end().ok_or("reservation overflow")?;
             if r.size==0 || end>total {return Err("reservation outside VRAM");}
             r.start &= !(PAGE-1);
             r.size=((end+PAGE-1)&!(PAGE-1))-r.start;
         }
-        ranges.sort_by_key(|r|r.start);
+        ranges.sort_unstable_by_key(|r| r.start);
         for r in ranges {
             if let Some(last)=merged.last_mut() {
                 if r.start<=last.end().ok_or("reservation overflow")? {
@@ -84,8 +87,11 @@ impl Allocator {
                 .filter(|r|r.overlaps(candidate)).filter_map(Range::end).max();
             if let Some(end)=bump {cursor=end+PAGE;continue;}
             self.live.try_reserve(1).map_err(|_|"VRAM metadata allocation failed")?;
-            let a=Allocation{id:self.next,range:Range{start,size},kind};
-            self.next+=1;self.live.push(Entry{allocation:a,reference:Arc::new(())});return Ok(a);
+            let reference = Arc::try_new(()).map_err(|_| "VRAM ownership allocation failed")?;
+            let allocation = Allocation { id: self.next, range: Range { start, size }, kind };
+            self.next += 1;
+            self.live.push(Entry { allocation, reference });
+            return Ok(allocation);
         }
     }
     pub fn pin(&self, allocation: Allocation) -> Result<Pin, &'static str> {

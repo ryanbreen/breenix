@@ -17,6 +17,7 @@ class VmBatch(unittest.TestCase):
         inventory = (ROOT / 'kernel/src/gpu/gk208/inventory.rs').read_text()
         source = r'''
 #![allow(dead_code)] // The fixture imports the complete memory and VM builders.
+#![feature(allocator_api)]
 extern crate alloc;
 mod gk208 {
     #[path="ROOT/kernel/src/gpu/gk208/memory.rs"] pub mod memory;

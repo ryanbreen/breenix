@@ -52,6 +52,14 @@ class WindowFronts(unittest.TestCase):
                 prefix = '#[derive(Clone)]\n'
             definitions += prefix + item(window, marker) + '\n'
         fixture = fixture.replace('// WINDOW_RECORDS', definitions)
+        if 'struct PresentDamage {' in present:
+            fixture = fixture.replace('// PRESENT_DAMAGE', '\n'.join(item(present, m) for m in (
+                'pub(super) struct PresentDamage {', 'impl PresentDamage {')))
+            fixture = fixture.replace('PRESENT_DAMAGE_TYPE', 'present::PresentDamage')
+            fixture = fixture.replace('PRESENT_DAMAGE_EMPTY', 'present::PresentDamage::new()')
+        else:
+            fixture = fixture.replace('PRESENT_DAMAGE_TYPE', 'Damage')
+            fixture = fixture.replace('PRESENT_DAMAGE_EMPTY', 'Damage::none()')
         fixture = fixture.replace('// PIN', '\n'.join(item(present, m) for m in (
             'pub struct Pin {', 'impl Pin {', 'impl Drop for Pin {')))
         fixture = fixture.replace('// OPS', '\n'.join(item(ops, m) for m in (

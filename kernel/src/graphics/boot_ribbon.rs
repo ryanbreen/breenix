@@ -144,7 +144,8 @@ pub fn serial() -> Result<alloc::string::String, i32> {
     let start = FIRST_START.load(Ordering::Acquire);
     let n = if start == usize::MAX { TAIL.load(Ordering::Acquire) } else { start };
     if n > HEAD || LAPPED_BEFORE_FIRST.load(Ordering::Acquire) { return Err(-75); }
-    let mut bytes = alloc::vec::Vec::with_capacity(n);
+    let mut bytes = alloc::vec::Vec::new();
+    bytes.try_reserve_exact(n).map_err(|_| -12)?;
     let mut offset = 0;
     while offset < n {
         let byte = at(offset);
@@ -153,6 +154,7 @@ pub fn serial() -> Result<alloc::string::String, i32> {
         if byte == b'\n' { offset += 8; }
     }
     let mut late = alloc::vec::Vec::new();
+    late.try_reserve_exact(LATE_LINES.len()).map_err(|_| -12)?;
     for line in &LATE_LINES {
         let start = line.start.load(Ordering::Acquire);
         if start == usize::MAX { continue; }
@@ -163,11 +165,29 @@ pub fn serial() -> Result<alloc::string::String, i32> {
     late.sort_unstable_by_key(|(start, _, _)| *start);
     // A producer line can satisfy several markers. Include that line once.
     late.dedup_by_key(|(start, _, _)| *start);
+    bytes.try_reserve(late.iter().map(|(_, _, len)| len).sum()).map_err(|_| -12)?;
     for (_, line, len) in late {
         bytes.extend(line.bytes[..len].iter().map(|byte| byte.load(Ordering::Relaxed)));
     }
-    Ok(alloc::string::String::from_utf8_lossy(&bytes).into_owned())
+    match alloc::string::String::from_utf8(bytes) {
+        Ok(out) => Ok(out),
+        Err(error) => {
+            let mut out = alloc::string::String::new();
+            append_lossy(&mut out, error.as_bytes())?;
+            Ok(out)
+        }
+    }
 }
+fn append_lossy(out: &mut alloc::string::String, bytes: &[u8]) -> Result<(), i32> {
+    for chunk in bytes.utf8_chunks() {
+        let replacement = if chunk.invalid().is_empty() { "" } else { "\u{fffd}" };
+        out.try_reserve(chunk.valid().len() + replacement.len()).map_err(|_| -12)?;
+        out.push_str(chunk.valid());
+        out.push_str(replacement);
+    }
+    Ok(())
+}
+
 /// Independent producer evidence: complete captured lines as `milliseconds|line`.
 /// The timestamps come from the writer before publication. Keep the original, unannotated serial endpoint unchanged.
 pub fn serial_timed() -> Result<alloc::string::String, i32> {
@@ -185,12 +205,15 @@ pub fn serial_timed() -> Result<alloc::string::String, i32> {
     while offset < n {
         let byte = SERIAL[offset % RING].load(Ordering::Relaxed);
         offset += 1;
+        line.try_reserve(1).map_err(|_| -12)?;
         line.push(byte);
         if byte == b'\n' {
             let stamp = core::array::from_fn(|i| SERIAL[(offset + i) % RING].load(Ordering::Relaxed));
             offset += 8;
             let ms = u64::from_le_bytes(stamp);
-            let _ = write!(out, "{ms}|{}", alloc::string::String::from_utf8_lossy(&line));
+            out.try_reserve(21).map_err(|_| -12)?;
+            write!(out, "{ms}|").map_err(|_| -12)?;
+            append_lossy(&mut out, &line)?;
             line.clear();
         }
     }
@@ -206,12 +229,12 @@ fn recorded_ms(offset: &mut usize) -> u64 {
     *offset += 8;
     u64::from_le_bytes(bytes)
 }
-pub fn reached() -> alloc::vec::Vec<bool> {
+pub fn reached() -> Option<alloc::vec::Vec<bool>> {
     drain_snapshot();
-    REACHED[..MARKERS.len()]
-        .iter()
-        .map(|v| v.load(Ordering::Acquire))
-        .collect()
+    let mut reached = alloc::vec::Vec::new();
+    reached.try_reserve_exact(MARKERS.len()).ok()?;
+    reached.extend(REACHED.iter().map(|v| v.load(Ordering::Acquire)));
+    Some(reached)
 }
 pub fn records() -> alloc::string::String {
     drain_snapshot();

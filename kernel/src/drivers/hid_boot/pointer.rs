@@ -322,6 +322,7 @@ impl Layout {
             return Err("replay needs a left button");
         }
         let mut ids = alloc::vec::Vec::new();
+        ids.try_reserve_exact(fields.len()).map_err(|_| "HID report identities allocation")?;
         for f in fields {
             if ((f.page == 1 && matches!(f.usage, 0x30 | 0x31) && !f.relative)
                 || (f.page == 9 && f.usage == 1)) && !ids.contains(&f.id) {
@@ -329,10 +330,14 @@ impl Layout {
             }
         }
         let mut reports = alloc::vec::Vec::new();
+        reports.try_reserve_exact(2 * ids.len()).map_err(|_| "HID replay list allocation")?;
         for pressed in [true, false] {
             for id in &ids {
                 let prefix = usize::from(self.ids);
-                let mut report = alloc::vec![0u8; prefix + (self.bits[*id as usize] as usize).div_ceil(8)];
+                let len = prefix + (self.bits[*id as usize] as usize).div_ceil(8);
+                let mut report = alloc::vec::Vec::new();
+                report.try_reserve_exact(len).map_err(|_| "HID replay report allocation")?;
+                report.resize(len, 0);
                 if self.ids { report[0] = *id; }
                 for f in fields.iter().filter(|f| f.id == *id) {
                     let value = if f.page == 9 && f.usage == 1 {

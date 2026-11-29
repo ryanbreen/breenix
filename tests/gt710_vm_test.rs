@@ -1,5 +1,6 @@
 //! CPU table and ordering checks; these do not execute GPU translations.
 #![allow(dead_code)] // Standalone host harness imports the complete memory modules.
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/memory.rs"] mod memory;
 #[path = "../kernel/src/gpu/gk208/vm.rs"] mod vm;

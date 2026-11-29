@@ -1,5 +1,5 @@
 //! Compositor progress publication (BreenGL 17.1, E18 W16).
-use breengel_abi::{errno::{EINVAL, ENOENT, EPERM}, compositor_ack_flags::NONE_NEEDED, CompositorAck, CompositorStatus};
+use breengel_abi::{errno::{EINVAL, ENOENT, ENOMEM, EPERM}, compositor_ack_flags::NONE_NEEDED, CompositorAck, CompositorStatus};
 use super::{Caller, REGISTRY};
 
 pub(super) fn completed() -> u64 {
@@ -45,9 +45,9 @@ pub fn read(caller: &Caller) -> Result<CompositorStatus, i32> {
 }
 
 pub fn text(caller: &Caller) -> Result<alloc::string::String, i32> {
-    read(caller).map(|s| {
-        let mut text = super::status_pages::format_status(&s);
-        text.push_str(&super::pacing::text());
-        text
-    })
+    let mut text = super::status_pages::format_status(&read(caller)?)?;
+    // Five u64s and their fixed labels.
+    text.try_reserve(192).map_err(|_| ENOMEM)?;
+    super::pacing::write_text(&mut text).map_err(|_| ENOMEM)?;
+    Ok(text)
 }

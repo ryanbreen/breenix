@@ -1,5 +1,6 @@
 //! CPU ownership checks. Model completions/reset receipts do not execute hardware.
 #![allow(dead_code)] // Import complete production modules into this standalone harness.
+#![feature(allocator_api)]
 extern crate alloc;
 #[path = "../kernel/src/gpu/gk208/memory.rs"] mod memory;
 #[path = "../kernel/src/gpu/gk208/vm.rs"] mod vm;

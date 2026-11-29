@@ -447,7 +447,7 @@ impl Drop for TransferHold {
     fn drop(&mut self) {
         self.resources.clear();
         // A failed unmap/invalidate keeps allocations and backing in Resources.
-        let _ = super::with_resources(|r,a,io| r.collect(a,io));
+        let _ = super::with_resources(|r,a,io| r.reclaim(a,io));
     }
 }
 fn image(r: &super::super::resource::Resources<crate::gpu::dma::Pages>, id: u32)

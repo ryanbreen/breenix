@@ -1,5 +1,7 @@
 // Live native DMA ownership. Metadata holds no reference to the allocation.
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
+use core::fmt::Write;
+use gpu_abi::errno::ENOMEM;
 use core::panic::Location;
 
 #[derive(Clone, Copy)]
@@ -53,16 +55,21 @@ impl Drop for Allocation {
     }
 }
 
-pub fn census() -> String {
+pub fn try_census() -> Result<String, i64> {
     // Copy metadata, then aggregate and format outside the lock. The snapshot
     // neither clones backing Arcs nor changes the DMA lifetime it observes.
-    let mut snapshot = Vec::with_capacity(LIVE.lock().slots.len());
-    snapshot.extend(LIVE.lock().slots.iter().flatten().copied());
+    let mut snapshot = Vec::new();
+    {
+        let live = LIVE.lock();
+        snapshot.try_reserve_exact(live.slots.len()).map_err(|_| ENOMEM)?;
+        snapshot.extend(live.slots.iter().flatten().copied());
+    }
     let pages: usize = snapshot.iter().map(|r| r.pages).sum();
     let count = snapshot.iter().count();
     let key = |r: &Record| (r.site.file(), r.site.line(), r.site.column(), r.owner, r.resource, r.context);
     snapshot.sort_unstable_by_key(key);
     let mut groups: Vec<Record> = Vec::new();
+    groups.try_reserve_exact(count.min(CENSUS_ROWS)).map_err(|_| ENOMEM)?;
     let mut omitted_pages = 0;
     for r in snapshot {
         if let Some(last) = groups.last_mut().filter(|last| key(last) == key(&r)) {
@@ -73,11 +80,17 @@ pub fn census() -> String {
             omitted_pages += r.pages;
         }
     }
-    let mut text = format!("gpu-dma pages={pages} allocations={count} omitted_pages={omitted_pages}\n");
+    let mut text = String::new();
+    text.try_reserve(128).map_err(|_| ENOMEM)?;
+    let _ = writeln!(text, "gpu-dma pages={pages} allocations={count} omitted_pages={omitted_pages}");
     for r in groups {
-        text.push_str(&format!("gpu-dma owner={} resource={} context={} pages={} site={}:{}\n",
-            r.owner, r.resource, r.context, r.pages,
-            r.site.file().strip_prefix("kernel/src/").unwrap_or(r.site.file()), r.site.line()));
+        let file = r.site.file().strip_prefix("kernel/src/").unwrap_or(r.site.file());
+        text.try_reserve(128 + r.owner.len() + file.len()).map_err(|_| ENOMEM)?;
+        let _ = writeln!(text, "gpu-dma owner={} resource={} context={} pages={} site={}:{}",
+            r.owner, r.resource, r.context, r.pages, file, r.site.line());
     }
-    text
+    Ok(text)
 }
+
+// E1-20 propagates census refusal at the procfs read boundary.
+pub fn census() -> String { try_census().unwrap_or_default() }

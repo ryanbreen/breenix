@@ -410,7 +410,7 @@ impl Pages {
     }
 
     /// The device address of each run of physically adjacent frames, with its length.
-    pub fn runs(&self) -> Vec<(u64, u32)> {
+    pub fn try_runs(&self) -> Option<Vec<(u64, u32)>> {
         let mut runs: Vec<(u64, u32)> = Vec::new();
         for f in &self.frames {
             let addr = device_addr(frame_va(f));
@@ -418,10 +418,13 @@ impl Pages {
                 Some((start, len)) if *start + *len as u64 == addr && (*len as usize) < (1 << 30) => {
                     *len += PAGE as u32;
                 }
-                _ => runs.push((addr, PAGE as u32)),
+                _ => {
+                    runs.try_reserve(1).ok()?;
+                    runs.push((addr, PAGE as u32));
+                }
             }
         }
-        runs
+        Some(runs)
     }
 
     /// Frame `i`'s kernel virtual address.

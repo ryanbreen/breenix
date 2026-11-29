@@ -89,11 +89,6 @@ impl Request {
 
     /// A command of `len` header bytes (the control header and the command's fields)
     /// with a response of `resp_len` bytes.
-    fn new(tag: Tag, ty: u32, ctx: u32, fence: Option<u64>, len: usize, resp_len: usize) -> Request {
-        Self::try_new(tag, ty, ctx, fence, len, resp_len)
-            .expect("GPU DMA allocation or address admission failed")
-    }
-
     fn try_new(tag: Tag, ty: u32, ctx: u32, fence: Option<u64>, len: usize, resp_len: usize) -> Option<Request> {
         let mut hdr = DmaBox::try_new(len)?;
         hdr.put_u32(wire::HDR_TYPE, ty);
@@ -277,8 +272,11 @@ impl Device {
             irq,
             isr,
         };
-        dev.inflight.resize_with(dev.queue.size() as usize, || None);
-        dev.made_at.resize(dev.queue.size() as usize, 0);
+        let entries = dev.queue.size() as usize;
+        dev.inflight.try_reserve_exact(entries).map_err(|_| "GPU inflight queue allocation")?;
+        dev.made_at.try_reserve_exact(entries).map_err(|_| "GPU queue timestamp allocation")?;
+        dev.inflight.resize_with(entries, || None);
+        dev.made_at.resize(entries, 0);
         let up = dev.enable_queue();
         dev.info.features = dev.pci.device_features() & WANTED;
         if let Err(error) = up.and_then(|()| dev.read_info()) {
@@ -338,20 +336,22 @@ impl Device {
     fn read_info(&mut self) -> Result<(), &'static str> {
         self.info.num_scanouts = self.pci.read_config_u32(wire::CFG_NUM_SCANOUTS);
         let num_capsets = self.pci.read_config_u32(wire::CFG_NUM_CAPSETS);
-        let display = Request::new(Tag::Background, cmd::GET_DISPLAY_INFO, 0, None, wire::HDR, wire::HDR + wire::MAX_SCANOUTS * wire::DISPLAY_ONE);
+        let display = Request::try_new(Tag::Background, cmd::GET_DISPLAY_INFO, 0, None, wire::HDR, wire::HDR + wire::MAX_SCANOUTS * wire::DISPLAY_ONE)
+            .ok_or("GET_DISPLAY_INFO allocation")?;
         let d = self.exec_polled(display)?;
         if d.answer != resp::OK_DISPLAY_INFO {
             return Err("GET_DISPLAY_INFO refused");
         }
-        self.info.scanouts = (0..wire::MAX_SCANOUTS)
-            .map(|i| {
-                let at = wire::HDR + i * wire::DISPLAY_ONE;
-                Scanout { width: d.resp.u32_at(at + 8), height: d.resp.u32_at(at + 12), enabled: d.resp.u32_at(at + 16) != 0 }
-            })
-            .collect();
+        self.info.scanouts.try_reserve_exact(wire::MAX_SCANOUTS).map_err(|_| "scanout list allocation")?;
+        self.info.scanouts.extend((0..wire::MAX_SCANOUTS).map(|i| {
+            let at = wire::HDR + i * wire::DISPLAY_ONE;
+            Scanout { width: d.resp.u32_at(at + 8), height: d.resp.u32_at(at + 12), enabled: d.resp.u32_at(at + 16) != 0 }
+        }));
         let mut sets: Vec<(u32, u32, u32)> = Vec::new();
+        sets.try_reserve_exact(num_capsets.min(16) as usize).map_err(|_| "capset list allocation")?;
         for index in 0..num_capsets.min(16) {
-            let q = Request::new(Tag::Background, cmd::GET_CAPSET_INFO, 0, None, wire::HDR + 8, wire::HDR + 16).field(0, index);
+            let q = Request::try_new(Tag::Background, cmd::GET_CAPSET_INFO, 0, None, wire::HDR + 8, wire::HDR + 16)
+                .ok_or("GET_CAPSET_INFO allocation")?.field(0, index);
             let d = self.exec_polled(q)?;
             if d.answer != resp::OK_CAPSET_INFO {
                 return Err("GET_CAPSET_INFO refused");
@@ -362,8 +362,9 @@ impl Device {
                 sets.push((id, ver, size));
             }
         }
-        sets.sort_by_key(|s| s.0);
-        self.info.capset_ids = sets.iter().map(|s| s.0).collect();
+        sets.sort_unstable_by_key(|s| s.0);
+        self.info.capset_ids.try_reserve_exact(sets.len()).map_err(|_| "capset ID allocation")?;
+        self.info.capset_ids.extend(sets.iter().map(|s| s.0));
         let chosen = sets
             .iter()
             .find(|s| s.0 == wire::CAPSET_VIRGL2)
@@ -371,12 +372,16 @@ impl Device {
             .copied();
         if let Some((id, ver, size)) = chosen {
             let size = (size as usize).min(crate::gpu::dma::PAGE - wire::HDR);
-            let q = Request::new(Tag::Background, cmd::GET_CAPSET, 0, None, wire::HDR + 8, wire::HDR + size).field(0, id).field(4, ver);
+            let q = Request::try_new(Tag::Background, cmd::GET_CAPSET, 0, None, wire::HDR + 8, wire::HDR + size)
+                .ok_or("GET_CAPSET allocation")?.field(0, id).field(4, ver);
             let d = self.exec_polled(q)?;
             if d.answer != resp::OK_CAPSET {
                 return Err("GET_CAPSET refused");
             }
-            let bytes = d.resp.as_ref()[wire::HDR..].to_vec();
+            let mut bytes = Vec::new();
+            let payload = &d.resp.as_ref()[wire::HDR..];
+            bytes.try_reserve_exact(payload.len()).map_err(|_| "capset payload allocation")?;
+            bytes.extend_from_slice(payload);
             self.info.capset = Some((id, ver, bytes));
         }
         Ok(())
@@ -520,18 +525,21 @@ impl Device {
         self.pci.read_status() == 0
     }
 
-    /// After a confirmed reset: give back every request the device held, whose buffers
-    /// it can no longer use, and bring the device up again with an empty queue.
-    pub fn restart(&mut self) -> (Vec<Request>, Result<(), &'static str>) {
-        let held: Vec<Request> = self.inflight.iter_mut().filter_map(Option::take).collect();
+    /// After a confirmed reset, bring the queue back with its existing backing.
+    pub fn restart(&mut self) -> Result<(), &'static str> {
         let _access = crate::gpu::panic::Access::enter();
         self.queue.reset();
-        let up = match Self::start(&mut self.pci) {
+        match Self::start(&mut self.pci) {
             Ok(size) if size >= self.queue.size() => self.enable_queue(),
             Ok(_) => Err("virtio-gpu control queue shrank across the reset"),
             Err(e) => Err(e),
-        };
-        (held, up)
+        }
+    }
+
+    pub(super) fn retire_reset_requests(&mut self, mut retire: impl FnMut(Request)) {
+        for req in self.inflight.iter_mut().filter_map(Option::take) {
+            retire(req);
+        }
     }
 }
 
@@ -565,15 +573,15 @@ pub(super) fn reserve_ctx_destroy(tag: Tag, ctx: u32) -> Option<Request> {
 
 /// CTX_ATTACH_RESOURCE: resource_id, padding (the interface header's
 /// `virtio_gpu_ctx_resource`).
-pub fn ctx_attach(tag: Tag, ctx: u32, resource: u32) -> Request {
-    Request::new(tag, cmd::CTX_ATTACH_RESOURCE, ctx, None, wire::HDR + 8, wire::HDR).field(0, resource)
+pub fn ctx_attach(tag: Tag, ctx: u32, resource: u32) -> Option<Request> {
+    Request::try_new(tag, cmd::CTX_ATTACH_RESOURCE, ctx, None, wire::HDR + 8, wire::HDR).map(|req| req.field(0, resource))
 }
 
 /// RESOURCE_CREATE_3D: resource_id, target, format, bind, width, height, depth,
 /// array_size, last_level, nr_samples, flags, padding (the interface header's
 /// `virtio_gpu_resource_create_3d`): one single-sample level of a 2D texture or buffer.
-pub fn resource_create(tag: Tag, id: u32, target: u32, format: u32, bind: u32, width: u32, height: u32) -> Request {
-    Request::new(tag, cmd::RESOURCE_CREATE_3D, 0, None, wire::HDR + 48, wire::HDR)
+pub fn resource_create(tag: Tag, id: u32, target: u32, format: u32, bind: u32, width: u32, height: u32) -> Option<Request> {
+    Some(Request::try_new(tag, cmd::RESOURCE_CREATE_3D, 0, None, wire::HDR + 48, wire::HDR)?
         .field(0, id)
         .field(4, target)
         .field(8, format)
@@ -584,7 +592,7 @@ pub fn resource_create(tag: Tag, id: u32, target: u32, format: u32, bind: u32, w
         .field(28, 1)
         .field(32, 0)
         .field(36, 0)
-        .field(40, 0)
+        .field(40, 0))
 }
 
 /// Reserve RESOURCE_UNREF (section 5.7.6.8) before creating the device resource.
@@ -601,7 +609,7 @@ pub(super) fn resource_unref(mut req: Request, serial: u64, id: u32, backing: Ar
 /// RESOURCE_ATTACH_BACKING (section 5.7.6.8): resource_id, nr_entries, then one
 /// `virtio_gpu_mem_entry` (addr, length, padding) per run of adjacent frames of `backing`.
 pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request> {
-    let runs = backing.runs();
+    let runs = backing.try_runs()?;
     let bytes = runs.len() * 16;
     let entries = Pages::new(bytes.div_ceil(crate::gpu::dma::PAGE))?;
     for (i, (addr, len)) in runs.iter().enumerate() {
@@ -610,7 +618,7 @@ pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request>
         e[8..12].copy_from_slice(&len.to_le_bytes());
         entries.write(i * 16, &e);
     }
-    let mut r = Request::new(tag, cmd::RESOURCE_ATTACH_BACKING, 0, None, wire::HDR + 8, wire::HDR)
+    let mut r = Request::try_new(tag, cmd::RESOURCE_ATTACH_BACKING, 0, None, wire::HDR + 8, wire::HDR)?
         .field(0, id)
         .field(4, runs.len() as u32);
     r.payload = Payload::Pages(entries, bytes);
@@ -634,8 +642,8 @@ pub fn transfer_from_host(
     h: u32,
     offset: u64,
     stride: u32,
-) -> Request {
-    let mut r = Request::new(tag, cmd::TRANSFER_FROM_HOST_3D, ctx, Some(fence), wire::HDR + 48, wire::HDR)
+) -> Option<Request> {
+    let mut r = Request::try_new(tag, cmd::TRANSFER_FROM_HOST_3D, ctx, Some(fence), wire::HDR + 48, wire::HDR)?
         .field(0, x)
         .field(4, y)
         .field(8, 0)
@@ -648,7 +656,7 @@ pub fn transfer_from_host(
         .field(40, stride)
         .field(44, 0);
     r.keep = Some(backing);
-    r
+    Some(r)
 }
 
 /// TRANSFER_TO_HOST_3D of a box from the attached `backing` at `offset`, with `stride` bytes
@@ -667,25 +675,25 @@ pub fn transfer_to_host(
     h: u32,
     offset: u64,
     stride: u32,
-) -> Request {
-    let mut r = transfer_from_host(tag, ctx, fence, id, backing, x, y, w, h, offset, stride);
+) -> Option<Request> {
+    let mut r = transfer_from_host(tag, ctx, fence, id, backing, x, y, w, h, offset, stride)?;
     r.hdr.put_u32(wire::HDR_TYPE, cmd::TRANSFER_TO_HOST_3D);
-    r
+    Some(r)
 }
 
 /// A fenced command of a type section 5.7.6.7 does not define (the last of the 3D range's
 /// unassigned numbers): test point 27's way to make the device answer with an error.
-pub fn undefined_command(tag: Tag, ctx: u32, fence: u64) -> Request {
-    Request::new(tag, 0x02FF, ctx, Some(fence), wire::HDR, wire::HDR)
+pub fn undefined_command(tag: Tag, ctx: u32, fence: u64) -> Option<Request> {
+    Request::try_new(tag, 0x02FF, ctx, Some(fence), wire::HDR, wire::HDR)
 }
 
 /// SUBMIT_3D of a VirGL command buffer: size in bytes, padding, then the buffer (the
 /// interface header's `virtio_gpu_cmd_submit`).
-pub fn submit(tag: Tag, ctx: u32, fence: Option<u64>, words: WordBuf) -> Request {
+pub fn submit(tag: Tag, ctx: u32, fence: Option<u64>, words: WordBuf) -> Option<Request> {
     let size = (words.len() * 4) as u32;
-    let mut r = Request::new(tag, cmd::SUBMIT_3D, ctx, fence, wire::HDR + 8, wire::HDR).field(0, size);
+    let mut r = Request::try_new(tag, cmd::SUBMIT_3D, ctx, fence, wire::HDR + 8, wire::HDR)?.field(0, size);
     r.payload = Payload::Words(words);
-    r
+    Some(r)
 }
 
 /// Whether `answer` is a success.
@@ -696,24 +704,24 @@ pub fn ok(answer: u32) -> bool {
 /// SET_SCANOUT (VirtIO 1.3 section 5.7.6.8): r (x, y, width, height), scanout_id,
 /// resource_id: the whole resource on scanout 0, unfenced; the flush after it carries the
 /// fence.
-pub fn set_scanout(tag: Tag, ctx: u32, resource: u32, width: u32, height: u32) -> Request {
-    Request::new(tag, cmd::SET_SCANOUT, ctx, None, wire::HDR + 24, wire::HDR)
+pub fn set_scanout(tag: Tag, ctx: u32, resource: u32, width: u32, height: u32) -> Option<Request> {
+    Some(Request::try_new(tag, cmd::SET_SCANOUT, ctx, None, wire::HDR + 24, wire::HDR)?
         .field(0, 0).field(4, 0).field(8, width).field(12, height)
-        .field(16, 0).field(20, resource)
+        .field(16, 0).field(20, resource))
 }
 
 /// RESOURCE_FLUSH (VirtIO 1.3 section 5.7.6.8): r (x, y, width, height), resource_id,
 /// padding: the resource's whole rectangle, fenced.
-pub fn flush_resource(tag: Tag, ctx: u32, fence: u64, resource: u32, width: u32, height: u32) -> Request {
+pub fn flush_resource(tag: Tag, ctx: u32, fence: u64, resource: u32, width: u32, height: u32) -> Option<Request> {
     flush_rect(tag, ctx, fence, resource, 0, 0, width, height)
 }
 
 /// RESOURCE_FLUSH of the rectangle at (`x`, `y`), `width` by `height`, fenced.
 #[allow(clippy::too_many_arguments)]
-pub fn flush_rect(tag: Tag, ctx: u32, fence: u64, resource: u32, x: u32, y: u32, width: u32, height: u32) -> Request {
-    Request::new(tag, cmd::RESOURCE_FLUSH, ctx, Some(fence), wire::HDR + 24, wire::HDR)
+pub fn flush_rect(tag: Tag, ctx: u32, fence: u64, resource: u32, x: u32, y: u32, width: u32, height: u32) -> Option<Request> {
+    Some(Request::try_new(tag, cmd::RESOURCE_FLUSH, ctx, Some(fence), wire::HDR + 24, wire::HDR)?
         .field(0, x).field(4, y).field(8, width).field(12, height)
-        .field(16, resource).field(20, 0)
+        .field(16, resource).field(20, 0))
 }
 
 #[cfg(test)]

@@ -794,7 +794,15 @@ impl Painter {
         let layout = look.layout;
         let bpp = layout.bytes_per_pixel;
         let frame = view.frame();
-        let source = if allowed() { display.settle() } else { Err("display ownership changed") };
+        let mut line = alloc::vec::Vec::new();
+        let bytes = layout.width * bpp;
+        let source = if !allowed() {
+            Err("display ownership changed")
+        } else if line.try_reserve_exact(bytes).is_err() {
+            Err("splash readback allocation")
+        } else {
+            display.settle()
+        };
         let mut readback = Readback {
             view,
             source,
@@ -812,7 +820,7 @@ impl Painter {
         // One row through the B's upper bowl, one through the wordmark.
         let b_row = 23 * k + k / 2;
         let word_row = 92 * k + k / 2;
-        let mut line = alloc::vec![0u8; layout.width * bpp];
+        line.resize(bytes, 0);
         for y in 0..layout.height {
             display.read_line(y, &mut line);
             let bytes = layout.line(y);

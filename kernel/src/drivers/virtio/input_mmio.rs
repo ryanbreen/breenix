@@ -348,6 +348,15 @@ fn init_keyboard_device(device: &mut VirtioMmioDevice, slot: usize) -> Result<()
         device.version()
     );
 
+    let mut capabilities = alloc::vec::Vec::new();
+    capabilities.try_reserve_exact(255).map_err(|_| "VirtIO keyboard capabilities allocation")?;
+    capabilities.extend((1..=255).map(|code| input_abi::Capability {
+        kind: input_abi::kind::KEY,
+        code,
+        minimum: 0,
+        maximum: 2,
+    }));
+
     init_input_device_queue(
         device,
         (&raw mut KBD_QUEUE_MEM) as *mut u8,
@@ -370,21 +379,14 @@ fn init_keyboard_device(device: &mut VirtioMmioDevice, slot: usize) -> Result<()
     crate::serial_println!("[virtio-input] Enabling IRQ {} for keyboard", irq);
     use crate::arch_impl::aarch64::gic;
     use crate::arch_impl::traits::InterruptController;
-    gic::Gicv2::enable_irq(irq as u8);
 
     let input = crate::input::stream::register_hardware(hardware::Description {
-        capabilities: (1..=255)
-            .map(|code| input_abi::Capability {
-                kind: 1,
-                code,
-                minimum: 0,
-                maximum: 2,
-            })
-            .collect(),
+        capabilities,
         keyboard: Some(crate::input::Device::VirtioKeyboard),
     })?;
     KBD_INPUT.call_once(|| input);
     KBD_INITIALIZED.store(true, Ordering::Release);
+    gic::Gicv2::enable_irq(irq as u8);
     crate::input::control::register(&REPLAY, false);
     crate::serial_println!(
         "[virtio-input] Keyboard initialized ({} buffers)",
@@ -397,32 +399,7 @@ fn init_keyboard_device(device: &mut VirtioMmioDevice, slot: usize) -> Result<()
 fn init_tablet_device(device: &mut VirtioMmioDevice, slot: usize) -> Result<(), &'static str> {
     crate::serial_println!("[virtio-input] Tablet device version: {}", device.version());
 
-    init_input_device_queue(
-        device,
-        (&raw mut TABLET_QUEUE_MEM) as *mut u8,
-        (&raw const TABLET_EVENT_BUFFERS).cast::<VirtioInputEvent>() as u64,
-        (&raw mut TABLET_QUEUE_MEM).cast::<[u8; 16]>(),
-        core::mem::offset_of!(TabletQueueMemory, avail_flags) as u64,
-        core::mem::offset_of!(TabletQueueMemory, used_flags) as u64,
-        NUM_TABLET_BUFFERS,
-        &raw mut TABLET_DEVICE_BASE,
-        None,
-    )?;
-
-    unsafe {
-        // init_input_device_queue already set TABLET_DEVICE_BASE to the virtual MMIO address
-        *(&raw mut TABLET_DEVICE_SLOT) = slot;
-    }
-
-    // Enable IRQ in GIC
-    let irq = VIRTIO_IRQ_BASE + slot as u32;
-    crate::serial_println!("[virtio-input] Enabling IRQ {} for tablet", irq);
-    use crate::arch_impl::aarch64::gic;
-    use crate::arch_impl::traits::InterruptController;
-    gic::Gicv2::enable_irq(irq as u8);
-
-    let input = crate::input::stream::register_hardware(hardware::Description {
-        capabilities: alloc::vec![
+    let known = [
             input_abi::Capability {
                 kind: 3,
                 code: 0,
@@ -465,11 +442,41 @@ fn init_tablet_device(device: &mut VirtioMmioDevice, slot: usize) -> Result<(), 
                 minimum: i32::MIN,
                 maximum: i32::MAX
             },
-        ],
+        ];
+    let mut capabilities = alloc::vec::Vec::new();
+    capabilities.try_reserve_exact(known.len()).map_err(|_| "VirtIO tablet capabilities allocation")?;
+    capabilities.extend_from_slice(&known);
+
+    init_input_device_queue(
+        device,
+        (&raw mut TABLET_QUEUE_MEM) as *mut u8,
+        (&raw const TABLET_EVENT_BUFFERS).cast::<VirtioInputEvent>() as u64,
+        (&raw mut TABLET_QUEUE_MEM).cast::<[u8; 16]>(),
+        core::mem::offset_of!(TabletQueueMemory, avail_flags) as u64,
+        core::mem::offset_of!(TabletQueueMemory, used_flags) as u64,
+        NUM_TABLET_BUFFERS,
+        &raw mut TABLET_DEVICE_BASE,
+        None,
+    )?;
+
+    unsafe {
+        // init_input_device_queue already set TABLET_DEVICE_BASE to the virtual MMIO address
+        *(&raw mut TABLET_DEVICE_SLOT) = slot;
+    }
+
+    // Enable IRQ in GIC
+    let irq = VIRTIO_IRQ_BASE + slot as u32;
+    crate::serial_println!("[virtio-input] Enabling IRQ {} for tablet", irq);
+    use crate::arch_impl::aarch64::gic;
+    use crate::arch_impl::traits::InterruptController;
+
+    let input = crate::input::stream::register_hardware(hardware::Description {
+        capabilities,
         keyboard: None,
     })?;
     TABLET_INPUT.call_once(|| input);
     TABLET_INITIALIZED.store(true, Ordering::Release);
+    gic::Gicv2::enable_irq(irq as u8);
     crate::input::control::register(&REPLAY, true);
     crate::serial_println!(
         "[virtio-input] Tablet initialized ({} buffers)",

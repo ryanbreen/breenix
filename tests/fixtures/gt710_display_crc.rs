@@ -6,6 +6,9 @@ extern crate self as gpu_abi;
 // this focused fixture does not call.
 #[allow(dead_code)]
 #[path = "DRIVER/edid.rs"] mod edid;
+#[allow(dead_code)] // The fixture only uses the diagnostic writer from this module.
+#[path = "DRIVER/../text.rs"] mod gpu_text;
+mod gpu { pub(crate) use crate::gpu_text as text; }
 #[allow(dead_code)]
 #[path = "DRIVER/modeset.rs"] mod modeset;
 #[path = "DRIVER/display_crc.rs"] pub mod display_crc;
@@ -268,7 +271,7 @@ fn crc_codec_and_request_roundtrip() {
     let mut m = Model::new();
     m.fault = 1;
     let error = m.capture().unwrap_err();
-    let detail = display_crc::failure_snapshot(&mut m, error, 0, 0);
+    let detail = display_crc::failure_snapshot(&mut m, error, 0, 0).unwrap();
     assert!(detail.contains("error=CRC_output_is_not_latched"), "{detail}");
     assert!(detail.contains("method=000004a0"), "{detail}");
     assert!(detail.contains("active=00000000 assembly=00000001"), "{detail}");

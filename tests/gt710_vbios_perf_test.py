@@ -88,8 +88,8 @@ fn rom()->Vec<u8> { vec![ROM] }
     assert_eq!(t.raw,&r[256..346]);
     assert_eq!(t.levels.iter().map(|level| level.voltage_id).collect::<Vec<_>>(),
                vec![0x12, 0x13, 0x14]);
-    assert!(perf::record(Ok(&t),Ok(810000),Ok(405000)).contains("matched-clocks"));
-    assert!(perf::record(Err("bit-p-missing"),Ok(0),Ok(0)).contains("bit-p-missing"));
+    assert!(perf::record(Ok(&t),Ok(810000),Ok(405000)).unwrap().contains("matched-clocks"));
+    assert!(perf::record(Err("bit-p-missing"),Ok(0),Ok(0)).unwrap().contains("bit-p-missing"));
     assert_eq!(t.levels.iter().map(|l|(l.pstate,l.gpc_khz,l.core_khz,l.memory_khz)).collect::<Vec<_>>(),
                vec![(15,202000,101000,540000),(5,810000,405000,405000),(0,1908000,954000,900000)]);
     assert_eq!(t.current(Ok(810000),Ok(405000)),(Some(5),"matched-clocks"));

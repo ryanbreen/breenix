@@ -17,6 +17,13 @@ pub mod status;
 #[path = "../../../kernel/src/console/raster.rs"]
 pub mod raster;
 
+#[allow(dead_code)]
+#[path = "../../../kernel/src/console/panel.rs"]
+mod panel;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/console/ribbon.rs"]
+mod ribbon;
+
 mod grid_tests {
     use super::grid::{Grid, BLANK, MAX_COLS, MAX_ROWS};
 
@@ -973,3 +980,5 @@ fn canonical_overflow_rings_and_keeps_editing_and_delimiter() {
     assert!(line[..4094].iter().all(|&c| c == b'x'));
     assert_eq!(&line[4094..], b"z\n");
 }
+
+mod oom_allocation;

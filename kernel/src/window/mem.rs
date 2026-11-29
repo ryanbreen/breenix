@@ -186,8 +186,10 @@ pub fn protect_range(mem: &Mem, start: u64, offset: u64, len: u64, writable: boo
         is_piece_of(v, mem, start) && v.start.as_u64() < hi && lo < v.end.as_u64() && v.prot != prot
     };
     // Each piece changed may leave a prefix and a suffix.
-    let pieces = process.vmas.iter().filter(|v| in_range(v)).count();
-    process.vmas.try_reserve(2 * pieces).map_err(|_| ENOMEM)?;
+    let splits = process.vmas.iter().filter(|v| in_range(v)).map(|v| {
+        usize::from(v.start.as_u64() < lo) + usize::from(hi < v.end.as_u64())
+    }).sum();
+    process.vmas.try_reserve(splits).map_err(|_| ENOMEM)?;
     let flags = crate::memory::anon_map::page_flags(prot);
     while let Some(index) = process.vmas.iter().position(|v| in_range(v)) {
         let (vstart, vend) = (process.vmas[index].start.as_u64(), process.vmas[index].end.as_u64());

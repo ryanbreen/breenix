@@ -44,14 +44,14 @@ impl Writer {
 
 #[derive(Clone)]
 pub struct Seal {
-    writers: Vec<Arc<Writer>>,
+    writers: Arc<Vec<Arc<Writer>>>,
     pub render_context: u32,
 }
 impl Seal {
     /// Pending until successful dependencies publish and end device access.
     pub fn outcome(&self) -> Option<Result<(), i32>> {
         let mut pending = false;
-        for writer in &self.writers {
+        for writer in self.writers.iter() {
             if writer.cancelled.load(Ordering::Acquire) { continue; }
             match writer.status.load(Ordering::Acquire) {
                 u32::MAX => pending = true,
@@ -70,8 +70,17 @@ pub fn backing_len(width:u32,height:u32)->u64 {
 
 pub fn backend_code() -> u32 { with_core(|c| c.caps.backend).unwrap_or(0) }
 
-static CONTEXTS: crate::irq_safe_mutex::IrqSafeMutex<BTreeMap<u64, Arc<Context>>> =
-    crate::irq_safe_mutex::IrqSafeMutex::new(BTreeMap::new());
+static CONTEXTS: crate::irq_safe_mutex::IrqSafeMutex<Vec<(u64, Arc<Context>)>> =
+    crate::irq_safe_mutex::IrqSafeMutex::new(Vec::new());
+
+fn remove_cached_context(owner: u64, expected: Option<&Arc<Context>>) -> Option<Arc<Context>> {
+    let mut contexts = CONTEXTS.lock();
+    let at = contexts.binary_search_by_key(&owner, |entry| entry.0).ok()?;
+    if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &contexts[at].1)) {
+        return None;
+    }
+    Some(contexts.remove(at).1)
+}
 
 struct Context {
     owner: u64,
@@ -81,27 +90,32 @@ struct Context {
 
 impl Context {
     fn get(owner: u64) -> Result<Arc<Self>, i64> {
-        let cached = CONTEXTS.lock().get(&owner).cloned();
+        let cached = {
+            let contexts = CONTEXTS.lock();
+            contexts.binary_search_by_key(&owner, |entry| entry.0).ok()
+                .map(|at| contexts[at].1.clone())
+        };
         if let Some(context) = cached {
             let live = with_core(|c| c.contexts.get(&context.id)
                 .is_some_and(|x| x.state == CtxState::Live && !x.dropped && x.device_alive)).unwrap_or(false);
             if live { return Ok(context); }
-            let old = CONTEXTS.lock().remove(&owner);
-            drop(old);
+            drop(remove_cached_context(owner, Some(&context)));
         }
         let (handle, _) = create_context_with_catalogue(owner, false)?;
         let Some(id) = with_core(|c| c.ctx_of(owner, handle)).flatten() else {
             destroy_context(owner, handle);
             return Err(EIO);
         };
-        let made = Arc::new(Self { owner, handle, id });
+        let made = Arc::try_new(Self { owner, handle, id }).map_err(|_| ENOMEM)?;
         let mut contexts = CONTEXTS.lock();
-        if let Some(context) = contexts.get(&owner).cloned() {
-            drop(contexts);
-            return Ok(context);
+        match contexts.binary_search_by_key(&owner, |entry| entry.0) {
+            Ok(at) => Ok(contexts[at].1.clone()),
+            Err(at) => {
+                contexts.try_reserve(1).map_err(|_| ENOMEM)?;
+                contexts.insert(at, (owner, made.clone()));
+                Ok(made)
+            }
         }
-        contexts.insert(owner, made.clone());
-        Ok(made)
     }
 
 
@@ -115,8 +129,7 @@ impl Drop for Context {
 
 /// End the process's private context cache. Buffer/capture references drain independently.
 pub fn release_context(owner: u64) {
-    let old = CONTEXTS.lock().remove(&owner);
-    drop(old);
+    drop(remove_cached_context(owner, None));
 }
 
 /// A window buffer. Handles are process-local; `id` is only for the compositor's core path.
@@ -137,19 +150,18 @@ impl Target {
     fn make(owner: u64, width: u32, height: u32) -> Result<Arc<Self>, i64> {
         let context = Context::get(owner)?;
         let _creation = CreationGuard::acquire(owner)?;
-        if !with_core(|c| c.proc_mut(owner).resources.len() < RESOURCE_QUOTA).unwrap_or(false) {
-            return Err(EAGAIN);
-        }
+        with_core(|c| c.reserve_handle(owner)).ok_or(ENODEV)??;
         let bytes = backing_len(width,height) as usize;
         let pages = device_frames(owner, bytes)?;
         let id = console::resource_with(context.id, kind::TARGET, format::B8G8R8A8,
             width, height, false, pages)?;
         let published = with_core(|c| {
             let handle = c.handle();
+            let p = c.procs.get_mut(&owner).ok_or(EIO)?;
             let resource = c.resources.get_mut(&id).ok_or(EIO)?;
             resource.owner = owner;
             resource.window_owner_hold = true;
-            c.proc_mut(owner).resources.insert(handle, id);
+            p.resources.insert_reserved(handle, id);
             Ok::<u64,i64>(handle)
         }).ok_or(ENODEV).and_then(|result| result);
         let handle = match published {
@@ -163,11 +175,16 @@ impl Target {
                 return Err(error);
             }
         };
-        let target = Arc::new(Self { context, id, handle, width, height, bytes: bytes as u64 });
-        let contexts = with_core(|c| c.procs.get(&owner).map(|p| p.contexts.values().copied().collect::<Vec<_>>()))
-            .flatten().ok_or(EIO)?;
-        let pairs: Vec<_> = contexts.into_iter().map(|ctx| (ctx, id)).collect();
-        for attached in attach_all(&pairs) { attached?; }
+        let target = Arc::try_new(Self { context, id, handle, width, height, bytes: bytes as u64 })
+            .map_err(|_| ENOMEM)?;
+        let pairs = with_core(|c| {
+            let proc = c.procs.get(&owner).ok_or(EIO)?;
+            let mut pairs = Vec::new();
+            pairs.try_reserve_exact(proc.contexts.len()).map_err(|_| ENOMEM)?;
+            pairs.extend(proc.contexts.values().map(|&ctx| (ctx, id)));
+            Ok::<_, i64>(pairs)
+        }).ok_or(ENODEV)??;
+        for attached in attach_all(&pairs)? { attached?; }
         target.clear()?;
         Ok(target)
     }
@@ -184,8 +201,13 @@ impl Target {
         with_core(|c| {
             let r = c.resources.get_mut(&self.id).ok_or(EIO)?;
             if r.lost || (r.invalid && r.writers == 0) { return Err(EIO); }
+            let mut writers = Vec::new();
+            writers.try_reserve_exact(r.accepted.len()).map_err(|_| ENOMEM)?;
+            writers.extend(r.accepted.iter().cloned());
+            let writers = Arc::try_new(writers).map_err(|_| ENOMEM)?;
+            let render_context = writers.last().map_or(0, |w| w.ctx);
             r.window_sealed = true;
-            Ok(Seal { writers: r.accepted.clone(), render_context: r.accepted.last().map_or(0, |w| w.ctx) })
+            Ok(Seal { writers, render_context })
         }).unwrap_or(Err(ENODEV)).map_err(|e| e as i32)
     }
 
@@ -247,6 +269,7 @@ impl Target {
 
     pub fn clear(&self) -> Result<(), i64> {
         let mut words = Vec::new();
+        words.try_reserve_exact(7).map_err(|_| ENOMEM)?;
         stream::encode::begin(&mut words, self.id as u64);
         stream::encode::clear(&mut words, 0xff000000);
         self.execute(&words, None)
@@ -255,7 +278,10 @@ impl Target {
     pub fn copy_from(&self, source: &Target, rects: &[breengel_abi::Rect]) -> Result<(), i32> {
         source.ready()?;
         let mut words = Vec::new();
-        for r in rects.iter().filter(|r| !r.is_empty()) {
+        let rects = rects.iter().filter(|r| !r.is_empty());
+        let word_count = rects.clone().count().checked_mul(12).ok_or(ENOMEM as i32)?;
+        words.try_reserve_exact(word_count).map_err(|_| ENOMEM as i32)?;
+        for r in rects {
             if r.x < 0 || r.y < 0 || r.x as u32 + r.w as u32 > self.width.min(source.width)
                 || r.y as u32 + r.h as u32 > self.height.min(source.height) { return Err(EINVAL as i32); }
             stream::encode::copy(&mut words, source.id as u64,
@@ -308,8 +334,11 @@ impl Target {
     fn execute_taken(&self, words: &[u32], source: Option<&Target>) -> Result<(), i64> {
         let ctx = self.context.id;
         let bindings = Bindings { destination: self, source };
-        let (mut objects, mut dx, vb, scratch, scratch_texture) = with_core(|c| c.contexts.get(&ctx)
-            .map(|x| (x.objects.clone(),x.dx.clone(),x.vb,x.scratch,x.scratch_texture))).flatten().ok_or(EIO)?;
+        let (mut objects, mut dx, vb, scratch, scratch_texture) = with_core(|c| {
+            let x = c.contexts.get(&ctx).ok_or(EIO)?;
+            Ok::<_, i64>((x.objects.try_copy().ok_or(ENOMEM)?, x.dx.try_copy().ok_or(ENOMEM)?,
+                x.vb, x.scratch, x.scratch_texture))
+        }).ok_or(ENODEV)??;
         let chunks = if dev::backend() == abi::backend::GK208 {
             #[cfg(target_arch = "x86_64")]
             {
@@ -324,14 +353,16 @@ impl Target {
                 backing.charge_copy(charge);
                 backing.write(0, &frame.data);
                 backing.maintain(0, frame.data.len(), false);
-                Chunks::Gk208(native::prepare(frame, Arc::new(backing)).map_err(|_| ENOMEM)?)
+                let backing = Arc::try_new(backing).map_err(|_| ENOMEM)?;
+                Chunks::Gk208(native::prepare(frame, backing).map_err(|_| ENOMEM)?)
             }
             #[cfg(not(target_arch = "x86_64"))]
             { return Err(ENODEV); }
         } else if dev::is_svga() {
             let extras = || svga::encode::Extras { scratch: [[self.width,self.height],[0,0]], data_width: 1,
                 corrupt: None, suppress: None, swap: None };
-            let (sized,_) = svga::encode::translate(&mut dx.clone(), &[], words, &bindings, extras(), None, None).ok_or(ENOMEM)?;
+            let mut sizing = dx.try_copy().ok_or(ENOMEM)?;
+            let (sized,_) = svga::encode::translate(&mut sizing, &[], words, &bindings, extras(), None, None).ok_or(ENOMEM)?;
             let backing = svga::encode::Backing::allocate(&sized.sizes).ok_or(ENOMEM)?;
             let (out,_) = svga::encode::translate(&mut dx, &[], words, &bindings, extras(), Some(backing), None).ok_or(ENOMEM)?;
             Chunks::Svga(out.chunks)
@@ -344,36 +375,61 @@ impl Target {
             if platform_config::is_qemu() { enc.completion_read(self.id, (self.width * 4).next_multiple_of(256)); }
             Chunks::Virgl(enc.finish().ok_or(ENOMEM)?)
         };
-        with_core(|c| if let Some(x) = c.contexts.get_mut(&ctx) { x.objects = objects; x.dx = dx; });
-        let mut ids = alloc::vec![self.id,vb,scratch,scratch_texture];
-        if let Some(src) = source { ids.push(src.id); }
-        let readers = [self.id, source.map_or(self.id, |src| src.id)];
-        let readers = if source.is_some() { &readers[..] } else { &readers[..1] };
-        let mut last = None;
-        let mut send = |request: Request, serial: u64, fence: u64| -> Result<(), i64> {
-            let answer = replay_request(serial,request,ctx,&ids,readers)?;
-            if !dev::ok(answer.answer) || !answer.matches_fence(fence) { return Err(EIO); }
-            last = Some(LastWrite { ctx,device_ctx:dev::context_id(ctx),fence:answer.echoed,serial,answer:answer.answer,kind:dev::draw_kind() });
-            Ok(())
+        let mut requests = Vec::new();
+        let count = match &chunks {
+            Chunks::Virgl(chunks) => chunks.len(),
+            #[cfg(target_arch = "x86_64")]
+            Chunks::Gk208(chunks) => chunks.len(),
+            Chunks::Svga(chunks) => chunks.len(),
         };
+        requests.try_reserve_exact(count).map_err(|_| ENOMEM)?;
         match chunks {
             Chunks::Virgl(chunks) => for chunk in chunks {
                 let (serial,fence) = with_core(|c| (c.serial(),c.device_fence())).ok_or(ENODEV)?;
-                send(dev::submit_virgl(Tag::Sync(serial),ctx,Some(fence),chunk),serial,fence)?;
+                requests.push((dev::submit_virgl(Tag::Sync(serial),ctx,Some(fence),chunk).ok_or(ENOMEM)?, serial, fence));
             },
             #[cfg(target_arch = "x86_64")]
             Chunks::Gk208(chunks) => for chunk in chunks {
                 let (serial,fence) = with_core(|c| (c.serial(),c.device_fence())).ok_or(ENODEV)?;
-                send(dev::submit_gk208(Tag::Sync(serial),fence,chunk),serial,fence)?;
+                requests.push((dev::submit_gk208(Tag::Sync(serial),fence,chunk), serial, fence));
             },
             Chunks::Svga(chunks) => for chunk in chunks {
                 let (serial,fence) = with_core(|c| (c.serial(),c.device_fence())).ok_or(ENODEV)?;
-                send(dev::submit_svga(Tag::Sync(serial),ctx,Some(fence),chunk).ok_or(EIO)?,serial,fence)?;
+                requests.push((dev::submit_svga(Tag::Sync(serial),ctx,Some(fence),chunk).ok_or(EIO)?, serial, fence));
             },
         }
-        with_core(|c| if let Some(r) = c.resources.get_mut(&self.id) {
-            r.last = last; r.generation += 1; r.invalid = false;
-            r.accepted.retain(|w| !w.ended());
+        for (request, _, _) in &mut requests {
+            request.prepare()?;
+        }
+        let ids = [self.id, vb, scratch, scratch_texture, source.map_or(self.id, |src| src.id)];
+        let ids = &ids[..4 + usize::from(source.is_some())];
+        let readers = [self.id, source.map_or(self.id, |src| src.id)];
+        let readers = if source.is_some() { &readers[..] } else { &readers[..1] };
+        let mut last = None;
+        let mut admitted = false;
+        let draws = (|| -> Result<(), i64> {
+            for (request, serial, fence) in requests {
+                send_sync(serial, request, ctx, ids, readers).map_err(|(errno, _)| errno)?;
+                admitted = true;
+                let answer = await_sync_traced(serial,
+                    #[cfg(target_arch = "x86_64")] None,
+                    #[cfg(target_arch = "x86_64")] true,
+                ).map_err(|(errno, _)| errno)?;
+                if !dev::ok(answer.answer) || !answer.matches_fence(fence) { return Err(EIO); }
+                last = Some(LastWrite { ctx,device_ctx:dev::context_id(ctx),fence:answer.echoed,serial,answer:answer.answer,kind:dev::draw_kind() });
+            }
+            Ok(())
+        })();
+        if let Err(error) = draws {
+            if admitted { with_core(|c| c.quarantine(ctx, now_ns())); }
+            return Err(error);
+        }
+        with_core(|c| {
+            if let Some(x) = c.contexts.get_mut(&ctx) { x.objects = objects; x.dx = dx; }
+            if let Some(r) = c.resources.get_mut(&self.id) {
+                r.last = last; r.generation += 1; r.invalid = false;
+                r.accepted.retain(|w| !w.ended());
+            }
         });
         Ok(())
     }

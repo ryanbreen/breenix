@@ -26,18 +26,24 @@
 //! BAR attachment uses the existing checked M4 small-page implementation.
 use super::{memory::{self, allocator::{Kind, Stats}, Range}, modeset, Registers};
 use crate::{arch_impl::x86_64::timer, drivers::pci};
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::string::String;
+use crate::gpu::text::{Text, render};
 use core::fmt::Write;
 
-pub(super) fn stats(s:Stats)->String {
-    format!("{{\"reserved\":{},\"payload\":{},\"guards\":{},\"charged\":{},\"display\":{},\"engine\":{},\"probe\":{},\"free\":{},\"allocations\":{}}}",
-        s.reserved,s.payload,s.guards,s.charged,s.display,s.engine,s.probe,s.free,s.allocations)
+pub(super) struct StatsJson(Stats);
+impl core::fmt::Display for StatsJson {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let s = &self.0;
+        write!(f, "{{\"reserved\":{},\"payload\":{},\"guards\":{},\"charged\":{},\"display\":{},\"engine\":{},\"probe\":{},\"free\":{},\"allocations\":{}}}",
+            s.reserved,s.payload,s.guards,s.charged,s.display,s.engine,s.probe,s.free,s.allocations)
+    }
 }
+pub(super) fn stats(s: Stats) -> StatsJson { StatsJson(s) }
 pub(super) fn pattern(address:u64,seed:u32,direction:usize)->u32 {
     let mut x=(address/4) as u32 ^ seed ^ 0xa511e9b3u32.wrapping_mul(direction as u32);
     x^=x>>16;x=x.wrapping_mul(0x7feb352d);x^=x>>15;x=x.wrapping_mul(0x846ca68b);x^(x>>16)
 }
-pub(super) fn digest(regs:&mut Registers,total:u64,ranges:&[Range])->Result<(u64,String),&'static str> {
+pub(super) fn digest(regs:&mut Registers,total:u64,ranges:&[Range])->Result<(u64,super::Digest),&'static str> {
     let mut hash=crate::block::install::sha256::Sha256::new();
     let mut p=memory::Pramin::new(regs,total);let mut count=0;
     for r in ranges {
@@ -46,7 +52,7 @@ pub(super) fn digest(regs:&mut Registers,total:u64,ranges:&[Range])->Result<(u64
             hash.update(&p.bytes(Range{start,size})?);count+=size;
         }
     }
-    Ok((count,super::hex(&hash.finalize())))
+    Ok((count,super::Digest(hash.finalize())))
 }
 pub(super) fn words(regs:&mut Registers,total:u64,address:u64,words:&[u32])->Result<(),&'static str> {
     let mut p=memory::Pramin::new(regs,total);
@@ -59,33 +65,36 @@ pub(super) fn words(regs:&mut Registers,total:u64,address:u64,words:&[u32])->Res
     }
     Ok(())
 }
-fn faults(regs:&mut Registers)->(u32,String) {
-    let mask=regs.read(0x259c);let mut records=String::new();
+fn faults(regs:&mut Registers)->Result<(u32,String),&'static str> {
+    let mask=regs.read(0x259c);let mut records=Text::default();
+    let mut first=true;
     for unit in 0..32 {
         if mask&(1<<unit)==0 {continue;}
-        if !records.is_empty(){records.push(',');}
+        if !first { records.write_char(',').map_err(|_| "VRAM fault evidence allocation")?; }
+        first = false;
         let r=0x2800+unit*16;
-        let _=write!(records,"[{}, {}, {}, {}, {}]",unit,regs.read(r),regs.read(r+4),regs.read(r+8),regs.read(r+12));
+        write!(records,"[{}, {}, {}, {}, {}]",unit,regs.read(r),regs.read(r+4),regs.read(r+8),regs.read(r+12)).map_err(|_| "VRAM fault evidence allocation")?;
     }
-    (mask,records)
+    Ok((mask,records.finish()))
 }
 pub fn probe(regs:&mut Registers,device:&pci::Device,layout:&mut memory::Layout,console:&super::ConsoleSurface)->Result<String,&'static str> {
     let baseline=layout.allocator.stats();
     let total=baseline.reserved+baseline.charged+baseline.free;
     let seed=(timer::rdtsc() as u32)|1;
     let bar_before=regs.read(0x1704);let pramin_before=regs.read(0x1700);
-    let (faults_before,records)=faults(regs);
+    let (faults_before,records)=faults(regs)?;
     crate::serial_println!("GT710_VRAM_FAULT before={} records=[{}]",faults_before,records);
     if faults_before!=0 {return Err("preexisting GPU memory fault");}
     let a=layout.allocator.allocate((1<<20)+4096,4096,Kind::Probe)?;
     let b=layout.allocator.allocate(12288,4096,Kind::Probe)?;
     let tables=layout.allocator.allocate(65536,4096,Kind::Engine)?;
     let peak=layout.allocator.stats();
-    let mut guards=Vec::new();
-    for allocation in [a,b,tables] {
-        guards.extend([Range{start:allocation.range.start-4096,size:4096},Range{start:allocation.range.end().unwrap(),size:4096}]);
-    }
-    let (scratch_guard_bytes,scratch_guard_before)=digest(regs,total,&guards)?;
+    let guards = [a, b, tables].map(|allocation| [
+        Range { start: allocation.range.start - 4096, size: 4096 },
+        Range { start: allocation.range.end().unwrap(), size: 4096 },
+    ]);
+    let guards = guards.as_flattened();
+    let (scratch_guard_bytes,scratch_guard_before)=digest(regs,total,guards)?;
     let instance=tables.range.start;let directory=instance+4096;let table=instance+8192;
     let surface=layout.objects[0].range;
     let (_,displacement,_)=modeset::bar1_view(surface.start,surface.size,device.bars[1].size,17)?;
@@ -93,8 +102,8 @@ pub fn probe(regs:&mut Registers,device:&pci::Device,layout:&mut memory::Layout,
     // Never clear or reuse POST storage. All writes below target charged ranges.
     words(regs,total,instance+0x200,&[directory as u32,0,(modeset::BAR1_WINDOW-1) as u32,0])?;
     let ranges=[a.range,b.range];
-    let mut view_hashes:Vec<[String;2]>=vec![[String::new(),String::new()];3];
-    let mut table_hashes:Vec<String>=vec![String::new();3];
+    let mut view_hashes = [[super::Digest::default(); 2]; 3];
+    let mut table_hashes = [super::Digest::default(); 3];
     let result=(|| {
         // Fill both physical allocations before reading either view.
         {let mut p=memory::Pramin::new(regs,total);
@@ -111,15 +120,15 @@ pub fn probe(regs:&mut Registers,device:&pci::Device,layout:&mut memory::Layout,
                 let mut p=memory::Pramin::new(regs,total);
                 let bind=p.bytes(Range{start:instance+0x200,size:16})?;
                 let expected=[directory as u32,0,(modeset::BAR1_WINDOW-1) as u32,0];
-                if bind!=expected.iter().flat_map(|w|w.to_le_bytes()).collect::<Vec<_>>() {return Err("BAR instance read-back mismatch");}
-                if p.bytes(Range{start:directory,size:8})?!=pde.iter().flat_map(|w|w.to_le_bytes()).collect::<Vec<_>>() {return Err("BAR directory read-back mismatch");}
-                let mut actual=Vec::new();
+                if !bind.into_iter().eq(expected.iter().flat_map(|w|w.to_le_bytes())) {return Err("BAR instance read-back mismatch");}
+                if !p.bytes(Range{start:directory,size:8})?.into_iter().eq(pde.iter().flat_map(|w|w.to_le_bytes())) {return Err("BAR directory read-back mismatch");}
+                let mut actual=crate::block::install::sha256::Sha256::new();
                 for (i,pte) in ptes.iter().enumerate() {
                     let bytes=p.bytes(Range{start:table+i as u64*8,size:8})?;
                     if bytes!=pte.to_le_bytes() {return Err("BAR small-page read-back mismatch");}
-                    actual.extend_from_slice(&bytes);
+                    actual.update(&bytes);
                 }
-                table_hashes[step]=super::hash(&actual);
+                table_hashes[step]=super::Digest(actual.finalize());
                 drop(p);
                 if direction==1 {
                     for offset in (0..r.size).step_by(4) {
@@ -141,7 +150,7 @@ pub fn probe(regs:&mut Registers,device:&pci::Device,layout:&mut memory::Layout,
                     if actual!=expected {return Err("independent PRAMIN/BAR nonce mismatch");}
                     digest.update(&actual.to_le_bytes());
                 }
-                view_hashes[step][direction]=super::hex(&digest.finalize());
+                view_hashes[step][direction]=super::Digest(digest.finalize());
             }
         }
         // A final complete physical check also catches a later BAR window
@@ -157,21 +166,21 @@ pub fn probe(regs:&mut Registers,device:&pci::Device,layout:&mut memory::Layout,
     modeset::activate_bar1(regs,u64::from(bar_before&0x0fffffff)<<12,display_directory)?;
     if regs.read(0x1704)!=bar_before {return Err("display BAR binding not restored");}
     result?;
-    let (faults_after,records)=faults(regs);
+    let (faults_after,records)=faults(regs)?;
     if faults_after!=0 {crate::serial_println!("GT710_VRAM_FAULT after={} records=[{}]",faults_after,records);return Err("GPU memory fault during aperture probe");}
-    let (_,scratch_guard_after)=digest(regs,total,&guards)?;
+    let (_,scratch_guard_after)=digest(regs,total,guards)?;
     if scratch_guard_after!=scratch_guard_before {return Err("VRAM scratch guard changed");}
     layout.allocator.release(a)?;layout.allocator.release(b)?;layout.allocator.release(tables)?;
     let after=layout.allocator.stats();
     if after!=baseline {return Err("VRAM probe failed to reclaim charges");}
-    let mut views=String::new();
+    let mut views = Text::default();
     for (step,index) in [0,1,0].into_iter().enumerate() {
-        if step!=0 {views.push(',');}
-        let _=write!(views,"{{\"index\":{},\"instance\":{},\"directory\":{},\"table\":{},\"pde\":[0,{}],\"ptes_sha256\":\"{}\",\"sha256\":[\"{}\",\"{}\"]}}",
-            index,instance,directory,table,(table>>8) as u32|1,table_hashes[step],view_hashes[step][0],view_hashes[step][1]);
+        if step!=0 { views.write_char(',').map_err(|_| "VRAM view evidence allocation")?; }
+        write!(views,"{{\"index\":{},\"instance\":{},\"directory\":{},\"table\":{},\"pde\":[0,{}],\"ptes_sha256\":\"{}\",\"sha256\":[\"{}\",\"{}\"]}}",
+            index,instance,directory,table,(table>>8) as u32|1,table_hashes[step],view_hashes[step][0],view_hashes[step][1]).map_err(|_| "VRAM view evidence allocation")?;
     }
-    Ok(format!("{{\"schema\":1,\"phase\":\"inventory\",\"bdf\":\"{:02x}:{:02x}.{}\",\"total\":{},\"aperture\":{},\"seed\":{},\"baseline\":{},\"peak\":{},\"after\":{},\"scratch\":[[{},{}],[{},{}]],\"tables\":[{},{}],\"views\":[{}],\"bar_before\":{},\"bar_after\":{},\"pramin_before\":{},\"pramin_after\":{},\"faults_before\":{},\"faults_after\":{},\"fault_records\":[{}],\"translation\":\"pending-m6\",\"scratch_guard_bytes\":{},\"scratch_guard_before\":\"{}\",\"scratch_guard_after\":\"{}\"",
+    render(format_args!("{{\"schema\":1,\"phase\":\"inventory\",\"bdf\":\"{:02x}:{:02x}.{}\",\"total\":{},\"aperture\":{},\"seed\":{},\"baseline\":{},\"peak\":{},\"after\":{},\"scratch\":[[{},{}],[{},{}]],\"tables\":[{},{}],\"views\":[{}],\"bar_before\":{},\"bar_after\":{},\"pramin_before\":{},\"pramin_after\":{},\"faults_before\":{},\"faults_after\":{},\"fault_records\":[{}],\"translation\":\"pending-m6\",\"scratch_guard_bytes\":{},\"scratch_guard_before\":\"{}\",\"scratch_guard_after\":\"{}\"",
         device.bus,device.device,device.function,total,device.bars[1].size,seed,stats(baseline),stats(peak),stats(after),
-        a.range.start,a.range.size,b.range.start,b.range.size,instance,tables.range.size,views,
+        a.range.start,a.range.size,b.range.start,b.range.size,instance,tables.range.size,views.finish(),
         bar_before,regs.read(0x1704),pramin_before,regs.read(0x1700),faults_before,faults_after,records,scratch_guard_bytes,scratch_guard_before,scratch_guard_after))
 }

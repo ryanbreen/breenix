@@ -635,7 +635,7 @@ fn setup_net_pci_msi(pci_dev: &crate::drivers::pci::Device, bar0_virt: u64) {
 pub fn init() -> Result<(), &'static str> {
     crate::serial_println!("[virtio-net-pci] Searching for VirtIO network device on PCI bus...");
 
-    let net_devices = pci::find_virtio_net_devices();
+    let net_devices = pci::find_virtio_net_devices()?;
     if net_devices.is_empty() {
         return Err("No VirtIO network PCI device found");
     }
