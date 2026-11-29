@@ -105,4 +105,3 @@ fn a_window_the_fragment_cap_closed_reopens_by_one_slot() {
     assert_eq!((closed.ack, closed.window), (flow.peer_next(), 0), "the fragment cap closes it");
     assert_eq!(reopened, Some(SLOT));
 }
-
