@@ -848,12 +848,14 @@ impl<W: Wait> BufferCache<W> {
         Ok(size)
     }
 
-    fn begin(&self, key: Key, size: usize) -> Option<Charge> {
+    fn begin(&self, key: Key, size: usize) -> Result<Option<Charge>, BlockError> {
         self.with(|state| {
             state.remove(key);
-            let charge = state.reserve_charge(size, self.bound, &self.resident)?;
-            state.insert(key, BufferState::InFlight).ok()?;
-            Some(charge)
+            let Some(charge) = state.reserve_charge(size, self.bound, &self.resident) else {
+                return Ok(None);
+            };
+            state.insert(key, BufferState::InFlight)?;
+            Ok(Some(charge))
         })
     }
 
@@ -869,16 +871,19 @@ impl<W: Wait> BufferCache<W> {
         // No reservation means uncached I/O: do not allocate an index entry or
         // a snapshot. Device admission still serializes the operation.
         let Some(charge) = charge else { return result };
-        let buffer = result.ok().and_then(|()| Buffer::try_snapshot(bytes, charge).ok());
+        let buffer = result.and_then(|()| Buffer::try_snapshot(bytes, charge));
         self.with(|state| {
             match buffer {
-                Some(buffer) => state.publish_clean(key, buffer),
-                // A failed I/O or verification publishes no bytes. Successful
-                // I/O also runs uncached if its optional snapshot is refused.
-                None => state.remove(key),
+                Ok(buffer) => {
+                    state.publish_clean(key, buffer);
+                    Ok(())
+                }
+                Err(error) => {
+                    state.remove(key);
+                    Err(error)
+                }
             }
-        });
-        result
+        })
     }
 
     /// Read a native device block, or its clean copy.
@@ -984,7 +989,9 @@ impl<W: Wait> BufferCache<W> {
             }
             for k in 0..misses {
                 let key = (identity, block + k as u64);
-                let charge = self.begin(key, size);
+                // Clean copies are optional for a completed run. Device
+                // errors have already been returned above.
+                let charge = self.begin(key, size).unwrap_or(None);
                 pressure |= charge.is_none();
                 let _ = self.finish(key, &bytes[(i + k) * size..][..size], charge, Ok(()));
             }
@@ -1074,7 +1081,7 @@ impl<W: Wait> BufferCache<W> {
             return Ok(());
         }
         self.count(|c| &mut c.misses);
-        let charge = if retain { self.begin(key, size) } else { None };
+        let charge = if retain { self.begin(key, size)? } else { None };
         let result = device.read_block(block, &mut bytes[..size]);
         self.count(|c| &mut c.device_reads);
         // Only completed device reads reach verification. Return the original
@@ -1126,7 +1133,7 @@ impl<W: Wait> BufferCache<W> {
                 }) {
                     return Err(BlockError::IoError);
                 }
-                let charge = self.begin(key, size);
+                let charge = self.begin(key, size).unwrap_or(None);
                 let pressure = charge.is_none();
                 let result = self.device_write(device, block, 1, &bytes[..size]);
                 // An optional cache copy cannot make a completed media write fail.
@@ -1394,7 +1401,7 @@ impl<W: Wait> BufferCache<W> {
         if retain {
             for (i, sector) in bytes.chunks_exact(size).enumerate() {
                 let key = (identity, start + i as u64);
-                let charge = self.begin(key, size);
+                let charge = self.begin(key, size).unwrap_or(None);
                 pressure |= charge.is_none();
                 let _ = self.finish(key, sector, charge, Ok(()));
             }

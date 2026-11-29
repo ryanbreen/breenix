@@ -105,8 +105,8 @@ impl BlockDevice for MemoryDevice {
             return Ok(());
         }
 
-        // Pages are never removed while this device is live. Reserve all
-        // missing backing before changing bytes on any of the existing pages.
+        // Backing stays installed for the device's lifetime. Prepare missing
+        // pages for the whole request before changing existing bytes.
         let mut prepared = Vec::new();
         for index in range.start / PAGE_SIZE..range.end.div_ceil(PAGE_SIZE) {
             if self.with_page(index, |page| page.is_none()) {

@@ -2494,15 +2494,16 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   `cache_report::try_render` for ENOMEM, because the current devfs and procfs callers still use
   signatures that return a device list and a string directly.
 - Cache admission and write-batch workspace refusals return an I/O error before submission, and a
-  refused batch sheds its dirty entries because the publisher may abandon it. Clean copies are
-  optional after successful I/O because a failed cache allocation cannot undo a completed request.
+  refused batch sheds its dirty entries because the publisher may abandon it. Coalesced reads
+  keep clean copies opportunistically so a refused snapshot cannot cut a multi-run request short.
+  The existing single-block verified-read contract reports snapshot refusal without publishing it.
 - The system cache uses a static accounting counter because its first access may come from a runtime
   report or mount, while independent host caches share an owned counter with their snapshots.
 - VirtIO slot waiters may return an I/O error before the first chain, but back off and retry on waiter
   allocation failure after any chain has been submitted, since the prefix may already be on the media.
 - Recovery-install scratch for both copy and readback is reserved before the first write because the
   installer must be able to verify the replacement record without another allocation.
-- The sparse RAM device prepares all missing frames for a write before changing any sector, because
+- The sparse RAM device prepares missing frames for the whole write before changing sectors, because
   a backing allocation failure after changing an already resident page would leave a partial write.
 - Boot attachment reserves controller tracking before starting an individual controller; PCI discovery
   and AHCI poller thread construction remain in the existing PCI and task bootstrap APIs.

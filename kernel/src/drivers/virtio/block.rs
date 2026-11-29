@@ -1081,7 +1081,7 @@ pub fn init() -> Result<(), &'static str> {
 
         let mut slot = match Arc::<VirtioBlockDevice>::try_new_uninit() {
             Ok(slot) => slot,
-            // Publish all devices already initialized, so IRQs can find them.
+            // Publish the initialized devices so their IRQs can find them.
             Err(_) => {
                 log::warn!("VirtIO block: no memory for another device");
                 break;
