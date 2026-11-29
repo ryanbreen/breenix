@@ -184,6 +184,9 @@ fn main() {
     out.push_str("impl MapState {\n");
     for marker in [
         "    fn refresh(",
+        // The I/O lock (E3-7, docs/plans/e3-page-cache.md 7.3).
+        "    pub(crate) fn io_exclusive(",
+        "    pub(crate) fn io_parks(",
         "    pub(crate) fn overlay(",
         "    pub(crate) fn resync_unbound(",
         "    pub(crate) fn prepare_write(",

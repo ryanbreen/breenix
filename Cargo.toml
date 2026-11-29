@@ -787,6 +787,9 @@ name = "net_lock_structure"
 name = "net_rx_claim"
 
 [[test]]
+name = "page_cache_lock_order_structure"
+
+[[test]]
 name = "parallels_capture_structure"
 
 [[test]]

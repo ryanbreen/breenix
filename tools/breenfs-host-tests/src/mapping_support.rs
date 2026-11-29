@@ -6,6 +6,7 @@ use crate::{
         page_tree::{Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag},
         readahead::{self, Cost, Readahead},
     },
+    sync::{SleepRwLock, SleepWriteGuard},
     vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode},
 };
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}, vec::Vec};
@@ -25,6 +26,8 @@ pub struct MapState {
 struct MapShared {
     filesystem: Mutex<Weak<dyn FileSystem>>,
     native: bool,
+    /// The production I/O lock (docs/plans/e3-page-cache.md 7.3).
+    io: SleepRwLock<()>,
     inner: Mutex<MapInner>,
     resident: AtomicBool,
     dirty: AtomicBool,
@@ -309,6 +312,7 @@ impl MapState {
         let state = Arc::new(MapShared {
                 native: matches!(filesystem.cache_policy(), CachePolicy::Native),
                 filesystem: Mutex::new(Arc::downgrade(&filesystem)),
+                io: SleepRwLock::new(()),
                 inner: Mutex::new(MapInner {
                     mapped_size: size,
                     pages: PageMap::new(),

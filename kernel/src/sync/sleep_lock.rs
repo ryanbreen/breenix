@@ -402,6 +402,12 @@ impl<T> SleepRwLock<T> {
     pub fn class(&self) -> &Class {
         &self.class
     }
+
+    /// Host checks: contended acquisitions that parked.
+    #[cfg(test)]
+    pub fn parks(&self) -> u64 {
+        self.parker.host.parks.load(Ordering::SeqCst)
+    }
 }
 
 /// Shared access, released by the thread that acquired the lock.

@@ -46,6 +46,11 @@ impl Disk {
     pub(super) fn take_reads(&self) -> Vec<(u64, usize)> {
         core::mem::take(&mut *self.reads.lock().unwrap())
     }
+    /// Fail the requests that reach `block` with `error`, or clear that
+    /// failure.
+    pub(super) fn fail_at(&self, fail: Option<(u64, BlockError)>) {
+        *self.fail.lock().unwrap() = fail;
+    }
 }
 impl BlockDevice for Disk {
     fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
@@ -561,7 +566,7 @@ fn two_fills_on_one_mount_never_share_a_bounce_buffer() {
 }
 
 /// An image whose root holds `f`: `pages` pages of `byte`, mounted writable.
-fn writable(tag: u8, id: usize, pages: usize, byte: u8) -> (Arc<Fs>, Arc<VNode>) {
+pub(super) fn writable(tag: u8, id: usize, pages: usize, byte: u8) -> (Arc<Fs>, Arc<VNode>) {
     let disk = Arc::new(Disk::new());
     let sb = superblock(tag);
     let mut files = Files::format(DeviceStore(disk.as_ref()), &sb).unwrap();
@@ -573,11 +578,11 @@ fn writable(tag: u8, id: usize, pages: usize, byte: u8) -> (Arc<Fs>, Arc<VNode>)
     let node = fs.open(f).unwrap();
     (fs, node)
 }
-fn write_at(fs: &Fs, node: &VNode, offset: u64, bytes: &[u8]) {
+pub(super) fn write_at(fs: &Fs, node: &VNode, offset: u64, bytes: &[u8]) {
     let req = WriteReq { at: WriteAt::Offset(offset), limit: u64::MAX, clear_setid: false };
     assert_eq!(fs.write(node, req, bytes).unwrap().bytes, bytes.len());
 }
-fn read_all(fs: &Fs, node: &VNode, length: usize) -> Vec<u8> {
+pub(super) fn read_all(fs: &Fs, node: &VNode, length: usize) -> Vec<u8> {
     let mut bytes = vec![0; length];
     assert_eq!(fs.read(node, 0, &mut bytes).unwrap(), length);
     bytes
@@ -612,7 +617,7 @@ fn a_write_between_a_fill_and_its_merge_reaches_the_mapping() {
 /// Publish the open generation and run `during` once on this thread at its
 /// first preemption point after the freeze with the mount exclusion free:
 /// the frozen generation's pages are not drained yet (frozen_review.rs).
-fn during_publication<T: 'static>(fs: &Fs, during: impl FnOnce() -> T + 'static) -> T {
+pub(super) fn during_publication<T: 'static>(fs: &Fs, during: impl FnOnce() -> T + 'static) -> T {
     let generation = fs.inner.state.lock().durable.generation + 1;
     let lock_id = &fs.inner.state as *const _ as usize;
     let result = Rc::new(RefCell::new(None));
@@ -656,7 +661,7 @@ fn population_maps_written_and_frozen_pages_before_the_drain() {
 
 /// A committed image whose root holds `f`: page `n` of byte `b` for each
 /// `(n, b)` of `data`, in increasing page order, and holes between them.
-fn sparse_image(tag: u8, data: &[(usize, u8)]) -> (Arc<Disk>, u64) {
+pub(super) fn sparse_image(tag: u8, data: &[(usize, u8)]) -> (Arc<Disk>, u64) {
     let disk = Arc::new(Disk::new());
     let sb = superblock(tag);
     let mut files = Files::format(DeviceStore(disk.as_ref()), &sb).unwrap();

@@ -69,7 +69,7 @@ use crate::memory::{
 };
 use crate::process::{Process, ProcessId, ProcessManager};
 use crate::task::thread::ThreadState;
-use crate::sync::SpinLock;
+use crate::sync::{SleepRwLock, SleepWriteGuard, SpinLock};
 use crate::task::waitqueue::WaitQueueHead;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -279,6 +279,14 @@ struct MapShared {
     filesystem: Mutex<Weak<dyn FileSystem>>,
     /// The filesystem keeps clean pages after their bindings (`retains`).
     native: bool,
+    /// The incarnation's I/O lock (docs/plans/e3-page-cache.md 7.3): a read
+    /// through the cache holds it shared, and a write or a truncation holds
+    /// it exclusive, so one sees another's effects whole or not at all (POSIX
+    /// XSH 2.9.7). It is the outermost lock of those paths (15): a fill does
+    /// not take it, and a path holding a VM lock or the map lock does not
+    /// take it.
+    /// claim-lint:ok: tests/page_cache_lock_order_structure.rs pins its takers and their order.
+    io: SleepRwLock<()>,
     inner: Mutex<MapInner>,
     /// Exec copies exclude new mmap publication without holding the page-map lock.
     binding_gate: spin::RwLock<()>,
@@ -1844,6 +1852,7 @@ impl MapState {
             state: Arc::try_new(MapShared {
                 native: matches!(filesystem.cache_policy(), CachePolicy::Native),
                 filesystem: Mutex::new(Arc::downgrade(&filesystem)),
+                io: SleepRwLock::new(()),
                 inner: Mutex::new(MapInner {
                     mapped_size: size,
                     pages: PageMap::new(),
@@ -1873,6 +1882,19 @@ impl MapState {
         };
         map.state.inner.lock().pages.owner = Weak::into_raw(Arc::downgrade(&map.state)) as u64;
         Ok(map)
+    }
+
+    /// Hold the I/O lock exclusive (7.3), for a write from its first part to
+    /// its last, or a truncation: a read through the cache sees it whole or
+    /// not at all. Take it before the filesystem's locks (15).
+    pub(crate) fn io_exclusive(&self) -> SleepWriteGuard<'_, ()> {
+        self.state.io.write()
+    }
+
+    /// Host checks: contended acquisitions of the I/O lock that parked.
+    #[cfg(test)]
+    pub(crate) fn io_parks(&self) -> u64 {
+        self.state.io.parks()
     }
 
     /// Called under the mount write guard before I/O; failures retain custody.

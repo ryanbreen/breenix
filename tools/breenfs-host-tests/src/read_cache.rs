@@ -1,0 +1,402 @@
+//! E3-7 (docs/plans/e3-page-cache.md 7.1, 7.3, 8 and section 18): `read`
+//! through the cache. A writable BreenFS mount's `read` copies each byte from
+//! the file's cache, holding the incarnation's I/O lock shared; an absent page
+//! is claimed with the rest of its readahead window and filled holding only
+//! `io`, so a read of cached pages takes no mount lock, and a reader waiting
+//! on the readahead worker's window holds only `io`, which a fill does not
+//! take.
+use super::*;
+use super::fill_interface::{
+    data_blocks, during_publication, layout, map_bytes, read_all, superblock, writable, write_at, Disk, YieldWait,
+};
+use super::super::commit::DeviceStore;
+use super::super::preempt::context::{self, Event};
+use crate::memory::file_map::{advise_dontneed, advise_willneed, bind_host, fill_window, readahead_max, readahead_pass};
+use std::{cell::Cell, rc::Rc, sync::mpsc::channel, thread};
+
+const ROOT_DIR: u64 = 2;
+const BS: usize = BLOCK_SIZE;
+
+/// A writable mount of an image whose file holds `chunks` (each its own
+/// extent, as `layout` writes them). Returns the disk, the mount, the open
+/// file and its bytes, and the file's data blocks.
+fn mounted(tag: u8, id: usize, chunks: &[(usize, usize)]) -> (Arc<Disk>, Arc<Fs>, Arc<VNode>, Vec<u8>, BTreeSet<u64>) {
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, bytes) = layout(&disk, tag, chunks);
+    let blocks = data_blocks(&extents);
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), id, 1).unwrap();
+    let node = fs.open(ino).unwrap();
+    (disk, fs, node, bytes, blocks)
+}
+type Fs = BreenFs<YieldWait>;
+
+/// The device requests since the last call that touch `blocks`.
+fn data_reads(disk: &Disk, blocks: &BTreeSet<u64>) -> usize {
+    disk.take_reads()
+        .into_iter()
+        .filter(|(block, count)| (*block..*block + *count as u64).any(|b| blocks.contains(&b)))
+        .count()
+}
+
+/// Read `length` bytes from `offset` as `read(2)` does: 64 KiB at a time,
+/// until a short count.
+fn read_chunked(fs: &Fs, node: &VNode, offset: u64, length: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while bytes.len() < length {
+        let mut chunk = vec![0u8; (length - bytes.len()).min(64 * 1024)];
+        let n = fs.read(node, offset + bytes.len() as u64, &mut chunk).unwrap();
+        bytes.extend_from_slice(&chunk[..n]);
+        if n < chunk.len() {
+            break;
+        }
+    }
+    bytes
+}
+
+/// The mount locks this thread acquires while `run` runs.
+fn mount_locks<T>(run: impl FnOnce() -> T) -> (T, u32) {
+    let count = Rc::new(Cell::new(0));
+    let seen = count.clone();
+    context::observer(Some(Box::new(move |event| {
+        if let Event::Acquire(_) = event {
+            seen.set(seen.get() + 1);
+        }
+    })));
+    let value = run();
+    context::observer(None);
+    (value, count.get())
+}
+
+/// A writable mount whose root holds one file per entry of `pages`, file i
+/// of `pages[i]` pages, each page its file's and page's own byte, committed.
+fn two_files(tag: u8, id: usize, pages: [usize; 2]) -> (Arc<Fs>, [(Arc<VNode>, Vec<u8>); 2]) {
+    let disk = Arc::new(Disk::new());
+    let sb = superblock(tag);
+    let mut formatted = Files::format(DeviceStore(disk.as_ref()), &sb).unwrap();
+    formatted.fsync(disk.as_ref(), &mut Committer::format(sb)).unwrap();
+    drop(formatted);
+    let fs = BreenFs::mount_writable(disk, Arc::new(BufferCache::new(YieldWait)), id, 1).unwrap();
+    let made = [0usize, 1].map(|n| {
+        let name = [b'a' + n as u8];
+        let ino = fs.create(ROOT_DIR, &name, NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+        let node = fs.open(ino).unwrap();
+        let bytes: Vec<u8> = (0..pages[n] * BS).map(|i| (n * 37 + i / BS + 1) as u8).collect();
+        write_at(&fs, &node, 0, &bytes);
+        fs.fsync(&node, false).unwrap();
+        (node, bytes)
+    });
+    (fs, made)
+}
+
+/// A second read of a file the first read cached takes no mount lock (7.3):
+/// its pages come from the cache under `io` alone. Red on the old tree,
+/// whose `read` ran its passes under the mount lock on each call.
+#[test]
+fn a_read_of_a_cached_file_takes_no_mount_lock() {
+    let (_disk, fs, node, bytes, _) = mounted(0x71, 3_407_001, &[(0, 16)]);
+    assert!(read_all(&fs, &node, bytes.len()) == bytes, "the first read differs from the file");
+    let (again, locks) = mount_locks(|| read_all(&fs, &node, bytes.len()));
+    assert!(again == bytes, "the cached read differs from the file");
+    assert_eq!(locks, 0, "mount locks the cached read took");
+}
+
+/// A writer of file B pauses holding the mount lock (inside its
+/// `commit_write`), and a reader of cached file A runs on another thread: as a
+/// fixed interleaving, the writer waits until the reader has finished or has
+/// parked. The reader finishes, with A's bytes, without parking on the mount
+/// lock. Red on the old tree, where the reader's passes parked on the lock
+/// until the writer released it.
+#[test]
+fn a_cached_read_runs_while_a_write_of_another_file_holds_the_mount_lock() {
+    let (fs, [(a, a_bytes), (b, _)]) = two_files(0x72, 3_407_002, [8, 8]);
+    assert!(read_all(&fs, &a, a_bytes.len()) == a_bytes, "the first read of A differs");
+    let report = Rc::new(core::cell::RefCell::new(None));
+    let (seen, reader_fs, file, length) = (report.clone(), fs.clone(), a.clone(), a_bytes.len());
+    let mut pending = true;
+    fill_window::on_commit(Some(Box::new(move |_| {
+        if !core::mem::take(&mut pending) {
+            return;
+        }
+        let parks = reader_fs.inner.state.parks();
+        let (fs, node) = (reader_fs.clone(), file.clone());
+        let reader = thread::spawn(move || read_all(&fs, &node, length));
+        while !reader.is_finished() && reader_fs.inner.state.parks() == parks {
+            thread::yield_now();
+        }
+        let finished = reader.is_finished();
+        let parked = reader_fs.inner.state.parks() - parks;
+        // A parked reader finishes once the write releases the lock.
+        *seen.borrow_mut() = Some((finished, parked, reader));
+    })));
+    write_at(&fs, &b, 0, &[b'W'; BS]);
+    fill_window::on_commit(None);
+    let (finished, parked, reader) = report.borrow_mut().take().expect("the write reached no commit_write");
+    let read = reader.join().unwrap();
+    assert_eq!(parked, 0, "the reader of A parked on the mount lock");
+    assert!(finished, "the reader of A did not finish while the writer of B held the mount lock");
+    assert!(read == a_bytes, "the reader of A copied other bytes");
+}
+
+/// What a reader thread reports to the thread that runs the worker.
+enum Reader {
+    Parked,
+    Done { bytes: Vec<u8>, waits: u64 },
+}
+/// Read `length` bytes of `node` on a new thread, which reports `Parked`
+/// when it waits on a readahead window's claim and `Done` at the end.
+fn reader(fs: Arc<Fs>, node: Arc<VNode>, length: usize, tx: std::sync::mpsc::Sender<Reader>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        let parked = tx.clone();
+        fill_window::on_wait(Some(Box::new(move |_| {
+            let _ = parked.send(Reader::Parked);
+        })));
+        let bytes = read_all(&fs, &node, length);
+        let _ = tx.send(Reader::Done { bytes, waits: fill_window::waits() });
+    })
+}
+
+/// A reader reaches the pages of a window the worker is filling and waits
+/// on its claim holding only `io` (7.3): a fixed interleaving in which the
+/// worker pauses between its fill, which took the mount lock for its
+/// snapshot, and its merge until the reader has parked. The reader then
+/// copies the worker's bytes, with no device read of its own. Red on the old
+/// tree, whose `read` serialized on the mount lock (the foreground
+/// exclusion) and read the extents itself without waiting.
+#[test]
+fn a_reader_waits_on_the_workers_window_holding_only_io() {
+    let (disk, fs, node, bytes, blocks) = mounted(0x73, 3_407_003, &[(0, 16)]);
+    advise_willneed(&node, 0, 16);
+    let (tx, rx) = channel();
+    let rx = Rc::new(rx);
+    let spawned: Rc<core::cell::RefCell<Option<thread::JoinHandle<()>>>> = Rc::default();
+    let first = Rc::new(Cell::new(None));
+    let (handle, seen, messages) = (spawned.clone(), first.clone(), rx.clone());
+    let (reader_fs, file, length) = (fs.clone(), node.clone(), bytes.len());
+    fill_window::on_filled(Some(Box::new(move |_| {
+        if handle.borrow().is_some() {
+            return;
+        }
+        *handle.borrow_mut() = Some(reader(reader_fs.clone(), file.clone(), length, tx.clone()));
+        seen.set(Some(matches!(messages.recv().unwrap(), Reader::Parked)));
+    })));
+    disk.take_reads();
+    while readahead_pass() {}
+    fill_window::on_filled(None);
+    let worker_reads = data_reads(&disk, &blocks);
+    spawned.borrow_mut().take().expect("the worker filled no window").join().unwrap();
+    assert_eq!(first.take(), Some(true), "the reader did not wait on the worker's window");
+    let Reader::Done { bytes: read, waits } = rx.recv().unwrap() else { panic!("the reader parked twice") };
+    assert!(read == bytes, "the waiting reader copied other bytes");
+    assert_eq!(waits, 1, "the reader's waits on windows");
+    assert_eq!(worker_reads, 1, "the worker's requests");
+    assert_eq!(data_reads(&disk, &blocks), 0, "the waiting reader's requests");
+}
+
+/// The variant: a third thread holds the mount lock until the reader has
+/// parked, so the reader's wait on the window cannot need that lock. Then the
+/// holder releases it, the worker fills its window, and the reader copies its
+/// bytes. Red on the old tree, whose reader parked on the mount lock rather
+/// than on the window.
+#[test]
+fn a_reader_parks_on_the_window_while_another_thread_holds_the_mount_lock() {
+    let (_disk, fs, node, bytes, _) = mounted(0x74, 3_407_004, &[(0, 16)]);
+    advise_willneed(&node, 0, 16);
+    let (held_tx, held) = channel();
+    let (release_tx, release) = channel::<()>();
+    let holder = {
+        let fs = fs.clone();
+        thread::spawn(move || {
+            let guard = fs.inner.state.lock();
+            held_tx.send(()).unwrap();
+            release.recv().unwrap();
+            drop(guard);
+        })
+    };
+    held.recv().unwrap();
+    let parks = fs.inner.state.parks();
+    let (tx, rx) = channel();
+    let waiter = reader(fs.clone(), node.clone(), bytes.len(), tx);
+    let mut parked_on_window = false;
+    loop {
+        if let Ok(message) = rx.try_recv() {
+            parked_on_window = matches!(message, Reader::Parked);
+            break;
+        }
+        if fs.inner.state.parks() != parks {
+            break;
+        }
+        thread::yield_now();
+    }
+    let lock_parks = fs.inner.state.parks() - parks;
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    while readahead_pass() {}
+    waiter.join().unwrap();
+    assert!(parked_on_window, "the reader did not park on the window");
+    assert_eq!(lock_parks, 0, "the reader parked on the mount lock");
+    let done = rx.try_iter().find_map(|message| match message {
+        Reader::Done { bytes, waits } => Some((bytes, waits)),
+        Reader::Parked => None,
+    });
+    let (read, waits) = done.expect("the reader did not finish");
+    assert!(read == bytes, "the reader copied other bytes");
+    assert_eq!(waits, 1, "the reader's waits on windows");
+}
+
+/// Before E3-8 a read fills from BreenFS's dirty layers (6.2, E3-7's
+/// entry): page 0 is written and frozen in G, page 1 is written in G+1, then,
+/// before G's drain, both are read, and then mapped. A variant reads page 0
+/// (filling it from the extents), writes it, and reads it again. The extents
+/// hold older bytes, so this is red only against a fill of the extents
+/// alone; the old tree's `read` used the layers, so it is not red there.
+#[test]
+fn a_read_fills_written_and_frozen_pages_before_the_drain() {
+    let (fs, node) = writable(0x75, 3_407_005, 2, b'A');
+    write_at(&fs, &node, 0, &[b'N'; BS]);
+    let (live, file) = (fs.clone(), node.clone());
+    let (read, mapped) = during_publication(&fs, move || {
+        write_at(&live, &file, BS as u64, &[b'P'; BS]);
+        let read = read_all(&live, &file, 2 * BS);
+        (read, map_bytes(&file, 2 * BS as u64).unwrap())
+    });
+    let mut expected = vec![b'N'; 2 * BS];
+    expected[BS..].fill(b'P');
+    assert!(read == expected, "read missed the frozen or the open generation's page");
+    assert!(mapped == expected, "the mapping missed the frozen or the open generation's page");
+
+    let (fs, node) = writable(0x76, 3_407_006, 2, b'A');
+    let (live, file) = (fs.clone(), node.clone());
+    let (before, after) = during_publication(&fs, move || {
+        let before = read_all(&live, &file, BS);
+        write_at(&live, &file, 0, &[b'N'; BS]);
+        (before, read_all(&live, &file, BS))
+    });
+    assert!(before == vec![b'A'; BS], "the first read of page 0 differs");
+    assert!(after == vec![b'N'; BS], "the read after the write missed it");
+}
+
+/// A 16 MiB file (4,096 pages) read twice, as `read(2)` reads, with no
+/// memory pressure: the second pass makes no device request. Red on the old
+/// tree, which read through a block cache of 4 MiB on the host (at most
+/// 8 MiB on a guest) and read the file again.
+#[test]
+fn a_second_read_of_a_16_mib_file_reads_nothing() {
+    let (disk, fs, node, bytes, blocks) = mounted(0x77, 3_407_007, &[(0, 4096)]);
+    assert!(read_chunked(&fs, &node, 0, bytes.len()) == bytes, "the first pass differs from the file");
+    let _ = data_reads(&disk, &blocks);
+    assert!(read_chunked(&fs, &node, 0, bytes.len()) == bytes, "the second pass differs from the file");
+    assert_eq!(data_reads(&disk, &blocks), 0, "device requests of the second pass");
+}
+
+/// A sequential loop of 4 KiB reads over a 4 MiB file, with the worker run
+/// after each call, issues at most 4 MiB / `max` + log2(`max` / 16 KiB) + 1
+/// device requests (8.1, 8.2): the window doubles from 2 pages to `max`, and
+/// each window past the first is read ahead. Red on the old tree, which read
+/// one block per call. A random loop of 4 KiB reads issues one request per
+/// read, on the old tree too.
+#[test]
+fn sequential_reads_grow_their_window_and_random_reads_issue_one_request_each() {
+    const PAGES: usize = 1024;
+    let (disk, fs, node, bytes, blocks) = mounted(0x78, 3_407_008, &[(0, PAGES)]);
+    let _ = data_reads(&disk, &blocks);
+    for page in 0..PAGES {
+        let read = read_chunked(&fs, &node, (page * BS) as u64, BS);
+        assert!(read == bytes[page * BS..(page + 1) * BS], "page {page} differs");
+        while readahead_pass() {}
+    }
+    let max = readahead_max() as usize * BS;
+    let bound = PAGES * BS / max + (max / (16 * 1024)).ilog2() as usize + 1;
+    let sequential = data_reads(&disk, &blocks);
+    assert!(sequential <= bound, "the sequential loop issued {sequential} requests, more than {bound}");
+
+    let (disk, fs, node, bytes, blocks) = mounted(0x79, 3_407_009, &[(0, PAGES)]);
+    let _ = data_reads(&disk, &blocks);
+    // Distinct multiples of 16 pages, 368 pages apart in turn: no read is
+    // sequential to the one before it, or within its window.
+    let pages: Vec<usize> = (0..64).map(|k| 16 * ((k * 23) % 64)).collect();
+    for &page in &pages {
+        let read = read_chunked(&fs, &node, (page * BS) as u64, BS);
+        assert!(read == bytes[page * BS..(page + 1) * BS], "page {page} differs");
+    }
+    assert_eq!(data_reads(&disk, &blocks), pages.len(), "requests of the random loop");
+}
+
+/// A read concurrent with a two-page write sees it whole or not at all (POSIX
+/// XSH 2.9.7), as a fixed interleaving through the exclusion: page 0 is cached
+/// and page 1 is not, and the writer pauses in its `commit_write`, after the
+/// filesystem took both pages' new bytes and before the cache took page 0's,
+/// until the reader of both pages has finished or parked. The reader returns
+/// the write's two pages. The old tree serialized the read on the mount
+/// lock, so this is not red there; without `io` a cached read would copy the
+/// old page 0 and fill the new page 1.
+#[test]
+fn a_read_sees_all_of_a_concurrent_two_page_write_or_none() {
+    let (fs, node) = writable(0x7a, 3_407_010, 2, b'A');
+    assert!(read_all(&fs, &node, 2 * BS) == vec![b'A'; 2 * BS], "the first read differs");
+    advise_dontneed(&node, 1, 2);
+    let report = Rc::new(core::cell::RefCell::new(None));
+    let (seen, reader_fs, file) = (report.clone(), fs.clone(), node.clone());
+    let mut pending = true;
+    let waiting = Rc::new(core::cell::RefCell::new(None));
+    let parked_reader = waiting.clone();
+    fill_window::on_commit(Some(Box::new(move |_| {
+        if !core::mem::take(&mut pending) {
+            return;
+        }
+        let (lock_parks, io_parks) = (reader_fs.inner.state.parks(), file.map.io_parks());
+        let (fs, node) = (reader_fs.clone(), file.clone());
+        let reader = thread::spawn(move || read_all(&fs, &node, 2 * BS));
+        while !reader.is_finished()
+            && reader_fs.inner.state.parks() == lock_parks
+            && file.map.io_parks() == io_parks
+        {
+            thread::yield_now();
+        }
+        *seen.borrow_mut() = Some(reader.is_finished());
+        *parked_reader.borrow_mut() = Some(reader);
+    })));
+    write_at(&fs, &node, 0, &[b'B'; 2 * BS]);
+    fill_window::on_commit(None);
+    let finished_early = report.borrow_mut().take().expect("the write reached no commit_write");
+    let read = waiting.borrow_mut().take().unwrap().join().unwrap();
+    let (old, new) = (vec![b'A'; 2 * BS], vec![b'B'; 2 * BS]);
+    assert!(read == old || read == new, "the read saw part of the write (finished during it: {finished_early})");
+    assert!(read == new, "the read that waited for the write missed it");
+}
+
+/// After a store through a shared writable mapping, `read` returns the
+/// stored byte, from the one cache frame that holds it. Today's `read`
+/// overlays mapped pages for this, so it is not red on the old tree: it
+/// guards that the cached read, with no overlay, still sees the store.
+#[test]
+fn a_read_returns_a_store_through_a_shared_mapping() {
+    let (fs, node) = writable(0x7b, 3_407_011, 1, b'A');
+    let binding = bind_host(node.clone(), BS as u64, true, true, true);
+    binding.store(5, b'Z').unwrap();
+    let mut expected = vec![b'A'; BS];
+    expected[5] = b'Z';
+    assert!(read_all(&fs, &node, BS) == expected, "read missed the mapped store");
+    drop(binding);
+}
+
+/// A read whose fill fails for one page returns the bytes before that page,
+/// and the next read, which starts at it, returns EIO; once the device reads
+/// again, so does the file (the failure is not kept, 5.1). The file is two
+/// extents apart on the device, and the second's first block fails. Red on
+/// the old tree, whose read failed whole with EIO and returned no prefix.
+#[test]
+fn a_failed_fill_returns_the_prefix_then_eio() {
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, bytes) = layout(&disk, 0x7c, &[(0, 2), (2, 2)]);
+    assert_eq!(extents.len(), 2, "the fixture needs two extents");
+    let bad = extents[1].1.phys_start + u64::from(extents[1].1.extent_offset);
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 3_407_012, 1).unwrap();
+    let node = fs.open(ino).unwrap();
+    disk.fail_at(Some((bad, BlockError::IoError)));
+    let mut buf = vec![0u8; 4 * BS];
+    assert_eq!(fs.read(&node, 0, &mut buf), Ok(2 * BS), "the read before the failed page");
+    assert!(buf[..2 * BS] == bytes[..2 * BS], "the prefix differs from the file");
+    assert_eq!(fs.read(&node, 2 * BS as u64, &mut buf[2 * BS..]), Err(Errno(EIO)), "the read at the failed page");
+    disk.fail_at(None);
+    assert!(read_all(&fs, &node, 4 * BS) == bytes, "the file after the device recovered");
+}

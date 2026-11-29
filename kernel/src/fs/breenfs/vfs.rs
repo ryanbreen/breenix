@@ -326,6 +326,10 @@ mod readahead_checks;
 mod file_cache;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/read_cache.rs"]
+mod read_cache;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/free_space.rs"]
 mod free_space;
 
@@ -6053,6 +6057,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Write, CostPhase::Operation);
         self.check_node(node)?;
+        // From the first part to the last, before the mount lock (E3 plan
+        // 7.3, 15): a read through the cache sees the write whole or not at
+        // all.
+        // claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs a_read_sees_all_of_a_concurrent_two_page_write_or_none.
+        let _io = node.map.io_exclusive();
         if bytes.len() <= WRITE_PART {
             let state = self.admit_data(node.ino, touched_bytes(bytes.len()), Split::No, CostOp::Write)?;
             return self.write_part(CostOp::Write, state, node, req, bytes);
@@ -6079,6 +6088,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let _mutation = i7::exception("mutation");
         let _operation = self.inner.costs.span(CostOp::Resize, CostPhase::Operation);
         self.check_node(node)?;
+        // Before the mount lock (E3 plan 7.3, 15): a read through the cache
+        // sees the old size and bytes or the new ones.
+        let _io = node.map.io_exclusive();
         // Shrinking can keep one zeroed partial tail page.
         let mut admitted = self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize)?;
         let mut staged = Staged::default();
