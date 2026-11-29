@@ -8,10 +8,20 @@
 //!   nor `find_process_by_cr3*`.
 //! - No E2.8 fault path sleeps: no path calls `park::wait` or takes the mapping
 //!   lock with a sleeping acquisition, and each architecture's fault paths
-//!   take it through the bounded `fault_mapping` try.
+//!   take it through the bounded `fault_mapping` try, with no loop around it.
 //! - A signal frame is written only after PROCESS_MANAGER is released: the
-//!   frame writers take no `Process`, reach no PROCESS_MANAGER acquisition,
-//!   and each caller drops its process-manager guard before it writes.
+//!   frame writers (found by the user-memory write they reach, not by name)
+//!   take no `Process`, reach no PROCESS_MANAGER acquisition, and no caller
+//!   calls one while a process-manager guard's block is open and undropped.
+//!
+//! Check-first or guard. Against the parent tree (c815da40d) these fail on
+//! the property: the PROCESS_MANAGER names, the bounded try, and both frame
+//! checks, which name the parent's own writers (`deliver_pending_signals`,
+//! `deliver_caught_signal_on_syscall_return`) called with `manager_guard`
+//! held. `fault_paths_do_not_sleep` passes on the parent, whose fault paths
+//! did not sleep either: it is a guard. `the_fault_try_never_parks` reads a
+//! file the parent does not have: it is a guard of the core's try, whose
+//! behaviour `tools/pagetable-host-tests` drives.
 //!
 //! Host-side only: a text read of the tree.
 //! Run: `cargo test --test fault_lock_order_structure`.
@@ -334,44 +344,6 @@ fn the_fault_try_never_parks() {
     assert!(body.contains("FAULT_LOCK_TRIES"), "fault_try's tries are bounded");
 }
 
-/// The functions that write a signal frame to user memory, by file.
-const FRAME_WRITERS: &[(&str, &[&str])] = &[("kernel/src/signal/delivery.rs", &["install_planned_frame"])];
-
-/// The return paths that deliver a caught signal, and so write frames.
-const FRAME_CALLERS: &[(&str, &str)] = &[
-    ("kernel/src/syscall/handler.rs", "deliver_signals_on_syscall_return"),
-    ("kernel/src/interrupts/context_switch.rs", "deliver_signals_on_user_return"),
-    ("kernel/src/arch_impl/aarch64/context_switch.rs", "check_and_deliver_signals_for_current_thread_arm64"),
-    ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "deliver_signals_aarch64"),
-];
-
-#[test]
-fn frame_writers_take_no_process_and_reach_no_process_manager() {
-    for (file, writers) in FRAME_WRITERS {
-        let code = code_only(&repo_text(file));
-        for writer in *writers {
-            for (function, body) in closure(&code, &[writer]) {
-                let signature = &body[..body.find('{').unwrap()];
-                assert!(
-                    !signature.contains("Process"),
-                    "{file}: frame writer `{function}` takes a process row"
-                );
-                for name in PROCESS_MANAGER_NAMES
-                    .iter()
-                    .chain(["prepare_write(", "write_user_memory(", ".page_table"].iter())
-                {
-                    assert!(!body.contains(name), "{file}: frame writer `{function}` names `{name}`");
-                }
-            }
-        }
-    }
-    // No other path writes a frame through the process row's table.
-    let delivery = code_only(&repo_text("kernel/src/signal/delivery.rs"));
-    for name in ["write_signal_stack", "RowTarget", "anon_map::prepare_write"] {
-        assert!(!delivery.contains(name), "signal delivery still has `{name}`");
-    }
-}
-
 /// The guard variable bound by a process-manager acquisition in `body`.
 fn pm_guards(body: &str) -> Vec<(usize, String)> {
     let mut guards = Vec::new();
@@ -394,31 +366,125 @@ fn pm_guards(body: &str) -> Vec<(usize, String)> {
     guards
 }
 
+/// The file whose functions write signal frames to user memory.
+const DELIVERY: &str = "kernel/src/signal/delivery.rs";
+
+/// Calls that write user memory. A frame writer is a function of `DELIVERY`
+/// whose same-file closure reaches one, whatever it is named, so the parent
+/// tree's writers (`deliver_pending_signals`, `RowTarget`,
+/// `write_signal_stack`) count as well as this tree's.
+const USER_WRITES: &[&str] = &["write_user_bytes_nofault(", "write_user_memory(", "prepare_write(", "copy_to_user("];
+
+/// The return paths that deliver a caught signal, and so write frames.
+const FRAME_CALLERS: &[(&str, &str)] = &[
+    ("kernel/src/syscall/handler.rs", "deliver_signals_on_syscall_return"),
+    ("kernel/src/interrupts/context_switch.rs", "deliver_signals_on_user_return"),
+    ("kernel/src/arch_impl/aarch64/context_switch.rs", "check_and_deliver_signals_for_current_thread_arm64"),
+    ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "deliver_signals_aarch64"),
+];
+
+/// The functions of `code` that reach a user-memory write in their closure.
+fn frame_writers(code: &str) -> BTreeSet<String> {
+    defined_fns(code)
+        .into_iter()
+        .filter(|name| !fn_bodies(code, name).is_empty())
+        .filter(|name| closure(code, &[name]).iter().any(|(_, body)| USER_WRITES.iter().any(|w| body.contains(w))))
+        .collect()
+}
+
+/// The offsets in `body` of calls to `DELIVERY`'s function `name`: through
+/// a `delivery::` path or bare, not another type's method or function.
+fn calls(body: &str, name: &str) -> Vec<usize> {
+    let bytes = body.as_bytes();
+    body.match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|&at| (at == 0 || !is_ident(bytes[at - 1])) && bytes.get(at + name.len()) == Some(&b'('))
+        .filter(|&at| !body[..at].ends_with("fn "))
+        .filter(|&at| {
+            let before = &body[..at];
+            before.ends_with("delivery::") || !(before.ends_with("::") || before.ends_with('.'))
+        })
+        .collect()
+}
+
+/// Whether the block open at `from` is still open at `to`.
+fn open_through(body: &str, from: usize, to: usize) -> bool {
+    let mut depth = 0i64;
+    for &b in body[from..to].as_bytes() {
+        match b {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// The process-manager guards of `body` still held at `at`: bound before it,
+/// in a block still open there, with no `drop` of them in such a block.
+fn guards_held_at(body: &str, at: usize) -> Vec<String> {
+    pm_guards(body)
+        .into_iter()
+        .filter(|(acquired, _)| *acquired < at && open_through(body, *acquired, at))
+        .filter(|(acquired, guard)| {
+            let drop_call = format!("drop({guard})");
+            !body[*acquired..at]
+                .match_indices(&drop_call)
+                .any(|(offset, _)| open_through(body, acquired + offset, at))
+        })
+        .map(|(_, guard)| guard)
+        .collect()
+}
+
+#[test]
+fn frame_writers_take_no_process_and_reach_no_process_manager() {
+    let code = code_only(&repo_text(DELIVERY));
+    let writers = frame_writers(&code);
+    assert!(!writers.is_empty(), "{DELIVERY}: no function writes user memory");
+    let mut found = Vec::new();
+    for writer in &writers {
+        for (function, body) in closure(&code, &[writer]) {
+            let signature = &body[..body.find('{').unwrap()];
+            if signature.contains("Process") {
+                found.push(format!("frame writer `{writer}`: `{function}` takes a process row"));
+            }
+            for name in PROCESS_MANAGER_NAMES.iter().chain([".page_table"].iter()) {
+                if body.contains(name) {
+                    found.push(format!("frame writer `{writer}`: `{function}` names `{name}`"));
+                }
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    assert!(found.is_empty(), "{DELIVERY}: frame writers reach a process row or PROCESS_MANAGER:\n{}", found.join("\n"));
+}
+
 #[test]
 fn every_frame_write_follows_the_process_manager_release() {
+    let writers = frame_writers(&code_only(&repo_text(DELIVERY)));
+    let mut found = Vec::new();
     for (file, caller) in FRAME_CALLERS {
         let code = code_only(&repo_text(file));
         let bodies = fn_bodies(&code, caller);
         assert!(!bodies.is_empty(), "{file}: `{caller}` not found");
         let mut writes = 0;
         for body in bodies {
-            let guards = pm_guards(body);
-            let mut from = 0;
-            while let Some(at) = body[from..].find("install_planned_frame(") {
-                let call = from + at;
-                from = call + 1;
-                writes += 1;
-                for (acquired, guard) in guards.iter().filter(|(a, _)| *a < call) {
-                    let released = body[*acquired..call].contains(&format!("drop({guard})"));
-                    assert!(
-                        released,
-                        "{file}: `{caller}` writes a frame with `{guard}` (PROCESS_MANAGER) still held"
-                    );
+            for writer in &writers {
+                for call in calls(body, writer) {
+                    writes += 1;
+                    for guard in guards_held_at(body, call) {
+                        found.push(format!("{file}: `{caller}` calls frame writer `{writer}` with `{guard}` held"));
+                    }
                 }
             }
         }
-        assert!(writes > 0, "{file}: `{caller}` writes no frame through `install_planned_frame`");
+        assert!(writes > 0, "{file}: `{caller}` reaches no frame writer");
     }
+    assert!(found.is_empty(), "signal frames written under PROCESS_MANAGER:\n{}", found.join("\n"));
 }
 
 #[test]
@@ -433,4 +499,20 @@ fn the_scanner_sees_a_violation() {
     let guards = pm_guards("fn x() {\n let mut guard = crate::process::try_manager();\n install_planned_frame(); }");
     assert_eq!(guards.len(), 1);
     assert_eq!(guards[0].1, "guard");
+
+    // A frame writer is found by what it reaches, not by its name.
+    let delivery = code_only(
+        "fn plan() { pick(); }\nfn pick() {}\nfn put() { via(); }\nfn via() { t.write_user_memory(a, b); }",
+    );
+    assert_eq!(frame_writers(&delivery), BTreeSet::from(["put".to_string(), "via".to_string()]));
+
+    // A drop in a branch that leaves does not release the guard at a later
+    // call; a drop in the enclosing block does, and a guard whose block
+    // closed is not held.
+    let body = "fn r() {\n let mut g = crate::process::try_manager();\n if x { drop(g); exit(); }\n put();\n}";
+    assert_eq!(guards_held_at(body, body.find("put(").unwrap()), vec!["g".to_string()]);
+    let body = "fn r() {\n let mut g = crate::process::try_manager();\n plan();\n drop(g);\n put();\n}";
+    assert!(guards_held_at(body, body.find("put(").unwrap()).is_empty());
+    let body = "fn r() {\n { let g = crate::process::poll_manager(); plan(); }\n put();\n}";
+    assert!(guards_held_at(body, body.find("put(").unwrap()).is_empty());
 }
