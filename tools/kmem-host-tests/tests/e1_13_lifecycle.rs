@@ -504,3 +504,39 @@ fn a_fatal_exec_marks_its_thread_kill_pending() {
         _ => panic!("end_exec_past_point_of_no_return leaves SIGKILL pending without marking its thread kill-pending"),
     }
 }
+
+/// #3371 second review, Major 5: an exec ended past its point of no return
+/// queues its running image's roots for reclaim in the room it reserved.
+/// The exit that follows queued them with no room of its own, so a reclaim
+/// queue that could not grow abandoned the root and its frames. The fatal
+/// end hands exec's reclaim room to the row (`exit_reclaim_room`), the
+/// exit's receipt carries it (`defer_process_resources`), and its queueing
+/// spends it (`enqueue_process_reclaim`).
+#[test]
+fn a_fatal_exec_hands_its_reclaim_room_to_the_exit() {
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let exec = code("kernel/src/syscall/exec.rs");
+    let reclaim = code("kernel/src/task/process_task.rs");
+    let mut failures = Vec::new();
+    for (label, body, arms) in [
+        ("x86 sys_execv_with_frame", flat(function(&handlers, "sys_execv_with_frame")), 2),
+        ("aarch64 sys_exec_aarch64", flat(function(&arm, "sys_exec_aarch64")), 1),
+    ] {
+        let handed = body.matches("end_exec_past_point_of_no_return(pid,reclaim_room.take())").count();
+        if handed != arms {
+            failures.push(format!("{label}: {handed} of {arms} fatal ends take the reclaim room"));
+        }
+    }
+    if !flat(function(&exec, "end_exec_past_point_of_no_return")).contains("row.exit_reclaim_room=") {
+        failures.push("end_exec_past_point_of_no_return does not give the row the reclaim room".to_string());
+    }
+    if !flat(function(&reclaim, "defer_process_resources")).contains("process.exit_reclaim_room.take()") {
+        failures.push("defer_process_resources leaves the row's reclaim room behind".to_string());
+    }
+    let enqueue = flat(function(&reclaim, "enqueue_process_reclaim"));
+    if enqueue.contains("push_pending_or_abandon(reclaim,None)") || !enqueue.contains("reclaim.room.take()") {
+        failures.push("enqueue_process_reclaim does not spend the receipt's room".to_string());
+    }
+    assert!(failures.is_empty(), "a fatal exec's exit queues without exec's reclaim room:\n{}", failures.join("\n"));
+}
