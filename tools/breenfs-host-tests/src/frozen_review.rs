@@ -600,6 +600,50 @@ fn e1_15b_snapshot_delete_refusals_preserve_acknowledged_writes() {
     namespace_refusals(NamespaceEdit::DeleteRoot, format::NODE_SIZE);
 }
 
+// Review C4 on #3362: a snapshot published by an earlier generation has no
+// cached reference count until a change of the live tree copies the shared
+// root. A delete that comes first reads the count from SPACE. Each refused
+// allocation of the delete must be ENOMEM with the ROOT kept and the
+// transaction healthy, so the mount takes later writes and publishes them.
+#[test]
+fn e1_15b_published_snapshot_delete_refusals_keep_the_mount_writable() {
+    use super::dirty_heap_bound::sweep_allocation;
+    let base = {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A'), (b"victim", 0, 0)]), true, 2_415_156_098);
+        fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
+        disk.image()
+    };
+    // Ordinal 0 counts the delete's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(base.clone(), true, 2_415_156_100);
+        // Mount decoded the SPACE nodes for its FREE index. Drop them, as
+        // the cache's own bound can, so the delete decodes the count's leaf.
+        fs.inner.decoded.clear();
+        let (result, points) = sweep_allocation(ordinal, || NamespaceEdit::DeleteRoot.run(&fs, 0));
+        let context = (ordinal, points, result, fs.failure());
+        assert!(!fs.inner.state.lock().files.files.poisoned(), "{context:?}");
+        assert_eq!(fs.read_only(), Ok(false), "{context:?}");
+        let applied = match result {
+            Ok(()) => true,
+            Err(Errno(ENOMEM)) => false,
+            other => panic!("snapshot delete returned {other:?}: {context:?}"),
+        };
+        NamespaceEdit::DeleteRoot.check(&fs, applied);
+        let node = open(&fs, b"file");
+        assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()), "{context:?}");
+        fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_099);
+        assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX, "{context:?}");
+        assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok(), "{context:?}");
+        NamespaceEdit::DeleteRoot.check(&cold, applied);
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Sweep {
     Publish,
