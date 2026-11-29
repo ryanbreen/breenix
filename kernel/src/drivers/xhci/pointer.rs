@@ -1,7 +1,7 @@
 //! HID pointer interrupt-IN pipes, configured from published USB/HID/xHCI formats.
 use super::{spec, Controller, Dma, Ring, Trb};
 use crate::drivers::hid_boot::{interface::PointerInterface, pointer::Layout};
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 use spin::Mutex;
 
 /// One attached pointer interface, as `/proc/xhci/pointers` lists it.
@@ -31,33 +31,31 @@ static ATTACHED: Mutex<Vec<Attached>> = Mutex::new(Vec::new());
 /// axis kinds its report descriptor declares and the descriptor in hex; in a
 /// measurement kernel also `recorded=`, the device's last reports in hex,
 /// oldest first, comma-separated.
-pub fn describe() -> String {
-    use core::fmt::Write;
-    let mut text = String::new();
+pub fn describe(text: &mut impl core::fmt::Write) -> core::fmt::Result {
     for p in ATTACHED.lock().iter() {
-        let _ = write!(
+        write!(
             text,
             "pointer port={} slot={} interface={} endpoint={:#x} axes={} descriptor=",
             p.port, p.slot, p.interface, p.endpoint, p.axes
-        );
+        )?;
         for byte in &p.descriptor {
-            let _ = write!(text, "{byte:02x}");
+            write!(text, "{byte:02x}")?;
         }
         #[cfg(all(target_arch = "aarch64", feature = "usb_pointer_replay"))]
         {
-            let _ = write!(text, " received={} recorded=", p.received);
+            write!(text, " received={} recorded=", p.received)?;
             for (i, report) in p.recorded.iter().enumerate() {
                 if i != 0 {
-                    text.push(',');
+                    text.write_char(',')?;
                 }
                 for byte in report {
-                    let _ = write!(text, "{byte:02x}");
+                    write!(text, "{byte:02x}")?;
                 }
             }
         }
-        text.push('\n');
+        text.write_char('\n')?;
     }
-    text
+    Ok(())
 }
 
 /// The device on `port` is gone: its interfaces leave the list.

@@ -91,6 +91,3 @@ pub fn try_census() -> Result<String, i64> {
     }
     Ok(text)
 }
-
-// E1-20 propagates census refusal at the procfs read boundary.
-pub fn census() -> String { try_census().unwrap_or_default() }

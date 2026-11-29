@@ -146,7 +146,7 @@ fn hash(bytes: &[u8]) -> String {
 fn main() {
     exercise_decoder();
     assert!(clock::export().is_none());
-    assert!(clock::observe().is_none());
+    assert!(clock::observe().unwrap().is_none());
     let mut bar = vec![0u32; 0x1000000 / 4];
     for (a, v) in [
         (0x101000, 0x400000),
@@ -182,11 +182,11 @@ fn main() {
     }
     assert!(clock::export().is_none());
     // A live observer still works after the bounded boot uploads are consumed.
-    let live = clock::observe().unwrap();
+    let live = clock::observe().unwrap().unwrap();
     assert!(live.starts_with("GT710_CLOCK_SAMPLE_V1 "));
     assert!(live.contains("\"phase\":\"live\""));
     bar[0x137004 / 4] ^= 1 << 8;
-    let changed = clock::observe().unwrap();
+    let changed = clock::observe().unwrap().unwrap();
     assert_ne!(
         changed, live,
         "live observation reused a stale clock sample"

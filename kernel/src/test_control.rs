@@ -74,7 +74,7 @@ static POINT_TABLE: [Point; POINTS] = [const { Point::new() }; POINTS];
 /// device points reserve in that order and outside the core lock.
 pub fn reserve(point: u32, target: u64) -> Option<Reservation<'static>> {
     if !enabled() { return None; }
-    POINT_TABLE.get(point as usize)?.reserve(target, |_| true)
+    Point::reserve(POINT_TABLE.get(point as usize)?, target, |_| true)
 }
 
 /// Fire a matching one-shot immediately at its event.
@@ -86,7 +86,7 @@ pub fn take(point: u32, target: u64) -> Option<u64> {
 #[inline]
 pub fn take_if(point: u32, target: u64, wanted: impl Fn(u64) -> bool) -> Option<u64> {
     if !enabled() { return None; }
-    Some(POINT_TABLE.get(point as usize)?.reserve(target, wanted)?.fire())
+    Some(Point::reserve(POINT_TABLE.get(point as usize)?, target, wanted)?.fire())
 }
 
 /// `emit-diagnostic` (section 22): write the fixed 32-byte payload once through writer `path`

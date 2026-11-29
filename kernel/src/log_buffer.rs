@@ -5,6 +5,8 @@
 //!
 //! Both architectures feed it from their serial log writers.
 
+use alloc::{collections::TryReserveError, string::String, vec::Vec};
+use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 /// Size of the log ring buffer (32 KB).
@@ -95,15 +97,20 @@ pub fn capture_bytes<'a>(bytes: impl IntoIterator<Item = &'a u8>) {
 /// The same exclusion as kernel log capture serializes the ribbon's byte producer
 /// across COM1 and the separate log UART. Call with interrupts masked.
 #[cfg(target_arch = "x86_64")]
-pub fn capture_serial_output<'a>(writer: crate::serial_writer::Writer,
-    bytes: impl IntoIterator<Item = &'a u8>) {
+pub fn capture_serial_output<'a>(
+    writer: crate::serial_writer::Writer,
+    bytes: impl IntoIterator<Item = &'a u8>,
+) {
     use crate::serial_writer::Writer;
     match writer {
         Writer::Kernel => capture_bytes(bytes),
         Writer::Tty | Writer::Console => capturing(|| {
-            bytes.into_iter().copied().for_each(crate::boot_ribbon::byte);
+            bytes
+                .into_iter()
+                .copied()
+                .for_each(crate::boot_ribbon::byte);
         }),
-        Writer::Evidence => {},
+        Writer::Evidence => {}
     }
 }
 
@@ -131,33 +138,39 @@ pub fn capture_fmt(args: core::fmt::Arguments) {
 /// This is a non-destructive read that returns all available data
 /// but does NOT advance the head pointer, so the same data can be
 /// read again (useful for /proc/kmsg which should show full log).
-pub fn read_all() -> alloc::string::String {
+pub fn read_all() -> Result<String, TryReserveError> {
     if !is_ready() {
-        return alloc::string::String::new();
+        return Ok(String::new());
     }
 
     let head = LOG_HEAD.load(Ordering::Acquire);
     let tail = LOG_TAIL.load(Ordering::Acquire);
+    let available = (tail + LOG_BUFFER_SIZE - head) % LOG_BUFFER_SIZE;
 
-    if head == tail {
-        return alloc::string::String::new();
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(available)?;
+    for i in 0..available {
+        bytes.push(LOG_BUFFER[(head + i) % LOG_BUFFER_SIZE].load(Ordering::Relaxed));
     }
 
-    let available = if tail > head {
-        tail - head
-    } else {
-        LOG_BUFFER_SIZE - head + tail
+    // Reuse the snapshot allocation for valid UTF-8. Otherwise count the
+    // replacement bytes before writing, preserving the lossy text format.
+    let bytes = match String::from_utf8(bytes) {
+        Ok(text) => return Ok(text),
+        Err(error) => error.into_bytes(),
     };
-
-    let mut result = alloc::vec::Vec::with_capacity(available);
-    let mut current = head;
-
-    for _ in 0..available {
-        result.push(LOG_BUFFER[current].load(Ordering::Relaxed));
-        current = (current + 1) % LOG_BUFFER_SIZE;
+    let mut text = String::new();
+    let length = bytes.utf8_chunks().map(|chunk| {
+        chunk.valid().len() + 3 * usize::from(!chunk.invalid().is_empty())
+    }).sum();
+    text.try_reserve_exact(length)?;
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            text.push('�');
+        }
     }
-
-    alloc::string::String::from_utf8_lossy(&result).into_owned()
+    Ok(text)
 }
 
 /// Copy the most recent log bytes (up to `buf.len()`) into `buf`, oldest first.
@@ -183,24 +196,33 @@ pub fn copy_tail(buf: &mut [u8]) -> usize {
 /// Root-only proc snapshot: absolute byte offsets let a reader distinguish new
 /// bytes in a full ring from an unchanged snapshot. Retry a concurrent capture;
 /// a busy ring returns no snapshot and the reader retries on its next pass.
-pub fn sequenced_snapshot() -> alloc::string::String {
-    use alloc::format;
+pub fn sequenced_snapshot() -> Result<String, TryReserveError> {
+    const PAYLOAD: usize = LOG_BUFFER_SIZE - 1;
+    // Two usize decimals (up to 20 digits each), the fixed header and both
+    // newlines fit in 80 bytes. Each payload byte uses two hex digits.
+    let mut out = String::new();
+    out.try_reserve_exact(2 * PAYLOAD + 80)?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(PAYLOAD)?;
+    bytes.resize(PAYLOAD, 0);
+
     for _ in 0..8 {
         let sequence = LOG_SEQUENCE.load(Ordering::SeqCst);
-        if sequence & 1 != 0 { continue; }
-        let mut bytes = alloc::vec![0u8; LOG_BUFFER_SIZE - 1];
+        if sequence & 1 != 0 {
+            continue;
+        }
         let count = copy_tail(&mut bytes);
-        bytes.truncate(count);
         core::sync::atomic::fence(Ordering::SeqCst);
         if LOG_SEQUENCE.load(Ordering::Acquire) == sequence {
             let end = sequence / 2;
-            // Procfs serves text. Use an ASCII hex payload to preserve arbitrary
-            // bytes without changing the absolute byte offsets through UTF-8.
-            let mut out = format!("BREENIX-KMSG 1 start={} end={}\n", end - count, end);
-            for byte in bytes { use core::fmt::Write; let _ = write!(out, "{:02x}", byte); }
+            // Procfs serves text. Hex preserves arbitrary bytes and offsets.
+            let _ = writeln!(out, "BREENIX-KMSG 1 start={} end={}", end.wrapping_sub(count), end);
+            for byte in &bytes[..count] {
+                let _ = write!(out, "{byte:02x}");
+            }
             out.push('\n');
-            return out;
+            return Ok(out);
         }
     }
-    alloc::string::String::new()
+    Ok(String::new())
 }

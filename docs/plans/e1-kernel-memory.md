@@ -2571,6 +2571,27 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   The legacy String-returning entry points use an empty snapshot on allocation refusal
   until E1-20 changes those callers.
 
+#### E1-20 decisions (DEV-39(2), DEV-69, DEV-71 and DEV-73)
+
+- A refused `/proc/kmsg` snapshot leaves the ring head and sequence unchanged. The sequenced reader
+  reserves its ring-sized copy and hex output once and reuses them on retries.
+- Proc text renderers append through a fallible writer. The CPU feature flags and xHCI pointer
+  formatter write into that buffer directly, and the boot ribbon uses its static marker lengths
+  to reserve before scanning.
+- The ownership, window, input and block-cache readers use their existing fallible renderers,
+  so an allocation failure returns ENOMEM through the open-time snapshot path. The live clock
+  reader propagates allocation refusal and returns an empty snapshot when no device is registered.
+- The GPU evidence reader reserves the display catalogue suffix before it removes the assembled
+  upload rows. The device-owned exporters still follow their existing per-record error contracts.
+- Stage-control and per-PID teardown output reserve space before firing test points or registering a PID.
+  The already allocation-free capture recorders, serial log producers and test-control tables keep
+  their existing buffers. The serial command worker discards an unfinished line on refusal.
+- E1-14 owns fallible VFS mount snapshots for `/proc/mounts` and the filesystem reports.
+  E1-15 owns the BreenFS and ext2 report renderers. E1-12 owns the frame-census text sizing in
+  `memory/`. Procfs preserves ENOMEM from those existing result boundaries.
+- Issue #3347's VFS rows follow ancestry and the byte-path helpers to their new files under E1-14.
+  Those helpers already reserve before growing their buffers.
+
 ### E1-21: the compile-time end state
 
 - Change:

@@ -3,10 +3,6 @@ use super::cache::Counters;
 use alloc::string::String;
 use core::fmt::Write;
 
-pub fn render(counters: &Counters) -> String {
-    try_render(counters).unwrap_or_default()
-}
-
 pub fn try_render(counters: &Counters) -> Result<String, crate::block::BlockError> {
     let mut report = String::new();
     // Each line has at most 14 bytes of label and two 20-digit u64 values.

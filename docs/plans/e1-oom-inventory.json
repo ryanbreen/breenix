@@ -15,12 +15,14 @@
   },
   {
    "file": "kernel/src/arch_impl/aarch64/cpuinfo.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
    "functions": [
     "CpuInfo::features_string"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Only procfs used the old CPU feature string; its Display implementation writes directly into the fallible procfs buffer."
   },
   {
    "file": "kernel/src/arch_impl/aarch64/smp.rs",
@@ -79,12 +81,14 @@
   },
   {
    "file": "kernel/src/arch_impl/x86_64/cpuinfo.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
    "functions": [
     "CpuInfo::flags_string"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Only procfs used the old CPU feature string; its Display implementation writes directly into the fallible procfs buffer."
   },
   {
    "file": "kernel/src/arch_impl/x86_64/xstate.rs",
@@ -583,10 +587,20 @@
     "Controller::deliver_pointer",
     "Controller::queue_pointer",
     "Controller::replay_pointer_report",
-    "describe",
     "record",
     "replay::ioctl"
    ]
+  },
+  {
+   "file": "kernel/src/drivers/xhci/pointer.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "describe"
+   ],
+   "status": "converted",
+   "reason": "The proc-facing pointer report writes directly into the fallible procfs buffer."
   },
   {
    "file": "kernel/src/exec_elf.rs",
@@ -691,6 +705,16 @@
     "mount_root_volume",
     "resolve_cover"
    ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/mutation_cost.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "Costs::report"
+   ],
+   "reason": "E1-15 owns the BreenFS mutation-cost report formatter used by procfs."
   },
   {
    "file": "kernel/src/fs/breenfs/node_cache.rs",
@@ -967,6 +991,18 @@
    ]
   },
   {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "BreenFs::mutation_costs",
+    "BreenFs::report",
+    "BreenFs::report_mapping_cache"
+   ],
+   "reason": "The BreenFS diagnostic producers need fallible formatting while procfs preserves their existing ENOMEM boundary."
+  },
+  {
    "file": "kernel/src/fs/devfs/disks.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
@@ -1159,6 +1195,16 @@
    ]
   },
   {
+   "file": "kernel/src/fs/ext2/mod.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "report_mount"
+   ],
+   "reason": "E1-15 owns the ext2 report formatter and the mapping of its allocation refusal to ENOMEM."
+  },
+  {
    "file": "kernel/src/fs/ext2/namespace_alloc.rs",
    "owner": "E1-15",
    "error": "ENOMEM",
@@ -1258,6 +1304,31 @@
    ]
   },
   {
+   "file": "kernel/src/fs/namespace_walk.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "drop the unpublished ancestry and mount pins",
+   "functions": [
+    "ancestry"
+   ],
+   "status": "converted",
+   "reason": "#3347 restores the E1-14 row after ancestry moved from namei.rs."
+  },
+  {
+   "file": "kernel/src/fs/path_bytes.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished path or pending walk",
+   "functions": [
+    "copy_bytes",
+    "join",
+    "push_components",
+    "text_path"
+   ],
+   "status": "converted",
+   "reason": "#3347 restores the E1-14 rows after byte-path helpers moved from namei.rs."
+  },
+  {
    "file": "kernel/src/fs/permissions.rs",
    "owner": "E1-14",
    "error": "ENOMEM",
@@ -1275,7 +1346,8 @@
     "read_entry"
    ],
    "scope": "ProcEntryType::BlockCache",
-   "reason": "E1-20 owns propagating cache_report::try_render through the procfs read boundary."
+   "reason": "E1-20 owns propagating cache_report::try_render through the procfs read boundary.",
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/procfs/mod.rs",
@@ -1297,17 +1369,40 @@
     "generate_stat",
     "generate_uptime",
     "generate_version",
-    "init",
     "list_breenix_entries",
     "list_entries",
+    "list_names",
     "list_task_entries",
     "list_trace_entries",
     "list_xhci_entries",
+    "listing",
     "lookup",
     "read_entry",
     "thread_ids"
    ],
-   "reason": "E1-20 owns propagating the fallible GPU, window and input diagnostic renderers through read_entry and generate_frames because these caller sites belong to procfs."
+   "reason": "E1-20 owns propagating the fallible GPU, window and input diagnostic renderers through read_entry and generate_frames because these caller sites belong to procfs.",
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/procfs/mod.rs",
+   "owner": "E1-4",
+   "error": "boot: procfs entries",
+   "rollback": "before procfs initialization",
+   "functions": [
+    "init"
+   ],
+   "status": "converted",
+   "reason": "Boot reserves the exact catalogue length before registration."
+  },
+  {
+   "file": "kernel/src/fs/procfs/mod.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "generate_mounts"
+   ],
+   "reason": "The VFS mount-table owner supplies the fallible mounts_text snapshot and threads its error through the procfs caller under DEV-69."
   },
   {
    "file": "kernel/src/fs/procfs/net.rs",
@@ -1317,7 +1412,8 @@
    "functions": [
     "generate_pnp",
     "list_entries"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/procfs/status_memory.rs",
@@ -1326,7 +1422,19 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "vm_pte"
-   ]
+   ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/procfs/text.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "Text::write_str"
+   ],
+   "status": "converted",
+   "reason": "Each formatted fragment reserves space before it is appended."
   },
   {
    "file": "kernel/src/fs/procfs/trace.rs",
@@ -1344,7 +1452,8 @@
     "generate_events",
     "generate_providers",
     "generate_teardown_pid"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/procfs/xhci.rs",
@@ -1354,7 +1463,8 @@
    "functions": [
     "generate_xhci_counters",
     "generate_xhci_trace"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ufs/file.rs",
@@ -1428,9 +1538,18 @@
     "mount_root",
     "mount_volatile_if_needed",
     "prepare_mounts",
-    "read_config_node",
-    "storage"
+    "read_config_node"
    ]
+  },
+  {
+   "file": "kernel/src/fs/vfs/boot.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "storage"
+   ],
+   "reason": "The VFS storage list feeds the filesystem reports, whose existing Result propagates refusal to procfs."
   },
   {
    "file": "kernel/src/fs/vfs/fault.rs",
@@ -1463,12 +1582,22 @@
     "bind_home_if_unmounted",
     "list_mounts",
     "mount",
-    "mounts_text",
     "register",
     "register_cutover",
-    "register_volatile_mounts",
-    "storage_mounts"
+    "register_volatile_mounts"
    ]
+  },
+  {
+   "file": "kernel/src/fs/vfs/mount.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "get_mount_info",
+    "mounts_text",
+    "storage_mounts"
+   ],
+   "reason": "These VFS-owned mount snapshots allocate while serving procfs and retain E1-14 ownership under DEV-69."
   },
   {
    "file": "kernel/src/fs/vfs/mount_table.rs",
@@ -1570,7 +1699,6 @@
    "functions": [
     "Allocation::drop",
     "Allocation::new",
-    "census",
     "try_census"
    ]
   },
@@ -1641,6 +1769,17 @@
    "functions": [
     "line_text"
    ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/bulk.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "leave all currently assembled rows in the upload queue",
+   "functions": [
+    "take"
+   ],
+   "status": "converted",
+   "reason": "Reserve the catalogue suffix while the rows are still in the queue."
   },
   {
    "file": "kernel/src/gpu/gk208/c1.rs",
@@ -2093,10 +2232,21 @@
     "hex",
     "inventory",
     "proc_clocks",
-    "proc_pixels",
     "proc_vblank",
     "sink"
    ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/mod.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "proc_clocks",
+    "proc_pixels"
+   ],
+   "status": "converted",
+   "reason": "Procfs owns the live clock and GPU upload snapshots and returns their allocation failures."
   },
   {
    "file": "kernel/src/gpu/gk208/modeset.rs",
@@ -2226,7 +2376,7 @@
     "Resources::vacant_va",
     "native::attach_backing",
     "native::ctx_create",
-    "native::ownership_census",
+    "native::try_ownership_census",
     "native::resource_unref",
     "retire_blend_staging",
     "span_staging"
@@ -2384,7 +2534,6 @@
     "create_context_with_requirements",
     "create_device_context",
     "device_frames",
-    "evidence_modes",
     "init",
     "init_vmware",
     "named",
@@ -2415,6 +2564,17 @@
    "functions": [
     "display_crc_summary"
    ]
+  },
+  {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "evidence_modes"
+   ],
+   "status": "converted",
+   "reason": "Procfs owns the upload catalogue output and propagates its allocation refusal."
   },
   {
    "file": "kernel/src/gpu/panic.rs",
@@ -2664,6 +2824,17 @@
     "serial",
     "serial_timed"
    ]
+  },
+  {
+   "file": "kernel/src/graphics/boot_ribbon.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "records"
+   ],
+   "status": "converted",
+   "reason": "The proc-facing ribbon report reserves the static marker lengths before scanning."
   },
   {
    "file": "kernel/src/graphics/double_buffer.rs",
@@ -2935,7 +3106,8 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "emergency_log"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/log_buffer.rs",
@@ -2945,7 +3117,9 @@
    "functions": [
     "read_all",
     "sequenced_snapshot"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The ordinary and sequenced snapshots reserve their data and formatted output without advancing the ring head."
   },
   {
    "file": "kernel/src/log_notice.rs",
@@ -2954,7 +3128,9 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "Notice::new"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The heap-backed Notice constructor had no callers and was removed."
   },
   {
    "file": "kernel/src/log_ring.rs",
@@ -2963,7 +3139,8 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "RingWriter::write_str"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/main.rs",
@@ -3121,9 +3298,18 @@
    "error": "ENOMEM",
    "rollback": "before the VMA or page-table change is published",
    "functions": [
-    "frame_census",
     "return_lease"
    ]
+  },
+  {
+   "file": "kernel/src/memory/frame_allocator.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished diagnostic output",
+   "functions": [
+    "frame_census"
+   ],
+   "reason": "E1-12 owns the frame census renderer because it formats variable-length frame-owner paths inside memory; procfs already returns its error."
   },
   {
    "file": "kernel/src/memory/frame_allocator_tests.rs",
@@ -3543,17 +3729,29 @@
     "enqueue_log_unaccounted",
     "queue_byte",
     "queue_log_line"
-   ]
+   ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/serial.rs",
+   "owner": "E1-4",
+   "error": "boot: crossbeam serial input queue",
+   "rollback": "before input interrupts are enabled",
+   "functions": [
+    "enable_serial_input"
+   ],
+   "reason": "Runtime serial readers use the queue installed at boot."
   },
   {
    "file": "kernel/src/serial/command.rs",
    "owner": "E1-20",
-   "error": "ENOMEM on a read; logging does not allocate",
-   "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
+   "error": "Report allocation refusal on the serial console",
+   "rollback": "discard the whole unfinished command before dispatch",
    "functions": [
     "process_command",
     "serial_command_task"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/serial/rx.rs",
@@ -3562,7 +3760,8 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "add_serial_byte"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/serial_line.rs",
@@ -3571,7 +3770,8 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "queue_terminal"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/serial_writer.rs",
@@ -3580,7 +3780,8 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "terminal"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/signal/timers.rs",
@@ -4361,7 +4562,9 @@
    "functions": [
     "reserve",
     "take_if"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Test-control reservations claim an existing point in the static table."
   },
   {
    "file": "kernel/src/test_control/resident_census.rs",
@@ -4370,7 +4573,8 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "sample"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/test_exec.rs",
@@ -4522,7 +4726,8 @@
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
     "gpu_mask::report"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/tracing/providers/teardown.rs",
@@ -4530,7 +4735,17 @@
    "error": "ENOMEM on a read; logging does not allocate",
    "rollback": "before the read consumes its source; a /proc/kmsg read keeps its position",
    "functions": [
-    "KickSlot::publish",
+    "KickSlot::publish"
+   ],
+   "status": "converted",
+   "reason": "KickSlot claims an existing atomic reservation."
+  },
+  {
+   "file": "kernel/src/tracing/providers/teardown.rs",
+   "owner": "test",
+   "error": "test failure",
+   "rollback": "test-only fixture",
+   "functions": [
     "clone_admission_oracle_test",
     "clone_admission_oracle_test::exit_and_remove_row",
     "clone_admission_oracle_test::test_thread",
@@ -4554,7 +4769,8 @@
     "kernel_stack_ownership_oracle_test::retire_and_remove_owned_row",
     "signal_thread_group_for_test",
     "tombstone_join_oracle_test::stage_zombie"
-   ]
+   ],
+   "reason": "These teardown oracles are built only with boot_tests."
   },
   {
    "file": "kernel/src/tty/driver.rs",

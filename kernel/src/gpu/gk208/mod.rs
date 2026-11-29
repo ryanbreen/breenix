@@ -143,18 +143,17 @@ pub(crate) fn console_sample(stage: usize, offset: usize, expected: u32, actual:
     display_evidence::sample(stage, offset, expected, actual);
 }
 /// A live, read-only observation, independent of the boot artifact stream.
-pub fn proc_clocks() -> Vec<u8> {
-    clock::observe().and_then(|mut row| {
-        row.try_reserve(1).ok()?;
-        row.push('\n');
-        Some(row.into_bytes())
-    }).unwrap_or_default()
+pub fn proc_clocks() -> Result<Vec<u8>, i32> {
+    let Some(mut row) = clock::observe().map_err(|_| -12)? else {
+        return Ok(Vec::new());
+    };
+    row.try_reserve(1).map_err(|_| -12)?;
+    row.push('\n');
+    Ok(row.into_bytes())
 }
-pub fn proc_pixels()->Vec<u8> {
-    let mut data = bulk::take();
-    if data.is_empty() { return data; }
-    if let Some(modes) = crate::gpu::evidence_modes() { data.extend_from_slice(modes.as_bytes()); }
-    data
+pub fn proc_pixels() -> Result<Vec<u8>, i32> {
+    let modes = crate::gpu::evidence_modes().map_err(|errno| -errno)?;
+    bulk::take(modes.as_deref())
 }
 pub fn proc_ce(op:u8)->Result<Vec<u8>,i32> {ce::proc_read(op)}
 use crate::arch_impl::x86_64::timer;

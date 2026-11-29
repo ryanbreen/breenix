@@ -19,5 +19,5 @@ fn renders_the_documented_table() {
         assert_eq!(cells.len(), 3);
         format!("{} {} {}\n", cells[0], cells[1], cells[2])
     }).collect::<String>();
-    assert_eq!(crate::cache_report::render(&snapshot), expected);
+    assert_eq!(crate::cache_report::try_render(&snapshot).unwrap(), expected);
 }

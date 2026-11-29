@@ -46,10 +46,12 @@ mod pid_stat;
 mod pid_path;
 mod receive_counters;
 mod status_memory;
+mod text;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use spin::Mutex;
+use text::{oom, render, Text, OUT_OF_MEMORY};
 
 mod trace;
 mod xhci;
@@ -586,118 +588,103 @@ pub fn init() {
         return;
     }
 
-    // Register standard /proc entries
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Uptime));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Version));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::MemInfo));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::CpuInfo));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::SlabInfo));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Stat));
-    #[cfg(target_arch = "aarch64")]
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Interrupts));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::CowInfo));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Mounts));
+    use ProcEntryType::*;
+    let entries = [
+        // Register standard /proc entries
+        Uptime,
+        Version,
+        MemInfo,
+        CpuInfo,
+        SlabInfo,
+        Stat,
+        #[cfg(target_arch = "aarch64")]
+        Interrupts,
+        CowInfo,
+        Mounts,
 
-    // Register /proc/breenix directory and entries
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::BreenixDir));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::BreenixTesting));
+        // Register /proc/breenix directory and entries
+        BreenixDir,
+        BreenixTesting,
 
-    procfs.entries.push(ProcEntry::new(ProcEntryType::ScreenCheckpoints));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::ScreenProof));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::DisplayCrc));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::StageControl));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::ShowcasePace));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::BootRibbon));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::BootSerial));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::BootSerialTimed));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::StageComposites));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::CompositorStatus));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Composites));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Ext2));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Frames));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Kmem));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::PageCache));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Filesystems));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::FsMutationCosts));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::MappingCache));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::WindowPipeline));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::WindowPipelineFull));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::InputLedger));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::InputReplay));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Pids));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Kmsg));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::KmsgSequence));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::SelfLink));
+        ScreenCheckpoints,
+        ScreenProof,
+        DisplayCrc,
+        StageControl,
+        ShowcasePace,
+        BootRibbon,
+        BootSerial,
+        BootSerialTimed,
+        StageComposites,
+        CompositorStatus,
+        Composites,
+        Ext2,
+        Frames,
+        Kmem,
+        PageCache,
+        Filesystems,
+        FsMutationCosts,
+        MappingCache,
+        WindowPipeline,
+        WindowPipelineFull,
+        InputLedger,
+        InputReplay,
+        Pids,
+        Kmsg,
+        KmsgSequence,
+        SelfLink,
 
-    // Register /proc/xhci directory and entries
-    procfs.entries.push(ProcEntry::new(ProcEntryType::XhciDir));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::XhciTrace));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::XhciCounters));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::XhciPointers));
+        // Register /proc/xhci directory and entries
+        XhciDir,
+        XhciTrace,
+        XhciCounters,
+        XhciPointers,
 
-    procfs.entries.push(ProcEntry::new(ProcEntryType::BlockDir));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::BlockCache));
+        BlockDir,
+        BlockCache,
 
-    // Register /proc/net directory and entries
-    procfs.entries.push(ProcEntry::new(ProcEntryType::NetDir));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::NetPnp));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::NetTcp));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::NetTcpStats));
-    #[cfg(target_arch="x86_64")]
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Gt710Pixels));
-    #[cfg(target_arch="x86_64")]
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Gt710Clocks));
-    #[cfg(all(target_arch="x86_64",feature="gt710_clock_probe"))]
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Gt710Clock));
-    #[cfg(target_arch="x86_64")]
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Gt710CaseHeap));
-    #[cfg(target_arch="x86_64")]
-    procfs.entries.push(ProcEntry::new(ProcEntryType::Gt710Vblank));
+        // Register /proc/net directory and entries
+        NetDir,
+        NetPnp,
+        NetTcp,
+        NetTcpStats,
+        #[cfg(target_arch="x86_64")]
+        Gt710Pixels,
+        #[cfg(target_arch="x86_64")]
+        Gt710Clocks,
+        #[cfg(all(target_arch="x86_64",feature="gt710_clock_probe"))]
+        Gt710Clock,
+        #[cfg(target_arch="x86_64")]
+        Gt710CaseHeap,
+        #[cfg(target_arch="x86_64")]
+        Gt710Vblank,
 
-    // Register the screen console's directories and entries
-    procfs.entries.push(ProcEntry::new(ProcEntryType::ConsoleDir));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::ConsoleCheck));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::FbconDir));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::FbconCheck));
-    #[cfg(target_arch = "x86_64")]
-    {
-        procfs.entries.push(ProcEntry::new(ProcEntryType::Gt710Ce));
-        procfs.entries.push(ProcEntry::new(ProcEntryType::Gt710Wait));
-        procfs.entries.push(ProcEntry::new(ProcEntryType::Gt710Drain));
-        procfs.entries.push(ProcEntry::new(ProcEntryType::Gt710Recovery));
-    }
+        // Register the screen console's directories and entries
+        ConsoleDir,
+        ConsoleCheck,
+        FbconDir,
+        FbconCheck,
+        #[cfg(target_arch = "x86_64")]
+        Gt710Ce,
+        #[cfg(target_arch = "x86_64")]
+        Gt710Wait,
+        #[cfg(target_arch = "x86_64")]
+        Gt710Drain,
+        #[cfg(target_arch = "x86_64")]
+        Gt710Recovery,
 
-    // Register /proc/trace directory and entries
-    procfs.entries.push(ProcEntry::new(ProcEntryType::TraceDir));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::TraceEnable));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::TraceEvents));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::TraceBuffer));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::TraceCounters));
-    procfs.entries.push(ProcEntry::new(ProcEntryType::TraceReceiveCounters));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::TraceProviders));
-    procfs
-        .entries
-        .push(ProcEntry::new(ProcEntryType::TraceTeardownDir));
+
+        // Register /proc/trace directory and entries
+        TraceDir,
+        TraceEnable,
+        TraceEvents,
+        TraceBuffer,
+        TraceCounters,
+        TraceReceiveCounters,
+        TraceProviders,
+        TraceTeardownDir,
+    ];
+    procfs.entries.try_reserve_exact(entries.len()).expect("boot: procfs entries");
+    procfs.entries.extend(entries.into_iter().map(ProcEntry::new));
 
     procfs.initialized = true;
     log::info!("procfs: initialized with {} entries", procfs.entries.len());
@@ -734,8 +721,7 @@ pub fn lookup(name: &str) -> Option<ProcEntry> {
     if let Some(entry) = lookup_trace_teardown_path(normalized) {
         return Some(entry);
     }
-    let full_path = alloc::format!("/proc/{}", normalized);
-    lookup_pid_path(&full_path)
+    lookup_pid_relative(normalized)
 }
 
 /// Look up an entry by full path
@@ -892,10 +878,10 @@ pub fn list_task_entries(dir: &str) -> Option<Result<Vec<String>, i32>> {
     let (pid, rest) = dir.strip_prefix("/proc/")?.split_once("/task")?;
     let pid: u64 = pid.parse().ok()?;
     if rest.is_empty() {
-        return Some(thread_ids(pid).map(|ids| ids.iter().map(|tid| alloc::format!("{tid}")).collect()));
+        return Some(thread_ids(pid).and_then(|ids| list_names(ids, |tid| render(format_args!("{tid}")))));
     }
     rest.strip_prefix('/')?.parse::<u64>().ok()?;
-    Some(Ok(alloc::vec![String::from("kernel_output")]))
+    Some(list_names(["kernel_output"], copy_text))
 }
 
 /// List entries in the /proc/trace directory
@@ -925,9 +911,9 @@ pub fn list_trace_entries() -> Result<Vec<&'static str>, i32> {
 }
 
 /// List entries in the /proc/xhci directory
-pub fn list_xhci_entries() -> Vec<String> {
+pub fn list_xhci_entries() -> Result<Vec<String>, i32> {
     let procfs = PROCFS.lock();
-    procfs
+    let entries = procfs
         .entries
         .iter()
         .filter(|e| {
@@ -938,8 +924,8 @@ pub fn list_xhci_entries() -> Vec<String> {
                     | ProcEntryType::XhciPointers
             )
         })
-        .map(|e| String::from(e.entry_type.name()))
-        .collect()
+        .map(|e| e.entry_type.name());
+    list_names(entries, copy_text)
 }
 
 /// Whether `entry` lives inside a screen console directory rather than in
@@ -957,9 +943,9 @@ pub fn list_net_entries() -> Result<Vec<String>, i32> {
 }
 
 /// List entries in the /proc/breenix directory
-pub fn list_breenix_entries() -> Vec<String> {
+pub fn list_breenix_entries() -> Result<Vec<String>, i32> {
     let procfs = PROCFS.lock();
-    procfs
+    let entries = procfs
         .entries
         .iter()
         .filter(|e| {
@@ -968,8 +954,48 @@ pub fn list_breenix_entries() -> Vec<String> {
             }
             matches!(e.entry_type, ProcEntryType::BreenixTesting|ProcEntryType::DisplayCrc|ProcEntryType::ScreenProof|ProcEntryType::ScreenCheckpoints|ProcEntryType::ShowcasePace|ProcEntryType::StageControl|ProcEntryType::BootRibbon|ProcEntryType::BootSerial|ProcEntryType::BootSerialTimed|ProcEntryType::StageComposites|ProcEntryType::CompositorStatus|ProcEntryType::Composites|ProcEntryType::WindowPipeline|ProcEntryType::WindowPipelineFull|ProcEntryType::InputLedger|ProcEntryType::InputReplay)
         })
-        .map(|e| String::from(e.entry_type.name()))
-        .collect()
+        .map(|e| e.entry_type.name());
+    list_names(entries, copy_text)
+}
+
+fn list_names<T>(
+    items: impl IntoIterator<Item = T>,
+    name: impl Fn(T) -> Result<String, i32>,
+) -> Result<Vec<String>, i32> {
+    let mut names = Vec::new();
+    for item in items {
+        names.try_reserve(1).map_err(oom)?;
+        names.push(name(item)?);
+    }
+    Ok(names)
+}
+
+fn listing(names: impl IntoIterator<Item = impl AsRef<str>>) -> Result<Vec<u8>, i32> {
+    let mut output = Text::default();
+    let mut names = names.into_iter().peekable();
+    // Keep the final newline even for an empty listing.
+    while let Some(name) = names.next() {
+        output.append(name.as_ref())?;
+        if names.peek().is_some() {
+            output.append("\n")?;
+        }
+    }
+    output.append("\n")?;
+    Ok(output.finish().into_bytes())
+}
+
+fn copy_text(part: &str) -> Result<String, i32> {
+    render(format_args!("{part}"))
+}
+
+/// Read a bounded fw_cfg setting without allocating or hiding allocation failure.
+fn firmware_setting<'a>(name: &str, bytes: &'a mut [u8]) -> (&'a str, bool) {
+    let size = crate::drivers::fw_cfg::read_file(name, bytes);
+    let prefix = &bytes[..size.min(bytes.len())];
+    match core::str::from_utf8(prefix) {
+        Ok(setting) => (setting.trim_end_matches('\0').trim(), size > bytes.len()),
+        Err(_) => ("", false),
+    }
 }
 
 /// Check if procfs is initialized
@@ -993,17 +1019,17 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::WindowPipelineFull => {
             let caller = crate::window::Caller::current().map_err(|e| -e)?;
             if !caller.is_root() { return Err(-1); }
-            text(crate::window::pipeline::full_text())
+            text(crate::window::pipeline::try_full_text().map_err(|e| -e.abs()))
         }
         ProcEntryType::WindowPipeline => {
             let caller = crate::window::Caller::current().map_err(|e| -e)?;
             if !caller.is_root() { return Err(-1); }
-            text(crate::window::pipeline::text())
+            text(crate::window::pipeline::try_text().map_err(|e| -e.abs()))
         }
         ProcEntryType::Composites => {
             let caller = crate::window::Caller::current().map_err(|e| -e)?;
             if !caller.is_root() { return Err(-1); }
-            text(crate::window::scene::history_text())
+            text(crate::window::scene::try_history_text().map_err(|e| -e.abs()))
         }
         ProcEntryType::DisplayCrc => {
             if !crate::test_control::enabled() { return Err(-38); }
@@ -1013,29 +1039,38 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         }
         ProcEntryType::ScreenProof => {
             #[cfg(target_arch="aarch64")]
-            if !crate::platform_config::is_qemu() { return text(String::from("off\n")); }
-            let setting = crate::drivers::fw_cfg::read_string("opt/breenix/screen-proof").unwrap_or_default();
-            text(String::from(if setting.trim() == "on" { "on\n" } else { "off\n" }))
+            if !crate::platform_config::is_qemu() { return text(copy_text("off\n")); }
+            let mut bytes = [0; 256];
+            let (setting, truncated) = firmware_setting("opt/breenix/screen-proof", &mut bytes);
+            text(copy_text(if !truncated && setting == "on" { "on\n" } else { "off\n" }))
         }
         ProcEntryType::ScreenCheckpoints => {
             #[cfg(target_arch="aarch64")]
-            if !crate::platform_config::is_qemu() { return text(String::from("on\n")); }
-            let setting = crate::drivers::fw_cfg::read_string("opt/breenix/screen-checkpoints").unwrap_or_default();
-            text(String::from(if setting.trim() == "off" { "off\n" } else { "on\n" }))
+            if !crate::platform_config::is_qemu() { return text(copy_text("on\n")); }
+            let mut bytes = [0; 256];
+            let (setting, truncated) = firmware_setting("opt/breenix/screen-checkpoints", &mut bytes);
+            text(copy_text(if !truncated && setting == "off" { "off\n" } else { "on\n" }))
         }
         ProcEntryType::ShowcasePace => {
             #[cfg(target_arch="aarch64")]
-            if !crate::platform_config::is_qemu() { return text(String::from("\n")); }
-            let pace=crate::drivers::fw_cfg::read_string("opt/breenix/pace").unwrap_or_default();
-            text(alloc::format!("{}\n",pace))
+            if !crate::platform_config::is_qemu() { return text(copy_text("\n")); }
+            let mut bytes = [0; 256];
+            let (pace, truncated) = firmware_setting("opt/breenix/pace", &mut bytes);
+            let suffix = if truncated { "..." } else { "" };
+            text(render(format_args!("{pace}{suffix}\n")))
         }
         ProcEntryType::StageControl => {
             if !crate::test_control::enabled() {return Err(-38);}
             let caller=crate::window::Caller::current().map_err(|e|-e)?;
             if !caller.is_root(){return Err(-1);}
+            // The largest mask is ten decimal digits; reserve before firing points.
+            let mut output = String::new();
+            output.try_reserve_exact(11).map_err(oom)?;
             let mut bits=0u32;
             for point in [breengel_abi::tc_point::PANEL_CURSOR_NO_RESTORE,12,13,14] {if crate::test_control::take(point,caller.tgid).is_some(){bits|=1<<point;}}
-            text(alloc::format!("{bits}\n"))
+            use core::fmt::Write;
+            writeln!(output, "{bits}").map_err(oom)?;
+            Ok(output.into_bytes())
         }
         ProcEntryType::BootRibbon => {
             #[cfg(target_arch="aarch64")]
@@ -1057,7 +1092,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         }
         // The display owners' completed GPU presents (the run stage's screen changes).
         ProcEntryType::StageComposites => {
-            text(crate::gpu::present_records().map_err(|e| -(e as i32))?)
+            text(crate::gpu::present_records().map_err(|e| -(e as i32)))
         }
         ProcEntryType::Uptime => text(generate_uptime()),
         ProcEntryType::Version => text(generate_version()),
@@ -1067,8 +1102,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::TraceDir => {
             require(Operation::Trace)?;
             // Directory listing
-            let entries = list_trace_entries().map_err(|errno| -errno)?;
-            text(entries.join("\n") + "\n")
+            listing(list_trace_entries().map_err(|errno| -errno)?)
         }
         ProcEntryType::TraceEnable => require(Operation::Trace).and_then(|()| text(trace::generate_enable())),
         ProcEntryType::TraceEvents => require(Operation::Trace).and_then(|()| text(trace::generate_events())),
@@ -1076,7 +1110,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::TraceCounters => require(Operation::Trace).and_then(|()| text(trace::generate_counters())),
         ProcEntryType::TraceReceiveCounters => receive_counters::generate_receive_counters().map(String::into_bytes),
         ProcEntryType::TraceProviders => require(Operation::Trace).and_then(|()| text(trace::generate_providers())),
-        ProcEntryType::TraceTeardownDir => require(Operation::Trace).and_then(|()| text(String::from("<pid>\n"))),
+        ProcEntryType::TraceTeardownDir => require(Operation::Trace).and_then(|()| text(copy_text("<pid>\n"))),
         ProcEntryType::TraceTeardownPid(pid) => {
             require(Operation::Trace).and_then(|()| text(trace::generate_teardown_pid(pid)))
         }
@@ -1088,89 +1122,86 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::Pids => text(generate_pids()),
         ProcEntryType::KmsgSequence => {
             require(Operation::KernelLog)?;
-            text(crate::log_buffer::sequenced_snapshot())
+            text(crate::log_buffer::sequenced_snapshot().map_err(oom))
         },
         ProcEntryType::Kmsg => {
             // The serial ring can contain privileged TTY output. Authorize
             // before generating the open-time snapshot, as for console/check.
             require(Operation::KernelLog)?;
-            text(generate_kmsg())
+            text(crate::log_buffer::read_all().map_err(oom))
         },
         ProcEntryType::Mounts => Ok(generate_mounts()),
         ProcEntryType::XhciDir => {
-            let entries = list_xhci_entries();
-            text(entries.join("\n") + "\n")
+            listing(list_xhci_entries()?)
         }
         ProcEntryType::XhciTrace => text(xhci::generate_xhci_trace()),
         ProcEntryType::XhciCounters => text(xhci::generate_xhci_counters()),
-        ProcEntryType::XhciPointers => text(crate::drivers::xhci::describe_pointers()),
+        ProcEntryType::XhciPointers => xhci::generate_xhci_pointers().map(String::into_bytes),
         ProcEntryType::Ext2 => generate_ext2().map(String::into_bytes),
-        ProcEntryType::Filesystems => crate::fs::vfs::report(crate::fs::vfs::Report::State).map(String::into_bytes).map_err(|_| -5),
-        ProcEntryType::FsMutationCosts => crate::fs::vfs::mutation_costs().map(String::into_bytes).map_err(|_| -5),
+        ProcEntryType::Filesystems => crate::fs::vfs::report(crate::fs::vfs::Report::State).map(String::into_bytes).map_err(report_errno),
+        ProcEntryType::FsMutationCosts => crate::fs::vfs::mutation_costs().map(String::into_bytes).map_err(report_errno),
         ProcEntryType::MappingCache => {
             require(Operation::Trace)?;
             let mut report = String::new();
             let fs = crate::fs::vfs::root_filesystem().map_err(|error| -error.0)?;
             fs.report_mapping_cache(&mut report).map_err(|error| -error.0)?;
-            text(report)
+            Ok(report.into_bytes())
         }
         ProcEntryType::Frames => generate_frames().map(String::into_bytes),
         ProcEntryType::PageCache => {
             use core::fmt::Write;
-            let mut report = String::new();
-            report.try_reserve_exact(24 * 40).map_err(|_| -12)?;
-            let _ = writeln!(report, "absent_bound {}", crate::memory::file_map::absent_bound());
-            let _ = writeln!(report, "exec_copy_fallbacks {}", crate::memory::file_map::exec_copy_fallbacks());
-            let _ = writeln!(report, "etxtbsy_refusals {}", crate::memory::file_map::etxtbsy_refusals());
+            let mut report = Text::with_capacity(24 * 40)?;
+            writeln!(report, "absent_bound {}", crate::memory::file_map::absent_bound()).map_err(oom)?;
+            writeln!(report, "exec_copy_fallbacks {}", crate::memory::file_map::exec_copy_fallbacks()).map_err(oom)?;
+            writeln!(report, "etxtbsy_refusals {}", crate::memory::file_map::etxtbsy_refusals()).map_err(oom)?;
             let [fills, pages, errors, discarded] = crate::memory::file_map::fill_counts();
-            let _ = writeln!(report, "fills {}", fills);
-            let _ = writeln!(report, "fill_pages {}", pages);
-            let _ = writeln!(report, "fill_errors {}", errors);
-            let _ = writeln!(report, "fill_discarded {}", discarded);
+            writeln!(report, "fills {}", fills).map_err(oom)?;
+            writeln!(report, "fill_pages {}", pages).map_err(oom)?;
+            writeln!(report, "fill_errors {}", errors).map_err(oom)?;
+            writeln!(report, "fill_discarded {}", discarded).map_err(oom)?;
             let [issued, filled, dropped, waits] = crate::memory::file_map::readahead_counts();
-            let _ = writeln!(report, "readahead_issued {}", issued);
-            let _ = writeln!(report, "readahead_filled {}", filled);
-            let _ = writeln!(report, "readahead_dropped {}", dropped);
-            let _ = writeln!(report, "readahead_waits {}", waits);
+            writeln!(report, "readahead_issued {}", issued).map_err(oom)?;
+            writeln!(report, "readahead_filled {}", filled).map_err(oom)?;
+            writeln!(report, "readahead_dropped {}", dropped).map_err(oom)?;
+            writeln!(report, "readahead_waits {}", waits).map_err(oom)?;
             let charged = crate::memory::file_map::readahead_charged();
-            let _ = writeln!(report, "readahead_charged_frames {}", charged.frames);
-            let _ = writeln!(report, "readahead_charged_bytes {}", charged.bytes);
+            writeln!(report, "readahead_charged_frames {}", charged.frames).map_err(oom)?;
+            writeln!(report, "readahead_charged_bytes {}", charged.bytes).map_err(oom)?;
             // The FileCache and reclaim (docs/plans/e3-page-cache.md 16).
             let [resident, scanned, isolated, freed, busy] = crate::memory::file_map::cache_counts();
-            let _ = writeln!(report, "resident_pages {}", resident);
+            writeln!(report, "resident_pages {}", resident).map_err(oom)?;
             for (zone, [inactive, active]) in crate::memory::file_map::lru_lengths().iter().enumerate() {
                 let name = crate::memory::zone::name(zone);
-                let _ = writeln!(report, "lru_{}_inactive {}", name, inactive);
-                let _ = writeln!(report, "lru_{}_active {}", name, active);
+                writeln!(report, "lru_{}_inactive {}", name, inactive).map_err(oom)?;
+                writeln!(report, "lru_{}_active {}", name, active).map_err(oom)?;
             }
-            let _ = writeln!(report, "reclaim_scanned {}", scanned);
-            let _ = writeln!(report, "reclaim_isolated {}", isolated);
-            let _ = writeln!(report, "reclaim_freed {}", freed);
-            let _ = writeln!(report, "reclaim_busy {}", busy);
-            let _ = writeln!(report, "daemon_passes {}", crate::memory::file_map::page_daemon_passes());
-            text(report)
+            writeln!(report, "reclaim_scanned {}", scanned).map_err(oom)?;
+            writeln!(report, "reclaim_isolated {}", isolated).map_err(oom)?;
+            writeln!(report, "reclaim_freed {}", freed).map_err(oom)?;
+            writeln!(report, "reclaim_busy {}", busy).map_err(oom)?;
+            writeln!(report, "daemon_passes {}", crate::memory::file_map::page_daemon_passes()).map_err(oom)?;
+            Ok(report.finish().into_bytes())
         }
         ProcEntryType::Kmem => {
             // 3 frame-pool lines and the allocator's lines, each at most 96 bytes.
-            let mut report = String::new();
-            report.try_reserve_exact((3 + crate::memory::kmem::STATS_LINES) * 96).map_err(|_| -12)?;
+            let mut report = Text::with_capacity((3 + crate::memory::kmem::STATS_LINES) * 96)?;
             #[cfg(target_arch = "aarch64")]
             {
                 use core::fmt::Write;
 
                 let pool = crate::platform_config::frame_pool();
-                let _ = writeln!(report, "excluded_pa_bytes {}", pool.stats.excluded_pa_bytes);
-                let _ = writeln!(report, "excluded_va_bytes {}", pool.stats.excluded_va_bytes);
-                let _ = writeln!(report, "allocated_high_frames {}", crate::memory::frame_allocator::allocated_high_frames());
+                writeln!(report, "excluded_pa_bytes {}", pool.stats.excluded_pa_bytes).map_err(oom)?;
+                writeln!(report, "excluded_va_bytes {}", pool.stats.excluded_va_bytes).map_err(oom)?;
+                writeln!(report, "allocated_high_frames {}", crate::memory::frame_allocator::allocated_high_frames()).map_err(oom)?;
             }
-            let _ = crate::memory::kmem::write_stats(&mut report);
-            text(report)
+            crate::memory::kmem::write_stats(&mut report).map_err(oom)?;
+            Ok(report.finish().into_bytes())
         }
-        ProcEntryType::InputLedger => text(crate::input::stream::ledger()),
+        ProcEntryType::InputLedger => text(crate::input::stream::try_ledger().map_err(|e| -e.abs())),
         // syscall/fs.rs opens the live input::control descriptor for I/O.
         ProcEntryType::InputReplay => Err(-38),
-        ProcEntryType::BlockDir => text(String::from("cache\n")),
-        ProcEntryType::BlockCache => text(crate::block::cache_report::render(&crate::block::cache_kernel::system_cache().counters())),
+        ProcEntryType::BlockDir => text(copy_text("cache\n")),
+        ProcEntryType::BlockCache => text(crate::block::cache_report::try_render(&crate::block::cache_kernel::system_cache().counters()).map_err(oom)),
         ProcEntryType::NetDir => {
             let mut listing = Vec::new();
             listing.try_reserve_exact(18).map_err(|_| -12)?;
@@ -1181,14 +1212,14 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::NetTcp => crate::net::tcp::proc_net_tcp().map(String::into_bytes),
         ProcEntryType::NetTcpStats => crate::net::tcp::proc_net_tcp_stats().map(String::into_bytes),
         #[cfg(target_arch="x86_64")]
-        ProcEntryType::Gt710Pixels => require(Operation::Trace).map(|()|crate::gk208::proc_pixels()),
+        ProcEntryType::Gt710Pixels => require(Operation::Trace).and_then(|()| crate::gk208::proc_pixels()),
         #[cfg(target_arch="x86_64")]
-        ProcEntryType::Gt710Clocks => require(Operation::Trace).map(|()|crate::gk208::proc_clocks()),
+        ProcEntryType::Gt710Clocks => require(Operation::Trace).and_then(|()| crate::gk208::proc_clocks()),
         #[cfg(target_arch="x86_64")]
         ProcEntryType::Gt710CaseHeap => require(Operation::Trace).and_then(|()|crate::gpu::heap::record()),
         #[cfg(target_arch="x86_64")]
         ProcEntryType::Gt710Vblank => require(Operation::Trace).and_then(|()|crate::gk208::proc_vblank()),
-        ProcEntryType::ConsoleDir => text(String::from("check\n")),
+        ProcEntryType::ConsoleDir => text(copy_text("check\n")),
         #[cfg(target_arch="x86_64")]
         ProcEntryType::Gt710Ce => require(Operation::Trace).and_then(|()|crate::gk208::proc_ce(0)),
         #[cfg(all(target_arch="x86_64",feature="gt710_clock_probe"))]
@@ -1200,24 +1231,22 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         #[cfg(target_arch="x86_64")]
         ProcEntryType::Gt710Recovery => require(Operation::Trace).and_then(|()|crate::gk208::proc_ce(3)),
         ProcEntryType::ConsoleCheck => crate::console::proc_console_check().map(String::into_bytes),
-        ProcEntryType::FbconDir => text(String::from("check\n")),
+        ProcEntryType::FbconDir => text(copy_text("check\n")),
         ProcEntryType::FbconCheck => crate::console::proc_fbcon_check().map(String::into_bytes),
         ProcEntryType::BreenixDir => {
             // Directory listing
-            let mut listing = String::from("testing\next2\nframes\nfilesystems\nfs-mutation-costs\nmapping-cache\n");
-            if cfg!(target_arch = "aarch64") {
-                listing.push_str("kmem\n");
-            }
-            text(listing)
+            let base = "testing\next2\nframes\nfilesystems\nfs-mutation-costs\nmapping-cache\n";
+            let kmem = if cfg!(target_arch = "aarch64") { "kmem\n" } else { "" };
+            text(render(format_args!("{base}{kmem}")))
         }
         ProcEntryType::BreenixTesting => {
             #[cfg(feature = "testing")]
             {
-                text(String::from("1\n"))
+                text(copy_text("1\n"))
             }
             #[cfg(not(feature = "testing"))]
             {
-                text(String::from("0\n"))
+                text(copy_text("0\n"))
             }
         }
         ProcEntryType::PidDir(pid) => text(generate_pid_dir(pid)),
@@ -1225,16 +1254,16 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::PidStat(pid) => generate_pid_stat(pid),
         ProcEntryType::PidCmdline(pid) => generate_pid_cmdline(pid),
         ProcEntryType::PidTasks(pid) => {
-            let mut listing = String::new();
+            let mut listing = Text::default();
             for tid in thread_ids(pid)? {
-                listing.push_str(&alloc::format!("{tid}\n"));
+                listing.append_fmt(format_args!("{tid}\n"))?;
             }
-            text(listing)
+            Ok(listing.finish().into_bytes())
         }
-        ProcEntryType::PidTask(_, _) => text(String::from("kernel_output\n")),
+        ProcEntryType::PidTask(_, _) => text(copy_text("kernel_output\n")),
         ProcEntryType::PidTaskKernelOutput(pid, tid) => {
             crate::process::privilege::require_inspect(pid).map_err(|errno| -(errno as i32))?;
-            text(alloc::format!("{}\n", thread_kernel_output(pid, tid).ok_or(-2)?))
+            text(render(format_args!("{}\n", thread_kernel_output(pid, tid).ok_or(-2)?)))
         }
         // Opening a link without following it (O_NOFOLLOW), as on Linux.
         ProcEntryType::PidExe(_) | ProcEntryType::SelfLink => Err(-40),
@@ -1249,8 +1278,12 @@ fn require(operation: Operation) -> Result<(), i32> {
 }
 
 /// A text entry's content as bytes.
-fn text(content: String) -> Result<Vec<u8>, i32> {
-    Ok(content.into_bytes())
+fn text(content: Result<String, i32>) -> Result<Vec<u8>, i32> {
+    content.map(String::into_bytes)
+}
+
+fn report_errno(error: crate::fs::errno::Errno) -> i32 {
+    if error.0 == crate::syscall::errno::ENOMEM { OUT_OF_MEMORY } else { -5 }
 }
 
 /// Read from a procfs file by path
@@ -1282,33 +1315,29 @@ pub fn read_file(path: &str) -> Result<Vec<u8>, i32> {
 /// Settle queued orphan reclamation before snapshotting allocation counters
 /// and their persisted counterparts. Failures reach the reader.
 fn generate_ext2() -> Result<String, i32> {
-    crate::fs::vfs::report(crate::fs::vfs::Report::Allocation).map_err(|_| 5)
+    crate::fs::vfs::report(crate::fs::vfs::Report::Allocation).map_err(|error| -report_errno(error))
 }
 
 /// Generate /proc/uptime content
-fn generate_uptime() -> String {
-    use alloc::format;
-
+fn generate_uptime() -> Result<String, i32> {
     // Use the boot clock, independent of each architecture's timer frequency.
     let (uptime_secs, nanos) = crate::time::get_monotonic_time_ns();
     let uptime_frac = nanos / 10_000_000; // Two decimal places
 
     // Format: uptime_seconds idle_seconds
     // For now, idle is always 0 since we don't track it
-    format!("{}.{:02} 0.00\n", uptime_secs, uptime_frac)
+    render(format_args!("{}.{:02} 0.00\n", uptime_secs, uptime_frac))
 }
 
 /// Generate /proc/version content
-fn generate_version() -> String {
-    use alloc::format;
-
-    format!(
+fn generate_version() -> Result<String, i32> {
+    render(format_args!(
         "Breenix version {} ({}) (rustc {}) #{}\n",
         env!("CARGO_PKG_VERSION"),
         env!("CARGO_PKG_NAME"),
         "nightly", // Could be made more specific
         1          // Build number placeholder
-    )
+    ))
 }
 
 /// Generate /proc/breenix/frames: the frame census, then what became of process
@@ -1318,19 +1347,19 @@ fn generate_frames() -> Result<String, i32> {
     use crate::tracing::providers::teardown;
     use core::fmt::Write;
 
-    let mut text = crate::memory::frame_allocator::frame_census()?;
-    text.push_str(&crate::gpu::ownership_census());
-    text.push_str(&crate::window::ownership_census());
+    let mut text = Text::from_string(crate::memory::frame_allocator::frame_census()?);
+    text.append(&crate::gpu::try_ownership_census().map_err(oom)?)?;
+    text.append(&crate::window::try_ownership_census().map_err(oom)?)?;
     #[cfg(target_arch = "x86_64")]
     {
-        text.push_str(&crate::gpu::dma_owner::census());
-        text.push_str(&crate::gk208::resource::ownership_census());
+        text.append(&crate::gpu::dma_owner::try_census().map_err(oom)?)?;
+        text.append(&crate::gk208::resource::try_ownership_census().map_err(oom)?)?;
     }
     let (pending, parked) = crate::task::process_task::reclaim_queue_lengths();
     let outstanding = crate::process::with_process_manager(|manager| {
         manager.outstanding_retirement_receipts()
     }).ok_or(-3)?;
-    let _ = write!(
+    write!(
         text,
         "tables recorded={} returned={} lost={}\n\
          roots retired={} no_proof={} no_arch={} terminated={} undecided={} mid_retire={}\n\
@@ -1350,13 +1379,13 @@ fn generate_frames() -> Result<String, i32> {
         parked,
         outstanding,
         crate::boot::settled::settled() as u8
-    );
-    Ok(text)
+    ).map_err(oom)?;
+    Ok(text.finish())
 }
 
 /// Generate /proc/meminfo content
-fn generate_meminfo() -> String {
-    use alloc::format;
+fn generate_meminfo() -> Result<String, i32> {
+    use core::fmt::Write;
 
     let stats = crate::memory::frame_allocator::memory_stats();
 
@@ -1391,7 +1420,8 @@ fn generate_meminfo() -> String {
     // Kernel heap is 32 MiB fixed
     let kernel_stack_kb: u64 = 32 * 1024; // 32 MiB heap as rough kernel memory estimate
 
-    format!(
+    let mut output = Text::default();
+    write!(output,
         "MemTotal:       {:>8} kB\n\
          MemFree:        {:>8} kB\n\
          MemAvailable:   {:>8} kB\n\
@@ -1430,34 +1460,33 @@ fn generate_meminfo() -> String {
         0u64,     // No vmalloc tracking
         heap_free_kb,
         heap_peak_kb,
-    ) + &zone_meminfo()
+    ).map_err(oom)?;
+    append_zone_meminfo(&mut output)?;
+    Ok(output.finish())
 }
 
 /// `/proc/meminfo`'s per-zone lines (E1 plan 5.2): each zone's managed and
 /// free memory, the free counting frames on the buddy's lists and in the
 /// per-CPU page caches. A zone with no frames has no lines.
-fn zone_meminfo() -> String {
+fn append_zone_meminfo(text: &mut Text) -> Result<(), i32> {
     use core::fmt::Write;
-    let mut text = String::new();
     for (zone, stats) in crate::memory::frame_allocator::zone_stats().iter().enumerate() {
         if stats.present == 0 {
             continue;
         }
         let name = if zone == crate::memory::zone::DMA32 { "DMA32" } else { "Normal" };
-        let _ = write!(
+        write!(
             text,
             "Zone{name}Total: {:>8} kB\nZone{name}Free:  {:>8} kB\n",
             stats.present * 4,
             (stats.free + stats.cached) * 4
-        );
+        ).map_err(oom)?;
     }
-    text
+    Ok(())
 }
 
 /// Generate /proc/cpuinfo content
-fn generate_cpuinfo() -> String {
-    use alloc::format;
-
+fn generate_cpuinfo() -> Result<String, i32> {
     #[cfg(target_arch = "x86_64")]
     {
         if let Some(info) = crate::arch_impl::x86_64::cpuinfo::get() {
@@ -1472,10 +1501,10 @@ fn generate_cpuinfo() -> String {
             let cache_kb = info.cache_size_kb();
             let online = crate::arch_impl::x86_64::smp::cpus_online().max(1) as usize;
 
-            let mut output = String::new();
+            let mut output = Text::default();
             for cpu in 0..online {
                 use core::fmt::Write;
-                let _ = write!(
+                write!(
                     output,
                     "processor\t: {}\n\
                      vendor_id\t: {}\n\
@@ -1521,14 +1550,14 @@ fn generate_cpuinfo() -> String {
                     },
                     info.max_leaf,
                     info.clflush_size,
-                    info.flags_string(),
+                    info.flags(),
                     bogomips_int,
                     bogomips_frac,
-                );
+                ).map_err(oom)?;
             }
-            output
+            Ok(output.finish())
         } else {
-            format!("processor\t: 0\nmodel name\t: Unknown (CPUID not initialized)\n\n")
+            render(format_args!("processor\t: 0\nmodel name\t: Unknown (CPUID not initialized)\n\n"))
         }
     }
 
@@ -1538,9 +1567,9 @@ fn generate_cpuinfo() -> String {
             let part_name = info.part_name();
             let impl_name = info.implementer_name();
             let model_name = if part_name != "Unknown" {
-                format!("{} {}", impl_name, part_name)
+                render(format_args!("{impl_name} {part_name}"))?
             } else {
-                format!("{} (part 0x{:03x})", impl_name, info.part_number())
+                render(format_args!("{impl_name} (part 0x{:03x})", info.part_number()))?
             };
 
             // Get counter frequency for BogoMIPS (Linux ARM64: counter_freq * 2 / 1_000_000)
@@ -1551,10 +1580,10 @@ fn generate_cpuinfo() -> String {
             let num_cpus = crate::arch_impl::aarch64::smp::cpus_online() as usize;
             let num_cpus = if num_cpus == 0 { 1 } else { num_cpus };
 
-            let mut output = String::new();
+            let mut output = Text::default();
             for cpu_id in 0..num_cpus {
                 use core::fmt::Write;
-                let _ = write!(
+                write!(
                     output,
                     "processor\t: {}\n\
                      BogoMIPS\t: {}.{:02}\n\
@@ -1569,28 +1598,28 @@ fn generate_cpuinfo() -> String {
                     cpu_id,
                     bogomips_int,
                     bogomips_frac,
-                    info.features_string(),
+                    info.features(),
                     info.implementer(),
                     info.variant(),
                     info.part_number(),
                     info.revision(),
                     model_name,
                     info.pa_bits(),
-                );
+                ).map_err(oom)?;
             }
-            output
+            Ok(output.finish())
         } else {
-            format!("processor\t: 0\nmodel name\t: Unknown (CPU detection not initialized)\n\n")
+            render(format_args!("processor\t: 0\nmodel name\t: Unknown (CPU detection not initialized)\n\n"))
         }
     }
 }
 
 /// Generate /proc/slabinfo content
-fn generate_slabinfo() -> String {
+fn generate_slabinfo() -> Result<String, i32> {
     use crate::memory::slab::{FD_TABLE_SLAB, SIGNAL_HANDLERS_SLAB};
-    use alloc::format;
 
-    let mut out = String::from("# name            active   free  total  objsize  pct\n");
+    let mut out = Text::default();
+    out.append("# name            active   free  total  objsize  pct\n")?;
     for slab in &[&FD_TABLE_SLAB, &SIGNAL_HANDLERS_SLAB] {
         let s = slab.stats();
         let pct = if s.capacity > 0 {
@@ -1598,16 +1627,16 @@ fn generate_slabinfo() -> String {
         } else {
             0
         };
-        out.push_str(&format!(
+        out.append_fmt(format_args!(
             "{:<16}  {:>5}  {:>5}  {:>5}  {:>7}  {:>2}%\n",
             s.name, s.allocated, s.free, s.capacity, s.obj_size, pct,
-        ));
+        ))?;
     }
-    out
+    Ok(out.finish())
 }
 
 /// Generate /proc/stat content (kernel activity counters)
-fn generate_stat() -> String {
+fn generate_stat() -> Result<String, i32> {
     use crate::tracing::providers::counters::{
         COW_FAULT_TOTAL, CTX_SWITCH_TOTAL, EXEC_TOTAL, FORK_TOTAL, GPU_BYTES_UPLOADED,
         GPU_FULL_UPLOADS, GPU_PARTIAL_UPLOADS, IDLE_TICK_TOTAL, IRQ_TOTAL, SYSCALL_TOTAL,
@@ -1615,7 +1644,7 @@ fn generate_stat() -> String {
     };
     use core::fmt::Write;
 
-    let mut out = String::with_capacity(512);
+    let mut out = Text::default();
 
     // Per-CPU lines: "cpuN <timer_ticks> <idle_ticks>"
     let num_cpus = procfs_online_cpus();
@@ -1623,13 +1652,13 @@ fn generate_stat() -> String {
     for cpu in 0..num_cpus {
         let ticks = procfs_cpu_ticks(cpu);
         let idle = IDLE_TICK_TOTAL.get_cpu(cpu);
-        let _ = write!(out, "cpu{} {} {}\n", cpu, ticks, idle);
+        write!(out, "cpu{} {} {}\n", cpu, ticks, idle).map_err(oom)?;
     }
 
     let (cpu_online, cpu_sample_ticks, cpu_capacity_ticks) = procfs_cpu_accounting_ticks();
 
     // Aggregate counters (existing format, backwards compatible)
-    let _ = write!(
+    write!(
         out,
         "syscalls {}\n\
          interrupts {}\n\
@@ -1661,36 +1690,36 @@ fn generate_stat() -> String {
         GPU_BYTES_UPLOADED.aggregate(),
         GPU_FULL_UPLOADS.aggregate(),
         GPU_PARTIAL_UPLOADS.aggregate(),
-    );
+    ).map_err(oom)?;
     #[cfg(target_arch = "aarch64")]
     {
-        let _ = write!(
+        write!(
             out,
             "net_msi_irqs {}\n",
             crate::drivers::virtio::net_pci::msi_interrupt_count()
-        );
+        ).map_err(oom)?;
         // proc(5): the total, which also counts spurious acknowledges, then
         // each numbered source (the GIC INTID) summed over the online CPUs.
-        let _ = crate::arch_impl::aarch64::exception::IRQ_SOURCES.write_intr_line(
+        crate::arch_impl::aarch64::exception::IRQ_SOURCES.write_intr_line(
             &mut out,
             num_cpus,
             IRQ_TOTAL.aggregate(),
-        );
+        ).map_err(oom)?;
     }
-    out
+    Ok(out.finish())
 }
 
 /// Generate /proc/interrupts: a column per online CPU and a row per GIC INTID
 /// taken, with its controller and device.
 #[cfg(target_arch = "aarch64")]
-fn generate_interrupts() -> String {
-    let mut out = String::with_capacity(1024);
-    let _ = crate::arch_impl::aarch64::exception::IRQ_SOURCES.write_table(
+fn generate_interrupts() -> Result<String, i32> {
+    let mut out = Text::default();
+    crate::arch_impl::aarch64::exception::IRQ_SOURCES.write_table(
         &mut out,
         procfs_online_cpus(),
         crate::arch_impl::aarch64::exception::irq_source_label,
-    );
-    out
+    ).map_err(oom)?;
+    Ok(out.finish())
 }
 
 fn procfs_online_cpus() -> usize {
@@ -1730,12 +1759,10 @@ fn procfs_cpu_accounting_ticks() -> (usize, u64, u64) {
 }
 
 /// Generate /proc/cowinfo content (copy-on-write statistics)
-fn generate_cowinfo() -> String {
-    use alloc::format;
-
+fn generate_cowinfo() -> Result<String, i32> {
     let stats = crate::memory::cow_stats::get_stats();
 
-    format!(
+    render(format_args!(
         "total_faults {}\n\
          pages_copied {}\n\
          sole_owner_optimizations {}\n\
@@ -1746,7 +1773,7 @@ fn generate_cowinfo() -> String {
         stats.sole_owner_opt,
         stats.manager_path,
         stats.direct_path,
-    )
+    ))
 }
 
 /// Generate /proc/mounts content (mounted filesystems)
@@ -1755,24 +1782,15 @@ fn generate_mounts() -> Vec<u8> {
 }
 
 /// Generate /proc/pids content (newline-separated PID list)
-fn generate_pids() -> String {
-    use alloc::format;
-
+fn generate_pids() -> Result<String, i32> {
     let manager_guard = crate::process::manager();
-    let mut out = String::new();
+    let mut out = Text::default();
     if let Some(ref manager) = *manager_guard {
-        let mut pids = manager.all_pids();
-        pids.sort();
-        for pid in pids {
-            out.push_str(&format!("{}\n", pid.as_u64()));
+        for (pid, _) in manager.iter_processes() {
+            out.append_fmt(format_args!("{}\n", pid.as_u64()))?;
         }
     }
-    out
-}
-
-/// Generate /proc/kmsg content (kernel log ring buffer)
-fn generate_kmsg() -> String {
-    crate::log_buffer::read_all()
+    Ok(out.finish())
 }
 
 // =============================================================================
@@ -1803,7 +1821,14 @@ fn pid_exists(pid: u64) -> bool {
 /// This function acquires the process manager lock, so callers must NOT hold the
 /// PROCFS lock (to avoid lock ordering issues).
 fn lookup_pid_path(path: &str) -> Option<ProcEntry> {
-    let (pid, entry) = pid_path::parse(path)?;
+    resolve_pid_entry(pid_path::parse(path)?)
+}
+
+fn lookup_pid_relative(relative: &str) -> Option<ProcEntry> {
+    resolve_pid_entry(pid_path::parse_relative(relative)?)
+}
+
+fn resolve_pid_entry((pid, entry): (pid_path::Pid, pid_path::Entry)) -> Option<ProcEntry> {
     let pid = match pid {
         pid_path::Pid::Caller => current_pid()?,
         pid_path::Pid::Number(pid) => pid,
@@ -1876,19 +1901,16 @@ fn lookup_trace_teardown_path(path: &str) -> Option<ProcEntry> {
 /// Generate directory listing for /proc/[pid]
 ///
 /// Lists the available per-process files.
-fn generate_pid_dir(pid: u64) -> String {
-    use alloc::format;
-
+fn generate_pid_dir(pid: u64) -> Result<String, i32> {
     if !pid_exists(pid) {
-        return format!("Process {} not found\n", pid);
+        return render(format_args!("Process {pid} not found\n"));
     }
 
-    let mut listing = String::new();
+    let mut listing = Text::default();
     for name in PID_DIR_ENTRIES {
-        listing.push_str(name);
-        listing.push('\n');
+        listing.append_fmt(format_args!("{name}\n"))?;
     }
-    listing
+    Ok(listing.finish())
 }
 
 /// Generate /proc/[pid]/status content
@@ -1910,10 +1932,9 @@ fn generate_pid_dir(pid: u64) -> String {
 /// VmRSS:      120 kB
 /// VmPTE:      16 kB
 /// ```
-fn generate_pid_status(pid: u64) -> String {
+fn generate_pid_status(pid: u64) -> Result<String, i32> {
     use crate::process::ProcessId;
     use crate::process::ProcessState;
-    use alloc::format;
 
     // Charge in-flight time before acquiring PROCESS_MANAGER: scheduler is
     // Level 1 and process manager Level 2. The shared account retains exits.
@@ -1930,12 +1951,12 @@ fn generate_pid_status(pid: u64) -> String {
     });
     let manager = match manager_guard.as_ref() {
         Some(m) => m,
-        None => return String::from("Process manager not available\n"),
+        None => return copy_text("Process manager not available\n"),
     };
 
     let process = match manager.get_process(ProcessId::new(pid)) {
         Some(p) => p,
-        None => return format!("Process {} not found\n", pid),
+        None => return render(format_args!("Process {pid} not found\n")),
     };
 
     let state_str = scheduler_state.unwrap_or(match process.state {
@@ -1960,16 +1981,13 @@ fn generate_pid_status(pid: u64) -> String {
     };
 
     // Format children list
-    let children_str = if process.children.is_empty() {
-        String::new()
-    } else {
-        let child_strs: Vec<String> = process
-            .children
-            .iter()
-            .map(|c| format!("{}", c.as_u64()))
-            .collect();
-        child_strs.join(" ")
-    };
+    let mut children = Text::default();
+    for (i, child) in process.children.iter().enumerate() {
+        if i != 0 {
+            children.append(" ")?;
+        }
+        children.append_fmt(format_args!("{}", child.as_u64()))?;
+    }
 
     // Count open file descriptors
     let fd_count = process.fd_table.open_fd_count();
@@ -2000,7 +2018,7 @@ fn generate_pid_status(pid: u64) -> String {
     let (user_ns, system_ns) = process.cpu.split_ns();
     let cpu_time_us = user_ns / 1_000 + system_ns / 1_000;
 
-    format!(
+    render(format_args!(
         "Name:\t{}\n\
          Pid:\t{}\n\
          PPid:\t{}\n\
@@ -2035,7 +2053,7 @@ fn generate_pid_status(pid: u64) -> String {
         process.cred.egid,
         process.cred.sgid,
         process.cred.egid,
-        children_str,
+        children.as_str(),
         fd_count,
         // The bytes mapped as RLIMIT_AS counts them, from the address space's owner row.
         manager
@@ -2057,7 +2075,7 @@ fn generate_pid_status(pid: u64) -> String {
         cpu_sample_ticks,
         cpu_capacity_ticks,
         cpu_online,
-    )
+    ))
 }
 
 /// Generate /proc/[pid]/stat: the process in Linux's one-line layout

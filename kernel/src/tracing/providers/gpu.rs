@@ -57,7 +57,6 @@ static GPU_PATH_THREADS: AtomicU32 = AtomicU32::new(0);
 
 #[cfg(target_arch = "aarch64")]
 mod gpu_mask {
-    use alloc::{format, string::String};
     use core::panic::Location;
     use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
@@ -96,9 +95,8 @@ mod gpu_mask {
 
     /// Cold procfs diagnostic. Report only a coherent sample equal to the gauge read,
     /// once per start timestamp. A reset reading of 0 suppresses retained samples.
-    pub fn report(maximum: u64) -> String {
-        let mut output = String::new();
-        if maximum <= 500 { return output; }
+    pub fn report(maximum: u64) {
+        if maximum <= 500 { return; }
         for (cpu, slot) in SLOTS.iter().enumerate() {
             let sequence = slot.sequence.load(Ordering::Acquire);
             if sequence & 1 != 0 { continue; }
@@ -112,15 +110,14 @@ mod gpu_mask {
             if slot.printed.swap(start, Ordering::Relaxed) == start { continue; }
             // SAFETY: begin accepts only a static Location; the pointed-to object has static lifetime.
             let site = unsafe { &*site };
-            output.push_str(&format!("GPU_MASKED cpu={cpu} start={start} us={us} at={}:{}\n", site.file(), site.line()));
+            crate::serial_println!("GPU_MASKED cpu={cpu} start={start} us={us} at={}:{}", site.file(), site.line());
         }
-        output
     }
 }
 
 /// Read source attribution on the cold procfs path, after the gauge is sampled.
 #[cfg(target_arch = "aarch64")]
-pub fn irq_masked_sites(maximum: u64) -> alloc::string::String {
+pub fn report_irq_masked_sites(maximum: u64) {
     gpu_mask::report(maximum)
 }
 

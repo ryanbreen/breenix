@@ -10,7 +10,7 @@ pub(super) fn line_text(text:&str)->Result<(),&'static str> {
     rows.try_reserve(text.len()+1).map_err(|_|"display artifact storage exhausted")?;
     rows.extend_from_slice(text.as_bytes());rows.push(b'\n');Ok(())
 }
-pub(super) fn take()->Vec<u8> {
+pub(super) fn take(trailer: Option<&str>) -> Result<Vec<u8>, i32> {
     if let Some((row, anchor)) = super::clock::export() {
         if line(row).is_ok() { crate::serial_println!("{}", anchor); }
         else { crate::serial_println!("GT710_CLOCK_ERROR upload storage exhausted"); }
@@ -34,7 +34,12 @@ pub(super) fn take()->Vec<u8> {
         let _ = line(text);
         crate::serial_println!("{}", anchor);
     }
-    core::mem::take(&mut *ROWS.lock())
+    let mut rows = ROWS.lock();
+    if let Some(trailer) = trailer.filter(|_| !rows.is_empty()) {
+        rows.try_reserve(trailer.len()).map_err(|_| -12)?;
+        rows.extend_from_slice(trailer.as_bytes());
+    }
+    Ok(core::mem::take(&mut *rows))
 }
 
 pub(super) fn used() -> usize { ROWS.lock().len() }

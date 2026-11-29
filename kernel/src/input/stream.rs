@@ -1095,7 +1095,7 @@ impl Drop for InputFile {
     }
 }
 
-/// Return one terminal source outcome, using the same client rejection view as ledger().
+/// Return one terminal source outcome, using the same client rejection view as try_ledger().
 pub fn outcome(serial: u64) -> Option<Disposition> {
     let mut d = {
         let mut state = STATE.lock();
@@ -1159,8 +1159,6 @@ pub fn try_ledger() -> Result<alloc::string::String, i32> {
     Ok(out)
 }
 
-// E1-20 propagates try_ledger's error at the procfs read boundary.
-pub fn ledger() -> alloc::string::String { try_ledger().unwrap_or_default() }
 
 static RELEASE_WORK: WaitQueueHead = WaitQueueHead::new();
 static SERVICE_GENERATION: AtomicU64 = AtomicU64::new(0);

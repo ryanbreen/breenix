@@ -108,8 +108,3 @@ pub fn try_text() -> Result<String, i32> {
     let _ = writeln!(out, "fine_wake_requests={} fine_wake_irqs={} fine_wake_late_max_ns={}", requests, irqs, late);
     Ok(out)
 }
-
-// E1-20 propagates these errors at the procfs read boundary.
-pub fn full_text() -> String { try_full_text().unwrap_or_default() }
-
-pub fn text() -> String { try_text().unwrap_or_default() }
