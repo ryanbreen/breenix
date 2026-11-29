@@ -29,7 +29,11 @@ fn number(text: &str) -> Option<u64> {
 }
 
 pub(super) fn parse(path: &str) -> Option<(Pid, Entry)> {
-    let relative = path.strip_prefix("/proc/")?.trim_end_matches('/');
+    parse_relative(path.strip_prefix("/proc/")?)
+}
+
+pub(super) fn parse_relative(relative: &str) -> Option<(Pid, Entry)> {
+    let relative = relative.trim_end_matches('/');
     let (pid, tail) = relative.split_once('/').unwrap_or((relative, ""));
     let pid = if pid == "self" {
         Pid::Caller

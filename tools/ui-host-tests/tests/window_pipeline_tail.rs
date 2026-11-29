@@ -59,7 +59,7 @@ fn other_windows_do_not_erase_input_stage_evidence() {
     pipeline::record(10, 50, 7, 0);
     pipeline::record(11, 50, 7, 9);
     pipeline::record(12, 50, 7, 9);
-    let text = pipeline::text();
+    let text = pipeline::try_text().unwrap();
     assert!(text.ends_with("fine_wake_requests=4 fine_wake_irqs=3 fine_wake_late_max_ns=99\n"));
     let rows: Vec<Vec<u64>> = text
         .lines()
@@ -79,7 +79,7 @@ fn other_windows_do_not_erase_input_stage_evidence() {
     for n in 0..40000 {
         pipeline::record(14, 99, n, 0);
     }
-    let full = pipeline::full_text();
+    let full = pipeline::try_full_text().unwrap();
     let complete: Vec<_> = full.lines().collect();
     assert_eq!(complete.len(), 32768);
     assert_eq!(

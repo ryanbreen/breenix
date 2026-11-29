@@ -416,7 +416,7 @@ impl KickSlot {
         // Taken next to the caller's `at`, before the reservation and the
         // test hold, so the tick window and the counter interval share a start.
         let ticks = tick_baseline();
-        match self.reserve() {
+        match Self::reserve(self) {
             Some(reservation) => {
                 #[cfg(all(feature = "boot_tests", target_arch = "aarch64"))]
                 hold_exit_kick_test_publisher(pid);

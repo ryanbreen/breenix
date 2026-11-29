@@ -270,11 +270,6 @@ pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i64> {
     Ok(text)
 }
 
-// E1-20 propagates census refusal at the procfs read boundary.
-pub(crate) fn ownership_census() -> alloc::string::String {
-    try_ownership_census().unwrap_or_default()
-}
-
 /// Notify the device of the requests [`Core::flush`] made available, after the core's lock
 /// is released. The notification is an MMIO write, and a hypervisor may hold the writing
 /// CPU until its device model accepts it; no thread waits for the lock meanwhile. The
@@ -7303,16 +7298,16 @@ pub fn vt_resumed() {
 
 /// The admitted display catalogue for the native upload resource envelope.
 #[cfg(target_arch = "x86_64")]
-pub fn evidence_modes() -> Option<alloc::string::String> {
+pub fn evidence_modes() -> Result<Option<alloc::string::String>, i32> {
     with_core(|c| {
         use core::fmt::Write;
         let mut row = alloc::string::String::new();
-        row.try_reserve_exact(64 + c.display.modes.len() * 36).ok()?;
-        write!(row, "GT710_EVIDENCE_MODES {{\"default\":{},\"modes\":[", display::KERNEL_MODE).ok()?;
+        row.try_reserve_exact(64 + c.display.modes.len() * 36).map_err(|_| ENOMEM as i32)?;
+        write!(row, "GT710_EVIDENCE_MODES {{\"default\":{},\"modes\":[", display::KERNEL_MODE).map_err(|_| ENOMEM as i32)?;
         for (index, mode) in c.display.modes.iter().enumerate() {
-            let _ = write!(row, "{}[{},{},{}]", if index == 0 { "" } else { "," }, mode.width, mode.height, mode.scale);
+            write!(row, "{}[{},{},{}]", if index == 0 { "" } else { "," }, mode.width, mode.height, mode.scale).map_err(|_| ENOMEM as i32)?;
         }
         row.push_str("]}\n");
-        Some(row)
-    }).flatten()
+        Ok(row)
+    }).transpose()
 }

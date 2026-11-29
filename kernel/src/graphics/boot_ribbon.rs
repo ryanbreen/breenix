@@ -236,19 +236,21 @@ pub fn reached() -> Option<alloc::vec::Vec<bool>> {
     reached.extend(REACHED.iter().map(|v| v.load(Ordering::Acquire)));
     Some(reached)
 }
-pub fn records() -> alloc::string::String {
-    drain_snapshot();
+pub fn records() -> Result<alloc::string::String, i32> {
     use core::fmt::Write;
     let mut out = alloc::string::String::new();
+    out.try_reserve_exact(MARKERS.iter().map(|marker| marker.len() + 3).sum())
+        .map_err(|_| -12)?;
+    drain_snapshot();
     for (i, m) in MARKERS.iter().enumerate() {
-        let _ = writeln!(
+        writeln!(
             out,
             "{}|{}",
             u8::from(REACHED[i].load(Ordering::Acquire)),
             m
-        );
+        ).map_err(|_| -12)?;
     }
-    out
+    Ok(out)
 }
 
 /// Suite state observed by the same complete-line scanner as the stage producers.

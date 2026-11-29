@@ -257,9 +257,9 @@ mod runtime {
         }
     }
     /// Read current clocks without consuming either boot upload slot.
-    pub fn observe() -> Option<String> {
+    pub fn observe() -> Result<Option<String>, &'static str> {
         let base = BAR.load(Ordering::Acquire);
-        (base != 0).then(|| record(base, "GT710_CLOCK_SAMPLE_V1", "live").ok()).flatten()
+        (base != 0).then(|| record(base, "GT710_CLOCK_SAMPLE_V1", "live")).transpose()
     }
     fn record(base: usize, prefix: &str, phase: &str) -> Result<String, &'static str> {
         let sample = sample(|address| {

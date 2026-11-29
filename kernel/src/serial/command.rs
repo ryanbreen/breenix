@@ -4,8 +4,8 @@ use super::SerialInputStream;
 use crate::serial_println;
 use crate::serial_writer::console;
 use alloc::string::String;
-use alloc::vec::Vec;
 use futures_util::stream::StreamExt;
+use core::fmt;
 use spin::Once;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -58,6 +58,7 @@ pub async fn serial_command_task() {
 
     let mut input = SerialInputStream::new();
     let mut line_buffer = String::new();
+    let mut refused = false;
     // Send a prompt
     if !TTY_INPUT.load(Ordering::Acquire) {
         print_prompt();
@@ -86,7 +87,9 @@ pub async fn serial_command_task() {
                 // Echo newline
                 console(b"\r\n");
 
-                if !line_buffer.is_empty() {
+                if refused {
+                    refused = false;
+                } else if !line_buffer.is_empty() {
                     process_command(&line_buffer);
                     line_buffer.clear();
                 }
@@ -107,15 +110,21 @@ pub async fn serial_command_task() {
             // Ctrl+C (ASCII 0x03) - cancel current line
             0x03 => {
                 line_buffer.clear();
+                refused = false;
                 console(b"^C\r\n");
                 print_prompt();
             }
 
             // Regular printable characters
-            0x20..=0x7E => {
-                // Echo the character
-                console(&[byte]);
-                line_buffer.push(byte as char);
+            0x20..=0x7E if !refused => {
+                if line_buffer.try_reserve(1).is_err() {
+                    line_buffer.clear();
+                    refused = true;
+                    console(b"\r\nCommand discarded: out of memory\r\n");
+                } else {
+                    line_buffer.push(byte as char);
+                    console(&[byte]);
+                }
             }
 
             // Ignore other control characters
@@ -227,12 +236,10 @@ fn process_command(command: &str) {
         }
 
         "echo" => {
-            let rest: Vec<&str> = parts.collect();
-            if rest.is_empty() {
-                serial_println!("Usage: echo <message>");
+            if let Some(first) = parts.next() {
+                serial_println!("{}", Echo { first, rest: parts });
             } else {
-                let message = rest.join(" ");
-                serial_println!("{}", message);
+                serial_println!("Usage: echo <message>");
             }
         }
 
@@ -242,5 +249,21 @@ fn process_command(command: &str) {
                 cmd
             );
         }
+    }
+}
+
+
+struct Echo<'a> {
+    first: &'a str,
+    rest: core::str::SplitWhitespace<'a>,
+}
+
+impl fmt::Display for Echo<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.first)?;
+        for word in self.rest.clone() {
+            write!(f, " {word}")?;
+        }
+        Ok(())
     }
 }

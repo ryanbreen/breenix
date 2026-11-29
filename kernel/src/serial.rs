@@ -787,7 +787,7 @@ pub fn enable_serial_input() {
     // Initialize the input queue
     SERIAL_INPUT_QUEUE
         .try_init_once(|| ArrayQueue::new(256))
-        .expect("Serial input queue already initialized");
+        .expect("boot: serial input queue already initialized");
 
     // Enable receive interrupts (when data is available).
     crate::arch_without_interrupts(|| {
