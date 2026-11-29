@@ -257,13 +257,20 @@ fn packet_storage_moves_between_user_tcp_and_dma() {
 
         let rx_source = deliver_to_tcp(&flow, &payload);
         let mut received = [0u8; PAYLOAD];
+        let mut arrival_clones = 0;
         COPY_BYTES.set(0);
         let (read, rx_allocs) = fail_alloc::count(|| {
+            net::packet::FRAME_CLONES.set(0);
             receive_dma();
+            arrival_clones = net::packet::FRAME_CLONES.get();
             syscall::socket::sys_recvfrom(3, received.as_mut_ptr() as u64, PAYLOAD as u64, 0, 0, 0)
         });
         assert_eq!(read, SyscallResult::Ok(PAYLOAD as u64));
         assert_eq!(received, payload);
+        assert!(
+            arrival_clones <= 2,
+            "one in-order DMA frame took {arrival_clones} reference acquisitions before copy-out"
+        );
         let rx_direct = COPY.get().unwrap().1 == rx_source;
         let rx_copy_bytes = COPY_BYTES.get();
         let odd_join_direct = send_with_ring_full(&flow, &payload, 733).len() == 2;

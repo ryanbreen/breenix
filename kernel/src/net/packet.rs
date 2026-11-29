@@ -4,6 +4,11 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+#[cfg(not(any(target_os = "breenix", target_os = "none")))]
+std::thread_local! {
+    pub static FRAME_CLONES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 pub const FRAME_SIZE: usize = 4096;
 const RUN: usize = 16;
 
@@ -147,6 +152,8 @@ impl Frame {
 
 impl Clone for Frame {
     fn clone(&self) -> Self {
+        #[cfg(not(any(target_os = "breenix", target_os = "none")))]
+        FRAME_CLONES.set(FRAME_CLONES.get() + 1);
         self.0.refs.fetch_add(1, Ordering::Relaxed);
         Self(self.0)
     }
