@@ -60,7 +60,7 @@ use buckets::Buckets;
 
 use super::icmp::TcpMtuQuote;
 use super::ipv4::{Ipv4Packet, PROTOCOL_TCP};
-use super::packet::{Fragments, Frame, FramePool, Head, FRAME_SIZE};
+use super::packet::{Fragments, Frame, FramePool, Head, FRAME_SIZE, MAX_FRAGMENTS};
 use stream::Stream;
 
 // Bulk queues share the main pools. Keep a slice for independent progress
@@ -1100,6 +1100,13 @@ static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 static NEXT_READER: AtomicU64 = AtomicU64::new(1);
 
 impl TcpConnection {
+    /// Ordinary packets fit the default window without metadata growth.
+    /// Larger windows and unusually short segments may grow on demand.
+    fn try_prepare_stream(&mut self) -> Result<(), i32> {
+        self.tx_buffer.try_reserve(64).map_err(|_| ENOMEM)?;
+        self.rx_buffer.try_reserve(128).map_err(|_| ENOMEM)
+    }
+
     /// The one path by which received bytes enter `rx_buffer`, and the one
     /// place the publication instant is stamped.
     ///
@@ -1122,7 +1129,7 @@ impl TcpConnection {
             return 0;
         }
         for (piece, range) in bytes.ranges(offset, take) {
-            self.rx_buffer.push(piece.slice(range));
+            self.rx_buffer.push_reserved(piece.slice(range));
         }
         let (secs, nanos) = crate::time::get_monotonic_time_ns();
         self.rx_publish_ns = secs.saturating_mul(1_000_000_000).saturating_add(nanos);
@@ -1517,12 +1524,12 @@ impl TcpConnection {
         if take == 0 {
             return Ok(0);
         }
-        let pieces = fragments.slice(0, take);
+        let pieces = fragments.try_slice(0, take).map_err(|_| ENOBUFS)?;
         self.tx_buffer
-            .reserve(pieces.count())
+            .try_reserve(pieces.count())
             .map_err(|_| ENOBUFS)?;
         for piece in pieces.iter() {
-            self.tx_buffer.push(piece.clone());
+            self.tx_buffer.push_reserved(piece.clone());
         }
         Ok(take)
     }
@@ -1593,11 +1600,8 @@ impl TcpConnection {
 
         // Devices without gather, unresolved routes, and the current loopback
         // queue still take a contiguous TCP packet.
-        let mut packet = Vec::new();
-        packet
-            .try_reserve_exact(TCP_HEADER_MIN_SIZE + len)
+        let mut packet = super::packet::try_packet_buffer(TCP_HEADER_MIN_SIZE + len)
             .map_err(|_| BatchError::Refused)?;
-        packet.resize(TCP_HEADER_MIN_SIZE + len, 0);
         write_segment_header(seg, &[], &mut packet[..TCP_HEADER_MIN_SIZE]);
         self.tx_buffer
             .copy_to(offset, &mut packet[TCP_HEADER_MIN_SIZE..]);
@@ -2163,8 +2167,8 @@ impl TcpConnection {
                 if before < at {
                     return before;
                 }
-                let byte = payload.slice(offset + at, 1);
-                self.oob = Some(byte.iter().next().unwrap().bytes()[0]);
+                let (piece, range) = payload.ranges(offset + at, 1).next().unwrap();
+                self.oob = Some(piece.bytes()[range.start]);
                 self.rcv_up = None;
                 return at + 1 + self.publish_rx(payload, offset + at + 1, len - at - 1);
             }
@@ -2205,8 +2209,7 @@ impl TcpConnection {
         // urgent byte may split one more entry. Slots are counted below as the
         // bytes are taken, so this only sizes the allocation.
         let new_entries = payload.count() + spans + usize::from(self.rcv_up.is_some());
-        self.rx_buffer
-            .reserve(new_entries + spans)?;
+        self.rx_buffer.try_reserve(new_entries + spans)?;
         // In-order bytes are admitted even with no slot free (DEV-84(2)):
         // wherever the bytes at RCV.NXT do not fit, the highest queued span
         // is discarded (RFC 2018 §8) and the fit is tried again. In-order
@@ -2232,8 +2235,7 @@ impl TcpConnection {
             if next == Some(cursor) {
                 let span = self.pending_rx.take_front();
                 let len = span.bytes.len().min(until_fin);
-                let mut pieces = Fragments::new();
-                pieces.push(span.bytes.clone()).unwrap();
+                let pieces = Fragments::from_fragment(span.bytes.clone());
                 // A span taken whole moves its slot to the stream. An urgent
                 // byte can split it into two entries; the farther spans give
                 // way until it fits.
@@ -3181,7 +3183,7 @@ impl Inbound<'_> {
             } => {
                 let offset = start + offset;
                 if *replenished {
-                    Ok(data.slice(offset, len))
+                    data.try_slice(offset, len)
                 } else {
                     // The driver still owns these frames. Keep TCP data in
                     // the copy pool while the driver reposts its own storage.
@@ -3199,6 +3201,9 @@ fn copy_rx_fragments(
     progress: Option<(u64, usize)>,
     mut copy: impl FnMut(usize, &mut [u8]),
 ) -> Result<Fragments, ()> {
+    if len.div_ceil(FRAME_SIZE) > MAX_FRAGMENTS {
+        return Err(());
+    }
     let mut fragments = Fragments::new();
     for offset in (0..len).step_by(FRAME_SIZE) {
         let size = (len - offset).min(FRAME_SIZE);
@@ -3207,7 +3212,7 @@ fn copy_rx_fragments(
             .or_else(|| progress.and_then(|(owner, limit)| COPY_RX_FRAMES.take_progress(owner, limit)))
             .ok_or(())?;
         copy(offset, &mut frame.writable()[..size]);
-        fragments.push(frame.into_fragment(0..size))?;
+        fragments.try_push(frame.into_fragment(0..size))?;
     }
     Ok(fragments)
 }
@@ -3713,10 +3718,8 @@ pub fn send_tcp_packet(
     transmit(&seg, &[], [payload, &[]]);
 }
 
-/// Open a connection from `bind_addr`:`local_port`, the address and port its
-/// socket bound (an address of 0.0.0.0 lets the route choose), to
-/// `remote_ip`:`remote_port`. The connection takes over the socket's binding.
-/// EADDRNOTAVAIL when the four-tuple is in use, ENOMEM without memory for it.
+/// Open a connection for a fixture without socket stream preallocation.
+#[cfg(any(test, feature = "boot_tests"))]
 pub fn tcp_connect(
     bind_addr: [u8; 4],
     local_port: u16,
@@ -3725,6 +3728,33 @@ pub fn tcp_connect(
     owner_pid: crate::process::process::ProcessId,
     ttl: u8,
     rcvbuf: usize,
+) -> Result<ConnectionId, i32> {
+    connect(bind_addr, local_port, remote_ip, remote_port, owner_pid, ttl, rcvbuf, false)
+}
+
+/// Open a socket connection, taking over its binding on success.
+/// EADDRNOTAVAIL when the four-tuple is in use, ENOMEM without memory for it.
+pub(crate) fn tcp_connect_socket(
+    bind_addr: [u8; 4],
+    local_port: u16,
+    remote_ip: [u8; 4],
+    remote_port: u16,
+    owner_pid: crate::process::process::ProcessId,
+    ttl: u8,
+    rcvbuf: usize,
+) -> Result<ConnectionId, i32> {
+    connect(bind_addr, local_port, remote_ip, remote_port, owner_pid, ttl, rcvbuf, true)
+}
+
+fn connect(
+    bind_addr: [u8; 4],
+    local_port: u16,
+    remote_ip: [u8; 4],
+    remote_port: u16,
+    owner_pid: crate::process::process::ProcessId,
+    ttl: u8,
+    rcvbuf: usize,
+    prepare_stream: bool,
 ) -> Result<ConnectionId, i32> {
     ensure_timer_thread()?;
     let config = super::config();
@@ -3757,10 +3787,16 @@ pub fn tcp_connect(
     // The same tuple can replace an expired instance or an ownerless one in
     // TIME_WAIT. Its established and bind memberships already fit.
     with_tcp_connections(|connections| {
-        if let Some(old) = connections.get_mut(&conn_id) {
-            if !(old.expired(now_ms()) || old.orphaned && old.state == TcpState::TimeWait) {
-                return Err(EADDRNOTAVAIL);
-            }
+        let old = connections.get_mut(&conn_id);
+        if old.as_ref().is_some_and(|old| {
+            !(old.expired(now_ms()) || old.orphaned && old.state == TcpState::TimeWait)
+        }) {
+            return Err(EADDRNOTAVAIL);
+        }
+        if prepare_stream {
+            conn.try_prepare_stream()?;
+        }
+        if let Some(old) = old {
             conn.arm_retransmit();
             *old = conn;
         } else {
@@ -3874,7 +3910,17 @@ pub fn tcp_unlisten(id: ListenerId) {
 
 /// Take the child of listener `id` whose handshake finished first, if one is
 /// ready. It belongs to no socket until the caller ties it to one.
+#[cfg(any(test, feature = "boot_tests"))]
 pub fn tcp_accept(id: ListenerId) -> Option<ConnectionId> {
+    accept(id, false).and_then(Result::ok)
+}
+
+/// Prepare the oldest ready child before taking it out of the accept queue.
+pub(crate) fn tcp_accept_socket(id: ListenerId) -> Option<Result<ConnectionId, i32>> {
+    accept(id, true)
+}
+
+fn accept(id: ListenerId, prepare_stream: bool) -> Option<Result<ConnectionId, i32>> {
     with_tcp_connections(|connections| {
         let child = connections
             .connections_on_port(id.port)
@@ -3882,9 +3928,14 @@ pub fn tcp_accept(id: ListenerId) -> Option<ConnectionId> {
             .min_by_key(|conn| conn.accept_order)?
             .id;
         let conn = connections.get_mut(&child)?;
+        if prepare_stream {
+            if let Err(error) = conn.try_prepare_stream() {
+                return Some(Err(error));
+            }
+        }
         conn.parent = None;
         conn.parent_owner = None;
-        Some(conn.id)
+        Some(Ok(conn.id))
     })
 }
 
@@ -3900,19 +3951,10 @@ pub fn tcp_sendmsg(conn_id: &ConnectionId, data: &[u8], oob: bool) -> Result<usi
         buffer.copy_from_slice(&data[offset..offset + buffer.len()]);
         Ok(())
     });
-    debug_assert!(failure.is_none());
+    if let Some(error) = failure {
+        return Err(error);
+    }
     tcp_send_user_frames(conn_id, &permit, &fragments, 0, oob)
-}
-
-pub(crate) fn tcp_prepare_stream(conn_id: &ConnectionId) {
-    with_tcp_connections(|connections| {
-        if let Some(conn) = connections.get_mut(conn_id) {
-            // Ordinary packets fit the default window without metadata growth.
-            // Larger windows and unusually short segments may grow on demand.
-            let _ = conn.tx_buffer.reserve(64);
-            let _ = conn.rx_buffer.reserve(128);
-        }
-    });
 }
 
 pub(crate) struct SendPermit {
@@ -3935,7 +3977,9 @@ impl SendPermit {
             if let Err(error) = fill(offset, &mut frame.writable()[..take]) {
                 return (frames, Some(error));
             }
-            frames.push(frame.into_fragment(0..take)).unwrap();
+            if frames.try_push(frame.into_fragment(0..take)).is_err() {
+                return (Fragments::new(), Some(ENOBUFS));
+            }
             if frames.len() == self.len {
                 break;
             }
@@ -3968,7 +4012,7 @@ pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<Send
         if len != 0 && SEND_FRAMES.capacity() == 0 {
             return Err(ENOBUFS);
         }
-        let take = len.min(conn.tx_space()).min(FRAME_SIZE * super::packet::MAX_FRAGMENTS);
+        let take = len.min(conn.tx_space()).min(FRAME_SIZE * MAX_FRAGMENTS);
         if take == 0 && len != 0 {
             return Err(EAGAIN);
         }
@@ -4010,7 +4054,7 @@ pub(crate) fn tcp_send_user_frames(
     skip: usize,
     oob: bool,
 ) -> Result<usize, i32> {
-    let pieces = frames.slice(skip, frames.len() - skip);
+    let pieces = frames.try_slice(skip, frames.len() - skip).map_err(|_| ENOBUFS)?;
     with_connection_notify(conn_id, |conn| {
         if permit.incarnation != conn.incarnation {
             return Err(EPIPE);

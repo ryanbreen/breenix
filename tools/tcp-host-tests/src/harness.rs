@@ -237,6 +237,20 @@ impl Flow {
         Self::open_to(local_port, LOOPBACK_IP, tcp::LOOPBACK_MSS, false, false)
     }
 
+    pub fn connect_prepared(local_port: u16) -> Flow {
+        let id = tcp::tcp_connect_socket(
+            [0; 4],
+            local_port,
+            PEER_IP,
+            PEER_PORT,
+            crate::process::process::ProcessId(1),
+            64,
+            tcp::DEFAULT_RCVBUF,
+        )
+        .expect("connect with socket stream capacity");
+        Self::complete_open(id, SMSS as u16, false, false)
+    }
+
     fn open_to(local_port: u16, peer_ip: [u8; 4], mss: u16, lose_syn: bool, sack: bool) -> Flow {
         let id = tcp::tcp_connect(
             [0; 4],
@@ -248,6 +262,11 @@ impl Flow {
             tcp::DEFAULT_RCVBUF,
         )
         .expect("connect");
+        Self::complete_open(id, mss, lose_syn, sack)
+    }
+
+    fn complete_open(id: ConnectionId, mss: u16, lose_syn: bool, sack: bool) -> Flow {
+        let local_port = id.local_port;
         let sent = take_sent(local_port);
         assert_eq!(sent.len(), 1, "connect sent {sent:?}");
         assert_eq!(sent[0].flags & SYN, SYN);

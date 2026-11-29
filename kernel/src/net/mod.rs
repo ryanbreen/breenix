@@ -534,6 +534,8 @@ struct PendingArpPacket {
 
 static ARP_RX_REQUEUE_ALLOC_DROPS: AtomicU64 = AtomicU64::new(0);
 static ARP_PENDING_QUEUE: Mutex<Vec<PendingArpPacket>> = Mutex::new(Vec::new());
+#[cfg(target_arch = "aarch64")]
+static RX_LINEARIZE_DROPS: AtomicU64 = AtomicU64::new(0);
 
 fn enqueue_arp_pending_packet(next_hop: [u8; 4], ip_packet: Vec<u8>) -> Result<(), TxError> {
     let now_ms = crate::time::get_monotonic_time();
@@ -800,6 +802,11 @@ pub fn dump_loopback_state() {
         crate::socket::udp::rx_alloc_drops(),
         icmp::rx_reply_drops(),
         ARP_RX_REQUEUE_ALLOC_DROPS.load(Ordering::Relaxed),
+    );
+    #[cfg(target_arch = "aarch64")]
+    crate::serial_println!(
+        "net: rx_linearize_drops={}",
+        RX_LINEARIZE_DROPS.load(Ordering::Relaxed),
     );
     crate::task::scheduler::emit_wake_attribution_counters();
     if pump_tid != 0 {
@@ -1303,7 +1310,9 @@ pub fn process_rx_budgeted(budget: u32) -> PollOutcome {
             let Some(data) = net_mmio::receive() else {
                 break;
             };
-            process_packet_frames(&data);
+            if process_packet_frames(&data).is_err() {
+                RX_LINEARIZE_DROPS.fetch_add(1, Ordering::Relaxed);
+            }
             processed = true;
             remaining -= 1;
         }
@@ -1344,14 +1353,14 @@ pub fn current_packet_src_mac() -> [u8; 6] {
 }
 
 #[cfg(target_arch = "aarch64")]
-fn process_packet_frames(packet: &net_mmio::RxFrame) {
+fn process_packet_frames(packet: &net_mmio::RxFrame) -> Result<(), i32> {
     let frames = &packet.frames;
     let Some(first) = frames.iter().next() else {
-        return;
+        return Ok(());
     };
     let bytes = first.bytes();
     let Some(frame) = ethernet::EthernetFrame::parse(bytes) else {
-        return;
+        return Ok(());
     };
     if frame.ethertype == ethernet::ETHERTYPE_IPV4 {
         let available = frames.len() - ethernet::ETHERNET_HEADER_SIZE;
@@ -1359,7 +1368,7 @@ fn process_packet_frames(packet: &net_mmio::RxFrame) {
             if ip.protocol == ipv4::PROTOCOL_TCP {
                 begin_frame(&frame, frames.len());
                 ipv4::handle_ipv4_frames(&ip, packet);
-                return;
+                return Ok(());
             }
         }
     }
@@ -1367,13 +1376,12 @@ fn process_packet_frames(packet: &net_mmio::RxFrame) {
         process_packet(bytes);
     } else {
         // Non-TCP protocols still take their packet as one borrowed slice.
-        let mut data = Vec::new();
-        if data.try_reserve_exact(frames.len()).is_ok() {
-            data.resize(frames.len(), 0);
-            frames.copy_to(&mut data);
-            process_packet(&data);
-        }
+        let mut data = packet::try_packet_buffer(frames.len())
+            .map_err(|_| crate::syscall::errno::ENOBUFS)?;
+        frames.copy_to(&mut data);
+        process_packet(&data);
     }
+    Ok(())
 }
 
 fn begin_frame(frame: &ethernet::EthernetFrame, len: usize) {

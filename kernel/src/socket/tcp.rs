@@ -70,7 +70,6 @@ impl TcpSock {
     }
 
     pub fn connected(conn: ConnectionId) -> TcpSock {
-        tcp::tcp_prepare_stream(&conn);
         TcpSock {
             inner: Mutex::new(Inner {
                 state: TcpSockState::Connected(conn),
@@ -397,7 +396,7 @@ impl ProtoOps for TcpSock {
         };
         // SO_RCVTIMEO bounds accept as it bounds a receive, with EAGAIN.
         let deadline = sk.common.rcv_deadline();
-        let conn = wait_until(sk, nonblock, deadline, || tcp::tcp_accept(id).map(Ok))?;
+        let conn = wait_until(sk, nonblock, deadline, || tcp::tcp_accept_socket(id))?;
         let peer = SockAddr::Inet {
             addr: conn.remote_ip,
             port: conn.remote_port,
@@ -452,17 +451,17 @@ impl ProtoOps for TcpSock {
                 TcpSockState::Listening { .. } => return Err(errno::EISCONN),
             };
             // The connection takes over the binding, or the socket keeps it.
-            let conn =
-                match tcp::tcp_connect(bind_addr, local_port, remote_ip, remote_port, pid, ttl, rcvbuf) {
-                    Ok(conn) => conn,
-                    Err(error) => {
-                        if autobound {
-                            tcp::tcp_unbind_port(bind_addr, local_port);
-                        }
-                        return Err(error);
+            let conn = match tcp::tcp_connect_socket(
+                bind_addr, local_port, remote_ip, remote_port, pid, ttl, rcvbuf,
+            ) {
+                Ok(conn) => conn,
+                Err(error) => {
+                    if autobound {
+                        tcp::tcp_unbind_port(bind_addr, local_port);
                     }
-                };
-            tcp::tcp_prepare_stream(&conn);
+                    return Err(error);
+                }
+            };
             tcp::tcp_set_owner(&conn, Arc::downgrade(sk));
             apply_options(sk, &conn);
             inner.state = TcpSockState::Connected(conn);
