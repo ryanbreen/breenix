@@ -41,6 +41,9 @@ impl Wake for WakeCount {
 
 #[test]
 fn serial_input_delivers_queued_bytes_and_wakes_pending_consumer() {
+    rx::SERIAL_INPUT_QUEUE
+        .try_init_once(|| crossbeam_queue::ArrayQueue::new(256))
+        .unwrap();
     let mut stream = rx::SerialInputStream::new();
     let wake_count = Arc::new(WakeCount(AtomicUsize::new(0)));
     let waker = Waker::from(wake_count.clone());
