@@ -335,3 +335,31 @@ fn the_shrinker_is_bounded_by_its_target_and_one_batch() {
     assert_eq!(cached(&node), 200);
     drop(binding);
 }
+
+/// A page reclaim keeps for its state (here dirty bytes) and that a
+/// truncation takes out of its cache between the scan's verdict and its
+/// putback must leave the lists for good: the scan's reference is then the
+/// frame's last, and the allocator's free lists share the descriptor's link
+/// words with the LRU lists. Red at 4ddbaf390, where the putback put the
+/// frame back on the active list and the scan's drop then freed it.
+#[test]
+fn a_page_truncated_while_isolated_is_freed_off_the_lists() {
+    own_lru_pool();
+    let (fs, made) = files(3_406_010, &[b"cut"], &[4]);
+    let node = fs.open(made[0].0).unwrap();
+    let store = bind_host(node.clone(), made[0].1.len() as u64, true, true, true);
+    for page in 0..4 {
+        store.store(page * BLOCK_SIZE as u64, 0x5a).unwrap();
+    }
+    drop(store);
+    assert_eq!(node.map.cache_counts().1, 4, "the dirty pages");
+    let (cutter, cut) = (fs.clone(), node.clone());
+    fill_window::on_judged(Some(Box::new(move |_| {
+        cutter.resize(&cut, 0, false, &|_| Ok(())).unwrap();
+    })));
+    let report = reclaim(8, true);
+    fill_window::on_judged(None);
+    assert_eq!((report.isolated, report.freed), (4, 0), "the dirty pages' scan: {report:?}");
+    assert_eq!(cached(&node), 0, "pages left after the truncation");
+    assert_eq!(page_daemon_pass(64).isolated, 0, "the lists still hold the truncated pages");
+}

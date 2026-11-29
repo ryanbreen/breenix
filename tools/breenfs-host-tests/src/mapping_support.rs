@@ -279,7 +279,11 @@ impl CachePage {
 }
 impl Drop for CachePage {
     fn drop(&mut self) {
-        if desc(self.frame).refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let desc = desc(self.frame);
+        if desc.refs.fetch_sub(1, Ordering::AcqRel) == 1 {
+            // The allocator's free lists share the descriptor's link words
+            // with the LRU lists, so a frame is freed only once it is off them.
+            assert_eq!(desc.pflags() as u8 & (lru::ON_LRU | lru::ISOLATED), 0, "a frame freed while the LRU links it");
             // SAFETY: the last reference to a frame `allocate` made.
             unsafe { alloc::alloc::dealloc(self.frame.0 as *mut u8, HOST_FRAME) };
         }

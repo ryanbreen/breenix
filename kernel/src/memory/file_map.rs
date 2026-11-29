@@ -1252,6 +1252,8 @@ pub(crate) fn reclaim(target: usize, wait: bool) -> ReclaimReport {
                 };
             }
             let freed = verdicts[..isolated].iter().filter(|v| **v == Verdict::Evicted).count();
+            #[cfg(test)]
+            fill_window::judged(isolated as u64);
             // The isolated pages go back, or off the lists for good, under
             // the lock this call took once: it waits here even in direct
             // reclaim, since its holders only edit lists, with interrupts
@@ -3130,6 +3132,18 @@ pub mod fill_window {
     }
     pub(super) fn isolated(pages: u64) {
         run(&ISOLATED, pages);
+    }
+    std::thread_local! {
+        static JUDGED: RefCell<Hook> = const { RefCell::new(None) };
+    }
+    /// Run `hook(pages)` when this thread's reclaim scan has judged its
+    /// `pages` isolated pages, after it released their caches' locks and
+    /// before it puts the kept ones back on the lists.
+    pub fn on_judged(hook: Hook) {
+        JUDGED.with(|slot| *slot.borrow_mut() = hook);
+    }
+    pub(super) fn judged(pages: u64) {
+        run(&JUDGED, pages);
     }
 }
 
