@@ -1395,27 +1395,36 @@ fn pressure_wants() -> [usize; super::zone::ZONES] {
 }
 
 /// The page daemon's state between its rounds (12.4).
-pub(crate) struct PageDaemon {}
+pub(crate) struct PageDaemon {
+    /// The last round's pass freed 0 pages: pressure alone does not end the
+    /// next round's wait early, or the daemon would run pass after pass
+    /// while nothing is reclaimable.
+    stalled: bool,
+}
 
 impl PageDaemon {
     pub(crate) const fn new() -> Self {
-        Self {}
+        Self { stalled: false }
     }
 
     /// One round: `wait(early)` sleeps up to one period, ending early once
-    /// `early()` holds; then the zones under pressure in `wants()` (each
-    /// zone's want, 0 for a zone not under pressure) get a pass, through
-    /// `pass(zones, want)`, which returns the pages it freed. Returns `None`
-    /// when no zone was under pressure, and the pages freed otherwise.
+    /// `early()` holds, which is never after a round that freed 0 pages;
+    /// then the zones under pressure in `wants()` (each zone's want, 0 for
+    /// a zone not under pressure) get a pass, through `pass(zones, want)`,
+    /// which returns the pages it freed. Returns `None` when no zone was
+    /// under pressure, and the pages freed otherwise.
     pub(crate) fn round<const N: usize>(
         &mut self,
         wants: impl Fn() -> [usize; N],
         wait: impl FnOnce(&dyn Fn() -> bool),
         mut pass: impl FnMut(core::ops::Range<usize>, usize) -> usize,
     ) -> Option<usize> {
-        wait(&|| wants().iter().any(|&want| want != 0));
+        let stalled = self.stalled;
+        wait(&|| !stalled && wants().iter().any(|&want| want != 0));
         let want: usize = wants().iter().sum();
-        (want != 0).then(|| pass(0..N, want))
+        let freed = (want != 0).then(|| pass(0..N, want));
+        self.stalled = freed == Some(0);
+        freed
     }
 }
 
