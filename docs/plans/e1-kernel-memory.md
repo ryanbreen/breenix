@@ -2760,6 +2760,12 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
     is therefore unreachable from a refused allocation in the driver. The driver check is
     `contended_publication_write_completes_when_heap_refuses_a_waiter` (`tests/ahci_admission_test.py`).
     BreenFS's in-memory sweep device cannot reach the driver, so no BreenFS-side check is added.
+  - Open, for the coordinator: the RAM block device (`block/memory_device.rs`) under the volatile
+    BreenFS mount of /tmp and /run (`fs/vfs/boot.rs`, `mount_volatile_if_needed`) takes a heap
+    entry and a frame on a page's first write and reports a refusal as `IoError`. A publication
+    there abandons N and latches that mount, C3's mechanism on a device #3368 did not cover.
+    Preallocating its 64 MiB, reserving at admission, or reporting a retryable refusal is a
+    choice of that device's memory budget and interface, so this PR leaves it.
   - `tools/vfs-host-tests` compiles the BreenFS core through its own module list. It now declares
     `ordered`, and its error adapter drops `AhciReadError::WaiterAllocation`, which #3368 removed.
   - `tests/breenfs_commit_preemption_test.py` follows the loops this PR moved: `drain_dirty`,
