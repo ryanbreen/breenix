@@ -275,3 +275,64 @@ fn packet_storage_moves_between_user_tcp_and_dma() {
     WIRE.set(false);
     drop(sk);
 }
+
+#[test]
+fn connection_reads_release_fragment_admission() {
+    let _serial = harness::lock(5_100_000);
+    let mut first = Flow::connect(40502);
+    let mut second = Flow::connect(40503);
+
+    // A slow reader consumes the fragment allowance before its byte window.
+    for _ in 0..96 {
+        first.send(64);
+    }
+    let drops = harness::stat("rx_admission_drops");
+    let first_overflow = [0x5a; 64];
+    first.send(first_overflow.len());
+    assert_eq!(harness::stat("rx_admission_drops"), drops + 1);
+
+    second.send(64);
+    assert_eq!(second.read(64), 64);
+    assert_eq!(first.read(64), 64);
+    // The next write to the freed slot is accepted at the original sequence.
+    let segment = tcp::build_tcp_packet_with_checksum(
+        PEER_IP,
+        net::LOCAL_IP,
+        first.id.remote_port,
+        first.id.local_port,
+        first.peer_next().wrapping_sub(64),
+        first.info().send_unack,
+        tcp::TcpFlags::ack(),
+        65_535,
+        &first_overflow,
+    );
+    let ip = net::ipv4::Ipv4Packet {
+        src_ip: PEER_IP,
+        dst_ip: net::LOCAL_IP,
+        payload: &segment,
+    };
+    tcp::handle_tcp(&ip, segment.as_slice());
+    assert_eq!(first.read(96 * 64), 96 * 64);
+    tcp::tcp_close_connection(&first.id, true, false).unwrap();
+    tcp::tcp_close_connection(&second.id, true, false).unwrap();
+}
+
+#[test]
+fn connection_ack_releases_fragment_admission() {
+    let _serial = harness::lock(5_200_000);
+    let first = Flow::connect(40504);
+    let second = Flow::connect(40505);
+
+    for _ in 0..64 {
+        first.write(64);
+    }
+    assert_eq!(
+        tcp::tcp_sendmsg(&first.id, &[0x5a; 64], false),
+        Err(crate::errno::EAGAIN)
+    );
+    second.write(64);
+    first.ack(first.info().send_max);
+    first.write(64);
+    tcp::tcp_close_connection(&first.id, true, false).unwrap();
+    tcp::tcp_close_connection(&second.id, true, false).unwrap();
+}
