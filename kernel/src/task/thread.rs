@@ -1388,11 +1388,25 @@ impl Drop for KillCustody {
 
 impl Clone for Thread {
     fn clone(&self) -> Self {
+        self.clone_named(self.name.clone())
+    }
+}
+
+impl Thread {
+    /// `clone`, refused when the thread's owned name cannot be copied: the
+    /// form fork and fork-style clone snapshot the parent's thread with
+    /// (E1-13).
+    pub fn try_clone(&self) -> Result<Thread, super::fallible::NoMemory> {
+        Ok(self.clone_named(super::fallible::try_string(&self.name)?))
+    }
+
+    /// A copy of this thread carrying `name`, which the caller has copied.
+    fn clone_named(&self, name: alloc::string::String) -> Thread {
         Thread {
             id: self.id,
             wake: None,
             park: super::park::ParkState::new(),
-            name: self.name.clone(),
+            name,
             state: self.state,
             #[cfg(target_arch = "aarch64")]
             wait_site: WaitSite::default(),
@@ -1488,13 +1502,7 @@ impl Thread {
     /// the row when its name cannot be copied. Fork, clone and spawn make the
     /// copy before they publish the row (E1-13).
     pub fn try_publish_to_scheduler(&mut self) -> Result<Thread, super::fallible::NoMemory> {
-        let name = super::fallible::try_string(&self.name)?;
-        // The row keeps its name; the copy is made around an empty one, which
-        // clones without allocating.
-        let row_name = core::mem::take(&mut self.name);
-        let mut published = self.clone();
-        self.name = row_name;
-        published.name = name;
+        let published = self.try_clone()?;
         Ok(self.finish_publication(published))
     }
 

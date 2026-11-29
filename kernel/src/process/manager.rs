@@ -3043,11 +3043,11 @@ impl ProcessManager {
 
             // Clone what we need to avoid borrow issues
             (
-                parent.name.clone(),
+                crate::task::fallible::try_string(&parent.name).map_err(|_| "fork allocation failed")?,
                 parent.entry_point,
                 parent.pgid,
                 parent.cwd.try_copy().map_err(|_| "fork allocation failed")?,
-                _parent_thread.clone(),
+                _parent_thread.try_clone().map_err(|_| "fork allocation failed")?,
                 if _parent_thread.privilege == crate::task::thread::ThreadPrivilege::User {
                     Some(crate::arch_impl::x86_64::fpu::FpuState::inherit(_parent_thread.id, _parent_thread.fpu.as_ref())?)
                 } else {
@@ -3210,7 +3210,8 @@ impl ProcessManager {
                 .main_thread
                 .as_ref()
                 .ok_or("Parent process has no main thread")?
-                .clone();
+                .try_clone()
+                .map_err(|_| "fork allocation failed")?;
             // A CLONE_VM caller supplies its own thread and process state,
             // but another row can own the table and its mapping metadata.
             let (owner_pid, owner) = if parent.page_table.is_some() {
@@ -3927,7 +3928,7 @@ impl ProcessManager {
         } else {
             crate::arch_impl::x86_64::fpu::FpuState::allocate(false)?
         };
-        let parent_thread = parent_thread.clone();
+        let parent_thread = parent_thread.try_clone().map_err(|_| "fork allocation failed")?;
 
         // Allocate a new PID for the child
         let child_pid = self.allocate_ordinary_pid();
