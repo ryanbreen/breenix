@@ -2223,6 +2223,12 @@ impl<W: Wait> MountState<W> {
         self.edited(objects, result)
     }
 }
+/// What a sync waits on: its receipt, or, when the heap refused one, the
+/// open generation it would have named (E1-15 review M4).
+enum SyncReceipt {
+    Waiter(Arc<super::commit::FsyncWaiter>),
+    Generation(u64),
+}
 /// Generation N from freeze to install, owned by its publication (E24
 /// coordinator 597/601). Preparation runs on it without mount exclusion and
 /// may yield anywhere (ruling 488); foreground state is not reachable from it.
@@ -4821,7 +4827,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         Err(if branch == "prepare-reap" { error } else { Errno(EIO) })
     }
     fn sync_generation(&self, deadline: Option<u64>, closing: bool) -> Result<(), Errno> {
-        let waiter = {
+        let receipt = {
             let mut state = self.mutation_admission_lock(CostOp::Fsync)?;
             if state.failed {
                 return Err(Errno(EIO));
@@ -4873,33 +4879,61 @@ impl<W: Wait + 'static> BreenFs<W> {
                 self.inner.signal.wake_all();
                 return Err(error);
             }
-            let Some(waiter) = state.committer.as_mut().ok_or(Errno(EIO))?.try_waiter(|receipt| {
+            let committer = state.committer.as_mut().ok_or(Errno(EIO))?;
+            if committer.read_only() {
+                return Err(Errno(EIO));
+            }
+            let generation = committer.open_generation();
+            let receipt = committer.try_waiter(|receipt| {
                 #[cfg(test)]
                 if measurement::receipt_refused() { return None; }
                 Arc::try_new(receipt).ok()
-            }) else {
-                drop(state);
-                self.inner.signal.wake_all();
-                return Err(Errno(ENOMEM));
-            };
+            });
             self.inner.signal.requested.store(true, Ordering::Release);
-            waiter
+            // A refused receipt waits for the durable generation instead
+            // (E1-15 review M4). A caller that changed the open generation
+            // before this sync, as a snapshot request does, must not learn
+            // ENOMEM for a change the next commit publishes.
+            receipt.map_or(SyncReceipt::Generation(generation), SyncReceipt::Waiter)
         };
         self.inner.signal.worker.wake();
         loop {
             let observed = self.inner.signal.epoch();
-            if let Some(result) = waiter.result() {
-                return result.map_err(|_| Errno(EIO));
+            if let Some(result) = self.sync_result(&receipt) {
+                return result;
             }
             if deadline.is_some_and(|limit| monotonic_ns() >= limit) {
                 return Err(Errno(ETIMEDOUT));
             }
             // Host conformance drives the same worker pass explicitly. Kernel
-            // callers only sleep; the mount's commit kthread performs the I/O.
+            // callers only sleep; the mount's commit kthread performs the I/O
+            // and retries a pass that returned ENOMEM.
             #[cfg(test)]
-            measurement::as_worker(self, || self.commit_due(monotonic_ns()))?;
-            if waiter.result().is_none() {
+            if let Err(error) = measurement::as_worker(self, || self.commit_due(monotonic_ns())) {
+                if error != Errno(ENOMEM) { return Err(error); }
+            }
+            if self.sync_result(&receipt).is_none() {
                 self.mutation_wait(CostOp::Fsync, observed, deadline)?;
+            }
+        }
+    }
+    /// The outcome a sync's receipt reports, or None while it is pending.
+    fn sync_result(&self, receipt: &SyncReceipt) -> Option<Result<(), Errno>> {
+        match receipt {
+            SyncReceipt::Waiter(waiter) => waiter.result().map(|result| result.map_err(|_| Errno(EIO))),
+            SyncReceipt::Generation(generation) => {
+                let state = self.inner.state.lock();
+                if state.failed {
+                    return Some(Err(Errno(EIO)));
+                }
+                if state.durable.generation >= *generation {
+                    return Some(Ok(()));
+                }
+                // An earlier publication may have taken the request.
+                self.inner.signal.requested.store(true, Ordering::Release);
+                drop(state);
+                self.inner.signal.worker.wake();
+                None
             }
         }
     }

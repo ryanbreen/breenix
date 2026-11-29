@@ -138,6 +138,10 @@ impl Committer {
     pub fn read_only(&self) -> bool {
         self.failed || self.durable.ro_compat != 0
     }
+    /// The generation a receipt taken now would name.
+    pub fn open_generation(&self) -> u64 {
+        self.open_generation
+    }
     fn new_waiter(&self) -> FsyncWaiter {
         FsyncWaiter {
             generation: self.open_generation,
