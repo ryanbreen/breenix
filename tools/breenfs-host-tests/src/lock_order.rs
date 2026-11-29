@@ -480,7 +480,9 @@ fn publication_hold(read_only: bool) {
         fs.clone()
     };
     disk.stop("reader-a", true, false);
-    let a = spawn("reader-a", move || read_all(&reader, inos.f, BLOCK_SIZE));
+    // On the writer's mount, A is a population (`reader_a`): a write of the
+    // file waits for a `read` of it from E3-7.
+    let a = spawn("reader-a", move || reader_a(&reader, inos.f, 0, read_only));
     // Each time A is in the device, publish a generation that moves the
     // block it is reading, so its next pass needs the device again.
     let mut refused = 0;
@@ -508,7 +510,7 @@ fn publication_hold(read_only: bool) {
     }
     disk.release();
     let read = join(a, "reader A did not finish").unwrap();
-    assert_eq!(read.len(), BLOCK_SIZE);
+    assert_eq!(read, BLOCK_SIZE);
     assert!(refused != 0, "no publication waited for the reader's hold");
 }
 
@@ -569,6 +571,24 @@ fn a_fetched_node_stays_in_the_views_buffer_cache() {
     assert_eq!(disk.reads.load(Ordering::SeqCst) - reads, 0, "the lookup read the device again");
 }
 
+/// Reader A of block `index` of `ino` on `reader`. On a read-only mount it
+/// is `read`, in passes. On the writer's own mount it is a population of
+/// that page, a fill that holds no I/O lock: from E3-7 a `read` there holds
+/// the file's I/O lock shared (docs/plans/e3-page-cache.md 7.3), so a write
+/// of the same file waits for it, while a population's fill can still be in
+/// the device when the write's commit moves its block. Returns the bytes A
+/// read, or put in the cache.
+fn reader_a(reader: &Arc<Fs>, ino: u64, index: u64, read_only: bool) -> Result<usize, Errno> {
+    let node = reader.open(ino)?;
+    if read_only {
+        let mut bytes = vec![0; BLOCK_SIZE];
+        return reader.read(&node, index * BLOCK_SIZE as u64, &mut bytes);
+    }
+    let population = crate::memory::file_map::populate(&node, index, 1).map_err(|error| Errno(error.errno()))?;
+    drop(population);
+    Ok(if node.map.resident_indices().contains(&index) { BLOCK_SIZE } else { 0 })
+}
+
 fn reuse_past_the_horizon(read_only: bool) {
     let (disk, inos) = image();
     let fs = mount(&disk, 126);
@@ -578,18 +598,17 @@ fn reuse_past_the_horizon(read_only: bool) {
         fs.clone()
     };
     // Warm block 0's path, so A's first device request is block 1's data.
+    // A read through the cache reads block 1 ahead (8.1), so the writer's
+    // mount drops that page again.
     let node = reader.open(inos.f).unwrap();
     let mut first = vec![0; BLOCK_SIZE];
     assert_eq!(reader.read(&node, 0, &mut first), Ok(BLOCK_SIZE));
+    crate::memory::file_map::advise_dontneed(&node, 1, 2);
     let old = phys(&fs, inos.f, 1);
     disk.stop("reader-a", true, false);
     let a = {
         let reader = reader.clone();
-        spawn("reader-a", move || {
-            let node = reader.open(inos.f).unwrap();
-            let mut bytes = vec![0; BLOCK_SIZE];
-            reader.read(&node, BLOCK_SIZE as u64, &mut bytes).map(|_| bytes)
-        })
+        spawn("reader-a", move || reader_a(&reader, inos.f, 1, read_only))
     };
     disk.entered(1, "reader A never reached the device");
     // P+1 releases A's block; P+2 to P+4 publish and allocate.

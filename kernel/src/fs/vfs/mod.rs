@@ -135,6 +135,23 @@ impl VNode {
         }
     }
 
+    /// A second VNode of this incarnation that keeps its backend pin: a
+    /// readahead window a read queues (docs/plans/e3-page-cache.md 8.2)
+    /// holds the file through it, as an open does, until the worker runs it.
+    pub fn share(&self) -> Result<Arc<Self>, Errno> {
+        Arc::try_new(Self {
+            mount: self.mount,
+            ino: self.ino,
+            incarnation: self.incarnation,
+            size: self.size.clone(),
+            map: self.map.clone(),
+            filesystem: self.filesystem.clone(),
+            times: Mutex::new(*self.times.lock()),
+            backend_pin: self.backend_pin.clone(),
+        })
+        .map_err(|_| Errno(crate::syscall::errno::ENOMEM))
+    }
+
     /// Borrow the backend's retained inode handle without changing its lifetime.
     pub fn pin<T: Any>(&self) -> Option<&T> {
         self.backend_pin.downcast_ref()

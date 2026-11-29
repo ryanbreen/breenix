@@ -338,7 +338,7 @@ pub mod validator;
 pub mod sleep_lock;
 #[cfg(test)]
 pub mod sync {
-    pub use crate::sleep_lock::{SleepGuard, SleepLock};
+    pub use crate::sleep_lock::{SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
 }
 #[cfg(test)]
 pub mod irq_safe_mutex {

@@ -407,7 +407,7 @@ impl TraitAdapter {
                         let mut buf = [0xa5; 4096];
                         let count = fs.read(&node, offset, &mut buf).map_err(error)?;
                         assert_eq!(count as u64, attrs.size.saturating_sub(offset).min(4096));
-                        assert!(buf[count..].iter().all(|b| *b == 0), "EOF tail ino={ino}");
+                        assert!(buf[count..].iter().all(|b| *b == 0xa5), "a read wrote past its count ino={ino}");
                         for (index, value) in buf[..count]
                             .iter()
                             .copied()
