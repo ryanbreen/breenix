@@ -298,7 +298,9 @@ pub fn sys_mmap(
             prot,
             flags,
         );
-        if let Err(errno) = clear_for_mapping(process, start_addr, end_addr, prot, flags) {
+        if let Err(errno) =
+            clear_for_mapping(process, start_addr, end_addr, prot, flags, EmptyTables::Reclaim)
+        {
             drop(guard);
             return give_back(errno);
         }
@@ -423,6 +425,17 @@ fn free_hint(process: &crate::process::Process, addr: u64, length: u64) -> Optio
     .then_some(start)
 }
 
+/// What `unmap_range` does with the page tables the removed range leaves
+/// empty.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EmptyTables {
+    /// Give back those no surviving VMA needs, as munmap does.
+    Reclaim,
+    /// Keep them: a new mapping of the range, prepared before the range was
+    /// cleared, maps into them.
+    Keep,
+}
+
 /// Make `[start, end)` ready for a new VMA with `prot` and `flags`, with room
 /// reserved to push it and, under mlockall(MCL_FUTURE), to record its lock
 /// (EAGAIN past RLIMIT_MEMLOCK). The mapping must fit RLIMIT_AS and
@@ -431,13 +444,17 @@ fn free_hint(process: &crate::process::Process, addr: u64, length: u64) -> Optio
 /// VMAs that extend past either end, in the same PROCESS_MANAGER section as
 /// the caller's push, so no other thread sees the range empty. Any other
 /// mapping finds the range taken because another thread mapped there after it
-/// was chosen: EEXIST for MAP_FIXED_NOREPLACE, ENOMEM otherwise.
+/// was chosen: EEXIST for MAP_FIXED_NOREPLACE, ENOMEM otherwise. Every
+/// refusal comes before the replaced mapping is removed, so a refused
+/// MAP_FIXED leaves it, and its data, as they were. `tables` says what the
+/// removal does with the tables it empties.
 pub(crate) fn clear_for_mapping(
     process: &mut crate::process::Process,
     start: u64,
     end: u64,
     prot: Protection,
     flags: MmapFlags,
+    tables: EmptyTables,
 ) -> Result<(), u64> {
     // The range is published now, or refused: either way it is no longer a
     // placement waiting to be published.
@@ -471,7 +488,7 @@ pub(crate) fn clear_for_mapping(
     if !mapped {
         return Ok(());
     }
-    unmap_range(process, start, end)
+    unmap_range(process, start, end, tables)
 }
 
 /// The descriptor, file handle and write access for a file-backed mmap
@@ -614,13 +631,14 @@ fn map_file(
                 } else {
                     None
                 };
-                if let Err(errno) = clear_for_mapping(process, start, end, vma.prot, vma.flags) {
-                    return Err(abandon(errno));
-                }
+                // The binding is registered before the range is cleared,
+                // covering no page until the clear has succeeded, so a refusal
+                // of either leaves the mapping a MAP_FIXED request would
+                // replace.
                 let Some(page_table) = process.page_table.as_deref() else {
                     return Err(abandon(ErrorCode::OutOfMemory as u64));
                 };
-                match file_map::bind(
+                let binding = match file_map::bind_pending(
                     handle.clone(),
                     pid,
                     page_table,
@@ -630,9 +648,17 @@ fn map_file(
                     claim,
                     false,
                 ) {
-                    Ok(binding) => vma.backing = Some(binding),
+                    Ok(binding) => binding,
                     Err(error) => return Err(abandon(bind_errno(error))),
+                };
+                if let Err(errno) =
+                    clear_for_mapping(process, start, end, vma.prot, vma.flags, EmptyTables::Reclaim)
+                {
+                    drop(binding);
+                    return Err(abandon(errno));
                 }
+                binding.cover(&vma);
+                vma.backing = Some(binding);
                 process.push_vma(vma);
                 super::memory_advice::record_future(process, start, end);
                 Ok((
@@ -959,7 +985,7 @@ pub fn sys_munmap(addr: u64, length: u64) -> SyscallResult {
         }
     };
 
-    match unmap_range(process, addr, end_addr) {
+    match unmap_range(process, addr, end_addr, EmptyTables::Reclaim) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno),
     }
@@ -970,11 +996,13 @@ pub fn sys_munmap(addr: u64, length: u64) -> SyscallResult {
 /// its binding for the parts outside the range, with their file offsets; the
 /// parts inside are removed with their bindings. If an entry's custody
 /// disagrees, that file VMA and its binding are kept and the error returned.
-/// PROCESS_MANAGER held.
+/// Every refusal comes before the first page or VMA is removed. PROCESS_MANAGER
+/// held.
 pub(crate) fn unmap_range(
     process: &mut crate::process::Process,
     addr: u64,
     end_addr: u64,
+    tables: EmptyTables,
 ) -> Result<(), u64> {
     use crate::memory::file_map;
 
@@ -1078,7 +1106,9 @@ pub(crate) fn unmap_range(
         .filter(|start| *start >= end_addr)
         .min()
         .unwrap_or(crate::memory::layout::USER_STACK_REGION_END);
-    page_table.reclaim_empty_tables(addr..end_addr, floor..ceiling);
+    if tables == EmptyTables::Reclaim {
+        page_table.reclaim_empty_tables(addr..end_addr, floor..ceiling);
+    }
 
     process.memory_locks.remove(addr, end_addr);
     // A later mapping can use the range again. Placement searches down from the

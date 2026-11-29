@@ -671,8 +671,25 @@ pub fn map_prepared_frames(
             return Err(ErrorCode::OutOfMemory as u64);
         }
         if let Some(vma) = unpublished.take() {
+            // The page tables and leaf records the range needs are made
+            // before it is cleared, and the clear keeps the tables it empties,
+            // so no step after the clear can be refused for want of memory
+            // and a refused MAP_FIXED leaves the mapping it would replace.
+            let prepared = process
+                .page_table
+                .as_deref_mut()
+                .map(|page_table| page_table.prepare_user_range(start, end));
+            if !matches!(prepared, Some(Ok(()))) {
+                free_from(0);
+                return Err(ErrorCode::OutOfMemory as u64);
+            }
             if let Err(errno) = crate::syscall::mmap::clear_for_mapping(
-                process, start, end, vma.prot, vma.flags,
+                process,
+                start,
+                end,
+                vma.prot,
+                vma.flags,
+                crate::syscall::mmap::EmptyTables::Keep,
             ) {
                 free_from(0);
                 return Err(errno);

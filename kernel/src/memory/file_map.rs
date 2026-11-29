@@ -1519,6 +1519,17 @@ pub struct Binding {
     handle: Arc<VNode>,
 }
 
+impl Binding {
+    /// Widen a binding `bind_pending` registered to cover `vma`, the VMA it
+    /// was registered for. Nothing allocates.
+    pub(crate) fn cover(&self, vma: &Vma) {
+        let mut inner = self.handle.map.state.inner.lock();
+        if let Some(rec) = inner.rec_mut(self.id) {
+            rec.pages = vma.size() / PAGE_SIZE;
+        }
+    }
+}
+
 impl Drop for Binding {
     fn drop(&mut self) {
         let map = &self.handle.map;
@@ -4560,6 +4571,26 @@ pub(crate) fn bind(
     claim: Option<SharedWriteClaim>,
     exec: bool,
 ) -> Result<Binding, &'static str> {
+    let binding = bind_pending(handle, pid, pt, vma, pgoff, may_write, claim, exec)?;
+    binding.cover(vma);
+    Ok(binding)
+}
+
+/// `bind`, with the binding covering no page until `Binding::cover`: mmap
+/// registers it before it clears the range a MAP_FIXED request replaces, so
+/// the refusals here come before that mapping is removed. Until it covers its
+/// range, no fault, writeback or eviction finds a page of it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bind_pending(
+    handle: Arc<VNode>,
+    pid: ProcessId,
+    pt: &ProcessPageTable,
+    vma: &Vma,
+    pgoff: u64,
+    may_write: bool,
+    claim: Option<SharedWriteClaim>,
+    exec: bool,
+) -> Result<Binding, &'static str> {
     let shared = vma.flags.bits() & 3 != 2;
     let claim = if shared && vma.prot.contains(Protection::WRITE) {
         Some(claim.ok_or("Shared write mapping without its claim")?)
@@ -4583,7 +4614,7 @@ pub(crate) fn bind(
             pid,
             space: pt.address_space(),
             va: vma.start.as_u64(),
-            pages: vma.size() / PAGE_SIZE,
+            pages: 0,
             pgoff,
             prot: vma.prot,
             shared: vma.flags.bits() & 3 != 2,
