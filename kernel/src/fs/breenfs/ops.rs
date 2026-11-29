@@ -1368,6 +1368,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.txn.reserve_root_change()?;
         self.roots_mut()?;
         self.txn.reserve_root_release()?;
+        // The tree's count is read and cached here, as snapshot create does,
+        // so the release below makes no read or count-map insert (review C4).
+        self.txn.read_count(addr, 4)?;
         self.txn.release(addr, 4, true)?;
         self.txn.delete_root(id)?;
         self.roots_mut()?.remove(&id);
