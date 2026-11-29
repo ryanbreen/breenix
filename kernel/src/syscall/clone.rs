@@ -638,7 +638,7 @@ pub fn sys_clone_thread(
     child_process.attach_main_thread_unpublished(child_thread);
     // The scheduler's copy of the thread, the last allocation, before the row
     // is inserted.
-    let scheduler_thread = match child_process
+    let mut scheduler_thread = match child_process
         .main_thread
         .as_mut()
         .expect("clone child retains its attached main thread")
@@ -652,6 +652,10 @@ pub fn sys_clone_thread(
             return enomem();
         }
     };
+    // The copy was made from the unpublished row's Blocked thread. It is
+    // published Ready, as the row's thread is made Ready below: a Blocked
+    // copy is no waiting placement to a pinned thread's home CPU.
+    scheduler_thread.state = crate::task::thread::ThreadState::Ready;
 
     // The steps below cannot be refused: take the descriptor references now.
     child_process.fd_table = match private_fds {
