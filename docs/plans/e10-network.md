@@ -759,6 +759,21 @@ concurrency, loss or RTT named in the prediction.
   would wait for four free slots while the byte limit was already met. It
   cannot invite segments below one slot, and a window the byte limit closed
   keeps the full threshold.
+- A segment at RCV.NXT, including a gap repair, is admitted even when no
+  slot is free (DEV-84(2)). While its bytes up to the first span they reach
+  only in part do not fit, the highest queued out-of-order span is
+  discarded, because in-order bytes advance the ACK and let the reader drain
+  and spans do neither. Spans inside the segment are kept, because they give
+  way to it and return their slots as it is taken. RFC 2018 §8 lets a
+  receiver discard SACKed data it has not acknowledged cumulatively. The SACK
+  option is built from the spans left, so later ACKs stop naming the
+  discarded ranges. The discard runs after the stream's entries are
+  reserved, so a reservation that fails for memory leaves the spans intact.
+- The check for that rule (DEV-84(2) asks for the 96 slots held out of
+  order past a gap) fills the slots the gap cap leaves with 64 unread
+  in-order segments and the hole's first piece, beside 31 spans. Gap
+  admission keeps one slot for RCV.NXT, holds at most 32 spans, and shares a
+  quarter of the copy pool, so spans alone hold at most 32 of the 96 slots.
 
 Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed here):
 
@@ -769,18 +784,15 @@ Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed he
   grant the bound was 32 connections. Ethernet paths still grant one frame.
 - The window offers each free slot a full segment's worth of bytes
   (`min(recv MSS, 4 KiB)`), while admission counts slots. A sender of short
-  segments near the cap is offered more bytes than the slots can hold; the
-  excess is trimmed or dropped inside the window and returns at
-  retransmission pace. When the fragment limit binds, the advertised right
-  edge can move left (the window shrinks), which RFC 9293 §3.8.6
-  discourages; the byte-limited window still does not shrink.
-
-Open for a coordinator ruling (the #3364 review of 7b7f0144, Major 2): the
-second known limit above means the offered window can still exceed what
-admission takes when the peer sends short segments. Closing it in general
-needs short in-order segments packed into shared copy frames, so that slots
-are charged by bytes. That adds a second payload copy on that path, against
-PR 5's one copy each way (DEV-82(2)), and changes how the stream holds its
-fragments. The other option is to accept the limit as recorded. This PR fixes
-the review's two concrete cases (the overlapping repair, and a later gap
-segment taking the hole's slot). It stays a draft until the ruling.
+  segments near the cap is offered more bytes than the slots can hold. Under
+  DEV-84(3) this is a known limit: short segments are not packed into
+  shared frames, because packing adds a second payload copy against PR 5's
+  one copy each way (DEV-82(2)). With the RCV.NXT rule above, the cost is
+  drops and retransmissions only: an out-of-order segment past the
+  last-but-one slot is dropped, a segment at RCV.NXT discards spans to get
+  in, and the excess returns at retransmission pace, with no stall while the
+  reader drains. Collapsing short segments under pressure is a later
+  box-speed item, to be measured first. When the fragment limit binds, the
+  advertised right edge can move left (the window shrinks), which RFC 9293
+  §3.8.6 discourages. The byte-limited window moves left only by window-scale
+  rounding, less than `2^shift` bytes per window update.
