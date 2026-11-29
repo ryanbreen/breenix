@@ -1399,7 +1399,12 @@ impl ProcessManager {
 
         // Create the process
         let entry_point = VirtAddr::new(loaded_elf.entry_point);
-        let mut process = Process::new(pid, name.clone(), entry_point);
+        // The runtime constructor and name copy, refused before the row is
+        // published (E1-13), as x86-64's build does.
+        let row_name = crate::task::fallible::try_string(&name).map_err(|_| "process allocation failed")?;
+        let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
+        let mut process = Process::try_new(pid, row_name, entry_point, fds)
+            .map_err(|_| "process allocation failed")?;
         process.vmas = image_vmas;
         process.cmdline = Some(super::process::cmdline_of(argv)?);
         if let Some(parent_pid) = parent_pid {
