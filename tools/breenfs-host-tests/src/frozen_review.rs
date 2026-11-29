@@ -402,3 +402,22 @@ fn refused_snapshot_deletion_keeps_the_snapshot_whole() {
         assert_eq!(count, Some(named), "root node {addr} is named by {named} ROOT records");
     }
 }
+
+// Review C3: the frozen layer is allocated before any map moves into it. A
+// refusal there leaves the generation open, as a refused write group does.
+#[test]
+fn refused_frozen_layer_leaves_the_generation_to_retry() {
+    let layer = 2 * core::mem::size_of::<usize>() + core::mem::size_of::<super::super::txn::Frozen>();
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_065);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, &[b'N'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    let refused = super::dirty_heap_bound::fail_allocation(layer, 1,
+        || fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(refused, Err(Errno(ENOMEM)), "a refused frozen layer did not return ENOMEM");
+    assert!(!fs.inner.state.lock().failed, "a refused frozen layer failed the mount");
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "the retry did not publish");
+    let (_, cold) = mount(disk.image(), false, 2_415_156_066);
+    let cold_node = open(&cold, b"file");
+    assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the retry");
+}
