@@ -2414,7 +2414,7 @@ pub fn proc_net_tcp() -> Result<alloc::string::String, i32> {
 pub(crate) struct TcpSnapshot {
     pub rx_publish_ns: u64,
     pub rx_len: usize,
-    #[cfg(any(test, feature = "boot_tests", feature = "btrt"))]
+    #[cfg(any(test, feature = "boot_tests"))]
     pub send_next: u32,
 }
 
@@ -2423,7 +2423,7 @@ pub(crate) fn tcp_snapshot(id: &ConnectionId) -> Option<TcpSnapshot> {
     read_connection(id, |conn| TcpSnapshot {
         rx_publish_ns: conn.rx_publish_ns(),
         rx_len: conn.rx_len(),
-        #[cfg(any(test, feature = "boot_tests", feature = "btrt"))]
+        #[cfg(any(test, feature = "boot_tests"))]
         send_next: conn.send_next,
     })
 }
