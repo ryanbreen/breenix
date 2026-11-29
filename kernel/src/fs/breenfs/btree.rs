@@ -1520,11 +1520,12 @@ fn reserve_node<S: NodeStore>(
     if planned.owned {
         // The store's own entry must be the node's only other holder.
         drop(node);
-        if store.reserve_owned(ptr, room)? {
-            return Ok(());
-        }
-        let node = store.read_node(ptr)?;
-        return copy_into(pool, &node, room).map_err(|_| refused);
+        // A copy of the store's own node could go stale: an earlier change of
+        // the operation edits that node in place, under the same address and
+        // generation. If its room cannot be reserved in place, the change
+        // falls back to its fallible heap requests.
+        store.reserve_owned(ptr, room)?;
+        return Ok(());
     }
     copy_into(pool, &node, room).map_err(|_| refused)
 }

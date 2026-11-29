@@ -665,7 +665,10 @@
    "functions": [
     "Edit::return_spare",
     "Edit::split",
+    "EditPool::add_room",
     "EditPool::add_shrink",
+    "EditPool::want_shells",
+    "EditPool::want_spares",
     "copy_into",
     "create_with",
     "edit_tree",
