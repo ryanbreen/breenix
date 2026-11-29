@@ -564,3 +564,20 @@ fn a_row_without_owner_error_or_rollback_is_refused() {
 fn the_inventory_rows_are_complete() {
     rows(&inventory()).unwrap();
 }
+
+#[test]
+fn e1_20_has_no_unreserved_diagnostic_allocations() {
+    let scan = scan_kernel();
+    let sites: Vec<_> = scan.unconditional.iter()
+        .filter(|((file, _), _)| {
+            let path = file.strip_prefix("kernel/src/").unwrap_or(file);
+            ["fs/procfs/", "capture/", "tracing/", "serial/", "test_control/"]
+                .iter().any(|prefix| path.starts_with(prefix))
+                || matches!(path, "log_buffer.rs" | "serial.rs" | "serial_aarch64.rs"
+                    | "serial_line.rs" | "serial_writer.rs" | "irq_log.rs" | "log_notice.rs"
+                    | "log_ring.rs" | "test_control.rs")
+        })
+        .map(|((file, function), line)| format!("{file}:{line} {function}"))
+        .collect();
+    assert!(sites.is_empty(), "E1-20 allocation sites:\n{}", sites.join("\n"));
+}
