@@ -261,8 +261,12 @@ impl Flow {
     /// initial sequence number: the checks here send it no data first.
     pub fn send(&mut self, len: usize) {
         let payload = vec![0xa5; len];
-        self.deliver_payload(self.peer_seq, self.data_start, ACK | PSH, &[], &payload);
+        self.send_at(self.peer_seq, &payload);
         self.peer_seq = self.peer_seq.wrapping_add(len as u32);
+    }
+
+    pub fn send_at(&self, seq: u32, payload: &[u8]) {
+        self.deliver_payload(seq, self.data_start, ACK | PSH, &[], payload);
     }
 
     /// The peer's next sequence number.

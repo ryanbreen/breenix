@@ -464,6 +464,39 @@ fn peek_waitall_returns_at_the_receive_fragment_cap() {
 }
 
 #[test]
+fn full_gap_budget_makes_room_for_a_third_connection() {
+    let _serial = harness::lock(5_480_000);
+    let first = Flow::connect(40565);
+    let second = Flow::connect(40566);
+    let third = Flow::connect(40567);
+    let drops = harness::stat("rx_admission_drops");
+    for (flow, spans) in [(&first, 32), (&second, 31)] {
+        for i in 1..=spans {
+            flow.send_at(flow.peer_next().wrapping_add(i * 2), &[0x5a]);
+        }
+    }
+    third.send_at(third.peer_next().wrapping_add(2), &[0xa5]);
+    assert_eq!(harness::stat("rx_admission_drops"), drops, "64 spans fit");
+    // The second span needs to reclaim a slot from the largest holder.
+    third.send_at(third.peer_next().wrapping_add(4), &[0xa5]);
+    third.send_at(third.peer_next(), &[1, 2, 3, 4]);
+    let mut bytes = [0; 5];
+    let third_read = tcp::tcp_recv(&third.id, &mut bytes);
+    // The first connection keeps the nearest 31 spans. Its farthest span
+    // would extend this repair by one byte if it still held the slot.
+    first.send_at(first.peer_next(), &[0; 64]);
+    let first_read = first.read(65);
+    second.send_at(second.peer_next(), &[0; 62]);
+    let second_read = second.read(63);
+    for flow in [&first, &second, &third] {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!(third_read, Ok(5));
+    assert_eq!(bytes, [1, 2, 0xa5, 4, 0xa5]);
+    assert_eq!((first_read, second_read), (64, 63));
+}
+
+#[test]
 fn shared_pressure_keeps_mmio_receive_moving() {
     let _serial = harness::lock(5_500_000);
     let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
@@ -498,7 +531,9 @@ fn shared_pressure_keeps_mmio_receive_moving() {
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     }
     assert!(!replenished, "the reader needed the copy pool to make progress");
-    assert_eq!((gap_drops, read, bytes), (32, Ok(64), packet));
+    // The third holder can retain a third of the 64-span budget by
+    // reclaiming slots from the first two. Its remaining arrivals hit its share.
+    assert_eq!((gap_drops, read, bytes), (32 - 64 / 3, Ok(64), packet));
 }
 
 #[test]
