@@ -1565,10 +1565,12 @@ impl<W: Wait> MountState<W> {
     /// The last VNode of `ino` went (4.2): its cache leaves the index when
     /// the inode has no link left, since nothing can open it again, or when
     /// the cache holds nothing a later open could use. Otherwise its pages
-    /// stay for the next open, until reclaim takes them.
+    /// stay for the next open, until reclaim takes them. A failed mount keeps
+    /// no closed file's cache, since its dirty pages can never be written
+    /// back and no later open should see them.
     /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs unlink_then_the_last_close_drops_every_page.
     fn release_cache(&mut self, ino: u64, unlinked: bool) {
-        if self.caches.get(&ino).is_some_and(|kept| unlinked || kept.map.idle()) {
+        if self.caches.get(&ino).is_some_and(|kept| unlinked || self.failed || kept.map.idle()) {
             self.caches.remove(&ino);
         }
     }
@@ -4161,9 +4163,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                     // Failed storage cannot write them back; retire them
                     // under the ordinary page budget, reporting EIO below.
                     more |= node.map.discard_unobserved(budget);
-                } else if node.map.eviction_pending() {
+                } else if node.map.eviction_pending() || node.map.unbound() {
                     // External handles now own the cache lifetime. Dropping
                     // the final descriptor must not leave a service cycle.
+                    // A retaining cache's unbind requests no eviction, so
+                    // the binding's absence is the signal too.
                     entry.mapped = None;
                 }
             }

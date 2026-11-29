@@ -1912,6 +1912,12 @@ impl MapState {
             || self.eviction_pending()
     }
 
+    /// Whether no binding and no population holds the cache.
+    pub(crate) fn unbound(&self) -> bool {
+        let inner = self.state.inner.lock();
+        inner.bindings.is_empty() && inner.populating.is_empty()
+    }
+
     /// Whether the cache holds nothing a later open could use: no page, Hole,
     /// poisoned page, binding or population (a retained cache no VNode
     /// holds leaves its mount's index then, 4.2).

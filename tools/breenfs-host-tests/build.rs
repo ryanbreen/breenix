@@ -201,6 +201,7 @@ fn main() {
         "    pub(crate) fn nonempty(",
         "    pub(crate) fn needs_service(",
         "    pub(crate) fn idle(",
+        "    pub(crate) fn unbound(",
         "    pub(crate) fn holders(",
         "    pub(crate) fn drop_unbound_clean(",
         "    pub(crate) fn cache_pages(",
