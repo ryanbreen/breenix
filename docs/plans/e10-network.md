@@ -646,8 +646,8 @@ concurrency, loss or RTT named in the prediction.
   bytes queued. The descriptor's existing stash path still handles urgent
   receives and other stream protocols.
 - Use separate boot-time pools for TCP send storage, borrowed-driver receive
-  copies, and MMIO receive storage because receive pressure must not consume
-  all transmit backing. The initial TCP queue reservations fit the default
+  copies, and MMIO receive storage so that receive pressure leaves transmit
+  backing available. The initial TCP queue reservations fit the default
   windows with ordinary Ethernet packets. Short or out-of-order traffic may
   grow metadata fallibly within the packet and stream capacity limits.
 - Keep a 2 KiB offered buffer in each MMIO receive frame and budget 192 spare
@@ -673,7 +673,7 @@ concurrency, loss or RTT named in the prediction.
   [RFC 1071 §2](https://www.rfc-editor.org/rfc/rfc1071).
 - The host fixture runs the real TCP socket syscalls, TCP sender/receiver and
   MMIO queue code. Its user-access shim counts the copied bytes, the DMA
-  descriptor and copy-out addresses prove payload backing identity, and its
+  descriptor and copy-out addresses check payload backing identity, and its
   scoped allocator counts allocations while the fake device's own capture is
   paused. It uses a 16-entry queue for the exhaustion and coalescing fixture
   because two odd-sized pieces fit individually and eighteen do not.

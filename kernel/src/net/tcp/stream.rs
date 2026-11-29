@@ -46,7 +46,7 @@ impl Stream {
         }
     }
 
-    /// All bytes in the range, with the offset of its end in the stream.
+    /// Visit the fragments intersecting the byte range.
     pub fn visit(
         &self,
         mut offset: usize,

@@ -523,8 +523,8 @@ impl RxState {
         (id % dpb == 0 && b < u32::from(self.buffers) && self.is_posted(b as u16)).then_some(b as u16)
     }
 
-    /// Take the device-owned references back, replacing every buffer before
-    /// offering its descriptor again. When refill cannot replace a packet's
+    /// Take the device-owned references back and replace the buffers before
+    /// offering their descriptors again. When refill cannot replace a packet's
     /// buffers, they stay off the ring only during synchronous processing.
     fn next_frame(&mut self) -> Option<RxFrame> {
         if self.buffers == 0 {
@@ -1117,7 +1117,7 @@ pub fn transmit(data: &[u8]) -> Result<(), &'static str> {
 }
 
 /// Submit a linear head and immutable DMA fragments. The ring holds its own
-/// reference to every payload descriptor until it takes back a used chain.
+/// reference to each payload descriptor until it takes back a used chain.
 pub fn transmit_fragments(
     head: &[u8],
     fragments: &Fragments,

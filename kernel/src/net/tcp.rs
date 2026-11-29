@@ -804,7 +804,7 @@ fn pseudo_header_sum(src_ip: [u8; 4], dst_ip: [u8; 4], tcp_len: usize) -> u16 {
 
 /// Fold separate chunks with each byte in its original even/odd position
 /// (RFC 1071 §2). Swap the low 16 bits of a folded chunk starting at an odd
-/// offset, including its zero padding when it ends on an odd boundary.
+/// offset, including the padding byte of an odd-length chunk.
 fn checksum_fragments(seed: u16, chunks: impl Iterator<Item = impl AsRef<[u8]>>) -> u16 {
     let mut sum = u64::from(seed);
     let mut odd = false;
@@ -3003,7 +3003,7 @@ pub fn handle_tcp<'a>(ip: &Ipv4Packet, data: impl Into<TcpInput<'a>>) {
                 RX_CHECKSUM_REJECTED.fetch_add(1, Ordering::Relaxed);
                 return;
             }
-            // All TCP header bytes fit in the first receive buffer.
+            // The first buffer fits a TCP header of up to 60 bytes.
             let Some(first) = data.iter().next() else {
                 return;
             };

@@ -262,7 +262,7 @@ impl Fragments {
                 continue;
             }
             let take = (piece.len() - offset).min(len);
-            // A slice never needs more entries than its source.
+            // A slice uses at most as many entries as its source.
             selected.push(piece.slice(offset..offset + take)).unwrap();
             len -= take;
             offset = 0;
