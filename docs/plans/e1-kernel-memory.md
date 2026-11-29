@@ -2502,6 +2502,8 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   allocation failure after any chain has been submitted, since the prefix may already be on the media.
 - Recovery-install scratch for both copy and readback is reserved before the first write because the
   installer must be able to verify the replacement record without another allocation.
+- The sparse RAM device prepares all missing frames for a write before changing any sector, because
+  a backing allocation failure after changing an already resident page would leave a partial write.
 - Boot attachment reserves controller tracking before starting an individual controller; PCI discovery
   and AHCI poller thread construction remain in the existing PCI and task bootstrap APIs.
 

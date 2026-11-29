@@ -116,6 +116,7 @@
     "Buffer::try_snapshot",
     "BufferCache::begin",
     "BufferCache::stage",
+    "BufferIndex::merge_leaves",
     "BufferIndex::try_insert",
     "Index::insert_reserved"
    ],
@@ -150,6 +151,16 @@
     "install",
     "matches",
     "scratch"
+   ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/block/memory_device.rs",
+   "owner": "E1-18",
+   "error": "BlockError::IoError when preparing a write",
+   "rollback": "the request releases its uninstalled frames before changing any sector",
+   "functions": [
+    "MemoryDevice::write_blocks"
    ],
    "status": "converted"
   },
