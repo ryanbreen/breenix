@@ -2682,6 +2682,41 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - Issue #3347's VFS rows follow ancestry and the byte-path helpers to their new files under E1-14.
   Those helpers already reserve before growing their buffers.
 
+#### E1-12 decisions (DEV-39(2), DEV-69, DEV-71 and DEV-72)
+
+- Most E1-12 rows were already backed by reservations made before the change they guard, by E3
+  (the file mapping, readahead and fill paths in `file_map.rs`) and by earlier work on the memory
+  syscalls (placement, `MmapGaps`, memory locks, mprotect and munmap splits, madvise and msync).
+  Each row is marked converted with the reservation that backs it, and the page-cache modules keep
+  their semantics. The other rows' `insert` sites are page-table flag bits, intrusive-tree links
+  (`heap_index`, `kva_extent`, the LRU) or range-set storage, which do not use the heap.
+- A page-table frame the mapper asks for is recorded in room reserved before the frame is taken,
+  because the frame would otherwise be in the table with no custody record. A refused record is the
+  mapper's existing frame-allocation failure, so the leaf is not installed.
+- `UnpublishedPageTable::new` returns an error and retires the table itself when the box is refused,
+  because dropping an undecided `ProcessPageTable` keeps its frames. Its callers in `process/`,
+  `syscall/handlers.rs` and `arch_impl/` pass the error to the error return each already has for a
+  failed page-table build (ENOMEM for fork), which is the smallest change outside `memory/` the
+  new signature needs.
+- `SlabBox<SignalTable>` gains a fallible `try_clone`. Its `Clone` row moves to E1-13 because
+  `SignalState` derives `Clone` and `SignalState::fork` copies the table through it, alongside its
+  own infallible `Arc`; until E1-13 changes those callers, a refusal still stops the kernel.
+- The slice `SlabBox` clone is removed because no slice `SlabBox` is ever built. `VmaList` is
+  removed because it had no caller: process VMAs live in `Process::vmas`, whose growth sites
+  reserve before they change it.
+- The frame census writes through a writer that reserves before each append, because its first
+  reservation is an estimate that a long source path can exceed; a refusal is ENOMEM.
+- Both stack allocators reserve the frame-record vector before the first frame is taken. The serial
+  `MEM` handler's test vector reserves fallibly and logs a refusal.
+- The E1-12 guard excepts code built only with a test feature and sites whose row names another
+  conversion PR, because those callers still use the infallible form (DEV-69). `gate_sentinels`
+  moves to a `test` row, and the `frame_allocator_tests.rs` row, the `VmaList` row and two
+  function names leave the inventory because those functions no longer exist.
+- There is no allocation-failure sweep in `pagetable-host-tests`, because the changed paths
+  (page-table custody, frame leases, the census) are kernel-only and that crate includes only
+  `table_reclaim.rs` and `kernel_walk.rs`. The guard is the check. No boot: the changes do not
+  depend on timing, hardware or publication order (DEV-30).
+
 ### E1-21: the compile-time end state
 
 - Change:

@@ -562,7 +562,8 @@ fn e1_15_has_no_unreserved_filesystem_allocations() {
 /// E1-12: the memory syscalls, their placement and advice helpers, and
 /// `memory/` have no allocation that an earlier reservation cannot back, and
 /// each E1-12 row is converted. Code built only with a test feature is outside
-/// the rule.
+/// the rule, and so is a site whose row names another conversion PR: a caller
+/// there still uses the infallible form (DEV-69).
 #[test]
 fn e1_12_has_no_unreserved_memory_allocations() {
     let memory = |file: &str| {
@@ -577,9 +578,17 @@ fn e1_12_has_no_unreserved_memory_allocations() {
     };
     let inventory = inventory();
     let rows = inventory["rows"].as_array().unwrap();
+    let elsewhere: BTreeSet<(String, String)> = rows.iter()
+        .filter(|row| row["owner"] != "E1-12" && row["owner"] != "E1-4")
+        .flat_map(|row| {
+            let file = row["file"].as_str().unwrap().to_string();
+            row["functions"].as_array().unwrap().iter()
+                .map(move |f| (file.clone(), f.as_str().unwrap().to_string()))
+        })
+        .collect();
     let scan = scan_kernel_with_boot_tests(false);
     let mut sites: Vec<String> = scan.unconditional_apis.iter()
-        .filter(|((file, _), _)| memory(file))
+        .filter(|(site @ (file, _), _)| memory(file) && !elsewhere.contains(*site))
         .flat_map(|((file, function), apis)| {
             apis.iter().map(move |(line, api)| format!("{file}:{line} {function} ({api})"))
         })

@@ -3258,7 +3258,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "page_flags"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The insert is a PageTableFlags bit operation and allocates nothing."
   },
   {
    "file": "kernel/src/memory/arch_stub.rs",
@@ -3267,7 +3269,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "PageTableEntry::flags"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each insert is a PageTableFlags bit operation and allocates nothing."
   },
   {
    "file": "kernel/src/memory/boot_ranges.rs",
@@ -3276,7 +3280,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "build"
-   ]
+   ],
+   "status": "converted",
+   "reason": "RangeSet::insert grows into pages taken from the boot range storage and returns RangeError, without the heap."
   },
   {
    "file": "kernel/src/memory/file_map.rs",
@@ -3287,7 +3293,9 @@
     "claim_pages",
     "fill_claimed",
     "merge_batch"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve under the same lock, and a refusal is MapError::NoMemory before the claim is published."
   },
   {
    "file": "kernel/src/memory/file_map.rs",
@@ -3296,7 +3304,9 @@
    "rollback": "nothing to roll back: the page is already in its cache's tree",
    "functions": [
     "lru_insert"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Lru::insert links the page through its frame descriptor and allocates nothing."
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
@@ -3305,7 +3315,9 @@
    "rollback": "nothing to roll back: the refused open or create has changed nothing, and create_open releases its grant",
    "functions": [
     "CacheIndex::insert"
-   ]
+   ],
+   "status": "converted",
+   "reason": "CacheIndex::reserve is the only growth, a try_reserve made before the VNode or namespace edit; insert writes into that room."
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
@@ -3326,7 +3338,9 @@
    "rollback": "the promoted job keeps its existing claim and charge",
    "functions": [
     "ReadaheadQueue::promote"
-   ]
+   ],
+   "status": "converted",
+   "reason": "VecDeque::remove frees the slot the insert at the head reuses, so the queue does not grow."
   },
   {
    "file": "kernel/src/memory/file_map.rs",
@@ -3336,7 +3350,9 @@
    "functions": [
     "queue_window",
     "readahead_pass"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each push_back follows a try_reserve on the same queue under its lock, and a refusal declines the window."
   },
   {
    "file": "kernel/src/memory/file_map.rs",
@@ -3350,8 +3366,8 @@
     "MapInner::poison",
     "MapState::prepare_write",
     "MapState::writeback_snapshot",
-    "PageVec::merge_reserved",
     "PageMap::try_insert",
+    "PageVec::merge_reserved",
     "bind",
     "dontcopy_ranges",
     "entry_flags",
@@ -3363,7 +3379,9 @@
     "revoke_entry",
     "unmap",
     "writeback_buffer"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each push, insert and extend writes into room a try_reserve made before the first change; the flag inserts are bit operations."
   },
   {
    "file": "kernel/src/memory/file_map.rs",
@@ -3374,7 +3392,9 @@
     "FillBatch::new",
     "FrameVec::whole_pages",
     "fill_by_reads"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each resize and push follows a try_reserve_exact of its full length."
   },
   {
    "file": "kernel/src/memory/frame_allocator.rs",
@@ -3383,7 +3403,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "return_lease"
-   ]
+   ],
+   "status": "converted",
+   "reason": "No allocating call remains in return_lease."
   },
   {
    "file": "kernel/src/memory/frame_allocator.rs",
@@ -3391,21 +3413,11 @@
    "error": "ENOMEM",
    "rollback": "discard the unpublished diagnostic output",
    "functions": [
+    "CensusText::write_str",
     "frame_census"
    ],
-   "reason": "E1-12 owns the frame census renderer because it formats variable-length frame-owner paths inside memory; procfs already returns its error."
-  },
-  {
-   "file": "kernel/src/memory/frame_allocator_tests.rs",
-   "owner": "E1-12",
-   "error": "ENOMEM",
-   "rollback": "before the VMA or page-table change is published",
-   "functions": [
-    "drain_free_list",
-    "inject_live_candidates",
-    "refill_free_list",
-    "remove_candidates"
-   ]
+   "reason": "The census writes through CensusText, which reserves before each append, so text past the size estimate is ENOMEM.",
+   "status": "converted"
   },
   {
    "file": "kernel/src/memory/heap_index.rs",
@@ -3418,7 +3430,9 @@
     "Heap::grow_in_place",
     "Heap::init",
     "Heap::shrink_in_place"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Heap::insert links a free block into the heap's own size-class trees and allocates nothing."
   },
   {
    "file": "kernel/src/memory/kernel_stack.rs",
@@ -3427,7 +3441,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "release_batch"
-   ]
+   ],
+   "status": "converted",
+   "reason": "No allocating call remains in release_batch."
   },
   {
    "file": "kernel/src/memory/kmem.rs",
@@ -3446,7 +3462,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "Front::reallocate"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each resize is the large layer's own in-place resize, which returns AllocError."
   },
   {
    "file": "kernel/src/memory/kva.rs",
@@ -3456,7 +3474,9 @@
    "functions": [
     "extend",
     "reserve"
-   ]
+   ],
+   "status": "converted",
+   "reason": "extend is the VA window's own growth, which returns None on refusal; reserve has no allocating call."
   },
   {
    "file": "kernel/src/memory/kva_extent.rs",
@@ -3467,7 +3487,9 @@
     "Extents::allocate",
     "Extents::extend",
     "Extents::link_free"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each insert links a node into the extents' intrusive trees, taken from their spare-node pool."
   },
   {
    "file": "kernel/src/memory/kva_window.rs",
@@ -3476,7 +3498,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "Window::extend"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The extend is Extents::extend, which returns ExtentError with the window unchanged."
   },
   {
    "file": "kernel/src/memory/large.rs",
@@ -3485,7 +3509,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "reallocate"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The resize is the span arena's in-place resize, which reports failure."
   },
   {
    "file": "kernel/src/memory/locked.rs",
@@ -3495,7 +3521,9 @@
    "functions": [
     "MemoryLocks::insert_reserved",
     "MemoryLocks::remove"
-   ]
+   ],
+   "status": "converted",
+   "reason": "insert_reserved checks can_insert first, and every remove caller runs reserve_split before it."
   },
   {
    "file": "kernel/src/memory/mod.rs",
@@ -3504,7 +3532,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "debug_memory_info"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The serial MEM handler's test vector is a try_reserve_exact, and a refusal is logged."
   },
   {
    "file": "kernel/src/memory/process_memory.rs",
@@ -3513,8 +3543,7 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "OwnedTableFrames::record",
-    "ProcessPageTable::custody_frames_for_gate",
-    "ProcessPageTable::gate_sentinels",
+    "OwnedTableFrames::reserve",
     "ProcessPageTable::map_page",
     "ProcessPageTable::new",
     "ProcessPageTable::read_user_bytes",
@@ -3522,17 +3551,19 @@
     "leaf_slot",
     "make_cow_flags",
     "make_private_flags"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Table frames are recorded in room reserved before the frame is allocated, so a refusal is a mapping failure with no frame taken; UnpublishedPageTable::new boxes with try_new_uninit and retires the table on refusal; the other inserts are reserved leaf records and root-slot bits."
   },
   {
-   "file": "kernel/src/memory/slab.rs",
-   "owner": "E1-12",
-   "error": "ENOMEM",
-   "rollback": "before the VMA or page-table change is published",
+   "file": "kernel/src/memory/process_memory.rs",
+   "owner": "test",
+   "error": "outside the runtime rule: built only with a test feature",
+   "rollback": "none: converted when a test feature builds alloc with no_global_oom_handling",
    "functions": [
-    "SlabBox::clone",
-    "SlabCache::init"
-   ]
+    "ProcessPageTable::gate_sentinels"
+   ],
+   "reason": "gate_sentinels is declared only with the boot_tests feature."
   },
   {
    "file": "kernel/src/memory/slab.rs",
@@ -3546,6 +3577,16 @@
    ]
   },
   {
+   "file": "kernel/src/memory/slab.rs",
+   "owner": "E1-13",
+   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published",
+   "functions": [
+    "SlabBox::clone"
+   ],
+   "reason": "SignalState derives Clone and SignalState::fork copies its table through it; E1-12 adds SlabBox::try_clone for E1-13 to call."
+  },
+  {
    "file": "kernel/src/memory/stack.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
@@ -3554,17 +3595,9 @@
     "GuardedStack::map_stack_pages",
     "GuardedStack::new",
     "allocate_stack_with_privilege"
-   ]
-  },
-  {
-   "file": "kernel/src/memory/vma.rs",
-   "owner": "E1-12",
-   "error": "ENOMEM",
-   "rollback": "before the VMA or page-table change is published",
-   "functions": [
-    "VmaList::insert",
-    "VmaList::remove"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The frame records are reserved with try_reserve_exact before the first frame is taken."
   },
   {
    "file": "kernel/src/memory/vmap.rs",
@@ -3574,7 +3607,9 @@
    "functions": [
     "allocate",
     "resize"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The extend is the address space's VA growth, which returns None on refusal."
   },
   {
    "file": "kernel/src/memory/x86_kernel_half.rs",
@@ -3583,7 +3618,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "migrate_kernel_half"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The insert is a PageTableFlags bit operation and allocates nothing."
   },
   {
    "file": "kernel/src/net/ethernet.rs",
@@ -4227,7 +4264,9 @@
    "rollback": "before the VMA or page-table change is published",
    "functions": [
     "unmap_heap_pages"
-   ]
+   ],
+   "status": "converted",
+   "reason": "LeafBatch::push writes into a fixed array and flushes when it is full."
   },
   {
    "file": "kernel/src/syscall/memory_advice.rs",
@@ -4239,7 +4278,8 @@
     "sys_mlock",
     "sys_mlockall"
    ],
-   "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls."
+   "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls. MemoryLocks::insert reserves before it changes the list, the mlockall range copy reserves its full length, and LeafBatch is a fixed array.",
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/memory_common.rs",
@@ -4257,7 +4297,8 @@
     "reserve_placement",
     "unmap_reservation"
    ],
-   "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls."
+   "reason": "These helpers own placement, locked ranges and page-table custody for the memory syscalls. Gap nodes come from a try_reserve and a refusal discards the cache, whose VMA and pending lists stay authoritative; placement reserves mmap_pending first.",
+   "status": "converted"
   },
   {
    "file": "kernel/src/syscall/metadata.rs",
@@ -4279,7 +4320,9 @@
     "sys_mprotect",
     "sys_msync",
     "unmap_range"
-   ]
+   ],
+   "status": "converted",
+   "reason": "mprotect and munmap reserve two VMA splits and the lock split before any page changes; msync reserves each range before its push."
   },
   {
    "file": "kernel/src/syscall/mmap.rs",
