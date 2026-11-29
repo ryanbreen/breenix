@@ -421,6 +421,9 @@ name = "ext2_disk_size_structure"
 name = "ext2_lock_structure"
 
 [[test]]
+name = "fault_lock_order_structure"
+
+[[test]]
 name = "fcntl_pm_contention_gate_structure"
 
 [[test]]

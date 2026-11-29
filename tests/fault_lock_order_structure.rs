@@ -317,9 +317,9 @@ const FRAME_WRITERS: &[(&str, &[&str])] = &[("kernel/src/signal/delivery.rs", &[
 /// The return paths that deliver a caught signal, and so write frames.
 const FRAME_CALLERS: &[(&str, &str)] = &[
     ("kernel/src/syscall/handler.rs", "check_and_deliver_signals_on_syscall_return"),
-    ("kernel/src/interrupts/context_switch.rs", "check_and_deliver_signals"),
-    ("kernel/src/arch_impl/aarch64/context_switch.rs", "check_and_deliver_signals_aarch64"),
-    ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "check_and_deliver_signals_on_syscall_return"),
+    ("kernel/src/interrupts/context_switch.rs", "check_and_deliver_signals_for_current_thread"),
+    ("kernel/src/arch_impl/aarch64/context_switch.rs", "check_and_deliver_signals_for_current_thread_arm64"),
+    ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "check_and_deliver_signals_aarch64"),
 ];
 
 #[test]

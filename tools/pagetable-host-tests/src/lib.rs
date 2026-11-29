@@ -7,20 +7,23 @@ mod kernel_walk;
 #[path = "../../../kernel/src/memory/table_prepare.rs"]
 mod table_prepare;
 
-/// The kernel's lock types, at their kernel paths so the address-space core
-/// compiles here unchanged.
+// The kernel's lock types and the address-space core, compiled unchanged and
+// re-exported at their kernel paths (`crate::sync::*`, `crate::memory::*`).
+#[path = "../../../kernel/src/sync/lock_core.rs"]
+mod lock_core;
+#[path = "../../../kernel/src/sync/sleep_lock.rs"]
+mod sleep_lock;
+#[path = "../../../kernel/src/sync/validator.rs"]
+mod validator;
+#[path = "../../../kernel/src/memory/address_space_core.rs"]
+mod address_space_core;
+
 mod sync {
-    #[path = "../../../../kernel/src/sync/lock_core.rs"]
-    pub mod lock_core;
-    #[path = "../../../../kernel/src/sync/sleep_lock.rs"]
-    pub mod sleep_lock;
-    #[path = "../../../../kernel/src/sync/validator.rs"]
-    pub mod validator;
+    pub use crate::{lock_core, sleep_lock, validator};
 }
 
 mod memory {
-    #[path = "../../../../kernel/src/memory/address_space_core.rs"]
-    pub mod address_space_core;
+    pub use crate::address_space_core;
 }
 
 mod address_space_checks;
