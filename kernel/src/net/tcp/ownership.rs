@@ -18,6 +18,8 @@ pub(super) struct Connection {
     retiring: AtomicBool,
     output_owner: AtomicBool,
     output_ready: AtomicBool,
+    ack_ready: AtomicBool,
+    dispatch_active: AtomicBool,
     reuse: AtomicBool,
     expires: AtomicU64,
     state: Mutex<TcpConnection>,
@@ -34,6 +36,8 @@ impl Connection {
             retiring: AtomicBool::new(false),
             output_owner: AtomicBool::new(false),
             output_ready: AtomicBool::new(conn.has_deferred_output()),
+            ack_ready: AtomicBool::new(conn.controls.has_ack()),
+            dispatch_active: AtomicBool::new(conn.dispatch.is_some()),
             reuse: AtomicBool::new(conn.reuse),
             expires: AtomicU64::new(u64::MAX),
             state: Mutex::new(conn),
@@ -128,6 +132,8 @@ impl Connection {
                 conn.pending_rx.trim_requested();
                 let mut effects = conn.take_effects();
                 effects.remaining_rx = !queue.is_empty() && conn.dispatch.is_none();
+                self.ack_ready.store(conn.controls.has_ack(), Ordering::Release);
+                self.dispatch_active.store(conn.dispatch.is_some(), Ordering::Relaxed);
                 self.output_ready
                     .store(conn.has_deferred_output(), Ordering::Release);
                 self.reuse.store(conn.reuse, Ordering::Release);
@@ -224,6 +230,9 @@ impl Connection {
         }
         self.output_owner.store(false, Ordering::Release);
         if self.live() && self.output_ready.load(Ordering::Acquire) {
+            if self.ack_ready.load(Ordering::Acquire) {
+                RX_ACK_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
+            }
             if blocked {
                 TX_RETRY.store(true, Ordering::Release);
             } else {
@@ -284,12 +293,29 @@ impl Connection {
             return;
         };
         let retention_limit = payload.retention_limit();
-        let Ok(payload) = payload.retain(0, payload.len(), None) else {
-            RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
-            return;
+        let payload = match payload.retain(0, payload.len(), None) {
+            Ok(payload) => payload,
+            Err(refusal) => {
+                refusal.record();
+                return;
+            }
         };
         let queued = locked(&self.backlog, "backlog", self.incarnation, |queue| {
-            if !self.live() || queue.len() == RX_BACKLOG || queue.try_reserve(1).is_err() {
+            if !self.live() {
+                RX_BACKLOG_RETIRED_DROPS.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            if queue.len() == RX_BACKLOG {
+                let counter = if self.dispatch_active.load(Ordering::Relaxed) {
+                    &RX_BACKLOG_DISPATCH_DROPS
+                } else {
+                    &RX_BACKLOG_GATE_DROPS
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            if queue.try_reserve(1).is_err() {
+                RX_METADATA_DROPS.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
             queue.push_back(QueuedRx {

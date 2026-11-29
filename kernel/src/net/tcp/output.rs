@@ -86,6 +86,10 @@ impl Controls {
         self.entries[0]
     }
 
+    pub fn has_ack(&self) -> bool {
+        self.entries.iter().flatten().any(|work| work.kind == ControlKind::Ack)
+    }
+
     fn complete(&mut self, control: Control) {
         if self
             .first()

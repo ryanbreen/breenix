@@ -1,6 +1,6 @@
 //! Out-of-order payload and FIN state for the TCP receive half.
 use super::super::packet::{Fragment, Fragments};
-use super::seq_lt;
+use super::{seq_lt, RxRefusal};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -163,9 +163,9 @@ impl Pending {
         limit: usize,
         shared_limit: usize,
         incarnation: u64,
-    ) -> Result<(), ()> {
+    ) -> Result<(), RxRefusal> {
         if shared_limit == 0 {
-            return Err(());
+            return Err(RxRefusal::GapShare);
         }
         let own_slot = self.holder;
         let mut holders = 1;
@@ -193,18 +193,18 @@ impl Pending {
                 if let Some((slot, word)) = largest {
                     request_trim(slot, word, share);
                 }
-                return Err(());
+                return Err(RxRefusal::GapShare);
             }
         }
         let arrival = self.arrival.saturating_add(1);
         let mut next = seq;
         let mut exhausted = false;
         let staged = payload.iter().try_for_each(|piece| {
-            let result = self.stage_spans(next, piece, limit.min(share), shared_limit, &mut exhausted);
+            let result = self.stage_spans(next, piece, limit, share, shared_limit, &mut exhausted);
             next = next.wrapping_add(piece.len() as u32);
             result
         });
-        if staged.is_err() {
+        if let Err(refusal) = staged {
             if exhausted || GAP_SPANS.load(Ordering::Acquire) >= shared_limit {
                 if let Some((slot, word)) = largest {
                     request_trim(slot, word, share);
@@ -213,7 +213,7 @@ impl Pending {
             // An arrival tag of zero marks the private additions made above.
             self.spans.retain(|span| span.arrival != 0);
             self.refresh_holder();
-            return Err(());
+            return Err(refusal);
         }
         self.arrival = arrival;
         let end = seq.wrapping_add(payload.len() as u32);
@@ -232,9 +232,10 @@ impl Pending {
         mut seq: u32,
         payload: &Fragment,
         limit: usize,
+        share: usize,
         shared_limit: usize,
         exhausted: &mut bool,
-    ) -> Result<(), ()> {
+    ) -> Result<(), RxRefusal> {
         let mut offset = 0;
         let mut index = self.spans.partition_point(|span| !seq_lt(seq, span.end()));
         while offset < payload.len() {
@@ -251,14 +252,17 @@ impl Pending {
                 None => left,
             };
             if self.spans.len() >= limit {
-                return Err(());
+                return Err(RxRefusal::Slot);
             }
-            self.spans.try_reserve(1).map_err(|_| ())?;
+            if self.spans.len() >= share {
+                return Err(RxRefusal::GapShare);
+            }
+            self.spans.try_reserve(1).map_err(|_| RxRefusal::Metadata)?;
             if GAP_SPANS.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
                 (count < shared_limit).then_some(count + 1)
             }).is_err() {
                 *exhausted = true;
-                return Err(());
+                return Err(RxRefusal::GapShare);
             }
             let bytes = payload.slice(offset..offset + uncovered);
             self.spans.insert(index, Span { seq, bytes, arrival: 0 });

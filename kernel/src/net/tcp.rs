@@ -97,6 +97,34 @@ static TCP_WAKE_REJECTED: AtomicU64 = AtomicU64::new(0);
 static RX_CHECKSUM_REJECTED: AtomicU64 = AtomicU64::new(0);
 static RX_OUTSIDE_WINDOW: AtomicU64 = AtomicU64::new(0);
 static RX_ADMISSION_DROPS: AtomicU64 = AtomicU64::new(0);
+static RX_BACKLOG_GATE_DROPS: AtomicU64 = AtomicU64::new(0);
+static RX_BACKLOG_DISPATCH_DROPS: AtomicU64 = AtomicU64::new(0);
+static RX_BACKLOG_RETIRED_DROPS: AtomicU64 = AtomicU64::new(0);
+static RX_SLOT_DROPS: AtomicU64 = AtomicU64::new(0);
+static RX_GAP_SHARE_DROPS: AtomicU64 = AtomicU64::new(0);
+static RX_FRAME_POOL_DROPS: AtomicU64 = AtomicU64::new(0);
+static RX_METADATA_DROPS: AtomicU64 = AtomicU64::new(0);
+static RX_ACK_WORKER_DEFERRALS: AtomicU64 = AtomicU64::new(0);
+
+enum RxRefusal {
+    Slot,
+    GapShare,
+    FramePool,
+    Metadata,
+}
+
+impl RxRefusal {
+    fn record(self) {
+        let counter = match self {
+            Self::Slot => &RX_SLOT_DROPS,
+            Self::GapShare => &RX_GAP_SHARE_DROPS,
+            Self::FramePool => &RX_FRAME_POOL_DROPS,
+            Self::Metadata => &RX_METADATA_DROPS,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+        RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
+    }
+}
 static RX_GAP_SEGMENTS: AtomicU64 = AtomicU64::new(0);
 static RX_ACK_OUTPUT_FAILED: AtomicU64 = AtomicU64::new(0);
 /// Retransmission timeouts that sent again: a SYN, a SYN+ACK or unacknowledged data.
@@ -1946,7 +1974,7 @@ impl TcpConnection {
         seq: u32,
         payload: &Fragments,
         fin: Option<u32>,
-    ) -> Result<u32, ()> {
+    ) -> Result<u32, RxRefusal> {
         let start = self.recv_next;
         if seq != start {
             let room = self.rx_fragment_limit.saturating_sub(self.rx_buffer.fragment_count());
@@ -1971,7 +1999,8 @@ impl TcpConnection {
         // bytes are taken, so this only sizes the allocation.
         let new_entries = payload.count() + spans + usize::from(self.rcv_up.is_some());
         self.rx_buffer
-            .reserve(new_entries + spans)?;
+            .reserve(new_entries + spans)
+            .map_err(|_| RxRefusal::Metadata)?;
         // In-order bytes are admitted even with no slot free (DEV-84(2)):
         // wherever the bytes at RCV.NXT do not fit, the highest queued span
         // is discarded (RFC 2018 §8) and the fit is tried again. In-order
@@ -2057,7 +2086,7 @@ impl TcpConnection {
             }
         }
         if self.recv_next == start {
-            return Err(());
+            return Err(RxRefusal::Slot);
         }
         Ok(self.recv_next.wrapping_sub(start))
     }
@@ -2301,6 +2330,16 @@ pub fn proc_net_tcp_stats() -> Result<alloc::string::String, i32> {
         ("offload_batches", &TX_OFFLOAD_BATCHES),
         ("offload_segments", &TX_OFFLOAD_SEGMENTS),
         ("rx_admission_drops", &RX_ADMISSION_DROPS),
+        ("rx_backlog_gate_drops", &RX_BACKLOG_GATE_DROPS),
+        ("rx_backlog_dispatch_drops", &RX_BACKLOG_DISPATCH_DROPS),
+        ("rx_backlog_retired_drops", &RX_BACKLOG_RETIRED_DROPS),
+        ("rx_slot_drops", &RX_SLOT_DROPS),
+        ("rx_gap_share_drops", &RX_GAP_SHARE_DROPS),
+        ("rx_frame_pool_drops", &RX_FRAME_POOL_DROPS),
+        ("rx_metadata_drops", &RX_METADATA_DROPS),
+        ("progress_take_races", &super::packet::PROGRESS_TAKE_RACES),
+        ("rx_ack_worker_deferrals", &RX_ACK_WORKER_DEFERRALS),
+        ("rx_ack_output_failed", &RX_ACK_OUTPUT_FAILED),
     ];
     let mut text = alloc::string::String::new();
     // Each line is a key, ": ", up to 20 decimal digits, and a newline.
@@ -2817,7 +2856,7 @@ impl Inbound<'_> {
         offset: usize,
         len: usize,
         progress: Option<(u64, usize)>,
-    ) -> Result<Fragments, ()> {
+    ) -> Result<Fragments, RxRefusal> {
         match self {
             Self::Queued { data, .. } => Ok(data.slice(offset, len)),
             Self::Borrowed(bytes) => copy_rx_fragments(len, progress, |at, out| {
@@ -2849,16 +2888,18 @@ fn copy_rx_fragments(
     len: usize,
     progress: Option<(u64, usize)>,
     mut copy: impl FnMut(usize, &mut [u8]),
-) -> Result<Fragments, ()> {
+) -> Result<Fragments, RxRefusal> {
     let mut fragments = Fragments::new();
     for offset in (0..len).step_by(FRAME_SIZE) {
         let size = (len - offset).min(FRAME_SIZE);
         let mut frame = COPY_RX_FRAMES
             .take()
             .or_else(|| progress.and_then(|(owner, limit)| COPY_RX_FRAMES.take_progress(owner, limit)))
-            .ok_or(())?;
+            .ok_or(RxRefusal::FramePool)?;
         copy(offset, &mut frame.writable()[..size]);
-        fragments.push(frame.into_fragment(0..size))?;
+        fragments
+            .push(frame.into_fragment(0..size))
+            .map_err(|_| RxRefusal::Slot)?;
     }
     Ok(fragments)
 }
@@ -3145,9 +3186,9 @@ fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, paylo
             conn.receive_payload(seq, &pieces, pending_fin)
         }) {
             Ok(advanced) => advanced,
-            Err(()) => {
+            Err(refusal) => {
                 (conn.rcv_up, conn.oob) = urgent_before;
-                RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
+                refusal.record();
                 if !was_held && conn.receive_held() && !conn.rx_is_empty() {
                     wake_connection_readers(conn);
                 }

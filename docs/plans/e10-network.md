@@ -854,3 +854,15 @@ Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed he
   scripted host peers. The rig's `network,tcp-send,tcp-recv` selection also
   measures the bundled SSH round-trip row. Its case list has no concurrent
   flows row.
+
+### PR 6 regression diagnosis (DEV-86)
+
+The first matched pair recorded 146 head RX admission drops and none on main.
+Three slow TCP RX samples recorded 13 to 14 drops each, while the two faster
+samples recorded none. The diagnostic run predicts that if submission is
+blocking receive progress, those drops will appear at the 32-segment backlog
+limit while a dispatch is outstanding. If the copied RX path is starved
+instead, the frame-pool counter will rise. The progress-take counter counts a
+lost claim only when a subsequent check still finds a free eligible frame.
+The ACK worker counter counts released output with an immediate ACK still
+queued for retry. Ordinary delayed ACK deadlines retain their existing timer.

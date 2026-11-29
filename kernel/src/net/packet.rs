@@ -10,6 +10,7 @@ std::thread_local! {
 }
 
 pub const FRAME_SIZE: usize = 4096;
+pub(super) static PROGRESS_TAKE_RACES: AtomicU64 = AtomicU64::new(0);
 const RUN: usize = 16;
 
 struct Slot {
@@ -152,7 +153,16 @@ impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
 
     pub fn take_progress(&'static self, owner: u64, limit: usize) -> Option<Frame> {
         let (slot, slot_owner) = self.progress_slot(owner, limit)?;
-        slot.refs.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).ok()?;
+        if slot
+            .refs
+            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            if self.has_progress(owner, limit) {
+                PROGRESS_TAKE_RACES.fetch_add(1, Ordering::Relaxed);
+            }
+            return None;
+        }
         slot_owner.store(owner, Ordering::Relaxed);
         Some(Frame(slot))
     }
