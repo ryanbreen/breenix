@@ -6295,6 +6295,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let result = state.files.put_recorded_inode(node.ino, before, inode);
         let result = state.edited(&[node.ino], result);
         let result = if shrinking { state.after_pages("resize-inode", result) } else { result };
+        if result.is_ok() {
+            // Keep the edit's known result, as a write does: edited's refresh
+            // skips a VNode whose inode it cannot read back, and the cache
+            // transition below follows the VNode's size (review M1).
+            state.inodes.insert(node.ino, inode);
+            node.size.store(inode.size, Ordering::Release);
+            *node.times.lock() = attributes(node.ino, inode)?.times;
+        }
         node.map.transition(node.size.load(Ordering::Acquire));
         return result;
         }
