@@ -1642,4 +1642,4 @@ pub fn flush_rect(tag: Tag, ctx: u32, fence: u64, x: u32, y: u32, w: u32, h: u32
 }
 
 #[cfg(test)]
-mod reset_test;
+pub(crate) mod reset_test;

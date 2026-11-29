@@ -3,6 +3,67 @@ use crate::gpu::dma::REFUSE_DMA;
 
 static FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+pub(crate) fn with_submission_chunk(test: impl FnOnce(encode::Chunk, &mut Device) -> bool) {
+    let _fixture = FIXTURE.lock().unwrap();
+    let mut ids = Ids {
+        sids: Pool::new(1, 2).unwrap(),
+        mobs: Pool::new(1, 16).unwrap(),
+        cids: Pool::new(1, 2).unwrap(),
+        gen: 0,
+        res: Rows::new(),
+        ctxs: Rows::new(),
+        transient: Rows::new(),
+        screen: None,
+        screen_plan: None,
+        screen_sid: None,
+        screen_max: (2560, 1600),
+        orphans: false,
+    };
+    ids.ctxs.try_insert(1, Dx {
+        cid: 1, gen: 0, owned: true, defined: true, mobs_defined: 0xff,
+        objects: objects::Context::new(1, [1, 2, 3, 4, 5, 6, 7, 8], 1, 1).unwrap(),
+    }).unwrap();
+    *IDS.lock() = Some(ids);
+    let pages = Arc::new(Pages::new(1).unwrap());
+    let (sid, mob) = transient(Some(Arc::clone(&pages))).unwrap();
+    let mut b = Builder::new();
+    define_transient(&mut b, sid, 0, wire::format::BGRA, 1, 1);
+    destroy_transient(&mut b, sid);
+    let mut chunk = encode::chunk(b).unwrap();
+    chunk.transient.push(sid);
+    let mut registers = [0; 256];
+    let fence = Arc::new(PageTree::new(Arc::new(Pages::new(1).unwrap())).unwrap());
+    let mut device = Device {
+        registers: registers.as_mut_ptr() as u64,
+        profile: Profile {
+            dx: 0, bgra: 0, rgba: 0, r8: 0, width: 0, height: 0,
+            screen_width: 0, screen_height: 0, contexts: 0, surfaces: 0,
+        },
+        pending: VecDeque::with_capacity(1),
+        tables: Vec::new(),
+        fence: Some((15, Arc::clone(&fence))),
+        next_id: 1,
+        next_slot: 0,
+        stopped: false,
+        reset: Reset::Idle,
+        reset_backing: ResetBacking::reserve().unwrap(),
+        cleaning: false,
+        service_dma: None,
+    };
+    if test(chunk, &mut device) {
+        let (address, _, _) = reported_buffer(&registers);
+        complete(address);
+        fence.data.write(0, &1u64.to_le_bytes());
+        assert!(matches!(device.reap(), Reap::Done(_)));
+    } else {
+        assert_eq!(registers[wire::reg::COMMAND_HIGH as usize], 0);
+        assert_eq!(registers[wire::reg::COMMAND_LOW as usize], 0);
+    }
+    assert_eq!(device.outstanding(), 0);
+    assert_eq!(transient(Some(pages)), Some((sid, mob)), "submission leaked transient IDs");
+    IDS.lock().take().unwrap();
+}
+
 fn reported_buffer(registers: &[u32]) -> (u64, u64, usize) {
     let addr = (registers[wire::reg::COMMAND_HIGH as usize] as u64) << 32
         | u64::from(registers[wire::reg::COMMAND_LOW as usize]);
