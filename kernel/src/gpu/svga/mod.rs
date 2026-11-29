@@ -24,6 +24,7 @@
 
 pub mod wire;
 pub mod commands;
+mod backing;
 pub mod memory;
 pub mod objects;
 pub mod sm4;
@@ -739,10 +740,9 @@ impl Device {
         let n = body.len() + tail.len();
         if n == 0 || n * 4 > wire::CB_MAX_BYTES { return Err(Error::InvalidCommand); }
         let id = self.take_id();
-        let mut payload = DmaBox::new(n * 4);
+        let (mut header, mut payload) = backing::allocate(n * 4, wire::CB_HEADER).ok_or(Error::NoMemory)?;
         for i in 0..body.len() { payload.put_u32(i * 4, body.word(i)); }
         for (i, &word) in tail.iter().enumerate() { payload.put_u32((body.len() + i) * 4, word); }
-        let mut header = DmaBox::new(wire::CB_HEADER);
         header.put_u64(8, id);
         header.put_u32(16, wire::CB_NO_IRQ | if dx.is_some() { wire::CB_DX_CONTEXT } else { 0 });
         header.put_u32(20, payload.len() as u32);
