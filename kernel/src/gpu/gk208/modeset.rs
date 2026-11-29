@@ -825,6 +825,21 @@ pub enum Op {
         keep: u32,
     },
 }
+
+pub(super) fn try_clone_scripts(scripts: &[Vec<Op>; 4]) -> Result<[Vec<Op>; 4], &'static str> {
+    fn copy(ops: &[Op]) -> Result<Vec<Op>, &'static str> {
+        let mut output = Vec::new();
+        output.try_reserve_exact(ops.len()).map_err(|_| "display script allocation")?;
+        for op in ops {
+            output.push(match op {
+                Op::Call(body) => Op::Call(copy(body)?),
+                op => op.clone(),
+            });
+        }
+        Ok(output)
+    }
+    Ok([copy(&scripts[0])?, copy(&scripts[1])?, copy(&scripts[2])?, copy(&scripts[3])?])
+}
 /// Execute a predecoded display script on the boot CPU.
 pub fn execute_ops(a: &mut impl Io, ops: &[Op]) {
     fn run(a: &mut impl Io, ops: &[Op], enabled: &mut bool) {

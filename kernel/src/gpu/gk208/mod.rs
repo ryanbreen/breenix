@@ -144,7 +144,11 @@ pub(crate) fn console_sample(stage: usize, offset: usize, expected: u32, actual:
 }
 /// A live, read-only observation, independent of the boot artifact stream.
 pub fn proc_clocks() -> Vec<u8> {
-    clock::observe().map_or_else(Vec::new, |mut row| { row.push('\n'); row.into_bytes() })
+    clock::observe().and_then(|mut row| {
+        row.try_reserve(1).ok()?;
+        row.push('\n');
+        Some(row.into_bytes())
+    }).unwrap_or_default()
 }
 pub fn proc_pixels()->Vec<u8> {
     let mut data = bulk::take();
@@ -155,7 +159,8 @@ pub fn proc_pixels()->Vec<u8> {
 pub fn proc_ce(op:u8)->Result<Vec<u8>,i32> {ce::proc_read(op)}
 use crate::arch_impl::x86_64::timer;
 use crate::drivers::pci;
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
+use crate::gpu::text::{Hex, Text, render};
 use core::fmt::Write;
 
 struct Registers(usize);
@@ -176,15 +181,41 @@ impl Registers {
         crate::arch_without_interrupts(|| self.write(reg, (self.read(reg) & !mask) | value));
     }
 }
-fn hex(data: &[u8]) -> String {
-    let mut s = String::with_capacity(data.len() * 2);
-    for b in data {
-        let _ = write!(s, "{:02x}", b);
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Digest([u8; 32]);
+
+impl Digest {
+    fn matches_hex(self, expected: &str) -> bool {
+        let digits = b"0123456789abcdef";
+        let mut actual = [0; 64];
+        for (byte, pair) in self.0.into_iter().zip(actual.chunks_exact_mut(2)) {
+            pair[0] = digits[(byte >> 4) as usize];
+            pair[1] = digits[(byte & 15) as usize];
+        }
+        actual == expected.as_bytes()
     }
-    s
 }
-fn hash(data: &[u8]) -> String {
-    hex(&crate::block::install::sha256::sha256(data))
+
+impl core::fmt::Display for Digest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&Hex(&self.0), f)
+    }
+}
+
+fn hash(data: &[u8]) -> Digest {
+    Digest(crate::block::install::sha256::sha256(data))
+}
+
+struct Rows<'a, T>(&'a [T]);
+
+impl<T: core::fmt::Display> core::fmt::Display for Rows<'_, T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (i, row) in self.0.iter().enumerate() {
+            if i != 0 { f.write_str(",")?; }
+            core::fmt::Display::fmt(row, f)?;
+        }
+        Ok(())
+    }
 }
 
 // Command publication, VM access and display work have different owners but
@@ -357,14 +388,14 @@ fn inventory(device: pci::Device) -> Result<ConsoleSurface, &'static str> {
                 continue;
             }
         };
-        let mut timings = String::new();
-        for t in &modes {
-            if !timings.is_empty() {
-                timings.push(',');
+        let mut timings = Text::default();
+        for (index, t) in modes.iter().enumerate() {
+            if index != 0 {
+                timings.write_char(',').map_err(|_| "mode timing evidence allocation")?;
             }
-            let _=write!(timings,"{{\"width\":{},\"height\":{},\"clock_khz\":{},\"hsync_start\":{},\"hsync_end\":{},\"htotal\":{},\"vsync_start\":{},\"vsync_end\":{},\"vtotal\":{},\"flags\":{}}}",t.width,t.height,t.clock_khz,t.hsync_start,t.hsync_end,t.htotal,t.vsync_start,t.vsync_end,t.vtotal,t.flags);
+            write!(timings,"{{\"width\":{},\"height\":{},\"clock_khz\":{},\"hsync_start\":{},\"hsync_end\":{},\"htotal\":{},\"vsync_start\":{},\"vsync_end\":{},\"vtotal\":{},\"flags\":{}}}",t.width,t.height,t.clock_khz,t.hsync_start,t.hsync_end,t.htotal,t.vsync_start,t.vsync_end,t.vtotal,t.flags).map_err(|_| "mode timing evidence allocation")?;
         }
-        let evidence=format!(concat!("{{\"schema\":1,\"phase\":\"board\",\"bdf\":\"{:02x}:{:02x}.{}\",",
+        let evidence=render(format_args!(concat!("{{\"schema\":1,\"phase\":\"board\",\"bdf\":\"{:02x}:{:02x}.{}\",",
             "\"boot0\":{},\"chipset\":{},\"revision\":{},\"post\":{},\"rom_bytes\":{},\"rom_sha256\":\"{}\",",
             "\"bit_version\":{},\"dcb_version\":{},\"i2c_version\":{},\"connector_version\":{},\"pll_version\":{},",
             "\"dcb_entry\":{},\"dcb_conf\":{},\"i2c_entry\":{},\"connector\":{},\"connector_type\":{},\"drive\":{},\"sor\":{},",
@@ -373,12 +404,17 @@ fn inventory(device: pci::Device) -> Result<ConsoleSurface, &'static str> {
             device.bus,device.device,device.function,boot0,chipset,boot0&255,post,rom.len(),hash(&rom),
             board.bit_version,board.dcb_version,board.i2c_version,board.connector_version,board.pll_version,
             route.entry,route.conf,route.i2c_entry,route.connector,route.kind,route.drive,route.sor,state,head,
-            regs.read(0x640414+head as usize*0x300),regs.read(0x640450+head as usize*0x300),hex(&data),hash(&data),timings);
+            regs.read(0x640414+head as usize*0x300),regs.read(0x640450+head as usize*0x300),Hex(&data),hash(&data),timings.finish()))?;
         crate::serial_println!("GT710_NATIVE {}", evidence);
         let rasters = native::runtime_rasters(&rom,&modes,route,head)?;
-        let modes = rasters.iter().map(|r| r.timing).collect::<Vec<_>>();
-        let display_modes = modeset::display_modes(&modes)?.into_iter().map(|(width, height, scale)|
-            gpu_abi::Mode { width, height, scale, reserved: 0 }).collect::<Vec<_>>();
+        let mut modes = Vec::new();
+        modes.try_reserve_exact(rasters.len()).map_err(|_| "native raster timing allocation")?;
+        modes.extend(rasters.iter().map(|r| r.timing));
+        let advertised = modeset::display_modes(&modes)?;
+        let mut display_modes = Vec::new();
+        display_modes.try_reserve_exact(advertised.len()).map_err(|_| "GPU mode allocation")?;
+        display_modes.extend(advertised.into_iter().map(|(width, height, scale)|
+            gpu_abi::Mode { width, height, scale, reserved: 0 }));
         if display_modes.len()>10 {return Err("EDID modes exceed MODES wire capacity");}
         let preferred = modes.first().ok_or("no preferred sink timing")?;
         let mut layout=display_memory(
@@ -399,7 +435,10 @@ fn inventory(device: pci::Device) -> Result<ConsoleSurface, &'static str> {
             // Their scratch guards, faults and stage-specific checks stay local.
             let baseline=layout.allocator.stats();
             let total=baseline.reserved+baseline.charged+baseline.free;
-            let mut protected=layout.allocator.reserved().to_vec();
+            let mut protected = Vec::new();
+            protected.try_reserve_exact(layout.allocator.reserved().len() + layout.objects.len())
+                .map_err(|_| "VRAM protected range allocation")?;
+            protected.extend_from_slice(layout.allocator.reserved());
             protected.extend(layout.objects.iter().map(memory::Object::guarded));
             let start=timer::rdtsc();
             crate::serial_println!("GT710_VRAM_STAGE snapshot-reserved-before bytes={}",protected.iter().map(|r|r.size).sum::<u64>());
@@ -508,7 +547,10 @@ fn display_memory(
     let mut p = memory::Pramin::new(regs, inventory.total);
     // Small actual inherited objects are snapshotted; the allocator additionally
     // excludes their entire upper envelope and the whole low BAR aperture.
-    let mut protected = inventory.references.clone();
+    let mut protected = Vec::new();
+    protected.try_reserve_exact(inventory.references.len() + 2)
+        .map_err(|_| "VRAM protected range allocation")?;
+    protected.extend_from_slice(&inventory.references);
     protected.extend([
         memory::Range {
             start: 0,
@@ -519,39 +561,38 @@ fn display_memory(
             size: 1 << 20,
         },
     ]);
-    protected.sort_by_key(|r| (r.start, r.size));
+    protected.sort_unstable_by_key(|r| (r.start, r.size));
     protected.dedup();
+    use crate::block::install::sha256::Sha256;
     let mut snapshots = Vec::new();
-    let mut protected_data = Vec::new();
-    for r in &protected {
-        let b = p.bytes(*r)?;
-        protected_data.extend_from_slice(&b);
-        snapshots.push(b);
+    snapshots.try_reserve_exact(protected.len()).map_err(|_| "VRAM snapshots allocation")?;
+    let mut before_digest = Sha256::new();
+    let mut protected_bytes = 0;
+    for range in &protected {
+        let bytes = p.bytes(*range)?;
+        protected_bytes += bytes.len();
+        before_digest.update(&bytes);
+        snapshots.push(bytes);
     }
-    let protected_before = hash(&protected_data);
-    let protected_bytes = protected_data.len();
+    let protected_before = Digest(before_digest.finalize());
     let mut guards = Vec::new();
+    guards.try_reserve_exact(layout.objects.len() * 2).map_err(|_| "VRAM guard allocation")?;
     for o in &layout.objects {
         guards.extend([
-            memory::Range {
-                start: o.range.start - 4096,
-                size: 4096,
-            },
-            memory::Range {
-                start: o.range.start + o.range.size,
-                size: 4096,
-            },
+            memory::Range { start: o.range.start - 4096, size: 4096 },
+            memory::Range { start: o.range.start + o.range.size, size: 4096 },
         ]);
     }
-    let mut guard_data = Vec::new();
-    for r in &guards {
-        guard_data.extend_from_slice(&p.bytes(*r)?);
-    }
-    let guard_before = hash(&guard_data);
-    let guard_bytes = guard_data.len();
-    use crate::block::install::sha256::Sha256;
-    let mut hashes: Vec<_> = layout.objects.iter()
-        .map(|_| [Sha256::new(), Sha256::new()]).collect();
+    let guard_digest = |p: &mut memory::Pramin<'_, Registers>| -> Result<Digest, &'static str> {
+        let mut digest = Sha256::new();
+        for range in &guards { digest.update(&p.bytes(*range)?); }
+        Ok(Digest(digest.finalize()))
+    };
+    let guard_before = guard_digest(&mut p)?;
+    let guard_bytes = guards.len() * 4096;
+    let mut hashes = Vec::new();
+    hashes.try_reserve_exact(layout.objects.len()).map_err(|_| "VRAM object digest allocation")?;
+    hashes.extend(layout.objects.iter().map(|_| [Sha256::new(), Sha256::new()]));
     crate::serial_println!(
         "GT710_PROBE memory total={} reserved-low={} owned-objects={}",
         inventory.total,
@@ -561,59 +602,48 @@ fn display_memory(
     let verified = memory::exercise(&mut p, &layout, seed, |phase, index, data| {
         hashes[index][phase].update(data);
     })?;
-    protected_data.clear();
-    for (r, before) in protected.iter().zip(snapshots.iter()) {
-        let after = p.bytes(*r)?;
-        if after != *before {
-            return Err("inherited VRAM storage changed");
-        }
-        protected_data.extend_from_slice(&after);
+    let mut after_digest = Sha256::new();
+    for (range, before) in protected.iter().zip(&snapshots) {
+        let after = p.bytes(*range)?;
+        if after != *before { return Err("inherited VRAM storage changed"); }
+        after_digest.update(&after);
     }
-    guard_data.clear();
-    for r in &guards {
-        guard_data.extend_from_slice(&p.bytes(*r)?);
-    }
-    let protected_after = hash(&protected_data);
-    let guard_after = hash(&guard_data);
+    let protected_after = Digest(after_digest.finalize());
+    let guard_after = guard_digest(&mut p)?;
     drop(p);
     let after_window = regs.read(0x1700);
     if before_window != after_window {
         return Err("PRAMIN control was not restored");
     }
-    let mut objects = String::new();
-    for (o, h) in layout.objects.iter().zip(hashes) {
-        let [first, second] = h;
-        let h = [hex(&first.finalize()), hex(&second.finalize())];
-        if !objects.is_empty() {
-            objects.push(',');
-        }
-        let _ = write!(
-            objects,
+    let mut objects = Text::default();
+    for (index, (object, [first, second])) in layout.objects.iter().zip(hashes).enumerate() {
+        if index != 0 { objects.write_char(',').map_err(|_| "VRAM object evidence allocation")?; }
+        write!(objects,
             "{{\"name\":\"{}\",\"start\":{},\"size\":{},\"align\":{},\"sha256\":[\"{}\",\"{}\"]}}",
-            o.name, o.range.start, o.range.size, o.align, h[0], h[1]
-        );
+            object.name, object.range.start, object.range.size, object.align,
+            Hex(&first.finalize()), Hex(&second.finalize())).map_err(|_| "VRAM object evidence allocation")?;
     }
-    let pairs = |ranges: &[memory::Range]| {
-        ranges
-            .iter()
-            .map(|r| format!("[{},{}]", r.start, r.size))
-            .collect::<Vec<_>>()
-            .join(",")
+    let pairs = |ranges: &[memory::Range]| -> Result<String, &'static str> {
+        let mut rows = Text::default();
+        for (index, range) in ranges.iter().enumerate() {
+            if index != 0 { rows.write_char(',').map_err(|_| "VRAM range evidence allocation")?; }
+            write!(rows, "[{},{}]", range.start, range.size).map_err(|_| "VRAM range evidence allocation")?;
+        }
+        Ok(rows.finish())
     };
-    let registers = inventory
-        .registers
-        .iter()
-        .map(|(r, v)| format!("[{},{}]", r, v))
-        .collect::<Vec<_>>()
-        .join(",");
-    let report=format!(concat!("{{\"schema\":1,\"phase\":\"memory\",\"bdf\":\"{:02x}:{:02x}.{}\",",
+    let mut registers = Text::default();
+    for (index, (register, value)) in inventory.registers.iter().enumerate() {
+        if index != 0 { registers.write_char(',').map_err(|_| "VRAM register evidence allocation")?; }
+        write!(registers, "[{register},{value}]").map_err(|_| "VRAM register evidence allocation")?;
+    }
+    let report=render(format_args!(concat!("{{\"schema\":1,\"phase\":\"memory\",\"bdf\":\"{:02x}:{:02x}.{}\",",
         "\"total\":{},\"aperture\":{},\"pitch\":{},\"width\":{},\"height\":{},\"seed\":{},",
         "\"reserved\":[{}],\"references\":[{}],\"registers\":[{}],",
         "\"pramin_before\":{},\"pramin_after\":{},\"protected_bytes\":{},\"protected_before\":\"{}\",\"protected_after\":\"{}\",",
         "\"guard_bytes\":{},\"guard_before\":\"{}\",\"guard_after\":\"{}\",\"objects\":[{}],\"verified_bytes\":{}}}"),
         device.bus,device.device,device.function,inventory.total,bar.size,layout.pitch,width,height,seed,
-        pairs(&inventory.reserved),pairs(&inventory.references),registers,before_window,after_window,
-        protected_bytes,protected_before,protected_after,guard_bytes,guard_before,guard_after,objects,verified);
+        pairs(&inventory.reserved)?,pairs(&inventory.references)?,registers.finish(),before_window,after_window,
+        protected_bytes,protected_before,protected_after,guard_bytes,guard_before,guard_after,objects.finish(),verified))?;
     crate::serial_println!("GT710_MEMORY {}", report);
     Ok(layout)
 }

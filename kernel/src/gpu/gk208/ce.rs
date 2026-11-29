@@ -220,7 +220,9 @@ use super::{channel::{VmIo, read, wait as fifo_wait, elapsed}, copy::{self, Rect
     lifetime::{Context, Consumer, Ticket}, memory::{self, allocator::{Allocation,Kind}}, modeset::{self,Io},
     system_dma, vm::Flags, Registers};
 use crate::{arch_impl::x86_64::timer,drivers::pci};
-use alloc::{format,vec,vec::Vec,string::String};
+use alloc::{vec::Vec,string::String};
+use crate::gpu::text::{Hex, render};
+use core::fmt;
 use core::{mem::ManuallyDrop, sync::atomic::{AtomicU64, Ordering}};
 use crate::gpu_completion::{Request, CeSample, CeCompletion};
 use crate::gpu_observation::{self as observation, ResourceVersion};
@@ -423,9 +425,13 @@ impl Channel {
         Ok(())
     }
 }
-fn request_json(r:Request)->String {
-    format!("{{\"context\":{},\"epoch\":{},\"caller\":{},\"sequence\":{},\"resource\":{},\"generation\":{}}}",
-        r.context,r.epoch,r.caller,r.sequence,r.resource,r.generation)
+struct RequestJson(Request);
+impl fmt::Display for RequestJson {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let r = &self.0;
+        write!(f, "{{\"context\":{},\"epoch\":{},\"caller\":{},\"sequence\":{},\"resource\":{},\"generation\":{}}}",
+            r.context,r.epoch,r.caller,r.sequence,r.resource,r.generation)
+    }
 }
 /// Owned packed USERD slots and channel entries. G1 MIT A06F/gk104 runlists.
 fn activate_pair(regs:&mut Registers,total:u64,e:&Engine,bar_inst:u64,bar_dir:u64,pte:u64,a:&mut Channel,b:&mut Channel)->Result<(),&'static str> {
@@ -447,9 +453,12 @@ fn activate_pair(regs:&mut Registers,total:u64,e:&Engine,bar_inst:u64,bar_dir:u6
 }
 /// A06F acquire yields the channel until its private gate is released by the owner.
 fn gated_copy(c:&Channel,sequence:u32)->Result<Vec<u32>,&'static str> {
-    let mut words=vec![(1<<29)|(4<<16)|4,0,(COMMAND+9216) as u32,1,0x1001];
-    words.extend(copy::encode(rect(SOURCE,DEST,SIZE as u32,1,SIZE as u32,SIZE as u32),
-        COMMAND+8192+u64::from(super::queue::Queue::slot(sequence))*16,c.epoch,sequence)?);
+    let command = copy::encode(rect(SOURCE,DEST,SIZE as u32,1,SIZE as u32,SIZE as u32),
+        COMMAND+8192+u64::from(super::queue::Queue::slot(sequence))*16,c.epoch,sequence)?;
+    let mut words = Vec::new();
+    words.try_reserve_exact(5 + command.len()).map_err(|_| "gated CE command allocation")?;
+    words.extend([(1<<29)|(4<<16)|4,0,(COMMAND+9216) as u32,1,0x1001]);
+    words.extend(command);
     Ok(words)
 }
 fn pattern(i:usize,seed:u32)->u8 {
@@ -468,12 +477,22 @@ fn system_fill(c:&Channel,byte:u8) {
     for i in 0..2 {unsafe {core::ptr::write_bytes(c.pages.va(i) as *mut u8,byte,4096);}}
     c.pages.publish();
 }
-fn system_bytes(c:&Channel)->Vec<u8> {
-    let mut data=vec![0;SIZE];observation::read(&*c.pages,0,&mut data);data
+fn system_bytes(c:&Channel)->Result<Vec<u8>, &'static str> {
+    let mut data = capture_buffer()?;
+    data.resize(SIZE, 0);
+    observation::read(&*c.pages, 0, &mut data);
+    Ok(data)
+}
+
+fn capture_buffer() -> Result<Vec<u8>, &'static str> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(SIZE).map_err(|_| "CE comparison buffer allocation")?;
+    Ok(data)
 }
 
 fn vram(regs:&mut Registers,total:u64,a:u64)->Result<Vec<u8>,&'static str> {
-    let mut p=memory::Pramin::new(regs,total);let mut data=Vec::with_capacity(SIZE);
+    let mut data = capture_buffer()?;
+    let mut p=memory::Pramin::new(regs,total);
     for i in (0..SIZE as u64).step_by(4) {data.extend_from_slice(&p.read(a+i)?.to_le_bytes());}
     Ok(data)
 }
@@ -482,14 +501,16 @@ fn vram(regs:&mut Registers,total:u64,a:u64)->Result<Vec<u8>,&'static str> {
 /// the queued ticket stays held until a later engine-ordered release retires it.
 fn suppressed_copy(regs:&mut Registers,layout:&memory::Layout,total:u64,e:&Engine,bar:usize,c:&mut Channel,seed:u32)
     ->Result<(String,Ticket),&'static str> {
-    let initial:Vec<u8>=(0..SIZE).map(|i|pattern(i,seed)).collect();
+    let mut initial = capture_buffer()?;
+    initial.extend((0..SIZE).map(|i|pattern(i,seed)));
     fill(regs,total,c.source.range.start,&initial)?;
     fill(regs,total,c.dest.range.start,&[0xcc;SIZE])?;
     modeset::bar_flush(regs)?;
     let before=vram(regs,total,c.dest.range.start)?;
     let stats=layout.allocator.stats();
+    let command = copy::transfer(rect(SOURCE,DEST,SIZE as u32,1,SIZE as u32,SIZE as u32))?;
     let ticket=c.context.hold(Consumer::Queued)?;
-    let seq=c.push(regs,total,bar,&copy::transfer(rect(SOURCE,DEST,SIZE as u32,1,SIZE as u32,SIZE as u32))?,true)?;
+    let seq=c.push(regs,total,bar,&command,true)?;
     let request=c.request(seq,c.dest.range.start,c.generation.max(1));
     let (accepted,elapsed_us)=c.completed(regs,total,e,request,10000)?;
     let accepted=accepted.is_some();
@@ -502,24 +523,35 @@ fn suppressed_copy(regs:&mut Registers,layout:&memory::Layout,total:u64,e:&Engin
     crate::serial_println!("GT710_CE_STAGE suppressed channel={} sequence={} get={} observed={} accepted={} elapsed_us={}",c.id,seq,get,observed,accepted,elapsed_us);
     if accepted {return Err("CE completion accepted without its release");}
     if data!=initial {return Err("suppressed-release CE copy did not execute");}
-    Ok((format!("{{\"epoch\":{},\"observed_epoch\":{},\"expected\":{},\"observed\":{},\"get\":{},\"put\":{},\"elapsed_us\":{},\"accepted\":{},\"held\":{},\"reclaimed\":{},\"source_va\":{},\"dest_va\":{},\"before_sha256\":\"{}\",\"data_sha256\":\"{}\"}}",
-        c.epoch,observed_epoch,seq,observed,get,c.put,elapsed_us,accepted,held,reclaimed,SOURCE,DEST,super::hash(&before),super::hash(&data)),ticket))
+    let before_digest = crate::block::install::sha256::sha256(&before);
+    let data_digest = crate::block::install::sha256::sha256(&data);
+    Ok((render(format_args!("{{\"epoch\":{},\"observed_epoch\":{},\"expected\":{},\"observed\":{},\"get\":{},\"put\":{},\"elapsed_us\":{},\"accepted\":{},\"held\":{},\"reclaimed\":{},\"source_va\":{},\"dest_va\":{},\"before_sha256\":\"{}\",\"data_sha256\":\"{}\"}}",
+        c.epoch,observed_epoch,seq,observed,get,c.put,elapsed_us,accepted,held,reclaimed,SOURCE,DEST,Hex(&before_digest),Hex(&data_digest)))?,ticket))
 }
 fn emit_bytes(id:usize,pass:usize,data:&[u8]) {
-    crate::serial_println!("GT710_CE_DIGEST {} {} {} {}",id,pass,data.len(),super::hash(data));
+    let digest = crate::block::install::sha256::sha256(data);
+    crate::serial_println!("GT710_CE_DIGEST {} {} {} {}",id,pass,data.len(),Hex(&digest));
 }
 #[derive(Clone,Copy)]
 struct Case {name:&'static str,src_offset:u32,dst_offset:u32,width:u32,height:u32,sp:u32,dp:u32,upload:bool,overlap:bool}
 fn run_case(regs:&mut Registers,total:u64,e:&Engine,bar:usize,c:&mut Channel,id:usize,seed:u32,k:Case)->Result<String,&'static str> {
-    let initial:Vec<u8>=(0..SIZE).map(|i|pattern(i,seed)).collect();
-    let mut expected=if k.overlap {initial.clone()} else {vec![0xcc;SIZE]};
+    let mut initial = capture_buffer()?;
+    initial.extend((0..SIZE).map(|i|pattern(i,seed)));
+    let mut destination = capture_buffer()?;
+    if k.overlap { destination.extend_from_slice(&initial); }
+    else { destination.resize(SIZE, 0xcc); }
+    let mut expected = capture_buffer()?;
+    expected.extend_from_slice(&destination);
+    let mut releases=Vec::new();let mut transfers=Vec::new();let mut snapshots=Vec::new();
+    releases.try_reserve_exact(2).map_err(|_| "CE comparison receipt allocation")?;
+    transfers.try_reserve_exact(2).map_err(|_| "CE comparison transfer allocation")?;
+    snapshots.try_reserve_exact(2).map_err(|_| "CE comparison snapshot allocation")?;
     for y in 0..k.height as usize {
         let s=k.src_offset as usize+y*k.sp as usize;let d=k.dst_offset as usize+y*k.dp as usize;
         expected[d..d+k.width as usize].copy_from_slice(&initial[s..s+k.width as usize]);
     }
     let refilled=k.name!="survivor-b" && k.name!="unaffected-b";
     if refilled {fill(regs,total,c.source.range.start,&initial)?;}
-    let destination=if k.overlap {initial.clone()} else {vec![0xcc;SIZE]};
     fill(regs,total,c.dest.range.start,&destination)?;
     modeset::bar_flush(regs)?;
     if k.upload {
@@ -536,12 +568,11 @@ fn run_case(regs:&mut Registers,total:u64,e:&Engine,bar:usize,c:&mut Channel,id:
     let (writer,time)=c.execute(regs,total,e,bar,submitted)?;transfer_us+=time;
     let version=ResourceVersion{context:writer.request().context,epoch:c.epoch,resource:c.dest.range.start,generation:c.generation};
     let observing=c.context.hold(Consumer::Readback)?;
-    let mut releases=Vec::new();let mut transfers=Vec::new();let mut snapshots=Vec::new();
     for (pass,poison) in [0x55,0xaa].into_iter().enumerate() {
         system_fill(c,poison);
         let (done,time)=c.execute(regs,total,e,bar,rect(DEST,SYSTEM,SIZE as u32,1,SIZE as u32,SIZE as u32))?;
         transfer_us+=time;transfers.push(done);
-        let actual=system_bytes(c);
+        let actual=system_bytes(c)?;
         emit_bytes(id,pass,&actual);
         if actual!=expected {return Err("complete CE byte comparison failed");}
         releases.push(done.request().sequence);snapshots.push(actual);
@@ -562,13 +593,15 @@ fn run_case(regs:&mut Registers,total:u64,e:&Engine,bar:usize,c:&mut Channel,id:
     }
     crate::serial_println!("GT710_OBSERVATION {{\"schema\":1,\"id\":{},\"kind\":\"a0b5-engine-release\",\"context\":{},\"epoch\":{},\"resource\":{},\"generation\":{},\"writer\":{},\"transfers\":[{},{}],\"bytes\":{},\"unwritten\":{}}}",
         id,record.version.context,record.version.epoch,record.version.resource,record.version.generation,
-        request_json(record.writer.request()),request_json(record.transfers[0].request()),request_json(record.transfers[1].request()),record.bytes,record.unwritten);
+        RequestJson(record.writer.request()),RequestJson(record.transfers[0].request()),RequestJson(record.transfers[1].request()),record.bytes,record.unwritten);
     unsafe {c.context.finish_device(observing)?;}
     crate::serial_println!("GT710_CE_STAGE case={} channel={} sequence={} elapsed_us={}",k.name,c.id,c.put,transfer_us);
-    Ok(format!("{{\"id\":{},\"name\":\"{}\",\"channel\":{},\"epoch\":{},\"sequence\":{},\"writer_sequence\":{},\"size\":{},\"seed\":{},\"width\":{},\"height\":{},\"src_pitch\":{},\"dst_pitch\":{},\"src_offset\":{},\"dst_offset\":{},\"fill\":204,\"overlap\":{},\"upload\":{},\"poisons\":[85,170],\"releases\":{:?},\"elapsed_us\":{},\"source\":{},\"dest\":{},\"instance\":{},\"directory\":{},\"src_va\":{},\"refilled\":{}}}",id,k.name,c.id,c.epoch,c.put,writer.request().sequence,SIZE,seed,k.width,k.height,k.sp,k.dp,k.src_offset,k.dst_offset,k.overlap,k.upload,releases,transfer_us,c.source.range.start,c.dest.range.start,c.context.space().instance.range.start,c.context.space().directory.range.start,submitted.src,refilled))
+    render(format_args!("{{\"id\":{},\"name\":\"{}\",\"channel\":{},\"epoch\":{},\"sequence\":{},\"writer_sequence\":{},\"size\":{},\"seed\":{},\"width\":{},\"height\":{},\"src_pitch\":{},\"dst_pitch\":{},\"src_offset\":{},\"dst_offset\":{},\"fill\":204,\"overlap\":{},\"upload\":{},\"poisons\":[85,170],\"releases\":{:?},\"elapsed_us\":{},\"source\":{},\"dest\":{},\"instance\":{},\"directory\":{},\"src_va\":{},\"refilled\":{}}}",id,k.name,c.id,c.epoch,c.put,writer.request().sequence,SIZE,seed,k.width,k.height,k.sp,k.dp,k.src_offset,k.dst_offset,k.overlap,k.upload,releases,transfer_us,c.source.range.start,c.dest.range.start,c.context.space().instance.range.start,c.context.space().directory.range.start,submitted.src,refilled))
 }
 pub fn probe(regs:&mut Registers,device:&pci::Device,layout:&mut memory::Layout,console:&super::ConsoleSurface)->Result<(),&'static str> {
     test_ownership()?;
+    let mut cases=Vec::new();
+    cases.try_reserve_exact(17).map_err(|_| "CE case record allocation")?;
     let probe_start=timer::rdtsc();
     let baseline=layout.allocator.stats();let total=baseline.reserved+baseline.charged+baseline.free;
     let e=discover(regs)?;
@@ -590,7 +623,6 @@ pub fn probe(regs:&mut Registers,device:&pci::Device,layout:&mut memory::Layout,
     regs.mask(0x204,1<<e.pbdma,1<<e.pbdma);
     regs.write(0x2254,0x10000000|(SLOT>>12) as u32);
     regs.write(e.base+0x908,7);regs.write(e.base+0xf14,0);
-    let mut cases=Vec::new();
     let full=Case{name:"same-va-a",src_offset:0,dst_offset:0,width:8192,height:1,sp:8192,dp:8192,upload:false,overlap:false};
     let seed=timer::rdtsc() as u32;
     a.activate(regs,total,&e,bar_inst,bar_dir,pte)?;
@@ -702,13 +734,14 @@ pub fn probe(regs:&mut Registers,device:&pci::Device,layout:&mut memory::Layout,
     a.retire(regs,layout,total)?;b.retire(regs,layout,total)?;layout.allocator.release(userd)?;
     regs.write(0x2254,old_userd);regs.write(0x2140,old_intr);regs.write(0x204,old_enabled);
     if layout.allocator.stats()!=baseline {return Err("CE baseline reclamation mismatch");}
-    let multiple=format!("GT710_MULTI {{{},\"baseline\":{},\"after\":{},\"firmware_writes\":{}}}\n",multiple,stats(baseline),stats(layout.allocator.stats()),crate::firmware_writes::count()-console.firmware_baseline);
-    crate::serial_println!("GT710_MULTI_BULK {} {}",multiple.len(),super::hash(multiple.as_bytes()));
-    super::bulk::line(multiple.trim_end_matches('\n').into())?;
+    let multiple=render(format_args!("GT710_MULTI {{{},\"baseline\":{},\"after\":{},\"firmware_writes\":{}}}\n",multiple,stats(baseline),stats(layout.allocator.stats()),crate::firmware_writes::count()-console.firmware_baseline))?;
+    let digest = crate::block::install::sha256::sha256(multiple.as_bytes());
+    super::bulk::line_text(multiple.trim_end_matches('\n'))?;
+    crate::serial_println!("GT710_MULTI_BULK {} {}",multiple.len(),Hex(&digest));
     crate::serial_println!("GT710_PROBE_TIME completion us={}",completion_us);
     crate::serial_println!("GT710_PROBE_TIME ce us={}",elapsed(probe_start).saturating_sub(completion_us));
     crate::serial_println!("GT710_CE {{\"schema\":1,\"class\":41141,\"source_va\":{},\"system_va\":{},\"engine\":{},\"runlist\":{},\"reset_bit\":{},\"fault_unit\":{},\"cases\":[{}],\"withheld_us\":{},\"suppressed\":{},\"stale_us\":{},\"invalid\":{},\"fault_instance\":{},\"fault_raw\":{:?},\"fault_mask\":{},\"reset_us\":{},\"reset_disabled\":{},\"reset_enabled\":{},\"fault_after\":{},\"firmware_writes\":{},\"baseline\":{},\"after\":{},\"pgraph\":\"unmeasured\"}}",
-        SOURCE,SYSTEM,e.engine,e.run,e.reset,e.fault,cases.join(","),withheld_us,suppressed,stale_us,invalid,fault_instance,fault_raw,fault_mask,reset_us,disabled,enabled,regs.read(0x259c),crate::firmware_writes::count()-console.firmware_baseline,stats(baseline),stats(layout.allocator.stats()));
+        SOURCE,SYSTEM,e.engine,e.run,e.reset,e.fault,super::Rows(&cases),withheld_us,suppressed,stale_us,invalid,fault_instance,fault_raw,fault_mask,reset_us,disabled,enabled,regs.read(0x259c),crate::firmware_writes::count()-console.firmware_baseline,stats(baseline),stats(layout.allocator.stats()));
     Ok(())
 }
 

@@ -441,7 +441,7 @@ impl Space {
         self.detached = false;
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Fault {
     pub unit: u8,
     pub raw: [u32; 4],
@@ -453,9 +453,27 @@ pub struct Fault {
     pub hub: bool,
     pub write: bool,
 }
-pub fn faults(io: &mut impl Io) -> (u32, Vec<Fault>) {
+pub struct FaultRecords {
+    records: [Fault; 32],
+    len: usize,
+}
+
+impl core::ops::Deref for FaultRecords {
+    type Target = [Fault];
+
+    fn deref(&self) -> &Self::Target { &self.records[..self.len] }
+}
+
+impl IntoIterator for FaultRecords {
+    type Item = Fault;
+    type IntoIter = core::iter::Take<core::array::IntoIter<Fault, 32>>;
+
+    fn into_iter(self) -> Self::IntoIter { self.records.into_iter().take(self.len) }
+}
+
+pub fn faults(io: &mut impl Io) -> (u32, FaultRecords) {
     let mask = io.register(0x259c);
-    let mut records = Vec::new();
+    let mut records = FaultRecords { records: [Fault::default(); 32], len: 0 };
     for unit in 0..32 {
         if mask & (1 << unit) == 0 {
             continue;
@@ -463,7 +481,7 @@ pub fn faults(io: &mut impl Io) -> (u32, Vec<Fault>) {
         let r = 0x2800 + unit * 16;
         let raw = core::array::from_fn(|i| io.register(r + i * 4));
         let bits = raw[3];
-        records.push(Fault {
+        records.records[records.len] = Fault {
             unit: unit as u8,
             raw,
             instance: u64::from(raw[0]) << 12,
@@ -473,7 +491,8 @@ pub fn faults(io: &mut impl Io) -> (u32, Vec<Fault>) {
             gpc: ((bits >> 24) & 31) as u8,
             hub: bits & 64 != 0,
             write: bits & 128 != 0,
-        });
+        };
+        records.len += 1;
     }
     (mask, records)
 }

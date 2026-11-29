@@ -33,7 +33,8 @@ use super::{
     vm_control, Registers,
 };
 use crate::{arch_impl::x86_64::timer, drivers::pci};
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{string::String, vec::Vec};
+use crate::gpu::text::{Text, render};
 use core::fmt::Write;
 const VA: u64 = (128 << 20) - 4096;
 
@@ -53,6 +54,7 @@ impl Io for DeviceIo<'_> {
         modeset::bar_flush(self.p.access())
     }
     fn invalidate(&mut self, pd: u64) -> Result<u32, &'static str> {
+        self.invalidations.try_reserve(1).map_err(|_| "VM invalidation evidence allocation")?;
         let status = vm_control::invalidate(self.p.access(), pd)?;
         self.invalidations
             .push([pd, pd >> 8, 0x80000001, u64::from(status)]);
@@ -62,19 +64,18 @@ impl Io for DeviceIo<'_> {
         self.p.access().read(r)
     }
 }
-fn fault_json(records: &[vm::Fault]) -> String {
-    let mut s = String::new();
-    for r in records {
-        if !s.is_empty() {
-            s.push(',');
+struct FaultJson<'a>(&'a [vm::Fault]);
+impl core::fmt::Display for FaultJson<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (index, r) in self.0.iter().enumerate() {
+            if index != 0 { f.write_str(",")?; }
+            write!(f,"{{\"unit\":{},\"raw\":{:?},\"instance\":{},\"address\":{},\"reason\":{},\"client\":{},\"gpc\":{},\"hub\":{},\"write\":{}}}",
+                r.unit,r.raw,r.instance,r.address,r.reason,r.client,r.gpc,r.hub,r.write)?;
         }
-        let _=write!(s,"{{\"unit\":{},\"raw\":{:?},\"instance\":{},\"address\":{},\"reason\":{},\"client\":{},\"gpc\":{},\"hub\":{},\"write\":{}}}",
-            r.unit,r.raw,r.instance,r.address,r.reason,r.client,r.gpc,r.hub,r.write);
+        Ok(())
     }
-    s
 }
-/// Reuse the sole existing WC CPU alias. The private viewing table is itself
-/// charged VRAM, independent of either address space's tables.
+
 fn view(regs: &mut Registers, total: u64, window: Range, r: Range) -> Result<(), &'static str> {
     let (pde, ptes) = modeset::bar1_small_pages(r.start, r.size, window.start + 8192)?;
     words(
@@ -127,19 +128,20 @@ fn snapshot(
     backing: Option<u64>,
     bits: u64,
 ) -> Result<String, &'static str> {
-    let mut binding = vec![0u8; 4096];
+    let mut binding = zero_bytes(4096)?;
     binding[0x200..0x208].copy_from_slice(&space.directory.range.start.to_le_bytes());
     binding[0x208..0x210].copy_from_slice(&(vm::LIMIT - 1).to_le_bytes());
     if checked_bytes(io.p.access(), total, window, pointer, space.instance.range)? != binding {
         return Err("VM instance binding snapshot mismatch");
     }
-    let mut directory = vec![0u8; 65536];
-    let mut tables = String::new();
-    let mut hashes = String::new();
-    for (pdi, r) in space.table_ranges() {
+    let mut directory = zero_bytes(65536)?;
+    let mut tables = Text::default();
+    let mut hashes = Text::default();
+    let mut expected = zero_bytes(vm::TABLE_BYTES as usize)?;
+    for (index, (pdi, r)) in space.table_ranges().enumerate() {
         let pde = ((r.start >> 8) | 1) << 32;
         directory[pdi as usize * 8..pdi as usize * 8 + 8].copy_from_slice(&pde.to_le_bytes());
-        let mut expected = vec![0u8; vm::TABLE_BYTES as usize];
+        expected.fill(0);
         if let Some(base) = backing {
             for n in 0..3 {
                 let va = VA + n * 4096;
@@ -155,18 +157,19 @@ fn snapshot(
         if actual != expected {
             return Err("VM complete small-page snapshot mismatch");
         }
-        if !tables.is_empty() {
-            tables.push(',');
-            hashes.push(',');
+        if index != 0 {
+            tables.write_char(',').map_err(|_| "VM table evidence allocation")?;
+            hashes.write_char(',').map_err(|_| "VM table evidence allocation")?;
         }
-        let _ = write!(tables, "[{},{}]", pdi, r.start);
-        let _ = write!(hashes, "\"{}\"", super::hash(&actual));
+        write!(tables, "[{},{}]", pdi, r.start).map_err(|_| "VM table evidence allocation")?;
+        write!(hashes, "\"{}\"", super::hash(&actual)).map_err(|_| "VM table evidence allocation")?;
     }
     let actual = checked_bytes(io.p.access(), total, window, pointer, space.directory.range)?;
     if actual != directory {
         return Err("VM complete directory snapshot mismatch");
     }
     let mut ptes = Vec::new();
+    ptes.try_reserve_exact(5).map_err(|_| "VM PTE evidence allocation")?;
     for n in 0..5 {
         ptes.push(
             io.read(
@@ -176,24 +179,26 @@ fn snapshot(
             )?,
         );
     }
-    Ok(format!("{{\"space\":{},\"phase\":\"{}\",\"instance\":{},\"directory\":{},\"tables\":[{}],\"binding\":[{},{}],\"directory_sha256\":\"{}\",\"tables_sha256\":[{}],\"ptes\":{:?}}}",
-        index,phase,space.instance.range.start,space.directory.range.start,tables,space.directory.range.start,vm::LIMIT-1,super::hash(&actual),hashes,ptes))
+    render(format_args!("{{\"space\":{},\"phase\":\"{}\",\"instance\":{},\"directory\":{},\"tables\":[{}],\"binding\":[{},{}],\"directory_sha256\":\"{}\",\"tables_sha256\":[{}],\"ptes\":{:?}}}",
+        index,phase,space.instance.range.start,space.directory.range.start,tables.finish(),space.directory.range.start,vm::LIMIT-1,super::hash(&actual),hashes.finish(),ptes))
 }
-fn guards(ranges: impl Iterator<Item = Range>) -> Vec<Range> {
-    ranges
-        .flat_map(|r| {
-            [
-                Range {
-                    start: r.start - 4096,
-                    size: 4096,
-                },
-                Range {
-                    start: r.end().unwrap(),
-                    size: 4096,
-                },
-            ]
-        })
-        .collect()
+fn zero_bytes(size: usize) -> Result<Vec<u8>, &'static str> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).map_err(|_| "VM snapshot buffer allocation")?;
+    bytes.resize(size, 0);
+    Ok(bytes)
+}
+
+fn guards(ranges: impl Iterator<Item = Range>) -> Result<Vec<Range>, &'static str> {
+    let mut output = Vec::new();
+    for range in ranges {
+        output.try_reserve(2).map_err(|_| "VM guard allocation")?;
+        output.extend([
+            Range { start: range.start - 4096, size: 4096 },
+            Range { start: range.end().unwrap(), size: 4096 },
+        ]);
+    }
+    Ok(output)
 }
 pub fn probe(
     regs: &mut Registers,
@@ -218,16 +223,17 @@ pub fn probe(
     crate::serial_println!(
         "GT710_VM_FAULT phase=before mask={} records=[{}]",
         faults_before,
-        fault_json(&before_records)
+        FaultJson(&before_records)
     );
     if faults_before != 0 {
         return Err("preexisting GPU fault before private VM probe");
     }
     let result = (|| {
-        let mut backing = Vec::new();
-        for _ in 0..3 {
-            backing.push(layout.allocator.allocate(12288, 4096, Kind::Probe)?);
-        }
+        let backing = [
+            layout.allocator.allocate(12288, 4096, Kind::Probe)?,
+            layout.allocator.allocate(12288, 4096, Kind::Probe)?,
+            layout.allocator.allocate(12288, 4096, Kind::Probe)?,
+        ];
         let window = layout.allocator.allocate(65536, 4096, Kind::Engine)?;
         // This instance and both spaces are charged allocations; leave POST storage alone.
         for address in (window.range.start..window.range.end().unwrap()).step_by(8) {
@@ -261,7 +267,7 @@ pub fn probe(
             ])
             .chain(a.space().table_ranges().map(|(_, r)| r))
             .chain(b.space().table_ranges().map(|(_, r)| r));
-        let guard_ranges = guards(owned);
+        let guard_ranges = guards(owned)?;
         let (guard_bytes, guard_before) = digest(io.p.access(), total, &guard_ranges)?;
         // Fill the three physical allocations before reading an independent view.
         for r in &backing {
@@ -271,6 +277,7 @@ pub fn probe(
         }
         io.flush()?;
         let mut backing_hashes = Vec::new();
+        backing_hashes.try_reserve_exact(backing.len()).map_err(|_| "VM backing evidence allocation")?;
         for r in &backing {
             let bytes = checked_bytes(io.p.access(), total, window.range, pointer, r.range)?;
             for (n, word) in bytes.chunks_exact(4).enumerate() {
@@ -300,9 +307,10 @@ pub fn probe(
                     return Err("VM reverse backing nonce mismatch");
                 }
             }
-            backing_hashes.push(format!("[\"{}\",\"{}\"]", h0, super::hash(&bytes)));
+            backing_hashes.push(render(format_args!("[\"{}\",\"{}\"]", h0, super::hash(&bytes)))?);
         }
         let mut snapshots = Vec::new();
+        snapshots.try_reserve_exact(6).map_err(|_| "VM snapshot rows allocation")?;
         snapshots.push(snapshot(
             &mut io,
             total,
@@ -325,22 +333,20 @@ pub fn probe(
             Some(backing[1].range.start),
             1,
         )?);
-        let snapshots_before = snapshots.clone();
+        let snapshots_before = &snapshots[..];
         let lifetime_start=crate::arch_impl::x86_64::timer::rdtsc();
-        let tickets = [Consumer::Queued, Consumer::Readback, Consumer::Scanout]
-            .into_iter()
-            .map(|kind| a.hold(kind))
-            .collect::<Result<Vec<_>, _>>()?;
+        let tickets = [a.hold(Consumer::Queued)?, a.hold(Consumer::Readback)?, a.hold(Consumer::Scanout)?];
         let mut stages = Vec::new();
+        stages.try_reserve_exact(7).map_err(|_| "VM lifetime stage allocation")?;
         let stage = |phase: &str, context: &Context, allocator: &memory::allocator::Allocator| {
-            format!(
+            render(format_args!(
                 "{{\"phase\":\"{}\",\"holds\":{:?},\"stats\":{}}}",
                 phase,
                 context.holds(),
                 stats(allocator.stats())
-            )
+            ))
         };
-        stages.push(stage("held", &a, &layout.allocator));
+        stages.push(stage("held", &a, &layout.allocator)?);
         if layout.allocator.release(backing[0]).is_ok() {
             return Err("held backing recycled");
         }
@@ -362,7 +368,7 @@ pub fn probe(
         if a.retire(&mut layout.allocator, &mut io).is_ok() {
             return Err("synthetic EIO recycled storage");
         }
-        stages.push(stage("eio", &a, &layout.allocator));
+        stages.push(stage("eio", &a, &layout.allocator)?);
         // Synthetic fault attribution exercises software ownership only. Do not
         // write PFIFO fault registers or imply an engine executed a translation.
         let instance = a.space().instance.range.start;
@@ -393,7 +399,7 @@ pub fn probe(
         if a.retire(&mut layout.allocator, &mut io).is_ok() {
             return Err("failed reset recycled storage");
         }
-        stages.push(stage("reset-failed", &a, &layout.allocator));
+        stages.push(stage("reset-failed", &a, &layout.allocator)?);
         for (ticket, phase) in
             tickets
                 .into_iter()
@@ -403,7 +409,7 @@ pub fn probe(
             if a.retire(&mut layout.allocator, &mut io).is_ok() {
                 return Err("faulted consumer retirement recycled storage");
             }
-            stages.push(stage(phase, &a, &layout.allocator));
+            stages.push(stage(phase, &a, &layout.allocator)?);
         }
         let retained_snapshots = [
             snapshot(
@@ -429,7 +435,7 @@ pub fn probe(
                 1,
             )?,
         ];
-        if retained_snapshots.as_slice() != snapshots_before.as_slice()
+        if retained_snapshots.as_slice() != snapshots_before
             || layout.allocator.stats() != peak
         {
             return Err("fault containment changed storage or charges");
@@ -437,9 +443,9 @@ pub fn probe(
         // Neither space has ever been admitted to a channel. CPU cancellation
         // may end this synthetic policy exercise; it cannot stand in for reset.
         a.cancel_unsubmitted()?;
-        stages.push(stage("cpu-cancel", &a, &layout.allocator));
-        let lifetime=format!("\"stages\":[{}],\"blocked\":{{\"release_backing\":1,\"release_tables\":{},\"remap\":1,\"unmap\":1,\"retire\":6}},\"fault\":{{\"raw\":{:?},\"instance\":{},\"address\":4660,\"reason\":2}},\"attributed\":[{},{},{}],\"unaffected\":true,\"snapshots_before\":[{}],\"snapshots_retained\":[{}]",
-            stages.join(","),table_blocks,raw,instance,own,foreign,unknown,snapshots_before.join(","),retained_snapshots.join(","));
+        stages.push(stage("cpu-cancel", &a, &layout.allocator)?);
+        let lifetime=render(format_args!("\"stages\":[{}],\"blocked\":{{\"release_backing\":1,\"release_tables\":{},\"remap\":1,\"unmap\":1,\"retire\":6}},\"fault\":{{\"raw\":{:?},\"instance\":{},\"address\":4660,\"reason\":2}},\"attributed\":[{},{},{}],\"unaffected\":true,\"snapshots_before\":[{}],\"snapshots_retained\":[{}]",
+            super::Rows(&stages),table_blocks,raw,instance,own,foreign,unknown,super::Rows(&snapshots_before),super::Rows(&retained_snapshots)))?;
         crate::serial_println!("GT710_PROBE_TIME lifetime us={}",super::channel::elapsed(lifetime_start));
         a.remap(
             &layout.allocator,
@@ -548,12 +554,12 @@ pub fn probe(
     crate::serial_println!(
         "GT710_VM_FAULT phase=after mask={} records=[{}]",
         faults_after,
-        fault_json(&after_records)
+        FaultJson(&after_records)
     );
     if faults_after != 0 {
         return Err("GPU fault during private VM construction");
     }
-    let invalidations = format!("{:?}", io.invalidations);
+    let invalidations = render(format_args!("{:?}", io.invalidations))?;
     drop(io);
     for r in &backing {
         layout.allocator.release(*r)?;
@@ -563,14 +569,11 @@ pub fn probe(
     if after != baseline {
         return Err("VM probe charge reclamation mismatch");
     }
-    let lifetime = format!("{{\"schema\":1,\"bdf\":\"{:02x}:{:02x}.{}\",\"baseline\":{},\"peak\":{},\"after\":{},{},\"exercise\":\"cpu-only\",\"translation\":\"pending-m6\",\"reset_execution\":\"pending-m6\"}}",
-        device.bus,device.device,device.function,stats(baseline),stats(peak),stats(after),lifetime);
-    let ranges: Vec<[u64; 2]> = backing
-        .iter()
-        .map(|a| [a.range.start, a.range.size])
-        .collect();
-    let vm = format!("{{\"schema\":1,\"bdf\":\"{:02x}:{:02x}.{}\",\"seed\":{},\"va\":{},\"limit\":{},\"baseline\":{},\"peak\":{},\"after\":{},\"backing\":{:?},\"backing_sha256\":[{}],\"view\":[{},{}],\"snapshots\":[{}],\"invalidations\":{},\"guard_bytes\":{},\"guard_before\":\"{}\",\"guard_after\":\"{}\",\"bar_before\":{},\"bar_after\":{},\"pramin_before\":{},\"pramin_after\":{},\"faults_before\":{},\"faults_after\":{},\"fault_records_before\":[{}],\"fault_records_after\":[{}],\"translation\":\"pending-m6\"",
-        device.bus,device.device,device.function,seed,VA,vm::LIMIT,stats(baseline),stats(peak),stats(after),ranges,backing_hashes.join(","),window.range.start,window.range.size,snapshots.join(","),invalidations,
-        guard_bytes,guard_before,guard_after,bar_before,regs.read(0x1704),pramin_before,regs.read(0x1700),faults_before,faults_after,fault_json(&before_records),fault_json(&after_records));
+    let lifetime = render(format_args!("{{\"schema\":1,\"bdf\":\"{:02x}:{:02x}.{}\",\"baseline\":{},\"peak\":{},\"after\":{},{},\"exercise\":\"cpu-only\",\"translation\":\"pending-m6\",\"reset_execution\":\"pending-m6\"}}",
+        device.bus,device.device,device.function,stats(baseline),stats(peak),stats(after),lifetime))?;
+    let ranges = backing.map(|a| [a.range.start, a.range.size]);
+    let vm = render(format_args!("{{\"schema\":1,\"bdf\":\"{:02x}:{:02x}.{}\",\"seed\":{},\"va\":{},\"limit\":{},\"baseline\":{},\"peak\":{},\"after\":{},\"backing\":{:?},\"backing_sha256\":[{}],\"view\":[{},{}],\"snapshots\":[{}],\"invalidations\":{},\"guard_bytes\":{},\"guard_before\":\"{}\",\"guard_after\":\"{}\",\"bar_before\":{},\"bar_after\":{},\"pramin_before\":{},\"pramin_after\":{},\"faults_before\":{},\"faults_after\":{},\"fault_records_before\":[{}],\"fault_records_after\":[{}],\"translation\":\"pending-m6\"",
+        device.bus,device.device,device.function,seed,VA,vm::LIMIT,stats(baseline),stats(peak),stats(after),ranges,super::Rows(&backing_hashes),window.range.start,window.range.size,super::Rows(&snapshots),invalidations,
+        guard_bytes,guard_before,guard_after,bar_before,regs.read(0x1704),pramin_before,regs.read(0x1700),faults_before,faults_after,FaultJson(&before_records),FaultJson(&after_records)))?;
     Ok((vm, lifetime))
 }

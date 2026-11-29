@@ -25,8 +25,10 @@
  */
 //! Probe-only descriptor and serialization for the C2 GPC controller.
 use super::*;
-use crate::gk208::{Registers,clock};
-use alloc::{format,sync::Arc,vec::Vec};
+use crate::gk208::{Registers, clock, c1::Pairs};
+use crate::gpu::text::{Hex, Text, render};
+use core::fmt::{self, Write};
+use alloc::{sync::Arc,vec::Vec};
 use observe::CounterAccess;
 
 struct State {base:usize,post:u32,limits:Limits,failed:bool,snapshot:Vec<(u32,u32)>,phase:u8,c3:bool,c6:bool,pmu_started:bool,ram_started:bool,ram_scripts:Vec<Vec<crate::gk208::modeset::Op>>,memory_post:u32,strap:u32,rom:Vec<u8>,memx_started:bool,memx_phase:u8,memory_target:u32}
@@ -38,14 +40,17 @@ pub(in crate::gk208) fn initialize(regs:&Registers,rom:&[u8])->Result<(),&'stati
     let strap=regs.read(0x101000);
     let ram_scripts=crate::gk208::ram_init::scripts(rom,strap).map_err(|_|"RAM init script predecode failed")?;
     let memory_post=clock::sample(|a|if a==0x101000 {strap}else{regs.read(a as usize)}).memory_khz?;
-    let snapshot=observe::capture(&mut Io(Registers(regs.0)));
+    let snapshot=observe::capture(&mut Io(Registers(regs.0)))?;
+    let mut rom_copy = Vec::new();
+    rom_copy.try_reserve_exact(rom.len()).map_err(|_| "clock ROM snapshot allocation")?;
+    rom_copy.extend_from_slice(rom);
     print_snapshot("post-inventory",&snapshot);
     let mut io=Io(Registers(regs.0));
     let counters=observe::counter_snapshot(&mut io);
     io.record("post-inventory",&counters);
     let pmc=io.read(0x200);
     io.record("pm-post-inventory",&[(0x200,pmc)]);
-    *STATE.lock()=Some(State {base:regs.0,post,limits:l,failed:false,snapshot,phase:0,c3:false,c6:false,pmu_started:false,ram_started:false,ram_scripts,memory_post,strap,rom:rom.to_vec(),memx_started:false,memx_phase:0,memory_target:memory_post});Ok(())
+    *STATE.lock()=Some(State {base:regs.0,post,limits:l,failed:false,snapshot,phase:0,c3:false,c6:false,pmu_started:false,ram_started:false,ram_scripts,memory_post,strap,rom:rom_copy,memx_started:false,memx_phase:0,memory_target:memory_post});Ok(())
 }
 struct Io(Registers);
 impl Access for Io {
@@ -81,9 +86,8 @@ impl observe::CounterAccess for Io {
         result
     }
     fn record(&mut self,stage:&str,raw:&[(u32,u32)]) {
-        let raw:Vec<_>=raw.iter().map(|(a,v)|format!("[{a},{v}]")).collect();
         let prefix=if stage.starts_with("pm-") {"GT710_PMC"}else{"GT710_COUNTER"};
-        crate::serial_println!("{} {{\"stage\":\"{}\",\"raw\":[{}]}}",prefix,stage,raw.join(","));
+        crate::serial_println!("{} {{\"stage\":\"{}\",\"raw\":[{}]}}",prefix,stage,Pairs(raw));
     }
     fn monotonic_ns(&mut self)->u64 {
         let (seconds,nanos)=crate::time::get_monotonic_time_ns();
@@ -91,11 +95,10 @@ impl observe::CounterAccess for Io {
     }
 }
 fn print_snapshot(phase:&str,snapshot:&[(u32,u32)]) {
-    let raw:Vec<_>=snapshot.iter().map(|(a,v)|format!("[{a},{v}]")).collect();
-    crate::serial_println!("GT710_CLOCK_SNAPSHOT {{\"phase\":\"{}\",\"raw\":[{}]}}",phase,raw.join(","));
+    crate::serial_println!("GT710_CLOCK_SNAPSHOT {{\"phase\":\"{}\",\"raw\":[{}]}}",phase,Pairs(snapshot));
 }
 fn snapshot_records(s:&State,io:&mut Io,phase:&str)->Result<(),&'static str> {
-    let snapshot=observe::capture(io);
+    let snapshot=observe::capture(io)?;
     print_snapshot(phase,&snapshot);
     let diffs=observe::differences(&s.snapshot,&snapshot)?;
     for (a,before,after) in &diffs {
@@ -127,10 +130,11 @@ pub fn read_status()->Result<Vec<u8>,i32> {
     let state=STATE.lock();let s=state.as_ref().ok_or(-19)?;
     let sample=clock::sample(|a|if a==0x101000 {s.strap}else{Registers(s.base).read(a as usize)});
     let khz=sample.gpc_khz.map_err(|_|-5)?;
-    let mut status=format!("GT710_CLOCK_READ {{\"domain\":\"gpc\",\"readback_khz\":{khz},\"post_khz\":{},\"status\":\"ok\"}}\n",s.post).into_bytes();
-    let memory=sample.memory_khz.map_err(|_|-5)?;
-    status.extend(format!("GT710_MEMORY_READ {{\"readback_khz\":{memory},\"post_khz\":{},\"status\":\"ok\"}}\n",s.memory_post).bytes());
-    status.extend(crate::gk208::thermal::read_status());
+    let mut status = Text::default();
+    writeln!(status,"GT710_CLOCK_READ {{\"domain\":\"gpc\",\"readback_khz\":{khz},\"post_khz\":{},\"status\":\"ok\"}}", s.post).map_err(|_| -12)?;
+    let memory = sample.memory_khz.map_err(|_| -5)?;
+    writeln!(status,"GT710_MEMORY_READ {{\"readback_khz\":{memory},\"post_khz\":{},\"status\":\"ok\"}}", s.memory_post).map_err(|_| -12)?;
+    status.write_str(&crate::gk208::thermal::read_status()?).map_err(|_| -12)?;
     if s.c6 {crate::gk208::native::clock_display_check(&Registers(s.base),"status").map_err(|_|-5)?;}
     if s.memx_started {
         memx_guard(&Registers(s.base),s.strap,s.memory_target).map_err(|_|-5)?;
@@ -141,7 +145,7 @@ pub fn read_status()->Result<Vec<u8>,i32> {
         let regs=Registers(s.base);
         let disp=regs.read(0x10a01c);let intr=regs.read(0x10a008)&disp&!(disp>>16);
         let uas=regs.read(0x10a16c);let address=regs.read(0x10a168);
-        status.extend(format!("GT710_PMU_STATE intr={intr:#010x} disp={disp:#010x} uas={uas:#010x} address={address:#010x}\n").bytes());
+        writeln!(status, "GT710_PMU_STATE intr={intr:#010x} disp={disp:#010x} uas={uas:#010x} address={address:#010x}").map_err(|_| -12)?;
         // MIT gt215.c:147-174: UAS and unexpected pending interrupts are faults;
         // host receive/debug notifications (0x40/0x80) are not fault predicates.
         if intr&!0xc0!=0 {
@@ -149,7 +153,7 @@ pub fn read_status()->Result<Vec<u8>,i32> {
             return Err(-5);
         }
     }
-    Ok(status)
+    Ok(status.finish().into_bytes())
 }
 impl crate::gk208::pmu::Access for Io {
     fn read(&mut self,a:u32)->u32 {self.0.read(a as usize)}
@@ -161,8 +165,7 @@ impl crate::gk208::pmu::Access for Io {
 }
 fn memx_inputs(io:&mut Io,phase:&str) {
     let raw=crate::gk208::memx_inputs::capture(|a|Access::read(io,a));
-    let pairs:Vec<_>=raw.iter().map(|(a,v)|format!("[{a},{v}]")).collect();
-    crate::serial_println!("GT710_MEMX_INPUTS {{\"phase\":\"{}\",\"raw\":[{}]}}",phase,pairs.join(","));
+    crate::serial_println!("GT710_MEMX_INPUTS {{\"phase\":\"{}\",\"raw\":[{}]}}",phase,Pairs(&raw));
 }
 fn pmu_start(s:&mut State,capture_inputs:bool)->Result<(),&'static str> {
     if s.pmu_started || s.failed {return Err("PMU diagnostic already attempted");}
@@ -170,11 +173,11 @@ fn pmu_start(s:&mut State,capture_inputs:bool)->Result<(),&'static str> {
     let mut io=Io(Registers(s.base));
     if capture_inputs {memx_inputs(&mut io,"startup");}
     if Access::read(&mut io,0x20400)>=85 {s.failed=true;return Err("C4 temperature unavailable or at least 85 C");}
-    let before:Vec<_>=[0x200,0x10a008,0x10a010,0x10a01c,0x10a04c,0x10a100,0x10a104,0x10a10c,0x10a110,0x10a168,0x10a16c,0x10a4d0,0x10a4dc].into_iter().map(|a|(a,Access::read(&mut io,a))).collect();
+    let before=[0x200,0x10a008,0x10a010,0x10a01c,0x10a04c,0x10a100,0x10a104,0x10a10c,0x10a110,0x10a168,0x10a16c,0x10a4d0,0x10a4dc].map(|a|(a,Access::read(&mut io,a)));
     print_snapshot("pmu-before-reset",&before);
     let code=include_bytes!("../../../../assets/kepler/pmu.code.bin");
     let data=include_bytes!("../../../../assets/kepler/pmu.data.bin");
-    crate::serial_println!("GT710_PMU_UPLOAD code_bytes={} code_sha256={} data_bytes={} data_sha256={}",code.len(),crate::gk208::hash(code),data.len(),crate::gk208::hash(data));
+    crate::serial_println!("GT710_PMU_UPLOAD code_bytes={} code_sha256={} data_bytes={} data_sha256={}",code.len(),Hex(&crate::block::install::sha256::sha256(code)),data.len(),Hex(&crate::block::install::sha256::sha256(data)));
     let result=crate::gk208::ce::with_resources(|_,_,_| {
         let rings=crate::gk208::pmu::start(&mut io,code,data)?;
         crate::serial_println!("GT710_PMU_READY send={:#010x} send_base={} send_size={} recv={:#010x} recv_base={} recv_size={}",rings.send,rings.send&65535,rings.send>>16,rings.recv,rings.recv&65535,rings.recv>>16);
@@ -266,7 +269,7 @@ fn memory_record(regs:&Registers,strap:u32,phase:&str)->Result<u32,&'static str>
         phase,memory,regs.read(0x1373f4),regs.read(0x132000),regs.read(0x132004),regs.read(0x132020),regs.read(0x132024),regs.read(0x132034));
     Ok(memory)
 }
-fn memx_compare(plan:&crate::gk208::memx::Plan,phase:&str,target:bool) {
+fn memx_compare(plan:&crate::gk208::memx::Plan,live_words:usize,phase:&str,target:bool) -> Result<(), &'static str> {
     // A private diagnostic input supplies expected operations. Card-derived
     // streams are kept out of the kernel image and public source tree (K9).
     let text=(|| {
@@ -278,8 +281,8 @@ fn memx_compare(plan:&crate::gk208::memx::Plan,phase:&str,target:bool) {
         crate::serial_println!("GT710_MEMX_OP phase={} ordinal={} code={} args={:?}",phase,i+1,op.code,op.args);
     }
     let Some(text)=text else {
-        crate::serial_println!("GT710_MEMX_SCRIPT_DONE phase={} live_ops={} live_words={} compared=false reason=private-input-unavailable coefficients={:?}",phase,plan.ops.len(),plan.words().len(),plan.coefficients);
-        return;
+        crate::serial_println!("GT710_MEMX_SCRIPT_DONE phase={} live_ops={} live_words={} compared=false reason=private-input-unavailable coefficients={:?}",phase,plan.ops.len(),live_words,plan.coefficients);
+        return Ok(());
     };
     let mut words=Vec::new();let mut in_words=false;let mut section=false;
     for row in text.lines() {
@@ -288,14 +291,28 @@ fn memx_compare(plan:&crate::gk208::memx::Plan,phase:&str,target:bool) {
             section=if target {row.starts_with("## target:")}else{row.starts_with("## xition:")};
         }
         if section && row.starts_with("PMU words (headers") {in_words=true;continue;}
-        if in_words {if let Some((_,v))=row.split_once(": ") {if let Ok(v)=u32::from_str_radix(v,16) {words.push(v);}}}
+        if in_words {
+            if let Some(v) = row.split_once(": ").and_then(|(_, v)| u32::from_str_radix(v, 16).ok()) {
+                words.try_reserve(1).map_err(|_| "offline MEMX words allocation")?;
+                words.push(v);
+            }
+        }
     }
     let mut expected=Vec::new();let mut p=0;
+    expected.try_reserve_exact(words.len()).map_err(|_| "offline MEMX operations allocation")?;
     while p<words.len() {
         let h=words[p];p+=1;let end=p+(h>>16) as usize;
+        if end > words.len() { return Err("offline MEMX method extent"); }
         let stride=match h&65535 {3=>2,4=>4,5=>1,_=>0};
         if stride==0 {expected.push(crate::gk208::memx::Op {code:h&65535,args:Vec::new()});}
-        else {for args in words[p..end].chunks_exact(stride) {expected.push(crate::gk208::memx::Op {code:h&65535,args:args.to_vec()});}}
+        else {
+            for args in words[p..end].chunks_exact(stride) {
+                let mut values = Vec::new();
+                values.try_reserve_exact(args.len()).map_err(|_| "offline MEMX argument allocation")?;
+                values.extend_from_slice(args);
+                expected.push(crate::gk208::memx::Op {code:h&65535,args:values});
+            }
+        }
         p=end;
     }
     let mut differences=0;
@@ -306,27 +323,44 @@ fn memx_compare(plan:&crate::gk208::memx::Plan,phase:&str,target:bool) {
             crate::serial_println!("GT710_MEMX_DIFF phase={} ordinal={} live={:?} offline={:?}",phase,i+1,actual,offline);
         }
     }
-    crate::serial_println!("GT710_MEMX_DIFF_DONE phase={} live_ops={} offline_ops={} differences={} live_words={} offline_words={} coefficients={:?}",phase,plan.ops.len(),expected.len(),differences,plan.words().len(),words.len(),plan.coefficients);
+    crate::serial_println!("GT710_MEMX_DIFF_DONE phase={} live_ops={} offline_ops={} differences={} live_words={} offline_words={} coefficients={:?}",phase,plan.ops.len(),expected.len(),differences,live_words,words.len(),plan.coefficients);
+    Ok(())
 }
 fn memx_pass(s:&mut State,phase:&str,former:u32,target:u32,intermediate:bool)->Result<(),&'static str> {
     let frequency=if intermediate {former.min(target)}else{target};
     let mut io=Io(Registers(s.base));
+    let before = render(format_args!("{phase}-before"))?;
+    let after = render(format_args!("{phase}-after"))?;
+    let post = render(format_args!("{phase}-post"))?;
     let result=crate::gk208::ce::with_resources(|_,_,_| {
         memx_guard(&io.0,s.strap,s.memory_target)?;
         let session=crate::gk208::memx::Session::init(&mut io)?;
         crate::serial_println!("GT710_MEMX_INIT phase={} base={:#x} size={}",phase,session.base,session.size);
-        let current=memory_record(&io.0,s.strap,&format!("{}-before",phase))?;
+        let current = memory_record(&io.0, s.strap, &before).inspect_err(|_| io.0.write(0x10a580, 0))?;
         let mut reads=Vec::new();
-        let mut read=|a| {let v=Access::read(&mut io,a);reads.push((a,v));v};
+        let mut lost = false;
+        let mut read = |a| {
+            let v = Access::read(&mut io, a);
+            if !lost {
+                if reads.try_reserve(1).is_ok() { reads.push((a, v)); }
+                else { lost = true; }
+            }
+            v
+        };
         let calculated=if phase=="intermediate" {
             crate::gk208::memx::calculate(&s.rom,s.strap,current,&mut read)
         }else{crate::gk208::memx::calculate_pass(&s.rom,s.strap,former,target,intermediate,&mut read)};
+        if lost {
+            io.0.write(0x10a580, 0);
+            return Err("MEMX register trace allocation");
+        }
         for (a,v) in reads {crate::serial_println!("GT710_MEMX_READ phase={} address={:#x} value={:#x}",phase,a,v);}
         let plan=match calculated {
             Ok(plan)=>plan,Err(e)=>{io.0.write(0x10a580,0);return Err(e);}
         };
-        memx_compare(&plan,phase,frequency==900000);
-        let words=plan.words();
+        let words = plan.words().inspect_err(|_| io.0.write(0x10a580, 0))?;
+        memx_compare(&plan, words.len(), phase, frequency == 900000)
+            .inspect_err(|_| io.0.write(0x10a580, 0))?;
         session.load(&mut io,&words)?;
         for &(a,v) in &plan.cpu_before {
             io.0.write(a as usize,v);
@@ -342,9 +376,9 @@ fn memx_pass(s:&mut State,phase:&str,former:u32,target:u32,intermediate:bool)->R
             io.0.write(a as usize,v);
             crate::serial_println!("GT710_MEMX_CPU stage={} phase=after address={:#x} value={:#x}",phase,a,v);
         }
-        memory_record(&io.0,s.strap,&format!("{}-after",phase))?;
+        memory_record(&io.0,s.strap,&after)?;
         memx_guard(&io.0,s.strap,frequency)
-    }).and_then(|()|measure_record(&mut io,&format!("{}-post",phase),Some(810_000)));
+    }).and_then(|()|measure_record(&mut io,&post,Some(810_000)));
     if result.is_ok() {s.memory_target=frequency;}
     result
 }
@@ -379,10 +413,12 @@ fn set(bytes:&[u8])->Result<(),&'static str> {
         return pmu_start(state.as_mut().ok_or("C4 not initialized")?,bytes==b"pmu memx-inputs");
     }
     let text=core::str::from_utf8(bytes).map_err(|_|"invalid request")?;
-    let fields:Vec<_>=text.split_whitespace().collect();
-    if fields.len()!=2 {return Err("request needs two fields");}
-    let c6=fields[0]=="c6";
-    let (phase,requested,c3,name)=match (fields[0],fields[1]) {
+    let mut fields = text.split_whitespace();
+    let (Some(action), Some(value), None) = (fields.next(), fields.next(), fields.next()) else {
+        return Err("request needs two fields");
+    };
+    let c6 = action == "c6";
+    let (phase,requested,c3,name)=match (action,value) {
         ("observe","post")=>(0,810_000,false,"post"),
         ("gpc","540000")=>(1,540_000,false,"low"),
         ("restore","post")=>(2,810_000,false,"restored"),
@@ -452,7 +488,7 @@ fn set(bytes:&[u8])->Result<(),&'static str> {
         // C6 restores the same five GPC words through observe::restore's
         // exact readback check while memory deliberately remains at 900 MHz.
         // C3 keeps its whole-inventory check unchanged.
-        if c3 && (phase==0 || phase==4) && !(c6 && phase==4) && !observe::differences(&s.snapshot,&observe::capture(&mut io))?.is_empty() {
+        if c3 && (phase==0 || phase==4) && !(c6 && phase==4) && !observe::differences(&s.snapshot,&observe::capture(&mut io)?)?.is_empty() {
             return Err("C3 POST snapshot differs");
         }
         Ok(())
@@ -460,12 +496,18 @@ fn set(bytes:&[u8])->Result<(),&'static str> {
     let result=result.and(snapshots).and_then(|()|measure_record(&mut io,name,if c3 {Some(requested)}else{None}));
     let status=result.as_ref().err().copied().unwrap_or("ok");
     crate::serial_println!("GT710_CLOCK_SET {{\"domain\":\"gpc\",\"requested_khz\":{},\"readback_khz\":{},\"status\":\"{}\",\"step_khz\":{}}}",
-        requested,readback.map_or_else(|_|alloc::string::String::from("null"),|v|format!("{v}")),status,step);
-    let raw:Vec<_>=sample.raw.iter().map(|(a,v)|format!("[{a},{v}]")).collect();
-    crate::serial_println!("GT710_CLOCK_SET_RAW [{}]",raw.join(","));
+        requested,Nullable(readback.ok()),status,step);
+    crate::serial_println!("GT710_CLOCK_SET_RAW [{}]",Pairs(&sample.raw));
     if result.is_err() {s.failed=true;}else if !divider {s.phase=phase+1;}
     result
 }
+struct Nullable(Option<u32>);
+impl fmt::Display for Nullable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 { Some(n) => write!(f, "{n}"), None => f.write_str("null") }
+    }
+}
+
 #[derive(Debug)]
 pub struct Control;
 impl crate::ipc::object::IpcFile for Control {

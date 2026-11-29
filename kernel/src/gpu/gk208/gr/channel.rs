@@ -232,7 +232,7 @@
 //! GR gf100 (channel copy/header), TOP gk104; MIT open-gpu-doc cla197/cla06f.
 //! Command placement: MIT libdrm nouveau/pushbuf.c (Copyright 2012 Red Hat Inc.),
 //! revision 6eed04824b488f546fde7df5d267ef109c82ddf8, mapped GART pushbuffers.
-use alloc::{format, string::String, vec::Vec};
+use alloc::{string::String, vec::Vec};
 pub const SUBCHANNEL: u32 = 0;
 const RELEASE: u32 = 0x1000f010;
 const BOUND_US: u64 = 2_000_000;
@@ -402,18 +402,35 @@ pub struct Report {
 }
 /// Append the channel fields to the measured U3-U5 JSON members, without braces.
 /// The caller supplies firmware/context fields, allocator counters and markers.
-pub fn format_record(context_fields: &str, r: &Report) -> String {
+pub fn format_record(context_fields: &str, r: &Report) -> Result<String, &'static str> {
+    use core::fmt::{self, Write};
+
+    struct Releases<'a>(&'a [Release; 2]);
+    impl fmt::Display for Releases<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            for (i, v) in self.0.iter().enumerate() {
+                if i != 0 { f.write_str(",")?; }
+                write!(f, "{{\"class_id\":41367,\"method\":6924,\"word\":{},\"target\":{},\"poison\":{},\"nonce\":{},\"observed\":{},\"epoch\":{},\"elapsed_us\":{},\"bound_us\":{}}}",
+                    RELEASE, v.target, v.poison, v.nonce, v.observed, v.epoch, v.elapsed_us, BOUND_US)?;
+            }
+            Ok(())
+        }
+    }
+
+    let mut text = String::new();
+    // Channel and release fields are fixed-size integer and boolean groups.
+    let bytes = context_fields.len().checked_add(4096).ok_or("GR record extent")?;
+    text.try_reserve_exact(bytes).map_err(|_| "GR record allocation")?;
     let c = r.identity;
-    let releases: Vec<String> = r.releases.iter().map(|v| format!(
-        "{{\"class_id\":41367,\"method\":6924,\"word\":{},\"target\":{},\"poison\":{},\"nonce\":{},\"observed\":{},\"epoch\":{},\"elapsed_us\":{},\"bound_us\":{}}}",
-        RELEASE, v.target, v.poison, v.nonce, v.observed, v.epoch, v.elapsed_us, BOUND_US)).collect();
+    let releases = Releases(&r.releases);
     let w = r.withheld;
     let s = r.stale;
-    format!("GT710_GR {{{},\"channel\":{{\"id\":{},\"epoch\":{},\"instance\":{},\"class_id\":41367,\"top\":{:?},\"engine\":{},\"runlist\":{},\"bind\":{},\"state\":{},\"current_context\":{}}},\"releases\":[{}],\"withheld_release\":{{\"poison\":{},\"observed\":{},\"accepted\":{}}},\"stale_release\":{{\"epoch\":{},\"nonce\":{},\"observed\":{},\"accepted\":{}}},\"faults\":{:?},\"teardown\":{{\"runlist_count\":{},\"binding\":{}}}}}",
+    write!(text, "GT710_GR {{{},\"channel\":{{\"id\":{},\"epoch\":{},\"instance\":{},\"class_id\":41367,\"top\":{:?},\"engine\":{},\"runlist\":{},\"bind\":{},\"state\":{},\"current_context\":{}}},\"releases\":[{}],\"withheld_release\":{{\"poison\":{},\"observed\":{},\"accepted\":{}}},\"stale_release\":{{\"epoch\":{},\"nonce\":{},\"observed\":{},\"accepted\":{}}},\"faults\":{:?},\"teardown\":{{\"runlist_count\":{},\"binding\":{}}}}}",
         context_fields, c.id, c.epoch, c.instance, c.top, c.engine, c.runlist, c.bind, c.state, c.current_context,
-        releases.join(","), w.poison, w.observation.value, w.observation.accepted,
+        releases, w.poison, w.observation.value, w.observation.accepted,
         s.observation.epoch, s.nonce, s.observation.value, s.observation.accepted,
-        r.faults, r.runlist_count, r.binding)
+        r.faults, r.runlist_count, r.binding).map_err(|_| "GR record formatting")?;
+    Ok(text)
 }
 
 #[cfg(target_os = "none")]
@@ -532,8 +549,10 @@ mod native {
             if self.bound || self.admitted || self.second.is_some() || self.report.identity.id != 0 {
                 return Err("GR pair already published or second slot occupied");
             }
-            let second = Self::new_channel(h, golden, code_address, 1, Some(self.userd + 512))?;
-            self.second = Some(Box::new(second));
+            let mut storage = Box::<Self>::try_new_uninit().map_err(|_| "second GR channel allocation")?;
+            storage.write(Self::new_channel(h, golden, code_address, 1, Some(self.userd + 512))?);
+            // SAFETY: the reserved slot contains the initialized session.
+            self.second = Some(unsafe { storage.assume_init() });
             Ok(())
         }
         fn new_channel(
@@ -1655,8 +1674,8 @@ mod native {
         }
         pub(crate) fn acknowledge_error(&mut self, trap: super::super::error::Trap, sequence: u32) -> Result<(), &'static str> {
             let epoch = self.session.report.identity.epoch;
-            let text = format!("GT710_MMU_ERROR_V1 {{\"instance\":{},\"epoch\":{},\"sequence\":{},\"unit\":0,\"raw\":{:?},\"answer\":{}}}",
-                trap.instance, epoch, sequence, trap.raw, trap.status);
+            let text = crate::gpu::text::render(format_args!("GT710_MMU_ERROR_V1 {{\"instance\":{},\"epoch\":{},\"sequence\":{},\"unit\":0,\"raw\":{:?},\"answer\":{}}}",
+                trap.instance, epoch, sequence, trap.raw, trap.status))?;
             let digest = crate::gk208::hash(text.as_bytes());
             let bytes = text.len();
             crate::gk208::bulk::line(text)?;
@@ -1980,16 +1999,15 @@ mod native {
                 reason,c.instance,c.epoch,self.put,registers);
             match super::super::stall::capture(&self.topology, self.session.pbdma as u32,
                 |address| regs.read(address as usize)) {
-                Ok(snapshot) => {
-                    let text = format!("GT710_STALL_V1 instance={} epoch={} put={} registers={:?}",
-                        c.instance,c.epoch,self.put,snapshot);
+                Ok(snapshot) => (|| -> Result<(), &'static str> {
+                    let text = crate::gpu::text::render(format_args!("GT710_STALL_V1 instance={} epoch={} put={} registers={:?}",
+                        c.instance,c.epoch,self.put,snapshot))?;
                     let digest = crate::gk208::hash(text.as_bytes());
                     let bytes = text.len();
-                    match crate::gk208::bulk::line(text) {
-                        Ok(()) => crate::serial_println!("GT710_STALL_BULK epoch={} put={} bytes={} sha256={}",c.epoch,self.put,bytes,digest),
-                        Err(error) => crate::serial_println!("GT710_STALL_REFUSAL {}",error),
-                    }
-                }
+                    crate::gk208::bulk::line(text)?;
+                    crate::serial_println!("GT710_STALL_BULK epoch={} put={} bytes={} sha256={}",c.epoch,self.put,bytes,digest);
+                    Ok(())
+                })().unwrap_or_else(|error| crate::serial_println!("GT710_STALL_REFUSAL {}",error)),
                 Err(error) => crate::serial_println!("GT710_STALL_REFUSAL {}",error),
             }
             let (mask, faults) = crate::gk208::vm::faults(&mut VmIo {regs:&mut regs,total:self.total});
@@ -2200,8 +2218,8 @@ mod native {
         emit_refusal(status, values, pri)
     }
     fn emit_refusal(status: [u32; 4], values: [u32; 7], pri: [u32; 4]) -> Result<(), &'static str> {
-        let text = format!("GT710_GR_REFUSAL_V1 {{\"status\":{:?},\"registers\":{:?},\"values\":{:?},\"pri_registers\":{:?},\"pri_values\":{:?}}}",
-            status, REFUSAL_REGISTERS, values, PRI_REGISTERS, pri);
+        let text = crate::gpu::text::render(format_args!("GT710_GR_REFUSAL_V1 {{\"status\":{:?},\"registers\":{:?},\"values\":{:?},\"pri_registers\":{:?},\"pri_values\":{:?}}}",
+            status, REFUSAL_REGISTERS, values, PRI_REGISTERS, pri))?;
         let bytes = text.len();
         let digest = crate::gk208::hash(text.as_bytes());
         crate::gk208::bulk::line(text)?;

@@ -120,17 +120,17 @@ impl Controller {
     fn temperature(&self)->Result<u32,&'static str> {
         read_temperature(self.base)
     }
-    fn context(&mut self, check: &'static str, values: core::fmt::Arguments<'_>) {
+    fn context(&mut self, check: &'static str, values: Option<String>) {
         if !self.failure_saved {
             self.check = check;
-            self.values = render(values).ok();
+            self.values = values;
         }
     }
     fn cool(&mut self)->Result<(),&'static str> {
         let temperature=self.temperature();
         if TRIPPED.load(Ordering::Acquire) || temperature.is_err() || temperature.is_ok_and(|t|t>=85) {
-            self.context("temperature",format_args!("temperature={:?},threshold=85,latched={},adc={:#x},control_a={:#x},control_b={:#x}",
-                temperature,TRIPPED.load(Ordering::Acquire),Registers(self.base).read(0x20400),Registers(self.base).read(0x20008),Registers(self.base).read(0x2000c)));
+            self.context("temperature",render(format_args!("temperature={:?},threshold=85,latched={},adc={:#x},control_a={:#x},control_b={:#x}",
+                temperature,TRIPPED.load(Ordering::Acquire),Registers(self.base).read(0x20400),Registers(self.base).read(0x20008),Registers(self.base).read(0x2000c))).ok());
             Err(temperature.err().unwrap_or("temperature at least 85 C or guard latched"))
         }else{Ok(())}
     }
@@ -140,12 +140,12 @@ impl Controller {
     fn gpu_health(&mut self)->Result<(),&'static str> {
         let r=Registers(self.base);
         if let Err(f)=policy::clock_health(&mut |a|r.read(a as usize)) {
-            self.context(f.check,format_args!("register={:#x},actual={:#x},expected=0,pmc={:#x},pmu_dispatch={:#x},pmu_intr={:#x}",
-                f.register,f.value,r.read(0x200),r.read(0x10a01c),r.read(0x10a008)));
+            self.context(f.check,render(format_args!("register={:#x},actual={:#x},expected=0,pmc={:#x},pmu_dispatch={:#x},pmu_intr={:#x}",
+                f.register,f.value,r.read(0x200),r.read(0x10a01c),r.read(0x10a008))).ok());
             return Err(f.check);
         }
         if let Err(e)=native::memx_display_guard(&r) {
-            self.context("display-health",format_args!("reason={};raw=preceding-GT710_C5F_HEALTH",e));return Err(e);
+            self.context("display-health",render(format_args!("reason={};raw=preceding-GT710_C5F_HEALTH",e)).ok());return Err(e);
         }
         Ok(())
     }
@@ -154,14 +154,15 @@ impl Controller {
         let mut io=Io(Registers(self.base));
         super::ce::with_clock_wait(|_,evo,console| {
             if !recovery {self.cool()?;self.gpu_health()?;}
-            self.context("memx-session",format_args!("phase={},former={},target={},intermediate={}",phase,former,target,intermediate));
+            self.context("memx-session",render(format_args!("phase={},former={},target={},intermediate={}",phase,former,target,intermediate)).ok());
             let session=memx::Session::init(&mut io)?;
-            self.context("memx-calculate",format_args!("phase={},former={},target={},intermediate={},strap={:#x}",phase,former,target,intermediate,self.strap));
+            self.context("memx-calculate",render(format_args!("phase={},former={},target={},intermediate={},strap={:#x}",phase,former,target,intermediate,self.strap)).ok());
             let calculated=memx::calculate_pass(&self.rom,self.strap,former,target,intermediate,&mut |a|io.0.read(a as usize));
             let plan=match calculated {Ok(p)=>p,Err(e)=>{io.0.write(0x10a580,0);return Err(e);}};
-            self.context("memx-load",format_args!("phase={},words={},capacity={},coefficients={:?}",phase,plan.words().len(),session.size,plan.coefficients));
-            session.load(&mut io,&plan.words())?;
-            self.context("display-before-exec",format_args!("phase={},raw=GT710_C5F_HEALTH",phase));
+            let words = plan.words().inspect_err(|_| io.0.write(0x10a580, 0))?;
+            self.context("memx-load",render(format_args!("phase={},words={},capacity={},coefficients={:?}",phase,words.len(),session.size,plan.coefficients)).ok());
+            session.load(&mut io, &words)?;
+            self.context("display-before-exec",render(format_args!("phase={},raw=GT710_C5F_HEALTH",phase)).ok());
             // Recovery must still run when the display is already unhealthy.
             let before=native::memx_display_boundary(&mut io.0,phase,false);
             if !recovery {
@@ -169,7 +170,7 @@ impl Controller {
             }
             self.memory_changed=true;
             for &(a,v) in &plan.cpu_before {io.0.write(a as usize,v);}
-            self.context("memx-exec",format_args!("phase={},frequency={},coefficients={:?}",phase,frequency,plan.coefficients));
+            self.context("memx-exec",render(format_args!("phase={},frequency={},coefficients={:?}",phase,frequency,plan.coefficients)).ok());
             let reply=session.exec(&mut io);
             let health=native::memx_display_boundary(&mut io.0,phase,true);
             // Preserve C6's EXEC -> reply/health -> CPU-after ordering. The
@@ -180,14 +181,14 @@ impl Controller {
                 Err(e)=>{crate::serial_println!("GT710_CLOCK_EXEC phase={} status=-1 reason={}",phase,e);return Err(e);}
             }
             let readback=self.sample().memory_khz;
-            self.context("memory-readback",format_args!("phase={},actual={:?},expected={},tolerance={}",phase,readback,frequency,frequency/100));
+            self.context("memory-readback",render(format_args!("phase={},actual={:?},expected={},tolerance={}",phase,readback,frequency,frequency/100)).ok());
             if !policy::within_one_percent(readback,frequency) {return Err("memory readback more than 1 percent off");}
-            self.context("display-after-exec",format_args!("phase={},raw=GT710_C5F_HEALTH",phase));
+            self.context("display-after-exec",render(format_args!("phase={},raw=GT710_C5F_HEALTH",phase)).ok());
             health?;
             if !recovery {
                 // Complete the retained console's first present after each EXEC
                 // before accepting the transition or publishing full clocks.
-                self.context("first-present",format_args!("phase={},head={},raw=GT710_C5F_HEALTH",phase,console.head));
+                self.context("first-present",render(format_args!("phase={},head={},raw=GT710_C5F_HEALTH",phase,console.head)).ok());
                 native::present(evo,&mut io.0,super::present::Surface {
                     resource:u32::MAX,address:console.vram,width:console.width as u32,
                     height:console.height as u32,pitch:console.pitch as u32,
@@ -227,18 +228,18 @@ impl Controller {
         if stage!=Stage::Sensor {self.cool()?;}
         match stage {
             Stage::Sensor=>{
-                self.context("sensor-setup",format_args!("adc={:#x},control_a={:#x},control_b={:#x}",Registers(self.base).read(0x20400),Registers(self.base).read(0x20008),Registers(self.base).read(0x2000c)));
+                self.context("sensor-setup",render(format_args!("adc={:#x},control_a={:#x},control_b={:#x}",Registers(self.base).read(0x20400),Registers(self.base).read(0x20008),Registers(self.base).read(0x2000c))).ok());
                 {let _sensor=SENSOR_ACCESS.lock();super::thermal::setup(&mut Io(Registers(self.base)))?;}
                 // Keep the guard alive even when the initial temperature
                 // already refuses full clocks (K10's unconditional 95 C stop).
                 let base=self.base;
-                self.context("thermal-worker-start",format_args!("worker=kgputherm"));
+                self.context("thermal-worker-start",render(format_args!("worker=kgputherm")).ok());
                 crate::task::kthread::kthread_run(move ||guard_thread(base),"kgputherm")
                     .map_err(|_|"thermal guard worker creation failed")?;
                 self.cool()
             }
             Stage::Pmu=>{
-                self.context("pmu-start",format_args!("pmc={:#x},pmu_control={:#x}",Registers(self.base).read(0x200),Registers(self.base).read(0x10a100)));
+                self.context("pmu-start",render(format_args!("pmc={:#x},pmu_control={:#x}",Registers(self.base).read(0x200),Registers(self.base).read(0x10a100))).ok());
                 super::ce::with_clock_wait(|_,_,_| {
                 let rings=super::pmu::start(&mut Io(Registers(self.base)),
                     include_bytes!("../../../assets/kepler/pmu.code.bin"),
@@ -247,14 +248,14 @@ impl Controller {
                 Ok(())
             })},
             Stage::Ram=>{
-                self.context("ram-init-decode",format_args!("strap={:#x},rom_bytes={}",self.strap,self.rom.len()));
+                self.context("ram-init-decode",render(format_args!("strap={:#x},rom_bytes={}",self.strap,self.rom.len())).ok());
                 let scripts=super::ram_init::scripts(&self.rom,self.strap).inspect_err(|e|crate::serial_println!("GT710_CLOCK_CHECK check=ram-init-decode error={:?}",e)).map_err(|_|"RAM init script decode failed")?;
-                self.context("ram-init-execute",format_args!("scripts={},memory_before={:?}",scripts.len(),self.sample().memory_khz));
+                self.context("ram-init-execute",render(format_args!("scripts={},memory_before={:?}",scripts.len(),self.sample().memory_khz)).ok());
                 super::ce::with_clock_wait(|_,_,_| {
                     super::ram_init::execute(&mut Registers(self.base),&scripts);Ok(())
                 })?;
                 let memory=self.sample().memory_khz;
-                self.context("ram-init-readback",format_args!("actual={:?},expected={},tolerance={}",memory,self.post_memory,self.post_memory/100));
+                self.context("ram-init-readback",render(format_args!("actual={:?},expected={},tolerance={}",memory,self.post_memory,self.post_memory/100)).ok());
                 if !policy::within_one_percent(memory,self.post_memory) {return Err("RAM init memory readback changed");}
                 self.gpu_health()
             }
@@ -271,37 +272,37 @@ impl Controller {
                 let speedo=regs.read(0x214a8) as i32;
                 regs.write(0x21000,access);regs.write(0x22400,enable);regs.write(0x122634,0x41);
                 speedo};
-                self.context("voltage-decode",format_args!("voltage_id={},speedo={}",self.target.voltage_id,speedo));
+                self.context("voltage-decode",render(format_args!("voltage_id={},speedo={}",self.target.voltage_id,speedo)).ok());
                 let (current,required)=production_rom::voltage(&self.rom,self.target.voltage_id,self.temperature()?,speedo,&mut |a|regs.read(a as usize))?;
-                self.context("voltage-check",format_args!("current_uv={},required_uv={},voltage_id={}",current,required,self.target.voltage_id));
+                self.context("voltage-check",render(format_args!("current_uv={},required_uv={},voltage_id={}",current,required,self.target.voltage_id)).ok());
                 if current<required {return Err("current VID voltage below performance requirement");}
                 crate::serial_println!("GT710_CLOCK_VOLTAGE current_uv={} required_uv={} voltage_id={}",current,required,self.target.voltage_id);
-                self.context("gpc-pll-limits",format_args!("rom_bytes={}",self.rom.len()));
+                self.context("gpc-pll-limits",render(format_args!("rom_bytes={}",self.rom.len())).ok());
                 let limits=c2::limits(&self.rom)?;
-                self.context("gpc-reference",format_args!("limits={:?}",limits));
+                self.context("gpc-reference",render(format_args!("limits={:?}",limits)).ok());
                 let reference=clock::gpc_reference(|a|Registers(self.base).read(a as usize))?;
-                self.context("gpc-pll-calculate",format_args!("target={},reference={},limits={:?}",self.target.gpc_khz,reference,limits));
+                self.context("gpc-pll-calculate",render(format_args!("target={},reference={},limits={:?}",self.target.gpc_khz,reference,limits)).ok());
                 let plan=c2::pll_plan("gpc",self.target.gpc_khz,&limits,reference)?;
                 crate::serial_println!("GT710_CLOCK_GPC requested_khz={} calculated_khz={}",self.target.gpc_khz,plan.khz);
-                self.context("gpc-program",format_args!("target={},calculated={},coefficient={:#x}",self.target.gpc_khz,plan.khz,plan.coefficient));
+                self.context("gpc-program",render(format_args!("target={},calculated={},coefficient={:#x}",self.target.gpc_khz,plan.khz,plan.coefficient)).ok());
                 self.gpc_changed=true;
                 super::ce::with_clock_wait(|_,_,_|c2::program(&mut Io(Registers(self.base)),&plan))
             }
             Stage::Verify=>{
                 let s=self.sample();
-                self.context("clock-readback",format_args!("gpc_actual={:?},gpc_target={},memory_actual={:?},memory_target={}",s.gpc_khz,self.target.gpc_khz,s.memory_khz,self.target.memory_khz));
+                self.context("clock-readback",render(format_args!("gpc_actual={:?},gpc_target={},memory_actual={:?},memory_target={}",s.gpc_khz,self.target.gpc_khz,s.memory_khz,self.target.memory_khz)).ok());
                 if !policy::within_one_percent(s.gpc_khz,self.target.gpc_khz) || !policy::within_one_percent(s.memory_khz,self.target.memory_khz) {
                     return Err("clock readback more than 1 percent off");
                 }
-                self.context("gpc-counter",format_args!("target_khz={}",self.target.gpc_khz.div_ceil(16)));
+                self.context("gpc-counter",render(format_args!("target_khz={}",self.target.gpc_khz.div_ceil(16))).ok());
                 let m=super::ce::with_clock_wait(|_,_,_|c2::observe::measure_with_attempts(&mut Io(Registers(self.base)),|attempt,m| {
                     crate::serial_println!("GT710_CLOCK_COUNTER attempt={} khz={} cycles={} b0_ns={} b1_ns={} interval_ns={} bracket_ns={} accepted={}",attempt,m.khz,m.cycles,m.b0_ns,m.b1_ns,m.interval_ns,m.b0_ns+m.b1_ns,m.accepted);
                 }))?;
                 self.counter=Some(m.khz);
-                self.context("gpc-counter-readback",format_args!("actual={},expected={},cycles={},interval_ns={},bracket_ns={}",m.khz,self.target.gpc_khz.div_ceil(16),m.cycles,m.ptimer_ns,m.bracket_ns));
+                self.context("gpc-counter-readback",render(format_args!("actual={},expected={},cycles={},interval_ns={},bracket_ns={}",m.khz,self.target.gpc_khz.div_ceil(16),m.cycles,m.ptimer_ns,m.bracket_ns)).ok());
                 if !policy::within_one_percent(Ok(m.khz),self.target.gpc_khz.div_ceil(16)) {return Err("GPC counter more than 1 percent off");}
                 self.cool()?;
-                self.context("final-display",format_args!("raw=GT710_C5F_HEALTH"));
+                self.context("final-display",render(format_args!("raw=GT710_C5F_HEALTH")).ok());
                 native::clock_display_check(&Registers(self.base),"startup")
             }
         }
@@ -334,7 +335,7 @@ pub(super) fn initialize() {
         prepare_values=render(format_args!("prom_control={:#x}",Registers(base).read(0x1800))).ok();
         let rom=super::rom::read(&mut Registers(base))?;
         let strap=Registers(base).read(0x101000);
-        let post=c2::observe::capture(&mut Io(Registers(base)));
+        let post=c2::observe::capture(&mut Io(Registers(base)))?;
         prepare_check="rom-type-perf-target";
         prepare_values=render(format_args!("strap={:#x},rom_bytes={}",strap,rom.len())).ok();
         let target=production_rom::target(&rom,strap).map_err(|failure| {prepare_check=failure.check;failure.reason})?;

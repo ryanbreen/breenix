@@ -1554,6 +1554,15 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/dma.rs",
+   "owner": "E1-19",
+   "error": "None",
+   "rollback": "reserve DMA run metadata before reporting backing",
+   "functions": [
+    "Pages::try_runs"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/dma_owner.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -1622,6 +1631,15 @@
    "rollback": "before the driver publishes the unit of work",
    "functions": [
     "line"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/bulk.rs",
+   "owner": "E1-19",
+   "error": "diagnostic error",
+   "rollback": "reserve the complete record before appending to retained evidence",
+   "functions": [
+    "line_text"
    ]
   },
   {
@@ -1715,6 +1733,15 @@
     "present_complete",
     "proc_read",
     "recovery_read"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/ce/process.rs",
+   "owner": "E1-19",
+   "error": "diagnostic error",
+   "rollback": "discard the incomplete proc record",
+   "functions": [
+    "proc_text"
    ]
   },
   {
@@ -1977,6 +2004,24 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/gk208/gr/mod.rs",
+   "owner": "E1-19",
+   "error": "probe error",
+   "rollback": "reserve the byte extent before filling it",
+   "functions": [
+    "filled_bytes"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/gr/mod.rs",
+   "owner": "E1-19",
+   "error": "probe error",
+   "rollback": "discard the incomplete row list",
+   "functions": [
+    "prepare_rows"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/gk208/gr/stall.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2066,6 +2111,15 @@
     "head_methods",
     "logical_head_methods",
     "script_decode::decode"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/modeset.rs",
+   "owner": "E1-19",
+   "error": "modeset error",
+   "rollback": "copy board operations before changing display ownership",
+   "functions": [
+    "try_clone_scripts::copy"
    ]
   },
   {
@@ -2179,6 +2233,15 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/gk208/resource.rs",
+   "owner": "E1-19",
+   "error": "probe error",
+   "rollback": "reserve the dry-run report without changing live ownership",
+   "functions": [
+    "Resources::reclaim"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/gk208/rom.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2254,6 +2317,15 @@
     "guards",
     "probe",
     "snapshot"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/gk208/vm_probe.rs",
+   "owner": "E1-19",
+   "error": "probe error",
+   "rollback": "reserve the requested extent before writing the staging buffer",
+   "functions": [
+    "zero_bytes"
    ]
   },
   {
@@ -2333,6 +2405,15 @@
     "sweep",
     "vertex_buffer_for",
     "warm_next"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/mod.rs",
+   "owner": "E1-19",
+   "error": "no diagnostic row",
+   "rollback": "discard the incomplete CRC summary",
+   "functions": [
+    "display_crc_summary"
    ]
   },
   {
@@ -2463,6 +2544,15 @@
     "src_tokens",
     "translate",
     "vertex"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/text.rs",
+   "owner": "E1-19",
+   "error": "formatting error",
+   "rollback": "reserve each fragment before appending to the private record",
+   "functions": [
+    "Text::write_str"
    ]
   },
   {

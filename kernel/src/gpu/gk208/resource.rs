@@ -849,12 +849,20 @@ pub(crate) fn span_staging(data: &super::encode::Spans, charge: Arc<dyn Send + S
         use core::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let (offset, expected_byte, actual) = mismatch.map_or_else(
-            || (alloc::string::String::from("null"), alloc::string::String::from("null"), alloc::string::String::from("null")),
-            |(at,e,a)| (alloc::format!("{}",at),alloc::format!("{}",e),alloc::format!("{}",a)));
-        let text = alloc::format!("GT710_SPANS_V1 {{\"id\":{},\"resource\":{},\"width\":{},\"height\":{},\"bytes\":{},\"first_mismatch\":{},\"expected\":{},\"actual\":{},\"expected_sha256\":\"{}\",\"first_sha256\":\"{}\",\"second_sha256\":\"{}\"}}",
-            id,target.id,data.width,data.height,images[0].len(),offset,expected_byte,actual,
-            super::hash(&expected),super::hash(&images[0]),super::hash(&images[1]));
+        struct Nullable<T>(Option<T>);
+        impl<T: core::fmt::Display> core::fmt::Display for Nullable<T> {
+            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                match &self.0 {
+                    Some(value) => core::fmt::Display::fmt(value, f),
+                    None => f.write_str("null"),
+                }
+            }
+        }
+        let (offset, expected_byte, actual) = mismatch.map_or((None, None, None),
+            |(at, expected, actual)| (Some(at), Some(expected), Some(actual)));
+        let text = crate::gpu::text::render(format_args!("GT710_SPANS_V1 {{\"id\":{},\"resource\":{},\"width\":{},\"height\":{},\"bytes\":{},\"first_mismatch\":{},\"expected\":{},\"actual\":{},\"expected_sha256\":\"{}\",\"first_sha256\":\"{}\",\"second_sha256\":\"{}\"}}",
+            id,target.id,data.width,data.height,images[0].len(),Nullable(offset),Nullable(expected_byte),Nullable(actual),
+            super::hash(&expected),super::hash(&images[0]),super::hash(&images[1])))?;
         let digest = super::hash(text.as_bytes());
         let bytes = text.len();
         super::bulk::line(text)?;

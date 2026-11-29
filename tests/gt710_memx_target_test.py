@@ -41,7 +41,7 @@ class Target(unittest.TestCase):
 let regs = std::collections::BTreeMap::from(%s);
 let mut reads = Vec::new();
 let plan = memx::calculate_pass(rom,0x400004,%d,%d,%s,&mut |a| {reads.push(a);*regs.get(&a).expect("unrecorded live read")}).unwrap();
-assert_eq!(plan.words(),vec!%s);
+assert_eq!(plan.words().unwrap(),vec!%s);
 assert_eq!(plan.cpu_before,vec!%s);
 assert_eq!(plan.cpu_after,vec!%s);
 assert_eq!(plan.coefficients,%s);

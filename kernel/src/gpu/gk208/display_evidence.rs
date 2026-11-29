@@ -2,7 +2,8 @@
 //! Register semantics are the in-tree native/modeset encodings; no new hardware
 //! methods are introduced. Formatting and digest output run at upload time.
 use super::{present::{Receipt, Surface}, Registers};
-use alloc::{format, string::String, vec::Vec, collections::VecDeque};
+use alloc::{string::String, vec::Vec, collections::VecDeque};
+use crate::gpu::text::{Hex, render};
 use core::fmt::Write;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -81,37 +82,38 @@ pub(super) fn sample(stage: usize, offset: usize, expected: u32, actual: u32) {
     }
 }
 
-pub(super) fn export() -> Vec<(String, String)> {
-    let (snapshots, samples) = {
+pub(super) fn export() -> Result<Vec<(String, String)>, &'static str> {
+    let mut result = Vec::new();
+    result.try_reserve_exact(12).map_err(|_| "display evidence allocation")?;
+    let (mut snapshots, samples) = {
         let mut state = STATE.lock();
         (core::mem::take(&mut state.modes), core::mem::take(&mut state.samples))
     };
-    let mut rows: Vec<_> = snapshots.into_iter().flatten().collect();
-    rows.sort_by_key(|r| r.sequence);
+    snapshots.sort_unstable_by_key(|r| r.map(|snapshot| snapshot.sequence));
     let gpu_active = crate::gpu::display_active();
     let retired = crate::gpu::console::active();
-    let mut result: Vec<_> = rows.into_iter().map(|r| {
-        let row = format!(concat!("GT710_DISPLAY_V1 {{\"schema\":1,\"sequence\":{},\"mode\":{},",
+    for r in snapshots.into_iter().flatten() {
+        let row = render(format_args!(concat!("GT710_DISPLAY_V1 {{\"schema\":1,\"sequence\":{},\"mode\":{},",
             "\"resource\":{},\"requested\":{},\"head\":{},\"pitch\":{},\"block_height\":{},\"format\":{},\"notifier\":{},",
             "\"active\":{:?},\"armed\":{:?},\"viewport_active\":{:?},\"viewport_armed\":{:?},",
             "\"raster\":{:?},\"firmware_writes\":{},\"gpu_active\":{},\"retired\":{}}}"), r.sequence, r.mode,
             r.resource, r.requested, r.head, r.pitch, r.block_height, r.format, r.notifier, r.active, r.armed,
-            r.viewport_active, r.viewport_armed, r.raster, r.firmware_writes, gpu_active, retired);
+            r.viewport_active, r.viewport_armed, r.raster, r.firmware_writes, gpu_active, retired))?;
         let digest = crate::block::install::sha256::sha256(row.as_bytes());
-        let anchor = format!("GT710_DISPLAY_BULK sequence={} bytes={} sha256={}",
-            r.sequence, row.len(), super::hex(&digest));
-        (row, anchor)
-    }).collect();
+        let anchor = render(format_args!("GT710_DISPLAY_BULK sequence={} bytes={} sha256={}",
+            r.sequence, row.len(), Hex(&digest)))?;
+        result.push((row, anchor));
+    }
     for (stage, sample) in samples.into_iter().enumerate() {
         if let Some(s) = sample {
-            let row = format!("GT710_CONSOLE_SAMPLE_V1 {{\"stage\":{},\"offset\":{},\"expected\":{},\"actual\":{}}}",
-                stage, s.offset, s.expected, s.actual);
+            let row = render(format_args!("GT710_CONSOLE_SAMPLE_V1 {{\"stage\":{},\"offset\":{},\"expected\":{},\"actual\":{}}}",
+                stage, s.offset, s.expected, s.actual))?;
             let digest = crate::block::install::sha256::sha256(row.as_bytes());
-            let anchor = format!("GT710_CONSOLE_SAMPLE_BULK stage={} bytes={} sha256={}", stage, row.len(), super::hex(&digest));
+            let anchor = render(format_args!("GT710_CONSOLE_SAMPLE_BULK stage={} bytes={} sha256={}", stage, row.len(), Hex(&digest)))?;
             result.push((row, anchor));
         }
     }
-    result
+    Ok(result)
 }
 
 /// Format the bounded history at upload time, outside the display transaction.

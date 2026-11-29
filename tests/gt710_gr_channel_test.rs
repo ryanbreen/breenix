@@ -199,7 +199,7 @@ print(json.dumps(f)[1:-1])
     let line = channel::format_record(
         std::str::from_utf8(&prefix.stdout).unwrap().trim(),
         &fixture(),
-    );
+    ).unwrap();
     assert!(line.starts_with("GT710_GR {"));
     assert_eq!(line.lines().count(), 1);
     let mut scorer = Command::new("python3")

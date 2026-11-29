@@ -74,12 +74,16 @@
 use super::Access;
 use alloc::vec::Vec;
 
-pub fn capture(io: &mut impl Access) -> Vec<(u32, u32)> {
-    let mut addresses = alloc::vec![
+pub fn capture(io: &mut impl Access) -> Result<Vec<(u32, u32)>, &'static str> {
+    let common = [
         0x101000, 0xe800, 0xe804, 0xe808, 0xe820, 0xe824, 0xe828,
         0x132000, 0x132004, 0x132008, 0x132020, 0x132024, 0x132028, 0x132030,
         0x137100, 0x137320, 0x137330, 0x1373f4, 0x9200, 0x9210, 0x9220,
     ];
+    let mut addresses = Vec::new();
+    addresses.try_reserve_exact(common.len() + 4 * 3 + 8 * 2 + 16 * 3)
+        .map_err(|_| "clock snapshot addresses allocation")?;
+    addresses.extend(common);
     // Read inactive paths too. gk104.c read/calc/prog covers the four PLLs,
     // eight reference slots and sixteen engine slots, including shared CLK7.
     for i in [0, 1, 2, 7] {
@@ -93,7 +97,10 @@ pub fn capture(io: &mut impl Access) -> Vec<(u32, u32)> {
     }
     addresses.sort_unstable();
     addresses.dedup();
-    addresses.into_iter().map(|a| (a, io.read(a))).collect()
+    let mut snapshot = Vec::new();
+    snapshot.try_reserve_exact(addresses.len()).map_err(|_| "clock snapshot allocation")?;
+    snapshot.extend(addresses.into_iter().map(|a| (a, io.read(a))));
+    Ok(snapshot)
 }
 
 fn value(snapshot: &[(u32, u32)], address: u32) -> Result<u32, &'static str> {
@@ -108,6 +115,7 @@ pub fn differences(post: &[(u32, u32)], now: &[(u32, u32)])
     -> Result<Vec<(u32, u32, u32)>, &'static str> {
     if post.len() != now.len() { return Err("snapshot geometry changed"); }
     let mut result = Vec::new();
+    result.try_reserve_exact(post.len()).map_err(|_| "clock difference allocation")?;
     for &(a, before) in post {
         let after = value(now, a)?;
         if before != after { result.push((a, before, after)); }

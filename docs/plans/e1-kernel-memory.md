@@ -2555,8 +2555,10 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   in place because a failed heap allocation must not retain a resource after confirmed
   invalidation. Native contexts reserve the address range's additional table pins before
   mapping and attach the pins to their existing residency after publication.
-- The checkpoint still has GPU inventory work, mainly in the native GK208 backend.
-  E1-20 owns the procfs caller rows for diagnostic reads and frame censuses because those
+- GK208 register capture uses the existing clock topology and VM fault mask to bound inline
+  observation storage. Variable probe buffers reserve their full extent before use, and evidence
+  writers report allocation failure while retaining the existing record and digest formats.
+- E1-20 owns the procfs caller rows for diagnostic reads and frame censuses because those
   callers must thread the fallible renderers through the existing read errno boundary.
   The legacy String-returning entry points use an empty snapshot on allocation refusal
   until E1-20 changes those callers.
