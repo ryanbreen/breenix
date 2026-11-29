@@ -77,18 +77,64 @@ impl Pending {
         count
     }
 
-    /// Save the whole segment's uncovered bytes, or leave every existing span
-    /// and its SACK ordering alone. Arrival zero marks staged spans, which
-    /// stay private under the TCP lock until they get their SACK order.
-    pub fn insert(
+    /// The leading spans that end at or before `end`, and the start of the
+    /// first span that does not.
+    pub fn covered(&self, end: u32) -> (usize, Option<u32>) {
+        let count = self
+            .spans
+            .iter()
+            .take_while(|span| !seq_lt(end, span.end()))
+            .count();
+        (count, self.spans.get(count).map(|span| span.seq))
+    }
+
+    /// The stream now holds the bytes before `end`: drop the spans they
+    /// cover and the front of a span they reach into.
+    pub fn discard_through(&mut self, end: u32) {
+        let (count, _) = self.covered(end);
+        self.spans.drain(..count);
+        if let Some(span) = self.spans.first_mut() {
+            if seq_lt(span.seq, end) {
+                span.bytes.trim_front(end.wrapping_sub(span.seq) as usize);
+                span.seq = end;
+            }
+        }
+    }
+
+    /// Give up the highest queued span (RFC 2018 §8: SACKed data not yet
+    /// acknowledged cumulatively may be discarded). Later SACK blocks are
+    /// built from the spans left, so they stop naming it.
+    pub fn discard_last(&mut self) {
+        self.spans.pop();
+    }
+
+    /// Save the whole segment's uncovered bytes within the caller's share.
+    /// Reclaim from the largest other holder only after staging succeeds.
+    pub fn insert<'a>(
         &mut self,
         seq: u32,
         payload: &Fragments,
         limit: usize,
         shared_limit: usize,
+        others: impl Iterator<Item = &'a mut Pending>,
     ) -> Result<(), ()> {
-        let available = shared_limit.saturating_sub(GAP_SPANS.load(Ordering::Relaxed));
-        let limit = limit.min(self.spans.len() + available);
+        if shared_limit == 0 {
+            return Err(());
+        }
+        let mut holders = 1; // Include this connection's prospective charge.
+        let mut largest = None;
+        let mut largest_len = 0;
+        for other in others.filter(|other| other.len() != 0) {
+            holders += 1;
+            if other.len() > largest_len {
+                largest_len = other.len();
+                largest = Some(other);
+            }
+        }
+        let share = (shared_limit / holders).max(1);
+        let limit = limit.min(share);
+        // An arrival tag of 0 marks private spans until staging and reclaim
+        // finish under the TCP table lock.
         let arrival = self.arrival.saturating_add(1);
         let mut next = seq;
         let staged = payload.iter().try_for_each(|piece| {
@@ -99,6 +145,15 @@ impl Pending {
         if staged.is_err() {
             self.spans.retain(|span| span.arrival != 0);
             return Err(());
+        }
+        let excess = GAP_SPANS.load(Ordering::Relaxed).saturating_sub(shared_limit);
+        if excess != 0 {
+            // The admission is at most one share. If it spills past the
+            // global limit, the largest peer holds enough to cover the spill.
+            // RFC 2018 §8 permits reclaiming SACKed data. Drop the farthest
+            // spans first and leave the nearest ones for gap repair.
+            let victim = largest.expect("a gap admission over budget has another holder");
+            victim.spans.truncate(largest_len - excess);
         }
         self.arrival = arrival;
         let end = seq.wrapping_add(payload.len() as u32);

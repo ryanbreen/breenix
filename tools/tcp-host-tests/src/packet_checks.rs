@@ -390,6 +390,428 @@ fn shared_pressure_keeps_a_borrowed_receiver_moving() {
 }
 
 #[test]
+fn shared_pressure_keeps_a_full_loopback_segment_moving() {
+    let _serial = harness::lock(5_450_000);
+    // Three unread streams hold 224 of the 224 shared copy frames. Each small
+    // borrowed segment occupies one frame, regardless of its byte length.
+    let mut slow: Vec<_> = (40560..40563).map(Flow::connect).collect();
+    for (flow, segments) in slow.iter_mut().zip([96, 96, 32]) {
+        for _ in 0..segments {
+            flow.send(64);
+        }
+        assert!(matches!(
+            tcp::tcp_recvmsg(&flow.id, tcp::RecvInto::Discard(8192), true, 0),
+            Ok(tcp::RecvResult::Data(n)) if n == segments * 64
+        ));
+    }
+    let mut reader = Flow::loopback(40563);
+    let len = usize::from(tcp::LOOPBACK_MSS);
+    let mut bytes = vec![0; len];
+    // Both receives need the same four reserve frames, with a read in between.
+    let reads: Vec<_> = (0..2)
+        .map(|_| {
+            reader.send(len);
+            tcp::tcp_recv(&reader.id, &mut bytes)
+        })
+        .collect();
+    for flow in slow.iter().chain([&reader]) {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!(reads, [Ok(len), Ok(len)]);
+    assert!(bytes.iter().all(|&byte| byte == 0xa5));
+}
+
+#[test]
+fn peek_waitall_returns_at_the_receive_fragment_cap() {
+    const SMALL_SEGMENT: usize = 64;
+    const FRAGMENT_CAP: usize = 96;
+    const MSG_PEEK: u64 = 0x2;
+    const MSG_WAITALL: u64 = 0x100;
+
+    let _serial = harness::lock(5_470_000);
+    let mut flow = Flow::connect(40564);
+    let id = flow.id;
+    let socket = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(id))).unwrap();
+    for _ in 0..FRAGMENT_CAP - 2 {
+        flow.send(SMALL_SEGMENT);
+    }
+    let two_slots = flow.sent().last().unwrap().window;
+    flow.send(SMALL_SEGMENT);
+    // Run the final in-order arrival at the first blocking readiness check.
+    // The fixture returns EAGAIN if the syscall would still sleep after it.
+    crate::socket::wait::on_wait(move || flow.send(SMALL_SEGMENT));
+    let mut bytes = vec![0; (FRAGMENT_CAP + 1) * SMALL_SEGMENT];
+    let peek = process::with_socket_fd(socket.clone(), || {
+        syscall::socket::sys_recvfrom(
+            3,
+            bytes.as_mut_ptr() as u64,
+            bytes.len() as u64,
+            MSG_PEEK | MSG_WAITALL,
+            0,
+            0,
+        )
+    });
+    let closed = harness::take_sent(id.local_port).last().unwrap().window;
+    let mut consumed = vec![0; SMALL_SEGMENT];
+    assert_eq!(tcp::tcp_recv(&id, &mut consumed), Ok(SMALL_SEGMENT));
+    let reopened = harness::take_sent(id.local_port).last().map(|ack| ack.window);
+    drop(socket);
+
+    assert_eq!(peek, SyscallResult::Ok((FRAGMENT_CAP * SMALL_SEGMENT) as u64));
+    assert_eq!((two_slots, closed, reopened), (2 * SMSS as u16, 0, Some(SMSS as u16)));
+    assert!(bytes[..FRAGMENT_CAP * SMALL_SEGMENT].iter().all(|&byte| byte == 0xa5));
+    assert_eq!(consumed, bytes[..SMALL_SEGMENT], "peek must leave the prefix queued");
+}
+
+#[test]
+fn peek_waitall_returns_after_gap_repair_at_the_fragment_cap() {
+    const SEGMENT: usize = 64;
+    const PREFIX: usize = 94 * SEGMENT;
+    const FULL: usize = PREFIX + 2 * SEGMENT;
+    const MSG_PEEK: u64 = 0x2;
+    const MSG_WAITALL: u64 = 0x100;
+
+    let _serial = harness::lock(5_475_000);
+    let results = [(40568, SEGMENT), (40569, 3 * SEGMENT)].map(|(port, repair_len)| {
+        let mut flow = Flow::connect(port);
+        let id = flow.id;
+        let socket = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(id))).unwrap();
+        for _ in 0..94 {
+            flow.send(SEGMENT);
+        }
+        let hole = flow.peer_next();
+        let saved = [0x5a; SEGMENT];
+        flow.send_at(hole.wrapping_add(SEGMENT as u32), &saved);
+        // The second repair also covers the saved span and one segment after
+        // it. It replaces the span it covers, so its 192 bytes take one slot.
+        crate::socket::wait::on_wait(move || {
+            flow.send_at(hole, &vec![0xa5; repair_len]);
+        });
+        let mut bytes = [0u8; FULL + SEGMENT];
+        let peek = process::with_socket_fd(socket.clone(), || {
+            syscall::socket::sys_recvfrom(
+                3,
+                bytes.as_mut_ptr() as u64,
+                bytes.len() as u64,
+                MSG_PEEK | MSG_WAITALL,
+                0,
+                0,
+            )
+        });
+        let ack = harness::take_sent(id.local_port).pop().unwrap();
+        let mut read = [0u8; FULL + SEGMENT];
+        let consumed = tcp::tcp_recv(&id, &mut read);
+        drop(socket);
+        let queued = PREFIX + repair_len.max(2 * SEGMENT);
+        let mut expected = vec![0xa5; queued];
+        if repair_len == SEGMENT {
+            expected[PREFIX + SEGMENT..].copy_from_slice(&saved);
+        }
+        (
+            peek,
+            ack.ack.wrapping_sub(hole),
+            ack.window,
+            consumed,
+            bytes[..queued] == expected[..],
+            read[..queued] == expected[..],
+        )
+    });
+    let adjacent = (SyscallResult::Ok(FULL as u64), (2 * SEGMENT) as u32, 0, Ok(FULL), true, true);
+    // One slot stays free; the right edge offered before the repair holds.
+    let overlapping = (
+        SyscallResult::Ok((FULL + SEGMENT) as u64),
+        (3 * SEGMENT) as u32,
+        (SMSS as usize - 3 * SEGMENT) as u16,
+        Ok(FULL + SEGMENT),
+        true,
+        true,
+    );
+    assert_eq!(results[0], adjacent, "adjacent repair");
+    assert_eq!(results[1], overlapping, "overlapping repair");
+}
+
+/// A later out-of-order segment may not take the last slot the repair at
+/// RCV.NXT needs (RFC 9293 3.10.7.4 lets a receiver drop it; the peer sends
+/// it again, and the repair makes progress now).
+#[test]
+fn gap_admission_leaves_the_hole_its_slot_at_the_fragment_cap() {
+    const SEGMENT: usize = 64;
+    const PREFIX: usize = 94 * SEGMENT;
+
+    let _serial = harness::lock(5_476_000);
+    let mut flow = Flow::connect(40571);
+    for _ in 0..94 {
+        flow.send(SEGMENT);
+    }
+    let hole = flow.peer_next();
+    flow.send_at(hole.wrapping_add(SEGMENT as u32), &[0x5a; SEGMENT]);
+    let offer = flow.sent().pop().map(|ack| ack.window);
+    let drops = harness::stat("rx_admission_drops");
+    flow.send_at(hole.wrapping_add(3 * SEGMENT as u32), &[0x5a; SEGMENT]);
+    let later_drops = harness::stat("rx_admission_drops") - drops;
+    flow.send_at(hole, &[0xa5; SEGMENT]);
+    let ack = flow.sent().pop().unwrap();
+    let mut read = vec![0u8; PREFIX + 4 * SEGMENT];
+    let consumed = tcp::tcp_recv(&flow.id, &mut read);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+
+    assert_eq!(offer, Some(SMSS as u16), "one slot is offered");
+    assert_eq!(
+        (later_drops, ack.ack.wrapping_sub(hole), consumed),
+        (1, (2 * SEGMENT) as u32, Ok(PREFIX + 2 * SEGMENT))
+    );
+}
+
+/// A segment at RCV.NXT is admitted even when no slot is free: it discards
+/// out-of-order spans, highest sequence first, until it fits (RFC 2018 §8
+/// lets a receiver discard SACKed data it has not acknowledged), and the
+/// ACKs after it stop naming the discarded range.
+#[test]
+fn repair_at_rcv_nxt_discards_the_highest_span_when_no_slot_is_free() {
+    const SEGMENT: usize = 64;
+    const STRIDE: u32 = 2 * SEGMENT as u32;
+    const PREFIX: usize = 64 * SEGMENT;
+
+    let _serial = harness::lock(5_478_000);
+    let mut flow = Flow::connect_sack(40572);
+    for _ in 0..64 {
+        flow.send(SEGMENT);
+    }
+    let hole = flow.peer_next();
+    let span = |i: u32| (hole + i * STRIDE, hole + i * STRIDE + SEGMENT as u32);
+    // Gap admission keeps one slot for RCV.NXT: 31 spans beside 64 unread
+    // segments. The first piece of the hole then takes the last slot.
+    for i in 1..=31 {
+        flow.send_at(span(i).0, &[0x5a; SEGMENT]);
+    }
+    flow.send_at(hole, &[0xa5; SEGMENT]);
+    let full = flow.sent().pop().map(|ack| (ack.window, ack.sack));
+    let drops = harness::stat("rx_admission_drops");
+    flow.send_at(hole + SEGMENT as u32, &[0xa5; SEGMENT]);
+    let repair_drops = harness::stat("rx_admission_drops") - drops;
+    let ack = flow.sent().pop().unwrap();
+    let mut read = vec![0u8; PREFIX + 4 * SEGMENT];
+    let consumed = tcp::tcp_recv(&flow.id, &mut read);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+
+    let newest = |from: u32| (0..4).map(|n| span(from - n)).collect::<Vec<_>>();
+    assert_eq!(full, Some((0, newest(31))), "every slot is held");
+    assert_eq!(
+        (repair_drops, ack.ack.wrapping_sub(hole), ack.sack, consumed),
+        (0, 3 * SEGMENT as u32, newest(30), Ok(PREFIX + 3 * SEGMENT))
+    );
+    assert!(read[PREFIX..PREFIX + 2 * SEGMENT].iter().all(|&byte| byte == 0xa5));
+    assert!(read[PREFIX + 2 * SEGMENT..PREFIX + 3 * SEGMENT].iter().all(|&byte| byte == 0x5a));
+}
+
+/// A span inside a repair's second fragment returns its slot only once the
+/// repair is taken past it, which the first fragment cannot reach with no
+/// slot free. The repair discards that span instead, so the first 4 KiB
+/// fragment gets in and the ACK moves.
+#[test]
+fn repair_at_rcv_nxt_discards_a_span_its_first_fragment_cannot_reach() {
+    const SEGMENT: usize = 64;
+    const FRAME: usize = 4096;
+    const PREFIX: usize = 95 * SEGMENT;
+
+    let _serial = harness::lock(5_478_100);
+    let mut flow = Flow::connect_sack(40573);
+    for _ in 0..94 {
+        flow.send(SEGMENT);
+    }
+    let hole = flow.peer_next();
+    let next = hole + SEGMENT as u32;
+    // The repair at `next` is copied as a 4 KiB fragment and a 64-byte one.
+    // The only span lies in the second.
+    let span = (next + FRAME as u32 + 16, next + FRAME as u32 + 48);
+    flow.send_at(span.0, &[0x5a; 32]);
+    flow.send_at(hole, &[0xa5; SEGMENT]);
+    let full = flow
+        .sent()
+        .pop()
+        .map(|ack| (ack.ack.wrapping_sub(hole), ack.window, ack.sack));
+    let drops = harness::stat("rx_admission_drops");
+    flow.send_at(next, &[0xa5; FRAME + SEGMENT]);
+    let repair_drops = harness::stat("rx_admission_drops") - drops;
+    let ack = flow.sent().pop().unwrap();
+    let mut read = vec![0u8; PREFIX + FRAME + SEGMENT];
+    let consumed = tcp::tcp_recv(&flow.id, &mut read);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+
+    assert_eq!(full, Some((SEGMENT as u32, 0, vec![span])), "every slot is held");
+    assert_eq!(
+        (repair_drops, ack.ack.wrapping_sub(next), ack.sack, consumed),
+        (0, FRAME as u32, Vec::new(), Ok(PREFIX + FRAME))
+    );
+    assert!(read[PREFIX..PREFIX + FRAME].iter().all(|&byte| byte == 0xa5));
+}
+
+/// A queued span whose urgent byte splits it into two stream entries needs
+/// one slot more than its own once in-order bytes reach it. With no slot
+/// free, the farther span gives way, so the urgent span is taken and the
+/// ACK moves past it; a short retransmission ending inside the urgent span
+/// is then a duplicate.
+#[test]
+fn urgent_span_at_rcv_nxt_discards_a_farther_span() {
+    const SEGMENT: usize = 64;
+    const URGENT_AT: usize = 32;
+
+    let _serial = harness::lock(5_478_200);
+    let mut flow = Flow::connect_sack(40574);
+    for _ in 0..93 {
+        flow.send(SEGMENT);
+    }
+    let hole = flow.peer_next();
+    let next = hole + SEGMENT as u32;
+    let urgent = (next, next + SEGMENT as u32);
+    let farther = (next + 2 * SEGMENT as u32, next + 3 * SEGMENT as u32);
+    let mut bytes = vec![0x5a; SEGMENT];
+    bytes[URGENT_AT] = 0xee;
+    // The urgent pointer names the byte before it.
+    flow.send_urgent_at(urgent.0, &bytes, URGENT_AT as u16 + 1);
+    flow.send_at(farther.0, &[0x3c; SEGMENT]);
+    let held = flow.sent().pop().map(|ack| ack.sack);
+    // The hole's piece takes the last free slot; the urgent span after it
+    // needs two entries where its own slot is the only one.
+    let drops = harness::stat("rx_admission_drops");
+    flow.send_at(hole, &[0xa5; SEGMENT]);
+    flow.send_at(next, &bytes[..16]);
+    let repair_drops = harness::stat("rx_admission_drops") - drops;
+    let ack = flow.sent().pop().unwrap();
+    let oob = tcp::tcp_recv_oob(&flow.id, false);
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+
+    assert_eq!(held, Some(vec![farther, urgent]), "both spans are queued");
+    assert_eq!(
+        (repair_drops, ack.ack.wrapping_sub(next), ack.sack, oob),
+        (0, SEGMENT as u32, Vec::new(), Ok(Some(0xee)))
+    );
+}
+
+/// With no farther span, an urgent span at RCV.NXT that cannot be taken is
+/// the highest span left, so it gives way to a short retransmission ending
+/// inside it and the ACK moves by the retransmitted bytes.
+#[test]
+fn short_repair_inside_the_last_urgent_span_at_rcv_nxt_takes_its_slot() {
+    const SEGMENT: usize = 64;
+    const URGENT_AT: usize = 32;
+    const REPAIR: usize = 16;
+
+    let _serial = harness::lock(5_478_300);
+    let mut flow = Flow::connect_sack(40575);
+    for _ in 0..94 {
+        flow.send(SEGMENT);
+    }
+    let hole = flow.peer_next();
+    let next = hole + SEGMENT as u32;
+    let urgent = (next, next + SEGMENT as u32);
+    let mut bytes = vec![0x5a; SEGMENT];
+    bytes[URGENT_AT] = 0xee;
+    flow.send_urgent_at(urgent.0, &bytes, URGENT_AT as u16 + 1);
+    // The hole's piece takes the last free slot. The urgent span then needs
+    // two entries where its own slot is the only one, so it stays queued.
+    flow.send_at(hole, &[0xa5; SEGMENT]);
+    let full = flow
+        .sent()
+        .pop()
+        .map(|ack| (ack.ack.wrapping_sub(hole), ack.window, ack.sack));
+    let drops = harness::stat("rx_admission_drops");
+    flow.send_at(next, &bytes[..REPAIR]);
+    let repair_drops = harness::stat("rx_admission_drops") - drops;
+    let ack = flow.sent().pop().unwrap();
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+
+    assert_eq!(
+        full,
+        Some((SEGMENT as u32, 0, vec![urgent])),
+        "the urgent span waits at RCV.NXT with 96 of 96 slots held"
+    );
+    assert_eq!(
+        (repair_drops, ack.ack.wrapping_sub(next), ack.sack),
+        (0, REPAIR as u32, Vec::new())
+    );
+}
+
+/// A byte-full window that a short read leaves closed (receiver SWS
+/// avoidance) holds the peer at a window of 0, so a peek for more than the queued
+/// bytes can only return what is queued.
+#[test]
+fn peek_waitall_returns_when_silly_window_avoidance_holds_the_window_closed() {
+    const SHORT_READ: usize = 512;
+    const MSG_PEEK: u64 = 0x2;
+    const MSG_WAITALL: u64 = 0x100;
+
+    let _serial = harness::lock(5_477_000);
+    let mut flow = Flow::connect(40570);
+    let id = flow.id;
+    let socket = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(id))).unwrap();
+    let rcv_cap = tcp::DEFAULT_RCVBUF / 2;
+    let mut remaining = rcv_cap;
+    while remaining > 0 {
+        let len = remaining.min(PAYLOAD);
+        flow.send(len);
+        remaining -= len;
+    }
+    let closed = flow.sent().pop().map(|ack| ack.window);
+    let mut short = [0; SHORT_READ];
+    let short_read = tcp::tcp_recv(&id, &mut short);
+    let update = flow.sent().pop().map(|ack| ack.window);
+    // No wait hook: the fixture reports EAGAIN if the peek would sleep.
+    let mut bytes = vec![0u8; rcv_cap];
+    let peek = process::with_socket_fd(socket.clone(), || {
+        syscall::socket::sys_recvfrom(
+            3,
+            bytes.as_mut_ptr() as u64,
+            bytes.len() as u64,
+            MSG_PEEK | MSG_WAITALL,
+            0,
+            0,
+        )
+    });
+    drop(socket);
+
+    assert_eq!((closed, short_read, update), (Some(0), Ok(SHORT_READ), None));
+    assert_eq!(peek, SyscallResult::Ok((rcv_cap - SHORT_READ) as u64));
+    assert!(bytes[..rcv_cap - SHORT_READ].iter().all(|&byte| byte == 0xa5));
+}
+
+#[test]
+fn full_gap_budget_makes_room_for_a_third_connection() {
+    let _serial = harness::lock(5_480_000);
+    let first = Flow::connect(40565);
+    let second = Flow::connect(40566);
+    let third = Flow::connect(40567);
+    let drops = harness::stat("rx_admission_drops");
+    for (flow, spans) in [(&first, 32), (&second, 31)] {
+        for i in 1..=spans {
+            flow.send_at(flow.peer_next().wrapping_add(i * 2), &[0x5a]);
+        }
+    }
+    third.send_at(third.peer_next().wrapping_add(2), &[0xa5]);
+    assert_eq!(harness::stat("rx_admission_drops"), drops, "64 spans fit");
+    // The second span needs to reclaim a slot from the largest holder.
+    third.send_at(third.peer_next().wrapping_add(4), &[0xa5]);
+    // Repair around both spans without covering them, so the bytes read
+    // show that each span was kept.
+    third.send_at(third.peer_next(), &[1, 2]);
+    third.send_at(third.peer_next().wrapping_add(3), &[4]);
+    let mut bytes = [0; 5];
+    let third_read = tcp::tcp_recv(&third.id, &mut bytes);
+    // The first connection keeps the nearest 31 spans. Its farthest span
+    // would extend this repair by one byte if it still held the slot.
+    first.send_at(first.peer_next(), &[0; 64]);
+    let first_read = first.read(65);
+    second.send_at(second.peer_next(), &[0; 62]);
+    let second_read = second.read(63);
+    for flow in [&first, &second, &third] {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!(third_read, Ok(5));
+    assert_eq!(bytes, [1, 2, 0xa5, 4, 0xa5]);
+    assert_eq!((first_read, second_read), (64, 63));
+}
+
+#[test]
 fn shared_pressure_keeps_mmio_receive_moving() {
     let _serial = harness::lock(5_500_000);
     let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
@@ -424,7 +846,9 @@ fn shared_pressure_keeps_mmio_receive_moving() {
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     }
     assert!(!replenished, "the reader needed the copy pool to make progress");
-    assert_eq!((gap_drops, read, bytes), (32, Ok(64), packet));
+    // The third holder can retain a third of the 64-span budget by
+    // reclaiming slots from the first two. Its remaining arrivals hit its share.
+    assert_eq!((gap_drops, read, bytes), (32 - 64 / 3, Ok(64), packet));
 }
 
 #[test]

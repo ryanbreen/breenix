@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 pub const PEER_IP: [u8; 4] = [10, 0, 2, 2];
+const LOOPBACK_IP: [u8; 4] = [127, 0, 0, 1];
 pub const PEER_PORT: u16 = 5001;
 /// The MSS both ends offer, and so the connection's SMSS.
 pub const SMSS: u32 = 1460;
@@ -137,11 +138,40 @@ pub struct Sent {
     pub len: usize,
     /// The window field, unscaled.
     pub window: u16,
+    /// The SACK option's blocks (RFC 2018 §3), as (left edge, right edge).
+    pub sack: Vec<(u32, u32)>,
+}
+
+/// The blocks of the SACK option (kind 5) in the segment's TCP options.
+fn sack_blocks(segment: &[u8]) -> Vec<(u32, u32)> {
+    let options = &segment[20..usize::from(segment[12] >> 4) * 4];
+    let mut at = 0;
+    while at < options.len() {
+        match options[at] {
+            0 => break,
+            1 => at += 1,
+            kind => {
+                let len = usize::from(options[at + 1]);
+                if kind == 5 {
+                    return options[at + 2..at + len]
+                        .chunks_exact(8)
+                        .map(|block| {
+                            let edge = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap());
+                            (edge(&block[..4]), edge(&block[4..]))
+                        })
+                        .collect();
+                }
+                at += len;
+            }
+        }
+    }
+    Vec::new()
 }
 
 const SYN: u8 = 0x02;
 const ACK: u8 = 0x10;
 const PSH: u8 = 0x08;
+const URG: u8 = 0x20;
 
 pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'static str> {
     if REFUSE.load(Ordering::SeqCst) {
@@ -150,9 +180,8 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'sta
     if let Some(result) = crate::packet_checks::wire_output(segment) {
         return result;
     }
-    assert_eq!(
-        (src, dst),
-        (LOCAL_IP, PEER_IP),
+    assert!(
+        (src, dst) == (LOCAL_IP, PEER_IP) || (src, dst) == (LOOPBACK_IP, LOOPBACK_IP),
         "a segment left for an address no check uses"
     );
     assert_eq!(
@@ -169,6 +198,7 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'sta
         flags: header.flags.to_byte(),
         len: payload.len(),
         window: header.window_size,
+        sack: sack_blocks(segment),
     });
     Ok(())
 }
@@ -194,10 +224,24 @@ impl Flow {
     /// of `mss` and a 65535-byte window. With `lose_syn`, the first SYN is
     /// lost and the SYN+ACK answers the one the retransmission timer resends.
     pub fn open(local_port: u16, mss: u16, lose_syn: bool) -> Flow {
+        Self::open_to(local_port, PEER_IP, mss, lose_syn, false)
+    }
+
+    /// As `connect`, with SACK-permitted in the SYN+ACK (RFC 2018 §2), so
+    /// our ACKs carry SACK blocks.
+    pub fn connect_sack(local_port: u16) -> Flow {
+        Self::open_to(local_port, PEER_IP, SMSS as u16, false, true)
+    }
+
+    pub fn loopback(local_port: u16) -> Flow {
+        Self::open_to(local_port, LOOPBACK_IP, tcp::LOOPBACK_MSS, false, false)
+    }
+
+    fn open_to(local_port: u16, peer_ip: [u8; 4], mss: u16, lose_syn: bool, sack: bool) -> Flow {
         let id = tcp::tcp_connect(
             [0; 4],
             local_port,
-            PEER_IP,
+            peer_ip,
             PEER_PORT,
             crate::process::process::ProcessId(1),
             64,
@@ -225,7 +269,9 @@ impl Flow {
             window: PEER_WINDOW,
         };
         let [hi, lo] = mss.to_be_bytes();
-        flow.deliver(flow.peer_seq, flow.data_start, SYN | ACK, &[2, 4, hi, lo]);
+        let options = [2, 4, hi, lo, 1, 1, 4, 2];
+        let options = if sack { &options[..] } else { &options[..4] };
+        flow.deliver(flow.peer_seq, flow.data_start, SYN | ACK, options);
         flow.peer_seq = flow.peer_seq.wrapping_add(1);
         assert_eq!(tcp::tcp_get_state(&id), Some(tcp::TcpState::Established));
         let sent = take_sent(local_port);
@@ -253,8 +299,18 @@ impl Flow {
     /// initial sequence number: the checks here send it no data first.
     pub fn send(&mut self, len: usize) {
         let payload = vec![0xa5; len];
-        self.deliver_payload(self.peer_seq, self.data_start, ACK | PSH, &[], &payload);
+        self.send_at(self.peer_seq, &payload);
         self.peer_seq = self.peer_seq.wrapping_add(len as u32);
+    }
+
+    pub fn send_at(&self, seq: u32, payload: &[u8]) {
+        self.deliver_payload(seq, self.data_start, ACK | PSH, &[], payload, 0);
+    }
+
+    /// As `send_at`, with URG and the urgent pointer `urgent` (RFC 9293
+    /// §3.1: the urgent byte is at `seq + urgent - 1`, BSD's reading).
+    pub fn send_urgent_at(&self, seq: u32, payload: &[u8], urgent: u16) {
+        self.deliver_payload(seq, self.data_start, ACK | PSH | URG, &[], payload, urgent);
     }
 
     /// The peer's next sequence number.
@@ -285,10 +341,18 @@ impl Flow {
     /// Hand the segment to TCP as the receive path does, then run deferred
     /// output as the receive path does once it has processed its batch.
     fn deliver(&self, seq: u32, ack: u32, flags: u8, options: &[u8]) {
-        self.deliver_payload(seq, ack, flags, options, &[]);
+        self.deliver_payload(seq, ack, flags, options, &[], 0);
     }
 
-    fn deliver_payload(&self, seq: u32, ack: u32, flags: u8, options: &[u8], payload: &[u8]) {
+    fn deliver_payload(
+        &self,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        options: &[u8],
+        payload: &[u8],
+        urgent: u16,
+    ) {
         let mut segment = Vec::new();
         segment.extend_from_slice(&PEER_PORT.to_be_bytes());
         segment.extend_from_slice(&self.id.local_port.to_be_bytes());
@@ -297,14 +361,15 @@ impl Flow {
         segment.push((((20 + options.len()) / 4) as u8) << 4);
         segment.push(flags);
         segment.extend_from_slice(&self.window.to_be_bytes());
-        segment.extend_from_slice(&[0, 0, 0, 0]);
+        segment.extend_from_slice(&[0, 0]);
+        segment.extend_from_slice(&urgent.to_be_bytes());
         segment.extend_from_slice(options);
         segment.extend_from_slice(payload);
-        let checksum = tcp::tcp_checksum(PEER_IP, LOCAL_IP, &segment);
+        let checksum = tcp::tcp_checksum(self.id.remote_ip, self.id.local_ip, &segment);
         segment[16..18].copy_from_slice(&checksum.to_be_bytes());
         let ip = crate::net::ipv4::Ipv4Packet {
-            src_ip: PEER_IP,
-            dst_ip: LOCAL_IP,
+            src_ip: self.id.remote_ip,
+            dst_ip: self.id.local_ip,
             payload: &segment,
         };
         tcp::handle_tcp(&ip, segment.as_slice());
