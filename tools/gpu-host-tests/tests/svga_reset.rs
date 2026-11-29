@@ -5,6 +5,31 @@ extern crate alloc;
 use gpu::{dma::PAGE, POISON};
 pub use gpu::arch;
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+#[global_allocator]
+static ALLOCATOR: RefusingAllocator = RefusingAllocator;
+struct RefusingAllocator;
+
+thread_local! {
+    static REFUSE_HEAP: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe impl GlobalAlloc for RefusingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if REFUSE_HEAP.try_with(Cell::get).unwrap_or(false) {
+            std::ptr::null_mut()
+        } else {
+            unsafe { System.alloc(layout) }
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
 #[allow(dead_code)]
 #[path = "../../../kernel/src/gpu/svga/mod.rs"]
 pub mod svga;

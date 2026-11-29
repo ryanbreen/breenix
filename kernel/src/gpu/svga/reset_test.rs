@@ -1,6 +1,8 @@
 use super::*;
 use crate::gpu::dma::REFUSE_DMA;
 
+static FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn reported_buffer(registers: &[u32]) -> (u64, u64, usize) {
     let addr = (registers[wire::reg::COMMAND_HIGH as usize] as u64) << 32
         | u64::from(registers[wire::reg::COMMAND_LOW as usize]);
@@ -20,6 +22,7 @@ fn complete(addr: u64) {
 
 #[test]
 fn reset_confirms_only_after_bounded_batches_using_one_dma_buffer() {
+    let _fixture = FIXTURE.lock().unwrap();
     // The 13,108th bound surface exceeds one command buffer.
     let count = wire::CB_MAX_BYTES / 40 + 1;
     let mut registers = [0; 256];
@@ -94,4 +97,30 @@ fn reset_confirms_only_after_bounded_batches_using_one_dma_buffer() {
         assert_eq!((surface.defined, surface.bound), (live, live));
         assert_eq!(surface.mob.as_ref().unwrap().defined, live);
     }
+}
+
+#[test]
+fn transient_metadata_refusal_preserves_the_surface_id() {
+    let _fixture = FIXTURE.lock().unwrap();
+    *IDS.lock() = Some(Ids {
+        sids: Pool::new(1, 2).unwrap(),
+        mobs: Pool::new(1, 2).unwrap(),
+        cids: Pool::new(1, 2).unwrap(),
+        gen: 0,
+        res: Default::default(),
+        ctxs: Default::default(),
+        transient: Default::default(),
+        screen: None,
+        screen_plan: None,
+        screen_sid: None,
+        screen_max: (2560, 1600),
+        orphans: false,
+    });
+    crate::REFUSE_HEAP.set(true);
+    let refused = transient(None);
+    crate::REFUSE_HEAP.set(false);
+    assert_eq!(refused, None);
+    assert_eq!(transient(None), Some((1, None)));
+    assert_eq!(transient(None), None);
+    IDS.lock().take().unwrap();
 }
