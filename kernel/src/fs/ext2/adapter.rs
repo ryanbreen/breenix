@@ -46,7 +46,7 @@ impl Ext2Adapter {
         registered
     }
     /// Remove this mount's root and its generation binds, binds before the
-    /// root that covers them, so the table never shows a partial root (E1-15
+    /// root that covers them, so the table does not keep a partial root (E1-15
     /// review M2).
     pub fn remove_root<B>(&self, table: &mut crate::fs::vfs::mount_table::MountTable<B>) {
         let native = self.mount.mount_id;

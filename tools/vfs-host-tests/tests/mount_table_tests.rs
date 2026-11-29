@@ -254,7 +254,7 @@ fn device_id_comes_from_the_entry() {
 
 // E1-15 review M2: a root registration that fails at a later bind leaves no
 // part of itself in the table, so the mounting caller can report the error
-// without having exposed a root whose filesystem was never installed.
+// without having exposed a root whose filesystem it did not install.
 #[test]
 fn failed_root_registration_leaves_no_entry() {
     use crate::{ext2::generation::Namespace, host_mounts::{read_mount, write_mount}};

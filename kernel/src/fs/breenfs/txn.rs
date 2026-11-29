@@ -522,8 +522,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     fn healthy(&self) -> Result<(), Error> {
         self.failure.map_or(Ok(()), Err)
     }
-    /// Successful changes so far. Every mutating method reports through
-    /// `result` or counts its own change.
+    /// Successful changes so far. Mutating methods report through `result`;
+    /// update_root and delete_root count their own change.
     pub fn changes(&self) -> u64 {
         self.changes
     }

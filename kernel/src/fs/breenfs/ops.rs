@@ -972,9 +972,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         if self.writable { Ok(()) } else { Err(Error::EROFS) }
     }
     /// Run one operation's edits as a unit (E1-15 review C1). An error after
-    /// the transaction changed leaves part of the operation in it, so the
-    /// transaction is poisoned and that part is never published. An error
-    /// before any change, such as a refused copy, leaves it healthy.
+    /// the transaction changed leaves part of the operation in it, so `whole`
+    /// poisons the transaction and commit refuses it. An error before the
+    /// first change, such as a refused copy, leaves it healthy.
     fn whole<T>(&mut self, op: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         let before = self.txn.changes();
         let result = op(self);

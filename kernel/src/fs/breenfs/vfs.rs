@@ -1158,9 +1158,9 @@ impl<W: Wait + 'static> OpenFiles<W> {
         let before = self.replay_before(ino)?;
         self.put_recorded_inode(ino, before, inode)
     }
-    /// The stored inode N+1's replay record compares against, or None when no
-    /// generation is frozen. A caller that edits pages first reads it before
-    /// that edit, so a refused copy changes nothing (E1-15 review C4).
+    /// The stored inode N+1's replay record compares against, while a
+    /// generation is frozen. A caller that edits pages reads it before that
+    /// edit, so a refused copy returns before the edit (E1-15 review C4).
     fn replay_before(&self, ino: u64) -> Result<Option<Inode>, ops::Error> {
         if self.log.is_some() { self.files.stored_inode(ino).map(Some) } else { Ok(None) }
     }
@@ -1868,7 +1868,7 @@ impl<W: Wait> MountState<W> {
             Err(ReadError::Data) => Err(Errno(EIO)),
         }
     }
-    /// A step after a page edit failed. Nothing undoes the pages, so the
+    /// A step after a page edit failed. No step undoes a page edit, so the
     /// mount fails rather than keep bytes no inode edit accounts for
     /// (E1-15 review C4).
     fn after_pages<T>(&mut self, branch: &'static str, result: Result<T, Errno>) -> Result<T, Errno> {
@@ -4110,7 +4110,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         match state.files.put_recorded_inode(node.ino, before, inode) {
             Err(error) => {
-                // The pages already hold the new bytes and nothing undoes
+                // The pages already hold the new bytes and no step undoes
                 // that edit, so the inode edit's failure fails the mount.
                 state.fail("write-inode", Errno(EIO));
                 let _ = state.edited::<()>(&[node.ino], Err(error));
@@ -4917,7 +4917,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         }
     }
-    /// The outcome a sync's receipt reports, or None while it is pending.
+    /// The outcome a sync's receipt reports, once it has one.
     fn sync_result(&self, receipt: &SyncReceipt) -> Option<Result<(), Errno>> {
         match receipt {
             SyncReceipt::Waiter(waiter) => waiter.result().map(|result| result.map_err(|_| Errno(EIO))),

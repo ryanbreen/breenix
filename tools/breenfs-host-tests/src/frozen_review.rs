@@ -324,7 +324,7 @@ fn refused_write_group_leaves_the_generation_to_retry() {
 // E1-15 review (#3356): each check below refuses one allocation of one
 // production call, chosen by its size and its order among same-sized
 // allocations, and then reads the live mount and the cold image. A refused
-// operation either returns ENOMEM with nothing changed, or fails the mount
+// operation either returns ENOMEM before its first change, or fails the mount
 // so that the cold image still holds the state before the operation.
 
 /// Publish what the live mount holds, if it is still writable.

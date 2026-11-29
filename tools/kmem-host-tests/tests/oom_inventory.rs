@@ -139,7 +139,7 @@ struct Scan {
     sites: BTreeMap<(String, String), usize>,
     /// Sites whose allocation cannot be backed by an earlier reservation.
     unconditional: BTreeMap<(String, String), usize>,
-    /// Every such site in each function: its line and the allocating API.
+    /// The unconditional sites of each function: line and allocating API.
     unconditional_apis: BTreeMap<(String, String), Vec<(usize, String)>>,
     /// Out-of-line modules declared under `#[cfg(test)]`.
     test_modules: BTreeSet<PathBuf>,

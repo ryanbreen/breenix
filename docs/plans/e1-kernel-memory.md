@@ -2519,11 +2519,36 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   publication.
 - The prepared commit's shared slot is reserved with the write group, while preparation's other
   allocations follow the freeze and keep the abandon path, because unfreezing a generation would move
-  the publication phase boundary.
+  the publication phase boundary. The same holds for a refusal while N+1's record replays onto
+  installed N. Open item for the coordinator (review C3 on #3356): a restartable preparation and
+  replay. Before E1-15 these allocations were infallible, so a refusal stopped the kernel.
+- The frozen layer of `Transaction::fork` and freeze's page map are the only refusable steps of the
+  freeze, and both come before any map moves, so their refusal returns ENOMEM with the generation open
+  and its commit requests restored, as a refused write group does (review C3).
 - A refusal inside a B-tree edit fails the open transaction, as any error there already does, because
   undoing a half-applied copy-on-write edit or reserving each edit's node memory first would change the
-  transaction's structures. This is an open item for the coordinator: until it lands, a refusal mid-edit
-  latches the mount at its next publication.
+  transaction's structures. This is an open item for the coordinator. Until it lands, a refusal
+  mid-edit fails the mount when the edit returns (below), and writes acknowledged since the last durable
+  generation are lost with it.
+- An operation that fails after its first transaction change poisons the transaction, and `edited`
+  then fails the mount and reports EIO (review C1 and C2). `Transaction` counts its successful changes
+  and `Files::whole` compares the count around each multi-step operation, because the operations
+  interleave fallible reads and copies with their edits and reserving each step's memory first is the
+  data-structure change named above. A refusal before the first change still returns ENOMEM with the
+  mount writable. ROOT changes reserve their queue slot before the reference or tree they record, so a
+  refused slot is one of those early refusals.
+- Write, mapped writeback and resize read the inode their replay record compares against in their
+  admission closures, before the page edit, and a step that fails after a page edit fails the mount,
+  because no step undoes a page edit (review C4). A successful resize stores its inode in the VNode, as
+  a write does, so the cache transition follows the new size even when `edited` cannot read the inode
+  back (review M1).
+- A refused sync receipt waits for the open generation it would have named to become durable, or for
+  the mount to fail, instead of returning ENOMEM (review M4), because snapshot create, delete and
+  rename change the root table before their sync and the next commit publishes that change.
+- Writable recovery's own writes (erasing unusable superblock slots, restoring M's companion and
+  reclaiming zero-link orphans) can precede a later refusal in the mount, because they are the crash
+  repair any writable mount of the image performs first: a refused mount and its retry reach the same
+  image, and no file's contents or names change (review M3).
 - `format::Error::NoMemory` maps into each error type's existing allocation channel
   (`ReadCause::Allocation`, `ops::Error::ENOMEM`, `BlockError::OutOfMemory`), so a refused copy reports
   ENOMEM rather than corruption, EIO or a latched metadata failure.
@@ -2532,9 +2557,10 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   because one item holds several records.
 - `BTreeMap` and `BTreeSet` keep their infallible inserts in BreenFS and ext2 (plan 14.4), because `alloc`
   offers no fallible insert and replacing the maps (transaction nodes and counts, roots, orphans, the
-  ext2 quarantine) is a data-structure change across the subsystem. The three builds by `collect` have
-  `ordered-map` rows; the inserts are conditional sites in their converted rows. Open item for the
-  coordinator, with the fallible ordered map.
+  ext2 quarantine) is a data-structure change across the subsystem. The three functions that build
+  one by `collect` have `ordered-map` rows; the inserts are conditional sites in their converted rows.
+  Open item for the coordinator, with the fallible ordered map. Each `ordered-map` row names its
+  `collects` count, and the guard excepts only that many `collect` sites in its function (review M6).
 - The inventory scan skips `reserve` and `reserve_exact` calls whose arity is not one, because the
   collections' methods take one argument and BreenFS's block-reservation ledgers share the name. The
   one-argument replay-room methods are renamed `make_room`.
@@ -2546,17 +2572,25 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   allocation to refuse.
 - A replay record past its room takes a page if the heap gives one and stops the kernel otherwise,
   because each caller makes room before it changes the open view and a record past it is a defect.
-- ext2 allocates each mount's backend and path before activation writes `s_state`, and a refused
-  live-inode batch makes the service retry (`Finalize::Retry`), because a batch is optional work.
+- ext2 allocates each mount's backend and path, and registers the mount, before activation writes
+  `s_state`, and removes the registration if activation fails (review M2). A root registration that
+  fails at a later bind removes its earlier entries before the table lock drops. A refused live-inode
+  batch makes the service retry (`Finalize::Retry`), because a batch is optional work.
+- A refused tail batch during suffix reclamation is `ReclaimError::NoMemory`, which `Reclaim::finish`
+  reports as more work, because a shrink has already published its EOF and failing the truncate then
+  would report a change that took effect (review C5). `finish_shrink` pauses and continues.
+- A refused descriptor-table buffer, ROOT name copy, orphan-recovery copy or status node read reports
+  ENOMEM, not EIO (review M5).
 - The ext2 `fault.rs` and `lock_race.rs` rows move to `test`, because `ext2/mod.rs` declares those
   modules only with the `fs_fault_inject` and `ext2_lock_race` features.
 - ext2's `find_entry_location` is removed and `parse_directory` is test-only, because neither has a
   runtime caller.
 - `fs/path_bytes.rs` and `fs/namespace_walk.rs` get rows owned by E1-20, because #3347 lists their
   five sites as unowned and DEV-73(3) gives those omissions to E1-20.
-- There is no allocation-failure sweep, because a sweep over a namespace operation reaches the mid-edit
-  refusal above; the write-group check covers the publication boundary this PR moves. No boot: the
-  host checks settle each effect (DEV-30).
+- There is no allocation-failure sweep, because a refusal at an infallible site in the same call stops
+  the host test process. Each review finding instead has a check that refuses one chosen allocation
+  (by size and order, or through a `cfg(test)` seam for the sync receipt and the ext2 tail batch) and
+  reads the live mount and the cold image. No boot: the host checks settle each effect (DEV-30).
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 

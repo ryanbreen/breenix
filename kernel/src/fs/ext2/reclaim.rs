@@ -27,7 +27,7 @@ pub(super) fn quarantined<B: BlockDevice + ?Sized>(device: &B, inode: bool, numb
 pub(super) enum ReclaimError {
     /// An I/O step failed; the staged progress resumes on the next attempt.
     Retry,
-    /// The heap refused a tail batch before it was staged. Nothing changed;
+    /// The heap refused a tail batch, which returns before it is staged;
     /// `finish` reports this as more work rather than a failure, because a
     /// shrink has already published its EOF (E1-15 review C5).
     NoMemory,
