@@ -16,6 +16,7 @@ def method(source, first, following):
 
 
 HARNESS = r'''
+#![feature(allocator_api)]
 extern crate alloc;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -62,8 +63,9 @@ struct Process {
 impl Process {
     fn is_tombstone(&self) -> bool { false }
     fn is_terminated(&self) -> bool { self.terminated }
-    fn fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds) -> Self {
-        Self { name, entry_point, fd_table, ..Self::default() }
+    // The production constructor is fallible (E1-13); the stand-in is not.
+    fn try_fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds) -> Result<Self, ()> {
+        Ok(Self { name, entry_point, fd_table, ..Self::default() })
     }
 }
 #[derive(Default)]
@@ -71,6 +73,7 @@ struct Cwd(u64);
 impl Cwd {
     fn share(&self) -> Self { self.copy() }
     fn copy(&self) -> Self { Self(self.0) }
+    fn try_copy(&self) -> Result<Self, ()> { Ok(self.copy()) }
 }
 #[derive(Default)]
 struct Fds(u64);
@@ -98,12 +101,20 @@ impl LiveRow for BTreeMap<ProcessId, Process> {
     fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Process> { self.get_mut(pid) }
 }
 
+// The stand-in thread is its name; production copies it fallibly (E1-13).
+trait TryClone: Sized { fn try_clone(&self) -> Result<Self, ()>; }
+impl TryClone for String {
+    fn try_clone(&self) -> Result<Self, ()> { Ok(self.clone()) }
+}
 struct SharedUndo(Option<ProcessId>);
 struct ForkCopy {
     parent_pid: ProcessId, child_pid: ProcessId, parent_thread: String,
     child_process: Process, vmas: Vec<u64>, skip: Vec<(u64, u64)>,
     child_page_table: Box<ProcessPageTable>, parent_page_table: *const ProcessPageTable,
     claim: memory::fork_copy::CopyClaim, undo: SharedUndo,
+    // Read by end_fork_copy, which this fixture does not compile.
+    #[allow(dead_code)]
+    child_set_tid: Option<u64>,
 }
 mod memory {
     pub mod process_memory { pub type UnpublishedPageTable = Box<crate::ProcessPageTable>; }
@@ -123,13 +134,19 @@ mod memory {
 mod task { pub mod scheduler {
     pub const MAX_CPUS: usize = 1;
     pub fn current_cpu() -> usize { 0 }
-} }
+}
+    // The handoff merges superseded roots with the production helper.
+    #[allow(dead_code)]
+    #[path = FALLIBLE_PATH]
+    pub mod fallible;
+}
 mod syscall {
     pub mod clone {
         #[derive(Default)]
         pub struct ForkClone {
             pub share_fs: bool, pub share_files: bool,
             pub share_undo: bool, pub child_clear_tid: Option<u64>,
+            pub child_set_tid: Option<u64>,
         }
     }
     pub mod exec {
@@ -302,9 +319,10 @@ class SharedAddressSpaceFork(unittest.TestCase):
         begin_fork = method(source, "begin_fork", "end_fork_copy")
         transfer = method(source, "transfer_address_space", "remove_from_ready_queue")
         fork_copy = ROOT / "kernel/src/memory/fork_copy.rs"
+        fallible = ROOT / "kernel/src/task/fallible.rs"
         with tempfile.TemporaryDirectory(prefix="breenix-fork-host-") as temp:
             path = Path(temp) / "fork.rs"
-            path.write_text(HARNESS.replace("FORK_COPY_PATH", json.dumps(str(fork_copy))) + f"""
+            path.write_text(HARNESS.replace("FORK_COPY_PATH", json.dumps(str(fork_copy))).replace("FALLIBLE_PATH", json.dumps(str(fallible))) + f"""
 impl ProcessManager {{
     fn allocate_ordinary_pid(&mut self) -> ProcessId {{ ProcessId(20) }}
     {owner_lookup}

@@ -3110,6 +3110,246 @@ The review found refusals that came after a change was published. Each now comes
   linked into a table, `UnpublishedPageTable::new`'s retirement of its uninstalled table, and
   `table_prepare`'s root-slot claim.
 
+#### E1-13 decisions (DEV-39(2), DEV-68, DEV-69, DEV-71, DEV-79, DEV-94(2))
+
+- The scheduler admission interface (DEV-68(2)) is `scheduler::reserve_admission`. It returns an
+  `Admission` holding the scheduler's box for the thread, its wake record, x86-64's publication node
+  and thread-index slot, and one counted entry of room (`ADMISSION_RESERVED`) in the thread list,
+  each per-CPU ready queue, each CPU's timer heap and the interval-timer group list.
+  `spawn_admitted`, `spawn_front_admitted` and `spawn_on_cpu_admitted` publish into it and cannot
+  fail. Boot and test publications keep `scheduler::spawn`, which reserves as it admits and stops the
+  boot on a refusal (7.4). The reserve step takes the scheduler lock, so fork, clone, spawn and
+  kernel-thread creation call it before PROCESS_MANAGER, which nests inside the scheduler lock.
+- x86-64's ready queues are reserved per thread as ARM64's already were, because the room the ruling
+  gives the timer heap is the same per-thread bound and a queue holds distinct threads on both.
+- A timer heap keeps the entries of waits a wake ended early, so one slot per thread (DEV-94(2),
+  #3369) holds only if a full heap first drops those and any repeats. `DeadlineHeap::push` compacts
+  in place (`into_vec`, `retain`, `sort_unstable`, `dedup`, `from`) before it pushes. This keeps the
+  heap a `BinaryHeap` rather than adding removal on wake.
+- Thread reclamation filters the thread list in place (`extract_if`) instead of rebuilding it,
+  because a rebuilt list drops the capacity admission reserved. A pass that cannot allocate its
+  bookkeeping returns before it frees a thread and is retried, as kernel workers are (7.4).
+- A refused allocation in fork, clone and spawn is ENOMEM, and a full x86-64 thread index is EAGAIN.
+  The table's "EAGAIN for fork, clone and thread creation" is narrowed because fork(2) and clone(2)
+  give ENOMEM when the kernel cannot allocate a task's structures, and sys_fork already returned it.
+- fork, clone and spawn make the scheduler's copy of the child's main thread
+  (`Thread::try_publish_to_scheduler`, which copies the name first) before they insert the row:
+  `finish_fork` and `spawn_process` return the copy. The x86 sys_spawn and sys_fork teardown arms
+  for a published row without a main thread are removed, because no such row can be published now.
+- clone and `complete_fork` take the child's descriptor references last, after their refusable steps,
+  because a refusal after them would drop descriptor references under PROCESS_MANAGER (#813).
+- x86-64 fork reserves the child's TLS table entry in `complete_fork`, under PROCESS_MANAGER, because
+  the child's thread ID is allocated there. The reservation takes the TLS lock with interrupts
+  masked and does not log, which #745's reason for moving registration out of that window was.
+  clone's registration failure is now ENOMEM instead of a warning, because dispatch needs it.
+- DEV-68(1)'s two filesystem APIs are `SharedWorkingDir::try_copy` and `try_new` and
+  `LockOwner::try_new`.
+- `SignalState` no longer derives `Clone`, and `SlabBox<SignalTable>` has no infallible `Clone`:
+  `SignalState::try_fork` and `try_new_thread` copy the table with `try_clone` (E1-12's row).
+- The group signal send walks the thread index without collecting (`find_group_signals`), and the
+  process-group send falls back to its process-manager path when its list is refused, because that
+  path settles the cases the lockless one leaves to it. A refused kill claim leaves SIGKILL pending, as
+  a thread in kill custody already does.
+- exec copies its new name and reserves room for the old page table and the ready-queue entry before
+  its publication, which has no error return. Its peer list is fallible and is marked in place.
+- Fault exits drain into fixed per-CPU arrays and take the overflow list whole, because a fault exit
+  cannot be refused.
+- `Work::try_new` is the fallible work-item constructor. Its remaining `Work::new` caller is the AHCI
+  overdue scan in drivers/ahci, so that row is E1-18's (DEV-69(2)); this lane does not edit drivers/.
+  The `block_wait.rs` row #3368 merged without is added for E1-18; its push links an intrusive node.
+- `BTreeMap` inserts stay in the process table and the kernel-thread registry until E1-21a's
+  fallible ordered map (plan 14.4), as in E1-15.
+- Allocations outside the textual list stay, as in E1-15: clones of owned values such as
+  `exe_path`, `cmdline` and `Thread::clone`'s fields, which E1-21's `no_global_oom_handling` build
+  reaches.
+- Open item for the coordinator: the exit and group-kill bookkeeping. `thread_group_peers` for a
+  group kill, `groups_orphaned_by_exit`, `reparent_children_to_init` and `exec_take_over_group`
+  grow lists sized by the live rows, where no error can be returned. Reserving them needs either a
+  cursor walk of the kill path or per-row descendant accounting at fork, which is a structure change
+  (DEV-39(2)). Their row has status `exit-path`, and the guard excepts exactly its `sites` count.
+- The sweep (the brief's "allocation-failure sweeps over fork, clone and exec") has two halves,
+  because the kernel paths do not build on the host. `lifecycle_sweep.rs` refuses each allocation of
+  a clone's preparation in turn through the production `task::fallible` helpers and the
+  `DeadlineHeap` reservation, and `e1_13_lifecycle.rs` holds clone, fork, spawn and exec to making
+  their allocations and refusals before their publication step. No boot: the changes do not depend
+  on timing, hardware or publication order that those checks leave open (DEV-30).
+
+#### E1-13 review answer (#3371; DEV-39(2))
+
+- exec detaches a CLONE_FILES caller's descriptor table (`unshare`) as its last refusable step,
+  after the new address-space lifetime is allocated, because a refusal after the unshare left the
+  row on a private table its lockless lookup did not read.
+- clone's scheduler copy is made `Ready` before `spawn_admitted`, because the copy is now taken
+  from the unpublished row's `Blocked` thread and x86-64's held placement (`rq::place_held`)
+  drops a thread that is not `Ready`.
+- The ARM64 row build uses `Process::try_new` and `try_string`, and ARM64 spawn returns the errno
+  of a failed argv copy, as x86-64 already did.
+- `Thread::try_clone` (built on `clone_named`, which `Clone` uses too) is the fork snapshot of the
+  parent thread, because `Thread::clone` copies the owned name infallibly.
+- CLONE_CHILD_SETTID is stored into the child's unpublished table in `complete_fork` and
+  `complete_fork_aarch64` (`store_child_set_tid`), because after publication a refused
+  copy-on-write frame could only be ignored. `ProcessPageTable::try_store_user_u32` tells that
+  refusal (ENOMEM) from a word the table does not store to, which stays ignored, since clone(2)
+  names no error for that word.
+- `terminate_peers_for_exec` returns its errno (`Result<(), u64>`), because a refused peer list or
+  reservation is ENOMEM and only the marked-first case is EINTR.
+- exec holds one entry of reclaim-queue room before `kill_other_threads` and its commit
+  (`reserve_process_reclaim`, `enqueue_reserved_process_reclaim`), counted like admission's room
+  (`RECLAIM_ROOM_RESERVED`, the queue's other pushes keep that many spare entries), because a queue
+  that cannot grow after the commit abandoned the superseded roots' receipt.
+- A refused clone or spawn after x86-64's TLS registration leaves its entry in place, because
+  thread IDs are never reused (`allocate_thread_id`) and no exit clears an entry either: the slot
+  is one no thread can be dispatched with.
+  claim-lint:ok: kernel/src/task/thread.rs allocate_thread_id is a fetch_add counter, and kernel/src/tls.rs writes tls_blocks only in registration.
+- Major 8, ruled by DEV-98(2): exec's point of no return moves to the kill, the first
+  `terminate_peers_for_exec` that marks the other threads. Before it, `prepare_exec_room` makes, in
+  `hold_exec_room`, `NullStdio`, the old-root room, the ready-queue room, the descriptor-table unshare room
+  (`ExecFdRoom`) and the deferred-close room, both sized from the table at that moment, and the
+  new address space's lifetime record. A refusal there returns ENOMEM with no thread ended. After
+  the kill, the commit grows the descriptor room to the table as it is then (`ExecFdRoom::cover`,
+  `DeferredFdCloses::cover`). Only a refused growth there gives `EXEC_PAST_POINT_OF_NO_RETURN`,
+  and exec ends the process with SIGKILL, as execve(2) describes. `syscall::exec_point::run`
+  orders these steps for each of exec's 3 arms, and `tests/exec_point.rs` drives it on the host.
+  Deviations (DEV-39(2)), one sentence of reason each:
+  - The lifetime record is prepared before the kill too, because it was a sixth refusable step
+    after it.
+  - (Superseded by the second review answer below: the wait's entry is held, the kill runs once,
+    and the commit's top-up is the unshare room's alone.)
+  - The ready-queue room is a counted entry (`READY_ROOM_HELD`, `ReadyRoom`), and each runtime
+    reservation of the queue keeps that many entries spare (`try_reserve_ready`), because the queue
+    is shared and other pushes between the preparation and the commit would spend plain spare
+    capacity. The infallible pushes in `publish_init` and `create_process` (boot and boot-test
+    fixtures, not the exec system calls) do not keep the held entries spare.
+  - The old-root room stays reserved on the row (`pending_old_page_tables`), because only exec's
+    commit pushes to it, and `exec_take_over_group` moves the row with its capacity. (The second
+    review answer below sizes it for the roots the address-space handoff brings.)
+  - The fatal path returns EINTR, which the caller does not see, because SIGKILL left pending on the
+    calling row ends the thread at its return from the system call, as for a peer exec's mark.
+  - (Superseded by the second review answer below: the credentials are settled at the kill, and
+    only a fatal signal ends the wait.)
+  - The room carries the deferred-close room (`ExecRoom::closes`), and a committed exec hands the
+    closes back to its system call (`take_closes`), which closes them as its last step, as before,
+    because the preparation and the commit are separate closures that cannot both borrow one
+    caller-owned value. The boot-test exec oracles, which hold PROCESS_MANAGER, use
+    `prepare_exec_room_locked` and exchange their closes with the room around the commit
+    (`swap_closes`), so no closes are dropped under that hold.
+
+#### E1-13 second review answer (#3371; DEV-39(2), DEV-98(2))
+
+exec's point of no return is the mark of the other threads, in `terminate_peers_for_exec`. Under the
+PROCESS_MANAGER hold that marks them, `recheck_exec_room` runs first (`before_mark`): the prepared
+credentials must still be what an exec of the image gives (EAGAIN), and the descriptor-table unshare
+room and the close room grow to the table as it is (ENOMEM). An error there ends no thread. After
+the mark, `exec_point::run` only waits for the ended threads (`wait_for_other_threads`) and commits.
+The commit's one refusal is the unshare room's top-up for a table shared outside the process, and
+any refused commit ends the process with SIGKILL. Deviations, one sentence of reason each:
+
+- The handoff of an ended thread's address space merges its superseded roots into the heir's list
+  (`fallible::merge_reserved`), and `hold_exec_room` reserves room for the roots the other rows on
+  the caller's address space hold as well as its own (`old_roots_on_address_space`), because the
+  handoff assigned the leader's list over the room a non-leader exec reserved, and the commit's
+  `push_reserved` asserted.
+- The kill runs once and later passes only wait, because marked threads cannot clone, so a second
+  peer list (refusable past the kill) finds no new thread to end.
+- The wait past the kill is killable (`wait_prepared_killable`) on an entry of `OTHER_THREADS_WAIT`
+  held by the exec room (`reserve_other_threads_wait`, counted in `OTHER_THREADS_WAIT_HELD` under
+  PROCESS_MANAGER, grown with `WaitQueueHead::try_reserve_waiters`), because a refused entry or a
+  caught signal there returned to a caller whose threads were gone.
+- A thread an exec or group exit has marked gets EINTR from set*id (`change_credentials`), and the
+  commit accepts the prepared credentials when they equal the answer an exec gives with the
+  file-system context still shared (`exec_credentials_hold`), because after the mark only an outside
+  CLONE_FS sharer's exit changes the answer, and committing the prepared one is what an exec a moment
+  earlier gave.
+- Past the kill a refused commit ends the process, whatever its error, as execve(2) describes for
+  a failure after the point of no return; with the steps above, the unshare room's top-up is the only
+  refusal left, and the others (a missing row, a missing process manager, credentials) are kept as
+  backstops.
+- The close room is sized by the FD_CLOEXEC descriptors (`cloexec_fd_count`), topped up only at the
+  kill, and `close_cloexec` stops at it; any FD_CLOEXEC descriptor past it is closed after the commit,
+  outside PROCESS_MANAGER, one per hold with no allocation (`close_remaining_cloexec`), because a
+  thread of the group can finish an `open(O_CLOEXEC)` or `fcntl` it entered before the kill, and the
+  table is private by then.
+- A fatal exec leaves its reclaim-queue room on the row (`exit_reclaim_room`), the exit's receipt
+  carries it (`PendingProcessReclaim::room`) and its queueing spends it, because the exit queued the
+  running image's roots with no room and abandoned them when the queue could not grow.
+- A fatal exec marks its thread kill-pending (`mark_kill_pending`), as a deferred kill does, because
+  x86-64's contended syscall return and its lock-free timer delivery read that mark, not the row.
+- The exit path's own list growth (`thread_group_peers` and the others DEV-98(3) names) stays with
+  E1-13b.
+
+This round left one item to the coordinator: the unshare room's top-up past the kill was also needed
+when a thread of the group finished, after the kill, a system call it entered before it that grew a
+table shared outside the process (a new slot, or a FIFO or procfs path). DEV-101(5) ruled option (a),
+without a new lock order; the next section answers it.
+
+#### E1-13, DEV-101(5): a marked thread's additions to a descriptor table are refused
+
+Option (a) applies, not (b). The descriptor table has no lock of its own: changes to it are made
+through a row under PROCESS_MANAGER (`SharedFdTable`), and the exec's marks (`exec_victim`, stored in
+`terminate_peers_for_exec`) are made under PROCESS_MANAGER too. So `ipc::fd::refuse_marked_installer`
+reads the calling thread's mark (`task::thread::current_thread_exec_victim`) under the lock that
+already serializes the table, which adds no lock order. The marks are published in the kill's hold,
+and the commit tops up the unshare room (`ExecFdRoom::cover`) in a later hold, so an addition by a
+thread of the process either precedes the mark, and is counted in that top-up, or sees the mark and is
+refused. An outside sharer's growth can still reach the fatal case (DEV-98(2)). Details, one
+sentence of reason each (DEV-39(2)):
+
+- The check is in 4 primitives: `free_slot` (allocations, reservations and `dup_at_least`), `dup2`,
+  `install_held` and `install_reserved`, because `fds` is private to `ipc/fd.rs` and these are the
+  writers a thread's system call adds a slot or a descriptor through; its other writers
+  (`open_closed_stdio`, `unshare_into` and the table constructors) are exec's own steps or fill a
+  table no other row holds yet.
+- The refusal is EINTR, because the thread is ending and its caller does not see the value, and EINTR is
+  what its other refusals give once the kill has marked it (set*id, `terminate_peers_for_exec`).
+- A refused held-slot install gives the slot back itself, because several callers forget their slot
+  guard before the install (`ReservedSlot::install`) or treat the install as one that cannot fail, and
+  a slot left held in a table an outside sharer keeps would stay unusable.
+- Both PTY slave opens (`handle_devpts_open`, `open_tty_slave`) ask the same question before they take
+  the slave reference, in the hold that installs, because their install ignores its result and a
+  refused entry dropped there would leave the slave's open count raised.
+- A marked thread's `fcntl(F_SETFD)` can still mark a descriptor FD_CLOEXEC after the kill; that is
+  not an addition, and `close_remaining_cloexec` closes such a descriptor after the commit.
+
+Check first, in tools/ipc-host-tests on the production `ipc/fd.rs` (`allocation.rs`,
+`a_marked_thread_cannot_grow_the_table_past_execs_room`), with the host's mark set for the peer's
+calls: red on 2695fd12e's kernel code with 5 findings (the held install, a slot past the table's end
+and a dup2 past it are made, the top-up past the kill is refused with ENOMEM, and the refused install's
+slot is not the lowest free one).
+
+#### E1-13, #3371 third review: the callers of the refusal, and SIGKILL in the marking hold
+
+A refused install gives its held slot back itself, so the slot is no longer the caller's, and its
+number may be a CLONE_FILES sharer's by the caller's next PROCESS_MANAGER hold. Two callers still
+treated it as their own, and a marked peer could see the refusal's result:
+
+- Major 1: `syscall::socket::install` now returns how many held slots it filled, and
+  `deliver_rights` returns those, so recvmsg's rollback (`close_own`) after a failed header copy
+  closes the slots this call installed and leaves the others to their holders.
+- Major 2: `ipc::shmem::namespace::Slot::install` counts its hold spent before `install_held`, so
+  its drop does not release the number again.
+- Major 3: `signal::delivery::terminate_peers_for_exec` publishes SIGKILL and claims each peer
+  (`syscall::signal::claim_kill_locked`) in the hold that stores `exec_victim`, and
+  `kill_process_now` acts on that claim. A marked peer in a system call is refused from a later
+  hold, with SIGKILL already pending, so its return to user mode ends it. A claimed peer cannot
+  enter a section (`Thread::claim_for_kill`). This adds no lock order: `kill_process_now` already
+  claims under PROCESS_MANAGER.
+
+Details, one sentence of reason each (DEV-39(2)):
+
+- socket(), socketpair() and accept() fail with EINTR when their install is short
+  (`install_all`), because a short install comes from a marked thread (SIGKILL pending) or a process
+  that is gone, whose caller does not see the value, and reporting a descriptor that was not
+  installed is a false success.
+- The claims' room is a vector reserved before `before_mark`, refused with ENOMEM like the hold's
+  other reservations, because a claim made after the marks must not allocate.
+- The checks for Majors 1 and 2 drive the production `sys_recvmsg`/`deliver_rights` and
+  `ipc/shmem.rs` in regular-read-host-tests and shmem-api-host-tests, with the sharer's
+  reservation made by the stand-in table between the refusal and the caller's next hold; Major 3
+  and the socket calls' results are checked over the source (`tests/exec_victim_install_structure.rs`),
+  because no host crate compiles `signal/delivery.rs` or the socket calls.
+- The recvmsg fixture had not compiled since 634c1e415 added the TCP byte path; it gains stand-ins
+  for that path, which its AF_UNIX socket does not take.
+
 ### E1-21: the compile-time end state
 
 - Change:

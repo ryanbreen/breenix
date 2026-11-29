@@ -23,6 +23,7 @@ pub fn start_dispatch_strand_census_kthread() {
 pub mod event_queue;
 pub mod executor;
 pub mod exit_tally;
+pub mod fallible;
 pub mod park;
 pub mod park_core;
 pub(crate) mod preempt_fault;
@@ -126,7 +127,8 @@ impl Task {
     pub fn new(future: impl Future<Output = ()> + 'static) -> Task {
         Task {
             id: TaskId::new(),
-            future: Box::pin(future),
+            // Executor tasks are spawned at boot: a refusal stops the boot (plan 7.4).
+            future: Box::into_pin(Box::try_new(future).expect("boot: executor task")),
         }
     }
 

@@ -108,15 +108,22 @@ impl AsidSpace {
     pub fn new(asid_bits: u32, cpus: usize) -> Self {
         let count = 1u32 << asid_bits.min(16);
         assert!(count as usize > 3 * cpus + 1, "too few ASIDs for {cpus} CPUs");
-        let mut used = Vec::new();
-        used.resize(count.div_ceil(64) as usize, 0);
+        // Built once at boot, before PID 1 runs: a refusal stops the boot
+        // (plan 7.4). Registration and growth do not allocate.
+        fn filled<T: Clone>(len: usize, value: T) -> Vec<T> {
+            let mut items = Vec::new();
+            items.try_reserve_exact(len).expect("boot: ASID allocator state");
+            items.resize(len, value);
+            items
+        }
+        let used = filled(count.div_ceil(64) as usize, 0);
         let mut space = Self {
             count,
             generation: 1,
             used,
             next: 1,
-            pending_flush: alloc::vec![true; cpus],
-            active: alloc::vec![0; cpus],
+            pending_flush: filled(cpus, true),
+            active: filled(cpus, 0),
             spaces: Vec::new(),
             rollovers: 0,
             unregistered_binds: 0,

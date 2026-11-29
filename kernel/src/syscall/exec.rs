@@ -21,30 +21,76 @@ pub(crate) fn manager_errno(error: &str) -> u64 {
 /// of its process to end sleeps on it one interval at a time and checks again.
 static OTHER_THREADS_WAIT: crate::task::waitqueue::WaitQueueHead = crate::task::waitqueue::WaitQueueHead::new();
 
+/// Entries of OTHER_THREADS_WAIT's list held by exec rooms
+/// (`OtherThreadsWaitRoom`). Raised only under PROCESS_MANAGER, so two
+/// reservations do not count on the same spare entry.
+static OTHER_THREADS_WAIT_HELD: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// One entry of OTHER_THREADS_WAIT's list, held by an exec from before its
+/// kill until its commit, so the wait past the kill registers without
+/// allocating (E1-13, #3371 second review Major 2). The list only holds
+/// threads waiting in `wait_for_other_threads`, each of which holds one.
+pub(crate) struct OtherThreadsWaitRoom(());
+
+impl Drop for OtherThreadsWaitRoom {
+    fn drop(&mut self) {
+        OTHER_THREADS_WAIT_HELD.fetch_sub(1, core::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Hold an entry of OTHER_THREADS_WAIT's list, under PROCESS_MANAGER
+/// (`ProcessManager::hold_exec_room`). The list's capacity covers the
+/// held entries: each reservation grows it to its length plus the entries
+/// held, its own included, and a registration fills an entry its thread
+/// holds. Refused when the list cannot grow.
+pub(crate) fn reserve_other_threads_wait() -> Result<OtherThreadsWaitRoom, ()> {
+    use core::sync::atomic::Ordering;
+    let held = OTHER_THREADS_WAIT_HELD.load(Ordering::Acquire).saturating_add(1);
+    if !OTHER_THREADS_WAIT.try_reserve_waiters(held) {
+        return Err(());
+    }
+    OTHER_THREADS_WAIT_HELD.fetch_add(1, Ordering::AcqRel);
+    Ok(OtherThreadsWaitRoom(()))
+}
+
 /// POSIX exec by a thread of a multithreaded process (S2), before the new
-/// image is committed: end the process's other threads, wait until they are
-/// gone (`ProcessManager::exec_waits_for_group`), and make the calling row
-/// the process's (`ProcessManager::exec_take_over_group`). Returns the
-/// process ID the caller's row now has: its thread group's ID, which is
-/// `pid` when the caller already led its process or shares no thread group.
-/// Rows that share the address space without sharing the thread group
-/// (CLONE_VM only, vfork) are left running; the commit gives the caller a new
-/// address space and leaves them the old one.
+/// image is committed: end the process's other threads. This is exec's
+/// point of no return (`exec_point::run`). Under the PROCESS_MANAGER hold
+/// that marks the other threads, exec's room is checked again first
+/// (`ProcessManager::recheck_exec_room`): the credentials its image was
+/// prepared with, and the descriptor room against the table now. A change
+/// or a refusal there returns its errno (EAGAIN, ENOMEM) with no thread
+/// ended. When another thread's exec or an exit of the process marked this
+/// thread first, it kills no thread and returns EINTR; the pending SIGKILL
+/// ends the thread at its return from the system call. A refused peer list
+/// or reservation kills no thread and returns ENOMEM.
+pub(crate) fn kill_other_threads(
+    pid: crate::process::ProcessId,
+    room: &mut crate::process::manager::ExecRoom,
+) -> Result<(), u64> {
+    // The existing kill path defers peers inside a system call and protects
+    // their roots until their last dispatch ends.
+    crate::signal::delivery::terminate_peers_for_exec(pid, |manager| manager.recheck_exec_room(pid, room))
+}
+
+/// After `kill_other_threads`: wait until the other threads are gone
+/// (`ProcessManager::exec_waits_for_group`), and make the calling row the
+/// process's (`ProcessManager::exec_take_over_group`). Returns the process
+/// ID the caller's row now has: its thread group's ID, which is `pid` when
+/// the caller already led its process or shares no thread group. Rows that
+/// share the address space without sharing the thread group (CLONE_VM only,
+/// vfork) are left running; the commit gives the caller a new address space
+/// and leaves them the old one.
 ///
 /// The wait sleeps a millisecond at a time, so lower-priority threads run to
 /// their end, and drives the deferred reclaim that retires the leader's row.
-/// A signal ends it with the errno its wait decided. When another thread's
-/// exec or an exit of the process marked this thread first, it kills no
-/// thread and returns EINTR; the pending SIGKILL ends the thread at its
-/// return from the system call.
-pub(crate) fn end_other_threads(pid: crate::process::ProcessId) -> Result<crate::process::ProcessId, u64> {
-    use crate::ipc::wait::{wait_on, IpcDeadline, WaitEnd};
+/// It is past exec's point of no return, so only a fatal signal ends it
+/// early: its entry on the queue is held by exec's room
+/// (`reserve_other_threads_wait`), and a caught signal stays pending for the
+/// new image (`wait_prepared_killable`). A fatal signal returns EINTR, and
+/// ends the process at the return from the system call.
+pub(crate) fn wait_for_other_threads(pid: crate::process::ProcessId) -> Result<crate::process::ProcessId, u64> {
     const INTERVAL_NS: u64 = 1_000_000;
-    // The existing kill path defers peers inside a system call and protects
-    // their roots until their last dispatch ends.
-    if !crate::signal::delivery::terminate_peers_for_exec(pid) {
-        return Err(super::errno::EINTR as u64);
-    }
     loop {
         let ended = crate::process::with_process_manager(|manager| {
             (!manager.exec_waits_for_group(pid)).then(|| manager.exec_take_over_group(pid))
@@ -72,10 +118,77 @@ pub(crate) fn end_other_threads(pid: crate::process::ProcessId) -> Result<crate:
         crate::task::process_task::reclaim_deferred_process_resources();
         let (sec, nsec) = crate::time::get_monotonic_time_ns();
         let at = sec.saturating_mul(1_000_000_000).saturating_add(nsec).saturating_add(INTERVAL_NS);
-        if let WaitEnd::Interrupted(errno) = wait_on(&OTHER_THREADS_WAIT, &IpcDeadline::Monotonic(at), || true) {
-            return Err(errno);
+        let outcome = OTHER_THREADS_WAIT.prepare_to_wait_checked(
+            crate::task::thread::ThreadState::BlockedOnIO,
+            Some(at),
+            || true,
+        );
+        // Only a fatal signal ends the wait; any other end checks again.
+        if super::blocking_io::wait_prepared_killable(&OTHER_THREADS_WAIT, outcome).is_err()
+            && super::fatal_signal_pending()
+        {
+            return Err(super::errno::EINTR as u64);
         }
     }
+}
+
+/// After a committed exec, outside PROCESS_MANAGER: close the FD_CLOEXEC
+/// descriptors the commit's close room had no room for (`close_cloexec`).
+/// A thread of the process may have marked a descriptor FD_CLOEXEC with an
+/// `fcntl` it entered before the kill, after the room was checked; a
+/// descriptor it would add then is refused
+/// (`ipc::fd::refuse_marked_installer`). Each is
+/// taken out under one PROCESS_MANAGER hold, with its record locks dropped
+/// as `close_cloexec`'s are, and closed after it, with no allocation; the
+/// new image has not run, and no other thread or row holds the table: the
+/// commit made it private (`FdTable::unshare_into`).
+pub(crate) fn close_remaining_cloexec() {
+    let Some(thread) = crate::task::scheduler::current_thread_id() else {
+        return;
+    };
+    loop {
+        let next = crate::process::with_process_manager(|manager| {
+            let (_, process) = manager.find_process_by_thread_mut(thread)?;
+            let owner = crate::ipc::object::close_owner(process.id, process.thread_group_id);
+            let entry = process.fd_table.take_one_cloexec(owner)?;
+            crate::fs::locks::release_closed(process.lock_owner.id(), &entry.1.kind);
+            Some(entry)
+        })
+        .flatten();
+        let Some(entry) = next else {
+            return;
+        };
+        crate::task::process_task::close_extracted_fds(core::iter::once(entry));
+    }
+}
+
+/// execve(2)'s failure after the point of no return: exec's room was refused
+/// after the other threads of `pid`'s process were ended, so the process
+/// ends with SIGKILL (`exec_point::run`, DEV-98(2)). SIGKILL is left pending
+/// on the calling row, whose thread acts on it at its return from the
+/// system call, as a peer exec marks the thread it runs on. Exec's room on
+/// the reclaim queue goes to the row, whose exit queues its roots in it. The thread is
+/// then marked kill-pending, as a deferred kill marks its victim's
+/// (`kill_process_now`): x86-64's return acts on SIGKILL without
+/// PROCESS_MANAGER only for a marked thread
+/// (`exit_if_killed_on_syscall_return`), and its lock-free delivery of a
+/// caught signal refuses one (`deliver_current_lockless`).
+pub(crate) fn end_exec_past_point_of_no_return(
+    pid: crate::process::ProcessId,
+    reclaim_room: Option<crate::task::process_task::ReclaimRoom>,
+) {
+    crate::process::with_process_manager(|manager| {
+        if let Some(row) = manager.get_process_mut(pid) {
+            row.signals.set_pending(crate::signal::constants::SIGKILL);
+            // The exit queues the running image's roots into exec's room.
+            row.exit_reclaim_room = reclaim_room;
+        }
+    });
+    crate::task::scheduler::with_current(|sched| {
+        if let Some(thread) = sched.current_thread_mut() {
+            thread.mark_kill_pending();
+        }
+    });
 }
 
 // Strings share one allocation; ranges are offsets within that owned buffer.

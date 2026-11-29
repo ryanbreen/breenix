@@ -69,6 +69,16 @@ impl LockOwner {
         })
     }
 
+    /// `new`, refusing instead of stopping the kernel when the owner cannot
+    /// be allocated: fork, spawn and a clone without `CLONE_THREAD` make it
+    /// before they publish the child (E1-13, DEV-68(1)).
+    pub fn try_new(id: u64) -> Result<Arc<Self>, core::alloc::AllocError> {
+        Arc::try_new(Self {
+            id,
+            members: AtomicUsize::new(1),
+        })
+    }
+
     /// The id locks are recorded under and `F_GETLK` reports as `l_pid`.
     pub fn id(&self) -> u64 {
         self.id

@@ -247,12 +247,14 @@ impl Limits {
         self.pending.load(Ordering::Acquire) != 0
     }
 
-    pub fn new() -> Arc<Self> {
-        Self::from_values(defaults())
+    /// The default limits, refused before the process holding them is
+    /// published when they cannot be allocated (E1-13).
+    pub fn try_new() -> Result<Arc<Self>, alloc::alloc::AllocError> {
+        Self::try_from_values(defaults())
     }
 
-    fn from_values(values: [Rlimit; COUNT]) -> Arc<Self> {
-        Arc::new(Self {
+    fn try_from_values(values: [Rlimit; COUNT]) -> Result<Arc<Self>, alloc::alloc::AllocError> {
+        Arc::try_new(Self {
             values: values.map(|v| (AtomicU64::new(v.soft), AtomicU64::new(v.hard))),
             ticks: AtomicU64::new(0),
             next: AtomicU64::new(0),
@@ -261,8 +263,9 @@ impl Limits {
         })
     }
 
-    pub fn inherit(&self) -> Arc<Self> {
-        Self::from_values(core::array::from_fn(|i| self.get(i)))
+    /// A child's copy of these limits (fork, spawn), refused as `try_new` is.
+    pub fn try_inherit(&self) -> Result<Arc<Self>, alloc::alloc::AllocError> {
+        Self::try_from_values(core::array::from_fn(|i| self.get(i)))
     }
 
     pub fn get(&self, resource: usize) -> Rlimit {

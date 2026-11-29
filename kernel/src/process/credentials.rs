@@ -74,18 +74,25 @@ impl ExecIdentity {
 }
 
 impl ProcessCredentials {
-    /// Every ID 0 and no supplementary groups: the first process's identity.
+    /// IDs of 0 and no supplementary groups: the first process's identity.
+    /// The boot and test form of `try_root`: a refusal stops the kernel.
     pub fn root() -> Self {
-        Self {
+        Self::try_root().expect("boot: root credentials")
+    }
+
+    /// `root`, refused before anything holding it is published when its
+    /// group list cannot be allocated (E1-13).
+    pub fn try_root() -> Result<Self, alloc::alloc::AllocError> {
+        Ok(Self {
             uid: 0,
             euid: 0,
             suid: 0,
             gid: 0,
             egid: 0,
             sgid: 0,
-            groups: Arc::new(Vec::new()),
+            groups: Arc::try_new(Vec::new())?,
             gained_at_exec: false,
-        }
+        })
     }
 
     pub fn privileged(&self) -> bool {

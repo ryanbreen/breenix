@@ -401,3 +401,73 @@ fn pipe_creation_reserves_both_ends_before_returning_them() {
     let (read, write) = with_budget(3, crate::pipe::create_pipe).unwrap();
     assert!(std::sync::Arc::ptr_eq(&read, &write));
 }
+
+/// #3371 second review, Majors 2 and 4, DEV-101(5): once exec's kill has
+/// marked a thread of the process, that thread cannot add to the
+/// descriptor table. Exec's unshare room, checked at the kill, then still
+/// covers the table at the commit, whose top-up needs no memory. The
+/// interleaving is fixed: a sharer outside the process keeps the table
+/// shared, and a thread of the process holds a slot for an open it
+/// entered before the kill. Exec prepares its room and checks it at the
+/// kill, and the kill marks that thread. The thread then tries to finish
+/// its open with a path-owning descriptor, to take a slot past the
+/// table's end, and to dup2 past it. Exec tops up its room with no memory
+/// to give.
+#[test]
+fn a_marked_thread_cannot_grow_the_table_past_execs_room() {
+    use crate::fd::{ExecFdRoom, FdKind, FdTable, FileDescriptor};
+    use crate::syscall_errno::EINTR;
+    use crate::task::thread::set_exec_victim;
+    struct Unmark;
+    impl Drop for Unmark {
+        fn drop(&mut self) {
+            set_exec_victim(false);
+        }
+    }
+    let directory = |path: &str| FdKind::ProcfsDirectory { path: path.into(), position: 0, owner: (1, 1) };
+
+    let mut exec = FdTable::new();
+    exec.set_limit(1024);
+    let outside = exec.share();
+    let mut peer = exec.share();
+    let held = peer.try_reserve_slot().expect("the open's slot, held before the kill");
+    let mut room = ExecFdRoom::try_prepare(&exec).expect("exec's room, before the kill");
+    room.cover(&exec).expect("exec's room, checked at the kill");
+
+    // The kill marks the peer; its caller does not see what it does next.
+    let mut failures = Vec::new();
+    set_exec_victim(true);
+    let unmark = Unmark;
+    if peer.install_held(held, FileDescriptor::new(directory("/proc/1/fd"))).is_ok() {
+        failures.push("a marked thread installed a path-owning descriptor into its held slot".to_string());
+    }
+    match peer.alloc_at_least(600, directory("/proc/2")) {
+        Err(EINTR) => {}
+        Ok(fd) => failures.push(format!("a marked thread took slot {fd}, past the table's end")),
+        Err(error) => failures.push(format!("a marked thread's open gave {error}, not EINTR")),
+    }
+    match peer.dup2(0, 700, 0) {
+        Err(EINTR) => {}
+        Ok((fd, _)) => failures.push(format!("a marked thread's dup2 grew the table to slot {fd}")),
+        Err(error) => failures.push(format!("a marked thread's dup2 gave {error}, not EINTR")),
+    }
+    drop(unmark);
+
+    // Exec's commit: the top-up, then the unshare, with no memory.
+    match with_budget(0, || room.cover(&exec)) {
+        Ok(()) => {
+            with_budget(0, || exec.unshare_into(room));
+            assert!(!exec.is_same_table(&outside));
+            if exec.open_fd_count() != 3 {
+                failures.push(format!("exec's private table has {} descriptors, not 3", exec.open_fd_count()));
+            }
+        }
+        Err(error) => failures.push(format!("exec's top-up past the kill asked for memory and was refused ({error})")),
+    }
+    // The refused install gave its slot back: it is the lowest free one.
+    match peer.try_reserve_slot() {
+        Ok(fd) if fd == held => {}
+        other => failures.push(format!("the lowest free slot is {other:?}, not the refused install's {held}")),
+    }
+    assert!(failures.is_empty(), "past exec's kill:\n{}", failures.join("\n"));
+}

@@ -5,13 +5,15 @@
   {
    "file": "kernel/src/arch_impl/aarch64/asid.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "AsidSpace::grow",
-    "AsidSpace::new",
+    "AsidSpace::new::filled",
     "AsidSpace::register"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Built once at boot (boot: expect). register does not allocate: it reports NeedsCapacity and grow moves the registry into storage its caller allocated outside the lock."
   },
   {
    "file": "kernel/src/arch_impl/aarch64/cpuinfo.rs",
@@ -25,59 +27,37 @@
    "reason": "Only procfs used the old CPU feature string; its Display implementation writes directly into the fallible procfs buffer."
   },
   {
-   "file": "kernel/src/arch_impl/aarch64/smp.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "create_and_register_idle_thread"
-   ]
-  },
-  {
-   "file": "kernel/src/arch_impl/aarch64/syscall_entry.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "sys_fork_aarch64",
-    "sys_spawn_aarch64"
-   ]
-  },
-  {
    "file": "kernel/src/arch_impl/aarch64/timer_interrupt.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "request_wakeup"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The fine-deadline table is a fixed per-CPU array: insert reports a full table and does not use the heap."
   },
   {
    "file": "kernel/src/arch_impl/x86_64/acpi.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "dma_remapping_table"
-   ]
-  },
-  {
-   "file": "kernel/src/arch_impl/x86_64/ap_start.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "register_idle_thread"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Boot: the DMAR copy reserves its full length before the byte pushes."
   },
   {
    "file": "kernel/src/arch_impl/x86_64/apic/clockevent.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "ClockEvent::request"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Deadlines is a fixed structure: insert reports a full table and does not use the heap."
   },
   {
    "file": "kernel/src/arch_impl/x86_64/cpuinfo.rs",
@@ -93,11 +73,13 @@
   {
    "file": "kernel/src/arch_impl/x86_64/xstate.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "init"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The inserts are CR0 and CR4 flag bits, not collections."
   },
   {
    "file": "kernel/src/block/cache.rs",
@@ -627,8 +609,8 @@
   {
    "file": "kernel/src/exec_elf.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "Headers::append_image_regions",
     "Headers::cache_plan",
@@ -640,7 +622,9 @@
     "map_interpreted_arm_page",
     "read_interpreter_path",
     "read_shebang"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each push and resize follows a try_reserve of its full length in the same function."
   },
   {
    "file": "kernel/src/fs/attrs.rs",
@@ -1853,11 +1837,13 @@
   {
    "file": "kernel/src/gdt.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "load"
-   ]
+   ],
+   "status": "converted",
+   "reason": "GlobalDescriptorTable::append writes the fixed descriptor table, not the heap."
   },
   {
    "file": "kernel/src/gpu/compose.rs",
@@ -3184,6 +3170,17 @@
    ]
   },
   {
+   "file": "kernel/src/ipc/fd.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
+   "functions": [
+    "FdTable::unshare_into"
+   ],
+   "status": "converted",
+   "reason": "exec's descriptor-table unshare copies each owned path into a buffer ExecFdRoom::cover reserved with at least its length, which the copy finds by capacity, so the push_str does not allocate (#3371 Major 8, DEV-98(2))."
+  },
+  {
    "file": "kernel/src/ipc/fifo.rs",
    "owner": "E1-17",
    "error": "ENOMEM",
@@ -3751,16 +3748,6 @@
    ]
   },
   {
-   "file": "kernel/src/memory/slab.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "SlabBox::clone"
-   ],
-   "reason": "SignalState derives Clone and SignalState::fork copies its table through it; E1-12 adds SlabBox::try_clone for E1-13 to call."
-  },
-  {
    "file": "kernel/src/memory/stack.rs",
    "owner": "E1-12",
    "error": "ENOMEM",
@@ -3918,22 +3905,14 @@
   {
    "file": "kernel/src/process/creation.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "create_user_process",
-    "create_user_process_before_run",
-    "init_user_process"
-   ]
-  },
-  {
-   "file": "kernel/src/process/credentials.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "ProcessCredentials::root"
-   ]
+    "create_user_process_before_run"
+   ],
+   "status": "converted",
+   "reason": "Boot and test creation: argv and names are fallible; the scheduler copy after the row is inserted is a boot: expect (plan 7.4)."
   },
   {
    "file": "kernel/src/process/fork.rs",
@@ -3947,46 +3926,41 @@
    ]
   },
   {
-   "file": "kernel/src/process/limits.rs",
+   "file": "kernel/src/process/manager.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
-    "Limits::from_values"
-   ]
+    "ProcessManager::build_process_at",
+    "ProcessManager::build_process_with_argv_at",
+    "ProcessManager::create_init_process_with_argv_at",
+    "ProcessManager::create_process",
+    "ProcessManager::finish_build",
+    "ProcessManager::fork_process_with_context",
+    "ProcessManager::insert_process",
+    "ProcessManager::publish_fork_child",
+    "ProcessManager::publish_init",
+    "ProcessManager::schedule_next",
+    "ProcessManager::setup_argv_on_stack",
+    "ProcessManager::wait_children"
+   ],
+   "status": "converted",
+   "reason": "Rows, threads, names, limits, signal state, working directories and the scheduler copy are made fallibly before the row is inserted; parent children, the ready queue and the exec page-table list reserve before their pushes (push_reserved). The processes BTreeMap insert at publication has no fallible form until E1-21a (plan 14.4)."
   },
   {
    "file": "kernel/src/process/manager.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "status": "exit-path",
+   "error": "none: exit, group kill and reparenting cannot return an error",
+   "rollback": "none: the allocation is in an exit or kill path, after the process has begun to end",
    "functions": [
-    "ProcessManager::add_to_ready_queue",
-    "ProcessManager::all_pids",
-    "ProcessManager::all_processes",
-    "ProcessManager::build_process_at",
-    "ProcessManager::build_process_with_argv_at",
-    "ProcessManager::complete_fork",
-    "ProcessManager::complete_fork_aarch64",
-    "ProcessManager::create_init_process_with_argv_at",
-    "ProcessManager::create_main_thread_with_sp",
-    "ProcessManager::create_process",
-    "ProcessManager::create_process_with_argv",
-    "ProcessManager::exec_process",
-    "ProcessManager::exec_process_with_argv",
     "ProcessManager::exec_take_over_group",
-    "ProcessManager::fork_process_with_context",
     "ProcessManager::groups_orphaned_by_exit",
-    "ProcessManager::hold_init_publication",
-    "ProcessManager::insert_process",
-    "ProcessManager::publish_init",
     "ProcessManager::reparent_children_to_init",
-    "ProcessManager::schedule_next",
-    "ProcessManager::setup_argv_on_stack",
-    "ProcessManager::spawn_process",
-    "ProcessManager::thread_group_peers",
-    "ProcessManager::wait_children"
-   ]
+    "ProcessManager::thread_group_peers"
+   ],
+   "sites": 6,
+   "reason": "Open item for the coordinator (plan E1-13 decisions): the group-kill peer list, the orphaned-group list and the reaper's children grow with the live rows and are built where no error can be returned; reserving them needs either a cursor walk of the kill path or per-row descendant accounting, a structure change. exec_take_over_group moves the leader's children into the exec'ing row and re-keys it in the processes map."
   },
   {
    "file": "kernel/src/process/manager.rs",
@@ -4009,24 +3983,14 @@
   {
    "file": "kernel/src/process/process.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
-    "Process::add_child",
-    "Process::with_fd_table",
     "Process::push_vma",
-    "ReaperState::new_process",
     "cmdline_of"
-   ]
-  },
-  {
-   "file": "kernel/src/process/unpublished.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "commit_preserves_live_table_for_gate"
-   ]
+   ],
+   "status": "converted",
+   "reason": "try_new and try_fork_child build every shared field fallibly; add_child and cmdline_of push into room reserved first; push_vma's callers reserve the VMA list before it changes (E1-12)."
   },
   {
    "file": "kernel/src/proof/quiesce.rs",
@@ -4113,25 +4077,27 @@
   {
    "file": "kernel/src/signal/timers.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "PosixTimers::create"
-   ]
+   ],
+   "status": "converted",
+   "reason": "create reserves the timer list and allocates the timer's signal before the push, returning EAGAIN."
   },
   {
    "file": "kernel/src/signal/types.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "SignalState::accept_moved",
-    "SignalState::default",
-    "SignalState::fork",
     "SignalState::queue_ordinary_pending",
     "SignalState::queue_timer_signal",
     "SignalState::try_generate"
-   ]
+   ],
+   "status": "converted",
+   "reason": "try_new, try_fork and try_new_thread are fallible; queued instances go into room reserve_timer_signal, try_generate, reserve_instance and reserve_exec_pending made first."
   },
   {
    "file": "kernel/src/socket/addr.rs",
@@ -4254,16 +4220,6 @@
    "functions": [
     "query"
    ]
-  },
-  {
-   "file": "kernel/src/syscall/clone.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN or ENOMEM",
-   "rollback": "before publishing the child row or storing the TID",
-   "functions": [
-    "sys_clone_thread"
-   ],
-   "reason": "E1-14a owns the converted descriptor-table preparation while E1-13 owns the remaining child and scheduler allocations."
   },
   {
    "file": "kernel/src/syscall/clone.rs",
@@ -4598,12 +4554,13 @@
   {
    "file": "kernel/src/syscall/signal.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
-    "send_signal_to_group_lockless",
-    "sys_sigaction"
-   ]
+    "send_signal_to_group_lockless"
+   ],
+   "status": "converted",
+   "reason": "The group send walks the thread index without collecting (find_group_signals); the process-group send reserves its target list and falls back to the process-manager path on a refusal; sigaction applies to the group's rows in place."
   },
   {
    "file": "kernel/src/syscall/socket.rs",
@@ -4644,112 +4601,87 @@
   {
    "file": "kernel/src/task/event_queue.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "EventQueue::register"
-   ]
+   ],
+   "status": "converted",
+   "reason": "register reserves before its push and reports a refusal."
   },
   {
    "file": "kernel/src/task/executor.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
-    "Executor::new",
     "Executor::spawn",
-    "TaskWaker::new",
     "TaskWaker::wake_task"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The executor and its tasks are built at boot: boot: expects. ArrayQueue::push is a fixed queue."
   },
   {
    "file": "kernel/src/task/exit_tally.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "snapshot_failures"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The completion snapshot reserves its fixed size first; a refusal reports the counts without the names."
   },
   {
    "file": "kernel/src/task/kthread.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
-    "build_pin_guard_probe_thread",
     "kthread_run_with"
-   ]
+   ],
+   "status": "converted",
+   "reason": "kthread_run_with allocates its name, control block, start block and admission before it registers the thread; the registry BTreeMap insert has no fallible form until E1-21a (plan 14.4)."
   },
   {
    "file": "kernel/src/task/kthread_tests.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "owner": "test",
+   "error": "panic: built only with a test feature (testing, ec0_fault_inject)",
+   "rollback": "none: test fixture",
    "functions": [
     "test_kthread_stress"
    ]
   },
   {
-   "file": "kernel/src/task/mod.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "Task::new"
-   ]
-  },
-  {
    "file": "kernel/src/task/process_task.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "DeferredFaultExitBuffer::drain",
-    "boot_oversized_page_table",
-    "boot_page_table_reclaim",
-    "boot_push_live",
-    "boot_push_parked",
     "defer_fault_exit",
-    "deferred_fault_ring_overflow_injection",
     "drain_deferred_fault_sigsegv_exits",
     "park_reclaim",
     "push_pending_or_abandon",
-    "reclaim_progress_gate_test",
     "spill_fault_exit",
-    "unpark_sweep_with_snapshot",
-    "x86_forced_root_proof_case",
-    "x86_shadow_proof_case"
-   ]
-  },
-  {
-   "file": "kernel/src/task/reclaim_busy_oracle.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "insert_clone_vm_member",
-    "retire_through_exit_path",
-    "run_coordinator"
-   ]
+    "unpark_sweep_with_snapshot"
+   ],
+   "status": "converted",
+   "reason": "The deferred fault-exit ring is fixed; each Vec push follows a try_reserve, or spills into the fixed ring, in the same function."
   },
   {
    "file": "kernel/src/task/scheduler.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "Scheduler::add_thread_inner",
-    "Scheduler::add_thread_on_cpu_for_test",
     "Scheduler::admit_thread_unindexed",
     "Scheduler::apply_wake_inbox",
-    "Scheduler::block_current_departure_gate",
-    "Scheduler::block_current_for_compositor",
-    "Scheduler::block_current_for_io_publish",
-    "Scheduler::block_current_for_timer",
     "Scheduler::collect_unlinked_threads",
     "Scheduler::deliver_pinned_wakes_for_this_cpu",
     "Scheduler::expedite_signal_recipient",
+    "Scheduler::push_deadline",
     "Scheduler::reclaim_terminated_threads",
     "Scheduler::reclaim_unschedulable_cpu_queues",
     "Scheduler::register_signal_timers",
@@ -4758,7 +4690,6 @@
     "Scheduler::resolve_pending_next_locked",
     "Scheduler::retain_cpu_affine_thread",
     "Scheduler::retain_pinned_worker_on_source_queue",
-    "Scheduler::run_pin_guard_oracle",
     "Scheduler::schedule",
     "Scheduler::schedule_deferred_requeue",
     "Scheduler::steal_higher_ranked",
@@ -4768,125 +4699,57 @@
     "Scheduler::unblock_for_signal",
     "Scheduler::wake_expired_timers",
     "Scheduler::wake_io_thread_locked",
-    "TimerHeaps::push",
     "abort_dispatch_and_resume",
     "block_current_coreproof_probe",
-    "boot_test_thread",
     "claim_process_threads_for_kill",
-    "group_signals",
-    "install_ec0_fault_inject_thread",
     "live_signals",
-    "release_cpu_affine_thread_for_test",
     "release_reclaimed_threads",
     "requeue_refused_dispatch",
-    "retain_cpu_affine_test_thread",
-    "retain_ec0_fault_inject_on_cpu0",
-    "set_user_affinity",
-    "teardown_token_pick",
-    "try_dump_state"
+    "set_user_affinity"
+   ],
+   "status": "converted",
+   "reason": "Admission reserves one entry per admitted thread in the thread list, each ready queue and each timer heap (reserve_admission_capacity), so queue pushes, admission and deadline pushes stay in reserved room; reclamation reserves its lists before it changes the thread list and filters it in place; dumps and signal-timer registration reserve first."
+  },
+  {
+   "file": "kernel/src/task/scheduler.rs",
+   "owner": "test",
+   "error": "panic: built only with a test feature (testing, ec0_fault_inject)",
+   "rollback": "none: test fixture",
+   "functions": [
+    "install_ec0_fault_inject_thread",
+    "retain_ec0_fault_inject_on_cpu0"
    ]
   },
   {
    "file": "kernel/src/task/scheduler/rq.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "Held::enqueue",
-    "block_current",
     "expedite",
-    "group_threads",
-    "insert",
     "place_held",
     "pop_local",
+    "push_deadline",
     "quarantine_token",
     "reclaim",
     "reclaim_stalled",
     "retain_on_home",
-    "spawn",
     "steal_from",
     "steal_higher_ranked"
-   ]
-  },
-  {
-   "file": "kernel/src/task/scheduler/rq/index.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "insert"
-   ]
-  },
-  {
-   "file": "kernel/src/task/scheduler/wake_index.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "insert"
-   ]
-  },
-  {
-   "file": "kernel/src/task/softirqd.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "init_online_daemons"
-   ]
-  },
-  {
-   "file": "kernel/src/task/spawn.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "create_idle_thread",
-    "spawn_thread_with_privilege"
-   ]
-  },
-  {
-   "file": "kernel/src/task/thread.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "Thread::new",
-    "Thread::new_kernel",
-    "Thread::new_prepared",
-    "Thread::new_userspace",
-    "Thread::new_with_id"
-   ]
-  },
-  {
-   "file": "kernel/src/task/timer_wake_oracle.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "run_coordinator"
-   ]
-  },
-  {
-   "file": "kernel/src/task/userspace_completion.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "report_when_finished"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Queue pushes and inserts stay in the room admission reserved per thread; deadline pushes go through push_deadline into reserved heap room; reclaim reserves its lists before it changes anything and keeps unlisted threads' counts."
   },
   {
    "file": "kernel/src/task/workqueue.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "owner": "E1-18",
+   "error": "I/O error to the request, before it is submitted",
+   "rollback": "before the overdue scan is queued",
    "functions": [
-    "Work::new",
-    "Workqueue::flush",
-    "Workqueue::new",
-    "Workqueue::queue"
-   ]
+    "Work::new"
+   ],
+   "reason": "Work::try_new is the fallible constructor (E1-13); its remaining caller, the AHCI overdue scan in drivers/ahci, is E1-18's to convert (DEV-69(2))."
   },
   {
    "file": "kernel/src/test_control.rs",
@@ -5041,17 +4904,6 @@
     "new_table"
    ],
    "status": "converted"
-  },
-  {
-   "file": "kernel/src/tls.rs",
-   "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
-   "functions": [
-    "allocate_thread_tls_with_stack",
-    "register_thread_tls",
-    "setup_kernel_tls"
-   ]
   },
   {
    "file": "kernel/src/tracing/providers/gpu.rs",
@@ -5298,6 +5150,120 @@
     "CompositeHistory::format",
     "format_status"
    ]
+  },
+  {
+   "file": "kernel/src/task/fallible.rs",
+   "owner": "E1-13",
+   "status": "converted",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
+   "functions": [
+    "merge_reserved",
+    "push_reserved",
+    "try_collect",
+    "try_format::Reserved::write_str",
+    "try_string",
+    "try_to_vec"
+   ],
+   "reason": "The fallible helpers: each push follows a try_reserve of its full length, and push_reserved asserts the room its caller reserved. merge_reserved appends only into a list whose spare capacity holds the other's items, and otherwise moves the list, so it does not allocate (#3371 second review Major 1)."
+  },
+  {
+   "file": "kernel/src/task/scheduler/deadline_heap.rs",
+   "owner": "E1-13",
+   "status": "converted",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
+   "functions": [
+    "DeadlineHeap::push"
+   ],
+   "reason": "push asserts room the admission reservation made; a full heap is compacted in place first (#3369)."
+  },
+  {
+   "file": "kernel/src/fs/namei.rs",
+   "owner": "E1-13",
+   "status": "converted",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
+   "functions": [
+    "WorkingDir::try_clone"
+   ],
+   "reason": "DEV-68(1): the virtual directory name is copied into room reserved first."
+  },
+  {
+   "file": "kernel/src/drivers/block_wait.rs",
+   "owner": "E1-18",
+   "status": "converted",
+   "error": "I/O error to the request, before it is submitted",
+   "rollback": "before the writer parks",
+   "functions": [
+    "AdmissionWait::wait"
+   ],
+   "reason": "The push links an intrusive wait node, not a heap collection; #3368 merged the site without a row (added by E1-13)."
+  },
+  {
+   "file": "kernel/src/process/unpublished.rs",
+   "owner": "test",
+   "error": "panic: built only with the boot_tests feature",
+   "rollback": "none: test fixture",
+   "functions": [
+    "commit_preserves_live_table_for_gate"
+   ],
+   "reason": "boot_tests code: the E1-13 guard scans without that feature (E1-13 review of its rows)."
+  },
+  {
+   "file": "kernel/src/task/process_task.rs",
+   "owner": "test",
+   "error": "panic: built only with the boot_tests feature",
+   "rollback": "none: test fixture",
+   "functions": [
+    "boot_oversized_page_table",
+    "boot_page_table_reclaim",
+    "boot_push_live",
+    "boot_push_parked",
+    "deferred_fault_ring_overflow_injection",
+    "reclaim_progress_gate_test",
+    "x86_forced_root_proof_case",
+    "x86_shadow_proof_case"
+   ],
+   "reason": "boot_tests code: the E1-13 guard scans without that feature (E1-13 review of its rows)."
+  },
+  {
+   "file": "kernel/src/task/reclaim_busy_oracle.rs",
+   "owner": "test",
+   "error": "panic: built only with the boot_tests feature",
+   "rollback": "none: test fixture",
+   "functions": [
+    "insert_clone_vm_member",
+    "retire_through_exit_path",
+    "run_coordinator"
+   ],
+   "reason": "boot_tests code: the E1-13 guard scans without that feature (E1-13 review of its rows)."
+  },
+  {
+   "file": "kernel/src/task/scheduler.rs",
+   "owner": "test",
+   "error": "panic: built only with the boot_tests feature",
+   "rollback": "none: test fixture",
+   "functions": [
+    "Scheduler::add_thread_on_cpu_for_test",
+    "Scheduler::block_current_departure_gate",
+    "Scheduler::run_pin_guard_oracle",
+    "boot_test_thread",
+    "release_cpu_affine_thread_for_test",
+    "retain_cpu_affine_test_thread",
+    "teardown_token_pick"
+   ],
+   "reason": "boot_tests code: the E1-13 guard scans without that feature (E1-13 review of its rows)."
+  },
+  {
+   "file": "kernel/src/task/timer_wake_oracle.rs",
+   "owner": "test",
+   "error": "panic: built only with the boot_tests feature",
+   "rollback": "none: test fixture",
+   "functions": [
+    "run_coordinator"
+   ],
+   "reason": "boot_tests code: the E1-13 guard scans without that feature (E1-13 review of its rows)."
   }
  ]
 }

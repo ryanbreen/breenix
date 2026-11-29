@@ -446,15 +446,15 @@ pub fn copy_stack_contents(
 ///
 /// Note: Memory (pages, heap bounds) and stack are copied separately by copy_user_pages()
 /// and copy_stack_contents() before this function is called.
-pub fn copy_process_state(parent_process: &Process, child_process: &mut Process) {
+pub fn copy_process_state(parent_process: &Process, child_process: &mut Process) -> Result<(), &'static str> {
     // NOTE: No logging — called from fork under PM lock (interrupts disabled on ARM64).
 
-    child_process.limits = parent_process.limits.inherit();
+    child_process.limits = parent_process.limits.try_inherit().map_err(|_| "fork allocation failed")?;
     if let Some(thread) = child_process.main_thread.as_mut() {
         thread.resource_limits = Some(child_process.limits.clone());
     }
     // Copy signal state (handlers and mask, NOT pending signals).
-    child_process.signals = parent_process.signals.fork();
+    child_process.signals = parent_process.signals.try_fork().map_err(|_| "fork allocation failed")?;
     if let Some(thread) = child_process.main_thread.as_mut() {
         thread.signals = child_process.signals.thread.clone();
     }
@@ -482,6 +482,7 @@ pub fn copy_process_state(parent_process: &Process, child_process: &mut Process)
             child_process.nice = child_process.nice.max(0);
         }
     }
+    Ok(())
 }
 
 /// Copy page table contents from parent to child (legacy wrapper)

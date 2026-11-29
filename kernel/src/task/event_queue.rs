@@ -235,6 +235,15 @@ impl EventQueue {
         }
     }
 
+    /// Grow the list to hold `additional` more registrations than it holds
+    /// now. A registration into that room does not allocate (`register`),
+    /// and the list keeps its capacity as threads unregister. False when the
+    /// list cannot grow.
+    pub fn try_reserve<H: Hooks>(&self, hooks: &H, additional: usize) -> bool {
+        let mut locked = self.lock(hooks);
+        locked.list().try_reserve(additional).is_ok()
+    }
+
     /// Evaluate `cond`, register the current thread and publish it blocked, in
     /// one critical section with respect to this queue's wakers. Registers and
     /// publishes only if `cond` holds (B1 requirement 2).

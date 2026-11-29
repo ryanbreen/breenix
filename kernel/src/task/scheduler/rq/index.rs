@@ -179,10 +179,14 @@ pub(in crate::task::scheduler) fn insert(thread: &mut Thread, owner: usize) {
                 .is_ok()
         {
             TAKEN.fetch_add(1, Ordering::AcqRel);
-            let wake = Arc::new(ThreadWake::new(tid));
+            // Allocated with the thread's admission (`scheduler::Admission`),
+            // or at boot (`scheduler::give_boot_wake`).
+            let wake = thread
+                .wake
+                .as_ref()
+                .expect("an admitted thread carries its wake record");
             slot.wake
-                .store(Arc::as_ptr(&wake).cast_mut(), Ordering::SeqCst);
-            thread.wake = Some(wake);
+                .store(Arc::as_ptr(wake).cast_mut(), Ordering::SeqCst);
             fill(slot, thread, owner);
             slot.key.store(tid.wrapping_add(1), Ordering::Release);
             return;

@@ -71,6 +71,23 @@ unsafe impl Send for Work {}
 unsafe impl Sync for Work {}
 
 impl Work {
+    /// A new work item, refused when it cannot be allocated (E1-13). The
+    /// caller still on `new` is the AHCI overdue scan in drivers/ahci, whose
+    /// conversion is E1-18's.
+    pub fn try_new<F>(func: F, name: &'static str) -> Result<Arc<Work>, crate::task::fallible::NoMemory>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        use crate::task::fallible::{try_arc, try_box};
+        let func: Box<dyn FnOnce() + Send + 'static> = try_box(func)?;
+        try_arc(Work {
+            func: UnsafeCell::new(Some(func)),
+            state: AtomicU8::new(WORK_IDLE),
+            completed: AtomicBool::new(false),
+            name,
+        })
+    }
+
     /// Create a new work item with the given function and debug name.
     pub fn new<F>(func: F, name: &'static str) -> Arc<Work>
     where
@@ -182,13 +199,16 @@ pub struct Workqueue {
 
 impl Workqueue {
     /// Create a new workqueue with the given name.
+    /// Workqueues are created at boot (`init_workqueue`) and by the self-tests:
+    /// a refusal stops the kernel (plan 7.4).
     pub fn new(name: &'static str, _flags: WorkqueueFlags) -> Arc<Workqueue> {
-        Arc::new(Workqueue {
+        Arc::try_new(Workqueue {
             queue: Mutex::new(VecDeque::new()),
             worker: Mutex::new(None),
             shutdown: AtomicBool::new(false),
             name,
         })
+        .expect("boot: workqueue")
     }
 
     /// Queue work for execution. Returns false if work is already pending.
@@ -206,8 +226,16 @@ impl Workqueue {
             return false;
         }
 
-        // Add to queue
-        self.queue.lock().push_back(work);
+        // Add to queue. A refused entry leaves the work idle and unqueued,
+        // and the caller sees it was not queued (E1-13).
+        {
+            let mut queue = self.queue.lock();
+            if queue.try_reserve(1).is_err() {
+                work.state.store(WORK_IDLE, Ordering::Release);
+                return false;
+            }
+            crate::memory::kmem::push_back_reserved(&mut queue, work);
+        }
 
         // Ensure worker thread exists and wake it
         self.ensure_worker();
@@ -223,12 +251,16 @@ impl Workqueue {
             return;
         }
 
-        // Create a sentinel work item
-        let sentinel = Work::new(|| {}, "flush_sentinel");
+        // Create a sentinel work item. Only the self-tests flush: a refusal
+        // stops the kernel.
+        let sentinel = Work::try_new(|| {}, "flush_sentinel").expect("test: flush sentinel");
 
         // Queue and wait for sentinel - all work before it will be complete
         if sentinel.try_set_pending() {
-            self.queue.lock().push_back(Arc::clone(&sentinel));
+            let mut queue = self.queue.lock();
+            queue.try_reserve(1).expect("test: flush sentinel queue room");
+            crate::memory::kmem::push_back_reserved(&mut queue, Arc::clone(&sentinel));
+            drop(queue);
             self.wake_worker();
             sentinel.wait();
         }

@@ -300,20 +300,20 @@ fn validate_fork_lock_order(body: &str) -> Result<(), String> {
     // 4. The child is never installed into the scheduler while PM is held
     // (#745 precheck §4d bullet 1's third enclosure target, and the
     // creation-publication lock-order census, C5): `drop(manager_guard)`
-    // must precede `scheduler::spawn_front(` on every path that reaches it.
+    // must precede `scheduler::spawn_front_admitted(` on every path that reaches it.
     // claim-lint:ok: 1 of 1 mutation,
     // negative_missing_drop_before_spawn_front_is_rejected, below.
-    let spawn_front = code_offsets(body, &mask, "scheduler::spawn_front(");
+    let spawn_front = code_offsets(body, &mask, "scheduler::spawn_front_admitted(");
     if spawn_front.len() != 1 {
         return Err(format!(
-            "{FORK_FN} must call scheduler::spawn_front( exactly once, found {}",
+            "{FORK_FN} must call scheduler::spawn_front_admitted( exactly once, found {}",
             spawn_front.len()
         ));
     }
     let drops = code_offsets(body, &mask, "drop(manager_guard)");
     if !drops.iter().any(|&drop_offset| drop_offset < spawn_front[0]) {
         return Err(format!(
-            "{FORK_FN} calls scheduler::spawn_front( without a preceding \
+            "{FORK_FN} calls scheduler::spawn_front_admitted( without a preceding \
              drop(manager_guard) -- the process-manager guard may still be live"
         ));
     }

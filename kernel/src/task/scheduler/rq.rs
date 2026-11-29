@@ -27,11 +27,11 @@
 //! it: its box goes on a lock-free list that the next holder of the
 //! scheduler-wide lock moves into the thread list (`splice_spawned`).
 
-use super::{CpuSchedulerState, Scheduler, MAX_CPUS, SCHEDULER_HELD};
+use super::{CpuSchedulerState, DeadlineHeap, Scheduler, MAX_CPUS, SCHEDULER_HELD};
 use crate::task::thread::{SchedPolicy, Thread, ThreadState};
 #[cfg(target_arch = "x86_64")]
 use alloc::boxed::Box;
-use alloc::collections::{BinaryHeap, VecDeque};
+use alloc::collections::VecDeque;
 use core::cmp::Reverse;
 #[cfg(target_arch = "aarch64")]
 use core::sync::atomic::AtomicU8;
@@ -236,7 +236,10 @@ pub(super) fn publish_live(scheduler: &mut Scheduler) {
     for thread in scheduler.threads.iter_mut() {
         let owner = idle.iter().position(|&tid| tid == thread.id()).unwrap_or(0);
         #[cfg(target_arch = "x86_64")]
-        insert(thread, owner);
+        {
+            super::give_boot_wake(thread);
+            insert(thread, owner);
+        }
         #[cfg(target_arch = "aarch64")]
         if let Some(wake) = &thread.wake {
             wake.cpu.store(owner, Ordering::Release);
@@ -322,7 +325,7 @@ impl Held {
         unsafe { super::wake_index::owned_thread_ref(tid, self.cpu) }
     }
 
-    pub(super) fn heap(&mut self) -> &mut BinaryHeap<Reverse<(u64, u64)>> {
+    pub(super) fn heap(&mut self) -> &mut DeadlineHeap {
         // SAFETY: as `queue`.
         unsafe { &mut *core::ptr::addr_of_mut!((*self.sched).timer_heap.heaps[self.cpu]) }
     }
@@ -944,6 +947,15 @@ fn timer_entry_live(held: &mut Held, wake_time: u64, tid: u64) -> bool {
             || (thread.state == ThreadState::BlockedOnIO && thread.wake_time_ns.is_some()))
             && thread.wake_time_ns == Some(wake_time)
     })
+}
+
+/// `Scheduler::push_deadline` under this CPU's lock: add a deadline of a
+/// thread blocking here to this CPU's heap, in the room admission reserved
+/// (#3369). A full heap first drops the entries `timer_entry_live` rejects.
+fn push_deadline(local: &mut Held, entry: core::cmp::Reverse<(u64, u64)>) {
+    let mut heap = core::mem::replace(local.heap(), DeadlineHeap::new());
+    heap.push(entry, |wake_time, tid| timer_entry_live(local, wake_time, tid));
+    *local.heap() = heap;
 }
 
 /// Expire the deadlines due in `source`'s heap (`local` itself when `source` is
@@ -2023,7 +2035,7 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
     let Some(tid) = local.state().current_thread else {
         return false;
     };
-    let mut push_deadline = None;
+    let mut deadline_to_push = None;
     let entry_here = match block {
         Block::Timer { wake_time_ns } => local.heap().iter().any(|&Reverse(entry)| entry == (wake_time_ns, tid)),
         _ => false,
@@ -2059,7 +2071,7 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
                 thread.wake_time_ns = Some(wake_time_ns);
                 if !already_armed {
                     thread.timer_pop = Some(crate::task::thread::TimerPopRecord::armed(wake_time_ns));
-                    push_deadline = Some(wake_time_ns);
+                    deadline_to_push = Some(wake_time_ns);
                 }
                 thread.blocked_in_syscall = thread.owner_pid.is_some();
             }
@@ -2069,7 +2081,7 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
                 thread.wake_time_ns = wake_time_ns;
                 thread.timer_pop = wake_time_ns.map(crate::task::thread::TimerPopRecord::armed);
                 thread.blocked_in_syscall = thread.owner_pid.is_some();
-                push_deadline = wake_time_ns;
+                deadline_to_push = wake_time_ns;
             }
             Block::Signal { context } => {
                 if let Some(context) = context {
@@ -2086,8 +2098,8 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
             }
         }
     }
-    if let Some(deadline) = push_deadline {
-        local.heap().push(Reverse((deadline, tid)));
+    if let Some(deadline) = deadline_to_push {
+        push_deadline(local, Reverse((deadline, tid)));
     }
     local.remove_from_ready_queue(tid);
     // Publish the sleep state before later condition checks or schedule entry
@@ -2265,10 +2277,13 @@ pub(super) fn any_cached_root(mut matches: impl FnMut(u64) -> bool) -> Option<bo
 
 // ------------------------------------------------------------ new threads
 
-/// A published thread whose box the thread list does not hold yet.
+/// A published thread whose box the thread list does not hold yet, with the
+/// admission room it is admitted into when it is spliced. Its node is
+/// allocated with the rest of the admission (`scheduler::Admission`).
 #[cfg(target_arch = "x86_64")]
-struct Spawned {
+pub(super) struct Spawned {
     thread: Box<Thread>,
+    room: super::AdmissionRoom,
     next: *mut Spawned,
 }
 
@@ -2286,9 +2301,9 @@ pub(super) fn splice_spawned(scheduler: &mut Scheduler) {
     while !node.is_null() {
         // SAFETY: each node was leaked by `spawn` and is taken off the list
         // once, here, by the swap above.
-        let spawned = unsafe { Box::from_raw(node) };
-        node = spawned.next;
-        scheduler.admit_thread(spawned.thread);
+        let Spawned { thread, room, next } = *unsafe { Box::from_raw(node) };
+        node = next;
+        scheduler.admit_thread(thread, room);
     }
     scheduler.threads[start..].reverse();
 }
@@ -2296,19 +2311,25 @@ pub(super) fn splice_spawned(scheduler: &mut Scheduler) {
 /// Publish `thread` and queue it: on the CPU its pin names, or on the least
 /// loaded CPU. Only that CPU's lock is taken, or this CPU's when the target's
 /// stays busy; a pinned thread whose home's lock stays busy is held for it.
-/// Returns the CPU it went to; the thread back before the live scheduler
-/// exists. Interrupts are masked.
+/// Returns the CPU it went to; the thread and its room back before the live
+/// scheduler exists. `node` is the admission's reserved publication node.
+/// Interrupts are masked.
 #[cfg(target_arch = "x86_64")]
-pub(super) fn spawn(thread: Box<Thread>, front: bool) -> Result<usize, Box<Thread>> {
+pub(super) fn spawn(
+    thread: Box<Thread>,
+    room: super::AdmissionRoom,
+    node: Box<core::mem::MaybeUninit<Spawned>>,
+    front: bool,
+) -> Result<usize, (Box<Thread>, super::AdmissionRoom)> {
     if LIVE.load(Ordering::Acquire).is_null() {
-        return Err(thread);
+        return Err((thread, room));
     }
     let me = super::current_cpu_id_raw();
     let online = online();
     let pin = thread.cpu_affinity;
     let pinned = pin.map(|pin| pin.cpu).filter(|&cpu| cpu < online);
     let target = pinned.unwrap_or_else(|| least_loaded(me));
-    let node = Box::into_raw(Box::new(Spawned { thread, next: core::ptr::null_mut() }));
+    let node = Box::into_raw(Box::write(node, Spawned { thread, room, next: core::ptr::null_mut() }));
     // SAFETY: the node is ours until it is pushed below.
     let thread: &mut Thread = unsafe { &mut *(*node).thread };
     if pin.is_some() && pinned.is_none() {
@@ -2335,7 +2356,8 @@ pub(super) fn spawn(thread: Box<Thread>, front: bool) -> Result<usize, Box<Threa
     };
     let Some(mut held) = held else {
         // SAFETY: not pushed; the node is still ours.
-        return Err(unsafe { Box::from_raw(node) }.thread);
+        let Spawned { thread, room, .. } = *unsafe { Box::from_raw(node) };
+        return Err((thread, room));
     };
     insert(thread, held.cpu);
     let queued_on = held.cpu;
@@ -2382,30 +2404,54 @@ const RECLAIM_BATCH: usize = 16;
 /// pin is released (`Scheduler::unpinned_free`). Returns the threads to free.
 #[cfg(target_arch = "x86_64")]
 pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>> {
+    use crate::task::fallible::push_reserved;
     splice_spawned(scheduler);
+    // The pass's lists are reserved before it changes the scheduler: a pass
+    // that cannot allocate them returns before it frees a thread, keeps the
+    // unreclaimed count and is retried by the next one (plan 7.4, kernel
+    // workers; E1-13).
+    let dead_now = INDEX
+        .iter()
+        .filter(|slot| live_key(slot.key.load(Ordering::Acquire)) && slot.flags.load(Ordering::Acquire) & DEAD != 0)
+        .count();
     let mut freed = alloc::vec::Vec::new();
+    let mut dead: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+    let mut reclaimed = alloc::vec::Vec::new();
+    if freed.try_reserve(scheduler.unpinned_free.len() + RECLAIM_BATCH).is_err()
+        || dead.try_reserve_exact(dead_now).is_err()
+        || reclaimed.try_reserve_exact(RECLAIM_BATCH).is_err()
+        || scheduler.unpinned_free.try_reserve(RECLAIM_BATCH).is_err()
+        || scheduler.retirement_grace.try_reserve(dead_now).is_err()
+    {
+        return freed;
+    }
     scheduler.collect_unlinked_threads(&mut freed);
     // Taken before the index is read, and what is left added back below: a
     // thread that terminates meanwhile keeps its count (`TERMINATED_UNRECLAIMED`).
     super::TERMINATED_UNRECLAIMED.swap(0, Ordering::AcqRel);
-    let dead: alloc::vec::Vec<u64> = INDEX
-        .iter()
-        .filter_map(|slot| {
-            let key = slot.key.load(Ordering::Acquire);
-            (live_key(key) && slot.flags.load(Ordering::Acquire) & DEAD != 0).then(|| key - 1)
-        })
-        .collect();
+    // Threads that died after the count above do not fit the reserved list;
+    // they keep their count for the next pass.
+    let mut unlisted = 0usize;
+    for slot in INDEX.iter() {
+        let key = slot.key.load(Ordering::Acquire);
+        if live_key(key) && slot.flags.load(Ordering::Acquire) & DEAD != 0 {
+            if dead.len() < dead.capacity() {
+                push_reserved(&mut dead, key - 1);
+            } else {
+                unlisted += 1;
+            }
+        }
+    }
     scheduler.retirement_grace.retain(|grace| dead.contains(&grace.thread_id));
     for &tid in dead.iter() {
         if !scheduler.retirement_grace.iter().any(|grace| grace.thread_id == tid) {
-            scheduler.retirement_grace.push(super::RetirementGrace {
+            push_reserved(&mut scheduler.retirement_grace, super::RetirementGrace {
                 thread_id: tid,
                 after_epoch: super::retirement_grace_target(),
             });
         }
     }
     let me = super::current_cpu_id_raw();
-    let mut reclaimed = alloc::vec::Vec::with_capacity(RECLAIM_BATCH);
     for &tid in dead.iter() {
         if reclaimed.len() == RECLAIM_BATCH {
             break;
@@ -2448,14 +2494,14 @@ pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>>
         remove(tid);
         drop(held);
         scheduler.retirement_grace.retain(|grace| grace.thread_id != tid);
-        reclaimed.push(scheduler.threads.remove(at));
+        push_reserved(&mut reclaimed, scheduler.threads.remove(at));
     }
     let reclaimed_count = reclaimed.len();
     scheduler.unpinned_free.append(&mut reclaimed);
     scheduler.collect_unlinked_threads(&mut freed);
     // What is left to do: terminated threads still indexed, and threads
     // waiting for the last pin to go.
-    let left = dead.len() - reclaimed_count + scheduler.unpinned_free.len();
+    let left = dead.len() + unlisted - reclaimed_count + scheduler.unpinned_free.len();
     super::TERMINATED_UNRECLAIMED.fetch_add(left as u64, Ordering::Release);
     freed
 }
@@ -2952,25 +2998,28 @@ pub(super) fn row_thread(pid: u64) -> Option<u64> {
     found
 }
 
-/// The live threads that receive the same interval timers as `tid` (its
-/// thread group), `tid` included, by tid.
+/// Visit the live threads that receive the same interval timers as `tid`
+/// (its thread group), `tid` included, by tid, until `visit` returns false.
+/// Walks the index in place: the signal send path does not collect (E1-13).
 #[cfg(target_arch = "x86_64")]
-pub(super) fn group_threads(tid: u64) -> alloc::vec::Vec<u64> {
-    let mut out = alloc::vec::Vec::new();
+pub(super) fn visit_group_threads(tid: u64, mut visit: impl FnMut(u64) -> bool) {
     let Some(group) = find(tid).map(|slot| slot.group.load(Ordering::Acquire)) else {
-        return out;
+        return;
     };
     if group == 0 {
-        out.push(tid);
-        return out;
+        visit(tid);
+        return;
     }
     for slot in INDEX.iter() {
         let key = slot.key.load(Ordering::Acquire);
-        if live_key(key) && slot.group.load(Ordering::Acquire) == group && slot.flags.load(Ordering::Acquire) & DEAD == 0 {
-            out.push(key - 1);
+        if live_key(key)
+            && slot.group.load(Ordering::Acquire) == group
+            && slot.flags.load(Ordering::Acquire) & DEAD == 0
+            && !visit(key - 1)
+        {
+            return;
         }
     }
-    out
 }
 
 /// `Scheduler::block_ready_user_thread` for `tid`, owned by `held`'s CPU: a

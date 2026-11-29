@@ -91,7 +91,7 @@ pub fn may_inspect(
 /// process.
 pub fn current_identity() -> Result<super::credentials::ProcessCredentials, u64> {
     let Some(tid) = crate::task::scheduler::current_thread_id() else {
-        return Ok(super::credentials::ProcessCredentials::root());
+        return super::credentials::ProcessCredentials::try_root().map_err(|_| crate::syscall::errno::ENOMEM as u64);
     };
     {
         let guard = super::manager();
@@ -102,7 +102,7 @@ pub fn current_identity() -> Result<super::credentials::ProcessCredentials, u64>
     if crate::task::scheduler::thread_is_user(tid) {
         Err(crate::fs::permissions::NO_PROCESS)
     } else {
-        Ok(super::credentials::ProcessCredentials::root())
+        super::credentials::ProcessCredentials::try_root().map_err(|_| crate::syscall::errno::ENOMEM as u64)
     }
 }
 

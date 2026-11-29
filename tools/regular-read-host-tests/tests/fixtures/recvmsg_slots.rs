@@ -63,10 +63,16 @@ struct State {
     installed: Vec<i32>,
     stop: Option<i32>,
     queued: bool,
+    /// The installing thread is one an exec's kill marked: `install` is
+    /// refused and gives its slots back, as socket.rs and ipc/fd.rs do.
+    refuse: bool,
+    /// A user address whose `copy_to_user` faults.
+    fault_at: Option<u64>,
 }
 thread_local! {
     static STATE: RefCell<State> = const { RefCell::new(State {
         held: Vec::new(), installed: Vec::new(), stop: None, queued: true,
+        refuse: false, fault_at: None,
     }) };
 }
 
@@ -97,16 +103,30 @@ fn unhold(slots: &[i32]) {
     })
     .unwrap();
 }
-fn install(slots: &[i32], entries: impl IntoIterator<Item = FileDescriptor>) {
+fn install(slots: &[i32], entries: impl IntoIterator<Item = FileDescriptor>) -> usize {
     with_table(|state| {
+        if state.refuse {
+            for &fd in slots {
+                state.release_reserved(fd);
+            }
+            // A CLONE_FILES sharer installs at the first number given back,
+            // before the recvmsg's next PROCESS_MANAGER hold.
+            if let Some(&fd) = slots.first() {
+                state.installed.push(fd);
+            }
+            return 0;
+        }
+        let mut installed = 0;
         for (&fd, entry) in slots.iter().zip(entries) {
             assert!(state.held.contains(&fd));
             assert_eq!(entry.flags, 0);
             state.release_reserved(fd);
             state.installed.push(fd);
+            installed += 1;
         }
+        installed
     })
-    .unwrap();
+    .unwrap()
 }
 fn close_own(slots: &[i32]) {
     with_table(|table| table.installed.retain(|fd| !slots.contains(fd))).unwrap();
@@ -131,6 +151,9 @@ mod userptr {
         Ok(unsafe { p.read_unaligned() })
     }
     pub fn copy_to_user<T: Copy>(p: *mut T, value: &T) -> Result<(), u64> {
+        if super::STATE.with(|state| state.borrow().fault_at) == Some(p as u64) {
+            return Err(14);
+        }
         unsafe { p.write_unaligned(*value) };
         Ok(())
     }
@@ -146,9 +169,26 @@ fn user(result: Result<(), u64>) -> Result<(), i32> {
 struct Socket {
     family: u16,
     kind: u16,
+    proto: SocketProto,
 }
+#[allow(dead_code)] // The fixture's socket is AF_UNIX; Tcp names the byte path recvmsg checks for.
+enum SocketProto {
+    Tcp(()),
+    Unix,
+}
+const MSG_OOB: u32 = 1;
 fn socket_from_fd(_fd: i32) -> Result<(Socket, u32), i32> {
-    Ok((Socket { family: AF_UNIX, kind: SOCK_STREAM }, 0))
+    Ok((Socket { family: AF_UNIX, kind: SOCK_STREAM, proto: SocketProto::Unix }, 0))
+}
+fn receive_bytes(
+    _socket: &Socket,
+    _msg: &mut RecvMsg,
+    _deliver: &mut dyn FnMut(usize, &[u8]) -> Result<(), i32>,
+) -> Result<usize, i32> {
+    unreachable!("the fixture's socket is AF_UNIX")
+}
+fn scatter_at(_iovs: &[IoVec], _skip: usize, _data: &[u8]) -> Result<(), i32> {
+    unreachable!("the fixture's socket is AF_UNIX")
 }
 fn is_nonblocking(_status: u32, _flags: u32) -> bool {
     false
@@ -236,5 +276,35 @@ fn allocation_failure_is_retryable_but_a_full_table_truncates() {
         assert!(!state.queued);
         assert!(state.held.is_empty());
         assert_eq!(state.installed, [10]);
+    });
+}
+
+#[test]
+fn a_refused_install_is_not_rolled_back() {
+    // #3371 third review, Major 1: the rights' install is refused (an exec's
+    // kill marked this thread), a sharer takes slot 10, and the final header
+    // copy faults. The rollback closes only what this call installed.
+    let mut payload = 0u8;
+    let mut control = [0u8; 24];
+    let mut hdr = MsgHdr {
+        name: 0,
+        namelen: 19,
+        iov: &mut payload as *mut u8 as u64,
+        iovlen: 1,
+        control: control.as_mut_ptr() as u64,
+        controllen: 24,
+        flags: 0,
+    };
+    let ptr = &mut hdr as *mut MsgHdr as u64;
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.refuse = true;
+        state.fault_at = Some(ptr + MSGHDR_CONTROLLEN);
+    });
+    assert_eq!(sys_recvmsg(0, ptr, 0), SyscallResult::Err(EFAULT as u64));
+    STATE.with(|state| {
+        let state = state.borrow();
+        assert!(state.held.is_empty());
+        assert_eq!(state.installed, [10], "the rollback closed the sharer's descriptor");
     });
 }

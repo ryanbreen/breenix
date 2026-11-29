@@ -1729,7 +1729,8 @@ pub fn terminate_thread_group_peers(pid: crate::process::ProcessId, exit_code: i
                 leader.restate_exit_status(exit_code);
             }
         }
-        mark_thread_group_peers(manager, pid, exit_code, current, false)
+        let peers = manager.thread_group_peers(pid);
+        mark_thread_group_peers(manager, peers, exit_code, current, false)
     })
     .unwrap_or_default();
     for peer in peers {
@@ -1738,26 +1739,43 @@ pub fn terminate_thread_group_peers(pid: crate::process::ProcessId, exit_code: i
 }
 
 /// POSIX exec by a thread of `pid`'s process ends the process's other
-/// threads: they are marked in one acquisition and killed, as
-/// `terminate_thread_group_peers` does. The process does not exit, so no
-/// status is restated. Returns false, and kills no thread, when `pid` was
+/// threads: they are marked, and SIGKILL is published and claimed on each,
+/// in one acquisition, and they are killed after it. The process does not exit, so no
+/// status is restated. Kills no thread and returns EINTR when `pid` was
 /// itself marked first, by another thread's exec or by an exit or fatal
 /// signal of the process: that is ending this thread too, and of two threads
-/// that exec at once exactly one goes on.
-pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> bool {
+/// that exec at once exactly one goes on. Kills no thread and returns ENOMEM
+/// when the peer list or the room for their pending signals is refused
+/// (E1-13), which leaves the group intact. `before_mark` runs under the same
+/// hold, after those refusals and before any peer is marked; its error is
+/// returned with no thread killed (exec's room check, #3371 second review).
+pub fn terminate_peers_for_exec(
+    pid: crate::process::ProcessId,
+    before_mark: impl FnOnce(&mut crate::process::ProcessManager) -> Result<(), u64>,
+) -> Result<(), u64> {
+    const EINTR: u64 = crate::syscall::errno::EINTR as u64;
+    const ENOMEM: u64 = crate::syscall::errno::ENOMEM as u64;
     let current = crate::task::scheduler::current_thread_id();
-    let peers = crate::process::with_process_manager(|manager| {
-        let caller = manager.get_process(pid)?;
+    let (peers, claims) = crate::process::with_process_manager(|manager| {
+        let caller = manager.get_process(pid).ok_or(EINTR)?;
         if caller.group_exit_code.is_some() || sigkill_pending(caller) {
-            return None;
+            return Err(EINTR);
         }
-        let peers = manager.thread_group_peers(pid);
+        // A refused list or reservation, before any peer is excluded,
+        // leaves the group intact (E1-13).
+        let peers = manager.try_thread_group_peers(pid).map_err(|_| ENOMEM)?;
         // Reserve before excluding any peer: failure leaves the group intact.
         let capacity = peers.iter().filter_map(|peer| manager.get_process(*peer))
             .fold(0usize, |n, row| n.saturating_add(row.signals.exec_pending_capacity()));
-        if !manager.get_process_mut(pid)?.signals.reserve_exec_pending(capacity) {
-            return None;
+        if !manager.get_process_mut(pid).ok_or(EINTR)?.signals.reserve_exec_pending(capacity) {
+            return Err(ENOMEM);
         }
+        // Room for each peer's claim below, refused before any peer is marked.
+        let mut claims = alloc::vec::Vec::new();
+        claims.try_reserve_exact(peers.len()).map_err(|_| ENOMEM)?;
+        // The caller's last check before its point of no return, under the
+        // hold that marks the peers: a refusal leaves the group intact.
+        before_mark(manager)?;
         for peer in &peers {
             if let Some(row) = manager.get_process_mut(*peer) {
                 row.signals.thread.exec_victim.store(true, core::sync::atomic::Ordering::Release);
@@ -1766,43 +1784,51 @@ pub fn terminate_peers_for_exec(pid: crate::process::ProcessId) -> bool {
         // A sender either precedes this drain or observes exec_victim after
         // its post and regenerates under PM on the surviving thread.
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        for peer in peers {
+        for &peer in &peers {
             if let Some(row) = manager.get_process_mut(peer) {
                 row.signals.collect_sent_signals();
             }
             loop {
-                let row = manager.get_process_mut(peer)?;
+                let row = manager.get_process_mut(peer).ok_or(EINTR)?;
                 let bits = row.signals.process_pending;
                 if bits == 0 { break; }
                 let sig = bits.trailing_zeros() + 1;
                 if let Some(moved) = row.signals.take_process_directed(sig) {
-                    manager.get_process_mut(pid)?.signals.accept_moved(moved, sig);
+                    manager.get_process_mut(pid).ok_or(EINTR)?.signals.accept_moved(moved, sig);
                 }
             }
         }
-        Some(mark_thread_group_peers(manager, pid, 0, current, true))
+        let peers = mark_thread_group_peers(manager, peers, 0, current, true);
+        // SIGKILL is published, and each peer claimed, in the hold that
+        // marks it (#1414). A marked peer inside a system call is refused
+        // its descriptor additions from the next hold on
+        // (`ipc::fd::refuse_marked_installer`), and by then SIGKILL is
+        // pending, so its return to user mode ends it and user mode does
+        // not see the refusal's result. A claimed peer is outside its
+        // sections and cannot enter one (`Thread::claim_for_kill`).
+        for &peer in &peers {
+            let claimed = crate::syscall::signal::claim_kill_locked(manager, peer, 0);
+            crate::task::fallible::push_reserved(&mut claims, claimed);
+        }
+        Ok((peers, claims))
     })
-    .flatten();
-    let Some(peers) = peers else {
-        return false;
-    };
-    for peer in peers {
-        crate::syscall::signal::kill_process_now(peer, 0, None);
+    .unwrap_or(Err(EINTR))?;
+    for (peer, claimed) in peers.into_iter().zip(claims) {
+        crate::syscall::signal::kill_process_now(peer, 0, Some(claimed));
     }
-    true
+    Ok(())
 }
 
-/// Mark the other live rows of `pid`'s thread group as dying with
+/// Mark `peers`, the other live rows of a thread group, as dying with
 /// `exit_code`, and as killed by an exec when `by_exec`, under
-/// PROCESS_MANAGER, and return the ones to kill.
+/// PROCESS_MANAGER, and return the ones to kill, filtered in place.
 fn mark_thread_group_peers(
     manager: &mut crate::process::ProcessManager,
-    pid: crate::process::ProcessId,
+    mut peers: alloc::vec::Vec<crate::process::ProcessId>,
     exit_code: i32,
     current: Option<u64>,
     by_exec: bool,
 ) -> alloc::vec::Vec<crate::process::ProcessId> {
-    let mut peers = manager.thread_group_peers(pid);
     peers.retain(|&peer| {
         let Some(row) = manager.get_process_mut(peer) else {
             return false;

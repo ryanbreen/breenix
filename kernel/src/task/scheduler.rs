@@ -58,7 +58,7 @@ use super::thread::{CpuContext, VirtAddr};
 use super::thread::{SchedPolicy, Thread, ThreadState, TimerPop, TimerPopRecord};
 #[cfg(target_arch = "x86_64")]
 use crate::log_serial_println;
-use alloc::{boxed::Box, collections::BinaryHeap, collections::VecDeque};
+use alloc::{boxed::Box, collections::VecDeque};
 use core::cmp::Reverse;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use spin::Mutex;
@@ -360,6 +360,8 @@ pub enum UnblockOutcome {
 /// Global scheduler instance
 static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);
 
+mod deadline_heap;
+use deadline_heap::DeadlineHeap;
 mod rq;
 #[cfg(target_arch = "aarch64")]
 pub(crate) use rq::{Dispatch, PivotToken};
@@ -1839,7 +1841,8 @@ pub fn try_dump_state() -> Option<SchedulerDumpInfo> {
         per_cpu_previous[cpu] = sched.cpu_state[cpu].previous_thread.unwrap_or(0);
     }
 
-    let threads: alloc::vec::Vec<ThreadDumpEntry> = sched
+    // A dump that cannot allocate its lists is not taken (E1-13).
+    let threads: alloc::vec::Vec<ThreadDumpEntry> = super::fallible::try_collect(sched
         .threads
         .iter()
         .map(|t| {
@@ -1876,14 +1879,14 @@ pub fn try_dump_state() -> Option<SchedulerDumpInfo> {
                 x30,
                 sp,
             }
-        })
-        .collect();
+        }), sched.threads.len())
+    .ok()?;
 
-    let ready_queue_ids: alloc::vec::Vec<u64> = sched
-        .per_cpu_queues
-        .iter()
-        .flat_map(|q| q.iter().copied())
-        .collect();
+    let ready_queue_ids: alloc::vec::Vec<u64> = super::fallible::try_collect(
+        sched.per_cpu_queues.iter().flat_map(|q| q.iter().copied()),
+        ready_queue_len as usize,
+    )
+    .ok()?;
 
     Some(SchedulerDumpInfo {
         current_thread_id,
@@ -2763,7 +2766,7 @@ fn install_ec0_fault_inject_thread(scheduler: &mut Scheduler) {
     .unwrap_or_else(|error| panic!("failed to create EC0 fault injector: {}", error));
     let thread_id = thread.id();
     EC0_FAULT_INJECT_TID.store(thread_id, Ordering::Release);
-    scheduler.admit_thread(Box::new(thread));
+    scheduler.admit_thread(Box::new(thread), AdmissionRoom::unreserved());
     scheduler.per_cpu_queues[0].push_back(thread_id);
 }
 
@@ -2915,20 +2918,20 @@ fn note_pinned_hold(thread_id: u64, home: usize) {
 /// blocked there, so a CPU can expire its own under its run-queue lock
 /// (`rq`). `peek` and `pop` take the earliest entry of all of them, which is
 /// the order the single heap elsewhere gives.
+///
+/// A deadline push does not allocate: admission reserves one entry per
+/// admitted thread in each CPU's heap (`Scheduler::reserve_admission_capacity`,
+/// #3369), and `Scheduler::push_deadline` hands the heap the liveness check
+/// that clears entries of ended waits from a full heap.
 struct TimerHeaps {
-    heaps: [BinaryHeap<Reverse<(u64, u64)>>; MAX_CPUS],
+    heaps: [DeadlineHeap; MAX_CPUS],
 }
 
 impl TimerHeaps {
     fn new() -> Self {
         Self {
-            heaps: core::array::from_fn(|_| BinaryHeap::new()),
+            heaps: core::array::from_fn(|_| DeadlineHeap::new()),
         }
-    }
-
-    /// Add a deadline of a thread blocking on `cpu`.
-    fn push(&mut self, cpu: usize, entry: Reverse<(u64, u64)>) {
-        self.heaps[cpu.min(MAX_CPUS - 1)].push(entry);
     }
 
     fn earliest(&self) -> Option<usize> {
@@ -3105,7 +3108,7 @@ impl Scheduler {
             drains_wake_inboxes: false,
             unpinned_free: alloc::vec::Vec::new(),
         };
-        scheduler.admit_thread(idle_thread);
+        scheduler.admit_thread(idle_thread, AdmissionRoom::unreserved());
 
         scheduler
     }
@@ -3233,12 +3236,13 @@ impl Scheduler {
 
     /// Register an idle thread for a specific CPU.
     /// Called during secondary CPU bringup to set up per-CPU idle tasks.
-    pub fn register_idle_thread(&mut self, cpu_id: usize, idle_thread: Box<Thread>) {
+    pub fn register_idle_thread(&mut self, cpu_id: usize, mut idle_thread: Box<Thread>) {
         if cpu_id >= MAX_CPUS {
             return;
         }
         let idle_id = idle_thread.id();
-        self.admit_thread(idle_thread);
+        give_boot_wake(&mut idle_thread);
+        self.admit_thread(idle_thread, AdmissionRoom::unreserved());
         #[cfg(target_arch = "x86_64")]
         if rq::is_live(self) {
             if let Some(thread) = self.threads.last_mut() {
@@ -3285,41 +3289,70 @@ impl Scheduler {
         state.last_dispatch_promoted = promoted;
     }
 
-    /// Add `thread` to the thread list, first growing each of the MAX_CPUS
-    /// per-CPU ready queues to hold one entry per thread in the list (#1785,
-    /// ruling S12). A queue holds distinct listed threads, and reaping takes a
-    /// thread off the queues with its row, so a queue does not outgrow this
-    /// reservation and the switch-time requeue
-    /// (`requeue_thread_after_save_onto`, which asserts it) does not allocate.
-    /// No queue is shrunk.
+    /// Add `thread` to the thread list in room admission reserved
+    /// (`reserve_admission_capacity`): the list, each of the MAX_CPUS per-CPU
+    /// ready queues and each CPU's timer heap hold one entry per listed or
+    /// reserved thread (#1785, ruling S12; DEV-68(2), #3369). A queue holds
+    /// distinct listed threads, and reaping takes a thread off the queues with
+    /// its row, so a queue does not outgrow this reservation and the
+    /// switch-time requeue (`requeue_thread_after_save_onto`, which asserts it
+    /// on ARM64) does not allocate. A thread has at most one live deadline,
+    /// so a deadline push does not either (`DeadlineHeap::push`). Nothing is
+    /// shrunk. `room` unreserved (a boot or test admission) reserves here and
+    /// stops the boot if that is refused (plan 7.4).
     /// claim-lint:ok: 11 of 11 adds to `threads` call this function; the one
     /// remaining `threads.push` in kernel/src is its own, counted by grep
-    /// x86_64 does not reserve: its spawns reach a queue before this list
-    /// (`rq::splice_spawned`), and the asserting requeue is ARM64-only.
-    fn admit_thread(&mut self, thread: Box<Thread>) {
-        self.admit_thread_unindexed(thread);
+    /// x86_64's spawns reach a queue before this list (`rq::splice_spawned`):
+    /// their room stays counted in `ADMISSION_RESERVED` until they are spliced.
+    fn admit_thread(&mut self, thread: Box<Thread>, room: AdmissionRoom) {
+        self.admit_thread_unindexed(thread, room);
         #[cfg(target_arch = "aarch64")]
         if self.drains_wake_inboxes {
             wake_index::insert(self.threads.last_mut().expect("just admitted"));
         }
     }
 
-    fn admit_thread_unindexed(&mut self, thread: Box<Thread>) {
-        #[cfg(target_arch = "aarch64")]
-        {
-            let admitted = self.threads.len() + 1;
-            for queue in self.per_cpu_queues.iter_mut() {
-                if queue.capacity() < admitted {
-                    queue.reserve(admitted - queue.len());
-                }
-            }
+    fn admit_thread_unindexed(&mut self, thread: Box<Thread>, room: AdmissionRoom) {
+        if !room.spend() {
+            self.reserve_admission_capacity()
+                .expect("boot: scheduler admission room");
         }
+        assert!(
+            self.threads.len() < self.threads.capacity(),
+            "thread admitted past its reserved room"
+        );
         self.threads.push(thread);
+    }
+
+    /// Grow the thread list, the MAX_CPUS per-CPU ready queues and timer
+    /// heaps to hold one more thread than are listed or reserved now
+    /// (DEV-68(2), #3369). The caller counts the room it reserved in
+    /// `ADMISSION_RESERVED`, or admits its thread under the same lock.
+    fn reserve_admission_capacity(&mut self) -> Result<(), super::fallible::NoMemory> {
+        use super::fallible::NoMemory;
+        let total = self.threads.len() + ADMISSION_RESERVED.load(Ordering::Acquire) + 1;
+        self.threads
+            .try_reserve(total - self.threads.len())
+            .map_err(|_| NoMemory)?;
+        for queue in self.per_cpu_queues.iter_mut() {
+            queue
+                .try_reserve(total.saturating_sub(queue.len()))
+                .map_err(|_| NoMemory)?;
+        }
+        for heap in self.timer_heap.heaps.iter_mut() {
+            heap.reserve_total(total).map_err(|_| NoMemory)?;
+        }
+        // At most one interval-timer group per admitted thread.
+        self.signal_timer_groups
+            .try_reserve(total.saturating_sub(self.signal_timer_groups.len()))
+            .map_err(|_| NoMemory)?;
+        Ok(())
     }
 
     #[cfg(target_arch = "aarch64")]
     fn publish_wake_index(&mut self) {
         for thread in &mut self.threads {
+            give_boot_wake(thread);
             wake_index::insert(thread);
         }
         self.drains_wake_inboxes = true;
@@ -3340,32 +3373,29 @@ impl Scheduler {
         freed.extend(released);
     }
 
-    /// Queue a new thread and return the CPU whose queue it went to.
-    pub fn add_thread(&mut self, thread: Box<Thread>) -> usize {
-        self.add_thread_inner(thread, false)
-    }
-
-    /// Add a new thread to the front of the ready queue.
-    /// Used for fork children so they run before other waiting threads,
-    /// following the Linux convention where children exec quickly and exit.
-    pub fn add_thread_front(&mut self, thread: Box<Thread>) -> usize {
-        self.add_thread_inner(thread, true)
+    /// Queue a new thread and return the CPU whose queue it went to: the
+    /// test form, which reserves the thread's room as it admits it.
+    pub fn add_thread(&mut self, mut thread: Box<Thread>) -> usize {
+        give_boot_wake(&mut thread);
+        self.add_thread_inner(thread, AdmissionRoom::unreserved(), false)
     }
 
     #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
-    fn add_thread_on_cpu_for_test(&mut self, thread: Box<Thread>, cpu: usize) {
+    fn add_thread_on_cpu_for_test(&mut self, mut thread: Box<Thread>, cpu: usize) {
         debug_assert!(cpu < MAX_CPUS);
         let thread_id = thread.id();
-        self.admit_thread(thread);
+        give_boot_wake(&mut thread);
+        self.admit_thread(thread, AdmissionRoom::unreserved());
         self.per_cpu_queues[cpu].push_back(thread_id);
     }
 
-    fn add_thread_inner(&mut self, thread: Box<Thread>, front: bool) -> usize {
+    /// Admit `thread` into `room` and queue it, at the front of its queue for
+    /// a fork child (`front`). Returns the CPU whose queue it went to.
+    fn add_thread_inner(&mut self, thread: Box<Thread>, room: AdmissionRoom, front: bool) -> usize {
         let thread_id = thread.id();
-        let thread_name = thread.name.clone();
         let is_user = thread.privilege == super::thread::ThreadPrivilege::User;
         let cpu_affinity = thread.cpu_affinity;
-        self.admit_thread(thread);
+        self.admit_thread(thread, room);
         // Indexed before it is queued; the queue's CPU owns it, which the
         // release of this lock records.
         #[cfg(target_arch = "x86_64")]
@@ -3418,16 +3448,17 @@ impl Scheduler {
         // while every other CPU waits for the lock.
         #[cfg(target_arch = "x86_64")]
         if !is_user {
+            let name = self.get_thread(thread_id).map_or("?", |thread| thread.name.as_str());
             log_serial_println!(
                 "Added thread {} '{}' to scheduler (user: {}, target_cpu: {})",
                 thread_id,
-                thread_name,
+                name,
                 is_user,
                 target
             );
         }
         #[cfg(not(target_arch = "x86_64"))]
-        let _ = (thread_id, thread_name, is_user);
+        let _ = is_user;
         target
     }
 
@@ -3442,23 +3473,43 @@ impl Scheduler {
         // so those calls make no heap call under the scheduler lock (#2038).
         // Threads leave the list only below, which also clears their queue
         // entries, so with no thread terminated no queue entry is stale.
+        //
+        // A pass that cannot allocate its bookkeeping returns before it frees
+        // a thread and is retried by the next one (plan 7.4, kernel workers). Its lists are
+        // reserved before the thread list changes, and the list is filtered
+        // in place, so the room admission reserved in it stays (DEV-68(2)).
         let mut freed = alloc::vec::Vec::new();
+        if freed.try_reserve(self.unpinned_free.len()).is_err() {
+            return freed;
+        }
         self.collect_unlinked_threads(&mut freed);
-        if self.retirement_grace.is_empty()
-            && !self.threads.iter().any(|thread| thread.state == ThreadState::Terminated)
-        {
+        let terminated = self
+            .threads
+            .iter()
+            .filter(|thread| thread.state == ThreadState::Terminated)
+            .count();
+        if self.retirement_grace.is_empty() && terminated == 0 {
             return freed;
         }
         for queue in self.per_cpu_queues.iter_mut() {
             queue.retain(|&thread_id| self.threads.iter().any(|thread| thread.id() == thread_id));
         }
 
-        let terminated_ids: alloc::vec::Vec<u64> = self
-            .threads
-            .iter()
-            .filter(|thread| thread.state == ThreadState::Terminated)
-            .map(|thread| thread.id())
-            .collect();
+        let mut terminated_ids: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+        let mut reclaimed_ids: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+        let mut reclaimed_threads: alloc::vec::Vec<Box<Thread>> = alloc::vec::Vec::new();
+        if terminated_ids.try_reserve_exact(terminated).is_err()
+            || reclaimed_ids.try_reserve_exact(terminated).is_err()
+            || reclaimed_threads.try_reserve_exact(terminated).is_err()
+            || self.retirement_grace.try_reserve(terminated).is_err()
+            || self.unpinned_free.try_reserve(terminated).is_err()
+            || freed.try_reserve(terminated + self.unpinned_free.len()).is_err()
+        {
+            return freed;
+        }
+        for thread in self.threads.iter().filter(|thread| thread.state == ThreadState::Terminated) {
+            super::fallible::push_reserved(&mut terminated_ids, thread.id());
+        }
         self.retirement_grace
             .retain(|grace| terminated_ids.contains(&grace.thread_id));
         for thread_id in terminated_ids.iter().copied() {
@@ -3467,35 +3518,27 @@ impl Scheduler {
                 .iter()
                 .any(|grace| grace.thread_id == thread_id)
             {
-                self.retirement_grace.push(RetirementGrace {
+                super::fallible::push_reserved(&mut self.retirement_grace, RetirementGrace {
                     thread_id,
                     after_epoch: retirement_grace_target(),
                 });
             }
         }
 
-        let idle_ids: alloc::vec::Vec<u64> = self
-            .cpu_state
-            .iter()
-            .map(|state| state.idle_thread)
-            .collect();
+        let idle_ids: [u64; MAX_CPUS] = core::array::from_fn(|cpu| self.cpu_state[cpu].idle_thread);
         let graces = &self.retirement_grace;
-        let mut reclaimed_ids = alloc::vec::Vec::new();
-        let mut retained_threads = alloc::vec::Vec::with_capacity(self.threads.len());
-        let mut reclaimed_threads = alloc::vec::Vec::new();
-        for thread in self.threads.drain(..) {
+        let mut taken = 0usize;
+        let released = self.threads.extract_if(.., |thread| {
             // All x86 scheduling passes release at most one retired stack.
             // Idle dispatch restarts instead of resuming its destructor, so
             // its non-preemptible release work must stay bounded; the scheduler
             // retains ownership and the same grace proof for every other row.
             #[cfg(target_arch = "x86_64")]
-            if !reclaimed_threads.is_empty() {
-                retained_threads.push(thread);
-                continue;
+            if taken != 0 {
+                return false;
             }
             if thread.state != ThreadState::Terminated || idle_ids.contains(&thread.id()) {
-                retained_threads.push(thread);
-                continue;
+                return false;
             }
 
             let grace_elapsed = graces
@@ -3504,22 +3547,22 @@ impl Scheduler {
                 .map(|grace| retirement_grace_elapsed(&grace.after_epoch))
                 .unwrap_or(false);
             if !grace_elapsed {
-                retained_threads.push(thread);
-                continue;
+                return false;
             }
             if thread
                 .kernel_stack_top
                 .map(|top| crate::memory::kernel_stack::is_kernel_stack_slot_live(top.as_u64()))
                 .unwrap_or(false)
             {
-                retained_threads.push(thread);
-                continue;
+                return false;
             }
-
-            reclaimed_ids.push(thread.id());
-            reclaimed_threads.push(thread);
+            taken += 1;
+            true
+        });
+        for thread in released {
+            super::fallible::push_reserved(&mut reclaimed_ids, thread.id());
+            super::fallible::push_reserved(&mut reclaimed_threads, thread);
         }
-        self.threads = retained_threads;
         #[cfg(target_arch = "aarch64")]
         let indexed = self.drains_wake_inboxes;
         #[cfg(target_arch = "x86_64")]
@@ -3563,7 +3606,8 @@ impl Scheduler {
         // Mark thread as running
         thread.state = ThreadState::Running;
         thread.has_started = true;
-        self.admit_thread(thread);
+        give_boot_wake(&mut thread);
+        self.admit_thread(thread, AdmissionRoom::unreserved());
         let cpu = Self::current_cpu_id();
         #[cfg(target_arch = "x86_64")]
         if rq::is_live(self) {
@@ -6122,7 +6166,7 @@ impl Scheduler {
             set_cpu_idle(Self::current_cpu_id(), true);
             // Insert into timer heap for O(1) expiry detection
             if !already_armed {
-                self.timer_heap.push(Self::current_cpu_id(), Reverse((wake_time_ns, current_id)));
+                self.push_deadline(Self::current_cpu_id(), Reverse((wake_time_ns, current_id)));
                 self.publish_timer_deadline();
             }
             for q in self.per_cpu_queues.iter_mut() {
@@ -6167,7 +6211,7 @@ impl Scheduler {
         thread.timer_pop = wake_time_ns.map(TimerPopRecord::armed);
         thread.blocked_in_syscall = thread.owner_pid.is_some();
         if let Some(deadline) = wake_time_ns {
-            self.timer_heap.push(cpu, Reverse((deadline, current_id)));
+            self.push_deadline(cpu, Reverse((deadline, current_id)));
             self.publish_timer_deadline();
         }
         for q in self.per_cpu_queues.iter_mut() {
@@ -6432,7 +6476,7 @@ impl Scheduler {
                 thread.blocked_in_syscall = true;
             }
             // Insert into timer heap for O(1) expiry detection
-            self.timer_heap.push(Self::current_cpu_id(), Reverse((timeout_ns, current_id)));
+            self.push_deadline(Self::current_cpu_id(), Reverse((timeout_ns, current_id)));
             self.publish_timer_deadline();
             for q in self.per_cpu_queues.iter_mut() {
                 q.retain(|&id| id != current_id);
@@ -6488,7 +6532,21 @@ impl Scheduler {
     /// Register an armed group from a timer syscall or exec publication.
     pub fn register_signal_timers(&mut self, timers: &alloc::sync::Arc<crate::signal::IntervalTimers>, cpu: &alloc::sync::Arc<super::thread::CpuAccount>) {
         if timers.is_active() && !self.signal_timer_groups.iter().any(|(old, _)| old.ptr_eq(&alloc::sync::Arc::downgrade(timers))) {
-            self.signal_timer_groups.push((alloc::sync::Arc::downgrade(timers), alloc::sync::Arc::downgrade(cpu)));
+            // Admission keeps room for one group per admitted thread
+            // (`reserve_admission_capacity`); a full list first drops the
+            // groups that have ended. Past that, a group whose room cannot be
+            // found is counted and left unlisted (E1-13).
+            if self.signal_timer_groups.len() == self.signal_timer_groups.capacity() {
+                self.signal_timer_groups.retain(|(group, _)| group.strong_count() != 0);
+            }
+            if self.signal_timer_groups.try_reserve(1).is_ok() {
+                super::fallible::push_reserved(
+                    &mut self.signal_timer_groups,
+                    (alloc::sync::Arc::downgrade(timers), alloc::sync::Arc::downgrade(cpu)),
+                );
+            } else {
+                SIGNAL_TIMER_GROUPS_REFUSED.fetch_add(1, Ordering::Relaxed);
+            }
         }
         self.publish_timer_deadline();
     }
@@ -6654,6 +6712,16 @@ impl Scheduler {
                 || (thread.state == ThreadState::BlockedOnIO && thread.wake_time_ns.is_some()))
                 && thread.wake_time_ns == Some(wake_time)
         })
+    }
+
+    /// Add a deadline of a thread blocking on `cpu` to that CPU's heap, in
+    /// the room admission reserved for it (#3369): a full heap first drops
+    /// the entries `timer_entry_live` rejects.
+    fn push_deadline(&mut self, cpu: usize, entry: Reverse<(u64, u64)>) {
+        let cpu = cpu.min(MAX_CPUS - 1);
+        let mut heap = core::mem::replace(&mut self.timer_heap.heaps[cpu], DeadlineHeap::new());
+        heap.push(entry, |wake_time, tid| self.timer_entry_live(wake_time, tid));
+        self.timer_heap.heaps[cpu] = heap;
     }
 
     pub fn wake_expired_timers(&mut self) {
@@ -7569,7 +7637,7 @@ impl Scheduler {
         // so the refusal site can attribute the 3 refusals below to the probe.
         PIN_GUARD_ORACLE_PROBE_TID.store(tid, Ordering::Relaxed);
         thread.set_ready();
-        self.admit_thread_unindexed(thread);
+        self.admit_thread_unindexed(thread, AdmissionRoom::unreserved());
 
         let census_before = (
             PINNED_HOME_CPU_UNAVAILABLE.load(Ordering::Relaxed),
@@ -8066,14 +8134,29 @@ pub fn register_cpu_idle_thread(cpu_id: usize, idle_thread: Box<Thread>) {
 
 /// x86_64: publish `thread` under the lock of the CPU it is queued on
 /// (`rq::spawn`), not the whole scheduler (#1649), and interrupt that CPU.
-/// The thread back before the run-queue locks exist.
+/// The thread and its room back before the run-queue locks exist.
 #[cfg(target_arch = "x86_64")]
-fn spawn_x86(thread: Box<Thread>, front: bool) -> Result<(), Box<Thread>> {
+fn spawn_x86(
+    thread: Box<Thread>,
+    room: AdmissionRoom,
+    node: Box<core::mem::MaybeUninit<rq::Spawned>>,
+    front: bool,
+) -> Result<(), (Box<Thread>, AdmissionRoom)> {
     let is_user = thread.privilege == super::thread::ThreadPrivilege::User;
     let thread_id = thread.id();
-    let name = (!is_user).then(|| thread.name.clone());
-    let target = without_interrupts(|| -> Result<usize, Box<Thread>> {
-        let target = rq::spawn(thread, front)?;
+    // The name is copied for the line below without allocating: a refused
+    // allocation here would come after the thread was admitted.
+    let mut name = [0u8; 32];
+    let name_len = if is_user {
+        0
+    } else {
+        let bytes = thread.name.as_bytes();
+        let len = bytes.len().min(name.len());
+        name[..len].copy_from_slice(&bytes[..len]);
+        len
+    };
+    let target = without_interrupts(|| -> Result<usize, (Box<Thread>, AdmissionRoom)> {
+        let target = rq::spawn(thread, room, node, front)?;
         if target == current_cpu_id_raw() {
             set_need_resched();
         } else {
@@ -8084,11 +8167,11 @@ fn spawn_x86(thread: Box<Thread>, front: bool) -> Result<(), Box<Thread>> {
     // Kernel threads only, as `add_thread_inner` logs them, and with no
     // scheduler lock held: the strand census and the ext2 lock-race gate
     // read these lines.
-    if let Some(name) = name {
+    if !is_user {
         log_serial_println!(
             "Added thread {} '{}' to scheduler (user: {}, target_cpu: {})",
             thread_id,
-            name,
+            core::str::from_utf8(&name[..name_len]).unwrap_or("?"),
             is_user,
             target
         );
@@ -8096,90 +8179,307 @@ fn spawn_x86(thread: Box<Thread>, front: bool) -> Result<(), Box<Thread>> {
     Ok(())
 }
 
-/// A thread-index slot reserved for a user thread that a fork, clone or spawn
-/// is creating (x86_64 `rq::reserve`; nothing on aarch64, whose scheduler
-/// has no fixed index). Held until the thread is published or abandoned.
-pub struct ThreadSlot(());
+/// Thread entries admission has reserved room for and not yet admitted
+/// (`Admission`). The thread list and the MAX_CPUS ready queues and timer
+/// heaps hold room for the listed threads plus this many (DEV-68(2), #3369), so
+/// admitting a thread, queueing it and pushing its deadline do not allocate.
+static ADMISSION_RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
-/// Reserve a slot for a user thread about to be created. None when the
-/// x86_64 thread index has only its kernel-thread reserve left: the creation
-/// fails with EAGAIN, as Linux's does past `threads-max`.
-pub fn reserve_thread_slot() -> Option<ThreadSlot> {
-    #[cfg(target_arch = "x86_64")]
-    if !rq::reserve() {
-        return None;
-    }
-    Some(ThreadSlot(()))
+/// Interval-timer groups `Scheduler::register_signal_timers` found no room for
+/// even after admission's reservation and pruning (E1-13).
+pub(crate) static SIGNAL_TIMER_GROUPS_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+/// One entry of admission room, counted in `ADMISSION_RESERVED` and given
+/// back if its thread is not admitted.
+pub(crate) struct AdmissionRoom {
+    counted: bool,
 }
 
-impl Drop for ThreadSlot {
+impl AdmissionRoom {
+    /// No room reserved yet: a boot or test admission, which reserves its
+    /// room as it admits (`Scheduler::admit_thread_unindexed`).
+    pub(crate) const fn unreserved() -> Self {
+        Self { counted: false }
+    }
+
+    /// Spend the room on the thread being admitted under the scheduler lock.
+    /// False when it was not reserved.
+    fn spend(mut self) -> bool {
+        let counted = core::mem::replace(&mut self.counted, false);
+        if counted {
+            ADMISSION_RESERVED.fetch_sub(1, Ordering::AcqRel);
+        }
+        counted
+    }
+}
+
+impl Drop for AdmissionRoom {
     fn drop(&mut self) {
-        #[cfg(target_arch = "x86_64")]
+        if self.counted {
+            ADMISSION_RESERVED.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Why `reserve_admission` refused a thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmissionRefused {
+    /// x86_64's thread index has only its kernel-thread reserve left: EAGAIN,
+    /// as fork(2) and clone(2) give past the system's thread limit.
+    Threads,
+    /// An allocation was refused: ENOMEM, as fork(2) and clone(2) give when
+    /// the kernel cannot allocate a task's structures.
+    NoMemory,
+}
+
+impl AdmissionRefused {
+    pub fn errno(self) -> u64 {
+        match self {
+            Self::Threads => crate::syscall::errno::EAGAIN as u64,
+            Self::NoMemory => crate::syscall::errno::ENOMEM as u64,
+        }
+    }
+}
+
+impl From<super::fallible::NoMemory> for AdmissionRefused {
+    fn from(_: super::fallible::NoMemory) -> Self {
+        Self::NoMemory
+    }
+}
+
+
+/// x86_64: a thread-index slot held for a user thread being created
+/// (`rq::reserve`), released once the thread is indexed or not created.
+#[cfg(target_arch = "x86_64")]
+struct IndexSlot;
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for IndexSlot {
+    fn drop(&mut self) {
         rq::unreserve();
     }
 }
 
-/// Add a thread to the scheduler
-pub fn spawn(thread: Box<Thread>) {
-    note_scheduler_publication();
+/// Everything admitting one thread allocates, taken before the thread is
+/// published (DEV-68(2)): the scheduler's box for it, its wake record,
+/// x86_64's publication node and thread-index slot, and room in the thread
+/// list, each ready queue and each timer heap (#3369). Publishing with it
+/// (`spawn_admitted` and its siblings) cannot fail. Dropped unused, it gives
+/// everything back.
+pub struct Admission {
+    thread: Box<core::mem::MaybeUninit<Thread>>,
+    wake: alloc::sync::Arc<core::mem::MaybeUninit<super::thread::ThreadWake>>,
     #[cfg(target_arch = "x86_64")]
-    let Err(thread) = spawn_x86(thread, false) else {
-        return;
+    node: Box<core::mem::MaybeUninit<rq::Spawned>>,
+    #[cfg(target_arch = "x86_64")]
+    index: Option<IndexSlot>,
+    room: AdmissionRoom,
+}
+
+/// Reserve what admitting a thread of `privilege` needs, before the caller
+/// publishes anything: a fork, clone or spawn before its child row exists or
+/// its TID is written, a kernel thread before it is registered. Takes the
+/// scheduler lock, so the caller holds no lock the scheduler nests inside.
+pub fn reserve_admission(privilege: super::thread::ThreadPrivilege) -> Result<Admission, AdmissionRefused> {
+    #[cfg(target_arch = "x86_64")]
+    let index = if privilege == super::thread::ThreadPrivilege::User {
+        if !rq::reserve() {
+            return Err(AdmissionRefused::Threads);
+        }
+        Some(IndexSlot)
+    } else {
+        None
     };
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = privilege;
+    let thread = Box::try_new_uninit().map_err(|_| AdmissionRefused::NoMemory)?;
+    let wake = alloc::sync::Arc::try_new_uninit().map_err(|_| AdmissionRefused::NoMemory)?;
+    #[cfg(target_arch = "x86_64")]
+    let node = Box::try_new_uninit().map_err(|_| AdmissionRefused::NoMemory)?;
+    let room = with_scheduler(|scheduler| -> Result<AdmissionRoom, AdmissionRefused> {
+        scheduler.reserve_admission_capacity()?;
+        ADMISSION_RESERVED.fetch_add(1, Ordering::AcqRel);
+        Ok(AdmissionRoom { counted: true })
+    })
+    .unwrap_or(Ok(AdmissionRoom::unreserved()))?;
+    Ok(Admission {
+        thread,
+        wake,
+        #[cfg(target_arch = "x86_64")]
+        node,
+        #[cfg(target_arch = "x86_64")]
+        index,
+        room,
+    })
+}
+
+/// Fill a reserved wake record for `thread`, which is in its scheduler box.
+fn write_wake(
+    mut wake: alloc::sync::Arc<core::mem::MaybeUninit<super::thread::ThreadWake>>,
+    thread: &mut Thread,
+) -> alloc::sync::Arc<super::thread::ThreadWake> {
+    let record = super::thread::ThreadWake::new(
+        thread.id(),
+        #[cfg(target_arch = "aarch64")]
+        core::ptr::from_mut(thread),
+    );
+    alloc::sync::Arc::get_mut(&mut wake)
+        .expect("a reserved wake record is not shared")
+        .write(record);
+    // SAFETY: written just above.
+    unsafe { wake.assume_init() }
+}
+
+/// Give a boxed thread the scheduler did not reserve for (the boot threads
+/// and the boot and test publications) its wake record. A refusal stops the
+/// boot (plan 7.4).
+pub(super) fn give_boot_wake(thread: &mut Thread) {
+    if thread.wake.is_none() {
+        let wake = alloc::sync::Arc::try_new_uninit().expect("boot: thread wake record");
+        thread.wake = Some(write_wake(wake, thread));
+    }
+}
+
+/// Where `publish` queues a thread.
+#[derive(Clone, Copy)]
+enum Placement {
+    Back,
+    Front,
+    Cpu(usize),
+}
+
+impl Admission {
+    /// `thread` in the reserved box, with its wake record. The rest of the
+    /// reservation is given back: for test placements, which admit the box
+    /// themselves.
+    #[cfg(all(target_arch = "aarch64", any(feature = "boot_tests", feature = "arm_a_609")))]
+    pub(crate) fn into_box(self, thread: Thread) -> Box<Thread> {
+        let Admission { thread: slot, wake, .. } = self;
+        place(slot, wake, thread)
+    }
+
+    fn publish(self, thread: Thread, placement: Placement) {
+        let Admission {
+            thread: slot,
+            wake,
+            #[cfg(target_arch = "x86_64")]
+            node,
+            #[cfg(target_arch = "x86_64")]
+            index,
+            room,
+        } = self;
+        let thread = place(slot, wake, thread);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let published = spawn_x86(thread, room, node, matches!(placement, Placement::Front));
+            // Indexed now, or published through the whole scheduler below.
+            drop(index);
+            if let Err((thread, room)) = published {
+                publish_locked(thread, room, placement);
+            }
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        publish_locked(thread, room, placement);
+    }
+}
+
+/// Move `thread` into its reserved box and give it its wake record.
+fn place(
+    slot: Box<core::mem::MaybeUninit<Thread>>,
+    wake: alloc::sync::Arc<core::mem::MaybeUninit<super::thread::ThreadWake>>,
+    thread: Thread,
+) -> Box<Thread> {
+    let mut thread = Box::write(slot, thread);
+    let wake = write_wake(wake, &mut thread);
+    thread.wake = Some(wake);
+    thread
+}
+
+/// Queue `thread` holding the whole scheduler: on aarch64, and on x86_64
+/// before its run-queue locks exist.
+fn publish_locked(thread: Box<Thread>, room: AdmissionRoom, placement: Placement) {
     // Disable interrupts to prevent timer interrupt deadlock
     without_interrupts(|| {
         let mut scheduler_lock = lock_scheduler();
-        if let Some(scheduler) = scheduler_lock.as_mut() {
-            let target = scheduler.add_thread(thread);
-            // Reschedule this CPU only if the thread was queued here; a thread
-            // queued on another CPU is that CPU's to run, and asking this one
-            // to reschedule would only preempt whatever it is running (#1172).
-            if target == Scheduler::current_cpu_id() {
-                set_need_resched();
-            }
-            // Wake idle CPUs so they can pick up the new thread immediately
-            // rather than waiting up to 1ms for their next timer tick.
-            scheduler.send_resched_ipi();
-        } else {
+        let Some(scheduler) = scheduler_lock.as_mut() else {
             panic!("Scheduler not initialized");
+        };
+        match placement {
+            Placement::Back | Placement::Front => {
+                let target = scheduler.add_thread_inner(thread, room, matches!(placement, Placement::Front));
+                // Reschedule this CPU only if the thread was queued here; a
+                // thread queued on another CPU is that CPU's to run, and asking
+                // this one to reschedule would only preempt whatever it is
+                // running (#1172).
+                if target == Scheduler::current_cpu_id() {
+                    set_need_resched();
+                }
+                // Wake idle CPUs so they can pick up the new thread (a fork
+                // child too) immediately rather than waiting up to 1ms for
+                // their next timer tick.
+                scheduler.send_resched_ipi();
+            }
+            Placement::Cpu(cpu) => {
+                assert!(
+                    cpu < scheduler.online_cpu_count(),
+                    "CPU-affine spawn target {} is offline",
+                    cpu
+                );
+                scheduler.add_thread_inner(thread, room, false);
+                if cpu == Scheduler::current_cpu_id() {
+                    set_need_resched();
+                }
+                scheduler.send_resched_ipi_to_cpu(cpu);
+            }
         }
     });
 }
 
-/// Add a production thread that must remain on `cpu`.
+/// Publish a thread into the room `admission` reserved. Cannot fail.
+pub fn spawn_admitted(thread: Thread, admission: Admission) {
+    note_scheduler_publication();
+    admission.publish(thread, Placement::Back);
+}
+
+/// Publish a fork child into the room `admission` reserved, at the front of
+/// its queue so it runs before other waiting threads, following the
+/// convention that children exec quickly and exit. Cannot fail.
+pub fn spawn_front_admitted(thread: Thread, admission: Admission) {
+    note_scheduler_publication();
+    admission.publish(thread, Placement::Front);
+}
+
+/// Add a thread to the scheduler: the boot and test form. It reserves the
+/// thread's room as it admits it and stops the kernel if that is refused
+/// (plan 7.4). Runtime callers reserve first (`reserve_admission`) and
+/// publish with `spawn_admitted`.
+pub fn spawn(mut thread: Box<Thread>) {
+    note_scheduler_publication();
+    give_boot_wake(&mut thread);
+    #[cfg(target_arch = "x86_64")]
+    {
+        let node = Box::try_new_uninit().expect("boot: scheduler publication node");
+        if let Err((thread, room)) = spawn_x86(thread, AdmissionRoom::unreserved(), node, false) {
+            publish_locked(thread, room, Placement::Back);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    publish_locked(thread, AdmissionRoom::unreserved(), Placement::Back);
+}
+
+/// Add a production thread that must remain on `cpu`, into the room
+/// `admission` reserved.
 ///
 /// The pin it stamps is a `per_cpu_worker` pin: the caller is publishing a
 /// thread whose work lives in that CPU's per-CPU state. It has 0 callers in
 /// this tree -- the per-CPU softirq daemons that will use it are a separate
 /// change -- so no thread the kernel builds carries a pin today.
-pub fn spawn_on_cpu(mut thread: Box<Thread>, cpu: usize) {
+pub fn spawn_on_cpu_admitted(mut thread: Thread, admission: Admission, cpu: usize) {
     note_scheduler_publication();
     #[cfg(target_arch = "x86_64")]
-    {
-        assert!(cpu < online_cpus(), "CPU-affine spawn target {} is offline", cpu);
-        thread.cpu_affinity = Some(super::thread::CpuPin::per_cpu_worker(cpu));
-        let Err(returned) = spawn_x86(thread, false) else {
-            return;
-        };
-        thread = returned;
-    }
-    without_interrupts(|| {
-        let mut scheduler_lock = lock_scheduler();
-        let scheduler = scheduler_lock
-            .as_mut()
-            .expect("scheduler not initialized for CPU-affine spawn");
-        assert!(
-            cpu < scheduler.online_cpu_count(),
-            "CPU-affine spawn target {} is offline",
-            cpu
-        );
-        thread.cpu_affinity = Some(super::thread::CpuPin::per_cpu_worker(cpu));
-        scheduler.add_thread(thread);
-        if cpu == Scheduler::current_cpu_id() {
-            set_need_resched();
-        }
-        scheduler.send_resched_ipi_to_cpu(cpu);
-    });
+    assert!(cpu < online_cpus(), "CPU-affine spawn target {} is offline", cpu);
+    thread.cpu_affinity = Some(super::thread::CpuPin::per_cpu_worker(cpu));
+    admission.publish(thread, Placement::Cpu(cpu));
 }
 
 /// Test-only deterministic placement for concurrent protocol gates.
@@ -8272,33 +8572,6 @@ pub(crate) fn spawn_pinned_where_placed_for_test(thread: Box<Thread>) -> usize {
         scheduler.send_resched_ipi();
         placed_cpu
     })
-}
-
-/// Add a thread to the front of the ready queue.
-/// Used for fork children so they run before other queued threads.
-pub fn spawn_front(thread: Box<Thread>) {
-    note_scheduler_publication();
-    #[cfg(target_arch = "x86_64")]
-    let Err(thread) = spawn_x86(thread, true) else {
-        return;
-    };
-    without_interrupts(|| {
-        let mut scheduler_lock = lock_scheduler();
-        if let Some(scheduler) = scheduler_lock.as_mut() {
-            let target = scheduler.add_thread_front(thread);
-            // As in `spawn`: only the CPU the child was queued on reschedules.
-            if target == Scheduler::current_cpu_id() {
-                set_need_resched();
-            }
-            // Wake idle CPUs so the fork child is picked up immediately
-            // rather than waiting up to 1ms for their next timer tick.
-            // Without this, all 7 idle CPUs sleep through the spawn and only
-            // the spawning CPU's next timer tick dispatches the child.
-            scheduler.send_resched_ipi();
-        } else {
-            panic!("Scheduler not initialized");
-        }
-    });
 }
 
 /// x86_64: how many threads may be Terminated and not yet reclaimed, so the
@@ -9635,12 +9908,19 @@ pub fn claim_process_threads_for_kill(pid: u64) -> bool {
     if rq_live() {
         let pin = rq::Pin::new();
         let mut threads = alloc::vec::Vec::new();
+        // A refused list makes no claim, as a thread in kill custody does,
+        // and the kill takes its other path (E1-13).
+        let mut refused = false;
         rq::each_tid_of_pid(pid, |tid| {
             if let Some(thread) = pin.thread(tid) {
-                threads.push(thread);
+                if threads.try_reserve(1).is_ok() {
+                    threads.push(thread);
+                } else {
+                    refused = true;
+                }
             }
         });
-        if threads.iter().any(|thread| thread.in_kill_custody()) {
+        if refused || threads.iter().any(|thread| thread.in_kill_custody()) {
             return false;
         }
         // A thread running on another CPU can still open a section between
@@ -9708,35 +9988,52 @@ pub fn row_thread(pid: u64) -> Option<u64> {
     rq_live().then(|| rq::row_thread(pid)).flatten()
 }
 
-/// x86_64: every live thread with the process row it belongs to and its
-/// signal state, from the thread index without any lock.
+/// x86_64: the live threads with the process row each belongs to and its
+/// signal state, from the thread index without a lock. No list when it
+/// cannot be allocated: the caller then takes its process-manager path.
 #[cfg(target_arch = "x86_64")]
-pub fn live_signals() -> alloc::vec::Vec<(u64, u64, alloc::sync::Arc<crate::signal::ThreadSignals>)> {
+pub fn live_signals() -> Option<alloc::vec::Vec<(u64, u64, alloc::sync::Arc<crate::signal::ThreadSignals>)>> {
     let mut out = alloc::vec::Vec::new();
     if !rq_live() {
-        return out;
+        return Some(out);
     }
     let pin = rq::Pin::new();
+    let mut refused = false;
     rq::each_live(|tid| {
         if let Some((row, signals)) = rq::live_signals(&pin, tid) {
-            out.push((tid, row, signals));
+            if out.try_reserve(1).is_ok() {
+                out.push((tid, row, signals));
+            } else {
+                refused = true;
+            }
         }
     });
-    out
+    (!refused).then_some(out)
 }
 
-/// x86_64: the live threads of `tid`'s thread group, `tid` included, with
-/// their signal state, from the thread index without any lock.
+/// x86_64: the first live thread of `tid`'s thread group, `tid` included,
+/// whose signal state `accept` takes, from the thread index without any lock
+/// or allocation (E1-13).
 #[cfg(target_arch = "x86_64")]
-pub fn group_signals(tid: u64) -> alloc::vec::Vec<(u64, alloc::sync::Arc<crate::signal::ThreadSignals>)> {
+pub fn find_group_signals(
+    tid: u64,
+    mut accept: impl FnMut(u64, &alloc::sync::Arc<crate::signal::ThreadSignals>) -> bool,
+) -> Option<(u64, alloc::sync::Arc<crate::signal::ThreadSignals>)> {
     if !rq_live() {
-        return alloc::vec::Vec::new();
+        return None;
     }
     let pin = rq::Pin::new();
-    rq::group_threads(tid)
-        .into_iter()
-        .filter_map(|member| rq::live_signals(&pin, member).map(|(_, signals)| (member, signals)))
-        .collect()
+    let mut found = None;
+    rq::visit_group_threads(tid, |member| {
+        if let Some((_, signals)) = rq::live_signals(&pin, member) {
+            if accept(member, &signals) {
+                found = Some((member, signals));
+                return false;
+            }
+        }
+        true
+    });
+    found
 }
 
 /// Thread `tid`'s state. x86_64: read under the lock of the CPU that owns
@@ -10958,7 +11255,7 @@ fn boot_test_thread(privilege: ThreadPrivilege) -> Result<Box<Thread>, &'static 
         VirtAddr::new(0x1000),
         VirtAddr::new(0),
         privilege,
-    );
+    )?;
     Ok(Box::new(thread))
 }
 
@@ -10985,7 +11282,7 @@ fn teardown_token_pick(cpu: usize, running_requeued: bool) -> Result<(), &'stati
     dying.set_terminated();
     dying.owner_pid = Some(DYING_PID);
     let dying_id = dying.id();
-    sched.admit_thread(dying);
+    sched.admit_thread(dying, AdmissionRoom::unreserved());
     sched.cpu_state[other].current_thread = Some(dying_id);
 
     let mut running_id = None;
@@ -10993,7 +11290,7 @@ fn teardown_token_pick(cpu: usize, running_requeued: bool) -> Result<(), &'stati
         let mut running = boot_test_thread(ThreadPrivilege::Kernel)?;
         running.set_running();
         let id = running.id();
-        sched.admit_thread(running);
+        sched.admit_thread(running, AdmissionRoom::unreserved());
         sched.cpu_state[cpu].current_thread = Some(id);
         sched.per_cpu_queues[cpu].push_back(id);
         running_id = Some(id);
@@ -11058,7 +11355,7 @@ fn switched_out_owner() -> Result<(), &'static str> {
     let mut sched = Scheduler::new(idle);
     let thread = boot_test_thread(ThreadPrivilege::User)?;
     let tid = thread.id();
-    sched.admit_thread(thread);
+    sched.admit_thread(thread, AdmissionRoom::unreserved());
 
     if sched.foreign_owner(tid, SELECTING).is_some() {
         return Err("a thread no CPU names was reported owned by another CPU");

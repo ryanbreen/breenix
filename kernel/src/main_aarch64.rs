@@ -2201,7 +2201,7 @@ fn init_scheduler() {
         boot_stack_bottom,
         dummy_tls,
         ThreadPrivilege::Kernel,
-    ));
+    ).expect("boot: idle thread"));
 
     // CRITICAL: Set kernel_stack_top to CPU 0's boot stack. Without this,
     // setup_idle_return_arm64 falls back to Aarch64PerCpu::kernel_stack_top()

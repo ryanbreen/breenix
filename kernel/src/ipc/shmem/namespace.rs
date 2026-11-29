@@ -267,11 +267,15 @@ impl Slot {
             .as_mut()
             .and_then(|m| m.find_process_by_thread_mut(self.tid))
             .ok_or(errno::ESRCH as u64)?;
+        // The hold is spent whatever install_held returns: a refused install
+        // gives the slot back itself (a thread exec's kill marked), so the
+        // drop must not release that number again in a later hold, when a
+        // CLONE_FILES sharer may have reserved it.
+        self.installed = true;
         let fd = process
             .fd_table
             .install_held(self.fd, descriptor)
             .map_err(|_| errno::ESRCH as u64)?;
-        self.installed = true;
         Ok(fd as u64)
     }
 }

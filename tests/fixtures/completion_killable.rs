@@ -22,10 +22,11 @@ mod memory {
         impl<T> std::ops::DerefMut for SlabBox<T> {
             fn deref_mut(&mut self) -> &mut T { &mut self.0 }
         }
-        impl Clone for SlabBox<crate::signal::types::SignalTable> {
-            fn clone(&self) -> Self {
+        impl SlabBox<crate::signal::types::SignalTable> {
+            // Production's copy is fallible (E1-13); this host stand-in is not.
+            pub fn try_clone(&self) -> Result<Self, std::alloc::AllocError> {
                 // SignalTable contains only two arrays of Copy ABI records.
-                Self(Box::new(unsafe { std::ptr::read(&**self) }))
+                Ok(Self(Box::new(unsafe { std::ptr::read(&**self) })))
             }
         }
     }

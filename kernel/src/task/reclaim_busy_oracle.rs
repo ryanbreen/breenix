@@ -216,10 +216,7 @@ fn insert_clone_vm_member(
         VirtAddr::new(0x0001_0000),
         crate::task::thread::ThreadPrivilege::Kernel,
     );
-    #[cfg(target_arch = "x86_64")]
     let mut thread = thread.ok()?;
-    #[cfg(target_arch = "aarch64")]
-    let mut thread = thread;
     thread.owner_pid = Some(pid.as_u64());
     process.set_main_thread(thread);
     process.inherited_cr3 = Some(leader_root);

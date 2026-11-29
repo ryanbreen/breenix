@@ -2114,6 +2114,26 @@ impl ProcessPageTable {
         true
     }
 
+    /// `store_user_u32`, telling a refusal from a word the table does not
+    /// store to: Err when the word lies in a copy-on-write page whose private
+    /// copy could not be made, Ok(false) when the word is unaligned, outside
+    /// user space, unmapped or read-only.
+    pub(crate) fn try_store_user_u32(&mut self, addr: u64, value: u32, pid: u64) -> Result<bool, &'static str> {
+        if self.store_user_u32(addr, value, pid) {
+            return Ok(true);
+        }
+        let still_cow = addr % 4 == 0
+            && addr < USER_STACK_REGION_END
+            && self
+                .get_page_info(Page::<Size4KiB>::containing_address(VirtAddr::new(addr)))
+                .is_some_and(|(_, flags)| is_cow_page(flags));
+        if still_cow {
+            Err("copy-on-write frame refused")
+        } else {
+            Ok(false)
+        }
+    }
+
     /// Resolve a CoW write while the caller owns this process's page table.
     /// Signal delivery already holds PROCESS_MANAGER and must not fault into a
     /// handler that reacquires it. The ordinary data-abort path shares this
