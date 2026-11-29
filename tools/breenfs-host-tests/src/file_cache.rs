@@ -406,3 +406,21 @@ fn a_writeback_copies_no_frame_freed_after_its_snapshot() {
         assert!(bytes[at + 1..at + BLOCK_SIZE] == made[0].1[at + 1..at + BLOCK_SIZE], "page {page}'s other bytes");
     }
 }
+
+/// Direct reclaim over clean, unbound pages that were all referenced: its
+/// first batch promotes them to the active list, which leaves the inactive
+/// list empty, and the call still has a batch of scan budget for aging
+/// them back. It frees pages with that budget. Red at 4ddbaf390, where the
+/// call stopped at the empty inactive list and freed 0.
+#[test]
+fn direct_reclaim_ages_promoted_pages_within_its_budget() {
+    own_lru_pool();
+    let (fs, made) = files(3_406_012, &[b"hot"], &[RECLAIM_BATCH]);
+    let node = fs.open(made[0].0).unwrap();
+    let length = made[0].1.len() as u64;
+    assert!(map_bytes(&node, length).unwrap() == made[0].1);
+    assert!(map_bytes(&node, length).unwrap() == made[0].1);
+    let report = reclaim(RECLAIM_BATCH, false);
+    assert!(report.freed > 0, "direct reclaim freed nothing: {report:?}");
+    assert!(report.scanned <= 2 * RECLAIM_BATCH, "pages looked at: {report:?}");
+}
