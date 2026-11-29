@@ -114,6 +114,9 @@ pub(crate) struct PendingProcessReclaim {
     last_pass: u32,
     proof_failures: u8,
     parked: Option<ParkRecord>,
+    /// Room on the queue held for this receipt, spent by its first
+    /// queueing: a fatal exec's (`exit_reclaim_room` on the row).
+    room: Option<ReclaimRoom>,
 }
 
 #[derive(Clone, Copy)]
@@ -663,6 +666,7 @@ pub(crate) fn defer_superseded_roots(
         last_pass: 0,
         proof_failures: 0,
         parked: None,
+        room: None,
     })
 }
 
@@ -730,6 +734,8 @@ pub(crate) fn defer_process_resources(
         last_pass: 0,
         proof_failures: 0,
         parked: None,
+        // A fatal exec left its reclaim room here (`exec::end_exec_past_point_of_no_return`).
+        room: process.exit_reclaim_room.take(),
     }
 }
 
@@ -806,12 +812,13 @@ pub(crate) fn reserve_process_reclaim() -> Result<ReclaimRoom, super::fallible::
 /// `enqueue_process_reclaim` into the room `room` holds, which does not
 /// allocate. With no room it queues as `enqueue_process_reclaim` does.
 pub(crate) fn enqueue_reserved_process_reclaim(
-    reclaim: PendingProcessReclaim,
+    mut reclaim: PendingProcessReclaim,
     room: Option<ReclaimRoom>,
 ) -> bool {
     if crate::process::process_manager_held_on_current_cpu() {
         crate::trace_count!(crate::tracing::providers::teardown::RECLAIM_ENQUEUE_UNDER_PM);
     }
+    let room = room.or_else(|| reclaim.room.take());
     push_pending_or_abandon(reclaim, room)
 }
 
@@ -883,13 +890,15 @@ fn settle_abandoned_retirement(pid: u64) {
 }
 
 /// Returns whether the receipt was queued rather than abandoned.
-pub(crate) fn enqueue_process_reclaim(reclaim: PendingProcessReclaim) -> bool {
+pub(crate) fn enqueue_process_reclaim(mut reclaim: PendingProcessReclaim) -> bool {
     if crate::process::process_manager_held_on_current_cpu() {
         crate::trace_count!(crate::tracing::providers::teardown::RECLAIM_ENQUEUE_UNDER_PM);
     }
     #[cfg(all(target_arch = "aarch64", feature = "force_reclaim_queue_contention"))]
     let forced = force_reclaim_queue_contention(&reclaim).then_some(reclaim.pid);
-    let queued = push_pending_or_abandon(reclaim, None);
+    // Into the room a fatal exec held for this receipt, when it has one.
+    let room = reclaim.room.take();
+    let queued = push_pending_or_abandon(reclaim, room);
     #[cfg(all(target_arch = "aarch64", feature = "force_reclaim_queue_contention"))]
     if let Some(pid) = forced {
         if FORCED_CONTENTION_PROBE_FAILED.load(Ordering::Acquire) {
@@ -2219,6 +2228,7 @@ fn boot_test_reclaim(pid: u64) -> PendingProcessReclaim {
         last_pass: 0,
         proof_failures: 0,
         parked: None,
+        room: None,
     }
 }
 

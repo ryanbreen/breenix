@@ -433,6 +433,10 @@ pub struct Process {
     /// group as a fatal signal's otherwise does
     /// (`terminate_thread_group_peers`): that thread lives on as the process.
     pub killed_by_exec: bool,
+    /// Room on the reclaim queue an exec ended past its point of no return
+    /// left for this row's exit (`exec::end_exec_past_point_of_no_return`),
+    /// carried by the exit's receipt (`defer_process_resources`).
+    pub(crate) exit_reclaim_room: Option<crate::task::process_task::ReclaimRoom>,
     /// The row has its exec PID, but scheduler ownership has not caught up.
     /// PM serializes this flag with kill claiming; such kills stay pending.
     pub(crate) exec_owner_pending: bool,
@@ -626,6 +630,7 @@ impl Process {
             clear_child_tid: None,
             exit_started: false,
             killed_by_exec: false,
+            exit_reclaim_room: None,
             exec_owner_pending: false,
             user_stack_bottom: 0,
             user_stack_top: 0,

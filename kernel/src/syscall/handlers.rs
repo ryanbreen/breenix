@@ -1964,10 +1964,10 @@ pub fn sys_execv_with_frame(
         // Room on the reclaim queue for the roots the commit supersedes, held
         // before the commit and before any peer is ended: after the commit a
         // queue that cannot grow would abandon them (E1-13).
-        let mut reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
+        let reclaim_room = core::cell::Cell::new(match crate::task::process_task::reserve_process_reclaim() {
             Ok(room) => Some(room),
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
-        };
+        });
         // `attempt` gives back `GroupRunning` while another thread of the
         // process still runs (`ProcessManager::exec_blocked_by_group`);
         // `exec_point::run` ends that thread and tries again.
@@ -2068,7 +2068,7 @@ pub fn sys_execv_with_frame(
             |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
             |pid| super::exec::end_other_threads(pid),
             attempt,
-            |pid| super::exec::end_exec_past_point_of_no_return(pid),
+            |pid| super::exec::end_exec_past_point_of_no_return(pid, reclaim_room.take()),
         ) {
             Ok(result) => result,
             Err(errno) => return SyscallResult::Err(errno),
@@ -2165,10 +2165,10 @@ pub fn sys_execv_with_frame(
         // Room on the reclaim queue for the roots the commit supersedes, held
         // before the commit and before any peer is ended: after the commit a
         // queue that cannot grow would abandon them (E1-13).
-        let mut reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
+        let reclaim_room = core::cell::Cell::new(match crate::task::process_task::reserve_process_reclaim() {
             Ok(room) => Some(room),
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
-        };
+        });
         // `attempt` gives back `GroupRunning` while another thread of the
         // process still runs (`ProcessManager::exec_blocked_by_group`);
         // `exec_point::run` ends that thread and tries again.
@@ -2272,7 +2272,7 @@ pub fn sys_execv_with_frame(
             |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
             |pid| super::exec::end_other_threads(pid),
             attempt,
-            |pid| super::exec::end_exec_past_point_of_no_return(pid),
+            |pid| super::exec::end_exec_past_point_of_no_return(pid, reclaim_room.take()),
         ) {
             Ok(result) => result,
             Err(errno) => return SyscallResult::Err(errno),
