@@ -183,9 +183,32 @@ fn map_range_with_reader(
                 }
             }
         };
-        if let Err(e) =
-            crate::syscall::mmap::clear_for_mapping(process, start, start + len, prot, flags)
-        {
+        // MAP_LOCKED locks the mapping as mlock would: past RLIMIT_MEMLOCK is
+        // EAGAIN (mmap(2)), and room for the lock is reserved, before the
+        // range is cleared, so a refusal leaves the mapping a MAP_FIXED
+        // request would replace.
+        let locked = flags.bits() & 0x2000 != 0;
+        if locked {
+            let refused = crate::syscall::memory_advice::check_limit(
+                process,
+                process.memory_locks.additional(start, start + len),
+            )
+            .map_err(|_| EAGAIN as u64)
+            .and_then(|()| process.memory_locks.reserve_split());
+            if let Err(e) = refused {
+                memory_common::release_placement(process, start, start + len);
+                process.mmap_hint = hint;
+                return Err(e);
+            }
+        }
+        if let Err(e) = crate::syscall::mmap::clear_for_mapping(
+            process,
+            start,
+            start + len,
+            prot,
+            flags,
+            crate::syscall::mmap::EmptyTables::Reclaim,
+        ) {
             process.mmap_hint = hint;
             return Err(e);
         }
@@ -201,23 +224,23 @@ fn map_range_with_reader(
         vma.shm_offset = offset;
         process.push_vma(vma);
         crate::syscall::memory_advice::record_future(process, start, start + len);
+        if locked {
+            // The room reserved above holds: the clear's removal reserved its
+            // own split, and an MCL_FUTURE record of this range merges.
+            process
+                .memory_locks
+                .insert_reserved(start, start + len)
+                .expect("reserved MAP_LOCKED interval");
+        }
         (
             start,
-            process.memory_locks.future && !process.memory_locks.onfault,
+            locked || (process.memory_locks.future && !process.memory_locks.onfault),
         )
     };
-    if flags.bits() & 0x2000 != 0 {
-        match crate::syscall::memory_advice::sys_mlock(start, len) {
-            crate::syscall::SyscallResult::Err(e) => {
-                let _ = crate::syscall::mmap::sys_munmap(start, len);
-                return Err(e);
-            }
-            crate::syscall::SyscallResult::Ok(_) => {}
-        }
-    }
     if populate || (flags.contains(MmapFlags::POPULATE) && flags.bits() & 0x10000 == 0) {
-        // MAP_POPULATE is best effort, as for ordinary mmap; mlockall's
-        // reservation is retained even if part of the mapping hits EOF/OOM.
+        // MAP_POPULATE and MAP_LOCKED populate as far as they can: neither
+        // fails the mapping when population runs out of memory (mmap(2)).
+        // A lock is kept even if part of the mapping hits EOF/OOM.
         let _ = crate::syscall::memory_advice::populate(tid, start, start + len);
     }
     Ok(start)

@@ -47,6 +47,7 @@ mod threads;
 mod uchar;
 mod conf;
 mod cwd;
+mod program_break;
 pub use cwd::getcwd;
 mod sysinfo;
 mod mntent;
@@ -1162,40 +1163,6 @@ pub unsafe extern "C" fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32 {
     result_unit_to_c_int(libbreenix::memory::mprotect(addr, len, prot))
 }
 
-/// Change the program break (heap end).
-#[no_mangle]
-pub unsafe extern "C" fn brk(addr: *mut u8) -> i32 {
-    let result = libbreenix::memory::brk(addr as u64);
-
-    if result == 0 && !addr.is_null() {
-        *__errno_location() = libbreenix::Errno::ENOMEM as i32;
-        -1
-    } else {
-        0
-    }
-}
-
-/// Allocate memory by moving the program break.
-#[no_mangle]
-pub unsafe extern "C" fn sbrk(increment: isize) -> *mut u8 {
-    if increment == 0 {
-        return libbreenix::memory::get_brk() as *mut u8;
-    }
-
-    if increment < 0 {
-        *__errno_location() = libbreenix::Errno::EINVAL as i32;
-        return usize::MAX as *mut u8;
-    }
-
-    let result = libbreenix::memory::sbrk(increment as usize);
-
-    if result.is_null() {
-        *__errno_location() = libbreenix::Errno::ENOMEM as i32;
-        usize::MAX as *mut u8
-    } else {
-        result
-    }
-}
 
 // =============================================================================
 // Memory Constants (re-exported for convenience)

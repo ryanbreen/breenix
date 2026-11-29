@@ -48,6 +48,7 @@ pub mod slab_cache;
 pub mod span_arena;
 pub mod stack;
 pub(crate) mod stack_growth;
+pub mod table_prepare;
 pub mod table_reclaim;
 pub mod tlb;
 #[cfg(target_arch = "x86_64")]
@@ -299,9 +300,14 @@ pub fn debug_memory_info() {
     // Heap information
     log::info!("\nHeap Information:");
     use alloc::vec::Vec;
-    let test_vec: Vec<u8> = Vec::with_capacity(1024);
-    log::info!("  - Test vector capacity: {} bytes", test_vec.capacity());
-    log::info!("  - Test vector ptr: {:p}", test_vec.as_ptr());
+    let mut test_vec: Vec<u8> = Vec::new();
+    match test_vec.try_reserve_exact(1024) {
+        Ok(()) => {
+            log::info!("  - Test vector capacity: {} bytes", test_vec.capacity());
+            log::info!("  - Test vector ptr: {:p}", test_vec.as_ptr());
+        }
+        Err(_) => log::error!("  - Test vector allocation of 1024 bytes refused"),
+    }
 
     // Stack allocation area info
     log::info!("\nStack Allocation Areas:");

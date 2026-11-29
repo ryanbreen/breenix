@@ -146,6 +146,16 @@ pub fn sys_brk(addr: u64) -> SyscallResult {
                 new_top
             );
 
+            // The tables for the whole growth are made before the first page
+            // is mapped, from frames taken before any is linked, so a refusal
+            // here leaves the heap and its tables as they were.
+            if let Err(e) = page_table.prepare_user_range(old_top, new_top) {
+                log::error!("sys_brk: no page tables for {:#x}..{:#x}: {}", old_top, new_top, e);
+                for frame in &frames {
+                    crate::memory::frame_allocator::deallocate_frame(*frame);
+                }
+                return SyscallResult::Ok(current_break);
+            }
             let flags = PageTableFlags::PRESENT
                 | PageTableFlags::WRITABLE
                 | PageTableFlags::USER_ACCESSIBLE;

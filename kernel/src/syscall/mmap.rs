@@ -208,8 +208,8 @@ pub fn sys_mmap(
         } else {
             length
         };
-        if super::memory_advice::prepare_future(process, lock_bytes).is_err() {
-            return SyscallResult::Err(crate::syscall::errno::EAGAIN as u64);
+        if let Err(errno) = super::memory_advice::prepare_future_mapping(process, lock_bytes) {
+            return SyscallResult::Err(errno);
         }
 
         // Otherwise a free, page-aligned hint is used as it is, and failing
@@ -240,6 +240,13 @@ pub fn sys_mmap(
 
         if process.page_table.is_none() {
             log::error!("sys_mmap: No page table for process!");
+            super::memory_common::release_placement(process, start_addr, end_addr);
+            return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+        }
+        // Room for the VMA and the pieces a replacement leaves, made before a
+        // file mapping clears set-ID bits; clear_for_mapping reserves again,
+        // which allocates only if another mapping used this room meanwhile.
+        if process.vmas.try_reserve(3).is_err() {
             super::memory_common::release_placement(process, start_addr, end_addr);
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         }
@@ -298,7 +305,9 @@ pub fn sys_mmap(
             prot,
             flags,
         );
-        if let Err(errno) = clear_for_mapping(process, start_addr, end_addr, prot, flags) {
+        if let Err(errno) =
+            clear_for_mapping(process, start_addr, end_addr, prot, flags, EmptyTables::Reclaim)
+        {
             drop(guard);
             return give_back(errno);
         }
@@ -423,6 +432,17 @@ fn free_hint(process: &crate::process::Process, addr: u64, length: u64) -> Optio
     .then_some(start)
 }
 
+/// What `unmap_range` does with the page tables the removed range leaves
+/// empty.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EmptyTables {
+    /// Give back those no surviving VMA needs, as munmap does.
+    Reclaim,
+    /// Keep them: a new mapping of the range, prepared before the range was
+    /// cleared, maps into them.
+    Keep,
+}
+
 /// Make `[start, end)` ready for a new VMA with `prot` and `flags`, with room
 /// reserved to push it and, under mlockall(MCL_FUTURE), to record its lock
 /// (EAGAIN past RLIMIT_MEMLOCK). The mapping must fit RLIMIT_AS and
@@ -431,13 +451,17 @@ fn free_hint(process: &crate::process::Process, addr: u64, length: u64) -> Optio
 /// VMAs that extend past either end, in the same PROCESS_MANAGER section as
 /// the caller's push, so no other thread sees the range empty. Any other
 /// mapping finds the range taken because another thread mapped there after it
-/// was chosen: EEXIST for MAP_FIXED_NOREPLACE, ENOMEM otherwise.
+/// was chosen: EEXIST for MAP_FIXED_NOREPLACE, ENOMEM otherwise. The
+/// refusals come before the replaced mapping is removed, so a refused
+/// MAP_FIXED leaves it, and its data, as they were. `tables` says what the
+/// removal does with the tables it empties.
 pub(crate) fn clear_for_mapping(
     process: &mut crate::process::Process,
     start: u64,
     end: u64,
     prot: Protection,
     flags: MmapFlags,
+    tables: EmptyTables,
 ) -> Result<(), u64> {
     // The range is published now, or refused: either way it is no longer a
     // placement waiting to be published.
@@ -464,12 +488,14 @@ pub(crate) fn clear_for_mapping(
     }
     // Under mlockall(MCL_FUTURE), room to record the new VMA's lock, which
     // the caller records once it has pushed the VMA.
-    super::memory_advice::prepare_future(process, process.memory_locks.additional(start, end))
-        .map_err(|_| crate::syscall::errno::EAGAIN as u64)?;
+    super::memory_advice::prepare_future_mapping(
+        process,
+        process.memory_locks.additional(start, end),
+    )?;
     if !mapped {
         return Ok(());
     }
-    unmap_range(process, start, end)
+    unmap_range(process, start, end, tables)
 }
 
 /// The descriptor, file handle and write access for a file-backed mmap
@@ -544,9 +570,6 @@ fn map_file(
     may_write: bool,
 ) -> Result<(u64, bool), u64> {
     use crate::memory::file_map::{self, MapError};
-    if vma.flags.bits() & 3 != 2 && vma.prot.contains(Protection::WRITE) {
-        drop_writer_privilege(&handle)?;
-    }
     let object = handle.clone();
     let abandon = |errno: u64| {
         object.map.abandon_population();
@@ -561,6 +584,18 @@ fn map_file(
         _ => file_map::populate(&handle, pgoff, vma.size() / PAGE_SIZE),
     };
     let _population = population.map_err(|error: MapError| error.errno() as u64)?;
+    // The set-ID clear changes the inode, so the refusals that can come
+    // before it do: the population above, and room for the binding (the
+    // caller reserved room for the VMA). It takes the filesystem lock, which
+    // PROCESS_MANAGER may not hold, and it precedes publication, so no store
+    // can reach the file first.
+    handle
+        .map
+        .reserve_binding()
+        .map_err(|_| abandon(ErrorCode::OutOfMemory as u64))?;
+    if vma.flags.bits() & 3 != 2 && vma.prot.contains(Protection::WRITE) {
+        drop_writer_privilege(&handle).map_err(|errno| abandon(errno))?;
+    }
     let _binding = handle.map.allow_mapping_binding().map_err(|errno| abandon(errno as u64))?;
     let mut vma = Some(vma);
     let mut result = Err(ErrorCode::IoError as u64);
@@ -612,13 +647,14 @@ fn map_file(
                 } else {
                     None
                 };
-                if let Err(errno) = clear_for_mapping(process, start, end, vma.prot, vma.flags) {
-                    return Err(abandon(errno));
-                }
+                // The binding is registered before the range is cleared,
+                // covering no page until the clear has succeeded, so a refusal
+                // of either leaves the mapping a MAP_FIXED request would
+                // replace.
                 let Some(page_table) = process.page_table.as_deref() else {
                     return Err(abandon(ErrorCode::OutOfMemory as u64));
                 };
-                match file_map::bind(
+                let binding = match file_map::bind_pending(
                     handle.clone(),
                     pid,
                     page_table,
@@ -628,9 +664,17 @@ fn map_file(
                     claim,
                     false,
                 ) {
-                    Ok(binding) => vma.backing = Some(binding),
+                    Ok(binding) => binding,
                     Err(error) => return Err(abandon(bind_errno(error))),
+                };
+                if let Err(errno) =
+                    clear_for_mapping(process, start, end, vma.prot, vma.flags, EmptyTables::Reclaim)
+                {
+                    drop(binding);
+                    return Err(abandon(errno));
                 }
+                binding.cover(&vma);
+                vma.backing = Some(binding);
                 process.push_vma(vma);
                 super::memory_advice::record_future(process, start, end);
                 Ok((
@@ -676,6 +720,55 @@ fn file_vma_errno(error: &'static str) -> u64 {
         }
         _ => ErrorCode::OutOfMemory as u64,
     }
+}
+
+/// mprotect's checks of `[addr, end_addr)` before any change: the range's
+/// pages in VMAs (ENOMEM), each VMA allowing `prot` (EACCES), RLIMIT_DATA for the
+/// private pages it makes writable (ENOMEM), and room for the two VMA splits
+/// (ENOMEM). Returns how many file VMA parts the range has. PM held.
+fn mprotect_check(
+    process: &mut crate::process::Process,
+    addr: u64,
+    end_addr: u64,
+    new_prot: Protection,
+) -> Result<usize, u64> {
+    let mut cursor = addr;
+    let mut added_data = 0u64;
+    let mut file_parts = 0usize;
+    while cursor < end_addr {
+        let Some(vma) = process
+            .vmas
+            .iter()
+            .find(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
+        else {
+            return Err(super::errno::ENOMEM as u64);
+        };
+        if !crate::ipc::shmem::mprotect_allowed(vma, new_prot) {
+            return Err(super::errno::EACCES as u64);
+        }
+        let next = vma.end.as_u64().min(end_addr);
+        if vma.flags.contains(MmapFlags::PRIVATE)
+            && !vma.prot.contains(Protection::WRITE)
+            && new_prot.contains(Protection::WRITE)
+        {
+            added_data = added_data.saturating_add(next - cursor);
+        }
+        if vma.backing.is_some() {
+            file_parts += 1;
+        }
+        cursor = next;
+    }
+    if added_data != 0
+        && process.data_bytes().saturating_add(added_data)
+            > process.limits.get(crate::process::limits::DATA).soft
+    {
+        return Err(super::errno::ENOMEM as u64);
+    }
+    process
+        .vmas
+        .try_reserve(2)
+        .map_err(|_| super::errno::ENOMEM as u64)?;
+    Ok(file_parts)
 }
 
 /// Syscall 10: mprotect - Change protection of memory region
@@ -731,17 +824,30 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     };
 
     // Shared file mappings that may become writable clear their files' set-ID
-    // bits first, under the filesystem lock, which PROCESS_MANAGER may not hold.
-    if new_prot.contains(Protection::WRITE) {
-        let writers = {
-            let mut manager_guard = crate::process::manager_for_address_space(current_thread_id);
-            let Some((_, process)) = manager_guard
-                .as_mut()
-                .and_then(|manager| manager.find_address_space_by_thread_mut(current_thread_id))
-            else {
-                return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-            };
-            let mut writers = alloc::vec::Vec::new();
+    // bits under the filesystem lock, which PROCESS_MANAGER may not hold, and
+    // before any store can reach them. The refusals that need no change come
+    // first, in this section: the range's coverage, access and RLIMIT_DATA,
+    // and room for the VMA splits and the file parts. The section that
+    // changes the range checks them again, since another thread may have
+    // changed it meanwhile.
+    let mut plans = alloc::vec::Vec::new();
+    let writers = {
+        let mut manager_guard = crate::process::manager_for_address_space(current_thread_id);
+        let Some((_, process)) = manager_guard
+            .as_mut()
+            .and_then(|manager| manager.find_address_space_by_thread_mut(current_thread_id))
+        else {
+            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
+        };
+        let file_parts = match mprotect_check(process, addr, end_addr, new_prot) {
+            Ok(file_parts) => file_parts,
+            Err(errno) => return SyscallResult::Err(errno),
+        };
+        if plans.try_reserve(file_parts).is_err() {
+            return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+        }
+        let mut writers = alloc::vec::Vec::new();
+        if new_prot.contains(Protection::WRITE) {
             for vma in process.vmas.iter().filter(|v| v.start.as_u64() < end_addr && addr < v.end.as_u64()) {
                 if vma.prot.contains(Protection::WRITE) {
                     continue;
@@ -753,12 +859,12 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
                     writers.push(handle);
                 }
             }
-            writers
-        };
-        for handle in &writers {
-            if let Err(errno) = drop_writer_privilege(handle) {
-                return SyscallResult::Err(errno);
-            }
+        }
+        writers
+    };
+    for handle in &writers {
+        if let Err(errno) = drop_writer_privilege(handle) {
+            return SyscallResult::Err(errno);
         }
     }
 
@@ -781,75 +887,109 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         }
     };
 
-    // Validate complete coverage and the added DATA charge before changing any VMA.
-    let mut cursor = addr;
-    let mut added_data = 0u64;
-    while cursor < end_addr {
-        let Some(vma) = process
-            .vmas
-            .iter()
-            .find(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
-        else {
-            return SyscallResult::Err(super::errno::ENOMEM as u64);
-        };
-        if !crate::ipc::shmem::mprotect_allowed(vma, new_prot) {
-            return SyscallResult::Err(super::errno::EACCES as u64);
-        }
-        let next = vma.end.as_u64().min(end_addr);
-        if vma.flags.contains(MmapFlags::PRIVATE)
-            && !vma.prot.contains(Protection::WRITE)
-            && new_prot.contains(Protection::WRITE)
-        {
-            added_data = added_data.saturating_add(next - cursor);
-        }
-        cursor = next;
-    }
-    if added_data != 0
-        && process.data_bytes().saturating_add(added_data)
-            > process.limits.get(crate::process::limits::DATA).soft
-    {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
-    }
-    if process.vmas.try_reserve(2).is_err() {
-        return SyscallResult::Err(super::errno::ENOMEM as u64);
-    }
-    let Some(page_table) = process.page_table.as_deref_mut() else {
+    let file_parts = match mprotect_check(process, addr, end_addr, new_prot) {
+        Ok(file_parts) => file_parts,
+        Err(errno) => return SyscallResult::Err(errno),
+    };
+    let crate::process::Process {
+        vmas, page_table, id, ..
+    } = process;
+    let Some(page_table) = page_table.as_deref_mut() else {
         return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+    };
+    let pid = id.as_u64();
+
+    // Prepare: everything that can be refused runs before any protection
+    // changes. Each file part is split out with its copies referenced and its
+    // authority counted (file_map::protect_prepare). Each resident shared
+    // copy-on-write page of another VMA gets its private copy now, which
+    // keeps its contents: once a page loses WRITE, its CoW flag must not turn
+    // a forbidden write into an allowed copy. A refusal undoes the file parts
+    // prepared so far, so the PTEs, bindings and VMAs are as they were; the
+    // private copies stay, unchanged in content.
+    if plans.try_reserve(file_parts).is_err() {
+        return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+    }
+    let abandon = |plans: alloc::vec::Vec<crate::memory::file_map::ProtectPlan>,
+                   vmas: &mut alloc::vec::Vec<Vma>| {
+        for plan in plans.into_iter().rev() {
+            plan.abandon(vmas);
+        }
     };
     let mut cursor = addr;
     while cursor < end_addr {
-        let index = process
-            .vmas
+        let Some(index) = vmas
             .iter()
             .position(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
-            .unwrap();
-        let next = process.vmas[index].end.as_u64().min(end_addr);
-        match crate::memory::file_map::protect(
-            &mut process.vmas,
-            page_table,
-            cursor,
-            next,
-            new_prot,
-        ) {
-            Ok(true) => {
-                cursor = next;
+        else {
+            abandon(plans, vmas);
+            return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+        };
+        let next = vmas[index].end.as_u64().min(end_addr);
+        if vmas[index].backing.is_some() {
+            match crate::memory::file_map::protect_prepare(vmas, page_table, cursor, next, new_prot) {
+                // Room was reserved above for each file part.
+                Ok(plan) => plans.push(plan),
+                Err(error) => {
+                    abandon(plans, vmas);
+                    return SyscallResult::Err(file_vma_errno(error));
+                }
+            }
+            cursor = next;
+            continue;
+        }
+        let shm_private =
+            vmas[index].shm.is_some() && vmas[index].flags.contains(MmapFlags::PRIVATE);
+        let mut from = cursor;
+        while let Some(page) = page_table.next_mapped_page(from, next) {
+            from = page.start_address().as_u64() + PAGE_SIZE;
+            if shm_private {
                 continue;
             }
-            Ok(false) => {}
-            Err(error) => return SyscallResult::Err(file_vma_errno(error)),
+            let Some((_, old_flags)) = page_table.get_page_info(page) else {
+                continue;
+            };
+            if crate::memory::process_memory::is_cow_page(old_flags)
+                && !page_table.resolve_cow_write(page.start_address().as_u64(), pid)
+            {
+                abandon(plans, vmas);
+                return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+            }
         }
-        let (start, end) = (
-            process.vmas[index].start.as_u64(),
-            process.vmas[index].end.as_u64(),
-        );
-        let new_flags = crate::memory::anon_map::page_flags(new_prot);
-        let root = page_table.level_4_frame().start_address().as_u64();
+        cursor = next;
+    }
+
+    // Commit: no step below allocates. The file parts take their new
+    // protection, then each other VMA's pages and the VMA itself.
+    for plan in plans {
+        if let Err(error) =
+            crate::memory::file_map::protect_commit(vmas, page_table, plan, new_prot)
+        {
+            return SyscallResult::Err(file_vma_errno(error));
+        }
+    }
+    let root = page_table.level_4_frame().start_address().as_u64();
+    let new_flags = crate::memory::anon_map::page_flags(new_prot);
+    let mut cursor = addr;
+    while cursor < end_addr {
+        let Some(index) = vmas
+            .iter()
+            .position(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
+        else {
+            return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
+        };
+        let next = vmas[index].end.as_u64().min(end_addr);
+        if vmas[index].backing.is_some() {
+            cursor = next;
+            continue;
+        }
+        let (start, end) = (vmas[index].start.as_u64(), vmas[index].end.as_u64());
         let mut from = cursor;
         while let Some(page) = page_table.next_mapped_page(from, next) {
             from = page.start_address().as_u64() + PAGE_SIZE;
             match crate::ipc::shmem::protect_page(
                 page_table,
-                &process.vmas[index],
+                &vmas[index],
                 page.start_address().as_u64(),
                 new_prot,
             ) {
@@ -860,16 +1000,8 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
                 Ok(false) => {}
                 Err(errno) => return SyscallResult::Err(errno),
             }
-            let Some((_, old_flags)) = page_table.get_page_info(page) else {
+            if page_table.get_page_info(page).is_none() {
                 continue;
-            };
-            // Once a shared private page loses WRITE, its CoW flag must not
-            // turn a forbidden write into an allowed copy. Privatize resident
-            // CoW pages before changing permissions; untouched pages stay sparse.
-            if crate::memory::process_memory::is_cow_page(old_flags)
-                && !page_table.resolve_cow_write(page.start_address().as_u64(), process.id.as_u64())
-            {
-                return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
             }
             if page_table.update_page_flags(page, new_flags).is_err() {
                 return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
@@ -878,16 +1010,17 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         }
         // Leave the untouched prefix/suffix with their original fault permissions.
         let prefix = (start < cursor)
-            .then(|| process.vmas[index].piece(VirtAddr::new(start), VirtAddr::new(cursor)));
-        let suffix = (next < end)
-            .then(|| process.vmas[index].piece(VirtAddr::new(next), VirtAddr::new(end)));
-        process.vmas[index] = process.vmas[index].replacement_piece(VirtAddr::new(cursor), VirtAddr::new(next));
-        process.vmas[index].prot = new_prot;
+            .then(|| vmas[index].piece(VirtAddr::new(start), VirtAddr::new(cursor)));
+        let suffix =
+            (next < end).then(|| vmas[index].piece(VirtAddr::new(next), VirtAddr::new(end)));
+        vmas[index] = vmas[index].replacement_piece(VirtAddr::new(cursor), VirtAddr::new(next));
+        vmas[index].prot = new_prot;
+        // Room for these two was reserved above.
         if let Some(prefix) = prefix {
-            process.vmas.insert(index + 1, prefix);
+            vmas.insert(index + 1, prefix);
         }
         if let Some(suffix) = suffix {
-            process.vmas.insert(index, suffix);
+            vmas.insert(index, suffix);
         }
         cursor = next;
     }
@@ -957,7 +1090,7 @@ pub fn sys_munmap(addr: u64, length: u64) -> SyscallResult {
         }
     };
 
-    match unmap_range(process, addr, end_addr) {
+    match unmap_range(process, addr, end_addr, EmptyTables::Reclaim) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno),
     }
@@ -968,11 +1101,13 @@ pub fn sys_munmap(addr: u64, length: u64) -> SyscallResult {
 /// its binding for the parts outside the range, with their file offsets; the
 /// parts inside are removed with their bindings. If an entry's custody
 /// disagrees, that file VMA and its binding are kept and the error returned.
-/// PROCESS_MANAGER held.
+/// The refusals come before the first page or VMA is removed. PROCESS_MANAGER
+/// held.
 pub(crate) fn unmap_range(
     process: &mut crate::process::Process,
     addr: u64,
     end_addr: u64,
+    tables: EmptyTables,
 ) -> Result<(), u64> {
     use crate::memory::file_map;
 
@@ -991,13 +1126,21 @@ pub(crate) fn unmap_range(
             .find(|v| v.backing.is_some() && v.start.as_u64() < at && at < v.end.as_u64())
             .map(|v| (v.start.as_u64(), v.end.as_u64()))
     };
+    let mut split_at_start = false;
     if let Some((_, end)) = straddling(&process.vmas, addr) {
         file_map::isolate(&mut process.vmas, addr, end.min(end_addr), 0)
             .map_err(file_vma_errno)?;
+        split_at_start = true;
     }
     if let Some((start, _)) = straddling(&process.vmas, end_addr) {
-        file_map::isolate(&mut process.vmas, start.max(addr), end_addr, 0)
-            .map_err(file_vma_errno)?;
+        // A second VMA: the first split, if any, is joined back on refusal,
+        // so a refused munmap leaves the VMAs and bindings as they were.
+        if let Err(error) = file_map::isolate(&mut process.vmas, start.max(addr), end_addr, 0) {
+            if split_at_start {
+                let _ = file_map::rejoin(&mut process.vmas, addr);
+            }
+            return Err(file_vma_errno(error));
+        }
     }
     let Some(page_table) = process.page_table.as_deref_mut() else {
         return Err(ErrorCode::OutOfMemory as u64);
@@ -1068,7 +1211,9 @@ pub(crate) fn unmap_range(
         .filter(|start| *start >= end_addr)
         .min()
         .unwrap_or(crate::memory::layout::USER_STACK_REGION_END);
-    page_table.reclaim_empty_tables(addr..end_addr, floor..ceiling);
+    if tables == EmptyTables::Reclaim {
+        page_table.reclaim_empty_tables(addr..end_addr, floor..ceiling);
+    }
 
     process.memory_locks.remove(addr, end_addr);
     // A later mapping can use the range again. Placement searches down from the

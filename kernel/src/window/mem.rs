@@ -153,7 +153,14 @@ pub fn unmap(mem: &Mem, start: u64) {
         .find(|v| is_piece_of(v, mem, start))
         .map(|v| (v.start.as_u64(), v.end.as_u64()))
     {
-        if crate::syscall::mmap::unmap_range(process, from, to).is_err() {
+        if crate::syscall::mmap::unmap_range(
+            process,
+            from,
+            to,
+            crate::syscall::mmap::EmptyTables::Reclaim,
+        )
+        .is_err()
+        {
             return;
         }
     }
