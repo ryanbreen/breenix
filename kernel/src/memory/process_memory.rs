@@ -873,6 +873,15 @@ impl ProcessPageTable {
             log::error!("This might cause a stack overflow!");
         }
 
+        // Room for the PDPT's custody record and the master root are found
+        // before the root frame is taken, so neither refusal has a frame to
+        // give back. A `FrameLease` is a plain token: a lease dropped on an
+        // error return would leave its frame claimed.
+        let mut tables = OwnedTableFrames::new();
+        tables.reserve()?;
+        let master_frame = crate::memory::kernel_page_table::master_kernel_pml4()
+            .ok_or("Master kernel PML4 not initialized")?;
+
         // Allocate a frame for the new level 4 page table
         log::debug!("ProcessPageTable::new() - About to allocate L4 frame");
 
@@ -897,7 +906,6 @@ impl ProcessPageTable {
             }
         };
         let level_4_frame = root_lease.frame();
-        let mut tables = OwnedTableFrames::new();
         let mut owned_root_slots = RootSlotOwnership::new();
 
         log::debug!(
@@ -937,8 +945,6 @@ impl ProcessPageTable {
         }
         log::debug!("Successfully cleared new page table (all entries set to unused)");
 
-        let master_frame = crate::memory::kernel_page_table::master_kernel_pml4()
-            .ok_or("Master kernel PML4 not initialized")?;
         // SAFETY: boot published the permanent master root, which is reachable
         // through the direct map. The new root has not been published.
         unsafe {
@@ -946,9 +952,10 @@ impl ProcessPageTable {
             let master = &*master_virt.as_ptr::<PageTable>();
             crate::memory::kernel_page_table::inherit_master_slots(master, level_4_table);
 
-            tables.reserve()?;
-            let user_pdpt_lease =
-                allocate_frame_leased().ok_or("Failed to allocate PDPT for PML4[0]")?;
+            let Some(user_pdpt_lease) = allocate_frame_leased() else {
+                let _ = return_lease(root_lease);
+                return Err("Failed to allocate PDPT for PML4[0]");
+            };
             let user_pdpt_frame = user_pdpt_lease.frame();
             tables.record(user_pdpt_lease);
 
