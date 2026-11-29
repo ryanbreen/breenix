@@ -1,6 +1,7 @@
 """DEV-60(15) black-box checks of the built BusyBox diff applet.
 
-Set BREENIX_BUSYBOX_BIN to the patched multicall binary for this host.
+By default, run the staged ARM64 applet in the local Linux Docker executor.
+Set BREENIX_BUSYBOX_BIN to use a patched multicall binary native to this host.
 The expected normal-format records follow POSIX diff's default output format.
 """
 import os
@@ -8,6 +9,10 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+BUSYBOX = ROOT / "userspace/programs/aarch64/libc-busybox.elf"
 
 
 NORMAL_CASES = (
@@ -40,14 +45,33 @@ def expect(result, status, stdout, label):
         raise AssertionError(f"{label}: expected {expected!r}, got {actual!r}")
 
 
-def check(binary):
+def diff_command(work):
+    native = os.environ.get("BREENIX_BUSYBOX_BIN")
+    if native:
+        return [Path(native).resolve(), "diff"]
+    if not BUSYBOX.is_file():
+        sys.exit(f"Missing {BUSYBOX}. Stage the ARM64 libc BusyBox or set BREENIX_BUSYBOX_BIN.")
+    return [
+        "docker", "run", "--rm", "--pull", "never", "--platform", "linux/arm64",
+        "--network", "none", "--read-only", "--cap-drop", "ALL", "--user", "65534:65534",
+        "--env", "LC_ALL=C", "--env", "TZ=UTC0",
+        "--mount", f"type=bind,src={BUSYBOX},dst=/usr/local/bin/busybox,readonly",
+        "--mount", f"type=bind,src={work},dst=/cases,readonly",
+        "--workdir", "/cases", "--entrypoint", "/bin/busybox",
+        "alpine:latest", "timeout", "-k", "1", "10", "/usr/local/bin/busybox", "diff",
+    ]
+
+
+def check():
     with tempfile.TemporaryDirectory() as scratch:
-        root = Path(scratch)
+        root = Path(scratch).resolve()
+        root.chmod(0o755)  # The applet runs unprivileged to exercise EACCES.
+        command = diff_command(root)
 
         def diff(*args):
             return subprocess.run(
-                [binary, "diff", *args], cwd=root, capture_output=True,
-                env=dict(os.environ, LC_ALL="C", TZ="UTC0"), timeout=10,
+                [*command, *args], cwd=root, capture_output=True,
+                env=dict(os.environ, LC_ALL="C", TZ="UTC0"), timeout=30,
             )
 
         def compare(before, after, output, *options, status=1):
@@ -124,7 +148,4 @@ def check(binary):
 
 
 if __name__ == "__main__":
-    builtin = os.environ.get("BREENIX_BUSYBOX_BIN")
-    if not builtin:
-        sys.exit("Missing BREENIX_BUSYBOX_BIN (a native BusyBox built with Breenix's diff applet)")
-    check(Path(builtin).resolve())
+    check()

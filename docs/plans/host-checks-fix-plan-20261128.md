@@ -696,9 +696,15 @@ from the baseline. Only changed checks were rerun after subsequent fixes.
   failure positions until it observes a clean insert. The previous allocation
   count came from copying payloads, which now share frame references.
 - DEV-60(15) replaces the excluded BusyBox source-extracting test with a
-  black-box check of the POSIX normal format. This Mac has no native build of
-  the patched BusyBox. The check emits a named skip until
-  `BREENIX_BUSYBOX_BIN` points to one. A configured but invalid binary fails.
+  black-box check of the POSIX normal format, other output modes, and operand
+  errors. The host check uses the existing offline ARM64 Linux Docker path and
+  the staged Breenix `userspace/programs/aarch64/libc-busybox.elf` because the
+  intended native build is unavailable on this Mac. The `alpine:latest` image
+  must already be local, and `BREENIX_BUSYBOX_BIN` can select a native patched
+  binary when running the check as an unprivileged user.
+  The CLI's quiet summary and directory/basename lookup replace the old
+  internal-call fixtures because the oracle now enters through the public
+  applet.
   [POSIX diff(1p)](https://www.man7.org/linux/man-pages/man1/diff.1p.html)
 
 ### Protected lane B checks
