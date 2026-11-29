@@ -236,6 +236,29 @@ fn spawn_builds_its_row_with_the_fallible_constructor() {
     assert!(failures.is_empty(), "a runtime row builder can stop the kernel on a refusal:\n{}", failures.join("\n"));
 }
 
+/// #3371 review: fork and fork-style clone snapshot the parent's thread
+/// and name with fallible copies. `Thread::clone` copies the thread's owned
+/// name infallibly, and so does `String::clone`.
+#[test]
+fn fork_copies_the_parent_thread_fallibly() {
+    let manager = code("kernel/src/process/manager.rs");
+    let mut failures = Vec::new();
+    for name in ["begin_fork", "fork_process_with_page_table", "fork_process_with_context"] {
+        let flat: String = function(&manager, name).chars().filter(|c| !c.is_whitespace()).collect();
+        for copy in [
+            ".ok_or(\"Parentprocesshasnomainthread\")?.clone()",
+            "_parent_thread.clone()",
+            "parent_thread=parent_thread.clone()",
+            "parent.name.clone()",
+        ] {
+            if flat.contains(copy) {
+                failures.push(format!("{name}: `{copy}`"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "fork copies the parent's thread or name infallibly:\n{}", failures.join("\n"));
+}
+
 /// #3371 review: a spawn's argv copy that fails (ENOMEM or EFAULT) fails
 /// the call; it does not end argv early and launch the child with fewer
 /// arguments. Only the NULL entry or the argument limit ends argv.
