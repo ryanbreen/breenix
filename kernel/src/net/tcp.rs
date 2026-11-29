@@ -3822,7 +3822,11 @@ impl ReadLease {
     ) -> Result<usize, i32> {
         while self.copied < self.len {
             let pieces = read_connection(&self.conn, |conn| {
-                (conn.rx_reader == self.token).then(|| conn.rx_buffer.prefix(self.copied, self.len - self.copied))
+                let pieces = (conn.rx_reader == self.token)
+                    .then(|| conn.rx_buffer.prefix(self.copied, self.len - self.copied));
+                #[cfg(test)]
+                concurrency_probe::event(concurrency_probe::Event::ReceiveRead(self.conn.local_port));
+                pieces
             }).flatten();
             let Some(pieces) = pieces else {
                 return if self.copied != 0 {

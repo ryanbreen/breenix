@@ -8,6 +8,7 @@ pub(crate) struct Lock(pub &'static str, pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Event {
     LastDrain(u16),
+    ReceiveRead(u16),
     ChildReady(u16),
     Submit(u16),
     Retired(u16),

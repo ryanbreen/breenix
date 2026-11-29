@@ -55,6 +55,48 @@ fn tcp_concurrency_receive_at_owner_release_is_delivered_once() {
 }
 
 #[test]
+fn tcp_concurrency_receive_during_read_snapshot_drains_before_copy() {
+    let _clock = harness::lock(6_050_000);
+    let flow = Flow::connect(43612);
+    let seq = flow.peer_next();
+    flow.send_at(seq, b"head");
+    let tcp::ReceiveReady::Read(lease) = tcp::tcp_reserve_receive(&flow.id, 4, false, 0).unwrap()
+    else {
+        panic!("first segment was not ready");
+    };
+    let copied = with_hook(
+        move |event| {
+            if event == Event::ReceiveRead(43612) {
+                assert!(matches!(held().as_slice(), [Lock("state", _)]));
+                std::thread::scope(|scope| {
+                    scope
+                        .spawn(|| flow.send_at(seq.wrapping_add(4), b"tail"))
+                        .join()
+                        .unwrap();
+                });
+            }
+        },
+        || {
+            lease.deliver(|offset, bytes| {
+                assert_eq!((offset, bytes), (0, &b"head"[..]));
+                assert_eq!(
+                    tcp::tcp_snapshot(&flow.id).unwrap().rx_len,
+                    8,
+                    "RX queued under the reader still needs a worker pass"
+                );
+                Ok(())
+            })
+        },
+    );
+    assert_eq!(copied, Ok(4));
+    let mut tail = [0; 4];
+    assert_eq!(tcp::tcp_recv(&flow.id, &mut tail), Ok(4));
+    assert_eq!(&tail, b"tail");
+    assert!(!tcp::tcp_has_data(&flow.id));
+    abort(&flow);
+}
+
+#[test]
 fn tcp_concurrency_close_reuses_tuple_with_rx_and_tx_pins() {
     let _clock = harness::lock(6_100_000);
     let flow = Flow::connect(43620);
