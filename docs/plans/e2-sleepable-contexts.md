@@ -1645,6 +1645,57 @@ the code:
   - `process.fork-exec`.
 - **Boot.** One ARM64 QEMU boot: the new fault path runs on real exception entry.
 
+#### E2.8 as built: deviations (ruling DEV-39(2))
+
+The builder resolved these details against the code. Each has one sentence of reason.
+
+- **A mapping-lock holder runs at a raised preemption depth.** `MappingRead` and `MappingWrite` raise it
+  after the acquisition (which may still park) and lower it after the release, because a fault taken with
+  interrupts masked polls for the lock in E2.8 and may not wait for a holder switched out on its own CPU.
+- **Exclusive sections are today's PROCESS_MANAGER sections.** mmap, munmap, mprotect, brk, madvise, mlock,
+  the shm and window mappings and the fork copy hold the mapping lock over exactly the sections that held
+  PROCESS_MANAGER, sections that do not sleep and do not touch user memory through the hardware; mmap's file population and
+  brk's frame zeroing still run with no lock held.
+- **The stack bounds and the memory-lock records sit under the page-table lock.** A stack-growth fault holds
+  the mapping lock only shared and moves the stack bottom and records new locked pages, so those fields are
+  covered by the page-table lock it takes.
+- **A stack-growth fault checks RLIMIT_MEMLOCK without the root exemption.** The fault reads no process row;
+  the syscalls read the exemption from the identity the row publishes to its thread
+  (`Process::publish_identity`), and the default limit is unlimited.
+- **A row count, not the reference count, decides retirement.** `AddressSpace::leave_row` under
+  PROCESS_MANAGER tells the last row, which takes the table out for the existing reclaim receipt, because a
+  terminated thread's copy in its zombie row could otherwise hold the last reference until the row is
+  reaped, and the reap waits for that receipt.
+- **The last row moves the VMAs into the retiring table under PROCESS_MANAGER with a spinning try.**
+  `AddressSpace::retire_tables` takes the mapping lock with `try_write` in a loop, not a sleeping
+  acquisition, so file bindings keep their custody until the root retires and System V attachments end at
+  exit, as before; no thread runs on the space any more, and its other holders hold it briefly, at a raised
+  depth, and take no PROCESS_MANAGER.
+- **The in-kernel fork fixtures fork under PROCESS_MANAGER.** `fixture_fork_memory` only tries the parent's
+  mapping lock and fails the fork when it is held, because those fixtures may not release the lock they
+  fork under.
+- **File-page revocation finds a binding's space through PROCESS_MANAGER.** Each section picks its binding
+  under `MapState`, finds the space with no cache lock held (`live_space`, which also finds a CLONE_VM
+  sibling's), then takes the page-table lock before `MapState`, as the lock order requires.
+- **Faults raise their signals in the architecture handlers.** The resolution paths return the outcome and
+  name no PROCESS_MANAGER; the handler raises SIGSEGV or SIGBUS under the process manager only when a user
+  access cannot complete, which a resolved fault does not reach.
+- **Signal frames are planned, written and committed.** Delivery chooses the signal and copies its siginfo,
+  action, alternate stack and mask under PROCESS_MANAGER (`FramePlan`), writes the frame with the nofault
+  copy after releasing it, then takes it again to commit: the signal is taken and the handler entered only
+  if the row still delivers the same signal with the same action, because a frame written outside the lock
+  may race a new signal or a sigaction, and an uncommitted frame below the stack pointer is harmless.
+- **Checks that pinned the moved code moved with it.** The structure and fixture checks that read
+  `Process::page_table`, `inherited_cr3`, `transfer_address_space` or the row's mmap fields now read the
+  same property where the code lives (`memory::address_space`, the exec swap, `fixture_fork_memory`).
+  `tests/fork_shared_address_space_test.py` drove the owner-row hand-off (`transfer_address_space`), which
+  E2.8 removes; the shared object's row count replaces it, checked in `tools/pagetable-host-tests`
+  (`a_clone_vm_row_keeps_the_space_until_the_last_row_leaves`).
+- **The nofault copy resolves what needs no wait.** `write_user_bytes_nofault` (now on both architectures)
+  lets the fault handler resolve copy-on-write, first touches and stack growth under the address space's
+  locks, and takes the fixup only when the mapping lock stays busy past its bounded try, because the table
+  copy it replaces (`anon_map::prepare_write`) resolved those pages under PROCESS_MANAGER.
+
 ### E2.9: restartable sleeping faults
 
 - **Scope.** §5.2, and the return-to-user continuation for signal frames (§5.1). The continuation lands
