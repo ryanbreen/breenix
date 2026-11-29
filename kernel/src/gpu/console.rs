@@ -329,8 +329,9 @@ impl Console {
             height: mode.height,
         })
     }
-    fn text(&self, s: &mut Vec<u32>, text: &[u8], y: i32) {
+    fn text(&self, s: &mut Vec<u32>, text: &[u8], y: i32) -> Result<(), i64> {
         let mut instances = Vec::new();
+        instances.try_reserve_exact(text.len()).map_err(|_| ENOMEM)?;
         for (i, &ch) in text.iter().enumerate() {
             if !(33..=126).contains(&ch) {
                 continue;
@@ -353,8 +354,10 @@ impl Console {
             });
         }
         if instances.is_empty() {
-            return;
+            return Ok(());
         }
+        s.try_reserve_exact(abi::draw::HEADER + abi::draw::INSTANCE * instances.len())
+            .map_err(|_| ENOMEM)?;
         abi::draw::encode(
             s,
             abi::pipeline::BITMAP_TEXT,
@@ -364,17 +367,19 @@ impl Console {
             0,
             &instances,
         );
+        Ok(())
     }
     /// Draw the console's offscreen frame, so its target has a completed write.
     pub(super) fn draw(&mut self) -> Result<(), i64> {
         let mut s = Vec::new();
+        s.try_reserve_exact(7).map_err(|_| ENOMEM)?;
         stream::encode::begin(&mut s, self.target as u64);
         stream::encode::clear(&mut s, BG);
-        self.text(&mut s, b"Breenix GPU console", 16);
-        let requests: Vec<Request> = if dev::is_svga() {
-            let mut o = with_core(|c| c.contexts.get(&self.context).map(|x| x.dx.clone()))
-                .flatten()
-                .ok_or(EIO)?;
+        self.text(&mut s, b"Breenix GPU console", 16)?;
+        let (mut requests, objects, dx) = if dev::is_svga() {
+            let mut o = with_core(|c| {
+                c.contexts.get(&self.context).ok_or(EIO)?.dx.try_copy().ok_or(ENOMEM)
+            }).ok_or(ENODEV)??;
             let extras = || svga::encode::Extras {
                 scratch: [[self.width, self.height], [0, 0]],
                 data_width: 1,
@@ -382,24 +387,21 @@ impl Console {
                 suppress: None,
                 swap: None,
             };
-            let (sized, _) = svga::encode::translate(&mut o.clone(), &[], s.as_slice(), self, extras(), None, None).ok_or(ENOMEM)?;
+            let mut sizing = o.try_copy().ok_or(ENOMEM)?;
+            let (sized, _) = svga::encode::translate(&mut sizing, &[], s.as_slice(), self, extras(), None, None).ok_or(ENOMEM)?;
             let backing = svga::encode::Backing::allocate(&sized.sizes).ok_or(ENOMEM)?;
             let (out, _) = svga::encode::translate(&mut o, &[], s.as_slice(), self, extras(), Some(backing), None).ok_or(ENOMEM)?;
-            with_core(|c| {
-                if let Some(ctx) = c.contexts.get_mut(&self.context) {
-                    ctx.dx = o;
-                }
-            });
             let mut reqs = Vec::new();
+            reqs.try_reserve_exact(out.chunks.len()).map_err(|_| ENOMEM)?;
             for chunk in out.chunks {
                 let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
                 reqs.push(dev::submit_svga(Tag::Sync(serial), self.context, Some(fence), chunk).ok_or(EIO)?);
             }
-            reqs
+            (reqs, None, Some(o))
         } else {
-            let mut o = with_core(|c| c.contexts.get(&self.context).map(|x| x.objects.clone()))
-                .flatten()
-                .ok_or(EIO)?;
+            let mut o = with_core(|c| {
+                c.contexts.get(&self.context).ok_or(EIO)?.objects.try_copy().ok_or(ENOMEM)
+            }).ok_or(ENODEV)??;
             let mut enc = encode::Enc::new();
             encode::translate(
                 &mut enc,
@@ -424,38 +426,46 @@ impl Console {
                 let (serial, fence) = with_core(|c| (c.serial(), c.device_fence())).ok_or(ENODEV)?;
                 reqs.push(dev::submit_virgl(Tag::Sync(serial), self.context, Some(fence), words).ok_or(ENOMEM)?);
             }
-            with_core(|c| {
-                if let Some(ctx) = c.contexts.get_mut(&self.context) {
-                    ctx.objects = o;
-                }
-            });
-            reqs
+            (reqs, Some(o), None)
         };
+        for req in &mut requests {
+            req.prepare()?;
+        }
         let mut last = None;
         let device_ctx = dev::context_id(self.context);
-        for req in requests {
-            let Tag::Sync(serial) = req.tag() else { return Err(EIO) };
-            let fence = req.fence();
-            let d = exec_req(
-                serial,
-                req,
-                self.context,
-                &[self.target, self.atlas, self.scratch, self.vertices],
-                &[],
-            )?;
-            if !dev::ok(d.answer) || !fence.is_some_and(|f| d.matches_fence(f)) {
-                return Err(EIO);
+        let mut admitted = false;
+        let draws = (|| -> Result<(), i64> {
+            for req in requests {
+                let Tag::Sync(serial) = req.tag() else { return Err(EIO) };
+                let fence = req.fence();
+                send_sync(serial, req, self.context,
+                    &[self.target, self.atlas, self.scratch, self.vertices], &[])
+                    .map_err(|(errno, _)| errno)?;
+                admitted = true;
+                let d = await_sync(serial).map_err(|(errno, _)| errno)?;
+                if !dev::ok(d.answer) || !fence.is_some_and(|f| d.matches_fence(f)) {
+                    return Err(EIO);
+                }
+                last = Some(LastWrite {
+                    ctx: self.context,
+                    device_ctx,
+                    fence: d.echoed,
+                    serial,
+                    answer: d.answer,
+                    kind: dev::draw_kind(),
+                });
             }
-            last = Some(LastWrite {
-                ctx: self.context,
-                device_ctx,
-                fence: d.echoed,
-                serial,
-                answer: d.answer,
-                kind: dev::draw_kind(),
-            });
+            Ok(())
+        })();
+        if let Err(error) = draws {
+            if admitted { with_core(|c| c.quarantine(self.context, now_ns())); }
+            return Err(error);
         }
         with_core(|c| {
+            if let Some(ctx) = c.contexts.get_mut(&self.context) {
+                if let Some(objects) = objects { ctx.objects = objects; }
+                if let Some(dx) = dx { ctx.dx = dx; }
+            }
             if let Some(r) = c.resources.get_mut(&self.target) {
                 r.last = last;
                 r.generation += 1;

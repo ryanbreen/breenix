@@ -197,7 +197,7 @@ pub fn snapshot(caller: &Caller, a: &mut SceneSnapshot, out: u64) -> Result<u64,
             .try_reserve_exact(scene_keys.len())
             .map_err(|_| ENOMEM)?;
         for k in &scene_keys {
-            let w = &reg.windows[&k.id];
+            let w = reg.windows.get(&k.id).ok_or(EAGAIN)?;
             targets.push((
                 w.front.map(|f| w.buffers[f].mem.clone()),
                 w.commit_id,

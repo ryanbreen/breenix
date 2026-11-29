@@ -209,9 +209,9 @@ pub(super) fn prepare() -> Result<(), i64> {
     .ok_or(EIO)?;
     let mut c = console::Console::new()?;
     c.draw()?;
-    let mut objects = with_core(|core| Some(core.contexts.get(&c.context)?.objects.clone()))
-        .flatten()
-        .ok_or(EIO)?;
+    let mut objects = with_core(|core| {
+        core.contexts.get(&c.context).ok_or(EIO)?.objects.try_copy().ok_or(ENOMEM)
+    }).ok_or(ENODEV)??;
     #[cfg(any(feature = "capture_panic_oracle", feature = "gpu_fault_acceptance"))]
     let (backing, pitch) = with_core(|core| {
         let r = core.resources.get(&c.target)?;

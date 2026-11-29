@@ -12,7 +12,14 @@
 //! program's derivation and each grammar fact it relies on, with the experiment that
 //! showed it, is in `docs/gui/provenance/gpu-core.md`.
 
-use alloc::collections::BTreeMap;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+use crate::gpu::rows::Rows;
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+#[allow(dead_code)]
+#[path = "../rows.rs"]
+mod host_rows;
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+use host_rows::Rows;
 use alloc::vec::Vec;
 
 use gpu_abi::float::{ratio_bits, scaled_int_bits};
@@ -121,6 +128,10 @@ impl Enc {
             return;
         }
         if self.cur.len() > 0 && self.cur.len() + 1 + len > CHUNK_WORDS {
+            if self.chunks.try_reserve(1).is_err() {
+                self.oom = true;
+                return;
+            }
             let full = core::mem::replace(&mut self.cur, WordBuf::new());
             self.chunks.push(full);
         }
@@ -184,6 +195,7 @@ impl Enc {
             return None;
         }
         if self.cur.len() > 0 {
+            self.chunks.try_reserve(1).ok()?;
             self.chunks.push(self.cur);
         }
         Some(self.chunks)
@@ -259,7 +271,6 @@ const _: () = assert!(PROBE_ROUTINES == gpu_abi::probe::COUNT as usize);
 
 /// The per-context VirGL object handles, from one allocator that never reuses a handle
 /// across object types (`docs/gui/gpu.md` section 1.6, VirGL object handles).
-#[derive(Clone)]
 pub struct Objects {
     next: u32,
     pub blend: u32,
@@ -275,9 +286,9 @@ pub struct Objects {
     pub sampler: u32,
     pub elements: u32,
     /// The surface object of each target resource this context has drawn into.
-    pub surfaces: BTreeMap<u32, u32>,
+    pub surfaces: Rows<u32, u32>,
     /// The sampler view of each resource this context has sampled.
-    pub views: BTreeMap<u32, u32>,
+    pub views: Rows<u32, u32>,
 }
 
 impl Objects {
@@ -295,9 +306,29 @@ impl Objects {
             probe: [(0, 0); PROBE_ROUTINES],
             sampler: 0,
             elements: 0,
-            surfaces: BTreeMap::new(),
-            views: BTreeMap::new(),
+            surfaces: Rows::new(),
+            views: Rows::new(),
         }
+    }
+
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    pub fn try_copy(&self) -> Option<Self> {
+        Some(Self {
+            next: self.next,
+            blend: self.blend,
+            dsa: self.dsa,
+            rasterizer: self.rasterizer,
+            vs: self.vs,
+            fs: self.fs,
+            copy_vs: self.copy_vs,
+            copy_fs: self.copy_fs,
+            catalogue: self.catalogue,
+            probe: self.probe,
+            sampler: self.sampler,
+            elements: self.elements,
+            surfaces: self.surfaces.try_copy().ok()?,
+            views: self.views.try_copy().ok()?,
+        })
     }
 
     /// The resources whose surfaces or views this context keeps.
@@ -498,7 +529,10 @@ fn bind_view_at(enc: &mut Enc, o: &mut Objects, res: &SourceRes, slot: u32) {
             // CREATE_OBJECT SAMPLER_VIEW: handle, resource, format, first and last layer 0,
             // first and last level 0, the identity swizzle.
             enc.cmd(ccmd::CREATE_OBJECT, obj::SAMPLER_VIEW, &[v, res.id, res.format, 0, 0, wire::SWIZZLE_IDENTITY]);
-            o.views.insert(res.id, v);
+            if o.views.try_insert(res.id, v).is_err() {
+                enc.oom = true;
+                return;
+            }
             v
         }
     };
@@ -634,12 +668,16 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                             let s = o.take();
                             // CREATE_OBJECT SURFACE: handle, resource, format, level 0, layers 0.
                             enc.cmd(ccmd::CREATE_OBJECT, obj::SURFACE, &[s, t.id, t.format, 0, 0]);
-                            o.surfaces.insert(t.id, s);
+                            if o.surfaces.try_insert(t.id, s).is_err() {
+                                enc.oom = true;
+                                return Vec::new();
+                            }
                             s
                         }
                     };
                     bind_target(enc, surface, flip_y);
                     if !written.contains(&t.id) {
+                        if written.try_reserve(1).is_err() { enc.oom = true; return Vec::new(); }
                         written.push(t.id);
                     }
                     current = Some(t);
@@ -738,6 +776,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                         copy_region(enc, d.id, dx, dy, s.id, sx, sy, w, h);
                     }
                     if !written.contains(&d.id) {
+                        if written.try_reserve(1).is_err() { enc.oom = true; return Vec::new(); }
                         written.push(d.id);
                     }
                 }
@@ -765,6 +804,10 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     // Up to a vertex write's worth of instances, then one draw per instance,
                     // each with its own texel offset.
                     let mut batch: Vec<(u32, u32)> = Vec::new();
+                    if batch.try_reserve_exact((count - done).min(RECTS_PER_WRITE)).is_err() {
+                        enc.oom = true;
+                        return Vec::new();
+                    }
                     verts.clear();
                     while done < count && batch.len() < RECTS_PER_WRITE {
                         let base = at + 6 + 6 * done;
@@ -912,7 +955,7 @@ pub fn warm_base(enc: &mut Enc, o: &mut Objects, vertex_buffer: u32, scratch: u3
     setup(enc, o, vertex_buffer);
     let s = o.take();
     enc.cmd(ccmd::CREATE_OBJECT, obj::SURFACE, &[s, scratch, format, 0, 0]);
-    o.surfaces.insert(scratch, s);
+    enc.oom |= o.surfaces.try_insert(scratch, s).is_err();
 }
 
 /// One step of the catalogue's asynchronous warm-up: rendering pipeline `p`'s programs,

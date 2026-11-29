@@ -1,6 +1,8 @@
 #![feature(allocator_api)]
 #![allow(dead_code)] // Production records expose fields covered by other host harnesses.
 extern crate alloc;
+#[path="ROOT/kernel/src/gpu/rows.rs"] mod rows;
+use rows::Rows;
 #[macro_export] macro_rules! diag_println { ($($arg:tt)*) => { eprintln!($($arg)*); } }
 mod platform_config { pub fn is_qemu()->bool { false } }
 use std::{cell::RefCell, collections::{BTreeMap, VecDeque}, sync::{Arc, Mutex, MutexGuard, atomic::Ordering}};
@@ -35,6 +37,8 @@ impl Staging {fn new(_:u64,n:usize)->Result<Self,i64>{Ok(Self{pages:Pages::new(n
 #[derive(PartialEq)] enum CtxState{Live,Quarantined}
 #[derive(Clone,Default)] struct Objects;
 #[derive(Clone,Default)] struct Dx;
+impl Objects { fn try_copy(&self) -> Option<Self> { Some(self.clone()) } }
+impl Dx { fn try_copy(&self) -> Option<Self> { Some(self.clone()) } }
 #[derive(Default)] struct Totals{device_errors:u64}
 struct Proc{totals:Totals}
 struct Ctx{owner:u64,totals:Totals,errors_in_row:u32,state:CtxState,dropped:bool,busy:bool,inflight:Vec<u64>,objects:Objects,dx:Dx,vb:u32,scratch:u32,scratch_texture:u32}
@@ -43,12 +47,15 @@ struct Resource{lost:bool,invalid:bool,window_sealed:bool,reading:bool,cpu_readi
     backing:Arc<Pages>,pitch:u32,image:Vec<u8>}
 #[derive(Default)] struct SyncReq{reading:Vec<u32>,holds:Vec<u32>,ctx:u32,warm:Option<u64>,upload:Option<(u32,u64)>,abandoned:bool,created:Option<u32>}
 mod completion {pub fn finish_write(_: &mut bool,_: &mut u64,_:u64,_:bool,_:bool){panic!("fixture does not submit uploads");}}
-#[derive(Default)] struct Core{canvas:Vec<(u32,())>,procs:BTreeMap<u64,Proc>,done:BTreeMap<u64,Done>,syncs:BTreeMap<u64,SyncReq>,resources:BTreeMap<u32,Resource>,contexts:BTreeMap<u32,Ctx>,sequence:u64,epoch:u64}
+#[derive(Default)] struct Core{canvas:Vec<(u32,())>,procs:BTreeMap<u64,Proc>,done:BTreeMap<u64,Option<Done>>,syncs:BTreeMap<u64,SyncReq>,resources:BTreeMap<u32,Resource>,contexts:BTreeMap<u32,Ctx>,sequence:u64,epoch:u64}
 impl Core{fn serial(&mut self)->u64{self.sequence+=1;self.sequence} fn device_fence(&mut self)->u64{self.sequence+100}
     fn free_if_unused(&mut self,_:u32){} // Static fixture targets remain installed for assertions.
     fn fault(&mut self){panic!("unexpected device fault");}
     fn warm_returned(&mut self,_:Option<bool>){panic!("fixture does not warm contexts");}
     fn settle(&mut self,_:u32){}
+    fn quarantine(&mut self, id: u32, _: u64) {
+        if let Some(ctx) = self.contexts.get_mut(&id) { ctx.state = CtxState::Quarantined; }
+    }
     // CORE_READ_LIFETIME
 }
 thread_local!{
@@ -57,6 +64,7 @@ thread_local!{
     static EVENTS:RefCell<Vec<&'static str>>=const{RefCell::new(Vec::new())};
     static PROGRESS:RefCell<Option<Box<dyn FnOnce()>>>=RefCell::new(None);
     static CAPTURE_ACTION:RefCell<Option<Box<dyn FnOnce()>>>=RefCell::new(None);
+    static ADMITTED: RefCell<Option<Result<Done,i64>>> = const { RefCell::new(None) };
     static INTERRUPT_COPY:RefCell<bool>=const{RefCell::new(false)};
     static FAIL_COPY:RefCell<bool>=const{RefCell::new(false)};
     static CHARGE_LIMIT:std::cell::Cell<u64>=const{std::cell::Cell::new(u64::MAX)};
@@ -64,6 +72,7 @@ thread_local!{
 fn event(e:&'static str){EVENTS.with(|v|v.borrow_mut().push(e));}
 fn with_core<T>(f:impl FnOnce(&mut Core)->T)->Option<T>{Some(CORE.with(|v|f(&mut v.borrow_mut())))}
 fn notify(){}
+fn now_ns() -> u64 { 0 }
 fn caller()->Result<u64,i64>{Ok(7)}
 fn wait_for<T>(_:Option<u64>,_:bool,mut f:impl FnMut(&mut Core)->Option<T>)->Result<T,()> {
     for _ in 0..4 {
@@ -77,6 +86,7 @@ fn wait_for<T>(_:Option<u64>,_:bool,mut f:impl FnMut(&mut Core)->Option<T>)->Res
 struct Done{answer:u32,echoed:u64}
 impl Done{fn matches_fence(&self,f:u64)->bool{self.echoed==f} fn none(_:Tag)->Self{Self{answer:abi::gk208::SUCCESS,echoed:0}}}
 enum Request{Attach,Virtual,Native(gk208::encode::Chunk)}
+impl Request { fn prepare(&mut self) -> Result<(), i64> { Ok(()) } }
 #[derive(Clone,Copy)] enum Tag{Sync(u64)}
 mod dev {
     use super::*;
@@ -93,6 +103,15 @@ mod dev {
 }
 fn exec_ok(build:impl FnOnce(Tag)->Option<Request>,_:u32,_:&[u32])->Result<Done,i64>{
     assert!(matches!(build(Tag::Sync(0)),Some(Request::Attach))); Ok(Done{answer:abi::gk208::SUCCESS,echoed:0})
+}
+fn send_sync(serial: u64, req: Request, ctx: u32, holds: &[u32], reading: &[u32]) -> Result<(), (i64, u32)> {
+    let outcome = replay_request(serial, req, ctx, holds, reading);
+    ADMITTED.with(|answer| assert!(answer.replace(Some(outcome)).is_none()));
+    Ok(())
+}
+fn await_sync_traced(_: u64, _: Option<()>, fence_driven: bool) -> Result<Done, (i64, u32)> {
+    assert!(fence_driven);
+    ADMITTED.with(|answer| answer.take().unwrap().map_err(|e| (e, 0)))
 }
 fn replay_request(serial:u64,req:Request,ctx:u32,holds:&[u32],reading:&[u32])->Result<Done,i64>{
     match req {
@@ -197,11 +216,11 @@ mod window {
         pub log_floor:u64,pub present:Present}
     impl Window{fn buffer_mut(&mut self,uid:u64)->Option<&mut Buffer>{self.buffers.iter_mut().find(|b|b.uid==uid)} fn tree_len(&self)->u64{self.tree_kib as u64*1024}}
     pub struct Present{pub pending:PRESENT_DAMAGE_TYPE}
-    pub struct Registry{pub windows:BTreeMap<u64,Window>}
+    pub struct Registry{pub windows:Rows<u64,Window>}
     impl Registry{fn window(&mut self,id:u64,_:&Caller,allow:fn(bool,bool,&Caller)->bool)->Result<&mut Window,i32>{
         if !allow(true,false,&Caller){return Err(EPERM);} self.windows.get_mut(&id).ok_or(ENOENT)
     }}
-    static REGISTRY:Lock<Registry>=Lock(Mutex::new(Registry{windows:BTreeMap::new()}));
+    static REGISTRY:Lock<Registry>=Lock(Mutex::new(Registry{windows:Rows::new()}));
     mod who{use super::Caller;pub fn owner(o:bool,_:bool,_:&Caller)->bool{o}pub fn owner_compositor_or_root(_:bool,_:bool,_:&Caller)->bool{true}}
     pub mod mem {
         pub struct Mem(pub Vec<u8>);
@@ -231,18 +250,18 @@ mod window {
         fn stall(){let action=CAPTURE_ACTION.with(|a|a.borrow_mut().take());if let Some(action)=action{action();}}
         // OPS
     }
-    pub fn reset(){REGISTRY.lock().windows.clear();}
+    pub fn reset(){REGISTRY.lock().windows = Rows::new();}
     pub fn install(){
         let targets:[Arc<Target>;2]=[1,2].map(|id|Arc::new(Target{context:Arc::new(gpu::window_targets::Context{owner:7,id:1}),id,handle:100+u64::from(id),width:8,height:8}));
         let buffers=targets.into_iter().enumerate().map(|(i,mem)|Buffer{uid:i as u64+10,write_incarnation:1,
             draining:false,mem,addr:101+i as u64,state:if i==0{BufState::Front}else{BufState::Free},
             acquired:false,replaying:false,committing:false,base:if i==0{1}else{0},pins:0}).collect();
-        REGISTRY.lock().windows.insert(1,Window{id:1,buffers,tree_pins:[0;3],tree:Arc::new(mem::Mem(vec![0x71;2048])),tree_addr:0x10000,tree_kib:1,
+        REGISTRY.lock().windows.try_insert(1,Window{id:1,buffers,tree_pins:[0;3],tree:Arc::new(mem::Mem(vec![0x71;2048])),tree_addr:0x10000,tree_kib:1,
             width:8,height:8,front:Some(0),front_commit:1,commit_id:1,accepted_id:1,pixel_gen:1,accepted_pixel_gen:1,pending:None,gate:false,meta:Meta::ZERO,
             acquire_error:false,failed_publications:0,waits:Arc::new(Waits{acquire:Queue,events:Arc::new(Queue),gate:Queue}),
-            log:VecDeque::new(),log_floor:0,present:Present{pending:PRESENT_DAMAGE_EMPTY}});
+            log:VecDeque::new(),log_floor:0,present:Present{pending:PRESENT_DAMAGE_EMPTY}}).unwrap();
     }
-    pub fn front()->u64{REGISTRY.lock().windows[&1].front_commit}
+    pub fn front()->u64{REGISTRY.lock().windows.get(&1).unwrap().front_commit}
     pub fn match_candidate_base() {
         let mut registry = REGISTRY.lock();
         let window = registry.windows.get_mut(&1).unwrap();
@@ -250,11 +269,11 @@ mod window {
     }
     pub fn admission_state() -> (u64, u64, bool, bool, bool) {
         let registry = REGISTRY.lock();
-        let window = &registry.windows[&1];
+        let window = registry.windows.get(&1).unwrap();
         (window.front_commit, window.accepted_id, window.pending.is_some(),
             window.buffers[1].acquired, window.buffers[1].committing)
     }
-    pub fn target(i:usize)->Arc<Target>{REGISTRY.lock().windows[&1].buffers[i].mem.clone()}
+    pub fn target(i:usize)->Arc<Target>{REGISTRY.lock().windows.get(&1).unwrap().buffers[i].mem.clone()}
     pub fn pin()->present::Pin{let mut r=REGISTRY.lock();let w=r.windows.get_mut(&1).unwrap();let b=&mut w.buffers[w.front.unwrap()];b.pins+=1;present::Pin::new(1,b.uid,b.mem.clone())}
     pub fn commit_candidate()->Result<(),i32>{
         REGISTRY.lock().windows.get_mut(&1).unwrap().buffers[1].acquired=true;
@@ -270,8 +289,8 @@ mod window {
         let old=REGISTRY.lock().windows.remove(&1).unwrap();let pins=old.tree_pins;drop(old);install();
         let mut r=REGISTRY.lock();let w=r.windows.get_mut(&1).unwrap();w.tree_pins=pins;w.tree=Arc::new(mem::Mem(vec![0x88;2048]));w.front_commit=9;
     }
-    pub fn tree_pins()->[u32;3]{REGISTRY.lock().windows[&1].tree_pins}
-    pub fn len()->usize{REGISTRY.lock().windows[&1].buffers.len()}
+    pub fn tree_pins()->[u32;3]{REGISTRY.lock().windows.get(&1).unwrap().tree_pins}
+    pub fn len()->usize{REGISTRY.lock().windows.get(&1).unwrap().buffers.len()}
 }
 fn setup(){
     CHARGE_LIMIT.with(|limit|limit.set(u64::MAX));

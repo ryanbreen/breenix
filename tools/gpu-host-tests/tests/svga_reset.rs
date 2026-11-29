@@ -76,7 +76,12 @@ pub mod signal {
     }
 }
 
+#[allow(dead_code)]
+#[path = "../../../kernel/src/gpu/rows.rs"]
+pub mod rows;
+
 pub mod gpu {
+    pub use crate::rows;
     pub const POISON: u32 = 0x3c5a_a5c3;
     pub mod arch {
         pub fn is_vmware() -> bool {

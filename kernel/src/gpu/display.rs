@@ -400,6 +400,13 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
         if c.reserve_backlog(2).is_err() {
             return Some(Err(ENOMEM));
         }
+        if c.subs.try_reserve(1).is_err() {
+            return Some(Err(ENOMEM));
+        }
+        let ctx = c.contexts.get_mut(&ctx_id)?;
+        if ctx.reserve_fence().is_err() || ctx.inflight.try_reserve(1).is_err() || ctx.flushes.try_reserve().is_err() {
+            return Some(Err(ENOMEM));
+        }
         let serial = c.serial();
         let fence = c.device_fence();
         let bind = dev::set_scanout(Tag::Submit { ctx: ctx_id, serial, last: false }, ctx_id, id, width, height);
@@ -442,7 +449,7 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
         if let Some(r) = c.resources.get_mut(&id) {
             r.holds += 1;
         }
-        c.subs.insert(
+        c.subs.insert_reserved(
             serial,
             Sub {
                 deliberate_error: false,
@@ -462,7 +469,7 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
                 whole: Vec::new(),
                 held,
                 #[cfg(target_arch = "x86_64")]
-                sampled: Vec::new(),
+                sampled: None,
                 present: Some(Presenting {
                     id,
                     seq,

@@ -23,7 +23,8 @@ pub mod scene;
 pub mod status;
 pub mod status_pages;
 
-use alloc::{collections::BTreeMap, collections::VecDeque, sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use crate::gpu::rows::Rows;
 
 use breengel_abi::errno::{EPERM, ESRCH};
 use breengel_abi::{limits, Meta, Rect};
@@ -277,12 +278,12 @@ pub struct Remnant {
 
 pub struct Registry {
     pub compositor_tree: Option<compositor_tree::ClaimTree<Arc<Mem>>>,
-    pub windows: BTreeMap<u64, Window>,
+    pub windows: Rows<u64, Window>,
     pub next_window: u64,
     pub next_uid: u64,
     pub claim: Option<Claim>,
     pub epoch: u64,
-    pub remnants: BTreeMap<u64, Remnant>,
+    pub remnants: Rows<u64, Remnant>,
     pub scene_version: u64,
     pub present: present::State,
     pub snapshot: Option<scene::Reservation>,
@@ -293,12 +294,12 @@ impl Registry {
     const fn new() -> Registry {
         Registry {
             compositor_tree: None,
-            windows: BTreeMap::new(),
+            windows: Rows::new(),
             next_window: 1,
             next_uid: 1,
             claim: None,
             epoch: 0,
-            remnants: BTreeMap::new(),
+            remnants: Rows::new(),
             scene_version: 1,
             present: present::State::new(),
             snapshot: None,
@@ -360,7 +361,7 @@ pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i32> {
     remnants.try_reserve_exact(remnant_capacity).map_err(|_| ENOMEM)?;
     let counts = {
         let reg = REGISTRY.lock();
-        for (&id, w) in &reg.windows {
+        for (&id, w) in reg.windows.iter() {
             for b in &w.buffers {
                 if buffers.len() == buffers.capacity() { break; }
                 buffers.push((id, w.owner, b.uid, b.mem.handle(), Arc::strong_count(&b.mem), b.pins, b.state));

@@ -2444,6 +2444,33 @@
    ]
   },
   {
+   "file": "kernel/src/gpu/rows.rs",
+   "owner": "E1-19",
+   "error": "no allocation",
+   "rollback": "admission already reserved the row",
+   "functions": [
+    "Rows::insert_reserved"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/rows.rs",
+   "owner": "E1-19",
+   "error": "allocation error",
+   "rollback": "existing rows are unchanged on allocation refusal",
+   "functions": [
+    "Rows::try_insert"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/rows.rs",
+   "owner": "E1-19",
+   "error": "allocation error",
+   "rollback": "discard the unpublished copy",
+   "functions": [
+    "Rows::try_copy"
+   ]
+  },
+  {
    "file": "kernel/src/gpu/screen.rs",
    "owner": "E1-19",
    "error": "a counted drop, or the call's errno",
@@ -2483,6 +2510,15 @@
     "start",
     "translate",
     "warm_pipeline"
+   ]
+  },
+  {
+   "file": "kernel/src/gpu/svga/encode.rs",
+   "owner": "E1-19",
+   "error": "ENOMEM",
+   "rollback": "discard the unpublished encoder state",
+   "functions": [
+    "Objects::try_copy"
    ]
   },
   {

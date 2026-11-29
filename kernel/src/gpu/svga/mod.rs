@@ -30,7 +30,8 @@ pub mod objects;
 pub mod sm4;
 pub mod encode;
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::VecDeque;
+use crate::gpu::rows::Rows;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use crate::drivers::pci;
@@ -179,9 +180,9 @@ struct Ids {
     cids: Pool,
     /// Counts reset decisions; objects made before the latest are destroyed by its reset.
     gen: u64,
-    res: BTreeMap<u32, Surface>,
-    ctxs: BTreeMap<u32, Dx>,
-    transient: BTreeMap<u32, Transient>,
+    res: Rows<u32, Surface>,
+    ctxs: Rows<u32, Dx>,
+    transient: Rows<u32, Transient>,
     /// The screen target as the device has it, and as the requests built so far leave it.
     screen: Option<(u32, u32)>,
     screen_plan: Option<(u32, u32)>,
@@ -236,7 +237,7 @@ impl Ids {
     /// that keeps each command valid: contexts (their views name surfaces), the screen
     /// target's binding, then surfaces and their MOBs.
     fn destroy(&self, b: &mut Builder, pick: impl Fn(u64, bool) -> bool) -> bool {
-        for (&ctx, d) in &self.ctxs {
+        for (&ctx, d) in self.ctxs.iter() {
             if !pick(d.gen, d.owned) {
                 continue;
             }
@@ -258,7 +259,7 @@ impl Ids {
             }
         }
         let screen_bound = |sid: u32| self.screen_sid == Some(sid);
-        for (&id, s) in &self.res {
+        for (&id, s) in self.res.iter() {
             if !pick(s.gen, s.owned) {
                 continue;
             }
@@ -287,7 +288,7 @@ impl Ids {
                 b.c.destroy_mob(m.id);
             }
         }
-        for (&sid, t) in &self.transient {
+        for (&sid, t) in self.transient.iter() {
             if !pick(t.gen, t.owned) {
                 continue;
             }
@@ -361,6 +362,7 @@ pub fn transient(pages: Option<Arc<Pages>>) -> Option<(u32, Option<u32>)> {
         None => None,
     };
     with_ids(|ids| {
+        ids.transient.try_reserve(1).ok()?;
         let sid = ids.sids.take()?;
         let mob = match tree {
             Some((tree, bytes)) => match ids.mobs.take() {
@@ -373,7 +375,7 @@ pub fn transient(pages: Option<Arc<Pages>>) -> Option<(u32, Option<u32>)> {
             None => None,
         };
         let mob_id = mob.as_ref().map(|m| m.id);
-        ids.transient.insert(sid, Transient { gen: ids.gen, owned: true, defined: false, mob });
+        ids.transient.insert_reserved(sid, Transient { gen: ids.gen, owned: true, defined: false, mob });
         Some((sid, mob_id))
     })
     .flatten()
@@ -985,9 +987,9 @@ impl Device {
             // Reserve ID 0 for READBACK's display selector.
             cids: Pool::new(1, contexts as u32)?,
             gen: 0,
-            res: BTreeMap::new(),
-            ctxs: BTreeMap::new(),
-            transient: BTreeMap::new(),
+            res: Rows::new(),
+            ctxs: Rows::new(),
+            transient: Rows::new(),
             screen: None,
             screen_plan: None,
             screen_sid: None,
@@ -1417,9 +1419,15 @@ pub fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
     let mut req = Request::new(tag, None, None, b);
     req.keep = keep;
     with_ids(|ids| {
+        if ids.ctxs.try_reserve(1).is_err() {
+            ids.cids.give(cid);
+            for m in mobs { ids.mobs.give(m); }
+            return None;
+        }
         let gen = ids.gen;
-        ids.ctxs.insert(ctx, Dx { cid, gen, owned: true, defined: false, mobs_defined: 0, objects: context })
-    });
+        ids.ctxs.insert_reserved(ctx, Dx { cid, gen, owned: true, defined: false, mobs_defined: 0, objects: context });
+        Some(())
+    }).flatten()?;
     req.refused_create = Some(ctx);
     req.prepare().ok()?;
     Some(req)
@@ -1476,9 +1484,10 @@ pub fn resource_create(tag: Tag, id: u32, kind: u32, format: u32, width: u32, he
         // (section 1.7: a target larger than the display is observed by readback).
         let fits = width <= ids.screen_max.0 && height <= ids.screen_max.1;
         let flags = surface_flags(kind == gpu_abi::kind::TARGET, scanout && fits);
+        ids.res.try_reserve(1).ok()?;
         let sid = ids.sids.take()?;
         let gen = ids.gen;
-        ids.res.insert(id, Surface { sid, format: f, flags, gen, owned: true, defined: false, mob: None, bound: false });
+        ids.res.insert_reserved(id, Surface { sid, format: f, flags, gen, owned: true, defined: false, mob: None, bound: false });
         Some(sid)
     })
     .flatten()?;

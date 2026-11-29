@@ -32,17 +32,18 @@ fn reset_confirms_only_after_bounded_batches_using_one_dma_buffer() {
         mobs: Pool::new(1, 32768).unwrap(),
         cids: Pool::new(1, 256).unwrap(),
         gen: 1,
-        res: BTreeMap::new(),
-        ctxs: BTreeMap::new(),
-        transient: BTreeMap::new(),
+        res: Rows::new(),
+        ctxs: Rows::new(),
+        transient: Rows::new(),
         screen: None,
         screen_plan: None,
         screen_sid: None,
         screen_max: (2560, 1600),
         orphans: false,
     };
+    ids.res.try_reserve(count + 1).unwrap();
     for id in 1..=(count as u32 + 1) {
-        ids.res.insert(id, Surface {
+        ids.res.insert_reserved(id, Surface {
             sid: id,
             format: wire::format::BGRA,
             flags: 0,

@@ -96,9 +96,53 @@
 //! Adapted from checked MIT nouveau v6.8 bios/{rammap,timing,ramcfg,M0203,pll,gpio}.c,
 //! clk/pllgt215.c, fb/{ramgk104,sddr3}.c, ramfuc.h, pmu/{memx,gt215}.c and fuc/os.h.
 //! Production selects runtime targets within the reference PLL mode-1 limit.
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::vec::Vec;
 use super::modeset;
-type Config = BTreeMap<&'static str,u32>;
+const CONFIG_FIELDS: usize = RAMMAP.len() + RAMCFG.len() + TIMING.len() + TIMING_NAMES.len();
+
+#[derive(Clone)]
+struct Config {
+    entries: [(&'static str, u32); CONFIG_FIELDS],
+    len: usize,
+}
+
+impl Config {
+    fn new() -> Self {
+        Self { entries: [("", 0); CONFIG_FIELDS], len: 0 }
+    }
+
+    fn insert(&mut self, name: &'static str, value: u32) {
+        match self.entries[..self.len].binary_search_by_key(&name, |&(key, _)| key) {
+            Ok(at) => self.entries[at].1 = value,
+            Err(at) => {
+                self.entries.copy_within(at..self.len, at + 1);
+                self.entries[at] = (name, value);
+                self.len += 1;
+            }
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&u32> {
+        let at = self.entries[..self.len].binary_search_by(|&(key, _)| key.cmp(name)).ok()?;
+        Some(&self.entries[at].1)
+    }
+}
+
+impl core::ops::Index<&str> for Config {
+    type Output = u32;
+
+    fn index(&self, name: &str) -> &u32 {
+        self.get(name).expect("MEMX field absent")
+    }
+}
+
+#[cfg(target_os = "none")]
+impl core::fmt::Debug for Config {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_map().entries(self.entries[..self.len].iter().copied()).finish()
+    }
+}
+
 type Field = (&'static str,usize,usize,u32,u32);
 const RAMMAP: &[Field] = &[
     ("rammap_min",0,2,0xffff,0),
@@ -208,8 +252,10 @@ fn tables(r:&[u8],strap:u32)->Result<Tables,&'static str> {
  let h=word(r,map+1,1)? as usize;let b=word(r,map+2,1)? as usize;
  let s=word(r,map+3,1)? as usize;let n=word(r,map+4,1)? as usize;
  if word(r,map,1)?!=0x11 || h<6 || b<0x12 || s<10 || index as usize>=n || word(r,timing,1)?!=0x20 {return Err("DDR3 table geometry");}
+ let count=word(r,map+5,1)? as usize;
  let mut configs=Vec::new();
- for i in 0..word(r,map+5,1)? as usize {
+ configs.try_reserve_exact(count).map_err(|_|"memx config allocation")?;
+ for i in 0..count {
   let q=map+h+i*(b+s*n);let cfg=q+b+index as usize*s;let mut c=Config::new();
   fields(r,q,RAMMAP,&mut c)?;fields(r,cfg,RAMCFG,&mut c)?;
   let ti=word(r,cfg,1)? as usize;
@@ -236,7 +282,9 @@ fn tables(r:&[u8],strap:u32)->Result<Tables,&'static str> {
  let dcb=word(r,0x36,2)? as usize;let gpio=word(r,dcb+10,2)? as usize;let mut gpios=Vec::new();
  if gpio!=0 {
   if word(r,gpio,1)?!=0x41 {return Err("memx GPIO version");}
-  for i in 0..word(r,gpio+2,1)? as usize {
+  let count=word(r,gpio+2,1)? as usize;
+  gpios.try_reserve_exact(count).map_err(|_|"memx GPIO allocation")?;
+  for i in 0..count {
    let q=gpio+word(r,gpio+1,1)? as usize+i*word(r,gpio+3,1)? as usize;
    let info=word(r,q,4)?;let tag=(info>>8)&255;let logs=word(r,q+4,1)?;
    if tag==0x18 || tag==0x2e {gpios.push((tag,0xd610+(info&63)*4,[(((logs>>4)&3)^2)<<12,(((logs>>6)&3)^2)<<12]));}
@@ -504,9 +552,10 @@ mod limits_test {
  use super::*;
  #[test]
  fn invalid_pll_limits_return_errors_without_panicking() {
-  let good=Config::from([("refclk",27000),("min_freq",600000),("max_freq",1200000),
+  let mut good=Config::new();
+  for (name,value) in [("refclk",27000),("min_freq",600000),("max_freq",1200000),
    ("min_inputfreq",10000),("max_inputfreq",50000),("min_m",1),("max_m",31),
-   ("min_n",1),("max_n",255),("min_p",1),("max_p",63)]);
+   ("min_n",1),("max_n",255),("min_p",1),("max_p",63)] {good.insert(name,value);}
   assert!(pll(&good,900000).is_ok());
   for name in ["refclk","min_freq","max_freq","min_inputfreq","max_inputfreq","min_m","max_m","min_n","max_n","min_p","max_p"] {
    let mut c=good.clone();c.insert(name,0);

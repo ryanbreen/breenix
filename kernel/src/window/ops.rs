@@ -206,6 +206,12 @@ pub fn create(caller: &Caller, a: &mut Create) -> Result<u64, i32> {
         unmap_all(&buffers, Some((&tree, tree_addr)));
         return Err(EAGAIN);
     }
+    let remnants = reg.windows.len() + 1;
+    if reg.windows.try_reserve(1).is_err() || reg.remnants.try_reserve(remnants).is_err() {
+        drop(reg);
+        unmap_all(&buffers, Some((&tree, tree_addr)));
+        return Err(ENOMEM);
+    }
     let id = reg.next_window;
     reg.next_window += 1;
     a.id = id;
@@ -216,7 +222,7 @@ pub fn create(caller: &Caller, a: &mut Create) -> Result<u64, i32> {
     }
     a.tree = tree_addr;
     a.tree_kib = tree_kib;
-    reg.windows.insert(
+    reg.windows.insert_reserved(
         id,
         Window {
             id,
@@ -738,14 +744,14 @@ pub fn commit(caller: &Caller, c: &mut Commit, meta: Meta, out: u64) -> Result<u
 /// Called by kgpu outside its core lock and by window operations before observing publication.
 /// Taking only metadata/Arcs here keeps registry, core and process locks unnested.
 pub fn publish_ready() {
-    use core::ops::Bound::{Excluded, Unbounded};
+    use core::ops::Bound::Excluded;
 
     let mut cursor = 0;
     let mut decided = false;
     loop {
         let (id, pending, draining) = {
             let reg = REGISTRY.lock();
-            let Some((&id, w)) = reg.windows.range((Excluded(cursor), Unbounded)).next() else { break };
+            let Some((&id, w)) = reg.windows.from_bound(Excluded(cursor)).next() else { break };
             let pending = w.pending.as_ref().and_then(|p| {
                 w.buffers.iter().find(|b| b.uid == p.uid)
                     .map(|b| (p.uid, p.commit_id, p.seal.clone(), b.mem.clone()))
@@ -1545,7 +1551,9 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
     {
         let mut reg = REGISTRY.lock();
         let mut slots = gone.iter_mut();
-        while let Some(id) = reg.windows.values().find(|w| w.owner == tgid).map(|w| w.id) {
+        loop {
+            let id = reg.windows.values().find_map(|w| (w.owner == tgid).then_some(w.id));
+            let Some(id) = id else { break; };
             if let Some(w) = reg.windows.remove(&id) {
                 super::pipeline::record(17, w.id, w.owner, if at_exit { 1 } else { 2 });
                 if w.registered { reg.geometry_changed(); }
@@ -1573,7 +1581,7 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
                                 tree_len,
                                 charge,
                             };
-                            reg.remnants.insert(id, remnant);
+                            reg.remnants.insert_reserved(id, remnant);
                         }
                     }
                 }

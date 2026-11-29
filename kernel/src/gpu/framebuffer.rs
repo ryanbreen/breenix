@@ -15,35 +15,41 @@ pub(super) struct Pane {
 }
 
 fn target(owner: u64, width: usize, height: usize) -> Result<Pane, i64> {
-    if let Some(pane) = with_core(|c| c.proc_mut(owner).framebuffer).flatten() {
+    if let Some(pane) = with_core(|c| c.procs.get(&owner).and_then(|p| p.framebuffer)).flatten() {
         return if (pane.width, pane.height) == (width, height) { Ok(pane) } else { Err(EINVAL) };
     }
     let (context, _) = create_context_with_catalogue(owner, false)?;
     let made = (|| {
         let _creation = CreationGuard::acquire(owner)?;
-        if let Some(pane) = with_core(|c| c.proc_mut(owner).framebuffer).flatten() {
+        if let Some(pane) = with_core(|c| c.procs.get(&owner).and_then(|p| p.framebuffer)).flatten() {
             return Ok((pane, false));
         }
-        if !with_core(|c| c.proc_mut(owner).resources.len() < RESOURCE_QUOTA).unwrap_or(false) {
-            return Err(EAGAIN);
-        }
+        with_core(|c| c.reserve_handle(owner)).ok_or(ENODEV)??;
         let ctx = with_core(|c| c.ctx_of(owner, context)).flatten().ok_or(EIO)?;
         let pitch = (width * 4).next_multiple_of(256);
         let pages = device_frames(owner, pitch.checked_mul(height).ok_or(EINVAL)?)?;
         let id = console::resource_with(ctx, kind::TARGET, format::B8G8R8A8,
             width as u32, height as u32, true, pages)?;
-        let pane = with_core(|c| {
+        let published = with_core(|c| {
             let handle = c.handle();
+            let p = c.procs.get_mut(&owner).ok_or(EIO)?;
             let resource = c.resources.get_mut(&id).ok_or(EIO)?;
             resource.owner = owner;
-            c.proc_mut(owner).resources.insert(handle, id);
+            p.resources.insert_reserved(handle, id);
             let pane = Pane { context, ctx, handle, id, width, height };
-            c.proc_mut(owner).framebuffer = Some(pane);
+            p.framebuffer = Some(pane);
             // The process handle now owns it; requests add their own DMA holds.
             c.unhold(id);
             Ok::<_, i64>(pane)
-        }).ok_or(ENODEV)??;
-        Ok((pane, true))
+        }).ok_or(ENODEV).and_then(|result| result);
+        if published.is_err() {
+            with_core(|c| {
+                if let Some(resource) = c.resources.get_mut(&id) { resource.dropped = true; }
+                c.unhold(id);
+            });
+            notify();
+        }
+        Ok((published?, true))
     })();
     match made {
         Ok((pane, true)) => Ok(pane),

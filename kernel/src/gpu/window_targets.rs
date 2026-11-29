@@ -150,19 +150,18 @@ impl Target {
     fn make(owner: u64, width: u32, height: u32) -> Result<Arc<Self>, i64> {
         let context = Context::get(owner)?;
         let _creation = CreationGuard::acquire(owner)?;
-        if !with_core(|c| c.proc_mut(owner).resources.len() < RESOURCE_QUOTA).unwrap_or(false) {
-            return Err(EAGAIN);
-        }
+        with_core(|c| c.reserve_handle(owner)).ok_or(ENODEV)??;
         let bytes = backing_len(width,height) as usize;
         let pages = device_frames(owner, bytes)?;
         let id = console::resource_with(context.id, kind::TARGET, format::B8G8R8A8,
             width, height, false, pages)?;
         let published = with_core(|c| {
             let handle = c.handle();
+            let p = c.procs.get_mut(&owner).ok_or(EIO)?;
             let resource = c.resources.get_mut(&id).ok_or(EIO)?;
             resource.owner = owner;
             resource.window_owner_hold = true;
-            c.proc_mut(owner).resources.insert(handle, id);
+            p.resources.insert_reserved(handle, id);
             Ok::<u64,i64>(handle)
         }).ok_or(ENODEV).and_then(|result| result);
         let handle = match published {
@@ -335,8 +334,11 @@ impl Target {
     fn execute_taken(&self, words: &[u32], source: Option<&Target>) -> Result<(), i64> {
         let ctx = self.context.id;
         let bindings = Bindings { destination: self, source };
-        let (mut objects, mut dx, vb, scratch, scratch_texture) = with_core(|c| c.contexts.get(&ctx)
-            .map(|x| (x.objects.clone(),x.dx.clone(),x.vb,x.scratch,x.scratch_texture))).flatten().ok_or(EIO)?;
+        let (mut objects, mut dx, vb, scratch, scratch_texture) = with_core(|c| {
+            let x = c.contexts.get(&ctx).ok_or(EIO)?;
+            Ok::<_, i64>((x.objects.try_copy().ok_or(ENOMEM)?, x.dx.try_copy().ok_or(ENOMEM)?,
+                x.vb, x.scratch, x.scratch_texture))
+        }).ok_or(ENODEV)??;
         let chunks = if dev::backend() == abi::backend::GK208 {
             #[cfg(target_arch = "x86_64")]
             {
@@ -359,7 +361,8 @@ impl Target {
         } else if dev::is_svga() {
             let extras = || svga::encode::Extras { scratch: [[self.width,self.height],[0,0]], data_width: 1,
                 corrupt: None, suppress: None, swap: None };
-            let (sized,_) = svga::encode::translate(&mut dx.clone(), &[], words, &bindings, extras(), None, None).ok_or(ENOMEM)?;
+            let mut sizing = dx.try_copy().ok_or(ENOMEM)?;
+            let (sized,_) = svga::encode::translate(&mut sizing, &[], words, &bindings, extras(), None, None).ok_or(ENOMEM)?;
             let backing = svga::encode::Backing::allocate(&sized.sizes).ok_or(ENOMEM)?;
             let (out,_) = svga::encode::translate(&mut dx, &[], words, &bindings, extras(), Some(backing), None).ok_or(ENOMEM)?;
             Chunks::Svga(out.chunks)
@@ -395,20 +398,38 @@ impl Target {
                 requests.push((dev::submit_svga(Tag::Sync(serial),ctx,Some(fence),chunk).ok_or(EIO)?, serial, fence));
             },
         }
-        with_core(|c| if let Some(x) = c.contexts.get_mut(&ctx) { x.objects = objects; x.dx = dx; });
+        for (request, _, _) in &mut requests {
+            request.prepare()?;
+        }
         let ids = [self.id, vb, scratch, scratch_texture, source.map_or(self.id, |src| src.id)];
         let ids = &ids[..4 + usize::from(source.is_some())];
         let readers = [self.id, source.map_or(self.id, |src| src.id)];
         let readers = if source.is_some() { &readers[..] } else { &readers[..1] };
         let mut last = None;
-        for (request, serial, fence) in requests {
-            let answer = replay_request(serial,request,ctx,ids,readers)?;
-            if !dev::ok(answer.answer) || !answer.matches_fence(fence) { return Err(EIO); }
-            last = Some(LastWrite { ctx,device_ctx:dev::context_id(ctx),fence:answer.echoed,serial,answer:answer.answer,kind:dev::draw_kind() });
+        let mut admitted = false;
+        let draws = (|| -> Result<(), i64> {
+            for (request, serial, fence) in requests {
+                send_sync(serial, request, ctx, ids, readers).map_err(|(errno, _)| errno)?;
+                admitted = true;
+                let answer = await_sync_traced(serial,
+                    #[cfg(target_arch = "x86_64")] None,
+                    #[cfg(target_arch = "x86_64")] true,
+                ).map_err(|(errno, _)| errno)?;
+                if !dev::ok(answer.answer) || !answer.matches_fence(fence) { return Err(EIO); }
+                last = Some(LastWrite { ctx,device_ctx:dev::context_id(ctx),fence:answer.echoed,serial,answer:answer.answer,kind:dev::draw_kind() });
+            }
+            Ok(())
+        })();
+        if let Err(error) = draws {
+            if admitted { with_core(|c| c.quarantine(ctx, now_ns())); }
+            return Err(error);
         }
-        with_core(|c| if let Some(r) = c.resources.get_mut(&self.id) {
-            r.last = last; r.generation += 1; r.invalid = false;
-            r.accepted.retain(|w| !w.ended());
+        with_core(|c| {
+            if let Some(x) = c.contexts.get_mut(&ctx) { x.objects = objects; x.dx = dx; }
+            if let Some(r) = c.resources.get_mut(&self.id) {
+                r.last = last; r.generation += 1; r.invalid = false;
+                r.accepted.retain(|w| !w.ended());
+            }
         });
         Ok(())
     }

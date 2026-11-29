@@ -27,24 +27,25 @@ class SourceAliases(unittest.TestCase):
             'struct Scene {', 'fn handle_at(', 'fn scene_of('))
         fixture = fixture.replace('// RESOLUTION', definitions)
         fixture = fixture.replace('// RES_OF', item(core, '    fn res_of('))
-        fixture = fixture.replace('// SUB', '#[derive(Default)]\n' + item(core, 'struct Sub {'))
+        fixture = fixture.replace('// SUB', item(core, 'struct RetiredPins {') +
+            '\n#[derive(Default)]\n' + item(core, 'struct Sub {'))
         fixture = fixture.replace('// RETIRE', item(core, '    fn retire_if_done('))
         fixture = fixture.replace('// FAILED_RESET', item(core, '    fn reset_failed('))
         submit = item(core, 'fn submit_stream(')
         if '    let sampled_pins = {' in submit:
             start = submit.index('    let sampled_pins = {')
-            end = submit.index('        pins\n    };', start) + len('        pins\n    };')
+            end = submit.index('\n    };', start) + len('\n    };')
             sampling = submit[start:end] + '\n    Ok(sampled_pins)'
         else:
-            sampling = 'let _ = (aliases, named_ids); Ok(Vec::new())'
+            sampling = 'let _ = (aliases, named_ids); Ok(None)'
         fixture = fixture.replace('// SAMPLE_PREPARE', sampling)
         # A missing retained field remains executable: dropping call-local pins
         # then exposes the early pool release, rather than just failing to compile.
         fixture = fixture.replace('/* SAMPLE_INIT */',
-            'sampled: pins,' if '    sampled: Vec<Arc<crate::window::present::Pin>>' in core else '')
+            'sampled: pins,' if '    sampled: Option<Box<RetiredPins>>' in core else '')
         fixture = fixture.replace('/* ALIAS_PIN */',
             'pin: Arc::new(crate::window::present::Pin),' if '    pin: Arc<crate::window::present::Pin>' in core else '')
-        fixture = fixture.replace('// RELEASE_LOCAL', '' if '    sampled: Vec<Arc<crate::window::present::Pin>>' in core else 'drop(pins);')
+        fixture = fixture.replace('// RELEASE_LOCAL', '' if '    sampled: Option<Box<RetiredPins>>' in core else 'drop(pins);')
         # Execute the real scene snapshot comparison before pins are constructed.
         scene = (ROOT / 'kernel/src/window/scene.rs').read_text()
         start = scene.index('        let current = keys(&reg)?;')
@@ -84,8 +85,8 @@ class SourceAliases(unittest.TestCase):
         # Pool-pin destruction may drop Target and re-enter the core. It must
         # happen after the lock scope, outside retire_if_done's locked caller.
         locking = item(core, 'fn with_core<R>')
-        self.assertIn('core.as_mut().map(|c| core::mem::take(&mut c.retired_pins))', locking)
-        self.assertLess(locking.index('crate::per_cpu::preempt_enable();'), locking.index('drop(retired_pins)'))
+        self.assertIn('core.as_mut().and_then(|c| c.retired_pins.take())', locking)
+        self.assertLess(locking.index('crate::per_cpu::preempt_enable();'), locking.index('drop(batch)'))
 
 
 if __name__ == '__main__':

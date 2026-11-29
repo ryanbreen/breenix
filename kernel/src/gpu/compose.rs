@@ -44,7 +44,7 @@ impl Backend for Compose {
 /// Device attachments of composition sources, by context and resource: a source stays
 /// attached to the compositor context that first sampled it; only sampled sources are
 /// attached.
-static ATTACHED: spin::Mutex<BTreeSet<(u32, u32)>> = spin::Mutex::new(BTreeSet::new());
+static ATTACHED: spin::Mutex<Rows<(u32, u32), ()>> = spin::Mutex::new(Rows::new());
 
 /// What the scene part of a validated stream does: the rectangles it writes in C and the
 /// aliases it samples.
@@ -302,17 +302,18 @@ fn compose(tgid: u64, frame: &mut Admission, a: &mut Composite) -> Result<Compos
             pairs.try_reserve_exact(s.sampled.len()).map_err(|_| ENOMEM)?;
             for h in &s.sampled {
                 let id = aliases.iter().find(|x| x.handle == *h).ok_or(EINVAL)?.id;
-                if !attached.contains(&(ctx_id, id)) {
+                if !attached.contains_key(&(ctx_id, id)) {
                     pairs.push((ctx_id, id));
                 }
             }
             // Forget attachments whose context or resource is gone.
-            with_core(|c| attached.retain(|(ctx, id)| c.contexts.contains_key(ctx) && c.resources.contains_key(id)));
+            with_core(|c| attached.retain(|(ctx, id), ()| c.contexts.contains_key(ctx) && c.resources.contains_key(id)));
             pairs
         };
         for (pair, done) in pairs.iter().zip(attach_all(&pairs)?) {
             done?;
-            ATTACHED.lock().insert(*pair);
+            // A missing cache hint makes the next frame attach again.
+            let _ = ATTACHED.lock().try_insert(*pair, ());
         }
         scene_work = Some(counted);
         Ok(())

@@ -2558,6 +2558,12 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - GK208 register capture uses the existing clock topology and VM fault mask to bound inline
   observation storage. Variable probe buffers reserve their full extent before use, and evidence
   writers report allocation failure while retaining the existing record and digest formats.
+- GPU and window registries reserve rows in key order to preserve lookup and teardown order
+  with the current limits. Synchronous GPU requests install a pending answer row at admission,
+  and each issued fence reserves its possible out-of-order and error records. The window
+  registry reserves a potential remnant for each live window because exit must be able
+  to transfer its front buffer under memory pressure. Native submissions carry a preallocated
+  sampling-pin batch so completion can release pins outside the core lock.
 - E1-20 owns the procfs caller rows for diagnostic reads and frame censuses because those
   callers must thread the fallible renderers through the existing read errno boundary.
   The legacy String-returning entry points use an empty snapshot on allocation refusal
