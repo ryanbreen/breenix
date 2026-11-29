@@ -150,7 +150,7 @@ fn lifecycle_paths_allocate_only_before_publication() {
     assert!(failures.is_empty(), "lifecycle steps after publication:\n{}", failures.join("\n"));
 }
 
-/// Both architectures' bodies of every function named `name` in `text`.
+/// The bodies of the functions named `name` in `text`, one per architecture where both have one.
 fn bodies(text: &str, name: &str) -> Vec<String> {
     text.match_indices(&format!("fn {name}("))
         .map(|(at, _)| {

@@ -3389,8 +3389,6 @@ impl ProcessManager {
         }
     }
 
-    /// Publish a fork child's address space in its row, just before the row
-    /// is inserted. The fixtures that publish the table themselves pass none.
     /// CLONE_CHILD_SETTID: store the child's thread ID in its own address
     /// space while that is still unpublished, so a copy-on-write frame the
     /// store cannot get fails the fork with ENOMEM before the child exists
@@ -3415,6 +3413,8 @@ impl ProcessManager {
             .map_err(|_| "fork allocation failed")
     }
 
+    /// Publish a fork child's address space in its row, just before the row
+    /// is inserted. The fixtures that publish the table themselves pass none.
     fn publish_child_memory(child_process: &mut Process, memory: &mut Option<ForkChildMemory>) {
         if let Some(memory) = memory.take() {
             child_process.vmas = memory.vmas;
@@ -4930,8 +4930,8 @@ impl ProcessManager {
             .map_err(|_| "exec allocation failed")?;
 
         // The new address space's lifetime record, before the unshare below:
-        // the unshare is the last step that can be refused, so a refusal never
-        // leaves the row on a private table its lockless lookup does not see.
+        // the unshare is the last step that can be refused, so a refusal does
+        // not leave the row on a private table its lockless lookup does not see.
         let new_address_space_lifetime = alloc::sync::Arc::try_new(
             super::process::AddressSpaceLifetime::new(),
         )
@@ -5390,8 +5390,8 @@ impl ProcessManager {
             .map_err(|_| "exec allocation failed")?;
 
         // The new address space's lifetime record, before the unshare below:
-        // the unshare is the last step that can be refused, so a refusal never
-        // leaves the row on a private table its lockless lookup does not see.
+        // the unshare is the last step that can be refused, so a refusal does
+        // not leave the row on a private table its lockless lookup does not see.
         let new_address_space_lifetime = alloc::sync::Arc::try_new(
             super::process::AddressSpaceLifetime::new(),
         )

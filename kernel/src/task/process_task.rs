@@ -759,8 +759,9 @@ fn boot_forces_reclaim_reserve_failure() -> bool {
 }
 
 /// Entries of PENDING_PROCESS_RECLAIMS held for receipts their callers will
-/// queue (`reserve_process_reclaim`). Every queueing keeps this many entries
-/// of spare capacity beyond its own, so queueing into a held entry does not
+/// queue (`reserve_process_reclaim`). The 2 production queueings
+/// (`push_pending_or_abandon`, the ready batch) keep this many entries of
+/// spare capacity beyond their own, so queueing into a held entry does not
 /// allocate (E1-13). Raised only under the queue's lock.
 static RECLAIM_ROOM_RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -787,8 +788,8 @@ impl Drop for ReclaimRoom {
 }
 
 /// Hold one entry of room on the reclaim queue for a receipt a commit with
-/// no error return will produce: exec's superseded roots (E1-13). Refused,
-/// with nothing held, when the queue cannot grow. Takes the queue's lock, so
+/// no error return will produce: exec's superseded roots (E1-13). Refused
+/// when the queue cannot grow, and then it holds no room. Takes the queue's lock, so
 /// the caller holds neither PROCESS_MANAGER nor a scheduler lock.
 pub(crate) fn reserve_process_reclaim() -> Result<ReclaimRoom, super::fallible::NoMemory> {
     crate::arch_without_interrupts(|| {
