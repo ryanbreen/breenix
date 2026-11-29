@@ -5640,6 +5640,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     ) -> Result<(), Errno> {
         if matches!(report, Report::State) {
             use core::fmt::Write;
+            let text = &mut format::Appender(text);
             let state = self.inner.state.lock();
             let pending_bytes = state.frozen_pages().map_or(0, |p| p.bytes);
             // These counts describe the installed SPACE tree (E24 coordinator
@@ -5674,6 +5675,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     #[cfg(not(test))]
     fn report_mapping_cache(&self, text: &mut alloc::string::String) -> Result<(), Errno> {
         use core::fmt::Write;
+        let text = &mut format::Appender(text);
 
         const LIMIT: usize = 16;
         struct Row {
@@ -5753,6 +5755,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     }
     fn mutation_costs(&self, name: &str, text: &mut alloc::string::String) -> Result<(), Errno> {
         use core::fmt::Write;
+        let text = &mut format::Appender(text);
         writeln!(text, "{name} breenfs mutation_costs=1 write_bytes={}", self.inner.costs.write_bytes()).map_err(|_| Errno(ENOMEM))?;
         self.inner.costs.report(self.inner.id, self.inner.root_id, text).map_err(|_| Errno(ENOMEM))
     }

@@ -701,6 +701,7 @@
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
    "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
+    "Appender::write_str",
     "DirRecord::decode",
     "DirRecord::encode",
     "DirRecord::encode_into",
@@ -735,7 +736,8 @@
    "functions": [
     "Costs::report"
    ],
-   "reason": "E1-15 owns the BreenFS mutation-cost report formatter used by procfs."
+   "status": "converted",
+   "reason": "E1-15 owns the BreenFS mutation-cost report formatter used by procfs; it writes through the caller's fallible writer."
   },
   {
    "file": "kernel/src/fs/breenfs/node_cache.rs",
@@ -1048,7 +1050,8 @@
     "BreenFs::report",
     "BreenFs::report_mapping_cache"
    ],
-   "reason": "The BreenFS diagnostic producers need fallible formatting while procfs preserves their existing ENOMEM boundary."
+   "status": "converted",
+   "reason": "The BreenFS diagnostic producers append through format::Appender, so procfs keeps their ENOMEM boundary."
   },
   {
    "file": "kernel/src/fs/devfs/disks.rs",
@@ -1262,9 +1265,11 @@
    "error": "ENOMEM",
    "rollback": "discard the unpublished diagnostic output",
    "functions": [
+    "ReportText::write_str",
     "report_mount"
    ],
-   "reason": "E1-15 owns the ext2 report formatter and the mapping of its allocation refusal to ENOMEM."
+   "status": "converted",
+   "reason": "E1-15 owns the ext2 report formatter; it appends through ReportText and reports a refusal as No memory for ext2 report (ENOMEM)."
   },
   {
    "file": "kernel/src/fs/ext2/namespace_alloc.rs",

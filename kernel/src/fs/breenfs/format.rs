@@ -24,6 +24,16 @@ pub enum Error {
     /// The heap refused an owned copy (E1-15). The bytes are not corrupt.
     NoMemory,
 }
+/// Appends report text with fallible growth, so a refused allocation is a
+/// `fmt::Error` the renderer reports as ENOMEM (E1-15, #3357's renderer rows).
+pub struct Appender<'a>(pub &'a mut alloc::string::String);
+impl core::fmt::Write for Appender<'_> {
+    fn write_str(&mut self, part: &str) -> core::fmt::Result {
+        self.0.try_reserve(part.len()).map_err(|_| core::fmt::Error)?;
+        self.0.push_str(part);
+        Ok(())
+    }
+}
 /// An owned copy of `b`, or NoMemory.
 pub fn copied(b: &[u8]) -> Result<Vec<u8>, Error> {
     let mut copy = Vec::new();

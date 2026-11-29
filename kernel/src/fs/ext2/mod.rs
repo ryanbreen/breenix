@@ -2433,9 +2433,21 @@ fn shutdown_mount(pin: live_inode::MountPin, name: &str, deadline: u64) -> Resul
 }
 
 /// Settle accounting before sampling, and read persisted values past the cache.
+/// Report text with fallible growth, so a refused allocation is ENOMEM
+/// rather than a heap abort (E1-15, #3357's renderer rows).
+struct ReportText<'a>(&'a mut alloc::string::String);
+impl core::fmt::Write for ReportText<'_> {
+    fn write_str(&mut self, part: &str) -> core::fmt::Result {
+        self.0.try_reserve(part.len()).map_err(|_| core::fmt::Error)?;
+        self.0.push_str(part);
+        Ok(())
+    }
+}
+
 fn report_mount(pin: live_inode::MountPin, report: crate::fs::vfs::Report,
     name: &str, text: &mut alloc::string::String) -> Result<(), &'static str> {
     use core::fmt::Write;
+    let text = &mut ReportText(text);
     match report {
         crate::fs::vfs::Report::Allocation => {
             let guard = accounting_fs_write(slot_for(pin)?)?;
@@ -2447,7 +2459,7 @@ fn report_mount(pin: live_inode::MountPin, report: crate::fs::vfs::Report,
             let group_free: u64 = fs.block_groups.iter().map(|g| g.bg_free_blocks_count as u64).sum();
             let disk_group_free: u64 = groups.iter().map(|g| g.bg_free_blocks_count as u64).sum();
             writeln!(text, "{} {} {} {} {} {}", name, fs.superblock.block_size(),
-                free, disk_free, group_free, disk_group_free).map_err(|_| "Report formatting failed")?;
+                free, disk_free, group_free, disk_group_free).map_err(|_| "No memory for ext2 report")?;
         }
         crate::fs::vfs::Report::State => {
             let guard = read_mount(pin)?;
@@ -2455,7 +2467,7 @@ fn report_mount(pin: live_inode::MountPin, report: crate::fs::vfs::Report,
             let sb = Ext2Superblock::read_from(fs.device.uncached()).map_err(|_| "Failed to read disk state")?;
             writeln!(text, "{} mounted={}", name,
                 if sb.s_state == 0 { "dirty" } else if sb.s_state == 1 { "clean" } else { "error" })
-                .map_err(|_| "Report formatting failed")?;
+                .map_err(|_| "No memory for ext2 report")?;
         }
     }
     Ok(())

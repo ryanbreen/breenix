@@ -2587,6 +2587,9 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   runtime caller.
 - `fs/path_bytes.rs` and `fs/namespace_walk.rs` keep the converted E1-14 rows that #3357 restored for
   #3347 on main, because they replace the E1-20 rows this PR had added for the same five sites.
+- The BreenFS and ext2 report renderers #3357 gave E1-15 append through `format::Appender` and ext2's
+  `ReportText`, which reserve before each append, because the `FileSystem` report methods take a
+  `String` that E1-14 owns. A refusal is ENOMEM ("No memory for ext2 report" in ext2).
 - There is no allocation-failure sweep, because a refusal at an infallible site in the same call stops
   the host test process. Each review finding instead has a check that refuses one chosen allocation
   (by size and order, or through a `cfg(test)` seam for the sync receipt and the ext2 tail batch) and
