@@ -74,13 +74,17 @@ pub(super) fn fail_nth_cache_allocation<T>(nth: usize, run: impl FnOnce() -> T) 
     (result, FAIL_NTH.with(Cell::get) == 0)
 }
 pub(super) fn fail_allocation<T>(size: usize, nth: usize, run: impl FnOnce() -> T) -> T {
+    let (result, refused) = refuse_allocation(size, nth, run);
+    assert!(refused, "allocation failure was not reached");
+    result
+}
+pub(super) fn refuse_allocation<T>(size: usize, nth: usize, run: impl FnOnce() -> T) -> (T, bool) {
     struct Reset;
     impl Drop for Reset { fn drop(&mut self) { FAIL.with(|fail| fail.set(None)); } }
     FAIL.with(|fail| { assert!(fail.get().is_none()); fail.set(Some((size, nth))); });
     let _reset = Reset;
     let result = run();
-    FAIL.with(|fail| assert!(fail.get().is_none(), "allocation failure was not reached"));
-    result
+    (result, FAIL.with(|fail| fail.get().is_none()))
 }
 fn charge(delta: isize) {
     let _ = LIVE.try_with(|live| {

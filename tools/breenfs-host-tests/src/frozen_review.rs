@@ -371,6 +371,161 @@ fn snapshot_names(fs: &Fs) -> Vec<Vec<u8>> {
     }
 }
 
+const PREFIX: &[u8] = b"acknowledged";
+const DESTINATION: &[u8] = &[b'r'; 61];
+
+fn regular() -> NewNode<'static> {
+    NewNode::Regular { attrs: InodeAttrs::new(0o600, 0, 0) }
+}
+
+fn writable_with_acknowledged_bytes(fs: &Fs, node: &VNode, context: impl core::fmt::Debug) {
+    assert_eq!(fs.read_only(), Ok(false), "{context:?}: {:?}", fs.failure());
+    assert_eq!(read_at(fs, node, 0, PREFIX.len()), PREFIX, "{context:?}");
+}
+
+#[test]
+fn e1_15b_preparation_refusal_preserves_open_writes() {
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_080);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    // The first INODE copy is in the dirty drain on this fixture.
+    let (result, refused) = super::dirty_heap_bound::refuse_allocation(
+        Inode::default().encode().len(), 1, || fs.commit_generation_up_to(0, generation, true));
+    writable_with_acknowledged_bytes(&fs, &node, (result, refused));
+    match result {
+        Err(Errno(ENOMEM)) => {
+            assert_eq!(fs.inner.state.lock().durable.generation + 1, generation);
+            assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true));
+        }
+        Ok(true) => {}
+        other => panic!("publication returned {other:?}"),
+    }
+    fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_081);
+    assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX);
+    assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
+}
+
+#[test]
+fn e1_15b_replay_refusal_preserves_both_generations() {
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 2, b'A')]), true, 2_415_156_082);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let (live, handle) = (fs.clone(), node.clone());
+    commit_with(&fs, "publication", true, move || {
+        assert_eq!(write_at(&live, &handle, BLOCK_SIZE as u64, b"next"), Ok(4));
+        live.create(ROOT_DIR, b"next-file", regular()).unwrap();
+    });
+    // Replay starts by reading the stored inode for the accepted write.
+    let ((), refused) = super::dirty_heap_bound::refuse_allocation(
+        Inode::default().encode().len(), 1, || { fs.inner.state.lock().materialize(); });
+    writable_with_acknowledged_bytes(&fs, &node, refused);
+    assert_eq!(read_at(&fs, &node, BLOCK_SIZE as u64, 4), b"next");
+    assert!(fs.lookup(ROOT_DIR, b"next-file").is_ok());
+    fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_083);
+    let node = open(&cold, b"file");
+    assert_eq!(read_at(&cold, &node, 0, PREFIX.len()), PREFIX);
+    assert_eq!(read_at(&cold, &node, BLOCK_SIZE as u64, 4), b"next");
+    assert!(cold.lookup(ROOT_DIR, b"next-file").is_ok());
+    assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
+}
+
+#[derive(Clone, Copy, Debug)]
+enum NamespaceEdit { Create, Rename, Unlink, Snapshot, EmptyRoot, DeleteRoot }
+
+impl NamespaceEdit {
+    fn run(self, fs: &Fs, ino: u64) -> Result<(), Errno> {
+        match self {
+            Self::Create => fs.create(ROOT_DIR, DESTINATION, regular()).map(|_| ()),
+            Self::Rename => fs.rename(ROOT_DIR, b"victim", ROOT_DIR, DESTINATION,
+                RenameMode::Replace, &|_, _, _, _| Ok(())),
+            Self::Unlink => fs.remove(ROOT_DIR, b"victim", Remove {
+                directory: false, expected: ino, owner: 0, parent: fs.getattr(ROOT_DIR)?.attrs,
+            }),
+            Self::Snapshot => fs.snapshot_request(&snapshot(DESTINATION, 0), true),
+            Self::EmptyRoot => fs.snapshot_request(&snapshot(DESTINATION, SNAPSHOT_EMPTY), true),
+            Self::DeleteRoot => fs.snapshot_request(&snapshot(DESTINATION, 0), false),
+        }
+    }
+
+    fn check(self, fs: &Fs, applied: bool) {
+        let victim = fs.lookup(ROOT_DIR, b"victim").is_ok();
+        let destination = fs.lookup(ROOT_DIR, DESTINATION).is_ok();
+        let named = || snapshot_names(fs).iter().any(|name| name == DESTINATION);
+        match self {
+            Self::Create => assert!(victim && destination == applied),
+            Self::Rename => assert!(victim != applied && destination == applied),
+            Self::Unlink => assert_eq!(victim, !applied),
+            Self::Snapshot | Self::EmptyRoot => assert_eq!(named(), applied),
+            Self::DeleteRoot => assert_eq!(named(), !applied),
+        }
+    }
+}
+
+fn namespace_refusals(edit: NamespaceEdit, bytes: usize) {
+    let base = image(16384, 64, &[(b"file", 1, b'A'), (b"victim", 0, 0)]);
+    for nth in 1.. {
+        let (disk, fs) = mount(base.clone(), true, 2_415_156_084);
+        if matches!(edit, NamespaceEdit::DeleteRoot) {
+            fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
+        }
+        let node = open(&fs, b"file");
+        assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+        let ino = fs.lookup(ROOT_DIR, b"victim").unwrap();
+        let (result, refused) = super::dirty_heap_bound::refuse_allocation(bytes, nth, || edit.run(&fs, ino));
+        let context = (edit, bytes, nth, result);
+        writable_with_acknowledged_bytes(&fs, &node, context);
+        let applied = match result {
+            Ok(()) => true,
+            Err(Errno(ENOMEM)) if refused => false,
+            other => panic!("namespace operation returned {other:?}: {context:?}"),
+        };
+        edit.check(&fs, applied);
+        fs.create(ROOT_DIR, b"after-pressure", regular()).unwrap();
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_085);
+        assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX, "{context:?}");
+        assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok(), "{context:?}");
+        edit.check(&cold, applied);
+        if !refused { break; }
+    }
+}
+
+#[test]
+fn e1_15b_create_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::Create, DESTINATION.len());
+}
+
+#[test]
+fn e1_15b_rename_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::Rename, DESTINATION.len());
+}
+
+#[test]
+fn e1_15b_unlink_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::Unlink, Inode::default().encode().len());
+}
+
+#[test]
+fn e1_15b_snapshot_create_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::Snapshot, 65 + DESTINATION.len());
+}
+
+#[test]
+fn e1_15b_empty_root_refusals_preserve_acknowledged_writes() {
+    let decoded_node = 2 * core::mem::size_of::<usize>() + core::mem::size_of::<super::super::btree::Node>();
+    namespace_refusals(NamespaceEdit::EmptyRoot, decoded_node);
+}
+
+#[test]
+fn e1_15b_snapshot_delete_refusals_preserve_acknowledged_writes() {
+    namespace_refusals(NamespaceEdit::DeleteRoot, format::NODE_SIZE);
+}
+
 // Review C2: deleting a snapshot drops its tree's reference before the ROOT
 // removal reserves its queue slot. A refused slot must not publish the
 // reference drop with the ROOT still naming the tree.
