@@ -3,6 +3,17 @@
 use alloc::vec::Vec;
 use super::{memory::PageTree, wire::{self, cmd}};
 
+const HEADER_WORDS: usize = 2;
+const BIND_SCREEN_PAYLOAD_WORDS: usize = 4;
+const BIND_SURFACE_PAYLOAD_WORDS: usize = 2;
+const DESTROY_SURFACE_PAYLOAD_WORDS: usize = 1;
+const DESTROY_MOB_PAYLOAD_WORDS: usize = 1;
+
+pub(super) const RESOURCE_RETIRE_WORDS: usize = (HEADER_WORDS + BIND_SCREEN_PAYLOAD_WORDS)
+    + (HEADER_WORDS + BIND_SURFACE_PAYLOAD_WORDS)
+    + (HEADER_WORDS + DESTROY_SURFACE_PAYLOAD_WORDS)
+    + (HEADER_WORDS + DESTROY_MOB_PAYLOAD_WORDS);
+
 /// A packet builder. Sizes are bytes, unlike the BGL stream's word counts.
 pub struct Commands {
     words: Vec<u32>,
@@ -22,7 +33,8 @@ impl Commands {
     pub fn is_empty(&self) -> bool { self.words.is_empty() }
     pub(super) fn clear(&mut self) { self.words.clear(); }
     pub fn command(&mut self, id: u32, payload: &[u32]) {
-        self.words.extend_from_slice(&[id, (payload.len() * 4) as u32]);
+        let header: [u32; HEADER_WORDS] = [id, (payload.len() * 4) as u32];
+        self.words.extend_from_slice(&header);
         self.words.extend_from_slice(payload);
     }
     pub fn table(&mut self, kind: u32, tree: &PageTree, bytes: u32) {
@@ -35,12 +47,21 @@ impl Commands {
     pub fn mob_address(&mut self, id: u32, depth: u32, ppn: u64, bytes: u32) {
         self.command(cmd::DEFINE_MOB64, &[id, depth, ppn as u32, (ppn >> 32) as u32, bytes]);
     }
-    pub fn destroy_mob(&mut self, id: u32) { self.command(cmd::DESTROY_MOB, &[id]); }
+    pub fn destroy_mob(&mut self, id: u32) {
+        let payload: [u32; DESTROY_MOB_PAYLOAD_WORDS] = [id];
+        self.command(cmd::DESTROY_MOB, &payload);
+    }
     pub fn surface(&mut self, id: u32, flags: u32, format: u32, width: u32, height: u32) {
         self.command(cmd::DEFINE_SURFACE, &[id, flags, format, 1, 0, 0, width, height, 1]);
     }
-    pub fn bind_surface(&mut self, id: u32, mob: u32) { self.command(cmd::BIND_SURFACE, &[id, mob]); }
-    pub fn destroy_surface(&mut self, id: u32) { self.command(cmd::DESTROY_SURFACE, &[id]); }
+    pub fn bind_surface(&mut self, id: u32, mob: u32) {
+        let payload: [u32; BIND_SURFACE_PAYLOAD_WORDS] = [id, mob];
+        self.command(cmd::BIND_SURFACE, &payload);
+    }
+    pub fn destroy_surface(&mut self, id: u32) {
+        let payload: [u32; DESTROY_SURFACE_PAYLOAD_WORDS] = [id];
+        self.command(cmd::DESTROY_SURFACE, &payload);
+    }
     pub fn update_surface(&mut self, id: u32) { self.command(cmd::UPDATE_SURFACE, &[id]); }
     pub fn readback_surface(&mut self, id: u32) { self.command(cmd::READBACK_SURFACE, &[id]); }
     pub fn context(&mut self, id: u32, mob: u32) {
@@ -57,7 +78,10 @@ impl Commands {
     pub fn screen(&mut self, width: u32, height: u32) {
         self.command(cmd::DEFINE_SCREEN, &[0, width, height, 0, 0, 1, 96]);
     }
-    pub fn bind_screen(&mut self, surface: u32) { self.command(cmd::BIND_SCREEN, &[0, surface, 0, 0]); }
+    pub fn bind_screen(&mut self, surface: u32) {
+        let payload: [u32; BIND_SCREEN_PAYLOAD_WORDS] = [0, surface, 0, 0];
+        self.command(cmd::BIND_SCREEN, &payload);
+    }
     pub fn update_screen(&mut self, width: u32, height: u32) {
         self.command(cmd::UPDATE_SCREEN, &[0, 0, 0, width, height]);
     }
@@ -72,7 +96,7 @@ impl Commands {
     }
     pub fn nop_error(&mut self) { self.command(cmd::NOP_ERROR, &[]); }
     pub fn destroy_screen(&mut self) { self.command(cmd::DESTROY_SCREEN, &[0]); }
-    pub fn unbind_screen(&mut self) { self.command(cmd::BIND_SCREEN, &[0, wire::INVALID, 0, 0]); }
+    pub fn unbind_screen(&mut self) { self.bind_screen(wire::INVALID); }
 
     // DX commands (svga3d_dx.h); `ty` is an SVGA3dShaderType.
     pub fn dx_define_shader(&mut self, id: u32, ty: u32, bytes: u32) {

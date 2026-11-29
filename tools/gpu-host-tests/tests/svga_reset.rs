@@ -107,32 +107,50 @@ pub mod gpu {
         #[repr(align(64))]
         struct Block([u8; 64]);
 
-        pub struct DmaBox(Vec<Block>);
+        pub struct DmaBox {
+            blocks: Vec<Block>,
+            len: usize,
+        }
         impl DmaBox {
             pub fn try_new(bytes: usize) -> Option<Self> {
                 if REFUSE_DMA.get() {
                     return None;
                 }
-                Some(Self((0..bytes.div_ceil(64)).map(|_| Block([0; 64])).collect()))
+                Some(Self {
+                    blocks: (0..bytes.div_ceil(64)).map(|_| Block([0; 64])).collect(),
+                    len: bytes,
+                })
             }
             pub fn addr(&self) -> u64 {
-                self.0[0].0.as_ptr() as u64
+                self.blocks[0].0.as_ptr() as u64
+            }
+            fn check_range(&self, offset: usize, bytes: usize) {
+                // The blocks supply alignment. Only the requested bytes belong to the buffer.
+                assert!(
+                    offset + bytes <= self.len,
+                    "DMA access at {offset} for {bytes} bytes exceeds buffer length {}",
+                    self.len
+                );
             }
             pub fn put_u32(&mut self, offset: usize, value: u32) {
+                self.check_range(offset, 4);
                 let at = offset % 64;
-                self.0[offset / 64].0[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                self.blocks[offset / 64].0[at..at + 4].copy_from_slice(&value.to_le_bytes());
             }
             pub fn put_u64(&mut self, offset: usize, value: u64) {
+                self.check_range(offset, 8);
                 let at = offset % 64;
-                self.0[offset / 64].0[at..at + 8].copy_from_slice(&value.to_le_bytes());
+                self.blocks[offset / 64].0[at..at + 8].copy_from_slice(&value.to_le_bytes());
             }
             pub fn u32_at(&self, offset: usize) -> u32 {
+                self.check_range(offset, 4);
                 let at = offset % 64;
-                u32::from_le_bytes(self.0[offset / 64].0[at..at + 4].try_into().unwrap())
+                u32::from_le_bytes(self.blocks[offset / 64].0[at..at + 4].try_into().unwrap())
             }
             pub fn u64_at(&self, offset: usize) -> u64 {
+                self.check_range(offset, 8);
                 let at = offset % 64;
-                u64::from_le_bytes(self.0[offset / 64].0[at..at + 8].try_into().unwrap())
+                u64::from_le_bytes(self.blocks[offset / 64].0[at..at + 8].try_into().unwrap())
             }
             pub fn publish(&self) {}
             pub fn observe(&self) {}
