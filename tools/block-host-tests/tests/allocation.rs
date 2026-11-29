@@ -3,7 +3,7 @@ mod common;
 mod fail_alloc;
 
 use block_host_tests::block::BlockError;
-use block_host_tests::cache::{BufferCache, WriteGroup};
+use block_host_tests::cache::{BufferCache, BufferStatus, WriteGroup};
 use common::{pattern, Call, CountingDevice, YieldWait, SIZE};
 use std::sync::Arc;
 
@@ -69,20 +69,35 @@ fn refused_group_creation_cannot_submit_io() {
 }
 
 #[test]
-fn refused_submit_workspace_sends_no_run_and_releases_dirty_bytes() {
-    let mut failures = 0;
-    for nth in 0.. {
+fn refused_submit_workspace_drains_staged_blocks_without_coalescing() {
+    // Refuse the snapshot list, then the scratch buffer, and compare with
+    // coalescing when both reservations succeed. Also exercise a device error
+    // during fallback and check that the later block still reaches the device.
+    for (nth, bad_block) in [(0, None), (1, None), (2, None), (1, Some(2))] {
         let device = CountingDevice::new(8);
         let cache = BufferCache::new(YieldWait::default());
         let group = WriteGroup::hold(&device, Arc::new(|| {}));
-        for block in [1, 2, 5] {
+        let blocks = [1, 2, 5];
+        for block in blocks {
             cache
                 .write(&device, group.clone(), block, &pattern(block))
                 .unwrap();
         }
+        device.fail_on(bad_block);
         let (result, failed) = fail_alloc::fail_nth(nth, || cache.submit(&device, &group).wait());
-        if !failed {
-            assert_eq!(result, Ok(()));
+        assert_eq!(failed, nth < 2);
+        assert_eq!(
+            result,
+            bad_block.map_or(Ok(()), |_| Err(BlockError::IoError)),
+            "allocation {nth}, device error at {bad_block:?}"
+        );
+        if failed {
+            assert_eq!(
+                device.take_calls(),
+                blocks.map(|start| Call::Write { start, count: 1 })
+            );
+            assert_eq!(cache.resident_bytes(), 0);
+        } else {
             assert_eq!(
                 device.take_calls(),
                 [
@@ -90,20 +105,20 @@ fn refused_submit_workspace_sends_no_run_and_releases_dirty_bytes() {
                     Call::Write { start: 5, count: 1 },
                 ]
             );
-            break;
         }
-        failures += 1;
-        assert_eq!(result, Err(BlockError::IoError));
-        assert!(device.take_calls().is_empty());
-        assert_eq!(cache.resident_bytes(), 0);
-        for block in [1, 2, 5] {
-            assert_eq!(device.media(block), [0; SIZE]);
-            assert_eq!(cache.status(&device, block), None);
+        for block in blocks {
+            if Some(block) == bad_block {
+                assert_eq!(device.media(block), [0; SIZE]);
+                assert_eq!(cache.status(&device, block), Some(BufferStatus::Failed));
+            } else {
+                assert_eq!(device.media(block), pattern(block));
+                let status = if failed {
+                    None
+                } else {
+                    Some(BufferStatus::Clean)
+                };
+                assert_eq!(cache.status(&device, block), status);
+            }
         }
-        // The request may be staged and submitted again after the refusal.
-        cache.write(&device, group.clone(), 1, &pattern(1)).unwrap();
-        assert_eq!(cache.submit(&device, &group).wait(), Ok(()));
-        assert_eq!(device.media(1), pattern(1));
     }
-    assert_eq!(failures, 2);
 }
