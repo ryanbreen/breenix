@@ -104,6 +104,8 @@ static RX_SLOT_DROPS: AtomicU64 = AtomicU64::new(0);
 static RX_GAP_SHARE_DROPS: AtomicU64 = AtomicU64::new(0);
 static RX_FRAME_POOL_DROPS: AtomicU64 = AtomicU64::new(0);
 static RX_METADATA_DROPS: AtomicU64 = AtomicU64::new(0);
+// Keep the diagnostic row for comparison with the instrumented head.
+// Immediate ACKs now follow the state owner's release instead of this retry path.
 static RX_ACK_WORKER_DEFERRALS: AtomicU64 = AtomicU64::new(0);
 
 enum RxRefusal {

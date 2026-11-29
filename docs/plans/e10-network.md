@@ -823,11 +823,13 @@ Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed he
   before publishing a child to the established index. Closing detaches both
   queues before taking any child lock. Pooling pending and ready capacity
   preserves the existing backlog limit when applications change it.
-- The RX backlog grows on contention, up to 32 segments, and an owner drains
-  up to 16 at a time. Direct RX retains only the accepted range. A contended
-  arrival retains the driver-owned fragments or copies the borrowed data into
-  the existing pool because its driver buffer can expire before the owner
-  runs. The worker retries a budgeted pass through the durable wake path.
+- The RX backlog keeps the 32-segment contention limit for segments that do
+  not extend the contiguous prefix, because in-order data within the advertised
+  window already has packet-pool backing and dropping it at that limit leaves
+  a hole. Direct RX retains only the accepted range. A contended arrival
+  retains the driver-owned fragments or copies borrowed data into the existing
+  pool before its driver buffer expires. After submission the output owner
+  drains pending arrivals in 16-segment state passes.
 - A receive lease tries the existing bounded drain after releasing its frame
   snapshot lock if arrivals queued while it held the lock, because the
   following user copy can fault before the lease returns to TCP.
@@ -866,3 +868,27 @@ instead, the frame-pool counter will rise. The progress-take counter counts a
 lost claim only when a subsequent check still finds a free eligible frame.
 The ACK worker counter counts released output with an immediate ACK still
 queued for retry. Ordinary delayed ACK deadlines retain their existing timer.
+
+The ARM64 QEMU diagnostic series at `cd219f4a4` passed quiet admission at
+load 2.80. TCP RX recorded 41 dispatch backlog drops and 13 slot drops over
+five verified samples. All three slow samples recorded drops. The one slow
+SCP upload recorded 25 dispatch backlog drops and no other admission loss.
+The two rows recorded 2,306 immediate ACK worker deferrals, with zero
+progress-take races, gate overflow outside dispatch, gap-share refusals,
+frame-pool refusals or metadata-allocation refusals. The slot counter covers
+both the in-order stream and the per-socket out-of-order admission limit.
+
+The fixed-peer check reproduces both counters when losing segment 33 creates
+a hole and the next 33 segments hit the gap limit. The backlog now preserves
+the contiguous prefix beyond its ordinary cap through the already advertised
+right edge. The releasing owner drains it, and the check verifies the full
+stream byte for byte. The existing short-segment limit still governs in-flight
+data that genuinely exceeds the receive stream's fragment credit.
+
+An immediate ACK follows the state release when another CPU holds state.
+The output claim pairs with release and a state recheck, because the state
+holder can finish before the old output owner relinquishes the claim. A
+device refusal keeps the existing retry behavior. Progress frame claims
+publish the owner before exposing the live reference and rescan after a
+lost claim, because each socket serializes its own charge while sharing the
+reserve with other sockets.

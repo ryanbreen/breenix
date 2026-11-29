@@ -19,12 +19,11 @@ pub(super) struct Connection {
     output_owner: AtomicBool,
     output_ready: AtomicBool,
     ack_ready: AtomicBool,
-    dispatch_active: AtomicBool,
     reuse: AtomicBool,
     expires: AtomicU64,
     state: Mutex<TcpConnection>,
     rx_pending: AtomicBool,
-    backlog: Mutex<VecDeque<QueuedRx>>,
+    backlog: Mutex<Backlog>,
 }
 
 impl Connection {
@@ -37,12 +36,11 @@ impl Connection {
             output_owner: AtomicBool::new(false),
             output_ready: AtomicBool::new(conn.has_deferred_output()),
             ack_ready: AtomicBool::new(conn.controls.has_ack()),
-            dispatch_active: AtomicBool::new(conn.dispatch.is_some()),
             reuse: AtomicBool::new(conn.reuse),
             expires: AtomicU64::new(u64::MAX),
+            backlog: Mutex::new(Backlog::new(&conn)),
             state: Mutex::new(conn),
             rx_pending: AtomicBool::new(false),
-            backlog: Mutex::new(VecDeque::new()),
         })
         .map_err(|_| ENOMEM)
     }
@@ -57,10 +55,18 @@ impl Connection {
             && !(reuse && self.reuse.load(Ordering::Acquire))
     }
 
-    pub fn read<R>(&self, f: impl FnOnce(&TcpConnection) -> R) -> Option<R> {
-        locked(&self.state, "state", self.incarnation, |conn| {
+    pub fn read<R>(self: &Arc<Self>, f: impl FnOnce(&TcpConnection) -> R) -> Option<R> {
+        let result = locked(&self.state, "state", self.incarnation, |conn| {
             self.live().then(|| f(conn))
-        })
+        });
+        self.drive_ack();
+        result
+    }
+
+    fn drive_ack(self: &Arc<Self>) {
+        if self.ack_ready.load(Ordering::Acquire) {
+            self.drive();
+        }
     }
 
     pub fn read_before_copy<R>(
@@ -79,6 +85,16 @@ impl Connection {
     /// State ownership covers both the state operation and the backlog pass.
     /// A try caller never waits for another CPU's state holder.
     pub fn update<R>(
+        self: &Arc<Self>,
+        wait: bool,
+        f: impl FnOnce(&mut TcpConnection) -> R,
+    ) -> Option<R> {
+        let result = self.update_state(wait, f)?;
+        self.drive_ack();
+        Some(result)
+    }
+
+    fn update_state<R>(
         self: &Arc<Self>,
         wait: bool,
         f: impl FnOnce(&mut TcpConnection) -> R,
@@ -120,7 +136,7 @@ impl Connection {
                 let mut queue = self.backlog.lock();
                 if remaining != 0
                     && conn.dispatch.is_none()
-                    && !queue.is_empty()
+                    && !queue.packets.is_empty()
                     && !expiry_due(conn.bind_expiry())
                 {
                     drop(queue);
@@ -131,9 +147,11 @@ impl Connection {
                 }
                 conn.pending_rx.trim_requested();
                 let mut effects = conn.take_effects();
-                effects.remaining_rx = !queue.is_empty() && conn.dispatch.is_none();
+                queue.publish(&conn);
+                effects.remaining_rx = !queue.packets.is_empty()
+                    && conn.dispatch.is_none()
+                    && !self.output_owner.load(Ordering::Acquire);
                 self.ack_ready.store(conn.controls.has_ack(), Ordering::Release);
-                self.dispatch_active.store(conn.dispatch.is_some(), Ordering::Relaxed);
                 self.output_ready
                     .store(conn.has_deferred_output(), Ordering::Release);
                 self.reuse.store(conn.reuse, Ordering::Release);
@@ -141,7 +159,7 @@ impl Connection {
                 self.expires.store(expiry, Ordering::Release);
                 if expiry_due(expiry) {
                     effects.retired = self.lifetime.fetch_and(!LIVE, Ordering::AcqRel) & LIVE != 0;
-                    queue.clear();
+                    queue.packets.clear();
                     self.rx_pending.store(false, Ordering::Release);
                 }
                 drop(conn);
@@ -177,17 +195,59 @@ impl Connection {
     }
 
     pub fn drive(self: &Arc<Self>) {
-        if !self.output_ready.load(Ordering::Acquire)
-            || self.output_owner.swap(true, Ordering::AcqRel)
-        {
+        let mut blocked = false;
+        loop {
+            if !self.live()
+                || (!self.output_ready.load(Ordering::Acquire)
+                    && !self.rx_pending.load(Ordering::Acquire))
+                || self.output_owner.swap(true, Ordering::AcqRel)
+            {
+                return;
+            }
+
+            let busy = self.drive_owned(&mut blocked);
+            // Pair with a state holder's attempted claim after unlocking.
+            // If it already tried, this RMW acquires its unlock. Otherwise
+            // a holder that is still busy will run the ACK when it releases.
+            self.output_owner.swap(false, Ordering::AcqRel);
+            if !self.live() {
+                return;
+            }
+            let ack = self.ack_ready.load(Ordering::Acquire);
+            let queued = self.rx_pending.load(Ordering::Acquire);
+            if ack || queued {
+                // A holder that raced our release either already tried to
+                // claim output or will do so after this second try fails.
+                if !busy || self.update_state(false, |_| ()).is_some() {
+                    continue;
+                }
+                if !ack {
+                    schedule_work();
+                }
+            } else if self.output_ready.load(Ordering::Acquire) {
+                if blocked {
+                    TX_RETRY.store(true, Ordering::Release);
+                } else {
+                    schedule_work();
+                }
+            }
             return;
         }
+    }
+
+    /// Run without waiting for another CPU's state holder. Finishing a
+    /// submission already owns the dispatch and clears its stamp under state.
+    fn drive_owned(self: &Arc<Self>, blocked: &mut bool) -> bool {
         let mut limit = super::super::tcp_batch_limit(self.id.remote_ip);
-        let mut blocked = false;
-        for _ in 0..64 {
+        let mut passes = 0;
+        while passes < 64 || self.ack_ready.load(Ordering::Acquire) {
+            passes += 1;
             #[cfg(test)]
             concurrency_probe::event(concurrency_probe::Event::BeforeOutput(self.id.local_port));
-            let Some(work) = self.update(false, |conn| {
+            let Some(work) = self.update_state(false, |conn| {
+                if *blocked && conn.controls.first().is_none() {
+                    return Ok(None);
+                }
                 let work = conn.prepare_output(limit);
                 if matches!(work, Err(super::super::BatchError::Refused)) {
                     conn.tx_blocked = true;
@@ -195,22 +255,21 @@ impl Connection {
                 }
                 work
             }) else {
-                break;
+                return true;
             };
             let mut work = match work {
                 Ok(Some(work)) => work,
-                Ok(None) => break,
-                Err(_) => {
-                    blocked = true;
+                Ok(None) | Err(_) => {
+                    *blocked |= work.is_err();
+                    if self.rx_pending.load(Ordering::Acquire) {
+                        continue;
+                    }
                     break;
                 }
             };
 
             #[cfg(test)]
-            {
-                concurrency_probe::event(concurrency_probe::Event::Prepared(self.id.local_port));
-                concurrency_probe::event(concurrency_probe::Event::Submit(self.id.local_port));
-            }
+            concurrency_probe::event(concurrency_probe::Event::Prepared(self.id.local_port));
             if self
                 .lifetime
                 .compare_exchange(LIVE, LIVE | PUBLISHING, Ordering::AcqRel, Ordering::Acquire)
@@ -218,8 +277,10 @@ impl Connection {
             {
                 break;
             }
+            #[cfg(test)]
+            concurrency_probe::event(concurrency_probe::Event::Submit(self.id.local_port));
             let result = work.submit();
-            self.update(true, |conn| work.finish(conn, result));
+            self.update_state(true, |conn| work.finish(conn, result));
             if self.lifetime.fetch_and(!PUBLISHING, Ordering::AcqRel) & LIVE == 0 {
                 self.retire();
                 break;
@@ -227,23 +288,16 @@ impl Connection {
             if result == Err(super::super::BatchError::Unavailable) {
                 limit = None;
             } else if result.is_err() {
-                blocked = true;
-                break;
-            } else if !self.output_ready.load(Ordering::Acquire) {
+                *blocked = true;
+            }
+            if !self.rx_pending.load(Ordering::Acquire)
+                && (!self.output_ready.load(Ordering::Acquire)
+                    || (*blocked && !self.ack_ready.load(Ordering::Acquire)))
+            {
                 break;
             }
         }
-        self.output_owner.store(false, Ordering::Release);
-        if self.live() && self.output_ready.load(Ordering::Acquire) {
-            if self.ack_ready.load(Ordering::Acquire) {
-                RX_ACK_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
-            }
-            if blocked {
-                TX_RETRY.store(true, Ordering::Release);
-            } else {
-                schedule_work();
-            }
-        }
+        false
     }
 
     fn drain_backlog(&self, conn: &mut TcpConnection, remaining: &mut usize) {
@@ -253,8 +307,13 @@ impl Connection {
             && !expiry_due(conn.bind_expiry())
         {
             let packet = locked(&self.backlog, "backlog", self.incarnation, |queue| {
-                let packet = queue.pop_front();
-                self.rx_pending.store(!queue.is_empty(), Ordering::Release);
+                queue.publish(conn);
+                let packet = queue.packets.pop_front();
+                if let Some(packet) = &packet {
+                    queue.next = packet.contiguous_end(queue.next, queue.right);
+                }
+                self.rx_pending
+                    .store(!queue.packets.is_empty(), Ordering::Release);
                 packet
             });
             let Some(packet) = packet else {
@@ -310,8 +369,13 @@ impl Connection {
                 RX_BACKLOG_RETIRED_DROPS.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
-            if queue.len() == RX_BACKLOG {
-                let counter = if self.dispatch_active.load(Ordering::Relaxed) {
+            let packet = QueuedRx {
+                header,
+                payload,
+                retention_limit,
+            };
+            if queue.packets.len() >= RX_BACKLOG && !queue.extends_window(&packet) {
+                let counter = if queue.dispatch {
                     &RX_BACKLOG_DISPATCH_DROPS
                 } else {
                     &RX_BACKLOG_GATE_DROPS
@@ -319,24 +383,18 @@ impl Connection {
                 counter.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
-            if queue.try_reserve(1).is_err() {
+            if queue.packets.try_reserve(1).is_err() {
                 RX_METADATA_DROPS.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
-            queue.push_back(QueuedRx {
-                header,
-                payload,
-                retention_limit,
-            });
+            queue.packets.push_back(packet);
             self.rx_pending.store(true, Ordering::Release);
             true
         });
         if queued {
-            // Dropping the gate before trying state ownership is required by
-            // DEV-83. A busy owner sees the queue or has already released it.
-            if self.update(false, |_| ()).is_none() {
-                schedule_work();
-            }
+            // The claim follows queue publication. Either this caller owns
+            // the drain or its attempted claim publishes the queue to the
+            // releasing output owner.
             self.drive();
         } else {
             RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
@@ -348,10 +406,77 @@ fn expiry_due(deadline: u64) -> bool {
     deadline != u64::MAX && deadline <= now_ms()
 }
 
+struct Backlog {
+    packets: VecDeque<QueuedRx>,
+    next: u32,
+    right: u32,
+    dispatch: bool,
+}
+
+impl Backlog {
+    fn new(conn: &TcpConnection) -> Self {
+        Self {
+            packets: VecDeque::new(),
+            next: conn.recv_next,
+            right: conn.recv_right,
+            dispatch: conn.dispatch.is_some(),
+        }
+    }
+
+    fn publish(&mut self, conn: &TcpConnection) {
+        self.next = conn.recv_next;
+        self.right = conn.recv_right;
+        self.dispatch = conn.dispatch.is_some();
+    }
+
+    /// Above the normal contention limit, retain only data that extends
+    /// the contiguous prefix within an already advertised receive window.
+    /// The packet's backing remains charged to the existing packet pools.
+    fn extends_window(&self, packet: &QueuedRx) -> bool {
+        let mut next = self.next;
+        loop {
+            let previous = next;
+            for queued in &self.packets {
+                next = queued.contiguous_end(next, self.right);
+            }
+            if packet.contiguous_end(next, self.right) != next {
+                return true;
+            }
+            if next == previous || next == self.right {
+                return false;
+            }
+        }
+    }
+}
+
 struct QueuedRx {
     header: TcpHeader,
     payload: Fragments,
     retention_limit: usize,
+}
+
+impl QueuedRx {
+    fn contiguous_end(&self, next: u32, right: u32) -> u32 {
+        let flags = self.header.flags;
+        let seq = self.header.seq_num;
+        let len = self.payload.len() as u32 + u32::from(flags.fin);
+        let end = seq.wrapping_add(len);
+        if len == 0
+            || !flags.ack
+            || flags.syn
+            || flags.rst
+            || seq_lt(next, seq)
+            || !seq_lt(next, end)
+            || !seq_lt(next, right)
+        {
+            return next;
+        }
+        if seq_lt(right, end) {
+            right
+        } else {
+            end
+        }
+    }
 }
 
 pub(super) fn locked<T, R>(
@@ -382,13 +507,13 @@ impl Listener {
     }
 
     pub fn update<R>(&self, f: impl FnOnce(&mut ListenSocket) -> R) -> Option<R> {
-        locked(&self.state, "state", self.id.generation, |state| {
+        locked(&self.state, "listener-state", self.id.generation, |state| {
             (!state.closed).then(|| f(state))
         })
     }
 
     pub fn close(&self) -> (Vec<Arc<Connection>>, VecDeque<Arc<Connection>>) {
-        locked(&self.state, "state", self.id.generation, |state| {
+        locked(&self.state, "listener-state", self.id.generation, |state| {
             state.closed = true;
             (
                 core::mem::take(&mut state.pending),
