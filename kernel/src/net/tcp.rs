@@ -44,6 +44,9 @@ use spin::Mutex;
 
 #[path = "tcp/buckets.rs"]
 mod buckets;
+#[cfg(test)]
+#[path = "tcp/concurrency_probe.rs"]
+pub(crate) mod concurrency_probe;
 #[path = "tcp/congestion.rs"]
 mod congestion;
 #[cfg(test)]
@@ -1539,6 +1542,8 @@ impl TcpConnection {
                 seg.urgent = up.wrapping_sub(seg.seq).min(u16::MAX as u32) as u16;
             }
         }
+        #[cfg(test)]
+        concurrency_probe::event(concurrency_probe::Event::Submit(self.id.local_port));
         let sent = self.transmit_data(&seg, offset, len, None).is_ok();
         if sent {
             self.record_window(&seg);
@@ -1856,6 +1861,8 @@ impl TcpConnection {
         self.handshake_done();
         self.restart_retransmit();
         if self.parent.is_some() {
+            #[cfg(test)]
+            concurrency_probe::event(concurrency_probe::Event::ChildReady(self.id.local_port));
             self.accept_order = NEXT_ACCEPT_ORDER.fetch_add(1, Ordering::Relaxed);
         }
         wake_connection_waiters(self);
@@ -2564,6 +2571,8 @@ impl ConnTable {
 
     fn remove_at(&mut self, index: usize) {
         let conn = self.established.remove(index);
+        #[cfg(test)]
+        concurrency_probe::event(concurrency_probe::Event::Retired(conn.id.local_port));
         self.remove_binding(
             conn.id.local_port,
             |owner| matches!(owner, BindOwner::Connection(id) if id == conn.id),
@@ -2706,6 +2715,8 @@ impl super::tcp_ident::Pool for KernelPool {
 
 fn with_tcp<R>(f: impl FnOnce(&mut TcpTables) -> R) -> R {
     let _guard = super::net_lock_guard();
+    #[cfg(test)]
+    let _held = concurrency_probe::acquire(concurrency_probe::Lock("table", 0));
     let mut tables = TCP_CONNECTIONS.lock();
     let result = f(&mut tables);
     drop(tables);
@@ -3293,6 +3304,8 @@ pub fn handle_tcp<'a>(ip: &Ipv4Packet, data: impl Into<TcpInput<'a>>) {
             if !tables.conns.established.get(index).expired(now_ms()) {
                 let (conn, others) = tables.conns.established.get_with_others_mut(index);
                 handle_tcp_for_connection(conn, &header, &payload, others);
+                #[cfg(test)]
+                concurrency_probe::event(concurrency_probe::Event::LastDrain(conn.id.local_port));
                 let notice = take_notice(conn);
                 if conn.expired(now_ms()) {
                     tables.conns.remove_at(index);

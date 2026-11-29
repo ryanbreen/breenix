@@ -776,39 +776,78 @@ fn peek_waitall_returns_when_silly_window_avoidance_holds_the_window_closed() {
 }
 
 #[test]
-fn full_gap_budget_makes_room_for_a_third_connection() {
+fn tcp_concurrency_full_gap_budget_requests_trim_on_holder_next_pass() {
     let _serial = harness::lock(5_480_000);
-    let first = Flow::connect(40565);
-    let second = Flow::connect(40566);
-    let third = Flow::connect(40567);
+    let first = Flow::connect_sack(40565);
+    let second = Flow::connect_sack(40566);
+    let third = Flow::connect_sack(40567);
     let drops = harness::stat("rx_admission_drops");
-    for (flow, spans) in [(&first, 32), (&second, 31)] {
-        for i in 1..=spans {
+    for flow in [&first, &second] {
+        for i in 1..=32 {
             flow.send_at(flow.peer_next().wrapping_add(i * 2), &[0x5a]);
         }
     }
-    third.send_at(third.peer_next().wrapping_add(2), &[0xa5]);
     assert_eq!(harness::stat("rx_admission_drops"), drops, "64 spans fit");
-    // The second span needs to reclaim a slot from the largest holder.
-    third.send_at(third.peer_next().wrapping_add(4), &[0xa5]);
-    // Repair around both spans without covering them, so the bytes read
-    // show that each span was kept.
+    first.sent();
+
+    let third_seq = third.peer_next().wrapping_add(2);
+    third.send_at(third_seq, &[0xa5]);
+    let dropped = harness::stat("rx_admission_drops") - drops;
+    let rejected_sack = third.sent().last().unwrap().sack.clone();
+
+    // Visiting the largest holder lets it trim its own highest spans. Its
+    // next SACK keeps the hole's nearest spans and omits the farthest one.
+    // Ask for an ACK without filling the hole.
+    let first_seq = first.peer_next();
+    first.send_at(first_seq.wrapping_sub(1), &[0]);
+    let sack = first.sent().last().unwrap().sack.clone();
+
+
+    third.send_at(third_seq, &[0xa5]);
     third.send_at(third.peer_next(), &[1, 2]);
-    third.send_at(third.peer_next().wrapping_add(3), &[4]);
-    let mut bytes = [0; 5];
+    let mut bytes = [0; 3];
     let third_read = tcp::tcp_recv(&third.id, &mut bytes);
-    // The first connection keeps the nearest 31 spans. Its farthest span
-    // would extend this repair by one byte if it still held the slot.
-    first.send_at(first.peer_next(), &[0; 64]);
-    let first_read = first.read(65);
-    second.send_at(second.peer_next(), &[0; 62]);
-    let second_read = second.read(63);
     for flow in [&first, &second, &third] {
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     }
-    assert_eq!(third_read, Ok(5));
-    assert_eq!(bytes, [1, 2, 0xa5, 4, 0xa5]);
-    assert_eq!((first_read, second_read), (64, 63));
+    assert_eq!(dropped, 1);
+    assert!(rejected_sack.is_empty());
+    assert!(!sack.is_empty());
+    assert!(sack.iter().all(|&(_, end)| end.wrapping_sub(first_seq) <= 43));
+    assert_eq!(third_read, Ok(3));
+    assert_eq!(bytes, [1, 2, 0xa5]);
+}
+
+#[test]
+fn tcp_concurrency_gap_holder_close_returns_requested_credit_once() {
+    let _serial = harness::lock(5_490_000);
+    let first = Flow::connect(40568);
+    let second = Flow::connect(40569);
+    let third = Flow::connect(40570);
+    let fourth = Flow::connect(40571);
+    let drops = || harness::stat("rx_admission_drops");
+    let fill = |flow: &Flow| {
+        for i in 1..=32 {
+            flow.send_at(flow.peer_next().wrapping_add(i * 2), &[0x5a]);
+        }
+    };
+    fill(&first);
+    fill(&second);
+
+    let before_request = drops();
+    third.send_at(third.peer_next().wrapping_add(2), &[0x5a]);
+    let requested = drops() - before_request;
+    tcp::tcp_close_connection(&first.id, true, false).unwrap();
+
+    let before_fill = drops();
+    fill(&third);
+    let refill_drops = drops() - before_fill;
+    fourth.send_at(fourth.peer_next().wrapping_add(2), &[0x5a]);
+    let at_capacity = drops() - before_fill;
+    for flow in [&second, &third, &fourth] {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!((requested, refill_drops, at_capacity), (1, 0, 1));
 }
 
 #[test]

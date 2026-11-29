@@ -1,0 +1,147 @@
+//! Drive TCP's production ownership boundaries with a scripted peer.
+
+use crate::harness::{self, Flow, PEER_IP, PEER_PORT};
+use crate::net::ipv4::Ipv4Packet;
+use crate::net::tcp::concurrency_probe::{held, with_hook, Event, Lock};
+use crate::net::tcp::{self, ConnectionId, TcpFlags, TcpState};
+use crate::net::LOCAL_IP;
+use crate::process::process::ProcessId;
+use std::cell::Cell;
+use std::rc::Rc;
+
+fn abort(flow: &Flow) {
+    tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+}
+
+#[test]
+fn tcp_concurrency_receive_at_owner_release_is_delivered_once() {
+    let _clock = harness::lock(6_000_000);
+    let flow = Flow::connect(43610);
+    let independent = Flow::connect(43611);
+    let seq = flow.peer_next();
+    let reached = Rc::new(Cell::new(false));
+    with_hook(
+        {
+            let reached = reached.clone();
+            move |event| {
+                if event != Event::LastDrain(43610) || reached.replace(true) {
+                    return;
+                }
+                assert!(matches!(held().as_slice(), [Lock("state", _)]));
+                // A producer on another CPU must return with both the queued
+                // RX and the unrelated flow's completed receive while this
+                // owner still holds state.
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        flow.send_at(seq, b"once");
+                        independent.send_at(independent.peer_next(), b"other");
+                        assert_eq!(independent.read(5), 5);
+                    }).join().unwrap();
+                });
+            }
+        },
+        || flow.ack(flow.data_start),
+    );
+    assert!(reached.get());
+    let mut bytes = [0; 4];
+    assert_eq!(tcp::tcp_recv(&flow.id, &mut bytes), Ok(4));
+    assert_eq!(&bytes, b"once");
+    assert!(!tcp::tcp_has_data(&flow.id));
+    abort(&flow);
+    abort(&independent);
+}
+
+#[test]
+fn tcp_concurrency_close_reuses_tuple_with_rx_and_tx_pins() {
+    let _clock = harness::lock(6_100_000);
+    let flow = Flow::connect(43620);
+    let independent = Flow::connect(43621);
+    let retired = Rc::new(Cell::new(0));
+    let replacement = Rc::new(Cell::new(None));
+    let replaced = Rc::new(Cell::new(false));
+    with_hook(
+        {
+            let (retired, replacement, replaced) =
+                (retired.clone(), replacement.clone(), replaced.clone());
+            move |event| match event {
+                Event::Submit(43620) if !replaced.replace(true) => {
+                    assert!(held().is_empty(), "device submission under {:?}", held());
+                    flow.send_at(flow.peer_next(), b"old RX");
+                    abort(&flow);
+                    harness::take_sent(43620);
+                    let fresh = Flow::connect(43620);
+                    independent.send_at(independent.peer_next(), b"other");
+                    assert_eq!(independent.read(5), 5);
+                    replacement.set(Some(fresh));
+                }
+                Event::Retired(43620) => retired.set(retired.get() + 1),
+                _ => {}
+            }
+        },
+        || flow.write(7),
+    );
+    let fresh = replacement.take().expect("old output reached submission");
+    assert_eq!(retired.get(), 1);
+    assert!(harness::data(&fresh.sent()).is_empty(), "old data left on reused tuple");
+    assert!(!tcp::tcp_has_data(&fresh.id));
+    fresh.send_at(fresh.peer_next(), b"new RX");
+    let mut bytes = [0; 6];
+    assert_eq!(tcp::tcp_recv(&fresh.id, &mut bytes), Ok(6));
+    assert_eq!(&bytes, b"new RX");
+    assert!(!tcp::tcp_has_data(&fresh.id));
+    abort(&fresh);
+    abort(&independent);
+}
+
+fn listener(port: u16) -> tcp::ListenerId {
+    tcp::tcp_listen(LOCAL_IP, port, 1, ProcessId(1), false, 64, tcp::DEFAULT_RCVBUF, None).unwrap()
+}
+
+fn deliver(child: &ConnectionId, seq: u32, ack: u32, flags: TcpFlags) {
+    let wire = tcp::build_tcp_packet_with_checksum(
+        child.remote_ip, child.local_ip, child.remote_port, child.local_port,
+        seq, ack, flags, u16::MAX, &[],
+    );
+    let ip = Ipv4Packet { src_ip: child.remote_ip, dst_ip: child.local_ip, payload: &wire };
+    tcp::handle_tcp(&ip, wire.as_slice());
+}
+
+#[test]
+fn tcp_concurrency_listener_close_during_ready_publication_releases_child() {
+    let _clock = harness::lock(6_200_000);
+    let port = 43630;
+    let old = listener(port);
+    let child = ConnectionId {
+        local_ip: LOCAL_IP, local_port: port, remote_ip: PEER_IP, remote_port: PEER_PORT,
+    };
+    deliver(&child, 10, 0, TcpFlags::syn());
+    let ack = tcp::tcp_sender_info(&child).unwrap().send_next;
+    let retired = Rc::new(Cell::new(0));
+    with_hook(
+        {
+            let retired = retired.clone();
+            move |event| match event {
+                Event::ChildReady(43630) => {
+                    assert!(held().is_empty(), "listener publication under {:?}", held());
+                    tcp::tcp_unlisten(old);
+                }
+                Event::Retired(43630) => retired.set(retired.get() + 1),
+                _ => {}
+            }
+        },
+        || deliver(&child, 11, ack, TcpFlags::ack()),
+    );
+    assert_eq!(retired.get(), 1);
+    assert_eq!(tcp::tcp_get_state(&child), None);
+    assert_eq!(tcp::tcp_pending_accept_depth(old), 0);
+    assert_eq!(tcp::tcp_accept(old), None);
+    let new = listener(port);
+    deliver(&child, 20, 0, TcpFlags::syn());
+    let ack = tcp::tcp_sender_info(&child).unwrap().send_next;
+    deliver(&child, 21, ack, TcpFlags::ack());
+    assert_eq!(tcp::tcp_pending_accept_depth(new), 1);
+    assert_eq!(tcp::tcp_accept(new), Some(child));
+    assert_eq!(tcp::tcp_get_state(&child), Some(TcpState::Established));
+    tcp::tcp_close_connection(&child, true, false).unwrap();
+    tcp::tcp_unlisten(new);
+}
