@@ -1409,10 +1409,12 @@ impl PageDaemon {
 
     /// One round: `wait(early)` sleeps up to one period, ending early once
     /// `early()` holds, which is never after a round that freed 0 pages;
-    /// then the zones under pressure in `wants()` (each zone's want, 0 for
-    /// a zone not under pressure) get a pass, through `pass(zones, want)`,
-    /// which returns the pages it freed. Returns `None` when no zone was
-    /// under pressure, and the pages freed otherwise.
+    /// then each zone under pressure in `wants()` (each zone's want, 0 for
+    /// a zone not under pressure) gets a pass of its own, by its own want,
+    /// through `pass(zones, want)`, which returns the pages it freed: a
+    /// page freed in another zone does not lift a zone's pressure. Returns
+    /// `None` when no zone was under pressure, and the pages freed
+    /// otherwise.
     pub(crate) fn round<const N: usize>(
         &mut self,
         wants: impl Fn() -> [usize; N],
@@ -1421,8 +1423,10 @@ impl PageDaemon {
     ) -> Option<usize> {
         let stalled = self.stalled;
         wait(&|| !stalled && wants().iter().any(|&want| want != 0));
-        let want: usize = wants().iter().sum();
-        let freed = (want != 0).then(|| pass(0..N, want));
+        let mut freed = None;
+        for (zone, want) in wants().into_iter().enumerate().filter(|&(_, want)| want != 0) {
+            *freed.get_or_insert(0) += pass(zone..zone + 1, want);
+        }
         self.stalled = freed == Some(0);
         freed
     }
