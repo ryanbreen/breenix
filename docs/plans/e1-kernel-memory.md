@@ -2552,8 +2552,8 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   modules only with the `fs_fault_inject` and `ext2_lock_race` features.
 - ext2's `find_entry_location` is removed and `parse_directory` is test-only, because neither has a
   runtime caller.
-- `fs/path_bytes.rs` and `fs/namespace_walk.rs` get rows owned by E1-14, because their sites had no
-  rows at `693632200` and the plan gives VFS path walks to E1-14.
+- `fs/path_bytes.rs` and `fs/namespace_walk.rs` get rows owned by E1-20, because #3347 lists their
+  five sites as unowned and DEV-73(3) gives those omissions to E1-20.
 - There is no allocation-failure sweep, because a sweep over a namespace operation reaches the mid-edit
   refusal above; the write-group check covers the publication boundary this PR moves. No boot: the
   host checks settle each effect (DEV-30).

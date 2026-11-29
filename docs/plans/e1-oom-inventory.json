@@ -1324,17 +1324,17 @@
   },
   {
    "file": "kernel/src/fs/namespace_walk.rs",
-   "owner": "E1-14",
+   "owner": "E1-20",
    "error": "ENOMEM",
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
     "ancestry"
    ],
-   "reason": "E1-15 found this VFS ancestry site without a row; the plan gives fs/ path walks to E1-14."
+   "reason": "#3347 lists these sites as unowned; DEV-73(3) gives the five VFS owner-scan omissions to E1-20. E1-15 adds the rows so the owner scan passes."
   },
   {
    "file": "kernel/src/fs/path_bytes.rs",
-   "owner": "E1-14",
+   "owner": "E1-20",
    "error": "ENOMEM",
    "rollback": "before the dentry, fd or lock is published",
    "functions": [
@@ -1343,7 +1343,7 @@
     "push_components",
     "text_path"
    ],
-   "reason": "E1-15 found these VFS path sites without rows; the plan gives fs/ path walks to E1-14."
+   "reason": "#3347 lists these sites as unowned; DEV-73(3) gives the five VFS owner-scan omissions to E1-20. E1-15 adds the rows so the owner scan passes."
   },
   {
    "file": "kernel/src/fs/permissions.rs",
