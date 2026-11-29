@@ -61,6 +61,7 @@ pub(super) fn requested() -> Result<Option<Mode>, &'static str> {
 impl super::Controller {
     /// Run the staged exercise, if one is requested. An unusable request is
     /// reported and the console starts as it would without one.
+    #[inline(never)]
     pub(super) fn fault_exercise(&mut self) -> Result<bool, &'static str> {
         match requested() {
             Ok(Some(mode)) => self.recovery_exercise(mode).map(|()| true),
@@ -74,6 +75,7 @@ impl super::Controller {
 
     /// The event ring is read only after the MSI handler published work, the
     /// driver's rule (`service`), so a PASS also shows interrupt delivery.
+    #[inline(never)]
     fn recovery_exercise(&mut self, mode: Mode) -> Result<(), &'static str> {
         use super::{now, INTERRUPTS, SECOND};
         use core::sync::atomic::Ordering;
