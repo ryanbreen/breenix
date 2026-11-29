@@ -96,6 +96,12 @@ fn deliver_to_tcp(flow: &Flow, payload: &[u8]) -> usize {
 
 fn receive_dma() {
     let frame = net_mmio::receive().expect("RX completion");
+    receive_dma_with_refill(&frame, frame.replenished);
+    drop(frame);
+    net_mmio::recycle_rx_buffers();
+}
+
+fn receive_dma_with_refill(frame: &net_mmio::RxFrame, replenished: bool) {
     let data = frame.frames.slice(L2_L3, frame.frames.len() - L2_L3);
     let ip = net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
@@ -106,11 +112,9 @@ fn receive_dma() {
         &ip,
         tcp::TcpInput::Owned {
             data,
-            replenished: frame.replenished,
+            replenished,
         },
     );
-    drop(frame);
-    net_mmio::recycle_rx_buffers();
 }
 
 // Fill the real virtqueue with device-owned copies, then queue a full
@@ -192,6 +196,7 @@ fn assert_dma_keeps_frame_after_ack(bus: u64) {
 fn packet_storage_moves_between_user_tcp_and_dma() {
     let _serial = harness::lock(5_000_000);
     let flow = Flow::connect(40501);
+    let followup = Flow::connect(40507);
     let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
     let payload = core::array::from_fn::<_, PAYLOAD, _>(|i| (i % 251) as u8);
     let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
@@ -271,6 +276,16 @@ fn packet_storage_moves_between_user_tcp_and_dma() {
             (PAYLOAD, Some(PAYLOAD), 0, 0, true, true),
             "(TX user copy bytes, RX bytes copied from DMA, TX heap, RX heap, TX directly from user copy, odd TX fragments directly from user copy)"
         );
+
+        let mut rx = [0; PAYLOAD];
+        deliver_to_tcp(&followup, &payload);
+        let held = net_mmio::receive().unwrap();
+        receive_dma_with_refill(&held, false);
+        drop(held);
+        net_mmio::recycle_rx_buffers();
+        assert_eq!(tcp::tcp_recv(&followup.id, &mut rx), Ok(PAYLOAD));
+        assert_eq!(rx, payload);
+        tcp::tcp_close_connection(&followup.id, true, false).unwrap();
     });
     WIRE.set(false);
     drop(sk);
@@ -335,4 +350,40 @@ fn connection_ack_releases_fragment_admission() {
     first.write(64);
     tcp::tcp_close_connection(&first.id, true, false).unwrap();
     tcp::tcp_close_connection(&second.id, true, false).unwrap();
+}
+
+#[test]
+fn blocking_send_retries_when_shared_backing_returns() {
+    let _serial = harness::lock(5_300_000);
+    let flow = Flow::connect(40506);
+    let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
+    tcp::tcp_set_owner(&flow.id, std::sync::Arc::downgrade(&sk));
+    let mut held = Vec::new();
+    while let Ok(frame) = tcp::tcp_send_frame() {
+        held.push(frame);
+    }
+    let held = std::rc::Rc::new(core::cell::RefCell::new(held));
+    let release = held.clone();
+    let before = sk.common.seq();
+    let socket = sk.clone();
+    crate::socket::wait::on_wait(move || {
+        drop(release.borrow_mut().pop().unwrap());
+        let retry = tcp::run_timers().expect("pressure arms a retry");
+        harness::set_clock(retry);
+        tcp::run_timers();
+        assert_ne!(socket.common.seq(), before, "a shared release wakes the socket");
+    });
+    process::with_socket_fd(sk, || {
+        let payload = [0x5a; 64];
+        COPY_BYTES.set(0);
+        assert_eq!(
+            syscall::socket::sys_sendto(3, payload.as_ptr() as u64, payload.len() as u64, 0, 0, 0),
+            SyscallResult::Ok(payload.len() as u64)
+        );
+        assert_eq!(COPY_BYTES.get(), payload.len());
+        assert_eq!(
+            syscall::socket::sys_sendto(3, payload.as_ptr() as u64, payload.len() as u64, 0x40, 0, 0),
+            SyscallResult::Err(crate::errno::EAGAIN as u64)
+        );
+    });
 }

@@ -27,6 +27,15 @@ pub mod addr {
 pub mod wait {
     use super::object::Socket;
     use crate::errno::EAGAIN;
+    use core::cell::RefCell;
+
+    thread_local! {
+        static ON_WAIT: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+    }
+
+    pub fn on_wait(hook: impl FnOnce() + 'static) {
+        ON_WAIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
 
     pub fn now_ns() -> u64 {
         crate::harness::now_ms() * 1_000_000
@@ -34,11 +43,21 @@ pub mod wait {
 
     pub fn wait_until<R>(
         _: &Socket,
-        _: bool,
+        nonblock: bool,
         _: Option<u64>,
         mut check: impl FnMut() -> Option<Result<R, i32>>,
     ) -> Result<R, i32> {
-        check().unwrap_or(Err(EAGAIN))
+        if let Some(result) = check() {
+            return result;
+        }
+        if !nonblock {
+            let hook = ON_WAIT.with(|slot| slot.borrow_mut().take());
+            if let Some(hook) = hook {
+                hook();
+                return check().unwrap_or(Err(EAGAIN));
+            }
+        }
+        Err(EAGAIN)
     }
 }
 
