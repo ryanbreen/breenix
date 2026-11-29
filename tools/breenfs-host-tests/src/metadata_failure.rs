@@ -61,7 +61,7 @@ fn fixture_with_files(extra: u64) -> (Arc<BreenFs<NoWait>>, Arc<Disk>, Superbloc
 fn cause(expected: &str, pointer_mismatch: bool) {
     let (fs, disk, sb, mut ptr) = fixture();
     let cache = BufferCache::new(NoWait);
-    let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb);
+    let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb).unwrap();
     match expected {
         "device-read" => disk.fail_reads.store(true, Ordering::Release),
         "verification" if pointer_mismatch => ptr.csum ^= 1,
@@ -103,7 +103,7 @@ fn ahci_preissue_refusal_leaves_root_writable() {
     use crate::block::read_failure::AhciReadError;
     let (fs, disk, sb, ptr) = fixture();
     let cache = BufferCache::new(NoWait);
-    let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb);
+    let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb).unwrap();
     let writes = disk.writes.load(Ordering::Relaxed);
     for (error, expected) in [
         (AhciReadError::NotSleepable, EIO),
@@ -138,7 +138,7 @@ fn ahci_media_error_on_metadata_latches_root() {
     use crate::block::read_failure::AhciReadError;
     let (fs, disk, sb, ptr) = fixture();
     let cache = BufferCache::new(NoWait);
-    let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb);
+    let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb).unwrap();
     *disk.read_error.lock().unwrap() = Some(BlockError::AhciRead(AhciReadError::Wait("AHCI: task file error")));
     let result = store.read_node(ptr).map_err(ops::Error::from);
     assert_eq!(fs.inner.state.lock().observed(result).err(), Some(Errno(EIO)));
@@ -229,7 +229,7 @@ fn virtio_read_receipt_reaches_metadata_serial_and_report() {
     };
     *disk.read_error.lock().unwrap() = Some(BlockError::VirtioRead(receipt));
     let cache = BufferCache::new(NoWait);
-    let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb);
+    let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb).unwrap();
     let error = store.read_node(ptr).err().expect("injected read succeeded");
     assert_eq!(error, super::super::btree::Error::Read(super::super::btree::ReadFailure {
         cause: super::super::btree::ReadCause::Driver(receipt), addr: ptr.addr,
@@ -261,7 +261,7 @@ fn virtio_context_refusal_returns_eagain_without_latching() {
         let writes = disk.writes.load(Ordering::Relaxed);
         *disk.read_error.lock().unwrap() = Some(BlockError::VirtioRead(receipt));
         let cache = BufferCache::new(NoWait);
-        let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb);
+        let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb).unwrap();
         let error = store.read_node(ptr).err().expect("injected refusal succeeded");
         assert_eq!(fs.inner.state.lock().observed::<()>(Err(error.into())), Err(Errno(EAGAIN)), "{stage}");
         assert_eq!(fs.failure(), None, "{stage}");
@@ -302,7 +302,7 @@ fn virtio_caller_rule_refusal_returns_eio_without_latching() {
         let writes = disk.writes.load(Ordering::Relaxed);
         *disk.read_error.lock().unwrap() = Some(BlockError::VirtioRead(receipt));
         let cache = BufferCache::new(NoWait);
-        let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb);
+        let store = CachedNodeStore::new(&cache, disk.as_ref(), &sb).unwrap();
         let error = store.read_node(ptr).err().expect("injected refusal succeeded");
         assert_eq!(fs.inner.state.lock().observed::<()>(Err(error.into())), Err(Errno(EIO)), "{stage}");
         assert_eq!(fs.failure(), None, "{stage}");

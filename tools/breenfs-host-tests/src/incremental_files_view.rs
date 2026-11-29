@@ -70,8 +70,8 @@ pub(super) fn populated_image(files: usize, extents: usize, total_blocks: u64) -
         let ino = 16 + i as u64; let name = alloc::format!("file-{i:04}").into_bytes();
         let entry = format::DirRecord { ino, kind: 1, name: name.clone() };
         btree::insert(&mut seed, &mut fs, key(2, format::DIR_ENTRY,
-            super::super::siphash::hash(&hash, &name)), &entry.encode()).unwrap();
-        btree::insert(&mut seed, &mut fs, key(2, format::DIR_INDEX, i as u64 + 2), &entry.encode()).unwrap();
+            super::super::siphash::hash(&hash, &name)), &entry.encode().unwrap()).unwrap();
+        btree::insert(&mut seed, &mut fs, key(2, format::DIR_INDEX, i as u64 + 2), &entry.encode().unwrap()).unwrap();
         let size = if extents == 1 { 1 } else { (extents * BLOCK_SIZE) as u64 };
         let inode = format::Inode { mode: 0o100644, nlink: 1, size, nblocks: extents as u64,
             created_generation: 1, ..format::Inode::default() };
@@ -91,11 +91,11 @@ pub(super) fn populated_image(files: usize, extents: usize, total_blocks: u64) -
 fn finish_image(mut seed: Seed, root: Root, uuid: [u8; 16], hash: [u8; 16], data: usize,
     total_blocks: u64) -> Vec<u8> {
     let mut space = btree::create(&mut seed, 2, uuid, 1).unwrap();
-    btree::insert(&mut seed, &mut space, key(0xffff_ffff_ffff_ff10, format::ROOT, 1), &root.encode()).unwrap();
+    btree::insert(&mut seed, &mut space, key(0xffff_ffff_ffff_ff10, format::ROOT, 1), &root.encode().unwrap()).unwrap();
     let crc = super::super::crc32c::checksum(&vec![0; BLOCK_SIZE]);
     for i in 0..data {
         btree::insert(&mut seed, &mut space, key(20 + i as u64, format::REF, 1),
-            &format::Ref { refcount: 1, kind: 3, alloc_generation: 1, crcs: vec![crc] }.encode()).unwrap();
+            &format::Ref { refcount: 1, kind: 3, alloc_generation: 1, crcs: vec![crc] }.encode().unwrap()).unwrap();
     }
     let mut accounted = BTreeSet::new();
     let mut free_start = seed.next;
@@ -104,7 +104,7 @@ fn finish_image(mut seed: Seed, root: Root, uuid: [u8; 16], hash: [u8; 16], data
             .map(|(&a, b)| (a, b[12])).collect();
         for (addr, tree) in missing {
             btree::insert(&mut seed, &mut space, key(addr, format::REF, 4),
-                &format::Ref { refcount: 1, kind: tree, alloc_generation: 1, crcs: vec![] }.encode()).unwrap();
+                &format::Ref { refcount: 1, kind: tree, alloc_generation: 1, crcs: vec![] }.encode().unwrap()).unwrap();
             accounted.insert(addr);
         }
         if free_start != seed.next {
@@ -138,8 +138,8 @@ pub(super) fn full_height_one_image() -> Vec<u8> {
     btree::insert(&mut seed, &mut root, root_key, &inode.encode()).unwrap();
     let entry = format::DirRecord { ino: 16, kind: 1, name: b"empty".to_vec() };
     let hash_name = |name: &[u8]| super::super::siphash::hash(&hash, name);
-    btree::insert(&mut seed, &mut root, key(2, format::DIR_ENTRY, hash_name(b"empty")), &entry.encode()).unwrap();
-    btree::insert(&mut seed, &mut root, key(2, format::DIR_INDEX, 2), &entry.encode()).unwrap();
+    btree::insert(&mut seed, &mut root, key(2, format::DIR_ENTRY, hash_name(b"empty")), &entry.encode().unwrap()).unwrap();
+    btree::insert(&mut seed, &mut root, key(2, format::DIR_INDEX, 2), &entry.encode().unwrap()).unwrap();
     let mut children = vec![(root_key, root)];
     let xattr = |name: &[u8], length: usize| {
         let mut bytes = vec![name.len() as u8];

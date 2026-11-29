@@ -1124,11 +1124,15 @@ pub(super) fn take_tail_blocks<B: BlockDevice + ?Sized>(
     keep: u64,
 ) -> Result<TailBatch, BlockError> {
     let mut batch = TailBatch {
-        blocks: Vec::with_capacity(limit),
+        blocks: Vec::new(),
         edits: Vec::new(),
         pointers,
         complete: false,
     };
+    // The batch's room comes first: at most `limit` blocks, and the
+    // boundary path's pointer blocks, one per indirection level.
+    batch.blocks.try_reserve_exact(limit).map_err(|_| BlockError::OutOfMemory)?;
+    batch.edits.try_reserve_exact(3).map_err(|_| BlockError::OutOfMemory)?;
     let mut budget = limit;
     let fanout = superblock.block_size() as u64 / 4;
     let firsts = [12, 12 + fanout, 12 + fanout + fanout.pow(2)];

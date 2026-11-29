@@ -44,7 +44,7 @@ fn put(store: &mut Memory, root: &mut BlockPtr, object: u64, ty: u8, offset: u64
     btree::insert(store, root, Key { object, item_type: ty, offset }, value).unwrap();
 }
 fn node_ref(count: u32) -> Vec<u8> {
-    Ref { refcount: count, kind: 1, alloc_generation: 1, crcs: vec![] }.encode()
+    Ref { refcount: count, kind: 1, alloc_generation: 1, crcs: vec![] }.encode().unwrap()
 }
 fn node_addrs(store: &Memory, ptr: BlockPtr, out: &mut BTreeSet<u64>) {
     out.insert(ptr.addr);
@@ -81,7 +81,7 @@ fn seal(store: &mut Memory, root: &mut BlockPtr) {
             return;
         }
         for addr in missing {
-            let r = Ref { refcount: 1, kind: 2, alloc_generation: 1, crcs: vec![] }.encode();
+            let r = Ref { refcount: 1, kind: 2, alloc_generation: 1, crcs: vec![] }.encode().unwrap();
             put(store, root, addr, format::REF, 4, &r);
         }
     }
@@ -249,7 +249,7 @@ fn goal_inside_a_free_range_leaves_room_for_nodes() {
 #[test]
 fn refcount_overflow_is_emlink() {
     let r = Ref { refcount: u32::MAX - 1, kind: 1, alloc_generation: 1, crcs: vec![] };
-    let (store, root) = txn_tree(&[(100, format::REF, 4, r.encode())]);
+    let (store, root) = txn_tree(&[(100, format::REF, 4, r.encode().unwrap())]);
     let mut t = Transaction::new(&store, root, 2).unwrap();
     t.increment(100, 4).unwrap();
     assert_eq!(t.increment(100, 4), Err(txn::Error::Space(Error::EMLINK)));

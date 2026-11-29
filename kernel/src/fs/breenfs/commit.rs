@@ -70,8 +70,11 @@ pub enum Error {
     ReadOnly,
 }
 impl From<format::Error> for Error {
-    fn from(_: format::Error) -> Self {
-        Self::EIO
+    fn from(error: format::Error) -> Self {
+        match error {
+            format::Error::NoMemory => Self::BlockRead(BlockError::OutOfMemory),
+            _ => Self::EIO,
+        }
     }
 }
 impl From<btree::Error> for Error {
@@ -141,12 +144,9 @@ impl Committer {
             status: AtomicU8::new(if self.read_only() { 2 } else { 0 }),
         }
     }
-    pub fn waiter(&mut self) -> Arc<FsyncWaiter> {
-        let w = Arc::new(self.new_waiter());
-        if !self.read_only() {
-            self.waiters.push(w.clone());
-        }
-        w
+    /// A receipt for the open generation; a refused allocation returns no receipt.
+    pub fn waiter(&mut self) -> Option<Arc<FsyncWaiter>> {
+        self.try_waiter(|receipt| Arc::try_new(receipt).ok())
     }
     pub fn try_waiter(
         &mut self,
@@ -369,11 +369,13 @@ impl FrozenCommit {
         // Validate ranges before issuing step 3, including disjoint node/data
         // extents. Allocation/reuse itself is owned by txn.rs and space.rs.
         let mut end = 20;
-        let mut ranges: Vec<_> = filled
+        let mut ranges = Vec::new();
+        ranges.try_reserve_exact(filled.len() + data.len())
+            .map_err(|_| Error::BlockRead(BlockError::OutOfMemory))?;
+        ranges.extend(filled
             .iter()
             .chain(data.iter())
-            .map(|(&addr, b)| { preemption_point(); (addr, b.len()) })
-            .collect();
+            .map(|(&addr, b)| { preemption_point(); (addr, b.len()) }));
         ranges.sort_unstable_by(|a, b| { preemption_point(); a.cmp(b) });
         for (addr, len) in ranges {
             preemption_point();
@@ -646,7 +648,7 @@ fn fill(
                 if key.item_type == format::ROOT {
                     let mut root = Root::decode(bytes)?;
                     root.root = fill(root.root, pending, done, visiting, generation, uuid)?;
-                    *bytes = Arc::from(root.encode());
+                    *bytes = Arc::from(root.encode()?);
                 }
             }
         }

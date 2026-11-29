@@ -49,7 +49,7 @@ fn mount(
     let fs = BreenFs::mount_writable_cached(device.into(), cache, id, 1)?;
     registry::register(registry::MountPoint::new(
         id,
-        b"/".to_vec(),
+        super::format::copied(b"/").map_err(|_| Errno(ENOMEM))?,
         "breenfs",
         MountFlags::default(),
         registry::Backend::Fs(fs.clone()),

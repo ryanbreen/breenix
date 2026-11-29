@@ -153,7 +153,7 @@ pub mod measurement {
     pub fn publication_waiter<W: crate::block::cache::Wait + 'static>(
         fs: &super::BreenFs<W>,
     ) -> alloc::sync::Arc<super::super::commit::FsyncWaiter> {
-        fs.inner.state.lock().committer.as_mut().unwrap().waiter()
+        fs.inner.state.lock().committer.as_mut().unwrap().waiter().expect("host fsync receipt")
     }
     pub fn service<W: crate::block::cache::Wait + 'static>(
         fs: &super::BreenFs<W>,
@@ -989,7 +989,7 @@ impl ReplayLog {
     fn len(&self) -> usize { self.len }
     fn is_empty(&self) -> bool { self.len == 0 }
     /// Room for `additional` (at most one page) more records in the last page.
-    fn reserve(&mut self, additional: usize) -> Result<(), ops::Error> {
+    fn make_room(&mut self, additional: usize) -> Result<(), ops::Error> {
         debug_assert!(additional <= REPLAY_PAGE_RECORDS);
         if self.pages.back().is_some_and(|page| page.capacity() - page.len() >= additional) {
             return Ok(());
@@ -1001,15 +1001,16 @@ impl ReplayLog {
         Ok(())
     }
     fn push_back(&mut self, change: Change) {
-        let page = self.pages.back_mut().filter(|page| page.len() < page.capacity());
-        debug_assert!(page.is_some(), "replay record without a reservation");
-        match page {
-            Some(page) => page.push_back(change),
-            None => {
-                let mut page = VecDeque::with_capacity(REPLAY_PAGE_RECORDS);
-                page.push_back(change);
-                self.pages.push_back(page);
-            }
+        // Each caller made room before it changed the open view (E1-15). A
+        // record past that room is a defect; it still takes a page if the
+        // heap has one, as before, and is fatal only if it does not.
+        debug_assert!(self.pages.back().is_some_and(|page| page.len() < page.capacity()),
+            "replay record without a reservation");
+        if self.pages.back().is_none_or(|page| page.len() == page.capacity()) {
+            self.make_room(1).expect("replay record without a reservation");
+        }
+        if let Some(page) = self.pages.back_mut() {
+            page.push_back(change);
         }
         self.len += 1;
     }
@@ -1065,7 +1066,7 @@ impl Change {
             }
             Self::Touch { ino, older, open } => apply_inode_touches(files, ino, older, open).map(|_| ()),
             Self::Open { ino, open } => { files.set_inode_open(ino, open); Ok(()) }
-            Self::Retain(inodes) => { files.retain_open_inodes(inodes); Ok(()) }
+            Self::Retain(inodes) => files.retain_open_inodes(inodes),
             Self::Snapshot { name, read_only, id } => {
                 if files.snapshot(&name, read_only)? == id { Ok(()) } else { Err(ops::Error::EIO) }
             }
@@ -1105,8 +1106,8 @@ fn merge_inode(current: &mut Inode, before: &Inode, after: &Inode) {
 impl<W: Wait + 'static> OpenFiles<W> {
     /// Room for `records` changes, taken before the open view changes. An
     /// operation that records twice reserves both at admission.
-    fn reserve(&mut self, records: usize) -> Result<(), ops::Error> {
-        self.log.as_mut().map_or(Ok(()), |log| log.reserve(records))
+    fn make_room(&mut self, records: usize) -> Result<(), ops::Error> {
+        self.log.as_mut().map_or(Ok(()), |log| log.make_room(records))
     }
     /// The recorded copy of a name or value, taken before the view changes.
     fn copy(&self, bytes: &[u8]) -> Result<Vec<u8>, ops::Error> {
@@ -1143,20 +1144,20 @@ impl<W: Wait + 'static> OpenFiles<W> {
         self.put_reserved_inode(ino, inode)
     }
     fn put_reserved_inode(&mut self, ino: u64, inode: Inode) -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let before = if self.log.is_some() { Some(self.files.stored_inode(ino)?) } else { None };
         self.files.put_inode(ino, inode)?;
         if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
         Ok(())
     }
     fn record_touches(&mut self, ino: u64, older: Stamps, open: Stamps) -> Result<bool, ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let changed = apply_inode_touches(&mut self.files, ino, older, open)?;
         if changed { self.record(|| Change::Touch { ino, older, open }); }
         Ok(changed)
     }
     fn set_inode_open(&mut self, ino: u64, open: bool) -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         self.files.set_inode_open(ino, open);
         self.record(|| Change::Open { ino, open });
         Ok(())
@@ -1164,27 +1165,27 @@ impl<W: Wait + 'static> OpenFiles<W> {
     #[cfg(test)]
     fn retain_open_inodes(&mut self, inodes: BTreeSet<u64>) {
         if self.log.is_some() {
-            self.reserve(1).expect("host replay page");
+            self.make_room(1).expect("host replay page");
             self.record(|| Change::Retain(inodes.clone()));
         }
-        self.files.retain_open_inodes(inodes);
+        self.files.retain_open_inodes(inodes).expect("host open-inode snapshot");
     }
     fn snapshot(&mut self, name: &[u8], read_only: bool) -> Result<u64, ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let copy = self.copy(name)?;
         let id = self.files.snapshot(name, read_only)?;
         self.record(|| Change::Snapshot { name: copy, read_only, id });
         Ok(id)
     }
     fn create_empty_root(&mut self, name: &[u8], at: Time) -> Result<u64, ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let copy = self.copy(name)?;
         let id = self.files.create_empty_root(name, at)?;
         self.record(|| Change::CreateRoot { name: copy, at, id });
         Ok(id)
     }
     fn rename_root(&mut self, from: &[u8], to: &[u8]) -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let from_copy = self.copy(from)?;
         let to_copy = self.copy(to)?;
         self.files.rename_root(from, to)?;
@@ -1192,14 +1193,14 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(())
     }
     fn delete_root(&mut self, name: &[u8]) -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let copy = self.copy(name)?;
         self.files.delete_root(name)?;
         self.record(|| Change::DeleteRoot { name: copy });
         Ok(())
     }
     fn setattr(&mut self, ino: u64, attrs: &ops::SetAttr, at: Time) -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         self.files.setattr(ino, attrs, at)?;
         self.record(|| Change::Setattr { ino, attrs: attrs.clone(), at });
         Ok(())
@@ -1213,7 +1214,7 @@ impl<W: Wait + 'static> OpenFiles<W> {
         at: Time,
         prepare: impl FnOnce(u64, Inode) -> Result<(), ops::Error>,
     ) -> Result<u64, ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let copy = self.copy(name)?;
         let target_copy = target.map(|bytes| self.copy(bytes)).transpose()?;
         let ino = self.files.create_node_prepared(dir, name, inode, target, at, prepare)?;
@@ -1221,21 +1222,21 @@ impl<W: Wait + 'static> OpenFiles<W> {
         Ok(ino)
     }
     fn link(&mut self, ino: u64, dir: u64, name: &[u8], at: Time) -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let copy = self.copy(name)?;
         self.files.link(ino, dir, name, at)?;
         self.record(|| Change::Link { ino, dir, name: copy, at });
         Ok(())
     }
     fn rmdir(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let copy = self.copy(name)?;
         self.files.rmdir(dir, name, at)?;
         self.record(|| Change::Remove { dir, name: copy, directory: true, at });
         Ok(())
     }
     fn unlink(&mut self, dir: u64, name: &[u8], at: Time) -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let copy = self.copy(name)?;
         self.files.unlink(dir, name, at)?;
         self.record(|| Change::Remove { dir, name: copy, directory: false, at });
@@ -1243,20 +1244,20 @@ impl<W: Wait + 'static> OpenFiles<W> {
     }
     fn rename(&mut self, from_dir: u64, from: &[u8], to_dir: u64, to: &[u8], at: Time)
         -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let (from_copy, to_copy) = (self.copy(from)?, self.copy(to)?);
         self.files.rename(from_dir, from, to_dir, to, at)?;
         self.record(|| Change::Rename { from_dir, from: from_copy, to_dir, to: to_copy, at });
         Ok(())
     }
     fn trim_mappings(&mut self, ino: u64, size: u64) -> Result<u64, ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let nblocks = self.files.trim_mappings(ino, size)?;
         self.record(|| Change::Trim { ino, size });
         Ok(nblocks)
     }
     fn xattr(&mut self, ino: u64, name: &[u8], value: Option<&[u8]>, at: Time) -> Result<(), ops::Error> {
-        self.reserve(1)?;
+        self.make_room(1)?;
         let copy = self.copy(name)?;
         let value_copy = value.map(|bytes| self.copy(bytes)).transpose()?;
         self.files.xattr(ino, name, value, at)?;
@@ -1479,7 +1480,7 @@ impl<W: Wait> MountState<W> {
                 return Ok(());
             }
             // A refused replay record leaves the stamps pending and queued.
-            self.files.reserve(1).map_err(errno)?;
+            self.files.make_room(1).map_err(errno)?;
         }
         self.touches.remove(&ino);
         let mut open = touched.take(generation);
@@ -1522,14 +1523,22 @@ impl<W: Wait> MountState<W> {
         }
         self.frozen_pages()?.nodes.get(&ino)?.pages.get(index)
     }
-    /// Page indexes visible through `page`, for st_blocks of unwritten data.
-    fn page_indexes(&self, ino: u64) -> BTreeSet<u64> {
+    /// Page indexes visible through `page`, for st_blocks of unwritten data:
+    /// the open and the frozen generation's ascending indexes, merged
+    /// without a copy (E1-15).
+    fn page_indexes(&self, ino: u64) -> impl Iterator<Item = u64> + '_ {
         let open = self.dirty.get(&ino);
         let hidden = open.and_then(|node| node.hide_frozen_from).unwrap_or(u64::MAX);
         let frozen = self.frozen_pages().and_then(|p| p.nodes.get(&ino));
-        open.into_iter().flat_map(|node| node.pages.indexes())
-            .chain(frozen.into_iter().flat_map(|node| node.pages.indexes()).filter(|&i| i < hidden))
-            .collect()
+        let mut open = open.into_iter().flat_map(|node| node.pages.indexes()).peekable();
+        let mut frozen = frozen.into_iter().flat_map(|node| node.pages.indexes())
+            .filter(move |&i| i < hidden).peekable();
+        core::iter::from_fn(move || match (open.peek().copied(), frozen.peek().copied()) {
+            (Some(a), Some(b)) if a < b => open.next(),
+            (Some(a), Some(b)) if a == b => { frozen.next(); open.next() }
+            (Some(_), Some(_)) | (None, _) => frozen.next(),
+            (Some(_), None) => open.next(),
+        })
     }
     fn inode(&mut self, ino: u64) -> Result<Inode, Errno> {
         if self.pass_touches.is_some() {
@@ -1571,12 +1580,10 @@ impl<W: Wait> MountState<W> {
     }
     fn attrs(&mut self, ino: u64) -> Result<NodeAttrs, Errno> {
         let mut inode = self.inode(ino)?;
-        let pages = self.page_indexes(ino);
-        if !pages.is_empty() {
+        if self.page_indexes(ino).next().is_some() {
             let result = self.files.extents(ino);
             let extents = self.observed(result)?;
-            inode.nblocks += pages
-                .into_iter()
+            inode.nblocks += self.page_indexes(ino)
                 .filter(|page| {
                     let offset = page * BLOCK_SIZE as u64;
                     !extents.iter().any(|(k, e)| {
@@ -1617,7 +1624,7 @@ impl<W: Wait> MountState<W> {
         let mut result = Ok(());
         for _ in 0..RETAIN_OPEN_STEPS {
             if batch.is_empty() { break; }
-            if let Err(error) = self.files.reserve(1) {
+            if let Err(error) = self.files.make_room(1) {
                 result = Err(errno(error));
                 break;
             }
@@ -3154,7 +3161,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             blocks: durable.total_blocks,
         })
         .map_err(|_| Errno(ENOMEM))?;
-        let signal = Arc::new(CommitSignal::new());
+        let signal = Arc::try_new(CommitSignal::new()).map_err(|_| Errno(ENOMEM))?;
+        let scrub_signal = Arc::try_new(CommitSignal::new()).map_err(|_| Errno(ENOMEM))?;
         let events = Arc::try_new(NodeEvents::default()).map_err(|_| Errno(ENOMEM))?;
         let ledger = Arc::try_new(Mutex::new(Ledger::new(durable.global_reserve)))
             .map_err(|_| Errno(ENOMEM))?;
@@ -3229,7 +3237,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             root_touches: AtomicU64::new(0),
             writable,
             signal,
-            scrub_signal: Arc::new(CommitSignal::new()),
+            scrub_signal,
             generation,
             materialize: AtomicBool::new(false),
             worker: core::sync::atomic::AtomicUsize::new(0),
@@ -3661,7 +3669,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         // While N is frozen this open is one of N+1's records: refuse it
         // with ENOMEM before any VNode exists if its page is refused.
-        state.files.reserve(1).map_err(errno)?;
+        state.files.make_room(1).map_err(errno)?;
         // Room for this open's cache-index entry, before any VNode exists.
         state.caches.reserve()?;
         // The cache an earlier open of this incarnation left (4.2). An entry
@@ -4016,7 +4024,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let grant = if length == 0 { None } else {
                     // The inode record follows the page edit: reserve it first.
                     state.root_change(node.ino, &self.inner.root_frozen)?;
-                    state.files.reserve(1).map_err(errno)?;
+                    state.files.make_room(1).map_err(errno)?;
                     Some(state.reserve_data(node.ino, offset, length, Operation::Allocate,
                         inode.size == 0 && inode.nblocks == 0)?)
                 };
@@ -4353,6 +4361,16 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         true
     }
+    /// The ready write group for one publication. Its pressure callback asks
+    /// this mount's worker for a commit when the cache runs short.
+    fn write_group(&self) -> Result<WriteGroup, Errno> {
+        let signal = self.inner.signal.clone();
+        let request: Arc<dyn Fn() + Send + Sync> = Arc::try_new(move || {
+            signal.pressure.store(true, Ordering::Release);
+            signal.worker.wake();
+        }).map_err(|_| Errno(ENOMEM))?;
+        WriteGroup::try_ready_hold(self.inner.device.clone(), request).map_err(|_| Errno(ENOMEM))
+    }
     fn commit_generation(&self, now_ns: u64) -> Result<bool, Errno> {
         self.commit_generation_up_to(now_ns, u64::MAX, false)
     }
@@ -4361,6 +4379,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(not(test))]
         crate::block::cache_kernel::assert_io_context();
         let _publication;
+        let group;
+        let prepared_slot;
         #[cfg(test)] let _cache_cleanup;
         // FREEZE (E24 coordinator 597, 601): the first of the publication's two
         // mount-exclusion sections. Pointer, map and queue moves only: no tree
@@ -4414,6 +4434,23 @@ impl<W: Wait + 'static> BreenFs<W> {
             if !state.policy.due(now_ns, state.dirty_bytes, fsync || force || reservation_pressure, pressure) {
                 return Ok(false);
             }
+            // The write group with its pressure callback, and the shared slot
+            // of the prepared commit, are fixed-size allocations of this
+            // publication. Refused here, before the freeze, the generation
+            // stays open and the requests that made it due are kept for the
+            // retry (E1-15). Preparation's own allocations follow the freeze
+            // and abandon the generation when refused, as its other errors do.
+            match self.write_group().and_then(|group| Ok((group,
+                Arc::<super::commit::PreparedCommit>::try_new_uninit().map_err(|_| Errno(ENOMEM))?)))
+            {
+                Ok(prepared) => (group, prepared_slot) = prepared,
+                Err(error) => {
+                    if fsync { self.inner.signal.requested.store(true, Ordering::Release); }
+                    if pressure { self.inner.signal.pressure.store(true, Ordering::Release); }
+                    state.reservation_pressure |= reservation_pressure;
+                    return Err(error);
+                }
+            }
             _publication = self.inner.costs.span(CostOp::Commit, CostPhase::Publication);
             #[cfg(test)] { _cache_cleanup = publication_phases::CacheCleanup::new(); }
             #[cfg(test)]
@@ -4435,11 +4472,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(test)] let touches_phase = publication_phases::Phase::new("apply_touches");
         // N's deferred times, from N's slot (601(2)).
         let mut times = core::mem::take(&mut frozen.touches);
-        let touched: Vec<u64> = times.keys().copied().collect();
-        for ino in touched {
+        while let Some((ino, stamps)) = times.pop_first() {
             preemption_point();
             #[cfg(test)] publication_phases::visit(0);
-            let Some(stamps) = times.remove(&ino) else { continue; };
             if let Err(error) = frozen.apply_touch(ino, &stamps) {
                 return self.abandon(frozen, "apply-touches", errno(error));
             }
@@ -4491,7 +4526,12 @@ impl<W: Wait + 'static> BreenFs<W> {
             frozen.commit.prepare_settled_files(self.inner.device.as_ref(), &mut frozen.files)
         };
         let prepared = match prepared {
-            Ok(prepared) => Arc::new(prepared),
+            Ok(prepared) => {
+                let mut slot: Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>> = prepared_slot;
+                Arc::get_mut(&mut slot).expect("the prepared slot is unshared").write(prepared);
+                // SAFETY: the write above initialized the slot's only value.
+                unsafe { slot.assume_init() }
+            }
             Err(_) => return self.abandon(frozen, "prepare-files", Errno(EIO)),
         };
         let durable_pending = frozen.files.pending_summary();
@@ -4524,14 +4564,6 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         }
         preemption_point();
-        let signal = self.inner.signal.clone();
-        let group = WriteGroup::ready_hold(
-            self.inner.device.clone(),
-            Arc::new(move || {
-                signal.pressure.store(true, Ordering::Release);
-                signal.worker.wake();
-            }),
-        );
         let publication = {
             let _wait = self.inner.costs.span(CostOp::Commit, CostPhase::Wait);
             self.inner.mounted_root.device.publication.publish(self.inner.mounted_root.device.identity)
@@ -4786,7 +4818,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 self.inner.signal.wake_all();
                 return Err(error);
             }
-            let waiter = state.committer.as_mut().ok_or(Errno(EIO))?.waiter();
+            let Some(waiter) = state.committer.as_mut().ok_or(Errno(EIO))?.waiter() else {
+                drop(state);
+                self.inner.signal.wake_all();
+                return Err(Errno(ENOMEM));
+            };
             self.inner.signal.requested.store(true, Ordering::Release);
             waiter
         };
@@ -5099,6 +5135,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                     continue;
                 }
                 state.protect_edit()?;
+                // The root table's copy of the name comes before the change.
+                let owned = format::copied(name).map_err(|_| Errno(ENOMEM))?;
                 let grant = state.reserve_metadata(&[2], if empty { 2 } else { 1 }, false, false, Operation::Allocate)?;
                 let result = if empty {
                     state.files.create_empty_root(name, now())
@@ -5106,7 +5144,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     state.files.snapshot(name, request.flags & SNAPSHOT_READ_ONLY != 0)
                 };
                 let id = state.finish_metadata(&[], grant, result)?;
-                state.roots.insert(id, (name.to_vec(), request.flags & SNAPSHOT_READ_ONLY));
+                state.roots.insert(id, (owned, request.flags & SNAPSHOT_READ_ONLY));
                 drop(state);
                 return self.sync_generation(None, false);
             }
@@ -5152,10 +5190,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             self.check_root_unmounted(id)?;
             state.protect_edit()?;
             state.marked.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
+            let owned = format::copied(to).map_err(|_| Errno(ENOMEM))?;
             let grant = state.reserve_metadata(&[2], 1, false, false, Operation::Allocate)?;
             let result = state.files.rename_root(from, to);
             state.finish_metadata(&[], grant, result)?;
-            state.roots.insert(id, (to.to_vec(), flags));
+            state.roots.insert(id, (owned, flags));
             let generation = state.open_generation();
             state.marked.push((generation, selecting));
         }
@@ -5186,8 +5225,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         // lock released (design 7.3a).
         // The copy and the pin are one step under `published` (review M2).
         let (sb, _pin) = self.inner.mounted_root.device.pin_newest(&self.foreground_lock()?.durable)?;
-        let store = CachedNodeStore::new(self.inner.cache.buffers(), self.inner.device.as_ref(), &sb);
-        let items = recover::space_items(&store, &sb).map_err(|_| Errno(EIO))?;
+        let store = CachedNodeStore::new(self.inner.cache.buffers(), self.inner.device.as_ref(), &sb)
+            .map_err(|_| Errno(ENOMEM))?;
+        let items = recover::space_items(&store, &sb).map_err(|error| match error {
+            super::commit::Error::BlockRead(BlockError::OutOfMemory) => Errno(ENOMEM),
+            _ => Errno(EIO),
+        })?;
         Ok(SnapshotStatus {
             root_id: self.inner.root_id,
             flags: if self.inner.frozen { SNAPSHOT_READ_ONLY } else { 0 },
@@ -5353,6 +5396,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }
         #[cfg(not(test))]
         {
+            // A worker pass the heap refused waits this long before it runs
+            // again, so reclaim can free memory without delaying fsync long.
+            const ALLOCATION_RETRY_NS: u64 = 10_000_000;
             // Reclaim for the clean pages this mount's caches keep (E3 12.4).
             crate::memory::file_map::start_page_daemon();
             let mount = Arc::downgrade(&self.inner);
@@ -5377,6 +5423,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                         // while it sleeps, as a syscall does, and its waits are sleepable.
                         let braked = crate::task::park::Braked::new();
                         let result = fs.commit_due(monotonic_ns());
+                        // A refused allocation leaves the generation open (E1-15): the
+                        // pass is retried after a short backoff.
+                        let refused = result == Err(Errno(ENOMEM));
                         let (failed, deadline) = {
                             let state = fs.inner.state.lock();
                             // A past transaction deadline cannot make progress
@@ -5387,11 +5436,13 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                             let held = fs.inner.mounted_root.device.publication_held();
                             (state.failed, if state.failed || state.publication_blocked() || held {
                                 monotonic_ns().saturating_add(COMMIT_INTERVAL_NS)
+                            } else if refused {
+                                monotonic_ns().saturating_add(ALLOCATION_RETRY_NS)
                             } else { state.policy.deadline() })
                         };
                         drop(fs);
                         drop(braked);
-                        if result.is_err() && !failed {
+                        if result.is_err() && !failed && !refused {
                             break;
                         }
                         if signal.worker.wait(observed, Some(deadline)).is_err() {
@@ -5877,7 +5928,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 _ => return Err(Errno(EOPNOTSUPP).into()),
             };
             // The create and its open are two replay records while N is frozen.
-            state.files.reserve(2).map_err(errno)?;
+            state.files.make_room(2).map_err(errno)?;
             state.root_change(dir, &self.inner.root_frozen)?;
             let grant = state.reserve_create(dir, false)?;
             Ok((attrs, bits, grant))
@@ -6037,7 +6088,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             if mode == RenameMode::NoReplace && dest.is_some() {
                 return Err(Errno(EEXIST).into());
             }
-            let mut objects = alloc::vec![from_dir, to_dir, source.ino];
+            let mut objects = Vec::new();
+            objects.try_reserve_exact(4).map_err(|_| Errno(ENOMEM))?;
+            objects.extend_from_slice(&[from_dir, to_dir, source.ino]);
             if let Some(dest) = dest { objects.push(dest.ino); }
             state.root_change(from_dir, &self.inner.root_frozen)?;
             let grant = state.reserve_metadata(&objects, 12, false, dest.is_some(), Operation::Allocate)?;
@@ -6123,7 +6176,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 } else { false };
                 // Shrinking records the trim and the inode; growing, the inode.
                 state.root_change(node.ino, &self.inner.root_frozen)?;
-                state.files.reserve(if size < inode.size { 2 } else { 1 }).map_err(errno)?;
+                state.files.make_room(if size < inode.size { 2 } else { 1 }).map_err(errno)?;
                 let grant = state.reserve_data(
                     node.ino,
                     floor,
@@ -6221,7 +6274,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     return Ok((inode, length, None));
                 }
                 state.root_change(node.ino, &self.inner.root_frozen)?;
-                state.files.reserve(1).map_err(errno)?;
+                state.files.make_room(1).map_err(errno)?;
                 let grant = state.reserve_data(node.ino, offset, length, Operation::Allocate, false)?;
                 Ok((inode, length, Some(grant)))
             },
@@ -6288,12 +6341,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     copy_xattr(value, &record.value)
                 }
                 Xattr::List { names } => {
-                    let mut bytes = Vec::new();
-                    for record in records {
-                        bytes.extend_from_slice(&record.name);
-                        bytes.push(0);
-                    }
-                    copy_xattr(names, &bytes)
+                    copy_xattr(names, &xattr_names(&records)?)
                 }
                 Xattr::Set { .. } | Xattr::Remove { .. } => Err(Errno(EINVAL)),
             };
@@ -6315,12 +6363,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 copy_xattr(value, &record.value)
             }
             Xattr::List { names } => {
-                let mut bytes = Vec::new();
-                for record in records {
-                    bytes.extend_from_slice(&record.name);
-                    bytes.push(0);
-                }
-                copy_xattr(names, &bytes)
+                copy_xattr(names, &xattr_names(&records)?)
             }
             Xattr::Set { name, value, mode } => {
                 let (mut state, grant) = self.reserve_with_pressure(CostOp::Xattr, state, || self.mutation_admission_lock(CostOp::Xattr), |state| {
@@ -6570,12 +6613,7 @@ impl<W: Wait + 'static> FileSystem for GenerationView<W> {
             }
             Xattr::List { names } => {
                 let records = self.read_files(|files| Ok(files.list_xattrs(ino)?))?;
-                let mut bytes = Vec::new();
-                for record in records {
-                    bytes.extend_from_slice(&record.name);
-                    bytes.push(0);
-                }
-                copy_xattr(names, &bytes)
+                copy_xattr(names, &xattr_names(&records)?)
             }
             Xattr::Set { .. } | Xattr::Remove { .. } => Err(Errno(EROFS)),
         }
@@ -6602,6 +6640,17 @@ fn read_directory<S: super::btree::NodeStore>(
     Ok(outcome.map(|()| cookie))
 }
 
+/// The listxattr(2) buffer: each name followed by a NUL, or ENOMEM.
+fn xattr_names(records: &[format::Xattr]) -> Result<Vec<u8>, Errno> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(records.iter().map(|record| record.name.len() + 1).sum())
+        .map_err(|_| Errno(ENOMEM))?;
+    for record in records {
+        bytes.extend_from_slice(&record.name);
+        bytes.push(0);
+    }
+    Ok(bytes)
+}
 fn copy_xattr(out: &mut [u8], bytes: &[u8]) -> Result<usize, Errno> {
     if !out.is_empty() {
         if out.len() < bytes.len() {

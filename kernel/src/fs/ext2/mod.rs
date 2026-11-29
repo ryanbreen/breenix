@@ -205,12 +205,15 @@ impl Ext2Fs {
         let block_groups = Ext2BlockGroupDesc::read_table(device.as_ref(), &superblock)
             .map_err(|_| "Failed to read block group descriptors")?;
 
-        let failed = alloc::sync::Arc::new(AtomicBool::new(false));
+        let failed = alloc::sync::Arc::try_new(AtomicBool::new(false))
+            .map_err(|_| "No memory for ext2 mount")?;
+        let device = alloc::sync::Arc::try_new(mount_device::MountDevice::new(device, failed.clone(), cached))
+            .map_err(|_| "No memory for ext2 mount")?;
         Ok(Self {
             namespace: generation::Namespace::RAW,
             superblock,
             block_groups,
-            device: alloc::sync::Arc::new(mount_device::MountDevice::new(device, failed.clone(), cached)),
+            device,
             failed,
             mount_id,
             mount_pin: live_inode::MountPin::new(mount_id)?,
@@ -313,7 +316,9 @@ impl Ext2Fs {
             outcome = outcome.merge(Finalize::More);
         }
         let mut cache_budget = crate::memory::file_map::EVICT_BUDGET;
-        let evictions = self.live_inodes.evictions(self.eviction_cursor);
+        let Some(evictions) = self.live_inodes.evictions(self.eviction_cursor) else {
+            return outcome.merge(Finalize::Retry);
+        };
         for object in &evictions {
             // Population retains its lease through binding publication. Do
             // not evict its newly read, still-unbound clean pages meanwhile.
@@ -339,7 +344,9 @@ impl Ext2Fs {
     fn finalize_pending_orphans(&mut self) -> Finalize {
         if self.is_read_only() { return Finalize::Idle; }
         let mut budget = RECLAIM_BUDGET;
-        let objects = self.live_inodes.pending(self.finalization_cursor);
+        let Some(objects) = self.live_inodes.pending(self.finalization_cursor) else {
+            return Finalize::Retry;
+        };
         // An unused orphan cannot acquire another observer. Its cached file
         // bytes have no consumer, even if disk detachment must retry. Release
         // those frames in bounded batches before starting disk work.
@@ -353,10 +360,7 @@ impl Ext2Fs {
         if cached { return Finalize::More; }
         let mut outcome = self.finalize_orphans(&objects, &mut budget);
         if matches!(outcome, Finalize::Idle)
-            && !self
-                .live_inodes
-                .pending(self.finalization_cursor)
-                .is_empty()
+            && self.live_inodes.has_pending()
         {
             outcome = Finalize::More;
         }
@@ -435,9 +439,15 @@ impl Ext2Fs {
 
     /// Retry abandoned or failed shrinks without taking work from a live caller.
     fn finalize_shrinks(&mut self, budget: &mut usize) -> Finalize {
-        let inodes: Vec<u32> = self.shrink_reclaims.keys().copied().collect();
         let mut outcome = Finalize::Idle;
-        for ino in inodes {
+        // Walk the queue by key, with no copy of its keys (E1-15).
+        use core::ops::Bound::{Excluded, Unbounded};
+        let mut after = None;
+        while let Some(ino) = match after {
+            None => self.shrink_reclaims.keys().next().copied(),
+            Some(last) => self.shrink_reclaims.range((Excluded(last), Unbounded)).next().map(|(&ino, _)| ino),
+        } {
+            after = Some(ino);
             if *budget == 0 {
                 return outcome.merge(Finalize::More);
             }
@@ -870,7 +880,7 @@ impl Ext2Fs {
         self.check_data_io(inode_num)?;
         let custody = crate::task::thread::KillCustody::try_enter()
             .expect("ext2 resize requires its write guard custody");
-        let owner = alloc::sync::Arc::new(());
+        let owner = alloc::sync::Arc::try_new(()).map_err(|_| "No memory for resize owner")?;
         let mapped = self.live_inodes.get(inode_num);
         let before = mapped
             .as_ref()
@@ -2026,8 +2036,10 @@ fn mount_root_with_flags(
         return Err("Root ext2 mount is pinned");
     }
     let mut fs = fs;
+    // The backend is allocated before activation writes s_state (E1-15).
+    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
+        .map_err(|_| "No memory for ext2 mount")?;
     fs.activate("root")?;
-    let backend = alloc::sync::Arc::new(adapter::Ext2Adapter::new(fs.mount_pin));
     crate::fs::vfs::mount::register_with(|table| {
         backend.register_root(&fs, flags, table,
             || crate::fs::vfs::mount::Backend::Fs(backend.clone()))
@@ -2228,9 +2240,13 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
         return Err("Home ext2 mount is pinned");
     }
     let mut fs = fs;
+    // The backend and the mount path are allocated before activation writes
+    // s_state (E1-15).
+    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
+        .map_err(|_| "No memory for ext2 mount")?;
+    let path = adapter::owned(b"/home").map_err(|_| "No memory for ext2 mount")?;
     fs.activate("home")?;
     let flags = crate::fs::vfs::mount::HOME_FLAGS;
-    let backend = alloc::sync::Arc::new(adapter::Ext2Adapter::new(fs.mount_pin));
     let root = u64::from(fs.namespace.root);
     let root_id = crate::fs::vfs::mount::find_mount("/").ok_or("Missing root mount")?;
     let root_fs = crate::fs::vfs::mount::filesystem(root_id).map_err(|_| "Missing root filesystem")?;
@@ -2238,7 +2254,7 @@ fn mount_home_device(device: alloc::boxed::Box<dyn BlockDevice>) -> Result<alloc
     let home_ino = root_fs.lookup(root_ino, b"home").map_err(|_| "Missing home directory")?;
     let (cover, parent) = (Some((root_id, home_ino)), Some((root_id, root_ino)));
     crate::fs::vfs::mount::register(crate::fs::vfs::mount::MountPoint::new(
-        mount_id, b"/home".to_vec(), "ext2", flags, crate::fs::vfs::mount::Backend::Fs(backend.clone()),
+        mount_id, path, "ext2", flags, crate::fs::vfs::mount::Backend::Fs(backend.clone()),
         root, cover, parent)).map_err(|_| "Mount registration failed")?;
     HOME_MOUNT_ID.store(fs.mount_id, Ordering::Release);
     *installed = Some(fs);
@@ -2263,12 +2279,16 @@ fn mount_explicit_device(
             .ok_or(crate::fs::errno::Errno(ENOSPC))?
     };
     let mut fs = Ext2Fs::new(device, point.id).map_err(errno::errno)?;
+    // The backend and the mount path are allocated before activation writes
+    // s_state (E1-15).
+    let backend = alloc::sync::Arc::try_new(adapter::Ext2Adapter::new(fs.mount_pin))
+        .map_err(|_| crate::fs::errno::Errno(crate::syscall::errno::ENOMEM))?;
+    let path = adapter::owned(point.path.as_bytes())?;
     fs.activate(point.path).map_err(errno::errno)?;
     let root = fs.namespace.root.into();
-    let backend = alloc::sync::Arc::new(adapter::Ext2Adapter::new(fs.mount_pin));
     let mut installed = fs_write_raw(slot).map_err(errno::errno)?;
     mount::register(mount::MountPoint::new(
-        point.id, point.path.as_bytes().to_vec(), "ext2", point.flags,
+        point.id, path, "ext2", point.flags,
         mount::Backend::Fs(backend.clone()), root, point.cover, point.parent,
     ))?;
     *installed = Some(fs);
@@ -2329,7 +2349,8 @@ fn service_mapped_writeback(slot: &'static MountSlot) -> Result<bool, &'static s
 impl Ext2Fs {
     fn mapped_writeback_handles(&self) -> Result<Vec<live_inode::FileHandle>, &'static str> {
         if self.is_read_only() { return Ok(Vec::new()); }
-        let objects = self.live_inodes.evictions(self.eviction_cursor);
+        let objects = self.live_inodes.evictions(self.eviction_cursor)
+            .ok_or("No memory for writeback handles")?;
         let mut handles = Vec::new();
         handles.try_reserve_exact(objects.len()).map_err(|_| "No memory for writeback handles")?;
         for object in objects {

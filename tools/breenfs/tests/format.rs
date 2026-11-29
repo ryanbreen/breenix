@@ -120,6 +120,13 @@ fn codecs_round_trip() {
             assert_eq!(<$t>::decode(&v.encode()).unwrap(), v);
         }};
     }
+    // Variable-length records encode into an owned, fallible buffer.
+    macro_rules! round_owned {
+        ($t:ty, $v:expr) => {{
+            let v = $v;
+            assert_eq!(<$t>::decode(&v.encode().unwrap()).unwrap(), v);
+        }};
+    }
     round!(
         BlockPtr,
         BlockPtr {
@@ -190,7 +197,7 @@ fn codecs_round_trip() {
             }
         }
     );
-    round!(
+    round_owned!(
         DirRecord,
         DirRecord {
             ino: 3,
@@ -208,7 +215,7 @@ fn codecs_round_trip() {
             flags: 0
         }
     );
-    round!(
+    round_owned!(
         Root,
         Root {
             root: BlockPtr {
@@ -228,7 +235,7 @@ fn codecs_round_trip() {
             name: b"root".to_vec()
         }
     );
-    round!(
+    round_owned!(
         Ref,
         Ref {
             refcount: 2,
@@ -245,7 +252,7 @@ fn codecs_round_trip() {
             released_generation: 7
         }
     );
-    round!(
+    round_owned!(
         Xattr,
         Xattr {
             name: b"user.key".to_vec(),

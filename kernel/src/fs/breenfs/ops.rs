@@ -17,7 +17,6 @@ use core::cell::RefCell;
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
-    vec,
     vec::Vec,
 };
 
@@ -46,8 +45,11 @@ pub enum Error {
     ENOMEM,
 }
 impl From<format::Error> for Error {
-    fn from(_: format::Error) -> Self {
-        Self::EIO
+    fn from(error: format::Error) -> Self {
+        match error {
+            format::Error::NoMemory => Self::ENOMEM,
+            _ => Self::EIO,
+        }
     }
 }
 impl From<btree::Error> for Error {
@@ -59,6 +61,7 @@ impl From<commit::Error> for Error {
     fn from(error: commit::Error) -> Self {
         match error {
             commit::Error::NodeRead(failure) => Self::Metadata(failure),
+            commit::Error::BlockRead(crate::block::BlockError::OutOfMemory) => Self::ENOMEM,
             _ => Self::EIO,
         }
     }
@@ -647,7 +650,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 created_generation: 1,
                 ctime: sb.mkfs_time,
                 flags: 0,
-                name: b"default".to_vec(),
+                name: format::copied(b"default")?,
             },
             root_id: 1,
             default: None,
@@ -706,6 +709,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             key(ORPHAN_OBJECT, format::ORPHAN, 0),
             key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?
             .into_iter().map(|(key, _)| key.offset).collect();
+        fn shared<T>(value: T) -> Result<Arc<T>, Error> {
+            Arc::try_new(value).map_err(|_| Error::ENOMEM)
+        }
+        let (roots, orphan_work, unvalidated_orphans) =
+            (shared(roots)?, shared(orphans.clone())?, shared(orphans.clone())?);
+        let orphans = shared(orphans)?;
         Ok(Self {
             txn: Transaction::new_owned(
                 store,
@@ -716,7 +725,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             root_id,
             default: None,
             staging: None,
-            roots: Arc::new(roots),
+            roots,
             next_root_id: sb.next_root_id,
             changed_roots: BTreeSet::new(),
             writable,
@@ -725,9 +734,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             space_root: sb.space_root,
             data: BTreeMap::new(),
             open_inodes: Inodes::default(),
-            orphan_work: Arc::new(orphans.clone()),
-            unvalidated_orphans: Arc::new(orphans.clone()),
-            orphans: Arc::new(orphans),
+            orphan_work,
+            unvalidated_orphans,
+            orphans,
             orphan_count: 0,
             extent_maps: RefCell::default(),
         })
@@ -979,7 +988,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         root.source_root = self.root_id;
         root.created_generation = self.txn.generation();
         root.flags = u32::from(read_only);
-        root.name = name.to_vec();
+        root.name = format::copied(name)?;
         self.txn.increment(root.root.addr, 4)?;
         self.txn.update_root(id, root.clone())?;
         Arc::make_mut(&mut self.roots).insert(id, root);
@@ -1002,11 +1011,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let next = id.checked_add(1).ok_or(Error::ENOSPC)?;
         let generation = self.txn.generation();
         let uuid = self.txn.view().read_node(self.root.root)?.header.fs_uuid;
+        // The name's copy comes before the new tree is allocated.
+        let name = format::copied(name)?;
         let mut root = self.txn.create_tree(uuid)?;
         self.txn.insert(&mut root, key(2, format::INODE, 0), &root_inode(generation, at).encode())?;
         let root = Root {
             root, next_inode: 16, source_root: 0, created_generation: generation,
-            ctime: at, flags: 0, name: name.to_vec(),
+            ctime: at, flags: 0, name,
         };
         self.txn.update_root(id, root.clone())?;
         Arc::make_mut(&mut self.roots).insert(id, root);
@@ -1028,7 +1039,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             return Err(Error::EEXIST);
         }
         let mut root = root.clone();
-        root.name = to.to_vec();
+        root.name = format::copied(to)?;
         self.txn.update_root(id, root.clone())?;
         Arc::make_mut(&mut self.roots).insert(id, root);
         self.changed_roots.insert(id);
@@ -1054,8 +1065,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(())
     }
     /// The mount snapshots live VNodes under its mutex; drops perform no I/O.
-    pub fn retain_open_inodes(&mut self, inodes: BTreeSet<u64>) {
-        let previous = core::mem::replace(&mut self.open_inodes, Arc::new(inodes));
+    pub fn retain_open_inodes(&mut self, inodes: BTreeSet<u64>) -> Result<(), Error> {
+        let inodes = Arc::try_new(inodes).map_err(|_| Error::ENOMEM)?;
+        let previous = core::mem::replace(&mut self.open_inodes, inodes);
         for &ino in previous.symmetric_difference(&self.open_inodes) {
             if self.orphans.contains(&ino) {
                 if self.open_inodes.contains(&ino) && !self.unvalidated_orphans.contains(&ino) {
@@ -1063,6 +1075,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 } else { Arc::make_mut(&mut self.orphan_work).insert(ino); }
             }
         }
+        Ok(())
     }
     /// Update one VNode lifetime without rebuilding the open-inode snapshot.
     pub fn set_inode_open(&mut self, ino: u64, open: bool) {
@@ -1148,14 +1161,24 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         new_inode: bool,
         orphans: bool,
     ) -> Result<txn::ReservationPaths, Error> {
-        let mut objects: BTreeSet<_> = objects.iter().copied().collect();
+        // A few objects: a sorted, deduplicated vector in reserved room.
+        let mut unique = Vec::new();
+        unique.try_reserve_exact(objects.len() + 1).map_err(|_| Error::ENOMEM)?;
+        unique.extend_from_slice(objects);
+        unique.sort_unstable();
+        unique.dedup();
+        let mut objects = unique;
         let dir = objects.first().copied().or((new_inode || orphans).then_some(2))
             .ok_or(Error::EINVAL)?;
         let tag = self.tag(dir);
         if objects.iter().any(|ino| self.tag(*ino) != tag) {
             return Err(Error::EINVAL);
         }
-        if new_inode { objects.insert(self.tree(dir).next_inode | tag); }
+        if new_inode {
+            objects.push(self.tree(dir).next_inode | tag);
+            objects.sort_unstable();
+            objects.dedup();
+        }
         let mut paths = self.reservation_paths(dir)?;
         paths.uncopied_fs_nodes = 0;
         for object in objects {
@@ -1251,10 +1274,20 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     ) -> Result<Vec<(u64, DirRecord)>, Error> {
         let mut out = Vec::new();
         if limit != 0 {
+            // A batch of at most `limit`: its room is taken before the walk.
+            out.try_reserve_exact(limit.min(1024)).map_err(|_| Error::ENOMEM)?;
+            let mut refused = false;
             self.visit_directory_entries(dir, cookie, &mut |next, entry| {
+                if out.len() == out.capacity() && out.try_reserve(1).is_err() {
+                    refused = true;
+                    return false;
+                }
                 out.push((next, entry));
                 out.len() < limit
             })?;
+            if refused {
+                return Err(Error::ENOMEM);
+            }
         } else {
             self.directory(dir)?;
         }
@@ -1317,14 +1350,13 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.vacant(dir, name, kind)?;
         let mut parent = self.directory(dir)?;
         let (k, records) = self.bucket(dir, name)?;
-        let mut bytes: Vec<_> = records.iter().flat_map(DirRecord::encode).collect();
-        let record = DirRecord {
+        let added = DirRecord {
             ino: ino ^ self.tag(ino),
             kind,
-            name: name.to_vec(),
-        }
-        .encode();
-        bytes.extend_from_slice(&record);
+            name: format::copied(name)?,
+        };
+        let bytes = dir_bytes(&records, Some(&added))?;
+        let record = added.encode()?;
         self.insert(dir, k, &bytes)?;
         self.insert(dir, self.inode_key(dir, format::DIR_INDEX, parent.next_index), &record)?;
         let cookie = parent.next_index;
@@ -1400,11 +1432,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         let cookie = self.directory_cookie(dir, &parent, name)?;
         let index = self.inode_key(dir, format::DIR_INDEX, cookie);
         let indexed = btree::search(&self.txn.view(), self.tree(dir).root, index)?.ok_or(Error::EIO)?;
-        if indexed != record.encode() { return Err(Error::EIO); }
+        if indexed != record.encode()? { return Err(Error::EIO); }
         if records.is_empty() {
             self.delete(dir, k)?;
         } else {
-            let bytes: Vec<_> = records.iter().flat_map(DirRecord::encode).collect();
+            let bytes = dir_bytes(&records, None)?;
             self.insert(dir, k, &bytes)?;
         }
         self.delete(dir, index)?;
@@ -1698,14 +1730,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         )?)
     }
     pub(super) fn extents(&self, ino: u64) -> Result<Vec<(Key, Extent)>, Error> {
-        self.range(
+        let items = self.range(
             ino,
             self.inode_key(ino, format::EXTENT, 0),
             self.inode_key(ino, format::EXTENT, u64::MAX),
-        )?
-        .into_iter()
-        .map(|(k, v)| { preemption_point(); Ok((k, Extent::decode(&v)?)) })
-        .collect()
+        )?;
+        let mut extents = Vec::new();
+        extents.try_reserve_exact(items.len()).map_err(|_| Error::ENOMEM)?;
+        for (k, v) in items {
+            preemption_point();
+            extents.push((k, Extent::decode(&v)?));
+        }
+        Ok(extents)
     }
     /// The REF checksums of a data extent on the device.
     fn data_crcs(&self, e: Extent) -> Result<Vec<u32>, ReadError> {
@@ -1965,10 +2001,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     // Logical runs are bounded to 1 MiB (design 1.2); fragmented FREE space
     // can require several physical extents for one such run.
     fn replace_extent(&mut self, ino: u64, off: u64, bytes: &[u8]) -> Result<(), Error> {
-        let crcs: Vec<_> = bytes
+        let mut crcs = Vec::new();
+        crcs.try_reserve_exact(bytes.len() / BLOCK_SIZE).map_err(|_| Error::ENOMEM)?;
+        crcs.extend(bytes
             .chunks_exact(BLOCK_SIZE)
-            .map(|bytes| { preemption_point(); crc32c::checksum(bytes) })
-            .collect();
+            .map(|bytes| { preemption_point(); crc32c::checksum(bytes) }));
         let mut done = 0;
         let mut goal = self.data_goal(ino, off)?;
         while done < crcs.len() {
@@ -1976,8 +2013,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let (addr, blocks) = self.txn.allocate_data_run(&crcs[done..], goal)?;
             goal = addr.checked_add(blocks);
             let next = done + blocks as usize;
+            // Publication's data copy: a refusal abandons the generation,
+            // as any failure after its freeze does.
             self.data
-                .insert(addr, bytes[done * BLOCK_SIZE..next * BLOCK_SIZE].to_vec());
+                .insert(addr, format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?);
             self.insert(
                 ino,
                 self.inode_key(ino, format::EXTENT, off + (done * BLOCK_SIZE) as u64),
@@ -2064,7 +2103,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             .ok_or(Error::EFBIG)?;
         let start = offset / BLOCK_SIZE as u64 * BLOCK_SIZE as u64;
         let rounded = end.div_ceil(BLOCK_SIZE as u64) * BLOCK_SIZE as u64;
-        let mut blocks = vec![0; (rounded - start) as usize];
+        let mut blocks = format::zeroed((rounded - start) as usize)?;
         // Boundary blocks retain old bytes. Replaced blocks may be
         // corrupt and must not be read (including dirty-page commit writeback).
         if offset != start {
@@ -2130,7 +2169,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                     k.offset <= floor
                         && floor < k.offset + u64::from(e.num_blocks) * BLOCK_SIZE as u64
                 }) {
-                let mut b = vec![0; BLOCK_SIZE];
+                let mut b = format::zeroed(BLOCK_SIZE)?;
                 self.read(device, ino, floor, &mut b)?;
                 b[(size - floor) as usize..].fill(0);
                 Some(b)
@@ -2192,7 +2231,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             self.inode_key(ino, format::XATTR, 0),
             self.inode_key(ino, format::XATTR, u64::MAX),
         )? {
-            records.extend(xattrs(&bytes)?);
+            let bucket = xattrs(&bytes)?;
+            records.try_reserve(bucket.len()).map_err(|_| Error::ENOMEM)?;
+            records.extend(bucket);
         }
         Ok(records)
     }
@@ -2224,12 +2265,18 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             records.remove(n);
         }
         if let Some(v) = value {
+            records.try_reserve(1).map_err(|_| Error::ENOMEM)?;
             records.push(Xattr {
-                name: name.to_vec(),
-                value: v.to_vec(),
+                name: format::copied(name)?,
+                value: format::copied(v)?,
             });
         }
-        let bytes: Vec<_> = records.iter().flat_map(Xattr::encode).collect();
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(records.iter().map(Xattr::encoded_len).sum())
+            .map_err(|_| Error::ENOMEM)?;
+        for record in &records {
+            record.encode_into(&mut bytes);
+        }
         if bytes.len() > 6144 {
             return Err(Error::ENOSPC);
         }
@@ -2345,16 +2392,28 @@ pub fn dir_records(mut bytes: &[u8]) -> Result<Vec<DirRecord>, Error> {
     while !bytes.is_empty() {
         let r = DirRecord::decode(bytes)?;
         let len = 10 + r.name.len();
+        out.try_reserve(1).map_err(|_| Error::ENOMEM)?;
         out.push(r);
         bytes = bytes.get(len..).ok_or(Error::EIO)?;
     }
     Ok(out)
+}
+/// One DIR_ENTRY bucket's value: `records`, then `added`, back to back.
+fn dir_bytes(records: &[DirRecord], added: Option<&DirRecord>) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(records.iter().chain(added).map(DirRecord::encoded_len).sum())
+        .map_err(|_| Error::ENOMEM)?;
+    for record in records.iter().chain(added) {
+        record.encode_into(&mut bytes);
+    }
+    Ok(bytes)
 }
 pub fn xattrs(mut bytes: &[u8]) -> Result<Vec<Xattr>, Error> {
     let mut out = Vec::new();
     while !bytes.is_empty() {
         let x = Xattr::decode(bytes)?;
         let len = 3 + x.name.len() + x.value.len();
+        out.try_reserve(1).map_err(|_| Error::ENOMEM)?;
         out.push(x);
         bytes = bytes.get(len..).ok_or(Error::EIO)?;
     }

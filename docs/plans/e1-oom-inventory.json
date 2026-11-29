@@ -617,17 +617,18 @@
   {
    "file": "kernel/src/fs/breenfs/boot.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "mount"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/btree.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "Edit::change",
     "Edit::pack",
@@ -638,64 +639,83 @@
     "node_buffer",
     "range_limit",
     "search"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/commit.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "Committer::try_waiter",
     "Committer::waiter",
-    "FrozenCommit::prepare",
     "fill",
     "read"
-   ]
+   ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/commit.rs",
+   "owner": "E1-15",
+   "error": "none yet: a BTreeMap or BTreeSet build, which alloc gives no fallible insert",
+   "rollback": "the build precedes any change; the fallible ordered map of plan 14.4 replaces it",
+   "functions": [
+    "FrozenCommit::prepare"
+   ],
+   "status": "ordered-map",
+   "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
   },
   {
    "file": "kernel/src/fs/breenfs/dirty.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "DirtyPages::shrink",
     "DirtyPages::write",
     "DirtyPages::write_runs",
     "zero_page"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/format.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "DirRecord::decode",
     "DirRecord::encode",
+    "DirRecord::encode_into",
     "Ref::decode",
     "Ref::encode",
     "Root::decode",
     "Root::encode",
     "Xattr::decode",
-    "Xattr::encode"
-   ]
+    "Xattr::encode",
+    "Xattr::encode_into",
+    "copied",
+    "zeroed"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/mount.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "mount_root_volume",
     "resolve_cover"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/node_cache.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "CachedNodeStore::get",
     "CachedNodeStore::new",
@@ -703,13 +723,14 @@
     "CachedNodeStore::read_node",
     "CachedNodeStore::with_device",
     "DecodedNodes::insert"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/node_cache.rs",
    "owner": "E1-15",
-   "error": "ReadCause::Allocation, propagated as ENOMEM",
-   "rollback": "the deferred or verified node is held for the read pass only; no on-disk edit has begun",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "DecodedNodes::defer",
     "Held::hold",
@@ -717,22 +738,24 @@
     "NodeFetcher::get",
     "NodeFetcher::read_node",
     "Wanted::append"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/node_cache.rs",
    "owner": "E1-15",
-   "error": "a failed raw-byte reservation is a cache miss",
-   "rollback": "the held raw copy stays available for another pass",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "Held::bytes"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/ops.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "DirectoryCookies::insert",
     "ExtentMap::keep_crcs",
@@ -750,7 +773,6 @@
     "Files::list_xattrs",
     "Files::load_extent_map",
     "Files::metadata_reservation_paths",
-    "Files::new",
     "Files::next_generation",
     "Files::prepare_commit",
     "Files::put_inode",
@@ -770,34 +792,48 @@
     "Runs::flush",
     "dir_records",
     "xattrs"
-   ]
+   ],
+   "status": "converted"
+  },
+  {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "none yet: a BTreeMap or BTreeSet build, which alloc gives no fallible insert",
+   "rollback": "the build precedes any change; the fallible ordered map of plan 14.4 replaces it",
+   "functions": [
+    "Files::new"
+   ],
+   "status": "ordered-map",
+   "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
   },
   {
    "file": "kernel/src/fs/breenfs/recover.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "recover_detailed",
     "space_items"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/scrub.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "BudgetStore::get",
     "Reader::next",
     "Scrub::record"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/space.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "FreeIndex::put",
     "Promotion::apply",
@@ -807,13 +843,14 @@
     "dead_nodes",
     "insert_run",
     "open"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/txn.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "EditStore::alloc",
     "EditStore::put_decoded",
@@ -828,48 +865,52 @@
     "Transaction::update_root",
     "View::read_node",
     "outgoing"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "reuse is skipped if the pass cannot remember the resident run",
-   "rollback": "the pass keeps its existing run records",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
-    "Fills::keep_resident"
-   ]
+    "BreenFs::write_group",
+    "Fills::keep_resident",
+    "xattr_names"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "BlockError::OutOfMemory if reserving the requested run fails",
-   "rollback": "the run is not queued for I/O",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "Fills::want"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "EIO if preparing the pressure callback or the ready write group fails",
-   "rollback": "abandon the frozen generation before publication",
+   "error": "ENOMEM if the pressure callback or the ready write group cannot be allocated",
+   "rollback": "before the freeze: the generation stays open, its commit requests are restored and the commit worker retries after a backoff",
    "functions": [
     "BreenFs::commit_generation_up_to"
    ],
-   "scope": "kernel/src/fs/breenfs/vfs.rs:4323-4329 at 4bed3f65",
-   "reason": "DEV-69 assigns the pressure callback and the ready write-group caller to E1-15 because they are part of BreenFS runtime publication."
+   "reason": "DEV-69 assigns the pressure callback and the ready write-group caller to E1-15 because they are part of BreenFS runtime publication.",
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "BreenFs::commit_generation_up_to",
     "BreenFs::create_open",
     "BreenFs::mapped_nodes",
     "BreenFs::mapping_descriptor_counts",
-    "BreenFs::mount_with",
     "BreenFs::open_locked",
     "BreenFs::rename",
     "BreenFs::resize",
@@ -901,12 +942,12 @@
     "OpenFiles::create_node_prepared",
     "OpenFiles::delete_root",
     "OpenFiles::link",
+    "OpenFiles::make_room",
     "OpenFiles::put_reserved_inode",
     "OpenFiles::record",
     "OpenFiles::record_touches",
     "OpenFiles::rename",
     "OpenFiles::rename_root",
-    "OpenFiles::reserve",
     "OpenFiles::rmdir",
     "OpenFiles::set_inode_open",
     "OpenFiles::setattr",
@@ -914,36 +955,39 @@
     "OpenFiles::trim_mappings",
     "OpenFiles::unlink",
     "OpenFiles::xattr",
+    "ReplayLog::make_room",
     "ReplayLog::push_back",
-    "ReplayLog::reserve",
     "SharedLedger::reserve",
     "WritableOwner::claim"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "a failed reservation leaves the generation unpinned or the root unmarked",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "DeviceMounts::pin",
     "DeviceMounts::select"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "the pass has yet to write this batch to the caller; earlier batches may have been delivered",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "BreenFs::readdir_in_passes"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "ENOMEM, via BlockError::OutOfMemory when the deferral queue cannot grow",
-   "rollback": "the I/O attempt keeps its staging or fill buffers private; failing the attempt does not publish a generation",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "BreenFs::edit_pages",
     "BreenFs::stage",
@@ -952,18 +996,20 @@
     "PassFills::want",
     "StagedFills::want",
     "read_run"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/breenfs/vfs.rs",
    "owner": "E1-15",
-   "error": "ENOMEM, via BlockError::OutOfMemory when the deferral queue cannot grow",
-   "rollback": "failed fill setup or fetch leaves the batch frames private and releases any borrowed bounce buffer",
+   "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
+   "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; publication allocations after the freeze abandon the generation",
    "functions": [
     "BouncePool::take",
     "FrameDeferral::want",
     "FrameFills::fetch"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/devfs/disks.rs",
@@ -1007,78 +1053,85 @@
   {
    "file": "kernel/src/fs/ext2/adapter.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2Adapter::readdir",
-    "Ext2Adapter::register_root"
-   ]
+    "Ext2Adapter::register_root",
+    "owned"
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/block_group.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2BlockGroupDesc::read_table",
     "claim"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/create_node.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2Fs::create_entry"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/dir.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
-    "find_entry_location",
     "parse_directory"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/directory_extension.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Extension::new",
     "Extension::write_block"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/directory_io.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2Fs::make_directory_room",
     "Ext2Fs::plan_blocks",
     "copy"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/fault.rs",
-   "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "owner": "test",
+   "error": "outside the runtime rule: built only with a test feature",
+   "rollback": "none: converted when a test feature builds alloc with no_global_oom_handling",
    "functions": [
     "Shadow::open",
     "mount"
-   ]
+   ],
+   "reason": "E1-15: kernel/src/fs/ext2/mod.rs declares this module only with the fs_fault_inject test feature."
   },
   {
    "file": "kernel/src/fs/ext2/file.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "MetadataBatch::new",
     "MetadataBatch::write_blocks",
@@ -1086,64 +1139,70 @@
     "read_indirect_block",
     "take_tail_blocks",
     "trim_tail"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/generation.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "select"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/inode_index.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "InodeIndex::insert"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/live_inode.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "LiveInodes::dirty_handles",
     "LiveInodes::evictions",
     "LiveInodes::pending",
     "LiveInodes::pending_snapshot",
     "LiveInodes::pin"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/lock_race.rs",
-   "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "owner": "test",
+   "error": "outside the runtime rule: built only with a test feature",
+   "rollback": "none: converted when a test feature builds alloc with no_global_oom_handling",
    "functions": [
     "contender_fn",
     "run_one"
-   ]
+   ],
+   "reason": "E1-15: kernel/src/fs/ext2/mod.rs declares this module only with the ext2_lock_race test feature."
   },
   {
    "file": "kernel/src/fs/ext2/mapped_io.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "DataFile::write",
     "sync_mount"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/mod.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2Fs::begin_resize_file_as",
     "Ext2Fs::finalize_orphans",
@@ -1155,56 +1214,62 @@
     "mount_explicit_device",
     "mount_home_device",
     "mount_root_with_flags"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/namespace_alloc.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "copy_image"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/namespace_ops.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2Fs::link_in_dir",
     "Ext2Fs::remove_directory_in",
     "Ext2Fs::unlink_in_dir"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/path.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2Fs::read_symlink_bytes",
     "Ext2Fs::resolve_path_impl"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/reclaim.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Reclaim::prepare",
     "Reclaim::stage"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/ext2/rename.rs",
    "owner": "E1-15",
-   "error": "ENOMEM",
-   "rollback": "before any disk change, by the reservation rule (file_map.rs, fallible-allocation discipline)",
+   "error": "ENOMEM through ext2/errno.rs (\"No memory for ...\"), or BlockError::OutOfMemory",
+   "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2Fs::rename"
-   ]
+   ],
+   "status": "converted"
   },
   {
    "file": "kernel/src/fs/flock.rs",
@@ -1255,6 +1320,29 @@
     "user_frames",
     "walk_bytes"
    ]
+  },
+  {
+   "file": "kernel/src/fs/namespace_walk.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the dentry, fd or lock is published",
+   "functions": [
+    "ancestry"
+   ],
+   "reason": "E1-15 found this VFS ancestry site without a row; the plan gives fs/ path walks to E1-14."
+  },
+  {
+   "file": "kernel/src/fs/path_bytes.rs",
+   "owner": "E1-14",
+   "error": "ENOMEM",
+   "rollback": "before the dentry, fd or lock is published",
+   "functions": [
+    "copy_bytes",
+    "join",
+    "push_components",
+    "text_path"
+   ],
+   "reason": "E1-15 found these VFS path sites without rows; the plan gives fs/ path walks to E1-14."
   },
   {
    "file": "kernel/src/fs/permissions.rs",
@@ -2918,6 +3006,17 @@
    "functions": [
     "CacheIndex::insert"
    ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "none yet: a BTreeMap or BTreeSet build, which alloc gives no fallible insert",
+   "rollback": "the build precedes any change; the fallible ordered map of plan 14.4 replaces it",
+   "functions": [
+    "BreenFs::mount_with"
+   ],
+   "status": "ordered-map",
+   "reason": "E1-15 converted every other site in these functions; see the E1-15 decisions."
   },
   {
    "file": "kernel/src/memory/file_map.rs",

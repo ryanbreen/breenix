@@ -149,7 +149,7 @@ fn plant_extent(bytes: &mut [u8], start: u64, length: u64, snapshot: &Stopped) {
         if length != 0 { sb.space_root = edit(bytes, sb.space_root, free_key(offset), Some(Free { length }.encode().to_vec())); }
     }
     let crcs = (start..start + length).map(|block| crc32c::checksum(&bytes[block as usize * 4096..(block + 1) as usize * 4096])).collect();
-    let value = Ref { refcount: 1, kind: 3, alloc_generation: sb.generation, crcs }.encode();
+    let value = Ref { refcount: 1, kind: 3, alloc_generation: sb.generation, crcs }.encode().unwrap();
     sb.space_root = edit(bytes, sb.space_root, Key { object: start, item_type: format::REF, offset: length }, Some(value));
     sb.free_blocks -= length;
     for ring in 0..2 {

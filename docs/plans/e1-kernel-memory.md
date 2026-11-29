@@ -2509,6 +2509,55 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - Boot attachment reserves controller tracking before starting an individual controller; PCI discovery
   and AHCI poller thread construction remain in the existing PCI and task bootstrap APIs.
 
+#### E1-15 decisions (DEV-39(2), DEV-69, DEV-71, DEV-72)
+
+- The pressure callback and the ready write group are allocated before the freeze, not after it with
+  the abandon path the E1-18 decisions name, because neither depends on frozen state: a refusal returns
+  ENOMEM with the generation open and its commit requests restored.
+- The commit worker retries a pass that returned ENOMEM after 10 ms instead of exiting, because a
+  refused allocation leaves the generation open and an exited worker would end the mount's background
+  publication.
+- The prepared commit's shared slot is reserved with the write group, while preparation's other
+  allocations follow the freeze and keep the abandon path, because unfreezing a generation would move
+  the publication phase boundary.
+- A refusal inside a B-tree edit fails the open transaction, as any error there already does, because
+  undoing a half-applied copy-on-write edit or reserving each edit's node memory first would change the
+  transaction's structures. This is an open item for the coordinator: until it lands, a refusal mid-edit
+  latches the mount at its next publication.
+- `format::Error::NoMemory` maps into each error type's existing allocation channel
+  (`ReadCause::Allocation`, `ops::Error::ENOMEM`, `BlockError::OutOfMemory`), so a refused copy reports
+  ENOMEM rather than corruption, EIO or a latched metadata failure.
+- Variable-length records (`DirRecord`, `Root`, `Ref`, `Xattr`) return their encoding as a `Result`, and
+  directory buckets and xattr sets append each record into room reserved for the whole item value,
+  because one item holds several records.
+- `BTreeMap` and `BTreeSet` keep their infallible inserts in BreenFS and ext2 (plan 14.4), because `alloc`
+  offers no fallible insert and replacing the maps (transaction nodes and counts, roots, orphans, the
+  ext2 quarantine) is a data-structure change across the subsystem. The three builds by `collect` have
+  `ordered-map` rows; the inserts are conditional sites in their converted rows. Open item for the
+  coordinator, with the fallible ordered map.
+- The inventory scan skips `reserve` and `reserve_exact` calls whose arity is not one, because the
+  collections' methods take one argument and BreenFS's block-reservation ledgers share the name. The
+  one-argument replay-room methods are renamed `make_room`.
+- Allocations outside the textual list stay: `clone` of owned values, `Arc::from` of a slice and ext2's
+  lossy directory-entry `String`, because E1-21's `no_global_oom_handling` build reaches them.
+- `CachedNodeStore` holds its `NodeDevice` inline, because its cache identity has been a counter since
+  `43a229220` and the box no longer gives it one.
+- The scrub reader returns the node buffer and the item's range instead of a copy, so its walk has no
+  allocation to refuse.
+- A replay record past its room takes a page if the heap gives one and stops the kernel otherwise,
+  because each caller makes room before it changes the open view and a record past it is a defect.
+- ext2 allocates each mount's backend and path before activation writes `s_state`, and a refused
+  live-inode batch makes the service retry (`Finalize::Retry`), because a batch is optional work.
+- The ext2 `fault.rs` and `lock_race.rs` rows move to `test`, because `ext2/mod.rs` declares those
+  modules only with the `fs_fault_inject` and `ext2_lock_race` features.
+- ext2's `find_entry_location` is removed and `parse_directory` is test-only, because neither has a
+  runtime caller.
+- `fs/path_bytes.rs` and `fs/namespace_walk.rs` get rows owned by E1-14, because their sites had no
+  rows at `693632200` and the plan gives VFS path walks to E1-14.
+- There is no allocation-failure sweep, because a sweep over a namespace operation reaches the mid-edit
+  refusal above; the write-group check covers the publication boundary this PR moves. No boot: the
+  host checks settle each effect (DEV-30).
+
 ### E1-21: the compile-time end state
 
 - Change:

@@ -62,9 +62,16 @@ impl From<space::Error> for Error {
     }
 }
 impl From<format::Error> for Error {
-    fn from(_: format::Error) -> Self {
-        Self::Invalid
+    fn from(error: format::Error) -> Self {
+        match error {
+            format::Error::NoMemory => Self::Tree(btree::Error::allocation(0)),
+            _ => Self::Invalid,
+        }
     }
+}
+/// The heap refused memory before the transaction changed (E1-15).
+fn no_memory<T>(_: T) -> Error {
+    Error::Tree(btree::Error::allocation(0))
 }
 
 /// Fixed transaction budget from the snapshot deletion contract.
@@ -295,7 +302,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     alloc_generation: 1,
                     crcs: Vec::new(),
                 }
-                .encode(),
+                .encode()?,
             ),
             (
                 Key {
@@ -303,15 +310,18 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                     item_type: format::FREE,
                     offset: 24,
                 },
-                format::Free { length: total - 28 }.encode().to_vec(),
+                format::copied(&format::Free { length: total - 28 }.encode())?,
             ),
         ];
-        let node = Arc::new(Node {
+        let mut items = Vec::new();
+        items.try_reserve_exact(entries.len()).map_err(no_memory)?;
+        items.extend(entries.into_iter().map(|(key, value)| (key, Arc::from(value))));
+        let node = Arc::try_new(Node {
             header: NodeHeader { tree: 2, fs_uuid: uuid, addr: 20, generation: 1,
                 ..NodeHeader::default() },
-            items: entries.into_iter().map(|(key, value)| (key, Arc::from(value))).collect(),
+            items,
             children: Vec::new(),
-        });
+        }).map_err(no_memory)?;
         let root = node.private_ptr();
         let mut state = SpaceState { space_nodes: 1, ..SpaceState::default() };
         state.free.insert(24, total - 28)?;
@@ -399,12 +409,12 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         }
         // Refuse before any map moves.
         let generation = self.generation.checked_add(1).ok_or(Error::Invalid)?;
-        let frozen = Arc::new(Frozen {
-            nodes: core::mem::take(&mut self.nodes),
-            counts: core::mem::take(&mut self.counts),
-            allocated: core::mem::take(&mut self.allocated),
-            data_allocations: core::mem::take(&mut self.data_allocations),
-        });
+        let mut frozen = Arc::try_new(Frozen::default()).map_err(no_memory)?;
+        let layer = Arc::get_mut(&mut frozen).expect("a new frozen layer is unshared");
+        layer.nodes = core::mem::take(&mut self.nodes);
+        layer.counts = core::mem::take(&mut self.counts);
+        layer.allocated = core::mem::take(&mut self.allocated);
+        layer.data_allocations = core::mem::take(&mut self.data_allocations);
         self.frozen = Some(frozen.clone());
         let state = SpaceState { space_nodes: self.original_space_nodes, ..SpaceState::default() };
         let mut scratch = Transaction::blank(Backing::Owned(base), generation, self.original_space, state);
@@ -547,6 +557,9 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if !space::valid_shape(length, kind as u8, 1, crcs.len()) {
             return Err(Error::Space(space::Error::Invalid));
         }
+        // The head's CRC copy is taken before the FREE index changes.
+        let mut head_crcs = Vec::new();
+        head_crcs.try_reserve_exact(crcs.len().min(length as usize)).map_err(no_memory)?;
         let (start, length) = if let Some(next) = self.scratch.as_mut() {
             // N+1 while N is in flight: a view-only address. Record the same
             // custody and head as a real allocation, so reservation debt still
@@ -572,7 +585,8 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if kind == Kind::Data { self.data_allocations.insert(start, length); }
         self.allocated_blocks = self.allocated_blocks.checked_add(length).ok_or(Error::Invalid)?;
         self.allocated.insert(start);
-        let head = Head { before: 0, children: false, new: Some((kind, crcs.to_vec())) };
+        head_crcs.extend_from_slice(crcs);
+        let head = Head { before: 0, children: false, new: Some((kind, head_crcs)) };
         if self.heads.insert((start, length), head).is_some() {
             return Err(Error::Invalid);
         }
@@ -851,7 +865,9 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// reference has already been transferred by COW (or by create_tree).
     pub fn update_root(&mut self, id: u64, value: Root) -> Result<(), Error> {
         self.healthy()?;
-        let result = Root::decode(&value.encode()).map_err(Error::from);
+        self.root_changes.try_reserve(1).map_err(no_memory)?;
+        let encoded = value.encode().map_err(Error::from)?;
+        let result = Root::decode(&encoded).map_err(Error::from);
         self.result(result)?;
         let next = id.checked_add(1).ok_or(Error::Invalid);
         self.next_root_id = self.next_root_id.max(self.result(next)?);
@@ -860,6 +876,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     }
     pub fn delete_root(&mut self, id: u64) -> Result<(), Error> {
         self.healthy()?;
+        self.root_changes.try_reserve(1).map_err(no_memory)?;
         self.root_changes.push_back(RootChange::Delete { id });
         Ok(())
     }
@@ -918,7 +935,7 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
                 match change {
                     RootChange::Delete { id } => { btree::delete(&mut store, &mut root, key(id))?; }
                     RootChange::Put { id, value } => {
-                        btree::insert(&mut store, &mut root, key(id), &value.encode())?;
+                        btree::insert(&mut store, &mut root, key(id), &value.encode()?)?;
                     }
                 }
             } else if let Some((extent, head)) = self.heads.pop_first() {
@@ -1028,12 +1045,18 @@ fn extent_ref(bytes: &[u8]) -> Result<(u64, u64), Error> {
     Ok((e.phys_start, u64::from(e.phys_len)))
 }
 fn outgoing(node: &Node) -> Result<Vec<(u64, u64)>, Error> {
+    let mut out = Vec::new();
     if node.header.level != 0 {
-        return Ok(node.children.iter().map(|entry| (entry.child_addr, 4)).collect());
+        out.try_reserve_exact(node.children.len()).map_err(no_memory)?;
+        out.extend(node.children.iter().map(|entry| (entry.child_addr, 4)));
+        return Ok(out);
     }
-    node.items.iter().filter(|(key, _)| key.item_type == format::EXTENT)
-        .map(|(_, bytes)| extent_ref(bytes))
-        .collect()
+    let extents = node.items.iter().filter(|(key, _)| key.item_type == format::EXTENT);
+    out.try_reserve_exact(extents.clone().count()).map_err(no_memory)?;
+    for (_, bytes) in extents {
+        out.push(extent_ref(bytes)?);
+    }
+    Ok(out)
 }
 struct EditStore<'t, 'a, S> {
     txn: &'t mut Transaction<'a, S>,
@@ -1074,7 +1097,13 @@ impl<S: NodeStore> NodeStore for EditStore<'_, '_, S> {
         }
         #[cfg(test)]
         btree::measurement::mutation(5, 1);
-        self.txn.nodes.insert(h.addr, Arc::new(node));
+        // Mid-edit, a refusal leaves the tree half changed: it fails the
+        // transaction, as any other error here does.
+        let node = match Arc::try_new(node) {
+            Ok(node) => node,
+            Err(_) => return self.bridge(Err(Error::Tree(btree::Error::allocation(h.addr)))),
+        };
+        self.txn.nodes.insert(h.addr, node);
         Ok(())
     }
     fn item_changed(&mut self, key: Key, old: Option<&[u8]>, new: Option<&[u8]>) -> Result<(), btree::Error> {

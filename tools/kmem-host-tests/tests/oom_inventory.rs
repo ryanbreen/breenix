@@ -305,7 +305,10 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let name = call.method.to_string();
-        if ALLOCATING_METHODS.contains(&name.as_str()) {
+        // The collections' reserve and reserve_exact take one argument; a
+        // same-named call with another arity is some other type's method.
+        let other_reserve = matches!(name.as_str(), "reserve" | "reserve_exact") && call.args.len() != 1;
+        if ALLOCATING_METHODS.contains(&name.as_str()) && !other_reserve {
             let unconditional = matches!(
                 name.as_str(),
                 "reserve" | "reserve_exact" | "collect" | "to_vec" | "to_string" | "to_owned"
@@ -486,20 +489,32 @@ fn e1_18_has_no_unreserved_storage_allocations() {
 }
 
 /// E1-15: BreenFS and ext2 have no allocation that an earlier reservation
-/// cannot back, and each of their inventory rows is converted.
+/// cannot back, and each of their inventory rows is converted. The only
+/// exceptions are named rows: an `ordered-map` row builds a `BTreeMap` or
+/// `BTreeSet`, which `alloc` gives no fallible insert (plan 14.4), and a
+/// `test` row is built only with a test feature.
 #[test]
 fn e1_15_has_no_unreserved_filesystem_allocations() {
     let filesystem = |file: &str| {
         file.starts_with("kernel/src/fs/breenfs/") || file.starts_with("kernel/src/fs/ext2/")
     };
+    let inventory = inventory();
+    let rows = inventory["rows"].as_array().unwrap();
+    let excepted: BTreeSet<(String, String)> = rows.iter()
+        .filter(|row| (row["owner"] == "E1-15" && row["status"] == "ordered-map") || row["owner"] == "test")
+        .flat_map(|row| {
+            let file = row["file"].as_str().unwrap().to_string();
+            row["functions"].as_array().unwrap().iter()
+                .map(move |f| (file.clone(), f.as_str().unwrap().to_string()))
+        })
+        .collect();
     let scan = scan_kernel();
     let mut sites: Vec<_> = scan.unconditional.iter()
-        .filter(|((file, _), _)| filesystem(file))
+        .filter(|(site @ (file, _), _)| filesystem(file) && !excepted.contains(*site))
         .map(|((file, function), line)| format!("{file}:{line} {function}"))
         .collect();
-    let inventory = inventory();
-    for row in inventory["rows"].as_array().unwrap() {
-        if row["owner"] == "E1-15" && row["status"] != "converted" {
+    for row in rows {
+        if row["owner"] == "E1-15" && row["status"] != "converted" && row["status"] != "ordered-map" {
             sites.push(format!("row not converted: {} {}", row["file"], row["functions"]));
         }
     }

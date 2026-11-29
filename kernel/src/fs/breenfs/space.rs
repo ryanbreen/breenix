@@ -48,8 +48,11 @@ impl From<btree::Error> for Error {
     }
 }
 impl From<format::Error> for Error {
-    fn from(_: format::Error) -> Self {
-        Self::Invalid
+    fn from(error: format::Error) -> Self {
+        match error {
+            format::Error::NoMemory => Self::Tree(btree::Error::allocation(0)),
+            _ => Self::Invalid,
+        }
     }
 }
 
@@ -116,7 +119,7 @@ pub fn put_reference<S: NodeStore>(
     if !valid_ref(length, r) {
         return Err(Error::Invalid);
     }
-    btree::insert(store, root, key(start, format::REF, length), &r.encode())?;
+    btree::insert(store, root, key(start, format::REF, length), &r.encode()?)?;
     Ok(())
 }
 
@@ -631,6 +634,8 @@ impl Promotion {
         let mut cursor = 0;
         loop {
             let mut batch = Vec::new();
+            batch.try_reserve_exact(PROMOTE_BATCH)
+                .map_err(|_| Error::Tree(btree::Error::allocation(cursor)))?;
             btree::visit_range(store, *root, pending_key(cursor), pending_key(u64::MAX), &mut |key, bytes| {
                 preemption_point();
                 let (start, length, released) = pending_record(key, bytes)?;

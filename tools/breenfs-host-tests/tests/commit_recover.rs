@@ -185,7 +185,7 @@ fn stage<'a>(
             name: name.clone(),
             value: vec![n as u8; 4096],
         }
-        .encode();
+        .encode().unwrap();
         txn.insert(
             &mut r.root,
             Key {
@@ -396,8 +396,8 @@ mod commit {
         // A newly detached FS leaf remains owned by DEAD until its reaper.
         let dead = txn.create_tree(initial.fs_uuid).unwrap();
         txn.release(dead.addr, 4, true).unwrap();
-        let a = mount.waiter();
-        let b = mount.waiter();
+        let a = mount.waiter().unwrap();
+        let b = mount.waiter().unwrap();
         assert_eq!(a.result(), None);
         let committed = mount.commit(&dev, &mut txn, &data).unwrap();
         assert_eq!(a.result(), Some(Ok(())));
@@ -441,13 +441,13 @@ mod commit {
         let dev = Failing::new(bytes, fault);
         let mut mount = Committer::new(initial.clone());
         let (mut txn, data, _) = stage(&base, &initial, b"new");
-        let waiters = [mount.waiter(), mount.waiter()];
+        let waiters = [mount.waiter().unwrap(), mount.waiter().unwrap()];
         assert_eq!(mount.commit(&dev, &mut txn, &data), Err(Error::EIO));
         assert!(mount.read_only());
         for w in waiters {
             assert_eq!(w.result(), Some(Err(Error::EIO)));
         }
-        assert_eq!(mount.waiter().result(), Some(Err(Error::EIO)));
+        assert_eq!(mount.waiter().unwrap().result(), Some(Err(Error::EIO)));
         let calls = dev.calls();
         assert_eq!(mount.commit(&dev, &mut txn, &data), Err(Error::EIO));
         assert_eq!(dev.calls(), calls);

@@ -96,7 +96,7 @@ fn fixture() -> Vec<u8> {
         kind: 1,
         name: b"file".to_vec(),
     }
-    .encode();
+    .encode().unwrap();
     let mut first = vec![
         (
             ops::key(2, format::INODE, 0),
@@ -160,7 +160,7 @@ fn fixture() -> Vec<u8> {
                 alloc_generation: 1,
                 crcs: vec![breenfs_host_tests::crc32c::checksum(&data)],
             }
-            .encode(),
+            .encode().unwrap(),
         ));
     }
     let mut attrs: Vec<_> = (0..ATTRS)
@@ -176,7 +176,7 @@ fn fixture() -> Vec<u8> {
                     name,
                     value: vec![0x11; 4096],
                 }
-                .encode(),
+                .encode().unwrap(),
             )
         })
         .collect();
@@ -207,7 +207,7 @@ fn fixture() -> Vec<u8> {
                 alloc_generation: 1,
                 crcs: Vec::new(),
             }
-            .encode(),
+            .encode().unwrap(),
         ));
     }
     space.push((
@@ -221,7 +221,7 @@ fn fixture() -> Vec<u8> {
             flags: 0,
             name: b"default".to_vec(),
         }
-        .encode(),
+        .encode().unwrap(),
     ));
     sb.free_blocks = sb.total_blocks - 4 - (DATA_START + 2);
     space.push((

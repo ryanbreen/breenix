@@ -39,7 +39,7 @@ impl Ext2Adapter {
         let native = self.mount.mount_id;
         table.insert(Entry::new(
             native,
-            b"/".to_vec(),
+            owned(b"/")?,
             "ext2",
             flags,
             backend(),
@@ -145,6 +145,13 @@ fn generation_binds(ns: ext2::generation::Namespace) -> impl Iterator<Item = (&'
         .filter(move |(_, ino)| ns.root != 2 && *ino != 0)
 }
 
+/// An owned copy of `bytes`, or ENOMEM (E1-15).
+pub(super) fn owned(bytes: &[u8]) -> Result<Vec<u8>, Errno> {
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(bytes.len()).map_err(|_| Errno(ENOMEM))?;
+    copy.extend_from_slice(bytes);
+    Ok(copy)
+}
 fn component(name: &[u8]) -> Result<(), Errno> {
     if name.len() > 255 {
         return Err(Errno(ENAMETOOLONG));
@@ -520,7 +527,7 @@ impl FileSystem for Ext2Adapter {
                 if !sink(DirEnt {
                     ino: ino.into(),
                     kind: kind(&child)?,
-                    name: name.to_vec(),
+                    name: owned(name)?,
                 }, position + 1)? {
                     return Ok(next);
                 }

@@ -75,10 +75,13 @@ pub fn select(tree: &impl Tree, id: &str) -> Result<Namespace, &'static str> {
     if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return Err("invalid userland generation"); }
     let generations = tree.directory(2, DIRECTORY)?;
     let root = tree.directory(generations, id)?;
-    let expected = alloc::format!("BREENIX-USERLAND 1\n{}\n", id);
     let record = tree.contents(root, READY)?;
-    let v2 = record == alloc::format!("BREENIX-USERLAND 2\n{}\nshared etc var opt srv tmp run\n", id).as_bytes();
-    if !v2 && record != expected.as_bytes() {
+    // The record is compared in place, with no formatted copy (E1-15).
+    let is = |head: &[u8], tail: &[u8]| record.strip_prefix(head)
+        .and_then(|rest| rest.strip_suffix(tail))
+        .is_some_and(|named| named == id.as_bytes());
+    let v2 = is(b"BREENIX-USERLAND 2\n", b"\nshared etc var opt srv tmp run\n");
+    if !v2 && !is(b"BREENIX-USERLAND 1\n", b"\n") {
         return Err("incomplete userland generation");
     }
     // Require directory mount points so selection does not follow symlinks

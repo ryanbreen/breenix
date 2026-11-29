@@ -310,10 +310,14 @@ impl LiveInodes {
     /// no binding covers or awaits writeback, in key order starting after
     /// `after` and wrapping, so entries that stay pending cannot keep later
     /// ones out of every batch.
-    pub fn evictions(&self, after: u32) -> alloc::vec::Vec<Arc<LiveInode>> {
+    ///
+    /// A refused batch room, taken before the lock, returns no batch.
+    pub fn evictions(&self, after: u32) -> Option<alloc::vec::Vec<Arc<LiveInode>>> {
         use core::ops::Bound::{Excluded, Included, Unbounded};
+        let mut batch = alloc::vec::Vec::new();
+        batch.try_reserve_exact(EVICTION_BATCH).ok()?;
         let table = self.table.lock();
-        table
+        batch.extend(table
             .objects
             .range((Excluded(after), Unbounded))
             .chain(table.objects.range((Unbounded, Included(after))))
@@ -323,8 +327,8 @@ impl LiveInodes {
                     && (object.map.eviction_pending() || object.map.writeback_pending())
             })
             .take(EVICTION_BATCH)
-            .cloned()
-            .collect()
+            .cloned());
+        Some(batch)
     }
 
     /// Whether any entry's file-mapping cache still awaits eviction.
@@ -384,18 +388,29 @@ impl LiveInodes {
         Ok(handles)
     }
 
-    pub fn pending(&self, after: u32) -> alloc::vec::Vec<Arc<LiveInode>> {
+    /// Up to 32 unused orphans awaiting finalization, after `after` and
+    /// wrapping; a refused batch room returns no batch.
+    pub fn pending(&self, after: u32) -> Option<alloc::vec::Vec<Arc<LiveInode>>> {
         use core::ops::Bound::{Excluded, Included, Unbounded};
+        const BATCH: usize = 32;
+        let mut batch = alloc::vec::Vec::new();
+        batch.try_reserve_exact(BATCH).ok()?;
         let table = self.table.lock();
-        table
+        batch.extend(table
             .objects
             .range((Excluded(after), Unbounded))
             .chain(table.objects.range((Unbounded, Included(after))))
             .map(|(_, object)| object)
             .filter(|object| object.unused() && object.pending.load(Ordering::Acquire))
-            .take(32)
-            .cloned()
-            .collect()
+            .take(BATCH)
+            .cloned());
+        Some(batch)
+    }
+
+    /// Whether any unused orphan awaits finalization.
+    pub fn has_pending(&self) -> bool {
+        self.table.lock().objects.values()
+            .any(|object| object.unused() && object.pending.load(Ordering::Acquire))
     }
 
     /// Capture the current cohort for a settled accounting observation.

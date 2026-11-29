@@ -66,6 +66,11 @@ impl Ext2BlockGroupDesc {
         // We need to convert ext2 blocks to device blocks
         let device_block_size = device.block_size();
         let mut buffer = Vec::new();
+        let mut descriptors = Vec::new();
+        // Both buffers are reserved before the first read (E1-15).
+        buffer.try_reserve_exact(ext2_blocks_needed * block_size)
+            .and_then(|()| descriptors.try_reserve_exact(bg_count))
+            .map_err(|_| BlockError::OutOfMemory)?;
         buffer.resize(ext2_blocks_needed * block_size, 0u8);
 
         for i in 0..ext2_blocks_needed {
@@ -85,7 +90,6 @@ impl Ext2BlockGroupDesc {
         }
 
         // Parse descriptors from buffer
-        let mut descriptors = Vec::new();
         for i in 0..bg_count {
             let offset = i * descriptor_size;
 

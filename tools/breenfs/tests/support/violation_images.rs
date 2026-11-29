@@ -262,7 +262,7 @@ impl Image {
                 alloc_generation: 1,
                 crcs,
             }
-            .encode(),
+            .encode().unwrap(),
         });
     }
 
@@ -306,7 +306,7 @@ impl Image {
                 } else {
                     r.refcount = 2;
                 }
-                item.payload = r.encode();
+                item.payload = r.encode().unwrap();
             }
             "unreferenced-zero-refcount" => {
                 // An unreferenced REF with refcount 0 satisfies A4, isolating A5.
@@ -378,9 +378,9 @@ impl Image {
             name: b"user.fixture".to_vec(),
             value: b"value".to_vec(),
         };
-        let mut payload = x.encode();
+        let mut payload = x.encode().unwrap();
         if duplicate {
-            payload.extend_from_slice(&x.encode());
+            payload.extend_from_slice(&x.encode().unwrap());
         }
         self.fs.items.push(Item {
             key: key(
@@ -440,7 +440,7 @@ impl Image {
             .item_mut(key(e.phys_start, REF, u64::from(e.phys_len)));
         let mut r = Ref::decode(&item.payload).unwrap();
         r.crcs[(block - e.phys_start) as usize] = checksum(&self.bytes[start..start + BLOCK_SIZE]);
-        item.payload = r.encode();
+        item.payload = r.encode().unwrap();
     }
 
     fn write_node(&mut self, header: NodeHeader, raw: &[u8]) -> BlockPtr {
@@ -490,7 +490,7 @@ impl Image {
             fs_ptr.csum ^= 1;
         }
         self.root.root = fs_ptr;
-        self.space.item_mut(key(ROOT_OBJECT, ROOT, 1)).payload = self.root.encode();
+        self.space.item_mut(key(ROOT_OBJECT, ROOT, 1)).payload = self.root.encode().unwrap();
         self.space.items.sort_by_key(|i| i.key);
         let raw = self.space.encode();
         self.sb.space_root = self.write_node(self.space.header, &raw);
