@@ -209,3 +209,46 @@ fn clone_publishes_a_ready_scheduler_copy() {
         "clone publishes its scheduler copy in the state the unpublished row's thread had"
     );
 }
+
+/// #3371 review: the runtime row builders (spawn and init, both
+/// architectures) use the fallible process constructor and name copy.
+/// `Process::new` is the boot form, which stops the kernel on a refusal.
+#[test]
+fn spawn_builds_its_row_with_the_fallible_constructor() {
+    let manager = code("kernel/src/process/manager.rs");
+    let found = bodies(&manager, "build_process_with_argv_at");
+    assert_eq!(found.len(), 2, "one build_process_with_argv_at per architecture");
+    let mut failures = Vec::new();
+    for (index, body) in found.iter().enumerate() {
+        for boot in ["Process::new(", "name.clone()"] {
+            // A whole name: `UnpublishedProcess::new(` is the custody guard.
+            let whole = body.match_indices(boot).any(|(at, _)| {
+                !body[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_')
+            });
+            if whole {
+                failures.push(format!("build_process_with_argv_at #{index}: `{boot}`"));
+            }
+        }
+        if !body.contains("Process::try_new(") {
+            failures.push(format!("build_process_with_argv_at #{index}: no Process::try_new"));
+        }
+    }
+    assert!(failures.is_empty(), "a runtime row builder can stop the kernel on a refusal:\n{}", failures.join("\n"));
+}
+
+/// #3371 review: a spawn's argv copy that fails (ENOMEM or EFAULT) fails
+/// the call; it does not end argv early and launch the child with fewer
+/// arguments. Only the NULL entry or the argument limit ends argv.
+#[test]
+fn spawn_argv_copy_failures_fail_the_call() {
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let mut failures = Vec::new();
+    for (label, body) in [("x86 sys_spawn", function(&handlers, "sys_spawn")), ("aarch64 sys_spawn_aarch64", function(&arm, "sys_spawn_aarch64"))] {
+        let flat: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        if flat.contains("Err(_)=>break") {
+            failures.push(format!("{label}: a failed argv copy ends argv"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
