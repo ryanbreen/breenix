@@ -36,6 +36,7 @@ fn nagle_waits_for_the_full_ack_or_a_full_segment() {
         data(&flow.sent()),
         [(start.wrapping_add(50), usize::from(mss))]
     );
+    flow.ack(start.wrapping_add(50 + u32::from(mss)));
 }
 
 #[test]
@@ -82,6 +83,7 @@ fn nagle_live_nodelay_flushes_and_two_short_writes_leave_without_an_ack() {
         (sent[1].seq, sent[1].flags & 1),
         (start.wrapping_add(200), 1)
     );
+    flow.ack(start.wrapping_add(201));
 }
 
 #[test]
@@ -99,6 +101,7 @@ fn nagle_retransmits_the_short_flight_without_sending_queued_bytes() {
     assert_eq!(data(&flow.sent()), [(start, 20)]);
     flow.ack(start.wrapping_add(20));
     assert_eq!(data(&flow.sent()), [(start.wrapping_add(20), 30)]);
+    flow.ack(start.wrapping_add(50));
 }
 
 fn connected_socket(conn: ConnectionId) -> Arc<Socket> {

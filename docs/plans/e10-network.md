@@ -630,5 +630,7 @@ concurrency, loss or RTT named in the prediction.
 - Exercise the production socket option dispatch with the scripted TCP peer
   and compile the two SSH setup paths with an ABI recorder because those
   fixtures can withhold ACKs and observe fd and write order deterministically.
+- Drain each check's flight at teardown because the timer pass and its
+  retransmission counters are shared by the TCP host fixtures.
 - Select only `network,tcp-send,tcp-recv` because DEV-74 names the five rows
   emitted by those three cases.
