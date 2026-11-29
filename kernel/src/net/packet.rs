@@ -1,0 +1,281 @@
+//! Bounded, DMA-addressable packet backing. A slot returns to its pool after
+//! the final stream, packet or device reference has gone away.
+
+use core::ops::Range;
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+pub const FRAME_SIZE: usize = 4096;
+const RUN: usize = 16;
+
+struct Slot {
+    virt: AtomicU64,
+    bus: AtomicU64,
+    refs: AtomicUsize,
+}
+
+impl Slot {
+    const fn new() -> Self {
+        Self {
+            virt: AtomicU64::new(0),
+            bus: AtomicU64::new(0),
+            refs: AtomicUsize::new(0),
+        }
+    }
+}
+
+pub struct FramePool<const N: usize> {
+    slots: [Slot; N],
+    count: AtomicUsize,
+    cursor: AtomicUsize,
+    provision_lock: spin::Mutex<()>,
+}
+
+impl<const N: usize> FramePool<N> {
+    pub const fn new() -> Self {
+        Self {
+            slots: [const { Slot::new() }; N],
+            count: AtomicUsize::new(0),
+            cursor: AtomicUsize::new(0),
+            provision_lock: spin::Mutex::new(()),
+        }
+    }
+
+    /// Grow during single-threaded initialization, before enabling traffic.
+    /// Previously published slots keep their backing for the lifetime of the
+    /// pool. Only whole runs successfully allocated are published.
+    pub fn provision(&'static self, wanted: usize) -> usize {
+        let _guard = self.provision_lock.lock();
+        let mut current = self.count.load(Ordering::Relaxed);
+        let target = wanted.min(N);
+        while current < target {
+            let run = (target - current).min(RUN);
+            let Some(buffer) =
+                crate::memory::dma::alloc(run * FRAME_SIZE, crate::memory::dma::Limit::Any)
+            else {
+                break;
+            };
+            let (ptr, bus) = buffer.leak();
+            for (i, slot) in self.slots[current..current + run].iter().enumerate() {
+                let offset = (i * FRAME_SIZE) as u64;
+                slot.virt.store(ptr as u64 + offset, Ordering::Relaxed);
+                slot.bus.store(bus + offset, Ordering::Relaxed);
+            }
+            current += run;
+            self.count.store(current, Ordering::Release);
+        }
+        current
+    }
+
+    pub fn take(&'static self) -> Option<Frame> {
+        let count = self.count.load(Ordering::Acquire);
+        if count == 0 {
+            return None;
+        }
+        let start = self.cursor.fetch_add(1, Ordering::Relaxed) % count;
+        self.slots[start..count]
+            .iter()
+            .chain(&self.slots[..start])
+            .find_map(|slot| {
+                if slot.refs.load(Ordering::Relaxed) == 0
+                    && slot
+                        .refs
+                        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
+                        .is_ok()
+                {
+                    Some(Frame(slot))
+                } else {
+                    None
+                }
+            })
+    }
+}
+
+/// The writable frame belongs to the caller until shared by cloning. Device
+/// writers must complete before any CPU reference reads the backing.
+pub struct Frame(&'static Slot);
+
+impl Frame {
+    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+    pub fn bus(&self) -> u64 {
+        self.0.bus.load(Ordering::Relaxed)
+    }
+
+    fn address(&self) -> *mut u8 {
+        self.0.virt.load(Ordering::Relaxed) as *mut u8
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: a reference pins the slot and CPU access starts only
+        // after device completion, if the frame was posted for DMA writes.
+        unsafe { core::slice::from_raw_parts(self.address(), FRAME_SIZE) }
+    }
+
+    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+    pub fn is_unique(&self) -> bool {
+        self.0.refs.load(Ordering::Acquire) == 1
+    }
+
+    pub fn writable(&mut self) -> &mut [u8] {
+        assert_eq!(self.0.refs.load(Ordering::Acquire), 1);
+        // SAFETY: a unique reference has exclusive access to an unposted slot.
+        unsafe { core::slice::from_raw_parts_mut(self.address(), FRAME_SIZE) }
+    }
+
+    pub fn fragment(&self, range: Range<usize>) -> Fragment {
+        self.clone().into_fragment(range)
+    }
+
+    pub fn into_fragment(self, range: Range<usize>) -> Fragment {
+        assert!(range.start <= range.end && range.end <= FRAME_SIZE);
+        Fragment {
+            frame: self,
+            offset: range.start as u16,
+            len: range.len() as u16,
+        }
+    }
+}
+
+impl Clone for Frame {
+    fn clone(&self) -> Self {
+        self.0.refs.fetch_add(1, Ordering::Relaxed);
+        Self(self.0)
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        self.0.refs.fetch_sub(1, Ordering::Release);
+    }
+}
+
+#[derive(Clone)]
+pub struct Fragment {
+    pub frame: Frame,
+    offset: u16,
+    len: u16,
+}
+
+impl Fragment {
+    pub fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        let start = self.offset as usize;
+        &self.frame.bytes()[start..start + self.len()]
+    }
+
+    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+    pub fn bus(&self) -> u64 {
+        self.frame.bus() + u64::from(self.offset)
+    }
+
+    pub fn trim_front(&mut self, n: usize) {
+        assert!(n <= self.len());
+        self.offset += n as u16;
+        self.len -= n as u16;
+    }
+
+    pub fn slice(&self, range: Range<usize>) -> Self {
+        assert!(range.start <= range.end && range.end <= self.len());
+        let base = self.offset as usize;
+        self.frame.fragment(base + range.start..base + range.end)
+    }
+}
+
+/// A local, writable head. Prepend from the transport outwards; downstream
+/// owners do not mutate it after submission.
+pub struct Head {
+    storage: [u8; 128],
+    start: usize,
+}
+
+impl Head {
+    pub fn new() -> Self {
+        Self {
+            storage: [0; 128],
+            start: 128,
+        }
+    }
+
+    pub fn prepend(&mut self, len: usize) -> &mut [u8] {
+        let old = self.start;
+        self.start -= len;
+        &mut self.storage[self.start..old]
+    }
+
+    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+    pub fn bytes(&self) -> &[u8] {
+        &self.storage[self.start..]
+    }
+}
+
+/// Space for jumbo RX frames and the fragments of one gather submission.
+pub const MAX_FRAGMENTS: usize = 32;
+
+pub struct Fragments {
+    entries: [Option<Fragment>; MAX_FRAGMENTS],
+    count: usize,
+    len: usize,
+}
+
+impl Fragments {
+    pub fn new() -> Self {
+        Self {
+            entries: [const { None }; MAX_FRAGMENTS],
+            count: 0,
+            len: 0,
+        }
+    }
+
+    pub fn push(&mut self, fragment: Fragment) -> Result<(), ()> {
+        let slot = self.entries.get_mut(self.count).ok_or(())?;
+        self.len += fragment.len();
+        self.count += 1;
+        *slot = Some(fragment);
+        Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Fragment> {
+        self.entries[..self.count]
+            .iter()
+            .map(|entry| entry.as_ref().unwrap())
+    }
+
+    pub fn slice(&self, mut offset: usize, mut len: usize) -> Self {
+        debug_assert!(offset <= self.len && len <= self.len - offset);
+        let mut selected = Self::new();
+        for piece in self.iter() {
+            if len == 0 {
+                break;
+            }
+            if offset >= piece.len() {
+                offset -= piece.len();
+                continue;
+            }
+            let take = (piece.len() - offset).min(len);
+            // A slice never needs more entries than its source.
+            selected.push(piece.slice(offset..offset + take)).unwrap();
+            len -= take;
+            offset = 0;
+        }
+        selected
+    }
+
+    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+    pub fn copy_to(&self, out: &mut [u8]) {
+        let mut at = 0;
+        for piece in self.iter() {
+            out[at..at + piece.len()].copy_from_slice(piece.bytes());
+            at += piece.len();
+        }
+    }
+}

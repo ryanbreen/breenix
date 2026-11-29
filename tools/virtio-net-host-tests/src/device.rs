@@ -229,14 +229,15 @@ pub fn reported_cpus() -> u64 {
 }
 
 pub fn allocation_allowed(frames: usize) -> bool {
-    with(|d| match d.frame_budget.as_mut() {
+    let mut guard = DEVICE.lock().unwrap();
+    match guard.as_mut().and_then(|d| d.frame_budget.as_mut()) {
         None => true,
         Some(left) if *left >= frames => {
             *left -= frames;
             true
         }
         Some(_) => false,
-    })
+    }
 }
 
 pub fn note_irq_enabled(irq: u8) {

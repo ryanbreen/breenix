@@ -634,3 +634,46 @@ concurrency, loss or RTT named in the prediction.
   retransmission counters are shared by the TCP host fixtures.
 - Select only `network,tcp-send,tcp-recv` because DEV-74 names the five rows
   emitted by those three cases.
+
+### PR 5 details (DEV-39(2), DEV-76)
+
+- The TCP syscall handoff fills the final frame ranges through the existing
+  user-copy primitives. A send checks the connection incarnation again
+  after copy-in because another thread can disconnect and reuse the tuple.
+- A TCP read reserves the stream prefix during the socket wait's readiness
+  check and copies after the wait ends because the second check runs with
+  preemption disabled. A failed copy leaves its fragment and the remaining
+  bytes queued. The descriptor's existing stash path still handles urgent
+  receives and other stream protocols.
+- Use separate boot-time pools for TCP send storage, borrowed-driver receive
+  copies, and MMIO receive storage because receive pressure must not consume
+  all transmit backing. The initial TCP queue reservations fit the default
+  windows with ordinary Ethernet packets. Short or out-of-order traffic may
+  grow metadata fallibly within the packet and stream capacity limits.
+- Keep a 2 KiB offered buffer in each MMIO receive frame and budget 192 spare
+  frames inside the existing 2048-page device budget because a replacement
+  must be DMA-addressable and independent of the frame the stack retains.
+  A jumbo receive carries the used buffers as fragments until the protocol
+  consumes them. A protocol that still requires a contiguous jumbo frame
+  coalesces it at that boundary.
+- Under refill pressure, same-frame repost waits for synchronous header
+  handling to release its references because a lost receive payload must not
+  prevent TCP from processing the ACK that came with it. TCP accounts for the
+  unretained payload in its existing receive-admission drop counter.
+- The MMIO driver borrows one copy-buffer slot for the writable head and pins
+  each payload backing at its descriptor index because that index is already
+  retired by the validated used-chain walk. Legacy devices without
+  ANY_LAYOUT put the virtio header in its own descriptor. A chain longer
+  than the ring is coalesced into existing DMA copy buffers, and a temporarily
+  full ring preserves TCP's usual retry behavior. Non-gather devices, local
+  delivery and unresolved routes keep the contiguous output interface.
+  [Virtio 1.2 §§2.7.13–2.7.14, 5.1.6.6](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
+- Fold and byte-swap each checksum chunk that starts at an odd offset because
+  an odd fragment boundary does not introduce padding on the wire.
+  [RFC 1071 §2](https://www.rfc-editor.org/rfc/rfc1071).
+- The host fixture runs the real TCP socket syscalls, TCP sender/receiver and
+  MMIO queue code. Its user-access shim counts the copied bytes, the DMA
+  descriptor and copy-out addresses prove payload backing identity, and its
+  scoped allocator counts allocations while the fake device's own capture is
+  paused. It uses a 16-entry queue for the exhaustion and coalescing fixture
+  because two odd-sized pieces fit individually and eighteen do not.

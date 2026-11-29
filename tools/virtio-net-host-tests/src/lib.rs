@@ -9,6 +9,7 @@
 //! its device in statics and is initialised once.
 
 pub mod device;
+pub mod net;
 pub mod support;
 
 /// The kernel's `serial_println!`, discarded.

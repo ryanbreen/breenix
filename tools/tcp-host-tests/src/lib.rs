@@ -380,13 +380,13 @@ fn e1_16_receive_allocation_failure_drops_payload_and_fin_together() {
         payload: &segment,
     };
     let before = harness::stat(COUNTER);
-    let (_, failed) = fail_alloc::fail_nth(0, || tcp::handle_tcp(&ip, &segment));
+    let (_, failed) = fail_alloc::fail_nth(0, || tcp::handle_tcp(&ip, segment.as_slice()));
     assert!(failed);
     assert_eq!(harness::stat(COUNTER) - before, 1);
     assert!(!tcp::tcp_has_data(&flow.id));
     assert_eq!(tcp::tcp_get_state(&flow.id), Some(TcpState::Established));
 
-    tcp::handle_tcp(&ip, &segment);
+    tcp::handle_tcp(&ip, segment.as_slice());
     assert_eq!(flow.read(32), 15);
     assert_eq!(tcp::tcp_get_state(&flow.id), Some(TcpState::CloseWait));
     tcp::tcp_close_connection(&flow.id, true, false).unwrap();
@@ -401,6 +401,7 @@ pub mod fs {
 }
 
 pub mod memory {
+    pub use virtio_net_host_tests::memory::dma;
     pub mod layout {
         pub fn is_valid_user_range(start: u64, len: usize) -> bool {
             start != 0 && start.checked_add(len as u64).is_some()

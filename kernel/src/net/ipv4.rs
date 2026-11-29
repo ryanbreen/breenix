@@ -58,6 +58,11 @@ pub struct Ipv4Packet<'a> {
 impl<'a> Ipv4Packet<'a> {
     /// Parse an IPv4 packet from raw bytes
     pub fn parse(data: &'a [u8]) -> Option<Self> {
+        Self::parse_prefix(data, data.len())
+    }
+
+    /// A header and the contiguous payload prefix of a frame spread over DMA buffers.
+    pub(super) fn parse_prefix(data: &'a [u8], available: usize) -> Option<Self> {
         if data.len() < IPV4_HEADER_MIN_SIZE {
             return None;
         }
@@ -91,11 +96,11 @@ impl<'a> Ipv4Packet<'a> {
         let dst_ip = [data[16], data[17], data[18], data[19]];
 
         // Validate total length
-        if (total_length as usize) < header_len || (total_length as usize) > data.len() {
+        if (total_length as usize) < header_len || (total_length as usize) > available {
             return None;
         }
 
-        let payload = &data[header_len..(total_length as usize)];
+        let payload = &data[header_len..(total_length as usize).min(data.len())];
 
         Some(Ipv4Packet {
             version,
@@ -138,38 +143,34 @@ impl<'a> Ipv4Packet<'a> {
             .try_reserve_exact(total_length as usize)
             .map_err(|_| super::TxError::NoBufs)?;
 
-        // Version (4) + IHL (5 = 20 bytes)
-        packet.push(0x45);
-        // TOS
-        packet.push(0);
-        // Total length
-        packet.extend_from_slice(&total_length.to_be_bytes());
-        // Identification (use a simple counter)
-        static PACKET_ID: AtomicU16 = AtomicU16::new(0);
-        let id = PACKET_ID.fetch_add(1, Ordering::Relaxed);
-        packet.extend_from_slice(&id.to_be_bytes());
-        // Flags (Don't Fragment) + Fragment offset (0)
-        packet.extend_from_slice(&0x4000u16.to_be_bytes());
-        // TTL
-        packet.push(ttl);
-        // Protocol
-        packet.push(protocol);
-        // Checksum (placeholder - will calculate after)
-        packet.extend_from_slice(&[0, 0]);
-        // Source IP
-        packet.extend_from_slice(&src_ip);
-        // Destination IP
-        packet.extend_from_slice(&dst_ip);
-
-        // Calculate and insert checksum
-        let checksum = internet_checksum(&packet[..IPV4_HEADER_MIN_SIZE]);
-        packet[10] = (checksum >> 8) as u8;
-        packet[11] = (checksum & 0xFF) as u8;
-
+        packet.resize(IPV4_HEADER_MIN_SIZE, 0);
+        Self::write_header(&mut packet, src_ip, dst_ip, protocol, ttl, total_length);
         // Payload
         packet.extend_from_slice(payload);
 
         Ok(packet)
+    }
+
+    pub(super) fn write_header(
+        header: &mut [u8],
+        src: [u8; 4],
+        dst: [u8; 4],
+        protocol: u8,
+        ttl: u8,
+        total: u16,
+    ) {
+        static PACKET_ID: AtomicU16 = AtomicU16::new(0);
+        header.fill(0);
+        header[0] = 0x45;
+        header[2..4].copy_from_slice(&total.to_be_bytes());
+        header[4..6].copy_from_slice(&PACKET_ID.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+        header[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+        header[8] = ttl;
+        header[9] = protocol;
+        header[12..16].copy_from_slice(&src);
+        header[16..20].copy_from_slice(&dst);
+        let checksum = internet_checksum(header);
+        header[10..12].copy_from_slice(&checksum.to_be_bytes());
     }
 }
 
@@ -187,16 +188,36 @@ pub enum Handled {
 pub fn handle_ipv4(_eth_frame: &EthernetFrame, ip: &Ipv4Packet) {
     // A frame from the NIC is not kept for another try: one that finds its
     // receive structure held is lost, as a congested network loses it.
-    let _ = handle_ipv4_packet(ip, false);
+    let _ = handle_ipv4_packet(ip, false, || super::tcp::handle_tcp(ip, ip.payload));
 }
 
 /// Only the kernel's local-delivery queue may supply loopback addresses.
 /// Ethernet addresses cannot establish this provenance: peers can spoof them.
 pub fn handle_loopback_ipv4(ip: &Ipv4Packet) -> Handled {
-    handle_ipv4_packet(ip, true)
+    handle_ipv4_packet(ip, true, || super::tcp::handle_tcp(ip, ip.payload))
 }
 
-fn handle_ipv4_packet(ip: &Ipv4Packet, local_delivery: bool) -> Handled {
+#[cfg(all(target_arch = "aarch64", target_os = "breenix"))]
+pub(super) fn handle_ipv4_frames(
+    ip: &Ipv4Packet,
+    frame: &crate::drivers::virtio::net_mmio::RxFrame,
+) {
+    let _ = handle_ipv4_packet(ip, false, || {
+        let data = frame.frames.slice(
+            super::ethernet::ETHERNET_HEADER_SIZE + ip.header.len(),
+            ip.total_length as usize - ip.header.len(),
+        );
+        super::tcp::handle_tcp(
+            ip,
+            super::tcp::TcpInput::Owned {
+                data,
+                replenished: frame.replenished,
+            },
+        );
+    });
+}
+
+fn handle_ipv4_packet(ip: &Ipv4Packet, local_delivery: bool, on_tcp: impl FnOnce()) -> Handled {
     // RFC 1122 3.2.1.3: 127/8 must never arrive from a physical network.
     if !local_delivery && (ip.src_ip[0] == 127 || ip.dst_ip[0] == 127) {
         return Handled::Done;
@@ -229,7 +250,7 @@ fn handle_ipv4_packet(ip: &Ipv4Packet, local_delivery: bool) -> Handled {
             None => Handled::Done,
         },
         PROTOCOL_TCP => {
-            super::tcp::handle_tcp(ip, ip.payload);
+            on_tcp();
             Handled::Done
         }
         PROTOCOL_UDP => super::udp::handle_udp(ip, ip.payload),

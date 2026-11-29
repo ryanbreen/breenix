@@ -30,6 +30,7 @@ pub fn lock(start_ms: u64) -> MutexGuard<'static, ()> {
     let guard = SERIAL
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    tcp::provision_packet_frames();
     CLOCK_MS.store(start_ms, Ordering::SeqCst);
     REFUSE.store(false, Ordering::SeqCst);
     WIRE.lock().unwrap().clear();
@@ -306,7 +307,7 @@ impl Flow {
             dst_ip: LOCAL_IP,
             payload: &segment,
         };
-        tcp::handle_tcp(&ip, &segment);
+        tcp::handle_tcp(&ip, segment.as_slice());
         tcp::drain_deferred_tx();
     }
 }

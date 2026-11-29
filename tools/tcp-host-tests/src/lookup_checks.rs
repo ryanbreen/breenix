@@ -53,7 +53,7 @@ fn deliver(dst: [u8; 4], port: u16, peer_port: u16, seq: u32, ack: u32, flags: T
         dst_ip: dst,
         payload: &wire,
     };
-    handle_tcp(&ip, &wire);
+    handle_tcp(&ip, wire.as_slice());
 }
 
 fn tuple_hash(local_port: u16, remote_port: u16) -> u64 {

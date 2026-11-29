@@ -68,6 +68,9 @@ pub trait TxRing {
     /// Order the stores before it against the loads after it: a request for an
     /// interrupt against the re-check of `used.idx`.
     fn full_barrier(&mut self);
+
+    /// The used entry for the chain containing this descriptor was observed.
+    fn retire_descriptor(&mut self, _slot: u16) {}
 }
 
 /// Why a submission was refused.
@@ -223,6 +226,7 @@ impl<R: TxRing> TxQueue<R> {
             Self::set(&mut self.heads, head, false);
             let mut slot = head;
             for _ in 0..self.chain_len[usize::from(head)] {
+                self.ring.retire_descriptor(slot);
                 Self::set(&mut self.in_flight, slot, false);
                 slot = self.next[usize::from(slot)];
             }
@@ -268,6 +272,15 @@ impl<R: TxRing> TxQueue<R> {
         count: usize,
         fill: impl FnOnce(&[u16], &mut [(u64, u32)]),
     ) -> Result<u16, TxError> {
+        self.submit_chain_with(count, |_, slots, out| fill(slots, out))
+    }
+
+    /// Attach device-owned backing before publishing its descriptors.
+    pub fn submit_chain_with(
+        &mut self,
+        count: usize,
+        fill: impl FnOnce(&mut R, &[u16], &mut [(u64, u32)]),
+    ) -> Result<u16, TxError> {
         if self.size == 0 {
             return Err(TxError::NotReady);
         }
@@ -291,7 +304,7 @@ impl<R: TxRing> TxQueue<R> {
             slots[i] = slot;
         }
         let mut out = [(0u64, 0u32); MAX_CHAIN];
-        fill(&slots[..count], &mut out[..count]);
+        fill(&mut self.ring, &slots[..count], &mut out[..count]);
         let head = slots[0];
         for i in 0..count {
             let (addr, len) = out[i];

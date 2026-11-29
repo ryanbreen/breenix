@@ -43,6 +43,28 @@ pub fn wire_output(segment: &[u8]) -> Option<Result<(), &'static str>> {
     Some(net_mmio::transmit(&frame[..L2_L3 + segment.len()]))
 }
 
+pub fn wire_fragments(
+    head: &[u8],
+    fragments: &net::packet::Fragments,
+    mss: Option<u16>,
+) -> Option<Result<(), net::BatchError>> {
+    if !WIRE.get() {
+        return None;
+    }
+    let mut frame = [0u8; L2_L3 + 60];
+    frame[12..14].copy_from_slice(&0x800u16.to_be_bytes());
+    frame[L2_L3..L2_L3 + head.len()].copy_from_slice(head);
+    let offload = mss.map(|mss| net_mmio::TxOffload::Tcp4 { mss });
+    Some(
+        net_mmio::transmit_fragments(&frame[..L2_L3 + head.len()], fragments, offload).map_err(
+            |error| match error {
+                net_mmio::OffloadError::Unsupported(_) => net::BatchError::Unavailable,
+                net_mmio::OffloadError::Device(_) => net::BatchError::Refused,
+            },
+        ),
+    )
+}
+
 fn drain_device() {
     device::with(|d| {
         d.process_tx(1);
@@ -74,53 +96,58 @@ fn deliver_to_tcp(flow: &Flow, payload: &[u8]) -> usize {
 
 fn receive_dma() {
     let frame = net_mmio::receive().expect("RX completion");
-    let segment = &frame[L2_L3..];
+    let data = frame.frames.slice(L2_L3, frame.frames.len() - L2_L3);
     let ip = net::ipv4::Ipv4Packet {
         src_ip: PEER_IP,
         dst_ip: net::LOCAL_IP,
-        payload: segment,
+        payload: &[],
     };
-    tcp::handle_tcp(&ip, segment);
+    tcp::handle_tcp(
+        &ip,
+        tcp::TcpInput::Owned {
+            data,
+            replenished: frame.replenished,
+        },
+    );
+    drop(frame);
     net_mmio::recycle_rx_buffers();
 }
 
-// Fill the real virtqueue with device-owned copies, then queue two writes
-// while TCP has no descriptor. Their odd join must checksum as one segment.
-fn check_exhaustion_and_odd_join(flow: &Flow, payload: &[u8; PAYLOAD]) -> bool {
+// Fill the real virtqueue with device-owned copies, then queue a full
+// segment in smaller writes. The sender may retry when descriptors return.
+fn send_with_ring_full(flow: &Flow, payload: &[u8; PAYLOAD], stride: usize) -> Vec<u64> {
     let frame = [0u8; 64];
     let mut filled = 0;
     while net_mmio::transmit(&frame).is_ok() {
         filled += 1;
-        assert!(filled <= 256);
+        assert!(filled <= 16);
     }
     drain_device();
     let before = flow.info().send_max;
     let wire_before = device::with(|d| d.tx.len());
-    let (left, right) = payload.split_at(733);
-    let send = |part: &[u8]| {
+    let mut addresses = Vec::new();
+    for part in payload.chunks(stride) {
         assert_eq!(
             syscall::socket::sys_sendto(3, part.as_ptr() as u64, part.len() as u64, 0, 0, 0),
             SyscallResult::Ok(part.len() as u64),
         );
-        COPY.get().unwrap().0 as u64
-    };
-    let left_bus = send(left);
-    let right_bus = send(right);
+        addresses.push(COPY.get().unwrap().0 as u64);
+    }
     assert_eq!(
         flow.info().send_max,
         before,
         "a refused segment must stay unsent"
     );
     assert_eq!(device::with(|d| d.tx.len()), wire_before);
-    device::with(|d| d.complete_tx(1, filled + 1));
+    device::with(|d| d.complete_tx(1, usize::MAX));
     assert_ne!(net_mmio::reclaim_tx_completed(), 0);
     tcp::drain_deferred_tx();
     drain_device();
-
     let sent = flow.info().send_max;
     assert_eq!(sent, before.wrapping_add(PAYLOAD as u32));
     flow.ack(sent);
-    let direct = device::with(|d| {
+
+    let dma_addresses = device::with(|d| {
         let packet = &d.tx[wire_before];
         assert_eq!(&packet.bytes[d.header_len() + HEADERS..], payload);
         assert_eq!(
@@ -134,15 +161,31 @@ fn check_exhaustion_and_odd_join(flow: &Flow, payload: &[u8; PAYLOAD]) -> bool {
         packet
             .descriptors
             .iter()
-            .any(|&(addr, len, _)| (addr, len) == (left_bus, 733))
-            && packet
-                .descriptors
-                .iter()
-                .any(|&(addr, len, _)| (addr, len) == (right_bus, 727))
+            .filter_map(|&(addr, _, _)| addresses.contains(&addr).then_some(addr))
+            .collect()
     });
     device::with(|d| d.complete_tx(1, usize::MAX));
     net_mmio::reclaim_tx_completed();
-    direct
+    dma_addresses
+}
+
+fn assert_dma_keeps_frame_after_ack(bus: u64) {
+    let mut all_free = Vec::new();
+    while let Ok(frame) = tcp::tcp_send_frame() {
+        assert_ne!(
+            frame.bus(),
+            bus,
+            "ACK freed backing while DMA still owned it"
+        );
+        all_free.push(frame);
+    }
+    device::with(|d| d.complete_tx(1, 1));
+    assert_eq!(net_mmio::reclaim_tx_completed(), 1);
+    assert_eq!(
+        tcp::tcp_send_frame().unwrap().bus(),
+        bus,
+        "DMA retirement frees the last reference"
+    );
 }
 
 #[test]
@@ -151,7 +194,9 @@ fn packet_storage_moves_between_user_tcp_and_dma() {
     let flow = Flow::connect(40501);
     let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
     let payload = core::array::from_fn::<_, PAYLOAD, _>(|i| (i % 251) as u8);
-    device::install(Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT));
+    let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
+    cfg.queue_max = 16;
+    device::install(cfg);
     net_mmio::init().expect("fake virtio init");
     device::with(|d| {
         d.hold_tx = true;
@@ -202,6 +247,9 @@ fn packet_storage_moves_between_user_tcp_and_dma() {
             false
         });
 
+        assert!(tx_direct, "the driver must gather the user-filled frame");
+        assert_dma_keeps_frame_after_ack(tx_destination as u64);
+
         let rx_source = deliver_to_tcp(&flow, &payload);
         let mut received = [0u8; PAYLOAD];
         COPY_BYTES.set(0);
@@ -213,7 +261,11 @@ fn packet_storage_moves_between_user_tcp_and_dma() {
         assert_eq!(received, payload);
         let rx_direct = COPY.get().unwrap().1 == rx_source;
         let rx_copy_bytes = COPY_BYTES.get();
-        let odd_join_direct = check_exhaustion_and_odd_join(&flow, &payload);
+        let odd_join_direct = send_with_ring_full(&flow, &payload, 733).len() == 2;
+        assert!(
+            send_with_ring_full(&flow, &payload, 81).is_empty(),
+            "a chain larger than the ring must use the copy buffers",
+        );
         assert_eq!(
             (tx_copy_bytes, rx_direct.then_some(rx_copy_bytes), tx_allocs, rx_allocs, tx_direct, odd_join_direct),
             (PAYLOAD, Some(PAYLOAD), 0, 0, true, true),

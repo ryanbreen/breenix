@@ -70,12 +70,149 @@ impl TcpSock {
     }
 
     pub fn connected(conn: ConnectionId) -> TcpSock {
+        tcp::tcp_prepare_stream(&conn);
         TcpSock {
             inner: Mutex::new(Inner {
                 state: TcpSockState::Connected(conn),
                 bound: None,
             }),
         }
+    }
+
+    /// Fill final packet frames through the caller's validated copy-in.
+    /// Each prepared frame survives send-buffer waits without a second copy.
+    pub(crate) fn send_user(
+        &self,
+        sk: &Arc<Socket>,
+        len: usize,
+        flags: u32,
+        nonblock: bool,
+        mut fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
+    ) -> Result<usize, i32> {
+        let conn = self.connection().ok_or(errno::EPIPE)?;
+        let deadline = sk.common.snd_deadline();
+        let oob = flags & MSG_OOB != 0;
+        let mut sent = 0;
+        loop {
+            let result = (|| {
+                let permit = wait_until(sk, nonblock, deadline, || {
+                    send_status(sk, tcp::tcp_send_permit(&conn, len - sent))
+                })?;
+                let mut frames = crate::net::packet::Fragments::new();
+                let mut failure = None;
+                while frames.len() < permit.len {
+                    let take = (permit.len - frames.len()).min(crate::net::packet::FRAME_SIZE);
+                    let prepared = tcp::tcp_send_frame().and_then(|mut frame| {
+                        fill(sent + frames.len(), &mut frame.writable()[..take])?;
+                        Ok(frame.into_fragment(0..take))
+                    });
+                    match prepared {
+                        Ok(fragment) => frames.push(fragment).unwrap(),
+                        Err(error) if frames.len() == 0 => return Err(error),
+                        Err(error) => {
+                            failure = Some(error);
+                            break;
+                        }
+                    }
+                }
+                let mut committed = 0;
+                loop {
+                    let queued = wait_until(sk, nonblock, deadline, || {
+                        send_status(
+                            sk,
+                            tcp::tcp_send_user_frames(&conn, &permit, &frames, committed, oob),
+                        )
+                    });
+                    crate::net::drain_loopback_queue();
+                    let queued = queued?;
+                    committed += queued;
+                    sent += queued;
+                    if committed == frames.len() {
+                        return failure.map_or(Ok(true), Err);
+                    }
+                    if nonblock {
+                        return Ok(false);
+                    }
+                }
+            })();
+            match result {
+                Ok(false) => return Ok(sent),
+                Ok(true) if sent == len => return Ok(sent),
+                Ok(true) => {}
+                Err(_) if sent != 0 => return Ok(sent),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Copy TCP fragments directly into the caller's destination.
+    pub(crate) fn recv_user(
+        &self,
+        sk: &Arc<Socket>,
+        cap: usize,
+        flags: u32,
+        nonblock: bool,
+        mut write: impl FnMut(usize, &[u8]) -> Result<(), i32>,
+    ) -> Result<usize, i32> {
+        let conn = self.connection().ok_or(errno::ENOTCONN)?;
+        if cap == 0 {
+            return Ok(0);
+        }
+        let peek = flags & MSG_PEEK != 0;
+        let waitall = flags & MSG_WAITALL != 0;
+        let discard = flags & MSG_TRUNC != 0;
+        let min = if waitall && peek { cap } else { 0 };
+        let deadline = sk.common.rcv_deadline();
+        let mut received = 0;
+        loop {
+            use tcp::ReceiveReady::{Read, Status};
+            let ready = wait_until(sk, nonblock, deadline, || {
+                let room = cap - received;
+                let status = if discard {
+                    tcp::tcp_recvmsg(&conn, RecvInto::Discard(room), peek, min).map(Status)
+                } else {
+                    tcp::tcp_reserve_receive(&conn, room, peek, min)
+                };
+                match status {
+                    Ok(Status(RecvResult::Empty)) => None,
+                    result => Some(result),
+                }
+            });
+            let mut fault = false;
+            let result = match ready {
+                Ok(Read(lease)) => lease.deliver(|offset, piece| {
+                    let result = write(received + offset, piece);
+                    fault = result.is_err();
+                    result
+                }),
+                Ok(Status(RecvResult::Data(n))) => Ok(n),
+                Ok(Status(RecvResult::Eof)) => Ok(0),
+                Ok(Status(RecvResult::Closed)) if received > 0 => Ok(0),
+                Ok(Status(RecvResult::Closed)) => {
+                    let error = sk.common.take_error();
+                    if error != 0 {
+                        Err(error)
+                    } else {
+                        Ok(0)
+                    }
+                }
+                Ok(Status(RecvResult::Empty)) => unreachable!("empty read must wait"),
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(0) => break,
+                Ok(n) => {
+                    received += n;
+                    if !waitall || peek || received == cap || fault {
+                        break;
+                    }
+                }
+                Err(_) if received > 0 => break,
+                Err(error) => return Err(error),
+            }
+        }
+        crate::net::drain_loopback_queue();
+        Ok(received)
     }
 
     pub fn state(&self) -> TcpSockState {
@@ -127,6 +264,17 @@ impl TcpSock {
         drop(inner);
         crate::net::drain_loopback_queue();
         Ok(())
+    }
+}
+
+fn send_status<T>(sk: &Socket, result: Result<T, i32>) -> Option<Result<T, i32>> {
+    match result {
+        Err(errno::EAGAIN) | Err(errno::ENOTCONN) => None,
+        Err(errno::EPIPE) => {
+            let error = sk.common.take_error();
+            Some(Err(if error != 0 { error } else { errno::EPIPE }))
+        }
+        result => Some(result),
     }
 }
 
@@ -327,6 +475,7 @@ impl ProtoOps for TcpSock {
                         return Err(error);
                     }
                 };
+            tcp::tcp_prepare_stream(&conn);
             tcp::tcp_set_owner(&conn, Arc::downgrade(sk));
             apply_options(sk, &conn);
             inner.state = TcpSockState::Connected(conn);
@@ -368,17 +517,7 @@ impl ProtoOps for TcpSock {
         loop {
             let data = &msg.data[sent..];
             let result = wait_until(sk, msg.nonblock, deadline, || {
-                match tcp::tcp_sendmsg(&conn, data, oob) {
-                    Ok(n) => Some(Ok(n)),
-                    // The send buffer is full, or the handshake has not finished.
-                    Err(errno::EAGAIN) | Err(errno::ENOTCONN) => None,
-                    // A reset while waiting is reported once, as its errno.
-                    Err(errno::EPIPE) => {
-                        let error = sk.common.take_error();
-                        Some(Err(if error != 0 { error } else { errno::EPIPE }))
-                    }
-                    Err(error) => Some(Err(error)),
-                }
+                send_status(sk, tcp::tcp_sendmsg(&conn, data, oob))
             });
             crate::net::drain_loopback_queue();
             match result {

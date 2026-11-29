@@ -613,6 +613,21 @@ fn write_with_limit(fd: u64, buf_ptr: u64, count: u64, signal_limit: bool) -> Sy
         }
     };
 
+    if let WriteOperation::Socket {
+        socket,
+        is_nonblocking,
+    } = &write_op
+    {
+        if matches!(&socket.proto, crate::socket::object::SocketProto::Tcp(_)) {
+            return super::socket::tcp_socket_write(
+                socket,
+                buf_ptr,
+                count as usize,
+                *is_nonblocking,
+            );
+        }
+    }
+
     // Only byte-stream descriptors opt into a bounded snapshot. In particular,
     // do not split a pipe's atomic write, a socket message or a device record.
     let copy_length = match &write_op {
