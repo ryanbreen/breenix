@@ -2081,6 +2081,9 @@ pub fn sys_execv_with_frame(
         // Exec, like exit, drops the old image's GPU handles outside the manager lock.
         if matches!(result, SyscallResult::Ok(0)) {
             crate::gpu::owner_ended(old_gpu_owner);
+        }
+        // The FD_CLOEXEC descriptors past the commit's close room, outside PM.
+        if matches!(result, SyscallResult::Ok(0)) {
             super::exec::close_remaining_cloexec();
         }
         drop(closed);
@@ -2287,6 +2290,9 @@ pub fn sys_execv_with_frame(
         // Exec, like exit, drops the old image's GPU handles outside the manager lock.
         if matches!(result, SyscallResult::Ok(0)) {
             crate::gpu::owner_ended(old_gpu_owner);
+        }
+        // The FD_CLOEXEC descriptors past the commit's close room, outside PM.
+        if matches!(result, SyscallResult::Ok(0)) {
             super::exec::close_remaining_cloexec();
         }
         drop(closed);
