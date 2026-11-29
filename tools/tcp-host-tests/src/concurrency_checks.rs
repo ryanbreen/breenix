@@ -278,6 +278,52 @@ fn dev86_in_order_burst_does_not_overflow_dispatch_or_create_slot_loss() {
 }
 
 #[test]
+fn dev86_in_order_burst_uses_window_on_wire_before_submit_returns() {
+    const PORT: u16 = 43653;
+    const SEGMENT: usize = harness::SMSS as usize;
+    const SEGMENTS: usize = 33;
+
+    let _clock = harness::lock(6_350_000);
+    let mut flow = Flow::connect(PORT);
+    let capacity = tcp::DEFAULT_RCVBUF / 2;
+    for offset in (0..capacity).step_by(SEGMENT) {
+        flow.send((capacity - offset).min(SEGMENT));
+    }
+    let closed = flow.sent().pop().unwrap();
+    let start = flow.peer_next();
+    assert_eq!((closed.ack, closed.window), (start, 0));
+
+    let before_dispatch = harness::stat("rx_backlog_dispatch_drops");
+    let seen = Rc::new(Cell::new(false));
+    with_hook(
+        {
+            let seen = seen.clone();
+            move |event| {
+                if event != Event::WireOutput(PORT) || seen.replace(true) {
+                    return;
+                }
+                let update = flow.sent().pop().unwrap();
+                assert_eq!(update.ack, start);
+                assert!(usize::from(update.window) >= SEGMENTS * SEGMENT);
+                for i in 0..SEGMENTS {
+                    flow.send_at(start.wrapping_add((i * SEGMENT) as u32), &[i as u8; SEGMENT]);
+                }
+            }
+        },
+        || assert_eq!(flow.read(capacity), capacity),
+    );
+    assert!(seen.get());
+    let dispatch_drops = harness::stat("rx_backlog_dispatch_drops") - before_dispatch;
+    let mut received = vec![0; SEGMENTS * SEGMENT];
+    let read = tcp::tcp_recv(&flow.id, &mut received);
+    abort(&flow);
+    assert_eq!((dispatch_drops, read), (0, Ok(received.len())));
+    for (i, segment) in received.chunks_exact(SEGMENT).enumerate() {
+        assert!(segment.iter().all(|&byte| byte == i as u8));
+    }
+}
+
+#[test]
 fn dev86_close_during_submission_retires_only_after_publication() {
     const PORT: u16 = 43651;
     let _clock = harness::lock(6_400_000);

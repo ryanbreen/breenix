@@ -13,6 +13,7 @@ pub(crate) enum Event {
     BeforeOutput(u16),
     Prepared(u16),
     Submit(u16),
+    WireOutput(u16),
     Retired(u16),
 }
 
@@ -68,7 +69,7 @@ pub(crate) fn held() -> Vec<Lock> {
     HELD.with_borrow(Clone::clone)
 }
 
-pub(super) fn event(event: Event) {
+pub(crate) fn event(event: Event) {
     let hook = HOOK.with_borrow(Clone::clone);
     if let Some(hook) = hook {
         hook(event);
