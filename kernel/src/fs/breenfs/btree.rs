@@ -827,6 +827,8 @@ pub struct EditPool {
     // Planned item removal per node address, summed over an operation's
     // changes, so a later change on the same node sees the earlier ones.
     shrink: Vec<(u64, usize)>,
+    // Planned growth per node address, summed the same way.
+    room: Vec<(u64, usize)>,
     demand: Demand,
     // What the operation's changes planned so far need: shells, then spare
     // leaves and internal nodes with the room each must have.
@@ -853,6 +855,7 @@ impl EditPool {
         self.copies.clear();
         self.values.clear();
         self.shrink.clear();
+        self.room.clear();
         self.demand = Demand::default();
         self.want_shells = 0;
         self.want_spares = [(0, 0); 2];
@@ -923,6 +926,17 @@ impl EditPool {
             node.children.capacity() >= room
         })?;
         Some(spares.swap_remove(i))
+    }
+    /// Add `room` entries to the operation's planned growth of the node at
+    /// `addr`, returning the total.
+    fn add_room(&mut self, addr: u64, room: usize) -> Result<usize, Error> {
+        if let Some(entry) = self.room.iter_mut().find(|(a, _)| *a == addr) {
+            entry.1 += room;
+            return Ok(entry.1);
+        }
+        self.room.try_reserve(1).map_err(|_| Error::allocation(addr))?;
+        self.room.push((addr, room));
+        Ok(room)
     }
     fn shrink(&self, addr: u64) -> usize {
         self.shrink.iter().find(|(a, _)| *a == addr).map_or(0, |(_, n)| *n)
@@ -1493,8 +1507,15 @@ fn reserve_node<S: NodeStore>(
         pool.demand.releases += 1;
     }
     let ptr = BlockPtr { addr: header.addr, generation: header.generation, level: header.level, csum: 0 };
-    if pool.copy(ptr).is_some() {
-        return Ok(());
+    // Room adds up over an operation's changes to the same node: an earlier
+    // change's insert uses room this change cannot count on.
+    let room = pool.add_room(header.addr, room).map_err(|_| refused)?;
+    if let Some(i) = pool.copies.iter().position(|copy| copy.header.addr == ptr.addr
+        && copy.header.generation == ptr.generation && copy.header.level == ptr.level)
+    {
+        let copy = Arc::get_mut(&mut pool.copies[i]).ok_or(Error::Store)?;
+        let grown = if header.level == 0 { copy.items.try_reserve(room) } else { copy.children.try_reserve(room) };
+        return grown.map_err(|_| refused);
     }
     if planned.owned {
         // The store's own entry must be the node's only other holder.
