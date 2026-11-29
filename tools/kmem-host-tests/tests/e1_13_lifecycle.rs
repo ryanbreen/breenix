@@ -192,3 +192,20 @@ fn exec_detaches_the_descriptor_table_last() {
     }
     assert!(failures.is_empty(), "exec refuses after detaching its descriptor table:\n{}", failures.join("\n"));
 }
+
+/// #3371 review: clone makes the scheduler's copy of its child before the
+/// row is ready, while the row's thread is still `Blocked`, so the copy it
+/// publishes must be made `Ready` itself. A `Blocked` copy is not a waiting
+/// placement to a pinned thread's home CPU (`rq::place_held`), which drops it.
+#[test]
+fn clone_publishes_a_ready_scheduler_copy() {
+    let clone = code("kernel/src/syscall/clone.rs");
+    let body = function(&clone, "sys_clone_thread");
+    let copy = body.find("try_publish_to_scheduler()").expect("clone makes a scheduler copy");
+    let spawn = body.find("spawn_admitted(scheduler_thread").expect("clone publishes the copy");
+    let between: String = body[copy..spawn].chars().filter(|c| !c.is_whitespace()).collect();
+    assert!(
+        between.contains("scheduler_thread.state=crate::task::thread::ThreadState::Ready;"),
+        "clone publishes its scheduler copy in the state the unpublished row's thread had"
+    );
+}
