@@ -51,6 +51,16 @@ pub mod measurement {
         static MATERIALIZED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
         static WRITE_PART: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
             const { core::cell::RefCell::new(None) };
+        static REFUSED_RECEIPT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+    /// Refuse this thread's `nth` next sync receipt (0 turns it off).
+    pub fn refuse_receipt(nth: usize) { REFUSED_RECEIPT.with(|n| n.set(nth)); }
+    pub(super) fn receipt_refused() -> bool {
+        REFUSED_RECEIPT.with(|n| match n.get() {
+            0 => false,
+            1 => { n.set(0); true }
+            nth => { n.set(nth - 1); false }
+        })
     }
     /// Run `hook` on this thread after each part of a split write that leaves
     /// more to admit, with no mount lock held (paired generations T-A3).
@@ -4818,7 +4828,11 @@ impl<W: Wait + 'static> BreenFs<W> {
                 self.inner.signal.wake_all();
                 return Err(error);
             }
-            let Some(waiter) = state.committer.as_mut().ok_or(Errno(EIO))?.waiter() else {
+            let Some(waiter) = state.committer.as_mut().ok_or(Errno(EIO))?.try_waiter(|receipt| {
+                #[cfg(test)]
+                if measurement::receipt_refused() { return None; }
+                Arc::try_new(receipt).ok()
+            }) else {
                 drop(state);
                 self.inner.signal.wake_all();
                 return Err(Errno(ENOMEM));

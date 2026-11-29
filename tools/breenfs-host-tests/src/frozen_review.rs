@@ -466,3 +466,19 @@ fn resize_publishes_its_size_when_the_refresh_is_refused() {
     assert_eq!(node.size.load(Ordering::Acquire), grown, "the VNode kept the old size");
     assert!(read_at(&fs, &node, 2 * BLOCK_SIZE as u64, BLOCK_SIZE) == [0; BLOCK_SIZE], "an early EOF after the extension");
 }
+
+// Review M4: a snapshot's change is in the open generation before its sync
+// asks for a receipt. A refused receipt must not report the snapshot as
+// failed when the next commit publishes it.
+#[test]
+fn refused_receipt_does_not_fail_a_published_snapshot() {
+    // The first receipt is the snapshot's own sync, before its change.
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_070);
+    measurement::refuse_receipt(2);
+    let created = fs.snapshot_request(&snapshot(b"made", 0), true);
+    measurement::refuse_receipt(0);
+    publish_open(&fs);
+    let (_, cold) = mount(disk.image(), false, 2_415_156_071);
+    let durable = snapshot_names(&cold).contains(&b"made".to_vec());
+    assert_eq!(created.is_ok(), durable, "the snapshot's result {created:?} disagrees with the cold image");
+}
