@@ -1490,3 +1490,21 @@ fn c3_a_refused_staging_attach_leaves_no_staged_work_indexed() {
     assert_eq!(fs.read_only(), Ok(false), "{:?}", fs.failure());
     assert!(fs.attach_staging(b"draft").is_ok(), "a later attach failed");
 }
+
+// Review M4 on #3362: an unaligned shrink reads whether a block backs its
+// tail page, and its publication writes that page back. Neither may collect
+// the file's extent list, whose size grows with the extent count.
+#[test]
+fn m4_an_unaligned_shrink_collects_no_extent_list() {
+    use super::dirty_heap_bound::largest_allocation;
+    const EXTENTS: u64 = 2000;
+    let (_, fs) = mount(fragmented_image_of(EXTENTS, 4096), true, 2_415_156_205);
+    let node = open(&fs, b"frag");
+    let list = core::mem::size_of::<(format::Key, format::Extent)>() * EXTENTS as usize;
+    let ((shrunk, synced), largest) = largest_allocation(||
+        (fs.resize(&node, 100, false, &|_| Ok(())), fs.fsync(&node, false)));
+    assert_eq!(shrunk, Ok(()));
+    assert_eq!(synced, Ok(()));
+    assert!(largest < list, "the shrink took {largest} bytes at once; the file's extent list is {list}");
+    assert_eq!(read_at(&fs, &node, 0, BLOCK_SIZE), [FRAGMENT; 100]);
+}
