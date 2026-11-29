@@ -36,6 +36,8 @@ pub mod minimize;
 pub mod model;
 #[path = "../../../kernel/src/fs/breenfs/ops.rs"]
 pub mod ops;
+#[path = "../../../kernel/src/fs/breenfs/ordered.rs"]
+pub mod ordered;
 pub mod recording;
 pub mod stream;
 pub mod staging_stream;

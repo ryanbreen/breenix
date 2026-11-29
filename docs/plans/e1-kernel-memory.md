@@ -2520,14 +2520,14 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - The prepared commit's shared slot is reserved with the write group, while preparation's other
   allocations follow the freeze and keep the abandon path, because unfreezing a generation would move
   the publication phase boundary. The same holds for a refusal while N+1's record replays onto
-  installed N. Open item for the coordinator (review C3 on #3356): a restartable preparation and
-  replay. Before E1-15 these allocations were infallible, so a refusal stopped the kernel.
+  installed N. DEV-79 and DEV-80 rule on the follow-up to review C3 on #3356 below. Before E1-15
+  these allocations were infallible, so a refusal stopped the kernel.
 - The frozen layer of `Transaction::fork` and freeze's page map are the only refusable steps of the
   freeze, and both come before any map moves, so their refusal returns ENOMEM with the generation open
   and its commit requests restored, as a refused write group does (review C3).
 - A refusal inside a B-tree edit fails the open transaction, as any error there already does, because
   undoing a half-applied copy-on-write edit or reserving each edit's node memory first would change the
-  transaction's structures. This is an open item for the coordinator. Until it lands, a refusal
+  transaction's structures. DEV-79 rules on the follow-up below. Until it lands, a refusal
   mid-edit fails the mount when the edit returns (below), and writes acknowledged since the last durable
   generation are lost with it.
 - An operation that fails after its first transaction change poisons the transaction, and `edited`
@@ -2559,7 +2559,7 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   offers no fallible insert and replacing the maps (transaction nodes and counts, roots, orphans, the
   ext2 quarantine) is a data-structure change across the subsystem. The three functions that build
   one by `collect` have `ordered-map` rows; the inserts are conditional sites in their converted rows.
-  Open item for the coordinator, with the fallible ordered map. Each `ordered-map` row names its
+  DEV-79(4) assigns the fallible ordered map to E1-21a. Each `ordered-map` row names its
   `collects` count, and the guard excepts only that many `collect` sites in its function (review M6).
 - The inventory scan skips `reserve` and `reserve_exact` calls whose arity is not one, because the
   collections' methods take one argument and BreenFS's block-reservation ledgers share the name. The
@@ -2590,10 +2590,357 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - The BreenFS and ext2 report renderers #3357 gave E1-15 append through `format::Appender` and ext2's
   `ReportText`, which reserve before each append, because the `FileSystem` report methods take a
   `String` that E1-14 owns. A refusal is ENOMEM ("No memory for ext2 report" in ext2).
-- There is no allocation-failure sweep, because a refusal at an infallible site in the same call stops
+- E1-15 used selected allocation refusals because a refusal at an infallible site in the same call stops
   the host test process. Each review finding instead has a check that refuses one chosen allocation
   (by size and order, or through a `cfg(test)` seam for the sync receipt and the ext2 tail batch) and
   reads the live mount and the cold image. No boot: the host checks settle each effect (DEV-30).
+
+#### E1-15b publication and edit reservations (DEV-79, DEV-80, DEV-88)
+
+- DEV-79(3) requires that no allocation refusal discard the frozen generation, lose an
+  acknowledged write or take the mount offline. DEV-88(3) amends its mechanism: preparation is
+  restartable from the immutable frozen layer, and the freeze stays pointer, map and queue moves
+  plus the copy of the state preparation edits, taken before anything moves. Rename, create,
+  unlink and snapshot create and delete also reserve worst-case B-tree edit capacity, including
+  split nodes and new records, before their first change. The read-only latch is for I/O errors
+  and corruption.
+- DEV-80 charges N+1's edit storage to each mutation admitted while N is frozen, and admission
+  returns ENOMEM before changing the scratch view if that reservation is refused. There is no
+  fixed limit on the number of admissions. The replay itself restarts from N's installed view
+  (the deviation below).
+- The host allocation sweep counts requests on a successful fixture and refuses each ordinal in
+  a fresh child. A child that aborts identifies an allocation that still has no refusal path.
+  The live checks cover writability and operation results, and a cold remount checks that
+  acknowledged writes and namespace changes survived publication.
+- Create, link, unlink, rmdir and rename run in two passes (`Files::staged_whole`). The first pass
+  runs the operation against a staged edit list, which its reads see over the tree (`search`,
+  `visit`, `range`). Its reads, copies and encodings happen there, with the transaction unchanged.
+  Files state that follows the edits (the next inode number, the orphan sets) is recorded as a
+  follow-up. Then each staged edit is planned against the trees as they stand
+  (`Transaction::plan_change`, `btree::plan`), the plans are reserved (`reserve_planned`), and
+  only then is the list applied as one unit.
+- `btree::plan` fills an `EditPool` with what a change can draw on:
+  - owned copies, with room, of the shared nodes on the path and next to it;
+  - room in place in the transaction's own unshared nodes (`reserve_owned`);
+  - empty `Arc` shells for each written node;
+  - spare nodes for split halves and a new root;
+  - the new item value;
+  - room in the staged-write list.
+  `prepare_node`'s counts, including the references a shared copy takes, are read into the count
+  cache during planning. A change running with the pool makes no heap request while the pool
+  holds what it needs, and falls back to the heap only when planning missed a case.
+- Design details (DEV-39(2)):
+  - Planning reserves both neighbours of a child that can fall below a quarter full. The editor
+    picks the neighbour by index in the current parent, and an earlier change of the same
+    operation can split that parent.
+  - `btree::insert` and `delete`, and `Transaction::insert` and `delete`, return the old value as
+    the shared `Arc<[u8]>`. A copy after the operation's first change would be a refusable
+    allocation.
+  - `reserve_planned` promotes eligible PENDING before the first change when the FREE index
+    cannot supply the planned worst-case node addresses. Design 2.5 promotes only when one
+    allocation finds FREE short, but promotion reads PENDING and allocates, so it must come before
+    the first change.
+  - Snapshot create checks its ROOT encoding (`check_root`) and copies the record for the ROOT
+    index before it takes the reference. It then records the ROOT with `update_checked_root`.
+    Snapshot rename and delete make the ROOT index unshared before their change. An empty root's
+    tree is created with its first inode (`create_tree_with`), built before the address is
+    allocated.
+  - The ordered map's reservation method is `reserve_inserts`, because the inventory scan reads a
+    one-argument `reserve` as alloc's infallible one.
+- Plan 14.4's reservable ordered map is `fs/breenfs/ordered.rs`: sorted 64-entry chunks under a
+  directory searched by first key. Its allocations are `try_reserve` calls. `reserve_inserts(n)` sets
+  aside the chunks and directory room that n inserts can split into, so `insert_reserved` does
+  not allocate. Its host tests are a model check against alloc's map, no heap request inside a
+  reservation, and an unchanged map after each refused allocation.
+- DEV-88 answered ledger lines 351, 352 and 358:
+  - (1) The ordered map holds the transaction's node, count, allocation, data-allocation and head
+    maps, the DEAD and FREE indexes, the quarantine runs, the publication reads, the ROOT index and
+    changed-root set, and the orphan sets. Preparation's data map (`Files::data`), the prepared
+    commit's node and data maps and `FrozenCommit::prepare`'s fill maps use it too, each reserved
+    before it is filled. E1-21a keeps the other ordered-map rows.
+  - (2) A B-tree item's payload is a `btree::Value`, a range of one fallibly allocated buffer that
+    a decoded leaf's items share. An unplanned edit's copy of a shared node is `Node::try_clone`.
+  - (3) Preparation is restartable. The freeze (`Files::fork_restartable`) copies N's unfrozen
+    state before anything moves: the heads, staged releases, ROOT changes, promotion, the space
+    state (DEAD, FREE and quarantine) and the Files state (roots, orphans, changed roots). A refused
+    copy is ENOMEM with N still open. N's own view stays the seed, which preparation does not edit. Preparation
+    edits the copy, which shares the frozen layer. A refusal in preparation (`park`) drops
+    the copy and leaves N, its pages and its slot in `MountState::parked`. N's receipts keep waiting,
+    and the mount stays writable. The next publication call prepares a new copy of the seed
+    (`restart_copy`). The touches slot is read in place, and the dirty pages are drained in place
+    (`DirtyPages::write_runs_shared`), so a retry finds both whole.
+  - Retries wait for memory (`vfs::memory`). A refusal records the page daemon's pass count. A
+    retry runs once that count has moved or no zone is under pressure, and is otherwise refused
+    without an attempt. The commit worker looks again one page-daemon period (200 ms) after a
+    refused pass. A mount that fails while N is parked abandons N, waking its receipts with EIO.
+  - Replay is restartable too (see the deviations below). Install keeps N's next view as the replay's
+    seed (`replay_seed`). Replay applies N+1's record to a copy of the seed, which preparation takes
+    outside the exclusion when the replay log's `recorded` flag shows N+1 has changes (a change
+    recorded after that read leaves the first replay share to take the copy). The record is read in
+    place (`ReplayCursor`) and kept whole until the replay completes. A refused replay step drops
+    the copy. Once memory frees,
+    the replay starts again from the first record on a new copy of the seed. Until then the scratch
+    view serves N+1, N+1 keeps admitting changes, and the next freeze waits.
+- Design details (DEV-39(2)) of this round:
+  - DEV-80 has each mutation admitted after a freeze reserve its replay cost at admission. The
+    replay's cost is reads, edit pools and map room in a view that does not exist until install,
+    and no allocation interface hands memory reserved at admission to those calls. Replay
+    restarts from the installed view instead, and DEV-80's outcomes hold: a refusal loses no
+    acknowledged write, discards neither generation and does not latch the mount. An admitted
+    mutation still reserves its own record, its copies and its edits (E1-15, DEV-79(3b)).
+  - The write path's dirty maps also move to the ordered map: `DirtyPages`' pages, the open
+    generation's dirty and node maps, and the dirty and refresh sets. The sweep's admitted-write
+    case needs each entry taken before the page edit (`MountState::reserve_dirty`). DEV-88(1)
+    named only the transaction and space maps.
+  - `kernel/src/block/cache.rs` `enter` reported a refused device-queue entry as `IoError`. It now
+    returns `OutOfMemory`. The defect lives there, outside BreenFS, and it turned a refused read
+    during preparation into an I/O failure that latched the mount.
+  - Snapshot create reads its root's reference count (`Transaction::read_count`) before the
+    increment. An empty root's leaf is built (`btree::new_leaf`), and its address's map and FREE
+    room reserved (`reserve_allocations`), before the tree is created. Without that, a refusal in
+    either would poison the transaction after the operation began.
+  - The sweep's replay case asserts that one share completes only when no refusal was reached: a
+    refused share leaves the replay to restart, and the case's publication finishes it.
+  - The host-only SPACE consistency check in `settle` compares only what it could read when the
+    sweep refuses its own reads.
+  - The host-only `Retain` replay record holds a shared snapshot, so records replay by reference.
+  - The latch-branch source check (`failure_latch_error_arms_are_named`) reads the branch names from
+    preparation's error tuples and the one `abandon` dispatch, which the restartable preparation
+    uses in place of an `abandon` call per step.
+- Review answer on #3362 (DEV-39(2) details):
+  - `OrderedMap::reserve_inserts` bounds repeated splits by HALF inserts each, not HALF + 1. The
+    half that takes a split's insert holds HALF + 1 entries, so it splits again HALF inserts later.
+  - Promotion inserts into a copy of the FREE index and swaps it in only after both PENDING scans,
+    because undoing coalesced inserts after a refused read would itself need room. The copy
+    reserves the room earlier callers held in FREE (`FreeIndex::reserved`).
+  - `Files::open_inodes`, the mount's snapshot catalogue and the touch map move to the ordered
+    map, beyond DEV-88(1)'s list. Open and close replay, snapshot create and retention insert into
+    them after an operation began, and alloc's maps cannot report a refusal there.
+  - `Files::prepare` and `apply_prepared` are `staged_whole`'s two passes, split so a write,
+    a mapped writeback and a growing resize plan their inode edit before the page edit. Each path
+    computes the inode it stores first, because a planned value is matched by its bytes.
+  - The sync after a snapshot change retries after 200 ms while it returns ENOMEM, because the
+    change is made and ENOMEM would report it as refused. fsync waiters wait the same way
+    (DEV-88(3)).
+  - A shutdown whose sync fails for allocation reopens admission and returns ENOMEM, as a refused
+    writeback does. The failing sync is ENOMEM, or ETIMEDOUT with N parked or a refusal recorded.
+    A shutdown of a failed mount abandons a parked N before the worker stops. The scrub that
+    shutdown stopped stays stopped.
+  - `park` wakes the waiters but not the worker, so the worker keeps its 200 ms retry delay.
+  - The allocation sweep's parent checks that each child reached its ordinal. Edit(EmptyRoot)
+    counted 797 and 798 allocations on different launches of one binary. So one launch may end one
+    short of the baseline's last ordinal, and that is reported rather than failed. The cause of the
+    variation is not identified.
+- Rulings on the items the #3362 review answer left open:
+  - C3, a refused AHCI waiter during publication writes, goes to the block drivers in a
+    separate PR, not BreenFS (DEV-93(3)): admission is to wait for a slot preallocated at port
+    setup, without allocating.
+  - M10, replay's allocations after acknowledgement, is closed by DEV-92(1a): replay restarts
+    from N's installed view instead of reserving per mutation at admission.
+  - C2's shrinking resize (DEV-93(4)) now plans its extent trim and inode edit before the page
+    edit, the same two passes as write and grow (details below).
+- C2's shrink path (DEV-93(4), DEV-39(2) details):
+  - `remove_range` stages its bookend increments and its explicit release (`StagedCount`) with
+    the position among the staged edits where each was made, and `apply_prepared` applies each
+    one at that position. An EXTENT edit then sees the counts it saw when the operation ran.
+  - Planning reads each staged count (`Transaction::plan_count_change`) and counts it, with each
+    EXTENT edit's release of a different replaced reference, so `reserve_planned` adds a head and
+    a count entry per data reference change. Before, an EXTENT edit's release could open a head
+    the reservation had not counted.
+  - The resize computes the inode it stores before the page edit, so its mtime and ctime are
+    taken there. `prepare_trim` plans the trim and the inode edit, with nblocks from the staged
+    extents, and `put_prepared_trim` applies both and records Trim, then the inode record, in the
+    room taken before the page edit. `OpenFiles::trim_mappings` has no caller left and is removed.
+  - The sweep's Shrink case is the check: it was red on 4a7442dd2 at allocation 29 of 42 (the
+    mount latched at resize-trim). The fix adds planning allocations, so the case has 78.
+- After merging origin/main with #3368 and #3370 (DEV-96(3b)):
+  - C3 is closed in the block drivers. AHCI write admission sleeps on a stack wait node
+    (`drivers/block_wait.rs`) and maps no admission failure to `BlockError::OutOfMemory`, and
+    no block driver returns that error now. `write_cached`'s `DataWrite` arm, which abandoned N,
+    is therefore unreachable from a refused allocation in the driver. The driver check is
+    `contended_publication_write_completes_when_heap_refuses_a_waiter` (`tests/ahci_admission_test.py`).
+    BreenFS's in-memory sweep device cannot reach the driver, so no BreenFS-side check is added.
+  - The RAM block device (`block/memory_device.rs`) under the volatile BreenFS mount of /tmp
+    and /run took a heap entry and a frame on a page's first write and reported a refusal as
+    `IoError`, C3's mechanism on a device #3368 did not cover. The second review's C1 closes it
+    (below).
+  - `tools/vfs-host-tests` compiles the BreenFS core through its own module list. It now declares
+    `ordered`, and its error adapter drops `AhciReadError::WaiterAllocation`, which #3368 removed.
+  - `tests/breenfs_commit_preemption_test.py` follows the loops this PR moved: `drain_dirty`,
+    `replay_share`, `write_runs_shared`, `prepare`'s `for` and `pop_first` loops, both of
+    `promote`'s PENDING walks, and the free `btree::range`. It found two loops without a point,
+    which now have one. `reclaim_orphans` takes one orphan at a time by cursor, because the merged
+    orphan map's `find` skipped entries without work. `prepare` sizes its node maps with a count
+    that reaches a point per write. The test's two failures that origin/main shares (the
+    `commit_generation_up_to` touched loop and the dirty-run bound text) are unchanged.
+  - The OOM inventory gains rows for `AdmissionWait::wait` (an intrusive push with no heap
+    request; from #3368) and `Files::change_count` (the shrink path's staged counts, reserved by
+    `try_reserve` before the push).
+- The #3362 review's Minors, recorded rather than changed (DEV-39(2)):
+  - A refused `reserve_inserts` keeps the chunks it already made as spares, `trim_spare` has no
+    caller, and a refused `reserve_dirty` leaves an empty inode entry. These keep memory until
+    reuse or generation turnover, and lose no data. Trimming on refusal is a follow-up.
+  - The host-only SPACE check in `settle` compares only what it could read while the sweep
+    refuses its reads. Running the whole comparison after the injector exits is a follow-up.
+  - DEV-88(2) asks for one decode allocation. A leaf's items share one payload buffer, as ruled,
+    but the decode makes five fallible requests: the workspace, the payload bytes, the payload's
+    `Arc`, the item vector and the node. Each comes before any state changes. Getting to one
+    would change the node's data structure, so that is left to the coordinator.
+- Second review of #3362 (3 Critical, 4 Major; DEV-39(2) details):
+  - C1: the RAM disk takes and zeroes its 16,384 pages in `MemoryDevice::new`, and
+    `write_blocks` only copies, applying DEV-93(3)'s rule (a block driver does not allocate to
+    admit a write after setup) to this device. The design had it sparse; dense costs its whole
+    64 MiB of frames, but only on boots with a read-only root and a format-3 intent, and a
+    refusal now meets the boot's volatile mount (ENOMEM) instead of a publication.
+  - C2: `MountState::memory_waits` counts refused publication steps (`wait_for_memory`).
+    Shutdown reads the wait state and the count when it closes admission, and takes a sync
+    timeout for a memory wait when N waited then, a step was refused during the sync, or N waits
+    now, because install clears `parked` and `memory_wait` before shutdown can read them.
+  - C3, rebutted for this PR: the infallible deadline push is in `task/completion.rs` and the
+    scheduler's deadline heaps, which this PR does not change. It is on main (#3369, against
+    8faaf018e), and DEV-96(2) leaves it to E1-13's timer reserve.
+  - M1: `reserve_root_release` reserves the count entry too. A count read from frozen N lives
+    in N's map, so N+1's release inserts a new one. Snapshot create needs no change: it syncs
+    first and waits while N is frozen or a replay runs.
+  - M2: `Files::reserve_open` unshares the open set and reserves its insert, and `create_open`
+    takes it before the namespace edit. The host stub of `MapState::new` uses `Arc::try_new`,
+    as the kernel's does, so the sweep can refuse it.
+  - M4, rebutted for this PR: the VirtIO stop, broken-ring and NVMe wedge cases came with
+    #3370 (4efb262dc on main); this PR's diff touches no driver or driver test.
+  - M3, open for the coordinator: a shrink plans the trim's EXTENT deletions into one
+    `EditPool` (`OpenFiles::prepare_trim`), and `btree::plan` adds per change 2 spare leaves, 2h+1 spare internal nodes and
+    3h+4 shells, plus, once a node's planned shrink crosses the merge threshold, its sibling's
+    entries as room again for each later change. The pool grows with the extent count.
+    Bounding it changes either the B-tree's interface (a planned range delete, whose cost is
+    the two boundary leaves and the path, with interior leaves released whole) or the trim's
+    phase boundary (trims in bounded batches after the size edit, with a recorded pending trim
+    beyond EOF). Both are DEV-39(2) architecture, so the second answer left it to the
+    coordinator. DEV-97(3) ruled for the batches; the section below closes it.
+- M3 closed by bounded batched trims (DEV-97(3)). This changes the trim's phase boundary: a
+  shrink now removes at most 16 extents past its new size in its own unit.
+  - The record is an on-disk item, stored as the ORPHAN items are: TRIM 0x41 at
+    (0xFFFF_FFFF_FFFF_FF00, 0x41, ino), with an 8-byte little-endian payload, the file's new size
+    (`format::TRIM`). `docs/fs/breenfs-format.md` and `docs/fs/breenfs-design.md` gain the row, and
+    F7 now allows a file with a TRIM item to hold extents at or past that size rounded up to
+    4 KiB. Those extents count in `nblocks` and keep their bytes until a batch removes them.
+    The item's size equals the file's size: only a shrink writes it, and a growth past it
+    finishes the trim first.
+  - A batch (`Files::trim_batch`) changes at most `TRIM_BATCH` = 16 EXTENT items at or past the
+    size rounded up, in key order, plus the TRIM item and the inode. The item that crosses that
+    offset keeps its head as a bookend, the same reference changes `remove_range` makes; it
+    starts less than 256 blocks before the offset, since a data REF covers at most 256 blocks,
+    so the batch visits from there without collecting the file's extents. The TRIM item is
+    written when extents remain past the batch and removed once a batch reaches the last one. `nblocks` is the
+    stored value less the blocks the batch unmapped. A write unit plans up to 256 EXTENT
+    inserts for one run (`reserve_data`), so a batch's plan fits what one unit reserves.
+  - The shrink itself is the first batch (`OpenFiles::prepare_trim`, planned before the page
+    edit as before), and publishes its size, its first batch and the TRIM item together.
+    Deviation (DEV-39(2)): DEV-97(3) has the worker trim the extents past the size; the shrink trims the
+    first 16 itself, so a file with at most 16 extents past its new end is trimmed in one unit
+    without a TRIM item, as before this change.
+  - The worker runs one batch of the lowest pending trim per generation, in preparation after
+    orphan reclaim (`Files::prepare_commit_trimming`), when the ledger grants the batch's
+    blocks (`trim_batch_estimate`, `Operation::Truncate`), as reaping does. A refused grant
+    leaves the trim pending and asks for no publication; a refused allocation parks N like any
+    preparation step (DEV-88(3)) and is not reported to the caller, who has returned. Install
+    asks for the next publication while a trim remains, and refreshes the trimmed file's
+    cached inode, whose `nblocks` the batch changed.
+  - Mount continues a pending trim from its record: the mounted writer's publications run its
+    batches, and the mount asks for the first (third review M6 below; this replaced
+    recovery's commits until no trim remained). Orphan reclaim removes a reclaimed file's
+    TRIM item.
+  - A write that ends past the TRIM item's size, an append, and a growing resize first finish
+    the trim (`BreenFs::finish_trim`). Each batch is its own unit, with a grant at the
+    worker's batch price (third review M7) and a `Change::TrimStep` replay record; a refusal returns ENOMEM before
+    the growth, keeping the batches that ran. `ops::write_edits` returns EIO for a write that
+    would map blocks past a pending trim's size, which the VFS does not issue, and the
+    whole-file `ops::truncate` (host tools) finishes a pending trim in its one unit.
+  - Replay: `Change::Trim` replays the bounded shrink, continuing from what N's preparation
+    left, and `Change::TrimStep` replays one batch, a no-op when N's preparation finished
+    the trim.
+  - Design details (DEV-39(2)): the scratch fork copies the trim index, which the orphan sets
+    do not, because N+1's writes must see a trim N has pending. The freeze's replay-bounds
+    shortcut is off while a trim is pending, as with orphans. The commit-preemption source
+    check names `prepare_commit_trimming`, where `prepare_commit`'s body moved. The OOM
+    inventory gains rows for `Files::trim_batch`, `Files::set_trim` and the trimmed file's
+    refresh entry in `BreenFs::prepare_frozen`.
+  - Host test details (DEV-39(2)): `frozen_review.rs` also builds in `tools/vfs-host-tests`,
+    so the M3 checks run `breenfs-check` themselves, and that crate takes the checker
+    artifact. Its two decode-count checks (`manifest_walk_sample_reuses_verified_decoded_nodes`,
+    root_cost) now run in a child process (`in_own_process`): they share the host's
+    process-wide decoded-node budget with the rest of the crate, and in a parallel run at
+    `33c4fa373` the budget was full when they started and both counted each node twice.
+    A probe in a scratch tree showed the same holders with 30b75064's kernel, so the
+    hazard predates this change; run alone, both count what they did at 30b75064.
+  - The checker: N6 accepts a TRIM item in the orphan object with an 8-byte payload, F7
+    accepts extents at or past its size rounded up and requires the item to name a regular
+    file whose size it records, and the full-mode check of bytes past the size skips those extents.
+    `ownership.rs` attributes a TRIM item to its inode.
+  - The checks, red on 30b75064 (the shrink returned ENOMEM):
+    `m3_truncating_a_fragmented_file_under_a_heap_cap_completes` and
+    `m3_a_crash_between_trim_batches_resumes_at_mount` (`frozen_review.rs`), on a file of 400
+    one-block extents under an 8 MiB heap allowance (`dirty_heap_bound::with_heap_cap`).
+    Measured once each with a probe that was not committed: at 30b75064 the shrink alone
+    peaked at 19.2 MB above its start; with the batches the shrink peaked at 0.49 MB, and the
+    shrink, fsync and the 23 further publications that finished the trim at 1.46 MB.
+  - Open for the coordinator: orphan reclaim still deletes an unlinked file's items in one
+    preparation unit (`delete_inode`), so reclaiming a fragmented file grows preparation's
+    heap with its extent count. A refusal there parks and retries, but under a cap that stays
+    full it does not finish. Bounding it the same way is a follow-up. (The feature-bit item
+    this list held is closed by the third review's C2 below.)
+- Third review (of the changes since 30b75064): three Criticals and five Majors. Each closed
+  item has a check committed before its fix, red at c6f73714 (M6's at 8f4ab2cd), in
+  `frozen_review.rs`.
+  - C1, a replayed trim under a replayed growth: N's drain can map pages past a size N+1
+    shrank to while N was frozen, so N+1's `Change::Trim`, replayed onto N's installed view,
+    can leave a trim N+1's view did not hold, and N+1's growth recorded no `TrimStep`.
+    `Change::Inode`'s replay of a size increase now runs `Files::trim_step` until no pending
+    trim covers the new size. Check: `c1_growth_after_a_shrink_during_a_freeze_finishes_the_replayed_trim`.
+  - C2, an A/B rollback to a kernel that ignores TRIM: ro_compat bit 0 (`RO_COMPAT_TRIM`) is
+    set while some root holds a TRIM item. The commit sets it when the committing view has a
+    trim pending; when the durable superblock had it, or a trim was pending at some point of
+    the generation (`Files::trim_seen`), it reads each ROOT item's orphan-object TRIM range
+    (`ops::any_trim`), so a snapshot that copied the item keeps it set. breenfs-check's F7
+    requires the bit with a TRIM item. Deviation (DEV-39(2)): the previous answer left the
+    bit to a ruling as a format compatibility change. It is resolved here because the format
+    already fixes the mechanism: an unknown ro_compat bit means a read-only mount only
+    (`docs/fs/breenfs-format.md`, offset 72), section 2.9 asks for a feature bit for a change
+    an older reader misreads, and the kernel on main refuses a writable mount when ro_compat
+    is nonzero; the TRIM item itself is DEV-97(3)'s, so no new structure is chosen.
+    Check: `c2_a_pending_trim_sets_the_read_only_compatible_bit`.
+  - C3, a refused staging attach: `attach_staging`'s failed root read now drops the draft's
+    indexed orphans and trims (`Files::abandon_staging_tree`) and reports the read's error,
+    and `include_orphans` removes its tag's entries when refused part way. Check:
+    `c3_a_refused_staging_attach_leaves_no_staged_work_indexed`.
+  - M4, extent lists on an unaligned shrink: `Files::backs` answers for one block and
+    `Files::extents_within` returns only the items a range reaches, each visited from 255
+    blocks before it (design 2.4), and `write_edits` sets `nblocks` from the stored value less
+    what it unmapped plus what it maps. Check: `m4_an_unaligned_shrink_collects_no_extent_list`
+    (largest allocation below the 96000-byte list of a 2000-extent file; 98304 bytes before).
+  - M5, durability of a truncate: rebutted. DEV-97(3) has the size and the TRIM item publish
+    in one unit, which `put_prepared_trim` applies from one prepared plan, and truncate
+    returns once that unit is in the open generation. A truncate on main returned the same
+    way (`resize` neither publishes nor syncs), as BreenFS's other edits do: it is durable at
+    the next publication or fsync, and POSIX ftruncate asks for no more. A crash before that
+    leaves the old size and its bytes, the state before the call.
+  - M6, recovery and refused batches: recovery no longer runs trim batches
+    (`Files::fsync_reclaiming`); the mount asks for a publication when a trim is pending,
+    and the writer's publications park a refused batch. Deviation (DEV-39(2)): DEV-97(3)
+    has mount replay continue a trim through the orphan path; it continues in the mounted
+    writer's publications, which reclaim orphans in the same preparation, because a pending
+    trim is consistent as it stands and recovery's commits turned a refusal into a failed
+    mount. `m3_a_crash_between_trim_batches_resumes_at_mount` now checks the file served with
+    its trim pending. Check: `m6_a_refused_trim_batch_does_not_fail_a_writable_mount`.
+  - M7, the batch price on a nearly full volume: `trim_batch_estimate` prices the three item
+    paths a batch edits (its contiguous EXTENT run, the inode, the TRIM item), as
+    `reserve_data` prices a run's up to 256 inserts, where it priced 18 edits; `finish_trim`
+    uses it, and a shrink's reservation adds one batch at that price (`reserve_shrink`).
+    Deviation (DEV-39(2)): the batch's price changes from one edit path per item to one per
+    item path, a sizing detail of the existing estimate. Check:
+    `m7_the_space_that_admits_a_shrink_finishes_its_trim`.
+  - M8, RLIMIT_FSIZE before the trim: `write_part` compares the write's start with the limit
+    before `finish_trim`, and finishes the trim only up to the limit. Check:
+    `m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim`.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 

@@ -14,6 +14,7 @@ pub mod mount_args;
 mod mount_lock;
 pub mod node_cache;
 pub mod ops;
+pub mod ordered;
 mod preempt;
 pub mod probe;
 pub mod recover;

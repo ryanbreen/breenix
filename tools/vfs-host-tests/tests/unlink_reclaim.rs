@@ -51,7 +51,8 @@ fn stopped(bytes: &[u8], ino: u64, full: bool) -> Stopped {
     assert_eq!(selected.global_reserve, (selected.total_blocks / 200).clamp(4096, 262144));
     if full { data::verify(&image, &walk, &mut report).unwrap(); }
     for (id, detail) in walk.space_findings() { report.error(id, detail); }
-    walk.check_files(full, &mut report).unwrap();
+    let ro_compat = u64::from_le_bytes(selected.raw[72..80].try_into().unwrap());
+    walk.check_files(full, ro_compat, &mut report).unwrap();
     let root = walk.roots.iter().find(|root| root.id == 1).unwrap();
     let mut stack = vec![root.ptr.addr];
     let mut records = (false, false);

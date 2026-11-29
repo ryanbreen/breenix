@@ -364,8 +364,11 @@ fn failure_latch_error_arms_are_named() {
     }
     let abandon = source.split_once("fn abandon(").unwrap().1;
     assert!(abandon.split("\n    fn ").next().unwrap().contains("state.fail(branch, error)"));
+    // Preparation names the step that failed, and the publication abandons
+    // N under that name; an ENOMEM parks N instead (DEV-88(3)).
+    assert!(source.contains("Err((branch, error)) => return self.abandon(frozen, branch, error),"));
     for branch in ["drain-dirty", "prepare-reap", "prepare-files", "open-next-generation"] {
-        assert!(source.contains(&alloc::format!(".abandon(frozen, \"{branch}\",")), "unnamed {branch}");
+        assert!(source.contains(&alloc::format!("(\"{branch}\", ")), "unnamed {branch}");
     }
     let mounts = include_str!("../../../kernel/src/fs/vfs/mount.rs");
     assert!(mounts.contains("append_failure_options(&mut options, fs.failure())"));

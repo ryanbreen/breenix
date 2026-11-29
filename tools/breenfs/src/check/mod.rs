@@ -66,7 +66,8 @@ fn run(path: &Path, full: bool, report: &mut Report) -> io::Result<bool> {
     for (id, detail) in walk.space_findings() {
         report.error(id, detail);
     }
-    walk.check_files(full, report)?;
+    // ro_compat bit 0 (TRIM) must be set while a TRIM item exists (F7).
+    walk.check_files(full, raw::u64_at(&m.raw, 72), report)?;
     Ok(true)
 }
 

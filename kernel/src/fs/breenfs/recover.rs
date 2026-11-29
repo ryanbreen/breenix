@@ -104,7 +104,7 @@ pub(crate) fn recover_detailed(
     }
     let (chosen_block, mut chosen) = chosen.ok_or_else(|| Failure::new(Error::NoGeneration, "generation", rejected, "valid-generation"))?;
     if writable {
-        if chosen.ro_compat != 0 {
+        if chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
             return Err(Failure::new(Error::ReadOnly, "writable-features", chosen_block, "writable-features"));
         }
         let mut changed = false;
@@ -168,10 +168,15 @@ pub(crate) fn recover_detailed(
             // Descendants outside the ORPHAN range are verified on demand.
             // Do not turn mount recovery into a whole-filesystem scrub.
             let orphan_failure = |error, stage, expected| Failure::new(error, stage, root.root.addr, expected);
-            if !btree::range(
+            // A pending trim (TRIM item) is consistent as it stands: reads
+            // stop at the recorded size and growth finishes the trim first.
+            // The mounted writer's publications continue it, parking a
+            // refused batch, so recovery reclaims orphans only (review M6).
+            if !btree::range_limit(
                 &DeviceStore(device), root.root,
                 super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, 0),
                 super::ops::key(super::ops::ORPHAN_OBJECT, format::ORPHAN, u64::MAX),
+                1,
             ).map_err(|error| orphan_failure(error.into(), "orphan-scan", "readable-orphan-range"))?.is_empty()
             {
                 let mut files = super::ops::Files::new(DeviceStore(device), &chosen, id, true)
@@ -181,7 +186,7 @@ pub(crate) fn recover_detailed(
                 }
                 let mut committer = commit::Committer::new(chosen);
                 chosen = files
-                    .fsync(device, &mut committer)
+                    .fsync_reclaiming(device, &mut committer)
                     .map_err(|error| orphan_failure(orphan_error(error), "orphan-commit", "durable-reclaim"))?;
                 if let Some(readers) = &readers {
                     (readers.published)(&chosen);

@@ -24,6 +24,9 @@ const EXTENT: u8 = 0x20;
 const INLINE: u8 = 0x21;
 const XATTR: u8 = 0x30;
 const ORPHAN: u8 = 0x40;
+const TRIM: u8 = 0x41;
+/// ro_compat bit 0: some root holds a TRIM item.
+pub const RO_COMPAT_TRIM: u64 = 1;
 
 const MAX_SYMLINK: usize = 4095;
 const MAX_XATTR_VALUE: usize = 4096;
@@ -157,18 +160,20 @@ struct Object<'a> {
     xattrs: Vec<(u64, &'a [u8])>,
 }
 
-/// One root's items grouped by object, and the inodes its ORPHAN items name.
+/// One root's items grouped by object, the inodes its ORPHAN items name, and its TRIM
+/// items' sizes by inode.
 struct Tree<'a> {
     root: &'a RootItem,
     objects: BTreeMap<u64, Object<'a>>,
     orphans: BTreeSet<u64>,
+    trims: BTreeMap<u64, u64>,
 }
 
 impl Walk<'_> {
     /// F1-F10 for each root, as errors prefixed with the root's id; the ROOT-name half of F10
     /// once. In full mode, F7's zero tails are read from the image.
     /// claim-lint:ok: docs/fs/breenfs-format.md section 3 (F1-F10) and section 5 (full mode).
-    pub fn check_files(&self, full: bool, report: &mut Report) -> io::Result<()> {
+    pub fn check_files(&self, full: bool, ro_compat: u64, report: &mut Report) -> io::Result<()> {
         let mut seen_names = BTreeSet::new();
         for root in &self.roots {
             if let Some(why) = name_problem(&root.name) {
@@ -186,6 +191,10 @@ impl Walk<'_> {
             let tree = Tree::build(root, &items);
             let mut out = Vec::new();
             tree.check(&self.dirhash_key, &mut out);
+            // F7: a writer that does not know TRIM may mount only read-only.
+            if !tree.trims.is_empty() && ro_compat & RO_COMPAT_TRIM == 0 {
+                out.push(("F7", format!("{} TRIM item(s), and M's ro_compat leaves bit 0 (TRIM) clear", tree.trims.len())));
+            }
             if full {
                 self.zero_tails(&tree, &mut out)?;
             }
@@ -224,8 +233,10 @@ impl Walk<'_> {
                 continue;
             };
             let size = u128::from(inode.size);
+            let trimmed = tree.pending_trim_from(ino);
             'extents: for &(offset, p) in &obj.extents {
-                if p.len() != 24 {
+                // Extents a pending trim removes keep the bytes they had.
+                if p.len() != 24 || trimmed.is_some_and(|from| u128::from(offset) >= from) {
                     continue;
                 }
                 let (phys_start, phys_len) = (u64_at(p, 0), u64::from(u32_at(p, 8)));
@@ -261,10 +272,15 @@ impl<'a> Tree<'a> {
     fn build(root: &'a RootItem, items: &[(Key, &'a [u8])]) -> Tree<'a> {
         let mut objects: BTreeMap<u64, Object<'a>> = BTreeMap::new();
         let mut orphans = BTreeSet::new();
+        let mut trims = BTreeMap::new();
         for &(k, p) in items {
             if k.object == ORPHAN_OBJECT {
                 if k.ty == ORPHAN {
                     orphans.insert(k.offset);
+                }
+                // N6 refuses a TRIM payload that is not 8 bytes.
+                if k.ty == TRIM && p.len() == 8 {
+                    trims.insert(k.offset, u64_at(p, 0));
                 }
                 continue;
             }
@@ -282,7 +298,14 @@ impl<'a> Tree<'a> {
         for obj in objects.values_mut() {
             obj.extents.sort_unstable_by_key(|e| e.0);
         }
-        Tree { root, objects, orphans }
+        Tree { root, objects, orphans, trims }
+    }
+
+    /// Where a regular file's extents may start: below its size rounded up to 4 KiB, or, with
+    /// a TRIM item, also at or past that item's size rounded up, where extents wait for their
+    /// trim batches (F7). The TRIM size equals the file's size.
+    fn pending_trim_from(&self, ino: u64) -> Option<u128> {
+        self.trims.get(&ino).map(|&end| u128::from(end).div_ceil(BLOCK_BYTES) * BLOCK_BYTES)
     }
 
     fn inode(&self, ino: u64) -> Option<&Inode> {
@@ -299,6 +322,14 @@ impl<'a> Tree<'a> {
                 self.contents(ino, inode, obj, &links, out);
             }
             self.xattr_items(ino, obj, key, out);
+        }
+        // F7: a TRIM item names a regular file and records its size.
+        for (&ino, &end) in &self.trims {
+            match self.inode(ino) {
+                Some(inode) if inode.kind == Some(REG) && inode.size == end => {}
+                Some(inode) => out.push(("F7", format!("TRIM for inode {ino} records size {end}; the inode (mode {:#o}) has size {}", inode.mode, inode.size))),
+                None => out.push(("F7", format!("TRIM names inode {ino}, which has no INODE item"))),
+            }
         }
     }
 
@@ -520,9 +551,11 @@ impl<'a> Tree<'a> {
     }
 
     /// F7: a regular file's extents are aligned, disjoint, start below its size rounded up to
-    /// 4 KiB, fit their REF and have flags 0; nblocks is their sum.
+    /// 4 KiB (or, with a TRIM item, at or past it), fit their REF and have flags 0; nblocks is
+    /// their sum.
     fn extent_geometry(&self, ino: u64, inode: &Inode, obj: &Object<'_>, out: &mut Findings) {
         let limit = u128::from(inode.size).div_ceil(BLOCK_BYTES) * BLOCK_BYTES;
+        let trimmed = self.pending_trim_from(ino);
         let mut reached: u128 = 0;
         let mut sum: u64 = 0;
         for &(offset, p) in &obj.extents {
@@ -543,7 +576,7 @@ impl<'a> Tree<'a> {
             if flags != 0 {
                 out.push(("F7", format!("{label}: flags {flags:#x}")));
             }
-            if u128::from(offset) >= limit {
+            if u128::from(offset) >= limit && !trimmed.is_some_and(|from| u128::from(offset) >= from) {
                 out.push(("F7", format!("{label}: starts at or past size {} rounded up to 4 KiB", inode.size)));
             }
             if u128::from(offset) < reached {

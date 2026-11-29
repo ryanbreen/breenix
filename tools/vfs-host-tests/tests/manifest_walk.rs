@@ -30,9 +30,12 @@ fn resolve(fs: &dyn FileSystem, path: &[Vec<u8>]) -> Arc<VNode> {
 // the sample's roughly 500 rows still exceed them without the reuse.
 const SAMPLE_ENTRIES: usize = 500;
 
+// It counts decodes, so it runs where no other check's mount holds the
+// process-wide decoded-node budget (crate::in_own_process).
 #[test]
 fn manifest_walk_sample_reuses_verified_decoded_nodes() {
-    manifest_walk(SAMPLE_ENTRIES, false);
+    crate::in_own_process(module_path!(), "manifest_walk_sample_reuses_verified_decoded_nodes",
+        || manifest_walk(SAMPLE_ENTRIES, false));
 }
 
 #[test]

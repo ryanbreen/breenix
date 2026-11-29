@@ -422,6 +422,12 @@ impl Walk<'_> {
                 }
                 size(0, &mut bad);
             }
+            (TREE_FS, 0x41) => {
+                if key.object != ORPHAN_OBJECT {
+                    bad.push("TRIM item outside the orphan object".into());
+                }
+                size(8, &mut bad);
+            }
             (TREE_FS, 0x10 | 0x11 | 0x30) => {}
             (_, ty) => bad.push(format!("type {ty:#04x} does not belong in a {} tree", tree_name(tree))),
         }
