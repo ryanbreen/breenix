@@ -749,6 +749,9 @@ struct MountState<W: Wait + 'static> {
     // The memory epoch of the last refused publication step, which a retry
     // waits to see change (`memory::ready`).
     memory_wait: Option<u64>,
+    // Refused publication steps since mount. Install clears `memory_wait`;
+    // this count lets a caller that waited see that one happened (review C2).
+    memory_waits: u64,
     // Installed N's pages, readable until that replay completes: the
     // scratch view does not hold N's drained extents.
     installed: Option<Arc<FrozenPages>>,
@@ -1541,6 +1544,16 @@ impl InodeCache {
     }
 }
 impl<W: Wait> MountState<W> {
+    /// Record a refused publication step: a retry waits for the memory epoch
+    /// to move.
+    fn wait_for_memory(&mut self) {
+        self.memory_wait = Some(memory::epoch());
+        self.memory_waits += 1;
+    }
+    /// Whether a publication waits for memory now, and the refusals so far.
+    fn memory_waiting(&self) -> (bool, u64) {
+        (self.parked.is_some() || self.memory_wait.is_some(), self.memory_waits)
+    }
     fn read_only(&self) -> bool {
         self.closed || self.failed || self.committer.as_ref().is_none_or(Committer::read_only)
     }
@@ -1951,7 +1964,7 @@ impl<W: Wait> MountState<W> {
                 // A refusal in the copy's tree or space maps arrives as a
                 // metadata allocation failure (review C1): classify by errno.
                 Err(error) if errno(error) == Errno(ENOMEM) => {
-                    self.memory_wait = Some(memory::epoch());
+                    self.wait_for_memory();
                     return Replayed::More;
                 }
                 Err(error) => return Replayed::Failed(error),
@@ -1973,7 +1986,7 @@ impl<W: Wait> MountState<W> {
                 // the whole record again when memory frees.
                 Err(error) if errno(error) == Errno(ENOMEM) => {
                     let copy = self.next_files.take();
-                    self.memory_wait = Some(memory::epoch());
+                    self.wait_for_memory();
                     if self.stale_views.is_none() {
                         self.stale_views = copy.map(|copy| (copy, None, None));
                     }
@@ -3441,6 +3454,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 replay_cursor: ReplayCursor::default(),
                 parked: None,
                 memory_wait: None,
+                memory_waits: 0,
                 installed: None,
                 stale_views: None,
                 refresh: OrderedSet::new(),
@@ -4688,7 +4702,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 match self.publication_storage() {
                     Ok(storage) => (group, prepared_slot) = storage,
                     Err(error) => {
-                        guard.memory_wait = Some(memory::epoch());
+                        guard.wait_for_memory();
                         return Err(error);
                     }
                 }
@@ -4756,7 +4770,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if fsync { self.inner.signal.requested.store(true, Ordering::Release); }
                 if pressure { self.inner.signal.pressure.store(true, Ordering::Release); }
                 state.reservation_pressure |= reservation_pressure;
-                state.memory_wait = Some(memory::epoch());
+                state.wait_for_memory();
                 Err(error)
             };
             if !memory::ready(state.memory_wait) {
@@ -5047,7 +5061,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let copy = frozen.files.take();
         {
             let mut state = self.mutation_lock(CostOp::Commit);
-            state.memory_wait = Some(memory::epoch());
+            state.wait_for_memory();
             state.parked = Some(frozen);
         }
         drop(copy);
@@ -5928,7 +5942,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // Close mutation admission before requesting the final generation.
         // The worker remains live until that generation's receipt completes.
         let signal = &self.inner.signal;
-        {
+        let (waited_before, waits_before) = {
             let mut state = self.inner.state.lock();
             if state.closed {
                 if signal.stop.load(Ordering::Acquire) && !signal.started.load(Ordering::Acquire)
@@ -5950,18 +5964,24 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 return Err(Errno(EBUSY));
             }
             state.closed = true;
-        }
+            state.memory_waiting()
+        };
         self.stop_scrub(deadline)?;
         let result = mapped.and_then(|()| self.sync_generation(Some(deadline), true));
         if let Err(error) = result {
             let mut state = self.inner.state.lock();
+            // N can install between the sync's deadline and this lock, which
+            // clears the parked slot and the memory wait (review C2): the
+            // timeout was spent waiting for memory if N waited when the sync
+            // began, a step was refused during it, or N waits now.
+            let (waiting, waits) = state.memory_waiting();
+            let waited = waited_before || waiting || waits != waits_before;
             // An allocation refusal is not a storage failure (DEV-79(3b),
             // review C7): the sync's retention was refused, or its deadline
             // passed while N waits for memory. Reopen admission and report
             // ENOMEM, so the caller can retry teardown, as after a refused
             // writeback above. The scrub stopped above stays stopped.
-            let refused = !state.failed && (error == Errno(ENOMEM)
-                || (error == Errno(ETIMEDOUT) && (state.parked.is_some() || state.memory_wait.is_some())));
+            let refused = !state.failed && (error == Errno(ENOMEM) || (error == Errno(ETIMEDOUT) && waited));
             if refused {
                 state.closed = false;
                 state.reap_shutdown = false;
