@@ -1377,7 +1377,7 @@ fn m3_a_crash_between_trim_batches_resumes_at_mount() {
 fn c1_growth_after_a_shrink_during_a_freeze_finishes_the_replayed_trim() {
     const PAGES: u64 = 40;
     let block = BLOCK_SIZE as u64;
-    let (disk, fs) = mount(image(16384, 64, &[(b"file", 0, 0)]), true, 2_415_156_200);
+    let (disk, fs) = mount(image(16384, 4096, &[(b"file", 0, 0)]), true, 2_415_156_200);
     let node = open(&fs, b"file");
     // One page in every other block: N's drain maps each as its own extent,
     // more than one trim batch removes.
