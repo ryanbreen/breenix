@@ -69,10 +69,6 @@ impl Commands {
     pub fn fence(&mut self, mob: u32, value: u64) {
         self.command(cmd::MOB_FENCE64, &[value as u32, (value >> 32) as u32, mob, 0]);
     }
-    /// DX_MOB_FENCE_64 at a byte offset of the fence MOB.
-    pub fn fence_at(&mut self, mob: u32, offset: u32, value: u64) {
-        self.command(cmd::MOB_FENCE64, &[value as u32, (value >> 32) as u32, mob, offset]);
-    }
     pub fn nop_error(&mut self) { self.command(cmd::NOP_ERROR, &[]); }
     pub fn destroy_screen(&mut self) { self.command(cmd::DESTROY_SCREEN, &[0]); }
     pub fn unbind_screen(&mut self) { self.command(cmd::BIND_SCREEN, &[0, wire::INVALID, 0, 0]); }

@@ -392,9 +392,12 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
         let fence = c.device_fence();
         let bind = dev::set_scanout(Tag::Submit { ctx: ctx_id, serial, last: false }, ctx_id, id, width, height);
         let flush = dev::flush_resource(Tag::Submit { ctx: ctx_id, serial, last: true }, ctx_id, fence, id, width, height);
-        let (Some(bind), Some(flush)) = (bind, flush) else {
+        let (Some(mut bind), Some(mut flush)) = (bind, flush) else {
             return Some(Err(EIO));
         };
+        if let Err(e) = bind.prepare().and_then(|()| flush.prepare()) {
+            return Some(Err(e));
+        }
         #[cfg(target_arch = "x86_64")]
         if dev::backend() == abi::backend::GK208 {
             // Record the submitted resources, not the test point's fired flag.
@@ -458,6 +461,7 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
             },
         );
         let epoch = c.epoch;
+        bind.admit();
         c.backlog.push_back((epoch, bind));
         c.backlog.push_back((epoch, flush));
         c.flush();

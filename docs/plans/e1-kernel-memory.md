@@ -2509,6 +2509,32 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - Boot attachment reserves controller tracking before starting an individual controller; PCI discovery
   and AHCI poller thread construction remain in the existing PCI and task bootstrap APIs.
 
+#### E1-19 checkpoint (DEV-39(2), DEV-69, DEV-70)
+
+- `gpu/dev.rs` now splits preparation, admission and dispatch. Callers reserve the SVGA
+  command header and payload before queueing, then commit the screen plan at admission
+  because another queued binding can depend on that plan. Dispatch assigns the fence slot
+  and consumes the prepared DMA and a slot from the device's probe-time queue reservation.
+- Virtual context and resource retirement use the existing core backlog and receipt
+  reservation, with SVGA reserving its own command and effect storage at creation. The
+  VirGL reservation still wraps its native UNREF or DESTROY request.
+- Window commit prepares damage, history capacity and the seal's writer references before
+  installing a pending frame. The publisher walks window IDs and takes ready state in place
+  because copying pending damage during publication could allocate after acceptance.
+- Hardware input prepares both reader views before updating the ledger, device state or
+  reader queues. A refused physical batch advances the detachment barrier, increments
+  `input_oom_batches` and marks the next report from that device with loss. A loss-only
+  report stays queued until it can be delivered.
+- The SVGA control command that starts or preempts the queue uses its own reserved DMA.
+  The reset teardown still needs an architectural decision. It encodes all old-generation
+  objects into one command buffer and can exceed its 524,288-byte limit for a live set
+  permitted by the surface table and per-owner quota. The host fixture reached 524,320 bytes
+  with 13,108 bound surfaces. Batching teardown changes the confirmation boundary.
+  Capping admission instead changes the supported capacity. Both choices need a ruling.
+- The conversion guard remains red. Other driver, GPU, console, TTY, graphics, input and
+  window inventory work is pending, including reset cleanup and allocation-free restart.
+  No E1-19 inventory rows were found under `fs/` or `memory/`.
+
 ### E1-21: the compile-time end state
 
 - Change:

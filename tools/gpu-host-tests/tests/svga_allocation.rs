@@ -13,9 +13,6 @@ thread_local! {
 // boundary here, independently for the payload and header.
 struct DmaBox(usize);
 impl DmaBox {
-    fn new(bytes: usize) -> Self {
-        Self::try_new(bytes).expect("DMA refused")
-    }
     fn try_new(bytes: usize) -> Option<Self> {
         let ordinal = ATTEMPTS.get() + 1;
         ATTEMPTS.set(ordinal);

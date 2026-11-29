@@ -2511,7 +2511,10 @@ fn open_input(
         return SyscallResult::Err(super::errno::ENOTDIR as u64);
     }
     let object: alloc::sync::Arc<dyn crate::ipc::object::IpcFile> = match injector {
-        Some(injector) => crate::input::stream::InputFile::open(injector),
+        Some(injector) => match crate::input::stream::InputFile::open(injector) {
+            Ok(file) => file,
+            Err(e) => return SyscallResult::Err(e),
+        },
         None => match alloc::sync::Arc::try_new(crate::fs::devfs::input::Directory::default()) {
             Ok(directory) => directory,
             Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),

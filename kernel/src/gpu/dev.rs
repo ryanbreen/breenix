@@ -106,6 +106,28 @@ pub enum Request {
     Gk208(crate::gk208::adapter::Request),
 }
 
+/// Backing allocated at object creation, consumed when the object retires.
+pub(super) enum Retirement {
+    Virgl(virgl::Request),
+    Svga(svga::Retirement),
+}
+
+impl Retirement {
+    pub(super) fn resource(self, serial: u64, id: u32, pages: Arc<Pages>) -> Request {
+        match self {
+            Self::Virgl(req) => Request::Virgl(virgl::resource_unref(req, serial, id, pages)),
+            Self::Svga(reserved) => Request::Svga(svga::resource_unref(Tag::Sync(serial), id, pages, reserved)),
+        }
+    }
+
+    pub(super) fn context(self, serial: u64, id: u32) -> Request {
+        match self {
+            Self::Virgl(req) => Request::Virgl(req),
+            Self::Svga(reserved) => Request::Svga(svga::ctx_destroy(Tag::Sync(serial), id, reserved)),
+        }
+    }
+}
+
 /// A request the device has returned: the answer, the fence it echoes, and whether the
 /// answer carries a fence at all.
 pub struct Done {
@@ -143,6 +165,24 @@ pub enum Reap {
 }
 
 impl Request {
+    /// Fallible preparation before the core publishes this request. SVGA
+    /// dispatch consumes this storage before it assigns the physical fence.
+    pub(super) fn prepare(&mut self) -> Result<(), i64> {
+        if let Self::Svga(req) = self {
+            req.prepare().map_err(|err| match err {
+                svga::Error::NoMemory => crate::syscall::errno::ENOMEM as i64,
+                _ => crate::syscall::errno::EIO as i64,
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn admit(&mut self) {
+        if let Self::Svga(req) = self {
+            req.admit();
+        }
+    }
+
     pub fn tag(&self) -> Tag {
         match self {
             Request::Virgl(r) => r.tag,
@@ -312,10 +352,12 @@ pub fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
 }
 
 pub fn ctx_destroy(tag: Tag, ctx: u32) -> Option<Request> {
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (tag, ctx);
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::resource::ctx_destroy(tag, ctx).map(Request::Gk208),
-        backend::SVGA3D_DX => Some(Request::Svga(svga::ctx_destroy(tag, ctx))),
+
         _ => None,
     }
 }
@@ -360,10 +402,12 @@ pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request>
 }
 
 pub fn resource_unref(tag: Tag, id: u32, backing: Option<Arc<Pages>>) -> Option<Request> {
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (tag, id, backing);
     match backend() {
         #[cfg(target_arch = "x86_64")]
         backend::GK208 => crate::gk208::resource::resource_unref(tag, id, backing).map(Request::Gk208),
-        backend::SVGA3D_DX => Some(Request::Svga(svga::resource_unref(tag, id, backing))), _ => None }
+        _ => None }
 }
 
 /// An upload of the box `(x, y, w, h)` of resource `id`'s backing (at `offset`, `stride`

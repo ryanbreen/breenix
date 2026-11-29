@@ -115,17 +115,19 @@ impl Damage {
     /// Add `other`, keeping at most `limits::MAX_DAMAGE` rectangles: past that the union
     /// is replaced by its bounding rectangle.
     pub fn add(&mut self, other: &Damage) {
+        if self.try_add(other).is_err() {
+            *self = Damage::Full;
+        }
+    }
+
+    pub fn try_add(&mut self, other: &Damage) -> Result<(), i32> {
         match (&mut *self, other) {
             (Damage::Full, _) => {}
             (_, Damage::Full) => *self = Damage::Full,
             (Damage::Rects(mine), Damage::Rects(theirs)) => {
-                for r in theirs.iter().filter(|r| !r.is_empty()) {
-                    if mine.try_reserve(1).is_err() {
-                        *self = Damage::Full;
-                        return;
-                    }
-                    mine.push(*r);
-                }
+                let added = theirs.iter().filter(|r| !r.is_empty());
+                mine.try_reserve(added.clone().count()).map_err(|_| breengel_abi::errno::ENOMEM)?;
+                mine.extend(added.copied());
                 if mine.len() > limits::MAX_DAMAGE {
                     let b = bounds(mine);
                     mine.clear();
@@ -133,6 +135,7 @@ impl Damage {
                 }
             }
         }
+        Ok(())
     }
 
     /// The rectangles of the damage in a `width` x `height` window.
@@ -172,7 +175,6 @@ pub struct Waits {
     pub gate: WaitQueueHead,
 }
 
-#[derive(Clone)]
 pub struct Pending {
     pub uid: u64,
     pub commit_id: u64,

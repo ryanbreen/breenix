@@ -42,6 +42,16 @@ use memory::PageTree;
 /// Fence slots of 8 bytes in the one-page fence MOB. Each fenced request takes the next;
 /// at most `QUEUE_CAPACITY` buffers are outstanding, far fewer than the slots.
 const FENCE_SLOTS: u64 = (PAGE / 8) as u64;
+const FENCE_WORDS: usize = 6;
+
+type CommandDma = (DmaBox, DmaBox);
+
+#[derive(Clone, Copy)]
+struct Scanout {
+    sid: u32,
+    width: u32,
+    height: u32,
+}
 
 /// Entries in each context's view tables: the process's resource quota (256), the
 /// context's own targets and textures, and views whose resources were destroyed since the
@@ -102,8 +112,10 @@ struct Pool {
 }
 
 impl Pool {
-    fn new(lo: u32, hi: u32) -> Pool {
-        Pool { next: lo, hi, free: Vec::new() }
+    fn new(lo: u32, hi: u32) -> Result<Pool, Error> {
+        let mut free = Vec::new();
+        free.try_reserve_exact((hi - lo) as usize).map_err(|_| Error::NoMemory)?;
+        Ok(Pool { next: lo, hi, free })
     }
     fn take(&mut self) -> Option<u32> {
         if let Some(id) = self.free.pop() {
@@ -190,40 +202,31 @@ fn with_ids<R>(f: impl FnOnce(&mut Ids) -> R) -> Option<R> {
 impl Ids {
     /// Return the ids of the unowned objects the device does not have.
     fn collect(&mut self) {
-        let gone: Vec<u32> = self.res.iter()
-            .filter(|(_, s)| !s.owned && !s.defined && !s.mob.as_ref().is_some_and(|m| m.defined))
-            .map(|(&id, _)| id).collect();
-        for id in gone {
-            if let Some(s) = self.res.remove(&id) {
-                self.sids.give(s.sid);
-                if let Some(m) = s.mob {
-                    self.mobs.give(m.id);
-                }
+        self.res.retain(|_, s| {
+            if s.owned || s.defined || s.mob.as_ref().is_some_and(|m| m.defined) {
+                return true;
             }
-        }
-        let gone: Vec<u32> = self.ctxs.iter()
-            .filter(|(_, d)| !d.owned && !d.defined && d.mobs_defined == 0)
-            .map(|(&id, _)| id).collect();
-        for id in gone {
-            if let Some(d) = self.ctxs.remove(&id) {
-                self.cids.give(d.cid);
-                self.mobs.give(d.objects.state.id);
-                for (_, m) in &d.objects.cotables {
-                    self.mobs.give(m.id);
-                }
+            self.sids.give(s.sid);
+            if let Some(m) = &s.mob { self.mobs.give(m.id); }
+            false
+        });
+        self.ctxs.retain(|_, d| {
+            if d.owned || d.defined || d.mobs_defined != 0 {
+                return true;
             }
-        }
-        let gone: Vec<u32> = self.transient.iter()
-            .filter(|(_, t)| !t.owned && !t.defined && !t.mob.as_ref().is_some_and(|m| m.defined))
-            .map(|(&sid, _)| sid).collect();
-        for sid in gone {
-            if let Some(t) = self.transient.remove(&sid) {
-                self.sids.give(sid);
-                if let Some(m) = t.mob {
-                    self.mobs.give(m.id);
-                }
+            self.cids.give(d.cid);
+            self.mobs.give(d.objects.state.id);
+            for (_, m) in &d.objects.cotables { self.mobs.give(m.id); }
+            false
+        });
+        self.transient.retain(|&sid, t| {
+            if t.owned || t.defined || t.mob.as_ref().is_some_and(|m| m.defined) {
+                return true;
             }
-        }
+            self.sids.give(sid);
+            if let Some(m) = &t.mob { self.mobs.give(m.id); }
+            false
+        });
         self.orphans = self.res.values().any(|s| !s.owned)
             || self.ctxs.values().any(|d| !d.owned)
             || self.transient.values().any(|t| !t.owned);
@@ -450,6 +453,14 @@ impl Builder {
     pub fn new() -> Builder {
         Builder { c: Commands::new(), effects: Vec::new() }
     }
+    fn reserve(words: usize, effects: usize) -> Result<Self, Error> {
+        let mut commands = Vec::new();
+        commands.try_reserve_exact(words).map_err(|_| Error::NoMemory)?;
+        let mut marks = Vec::new();
+        marks.try_reserve_exact(effects).map_err(|_| Error::NoMemory)?;
+        Ok(Self { c: Commands::from_words(commands), effects: marks })
+    }
+
     /// The next command has effect `what`.
     pub fn mark(&mut self, what: What) {
         self.effects.push((self.c.bytes(), what));
@@ -512,31 +523,112 @@ pub struct Request {
     upload: bool,
     /// The backend's own buffer: its answer goes to no caller.
     internal: bool,
+    dma: Option<CommandDma>,
+    scanout: Option<Scanout>,
+    refused_create: Option<u32>,
 }
 
 impl Request {
     fn new(tag: Tag, fence: Option<u64>, dx: Option<u32>, b: Builder) -> Request {
         Request {
             tag, fence, dx, words: Payload::Words(b.c.into_words()), keep: Vec::new(), effects: b.effects, release: Vec::new(),
-            upload: false, internal: false,
+            upload: false, internal: false, dma: None, scanout: None, refused_create: None,
         }
     }
     /// A request with no device work: it is answered COMPLETED in queue order.
     fn null(tag: Tag) -> Request {
         Request::new(tag, None, None, Builder::new())
     }
+    /// Reserve the exact command footprint while the request is still rejectable.
+    /// The core serializes the scanout plan with admission of every prepared request.
+    pub(super) fn prepare(&mut self) -> Result<(), Error> {
+        if let Some(scanout) = self.scanout {
+            let planned = with_ids(|ids| ids.screen_plan).ok_or(Error::DeviceFault)?;
+            let mut b = Builder::reserve(18, 3)?;
+            if planned != Some((scanout.width, scanout.height)) {
+                if planned.is_some() {
+                    b.mark(What::Screen(None));
+                    b.c.destroy_screen();
+                }
+                b.mark(What::Screen(Some((scanout.width, scanout.height))));
+                b.c.screen(scanout.width, scanout.height);
+            }
+            b.mark(What::ScreenSid(Some(scanout.sid)));
+            b.c.bind_screen(scanout.sid);
+            self.words = Payload::Words(b.c.into_words());
+            self.effects = b.effects;
+        }
+        let n = self.words.len() + FENCE_WORDS * usize::from(self.fence.is_some());
+        if n > wire::CB_MAX_BYTES / 4 || (self.fence.is_some() && self.dx.is_none()) {
+            return Err(Error::InvalidCommand);
+        }
+        if n != 0 && self.dma.is_none() {
+            self.dma = Some(backing::allocate(n * 4, wire::CB_HEADER).ok_or(Error::NoMemory)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn admit(&mut self) {
+        self.refused_create = None;
+        if let Some(scanout) = self.scanout.take() {
+            with_ids(|ids| ids.screen_plan = Some((scanout.width, scanout.height)));
+        }
+    }
+
     pub fn is_upload(&self) -> bool {
         self.upload
     }
 }
 
+pub(super) struct Retirement {
+    builder: Builder,
+    dma: CommandDma,
+    keep: Vec<Keep>,
+    release: Vec<Release>,
+}
+
+impl Retirement {
+    fn reserve(words: usize, effects: usize) -> Option<Self> {
+        let mut keep = Vec::new();
+        keep.try_reserve_exact(1).ok()?;
+        let mut release = Vec::new();
+        release.try_reserve_exact(1).ok()?;
+        let builder = Builder::reserve(words, effects).ok()?;
+        let dma = backing::allocate(words * 4, wire::CB_HEADER)?;
+        Some(Self { builder, dma, keep, release })
+    }
+
+    pub(super) fn context() -> Option<Self> {
+        // Unbind, destroy, and the context's eight MOBs.
+        Self::reserve(5 + 3 + 8 * 3, 9)
+    }
+
+    pub(super) fn resource() -> Option<Self> {
+        // Unbind scanout, unbind surface, destroy surface, destroy MOB.
+        Self::reserve(4 + 4 + 3 + 3, 4)
+    }
+
+    fn request(self, tag: Tag, release: Release, pages: Option<Arc<Pages>>) -> Request {
+        let mut req = Request::new(tag, None, None, self.builder);
+        req.dma = Some(self.dma);
+        req.keep = self.keep;
+        req.release = self.release;
+        if let Some(pages) = pages { req.keep.push(Keep::Pages(pages)); }
+        req.release.push(release);
+        req
+    }
+}
+
 impl Drop for Request {
     fn drop(&mut self) {
-        if self.release.is_empty() {
+        if self.release.is_empty() && self.refused_create.is_none() {
             return;
         }
         let release = core::mem::take(&mut self.release);
         with_ids(|ids| {
+            if let Some(ctx) = self.refused_create.take() {
+                if let Some(context) = ids.ctxs.get_mut(&ctx) { context.owned = false; }
+            }
             for r in release {
                 match r {
                     Release::Resource(id) => {
@@ -657,6 +749,7 @@ pub struct Device {
     resetting: Option<Sent>,
     /// A buffer destroying orphaned objects is on the device.
     cleaning: bool,
+    service_dma: Option<CommandDma>,
 }
 
 impl Device {
@@ -668,11 +761,13 @@ impl Device {
         pci.enable_memory_space();
         pci.enable_bus_master();
         let registers = crate::memory::physical_memory_offset().as_u64() + bar.address;
+        let mut pending = VecDeque::new();
+        pending.try_reserve_exact(wire::QUEUE_CAPACITY).map_err(|_| Error::NoMemory)?;
         let mut dev = Self {
             registers,
             profile: Profile { dx: 0, bgra: 0, rgba: 0, r8: 0, width: 0, height: 0, screen_width: 0, screen_height: 0, contexts: 0, surfaces: 0 },
-            pending: VecDeque::new(), tables: Vec::new(), fence: None, next_id: 1, next_slot: 0, stopped: true,
-            resetting: None, cleaning: false,
+            pending, tables: Vec::new(), fence: None, next_id: 1, next_slot: 0, stopped: true,
+            resetting: None, cleaning: false, service_dma: None,
         };
         dev.write(wire::reg::ID, wire::ID_3);
         if dev.read(wire::reg::ID) != wire::ID_3 { return Err(Error::DeviceFault); }
@@ -691,6 +786,7 @@ impl Device {
         if dev.cap(cap::FLOAT2) & cap::VERTEX_BUFFER == 0 || dev.cap(cap::UINT4) & cap::VERTEX_BUFFER == 0 {
             return Err(Error::Unsupported("vertex stream formats"));
         }
+        dev.service_dma = Some(backing::allocate(3 * 4, wire::CB_HEADER).ok_or(Error::NoMemory)?);
         dev.write(wire::reg::IRQMASK, 0);
         dev.write(wire::reg::ENABLE, 1);
         dev.write(wire::reg::CONFIG_DONE, 1);
@@ -738,35 +834,41 @@ impl Device {
     /// A command buffer of `body` followed by `tail`.
     fn buffer_of(&mut self, dx: Option<u32>, body: &Payload, tail: &[u32]) -> Result<(DmaBox, DmaBox, u64), Error> {
         let n = body.len() + tail.len();
-        if n == 0 || n * 4 > wire::CB_MAX_BYTES { return Err(Error::InvalidCommand); }
+        if n == 0 || n > wire::CB_MAX_BYTES / 4 { return Err(Error::InvalidCommand); }
+        let dma = backing::allocate(n * 4, wire::CB_HEADER).ok_or(Error::NoMemory)?;
+        Ok(self.fill_buffer(dma, dx, body, tail))
+    }
+
+    fn fill_buffer(&mut self, (mut header, mut payload): CommandDma, dx: Option<u32>,
+        body: &Payload, tail: &[u32]) -> (DmaBox, DmaBox, u64) {
         let id = self.take_id();
-        let (mut header, mut payload) = backing::allocate(n * 4, wire::CB_HEADER).ok_or(Error::NoMemory)?;
         for i in 0..body.len() { payload.put_u32(i * 4, body.word(i)); }
         for (i, &word) in tail.iter().enumerate() { payload.put_u32((body.len() + i) * 4, word); }
+        header.put_u32(0, wire::status::PENDING);
+        header.put_u32(4, 0);
         header.put_u64(8, id);
         header.put_u32(16, wire::CB_NO_IRQ | if dx.is_some() { wire::CB_DX_CONTEXT } else { 0 });
-        header.put_u32(20, payload.len() as u32);
+        header.put_u32(20, ((body.len() + tail.len()) * 4) as u32);
         header.put_u64(24, payload.addr());
         header.put_u32(36, dx.unwrap_or(0));
         payload.publish();
         header.publish();
-        Ok((header, payload, id))
+        (header, payload, id)
     }
 
     /// A device-context command: answered synchronously (`svga_reg.h`, device context).
     fn device_command(&mut self, words: &[u32]) -> Result<(), Error> {
-        let (header, payload, _) = self.buffer(None, words)?;
+        let dma = self.service_dma.take().ok_or(Error::DeviceFault)?;
+        let (header, payload, id) = self.fill_buffer(dma, None, &Payload::Words(Vec::new()), words);
         self.issue(&header, wire::CB_DEVICE);
         header.observe();
-        match header.u32_at(0) {
-            wire::status::COMPLETED => Ok(()),
-            wire::status::PENDING => {
-                core::mem::forget(header);
-                core::mem::forget(payload);
-                Err(Error::DeviceFault)
-            }
-            s => Err(Error::Refused(s)),
+        let status = header.u32_at(0);
+        if header.u64_at(8) != id || status == wire::status::PENDING {
+            core::mem::forget((header, payload));
+            return Err(Error::DeviceFault);
         }
+        self.service_dma = Some((header, payload));
+        if status == wire::status::COMPLETED { Ok(()) } else { Err(Error::Refused(status)) }
     }
 
     /// Start (or restart after an error stopped it) command queue 0.
@@ -817,10 +919,10 @@ impl Device {
             self.exec_init(commands.words())?;
         }
         *IDS.lock() = Some(Ids {
-            sids: Pool::new(1, surfaces as u32),
-            mobs: Pool::new(1, mobs as u32),
+            sids: Pool::new(1, surfaces as u32)?,
+            mobs: Pool::new(1, mobs as u32)?,
             // Reserve ID 0 for READBACK's display selector.
-            cids: Pool::new(1, contexts as u32),
+            cids: Pool::new(1, contexts as u32)?,
             gen: 0,
             res: BTreeMap::new(),
             ctxs: BTreeMap::new(),
@@ -878,9 +980,8 @@ impl Device {
         Ok(())
     }
 
-    /// Make `req` the device's: build and issue its command buffer, or give it back when
-    /// the queue is full.
-    pub fn send(&mut self, req: Request) -> Result<(), Request> {
+    /// Issue an admitted command. Only queue and device state can defer it.
+    pub fn send(&mut self, mut req: Request) -> Result<(), Request> {
         if self.stopped || self.resetting.is_some() || !self.has_room(1) {
             return Err(req);
         }
@@ -888,27 +989,24 @@ impl Device {
             self.pending.push_back(Sent { req, header: None, _payload: None, id: 0, slot: None });
             return Ok(());
         }
-        // A fence is a DX command: a request without a DX context carries no fence.
-        if req.fence.is_some() && req.dx.is_none() {
-            return Err(req);
-        }
-        let mut tail = Commands::new();
-        let mut slot = None;
-        if let (Some(fence), Some((mob, tree))) = (req.fence, self.fence.as_ref()) {
-            let s = self.next_slot % FENCE_SLOTS;
-            // Clear the slot before the device can write it.
-            tree.data.write(s as usize * 8, &0u64.to_le_bytes());
-            tree.data.maintain(s as usize * 8, 8, false);
-            tail.fence_at(*mob, s as u32 * 8, fence);
-            slot = Some(s);
-        }
-        let (header, payload, id) = match self.buffer_of(req.dx, &req.words, tail.words()) {
-            Ok(b) => b,
-            Err(_) => return Err(req),
-        };
-        if slot.is_some() {
+        let Some(dma) = req.dma.take() else { return Err(req) };
+        let mut tail = [0; FENCE_WORDS];
+        let slot = if let Some(fence) = req.fence {
+            let Some((mob, tree)) = &self.fence else {
+                req.dma = Some(dma);
+                return Err(req);
+            };
+            let slot = self.next_slot % FENCE_SLOTS;
+            tree.data.write(slot as usize * 8, &0u64.to_le_bytes());
+            tree.data.maintain(slot as usize * 8, 8, false);
+            tail = [wire::cmd::MOB_FENCE64, 16, fence as u32, (fence >> 32) as u32, *mob, slot as u32 * 8];
             self.next_slot += 1;
-        }
+            Some(slot)
+        } else {
+            None
+        };
+        let tail = if slot.is_some() { &tail[..] } else { &[] };
+        let (header, payload, id) = self.fill_buffer(dma, req.dx, &req.words, tail);
         self.issue(&header, 0);
         self.pending.push_back(Sent { req, header: Some(header), _payload: Some(payload), id, slot });
         Ok(())
@@ -1008,7 +1106,7 @@ impl Device {
         }
         let mut req = Request::new(Tag::Background, None, None, b);
         req.internal = true;
-        self.cleaning = self.send(req).is_ok();
+        self.cleaning = req.prepare().is_ok() && self.send(req).is_ok();
     }
 
     /// Start a reset: preempt the queued buffers the device has not started
@@ -1181,13 +1279,15 @@ pub fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
         let gen = ids.gen;
         ids.ctxs.insert(ctx, Dx { cid, gen, owned: true, defined: false, mobs_defined: 0, objects: context })
     });
+    req.refused_create = Some(ctx);
+    req.prepare().ok()?;
     Some(req)
 }
 
 /// Destroy core context `ctx`'s DX context and its MOBs. The context's memory stays with
 /// the backend until the device no longer has its MOBs.
-pub fn ctx_destroy(tag: Tag, ctx: u32) -> Request {
-    let mut b = Builder::new();
+pub(super) fn ctx_destroy(tag: Tag, ctx: u32, mut reserved: Retirement) -> Request {
+    let b = &mut reserved.builder;
     with_ids(|ids| {
         let Some(d) = ids.ctxs.get(&ctx) else { return };
         if d.defined {
@@ -1203,9 +1303,7 @@ pub fn ctx_destroy(tag: Tag, ctx: u32) -> Request {
             }
         }
     });
-    let mut req = Request::new(tag, None, None, b);
-    req.release.push(Release::Context(ctx));
-    req
+    reserved.request(tag, Release::Context(ctx), None)
 }
 
 /// Context attachment has no SVGA counterpart: surfaces are device-wide. Answered in order.
@@ -1275,8 +1373,8 @@ pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request>
 
 /// Destroy resource `id`'s surface and MOB. The request keeps `backing` until the device
 /// has answered; the backend keeps the MOB's page tree until the device no longer has it.
-pub fn resource_unref(tag: Tag, id: u32, backing: Option<Arc<Pages>>) -> Request {
-    let mut b = Builder::new();
+pub(super) fn resource_unref(tag: Tag, id: u32, backing: Arc<Pages>, mut reserved: Retirement) -> Request {
+    let b = &mut reserved.builder;
     with_ids(|ids| {
         let screen = ids.screen_sid;
         let Some(s) = ids.res.get(&id) else { return };
@@ -1298,12 +1396,7 @@ pub fn resource_unref(tag: Tag, id: u32, backing: Option<Arc<Pages>>) -> Request
             b.c.destroy_mob(m.id);
         }
     });
-    let mut req = Request::new(tag, None, None, b);
-    if let Some(p) = backing {
-        req.keep.push(Keep::Pages(p));
-    }
-    req.release.push(Release::Resource(id));
-    req
+    reserved.request(tag, Release::Resource(id), Some(backing))
 }
 
 /// An upload of resource `id`'s backing to its surface, in context `ctx`, fenced:
@@ -1347,28 +1440,11 @@ pub fn submit(tag: Tag, ctx: u32, fence: Option<u64>, mut chunk: encode::Chunk) 
 /// Bind resource `id` to the screen target, defining the screen target at the resource's
 /// size first when it is not that size.
 pub fn set_scanout(tag: Tag, id: u32, width: u32, height: u32) -> Option<Request> {
-    let mut b = Builder::new();
-    with_ids(|ids| {
-        let s = ids.res.get(&id)?;
-        if s.flags & wire::bind::SCREEN == 0 {
-            return None;
-        }
-        let sid = s.sid;
-        if ids.screen_plan != Some((width, height)) {
-            if ids.screen_plan.is_some() {
-                b.mark(What::Screen(None));
-                b.c.destroy_screen();
-            }
-            b.mark(What::Screen(Some((width, height))));
-            b.c.screen(width, height);
-            ids.screen_plan = Some((width, height));
-        }
-        b.mark(What::ScreenSid(Some(sid)));
-        b.c.bind_screen(sid);
-        Some(())
-    })
-    .flatten()?;
-    Some(Request::new(tag, None, None, b))
+    let sid = with_ids(|ids| ids.res.get(&id)
+        .filter(|s| s.flags & wire::bind::SCREEN != 0).map(|s| s.sid)).flatten()?;
+    let mut req = Request::null(tag);
+    req.scanout = Some(Scanout { sid, width, height });
+    Some(req)
 }
 
 /// Update the screen target from its bound surface, fenced in context `ctx`.

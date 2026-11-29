@@ -350,7 +350,7 @@ struct Ctx {
     busy: bool,
     device_alive: bool,
     /// VirGL reserves CTX_DESTROY and its receipt before sending CTX_CREATE.
-    destroy: Option<(u64, virgl::Request)>,
+    destroy: Option<(u64, dev::Retirement)>,
     issued: u32,
     done_upto: u32,
     early: BTreeSet<u32>,
@@ -524,7 +524,7 @@ struct Res {
     pitch: u32,
     backing: Arc<Pages>,
     /// VirGL reserves the command and its receipt before creating the device resource.
-    unref: Option<(u64, virgl::Request)>,
+    unref: Option<(u64, dev::Retirement)>,
     /// The reset epoch it was created in.
     epoch: u64,
     generation: u64,
@@ -621,7 +621,7 @@ struct Core {
     /// Requests not yet in the control queue, in order, with the reset epoch they were
     /// queued in.
     backlog: VecDeque<(u64, Request)>,
-    /// Unused retirement reservations for VirGL resources and contexts. The backlog's free capacity
+    /// Unused retirement reservations for virtual resources and contexts. The backlog's free capacity
     /// covers these slots even when ordinary requests are admitted.
     retirement_slots: usize,
     /// Counts reset decisions.
@@ -1159,12 +1159,12 @@ impl Core {
         }
     }
 
-    fn insert_res(&mut self, id: u32, r: Res, unref: Option<virgl::Request>) -> Result<(), i64> {
+    fn insert_res(&mut self, id: u32, r: Res, unref: Option<dev::Retirement>) -> Result<(), i64> {
         self.insert_resources([(id, r, unref)])
     }
 
     /// Reserve the backlog space for this batch before publishing its resources.
-    fn insert_resources<const N: usize>(&mut self, resources: [(u32, Res, Option<virgl::Request>); N]) -> Result<(), i64> {
+    fn insert_resources<const N: usize>(&mut self, resources: [(u32, Res, Option<dev::Retirement>); N]) -> Result<(), i64> {
         let slots = resources.iter().filter(|(_, _, unref)| unref.is_some()).count();
         if slots != 0 {
             self.reserve_backlog(slots)?;
@@ -1292,12 +1292,13 @@ impl Core {
             self.unsendable(req);
             return None;
         }
-        if self.reserve_backlog(1).is_err() {
+        if self.reserve_backlog(1).and_then(|()| req.prepare()).is_err() {
             self.unsendable(req);
             return None;
         }
         let serial = self.serial();
         req.set_tag(Tag::Sync(serial));
+        req.admit();
         self.background_receipt(serial);
         self.backlog.push_back((epoch.min(self.epoch), req));
         self.flush();
@@ -1311,10 +1312,9 @@ impl Core {
         });
     }
 
-    /// Consume an already reserved backlog entry and receipt for a VirGL retirement.
-    fn queue_retirement(&mut self, epoch: u64, serial: u64, req: virgl::Request) -> Option<u64> {
+    /// Consume an already reserved backlog entry and receipt for a resource or context retirement.
+    fn queue_retirement(&mut self, epoch: u64, serial: u64, req: Request) -> Option<u64> {
         self.retirement_slots -= 1;
-        let req = Request::Virgl(req);
         if !self.can_queue(&req) {
             self.syncs.remove(&serial);
             self.unsendable(req);
@@ -1346,7 +1346,7 @@ impl Core {
     }
 
     /// Enroll DMA holds without notifying the device from a waiting caller.
-    fn queue_sync(&mut self, serial: u64, req: Request, ctx: u32, holds: &[u32], reading: &[u32], warm: Option<u64>) -> Result<(), i64> {
+    fn queue_sync(&mut self, serial: u64, mut req: Request, ctx: u32, holds: &[u32], reading: &[u32], warm: Option<u64>) -> Result<(), i64> {
         if !self.can_queue(&req) {
             return Err(EIO);
         }
@@ -1359,6 +1359,7 @@ impl Core {
         held.try_reserve_exact(holds.len()).map_err(|_| ENOMEM)?;
         readers.try_reserve_exact(reading.len()).map_err(|_| ENOMEM)?;
         self.reserve_backlog(1)?;
+        req.prepare()?;
         held.extend_from_slice(holds);
         readers.extend_from_slice(reading);
         for id in holds {
@@ -1371,6 +1372,7 @@ impl Core {
             upload, created: None, ctx, sent_ns: None, holds: held, reading: readers, abandoned: warm.is_some(), failed: false,
             why: 0, warm,
         });
+        req.admit();
         self.backlog.push_back((self.epoch, req));
         Ok(())
     }
@@ -1889,7 +1891,7 @@ impl Core {
                 self.syncs.remove(&serial);
                 return None;
             }
-            let req = virgl::resource_unref(req, serial, id, r.backing);
+            let req = req.resource(serial, id, r.backing);
             return self.queue_retirement(r.epoch, serial, req);
         }
         // Backing owns its charges, including through other CPU or device holds.
@@ -1925,7 +1927,7 @@ impl Core {
         let dropped = c.dropped;
         if destroy {
             if let Some((serial, req)) = c.destroy.take() {
-                let _ = self.queue_retirement(self.epoch, serial, req);
+                let _ = self.queue_retirement(self.epoch, serial, req.context(serial, id));
             } else if let Some(req) = dev::ctx_destroy(Tag::Background, id) {
                 self.background(req);
             }
@@ -1938,6 +1940,10 @@ impl Core {
                 let _ = dev::ctx_destroy(Tag::Background, id);
             }
             if let Some(c) = self.contexts.remove(&id) {
+                if let Some((serial, _)) = c.destroy {
+                    self.retirement_slots -= 1;
+                    self.syncs.remove(&serial);
+                }
                 gauge(&GPU_CONTEXTS, -1);
                 if let Some(arena) = c.vertex_arena { self.unhold(arena.id); }
                 for scratch in c.private_scratch { self.unhold(scratch.id); }
@@ -3437,11 +3443,11 @@ impl Drop for CreationGuard {
 }
 
 /// Allocate the DMA storage outside the GPU core lock: the buddy may reclaim.
-fn reserve_unref() -> Result<Option<virgl::Request>, i64> {
-    if dev::backend() == abi::backend::VIRGL {
-        virgl::reserve_resource_unref().map(Some).ok_or(ENOMEM)
-    } else {
-        Ok(None)
+fn reserve_unref() -> Result<Option<dev::Retirement>, i64> {
+    match dev::backend() {
+        abi::backend::VIRGL => virgl::reserve_resource_unref().map(dev::Retirement::Virgl).map(Some).ok_or(ENOMEM),
+        abi::backend::SVGA3D_DX => svga::Retirement::resource().map(dev::Retirement::Svga).map(Some).ok_or(ENOMEM),
+        _ => Ok(None),
     }
 }
 
@@ -3740,8 +3746,8 @@ fn create_internal_resource(ctx: u32, resource: u32, build: impl FnOnce(Tag) -> 
 /// 1.4.1, program warm-up).
 fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<Pages>, scratch_pages: &Arc<Pages>) -> Result<(), i64> {
     let [vb, scratch, scratch_texture] = internal;
-    if dev::backend() == abi::backend::VIRGL {
-        create_virgl_context(id)?;
+    if dev::backend() != abi::backend::GK208 {
+        create_virtual_context(id)?;
     } else {
         // Counted as alive from the request on, so a failed creation queues
         // the native destroy behind it whatever the device made of it.
@@ -3867,11 +3873,17 @@ fn create_device_context(tgid: u64, id: u32, internal: [u32; 3], vb_pages: &Arc<
     Ok(())
 }
 
-fn create_virgl_context(id: u32) -> Result<(), i64> {
+fn create_virtual_context(id: u32) -> Result<(), i64> {
     // Allocate the DMA buffers outside the core lock, before publishing either command.
     let (serial, receipt) = with_core(|c| (c.serial(), c.serial())).ok_or(ENODEV)?;
-    let destroy = virgl::reserve_ctx_destroy(Tag::Sync(receipt), id).ok_or(ENOMEM)?;
-    let create = virgl::ctx_create(Tag::Sync(serial), id).ok_or(ENOMEM)?;
+    let (destroy, create) = if dev::is_svga() {
+        let destroy = dev::Retirement::Svga(svga::Retirement::context().ok_or(ENOMEM)?);
+        (destroy, dev::ctx_create(Tag::Sync(serial), id).ok_or(ENOMEM)?)
+    } else {
+        let destroy = dev::Retirement::Virgl(virgl::reserve_ctx_destroy(Tag::Sync(receipt), id).ok_or(ENOMEM)?);
+        let create = Request::Virgl(virgl::ctx_create(Tag::Sync(serial), id).ok_or(ENOMEM)?);
+        (destroy, create)
+    };
     with_core(|c| {
         if !c.contexts.get(&id).is_some_and(|ctx| ctx.state == CtxState::Creating) {
             return Err(EIO);
@@ -3879,7 +3891,7 @@ fn create_virgl_context(id: u32) -> Result<(), i64> {
         // Queue CREATE while leaving room for the future DESTROY. Both the
         // reservation and the live bit are installed before the first flush.
         c.reserve_backlog(2)?;
-        c.queue_sync(serial, Request::Virgl(create), id, &[], &[], None)?;
+        c.queue_sync(serial, create, id, &[], &[], None)?;
         c.background_receipt(receipt);
         c.retirement_slots += 1;
         let ctx = c.contexts.get_mut(&id).unwrap();
@@ -4832,12 +4844,20 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             c.trace_admission(id, 7, trace);
             return None;
         }
-        ctx.busy = true;
-        ctx.issued += 1;
-        let n = ctx.issued;
+        let n = ctx.issued + 1;
+        for rid in &written {
+            if let Some(r) = c.resources.get_mut(rid) {
+                if r.accepted.try_reserve(1).is_err() { return Some(Err(ENOMEM)); }
+            }
+        }
         let serial = c.serial();
         let fence = c.device_fence();
-        let writer = Arc::new(window_targets::Writer::new(id, n, serial, fence));
+        let Ok(writer) = Arc::try_new(window_targets::Writer::new(id, n, serial, fence)) else {
+            return Some(Err(ENOMEM));
+        };
+        let ctx = c.contexts.get_mut(&id)?;
+        ctx.busy = true;
+        ctx.issued = n;
         for rid in &named_ids {
             let Some(r) = c.resources.get_mut(rid) else { return Some(Err(EINVAL)); };
             r.holds += 1;
@@ -4873,12 +4893,12 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
                     if !arena.accepted { ctx.vertex_arena.take() } else { None }
                 });
                 if let Some(arena) = abandoned { c.unhold(arena.id); }
-                let unused = if let Some(ctx) = c.contexts.get_mut(&id) {
-                    let unused: Vec<u32> = ctx.private_scratch.iter().filter(|s| !s.accepted).map(|s| s.id).collect();
-                    ctx.private_scratch.retain(|s| s.accepted);
-                    unused
-                } else { Vec::new() };
-                for rid in unused { c.unhold(rid); }
+                while let Some(rid) = c.contexts.get_mut(&id).and_then(|ctx| {
+                    let at = ctx.private_scratch.iter().position(|s| !s.accepted)?;
+                    Some(ctx.private_scratch.remove(at).id)
+                }) {
+                    c.unhold(rid);
+                }
                 if let Some(ctx) = c.contexts.get_mut(&id) {
                     ctx.outcomes.insert(writer.n, (fence_status::DEVICE_ERROR, 0));
                     ctx.early.insert(writer.n);
@@ -5330,17 +5350,18 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
         }
         // Reserve native request metadata before consuming controls or admitting work.
         // Large valid streams must return ENOMEM instead of growing an infallible Vec.
+        let chunks_len = match &chunks {
+            Chunks::Virgl(chunks) => chunks.len().max(1),
+            Chunks::Svga(chunks) => chunks.len(),
+            #[cfg(target_arch = "x86_64")]
+            Chunks::Gk208(chunks) => chunks.len(),
+        };
+        // Leave room for the optional fault request and for every other
+        // object's reserved retirement.
+        let count = chunks_len.checked_add(1).ok_or(ENOMEM)?;
         let mut reqs: Vec<Request> = Vec::new();
-        #[cfg(target_arch = "x86_64")]
-        if let Chunks::Gk208(chunks) = &chunks {
-            let count = chunks.len().checked_add(1).ok_or(ENOMEM)?;
-            reqs.try_reserve_exact(count).map_err(|_| ENOMEM)?;
-            c.reserve_backlog(count)?;
-        }
-        if let Chunks::Virgl(chunks) = &chunks {
-            // Preserve teardown slots before consuming submission test controls.
-            c.reserve_backlog(chunks.len().max(1) + 1)?;
-        }
+        reqs.try_reserve_exact(count).map_err(|_| ENOMEM)?;
+        c.reserve_backlog(count)?;
         // Test point 27, `device-error`: the chunks are followed by a fenced command of a
         // type VirtIO does not define, which the device can only refuse, and that command
         // carries the fence. Taken only once the submission is certain to be sent.
@@ -5350,20 +5371,6 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             extra.as_ref().is_some_and(|e| e.device_error),
             Tag::Submit { ctx: id, serial, last: true }, id, fence)?;
         let forced = error_request.is_some();
-        let ctx = c.contexts.get_mut(&id).ok_or(EINVAL)?;
-        // Test point 31's fence-depth mode: this context's next four answers are kept.
-        if ctx.depth.is_none()
-            && crate::test_control::take_if(test_point::WITHHOLD_FENCE, 0, |p| {
-                p == test_point::WITHHOLD_DEPTH
-            })
-            .is_some()
-        {
-            ctx.depth = Some(Depth { left: limits::IN_FLIGHT as u32, kept: Vec::new() });
-        }
-        if let Some(d) = ctx.depth.as_mut().filter(|d| d.left > 0) {
-            d.left -= 1;
-            d.kept.push(serial);
-        }
         match chunks {
             Chunks::Virgl(chunks) => {
                 let count = chunks.len();
@@ -5393,7 +5400,25 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             }
         }
         if let Some(request) = error_request { reqs.push(request); }
+        for req in &mut reqs {
+            req.prepare()?;
+        }
         let ctx = c.contexts.get_mut(&id).ok_or(EINVAL)?;
+        // Test point 31's fence-depth mode: this context's next four answers are kept.
+        if ctx.depth.is_none()
+            && crate::test_control::take_if(test_point::WITHHOLD_FENCE, 0, |p| {
+                p == test_point::WITHHOLD_DEPTH
+            })
+            .is_some()
+        {
+            ctx.depth = Some(Depth { left: limits::IN_FLIGHT as u32, kept: Vec::new() });
+        }
+        if let Some(d) = ctx.depth.as_mut().filter(|d| d.left > 0) {
+            d.left -= 1;
+            d.kept.push(serial);
+        }
+        let ctx = c.contexts.get_mut(&id).ok_or(EINVAL)?;
+        ctx.inflight.try_reserve(1).map_err(|_| ENOMEM)?;
         if svga {
             ctx.dx = dx_objects;
         } else {
@@ -5446,7 +5471,10 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             native_probe_mask,
         });
         let epoch = c.epoch;
-        c.backlog.extend(reqs.into_iter().map(|r| (epoch, r)));
+        for mut req in reqs {
+            req.admit();
+            c.backlog.push_back((epoch, req));
+        }
         // No fallible preparation remains: these faults now affect a queued submission.
         if let Some(point) = error_point { point.fire(); }
         if let Some(fault) = corruption { fault.fire(); }

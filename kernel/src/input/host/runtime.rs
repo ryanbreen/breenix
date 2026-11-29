@@ -263,12 +263,12 @@ pub(crate) fn drain_one() -> bool {
     }
     if let Some(flight) = &service.flight {
         at.at(Site::Publish);
-        if !stream::drain_hardware(
+        if stream::drain_hardware(
             flight.device,
             &flight.events[..flight.len],
             flight.time_ns,
             false,
-        ) {
+        ).is_err() {
             return false;
         }
         if flight.keyboard {

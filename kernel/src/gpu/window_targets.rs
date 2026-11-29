@@ -44,14 +44,14 @@ impl Writer {
 
 #[derive(Clone)]
 pub struct Seal {
-    writers: Vec<Arc<Writer>>,
+    writers: Arc<Vec<Arc<Writer>>>,
     pub render_context: u32,
 }
 impl Seal {
     /// Pending until successful dependencies publish and end device access.
     pub fn outcome(&self) -> Option<Result<(), i32>> {
         let mut pending = false;
-        for writer in &self.writers {
+        for writer in self.writers.iter() {
             if writer.cancelled.load(Ordering::Acquire) { continue; }
             match writer.status.load(Ordering::Acquire) {
                 u32::MAX => pending = true,
@@ -184,8 +184,13 @@ impl Target {
         with_core(|c| {
             let r = c.resources.get_mut(&self.id).ok_or(EIO)?;
             if r.lost || (r.invalid && r.writers == 0) { return Err(EIO); }
+            let mut writers = Vec::new();
+            writers.try_reserve_exact(r.accepted.len()).map_err(|_| ENOMEM)?;
+            writers.extend(r.accepted.iter().cloned());
+            let writers = Arc::try_new(writers).map_err(|_| ENOMEM)?;
+            let render_context = writers.last().map_or(0, |w| w.ctx);
             r.window_sealed = true;
-            Ok(Seal { writers: r.accepted.clone(), render_context: r.accepted.last().map_or(0, |w| w.ctx) })
+            Ok(Seal { writers, render_context })
         }).unwrap_or(Err(ENODEV)).map_err(|e| e as i32)
     }
 

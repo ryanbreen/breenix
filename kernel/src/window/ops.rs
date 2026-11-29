@@ -388,17 +388,17 @@ fn pick_free(w: &Window) -> Option<usize> {
 
 /// The damage of every pixel commit after `base` up to the front, or `Full` when `base` is none
 /// or any of those commits has left the log.
-fn since(w: &Window, base: u64) -> Damage {
+fn since(w: &Window, base: u64) -> Result<Damage, i32> {
     if base == 0 || base < w.log_floor {
-        return Damage::Full;
+        return Ok(Damage::Full);
     }
     let mut d = Damage::none();
     for (id, damage) in w.log.iter() {
         if *id > base && *id <= w.front_commit {
-            d.add(damage);
+            d.try_add(damage)?;
         }
     }
-    d
+    Ok(d)
 }
 
 /// A pause inside the replay copy (`acquire-stall`), a capture copy (`capture-stall`) or a
@@ -462,7 +462,7 @@ pub fn acquire(caller: &Caller, a: &mut Acquire) -> Result<u64, i32> {
                 let (width, height, front_commit) = (w.width, w.height, w.front_commit);
                 let (tree, tree_addr, tree_len) = (w.tree.clone(), w.tree_addr, w.tree_len());
                 let set = match w.front {
-                    Some(_) if w.buffers[i].base != front_commit => since(w, w.buffers[i].base),
+                    Some(_) if w.buffers[i].base != front_commit => since(w, w.buffers[i].base)?,
                     _ => Damage::none(),
                 };
                 let source = match (w.front, set.is_empty()) {
@@ -634,7 +634,7 @@ pub fn commit(caller: &Caller, c: &mut Commit, meta: Meta, out: u64) -> Result<u
     if c.reserved != 0 || c.damage_count as usize > limits::MAX_DAMAGE {
         return Err(EINVAL);
     }
-    let given: Vec<Rect> = c.damage[..c.damage_count as usize].to_vec();
+    let given = &c.damage[..c.damage_count as usize];
     let out_len = core::mem::size_of::<Commit>() as u64;
     let gate = Gate::enter(c.id, caller)?;
     // Check, claim the buffer for this commit, and settle what it publishes.
@@ -655,17 +655,21 @@ pub fn commit(caller: &Caller, c: &mut Commit, meta: Meta, out: u64) -> Result<u
             return Err(EFAULT);
         }
         let base = b.base;
-        let mut damage = Damage::Rects(given);
-        if w.front.is_none() {
-            damage = Damage::Full;
-        } else if base != w.front_commit {
-            let missed = since(w, base);
-            damage.add(&missed);
-        }
-        let damage = match damage {
-            Damage::Rects(r) if r.len() > limits::MAX_DAMAGE => Damage::Rects(alloc::vec![super::bounds(&r)]),
-            d => d,
+        let damage = if w.front.is_none() {
+            Damage::Full
+        } else {
+            let mut rects = Vec::new();
+            rects.try_reserve_exact(given.len()).map_err(|_| ENOMEM)?;
+            rects.extend_from_slice(given);
+            let mut damage = Damage::Rects(rects);
+            if base != w.front_commit {
+                damage.try_add(&since(w, base)?)?;
+            }
+            damage
         };
+        if w.log.len() < limits::DAMAGE_LOG {
+            w.log.try_reserve(1).map_err(|_| ENOMEM)?;
+        }
         c.commit_id = w.accepted_id + 1;
         c.pixel_gen = w.accepted_pixel_gen + u64::from(!damage.is_empty());
         let b = &mut w.buffers[c.buffer as usize];
@@ -680,12 +684,19 @@ pub fn commit(caller: &Caller, c: &mut Commit, meta: Meta, out: u64) -> Result<u
     };
     let tree_addr = tree_page - c.buffer as u64 * tree_len;
     let offset = c.buffer as u64 * tree_len;
+    if let Err(e) = mem::protect_range(&tree, tree_addr, offset, tree_len, false) {
+        release(uid);
+        return Err(e);
+    }
     let seal = match buf_mem.seal_writes() {
         Ok(seal) => seal,
-        Err(e) => { release(uid); return Err(e); }
+        Err(e) => {
+            let _ = mem::protect_range(&tree, tree_addr, offset, tree_len, true);
+            release(uid);
+            return Err(e);
+        }
     };
-    let protected = mem::protect_range(&tree, tree_addr, offset, tree_len, false);
-    let result = protected.and_then(|()| seal.outcome().unwrap_or(Ok(())))
+    let result = seal.outcome().unwrap_or(Ok(()))
         .and_then(|()| crate::syscall::window::copy_out(out, &*c));
     if let Err(e) = result {
         let _ = buf_mem.seal(false);
@@ -715,24 +726,35 @@ pub fn commit(caller: &Caller, c: &mut Commit, meta: Meta, out: u64) -> Result<u
 /// Called by kgpu outside its core lock and by window operations before observing publication.
 /// Taking only metadata/Arcs here keeps registry, core and process locks unnested.
 pub fn publish_ready() {
-    let (pending, draining): (Vec<_>, Vec<_>) = {
-        let reg = REGISTRY.lock();
-        (reg.windows.values().filter_map(|w| w.pending.as_ref().and_then(|p|
-            w.buffers.iter().find(|b| b.uid == p.uid).map(|b| (w.id, p.clone(), b.mem.clone())))).collect(),
-         reg.windows.values().flat_map(|w| w.buffers.iter().filter(|b| b.draining)
-            .map(move |b| (w.id, b.uid, b.mem.clone()))).collect())
-    };
+    use core::ops::Bound::{Excluded, Unbounded};
+
+    let mut cursor = 0;
     let mut decided = false;
-    for (id, pending, target) in pending {
-        let Some(outcome) = pending.seal.outcome() else { continue; };
-        let outcome = outcome.and_then(|()| target.identity().map(|_| ()));
-        let waits = {
+    loop {
+        let (id, pending, draining) = {
+            let reg = REGISTRY.lock();
+            let Some((&id, w)) = reg.windows.range((Excluded(cursor), Unbounded)).next() else { break };
+            let pending = w.pending.as_ref().and_then(|p| {
+                w.buffers.iter().find(|b| b.uid == p.uid)
+                    .map(|b| (p.uid, p.commit_id, p.seal.clone(), b.mem.clone()))
+            });
+            let draining = core::array::from_fn::<_, { limits::MAX_BUFFERS as usize }, _>(|i| {
+                w.buffers.get(i).filter(|b| b.draining).map(|b| (b.uid, b.mem.clone()))
+            });
+            (id, pending, draining)
+        };
+        cursor = id;
+        let publish = || {
+            let (uid, commit_id, seal, target) = pending?;
+            let outcome = seal.outcome()?.and_then(|()| target.identity().map(|_| ()));
             let mut reg = REGISTRY.lock();
-            let Some(w) = reg.windows.get_mut(&id) else { continue; };
-            if w.gate || !w.pending.as_ref().is_some_and(|p| p.uid == pending.uid && p.commit_id == pending.commit_id) { continue; }
-            let Some(index) = w.buffers.iter().position(|b| b.uid == pending.uid) else { continue; };
+            let w = reg.windows.get_mut(&id)?;
+            if w.gate || !w.pending.as_ref().is_some_and(|p| p.uid == uid && p.commit_id == commit_id) {
+                return None;
+            }
+            let index = w.buffers.iter().position(|b| b.uid == uid)?;
+            let pending = w.pending.take().unwrap();
             super::pipeline::record(46, w.id, pending.commit_id, pending.meta.processed_serial);
-            w.pending = None;
             if outcome.is_err() {
                 w.buffers[index].draining = true;
                 w.buffers[index].base = 0;
@@ -759,32 +781,37 @@ pub fn publish_ready() {
                 if w.log.len() == limits::DAMAGE_LOG {
                     if let Some((evicted, _)) = w.log.pop_front() { w.log_floor = evicted; }
                 }
-                let rects = pending.damage.rects(w.width, w.height).len() as u64;
+                let rects = match &pending.damage {
+                    Damage::Full => 1,
+                    Damage::Rects(rects) => rects.iter().filter(|rect| !rect.is_empty()).count() as u64,
+                };
                 w.present.pending.add(&pending.damage);
                 w.log.push_back((pending.commit_id, pending.damage));
                 crate::tracing::providers::window::count_damage_rects(rects);
             }
-            w.waits.clone()
+            Some(w.waits.clone())
         };
-        decided = true;
-        waits.gate.wake_up();
-        waits.acquire.wake_up();
+        if let Some(waits) = publish() {
+            decided = true;
+            waits.gate.wake_up();
+            waits.acquire.wake_up();
+        }
+        for (uid, target) in draining.into_iter().flatten() {
+            if !target.idle() { continue; }
+            let waits = {
+                let mut reg = REGISTRY.lock();
+                let Some(w) = reg.windows.get_mut(&id) else { continue; };
+                if let Some(b) = w.buffer_mut(uid).filter(|b| b.draining) {
+                    b.draining = false;
+                    if b.pins == 0 { b.state = BufState::Free; }
+                }
+                w.waits.clone()
+            };
+            waits.acquire.wake_up();
+        }
     }
     if decided {
         super::scene::changed();
-    }
-    for (id, uid, target) in draining {
-        if !target.idle() { continue; }
-        let waits = {
-            let mut reg = REGISTRY.lock();
-            let Some(w) = reg.windows.get_mut(&id) else { continue; };
-            if let Some(b) = w.buffer_mut(uid).filter(|b| b.draining) {
-                b.draining = false;
-                if b.pins == 0 { b.state = BufState::Free; }
-            }
-            w.waits.clone()
-        };
-        waits.acquire.wake_up();
     }
 }
 

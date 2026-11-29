@@ -2,6 +2,11 @@
 //! (both architectures) and ARM virtio-input. Only the task service allocates.
 use super::stream;
 use alloc::vec::Vec;
+use crate::syscall::errno::ENOMEM;
+use crate::tracing::counter::TraceCounter;
+
+pub(super) static INPUT_OOM_BATCHES: TraceCounter =
+    TraceCounter::new("input_oom_batches", "Hardware input batches dropped before publication");
 use input_abi::{kind, syn, Capability};
 
 pub const FRAME_EVENTS: usize = 64;
@@ -157,16 +162,25 @@ pub(super) fn drain_one() -> bool {
         Some(batch)
     });
     if let Some(batch) = next {
-        if !stream::drain_hardware(
-            batch.device,
-            &batch.events[..batch.len],
-            batch.time_ns,
-            batch.dropped,
-        ) {
-            return false;
-        }
+        let result = stream::drain_hardware(batch.device, &batch.events[..batch.len], batch.time_ns, batch.dropped);
+        let lost = result == Err(ENOMEM as u64);
+        let loss_only = batch.len == 2 && batch.events[0].kind == kind::SYN
+            && batch.events[0].code == syn::DROPPED;
+        // Preserve a loss notification until it can be delivered. A refused
+        // physical report advances the barrier without exposing any of its bytes.
+        if result.is_err() && (!lost || loss_only) { return false; }
+        if lost { INPUT_OOM_BATCHES.increment(); }
         crate::arch_without_interrupts(|| {
             let mut queue = INGRESS.lock();
+            if lost {
+                let index = (0..queue.count).map(|n| (queue.head + n) % FRAMES)
+                    .find(|&at| queue.batches[at].device.id == batch.device.id);
+                if let Some(index) = index {
+                    queue.batches[index].dropped = true;
+                } else {
+                    queue.dropped[batch.device.id as usize] = Some(batch.device);
+                }
+            }
             queue.completed = batch.sequence;
             queue.flight = None;
         });
