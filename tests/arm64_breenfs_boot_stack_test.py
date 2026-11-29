@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the ARM64 production kernel's early BreenFS recovery stack budget."""
+"""Check the ARM64 production kernel's BreenFS recovery and publication stacks."""
 
 import argparse
 from pathlib import Path
@@ -14,6 +14,15 @@ BOOT_PATH = (
     "kernel::fs::breenfs::boot::mount::",
     "BreenFs$LT$W$GT$::mount_with::",
     "kernel::fs::breenfs::recover::recover_detailed::",
+)
+PUBLICATION_PATH = (
+    "BreenFs$LT$W$GT$::commit_due::",
+    "BreenFs$LT$W$GT$::commit_generation_up_to::",
+    "BreenFs$LT$W$GT$::freeze::",
+    "Files$LT$S$GT$::fork_restartable::",
+    "Transaction$LT$S$GT$::fork_restartable::",
+    "Transaction$LT$S$GT$::copy_unfrozen::",
+    "kernel::fs::breenfs::txn::SpaceState::try_clone::",
 )
 
 
@@ -32,7 +41,7 @@ def frame_size(disassembly):
     return size
 
 
-def check(kernel, objdump):
+def check(kernel, objdump, path):
     def dump(*args):
         return subprocess.check_output([objdump, *args, str(kernel)], text=True)
 
@@ -49,23 +58,33 @@ def check(kernel, objdump):
             raise ValueError(f"expected one symbol for {name}, got {len(addresses)}")
         return addresses[0]
 
-    stack_size = address("__boot_stack_top") - address("__boot_stack_bottom")
-    frames = []
-    for name in BOOT_PATH:
-        entry = address(name, function=True)
-        frames.append(frame_size(dump("--disassemble", f"--start-address={entry}",
-                                      f"--stop-address={entry + 64}")))
-    # boot.S reserves 272 bytes before saving the first register pair on IRQ.
-    minimum = sum(frames) + 272
-    report = f"early BreenFS recovery needs at least {minimum} bytes of {stack_size} available"
-    if minimum > stack_size:
-        raise SystemExit(report + f" (frames: {frames})")
-    print(report + f" (frames: {frames})")
+    def budget(name, stack_size, functions, reserve):
+        frames = []
+        for symbol in functions:
+            entry = address(symbol, function=True)
+            frames.append(frame_size(dump("--disassemble", f"--start-address={entry}",
+                                          f"--stop-address={entry + 64}")))
+        total = sum(frames) + reserve
+        report = f"{name}: {total} bytes of {stack_size} available (frames: {frames})"
+        if total > stack_size:
+            raise SystemExit(report)
+        print(report)
+
+    if path in ("both", "boot"):
+        boot_size = address("__boot_stack_top") - address("__boot_stack_bottom")
+        # boot.S reserves 272 bytes before saving the first register pair on IRQ.
+        budget("early BreenFS recovery", boot_size, BOOT_PATH, 272)
+    if path in ("both", "publication"):
+        # ARM64 kernel_stack.rs gives the worker 128 KiB. Leave a page for
+        # the allocator below the space copy, the thread entry and its trap
+        # frame. The saved worker fault crossed into the 4 KiB guard.
+        budget("BreenFS publication freeze", 128 * 1024, PUBLICATION_PATH, 4096)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kernel", type=Path)
     parser.add_argument("--objdump", default="llvm-objdump")
+    parser.add_argument("--path", choices=("boot", "publication", "both"), default="both")
     args = parser.parse_args()
-    check(args.kernel, args.objdump)
+    check(args.kernel, args.objdump, args.path)
