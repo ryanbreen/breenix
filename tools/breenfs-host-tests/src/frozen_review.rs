@@ -1569,3 +1569,41 @@ fn m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim() {
     assert!(matches!(appended, Err(WriteError::FileSizeLimit)), "append: {appended:?}");
     assert!(matches!(written, Err(WriteError::FileSizeLimit)), "write at the limit: {written:?}");
 }
+
+// Review M6 on #3362: writable mount recovery ran trim batches for every
+// writable root before it exposed the mount, so a refused batch allocation
+// became EIO and the mount failed, and a trim pending in a root other than
+// the one mounted could fail that mount. A batch refused for memory parks
+// and retries like any publication step (DEV-97(3)), so the mount must come
+// up writable, and its publications finish the booted tree's trim.
+#[test]
+fn m6_a_refused_trim_batch_does_not_fail_a_writable_mount() {
+    use super::dirty_heap_bound::refuse_allocation;
+    let block = BLOCK_SIZE as u64;
+    let image = {
+        let (disk, fs) = mount(fragmented_image(), true, 2_415_156_209);
+        let node = open(&fs, b"frag");
+        assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+        // The writable clone "draft" carries the pending trim too.
+        super::staging_tree::clone_root(&fs, b"draft", 0);
+        assert_eq!(fs.fsync(&node, false), Ok(()));
+        assert!(fs.getattr(node.ino).unwrap().blocks > BLOCK_SECTORS, "no trim pending at the crash");
+        disk.image()
+    };
+    // A trim batch's list: TRIM_BATCH + 1 (Key, Extent) entries.
+    let batch = core::mem::size_of::<(format::Key, format::Extent)>() * (ops::TRIM_BATCH + 1);
+    let (mounted, _) = refuse_allocation(batch, 1, || {
+        let disk = Arc::new(Disk(HostMutex::new(image.clone())));
+        BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 2_415_156_210, 1)
+            .map(|fs| (disk, fs))
+    });
+    let (disk, fs) = mounted.expect("a refused trim batch failed the writable mount");
+    assert_eq!(fs.read_only(), Ok(false));
+    let node = open(&fs, b"frag");
+    for _ in 0..FRAGMENTS {
+        if fs.getattr(node.ino).unwrap().blocks == BLOCK_SECTORS { break; }
+        publish_open(&fs);
+    }
+    assert_eq!(fs.getattr(node.ino).unwrap().blocks, BLOCK_SECTORS, "the mount's publications did not finish the trim");
+    check_image(&disk.image(), "m6-resumed");
+}
