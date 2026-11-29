@@ -180,7 +180,6 @@ FEATURES_NOT_BUILT = {
 
 # Python files under the check locations that are not run as checks, with the reason.
 EXCLUDED = {
-    "tests/busybox_diff_test.py": "clean-room: extracts BusyBox's diff.c from the vendored archive and splices its text into a host program (DEV-56(2c))",
     "tests/gt710_synthetic.py": "helper module imported by the gt710_memx tests",
     "tests/host_check_inputs.py": "missing-input reporting helper imported by host fixture tests",
     "tests/vigil_record_fixture.py": "helper module imported by the Vigil record tests",
