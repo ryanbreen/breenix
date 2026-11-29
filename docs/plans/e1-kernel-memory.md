@@ -2515,6 +2515,8 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   command header and payload before queueing, then commit the screen plan at admission
   because another queued binding can depend on that plan. Dispatch assigns the fence slot
   and consumes the prepared DMA and a slot from the device's probe-time queue reservation.
+- SVGA requests take ownership of the encoder's transient ID vector and store single-object
+  release records inline because a second vector can allocate before request preparation.
 - Virtual context and resource retirement use the existing core backlog and receipt
   reservation, with SVGA reserving its own command and effect storage at creation. The
   VirGL reservation still wraps its native UNREF or DESTROY request.

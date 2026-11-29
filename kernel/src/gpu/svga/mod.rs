@@ -511,11 +511,11 @@ pub enum Keep {
 }
 
 /// Ownership a request gives up when it is dropped.
-#[derive(Clone, Copy)]
 enum Release {
     Resource(u32),
     Context(u32),
     Transient(u32),
+    Transients(Vec<u32>),
 }
 
 /// A command buffer's commands: built in place, or a translation's chunk in frames.
@@ -548,7 +548,7 @@ pub struct Request {
     words: Payload,
     keep: Vec<Keep>,
     effects: Vec<(u32, What)>,
-    release: Vec<Release>,
+    release: Option<Release>,
     upload: bool,
     /// The backend's own buffer: its answer goes to no caller.
     internal: bool,
@@ -560,7 +560,7 @@ pub struct Request {
 impl Request {
     fn new(tag: Tag, fence: Option<u64>, dx: Option<u32>, b: Builder) -> Request {
         Request {
-            tag, fence, dx, words: Payload::Words(b.c.into_words()), keep: Vec::new(), effects: b.effects, release: Vec::new(),
+            tag, fence, dx, words: Payload::Words(b.c.into_words()), keep: Vec::new(), effects: b.effects, release: None,
             upload: false, internal: false, dma: None, scanout: None, refused_create: None,
         }
     }
@@ -613,18 +613,15 @@ pub(super) struct Retirement {
     builder: Builder,
     dma: CommandDma,
     keep: Vec<Keep>,
-    release: Vec<Release>,
 }
 
 impl Retirement {
     fn reserve(words: usize, effects: usize) -> Option<Self> {
         let mut keep = Vec::new();
         keep.try_reserve_exact(1).ok()?;
-        let mut release = Vec::new();
-        release.try_reserve_exact(1).ok()?;
         let builder = Builder::reserve(words, effects).ok()?;
         let dma = backing::allocate(words * 4, wire::CB_HEADER)?;
-        Some(Self { builder, dma, keep, release })
+        Some(Self { builder, dma, keep })
     }
 
     pub(super) fn context() -> Option<Self> {
@@ -641,41 +638,45 @@ impl Retirement {
         let mut req = Request::new(tag, None, None, self.builder);
         req.dma = Some(self.dma);
         req.keep = self.keep;
-        req.release = self.release;
         if let Some(pages) = pages { req.keep.push(Keep::Pages(pages)); }
-        req.release.push(release);
+        req.release = Some(release);
         req
     }
 }
 
 impl Drop for Request {
     fn drop(&mut self) {
-        if self.release.is_empty() && self.refused_create.is_none() {
+        if self.release.is_none() && self.refused_create.is_none() {
             return;
         }
-        let release = core::mem::take(&mut self.release);
         with_ids(|ids| {
             if let Some(ctx) = self.refused_create.take() {
                 if let Some(context) = ids.ctxs.get_mut(&ctx) { context.owned = false; }
             }
-            for r in release {
-                match r {
-                    Release::Resource(id) => {
-                        if let Some(s) = ids.res.get_mut(&id) {
-                            s.owned = false;
-                        }
+            match self.release.take() {
+                Some(Release::Resource(id)) => {
+                    if let Some(s) = ids.res.get_mut(&id) {
+                        s.owned = false;
                     }
-                    Release::Context(ctx) => {
-                        if let Some(d) = ids.ctxs.get_mut(&ctx) {
-                            d.owned = false;
-                        }
+                }
+                Some(Release::Context(ctx)) => {
+                    if let Some(d) = ids.ctxs.get_mut(&ctx) {
+                        d.owned = false;
                     }
-                    Release::Transient(sid) => {
+                }
+                Some(Release::Transient(sid)) => {
+                    if let Some(t) = ids.transient.get_mut(&sid) {
+                        t.owned = false;
+                    }
+                }
+                Some(Release::Transients(sids)) => {
+                    for sid in sids {
                         if let Some(t) = ids.transient.get_mut(&sid) {
                             t.owned = false;
                         }
                     }
                 }
+                None => {}
             }
             ids.reclaim_unowned();
         });
@@ -1584,8 +1585,8 @@ pub fn submit(tag: Tag, ctx: u32, fence: Option<u64>, mut chunk: encode::Chunk) 
     let mut req = Request::new(tag, fence, Some(cid), Builder::new());
     req.words = Payload::Frames(core::mem::replace(&mut chunk.words, WordBuf::new()));
     req.effects = core::mem::take(&mut chunk.effects);
-    for sid in core::mem::take(&mut chunk.transient) {
-        req.release.push(Release::Transient(sid));
+    if !chunk.transient.is_empty() {
+        req.release = Some(Release::Transients(core::mem::take(&mut chunk.transient)));
     }
     Some(req)
 }
@@ -1630,7 +1631,7 @@ pub fn readback(tag: Tag, ctx: u32, fence: u64, source: u32, read: Option<u32>, 
     destroy_transient(&mut b, sid);
     let mut req = Request::new(tag, Some(fence), Some(cid), b);
     req.keep.push(Keep::Pages(pages));
-    req.release.push(Release::Transient(sid));
+    req.release = Some(Release::Transient(sid));
     Some((req, sid, mob))
 }
 
