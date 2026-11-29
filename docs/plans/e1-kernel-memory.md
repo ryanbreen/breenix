@@ -2585,8 +2585,8 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   modules only with the `fs_fault_inject` and `ext2_lock_race` features.
 - ext2's `find_entry_location` is removed and `parse_directory` is test-only, because neither has a
   runtime caller.
-- `fs/path_bytes.rs` and `fs/namespace_walk.rs` get rows owned by E1-20, because #3347 lists their
-  five sites as unowned and DEV-73(3) gives those omissions to E1-20.
+- `fs/path_bytes.rs` and `fs/namespace_walk.rs` keep the converted E1-14 rows that #3357 restored for
+  #3347 on main, because they replace the E1-20 rows this PR had added for the same five sites.
 - There is no allocation-failure sweep, because a refusal at an infallible site in the same call stops
   the host test process. Each review finding instead has a check that refuses one chosen allocation
   (by size and order, or through a `cfg(test)` seam for the sync receipt and the ext2 tail batch) and
@@ -2653,6 +2653,31 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   callers must thread the fallible renderers through the existing read errno boundary.
   The legacy String-returning entry points use an empty snapshot on allocation refusal
   until E1-20 changes those callers.
+
+#### E1-20 decisions (DEV-39(2), DEV-69, DEV-71 and DEV-73)
+
+- A refused `/proc/kmsg` snapshot leaves the ring head and sequence unchanged. The sequenced reader
+  reserves its ring-sized copy and hex output once and reuses them on retries.
+- The full-ring fixture propagates snapshot errors before comparing the same offsets and payload
+  because the readers now return allocation failures to their callers.
+- Proc text renderers append through a fallible writer. The CPU feature flags and xHCI pointer
+  formatter write into that buffer directly, and the boot ribbon uses its static marker lengths
+  to reserve before scanning.
+- The ownership, window, input and block-cache readers use their existing fallible renderers,
+  so an allocation failure returns ENOMEM through the open-time snapshot path. The live clock
+  reader propagates allocation refusal and returns an empty snapshot when no device is registered.
+- The GPU evidence reader reserves the display catalogue suffix before it removes the assembled
+  upload rows. The device-owned exporters still follow their existing per-record error contracts.
+- Stage-control and per-PID teardown output reserve space before firing test points or registering a PID.
+  The already allocation-free capture recorders, serial log producers and test-control tables keep
+  their existing buffers. The serial command worker discards an unfinished line on refusal.
+- The notice host fixture checks the lifetime, reuse and truncation of lines queued in static nodes
+  because the removed heap-owned notice's drop-time drain and decimal suffix have no production callers.
+- E1-14 owns fallible VFS mount snapshots for `/proc/mounts` and the filesystem reports.
+  E1-15 owns the BreenFS and ext2 report renderers. E1-12 owns the frame-census text sizing in
+  `memory/`. Procfs preserves ENOMEM from those existing result boundaries.
+- Issue #3347's VFS rows follow ancestry and the byte-path helpers to their new files under E1-14.
+  Those helpers already reserve before growing their buffers.
 
 ### E1-21: the compile-time end state
 

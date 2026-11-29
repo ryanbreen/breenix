@@ -190,9 +190,8 @@ fn in_thread_context() -> bool {
 }
 
 /// Write out the lines posted on paths that may not log (`log_notice`), oldest
-/// first, each a whole line of its own. From any context: `Notice::drop` needs
-/// the list written out wherever it runs. Output paths call
-/// [`write_notices_from_thread`] instead.
+/// first, each a whole line of its own. Output paths call
+/// [`write_notices_from_thread`] to drain from thread context.
 pub fn write_notices() {
     if crate::log_notice::pending() {
         let mut ownership = if in_thread_context() { Ownership::acquire_ordered() } else { Ownership::acquire() };

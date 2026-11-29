@@ -11,8 +11,8 @@
 //! - `/proc/trace/counters` - Shows trace counter values
 //! - `/proc/trace/providers` - Lists registered trace providers
 
-use alloc::format;
 use alloc::string::String;
+use super::text::{oom, Text};
 use core::sync::atomic::Ordering;
 
 use crate::tracing::counter::{list_counters, TRACE_COUNTER_COUNT};
@@ -25,12 +25,12 @@ use crate::tracing::{
 /// Generate content for /proc/trace/enable
 ///
 /// Returns "1\n" if tracing is enabled, "0\n" otherwise.
-pub fn generate_enable() -> String {
+pub fn generate_enable() -> Result<String, i32> {
     let enabled = TRACE_ENABLED.load(Ordering::Relaxed);
     if enabled != 0 {
-        String::from("1\n")
+        super::copy_text("1\n")
     } else {
-        String::from("0\n")
+        super::copy_text("0\n")
     }
 }
 
@@ -38,8 +38,8 @@ pub fn generate_enable() -> String {
 ///
 /// Lists all available trace event types with their names.
 /// Format: `event_type_hex event_name`
-pub fn generate_events() -> String {
-    let mut output = String::new();
+pub fn generate_events() -> Result<String, i32> {
+    let mut output = Text::default();
 
     // List all known event types
     let event_types: &[(u16, &str)] = &[
@@ -132,29 +132,29 @@ pub fn generate_events() -> String {
 
     for (event_type, description) in event_types {
         let name = event_type_name(*event_type);
-        output.push_str(&format!(
+        output.append_fmt(format_args!(
             "0x{:04x} {} - {}\n",
             event_type, name, description
-        ));
+        ))?;
     }
 
-    output
+    Ok(output.finish())
 }
 
 /// Generate content for /proc/trace/buffer
 ///
 /// Dumps the trace buffer contents in a parseable format.
 /// Format: `CPU idx ts type name payload`
-pub fn generate_buffer() -> String {
-    let mut output = String::new();
+pub fn generate_buffer() -> Result<String, i32> {
+    let mut output = Text::default();
 
     // Header
     let enabled = TRACE_ENABLED.load(Ordering::Relaxed) != 0;
-    output.push_str(&format!(
+    output.append_fmt(format_args!(
         "# Trace buffer dump (tracing {})\n",
         if enabled { "enabled" } else { "disabled" }
-    ));
-    output.push_str("# Format: cpu index timestamp type name payload\n\n");
+    ))?;
+    output.append("# Format: cpu index timestamp type name payload\n\n")?;
 
     // Dump each CPU's buffer
     for cpu in 0..MAX_CPUS {
@@ -175,28 +175,28 @@ pub fn generate_buffer() -> String {
             0
         };
 
-        output.push_str(&format!("# CPU {} ({} events)\n", cpu, count));
+        output.append_fmt(format_args!("# CPU {} ({} events)\n", cpu, count))?;
 
         // Dump events in chronological order
         for i in 0..count {
             let idx = (start + i) & (TRACE_BUFFER_SIZE - 1);
             if let Some(event) = buffer.get_event(idx) {
                 let name = event_type_name(event.event_type);
-                output.push_str(&format!(
+                output.append_fmt(format_args!(
                     "{} {} {} 0x{:04x} {} {}\n",
                     cpu, idx, event.timestamp, event.event_type, name, event.payload
-                ));
+                ))?;
             }
         }
 
-        output.push('\n');
+        output.append("\n")?;
     }
 
-    if output.lines().count() <= 3 {
-        output.push_str("# (no trace events recorded)\n");
+    if output.as_str().lines().count() <= 3 {
+        output.append("# (no trace events recorded)\n")?;
     }
 
-    output
+    Ok(output.finish())
 }
 
 /// Observe ARM64 timer progress on the cold procfs sampling path. Periodic
@@ -242,7 +242,64 @@ fn report_cpu_ticks_if_due() {
 ///
 /// Lists all counter values in a parseable format.
 /// Format: `counter_name: total_value (cpu0=v0, cpu1=v1, ...)`
-pub fn generate_counters() -> String {
+pub fn generate_counters() -> Result<String, i32> {
+    let mut output = Text::default();
+
+    #[cfg(target_arch = "aarch64")]
+    let mut masked_maximum = 0;
+    let count = TRACE_COUNTER_COUNT.load(Ordering::Relaxed);
+    output.append_fmt(format_args!("# {} registered counters\n\n", count))?;
+
+    for counter in list_counters() {
+        let composite = core::ptr::eq(counter,
+            &crate::tracing::providers::window::WINDOW_COMPOSITES)
+            .then(crate::tracing::providers::window::composite_clock);
+        let total = composite.map_or_else(|| counter.aggregate(), |(count, _)| count);
+        #[cfg(target_arch = "aarch64")]
+        if core::ptr::eq(counter, &crate::tracing::providers::gpu::GPU_IRQ_MASKED_MAX_US) {
+            masked_maximum = total;
+        }
+        output.append_fmt(format_args!("{}: {}", counter.name, total))?;
+
+        // Add per-CPU breakdown for non-zero values
+        let mut has_percpu = false;
+        let mut percpu_str = Text::default();
+
+        for cpu in 0..MAX_CPUS {
+            let val = counter.get_cpu(cpu);
+            if val > 0 {
+                if has_percpu {
+                    percpu_str.append(", ")?;
+                }
+                percpu_str.append_fmt(format_args!("cpu{}={}", cpu, val))?;
+                has_percpu = true;
+            }
+        }
+
+        if has_percpu {
+            output.append_fmt(format_args!(" ({})", percpu_str.as_str()))?;
+        }
+
+        if let Some((count, at)) = composite {
+            // Repeating the count lets a reader reject a row split across
+            // separately generated procfs reads while a composite completes.
+            output.append_fmt(format_args!(" last_ns={} snapshot_count={}", at, count))?;
+        }
+
+        output.append("\n")?;
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    append_gicv2m_diag(&mut output)?;
+    #[cfg(target_arch = "aarch64")]
+    append_net_pci_diag(&mut output)?;
+
+    super::receive_counters::append_receive_counters(&mut output).map_err(oom)?;
+
+    if count == 0 {
+        output.append("# (no counters registered)\n")?;
+    }
+
     #[cfg(target_arch = "aarch64")]
     report_cpu_ticks_if_due();
     // The production heartbeat reads this cold procfs endpoint periodically,
@@ -257,74 +314,24 @@ pub fn generate_counters() -> String {
     #[cfg(target_arch = "aarch64")]
     crate::arch_impl::aarch64::ttbr0::emit_asid_state();
 
-    let mut output = String::new();
-
-    let count = TRACE_COUNTER_COUNT.load(Ordering::Relaxed);
-    output.push_str(&format!("# {} registered counters\n\n", count));
-
-    for counter in list_counters() {
-        let composite = core::ptr::eq(counter,
-            &crate::tracing::providers::window::WINDOW_COMPOSITES)
-            .then(crate::tracing::providers::window::composite_clock);
-        let total = composite.map_or_else(|| counter.aggregate(), |(count, _)| count);
-        #[cfg(target_arch = "aarch64")]
-        if core::ptr::eq(counter, &crate::tracing::providers::gpu::GPU_IRQ_MASKED_MAX_US) {
-            // The gauge's primitives only save atomics; serial runs on this cold read.
-            let sites = crate::tracing::providers::gpu::irq_masked_sites(total);
-            if !sites.is_empty() { crate::serial_print!("{}", sites); }
-        }
-        output.push_str(&format!("{}: {}", counter.name, total));
-
-        // Add per-CPU breakdown for non-zero values
-        let mut has_percpu = false;
-        let mut percpu_str = String::new();
-
-        for cpu in 0..MAX_CPUS {
-            let val = counter.get_cpu(cpu);
-            if val > 0 {
-                if has_percpu {
-                    percpu_str.push_str(", ");
-                }
-                percpu_str.push_str(&format!("cpu{}={}", cpu, val));
-                has_percpu = true;
-            }
-        }
-
-        if has_percpu {
-            output.push_str(&format!(" ({})", percpu_str));
-        }
-
-        if let Some((count, at)) = composite {
-            // Repeating the count lets a reader reject a row split across
-            // separately generated procfs reads while a composite completes.
-            output.push_str(&format!(" last_ns={} snapshot_count={}", at, count));
-        }
-
-        output.push('\n');
-    }
-
     #[cfg(target_arch = "aarch64")]
-    append_gicv2m_diag(&mut output);
-    #[cfg(target_arch = "aarch64")]
-    append_net_pci_diag(&mut output);
+    crate::tracing::providers::gpu::report_irq_masked_sites(masked_maximum);
 
-    super::receive_counters::append_receive_counters(&mut output);
-
-    if count == 0 {
-        output.push_str("# (no counters registered)\n");
-    }
-
-    output
+    Ok(output.finish())
 }
 
 /// Generate the test-scoped, per-PID teardown evidence used by the P2 gate.
 /// Reading the file before a kill registers that PID in the provider's fixed,
 /// lock-free tally table; a later read returns only that PID's deltas.
-pub fn generate_teardown_pid(pid: u64) -> String {
+pub fn generate_teardown_pid(pid: u64) -> Result<String, i32> {
     #[cfg(any(feature = "boot_tests", feature = "testing"))]
     {
+        // The field keys are fixed and values use at most 20 digits. Reserve before
+        // the tally table registers this PID.
+        let mut output = Text::with_capacity(2048)?;
         let Some(evidence) = crate::tracing::providers::teardown::teardown_pid_evidence(pid) else {
-            return String::from("capacity_exhausted: 1\n");
+            output.append("capacity_exhausted: 1\n")?;
+            return Ok(output.finish());
         };
         #[cfg(target_arch = "aarch64")]
         let tick_period = crate::arch_impl::aarch64::timer_interrupt::TICKS_PER_INTERRUPT
@@ -340,7 +347,7 @@ pub fn generate_teardown_pid(pid: u64) -> String {
         };
         #[cfg(target_arch = "aarch64")]
         let vcpu = |cpu: u64| cpu;
-        return format!(
+        output.append_fmt(format_args!(
             "online_cpus: {}\npid: {}\ndefer: {}\nreclaim: {}\nquarantine: {}\nsgi_sent: {}\nkick_observed: {}\nkick_interval: {}\nkick_at: {}\nkick_ticks: {}\nkick_all_ticks: {}\nmasked_accounting: {}\nkick_masked_cpus: {}\nkick_held: {}\nkick_held_cpu: {}\nkick_cpu: {}\nkick_sender_cpu: {}\nkick_vcpu: {}\nkick_sender_vcpu: {}\ncounter_ticks_per_ms: {}\ntick_period: {}\nmasked_frames_walked: {}\nreport: {}\nbucket_published: {}\nbucket_observed: {}\nbucket_collision: {}\n",
             crate::task::scheduler::online_cpus(),
             pid,
@@ -368,234 +375,239 @@ pub fn generate_teardown_pid(pid: u64) -> String {
             evidence.bucket_published_count,
             evidence.bucket_observed_count,
             evidence.bucket_collision_count,
-        );
+        ))?;
+        Ok(output.finish())
     }
 
     #[cfg(not(any(feature = "boot_tests", feature = "testing")))]
     {
         let _ = pid;
-        String::from("unavailable: 1\n")
+        super::copy_text("unavailable: 1\n")
     }
 }
 
 #[cfg(target_arch = "aarch64")]
-fn append_gicv2m_diag(output: &mut String) {
+fn append_gicv2m_diag(output: &mut Text) -> Result<(), i32> {
     let Some(irq) = crate::drivers::virtio::net_pci::get_irq() else {
-        return;
+        return Ok(());
     };
 
     if let Some(frame) = crate::platform_config::gicv2m_diag_snapshot() {
-        output.push_str(&format!("GICV2M_BASE_PHYS: {:#x}\n", frame.base_phys));
-        output.push_str(&format!(
+        output.append_fmt(format_args!("GICV2M_BASE_PHYS: {:#x}\n", frame.base_phys))?;
+        output.append_fmt(format_args!(
             "GICV2M_DOORBELL_PHYS: {:#x}\n",
             frame.doorbell_phys
-        ));
-        output.push_str(&format!("GICV2M_MSI_TYPER: {:#x}\n", frame.msi_typer));
-        output.push_str(&format!("GICV2M_SPI_BASE: {}\n", frame.spi_base));
-        output.push_str(&format!("GICV2M_SPI_COUNT: {}\n", frame.spi_count));
-        output.push_str(&format!("GICV2M_NEXT_INDEX: {}\n", frame.next_index));
+        ))?;
+        output.append_fmt(format_args!("GICV2M_MSI_TYPER: {:#x}\n", frame.msi_typer))?;
+        output.append_fmt(format_args!("GICV2M_SPI_BASE: {}\n", frame.spi_base))?;
+        output.append_fmt(format_args!("GICV2M_SPI_COUNT: {}\n", frame.spi_count))?;
+        output.append_fmt(format_args!("GICV2M_NEXT_INDEX: {}\n", frame.next_index))?;
     }
 
-    append_spi_diag(output, "GIC_SPI54", 54);
-    append_spi_diag(output, "GIC_SPI55", irq);
+    append_spi_diag(output, "GIC_SPI54", 54)?;
+    append_spi_diag(output, "GIC_SPI55", irq)?;
 
     let manual = crate::drivers::virtio::net_pci::manual_gicv2m_diag_snapshot();
-    output.push_str(&format!("MANUAL_GICV2M_TEST_DONE: {}\n", manual.done as u8));
-    output.push_str(&format!("MANUAL_GICV2M_TEST_IRQ: {}\n", manual.irq));
-    output.push_str(&format!(
+    output.append_fmt(format_args!("MANUAL_GICV2M_TEST_DONE: {}\n", manual.done as u8))?;
+    output.append_fmt(format_args!("MANUAL_GICV2M_TEST_IRQ: {}\n", manual.irq))?;
+    output.append_fmt(format_args!(
         "MANUAL_GICV2M_TEST_DOORBELL: {:#x}\n",
         manual.doorbell_phys
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "MANUAL_GICV2M_TEST_BEFORE_PEND: {:#x}\n",
         manual.before_pend
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "MANUAL_GICV2M_TEST_AFTER_WRITE_PEND: {:#x}\n",
         manual.after_write_pend
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "MANUAL_GICV2M_TEST_AFTER_WAIT_PEND: {:#x}\n",
         manual.after_wait_pend
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "MANUAL_GICV2M_TEST_ACK_BEFORE: {}\n",
         manual.ack_before
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "MANUAL_GICV2M_TEST_ACK_AFTER: {}\n",
         manual.ack_after
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "MANUAL_GICV2M_TEST_MSI_BEFORE: {}\n",
         manual.msi_before
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "MANUAL_GICV2M_TEST_MSI_AFTER: {}\n",
         manual.msi_after
-    ));
+    ))?;
+    Ok(())
 }
 
 #[cfg(target_arch = "aarch64")]
-fn append_spi_diag(output: &mut String, prefix: &str, irq: u32) {
+fn append_spi_diag(output: &mut Text, prefix: &str, irq: u32) -> Result<(), i32> {
     if let Some(spi) = crate::arch_impl::aarch64::gic::spi_diag_snapshot(irq) {
-        output.push_str(&format!("{}_IRQ: {}\n", prefix, spi.irq));
-        output.push_str(&format!("{}_VERSION: {}\n", prefix, spi.version));
-        output.push_str(&format!(
+        output.append_fmt(format_args!("{}_IRQ: {}\n", prefix, spi.irq))?;
+        output.append_fmt(format_args!("{}_VERSION: {}\n", prefix, spi.version))?;
+        output.append_fmt(format_args!(
             "{}_ISENABLER_BIT: {:#x}\n",
             prefix, spi.isenabler_bit
-        ));
-        output.push_str(&format!("{}_ISPENDR_BIT: {:#x}\n", prefix, spi.ispendr_bit));
-        output.push_str(&format!(
+        ))?;
+        output.append_fmt(format_args!("{}_ISPENDR_BIT: {:#x}\n", prefix, spi.ispendr_bit))?;
+        output.append_fmt(format_args!(
             "{}_ISACTIVER_BIT: {:#x}\n",
             prefix, spi.isactiver_bit
-        ));
-        output.push_str(&format!("{}_IGROUPR_BIT: {:#x}\n", prefix, spi.igroupr_bit));
-        output.push_str(&format!("{}_PRIORITY: {:#x}\n", prefix, spi.priority));
-        output.push_str(&format!("{}_ICFGR_REG: {:#x}\n", prefix, spi.icfgr_reg));
-        output.push_str(&format!("{}_IROUTER: {:#x}\n", prefix, spi.irouter));
-        output.push_str(&format!(
+        ))?;
+        output.append_fmt(format_args!("{}_IGROUPR_BIT: {:#x}\n", prefix, spi.igroupr_bit))?;
+        output.append_fmt(format_args!("{}_PRIORITY: {:#x}\n", prefix, spi.priority))?;
+        output.append_fmt(format_args!("{}_ICFGR_REG: {:#x}\n", prefix, spi.icfgr_reg))?;
+        output.append_fmt(format_args!("{}_IROUTER: {:#x}\n", prefix, spi.irouter))?;
+        output.append_fmt(format_args!(
             "{}_ITARGETSR_BYTE: {:#x}\n",
             prefix, spi.itargetsr_byte
-        ));
-        output.push_str(&format!("{}_GICD_CTLR: {:#x}\n", prefix, spi.gicd_ctlr));
+        ))?;
+        output.append_fmt(format_args!("{}_GICD_CTLR: {:#x}\n", prefix, spi.gicd_ctlr))?;
     }
+    Ok(())
 }
 
 #[cfg(target_arch = "aarch64")]
-fn append_net_pci_diag(output: &mut String) {
+fn append_net_pci_diag(output: &mut Text) -> Result<(), i32> {
     let Some(net) = crate::drivers::virtio::net_pci::diag_snapshot() else {
-        return;
+        return Ok(());
     };
 
-    output.push_str(&format!(
+    output.append_fmt(format_args!(
         "NET_PCI_DEVICE_STATUS: {:#x}\n",
         net.device_status
-    ));
-    output.push_str(&format!("NET_PCI_ISR_STATUS: {:#x}\n", net.isr_status));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!("NET_PCI_ISR_STATUS: {:#x}\n", net.isr_status))?;
+    output.append_fmt(format_args!(
         "NET_PCI_DEVICE_FEATURES: {:#x}\n",
         net.device_features
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_PCI_GUEST_FEATURES: {:#x}\n",
         net.guest_features
-    ));
-    output.push_str(&format!("NET_PCI_RX_QUEUE_PFN: {:#x}\n", net.rx_queue_pfn));
-    output.push_str(&format!("NET_PCI_TX_QUEUE_PFN: {:#x}\n", net.tx_queue_pfn));
-    output.push_str(&format!("NET_PCI_RX_QUEUE_SIZE: {}\n", net.rx_queue_size));
-    output.push_str(&format!("NET_PCI_TX_QUEUE_SIZE: {}\n", net.tx_queue_size));
-    output.push_str(&format!("NET_PCI_RX_QUEUE_ALIGN: {}\n", net.rx_queue_align));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!("NET_PCI_RX_QUEUE_PFN: {:#x}\n", net.rx_queue_pfn))?;
+    output.append_fmt(format_args!("NET_PCI_TX_QUEUE_PFN: {:#x}\n", net.tx_queue_pfn))?;
+    output.append_fmt(format_args!("NET_PCI_RX_QUEUE_SIZE: {}\n", net.rx_queue_size))?;
+    output.append_fmt(format_args!("NET_PCI_TX_QUEUE_SIZE: {}\n", net.tx_queue_size))?;
+    output.append_fmt(format_args!("NET_PCI_RX_QUEUE_ALIGN: {}\n", net.rx_queue_align))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_QUEUE_VECTOR: {:#x}\n",
         net.rx_queue_vector
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_PCI_TX_QUEUE_VECTOR: {:#x}\n",
         net.tx_queue_vector
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_AVAIL_FLAGS: {:#x}\n",
         net.rx_avail_flags
-    ));
-    output.push_str(&format!("NET_PCI_RX_AVAIL_IDX: {}\n", net.rx_avail_idx));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!("NET_PCI_RX_AVAIL_IDX: {}\n", net.rx_avail_idx))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_USED_FLAGS: {:#x}\n",
         net.rx_used_flags
-    ));
-    output.push_str(&format!("NET_PCI_RX_USED_IDX: {}\n", net.rx_used_idx));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!("NET_PCI_RX_USED_IDX: {}\n", net.rx_used_idx))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_LAST_USED_IDX: {}\n",
         net.rx_last_used_idx
-    ));
-    output.push_str(&format!("NET_PCI_RX_POSTED_GAP: {}\n", net.rx_posted_gap));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!("NET_PCI_RX_POSTED_GAP: {}\n", net.rx_posted_gap))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_DESC0: addr={:#x} len={} flags={:#x}\n",
         net.rx_desc0_addr, net.rx_desc0_len, net.rx_desc0_flags
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_DESC1: addr={:#x} len={} flags={:#x}\n",
         net.rx_desc1_addr, net.rx_desc1_len, net.rx_desc1_flags
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_DESC2: addr={:#x} len={} flags={:#x}\n",
         net.rx_desc2_addr, net.rx_desc2_len, net.rx_desc2_flags
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_DESC3: addr={:#x} len={} flags={:#x}\n",
         net.rx_desc3_addr, net.rx_desc3_len, net.rx_desc3_flags
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_RING_HEADS: {},{},{},{}\n",
         net.rx_ring0, net.rx_ring1, net.rx_ring2, net.rx_ring3
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_RX_PROCESSING_HELD: {}\n",
         crate::net::rx_processing_held() as u8
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_RX_PENDING_WHILE_PROCESSING: {}\n",
         crate::net::rx_pending_while_processing() as u8
-    ));
-    output.push_str(&format!(
+    ))?;
+    output.append_fmt(format_args!(
         "NET_PCI_RX_REARM_SAMPLE_SEQ: {}\n",
         net.rx_rearm_sample_seq
-    ));
+    ))?;
     for (idx, sample) in net.rx_rearm_samples.iter().enumerate() {
-        append_rx_sample(output, &format!("NET_PCI_RX_REARM_SAMPLE{}", idx), *sample);
+        append_rx_sample(output, format_args!("NET_PCI_RX_REARM_SAMPLE{idx}"), *sample)?;
     }
     append_rx_sample(
         output,
         "NET_PCI_RX_SOFTIRQ_ENTRY_SAMPLE",
         net.rx_softirq_entry_sample,
-    );
+    )?;
     append_rx_sample(
         output,
         "NET_PCI_RX_SOFTIRQ_EXIT_SAMPLE",
         net.rx_softirq_exit_sample,
-    );
+    )?;
+    Ok(())
 }
 
 #[cfg(target_arch = "aarch64")]
-fn append_rx_sample(output: &mut String, name: &str, sample: u64) {
+fn append_rx_sample(output: &mut Text, name: impl core::fmt::Display, sample: u64) -> Result<(), i32> {
     let used_idx = sample & 0xffff;
     let last_used = (sample >> 16) & 0xffff;
     let avail_flags = (sample >> 32) & 0xffff;
     let raced = (sample >> 48) & 1;
-    output.push_str(&format!(
+    output.append_fmt(format_args!(
         "{}: used_idx={} last_used_idx={} avail_flags={:#x} raced={}\n",
         name, used_idx, last_used, avail_flags, raced
-    ));
+    ))?;
+    Ok(())
 }
 
 /// Generate content for /proc/trace/providers
 ///
 /// Lists all registered trace providers.
 /// Format: `provider_name id=0xNN enabled=0xNNNN`
-pub fn generate_providers() -> String {
-    let mut output = String::new();
+pub fn generate_providers() -> Result<String, i32> {
+    let mut output = Text::default();
 
     let count = TRACE_PROVIDER_COUNT.load(Ordering::Relaxed);
-    output.push_str(&format!("# {} registered providers\n\n", count));
+    output.append_fmt(format_args!("# {} registered providers\n\n", count))?;
 
     unsafe {
         let providers_ptr = core::ptr::addr_of!(TRACE_PROVIDERS);
         for i in 0..crate::tracing::provider::MAX_PROVIDERS {
             if let Some(provider) = (*providers_ptr)[i] {
                 let enabled = provider.enabled.load(Ordering::Relaxed);
-                output.push_str(&format!(
+                output.append_fmt(format_args!(
                     "{}: id=0x{:02x} enabled=0x{:016x}\n",
                     provider.name, provider.id, enabled
-                ));
+                ))?;
             }
         }
     }
 
     if count == 0 {
-        output.push_str("# (no providers registered)\n");
+        output.append("# (no providers registered)\n")?;
     }
 
-    output
+    Ok(output.finish())
 }
 
 #[cfg(test)]
@@ -604,20 +616,20 @@ mod tests {
 
     #[test_case]
     fn test_generate_enable() {
-        let result = generate_enable();
+        let result = generate_enable().unwrap();
         assert!(result == "0\n" || result == "1\n");
     }
 
     #[test_case]
     fn test_generate_events_not_empty() {
-        let result = generate_events();
+        let result = generate_events().unwrap();
         assert!(!result.is_empty());
         assert!(result.contains("SYSCALL_ENTRY"));
     }
 
     #[test_case]
     fn test_generate_providers_has_header() {
-        let result = generate_providers();
+        let result = generate_providers().unwrap();
         assert!(result.contains("# "));
         assert!(result.contains("registered providers"));
     }

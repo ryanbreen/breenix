@@ -48,8 +48,6 @@ static HISTORY: super::status_pages::CompositeHistory = super::status_pages::Com
 /// E1-20 makes the procfs caller carry allocation refusal to read(2).
 pub fn try_history_text() -> Result<alloc::string::String, i32> { HISTORY.try_format() }
 
-pub fn history_text() -> alloc::string::String { try_history_text().unwrap_or_default() }
-
 /// The queue the compositor's scene descriptor sleeps on.
 static CHANGES: spin::Once<Arc<WaitQueueHead>> = spin::Once::new();
 

@@ -153,7 +153,7 @@ fn write_counters_stamp_on_completion() {
             device.until(|e| e.contains(&Event::Issue(Op::Write(1))));
             let held = cache.counters();
             // Read the public report so this check also runs on the pre-gauge code.
-            let pending = crate::cache_report::render(&held)
+            let pending = crate::cache_report::try_render(&held).unwrap()
                 .lines()
                 .find_map(|line| {
                     let mut fields = line.split_whitespace();
@@ -171,7 +171,7 @@ fn write_counters_stamp_on_completion() {
             assert_eq!(pending_count, 1);
             assert_eq!(after.device_writes.count, before.device_writes.count + 1);
             assert!(after.device_writes.sequence > raised_sequence);
-            let report = crate::cache_report::render(&after);
+            let report = crate::cache_report::try_render(&after).unwrap();
             let pending: Vec<_> = report.lines()
                 .find(|line| line.starts_with("pending_writes "))
                 .unwrap().split_whitespace().collect();

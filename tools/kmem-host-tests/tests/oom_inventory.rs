@@ -79,7 +79,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// Whether a `cfg` predicate can hold only in a test build.
-fn requires_test(meta: &syn::Meta) -> bool {
+fn requires_test(meta: &syn::Meta, boot_tests: bool) -> bool {
     match meta {
         syn::Meta::Path(path) => path.is_ident("test"),
         syn::Meta::List(list) => {
@@ -89,24 +89,26 @@ fn requires_test(meta: &syn::Meta) -> bool {
                 return false;
             };
             if list.path.is_ident("all") {
-                nested.iter().any(requires_test)
+                nested.iter().any(|meta| requires_test(meta, boot_tests))
             } else if list.path.is_ident("any") {
-                !nested.is_empty() && nested.iter().all(requires_test)
+                !nested.is_empty() && nested.iter().all(|meta| requires_test(meta, boot_tests))
             } else {
                 false
             }
         }
-        syn::Meta::NameValue(_) => false,
+        syn::Meta::NameValue(value) => boot_tests && value.path.is_ident("feature")
+            && matches!(&value.value, syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. })
+                if name.value() == "boot_tests"),
     }
 }
 
-fn is_test_only(attrs: &[syn::Attribute]) -> bool {
+fn is_test_only(attrs: &[syn::Attribute], boot_tests: bool) -> bool {
     attrs.iter().any(|attr| {
         if attr.path().is_ident("test") {
             return true;
         }
         attr.path().is_ident("cfg")
-            && attr.parse_args::<syn::Meta>().is_ok_and(|meta| requires_test(&meta))
+            && attr.parse_args::<syn::Meta>().is_ok_and(|meta| requires_test(&meta, boot_tests))
     })
 }
 
@@ -153,6 +155,7 @@ struct Visitor<'a> {
     scope: Vec<String>,
     in_fn: usize,
     test_depth: usize,
+    exclude_boot_tests: bool,
     scan: &'a mut Scan,
 }
 
@@ -212,36 +215,36 @@ fn type_name(ty: &syn::Type) -> String {
 
 impl<'ast> Visit<'ast> for Visitor<'_> {
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        let test = is_test_only(&item.attrs);
+        let test = is_test_only(&item.attrs, self.exclude_boot_tests);
         self.scoped(item.sig.ident.to_string(), true, test, |v| syn::visit::visit_item_fn(v, item));
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        let test = is_test_only(&item.attrs);
+        let test = is_test_only(&item.attrs, self.exclude_boot_tests);
         self.scoped(item.sig.ident.to_string(), true, test, |v| {
             syn::visit::visit_impl_item_fn(v, item)
         });
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        let test = is_test_only(&item.attrs);
+        let test = is_test_only(&item.attrs, self.exclude_boot_tests);
         self.scoped(item.sig.ident.to_string(), true, test, |v| {
             syn::visit::visit_trait_item_fn(v, item)
         });
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        let test = is_test_only(&item.attrs);
+        let test = is_test_only(&item.attrs, self.exclude_boot_tests);
         self.scoped(type_name(&item.self_ty), false, test, |v| syn::visit::visit_item_impl(v, item));
     }
 
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
-        let test = is_test_only(&item.attrs);
+        let test = is_test_only(&item.attrs, self.exclude_boot_tests);
         self.scoped(item.ident.to_string(), false, test, |v| syn::visit::visit_item_trait(v, item));
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
-        let test = is_test_only(&item.attrs);
+        let test = is_test_only(&item.attrs, self.exclude_boot_tests);
         if item.content.is_none() {
             if let Some(child) = module_file(self.file, &item.ident.to_string(), &item.attrs) {
                 if test || self.test_depth > 0 {
@@ -255,14 +258,14 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
     }
 
     fn visit_item_static(&mut self, item: &'ast syn::ItemStatic) {
-        let test = is_test_only(&item.attrs);
+        let test = is_test_only(&item.attrs, self.exclude_boot_tests);
         self.scoped(format!("static {}", item.ident), true, test, |v| {
             syn::visit::visit_item_static(v, item)
         });
     }
 
     fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
-        let test = is_test_only(&item.attrs);
+        let test = is_test_only(&item.attrs, self.exclude_boot_tests);
         self.scoped(format!("const {}", item.ident), true, test, |v| {
             syn::visit::visit_item_const(v, item)
         });
@@ -274,7 +277,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
             syn::Stmt::Macro(mac) => &mac.attrs,
             _ => &[],
         };
-        let test = is_test_only(attrs);
+        let test = is_test_only(attrs, self.exclude_boot_tests);
         self.test_depth += usize::from(test);
         syn::visit::visit_stmt(self, stmt);
         self.test_depth -= usize::from(test);
@@ -288,7 +291,7 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
             syn::Expr::Macro(m) => &m.attrs,
             _ => &[],
         };
-        let test = is_test_only(attrs);
+        let test = is_test_only(attrs, self.exclude_boot_tests);
         self.test_depth += usize::from(test);
         syn::visit::visit_expr(self, expr);
         self.test_depth -= usize::from(test);
@@ -328,6 +331,10 @@ impl<'ast> Visit<'ast> for Visitor<'_> {
 }
 
 fn scan_kernel() -> Scan {
+    scan_kernel_with_boot_tests(true)
+}
+
+fn scan_kernel_with_boot_tests(include_boot_tests: bool) -> Scan {
     let root = repo();
     let mut files = Vec::new();
     rust_files(&root.join("kernel/src"), &mut files);
@@ -340,7 +347,7 @@ fn scan_kernel() -> Scan {
         let rel = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
         let rel = rel.trim_start_matches("./").to_string();
         let mut file_scan = Scan::default();
-        Visitor { file, rel, scope: Vec::new(), in_fn: 0, test_depth: 0, scan: &mut file_scan }
+        Visitor { file, rel, scope: Vec::new(), in_fn: 0, test_depth: 0, exclude_boot_tests: !include_boot_tests, scan: &mut file_scan }
             .visit_file(&parsed);
         scan.test_modules.extend(file_scan.test_modules.iter().cloned());
         scan.children.extend(file_scan.children.iter().cloned());
@@ -630,4 +637,22 @@ fn a_row_without_owner_error_or_rollback_is_refused() {
 #[test]
 fn the_inventory_rows_are_complete() {
     rows(&inventory()).unwrap();
+}
+
+#[test]
+fn e1_20_has_no_unreserved_diagnostic_allocations() {
+    // Boot-feature oracles are accounted for by the owner scan and converted in E1-21.
+    let scan = scan_kernel_with_boot_tests(false);
+    let sites: Vec<_> = scan.unconditional.iter()
+        .filter(|((file, _), _)| {
+            let path = file.strip_prefix("kernel/src/").unwrap_or(file);
+            ["fs/procfs/", "capture/", "tracing/", "serial/", "test_control/"]
+                .iter().any(|prefix| path.starts_with(prefix))
+                || matches!(path, "log_buffer.rs" | "serial.rs" | "serial_aarch64.rs"
+                    | "serial_line.rs" | "serial_writer.rs" | "irq_log.rs" | "log_notice.rs"
+                    | "log_ring.rs" | "test_control.rs")
+        })
+        .map(|((file, function), line)| format!("{file}:{line} {function}"))
+        .collect();
+    assert!(sites.is_empty(), "E1-20 allocation sites:\n{}", sites.join("\n"));
 }

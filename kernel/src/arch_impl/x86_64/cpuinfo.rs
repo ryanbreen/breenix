@@ -3,8 +3,7 @@
 //! Reads real hardware information from the CPU using the CPUID instruction
 //! and presents it in a format suitable for /proc/cpuinfo.
 
-use alloc::string::String;
-use alloc::vec::Vec;
+use core::fmt;
 use core::arch::x86_64::__cpuid;
 use spin::Once;
 
@@ -193,172 +192,183 @@ impl CpuInfo {
     }
 
     /// Generate the flags string from CPUID feature bits.
-    pub fn flags_string(&self) -> String {
-        let mut flags: Vec<&str> = Vec::new();
+    pub fn flags(&self) -> impl fmt::Display + '_ {
+        struct Flags<'a>(&'a CpuInfo);
+
+        impl fmt::Display for Flags<'_> {
+            fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.write_flags(out)
+            }
+        }
+
+        Flags(self)
+    }
+
+    fn write_flags(&self, out: &mut impl fmt::Write) -> fmt::Result {
+        let mut separator = "";
+        let mut feature = |name: &str| -> fmt::Result {
+            out.write_str(separator)?;
+            out.write_str(name)?;
+            separator = " ";
+            Ok(())
+        };
 
         // EDX feature flags (leaf 1)
         let edx = self.features_edx;
         if edx & (1 << 0) != 0 {
-            flags.push("fpu");
+            feature("fpu")?;
         }
         if edx & (1 << 1) != 0 {
-            flags.push("vme");
+            feature("vme")?;
         }
         if edx & (1 << 2) != 0 {
-            flags.push("de");
+            feature("de")?;
         }
         if edx & (1 << 3) != 0 {
-            flags.push("pse");
+            feature("pse")?;
         }
         if edx & (1 << 4) != 0 {
-            flags.push("tsc");
+            feature("tsc")?;
         }
         if edx & (1 << 5) != 0 {
-            flags.push("msr");
+            feature("msr")?;
         }
         if edx & (1 << 6) != 0 {
-            flags.push("pae");
+            feature("pae")?;
         }
         if edx & (1 << 7) != 0 {
-            flags.push("mce");
+            feature("mce")?;
         }
         if edx & (1 << 8) != 0 {
-            flags.push("cx8");
+            feature("cx8")?;
         }
         if edx & (1 << 9) != 0 {
-            flags.push("apic");
+            feature("apic")?;
         }
         if edx & (1 << 11) != 0 {
-            flags.push("sep");
+            feature("sep")?;
         }
         if edx & (1 << 12) != 0 {
-            flags.push("mtrr");
+            feature("mtrr")?;
         }
         if edx & (1 << 13) != 0 {
-            flags.push("pge");
+            feature("pge")?;
         }
         if edx & (1 << 14) != 0 {
-            flags.push("mca");
+            feature("mca")?;
         }
         if edx & (1 << 15) != 0 {
-            flags.push("cmov");
+            feature("cmov")?;
         }
         if edx & (1 << 16) != 0 {
-            flags.push("pat");
+            feature("pat")?;
         }
         if edx & (1 << 17) != 0 {
-            flags.push("pse36");
+            feature("pse36")?;
         }
         if edx & (1 << 19) != 0 {
-            flags.push("clflush");
+            feature("clflush")?;
         }
         if edx & (1 << 23) != 0 {
-            flags.push("mmx");
+            feature("mmx")?;
         }
         if edx & (1 << 24) != 0 {
-            flags.push("fxsr");
+            feature("fxsr")?;
         }
         if edx & (1 << 25) != 0 {
-            flags.push("sse");
+            feature("sse")?;
         }
         if edx & (1 << 26) != 0 {
-            flags.push("sse2");
+            feature("sse2")?;
         }
         if edx & (1 << 28) != 0 {
-            flags.push("ht");
+            feature("ht")?;
         }
 
         // ECX feature flags (leaf 1)
         let ecx = self.features_ecx;
         if ecx & (1 << 0) != 0 {
-            flags.push("sse3");
+            feature("sse3")?;
         }
         if ecx & (1 << 1) != 0 {
-            flags.push("pclmulqdq");
+            feature("pclmulqdq")?;
         }
         if ecx & (1 << 3) != 0 {
-            flags.push("monitor");
+            feature("monitor")?;
         }
         if ecx & (1 << 9) != 0 {
-            flags.push("ssse3");
+            feature("ssse3")?;
         }
         if ecx & (1 << 12) != 0 {
-            flags.push("fma");
+            feature("fma")?;
         }
         if ecx & (1 << 13) != 0 {
-            flags.push("cx16");
+            feature("cx16")?;
         }
         if ecx & (1 << 19) != 0 {
-            flags.push("sse4_1");
+            feature("sse4_1")?;
         }
         if ecx & (1 << 20) != 0 {
-            flags.push("sse4_2");
+            feature("sse4_2")?;
         }
         if ecx & (1 << 21) != 0 {
-            flags.push("x2apic");
+            feature("x2apic")?;
         }
         if ecx & (1 << 22) != 0 {
-            flags.push("movbe");
+            feature("movbe")?;
         }
         if ecx & (1 << 23) != 0 {
-            flags.push("popcnt");
+            feature("popcnt")?;
         }
         if ecx & (1 << 25) != 0 {
-            flags.push("aes");
+            feature("aes")?;
         }
         if ecx & (1 << 26) != 0 {
-            flags.push("xsave");
+            feature("xsave")?;
         }
         if ecx & (1 << 28) != 0 {
-            flags.push("avx");
+            feature("avx")?;
         }
         if ecx & (1 << 29) != 0 {
-            flags.push("f16c");
+            feature("f16c")?;
         }
         if ecx & (1 << 30) != 0 {
-            flags.push("rdrand");
+            feature("rdrand")?;
         }
         if ecx & (1u32 << 31) != 0 {
-            flags.push("hypervisor");
+            feature("hypervisor")?;
         }
 
         // Extended EDX features (leaf 0x80000001)
         let ext_edx = self.ext_features_edx;
         if ext_edx & (1 << 11) != 0 {
-            flags.push("syscall");
+            feature("syscall")?;
         }
         if ext_edx & (1 << 20) != 0 {
-            flags.push("nx");
+            feature("nx")?;
         }
         if ext_edx & (1 << 26) != 0 {
-            flags.push("pdpe1gb");
+            feature("pdpe1gb")?;
         }
         if ext_edx & (1 << 27) != 0 {
-            flags.push("rdtscp");
+            feature("rdtscp")?;
         }
         if ext_edx & (1 << 29) != 0 {
-            flags.push("lm");
+            feature("lm")?;
         }
 
         // Extended ECX features (leaf 0x80000001)
         let ext_ecx = self.ext_features_ecx;
         if ext_ecx & (1 << 0) != 0 {
-            flags.push("lahf_lm");
+            feature("lahf_lm")?;
         }
         if ext_ecx & (1 << 5) != 0 {
-            flags.push("abm");
+            feature("abm")?;
         }
         if ext_ecx & (1 << 6) != 0 {
-            flags.push("sse4a");
+            feature("sse4a")?;
         }
 
-        let mut result = String::new();
-        for (i, flag) in flags.iter().enumerate() {
-            if i > 0 {
-                result.push(' ');
-            }
-            result.push_str(flag);
-        }
-        result
+        Ok(())
     }
 }

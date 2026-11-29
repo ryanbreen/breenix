@@ -706,9 +706,6 @@ mod native {
             u32::try_from(r.channel).map_err(|_| "native channel identity overflow")
         }).ok()
     }
-    pub(crate) fn ownership_census() -> alloc::string::String {
-        try_ownership_census().unwrap_or_default()
-    }
     pub(crate) fn try_ownership_census() -> Result<alloc::string::String, &'static str> {
         use crate::gpu::text::{Text, render};
         use core::fmt::Write;
@@ -766,7 +763,7 @@ mod native {
 pub use native::{resource_create, attach_backing, resource_unref, ctx_create, ctx_destroy, ctx_attach, context_id, resource_id};
 
 #[cfg(target_os = "none")]
-pub(crate) use native::ownership_census;
+pub(crate) use native::try_ownership_census;
 
 /// Provision a caller-charged destination snapshot through the native owner.
 #[cfg(target_os = "none")]

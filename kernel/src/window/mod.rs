@@ -387,11 +387,6 @@ pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i32> {
     Ok(text)
 }
 
-// E1-20 propagates census refusal at the procfs read boundary.
-pub(crate) fn ownership_census() -> alloc::string::String {
-    try_ownership_census().unwrap_or_default()
-}
-
 /// The authority rules of section 17.4, as `allow` arguments of `Registry::window`.
 pub mod who {
     use super::Caller;

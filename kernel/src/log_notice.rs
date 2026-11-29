@@ -11,19 +11,12 @@
 //! Each line goes out whole, newline
 //! included, on a line of its own.
 //!
-//! The list links [`Node`]s, which never move while posted. A static node is
-//! posted through a `&'static` reference. An object that comes and goes holds
-//! a [`Notice`], which owns its node on the heap, so moving the object does not
-//! move the node. A node holds one line at a time and is posted again only
-//! once that line is written out, so posting needs no room. Dropping a
-//! [`Notice`] whose line is still posted writes out the list first, and waits
-//! for a writer on another CPU that has taken it, so the list never points at
-//! freed memory. Writers take the list with interrupts masked and finish it
-//! before unmasking.
+//! The list links static [`Node`]s. A node holds one line and can be posted
+//! again after that line is written out. Writers take the list with interrupts
+//! masked and finish it before unmasking.
 //!
 //! Core and `alloc` only: the host test `tests/log_notice.rs` compiles this file.
 
-use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::ptr;
 use core::sync::atomic::{AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -89,7 +82,7 @@ impl Node {
     /// Lock-free and allocation-free.
     pub fn post_again(&'static self, text: &str) -> bool {
         if self.claim(IDLE) || self.claim(WRITTEN) {
-            self.compose(text, None);
+            self.compose(text);
             true
         } else {
             false
@@ -102,36 +95,20 @@ impl Node {
             .is_ok()
     }
 
-    /// Write the line and publish the node. The caller has claimed it, and the
-    /// node stays where it is until its line is written out: it is a static, or
-    /// a [`Notice`]'s heap node.
-    fn compose(&self, text: &str, number: Option<u64>) {
-        let mut digits = [0u8; 20];
-        let mut first = digits.len();
-        if let Some(mut rest) = number {
-            loop {
-                first -= 1;
-                digits[first] = b'0' + (rest % 10) as u8;
-                rest /= 10;
-                if rest == 0 {
-                    break;
-                }
-            }
-        }
-        let mut end = text.len().min(LINE - 1 - (digits.len() - first));
+    /// Write the line to the claimed static node and publish it.
+    fn compose(&self, text: &str) {
+        let mut end = text.len().min(LINE - 1);
         while !text.is_char_boundary(end) {
             end -= 1;
         }
         // SAFETY: COMPOSING gives this caller the line alone (see `Sync`).
         let line = unsafe { &mut *self.line.get() };
         line[..end].copy_from_slice(&text.as_bytes()[..end]);
-        let len = end + digits.len() - first;
-        line[end..len].copy_from_slice(&digits[first..]);
-        line[len] = b'\n';
+        line[end] = b'\n';
         // SAFETY: as above.
-        unsafe { *self.len.get() = len + 1 };
+        unsafe { *self.len.get() = end + 1 };
         self.external.store(ptr::null_mut(), Ordering::Relaxed);
-        self.publish(len + 1);
+        self.publish(end + 1);
     }
 
     fn publish(&self, len: usize) {
@@ -214,43 +191,6 @@ impl Default for Node {
     }
 }
 
-/// A line an object posts once, about itself. The node is on the heap, so the
-/// object may move while the line waits.
-pub struct Notice {
-    node: Box<Node>,
-}
-
-impl Notice {
-    pub fn new() -> Self {
-        Self {
-            node: Box::new(Node::new()),
-        }
-    }
-
-    /// Compose `text` followed by `number` in decimal as this notice's line and
-    /// post it, the first time only. Lock-free and allocation-free.
-    pub fn post(&self, text: &str, number: u64) {
-        if self.node.claim(IDLE) {
-            self.node.compose(text, Some(number));
-        }
-    }
-}
-
-impl Default for Notice {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for Notice {
-    fn drop(&mut self) {
-        while self.node.state.load(Ordering::Acquire) == POSTED {
-            crate::serial::write_notices();
-            core::hint::spin_loop();
-        }
-    }
-}
-
 /// A node or an exit-fault count is waiting to be written.
 pub fn pending() -> bool {
     !PENDING.load(Ordering::Relaxed).is_null()
@@ -267,8 +207,7 @@ pub fn take(mut write: impl FnMut(&[u8])) {
     let mut newest = PENDING.swap(ptr::null_mut(), Ordering::Acquire);
     let mut oldest = ptr::null_mut();
     while !newest.is_null() {
-        // SAFETY: a posted node is a static, or a Notice's heap node, which
-        // Notice::drop frees only once it is WRITTEN.
+        // SAFETY: a posted node has static storage.
         let node = unsafe { &*newest };
         let next = node.next.load(Ordering::Relaxed);
         node.next.store(oldest, Ordering::Relaxed);
