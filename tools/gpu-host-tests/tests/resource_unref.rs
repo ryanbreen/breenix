@@ -136,10 +136,10 @@ mod gpu {
                 Self
             }
             pub fn len(&self) -> usize {
-                unreachable!()
+                0
             }
             pub fn page_count(&self) -> usize {
-                unreachable!()
+                0
             }
             pub fn page(&self, _: usize) -> &Pages {
                 unreachable!()
