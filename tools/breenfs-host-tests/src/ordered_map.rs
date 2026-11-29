@@ -117,3 +117,21 @@ fn ordered_map_refused_insert_changes_nothing() {
     let (result, _) = sweep_allocation(1, || set.try_insert(3u64));
     assert!(result.is_err() && set.is_empty());
 }
+
+// Review M8 on #3362: appended keys put every split in the last chunk, which
+// splits again after HALF more inserts, not HALF + 1. A reservation for n
+// such inserts must still cover them all.
+#[test]
+fn ordered_map_reservation_covers_appended_splits() {
+    for existing in [0u64, 1, 63, 64, 65, 200] {
+        for n in (1..=3_000usize).step_by(31).chain([2_177]) {
+            let mut map = OrderedMap::new();
+            for i in 0..existing { map.try_insert(i, i).map_err(|_| ()).unwrap(); }
+            map.reserve_inserts(n).unwrap();
+            let ((), requests) = sweep_allocation(0, || {
+                for i in 0..n as u64 { map.insert_reserved(existing + i, i); }
+            });
+            assert_eq!(requests, 0, "{existing} existing entries, {n} appended");
+        }
+    }
+}
