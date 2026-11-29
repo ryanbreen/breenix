@@ -94,7 +94,7 @@ pub const WRITE: u32 = 2;
 const SEQ_MULTIPLIER: i32 = 32768;
 
 /// A vector of `len` copies of `value`, or ENOMEM.
-pub fn try_vec<T: Clone>(len: usize, value: T) -> Result<Vec<T>, i32> {
+pub fn try_vec<T: Copy>(len: usize, value: T) -> Result<Vec<T>, i32> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).map_err(|_| ENOMEM)?;
     v.resize(len, value);
@@ -705,6 +705,9 @@ impl UndoLists {
     /// clone with CLONE_SYSVSEM: task `child` shares `parent`'s list, made
     /// for the parent if it has none.
     pub fn share(&mut self, parent: u64, child: u64) -> Result<(), i32> {
+        let needed = usize::from(self.tasks.get(parent).is_none())
+            + usize::from(child != parent && self.tasks.get(child).is_none());
+        self.tasks.items.try_reserve(needed).map_err(|_| ENOMEM)?;
         let list = self.join(parent)?;
         self.tasks.insert(child, list)
     }

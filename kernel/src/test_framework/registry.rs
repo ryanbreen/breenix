@@ -9571,7 +9571,7 @@ fn test_kernel_heap() -> TestResult {
 fn test_pipe_buffer_basic() -> TestResult {
     use crate::ipc::pipe::PipeBuffer;
 
-    let mut pipe = PipeBuffer::new();
+    let mut pipe = PipeBuffer::try_new().expect("fixture pipe buffer");
 
     // Verify initial state
     if pipe.available() != 0 {
@@ -9614,7 +9614,7 @@ fn test_pipe_buffer_basic() -> TestResult {
 fn test_pipe_eof() -> TestResult {
     use crate::ipc::pipe::PipeBuffer;
 
-    let mut pipe = PipeBuffer::new();
+    let mut pipe = PipeBuffer::try_new().expect("fixture pipe buffer");
 
     // Empty pipe with writer - should return EAGAIN
     let mut buf = [0u8; 10];
@@ -9643,7 +9643,7 @@ fn test_pipe_eof() -> TestResult {
 fn test_pipe_broken() -> TestResult {
     use crate::ipc::pipe::PipeBuffer;
 
-    let mut pipe = PipeBuffer::new();
+    let mut pipe = PipeBuffer::try_new().expect("fixture pipe buffer");
 
     // Close the read end
     pipe.close_read().deliver();
@@ -9801,13 +9801,15 @@ fn test_pipe_wake_mechanism() -> TestResult {
     let count_before = scheduler::unblock_call_count();
 
     // Step 2: Create a pipe and add a waiter
-    let mut pipe = PipeBuffer::new();
+    let mut pipe = PipeBuffer::try_new().expect("fixture pipe buffer");
 
     // Add a fake thread ID as a waiting reader.
     // The thread ID doesn't need to exist - we just need to verify that
     // wake_read_waiters() calls scheduler.unblock() for each waiter.
     let fake_tid: u64 = 0xDEAD_BEEF_CAFE_BABE;
-    pipe.add_read_waiter(fake_tid);
+    if pipe.try_add_read_waiter(fake_tid).is_err() {
+        return TestResult::Fail("pipe reader waiter allocation failed");
+    }
 
     // Step 3: Write data to trigger wake_read_waiters()
     let data = [1u8, 2, 3, 4];

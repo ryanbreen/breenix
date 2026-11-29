@@ -2588,8 +2588,9 @@
   {
    "file": "kernel/src/ipc/fifo.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before an endpoint or waiter is published",
+   "status": "converted",
    "functions": [
     "FifoEntry::add_read_waiter",
     "FifoEntry::add_write_waiter",
@@ -2599,8 +2600,9 @@
   {
    "file": "kernel/src/ipc/mqueue.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the queue limit",
+   "rollback": "before the name is linked or the notification is installed",
+   "status": "converted",
    "functions": [
     "Delivery::new",
     "open"
@@ -2620,8 +2622,9 @@
   {
    "file": "kernel/src/ipc/mqueue/calls.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before a message is copied in or queued",
+   "status": "converted",
    "functions": [
     "mq_timedsend"
    ]
@@ -2629,8 +2632,9 @@
   {
    "file": "kernel/src/ipc/mqueue/dev.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before directory records are copied out or the position advances",
+   "status": "converted",
    "functions": [
     "push_dirent"
    ]
@@ -2638,8 +2642,9 @@
   {
    "file": "kernel/src/ipc/mqueue/store.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the queue limit",
+   "rollback": "before a message, waiter, charge or name is linked",
+   "status": "converted",
    "functions": [
     "Channel::receive",
     "Channel::send",
@@ -2652,10 +2657,10 @@
   {
    "file": "kernel/src/ipc/pipe.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before either endpoint or the pipe read waiter is published",
+   "status": "converted",
    "functions": [
-    "PipeBuffer::add_read_waiter",
     "PipeBuffer::try_add_read_waiter",
     "PipeBuffer::try_new_zero_refs"
    ]
@@ -2663,8 +2668,9 @@
   {
    "file": "kernel/src/ipc/shmem/namespace.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before name or link publication, or before shared-memory read position advances",
+   "status": "converted",
    "functions": [
     "ShmFile::read",
     "dirent",
@@ -2677,8 +2683,9 @@
   {
    "file": "kernel/src/ipc/stdin.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM",
+   "rollback": "before the stdin waiter is queued",
+   "status": "converted",
    "functions": [
     "register_blocked_reader"
    ]
@@ -2686,8 +2693,9 @@
   {
    "file": "kernel/src/ipc/sysv/msg.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the identifier limit",
+   "rollback": "before the identifier or message is published",
+   "status": "converted",
    "functions": [
     "sys_msgget",
     "sys_msgsnd"
@@ -2696,8 +2704,9 @@
   {
    "file": "kernel/src/ipc/sysv/sem.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the identifier limit",
+   "rollback": "before the identifier, operation or waiter is published",
+   "status": "converted",
    "functions": [
     "sys_semget",
     "sys_semtimedop"
@@ -2706,8 +2715,9 @@
   {
    "file": "kernel/src/ipc/sysv/shm.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the identifier limit",
+   "rollback": "before the segment identifier is published",
+   "status": "converted",
    "functions": [
     "sys_shmget"
    ]
@@ -2715,8 +2725,9 @@
   {
    "file": "kernel/src/ipc/sysv/state.rs",
    "owner": "E1-17",
-   "error": "ENOMEM or ENOSPC per the call's man page",
-   "rollback": "before the object is linked",
+   "error": "ENOMEM for allocation failure, ENOSPC at the identifier limit",
+   "rollback": "before an object or message is published, semaphore values change or new undo rows are shared",
+   "status": "converted",
    "functions": [
     "IpcIds::insert",
     "MsgQueue::push",

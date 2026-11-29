@@ -236,7 +236,7 @@ impl MessageStore {
 
     /// Reserve a place for a message `push_reserved` queues later: ENOMEM
     /// with no memory for it.
-    pub fn reserve(&mut self) -> Result<(), u64> {
+    pub fn try_reserve_notification(&mut self) -> Result<(), u64> {
         if !self.room(1) {
             return Err(ENOMEM as u64);
         }

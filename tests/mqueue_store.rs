@@ -232,8 +232,8 @@ fn a_rank_changed_while_waiting_decides_who_is_served() {
 #[test]
 fn a_reserved_place_takes_a_message_past_maxmsg_without_allocating() {
     let mut q = MessageStore::new(1);
-    q.reserve().unwrap();
-    q.reserve().unwrap();
+    q.try_reserve_notification().unwrap();
+    q.try_reserve_notification().unwrap();
     q.push(0, b"sent".to_vec()).unwrap();
     assert!(q.is_full());
     assert_eq!(q.reserved(), 2);
@@ -251,7 +251,7 @@ fn a_reserved_place_takes_a_message_past_maxmsg_without_allocating() {
 #[test]
 fn a_place_given_back_is_not_kept() {
     let mut q = MessageStore::new(4);
-    q.reserve().unwrap();
+    q.try_reserve_notification().unwrap();
     q.unreserve();
     assert_eq!(q.reserved(), 0);
     q.unreserve();
@@ -263,7 +263,7 @@ fn a_delivery_left_queued_goes_to_the_best_waiting_receiver() {
     let mut c: Channel<()> = Channel::new(1);
     c.receivers.add(40, None).unwrap();
     c.receivers.add(41, None).unwrap();
-    c.msgs.reserve().unwrap();
+    c.msgs.try_reserve_notification().unwrap();
     c.msgs.push_reserved(0, b"cookie".to_vec());
     assert_eq!(c.serve(&ranks(&[(41, 9)])), (true, false));
     assert_eq!(c.msgs.len(), 0);
@@ -278,7 +278,7 @@ fn a_send_behind_a_queued_delivery_keeps_the_order() {
     // behind it, and the receiver is served the older message.
     let mut c: Channel<()> = Channel::new(4);
     c.receivers.add(50, None).unwrap();
-    c.msgs.reserve().unwrap();
+    c.msgs.try_reserve_notification().unwrap();
     c.msgs.push_reserved(0, b"older".to_vec());
     assert_eq!(c.send(0, b"newer".to_vec(), &ranks(UNRANKED)), Sent::Queued { notify: None, served: true });
     assert_eq!(c.receivers.get(50).and_then(|w| w.msg.clone()), Some((b"older".to_vec(), 0)));

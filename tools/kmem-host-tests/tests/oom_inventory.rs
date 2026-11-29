@@ -450,6 +450,27 @@ fn e1_16_has_no_unreserved_runtime_allocations() {
 }
 
 #[test]
+fn e1_17_has_no_unreserved_runtime_allocations() {
+    let rows = rows(&inventory()).unwrap();
+    let reserved: BTreeSet<_> = rows.iter()
+        .filter(|row| row.owner == "E1-17")
+        .flat_map(|row| row.functions.iter().map(move |f| (row.file.as_str(), f.as_str())))
+        .filter(|(_, f)| *f != "PipeBuffer::add_read_waiter")
+        .collect();
+    let scan = scan_kernel();
+    let sites: Vec<_> = scan.sites.iter()
+        .filter(|(site @ (file, function), _)| {
+            file.starts_with("kernel/src/ipc/")
+                && file != "kernel/src/ipc/fd.rs"
+                && (scan.unconditional.contains_key(*site)
+                    || !reserved.contains(&(file.as_str(), function.as_str())))
+        })
+        .map(|((file, function), line)| format!("{file}:{line} {function}"))
+        .collect();
+    assert!(sites.is_empty(), "E1-17 allocation sites:\n{}", sites.join("\n"));
+}
+
+#[test]
 fn every_runtime_allocation_site_has_an_owner() {
     let scan = scan_kernel();
     let rows = rows(&inventory()).unwrap();

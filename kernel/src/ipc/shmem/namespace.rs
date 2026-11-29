@@ -207,45 +207,18 @@ impl IpcFile for ShmFile {
                 .checked_add(bytes.len() as u64)
                 .filter(|v| *v <= i64::MAX as u64)
                 .ok_or(errno::EFBIG as u64)?;
-            if end > self.object.size() {
-                if end > crate::syscall::resource::current_fsize() {
-                    crate::syscall::resource::signal_fsize();
-                    return Err(errno::EFBIG as u64);
-                }
-                self.object.resize_locked(end)?;
+            if end > self.object.size() && end > crate::syscall::resource::current_fsize() {
+                crate::syscall::resource::signal_fsize();
+                return Err(errno::EFBIG as u64);
             }
             let mut done = 0;
             while done < bytes.len() {
                 let offset = start + done as u64;
                 let part = (bytes.len() - done)
                     .min((super::PAGE_SIZE - offset % super::PAGE_SIZE) as usize);
-                match self.object.ensure_page(offset) {
-                    Err(e) if e == errno::EAGAIN as u64 => {
-                        crate::task::scheduler::yield_current();
-                        continue;
-                    }
-                    Err(e) => {
-                        return if done == 0 { Err(e) } else { Ok(done as u64) };
-                    }
-                    Ok(()) => {}
+                if let Err(e) = self.object.write_page_locked(offset, &bytes[done..done + part]) {
+                    return if done == 0 { Err(e) } else { Ok(done as u64) };
                 }
-                let Some(frame) = self.object.frame_at(offset) else {
-                    return if done == 0 {
-                        Err(errno::EIO as u64)
-                    } else {
-                        Ok(done as u64)
-                    };
-                };
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        bytes.as_ptr().add(done),
-                        (crate::memory::physical_memory_offset().as_u64()
-                            + frame.start_address().as_u64()
-                            + offset % super::PAGE_SIZE) as *mut u8,
-                        part,
-                    );
-                }
-                super::release_frame(frame);
                 done += part;
             }
             Ok(done as u64)
@@ -280,8 +253,8 @@ impl Slot {
             .ok_or(errno::ESRCH as u64)?;
         let fd = process
             .fd_table
-            .reserve_slot()
-            .ok_or(errno::EMFILE as u64)?;
+            .try_reserve_slot()
+            .map_err(|e| e as u64)?;
         Ok(Self {
             tid,
             fd,
@@ -296,8 +269,8 @@ impl Slot {
             .ok_or(errno::ESRCH as u64)?;
         let fd = process
             .fd_table
-            .install_reserved(self.fd, descriptor)
-            .map_err(|e| e as u64)?;
+            .install_held(self.fd, descriptor)
+            .map_err(|_| errno::ESRCH as u64)?;
         self.installed = true;
         Ok(fd as u64)
     }
@@ -361,23 +334,7 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
         if flags & crate::syscall::fs::O_DIRECTORY != 0 {
             return Err(errno::ENOTDIR as u64);
         }
-        let mut key = String::new();
-        key.try_reserve_exact(name.len())
-            .map_err(|_| errno::ENOMEM as u64)?;
-        key.push_str(name);
-        // Prepare the candidate outside the name-table lock. If a creator
-        // wins the race, lookup below retains its object instead.
-        let candidate = if flags & O_CREAT != 0 {
-            Some(ShmObject::new(
-                0,
-                mode & 0o7777 & !cred.umask,
-                cred.euid,
-                cred.egid,
-            )?)
-        } else {
-            None
-        };
-        let (object, descriptor) = {
+        let (truncate, descriptor) = {
             let mut names = SHM_NAMES.lock();
             if let Some(entry) = names.iter().find(|e| e.name == name) {
                 let object = &entry.object;
@@ -401,13 +358,17 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
                 })
                 .map_err(|_| errno::ENOMEM as u64)?;
                 let descriptor = FileDescriptor::try_opened(FdKind::Ipc(file), flags)?;
-                (object.clone(), descriptor)
+                ((flags & O_TRUNC != 0).then(|| object.clone()), descriptor)
             } else {
                 if flags & O_CREAT == 0 {
                     return Err(errno::ENOENT as u64);
                 }
-                let object = candidate.ok_or(errno::ENOMEM as u64)?;
+                let mut key = String::new();
+                key.try_reserve_exact(name.len())
+                    .map_err(|_| errno::ENOMEM as u64)?;
+                key.push_str(name);
                 names.try_reserve(1).map_err(|_| errno::ENOMEM as u64)?;
+                let object = ShmObject::new(0, mode & 0o7777 & !cred.umask, cred.euid, cred.egid)?;
                 let file = Arc::try_new(ShmFile {
                     object: object.clone(),
                     writable: flags & 3 != 0,
@@ -425,10 +386,10 @@ pub fn open_path(path: &str, flags: u32, mode: u32) -> Option<SyscallResult> {
                         cookie: NEXT_COOKIE.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
                     },
                 );
-                (object, descriptor)
+                (None, descriptor)
             }
         };
-        if flags & O_TRUNC != 0 {
+        if let Some(object) = truncate {
             object.resize(0)?;
         }
         slot.install(descriptor)
