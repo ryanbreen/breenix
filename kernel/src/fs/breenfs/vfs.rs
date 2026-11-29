@@ -5519,7 +5519,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 let id = state.finish_metadata(&[], grant, result)?;
                 state.roots.insert_reserved(id, (owned, request.flags & SNAPSHOT_READ_ONLY));
                 drop(state);
-                return self.sync_generation(None, false);
+                return self.sync_after_change();
             }
         }
         // Under the state lock the delete marks its root and hands the mark
@@ -5542,7 +5542,28 @@ impl<W: Wait + 'static> BreenFs<W> {
             let generation = state.open_generation();
             state.marked.push((generation, selecting));
         }
-        self.sync_generation(None, false)
+        self.sync_after_change()
+    }
+    /// The sync after a snapshot change. The change is made, so a refused
+    /// retention or publication waits for memory and syncs again: ENOMEM
+    /// would report a change that happened as one refused (review M11).
+    /// fsync waiters wait the same way (DEV-88(3)).
+    fn sync_after_change(&self) -> Result<(), Errno> {
+        // One page-daemon period, as the commit worker waits (init_service).
+        const MEMORY_RETRY_NS: u64 = 200_000_000;
+        loop {
+            match self.sync_generation(None, false) {
+                Err(Errno(ENOMEM)) => {}
+                result => return result,
+            }
+            // A fatal signal ends the wait, as in sync_generation's own loop.
+            #[cfg(not(test))]
+            if crate::task::thread::current_wait_must_unwind() {
+                return Err(Errno(EINTR));
+            }
+            let observed = self.inner.signal.epoch();
+            self.inner.signal.wait(observed, Some(monotonic_ns().saturating_add(MEMORY_RETRY_NS)))?;
+        }
     }
     fn snapshot_rename(&self, request: &SnapshotRename) -> Result<(), Errno> {
         let _mutation = i7::exception("mutation");
@@ -5572,7 +5593,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             let generation = state.open_generation();
             state.marked.push((generation, selecting));
         }
-        self.sync_generation(None, false)
+        self.sync_after_change()
     }
 
     fn snapshot_next(&self, cursor: u64) -> Result<SnapshotNext, Errno> {
