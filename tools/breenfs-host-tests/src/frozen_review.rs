@@ -408,6 +408,38 @@ fn e1_15b_preparation_refusal_preserves_open_writes() {
     assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
 }
 
+// DEV-88(3): a refusal in frozen N's preparation keeps N frozen and
+// unchanged, and the mount writable. N's publication runs again only once
+// memory became available after the refusal, not on each call.
+#[test]
+fn e1_15b_refused_preparation_waits_for_memory() {
+    use super::dirty_heap_bound::{refuse_allocation, sweep_allocation};
+    const NEXT: &[u8] = b"next";
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_094);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, PREFIX), Ok(PREFIX.len()));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    super::memory::hold(true);
+    // The first INODE copy is in the dirty drain on this fixture.
+    let (refused, _) = refuse_allocation(Inode::default().encode().len(), 1,
+        || fs.commit_generation_up_to(0, generation, true));
+    assert_eq!(refused, Err(Errno(ENOMEM)), "the refusal was not in preparation");
+    writable_with_acknowledged_bytes(&fs, &node, "after the refusal");
+    assert!(fs.inner.state.lock().pending.is_some(), "N is no longer frozen");
+    // No memory became available: the publication makes no attempt.
+    let (retried, attempts) = sweep_allocation(0, || fs.commit_generation_up_to(0, generation, true));
+    assert_eq!((retried, attempts), (Err(Errno(ENOMEM)), 0), "N retried before memory freed");
+    // A write while N waits joins N+1.
+    assert_eq!(write_at(&fs, &node, BLOCK_SIZE as u64, NEXT), Ok(NEXT.len()));
+    super::memory::hold(false);
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "N did not publish once memory freed");
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_095);
+    let cold_node = open(&cold, b"file");
+    assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX);
+    assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, NEXT.len()), NEXT);
+}
+
 #[test]
 fn e1_15b_replay_refusal_preserves_both_generations() {
     let (disk, fs) = mount(image(16384, 64, &[(b"file", 2, b'A')]), true, 2_415_156_082);

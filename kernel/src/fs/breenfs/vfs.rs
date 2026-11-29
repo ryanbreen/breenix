@@ -189,6 +189,13 @@ pub mod measurement {
     }
 }
 
+/// Host checks model memory that stays short after a refusal (DEV-88(3)).
+/// A stub until the publication reads it.
+#[cfg(test)]
+mod memory {
+    pub(super) fn hold(_: bool) {}
+}
+
 /// I7's named exceptions (design §7, ruling DEV-53): the tree-edit paths that
 /// may still wait on the device under the mount state lock until E5 closes
 /// the list. A scope names the path for the host I7 guard; in the kernel it
