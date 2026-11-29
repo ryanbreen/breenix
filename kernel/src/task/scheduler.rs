@@ -8369,7 +8369,6 @@ impl Admission {
             room,
         } = self;
         let thread = place(slot, wake, thread);
-        note_scheduler_publication();
         #[cfg(target_arch = "x86_64")]
         {
             let published = spawn_x86(thread, room, node, matches!(placement, Placement::Front));
@@ -8438,6 +8437,7 @@ fn publish_locked(thread: Box<Thread>, room: AdmissionRoom, placement: Placement
 
 /// Publish a thread into the room `admission` reserved. Cannot fail.
 pub fn spawn_admitted(thread: Thread, admission: Admission) {
+    note_scheduler_publication();
     admission.publish(thread, Placement::Back);
 }
 
@@ -8445,6 +8445,7 @@ pub fn spawn_admitted(thread: Thread, admission: Admission) {
 /// its queue so it runs before other waiting threads, following the
 /// convention that children exec quickly and exit. Cannot fail.
 pub fn spawn_front_admitted(thread: Thread, admission: Admission) {
+    note_scheduler_publication();
     admission.publish(thread, Placement::Front);
 }
 
@@ -8453,8 +8454,8 @@ pub fn spawn_front_admitted(thread: Thread, admission: Admission) {
 /// (plan 7.4). Runtime callers reserve first (`reserve_admission`) and
 /// publish with `spawn_admitted`.
 pub fn spawn(mut thread: Box<Thread>) {
-    give_boot_wake(&mut thread);
     note_scheduler_publication();
+    give_boot_wake(&mut thread);
     #[cfg(target_arch = "x86_64")]
     {
         let node = Box::try_new_uninit().expect("boot: scheduler publication node");
@@ -8474,6 +8475,7 @@ pub fn spawn(mut thread: Box<Thread>) {
 /// this tree -- the per-CPU softirq daemons that will use it are a separate
 /// change -- so no thread the kernel builds carries a pin today.
 pub fn spawn_on_cpu_admitted(mut thread: Thread, admission: Admission, cpu: usize) {
+    note_scheduler_publication();
     #[cfg(target_arch = "x86_64")]
     assert!(cpu < online_cpus(), "CPU-affine spawn target {} is offline", cpu);
     thread.cpu_affinity = Some(super::thread::CpuPin::per_cpu_worker(cpu));

@@ -560,11 +560,12 @@ pub fn sys_clone_thread(
 
     let parent = manager.get_process(parent_pid)
         .expect("parent remains present under PM during clone");
-    let child_fds = match private_fds {
-        Some(table) => table.publish(),
-        None => parent_fds.share(),
-    };
-    let Ok(mut child_process) = Process::try_fork_child(child_pid, child_name, entry_point, parent, child_fds) else {
+    // The row starts with an empty table; the descriptor references are
+    // taken last, below, so a refusal never drops them under PM (#813, E1-13).
+    let child_row = crate::ipc::fd::FdTable::try_empty()
+        .map_err(|_| ())
+        .and_then(|empty| Process::try_fork_child(child_pid, child_name, entry_point, parent, empty).map_err(|_| ()));
+    let Ok(mut child_process) = child_row else {
         if shares_undo {
             crate::ipc::sysv::unshare_undo(child_pid);
         }
@@ -606,13 +607,6 @@ pub fn sys_clone_thread(
     // Threads of a process share its signal dispositions (sys_sigaction keeps
     // the group's copies in step) and start with the creator's signal mask.
     child_process.signals = parent_signals;
-
-    child_process.fd_table.set_limit(
-        child_process
-            .limits
-            .get(crate::process::limits::NOFILE)
-            .soft,
-    );
 
     // Set clear_child_tid for thread exit notification
     if flags & CLONE_CHILD_CLEARTID != 0 && child_tidptr != 0 {
@@ -657,6 +651,18 @@ pub fn sys_clone_thread(
             return enomem();
         }
     };
+
+    // Nothing below is refused: take the descriptor references now.
+    child_process.fd_table = match private_fds {
+        Some(table) => table.publish(),
+        None => parent_fds.share(),
+    };
+    child_process.fd_table.set_limit(
+        child_process
+            .limits
+            .get(crate::process::limits::NOFILE)
+            .soft,
+    );
 
     // Add child to process manager. From here the row is published and leaves
     // its lock owner through the terminated-state transition, so it joins now.

@@ -1018,19 +1018,19 @@ impl ProcessManager {
             pid.as_u64(),
             argv.len()
         );
-        self.finish_build(pid, unpublished, inherit)
+        let copy = Self::finish_build(unpublished.as_mut(), inherit)?;
+        crate::task::exit_tally::record_start();
+        self.processes.insert(pid, unpublished.commit());
+        Ok(copy)
     }
 
-    /// Insert a built row, after the last step that can be refused: a spawned
-    /// child takes what it inherits (`inherit`) and the scheduler's copy of
-    /// its main thread is made before the row is inserted (E1-13).
+    /// The last steps of a build that can be refused, before the row is
+    /// inserted: a spawned child takes what it inherits (`inherit`) and the
+    /// scheduler's copy of its main thread is made (E1-13).
     fn finish_build(
-        &mut self,
-        pid: ProcessId,
-        mut unpublished: crate::process::unpublished::UnpublishedProcess,
+        process: &mut Process,
         inherit: Option<SpawnInherit>,
     ) -> Result<Option<Thread>, &'static str> {
-        let process = unpublished.as_mut();
         let copy = match inherit {
             None => None,
             Some(inherit) => {
@@ -1049,8 +1049,6 @@ impl ProcessManager {
                 Some(thread.try_publish_to_scheduler().map_err(|_| "spawn allocation failed")?)
             }
         };
-        crate::task::exit_tally::record_start();
-        self.processes.insert(pid, unpublished.commit());
         Ok(copy)
     }
 
@@ -1522,7 +1520,10 @@ impl ProcessManager {
             "manager.create_process_with_argv [ARM64]: SUCCESS - returning PID {}",
             pid.as_u64()
         );
-        self.finish_build(pid, unpublished, inherit)
+        let copy = Self::finish_build(unpublished.as_mut(), inherit)?;
+        crate::task::exit_tally::record_start();
+        self.processes.insert(pid, unpublished.commit());
+        Ok(copy)
     }
 
     /// `exe_path` is the physical absolute pathname init was read from, which
@@ -3533,6 +3534,12 @@ impl ProcessManager {
         // NOTE: No logging in this function — runs under PM lock (interrupts disabled
         // on ARM64). Logger lock contention = permanent single-CPU deadlock.
 
+        // Room in the parent's children, before the parent's table is borrowed
+        // for the copy below (E1-13).
+        self.processes
+            .live_row_mut(&parent_pid)
+            .ok_or("Parent process not found during state copy")?
+            .reserve_child()?;
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
         let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
@@ -3637,11 +3644,20 @@ impl ProcessManager {
         // Set the child process's main thread (also transitions Creating → Ready)
         child_process.set_main_thread(child_thread);
 
+        super::fork::copy_process_state(parent, &mut child_process)?;
+        let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
+        // The descriptor references are taken last: nothing after this can be
+        // refused, so a refusal above never drops them under PM (#813, E1-13).
         if let Some(table) = private_fds {
             child_process.fd_table = table.publish();
         }
-        super::fork::copy_process_state(parent, &mut child_process)?;
-        self.publish_fork_child(parent_pid, child_pid, child_process, memory, scheduler_copy)
+        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory);
+        self.processes.insert(child_pid, child_process);
+
+        // Lock-free trace: fork exit with child PID
+        crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
+
+        Ok((child_pid, copy))
     }
 
     /// Complete the fork operation after page table is created
@@ -3687,6 +3703,12 @@ impl ProcessManager {
         memory: &mut Option<ForkChildMemory>,
         scheduler_copy: bool,
     ) -> Result<(ProcessId, Option<Thread>), &'static str> {
+        // Room in the parent's children, before the parent's table is borrowed
+        // for the copy below (E1-13).
+        self.processes
+            .live_row_mut(&parent_pid)
+            .ok_or("Parent process not found during state copy")?
+            .reserve_child()?;
         let parent = self.processes.live_row(&parent_pid)
             .ok_or("Parent process not found during state copy")?;
         let private_fds = Self::prepare_fork_fds(parent, &child_process)?;
@@ -3802,52 +3824,60 @@ impl ProcessManager {
         // Set the child process's main thread (also transitions Creating → Ready)
         child_process.set_main_thread(child_thread);
 
-        if let Some(table) = private_fds {
-            child_process.fd_table = table.publish();
-        }
         child_process.exe_path = parent.exe_path.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
-        self.publish_fork_child(parent_pid, child_pid, child_process, memory, scheduler_copy)
-    }
-
-    /// Publish a completed fork child: room in its parent's children list and
-    /// the scheduler's copy of its main thread (`scheduler_copy`) are taken
-    /// first, so a refusal returns before the row is inserted (E1-13). The
-    /// child's address space is published in its row only now: a failure
-    /// above leaves the table in unpublished custody, released after the PM
-    /// unlock.
-    fn publish_fork_child(
-        &mut self,
-        parent_pid: ProcessId,
-        child_pid: ProcessId,
-        mut child_process: Process,
-        memory: &mut Option<ForkChildMemory>,
-        scheduler_copy: bool,
-    ) -> Result<(ProcessId, Option<Thread>), &'static str> {
-        self.processes
-            .live_row_mut(&parent_pid)
-            .ok_or("Parent process not found")?
-            .reserve_child()?;
-        let copy = match (scheduler_copy, child_process.main_thread.as_mut()) {
-            (true, Some(thread)) => Some(thread.try_publish_to_scheduler().map_err(|_| "fork allocation failed")?),
-            (true, None) => return Err("fork child has no main thread"),
-            (false, _) => None,
-        };
-        if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
-            parent.add_child(child_pid);
+        let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
+        // The descriptor references are taken last: nothing after this can be
+        // refused, so a refusal above never drops them under PM (#813, E1-13).
+        if let Some(table) = private_fds {
+            child_process.fd_table = table.publish();
         }
-        Self::publish_child_memory(&mut child_process, memory);
-        child_process.publish_identity();
-        child_process.publish_fd_table();
-        crate::task::exit_tally::record_start();
+        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory);
         self.processes.insert(child_pid, child_process);
 
         // Lock-free trace: fork exit with child PID
         crate::tracing::providers::process::trace_fork_exit(child_pid.as_u64() as u32);
 
         Ok((child_pid, copy))
+    }
+
+    /// The scheduler's copy of a fork child's main thread, made before the
+    /// row is published when `scheduler_copy` is set (E1-13).
+    fn fork_scheduler_copy(
+        child_process: &mut Process,
+        scheduler_copy: bool,
+    ) -> Result<Option<Thread>, &'static str> {
+        match (scheduler_copy, child_process.main_thread.as_mut()) {
+            (true, Some(thread)) => thread
+                .try_publish_to_scheduler()
+                .map(Some)
+                .map_err(|_| "fork allocation failed"),
+            (true, None) => Err("fork child has no main thread"),
+            (false, _) => Ok(None),
+        }
+    }
+
+    /// Ready a completed fork child for its row insert, whose room in its
+    /// parent's children list was reserved and whose scheduler copy was made
+    /// before (E1-13): nothing here can be refused. The child's address space
+    /// is published in its row only now: a failure before this leaves the
+    /// table in unpublished custody, released after the PM unlock.
+    fn publish_fork_child(
+        &mut self,
+        parent_pid: ProcessId,
+        child_pid: ProcessId,
+        child_process: &mut Process,
+        memory: &mut Option<ForkChildMemory>,
+    ) {
+        if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
+            parent.add_child(child_pid);
+        }
+        Self::publish_child_memory(child_process, memory);
+        child_process.publish_identity();
+        child_process.publish_fd_table();
+        crate::task::exit_tally::record_start();
     }
 
     /// Prepare a private fork table before allocating the child's thread.

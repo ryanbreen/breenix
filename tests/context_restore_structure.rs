@@ -2202,7 +2202,7 @@ fn validate_clone_publication_lifecycle(clone: &str) -> Result<(), String> {
     let insert = insert_calls[0];
 
     // CLONE_FS shares the CWD cell; without it clone snapshots an independent cell.
-    let cwd_copies = call_offsets(clone_body, &clone_mask, "copy")
+    let cwd_copies = call_offsets(clone_body, &clone_mask, "try_copy")
         .into_iter().filter(|offset| clone_body[..*offset].trim_end().ends_with("cwd.")).collect::<Vec<_>>();
     let cwd_shares = call_offsets(clone_body, &clone_mask, "share")
         .into_iter().filter(|offset| clone_body[..*offset].trim_end().ends_with("cwd.")).collect::<Vec<_>>();

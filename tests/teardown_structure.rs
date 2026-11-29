@@ -4049,6 +4049,11 @@ const ALLOCATE_ORDINARY_PID_CALLS: &[(&str, &str, usize)] = &[
     // #1360/#1361: both architectures' production fork allocates its child's PID
     // in the one shared begin_fork, before the parent's copy claim is taken.
     ("kernel/src/process/manager.rs", "impl ProcessManager::fn begin_fork", 1),
+    // E1-13: spawn reserves its parent's children and the ready queue first,
+    // then builds the child with a PID of its own rather than through
+    // create_process_with_argv.
+    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn spawn_process", 1),
+    ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn spawn_process", 1),
 ];
 #[rustfmt::skip]
 const INIT_PID_CONSTANT_DEFINITION: &[(&str, &str, usize)] = &[
@@ -4159,7 +4164,9 @@ const KERNEL_STACK_MUTATIONS: &[(&str, &str, usize)] = &[
     // Hand-written fork/clone transfers collapsed into `publish_to_scheduler`; this census keeps it the only ownership-moving API.
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=aarch64)] fn complete_fork_aarch64", 1),
     ("kernel/src/process/manager.rs", "impl ProcessManager::#[cfg(target_arch=x86_64)] fn complete_fork", 1),
-    ("kernel/src/task/thread.rs", "impl Thread::fn publish_to_scheduler", 1),
+    // E1-13: `publish_to_scheduler` and its fallible form finish through
+    // `finish_publication`, which is where the allocation moves.
+    ("kernel/src/task/thread.rs", "impl Thread::fn finish_publication", 1),
 ];
 /// The four legitimate leaks convert owned vectors into static test-binary
 /// slices; the non-empty companion proves the empty `Box::leak(Box::new(`
@@ -4168,12 +4175,14 @@ const KERNEL_STACK_MUTATIONS: &[(&str, &str, usize)] = &[
 const BOX_LEAK_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/userspace_test.rs", "#[cfg(feature=testing)] fn get_test_binary_static", 4),
 ];
-/// claim-lint:ok: the census below IS the enumeration -- 23 of 23 occurrences
+/// claim-lint:ok: the census below IS the enumeration -- 21 of 21 occurrences
 /// across three classes, and a new one is a `+` row.
 /// DEBT-4 (ii): every call site that reaches the unconditional row destructor,
-/// occurrence-based and by enclosing item. Twenty-three occurrences across
-/// three exempt classes (#745 added sys_fork_with_parent_context's own
-/// defensive teardown arm to class 2); the two live reaps are absent by
+/// occurrence-based and by enclosing item. Twenty-one occurrences across
+/// three exempt classes. E1-13 removed the defensive teardown arms of x86
+/// sys_spawn and sys_fork_with_parent_context: spawn_process and finish_fork
+/// make the scheduler's copy of the child's main thread before they insert the
+/// row, so no row is published without one. The two live reaps are absent by
 /// construction, and an added one is a `+` row here.
 #[rustfmt::skip]
 const ROW_DESTRUCTOR_CALLS: &[(&str, &str, usize)] = &[
@@ -4182,14 +4191,6 @@ const ROW_DESTRUCTOR_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/test_framework/registry.rs", "fn test_arm64_pty_ioctl_path", 1),
     // Class 2 — creation-failure retire. Never reaped, never retired.
     ("kernel/src/process/manager.rs", "impl ProcessManager::fn hold_init_publication", 1),
-    // Class 2 — sys_spawn's Window-3 teardown arm: the child's main thread was
-    // never published to the scheduler, so (like hold_init_publication) the row
-    // was never reaped and will never be retired; the join would strand it.
-    ("kernel/src/syscall/handlers.rs", "#[cfg(target_arch=x86_64)] fn sys_spawn", 1),
-    // Class 2 — #745: sys_fork_with_parent_context's own defensive teardown
-    // arm, same shape as sys_spawn's above (believed unreachable in
-    // practice; see its own doc comment).
-    ("kernel/src/syscall/handlers.rs", "#[cfg(target_arch=x86_64)] fn sys_fork_with_parent_context", 1),
     // Class 4 — the p1_row_epoch_gate harness. It must keep bumping ROW_REMOVAL_EPOCH or P1's parked-reclaimer `{row}` arm stops being driven.
     ("kernel/src/task/process_task.rs", "#[cfg(feature=boot_tests)] fn reclaim_progress_gate_test", 1),
     // Ruling S26: the busy-CPU reclaim oracle's CLONE_VM member and leader
@@ -4666,21 +4667,9 @@ const REMOVE_FROM_READY_QUEUE_CALL_SITES: &[(&str, &str, usize)] = &[
     ("kernel/src/arch_impl/aarch64/context_switch.rs", "fn drain_asm_resume_pc_refusals", 2),
     ("kernel/src/arch_impl/aarch64/context_switch.rs", "fn exit_schedule_trampoline", 1),
     ("kernel/src/arch_impl/aarch64/exception.rs", "fn terminate_current_scheduler_thread", 1),
-    // #713 fix-round-2, N4: sys_spawn's Window-3 teardown arm now undoes the
-    // ready-queue push from create_process_with_argv when the child's main
-    // thread was never published, alongside retracting the parent's
-    // `children` entry and the row itself.
-    ("kernel/src/syscall/handlers.rs", "#[cfg(target_arch=x86_64)] fn sys_spawn", 1),
-    // claim-lint:ok: the "guarantees" clause names an invariant readable in
-    // complete_fork itself (set_main_thread, then the row insert, two
-    // statements before its Ok); this entry exists because the arm is kept
-    // anyway, 1 of 1 call site.
-    // #745: sys_fork_with_parent_context's own defensive teardown arm
-    // (believed unreachable -- complete_fork's own invariant guarantees
-    // main_thread is Some whenever fork_process_with_parent_context returns
-    // Ok -- but mirrors sys_spawn's identical undo above for defense in
-    // depth rather than leaving a half-published row behind).
-    ("kernel/src/syscall/handlers.rs", "#[cfg(target_arch=x86_64)] fn sys_fork_with_parent_context", 1),
+    // E1-13 removed the x86 sys_spawn and sys_fork_with_parent_context
+    // teardown arms: the scheduler's copy of the child's main thread is made
+    // before the row is inserted, so no published row lacks one.
     ("kernel/src/task/scheduler.rs", "#[cfg(all(test,target_arch=x86_64))] mod tests::fn test_unblock_does_not_duplicate_ready_queue", 1),
     ("kernel/src/task/scheduler.rs", "#[cfg(target_arch=aarch64)] fn terminate_thread_best_effort", 1),
     // Slice 3e (#562 lane): the pin-guard oracle drives 3 of the 11 migration
@@ -11172,7 +11161,7 @@ fn aarch64_exit_kick_waits_are_progress_bounded() {
         .find("set_bringup_stage(cpu_id, BRINGUP_STAGE_ALLOCATING_IDLE_THREAD);")
         .expect("idle-thread allocation entry stage");
     let allocation = create_idle
-        .find("let mut idle_task = Box::new(Thread::new(")
+        .find("let mut idle_task = alloc::boxed::Box::try_new(idle)")
         .expect("idle-thread allocation");
     let allocated = create_idle
         .find("set_bringup_stage(cpu_id, BRINGUP_STAGE_IDLE_THREAD_ALLOCATED);")
