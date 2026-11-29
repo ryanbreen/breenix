@@ -212,3 +212,19 @@ fn madvise_dontneed_checks_the_whole_range_before_discarding() {
     let discard = at(&code, "dontneed_pass(thread,start,end,Pass::Discard)", what);
     assert!(check < discard, "{what}: the check pass must come first");
 }
+
+/// mprotect over several VMAs changed each in turn, so a later VMA's refused
+/// private copy or file split returned ENOMEM after earlier pages and VMAs
+/// had their new protection. Every VMA's refusable steps (the anonymous
+/// pages' copy-on-write copies, each file part's references, authority and
+/// split) are made first, and a refusal undoes the file parts already
+/// prepared, before any protection changes.
+#[test]
+fn mprotect_prepares_every_vma_before_changing_one() {
+    let code = only("kernel/src/syscall/mmap.rs", "sys_mprotect");
+    let what = "sys_mprotect";
+    assert!(!code.contains("file_map::protect("), "{what}: a file VMA changes before the next is prepared");
+    before(&code, "file_map::protect_prepare(", "file_map::protect_commit(", what);
+    before(&code, ".abandon(", "file_map::protect_commit(", what);
+    before(&code, "resolve_cow_write(", "file_map::protect_commit(", what);
+}
