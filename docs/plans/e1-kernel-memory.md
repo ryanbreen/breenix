@@ -2864,6 +2864,14 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
     check names `prepare_commit_trimming`, where `prepare_commit`'s body moved. The OOM
     inventory gains rows for `Files::trim_batch`, `Files::set_trim` and the trimmed file's
     refresh entry in `BreenFs::prepare_frozen`.
+  - Host test details (DEV-39(2)): `frozen_review.rs` also builds in `tools/vfs-host-tests`,
+    so the M3 checks run `breenfs-check` themselves, and that crate takes the checker
+    artifact. Its two decode-count checks (`manifest_walk_sample_reuses_verified_decoded_nodes`,
+    root_cost) now run in a child process (`in_own_process`): they share the host's
+    process-wide decoded-node budget with the rest of the crate, and in a parallel run at
+    `33c4fa373` the budget was full when they started and both counted each node twice.
+    A probe in a scratch tree showed the same holders with 30b75064's kernel, so the
+    hazard predates this change; run alone, both count what they did at 30b75064.
   - The checker: N6 accepts a TRIM item in the orphan object with an 8-byte payload, F7
     accepts extents at or past its size rounded up and requires the item to name a regular
     file whose size it records, and the full-mode check of bytes past the size skips those extents.
