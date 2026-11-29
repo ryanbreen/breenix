@@ -1807,7 +1807,8 @@ pub fn terminate_peers_for_exec(
         // not see the refusal's result. A claimed peer is outside its
         // sections and cannot enter one (`Thread::claim_for_kill`).
         for &peer in &peers {
-            claims.push(crate::syscall::signal::claim_kill_locked(manager, peer, 0));
+            let claimed = crate::syscall::signal::claim_kill_locked(manager, peer, 0);
+            crate::task::fallible::push_reserved(&mut claims, claimed);
         }
         Ok((peers, claims))
     })
