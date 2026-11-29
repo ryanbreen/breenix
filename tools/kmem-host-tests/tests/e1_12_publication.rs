@@ -116,3 +116,26 @@ fn x86_root_frame_is_returned_on_every_refusal() {
     before(&new, "master_kernel_pml4()", "letroot_lease=", what);
     at(&new, "return_lease(root_lease)", what);
 }
+
+/// Under mlockall(MCL_FUTURE) mmap refuses a mapping past RLIMIT_MEMLOCK with
+/// EAGAIN (mmap(2)), but a heap refusal of the lock record is ENOMEM, so
+/// neither placement nor the publication check turns every refusal of the
+/// lock preparation into EAGAIN. A failed mapping that removes its VMAs also
+/// removes their locks whenever one more interval fits, rather than only when
+/// the heap grants two more.
+#[test]
+fn mmap_lock_refusals_keep_their_errno_and_rollback_drops_the_lock() {
+    for (file, name) in [
+        ("kernel/src/syscall/mmap.rs", "sys_mmap"),
+        ("kernel/src/syscall/mmap.rs", "clear_for_mapping"),
+    ] {
+        let code = only(file, name);
+        let what = format!("{file} {name}");
+        assert!(!code.contains("prepare_future("), "{what}: every lock refusal becomes EAGAIN");
+        at(&code, "prepare_future_mapping(", &what);
+    }
+    let rollback = only("kernel/src/syscall/memory_common.rs", "unmap_reservation");
+    let what = "unmap_reservation";
+    assert!(!rollback.contains("reserve_split()"), "{what}: removal waits on two more intervals");
+    at(&rollback, "try_remove(", what);
+}
