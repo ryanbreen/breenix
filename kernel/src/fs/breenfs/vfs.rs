@@ -4991,7 +4991,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.parked = Some(frozen);
         }
         drop(copy);
-        self.inner.signal.wake_all();
+        // Waiters re-check; the worker is left to its retry delay, since a
+        // wake would run it again at once (review M9).
+        self.inner.signal.wake_waiters();
         Err(Errno(ENOMEM))
     }
     /// Freeze the open generation N into its publication (E24 coordinator
