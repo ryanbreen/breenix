@@ -517,3 +517,32 @@ fn a_failed_mount_lets_go_of_a_file_unmapped_while_open() {
     }
     assert!(weak.upgrade().is_none(), "the failed mount's service kept the closed file's VNode");
 }
+
+/// A file unlinked while open, whose mapped stores are not written back
+/// when its last descriptor closes: no open can reach it again, and its
+/// dirty pages are unreclaimable, so the mount's service drains that last
+/// close and the cache goes, with no other open on the mount. Red at
+/// 4ddbaf390, where only an open, create or inode read drained the close,
+/// and the cache stayed through the service's passes.
+#[test]
+fn the_service_drains_the_last_close_of_a_dirty_orphan() {
+    let (fs, made) = files(3_406_016, &[b"orphan"], &[4]);
+    let ino = made[0].0;
+    let node = fs.open(ino).unwrap();
+    unlink(&fs, b"orphan", ino);
+    for _ in 0..2 {
+        fs.commit_due(0).unwrap();
+    }
+    let store = bind_host(node.clone(), made[0].1.len() as u64, true, true, true);
+    for page in 0..4 {
+        store.store(page * BLOCK_SIZE as u64, 0x5a).unwrap();
+    }
+    drop(store);
+    assert_eq!(node.map.cache_counts().1, 4, "the orphan's dirty pages");
+    let cache = node.map.downgrade();
+    drop(node);
+    for _ in 0..2 {
+        fs.commit_due(0).unwrap();
+    }
+    assert!(!cache.alive(), "the dirty orphan's cache outlived its last close");
+}
