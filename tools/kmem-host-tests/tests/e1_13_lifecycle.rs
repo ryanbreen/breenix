@@ -149,3 +149,46 @@ fn lifecycle_paths_allocate_only_before_publication() {
     }
     assert!(failures.is_empty(), "lifecycle steps after publication:\n{}", failures.join("\n"));
 }
+
+/// Both architectures' bodies of every function named `name` in `text`.
+fn bodies(text: &str, name: &str) -> Vec<String> {
+    text.match_indices(&format!("fn {name}("))
+        .map(|(at, _)| {
+            let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            let indent: String = text[line_start..at].chars().take_while(|c| *c == ' ').collect();
+            let close = format!("\n{indent}}}\n");
+            let end = text[at..].find(&close).map_or(text.len(), |i| at + i + close.len());
+            text[at..end].to_string()
+        })
+        .collect()
+}
+
+/// #3371 review, Critical: exec detaches a CLONE_FILES caller's descriptor
+/// table (`unshare`) only as its last refusable step. A refusal after it
+/// would return with the row on a private copy while its lockless lookup
+/// still reads the table the peer keeps.
+#[test]
+fn exec_detaches_the_descriptor_table_last() {
+    let manager = code("kernel/src/process/manager.rs");
+    let mut failures = Vec::new();
+    for name in ["exec_process", "exec_process_with_argv"] {
+        for (index, body) in bodies(&manager, name).into_iter().enumerate() {
+            let label = format!("{name} #{index}");
+            let (Some(unshare), Some(transfer)) = (body.find(".unshare()"), body.find("self.transfer_address_space(")) else {
+                failures.push(format!("{label}: no unshare or transfer step"));
+                continue;
+            };
+            let between = &body[unshare + ".unshare()".len()..transfer];
+            let between = between.trim_start().strip_prefix(".map_err(|_| \"exec allocation failed\")?;").unwrap_or(between);
+            for step in ALLOCATING_STEPS {
+                if between.contains(step) {
+                    failures.push(format!("{label}: `{step}` after the unshare"));
+                }
+            }
+            if between.contains(")?") || between.contains("return Err") {
+                failures.push(format!("{label}: a refusal after the unshare"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "exec refuses after detaching its descriptor table:\n{}", failures.join("\n"));
+}
