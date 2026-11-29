@@ -4,8 +4,8 @@
 
 use block_host_tests::block::{BlockDevice, BlockError};
 use block_host_tests::cache::Wait;
+use spin::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 
 pub const SIZE: usize = 512;
 /// The cache's run cap the brief names: one call carries at most 64 KiB.
@@ -39,7 +39,7 @@ impl CountingDevice {
         Self {
             media: Mutex::new(vec![0; blocks as usize * SIZE]),
             blocks,
-            calls: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::with_capacity(8)),
             fail: Mutex::new(None),
         }
     }
@@ -48,7 +48,7 @@ impl CountingDevice {
     pub fn patterned(blocks: u64) -> Self {
         let device = Self::new(blocks);
         {
-            let mut media = device.media.lock().unwrap();
+            let mut media = device.media.lock();
             for block in 0..blocks {
                 media[block as usize * SIZE..][..SIZE].copy_from_slice(&pattern(block));
             }
@@ -57,24 +57,24 @@ impl CountingDevice {
     }
 
     pub fn media(&self, block: u64) -> Vec<u8> {
-        self.media.lock().unwrap()[block as usize * SIZE..][..SIZE].to_vec()
+        self.media.lock()[block as usize * SIZE..][..SIZE].to_vec()
     }
 
     /// A call whose range covers `block` fails before transferring bytes.
     pub fn fail_on(&self, block: Option<u64>) {
-        *self.fail.lock().unwrap() = block;
+        *self.fail.lock() = block;
     }
 
     pub fn take_calls(&self) -> Vec<Call> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
+        std::mem::take(&mut *self.calls.lock())
     }
 
     fn transfer(&self, call: Call, start: u64, count: usize) -> Result<(), BlockError> {
-        self.calls.lock().unwrap().push(call);
+        self.calls.lock().push(call);
         if start.checked_add(count as u64).is_none_or(|end| end > self.blocks) {
             return Err(BlockError::OutOfBounds);
         }
-        match *self.fail.lock().unwrap() {
+        match *self.fail.lock() {
             Some(bad) if (start..start + count as u64).contains(&bad) => Err(BlockError::IoError),
             _ => Ok(()),
         }
@@ -84,26 +84,27 @@ impl CountingDevice {
 impl BlockDevice for CountingDevice {
     fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
         self.transfer(Call::Read { start: block, count: 1 }, block, 1)?;
-        buf[..SIZE].copy_from_slice(&self.media(block));
+        let media = self.media.lock();
+        buf[..SIZE].copy_from_slice(&media[block as usize * SIZE..][..SIZE]);
         Ok(())
     }
 
     fn read_blocks(&self, start: u64, count: usize, buf: &mut [u8]) -> Result<(), BlockError> {
         self.transfer(Call::Read { start, count }, start, count)?;
-        let media = self.media.lock().unwrap();
+        let media = self.media.lock();
         buf[..count * SIZE].copy_from_slice(&media[start as usize * SIZE..][..count * SIZE]);
         Ok(())
     }
 
     fn write_block(&self, block: u64, buf: &[u8]) -> Result<(), BlockError> {
         self.transfer(Call::Write { start: block, count: 1 }, block, 1)?;
-        self.media.lock().unwrap()[block as usize * SIZE..][..SIZE].copy_from_slice(&buf[..SIZE]);
+        self.media.lock()[block as usize * SIZE..][..SIZE].copy_from_slice(&buf[..SIZE]);
         Ok(())
     }
 
     fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
         self.transfer(Call::Write { start, count }, start, count)?;
-        self.media.lock().unwrap()[start as usize * SIZE..][..count * SIZE]
+        self.media.lock()[start as usize * SIZE..][..count * SIZE]
             .copy_from_slice(&buf[..count * SIZE]);
         Ok(())
     }
@@ -117,7 +118,7 @@ impl BlockDevice for CountingDevice {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        self.calls.lock().unwrap().push(Call::Flush);
+        self.calls.lock().push(Call::Flush);
         Ok(())
     }
 }

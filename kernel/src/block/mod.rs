@@ -54,13 +54,14 @@ static FIXTURE_DEVICES: spin::Once<alloc::vec::Vec<partition::Partition>> = spin
 /// names, and refuse any other hardware root (issue #1702).
 #[cfg(target_arch = "x86_64")]
 pub fn root_devices() -> alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>> {
-    if let Some(device) = ramdisk::device() {
-        alloc::vec![device]
-    } else if hardware_read_only() {
-        named_root().into_iter().collect()
-    } else {
-        devices()
+    let mut roots = alloc::vec::Vec::new();
+    roots.try_reserve_exact(1).expect("boot: root device list");
+    match ramdisk::device() {
+        Some(device) => roots.push(device),
+        None if hardware_read_only() => roots.extend(named_root()),
+        None => return devices(),
     }
+    roots
 }
 
 /// Whether root was taken from the test root partition the delivery stub installed.
@@ -82,7 +83,7 @@ fn named_partition(
     text: &str,
     types: &[gpt::Guid],
 ) -> Result<(partition::Partition, gpt::Partition, HardwareDisk), &'static str> {
-    boot_mount::find_partition(discovered(), text, types)
+    boot_mount::find_partition(discovered().map_err(|_| "no memory for storage devices")?, text, types)
 }
 
 /// Resolve a format-3 partition and retain its grant in an unpublished fence.
@@ -107,8 +108,9 @@ pub(crate) fn explicit_mount_device(
         }
         *root_role = if test_root { ROLE_TEST_ROOT } else { ROLE_SYSTEM };
     }
+    let device = alloc::boxed::Box::try_new(device).map_err(|_| "no memory for the boot partition")?;
     boot_mount::grant_write(fence, hardware, &entry, writable)?;
-    Ok(alloc::boxed::Box::new(device))
+    Ok(device)
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -123,9 +125,12 @@ pub(crate) fn explicit_mount_device(
     guid: &str,
 ) -> Result<alloc::boxed::Box<dyn BlockDevice>, &'static str> {
     use alloc::boxed::Box;
-    let disks = (0..crate::drivers::virtio::block_mmio::MAX_BLOCK_DEVICES)
-        .filter_map(virtio::VirtioBlockWrapper::new)
-        .map(|device| Box::new(device) as Box<dyn BlockDevice>);
+    let mut disks: alloc::vec::Vec<Box<dyn BlockDevice>> = alloc::vec::Vec::new();
+    let indices = 0..crate::drivers::virtio::block_mmio::MAX_BLOCK_DEVICES;
+    disks.try_reserve_exact(indices.len()).map_err(|_| "no memory for storage devices")?;
+    for device in indices.filter_map(virtio::VirtioBlockWrapper::new) {
+        disks.push(Box::try_new(device).map_err(|_| "no memory for a storage device")?);
+    }
     boot_mount::find_filesystem(disks, crate::fs::FORMATS, guid)
 }
 
@@ -144,7 +149,7 @@ pub(crate) fn provisioning_device(path: &str) -> Result<alloc::boxed::Box<dyn Bl
     #[cfg(target_arch = "x86_64")]
     {
         let (device, _, _) = named_partition(guid, boot_mount::partition_types(path))?;
-        Ok(alloc::boxed::Box::new(device))
+        Ok(alloc::boxed::Box::try_new(device).map_err(|_| "no memory for the provisioning device")?)
     }
     #[cfg(target_arch = "aarch64")]
     explicit_mount_device(guid)
@@ -191,6 +196,13 @@ fn named_root() -> Option<alloc::boxed::Box<dyn BlockDevice>> {
             return None;
         }
     };
+    let device = match alloc::boxed::Box::try_new(device) {
+        Ok(device) => device,
+        Err(_) => {
+            log::warn!("[storage] root refused: no memory for the root device");
+            return None;
+        }
+    };
     if let Err(why) = fence_add(hardware, entry.first, entry.last) {
         log::warn!("[storage] root refused: {}", why);
         return None;
@@ -202,7 +214,7 @@ fn named_root() -> Option<alloc::boxed::Box<dyn BlockDevice>> {
         log::info!("[block] hardware disk writes granted: the root the storage lane installed");
     }
     ROOT_ROLE.store(if test_root { ROLE_TEST_ROOT } else { ROLE_SYSTEM }, core::sync::atomic::Ordering::Release);
-    Some(alloc::boxed::Box::new(device))
+    Some(device)
 }
 
 /// A fixture intent only binds to a named GPT test root. The root view was
@@ -225,15 +237,20 @@ fn test_root_fixtures(
     } else {
         0
     };
-    intent.fixture_slices(root_bytes, partition_bytes)?.iter()
-        .map(|slice| partition.slice(slice.offset / sector, slice.length / sector))
-        .collect()
+    let slices = intent.fixture_slices(root_bytes, partition_bytes)?;
+    let mut fixtures = alloc::vec::Vec::new();
+    fixtures.try_reserve_exact(slices.len()).map_err(|_| "no memory for the root fixtures")?;
+    for slice in slices {
+        fixtures.push(partition.slice(slice.offset / sector, slice.length / sector)?);
+    }
+    Ok(fixtures)
 }
 
 /// The storage record in the test root partition's first sector, which the delivery stub wrote last.
 #[cfg(target_arch = "x86_64")]
 fn report_root_record(device: &mut partition::Partition) -> Result<(), &'static str> {
-    let install::Record::Root { boot, bytes, sha256 } = install::root_record(device)? else {
+    let mut first = [0; install::SECTOR];
+    let install::Record::Root { boot, bytes, sha256 } = install::root_record(device, &mut first)? else {
         return Err("the test root holds no valid root record");
     };
     log::info!("[storage] root record: installed by boot {}, {} bytes, sha256 {}", boot, bytes, install::hex(&sha256));
@@ -285,11 +302,18 @@ pub fn named_home() -> Option<alloc::boxed::Box<dyn BlockDevice>> {
         entry.last,
         hardware
     );
+    let device = match alloc::boxed::Box::try_new(device) {
+        Ok(device) => device,
+        Err(_) => {
+            log::warn!("[storage] home refused: no memory for the home device");
+            return None;
+        }
+    };
     if let Err(why) = fence_add(hardware, entry.first, entry.last) {
         log::warn!("[storage] home refused: {}", why);
         return None;
     }
-    Some(alloc::boxed::Box::new(device))
+    Some(device)
 }
 
 /// Before root mounts: when the RAM disk's first sector asks for a recovery install, copy the RAM disk into the
@@ -310,7 +334,7 @@ pub fn install_requested_root() {
         log::warn!("[storage] install refused: the request names no partition");
         return;
     };
-    let (target, entry, hardware) = match named_partition(&partition, &[gpt::TEST_ROOT_TYPE]) {
+    let (target, entry, hardware) = match named_partition(partition, &[gpt::TEST_ROOT_TYPE]) {
         Ok(found) => found,
         Err(why) => {
             log::warn!("[storage] install refused: {}", why);
@@ -325,7 +349,7 @@ pub fn install_requested_root() {
     log::info!("[storage] install requested by boot {}: {} bytes onto the test root partition", boot, bytes);
     let started = crate::time::get_monotonic_time();
     // The fence holds the partition's range for the copy and is cleared once writing ends.
-    let result = install::install(&*ram, &target, &boot, &mut |granted| {
+    let result = install::install(&*ram, &target, boot, &mut |granted| {
         if !granted {
             fence_clear();
         }
@@ -353,24 +377,30 @@ pub fn install_requested_root() {
 /// devices, AHCI SATA disks, then NVMe namespaces, without the physical-boot
 /// write barrier.
 #[cfg(target_arch = "x86_64")]
-fn discovered() -> alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>> {
-    let mut devices: alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>> = alloc::vec::Vec::new();
+fn discovered() -> Result<alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>>, BlockError> {
+    use alloc::{boxed::Box, vec::Vec};
+    let mut devices: Vec<Box<dyn BlockDevice>> = Vec::new();
+    let mut add = |device: Box<dyn BlockDevice>| {
+        devices.try_reserve(1).map_err(|_| BlockError::IoError)?;
+        devices.push(device);
+        Ok::<(), BlockError>(())
+    };
     let mut index = 0;
     while let Some(device) = virtio::VirtioBlockWrapper::new(index) {
-        devices.push(alloc::boxed::Box::new(device));
+        add(Box::try_new(device).map_err(|_| BlockError::IoError)?)?;
         index += 1;
     }
     for index in 0..crate::drivers::ahci::sata_device_count() {
         if let Some(device) = crate::drivers::ahci::get_block_device_by_index(index) {
-            devices.push(alloc::boxed::Box::new(device));
+            add(Box::try_new(device).map_err(|_| BlockError::IoError)?)?;
         }
     }
     for index in 0..crate::drivers::nvme::controller_count() {
         if let Some(device) = nvme::NvmeBlockDevice::new(index) {
-            devices.push(alloc::boxed::Box::new(device));
+            add(Box::try_new(device).map_err(|_| BlockError::IoError)?)?;
         }
     }
-    devices
+    Ok(devices)
 }
 
 /// Enumerate usable x86 disks in backend order: VirtIO block devices, AHCI
@@ -378,21 +408,36 @@ fn discovered() -> alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>> {
 /// rather than relying on PCI slots or a fixed index shared across transports.
 #[cfg(target_arch = "x86_64")]
 pub fn devices() -> alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>> {
-    let devices = discovered();
-    if hardware_read_only() {
-        let mut devices: alloc::vec::Vec<_> = devices.into_iter().map(read_only::device).collect();
-        if let Some(fixtures) = FIXTURE_DEVICES.get() {
-            // In the four-disk filesystem fixture the first volume is read-only.
-            // A single scratch volume uses the test-root write grant.
-            devices.extend(fixtures.iter().enumerate().map(|(index, fixture)| {
-                let device: alloc::boxed::Box<dyn BlockDevice> = alloc::boxed::Box::new(fixture.clone());
-                if index == 0 && fixtures.len() > 1 { read_only::device(device) } else { device }
-            }));
-        }
-        devices
-    } else {
-        devices
+    try_devices().unwrap_or_else(|error| {
+        log::warn!("[storage] device discovery failed: {}", error);
+        alloc::vec::Vec::new()
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn try_devices() -> Result<alloc::vec::Vec<alloc::boxed::Box<dyn BlockDevice>>, BlockError> {
+    use alloc::boxed::Box;
+    let mut devices = discovered()?;
+    if !hardware_read_only() {
+        return Ok(devices);
     }
+    let fixtures = FIXTURE_DEVICES.get().map_or(&[][..], |fixtures| fixtures.as_slice());
+    let mut protected = alloc::vec::Vec::new();
+    protected.try_reserve_exact(devices.len() + fixtures.len()).map_err(|_| BlockError::IoError)?;
+    for device in devices.drain(..) {
+        protected.push(read_only::try_device(device)?);
+    }
+    // In the four-disk fixture the first volume is read-only. A single
+    // scratch volume uses the test-root write grant.
+    for (index, fixture) in fixtures.iter().enumerate() {
+        let device = Box::try_new(fixture.clone()).map_err(|_| BlockError::IoError)?;
+        if index == 0 && fixtures.len() > 1 {
+            protected.push(read_only::try_device(device)?);
+        } else {
+            protected.push(device);
+        }
+    }
+    Ok(protected)
 }
 
 /// The x86-64 disk at `index` in `devices()` order.

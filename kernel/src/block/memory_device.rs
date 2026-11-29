@@ -101,6 +101,22 @@ impl BlockDevice for MemoryDevice {
 
     fn write_blocks(&self, start: u64, count: usize, buf: &[u8]) -> Result<(), BlockError> {
         let range = Self::range(start, count, buf.len())?;
+        if range.is_empty() {
+            return Ok(());
+        }
+
+        // Backing stays installed for the device's lifetime. Prepare missing
+        // pages for the whole request before changing existing bytes.
+        let mut prepared = Vec::new();
+        for index in range.start / PAGE_SIZE..range.end.div_ceil(PAGE_SIZE) {
+            if self.with_page(index, |page| page.is_none()) {
+                prepared.try_reserve(1).map_err(|_| BlockError::IoError)?;
+                let page = Page::new().map_err(|_| BlockError::IoError)?;
+                prepared.push((index, page));
+            }
+        }
+        let mut prepared = prepared.into_iter().peekable();
+
         let mut input = &buf[..range.len()];
         let mut at = range.start;
         while !input.is_empty() {
@@ -108,20 +124,18 @@ impl BlockDevice for MemoryDevice {
             let len = input.len().min(PAGE_SIZE - offset);
             let (chunk, rest) = input.split_at(len);
             let index = at / PAGE_SIZE;
-            let write = |page: &mut Page| {
-                page.bytes_mut()[offset..offset + len].copy_from_slice(chunk);
+            let mut fresh = if prepared.peek().is_some_and(|(next, _)| *next == index) {
+                prepared.next().map(|(_, page)| page)
+            } else {
+                None
             };
-            if self
-                .with_page(index, |page| page.as_mut().map(write))
-                .is_none()
-            {
-                // Allocate outside the lock and recheck in case another writer
-                // installed the page. The losing frame is returned outside it.
-                let mut fresh = Some(Page::new()?);
-                self.with_page(index, |page| {
-                    write(page.get_or_insert_with(|| fresh.take().unwrap()));
-                });
-            }
+            self.with_page(index, |slot| {
+                let page = slot.get_or_insert_with(|| fresh.take().expect("prepared RAM disk page"));
+                page.bytes_mut()[offset..offset + len].copy_from_slice(chunk);
+            });
+            // A page installed by another writer wins. Free unused backing
+            // outside the device lock.
+            drop(fresh);
             input = rest;
             at += len;
         }
