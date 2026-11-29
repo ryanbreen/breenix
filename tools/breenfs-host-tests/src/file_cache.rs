@@ -493,3 +493,27 @@ fn an_observer_drops_pages_it_kept_for_a_binding_across_an_adoption_at_the_unmap
     assert!(bytes == new, "the observer's read after the unmap returned the older generation's bytes");
     assert!(map_bytes(&node, length).unwrap() == new, "the observer's map after the unmap");
 }
+
+/// A linked file mapped shared and writable on a mount that then fails: it
+/// is unmapped while still open, the service makes a pass, and then the
+/// file is closed. The service's mapping pin must not outlive the close,
+/// since the open descriptor, not the pin, kept the VNode once the
+/// binding went. Red at 4ddbaf390, where a retaining cache's unbind no
+/// longer requested eviction, the failed-mount pass kept its pin, and the
+/// closed file's VNode stayed.
+#[test]
+fn a_failed_mount_lets_go_of_a_file_unmapped_while_open() {
+    let (fs, made) = files(3_406_015, &[b"kept"], &[4]);
+    let node = fs.open(made[0].0).unwrap();
+    let binding = bind_host(node.clone(), made[0].1.len() as u64, true, true, true);
+    fs.inner.state.lock().observed::<()>(Err(ops::Error::EIO)).unwrap_err();
+    assert_eq!(fs.commit_due(0), Err(Errno(EIO)));
+    drop(binding);
+    assert_eq!(fs.commit_due(0), Err(Errno(EIO)));
+    let weak = Arc::downgrade(&node);
+    drop(node);
+    for _ in 0..4 {
+        assert_eq!(fs.commit_due(0), Err(Errno(EIO)));
+    }
+    assert!(weak.upgrade().is_none(), "the failed mount's service kept the closed file's VNode");
+}
