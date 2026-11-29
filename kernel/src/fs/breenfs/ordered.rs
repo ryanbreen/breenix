@@ -102,6 +102,10 @@ impl<K, V> OrderedMap<K, V> {
         self.promised = n;
         Ok(())
     }
+    /// Inserts the last reservation still covers.
+    pub fn reserved(&self) -> usize {
+        self.promised
+    }
     /// Release spare chunks beyond what `n` inserts need.
     pub fn trim_spare(&mut self, n: usize) {
         let keep = self.splits(n);
@@ -470,6 +474,7 @@ impl<K> OrderedSet<K> {
     pub fn len(&self) -> usize { self.map.len() }
     pub fn is_empty(&self) -> bool { self.map.is_empty() }
     pub fn reserve_inserts(&mut self, n: usize) -> Result<(), NoMemory> { self.map.reserve_inserts(n) }
+    pub fn reserved(&self) -> usize { self.map.reserved() }
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &K> + '_ { self.map.keys() }
     pub fn first(&self) -> Option<&K> { self.map.first_key_value().map(|(k, _)| k) }
     pub fn last(&self) -> Option<&K> { self.map.last_key_value().map(|(k, _)| k) }

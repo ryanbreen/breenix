@@ -291,6 +291,10 @@ impl FreeIndex {
     pub fn try_clone(&self) -> Result<Self, Error> {
         Ok(Self { by_start: self.by_start.try_clone()?, by_length: self.by_length.try_clone()? })
     }
+    /// Ranges a reservation still covers.
+    pub fn reserved(&self) -> usize {
+        self.by_start.reserved().min(self.by_length.reserved())
+    }
     /// Room for `ranges` more ranges, taken before a change moves any.
     pub fn reserve_ranges(&mut self, ranges: usize) -> Result<(), Error> {
         self.by_start.reserve_inserts(ranges)?;
@@ -607,10 +611,12 @@ impl Quarantine {
         let Some(limit) = generation.checked_sub(2).map(|limit| limit.min(bound)) else {
             return Ok(promotion);
         };
-        // Count the ranges this promotion adds to `free` and take their room,
-        // and detach the eligible generations, before anything changes: a
-        // refusal leaves the quarantine and the FREE index as they were
-        // (DEV-88(1)). The found records are read twice for that count.
+        // Count the ranges this promotion adds to `free`, then move them into
+        // a copy of `free` that replaces it only once both scans of the found
+        // records have finished. A refusal, including a read refused in the
+        // second scan, leaves the quarantine and the FREE index as they were
+        // (DEV-88(1), review C5). The copy takes again the room earlier
+        // callers reserved in `free`, so the swap keeps their reservations.
         let found_limit = self.found.filter(|found| found.oldest <= limit)
             .map(|found| limit.min(found.newest));
         let mut ranges = self.released.range(..=limit)
@@ -623,17 +629,15 @@ impl Quarantine {
                 Ok::<_, Error>(true)
             })?;
         }
-        free.reserve_ranges(ranges)?;
-        // The eligible generations' runs move to the promotion whole: a
-        // copy would be one buffer in proportion to the runs.
-        let later = self.released.split_off(&limit.saturating_add(1))?;
-        promotion.released = core::mem::replace(&mut self.released, later);
-        for released in promotion.released.values() {
+        let mut staged = free.try_clone()?;
+        staged.reserve_ranges(ranges.checked_add(free.reserved()).ok_or(Error::Invalid)?)?;
+        for (_, released) in self.released.range(..=limit) {
             for (&start, &length) in &released.runs {
                 preemption_point();
-                free.insert(start, length)?;
+                staged.insert(start, length)?;
             }
         }
+        let mut found_after = self.found;
         if let (Some(found), Some(found_limit)) = (self.found, found_limit) {
             // Records this mount wrote are newer than the found ones (mount generation).
             let mut waiting = PendingSummary::default();
@@ -641,15 +645,22 @@ impl Quarantine {
                 preemption_point();
                 let (start, length, released) = pending_record(key, bytes)?;
                 if released <= found_limit {
-                    free.insert(start, length)?;
+                    staged.insert(start, length)?;
                 } else if released <= found.newest {
                     waiting.include(length, released);
                 }
                 Ok::<_, Error>(true)
             })?;
             promotion.found_limit = Some(found_limit);
-            self.found = (waiting.newest != 0).then_some(waiting);
+            found_after = (waiting.newest != 0).then_some(waiting);
         }
+        // The eligible generations' runs move to the promotion whole: a
+        // copy would be one buffer in proportion to the runs. split_off
+        // takes its room first, so a refusal here also changes nothing.
+        let later = self.released.split_off(&limit.saturating_add(1))?;
+        promotion.released = core::mem::replace(&mut self.released, later);
+        *free = staged;
+        self.found = found_after;
         Ok(promotion)
     }
     /// Detach one generation's runs while the transaction writes to them.

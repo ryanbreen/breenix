@@ -727,13 +727,15 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if self.promoted || self.scratch.is_some() {
             return Ok(());
         }
-        self.promoted = true;
         let original = View { base: self.base.get(), nodes: &OrderedMap::new(),
             frozen: None, reads: &self.reads, pool: None };
         let shared = self.state.reuse_bound.as_ref()
             .map_or(u64::MAX, |bound| bound.load(core::sync::atomic::Ordering::SeqCst));
+        // A refused promotion changed nothing (review C5): a later
+        // allocation of this transaction may promote again.
         let promotion = self.state.quarantine.promote(&original, self.original_space,
             self.generation, &mut self.state.free, bound.min(shared))?;
+        self.promoted = true;
         if !promotion.is_empty() {
             self.promotion = Some(promotion);
         }
