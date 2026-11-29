@@ -171,6 +171,7 @@ fn sack_blocks(segment: &[u8]) -> Vec<(u32, u32)> {
 const SYN: u8 = 0x02;
 const ACK: u8 = 0x10;
 const PSH: u8 = 0x08;
+const URG: u8 = 0x20;
 
 pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'static str> {
     if REFUSE.load(Ordering::SeqCst) {
@@ -303,7 +304,13 @@ impl Flow {
     }
 
     pub fn send_at(&self, seq: u32, payload: &[u8]) {
-        self.deliver_payload(seq, self.data_start, ACK | PSH, &[], payload);
+        self.deliver_payload(seq, self.data_start, ACK | PSH, &[], payload, 0);
+    }
+
+    /// As `send_at`, with URG and the urgent pointer `urgent` (RFC 9293
+    /// §3.1: the urgent byte is at `seq + urgent - 1`, BSD's reading).
+    pub fn send_urgent_at(&self, seq: u32, payload: &[u8], urgent: u16) {
+        self.deliver_payload(seq, self.data_start, ACK | PSH | URG, &[], payload, urgent);
     }
 
     /// The peer's next sequence number.
@@ -334,10 +341,18 @@ impl Flow {
     /// Hand the segment to TCP as the receive path does, then run deferred
     /// output as the receive path does once it has processed its batch.
     fn deliver(&self, seq: u32, ack: u32, flags: u8, options: &[u8]) {
-        self.deliver_payload(seq, ack, flags, options, &[]);
+        self.deliver_payload(seq, ack, flags, options, &[], 0);
     }
 
-    fn deliver_payload(&self, seq: u32, ack: u32, flags: u8, options: &[u8], payload: &[u8]) {
+    fn deliver_payload(
+        &self,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        options: &[u8],
+        payload: &[u8],
+        urgent: u16,
+    ) {
         let mut segment = Vec::new();
         segment.extend_from_slice(&PEER_PORT.to_be_bytes());
         segment.extend_from_slice(&self.id.local_port.to_be_bytes());
@@ -346,7 +361,8 @@ impl Flow {
         segment.push((((20 + options.len()) / 4) as u8) << 4);
         segment.push(flags);
         segment.extend_from_slice(&self.window.to_be_bytes());
-        segment.extend_from_slice(&[0, 0, 0, 0]);
+        segment.extend_from_slice(&[0, 0]);
+        segment.extend_from_slice(&urgent.to_be_bytes());
         segment.extend_from_slice(options);
         segment.extend_from_slice(payload);
         let checksum = tcp::tcp_checksum(self.id.remote_ip, self.id.local_ip, &segment);
