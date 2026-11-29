@@ -394,7 +394,7 @@ impl ProcessManager {
         let row = self.processes.live_row_mut(&pid).ok_or("Process not found")?;
         row.pending_old_page_tables.try_reserve(others.saturating_add(1)).map_err(|_| NO_MEMORY)?;
         let descriptors = crate::ipc::fd::ExecFdRoom::try_prepare(&row.fd_table).map_err(|_| NO_MEMORY)?;
-        closes.try_reserve(row.fd_table.open_fd_count())?;
+        closes.try_reserve(row.fd_table.cloexec_fd_count())?;
         let lifetime = alloc::sync::Arc::try_new(super::process::AddressSpaceLifetime::new())
             .map_err(|_| NO_MEMORY)?;
         let ready = self.reserve_ready_room()?;
@@ -5078,7 +5078,7 @@ impl ProcessManager {
             let held = room.held.as_mut().expect("exec room held until its commit");
             let row = self.processes.live_row(&pid).ok_or("Process not found")?;
             held.descriptors.cover(&row.fd_table).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
-            room.closes.cover(row.fd_table.open_fd_count()).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
+            room.closes.cover(row.fd_table.cloexec_fd_count()).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
         }
         let HeldExecRoom {
             // A program running with an identity its caller lacks starts
@@ -5522,7 +5522,7 @@ impl ProcessManager {
             let held = room.held.as_mut().expect("exec room held until its commit");
             let row = self.processes.live_row(&pid).ok_or("Process not found")?;
             held.descriptors.cover(&row.fd_table).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
-            room.closes.cover(row.fd_table.open_fd_count()).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
+            room.closes.cover(row.fd_table.cloexec_fd_count()).map_err(|_| EXEC_PAST_POINT_OF_NO_RETURN)?;
         }
         let HeldExecRoom {
             // A program running with an identity its caller lacks starts

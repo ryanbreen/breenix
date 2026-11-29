@@ -1362,6 +1362,16 @@ impl FdTableInner {
         self.fds.iter().filter(|slot| slot.is_some()).count()
     }
 
+    /// Count the open descriptors marked FD_CLOEXEC: those an exec closes
+    /// (`close_cloexec`), and so the room its deferred closes need.
+    pub fn cloexec_fd_count(&self) -> usize {
+        self.fds
+            .iter()
+            .flatten()
+            .filter(|fd| fd.flags & flags::FD_CLOEXEC != 0)
+            .count()
+    }
+
     /// The kinds of the open descriptors.
     pub fn kinds(&self) -> impl Iterator<Item = &FdKind> {
         self.fds.iter().flatten().map(|entry| &entry.kind)
