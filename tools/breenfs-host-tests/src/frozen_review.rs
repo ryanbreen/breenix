@@ -771,6 +771,9 @@ enum Sweep {
     // Review C2 on #3362: a write extends a file whose inode is in a leaf
     // this generation has not copied, after an acknowledged write elsewhere.
     ExtendingWrite,
+    // Review C2's shrink path (DEV-93(4)): a resize to a partial block
+    // edits a dirty page past the new EOF and trims a published extent.
+    Shrink,
     AdmitWrite,
     AdmitEdit(NamespaceEdit),
     Edit(NamespaceEdit),
@@ -783,6 +786,7 @@ const SWEEPS: &[Sweep] = &[
     Sweep::RetainTouch,
     Sweep::Catalogue,
     Sweep::ExtendingWrite,
+    Sweep::Shrink,
     Sweep::AdmitWrite,
     Sweep::AdmitEdit(NamespaceEdit::Create),
     Sweep::AdmitEdit(NamespaceEdit::Rename),
@@ -819,6 +823,13 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
             let name = [b'f', b'0' + (i / 100) as u8, b'0' + (i / 10 % 10) as u8, b'0' + (i % 10) as u8];
             fs.create(ROOT_DIR, &name, regular()).unwrap();
         }
+    }
+    if matches!(case, Sweep::Shrink) {
+        // Three published blocks, so the shrink keeps block 1 as a partial
+        // tail and trims block 2's extent.
+        fs.create(ROOT_DIR, b"cut", regular()).unwrap();
+        let cut = open(&fs, b"cut");
+        assert_eq!(write_at(&fs, &cut, 0, &[b'C'; 3 * BLOCK_SIZE]), Ok(3 * BLOCK_SIZE));
     }
     let node = open(&fs, b"file");
     let victim = fs.lookup(ROOT_DIR, b"victim").unwrap();
@@ -898,6 +909,25 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
             fs.fsync(&far, false).unwrap();
             let (_, cold) = mount(disk.image(), false, 2_415_156_107);
             assert_eq!(read_at(&cold, &open(&cold, b"f299"), 0, NEXT.len()), expected);
+            points
+        }
+        Sweep::Shrink => {
+            let cut = open(&fs, b"cut");
+            // A dirty page past the new EOF, which the shrink edits.
+            let block = BLOCK_SIZE as u64;
+            assert_eq!(write_at(&fs, &cut, 2 * block, &[b'D'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+            let before = read_at(&fs, &cut, 0, 3 * BLOCK_SIZE);
+            let size = BLOCK_SIZE + 100;
+            let (result, points) = sweep_allocation(ordinal, || fs.resize(&cut, size as u64, false, &|_| Ok(())));
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            // A refusal leaves the pages, the extents and the size as they were.
+            let expected = if result.is_ok() { &before[..size] } else { &before[..] };
+            assert_eq!(cut.size.load(Ordering::Acquire), expected.len() as u64, "{ordinal}: {result:?}");
+            assert!(read_at(&fs, &cut, 0, 3 * BLOCK_SIZE) == expected, "{ordinal}: {result:?}");
+            fs.fsync(&cut, false).unwrap();
+            let (_, cold) = mount(disk.image(), false, 2_415_156_108);
+            assert!(read_at(&cold, &open(&cold, b"cut"), 0, 3 * BLOCK_SIZE) == expected, "{ordinal}: cold {result:?}");
             points
         }
         Sweep::AdmitWrite | Sweep::AdmitEdit(_) => {
