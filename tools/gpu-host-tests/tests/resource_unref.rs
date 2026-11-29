@@ -26,10 +26,21 @@ mod gpu {
         pub const PAGE: usize = 4096;
         thread_local! {
             static FRAMES_REFUSED: Cell<bool> = const { Cell::new(false) };
+            static REFUSE_AT: Cell<usize> = const { Cell::new(0) };
+            static FRAME_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
         }
 
         pub fn refuse_frames() {
             FRAMES_REFUSED.set(true);
+        }
+
+        pub fn refuse_frame_at(ordinal: usize) {
+            FRAME_ATTEMPTS.set(0);
+            REFUSE_AT.set(ordinal);
+        }
+
+        pub fn frame_attempts() -> usize {
+            FRAME_ATTEMPTS.get()
         }
 
         pub fn clean(_: u64, _: usize) {}
@@ -38,7 +49,9 @@ mod gpu {
         pub struct DmaBox(Box<[UnsafeCell<u64>]>, usize);
         impl DmaBox {
             pub fn try_new(len: usize) -> Option<Self> {
-                (!FRAMES_REFUSED.get()).then(|| {
+                let attempt = FRAME_ATTEMPTS.get() + 1;
+                FRAME_ATTEMPTS.set(attempt);
+                (!FRAMES_REFUSED.get() && REFUSE_AT.get() != attempt).then(|| {
                     Self(
                         (0..len.div_ceil(8)).map(|_| UnsafeCell::new(0)).collect(),
                         len,
