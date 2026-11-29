@@ -154,3 +154,19 @@ fn munmap_rejoins_its_first_file_split_when_the_second_is_refused() {
     assert!(rejoin > second, "{what}: the rejoin must follow the second split");
     at(&only("kernel/src/memory/file_map.rs", "rejoin"), "bindings", "file_map::rejoin");
 }
+
+/// The mapper links each missing table into its parent before it asks for
+/// the next one, so a refusal partway leaves tables linked that no mapping
+/// asked for. map_page makes every table a user page needs before the
+/// mapper runs, from frames taken first; brk makes the tables for its whole
+/// growth before it maps the first page; and a failed eager mmap gives back
+/// the tables its removed VMAs no longer need.
+#[test]
+fn mappings_make_their_tables_before_publishing_any() {
+    let map_page = only("kernel/src/memory/process_memory.rs", "map_page");
+    before(&map_page, "prepare_user_range(", "map_to_with_table_flags(", "map_page");
+    let brk = only("kernel/src/syscall/memory.rs", "sys_brk");
+    before(&brk, "prepare_user_range(", ".map_page(", "sys_brk");
+    let rollback = only("kernel/src/syscall/memory_common.rs", "unmap_reservation");
+    at(&rollback, "reclaim_empty_tables(", "unmap_reservation");
+}
