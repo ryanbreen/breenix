@@ -631,7 +631,7 @@ impl Retirement {
 
     pub(super) fn resource() -> Option<Self> {
         // Unbind scanout, unbind surface, destroy surface, destroy MOB.
-        Self::reserve(4 + 4 + 3 + 3, 4)
+        Self::reserve(commands::RESOURCE_RETIRE_WORDS, 4)
     }
 
     fn request(self, tag: Tag, release: Release, pages: Option<Arc<Pages>>) -> Request {
