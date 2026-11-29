@@ -392,7 +392,7 @@ fn shared_pressure_keeps_a_borrowed_receiver_moving() {
 #[test]
 fn shared_pressure_keeps_a_full_loopback_segment_moving() {
     let _serial = harness::lock(5_450_000);
-    // Three unread streams hold all 224 shared copy frames. Each small
+    // Three unread streams hold 224 of the 224 shared copy frames. Each small
     // borrowed segment occupies one frame, regardless of its byte length.
     let mut slow: Vec<_> = (40560..40563).map(Flow::connect).collect();
     for (flow, segments) in slow.iter_mut().zip([96, 96, 32]) {

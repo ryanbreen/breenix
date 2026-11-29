@@ -721,3 +721,10 @@ concurrency, loss or RTT named in the prediction.
   tracking the last offer for reopening. A peek waiting for more bytes
   returns the queued prefix at either receive limit because it cannot
   consume that prefix to free space.
+- Divide the machine-wide gap budget among the connections holding spans
+  and the arriving connection, with a minimum share of one and the
+  existing per-connection ceiling. Reclaim only the excess after a
+  successful admission because allocation failure must leave the
+  previously retained spans intact. Take the farthest spans from the
+  largest other holder so the spans nearest its hole can still extend the
+  cumulative ACK. [RFC 2018 §8](https://datatracker.ietf.org/doc/html/rfc2018#section-8).

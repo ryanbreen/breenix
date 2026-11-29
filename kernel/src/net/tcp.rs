@@ -2163,11 +2163,12 @@ impl TcpConnection {
 
     /// Append in-order bytes and any newly contiguous queued spans. When a
     /// retransmission overlaps queued data, keep the first copy we received.
-    fn receive_payload(
+    fn receive_payload<'a>(
         &mut self,
         seq: u32,
         payload: &Fragments,
         fin: Option<u32>,
+        others: impl Iterator<Item = &'a mut TcpConnection>,
     ) -> Result<u32, ()> {
         let start = self.recv_next;
         let room = self.rx_fragment_limit.saturating_sub(self.rx_buffer.fragment_count());
@@ -2180,6 +2181,7 @@ impl TcpConnection {
                 payload,
                 room.min(RX_GAP_FRAGMENTS),
                 COPY_RX_FRAMES.capacity() / 4,
+                others.map(|conn| &mut conn.pending_rx),
             )?;
             return Ok(0);
         }
@@ -3185,9 +3187,9 @@ pub fn handle_tcp<'a>(ip: &Ipv4Packet, data: impl Into<TcpInput<'a>>) {
     // A connection takes the segment if one matches it, else a listener.
     let (notice, listener_found) = with_tcp(|tables| {
         if let Some(index) = tables.conns.position(&conn_id) {
-            let conn = tables.conns.established.get_mut(index);
-            if !conn.expired(now_ms()) {
-                handle_tcp_for_connection(conn, &header, &payload);
+            if !tables.conns.established.get(index).expired(now_ms()) {
+                let (conn, others) = tables.conns.established.get_with_others_mut(index);
+                handle_tcp_for_connection(conn, &header, &payload, others);
                 let notice = take_notice(conn);
                 if conn.expired(now_ms()) {
                     tables.conns.remove_at(index);
@@ -3261,7 +3263,12 @@ fn handle_syn_sent(conn: &mut TcpConnection, header: &TcpHeader) {
 
 /// Handle a segment for a connection in any state past SYN_SENT, in the order
 /// of RFC 9293 3.10.7.4: sequence number, RST, SYN, ACK, URG, data, FIN.
-fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, payload: &Inbound<'_>) {
+fn handle_tcp_for_connection<'a>(
+    conn: &mut TcpConnection,
+    header: &TcpHeader,
+    payload: &Inbound<'_>,
+    others: impl Iterator<Item = &'a mut TcpConnection>,
+) {
     match conn.state {
         TcpState::SynSent => {
             handle_syn_sent(conn, header);
@@ -3404,7 +3411,7 @@ fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, paylo
             (conn.incarnation, usize::from(conn.recv_mss).div_ceil(FRAME_SIZE))
         });
         match payload.retain(trim, len, progress).and_then(|pieces| {
-            conn.receive_payload(seq, &pieces, pending_fin)
+            conn.receive_payload(seq, &pieces, pending_fin, others)
         }) {
             Ok(advanced) => advanced,
             Err(()) => {
