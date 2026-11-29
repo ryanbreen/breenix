@@ -53,6 +53,10 @@ class PythonKindTests(unittest.TestCase):
             self.assertEqual(check.argv, ["python3", "-m", "pytest", "-q", "tests/a.py"])
             self.assertEqual(check.id, "python-tests:tests/a.py")
 
+    def test_breenfs_stack_check_serializes_arm64_kernel_builds(self):
+        stack = hc.python_check(ROOT, "python-tests", ROOT / "tests/arm64_breenfs_boot_stack_test.py")
+        self.assertEqual(stack.lock, "cargo:kernel-arm64")
+
 
 class DiagnosticTests(unittest.TestCase):
     def test_rust_error_before_cargo_summary(self):
