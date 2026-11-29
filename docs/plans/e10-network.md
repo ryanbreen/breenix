@@ -859,9 +859,9 @@ Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed he
 
 ### PR 6 regression diagnosis (DEV-86)
 
-The first matched pair recorded 146 head RX admission drops and none on main.
+The first matched pair recorded 146 head RX admission drops and 0 on main.
 Three slow TCP RX samples recorded 13 to 14 drops each, while the two faster
-samples recorded none. The diagnostic run predicts that if submission is
+samples recorded 0. The diagnostic run predicts that if submission is
 blocking receive progress, those drops will appear at the 32-segment backlog
 limit while a dispatch is outstanding. If the copied RX path is starved
 instead, the frame-pool counter will rise. The progress-take counter counts a
@@ -871,15 +871,16 @@ queued for retry. Ordinary delayed ACK deadlines retain their existing timer.
 
 The ARM64 QEMU diagnostic series at `cd219f4a4` passed quiet admission at
 load 2.80. TCP RX recorded 41 dispatch backlog drops and 13 slot drops over
-five verified samples. All three slow samples recorded drops. The one slow
+five verified samples. The drops occurred in the three slow samples. The one slow
 SCP upload recorded 25 dispatch backlog drops and no other admission loss.
-The two rows recorded 2,306 immediate ACK worker deferrals, with zero
-progress-take races, gate overflow outside dispatch, gap-share refusals,
-frame-pool refusals or metadata-allocation refusals. The slot counter covers
+The two rows recorded 2,306 immediate ACK worker deferrals. Progress-take
+races, gate overflow outside dispatch, gap-share refusals, frame-pool refusals
+and metadata-allocation refusals each recorded 0. The slot counter covers
 both the in-order stream and the per-socket out-of-order admission limit.
 
 The fixed-peer check reproduces both counters when losing segment 33 creates
-a hole and the next 33 segments hit the gap limit. The backlog now preserves
+a hole and the next 33 segments hit the gap limit (check-first `c925bf637`).
+The backlog now preserves
 the contiguous prefix beyond its ordinary cap through the already advertised
 right edge. The releasing owner drains it, and the check verifies the full
 stream byte for byte. The existing short-segment limit still governs in-flight
