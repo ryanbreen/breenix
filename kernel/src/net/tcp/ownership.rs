@@ -8,6 +8,9 @@ use core::sync::atomic::{AtomicU64, AtomicU8};
 const SHARDS: usize = 16;
 const RX_BACKLOG: usize = 32;
 const BACKLOG_PASS: usize = 16;
+/// Output runs one thread makes before it lets this CPU's deferred
+/// interrupts run and hands what remains to the worker.
+const RELEASE_ROUNDS: usize = 8;
 const LIVE: u8 = 1;
 const PUBLISHING: u8 = 2;
 
@@ -215,59 +218,89 @@ impl Connection {
             {
                 return;
             }
-            // Bottom halves stay disabled from before the claim until after its
-            // release, so the owner cannot be preempted holding the flag.
+            // Bottom halves stay disabled from before the claim until the
+            // release has been acted on. Neither the owner nor a releasing
+            // thread can then be preempted while an arrival that lost its
+            // claim to it waits.
             let section = OutputSection::enter();
-            if self.output_owner.swap(true, Ordering::AcqRel) {
-                OUTPUT_CLAIMS_LOST.fetch_add(1, Ordering::Relaxed);
-                if crate::per_cpu::in_interrupt() {
-                    OUTPUT_IRQ_CLAIMS_LOST.fetch_add(1, Ordering::Relaxed);
+            let mut rounds = 0;
+            let again = loop {
+                if !self.live()
+                    || (!self.output_ready.load(Ordering::Acquire)
+                        && !self.rx_pending.load(Ordering::Acquire))
+                {
+                    break false;
                 }
-                return;
-            }
-            let owned = now_ns();
-            let deferred = self.deferred_ns.swap(0, Ordering::Relaxed);
-            if deferred != 0 {
-                TX_DEFERRED_WAIT.add(deferred);
-            }
+                if self.output_owner.swap(true, Ordering::AcqRel) {
+                    OUTPUT_CLAIMS_LOST.fetch_add(1, Ordering::Relaxed);
+                    if crate::per_cpu::in_interrupt() {
+                        OUTPUT_IRQ_CLAIMS_LOST.fetch_add(1, Ordering::Relaxed);
+                    }
+                    break false;
+                }
+                let owned = now_ns();
+                let deferred = self.deferred_ns.swap(0, Ordering::Relaxed);
+                if deferred != 0 {
+                    TX_DEFERRED_WAIT.add(deferred);
+                }
 
-            let busy = self.drive_owned(&mut blocked);
-            #[cfg(test)]
-            concurrency_probe::event(concurrency_probe::Event::Releasing(self.id.local_port));
-            // Pair with a state holder's attempted claim after unlocking.
-            // If it already tried, this RMW acquires its unlock. Otherwise
-            // a holder that is still busy will run the ACK when it releases.
-            self.output_owner.swap(false, Ordering::AcqRel);
-            TX_OWNED.add(owned);
-            // Receive the ACKs that arrived during the run in one pass.
-            drop(section);
-            if !self.live() {
-                return;
-            }
-            let ack = self.ack_ready.load(Ordering::Acquire);
-            let queued = self.rx_pending.load(Ordering::Acquire);
-            if ack || queued {
-                // A holder that raced our release either already tried to
-                // claim output or will do so after this second try fails.
-                if !busy || self.update_state(false, |_| ()).is_some() {
-                    continue;
+                let busy = self.drive_owned(&mut blocked);
+                #[cfg(test)]
+                concurrency_probe::event(concurrency_probe::Event::Releasing(self.id.local_port));
+                // Pair with a state holder's attempted claim after unlocking.
+                // If it already tried, this RMW acquires its unlock. Otherwise
+                // a holder that is still busy will run the ACK when it releases.
+                self.output_owner.swap(false, Ordering::AcqRel);
+                TX_OWNED.add(owned);
+                if !self.after_release(busy, blocked) {
+                    break false;
                 }
-                if !ack {
-                    RX_ACK_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
+                rounds += 1;
+                if rounds == RELEASE_ROUNDS {
+                    // The worker covers the stretch where this thread is
+                    // preemptible again.
                     self.note_deferral();
                     schedule_work();
+                    break true;
                 }
-            } else if self.output_ready.load(Ordering::Acquire) {
-                TX_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
-                self.note_deferral();
-                if blocked {
-                    TX_RETRY.store(true, Ordering::Release);
-                } else {
-                    schedule_work();
-                }
+            };
+            // Receive the ACKs that arrived during the runs in one pass.
+            drop(section);
+            if !again {
+                return;
             }
-            return;
         }
+    }
+
+    /// Act on what arrived during an output run, before the releasing
+    /// thread becomes preemptible. True when it runs output again.
+    fn after_release(self: &Arc<Self>, busy: bool, blocked: bool) -> bool {
+        if !self.live() {
+            return false;
+        }
+        let ack = self.ack_ready.load(Ordering::Acquire);
+        let queued = self.rx_pending.load(Ordering::Acquire);
+        if ack || queued {
+            // A holder that raced our release either already tried to
+            // claim output or will do so after this second try fails.
+            if !busy || self.update_state(false, |_| ()).is_some() {
+                return true;
+            }
+            if !ack {
+                RX_ACK_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
+                self.note_deferral();
+                schedule_work();
+            }
+        } else if self.output_ready.load(Ordering::Acquire) {
+            TX_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
+            self.note_deferral();
+            if blocked {
+                TX_RETRY.store(true, Ordering::Release);
+            } else {
+                schedule_work();
+            }
+        }
+        false
     }
 
     /// Run without waiting for another CPU's state holder. Finishing a
