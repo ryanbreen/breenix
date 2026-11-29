@@ -466,6 +466,38 @@ fn e1_15b_replay_refusal_preserves_both_generations() {
     assert!(cold.lookup(ROOT_DIR, b"after-pressure").is_ok());
 }
 
+// Review M11 on #3362: a snapshot delete syncs after its change, and that
+// sync retains the queued open, close and touch events. A refusal there
+// comes after the snapshot is gone, so the delete must not report ENOMEM.
+#[test]
+fn e1_15b_refused_sync_after_a_snapshot_delete_reports_the_delete() {
+    use super::dirty_heap_bound::sweep_allocation;
+    // Ordinal 0 counts the delete's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_102);
+        fs.snapshot_request(&snapshot(DESTINATION, 0), true).unwrap();
+        let node = open(&fs, b"file");
+        // A queued touch: the delete's sync moves it into the touch map.
+        fs.touch(&node, true);
+        let (result, points) = sweep_allocation(ordinal, || NamespaceEdit::DeleteRoot.run(&fs, 0));
+        let named = snapshot_names(&fs).iter().any(|name| name == DESTINATION);
+        let context = (ordinal, points, result, named, fs.failure());
+        match result {
+            Ok(()) => assert!(!named, "{context:?}"),
+            Err(Errno(ENOMEM)) => assert!(named, "ENOMEM after the delete removed the snapshot: {context:?}"),
+            other => panic!("snapshot delete returned {other:?}: {context:?}"),
+        }
+        assert_eq!(fs.read_only(), Ok(false), "{context:?}");
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_103);
+        assert_eq!(snapshot_names(&cold).iter().any(|name| name == DESTINATION), named, "{context:?}");
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
 // Review M9 on #3362: a preparation refused on the commit worker parks N.
 // Parking must not wake the worker, which would run again at once instead of
 // after its retry delay, and under sustained refusal spin through preparation.
