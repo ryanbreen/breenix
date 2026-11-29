@@ -290,6 +290,32 @@ fn clone_stores_the_child_tid_before_publication() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// #3371 review: a refused peer list or pending-signal reservation in
+/// exec's peer preparation is ENOMEM. EINTR is for an exec another exec or
+/// an exit of the process marked first.
+#[test]
+fn exec_peer_preparation_refusal_is_enomem() {
+    let delivery = code("kernel/src/signal/delivery.rs");
+    let exec = code("kernel/src/syscall/exec.rs");
+    let prepare = function(&delivery, "terminate_peers_for_exec");
+    let flat: String = prepare.chars().filter(|c| !c.is_whitespace()).collect();
+    let mut failures = Vec::new();
+    for refusal in ["try_thread_group_peers(pid).ok()?", "reserve_exec_pending(capacity){returnNone;"] {
+        if flat.contains(refusal) {
+            failures.push(format!("terminate_peers_for_exec: `{refusal}` reports the refusal as an interrupted exec"));
+        }
+    }
+    if !flat.contains("ENOMEM") {
+        failures.push("terminate_peers_for_exec gives no ENOMEM".into());
+    }
+    let end = function(&exec, "end_other_threads");
+    let end: String = end.chars().filter(|c| !c.is_whitespace()).collect();
+    if end.contains("terminate_peers_for_exec(pid){returnErr(super::errno::EINTRasu64);") {
+        failures.push("end_other_threads maps every preparation failure to EINTR".into());
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// #3371 review: a spawn's argv copy that fails (ENOMEM or EFAULT) fails
 /// the call; it does not end argv early and launch the child with fewer
 /// arguments. Only the NULL entry or the argument limit ends argv.
