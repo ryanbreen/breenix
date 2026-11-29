@@ -4337,13 +4337,19 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut admitted = state;
         loop {
         // An append, or a write that ends past a pending trim's recorded
-        // size, finishes the trim first (DEV-97(3)).
+        // size, finishes the trim first (DEV-97(3)). The file-size limit
+        // comes first: a write that starts at it is refused for the limit,
+        // so the caller raises SIGXFSZ, and one that crosses it ends there
+        // (review M8).
         if !bytes.is_empty() {
-            let end = match req.at {
-                WriteAt::Offset(offset) => offset.saturating_add(bytes.len() as u64),
-                WriteAt::Append => u64::MAX,
+            let start = match req.at {
+                WriteAt::Offset(offset) => offset,
+                WriteAt::Append => admitted.regular(node.ino)?.size,
             };
-            admitted = self.finish_trim(cost, admitted, node.ino, end, split)?;
+            if req.limit == u64::MAX || start < req.limit {
+                let end = start.saturating_add(bytes.len() as u64).min(req.limit);
+                admitted = self.finish_trim(cost, admitted, node.ino, end, split)?;
+            }
         }
         let (mut state, (inode, offset, length, grant, before, prepared)) = self.reserve_with_pressure(
             cost, admitted,
