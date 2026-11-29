@@ -29,10 +29,10 @@ impl Controller {
 }
 impl recovery::Control for Controller {
     fn slot(&self) -> u8 { 1 }
-    fn submit(&mut self) -> Vec<u64> {
+    fn submit(&mut self) -> Result<Vec<u64>, &'static str> {
         self.submissions += 1;
         let base = self.submissions as u64 * 0x100;
-        vec![base, base + 16, base + 32]
+        Ok(vec![base, base + 16, base + 32])
     }
     fn wait(&mut self, pointers: &[u64]) -> Result<Trb, &'static str> {
         self.waits.push(pointers.to_vec());

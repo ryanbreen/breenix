@@ -1230,52 +1230,39 @@ pub fn find_by_class(class: DeviceClass, subclass: u8, prog_if: u8) -> Option<De
         .cloned()
 }
 
-/// Find all VirtIO block devices
-#[allow(dead_code)] // Part of public API, will be used by VirtIO driver
-pub fn find_virtio_block_devices() -> Vec<Device> {
+fn matching_devices(mut matches: impl FnMut(&Device) -> bool) -> Result<Vec<Device>, &'static str> {
     let devices = PCI_DEVICES.lock();
-    match devices.as_ref() {
-        Some(devs) => devs
-            .iter()
-            .filter(|d| d.is_virtio_block())
-            .cloned()
-            .collect(),
-        None => Vec::new(),
+    let mut found = Vec::new();
+    for device in devices.as_deref().unwrap_or_default() {
+        if matches(device) {
+            found.try_reserve(1).map_err(|_| "PCI device list allocation")?;
+            found.push(device.clone());
+        }
     }
+    Ok(found)
 }
 
-/// Find all network controller devices
+/// Snapshot the VirtIO block devices.
+pub fn find_virtio_block_devices() -> Result<Vec<Device>, &'static str> {
+    matching_devices(Device::is_virtio_block)
+}
+
+/// Snapshot the network controller devices.
 #[allow(dead_code)] // Part of public API, will be used by network driver
-pub fn find_network_devices() -> Vec<Device> {
-    let devices = PCI_DEVICES.lock();
-    match devices.as_ref() {
-        Some(devs) => devs.iter().filter(|d| d.is_network()).cloned().collect(),
-        None => Vec::new(),
-    }
+pub fn find_network_devices() -> Result<Vec<Device>, &'static str> {
+    matching_devices(Device::is_network)
 }
 
-/// Find all VirtIO network devices
+/// Snapshot the VirtIO network devices.
 #[allow(dead_code)] // Part of public API, will be used by VirtIO-net driver
-pub fn find_virtio_net_devices() -> Vec<Device> {
-    let devices = PCI_DEVICES.lock();
-    match devices.as_ref() {
-        Some(devs) => devs.iter().filter(|d| d.is_virtio_net()).cloned().collect(),
-        None => Vec::new(),
-    }
+pub fn find_virtio_net_devices() -> Result<Vec<Device>, &'static str> {
+    matching_devices(Device::is_virtio_net)
 }
 
-/// Find all VirtIO sound devices
+/// Snapshot the VirtIO sound devices.
 #[allow(dead_code)] // Part of public API, will be used by VirtIO sound driver
-pub fn find_virtio_sound_devices() -> Vec<Device> {
-    let devices = PCI_DEVICES.lock();
-    match devices.as_ref() {
-        Some(devs) => devs
-            .iter()
-            .filter(|d| d.is_virtio_sound())
-            .cloned()
-            .collect(),
-        None => Vec::new(),
-    }
+pub fn find_virtio_sound_devices() -> Result<Vec<Device>, &'static str> {
+    matching_devices(Device::is_virtio_sound)
 }
 
 // =============================================================================

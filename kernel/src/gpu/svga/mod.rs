@@ -201,7 +201,7 @@ fn with_ids<R>(f: impl FnOnce(&mut Ids) -> R) -> Option<R> {
 
 impl Ids {
     /// Return the ids of the unowned objects the device does not have.
-    fn collect(&mut self) {
+    fn reclaim_unowned(&mut self) {
         self.res.retain(|_, s| {
             if s.owned || s.defined || s.mob.as_ref().is_some_and(|m| m.defined) {
                 return true;
@@ -357,7 +357,7 @@ pub fn reset_decided() {
 /// device no longer has the surface.
 pub fn transient(pages: Option<Arc<Pages>>) -> Option<(u32, Option<u32>)> {
     let tree = match pages {
-        Some(p) => Some((Arc::new(PageTree::new(p.clone())?), p.bytes() as u32)),
+        Some(p) => Some((Arc::try_new(PageTree::new(p.clone())?).ok()?, p.bytes() as u32)),
         None => None,
     };
     with_ids(|ids| {
@@ -382,7 +382,7 @@ pub fn transient(pages: Option<Arc<Pages>>) -> Option<(u32, Option<u32>)> {
 /// Give transient `sid` a MOB over `pages`; returns the MOB id.
 pub fn transient_pages(sid: u32, pages: Arc<Pages>) -> Option<u32> {
     let bytes = pages.bytes() as u32;
-    let tree = Arc::new(PageTree::new(pages)?);
+    let tree = Arc::try_new(PageTree::new(pages)?).ok()?;
     with_ids(|ids| {
         let id = ids.mobs.take()?;
         match ids.transient.get_mut(&sid) {
@@ -433,7 +433,7 @@ pub fn forget_transient(sid: u32) {
         if let Some(t) = ids.transient.get_mut(&sid) {
             t.owned = false;
         }
-        ids.collect();
+        ids.reclaim_unowned();
     });
 }
 
@@ -567,7 +567,7 @@ impl Request {
         Request::new(tag, None, None, Builder::new())
     }
     /// Reserve the exact command footprint while the request is still rejectable.
-    /// The core serializes the scanout plan with admission of every prepared request.
+    /// The core serializes the scanout plan with request admission.
     pub(super) fn prepare(&mut self) -> Result<(), Error> {
         if let Some(scanout) = self.scanout {
             let planned = with_ids(|ids| ids.screen_plan).ok_or(Error::DeviceFault)?;
@@ -675,7 +675,7 @@ impl Drop for Request {
                     }
                 }
             }
-            ids.collect();
+            ids.reclaim_unowned();
         });
     }
 }
@@ -734,7 +734,7 @@ fn apply(effects: &[(u32, What)], upto: u32) {
                 What::ScreenSid(s) => ids.screen_sid = s,
             }
         }
-        ids.collect();
+        ids.reclaim_unowned();
     });
 }
 
@@ -780,7 +780,7 @@ struct ResetBacking {
 
 impl ResetBacking {
     fn reserve() -> Result<Self, Error> {
-        // Every marked teardown operation encodes at least three words.
+        // A teardown effect accompanies a command of at least three words.
         let builder = Builder::reserve(wire::CB_MAX_BYTES / 4, wire::CB_MAX_BYTES / 12)?;
         let dma = backing::allocate(wire::CB_MAX_BYTES, wire::CB_HEADER).ok_or(Error::NoMemory)?;
         Ok(Self { builder, dma: Some(dma) })
@@ -966,11 +966,14 @@ impl Device {
         let capacities = [mobs, surfaces, 1, 1, 1, contexts];
         let widths = [wire::entry::MOB, wire::entry::SURFACE, wire::entry::CONTEXT,
             wire::entry::SHADER, wire::entry::SCREEN, wire::entry::DX_CONTEXT];
+        self.tables.try_reserve_exact(capacities.len() + 1).map_err(|_| Error::NoMemory)?;
+        let mut commands = Builder::reserve(8, 0)?.c;
         for (kind, (&capacity, &width)) in capacities.iter().zip(widths.iter()).enumerate() {
             let bytes = capacity * width;
-            let data = Arc::new(Pages::new(bytes.div_ceil(PAGE)).ok_or(Error::NoMemory)?);
+            let data = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or(Error::NoMemory)?)
+                .map_err(|_| Error::NoMemory)?;
             let tree = PageTree::new(data).ok_or(Error::NoMemory)?;
-            let mut commands = Commands::new();
+            commands.clear();
             commands.table(kind as u32, &tree, bytes as u32);
             // Publish ownership before issuing the table definition.
             self.tables.push(tree);
@@ -997,24 +1000,34 @@ impl Device {
     /// The device's own objects: the fence MOB, the program MOB with the catalogue's
     /// programs translated, and the one-texel copy targets.
     fn init_objects(&mut self) -> Result<(), Error> {
-        let mut c = Commands::new();
+        let mut c = Builder::reserve(2 * 7 + 3 * 11, 0)?.c;
         let fence_id = with_ids(|i| i.mobs.take()).flatten().ok_or(Error::NoMemory)?;
-        let fence_tree = Arc::new(PageTree::new(Arc::new(Pages::new(1).ok_or(Error::NoMemory)?)).ok_or(Error::NoMemory)?);
+        let fence_pages = Arc::try_new(Pages::new(1).ok_or(Error::NoMemory)?).map_err(|_| Error::NoMemory)?;
+        let fence_tree = Arc::try_new(PageTree::new(fence_pages).ok_or(Error::NoMemory)?)
+            .map_err(|_| Error::NoMemory)?;
         c.mob(fence_id, &fence_tree, PAGE as u32);
         // Programs, each at a 16-byte aligned offset.
         let mut words: Vec<u32> = Vec::new();
         let mut at = Vec::new();
-        let mut place = |p: sm4::Program| {
+        let mut place = |p: sm4::Program| -> Result<(), Error> {
+            words.try_reserve(p.words.len() + 3).map_err(|_| Error::NoMemory)?;
+            at.try_reserve(1).map_err(|_| Error::NoMemory)?;
             while words.len() % 4 != 0 { words.push(0); }
             at.push(((words.len() * 4) as u32, (p.code_words * 4) as u32));
             words.extend_from_slice(&p.words);
+            Ok(())
         };
-        place(sm4::vertex());
+        place(sm4::vertex().ok_or(Error::NoMemory)?)?;
         for text in encode::fragment_texts() {
-            place(sm4::translate(text).map_err(|_| Error::InvalidCommand)?);
+            place(sm4::translate(text).map_err(|e| if e.no_memory() {
+                Error::NoMemory
+            } else {
+                Error::InvalidCommand
+            })?)?;
         }
         let bytes = words.len() * 4;
-        let program_pages = Arc::new(Pages::new(bytes.div_ceil(PAGE)).ok_or(Error::NoMemory)?);
+        let program_pages = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or(Error::NoMemory)?)
+            .map_err(|_| Error::NoMemory)?;
         for (i, w) in words.iter().enumerate() {
             program_pages.write(i * 4, &w.to_le_bytes());
         }
@@ -1292,7 +1305,7 @@ impl Device {
         false
     }
 
-    /// Confirmed teardown makes all old IDs eligible for reclamation.
+    /// Confirmed teardown makes old IDs eligible for reclamation.
     pub fn restart(&mut self) -> Result<(), &'static str> {
         debug_assert!(matches!(self.reset, Reset::Complete));
         self.reset = Reset::Idle;
@@ -1309,7 +1322,7 @@ impl Device {
             for t in ids.transient.values_mut().filter(|t| t.gen < gen) {
                 t.owned = false;
             }
-            ids.collect();
+            ids.reclaim_unowned();
         });
         Ok(())
     }
@@ -1355,6 +1368,10 @@ pub fn format_of(f: u32) -> u32 {
 /// A DX context for core context `ctx`, with its MOB-backed state and seven context
 /// tables. Fails when ids or memory run out.
 pub fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
+    // Eight MOB definitions, two context commands and seven COTABLE binds.
+    let mut b = Builder::reserve(8 * 7 + 8 + 7 * 6, 9).ok()?;
+    let mut keep = Vec::new();
+    keep.try_reserve_exact(8).ok()?;
     let (cid, mobs) = with_ids(|ids| {
         let cid = ids.cids.take()?;
         let mut mobs = [0u32; 8];
@@ -1385,7 +1402,6 @@ pub fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
             return None;
         }
     };
-    let mut b = Builder::new();
     b.mark(What::ContextMob(ctx, 0, true));
     context.state.define(&mut b.c);
     for (i, (_, m)) in context.cotables.iter().enumerate() {
@@ -1397,10 +1413,9 @@ pub fn ctx_create(tag: Tag, ctx: u32) -> Option<Request> {
     for (kind, m) in &context.cotables {
         b.c.cotable(cid, m.id, *kind);
     }
+    keep.extend(context.trees().map(|tree| Keep::Tree(tree.clone())));
     let mut req = Request::new(tag, None, None, b);
-    for t in context.hold() {
-        req.keep.push(Keep::Tree(t));
-    }
+    req.keep = keep;
     with_ids(|ids| {
         let gen = ids.gen;
         ids.ctxs.insert(ctx, Dx { cid, gen, owned: true, defined: false, mobs_defined: 0, objects: context })
@@ -1453,6 +1468,7 @@ pub fn resource_create(tag: Tag, id: u32, kind: u32, format: u32, width: u32, he
     if kind == gpu_abi::kind::BUFFER {
         return Some(Request::null(tag));
     }
+    let mut b = Builder::reserve(11, 1).ok()?;
     let f = format_of(format);
     let sid = with_ids(|ids| {
         // A scanout target larger than the device's screen-target maximum is defined without
@@ -1467,7 +1483,6 @@ pub fn resource_create(tag: Tag, id: u32, kind: u32, format: u32, width: u32, he
     })
     .flatten()?;
     let flags = with_ids(|ids| ids.res.get(&id).map(|s| s.flags)).flatten()?;
-    let mut b = Builder::new();
     b.mark(What::Surface(id, true));
     b.c.surface(sid, flags, f, width, height);
     Some(Request::new(tag, None, None, b))
@@ -1479,21 +1494,24 @@ pub fn attach_backing(tag: Tag, id: u32, backing: Arc<Pages>) -> Option<Request>
         return Some(Request::null(tag));
     }
     let bytes = backing.bytes() as u32;
-    let tree = Arc::new(PageTree::new(backing.clone())?);
+    let tree = Arc::try_new(PageTree::new(backing.clone())?).ok()?;
+    let mut b = Builder::reserve(7 + 4, 2).ok()?;
+    let mut keep = Vec::new();
+    keep.try_reserve_exact(1).ok()?;
     let (sid, mob) = with_ids(|ids| {
-        let mob = ids.mobs.take()?;
         let s = ids.res.get_mut(&id)?;
+        let mob = ids.mobs.take()?;
         s.mob = Some(Mob { id: mob, tree: tree.clone(), bytes, defined: false });
         Some((s.sid, mob))
     })
     .flatten()?;
-    let mut b = Builder::new();
     b.mark(What::Mob(id, true));
     b.c.mob(mob, &tree, bytes);
     b.mark(What::Bound(id, true));
     b.c.bind_surface(sid, mob);
     let mut req = Request::new(tag, None, None, b);
-    req.keep.push(Keep::Tree(tree));
+    keep.push(Keep::Tree(tree));
+    req.keep = keep;
     Some(req)
 }
 

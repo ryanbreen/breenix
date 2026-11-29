@@ -1058,7 +1058,7 @@ fn with_block_devices<R>(f: impl FnOnce(&mut alloc::vec::Vec<Arc<VirtioBlockDevi
 /// Finds and initializes all VirtIO block devices.
 #[cfg(not(test))]
 pub fn init() -> Result<(), &'static str> {
-    let devices = crate::drivers::pci::find_virtio_block_devices();
+    let devices = crate::drivers::pci::find_virtio_block_devices()?;
 
     if devices.is_empty() {
         log::warn!("VirtIO block: No devices found");

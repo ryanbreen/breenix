@@ -699,30 +699,35 @@ pub unsafe fn copy_to_display(
 /// Read one hardware framebuffer pixel as 0x00RRGGBB directly from device memory.
 /// Invalid coordinates and busy/unavailable displays return an empty result.
 #[cfg(target_arch = "x86_64")]
-pub fn read_display_pixel(x: usize, y: usize) -> Option<u32> {
+pub fn read_display_pixel(x: usize, y: usize) -> Result<u32, i32> {
+    use crate::syscall::errno::EBUSY;
     let Some(Display::Linear(linear)) = DISPLAY.get() else {
-        return None;
+        return Err(EBUSY);
     };
-    let [c0, c1, c2] = linear.read_pixel(x, y)?;
+    let [c0, c1, c2] = linear.read_pixel(x, y).ok_or(EBUSY)?;
     let (r,b)=if linear.layout().bgr {(c2,c0)} else {(c0,c2)};
-    Some((u32::from(r) << 16) | (u32::from(c1) << 8) | u32::from(b))
+    Ok((u32::from(r) << 16) | (u32::from(c1) << 8) | u32::from(b))
 }
 
 /// Read the active ARM64 scanout memory or its attached guest backing without
 /// presenting it (a display owner may have replaced the console's pixels).
 #[cfg(target_arch = "aarch64")]
-pub fn read_display_pixel(x: usize, y: usize) -> Option<u32> {
-    let display = DISPLAY.get()?;
+pub fn read_display_pixel(x: usize, y: usize) -> Result<u32, i32> {
+    use crate::syscall::errno::{EBUSY, ENOMEM};
+    let display = DISPLAY.get().ok_or(EBUSY)?;
     let layout = display.layout();
     if x >= layout.width || y >= layout.height {
-        return None;
+        return Err(EBUSY);
     }
-    let mut line = alloc::vec![0; layout.width * layout.bytes_per_pixel];
+    let bytes = layout.width * layout.bytes_per_pixel;
+    let mut line = Vec::new();
+    line.try_reserve_exact(bytes).map_err(|_| ENOMEM)?;
+    line.resize(bytes, 0);
     display.read_line(y, &mut line);
     let offset = x * layout.bytes_per_pixel;
     let [a, g, b] = [line[offset], line[offset + 1], line[offset + 2]];
     let (r, b) = if layout.bgr { (b, a) } else { (a, b) };
-    Some((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b))
+    Ok((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b))
 }
 
 // ---------------------------------------------------------------------------
@@ -1328,10 +1333,12 @@ impl Screen {
         let (seconds, nanos) = crate::time::get_monotonic_time_ns();
         let now = seconds.saturating_mul(1000).saturating_add(nanos / 1_000_000);
         if self.panel_updated_ms.is_some_and(|last| now.saturating_sub(last) < 250) { return; }
-        let reached = boot_ribbon::reached();
+        let Some(reached) = boot_ribbon::reached() else { return; };
         let Some(suite) = boot_ribbon::suite_status() else { return; };
+        let Some(wanted) = panel::Panel::new(&self.layout, suite, reached, self.ribbon_drop, now)
+            else { return; };
         self.panel_updated_ms = Some(now);
-        let wanted = panel::Panel::new(&self.layout, suite, reached, self.ribbon_drop, now);
+        let wanted = Some(wanted);
         if wanted != self.panel {
             self.panel = wanted;
             self.panel_dirty = true;

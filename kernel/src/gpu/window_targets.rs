@@ -70,8 +70,17 @@ pub fn backing_len(width:u32,height:u32)->u64 {
 
 pub fn backend_code() -> u32 { with_core(|c| c.caps.backend).unwrap_or(0) }
 
-static CONTEXTS: crate::irq_safe_mutex::IrqSafeMutex<BTreeMap<u64, Arc<Context>>> =
-    crate::irq_safe_mutex::IrqSafeMutex::new(BTreeMap::new());
+static CONTEXTS: crate::irq_safe_mutex::IrqSafeMutex<Vec<(u64, Arc<Context>)>> =
+    crate::irq_safe_mutex::IrqSafeMutex::new(Vec::new());
+
+fn remove_cached_context(owner: u64, expected: Option<&Arc<Context>>) -> Option<Arc<Context>> {
+    let mut contexts = CONTEXTS.lock();
+    let at = contexts.binary_search_by_key(&owner, |entry| entry.0).ok()?;
+    if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &contexts[at].1)) {
+        return None;
+    }
+    Some(contexts.remove(at).1)
+}
 
 struct Context {
     owner: u64,
@@ -81,27 +90,32 @@ struct Context {
 
 impl Context {
     fn get(owner: u64) -> Result<Arc<Self>, i64> {
-        let cached = CONTEXTS.lock().get(&owner).cloned();
+        let cached = {
+            let contexts = CONTEXTS.lock();
+            contexts.binary_search_by_key(&owner, |entry| entry.0).ok()
+                .map(|at| contexts[at].1.clone())
+        };
         if let Some(context) = cached {
             let live = with_core(|c| c.contexts.get(&context.id)
                 .is_some_and(|x| x.state == CtxState::Live && !x.dropped && x.device_alive)).unwrap_or(false);
             if live { return Ok(context); }
-            let old = CONTEXTS.lock().remove(&owner);
-            drop(old);
+            drop(remove_cached_context(owner, Some(&context)));
         }
         let (handle, _) = create_context_with_catalogue(owner, false)?;
         let Some(id) = with_core(|c| c.ctx_of(owner, handle)).flatten() else {
             destroy_context(owner, handle);
             return Err(EIO);
         };
-        let made = Arc::new(Self { owner, handle, id });
+        let made = Arc::try_new(Self { owner, handle, id }).map_err(|_| ENOMEM)?;
         let mut contexts = CONTEXTS.lock();
-        if let Some(context) = contexts.get(&owner).cloned() {
-            drop(contexts);
-            return Ok(context);
+        match contexts.binary_search_by_key(&owner, |entry| entry.0) {
+            Ok(at) => Ok(contexts[at].1.clone()),
+            Err(at) => {
+                contexts.try_reserve(1).map_err(|_| ENOMEM)?;
+                contexts.insert(at, (owner, made.clone()));
+                Ok(made)
+            }
         }
-        contexts.insert(owner, made.clone());
-        Ok(made)
     }
 
 
@@ -115,8 +129,7 @@ impl Drop for Context {
 
 /// End the process's private context cache. Buffer/capture references drain independently.
 pub fn release_context(owner: u64) {
-    let old = CONTEXTS.lock().remove(&owner);
-    drop(old);
+    drop(remove_cached_context(owner, None));
 }
 
 /// A window buffer. Handles are process-local; `id` is only for the compositor's core path.
@@ -163,10 +176,15 @@ impl Target {
                 return Err(error);
             }
         };
-        let target = Arc::new(Self { context, id, handle, width, height, bytes: bytes as u64 });
-        let contexts = with_core(|c| c.procs.get(&owner).map(|p| p.contexts.values().copied().collect::<Vec<_>>()))
-            .flatten().ok_or(EIO)?;
-        let pairs: Vec<_> = contexts.into_iter().map(|ctx| (ctx, id)).collect();
+        let target = Arc::try_new(Self { context, id, handle, width, height, bytes: bytes as u64 })
+            .map_err(|_| ENOMEM)?;
+        let pairs = with_core(|c| {
+            let proc = c.procs.get(&owner).ok_or(EIO)?;
+            let mut pairs = Vec::new();
+            pairs.try_reserve_exact(proc.contexts.len()).map_err(|_| ENOMEM)?;
+            pairs.extend(proc.contexts.values().map(|&ctx| (ctx, id)));
+            Ok::<_, i64>(pairs)
+        }).ok_or(ENODEV)??;
         for attached in attach_all(&pairs) { attached?; }
         target.clear()?;
         Ok(target)
@@ -329,7 +347,8 @@ impl Target {
                 backing.charge_copy(charge);
                 backing.write(0, &frame.data);
                 backing.maintain(0, frame.data.len(), false);
-                Chunks::Gk208(native::prepare(frame, Arc::new(backing)).map_err(|_| ENOMEM)?)
+                let backing = Arc::try_new(backing).map_err(|_| ENOMEM)?;
+                Chunks::Gk208(native::prepare(frame, backing).map_err(|_| ENOMEM)?)
             }
             #[cfg(not(target_arch = "x86_64"))]
             { return Err(ENODEV); }

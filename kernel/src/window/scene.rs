@@ -45,7 +45,10 @@ pub struct Reservation {
 
 static HISTORY: super::status_pages::CompositeHistory = super::status_pages::CompositeHistory::new();
 
-pub fn history_text() -> alloc::string::String { HISTORY.format() }
+/// E1-20 makes the procfs caller carry allocation refusal to read(2).
+pub fn try_history_text() -> Result<alloc::string::String, i32> { HISTORY.try_format() }
+
+pub fn history_text() -> alloc::string::String { try_history_text().unwrap_or_default() }
 
 /// The queue the compositor's scene descriptor sleeps on.
 static CHANGES: spin::Once<Arc<WaitQueueHead>> = spin::Once::new();
@@ -225,9 +228,9 @@ pub fn snapshot(caller: &Caller, a: &mut SceneSnapshot, out: u64) -> Result<u64,
                     damage.push(r);
                     continue;
                 }
-                match &w.present.pending {
-                    super::Damage::Full => damage.push(r),
-                    super::Damage::Rects(rects) => damage.extend(
+                match w.present.pending.rects() {
+                    None => damage.push(r),
+                    Some(rects) => damage.extend(
                         rects
                             .iter()
                             .map(|d| Rect::new(r.x + d.x, r.y + d.y, d.w, d.h)),
@@ -606,7 +609,7 @@ fn finish(frame: &mut Admission, result: Result<Composed, i32>, reason: u32) -> 
             for s in &frame.reservation.sources {
                 if let Some(w) = reg.windows.get_mut(&s.key.id) {
                     if w.pixel_gen == s.key.pixel_gen {
-                        w.present.pending = super::Damage::none();
+                        w.present.pending.clear();
                     }
                     w.present.shown = Some(s.key.rect);
                     w.present.shown_z = s.key.z;

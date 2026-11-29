@@ -73,7 +73,9 @@ pub(crate) fn read_to_user(ptr: u64, n: usize, mut take: impl FnMut(&mut [u8]) -
 /// This creates the console TTY device (TTY 0) and sets up
 /// the infrastructure for terminal I/O.
 pub fn init() {
-    driver::init_console();
+    if let Err(error) = driver::init_console() {
+        log::warn!("Console TTY initialization refused: errno {}", error);
+    }
     pty::init();
     log::info!("TTY subsystem initialized");
 }

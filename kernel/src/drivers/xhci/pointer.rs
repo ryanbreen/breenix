@@ -269,11 +269,10 @@ impl Controller {
     fn queue_pointer(&mut self, index: usize, pipe_index: usize) {
         let device = &mut self.devices[index];
         let pipe = &mut device.pointers[pipe_index];
-        let free: Vec<usize> = pipe.posted.free().collect();
-        if free.is_empty() {
+        if pipe.posted.first_free().is_none() {
             return;
         }
-        for buffer_slot in free {
+        while let Some(buffer_slot) = pipe.posted.first_free() {
             let at = pipe.buffer.phys + (buffer_slot * pipe.stride) as u64;
             let pointer = pipe.ring.push(spec::normal_in(at, pipe.request));
             pipe.posted.post(buffer_slot, pointer);
@@ -301,10 +300,10 @@ impl Controller {
         };
         if matches!(event.code(), 1 | 13) && (event.status & 0xff_ffff) <= pipe.request {
             pipe.errors = 0;
-            let data = pipe.buffer.copy(
-                buffer_slot * pipe.stride,
-                (pipe.request - (event.status & 0xff_ffff)) as usize,
-            );
+            // Each pipe's page is divided among its posted report slots.
+            let mut storage = [0; 4096 / spec::POSTED_TDS];
+            let data = &mut storage[..(pipe.request - (event.status & 0xff_ffff)) as usize];
+            pipe.buffer.read(buffer_slot * pipe.stride, data);
             #[cfg(all(target_arch = "aarch64", feature = "usb_pointer_replay"))]
             let replayed = self
                 .replay_at
@@ -314,10 +313,10 @@ impl Controller {
                 record(
                     self.devices[index].port,
                     self.devices[index].pointers[pipe_index].endpoint,
-                    &data,
+                    data,
                 );
             }
-            let delivered = self.deliver_pointer(index, pipe_index, &data);
+            let delivered = self.deliver_pointer(index, pipe_index, data);
             if let Err(error) = delivered {
                 log::warn!("[hid] pointer report refused: {error}");
             }
@@ -378,13 +377,19 @@ impl Controller {
             return Ok(false);
         };
         // Stream the interface's own buttons; merge interfaces only for the legacy snapshot.
-        let mut events = Vec::new();
+        use crate::input::hardware::Event;
+        let mut events = [Event::default(); 2 + 8 + 1 + 1];
+        let mut count = 0;
+        let mut push = |event| {
+            events[count] = event;
+            count += 1;
+        };
         for (code, axis) in [
             (input_abi::axis::X, motion.x),
             (input_abi::axis::Y, motion.y),
         ] {
             if let Some(axis) = axis {
-                events.push(crate::input::hardware::Event {
+                push(Event {
                     kind: if axis.relative {
                         input_abi::kind::REL
                     } else {
@@ -399,7 +404,7 @@ impl Controller {
             let changed = buttons ^ pipe.buttons as u32;
             for bit in 0..8 {
                 if changed & (1 << bit) != 0 {
-                    events.push(crate::input::hardware::Event {
+                    push(Event {
                         kind: input_abi::kind::KEY,
                         code: 0x110 + bit,
                         value: i32::from(buttons & (1 << bit) != 0),
@@ -408,15 +413,14 @@ impl Controller {
             }
         }
         if motion.wheel != 0 {
-            events.push(crate::input::hardware::Event {
+            push(Event {
                 kind: input_abi::kind::REL,
                 code: input_abi::axis::WHEEL,
                 value: motion.wheel,
             });
         }
         if let Some(input) = pipe.input {
-            events.push(crate::input::hardware::Event::default());
-            crate::input::stream::publish_hardware(input, &events, false);
+            crate::input::stream::publish_hardware(input, &events[..count + 1], false);
         }
         if let Some(buttons) = motion.buttons {
             self.devices[index].pointers[pipe_index].buttons = buttons as u8;
@@ -476,13 +480,10 @@ impl Controller {
                 && (e.control >> 16) & 31 == dci as u32
                 && matches!(e.code(), 26..=28))
         });
-        let completed: Vec<u64> = self
-            .completions
-            .iter()
-            .filter(|e| e.kind() == 32 && e.slot() == slot && (e.control >> 16) & 31 == dci as u32)
-            .map(|e| e.parameter & !15)
-            .collect();
         let pipe = &mut self.devices[index].pointers[pipe_index];
+        let events = self.completions.iter()
+            .filter(|e| e.kind() == 32 && e.slot() == slot && (e.control >> 16) & 31 == dci as u32);
+        let completed = spec::completed_slots(&pipe.posted, events);
         let ring = pipe.ring.memory.phys;
         // The oldest TD still posted and uncompleted is at the dequeue pointer;
         // moving the dequeue past it keeps the TDs behind it posted.
@@ -541,11 +542,18 @@ fn record(port: u8, endpoint: u8, data: &[u8]) {
         .iter_mut()
         .find(|p| p.port == port && p.endpoint == endpoint)
     {
+        p.received += 1;
+        let mut report = Vec::new();
+        if report.try_reserve_exact(data.len()).is_err() {
+            return;
+        }
         if p.recorded.len() == RECORDED {
             p.recorded.pop_front();
+        } else if p.recorded.try_reserve(1).is_err() {
+            return;
         }
-        p.recorded.push_back(data.to_vec());
-        p.received += 1;
+        report.extend_from_slice(data);
+        p.recorded.push_back(report);
     }
 }
 
@@ -610,13 +618,13 @@ pub mod replay {
         {
             return SyscallResult::Err(errno::EINVAL as u64);
         }
+        let mut report = Vec::new();
+        if report.try_reserve_exact(asked.len as usize).is_err() {
+            return SyscallResult::Err(errno::ENOMEM as u64);
+        }
+        report.extend_from_slice(&asked.report[..asked.len as usize]);
         let seq = ASKED.fetch_add(1, Ordering::AcqRel) + 1;
-        *PENDING.lock() = Some((
-            seq,
-            asked.port as u8,
-            asked.endpoint as u8,
-            asked.report[..asked.len as usize].to_vec(),
-        ));
+        *PENDING.lock() = Some((seq, asked.port as u8, asked.endpoint as u8, report));
         request(&REPLAY);
         let (s, ns) = crate::time::get_monotonic_time_ns();
         let end = s * 1_000_000_000 + ns + 1_000_000_000;

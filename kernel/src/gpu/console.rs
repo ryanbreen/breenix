@@ -166,7 +166,7 @@ fn resource(
     } else {
         0
     };
-    let pages = Arc::new(Pages::new(bytes.div_ceil(PAGE)).ok_or(ENOMEM)?);
+    let pages = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
     resource_with(ctx, kind_, fmt, w, h, scanout, pages)
 }
 

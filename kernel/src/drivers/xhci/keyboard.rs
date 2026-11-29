@@ -50,8 +50,7 @@ impl Controller {
     /// controller: events, port changes, typematic and console delivery.
     pub(super) fn serve(&mut self) -> Result<(), &'static str> {
         // A refused configuration replaces its device, so go by port.
-        let ports: Vec<u8> = self.devices.iter().map(|d| d.port).collect();
-        for port in ports {
+        for port in self.port_snapshot(false) {
             if let Some(index) = self.devices.iter().position(|d| d.port == port) {
                 // The census's resets count against this attach's budget.
                 let used = self.devices[index].census_resets;
@@ -174,16 +173,8 @@ impl Controller {
             |e: &Trb| e.kind() == 32 && e.slot() == slot && (e.control >> 16) & 31 == dci as u32;
         self.completions
             .retain(|e| !(ours(e) && matches!(e.code(), 26..=28)));
-        let completed: Vec<u64> = self
-            .completions
-            .iter()
-            .filter(|e| ours(e))
-            .map(|e| e.parameter & !15)
-            .collect();
-        let pipe = self.devices[index]
-            .keyboard
-            .as_mut()
-            .ok_or("no boot keyboard attached")?;
+        let pipe = self.devices[index].keyboard.as_mut().ok_or("no boot keyboard attached")?;
+        let completed = spec::completed_slots(&pipe.posted, self.completions.iter().filter(|e| ours(e)));
         let ring = pipe.ring.memory.phys;
         let (buffer_slot, at) = pipe
             .posted
@@ -208,8 +199,9 @@ impl Controller {
         while let Some(port) = self.port_events.pop_front() {
             self.port_changed(port);
         }
-        let events: Vec<Trb> = self.completions.drain(..).collect();
-        for event in events {
+        let ready = self.completions.len();
+        for _ in 0..ready {
+            let Some(event) = self.completions.pop_front() else { break };
             // Commands and control transfers wait for their own completions;
             // anything else here is a keyboard's or a stale event.
             if event.kind() != 32 {
@@ -384,20 +376,22 @@ impl Controller {
         }
         let leds = self.send_leds(index);
         self.queue_report(index)?;
-        let mut codes: Vec<_> = (0..=255).filter_map(report::usage_code).collect();
+        let mut codes = Vec::new();
+        codes.try_reserve_exact(256 + 8).map_err(|_| "USB keyboard code allocation")?;
+        codes.extend((0..=255).filter_map(report::usage_code));
         codes.extend([29, 42, 56, 125, 97, 54, 100, 126]);
         codes.sort_unstable();
         codes.dedup();
+        let mut capabilities = Vec::new();
+        capabilities.try_reserve_exact(codes.len()).map_err(|_| "USB keyboard capabilities allocation")?;
+        capabilities.extend(codes.into_iter().map(|code| input_abi::Capability {
+            kind: input_abi::kind::KEY,
+            code,
+            minimum: 0,
+            maximum: 2,
+        }));
         let input = crate::input::stream::register_hardware(crate::input::hardware::Description {
-            capabilities: codes
-                .into_iter()
-                .map(|code| input_abi::Capability {
-                    kind: input_abi::kind::KEY,
-                    code,
-                    minimum: 0,
-                    maximum: 2,
-                })
-                .collect(),
+            capabilities,
             keyboard: Some(crate::input::Device::UsbBootKeyboard(port)),
         })?;
         self.devices[index].keyboard.as_mut().unwrap().input = Some(input);
@@ -429,6 +423,7 @@ impl Controller {
         let mut device = self.devices.remove(index);
         let result = self.ep0_transfer(&mut device, setup, &|device: &mut Device| {
             let mut pointers = Vec::new();
+            pointers.try_reserve_exact(3).map_err(|_| "xHCI EP0 pointer allocation")?;
             match out {
                 None => pointers.push(device.ep0.push(spec::setup_no_data(setup))),
                 Some(byte) => {
@@ -438,7 +433,7 @@ impl Controller {
                 }
             }
             pointers.push(device.ep0.push(spec::status_in()));
-            pointers
+            Ok(pointers)
         });
         self.devices.insert(index, device);
         Ok(result?.code())
@@ -490,11 +485,10 @@ impl Controller {
             .keyboard
             .as_mut()
             .ok_or("device has no keyboard pipe")?;
-        let free: Vec<usize> = pipe.posted.free().collect();
-        if free.is_empty() {
+        if pipe.posted.first_free().is_none() {
             return Ok(());
         }
-        for buffer_slot in free {
+        while let Some(buffer_slot) = pipe.posted.first_free() {
             let at = pipe.buffer.phys + (buffer_slot * pipe.stride) as u64;
             let pointer = pipe.ring.push(spec::normal_in(at, pipe.request));
             pipe.posted.post(buffer_slot, pointer);
@@ -518,33 +512,30 @@ impl Controller {
             1 | 13 => {
                 pipe.errors = 0;
                 let residual = event.status & 0x00ff_ffff;
-                let report = if residual <= pipe.request {
-                    pipe.buffer.copy(
-                        buffer_slot * pipe.stride,
-                        (pipe.request - residual) as usize,
-                    )
-                } else {
-                    Vec::new()
-                };
+                let length = pipe.request.checked_sub(residual).unwrap_or(0) as usize;
+                let mut report = [0; report::REPORT_LEN];
+                if length == report.len() {
+                    pipe.buffer.read(buffer_slot * pipe.stride, &mut report);
+                }
                 let now = now();
-                let Controller {
-                    devices, console, ..
-                } = self;
-                let Some(pipe) = devices[index].keyboard.as_mut() else {
-                    return;
+                let Controller { devices, console, .. } = self;
+                let Some(pipe) = devices[index].keyboard.as_mut() else { return };
+                // Eight changed modifiers, six released and six pressed keys,
+                // then SYN_REPORT. The default last record is SYN_REPORT.
+                use crate::input::hardware::Event;
+                let mut events = [Event::default(); 8 + 6 + 6 + 1];
+                let mut count = 0;
+                let decoded = if length == report.len() {
+                    pipe.state.report(&report, now, &mut |code, value| {
+                        events[count] = Event { kind: input_abi::kind::KEY, code, value };
+                        count += 1;
+                    })
+                } else {
+                    Err(report::ReportError::Length(length))
                 };
-                let mut events = Vec::new();
-                let decoded = pipe.state.report(&report, now, &mut |code, value| {
-                    events.push(crate::input::hardware::Event {
-                        kind: input_abi::kind::KEY,
-                        code,
-                        value,
-                    });
-                });
                 if decoded.is_ok() {
                     if let Some(input) = pipe.input {
-                        events.push(crate::input::hardware::Event::default());
-                        crate::input::stream::publish_hardware(input, &events, false);
+                        crate::input::stream::publish_hardware(input, &events[..count + 1], false);
                     }
                 }
                 match decoded {
@@ -594,19 +585,14 @@ impl Controller {
         let now = now();
         for device in &mut self.devices {
             if let Some(pipe) = device.keyboard.as_mut() {
-                let mut events = Vec::new();
+                let mut event = None;
                 pipe.state.tick(now, &mut |code, value| {
-                    events.push(crate::input::hardware::Event {
-                        kind: input_abi::kind::KEY,
-                        code,
-                        value,
-                    })
+                    event = Some(crate::input::hardware::Event {
+                        kind: input_abi::kind::KEY, code, value,
+                    });
                 });
-                if !events.is_empty() {
-                    if let Some(input) = pipe.input {
-                        events.push(crate::input::hardware::Event::default());
-                        crate::input::stream::publish_hardware(input, &events, false);
-                    }
+                if let (Some(event), Some(input)) = (event, pipe.input) {
+                    crate::input::stream::publish_hardware(input, &[event, Default::default()], false);
                 }
             }
         }
@@ -711,9 +697,9 @@ impl Controller {
     /// in which case the memory stays pinned for it.
     pub(super) fn reclaim(&mut self, device: Device) -> Option<usize> {
         let slot = device.slot;
-        let mut dcis = alloc::vec![1u8];
-        dcis.extend(device.keyboard.as_ref().map(|p| p.dci));
-        dcis.extend(device.pointers.iter().map(|p| p.dci));
+        let dcis = core::iter::once(1)
+            .chain(device.keyboard.as_ref().map(|p| p.dci))
+            .chain(device.pointers.iter().map(|p| p.dci));
         for dci in dcis {
             match self.command_code(spec::stop_endpoint(slot, dci)) {
                 // Stopped, or not running (halted, stopped or not yet enabled).
@@ -761,13 +747,8 @@ impl Controller {
     /// connection the port reports once powered (4.19.3). Without it, the
     /// port is disabled (PED written 1), torn down and attached again.
     fn replug_exercise(&mut self) {
-        let ports: Vec<u8> = self
-            .devices
-            .iter()
-            .filter(|d| d.keyboard.is_some())
-            .map(|d| d.port)
-            .collect();
-        if ports.is_empty() {
+        let mut ports = self.port_snapshot(true).peekable();
+        if ports.peek().is_none() {
             log::info!("[usb] replug exercise: no boot keyboard attached");
             return;
         }
@@ -793,6 +774,16 @@ impl Controller {
             }
             log::info!("[usb] replug exercise: port {port}: reattached {reattached} of {REPLUG_ROUNDS} rounds");
         }
+    }
+
+    fn port_snapshot(&self, keyboards: bool) -> impl Iterator<Item = u8> + use<> {
+        let mut ports = [0; u8::MAX as usize];
+        let mut count = 0;
+        for device in self.devices.iter().filter(|d| !keyboards || d.keyboard.is_some()) {
+            ports[count] = device.port;
+            count += 1;
+        }
+        ports.into_iter().take(count)
     }
 
     fn replug(&mut self, port: u8, power: bool, round: u32) {

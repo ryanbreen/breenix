@@ -7,7 +7,7 @@ use crate::{
 };
 use alloc::{
     boxed::Box,
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     sync::Arc,
     vec::Vec,
 };
@@ -73,20 +73,54 @@ struct ConsoleKey {
     modifiers: super::event::Modifiers,
     reserved: bool,
 }
+struct InputIndex<K, V>(Vec<(K, V)>);
+
+impl<K: Ord + Copy, V> InputIndex<K, V> {
+    const fn new() -> Self { Self(Vec::new()) }
+
+    fn position(&self, key: &K) -> Result<usize, usize> {
+        self.0.binary_search_by_key(key, |row| row.0)
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        self.position(key).ok().map(|at| &self.0[at].1)
+    }
+
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.position(key).ok().map(|at| &mut self.0[at].1)
+    }
+
+    fn insert_reserved(&mut self, key: K, value: V) {
+        match self.position(&key) {
+            Ok(at) => self.0[at].1 = value,
+            Err(at) => {
+                debug_assert!(self.0.len() < self.0.capacity());
+                self.0.insert(at, (key, value));
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &K) {
+        if let Ok(at) = self.position(key) {
+            self.0.remove(at);
+        }
+    }
+}
+
 struct State {
     next_reader: u64,
     next_device: u32,
     next_hardware: u32,
     next_serial: u64,
-    readers: BTreeMap<u64, Reader>,
-    devices: BTreeMap<u32, Device>,
+    readers: InputIndex<u64, Reader>,
+    devices: InputIndex<u32, Device>,
     ledger: VecDeque<Row>,
     grab: Option<Grab>,
     releases: VecDeque<Release>,
-    recipients: BTreeMap<(u32, u64), Held>,
+    recipients: Vec<((u32, u64), Held)>,
     removals: VecDeque<u32>,
     next_derived: u64,
-    derivations: BTreeMap<(u64, u32), Disposition>,
+    derivations: InputIndex<(u64, u32), Disposition>,
 }
 impl State {
     const fn new() -> Self {
@@ -95,15 +129,15 @@ impl State {
             next_device: 1024,
             next_hardware: 1,
             next_serial: 1,
-            readers: BTreeMap::new(),
-            devices: BTreeMap::new(),
+            readers: InputIndex::new(),
+            devices: InputIndex::new(),
             ledger: VecDeque::new(),
             grab: None,
             releases: VecDeque::new(),
-            recipients: BTreeMap::new(),
+            recipients: Vec::new(),
             removals: VecDeque::new(),
             next_derived: 1 << 63,
-            derivations: BTreeMap::new(),
+            derivations: InputIndex::new(),
         }
     }
     fn finish(&mut self, serial: u64, outcome: u32, why: u32) {
@@ -118,6 +152,18 @@ impl State {
             }
         }
     }
+    fn save_derivation(&mut self, key: (u64, u32), outcome: Disposition) {
+        self.derivations.insert_reserved(key, outcome);
+        if self.derivations.0.len() > input_abi::READER_EVENTS {
+            self.derivations.0.remove(0);
+        }
+    }
+
+    fn recipient_admission(&mut self, recipients: usize) -> Result<(), u64> {
+        self.recipients.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+        self.releases.try_reserve(recipients).map_err(|_| ENOMEM as u64)
+    }
+
     fn release_grab(&mut self, reader: u64, outcome: u32, why: u32) {
         if self.grab.as_ref().is_none_or(|g| g.reader != reader) {
             return;
@@ -139,20 +185,13 @@ impl State {
         }
         // Retain recipient routing before clearing held state. A task-context
         // service delivers derived releases outside descriptor teardown.
-        let keys: Vec<_> = self
-            .recipients
-            .keys()
-            .copied()
-            .filter(|(id, _)| selection.is_empty() || selection.contains(id))
-            .collect();
-        for key in keys {
-            let held = self.recipients.remove(&key).unwrap();
+        for (_, held) in self.recipients.extract_if(.., |((id, _), _)| selection.is_empty() || selection.contains(id)) {
             self.releases.push_back(Release {
                 window: held.window,
                 source: held.event,
             });
         }
-        for (id, d) in &mut self.devices {
+        for (id, d) in &mut self.devices.0 {
             if selection.is_empty() || selection.contains(id) {
                 d.modifiers = 0;
                 d.reserved = 0;
@@ -255,6 +294,8 @@ impl State {
         }
         self.devices.get_mut(&device).ok_or(ENODEV as u64)?.held
             .try_reserve(key_count).map_err(|_| ENOMEM as u64)?;
+        let slots = records.len().min(LEDGER_EVENTS - self.ledger.len());
+        self.ledger.try_reserve(slots).map_err(|_| ENOMEM as u64)?;
         self.reserve_ledger(records.len())?;
         let all_batch = Arc::get_mut(&mut all).unwrap();
         let mut grabbed_batch = grabbed.as_mut().map(|b| Arc::get_mut(b).unwrap());
@@ -279,7 +320,7 @@ impl State {
                 }
             }
             let mods = super::event::Modifiers(fold_modifiers(
-                self.devices.iter().map(|(&id, d)| (id, d.modifiers)),
+                self.devices.0.iter().map(|&(id, ref d)| (id, d.modifiers)),
                 self.grab.as_ref().map(|g| g.devices.as_slice()),
             ));
             let flags = mods.shift() as u8
@@ -335,7 +376,8 @@ impl State {
                 batch.push(&record);
             }
         }
-        for (&id, reader) in &mut self.readers {
+        for (id, reader) in &mut self.readers.0 {
+            let id = *id;
             if holder == Some(id) && !selected {
                 continue;
             }
@@ -468,11 +510,14 @@ fn decode(b: &[u8]) -> Event {
     }
 }
 fn wake_readers() {
-    use core::ops::Bound::{Excluded, Unbounded};
     let mut after = 0;
     loop {
-        let next = STATE.lock().readers.range((Excluded(after), Unbounded)).next()
-            .map(|(&id, reader)| (id, reader.wake.clone()));
+        let next = {
+            let state = STATE.lock();
+            let readers = &state.readers.0;
+            readers.get(readers.partition_point(|(id, _)| *id <= after))
+                .map(|(id, reader)| (*id, reader.wake.clone()))
+        };
         let Some((id, wake)) = next else { break };
         after = id;
         wake.wake_up_deferred();
@@ -505,6 +550,11 @@ impl InputFile {
         }
         let mut s = STATE.lock();
         let reader = (!injector).then_some(s.next_reader);
+        let following = if let Some(id) = reader {
+            let next = id.checked_add(1).ok_or(ENOSPC as u64)?;
+            s.readers.0.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+            Some(next)
+        } else { None };
         let retirement = Box::try_new(Retirement { reader, device: None, next: None })
             .map_err(|_| ENOMEM as u64)?;
         let mut file = Arc::try_new(Self {
@@ -515,9 +565,9 @@ impl InputFile {
             retirement: None,
         }).map_err(|_| ENOMEM as u64)?;
         Arc::get_mut(&mut file).unwrap().retirement = Some(retirement);
-        if let Some(id) = reader {
-            s.next_reader += 1;
-            s.readers.insert(id, Reader { batches, events: 0, dropped: None, wake });
+        if let (Some(id), Some(next)) = (reader, following) {
+            s.next_reader = next;
+            s.readers.insert_reserved(id, Reader { batches, events: 0, dropped: None, wake });
         }
         Ok(file)
     }
@@ -540,8 +590,14 @@ impl InputFile {
             }
             // Copy user memory after releasing the stream lock. The snapshot
             // remains valid if the device detaches during the copy.
-            let entries = STATE.lock().devices.get(&query.device)
-                .ok_or(ENODEV as u64)?.capabilities.clone();
+            let entries = {
+                let state = STATE.lock();
+                let caps = &state.devices.get(&query.device).ok_or(ENODEV as u64)?.capabilities;
+                let mut entries = Vec::new();
+                entries.try_reserve_exact(caps.len()).map_err(|_| ENOMEM as u64)?;
+                entries.extend_from_slice(caps);
+                entries
+            };
             let capacity = query.count as usize;
             query.count = entries.len() as u32;
             if capacity >= entries.len() {
@@ -592,29 +648,31 @@ impl InputFile {
                 if s.grab.as_ref().is_some_and(|g| g.reader != reader) {
                     return Err(EBUSY as u64);
                 }
-                if ids.iter().any(|id| !s.devices.contains_key(id)) {
+                if ids.iter().any(|id| s.devices.get(id).is_none()) {
                     return Err(ENODEV as u64);
                 }
-                let pending: Vec<_> = s
-                    .readers
-                    .get(&reader)
-                    .unwrap()
-                    .batches
-                    .iter()
-                    .flat_map(|b| b.records.iter().map(|e| e.serial))
-                    .collect();
-                for serial in pending {
-                    s.finish(serial, disposition::REJECTED, reason::GRAB);
+                let State { readers, ledger, .. } = &mut *s;
+                let r = readers.get_mut(&reader).unwrap();
+                for batch in r.batches.drain(..) {
+                    for record in &batch.records {
+                        let serial = record.serial;
+                        if let Some(row) = row_mut(ledger, serial).filter(|row| row.outcome.is_none()) {
+                            row.outcome = Some(Disposition {
+                                serial,
+                                disposition: disposition::REJECTED,
+                                reason: reason::GRAB,
+                                ..Disposition::default()
+                            });
+                        }
+                    }
                 }
-                let r = s.readers.get_mut(&reader).unwrap();
-                r.batches.clear();
                 r.events = 0;
                 r.dropped = None;
                 let regrab = s.grab.is_some();
                 if regrab {
                     s.release_grab(reader, disposition::REJECTED, reason::GRAB);
                 }
-                for (id, d) in &mut s.devices {
+                for (id, d) in &mut s.devices.0 {
                     if ids.is_empty() || ids.contains(id) {
                         d.held.clear();
                         d.modifiers = 0;
@@ -675,32 +733,28 @@ impl InputFile {
                 }
                 if d.derived != 0 {
                     // A derived outcome cannot cover a missing source outcome.
-                    if s.derivations.contains_key(&(d.serial, d.derived)) {
+                    if s.derivations.get(&(d.serial, d.derived)).is_some() {
                         return Err(EALREADY as u64);
                     }
-                    s.derivations.insert((d.serial, d.derived), d);
-                    while s.derivations.len() > input_abi::READER_EVENTS {
-                        s.derivations.pop_first();
-                    }
+                    s.derivations.0.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+                    s.save_derivation((d.serial, d.derived), d);
                     return Ok(0);
                 }
                 if row.outcome.is_some() {
                     return Err(EALREADY as u64);
                 }
-                row.outcome = Some(d);
                 let event = row.event;
                 if event.kind == kind::KEY && d.disposition == disposition::DELIVERED {
                     if event.value == 1 {
-                        // Recipient state outlives the physical edge and device.
-                        s.recipients.insert(
-                            (event.device, event.serial),
-                            Held {
-                                event,
-                                window: d.window,
-                            },
-                        );
+                        // Reserve the recipient and its eventual release before
+                        // accepting a press that can outlive the descriptor.
+                        let recipients = s.recipients.len() + 1;
+                        s.recipient_admission(recipients)?;
+                        let key = (event.device, event.serial);
+                        let at = s.recipients.binary_search_by_key(&key, |entry| entry.0).unwrap_err();
+                        s.recipients.insert(at, (key, Held { event, window: d.window }));
                     } else if event.value == 0 {
-                        s.recipients.retain(|(device, serial), held| {
+                        s.recipients.retain(|((device, serial), held)| {
                             !(*device == event.device
                                 && *serial < event.serial
                                 && held.event.code == event.code
@@ -708,6 +762,7 @@ impl InputFile {
                         });
                     }
                 }
+                row_mut(&mut s.ledger, d.serial).unwrap().outcome = Some(d);
                 // Publish the service wake after releasing STATE; the wait
                 // predicate observes the wake generation without taking STATE.
                 drop(s);
@@ -763,8 +818,13 @@ impl InputFile {
         }
         let mut s = STATE.lock();
         let id = s.next_device;
-        s.next_device = id.checked_add(1).ok_or(ENOSPC as u64)?;
-        s.devices.insert(
+        let next = id.checked_add(1).ok_or(ENOSPC as u64)?;
+        // Each live synthetic device owns one eventual removal slot.
+        let future = (s.devices.0.len() + 1).saturating_sub(s.removals.len());
+        s.removals.try_reserve(future).map_err(|_| ENOMEM as u64)?;
+        s.devices.0.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+        s.next_device = next;
+        s.devices.insert_reserved(
             id,
             Device {
                 capabilities,
@@ -1053,15 +1113,17 @@ pub fn outcome(serial: u64) -> Option<Disposition> {
 }
 
 /// A snapshot of source outcomes; pending gaps are deliberately absent.
-pub fn ledger() -> alloc::string::String {
+pub fn try_ledger() -> Result<alloc::string::String, i32> {
     use core::fmt::Write;
-    let rows: Vec<_> = STATE
-        .lock()
-        .ledger
-        .iter()
-        .filter_map(|row| row.outcome.map(|d| (row.event.serial, d)))
-        .collect();
+    let rows = {
+        let state = STATE.lock();
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(state.ledger.len()).map_err(|_| ENOMEM)?;
+        rows.extend(state.ledger.iter().filter_map(|row| row.outcome.map(|d| (row.event.serial, d))));
+        rows
+    };
     let mut out = alloc::string::String::new();
+    out.try_reserve_exact(rows.len() * 96).map_err(|_| ENOMEM)?;
     for (serial, mut d) in rows {
         if d.disposition == disposition::DELIVERED {
             let reg = crate::window::REGISTRY.lock();
@@ -1094,8 +1156,11 @@ pub fn ledger() -> alloc::string::String {
         };
         let _ = writeln!(out, "{serial} {name} {} {why}", d.window);
     }
-    out
+    Ok(out)
 }
+
+// E1-20 propagates try_ledger's error at the procfs read boundary.
+pub fn ledger() -> alloc::string::String { try_ledger().unwrap_or_default() }
 
 static RELEASE_WORK: WaitQueueHead = WaitQueueHead::new();
 static SERVICE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -1105,11 +1170,14 @@ static SERVICE_GENERATION: AtomicU64 = AtomicU64::new(0);
 pub fn init() -> Result<(), &'static str> {
     crate::tracing::counter::register_counter(&super::hardware::INPUT_OOM_BATCHES)
         .ok_or("Failed to register input OOM batch counter")?;
-    STATE
-        .lock()
-        .ledger
-        .try_reserve_exact(LEDGER_EVENTS)
-        .map_err(|_| "Failed to reserve input ledger")?;
+    {
+        let mut state = STATE.lock();
+        state.ledger.try_reserve_exact(LEDGER_EVENTS)
+            .map_err(|_| "Failed to reserve input ledger")?;
+        // The release service can publish an outcome with a full ledger.
+        state.derivations.0.try_reserve_exact(input_abi::READER_EVENTS + 1)
+            .map_err(|_| "Failed to reserve input derivations")?;
+    }
     crate::task::kthread::kthread_run(release_service, "input-releases")
         .map(|_| ())
         .map_err(|_| "Failed to start input release service")
@@ -1162,7 +1230,7 @@ fn release_service() {
             let (serial, index) = {
                 let mut s = STATE.lock();
                 let index = (1..=2 * input_abi::READER_EVENTS as u32 + 1)
-                    .find(|index| !s.derivations.contains_key(&(release.source.serial, *index)))
+                    .find(|index| s.derivations.get(&(release.source.serial, *index)).is_none())
                     .expect("bounded derived tables leave an unused index");
                 let serial = s.next_derived;
                 s.next_derived += 1;
@@ -1191,7 +1259,7 @@ fn release_service() {
             let delivered = wake.as_ref().is_some_and(|(_, queued)| *queued);
             {
                 let mut s = STATE.lock();
-                s.derivations.insert(
+                s.save_derivation(
                     (release.source.serial, index),
                     Disposition {
                         serial: release.source.serial,
@@ -1212,9 +1280,6 @@ fn release_service() {
                         reserved: 0,
                     },
                 );
-                while s.derivations.len() > input_abi::READER_EVENTS {
-                    s.derivations.pop_first();
-                }
             }
             if let Some((queue, _)) = wake {
                 queue.wake_up();
@@ -1263,28 +1328,32 @@ pub use super::hardware::report as publish_hardware;
 pub fn register_hardware(
     description: super::hardware::Description,
 ) -> Result<super::hardware::Device, &'static str> {
+    register_hardware_devices([description]).map(|[device]| device)
+}
+
+/// Validate and reserve the whole set before publishing either host input device.
+pub(super) fn register_hardware_devices<const N: usize>(
+    descriptions: [super::hardware::Description; N],
+) -> Result<[super::hardware::Device; N], &'static str> {
     crate::arch_without_interrupts(|| {
         let mut s = STATE.lock();
-        let id = s.next_hardware;
-        if id as usize >= super::hardware::DEVICE_LIMIT {
+        if s.next_hardware as usize + N > super::hardware::DEVICE_LIMIT {
             return Err("hardware input identities exhausted");
         }
-        s.next_hardware += 1;
-        s.devices.insert(
-            id,
-            Device {
+        s.devices.0.try_reserve(N).map_err(|_| "hardware input device allocation")?;
+        Ok(descriptions.map(|description| {
+            let id = s.next_hardware;
+            s.next_hardware += 1;
+            s.devices.insert_reserved(id, Device {
                 capabilities: description.capabilities,
                 injector_time: false,
                 last_time: 0,
                 modifiers: 0,
                 reserved: 0,
                 held: Vec::new(),
-            },
-        );
-        Ok(super::hardware::Device {
-            id,
-            keyboard: description.keyboard,
-        })
+            });
+            super::hardware::Device { id, keyboard: description.keyboard }
+        }))
     })
 }
 

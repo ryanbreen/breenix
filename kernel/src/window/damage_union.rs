@@ -15,7 +15,9 @@ pub fn intersect(a: Rect, b: Rect) -> Option<Rect> {
 pub fn normalized(input: &[Rect], screen: Rect) -> Result<Vec<Rect>, i32> {
     let mut out = Vec::new();
     for rect in input.iter().filter_map(|&r| intersect(r, screen)) {
-        let mut pieces = alloc::vec![rect];
+        let mut pieces = Vec::new();
+        pieces.try_reserve_exact(1).map_err(|_| ENOMEM)?;
+        pieces.push(rect);
         for &prior in &out {
             let mut next = Vec::new();
             for p in pieces {

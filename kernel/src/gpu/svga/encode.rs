@@ -186,7 +186,7 @@ impl Backing {
             if n == 0 {
                 Some(None)
             } else {
-                Some(Some(Arc::new(Pages::new(n.div_ceil(PAGE))?)))
+                Some(Some(Arc::try_new(Pages::new(n.div_ceil(PAGE))?).ok()?))
             }
         };
         Some(Backing { vertices: pages(s.vertices)?, constants: pages(s.constants)?, data: pages(s.data)? })
@@ -939,7 +939,7 @@ pub fn warm_pipeline(o: &mut Objects, scratch: &TargetRes, scratch_texture: &Sou
     // and the packed-glyph path to the client's first draw.
     let glyph = if bitmap {
         let made = (|| {
-            let pages = Arc::new(Pages::new(1)?);
+            let pages = Arc::try_new(Pages::new(1)?).ok()?;
             pages.write(0, &[255]);
             let (sid, _) = super::transient(Some(pages))?;
             tx.transient.push(sid);

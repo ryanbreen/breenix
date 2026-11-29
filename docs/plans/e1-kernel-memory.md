@@ -2521,6 +2521,8 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 - Window commit prepares damage, history capacity and the seal's writer references before
   installing a pending frame. The publisher walks window IDs and takes ready state in place
   because copying pending damage during publication could allocate after acceptance.
+  Presentation keeps the existing 16-rectangle limit and bounding-rectangle collapse in
+  inline storage, so publishing a ready commit merges damage without allocating.
 - Hardware input prepares both reader views before updating the ledger, device state or
   reader queues. A refused physical batch advances the detachment barrier, increments
   `input_oom_batches` and marks the next report from that device with loss. A loss-only
@@ -2535,9 +2537,14 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   initial drain. The virtual backends retire confirmed requests from their existing
   queues, and the core retains a failed reset's backlog in place, so neither operation
   needs a second queue to hold the same requests.
-- The conversion guard remains red. Other driver, GPU, console, TTY, graphics, input and
-  window inventory work is pending, including reset cleanup and allocation-free restart.
-  No E1-19 inventory rows were found under `fs/` or `memory/`.
+- xHCI uses the existing posted-slot and 16-bit transfer bounds for report and EP0
+  workspace. The input stream reserves device and reader rows before registration and
+  keeps room for each admitted key recipient's eventual release.
+- The checkpoint still has GPU inventory work, mainly in the native GK208 backend.
+  E1-20 owns the procfs caller rows for diagnostic reads and frame censuses because those
+  callers must thread the fallible renderers through the existing read errno boundary.
+  The legacy String-returning entry points use an empty snapshot on allocation refusal
+  until E1-20 changes those callers.
 
 ### E1-21: the compile-time end state
 

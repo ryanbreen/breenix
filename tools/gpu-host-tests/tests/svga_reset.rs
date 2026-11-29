@@ -1,4 +1,5 @@
 //! Drive the production reset state machine with host-backed DMA and MMIO.
+#![feature(allocator_api)]
 extern crate alloc;
 
 use gpu::{dma::PAGE, POISON};

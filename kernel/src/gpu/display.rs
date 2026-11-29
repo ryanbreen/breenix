@@ -5,6 +5,7 @@
 //! fence is a context fence `WAIT` accepts and record offset 184 carries.
 use super::*;
 use abi::errno::EPERM;
+use alloc::borrow::Cow;
 
 const EBUSY: i64 = 16;
 
@@ -35,14 +36,14 @@ pub(super) struct Owner {
 pub(super) struct State {
     pub stack: Vec<Owner>,
     pub mode: u32,
-    pub modes: Vec<abi::Mode>,
+    pub modes: Cow<'static, [abi::Mode]>,
     pub changing: bool,
     pub owner_sequence: u64,
     /// Latest completed binding, or latest GET-accepted binding on native G26.
     pub binding: Option<Binding>,
     /// Resources a sent bind could have installed, held until a later sent
     /// bind's flush completes or a confirmed reset ends device access.
-    pub holds: BTreeSet<u32>,
+    pub holds: Vec<u32>,
     /// Whether the binding command is known: a completed virtual flush, native
     /// GET acceptance, or a confirmed reset that cleared the binding.
     pub known: bool,
@@ -60,11 +61,11 @@ impl State {
         Self {
             stack: Vec::new(),
             mode: KERNEL_MODE as u32,
-            modes: PANEL_MODES.to_vec(),
+            modes: Cow::Borrowed(&PANEL_MODES),
             changing: false,
             owner_sequence: 0,
             binding: None,
-            holds: BTreeSet::new(),
+            holds: Vec::new(),
             known: true,
             sent: 0,
             accepted: 0,
@@ -128,15 +129,19 @@ pub(super) fn write_blocked(c: &Core, written: &[u32]) -> bool {
 /// Virtual flushes already complete before PRESENT returns.
 pub(super) fn present_counts() -> Result<Vec<(u64, u64)>, i64> {
     let counts = |c: &mut Core| {
-        c.procs.iter().filter(|(_, p)| p.presents > 0)
-            .map(|(&tgid, p)| (tgid, p.presents)).collect()
+        let mut counts = Vec::new();
+        for (&tgid, process) in c.procs.iter().filter(|(_, process)| process.presents > 0) {
+            counts.try_reserve(1).map_err(|_| ENOMEM)?;
+            counts.push((tgid, process.presents));
+        }
+        Ok(counts)
     };
     if dev::backend() != abi::backend::GK208 {
-        return Ok(with_core(counts).unwrap_or_default());
+        return with_core(counts).unwrap_or_else(|| Ok(Vec::new()));
     }
     wait_for(Some(now_ns().saturating_add(1_000_000_000)), true, |c| {
         if c.stalled { return Some(Err(EIO)); }
-        (c.display.outstanding == 0).then(|| Ok(counts(c)))
+        (c.display.outstanding == 0).then(|| counts(c))
     }).map_err(|stop| match stop { Stop::Timeout => ETIMEDOUT, Stop::Interrupted => EINTR })?
 }
 
@@ -189,7 +194,6 @@ impl Core {
                 answer,
             })
         });
-        let old: Vec<u32> = d.holds.iter().copied().filter(|&rid| rid != p.id).collect();
         if let Some(previous) = saved {
             if previous.map(|b| b.id) != Some(p.id) {
                 if let Some(r) = self.resources.get_mut(&p.id) {
@@ -200,10 +204,24 @@ impl Core {
                 }
             }
         }
-        for rid in old {
-            self.display.holds.remove(&rid);
-            self.unhold(rid);
+        self.unhold_scanouts_except(p.id);
+    }
+
+    fn unhold_scanouts_except(&mut self, kept: u32) {
+        while let Some(index) = self.display.holds.iter().position(|&id| id != kept) {
+            let id = self.display.holds.swap_remove(index);
+            self.unhold(id);
         }
+    }
+
+    pub(super) fn hold_scanout(&mut self, id: u32) -> Result<(), i64> {
+        if !self.display.holds.contains(&id) {
+            let resource = self.resources.get_mut(&id).ok_or(EIO)?;
+            self.display.holds.try_reserve(1).map_err(|_| ENOMEM)?;
+            self.display.holds.push(id);
+            resource.holds += 1;
+        }
+        Ok(())
     }
 
     /// Returning to the display-owned native console allocation ends the prior
@@ -225,14 +243,10 @@ impl Core {
         self.display.known = true;
         self.display.outstanding = 0;
         self.display.latest_ok = true;
-        let saved: Vec<u32> = self
-            .display
-            .stack
-            .iter_mut()
-            .filter_map(|o| o.last.take().map(|b| b.id))
-            .collect();
-        for id in saved {
-            self.unhold(id);
+        for index in 0..self.display.stack.len() {
+            if let Some(binding) = self.display.stack[index].last.take() {
+                self.unhold(binding.id);
+            }
         }
         for id in held {
             self.unhold(id);
@@ -373,10 +387,8 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
             .unwrap_or((width, height));
         let skip = crate::test_control::take(test_point::SKIP_PRESENT_FLUSH, a.target).is_some();
         if skip {
-            if c.display.holds.insert(id) {
-                if let Some(r) = c.resources.get_mut(&id) {
-                    r.holds += 1;
-                }
+            if let Err(error) = c.hold_scanout(id) {
+                return Some(Err(error));
             }
             c.display.known = false;
             c.display.latest_ok = false;
@@ -397,6 +409,14 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
         };
         if let Err(e) = bind.prepare().and_then(|()| flush.prepare()) {
             return Some(Err(e));
+        }
+        let mut held = Vec::new();
+        if held.try_reserve_exact(1).is_err() {
+            return Some(Err(ENOMEM));
+        }
+        held.push(id);
+        if let Err(error) = c.hold_scanout(id) {
+            return Some(Err(error));
         }
         #[cfg(target_arch = "x86_64")]
         if dev::backend() == abi::backend::GK208 {
@@ -422,11 +442,6 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
         if let Some(r) = c.resources.get_mut(&id) {
             r.holds += 1;
         }
-        if c.display.holds.insert(id) {
-            if let Some(r) = c.resources.get_mut(&id) {
-                r.holds += 1;
-            }
-        }
         c.subs.insert(
             serial,
             Sub {
@@ -445,7 +460,7 @@ pub(super) fn present_as(tgid: u64, context: u64, target: u64, on_sent: &dyn Fn(
                 result: None,
                 written: Vec::new(),
                 whole: Vec::new(),
-                held: alloc::vec![id],
+                held,
                 #[cfg(target_arch = "x86_64")]
                 sampled: Vec::new(),
                 present: Some(Presenting {
@@ -958,28 +973,17 @@ pub(super) fn restore() -> Result<(), i64> {
 }
 
 /// Publish a synchronous restore only after its flush echoed the requested fence.
-pub(super) fn restored(b: Binding) {
+pub(super) fn restored(b: Binding) -> Result<(), i64> {
     with_core(|c| {
-        let old: Vec<u32> = c
-            .display
-            .holds
-            .iter()
-            .copied()
-            .filter(|&id| id != b.id)
-            .collect();
-        if c.display.holds.insert(b.id) {
-            if let Some(r) = c.resources.get_mut(&b.id) {
-                r.holds += 1;
-            }
+        if !c.display.holds.contains(&b.id) {
+            return Err(EIO);
         }
         c.display.binding = Some(b);
         c.display.known = true;
         c.display.latest_ok = true;
-        for id in old {
-            c.display.holds.remove(&id);
-            c.unhold(id);
-        }
-    });
+        c.unhold_scanouts_except(b.id);
+        Ok(())
+    }).ok_or(ENODEV)?
 }
 
 pub(super) fn restore_pending() -> Result<(), i64> {

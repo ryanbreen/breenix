@@ -368,10 +368,15 @@ impl TtyDevice {
     ///
     /// # Arguments
     /// * `num` - TTY device number (0 for console)
+    #[cfg(test)]
     pub fn new(num: u32) -> Self {
-        Self {
+        Self::try_new(num).unwrap()
+    }
+
+    fn try_new(num: u32) -> Result<Self, i32> {
+        Ok(Self {
             num,
-            ldisc: Mutex::new(LineDiscipline::new()),
+            ldisc: Mutex::new(LineDiscipline::try_new()?),
             input_sources: super::input_source::InputSources::new(),
             foreground_pgrp: Mutex::new(None),
             session: Mutex::new(None),
@@ -380,7 +385,7 @@ impl TtyDevice {
             input_flow_stopped: AtomicBool::new(false),
             pending_echo: Mutex::new(super::pty::pair::PtyBuffer::new()),
             foreground_pgrp_snapshot: AtomicU64::new(FOREGROUND_PGRP_UNSET),
-        }
+        })
     }
 
     /// The virtual terminal this device is (1-based).
@@ -1405,12 +1410,18 @@ pub fn adopt_foreground_pgrp_from_reader(pid: ProcessId) {
 }
 
 /// Initialize the console TTY device
-pub fn init_console() {
-    let tty = Arc::new(TtyDevice::new(0));
+pub fn init_console() -> Result<(), i32> {
+    use crate::syscall::errno::ENOMEM;
+    let tty = Arc::try_new(TtyDevice::try_new(0)?).map_err(|_| ENOMEM)?;
+    let mut others = [const { None }; 5];
+    for (index, slot) in others.iter_mut().enumerate() {
+        *slot = Some(Arc::try_new(TtyDevice::try_new(index as u32 + 1)?).map_err(|_| ENOMEM)?);
+    }
     tty.set_session(Some(ProcessId::new(crate::process::RESERVED_INIT_PID)));
+    OTHER_VTS.call_once(|| others.map(Option::unwrap));
     *CONSOLE_TTY.lock() = Some(tty);
-    OTHER_VTS.call_once(|| core::array::from_fn(|index| Arc::new(TtyDevice::new(index as u32 + 1))));
     log::info!("Console TTY initialized, with tty2 to tty6");
+    Ok(())
 }
 
 // =============================================================================

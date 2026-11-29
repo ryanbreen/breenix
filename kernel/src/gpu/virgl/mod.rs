@@ -277,8 +277,11 @@ impl Device {
             irq,
             isr,
         };
-        dev.inflight.resize_with(dev.queue.size() as usize, || None);
-        dev.made_at.resize(dev.queue.size() as usize, 0);
+        let entries = dev.queue.size() as usize;
+        dev.inflight.try_reserve_exact(entries).map_err(|_| "GPU inflight queue allocation")?;
+        dev.made_at.try_reserve_exact(entries).map_err(|_| "GPU queue timestamp allocation")?;
+        dev.inflight.resize_with(entries, || None);
+        dev.made_at.resize(entries, 0);
         let up = dev.enable_queue();
         dev.info.features = dev.pci.device_features() & WANTED;
         if let Err(error) = up.and_then(|()| dev.read_info()) {
@@ -338,20 +341,22 @@ impl Device {
     fn read_info(&mut self) -> Result<(), &'static str> {
         self.info.num_scanouts = self.pci.read_config_u32(wire::CFG_NUM_SCANOUTS);
         let num_capsets = self.pci.read_config_u32(wire::CFG_NUM_CAPSETS);
-        let display = Request::new(Tag::Background, cmd::GET_DISPLAY_INFO, 0, None, wire::HDR, wire::HDR + wire::MAX_SCANOUTS * wire::DISPLAY_ONE);
+        let display = Request::try_new(Tag::Background, cmd::GET_DISPLAY_INFO, 0, None, wire::HDR, wire::HDR + wire::MAX_SCANOUTS * wire::DISPLAY_ONE)
+            .ok_or("GET_DISPLAY_INFO allocation")?;
         let d = self.exec_polled(display)?;
         if d.answer != resp::OK_DISPLAY_INFO {
             return Err("GET_DISPLAY_INFO refused");
         }
-        self.info.scanouts = (0..wire::MAX_SCANOUTS)
-            .map(|i| {
-                let at = wire::HDR + i * wire::DISPLAY_ONE;
-                Scanout { width: d.resp.u32_at(at + 8), height: d.resp.u32_at(at + 12), enabled: d.resp.u32_at(at + 16) != 0 }
-            })
-            .collect();
+        self.info.scanouts.try_reserve_exact(wire::MAX_SCANOUTS).map_err(|_| "scanout list allocation")?;
+        self.info.scanouts.extend((0..wire::MAX_SCANOUTS).map(|i| {
+            let at = wire::HDR + i * wire::DISPLAY_ONE;
+            Scanout { width: d.resp.u32_at(at + 8), height: d.resp.u32_at(at + 12), enabled: d.resp.u32_at(at + 16) != 0 }
+        }));
         let mut sets: Vec<(u32, u32, u32)> = Vec::new();
+        sets.try_reserve_exact(num_capsets.min(16) as usize).map_err(|_| "capset list allocation")?;
         for index in 0..num_capsets.min(16) {
-            let q = Request::new(Tag::Background, cmd::GET_CAPSET_INFO, 0, None, wire::HDR + 8, wire::HDR + 16).field(0, index);
+            let q = Request::try_new(Tag::Background, cmd::GET_CAPSET_INFO, 0, None, wire::HDR + 8, wire::HDR + 16)
+                .ok_or("GET_CAPSET_INFO allocation")?.field(0, index);
             let d = self.exec_polled(q)?;
             if d.answer != resp::OK_CAPSET_INFO {
                 return Err("GET_CAPSET_INFO refused");
@@ -362,8 +367,9 @@ impl Device {
                 sets.push((id, ver, size));
             }
         }
-        sets.sort_by_key(|s| s.0);
-        self.info.capset_ids = sets.iter().map(|s| s.0).collect();
+        sets.sort_unstable_by_key(|s| s.0);
+        self.info.capset_ids.try_reserve_exact(sets.len()).map_err(|_| "capset ID allocation")?;
+        self.info.capset_ids.extend(sets.iter().map(|s| s.0));
         let chosen = sets
             .iter()
             .find(|s| s.0 == wire::CAPSET_VIRGL2)
@@ -371,12 +377,16 @@ impl Device {
             .copied();
         if let Some((id, ver, size)) = chosen {
             let size = (size as usize).min(crate::gpu::dma::PAGE - wire::HDR);
-            let q = Request::new(Tag::Background, cmd::GET_CAPSET, 0, None, wire::HDR + 8, wire::HDR + size).field(0, id).field(4, ver);
+            let q = Request::try_new(Tag::Background, cmd::GET_CAPSET, 0, None, wire::HDR + 8, wire::HDR + size)
+                .ok_or("GET_CAPSET allocation")?.field(0, id).field(4, ver);
             let d = self.exec_polled(q)?;
             if d.answer != resp::OK_CAPSET {
                 return Err("GET_CAPSET refused");
             }
-            let bytes = d.resp.as_ref()[wire::HDR..].to_vec();
+            let mut bytes = Vec::new();
+            let payload = &d.resp.as_ref()[wire::HDR..];
+            bytes.try_reserve_exact(payload.len()).map_err(|_| "capset payload allocation")?;
+            bytes.extend_from_slice(payload);
             self.info.capset = Some((id, ver, bytes));
         }
         Ok(())

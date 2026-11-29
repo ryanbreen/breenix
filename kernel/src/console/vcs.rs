@@ -48,8 +48,10 @@ fn attribute(cell: Cell) -> u8 {
 }
 
 /// The whole projection of one snapshot.
-fn project(attributes: bool, rows: usize, cols: usize, cursor_col: usize, cursor_row: usize, cells: &[Cell]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(if attributes { 4 + 2 * cells.len() } else { cells.len() });
+fn project(attributes: bool, rows: usize, cols: usize, cursor_col: usize, cursor_row: usize, cells: &[Cell]) -> Result<Vec<u8>, u64> {
+    let len = if attributes { 4 + 2 * cells.len() } else { cells.len() };
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(len).map_err(|_| ENOMEM as u64)?;
     if attributes {
         bytes.extend_from_slice(&[rows as u8, cols as u8, cursor_col as u8, cursor_row as u8]);
         for &cell in cells {
@@ -58,7 +60,7 @@ fn project(attributes: bool, rows: usize, cols: usize, cursor_col: usize, cursor
     } else {
         bytes.extend(cells.iter().map(|&cell| character(cell)));
     }
-    bytes
+    Ok(bytes)
 }
 
 impl crate::ipc::object::IpcFile for VcsFile {
@@ -80,7 +82,7 @@ impl crate::ipc::object::IpcFile for VcsFile {
     fn read(&self, buf: u64, count: usize) -> Result<u64, u64> {
         let (rows, cols, cursor_col, cursor_row, cells) =
             super::vt::screen(self.vt).ok_or(ENOMEM as u64)?;
-        let bytes = project(self.attributes, rows, cols, cursor_col, cursor_row, &cells);
+        let bytes = project(self.attributes, rows, cols, cursor_col, cursor_row, &cells)?;
         let mut position = self.position.lock();
         let start = (*position).min(bytes.len() as u64) as usize;
         let n = count.min(bytes.len() - start);

@@ -221,12 +221,13 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
 }
 
 /// Cold ownership metadata, without pumping requests or retiring sampling pins.
-pub(crate) fn ownership_census() -> alloc::string::String {
+pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i64> {
     use core::fmt::Write;
     crate::per_cpu::preempt_disable();
     let capacity = panic::lock(&CORE).as_ref().map_or(0, |c| c.resources.len().min(4096));
     crate::per_cpu::preempt_enable();
-    let mut rows = Vec::with_capacity(capacity);
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(capacity).map_err(|_| ENOMEM)?;
     crate::per_cpu::preempt_disable();
     let counts = {
         let core = panic::lock(&CORE);
@@ -250,12 +251,19 @@ pub(crate) fn ownership_census() -> alloc::string::String {
         })
     };
     crate::per_cpu::preempt_enable();
-    let mut text = alloc::format!("gpu-core counts={counts:?} omitted={}\n",
+    let mut text = alloc::string::String::new();
+    text.try_reserve_exact(192 + rows.len() * 768).map_err(|_| ENOMEM)?;
+    let _ = writeln!(text, "gpu-core counts={counts:?} omitted={}",
         counts.map_or(0, |c| c.0.saturating_sub(rows.len())));
     for (id, owner, handle, owner_present, pages, refs, holds, writers, dropped, reading, cpu_reading, width, height, ctx, window_hold, sync_holds, submit_holds, display_holds, context_holds, lost, invalid, epoch) in rows {
         let _ = writeln!(text, "gpu-core resource={id} owner={owner} handle={handle} owner_present={owner_present} pages={pages} backing_refs={refs} holds={holds} writers={writers} dropped={dropped} reading={reading} cpu_reading={cpu_reading} width={width} height={height} last_ctx={ctx} window_hold={window_hold} sync_holds={sync_holds} submit_holds={submit_holds} display_holds={display_holds} context_holds={context_holds} lost={lost} invalid={invalid} epoch={epoch}");
     }
-    text
+    Ok(text)
+}
+
+// E1-20 propagates census refusal at the procfs read boundary.
+pub(crate) fn ownership_census() -> alloc::string::String {
+    try_ownership_census().unwrap_or_default()
 }
 
 /// Notify the device of the requests [`Core::flush`] made available, after the core's lock
@@ -433,7 +441,7 @@ struct WarmStep {
 /// Test point 31's fence-depth mode: how many more submissions to keep, and the ones kept.
 struct Depth {
     left: u32,
-    kept: Vec<u64>,
+    kept: [Option<u64>; limits::IN_FLIGHT],
 }
 
 struct Sub {
@@ -604,7 +612,7 @@ struct Core {
     display: display::State,
     /// The control queue's size, kept while the device is out for a reset.
     queue_size: usize,
-    /// A device whose reset was never confirmed. Its queued requests remain in backlog.
+    /// A device with an unconfirmed reset. Its queued requests remain in backlog.
     wedged: Option<Device>,
     status: u32,
     reason: CoreFailure,
@@ -696,7 +704,6 @@ pub fn init() {
             DOORBELL.store(dev.doorbell(), Ordering::Release);
             arch::configure_irq(&dev);
             core.queue_size = dev.queue_size();
-            core.display.modes = display::PANEL_MODES.to_vec();
             core.dev = Some(Device::Virgl(dev));
         }
         Err(e) => {
@@ -739,7 +746,7 @@ pub(crate) fn install_native(device: crate::gk208::adapter::Device, modes: Vec<a
         with_core(|core| {
             if core.dev.is_some() { return Err("GPU core already has a device"); }
             core.queue_size = queue_size;
-            core.display.modes = modes;
+            core.display.modes = modes.into();
             core.status = caps.status;
             core.caps = caps;
             core.dev = Some(Device::Gk208(retained.take().unwrap()));
@@ -802,7 +809,6 @@ pub fn init_vmware() {
                 device.profile.contexts, device.profile.surfaces, core.status, core.reason
             );
             core.queue_size = device.queue_size();
-            core.display.modes = display::PANEL_MODES.to_vec();
             core.dev = Some(Device::Svga(device));
         }
         Err(error) => {
@@ -1716,7 +1722,7 @@ impl Core {
         if let Some((ctx, result)) = ready {
             // A depth that ended while the completion read was pending no longer holds it.
             let keep = self.contexts.get(&ctx).and_then(|c| c.depth.as_ref())
-                .is_some_and(|d| d.kept.contains(&serial));
+                .is_some_and(|d| d.kept.contains(&Some(serial)));
             if !keep { self.publish(serial, result.0, result.1); }
         }
         self.retire_if_done(serial);
@@ -1839,10 +1845,11 @@ impl Core {
     /// Test point 31's fence-depth mode ends: a fifth SUBMIT waits at the four-in-flight
     /// limit, so the kept answers are published, in fence order.
     fn release_depth(&mut self, id: u32) {
-        let Some(depth) = self.contexts.get_mut(&id).and_then(|c| c.depth.take()) else { return };
-        let mut kept: Vec<(u32, u64)> = depth.kept.iter().filter_map(|s| self.subs.get(s).map(|x| (x.n, *s))).collect();
-        kept.sort_unstable();
-        for (_, serial) in kept {
+        let Some(mut depth) = self.contexts.get_mut(&id).and_then(|c| c.depth.take()) else { return };
+        depth.kept.sort_unstable_by_key(|serial| {
+            serial.and_then(|serial| self.subs.get(&serial)).map(|sub| sub.n).unwrap_or(u32::MAX)
+        });
+        for serial in depth.kept.into_iter().flatten() {
             if let Some((status, answer)) = self.subs.get_mut(&serial).filter(|s| s.requests == 0).and_then(|s| s.result.take()) {
                 self.publish(serial, status, answer);
             }
@@ -1977,24 +1984,29 @@ impl Core {
                 return;
             }
         }
-        let hung: Vec<(u64, u32, u64)> = self
-            .subs
-            .iter()
-            .filter(|(_, s)| (!s.published || s.present.is_some())
+        use core::ops::Bound::{Excluded, Unbounded};
+        let mut after = Unbounded;
+        while let Some((&serial, sub)) = self.subs.range((after, Unbounded))
+            .find(|(_, s)| (!s.published || s.present.is_some())
                 && s.sent_ns.is_some_and(|at| now.saturating_sub(at) >= limits::WATCHDOG_NS))
-            .map(|(&serial, s)| (serial, s.ctx, s.sent_ns.unwrap_or(now)))
-            .collect();
-        for (serial, ctx, sent) in hung {
+        {
+            after = Excluded(serial);
+            let (ctx, sent) = (sub.ctx, sub.sent_ns.unwrap_or(now));
             self.note_hung(serial, true, ctx, sent, now);
-            self.quarantine(ctx, now);
         }
-        let late: Vec<u64> = self
-            .syncs
-            .iter()
-            .filter(|(_, s)| !s.failed && s.sent_ns.is_some_and(|at| now.saturating_sub(at) >= limits::WATCHDOG_NS))
-            .map(|(&serial, _)| serial)
-            .collect();
-        for serial in late {
+        let mut after = Unbounded;
+        while let Some((&serial, sub)) = self.subs.range((after, Unbounded))
+            .find(|(_, s)| (!s.published || s.present.is_some())
+                && s.sent_ns.is_some_and(|at| now.saturating_sub(at) >= limits::WATCHDOG_NS))
+        {
+            after = Excluded(serial);
+            self.quarantine(sub.ctx, now);
+        }
+        let mut after = Unbounded;
+        while let Some((&serial, _)) = self.syncs.range((after, Unbounded)).find(|(_, s)| {
+            !s.failed && s.sent_ns.is_some_and(|at| now.saturating_sub(at) >= limits::WATCHDOG_NS)
+        }) {
+            after = Excluded(serial);
             if let Some(s) = self.syncs.get(&serial) {
                 let (ctx, sent) = (s.ctx, s.sent_ns.unwrap_or(now));
                 self.note_hung(serial, false, ctx, sent, now);
@@ -2066,8 +2078,11 @@ impl Core {
                 c.state = CtxState::Quarantined;
             }
             c.depth = None;
-            let pending: Vec<u64> = c.inflight.iter().copied().collect();
-            for serial in pending {
+            let mut pending = [None; limits::IN_FLIGHT];
+            for (dst, &serial) in pending.iter_mut().zip(&c.inflight) {
+                *dst = Some(serial);
+            }
+            for serial in pending.into_iter().flatten() {
                 self.publish(serial, fence_status::DEVICE_HUNG, 0);
             }
             self.settle(id);
@@ -2628,7 +2643,8 @@ fn native_console_backing(surface: &crate::gk208::ConsoleSurface) -> Result<Arc<
         }
         return Ok(backing.clone());
     }
-    let backing = Arc::new(Pages::new(bytes.div_ceil(PAGE)).ok_or("native console readback allocation")?);
+    let backing = Arc::try_new(Pages::new(bytes.div_ceil(PAGE)).ok_or("native console readback allocation")?)
+        .map_err(|_| "native console readback allocation")?;
     backing.identify("native-console-readback", 0, 0);
     *storage = Some(backing.clone());
     Ok(backing)
@@ -3203,20 +3219,17 @@ fn group_live(m: &crate::process::ProcessManager, tgid: u64, except: Option<crat
 /// Reclaim the GPU state of processes whose threads have exited (PIDs are not reused): a
 /// backstop for the exit hooks below.
 fn sweep() {
-    let tgids: Vec<u64> = with_core(|c| c.procs.keys().copied().collect()).unwrap_or_default();
-    if tgids.is_empty() {
-        return;
-    }
-    let dead: Vec<u64> = crate::process::with_process_manager(|m| {
-        tgids.into_iter().filter(|&tgid| tgid != 0 && !group_live(m, tgid, None)).collect()
-    })
-    .unwrap_or_default();
-    if !dead.is_empty() {
-        with_core(|c| {
-            for tgid in dead {
-                c.reclaim(tgid);
-            }
-        });
+    use core::ops::Bound::{Excluded, Unbounded};
+    let mut after = 0;
+    loop {
+        let next = with_core(|c| c.procs.range((Excluded(after), Unbounded)).next()
+            .map(|(&tgid, _)| tgid)).flatten();
+        let Some(tgid) = next else { break };
+        after = tgid;
+        let dead = crate::process::with_process_manager(|m| !group_live(m, tgid, None)).unwrap_or(false);
+        if dead {
+            with_core(|c| c.reclaim(tgid));
+        }
     }
 }
 
@@ -3607,8 +3620,10 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
         return Err(ENOMEM);
     }
     // Reserve the context and its internal resources.
-    let vb_pages = Arc::new(Pages::new(encode::VERTEX_BUFFER_BYTES as usize / PAGE).ok_or(ENOMEM)?);
-    let scratch_pages = Arc::new(Pages::new(1).ok_or(ENOMEM)?);
+    let vb_pages = Arc::try_new(Pages::new(encode::VERTEX_BUFFER_BYTES as usize / PAGE).ok_or(ENOMEM)?)
+        .map_err(|_| ENOMEM)?;
+    let scratch_pages = Arc::try_new(Pages::new(1).ok_or(ENOMEM)?).map_err(|_| ENOMEM)?;
+    let unbacked = Arc::try_new(Pages::none()).map_err(|_| ENOMEM)?;
     let (vb_unref, scratch_unref, texture_unref) = (reserve_unref()?, reserve_unref()?, reserve_unref()?);
     let (id, vb, scratch, scratch_texture) = with_core(|c| {
         let p = c.proc_mut(tgid);
@@ -3641,7 +3656,7 @@ fn create_context_with_requirements(tgid: u64, required: u32) -> Result<(u64, u3
             (
                 // Device-only: no transfer names it, so it has no guest backing.
                 scratch_texture,
-                new_res(0, kind::TEXTURE, format::B8G8R8A8, 1, 1, 0, 256, Arc::new(Pages::none()), epoch),
+                new_res(0, kind::TEXTURE, format::B8G8R8A8, 1, 1, 0, 256, unbacked, epoch),
                 texture_unref,
             ),
         ])?;
@@ -4032,7 +4047,7 @@ fn op_resource_create(arg: u64, len: u64) -> Result<u64, i64> {
         Ok((id, q))
     }).ok_or(ENODEV)??;
     pages.charge_quota(quota_charge);
-    let pages = Arc::new(pages);
+    let pages = Arc::try_new(pages).map_err(|_| ENOMEM)?;
     let unref = reserve_unref()?;
     let width = if a.kind == kind::BUFFER { a.size as u32 } else { a.width };
     let height = if a.kind == kind::BUFFER { 1 } else { a.height };
@@ -4188,12 +4203,14 @@ impl View {
             return Ok(());
         }
         self.entries.try_reserve(aliases.len()).map_err(|_| ENOMEM)?;
-        let found: Vec<Entry> = with_core(|c| {
-            aliases.iter().filter_map(|x| {
+        let mut found = Vec::new();
+        found.try_reserve_exact(aliases.len()).map_err(|_| ENOMEM)?;
+        with_core(|c| {
+            found.extend(aliases.iter().filter_map(|x| {
                 let r = c.resources.get(&x.id).filter(|r| !r.lost && r.kind == kind::TARGET)?;
                 Some(Entry { handle: x.handle, id: x.id, kind: r.kind, format: r.format, width: r.width,
                     height: r.height, size: r.size, invalid: r.invalid, backing: None, sample_only: true })
-            }).collect()
+            }));
         }).ok_or(ENODEV)?;
         if found.len() != aliases.len() || found.iter().any(|e| self.get(e.handle).is_some()) {
             return Err(EINVAL);
@@ -4373,7 +4390,7 @@ fn native_blend_scratch(tgid: u64, sizes: [[u32; 2]; 2]) -> Result<NativeScratch
         let layout = crate::gk208::resource::Layout::new(width, height, 4).map_err(|_| ENOMEM)?;
         // Reserve before allocation. The registry keeps this guard even when
         // mapping or later invalidation fails, independently of Sub's lifetime.
-        let charge = Arc::new(Charge::new(tgid, layout.allocation_bytes(), true)?);
+        let charge = Arc::try_new(Charge::new(tgid, layout.allocation_bytes(), true)?).map_err(|_| ENOMEM)?;
         let (target, hold) = crate::gk208::resource::blend_staging(
             format as u32, width, height, charge).map_err(|_| EIO)?;
         scratch.targets[format] = Some(target);
@@ -4403,7 +4420,7 @@ fn native_cached_blend_scratch(tgid: u64, sizes: [[u32; 2]; 2], written: &[u32])
             None => {
                 let mut sizes = [[0; 2]; 2];
                 sizes[slot] = [width, height];
-                let new = Arc::new(native_blend_scratch(tgid, sizes)?);
+                let new = Arc::try_new(native_blend_scratch(tgid, sizes)?).map_err(|_| ENOMEM)?;
                 let mut replacement = Vec::new();
                 replacement.try_reserve_exact(1).map_err(|_| ENOMEM)?;
                 replacement.push(new.clone());
@@ -4436,7 +4453,7 @@ fn native_spans(tgid: u64, scratch: &mut NativeScratch, data: &crate::gk208::enc
     // Their combined reservation follows the same fence/reset holds.
     let backing_bytes = (u64::from(layout.pitch) * u64::from(data.height)).next_multiple_of(PAGE as u64);
     let bytes = layout.allocation_bytes().checked_add(backing_bytes).ok_or(ENOMEM)?;
-    let charge = Arc::new(Charge::new(tgid, bytes, true)?);
+    let charge = Arc::try_new(Charge::new(tgid, bytes, true)?).map_err(|_| ENOMEM)?;
     let (target, hold) = crate::gk208::resource::span_staging(data, charge)
         .map_err(|e| if e == "native crossing upload backing allocation" { ENOMEM } else { EIO })?;
     scratch.targets[2] = Some(target);
@@ -4452,7 +4469,7 @@ fn native_warm_scratch(tgid: u64) -> Result<NativeScratch, i64> {
     use crate::gk208::{encode as native, resource};
     let mut scratch = native_blend_scratch(tgid, [[1, 1], [0, 0]])?;
     let layout = resource::Layout::new(1, 1, 1).map_err(|_| ENOMEM)?;
-    let charge = Arc::new(Charge::new(tgid, layout.allocation_bytes(), true)?);
+    let charge = Arc::try_new(Charge::new(tgid, layout.allocation_bytes(), true)?).map_err(|_| ENOMEM)?;
     let (mask, hold) = resource::blend_staging(format::R8, 1, 1, charge).map_err(|_| EIO)?;
     scratch.targets[1] = Some(mask);
     scratch.holds.push(hold);
@@ -5101,7 +5118,7 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
                 // Reserve payload and bounded method storage before translating.
                 let bytes = crate::gk208::encode::reservation_bytes(&words, &plan, corrupt.is_some())
                     .ok_or(ENOMEM)?;
-                let charge = Arc::new(Charge::new(tgid, bytes, true)?);
+                let charge = Arc::try_new(Charge::new(tgid, bytes, true)?).map_err(|_| ENOMEM)?;
                 // Native scratch uses the same validated per-format plan as the
                 // virtual encoders, with native layout and retirement ownership.
                 let mut scratch = native_cached_blend_scratch(tgid, plan.scratch, &written)?;
@@ -5367,8 +5384,8 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             #[cfg(target_arch = "x86_64")]
             Chunks::Gk208(chunks) => chunks.len(),
         };
-        // Leave room for the optional fault request and for every other
-        // object's reserved retirement.
+        // Include the optional fault request while preserving outstanding
+        // retirement reservations.
         let count = chunks_len.checked_add(1).ok_or(ENOMEM)?;
         let mut reqs: Vec<Request> = Vec::new();
         reqs.try_reserve_exact(count).map_err(|_| ENOMEM)?;
@@ -5422,11 +5439,12 @@ fn submit_stream(tgid: u64, a: &mut abi::Submit, mut extra: Option<Extra<'_>>, o
             })
             .is_some()
         {
-            ctx.depth = Some(Depth { left: limits::IN_FLIGHT as u32, kept: Vec::new() });
+            ctx.depth = Some(Depth { left: limits::IN_FLIGHT as u32, kept: [None; limits::IN_FLIGHT] });
         }
         if let Some(d) = ctx.depth.as_mut().filter(|d| d.left > 0) {
+            let index = limits::IN_FLIGHT - d.left as usize;
+            d.kept[index] = Some(serial);
             d.left -= 1;
-            d.kept.push(serial);
         }
         let ctx = c.contexts.get_mut(&id).ok_or(EINVAL)?;
         ctx.inflight.try_reserve(1).map_err(|_| ENOMEM)?;
@@ -5593,12 +5611,13 @@ fn private_vertex_storage(tgid: u64, ctx: u32, capacity: u32, holds: u32, ranges
     let charge = Charge::new(tgid, capacity as u64, true)?;
     let mut backing = Pages::none();
     backing.charge_copy(charge);
+    let backing = Arc::try_new(backing).map_err(|_| ENOMEM)?;
     let unref = reserve_unref()?;
     with_core(|c| {
         if !c.contexts.get(&ctx).is_some_and(|x| x.state == CtxState::Live && !x.dropped) { return Err(EIO); }
         let rid = c.next_res;
         c.next_res += 1;
-        let mut r = new_res(0, kind::BUFFER, format::B8G8R8A8, 0, 0, capacity as u64, 0, Arc::new(backing), c.epoch);
+        let mut r = new_res(0, kind::BUFFER, format::B8G8R8A8, 0, 0, capacity as u64, 0, backing, c.epoch);
         r.dropped = true;
         r.lost = true;
         r.holds = holds;
@@ -5634,21 +5653,31 @@ fn scratch_for(tgid: u64, ctx: u32, class: u32, w: u32, h: u32) -> Result<u32, i
         let class_ids = || context.private_scratch.iter().filter(|s| s.class == class).map(|s| s.id);
         let (w, h) = class_ids().filter_map(|id| c.resources.get(&id))
             .fold((w, h), |(w, h), r| (w.max(r.width), h.max(r.height)));
-        let idle: Vec<u32> = class_ids().filter(|id| c.resources.get(id).is_some_and(|r| r.holds == 1)).collect();
-        if let Some(context) = c.contexts.get_mut(&ctx) { context.private_scratch.retain(|s| !idle.contains(&s.id)); }
-        for rid in idle { c.unhold(rid); }
+        let mut idle = [0; limits::IN_FLIGHT];
+        let mut count = 0;
+        for rid in class_ids().filter(|id| c.resources.get(id).is_some_and(|r| r.holds == 1)) {
+            idle[count] = rid;
+            count += 1;
+        }
+        let idle = &idle[..count];
+        if let Some(context) = c.contexts.get_mut(&ctx) {
+            context.private_scratch.retain(|s| !idle.contains(&s.id));
+        }
+        for &rid in idle { c.unhold(rid); }
         (w, h)
     }).unwrap_or((w, h));
     let bytes = (w as u64 * 4).next_multiple_of(256).checked_mul(h as u64).ok_or(ENOMEM)?;
     let charge = Charge::new(tgid, bytes.div_ceil(PAGE as u64) * PAGE as u64, true)?;
     let mut backing = Pages::none(); backing.charge_copy(charge);
+    let backing = Arc::try_new(backing).map_err(|_| ENOMEM)?;
     let unref = reserve_unref()?;
     with_core(|c| {
-        let context = c.contexts.get(&ctx).ok_or(EIO)?;
+        let context = c.contexts.get_mut(&ctx).ok_or(EIO)?;
         if context.state != CtxState::Live || context.dropped { return Err(EIO); }
         if context.private_scratch.iter().filter(|s| s.class == class).count() >= limits::IN_FLIGHT { return Err(ENOMEM); }
+        context.private_scratch.try_reserve(1).map_err(|_| ENOMEM)?;
         let rid = c.next_res; c.next_res += 1;
-        let mut r = new_res(0, kind::TEXTURE, format::B8G8R8A8, w, h, 0, 0, Arc::new(backing), c.epoch);
+        let mut r = new_res(0, kind::TEXTURE, format::B8G8R8A8, w, h, 0, 0, backing, c.epoch);
         r.dropped = true; r.lost = true; r.holds = 2;
         c.insert_res(rid, r, unref)?;
         c.contexts.get_mut(&ctx).ok_or(EIO)?.private_scratch.push(PrivateScratch { id: rid, class, accepted: false });
@@ -6588,7 +6617,7 @@ fn device_frames(tgid: u64, bytes: usize) -> Result<Arc<Pages>, i64> {
     let charge = Charge::new(tgid, (frames * PAGE) as u64, false)?;
     let mut pages = Pages::new(frames).ok_or(ENOMEM)?;
     pages.charge_copy(charge);
-    Ok(Arc::new(pages))
+    Arc::try_new(pages).map_err(|_| ENOMEM)
 }
 
 /// Test point 21's resource: another live target of the process, idle, with the same row
@@ -7117,11 +7146,13 @@ pub fn vt_resumed() {
 pub fn evidence_modes() -> Option<alloc::string::String> {
     with_core(|c| {
         use core::fmt::Write;
-        let mut row = alloc::format!("GT710_EVIDENCE_MODES {{\"default\":{},\"modes\":[", display::KERNEL_MODE);
+        let mut row = alloc::string::String::new();
+        row.try_reserve_exact(64 + c.display.modes.len() * 36).ok()?;
+        write!(row, "GT710_EVIDENCE_MODES {{\"default\":{},\"modes\":[", display::KERNEL_MODE).ok()?;
         for (index, mode) in c.display.modes.iter().enumerate() {
             let _ = write!(row, "{}[{},{},{}]", if index == 0 { "" } else { "," }, mode.width, mode.height, mode.scale);
         }
         row.push_str("]}\n");
-        row
-    })
+        Some(row)
+    }).flatten()
 }

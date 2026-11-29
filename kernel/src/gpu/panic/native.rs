@@ -73,7 +73,8 @@ pub(super) fn prepare() -> Result<(), i64> {
         frame.chunks.iter().filter(|c| c.source.is_some() && c.copy.is_none())
             .map(|c| c.words.as_slice()), frame.data.len()).map_err(|_| EIO)?;
     frame.batch_draws(1400).map_err(|_| ENOMEM)?;
-    let backing = Arc::new(Pages::new(frame.data.len().div_ceil(PAGE)).ok_or(ENOMEM)?);
+    let backing = Arc::try_new(Pages::new(frame.data.len().div_ceil(PAGE)).ok_or(ENOMEM)?)
+        .map_err(|_| ENOMEM)?;
     backing.write(0, &frame.data);
     backing.maintain(0, backing.bytes(), false);
     let draws = enc::prepare(frame, backing.clone()).map_err(|_| EIO)?;

@@ -369,7 +369,11 @@ fn setup(enc: &mut Enc, o: &mut Objects, vertex_buffer: u32) {
 fn shader(enc: &mut Enc, handle: u32, p: &Program) {
     let terminated = p.text.ends_with(&[0]);
     let bytes = p.text.len() + usize::from(!terminated);
-    let mut text: Vec<u32> = Vec::with_capacity(bytes.div_ceil(4));
+    let mut text = Vec::new();
+    if text.try_reserve_exact(bytes.div_ceil(4)).is_err() {
+        enc.oom = true;
+        return;
+    }
     for chunk in p.text.chunks(4) {
         let mut b = [0u8; 4];
         b[..chunk.len()].copy_from_slice(chunk);
@@ -605,7 +609,11 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
         data_words += bytes/4;
     }
     let mut at = 0usize;
-    let mut verts: Vec<u32> = Vec::with_capacity(RECTS_PER_WRITE * 12);
+    let mut verts = Vec::new();
+    if verts.try_reserve_exact(RECTS_PER_WRITE * 12).is_err() {
+        enc.oom = true;
+        return Vec::new();
+    }
     let mut offset = vertex_offset;
     let mut bound = false;
     let mut programs = Bound::None;
@@ -834,15 +842,19 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     let base=at+d::HEADER+d::INSTANCE*n;
                     let i=d::Instance { rect:core::array::from_fn(|k|words.word(base+k) as i32), params:core::array::from_fn(|k|words.word(base+4+k)) };
                     let Some(r)=d::source_clip(p,i,tex.map(|s|stream::SourceInfo{width:s.width,height:s.height,format:0,invalid:false})).and_then(|i|d::clip(p,i,t.info.width,t.info.height,scissor)) else {continue;};
-                    let mut constants=Vec::with_capacity(34);
-                    constants.extend([pipe::SHADER_FRAGMENT,0]);
-                    constants.extend(i.params);
-                    constants.extend([0;4]);
-                    if p>=10 && p!=gpu_abi::pipeline::GRADIENT_V {constants.extend(rgba_floats(words.word(at+3)));}
-                    else {constants.extend([words.word(at+3),0,0,0]);}
-                    constants.extend([tex.map_or(0,|x|x.width),tex.map_or(0,|x|x.height),
-                        tables[..table_count].iter().find(|&&(h,_,_)|h==buffer).map_or(0,|e|e.2),data_width.trailing_zeros()]);
-                    constants.extend([0;4]);
+                    let mut constants = [0; 34];
+                    constants[0] = pipe::SHADER_FRAGMENT;
+                    constants[2..18].copy_from_slice(&i.params);
+                    let colour = if p >= 10 && p != gpu_abi::pipeline::GRADIENT_V {
+                        rgba_floats(words.word(at + 3))
+                    } else {
+                        [words.word(at + 3), 0, 0, 0]
+                    };
+                    constants[22..26].copy_from_slice(&colour);
+                    constants[26] = tex.map_or(0, |x| x.width);
+                    constants[27] = tex.map_or(0, |x| x.height);
+                    constants[28] = tables[..table_count].iter().find(|&&(h, _, _)| h == buffer).map_or(0, |e| e.2);
+                    constants[29] = data_width.trailing_zeros();
                     enc.cmd(ccmd::SET_CONSTANT_BUFFER,0,&constants);
                     bind_vertices(enc,&mut bound,vertex_buffer);
                     offset=draw_vertices(enc,vertex_buffer,offset,&quad(r),1);
@@ -860,10 +872,7 @@ pub fn translate_at(enc: &mut Enc, o: &mut Objects, words: &(impl Words + ?Sized
                     // warms it. The objects are kept only if the submission is sent.
                     // Validation admitted only defined routines (`gpu_abi::probe::valid`).
                     bind_programs(enc, o, &mut programs, Bound::Probe(words.word(at + 2)));
-                    let mut constants = Vec::with_capacity(22);
-                    constants.extend_from_slice(&[pipe::SHADER_FRAGMENT, 0]);
-                    constants.extend((8..24).map(|k| words.word(at + k)));
-                    constants.extend_from_slice(&[words.word(at + 3), words.word(at + 2), 0, 0]);
+                    let constants = probe_constants(words, at);
                     enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &constants);
                     bind_vertices(enc, &mut bound, vertex_buffer);
                     offset = draw_vertices(enc, vertex_buffer, offset, &quad(r), 1);
@@ -972,6 +981,17 @@ pub fn warm_pipeline(
     draw_vertices(enc, vertex_buffer, p * 48, &quad([0, 0, 1, 1]), 1);
 }
 
+fn probe_constants(words: &(impl Words + ?Sized), at: usize) -> [u32; 22] {
+    let mut constants = [0; 22];
+    constants[0] = pipe::SHADER_FRAGMENT;
+    for (offset, slot) in constants[2..18].iter_mut().enumerate() {
+        *slot = words.word(at + offset + 8);
+    }
+    constants[18] = words.word(at + 3);
+    constants[19] = words.word(at + 2);
+    constants
+}
+
 /// Compile and draw one first-use PROBE on private scratch, under its own fence.
 pub fn warm_probe(enc: &mut Enc, o: &mut Objects, vertex_buffer: u32, scratch: u32,
     words: &(impl Words + ?Sized), at: usize, flip_y: bool) {
@@ -981,11 +1001,7 @@ pub fn warm_probe(enc: &mut Enc, o: &mut Objects, vertex_buffer: u32, scratch: u
     };
     bind_target(enc, surface, flip_y);
     bind_programs(enc, o, &mut Bound::None, Bound::Probe(words.word(at + 2)));
-    let mut constants = Vec::with_capacity(22);
-    constants.extend_from_slice(&[pipe::SHADER_FRAGMENT, 0]);
-    constants.extend((8..24).map(|k| words.word(at + k)));
-    constants.extend_from_slice(&[words.word(at + 3), words.word(at + 2), 0, 0]);
-    enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &constants);
+    enc.cmd(ccmd::SET_CONSTANT_BUFFER, 0, &probe_constants(words, at));
     bind_vertices(enc, &mut false, vertex_buffer);
     draw_vertices(enc, vertex_buffer, 0, &quad([0, 0, 1, 1]), 1);
 }

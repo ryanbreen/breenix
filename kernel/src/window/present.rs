@@ -93,10 +93,61 @@ pub fn backend() -> Option<&'static dyn Backend> {
     BACKEND.get().copied()
 }
 
+/// Presentation can accumulate damage after COMMIT returns. Keep the bounded
+/// set in the window so publishing a ready commit needs no allocation.
+pub(super) struct PresentDamage {
+    rects: [Rect; breengel_abi::limits::MAX_DAMAGE],
+    count: usize,
+    full: bool,
+}
+
+impl PresentDamage {
+    pub(super) const fn new() -> Self {
+        Self { rects: [Rect::new(0, 0, 0, 0); breengel_abi::limits::MAX_DAMAGE], count: 0, full: false }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.count = 0;
+        self.full = false;
+    }
+
+    pub(super) fn set_full(&mut self) {
+        self.full = true;
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        !self.full && self.count == 0
+    }
+
+    pub(super) fn rects(&self) -> Option<&[Rect]> {
+        (!self.full).then_some(&self.rects[..self.count])
+    }
+
+    pub(super) fn add(&mut self, damage: &Damage) {
+        if self.full { return; }
+        let Damage::Rects(rects) = damage else {
+            self.set_full();
+            return;
+        };
+        let added = rects.iter().copied().filter(|rect| !rect.is_empty());
+        let count = added.clone().count();
+        if self.count + count <= self.rects.len() {
+            for rect in added {
+                self.rects[self.count] = rect;
+                self.count += 1;
+            }
+        } else {
+            let old = super::bounds(&self.rects[..self.count]);
+            self.rects[0] = super::bounds(&[old, super::bounds(rects)]);
+            self.count = 1;
+        }
+    }
+}
+
 /// A window's presentation state.
 pub struct WindowPresent {
     /// Damage committed since the window was last composed, window coordinates.
-    pub pending: Damage,
+    pub(super) pending: PresentDamage,
     /// Where the window was last composed, if it was on screen.
     pub shown: Option<Rect>,
     /// Its stacking position when it was last composed.
@@ -106,7 +157,7 @@ pub struct WindowPresent {
 impl WindowPresent {
     pub fn new() -> WindowPresent {
         WindowPresent {
-            pending: Damage::none(),
+            pending: PresentDamage::new(),
             shown: None,
             shown_z: 0,
         }

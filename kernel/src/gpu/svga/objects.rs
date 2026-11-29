@@ -15,11 +15,12 @@ pub struct Mob {
 impl Mob {
     pub fn new(id: u32, data: Arc<Pages>, bytes: u32) -> Result<Self, Error> {
         if bytes == 0 || bytes as usize > data.bytes() { return Err(Error::InvalidCommand); }
-        let tree = Arc::new(PageTree::new(data).ok_or(Error::NoMemory)?);
+        let tree = Arc::try_new(PageTree::new(data).ok_or(Error::NoMemory)?).map_err(|_| Error::NoMemory)?;
         Ok(Self { id, tree, bytes })
     }
     pub fn allocate(id: u32, bytes: u32) -> Result<Self, Error> {
-        let data = Arc::new(Pages::new((bytes as usize).div_ceil(PAGE)).ok_or(Error::NoMemory)?);
+        let data = Arc::try_new(Pages::new((bytes as usize).div_ceil(PAGE)).ok_or(Error::NoMemory)?)
+            .map_err(|_| Error::NoMemory)?;
         Self::new(id, data, bytes)
     }
     pub fn define(&self, commands: &mut Commands) { commands.mob(self.id, &self.tree, self.bytes); }
@@ -63,9 +64,9 @@ impl Context {
         commands.context(self.id, self.state.id);
         for (kind, mob) in &self.cotables { commands.cotable(self.id, mob.id, *kind); }
     }
-    pub fn hold(&self) -> Vec<Arc<PageTree>> {
-        core::iter::once(self.state.tree.clone())
-            .chain(self.cotables.iter().map(|(_, mob)| mob.tree.clone())).collect()
+    pub fn trees(&self) -> impl Iterator<Item = &Arc<PageTree>> {
+        core::iter::once(&self.state.tree)
+            .chain(self.cotables.iter().map(|(_, mob)| &mob.tree))
     }
     /// Unbind and destroy the context, then its MOBs.
     pub fn destroy(&self, commands: &mut Commands) {

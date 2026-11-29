@@ -450,7 +450,8 @@
     "find_network_devices",
     "find_virtio_block_devices",
     "find_virtio_net_devices",
-    "find_virtio_sound_devices"
+    "find_virtio_sound_devices",
+    "matching_devices"
    ]
   },
   {
@@ -1305,7 +1306,8 @@
     "lookup",
     "read_entry",
     "thread_ids"
-   ]
+   ],
+   "reason": "E1-20 owns propagating the fallible GPU, window and input diagnostic renderers through read_entry and generate_frames because these caller sites belong to procfs."
   },
   {
    "file": "kernel/src/fs/procfs/net.rs",
@@ -1526,6 +1528,7 @@
    "rollback": "before the driver publishes the unit of work",
    "functions": [
     "Core::display_reset",
+    "Core::hold_scanout",
     "Core::presented",
     "State::new",
     "back",
@@ -1558,7 +1561,8 @@
    "functions": [
     "Allocation::drop",
     "Allocation::new",
-    "census"
+    "census",
+    "try_census"
    ]
   },
   {
@@ -2268,7 +2272,8 @@
    "rollback": "reserve the map entries before publishing the resource and its retirement receipt",
    "functions": [
     "Core::background_receipt",
-    "Core::insert_resources"
+    "Core::insert_resources",
+    "try_ownership_census"
    ]
   },
   {
@@ -2406,6 +2411,7 @@
    "rollback": "before the driver publishes the unit of work",
    "functions": [
     "Builder::mark",
+    "Device::clean_orphans",
     "Device::init_objects",
     "Device::init_tables",
     "Device::reap",
@@ -2414,6 +2420,7 @@
     "Ids::collect",
     "Pool::give",
     "Request::drop",
+    "Retirement::request",
     "apply",
     "attach_backing",
     "ctx_create",
@@ -2516,7 +2523,8 @@
    "functions": [
     "Context::get",
     "Target::execute_taken",
-    "Target::make"
+    "Target::make",
+    "Target::seal_writes"
    ]
   },
   {
@@ -2525,6 +2533,7 @@
    "error": "a counted drop, or the call's errno",
    "rollback": "before the driver publishes the unit of work",
    "functions": [
+    "append_lossy",
     "reached",
     "serial",
     "serial_timed"
@@ -2575,14 +2584,17 @@
    "error": "the input batch is dropped whole and counted",
    "rollback": "before the batch is published to readers",
    "functions": [
+    "Batch::push",
     "InputFile::create",
     "InputFile::inject",
     "InputFile::ioctl",
     "InputFile::open",
     "InputFile::read_with_status",
+    "InputIndex::insert_reserved",
     "State::publish",
     "State::release_grab",
     "State::remove_device",
+    "State::save_derivation",
     "batch",
     "drain_hardware",
     "encode",
@@ -2590,6 +2602,7 @@
     "register_hardware",
     "release_service",
     "retire_descriptors",
+    "try_ledger",
     "wake_readers"
    ]
   },
@@ -4522,7 +4535,9 @@
    "functions": [
     "Damage::add",
     "Damage::rects",
-    "ownership_census"
+    "Damage::try_add",
+    "ownership_census",
+    "try_ownership_census"
    ]
   },
   {
@@ -4563,7 +4578,8 @@
    "rollback": "before the new buffer is published; the last committed frame stays on screen",
    "functions": [
     "snapshot",
-    "text"
+    "text",
+    "try_text"
    ]
   },
   {
