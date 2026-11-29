@@ -761,8 +761,8 @@
     "DirectoryCookies::insert",
     "ExtentMap::keep_crcs",
     "Files::add_entry",
-    "Files::create_empty_root",
-    "Files::create_node_prepared",
+    "Files::create_empty_root_edits",
+    "Files::create_node_prepared_edits",
     "Files::decode_extents",
     "Files::directory_cookie",
     "Files::directory_entries",
@@ -781,15 +781,15 @@
     "Files::read_seek",
     "Files::remove_entry",
     "Files::remove_range",
-    "Files::rename",
+    "Files::rename_edits",
     "Files::rename_root",
     "Files::replace_extent",
     "Files::retain_open_inodes",
     "Files::set_inode_open",
-    "Files::snapshot",
+    "Files::snapshot_edits",
     "Files::truncate",
     "Files::write",
-    "Files::xattr",
+    "Files::xattr_edits",
     "Runs::flush",
     "dir_records",
     "xattrs"
@@ -1058,7 +1058,7 @@
    "rollback": "before the operation's first disk write (activation, bitmap, inode or directory block): plans, copies and batches are reserved first; a refused reclaim batch retries",
    "functions": [
     "Ext2Adapter::readdir",
-    "Ext2Adapter::register_root",
+    "Ext2Adapter::insert_root",
     "owned"
    ],
    "status": "converted"
