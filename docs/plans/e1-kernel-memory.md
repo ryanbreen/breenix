@@ -2845,13 +2845,13 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
     preparation step (DEV-88(3)) and is not reported to the caller, who has returned. Install
     asks for the next publication while a trim remains, and refreshes the trimmed file's
     cached inode, whose `nblocks` the batch changed.
-  - Mount continues a pending trim from its record through the orphan path: recovery starts
-    that path on a TRIM item as well as an ORPHAN one, and commits until no trim remains, one
-    batch per commit, before the mount is exposed. Orphan reclaim removes a reclaimed file's
+  - Mount continues a pending trim from its record: the mounted writer's publications run its
+    batches, and the mount asks for the first (third review M6 below; this replaced
+    recovery's commits until no trim remained). Orphan reclaim removes a reclaimed file's
     TRIM item.
   - A write that ends past the TRIM item's size, an append, and a growing resize first finish
-    the trim (`BreenFs::finish_trim`). Each batch is its own unit, with a `reserve_metadata`
-    grant for 18 edits and a `Change::TrimStep` replay record; a refusal returns ENOMEM before
+    the trim (`BreenFs::finish_trim`). Each batch is its own unit, with a grant at the
+    worker's batch price (third review M7) and a `Change::TrimStep` replay record; a refusal returns ENOMEM before
     the growth, keeping the batches that ran. `ops::write_edits` returns EIO for a write that
     would map blocks past a pending trim's size, which the VFS does not issue, and the
     whole-file `ops::truncate` (host tools) finishes a pending trim in its one unit.
@@ -2883,16 +2883,64 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
     Measured once each with a probe that was not committed: at 30b75064 the shrink alone
     peaked at 19.2 MB above its start; with the batches the shrink peaked at 0.49 MB, and the
     shrink, fsync and the 23 further publications that finished the trim at 1.46 MB.
-  - Open for the coordinator:
-    - No feature bit marks a TRIM item. A kernel built before this change (for example after
-      an A/B rollback) ignores the item; its reads stay within the file's size, but growing
-      that file there would show the pending extents' bytes. An ro_compat bit set while a
-      TRIM item exists would refuse such a writable mount; that is a format compatibility
-      change, so it is left to a ruling.
-    - Orphan reclaim still deletes an unlinked file's items in one preparation unit
-      (`delete_inode`), so reclaiming a fragmented file grows preparation's heap with its
-      extent count. A refusal there parks and retries, but under a cap that stays full it
-      does not finish. Bounding it the same way is a follow-up.
+  - Open for the coordinator: orphan reclaim still deletes an unlinked file's items in one
+    preparation unit (`delete_inode`), so reclaiming a fragmented file grows preparation's
+    heap with its extent count. A refusal there parks and retries, but under a cap that stays
+    full it does not finish. Bounding it the same way is a follow-up. (The feature-bit item
+    this list held is closed by the third review's C2 below.)
+- Third review (of the changes since 30b75064): three Criticals and five Majors. Each closed
+  item has a check committed before its fix, red at c6f73714 (M6's at 8f4ab2cd), in
+  `frozen_review.rs`.
+  - C1, a replayed trim under a replayed growth: N's drain can map pages past a size N+1
+    shrank to while N was frozen, so N+1's `Change::Trim`, replayed onto N's installed view,
+    can leave a trim N+1's view did not hold, and N+1's growth recorded no `TrimStep`.
+    `Change::Inode`'s replay of a size increase now runs `Files::trim_step` until no pending
+    trim covers the new size. Check: `c1_growth_after_a_shrink_during_a_freeze_finishes_the_replayed_trim`.
+  - C2, an A/B rollback to a kernel that ignores TRIM: ro_compat bit 0 (`RO_COMPAT_TRIM`) is
+    set while some root holds a TRIM item. The commit sets it when the committing view has a
+    trim pending; when the durable superblock had it, or a trim was pending at some point of
+    the generation (`Files::trim_seen`), it reads each ROOT item's orphan-object TRIM range
+    (`ops::any_trim`), so a snapshot that copied the item keeps it set. breenfs-check's F7
+    requires the bit with a TRIM item. Deviation (DEV-39(2)): the previous answer left the
+    bit to a ruling as a format compatibility change. It is resolved here because the format
+    already fixes the mechanism: an unknown ro_compat bit means a read-only mount only
+    (`docs/fs/breenfs-format.md`, offset 72), section 2.9 asks for a feature bit for a change
+    an older reader misreads, and the kernel on main refuses a writable mount when ro_compat
+    is nonzero; the TRIM item itself is DEV-97(3)'s, so no new structure is chosen.
+    Check: `c2_a_pending_trim_sets_the_read_only_compatible_bit`.
+  - C3, a refused staging attach: `attach_staging`'s failed root read now drops the draft's
+    indexed orphans and trims (`Files::abandon_staging_tree`) and reports the read's error,
+    and `include_orphans` removes its tag's entries when refused part way. Check:
+    `c3_a_refused_staging_attach_leaves_no_staged_work_indexed`.
+  - M4, extent lists on an unaligned shrink: `Files::backs` answers for one block and
+    `Files::extents_within` returns only the items a range reaches, each visited from 255
+    blocks before it (design 2.4), and `write_edits` sets `nblocks` from the stored value less
+    what it unmapped plus what it maps. Check: `m4_an_unaligned_shrink_collects_no_extent_list`
+    (largest allocation below the 96000-byte list of a 2000-extent file; 98304 bytes before).
+  - M5, durability of a truncate: rebutted. DEV-97(3) has the size and the TRIM item publish
+    in one unit, which `put_prepared_trim` applies from one prepared plan, and truncate
+    returns once that unit is in the open generation. A truncate on main returned the same
+    way (`resize` neither publishes nor syncs), as BreenFS's other edits do: it is durable at
+    the next publication or fsync, and POSIX ftruncate asks for no more. A crash before that
+    leaves the old size and its bytes, the state before the call.
+  - M6, recovery and refused batches: recovery no longer runs trim batches
+    (`Files::fsync_reclaiming`); the mount asks for a publication when a trim is pending,
+    and the writer's publications park a refused batch. Deviation (DEV-39(2)): DEV-97(3)
+    has mount replay continue a trim through the orphan path; it continues in the mounted
+    writer's publications, which reclaim orphans in the same preparation, because a pending
+    trim is consistent as it stands and recovery's commits turned a refusal into a failed
+    mount. `m3_a_crash_between_trim_batches_resumes_at_mount` now checks the file served with
+    its trim pending. Check: `m6_a_refused_trim_batch_does_not_fail_a_writable_mount`.
+  - M7, the batch price on a nearly full volume: `trim_batch_estimate` prices the three item
+    paths a batch edits (its contiguous EXTENT run, the inode, the TRIM item), as
+    `reserve_data` prices a run's up to 256 inserts, where it priced 18 edits; `finish_trim`
+    uses it, and a shrink's reservation adds one batch at that price (`reserve_shrink`).
+    Deviation (DEV-39(2)): the batch's price changes from one edit path per item to one per
+    item path, a sizing detail of the existing estimate. Check:
+    `m7_the_space_that_admits_a_shrink_finishes_its_trim`.
+  - M8, RLIMIT_FSIZE before the trim: `write_part` compares the write's start with the limit
+    before `finish_trim`, and finishes the trim only up to the limit. Check:
+    `m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim`.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 
