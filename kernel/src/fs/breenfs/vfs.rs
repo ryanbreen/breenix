@@ -4474,6 +4474,15 @@ impl<W: Wait + 'static> BreenFs<W> {
             measurement::prepared(force || reservation_pressure, pressure);
             match self.freeze(state, now_ns) {
                 Ok(frozen) => break frozen,
+                // freeze refuses memory only for its page map and the frozen
+                // layer, before any map moves (review C3): the generation is
+                // still open, as after a refused write group.
+                Err(Errno(ENOMEM)) => {
+                    if fsync { self.inner.signal.requested.store(true, Ordering::Release); }
+                    if pressure { self.inner.signal.pressure.store(true, Ordering::Release); }
+                    state.reservation_pressure |= reservation_pressure;
+                    return Err(Errno(ENOMEM));
+                }
                 Err(error) => {
                     state.fail("freeze", error);
                     return Err(Errno(EIO));
