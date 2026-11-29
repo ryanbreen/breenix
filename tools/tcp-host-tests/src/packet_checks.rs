@@ -422,6 +422,48 @@ fn shared_pressure_keeps_a_full_loopback_segment_moving() {
 }
 
 #[test]
+fn peek_waitall_returns_at_the_receive_fragment_cap() {
+    const SMALL_SEGMENT: usize = 64;
+    const FRAGMENT_CAP: usize = 96;
+    const MSG_PEEK: u64 = 0x2;
+    const MSG_WAITALL: u64 = 0x100;
+
+    let _serial = harness::lock(5_470_000);
+    let mut flow = Flow::connect(40564);
+    let id = flow.id;
+    let socket = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(id))).unwrap();
+    for _ in 0..FRAGMENT_CAP - 2 {
+        flow.send(SMALL_SEGMENT);
+    }
+    let two_slots = flow.sent().last().unwrap().window;
+    flow.send(SMALL_SEGMENT);
+    // Run the final in-order arrival at the first blocking readiness check.
+    // The fixture returns EAGAIN if the syscall would still sleep after it.
+    crate::socket::wait::on_wait(move || flow.send(SMALL_SEGMENT));
+    let mut bytes = vec![0; (FRAGMENT_CAP + 1) * SMALL_SEGMENT];
+    let peek = process::with_socket_fd(socket.clone(), || {
+        syscall::socket::sys_recvfrom(
+            3,
+            bytes.as_mut_ptr() as u64,
+            bytes.len() as u64,
+            MSG_PEEK | MSG_WAITALL,
+            0,
+            0,
+        )
+    });
+    let closed = harness::take_sent(id.local_port).last().unwrap().window;
+    let mut consumed = vec![0; SMALL_SEGMENT];
+    assert_eq!(tcp::tcp_recv(&id, &mut consumed), Ok(SMALL_SEGMENT));
+    let reopened = harness::take_sent(id.local_port).last().map(|ack| ack.window);
+    drop(socket);
+
+    assert_eq!(peek, SyscallResult::Ok((FRAGMENT_CAP * SMALL_SEGMENT) as u64));
+    assert_eq!((two_slots, closed, reopened), (2 * SMSS as u16, 0, Some(SMSS as u16)));
+    assert!(bytes[..FRAGMENT_CAP * SMALL_SEGMENT].iter().all(|&byte| byte == 0xa5));
+    assert_eq!(consumed, bytes[..SMALL_SEGMENT], "peek must leave the prefix queued");
+}
+
+#[test]
 fn shared_pressure_keeps_mmio_receive_moving() {
     let _serial = harness::lock(5_500_000);
     let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
