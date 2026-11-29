@@ -11,6 +11,10 @@ pub const EXTENT: u8 = 0x20;
 pub const INLINE: u8 = 0x21;
 pub const XATTR: u8 = 0x30;
 pub const ORPHAN: u8 = 0x40;
+/// A pending trim (DEV-97(3)): (ORPHAN_OBJECT, TRIM, ino), whose 8-byte payload
+/// is the file's new size. Extents at or past that size rounded up to a block
+/// wait for their trim batches.
+pub const TRIM: u8 = 0x41;
 pub const REF: u8 = 0x80;
 pub const FREE: u8 = 0x81;
 pub const PENDING: u8 = 0x82;

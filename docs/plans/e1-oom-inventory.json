@@ -928,6 +928,29 @@
    "reason": "E1-15b review C2, shrink path (DEV-93(4)): remove_range stages its reference count changes."
   },
   {
+   "file": "kernel/src/fs/breenfs/ops.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: ops::Error::ENOMEM from the batch list's try_reserve_exact and the trim index's reserve_inserts, before the first change; the TRIM item's insert and delete are Files edits, staged or the transaction's own fallible ones",
+   "rollback": "the transaction is unchanged: the batch list holds at most TRIM_BATCH + 1 entries in its reserved room, and the index entry a TRIM item adds is inserted into room reserved before the first change",
+   "functions": [
+    "Files::trim_batch",
+    "Files::set_trim"
+   ],
+   "status": "converted",
+   "reason": "E1-15b review M3 (DEV-97(3)): a trim runs in bounded batches, each its own unit."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM: the trimmed file's refresh entry is a try_reserve before the push, and the dirty set's room a reserve_inserts; both park N as any refused preparation step does (DEV-88(3))",
+   "rollback": "N stays frozen and unchanged: the refusal drops only the preparation's copy",
+   "functions": [
+    "BreenFs::prepare_frozen"
+   ],
+   "status": "converted",
+   "reason": "E1-15b review M3 (DEV-97(3)): install refreshes the inode a publication's trim batch changed."
+  },
+  {
    "file": "kernel/src/fs/breenfs/ordered.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ordered::NoMemory from try_reserve",

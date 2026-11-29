@@ -43,7 +43,7 @@ LOOPS = {
         'write_cached': ('for (&addr, bytes) in self.nodes.iter().chain(self.data.iter())',
                          'for (i, bytes) in bytes.chunks_exact(sector).enumerate()'),
     },
-    'ops.rs': {'prepare_commit': (), 'reclaim_orphans': ()},
+    'ops.rs': {'prepare_commit_trimming': (), 'reclaim_orphans': ()},
     'recover.rs': {'space_items': ('while let Some((ptr, limit)) = todo.pop()',)},
 }
 

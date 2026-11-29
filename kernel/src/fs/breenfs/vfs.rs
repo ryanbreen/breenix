@@ -1160,6 +1160,8 @@ enum Change {
     Remove { dir: u64, name: Vec<u8>, directory: bool, at: Time },
     Rename { from_dir: u64, from: Vec<u8>, to_dir: u64, to: Vec<u8>, at: Time },
     Trim { ino: u64, size: u64 },
+    // A batch of a pending trim, run before the file grows (DEV-97(3)).
+    TrimStep { ino: u64 },
     Xattr { ino: u64, name: Vec<u8>, value: Option<Vec<u8>>, at: Time },
 }
 impl Change {
@@ -1194,11 +1196,15 @@ impl Change {
             Self::Rename { from_dir, ref from, to_dir, ref to, at } => files.rename(from_dir, from, to_dir, to, at),
             Self::Trim { ino, size } => {
                 // The published view's extents decide nblocks, including N's.
-                let nblocks = files.trim_mappings(ino, size)?;
+                // N's preparation may have run batches of an earlier trim;
+                // this batch continues from what it left (DEV-97(3)).
+                let nblocks = files.trim(ino, size)?;
                 let mut inode = files.stored_inode(ino)?;
                 inode.nblocks = nblocks;
                 files.put_inode(ino, inode)
             }
+            // N's preparation may have run batches already; this one trims what is left.
+            Self::TrimStep { ino } => files.trim_step(ino).map(|_| ()),
             Self::Xattr { ino, ref name, ref value, at } => files.xattr(ino, name, value.as_deref(), at),
         }
     }
@@ -1284,17 +1290,28 @@ impl<W: Wait + 'static> OpenFiles<W> {
         if let Some(before) = before { self.record(|| Change::Inode { ino, before, after: inode }); }
         Ok(())
     }
-    /// Plan and reserve a shrink's extent trim past `size` and the edit
-    /// storing `inode` with the trimmed nblocks, before the page edit they
-    /// follow (review C2). Returns the inode the plan stores. The records'
-    /// room is the caller's.
+    /// Plan and reserve a shrink's first trim batch past `size`, its TRIM
+    /// item when extents remain past the batch, and the edit storing `inode`
+    /// with the trimmed nblocks, before the page edit they follow (review C2,
+    /// DEV-97(3)). Returns the inode the plan stores. The records' room is
+    /// the caller's.
     fn prepare_trim(&mut self, ino: u64, size: u64, mut inode: Inode)
         -> Result<(Inode, ops::Prepared), ops::Error> {
         self.files.prepare(|files| {
-            inode.nblocks = files.trim_mappings(ino, size)?;
+            inode.nblocks = files.trim(ino, size)?;
             files.put_inode(ino, inode)?;
             Ok(inode)
         })
+    }
+    /// One batch of `ino`'s pending trim as its own unit, planned and
+    /// reserved before its first change, with its replay record (DEV-97(3)).
+    /// Returns whether the trim is still pending.
+    fn trim_step(&mut self, ino: u64) -> Result<bool, ops::Error> {
+        self.make_room(1)?;
+        let (more, prepared) = self.files.prepare(|files| files.trim_step(ino))?;
+        self.files.apply_prepared(prepared)?;
+        self.record(|| Change::TrimStep { ino });
+        Ok(more)
     }
     /// Apply what `prepare_trim` planned, with its trim record and the
     /// inode record `before` names.
@@ -2353,20 +2370,7 @@ impl<W: Wait> MountState<W> {
     ) -> Result<Grant, AdmissionError> {
         let result = self.files.metadata_reservation_paths(objects, new_inode, orphans);
         let paths = self.observed(result)?;
-        let fs_levels = edits.max(3).checked_mul(4 * (paths.fs_height + 2))
-            .ok_or(Errno(ENOSPC))?;
-        let copies = paths.uncopied_fs_nodes.checked_add(fs_levels).ok_or(Errno(ENOSPC))?;
-        let shared = paths.shared_copy_changes(copies).ok_or(Errno(ENOSPC))?;
-        let space_changes = copies.checked_mul(3)
-            .and_then(|n| n.checked_add(shared)).ok_or(Errno(ENOSPC))?;
-        let estimate = Estimate {
-            data_blocks: 0,
-            uncopied_fs_nodes: paths.uncopied_fs_nodes,
-            fs_levels,
-            space_changes,
-            space_height: paths.space_height,
-            space_nodes: paths.space_nodes,
-        };
+        let estimate = metadata_estimate(&paths, edits).ok_or(Errno(ENOSPC))?;
         self.reserve_namespace(estimate, operation)
     }
     fn reserve_namespace(&mut self, estimate: Estimate, operation: Operation) -> Result<Grant, AdmissionError> {
@@ -2952,7 +2956,12 @@ struct PreparedGeneration<W: Wait + 'static> {
     durable_pending: PendingSummary,
     dead_remaining: u64,
     reap: Option<Grant>,
-    // Inodes whose notifications preparation consumed: refreshed or pruned after install.
+    // The ledger's grant for this generation's trim batch (DEV-97(3)), and
+    // whether a trim is still pending after it.
+    trim: Option<Grant>,
+    trims_remaining: bool,
+    // Inodes whose notifications preparation consumed, and a trimmed file:
+    // refreshed or pruned after install.
     touched: Vec<u64>,
 }
 /// The step a preparation stopped at, and why.
@@ -4274,6 +4283,32 @@ impl<W: Wait + 'static> BreenFs<W> {
             grants_next,
         });
     }
+    /// Finish `ino`'s pending trim before a change takes the file to `end`,
+    /// past the size its TRIM item records (DEV-97(3)): the extents still to
+    /// trim would otherwise come back into the file. Each batch is its own
+    /// unit, with its own grant and replay record. A refusal returns before
+    /// the change, with the batches already run kept.
+    fn finish_trim<'a>(
+        &'a self,
+        cost: CostOp,
+        mut state: MountGuard<'a, MountState<W>>,
+        ino: u64,
+        end: u64,
+        split: Split,
+    ) -> Result<MountGuard<'a, MountState<W>>, Errno> {
+        while state.files.pending_trim(ino).is_some_and(|recorded| end > recorded) {
+            let (mut next, grant) = self.reserve_with_pressure(
+                cost, state, || self.admit_data(ino, BLOCK_SIZE as u64, split, cost), |state| {
+                    state.root_change(ino, &self.inner.root_frozen)?;
+                    state.reserve_metadata(&[ino], ops::TRIM_BATCH as u64 + 2, false, true, Operation::Truncate)
+                })?;
+            let _edit = self.inner.costs.span(cost, CostPhase::Edit);
+            let result = next.files.trim_step(ino);
+            next.finish_metadata(&[ino], grant, result)?;
+            state = next;
+        }
+        Ok(state)
+    }
     /// Write `bytes` under one admission. The caller admitted them.
     fn write_part(
         &self,
@@ -4289,6 +4324,15 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut staged = Staged::default();
         let mut admitted = state;
         loop {
+        // An append, or a write that ends past a pending trim's recorded
+        // size, finishes the trim first (DEV-97(3)).
+        if !bytes.is_empty() {
+            let end = match req.at {
+                WriteAt::Offset(offset) => offset.saturating_add(bytes.len() as u64),
+                WriteAt::Append => u64::MAX,
+            };
+            admitted = self.finish_trim(cost, admitted, node.ino, end, split)?;
+        }
         let (mut state, (inode, offset, length, grant, before, prepared)) = self.reserve_with_pressure(
             cost, admitted,
             || self.admit_data(node.ino, touched_bytes(bytes.len()), split, cost),
@@ -4798,16 +4842,19 @@ impl<W: Wait + 'static> BreenFs<W> {
         // PREPARE frozen N without mount exclusion; its steps may yield (488).
         // Foreground callers keep running on N+1 and read frozen N's pages.
         preemption_point();
-        let PreparedGeneration { next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, touched } =
-            match self.prepare_frozen(&mut frozen, prepared_slot) {
+        let PreparedGeneration {
+            next, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, trims_remaining, touched,
+        } = match self.prepare_frozen(&mut frozen, prepared_slot) {
                 Ok(prepared) => prepared,
                 // DEV-88(3): only the preparation's copy is lost.
                 Err((_, Errno(ENOMEM))) => return self.park(frozen),
                 Err((branch, error)) => return self.abandon(frozen, branch, error),
             };
+        // prepare_frozen reserved this room before it took either grant.
+        let trimmed = trim.is_some();
+        if let Some(grant) = trim { frozen.grants.push(grant); }
         let reap = match reap {
             Some(grant) => {
-                // prepare_frozen reserved this room before it took the grant.
                 frozen.grants.push(grant);
                 true
             }
@@ -4915,6 +4962,12 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if reap && state.dead_remaining != 0 && !state.reap_shutdown {
                     self.inner.signal.requested.store(true, Ordering::Release);
                 }
+                // The worker runs the next trim batch in the next generation
+                // (DEV-97(3)). A refused grant waits for a later generation;
+                // a closed mount leaves the trim to the next mount.
+                if trimmed && trims_remaining && !state.closed {
+                    self.inner.signal.requested.store(true, Ordering::Release);
+                }
                 (retired, None)
             } else {
                 state.fail("publish", result.unwrap_err());
@@ -4973,7 +5026,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         };
         files.begin_preparation();
-        let touched = {
+        let mut touched = {
             let _touches = self.inner.costs.span(CostOp::Commit, CostPhase::ApplyTouches);
             #[cfg(test)] let _phase = publication_phases::Phase::new("apply_touches");
             frozen.apply_touches(&mut files)?
@@ -4987,11 +5040,31 @@ impl<W: Wait + 'static> BreenFs<W> {
         // ROOT removal is its own durable operation. The next policy-due
         // generation starts reaping, with at most REAP_PER_COMMIT nodes.
         let mut reap = None;
+        // A pending trim runs one batch per generation, as reaping does, when
+        // the ledger grants the batch's blocks; a refused grant leaves the
+        // trim pending for a later generation (DEV-97(3)).
+        let mut trim = None;
         let reaped = (|| -> Result<u64, ops::Error> {
             let _prepare = self.inner.costs.span(CostOp::Commit, CostPhase::PrepareReap);
             #[cfg(test)] let _phase = publication_phases::Phase::new("prepare_reap");
+            if let Some(paths) = files.next_trim_paths()? {
+                if frozen.grants.try_reserve(1 + usize::from(frozen.reap)).is_ok() {
+                    let blocks = trim_batch_estimate(&paths).ok_or(ops::Error::ENOSPC)?.blocks()
+                        .map_err(|_| ops::Error::ENOSPC)?;
+                    trim = frozen.ledger.reserve(frozen.free_blocks, blocks, Operation::Truncate).ok();
+                }
+            }
             // Releases a pinned reader can still reach stay PENDING (design 7.1).
-            let txn = files.prepare_commit(self.inner.mounted_root.device.reuse_bound())?;
+            let mut trimmed = None;
+            let batch = trim.is_some().then_some(&mut trimmed);
+            let txn = files.prepare_commit_trimming(self.inner.mounted_root.device.reuse_bound(), batch)?;
+            // Install refreshes the trimmed file's cached inode, whose
+            // nblocks the batch changed.
+            if let Some(ino) = trimmed {
+                touched.try_reserve(1).map_err(|_| ops::Error::ENOMEM)?;
+                touched.push(ino);
+                frozen.dirty_nodes.reserve_inserts(touched.len()).map_err(|_| ops::Error::ENOMEM)?;
+            }
             if frozen.reap {
                 // Reaping is optional: admission refusal changes no trees
                 // and must not discard already acknowledged dirty writes.
@@ -5046,10 +5119,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         });
         match rest {
             Ok((dead_remaining, prepared, durable_pending, replay_copy)) => Ok(PreparedGeneration {
-                next: files, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, touched,
+                trims_remaining: files.has_trims(),
+                next: files, replay: replay_copy, prepared, durable_pending, dead_remaining, reap, trim, touched,
             }),
             Err(error) => {
                 if let Some(grant) = reap { frozen.ledger.release(grant); }
+                if let Some(grant) = trim { frozen.ledger.release(grant); }
                 Err(error)
             }
         }
@@ -5100,7 +5175,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             && !state.closed && !state.reap_shutdown && state.dead_remaining != 0;
         let growing_edits = core::mem::take(&mut state.drain_growth);
         state.files.replay_bounds = state.durable_pending.and_then(PendingSummary::census)
-            .filter(|_| !reap && !seed.has_orphans() && !seed.includes_default_tree()
+            .filter(|_| !reap && !seed.has_orphans() && !seed.has_trims() && !seed.includes_default_tree()
                 && !seed.includes_staging_tree())
             .map(|(pending, _)| {
                 // N can allocate at most durable FREE plus eligible PENDING.
@@ -6639,6 +6714,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let mut admitted = self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize)?;
         let mut staged = Staged::default();
         loop {
+        // Growing past a pending trim's recorded size finishes the trim
+        // first (DEV-97(3)); a shrink continues it from its own first batch.
+        admitted = self.finish_trim(CostOp::Resize, admitted, node.ino, size, Split::No)?;
         let (mut state, (inode, mapped_tail, planned, before)) = self.reserve_with_pressure(
             CostOp::Resize, admitted, || self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize), |state| {
                 let inode = state.regular(node.ino)?;
@@ -7597,6 +7675,29 @@ fn commit_errno(error: super::commit::Error) -> Errno {
         super::commit::Error::NodeRead(failure) if read_cause_errno(failure.cause) == Errno(ENOMEM) => Errno(ENOMEM),
         _ => Errno(EIO),
     }
+}
+/// The blocks `edits` item edits on `paths` can need, each with a split
+/// path, its COW siblings and a new root (`reserve_metadata`'s estimate).
+fn metadata_estimate(paths: &super::txn::ReservationPaths, edits: u64) -> Option<Estimate> {
+    let fs_levels = edits.max(3).checked_mul(4 * (paths.fs_height + 2))?;
+    let copies = paths.uncopied_fs_nodes.checked_add(fs_levels)?;
+    let shared = paths.shared_copy_changes(copies)?;
+    Some(Estimate {
+        data_blocks: 0,
+        uncopied_fs_nodes: paths.uncopied_fs_nodes,
+        fs_levels,
+        space_changes: copies.checked_mul(3)?.checked_add(shared)?,
+        space_height: paths.space_height,
+        space_nodes: paths.space_nodes,
+    })
+}
+/// One trim batch's blocks (DEV-97(3)): its EXTENT items, the TRIM item and
+/// the inode as metadata edits, and a data reference change for each item
+/// and the crossing item's bookend.
+fn trim_batch_estimate(paths: &super::txn::ReservationPaths) -> Option<Estimate> {
+    let mut estimate = metadata_estimate(paths, ops::TRIM_BATCH as u64 + 2)?;
+    estimate.space_changes = estimate.space_changes.checked_add(2 * (ops::TRIM_BATCH as u64 + 2))?;
+    Some(estimate)
 }
 fn errno(error: ops::Error) -> Errno {
     Errno(match error {
