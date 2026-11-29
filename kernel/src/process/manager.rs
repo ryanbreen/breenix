@@ -387,14 +387,38 @@ impl ProcessManager {
         } else {
             crate::ipc::fd::NullStdio::none()
         };
+        // The ended threads hand their address space, with the roots it
+        // still holds, to a row still on it (`transfer_address_space`), so
+        // the caller's list needs room for those roots and its own old one.
+        let others = self.old_roots_on_address_space(pid);
         let row = self.processes.live_row_mut(&pid).ok_or("Process not found")?;
-        row.pending_old_page_tables.try_reserve(1).map_err(|_| NO_MEMORY)?;
+        row.pending_old_page_tables.try_reserve(others.saturating_add(1)).map_err(|_| NO_MEMORY)?;
         let descriptors = crate::ipc::fd::ExecFdRoom::try_prepare(&row.fd_table).map_err(|_| NO_MEMORY)?;
         closes.try_reserve(row.fd_table.open_fd_count())?;
         let lifetime = alloc::sync::Arc::try_new(super::process::AddressSpaceLifetime::new())
             .map_err(|_| NO_MEMORY)?;
         let ready = self.reserve_ready_room()?;
         Ok(HeldExecRoom { null_stdio, lifetime, ready, descriptors })
+    }
+
+    /// The superseded roots the other rows on `pid`'s address space hold:
+    /// those an exec by `pid` may inherit when those rows end before its
+    /// commit. The lists only shrink until then; only an exec commit by the
+    /// row owning the address space grows one, and that exec ends `pid` first.
+    fn old_roots_on_address_space(&self, pid: ProcessId) -> usize {
+        let Some(lifetime) = self.processes.live_row(&pid).and_then(|row| row.address_space_lifetime.as_ref()) else {
+            return 0;
+        };
+        self.processes
+            .iter()
+            .filter(|(&other, row)| {
+                other != pid
+                    && row
+                        .address_space_lifetime
+                        .as_ref()
+                        .is_some_and(|theirs| alloc::sync::Arc::ptr_eq(theirs, lifetime))
+            })
+            .fold(0usize, |count, (_, row)| count.saturating_add(row.pending_old_page_tables.len()))
     }
 
     /// Room in the ready queue for one push, beyond the entries exec
@@ -2924,7 +2948,9 @@ impl ProcessManager {
         to.page_table = page_table;
         to.vmas = vmas;
         to.memory_locks = memory_locks;
-        to.pending_old_page_tables = pending_old_page_tables;
+        // Into the heir's own room where it has some: a non-leader exec
+        // reserved its old root's entry there (`hold_exec_room`).
+        crate::task::fallible::merge_reserved(&mut to.pending_old_page_tables, pending_old_page_tables);
         to.memory_usage = memory_usage;
         to.fb_mmap = fb_mmap;
         to.heap_start = heap_start;

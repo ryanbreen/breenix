@@ -141,3 +141,33 @@ fn a_refused_format_reports_no_memory_rather_than_a_short_string() {
     assert_eq!(made.as_deref(), Ok("ksoftirqd/3"));
     assert_eq!(made.unwrap().capacity(), "ksoftirqd/3".len(), "the name is formatted into room sized for it");
 }
+
+/// #3371 second review, Major 1: the address-space handoff merges the
+/// ending row's superseded roots into the room the heir's exec reserved
+/// (`fallible::merge_reserved`), so the push that follows has its entry.
+/// Neither list allocates to merge.
+#[test]
+fn a_handoff_keeps_the_room_an_exec_reserved_in_the_heir() {
+    // The heir's exec reserved room for the leader's 2 roots and its own.
+    let mut held: Vec<u32> = Vec::new();
+    held.try_reserve_exact(3).unwrap();
+    let held_at = held.as_ptr();
+    let mut leader = Vec::with_capacity(2);
+    leader.extend([1u32, 2]);
+    COUNTING.with(|on| on.set(true));
+    REFUSE_AFTER.with(|left| left.set(Some(0)));
+    fallible::merge_reserved(&mut held, leader);
+    REFUSE_AFTER.with(|left| left.set(None));
+    COUNTING.with(|on| on.set(false));
+    assert_eq!(held, [1, 2]);
+    assert_eq!(held.as_ptr(), held_at, "the heir's reserved list was replaced");
+    fallible::push_reserved(&mut held, 3);
+
+    // A heir with no room of its own takes the ending row's list and room.
+    let mut bare: Vec<u32> = Vec::new();
+    let mut leader = Vec::with_capacity(3);
+    leader.extend([1u32, 2]);
+    fallible::merge_reserved(&mut bare, leader);
+    assert_eq!(bare, [1, 2]);
+    fallible::push_reserved(&mut bare, 3);
+}

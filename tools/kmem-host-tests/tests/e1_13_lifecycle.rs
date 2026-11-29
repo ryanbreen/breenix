@@ -478,7 +478,9 @@ fn exec_old_root_room_survives_the_address_space_handoff() {
         failures.push("transfer_address_space does not merge the superseded roots into the heir's room".to_string());
     }
     let hold = flat(function(&manager, "hold_exec_room"));
-    if !hold.contains(".pending_old_page_tables.try_reserve(self.old_roots_on_address_space(pid).saturating_add(1))") {
+    if !hold.contains("letothers=self.old_roots_on_address_space(pid);")
+        || !hold.contains(".pending_old_page_tables.try_reserve(others.saturating_add(1))")
+    {
         failures.push("hold_exec_room reserves no room for the roots the other rows on its address space hold".to_string());
     }
     assert!(failures.is_empty(), "exec's old-root room is lost at the handoff:\n{}", failures.join("\n"));
