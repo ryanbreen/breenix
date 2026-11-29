@@ -95,25 +95,12 @@ impl TcpSock {
         let mut sent = 0;
         loop {
             let result = (|| {
-                let permit = wait_until(sk, nonblock, deadline, || {
+                let mut permit = wait_until(sk, nonblock, deadline, || {
                     send_status(sk, tcp::tcp_send_permit(&conn, len - sent))
                 })?;
-                let mut frames = crate::net::packet::Fragments::new();
-                let mut failure = None;
-                while frames.len() < permit.len {
-                    let take = (permit.len - frames.len()).min(crate::net::packet::FRAME_SIZE);
-                    let prepared = tcp::tcp_send_frame().and_then(|mut frame| {
-                        fill(sent + frames.len(), &mut frame.writable()[..take])?;
-                        Ok(frame.into_fragment(0..take))
-                    });
-                    match prepared {
-                        Ok(fragment) => frames.push(fragment).unwrap(),
-                        Err(error) if frames.len() == 0 => return Err(error),
-                        Err(error) => {
-                            failure = Some(error);
-                            break;
-                        }
-                    }
+                let (frames, failure) = permit.prepare(|offset, frame| fill(sent + offset, frame));
+                if let Some(error) = failure.filter(|_| frames.len() == 0) {
+                    return Err(error);
                 }
                 let mut committed = 0;
                 loop {

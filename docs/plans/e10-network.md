@@ -656,10 +656,10 @@ concurrency, loss or RTT named in the prediction.
   A jumbo receive carries the used buffers as fragments until the protocol
   consumes them. A protocol that still requires a contiguous jumbo frame
   coalesces it at that boundary.
-- Under refill pressure, same-frame repost waits for synchronous header
-  handling to release its references because a lost receive payload must not
-  prevent TCP from processing the ACK that came with it. TCP accounts for the
-  unretained payload in its existing receive-admission drop counter.
+- Under refill pressure, use the borrowed-driver copy pool for TCP payload
+  because a slow receiver can pin enough MMIO frames to prevent replacement;
+  synchronous handling still processes ACKs and releases the driver's originals
+  before repost. Count a drop if neither pool can retain the payload.
 - The MMIO driver borrows one copy-buffer slot for the writable head and pins
   each payload backing at its descriptor index because that index is already
   retired by the validated used-chain walk. Legacy devices without
@@ -682,3 +682,8 @@ concurrency, loss or RTT named in the prediction.
   entries together, with at most 32 gap entries so filling a hole has room.
   Cap each send stream at 64 entries. For pools provisioned below their target,
   cap a connection's borrowed RX and queued TX at half the available capacity.
+- Hold one send preparation lease per connection because concurrent copy-in
+  must count against the same fragment allowance as queued bytes. On shared
+  pool pressure, use the existing TCP timer to notify blocked writers once a
+  frame is free because the last reference may be retired by a different
+  connection's ACK or the device and dropping it cannot acquire the TCP lock.

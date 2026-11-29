@@ -70,6 +70,7 @@ static COPY_RX_FRAMES: FramePool<256> = FramePool::new();
 const RX_FRAGMENTS_PER_CONNECTION: usize = 96;
 const RX_GAP_FRAGMENTS: usize = 32;
 const TX_FRAGMENTS_PER_CONNECTION: usize = 64;
+const TX_POOL_RETRY_MS: u64 = 1;
 
 pub(crate) fn provision_packet_frames() {
     SEND_FRAMES.provision(1024);
@@ -316,6 +317,7 @@ pub(crate) fn run_timers() -> Option<u64> {
             let now = now_ms();
             connections.reap(now);
             let mut next: Option<u64> = None;
+            let mut tx_available = None;
             for conn in connections.values_mut() {
                 if conn.rtx_deadline_ms != 0 && now >= conn.rtx_deadline_ms {
                     conn.retransmit_timeout(now);
@@ -326,6 +328,14 @@ pub(crate) fn run_timers() -> Option<u64> {
                 }
                 if conn.keepalive_due(now) {
                     conn.keepalive_timeout();
+                }
+                if conn.tx_pool_retry_ms.is_some_and(|deadline| now >= deadline) {
+                    if *tx_available.get_or_insert_with(|| SEND_FRAMES.has_free()) {
+                        conn.tx_pool_retry_ms = None;
+                        wake_connection_writers(conn);
+                    } else {
+                        conn.tx_pool_retry_ms = Some(now + TX_POOL_RETRY_MS);
+                    }
                 }
                 if conn.notify_pending != 0 && taken < NOTICE_BATCH {
                     if let Some(notice) = take_notice(conn) {
@@ -980,6 +990,10 @@ pub struct TcpConnection {
     /// Every byte from `send_unack` on: the first `tx_sent` are on the wire
     /// unacknowledged, the rest are not yet sent.
     tx_buffer: Stream,
+    // At most one copy-in may hold staged frames against this queue's space.
+    // Some(true) means another sender needs a wake when the lease ends.
+    tx_preparing: Option<bool>,
+    tx_pool_retry_ms: Option<u64>,
     /// Bytes at the front of `tx_buffer` that have been sent.
     tx_sent: usize,
     /// Maximum segment size
@@ -1151,6 +1165,16 @@ impl TcpConnection {
             .saturating_sub(self.tx_buffer.fragment_count())
     }
 
+    fn wait_for_tx_pool(&mut self) {
+        if self.tx_pool_retry_ms.is_none() && SEND_FRAMES.capacity() != 0 {
+            let deadline = now_ms() + TX_POOL_RETRY_MS;
+            self.tx_pool_retry_ms = Some(deadline);
+            // The last reference may be released by the DMA completion path.
+            // Retry via the TCP timer so release never takes the TCP lock.
+            note_timer_deadline(deadline);
+        }
+    }
+
     /// Bytes queued in the send buffer, sent or not.
     pub fn tx_len(&self) -> usize {
         self.tx_buffer.len()
@@ -1191,6 +1215,8 @@ impl TcpConnection {
             rx_reader: 0,
             rx_publish_ns: 0,
             tx_buffer: Stream::default(),
+            tx_preparing: None,
+            tx_pool_retry_ms: None,
             tx_sent: 0,
             mss: ETHERNET_MSS,
             owner_pid,
@@ -1749,6 +1775,7 @@ impl TcpConnection {
         self.pending_rx.clear();
         self.ack_deadline_ms = None;
         self.tx_buffer.clear();
+        self.tx_pool_retry_ms = None;
         self.tx_sent = 0;
         self.send_shutdown = true;
         self.tx_blocked = false;
@@ -2214,7 +2241,11 @@ impl TcpConnection {
                     .min()
             }
         };
-        other.into_iter().chain(self.ack_deadline_ms).min()
+        other
+            .into_iter()
+            .chain(self.ack_deadline_ms)
+            .chain(self.tx_pool_retry_ms)
+            .min()
     }
 
     /// True when the connection has served its purpose and can leave the table:
@@ -2759,7 +2790,7 @@ pub fn tcp_inherited_options(conn_id: &ConnectionId) -> Option<(u8, usize)> {
 pub fn tcp_poll_events(conn_id: &ConnectionId) -> Option<u16> {
     use crate::ipc::poll::events::{POLLERR, POLLHUP, POLLIN, POLLOUT, POLLPRI, POLLRDHUP};
     with_tcp_connections(|connections| {
-        let conn = connections.get(conn_id)?;
+        let conn = connections.get_mut(conn_id)?;
         let closed = conn.state == TcpState::Closed;
         let input_done = conn.peer_fin || conn.recv_shutdown || closed;
         let output_done = conn.send_shutdown || closed;
@@ -2780,8 +2811,16 @@ pub fn tcp_poll_events(conn_id: &ConnectionId) -> Option<u16> {
             // Linux's sk_stream_is_writeable: free space at least half of what
             // is queued.
             let space = conn.tx_space();
-            if output_done || (space > 0 && space >= conn.tx_buffer.len() / 2) {
+            if output_done {
                 bits |= POLLOUT;
+            } else if space > 0 && space >= conn.tx_buffer.len() / 2 {
+                if let Some(waiting) = &mut conn.tx_preparing {
+                    *waiting = true;
+                } else if SEND_FRAMES.has_free() {
+                    bits |= POLLOUT;
+                } else {
+                    conn.wait_for_tx_pool();
+                }
             }
         }
         if conn.error.is_some() {
@@ -2968,7 +3007,11 @@ impl Inbound<'_> {
         match self {
             Self::Borrowed(_) => RX_FRAGMENTS_PER_CONNECTION.min(COPY_RX_FRAMES.capacity() / 2),
             #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
-            Self::Owned { .. } => RX_FRAGMENTS_PER_CONNECTION,
+            Self::Owned { replenished: true, .. } => RX_FRAGMENTS_PER_CONNECTION,
+            #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+            Self::Owned { replenished: false, .. } => {
+                RX_FRAGMENTS_PER_CONNECTION.min(COPY_RX_FRAMES.capacity() / 2)
+            }
         }
     }
 
@@ -2980,7 +3023,19 @@ impl Inbound<'_> {
                 if *replenished {
                     Ok(data.slice(offset, len))
                 } else {
-                    Err(())
+                    // The driver still owns these frames. Keep TCP data in
+                    // the copy pool while the driver reposts its own storage.
+                    let mut retained = Fragments::new();
+                    let mut copied = 0;
+                    while copied < len {
+                        let size = (len - copied).min(FRAME_SIZE);
+                        let mut frame = COPY_RX_FRAMES.take().ok_or(())?;
+                        data.slice(offset + copied, size)
+                            .copy_to(&mut frame.writable()[..size]);
+                        retained.push(frame.into_fragment(0..size))?;
+                        copied += size;
+                    }
+                    Ok(retained)
                 }
             }
         }
@@ -3653,10 +3708,13 @@ pub fn tcp_accept(id: ListenerId) -> Option<ConnectionId> {
 /// once, then EPIPE, after a reset or once sending has shut down (Linux's
 /// `sk_stream_error`); ENOTCONN before the handshake has finished.
 pub fn tcp_sendmsg(conn_id: &ConnectionId, data: &[u8], oob: bool) -> Result<usize, i32> {
-    const MAX_COPY: usize = FRAME_SIZE * super::packet::MAX_FRAGMENTS;
-    let fragments =
-        copy_fragments(&SEND_FRAMES, &data[..data.len().min(MAX_COPY)]).map_err(|_| ENOBUFS)?;
-    tcp_send_fragments(conn_id, None, &fragments, oob)
+    let mut permit = tcp_send_permit(conn_id, data.len())?;
+    let (fragments, failure) = permit.prepare(|offset, buffer| {
+        buffer.copy_from_slice(&data[offset..offset + buffer.len()]);
+        Ok(())
+    });
+    debug_assert!(failure.is_none());
+    tcp_send_user_frames(conn_id, &permit, &fragments, 0, oob)
 }
 
 pub(crate) fn tcp_prepare_stream(conn_id: &ConnectionId) {
@@ -3671,8 +3729,45 @@ pub(crate) fn tcp_prepare_stream(conn_id: &ConnectionId) {
 }
 
 pub(crate) struct SendPermit {
+    conn: ConnectionId,
     incarnation: u64,
-    pub(crate) len: usize,
+    len: usize,
+    first: Option<Frame>,
+}
+
+impl SendPermit {
+    pub(crate) fn prepare(
+        &mut self,
+        mut fill: impl FnMut(usize, &mut [u8]) -> Result<(), i32>,
+    ) -> (Fragments, Option<i32>) {
+        let mut frames = Fragments::new();
+        let mut next = self.first.take();
+        while let Some(mut frame) = next {
+            let offset = frames.len();
+            let take = (self.len - offset).min(FRAME_SIZE);
+            if let Err(error) = fill(offset, &mut frame.writable()[..take]) {
+                return (frames, Some(error));
+            }
+            frames.push(frame.into_fragment(0..take)).unwrap();
+            if frames.len() == self.len {
+                break;
+            }
+            next = SEND_FRAMES.take();
+        }
+        (frames, None)
+    }
+}
+
+impl Drop for SendPermit {
+    fn drop(&mut self) {
+        if self.len != 0 {
+            with_connection_notify(&self.conn, |conn| {
+                if conn.incarnation == self.incarnation && conn.tx_preparing.take() == Some(true) {
+                    wake_connection_writers(conn);
+                }
+            });
+        }
+    }
 }
 
 pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<SendPermit, i32> {
@@ -3683,15 +3778,33 @@ pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<Send
         if !conn.may_send_data() {
             return Err(ENOTCONN);
         }
+        if len != 0 && SEND_FRAMES.capacity() == 0 {
+            return Err(ENOBUFS);
+        }
         let take = len.min(conn.tx_space()).min(FRAME_SIZE * super::packet::MAX_FRAGMENTS);
         if take == 0 && len != 0 {
             return Err(EAGAIN);
         }
-        Ok(SendPermit { incarnation: conn.incarnation, len: take })
+        let first = if take != 0 {
+            if let Some(waiting) = &mut conn.tx_preparing {
+                *waiting = true;
+                return Err(EAGAIN);
+            }
+            let Some(frame) = SEND_FRAMES.take() else {
+                conn.wait_for_tx_pool();
+                return Err(EAGAIN);
+            };
+            conn.tx_preparing = Some(false);
+            Some(frame)
+        } else {
+            None
+        };
+        Ok(SendPermit { conn: *conn_id, incarnation: conn.incarnation, len: take, first })
     })
     .unwrap_or(Err(EPIPE))
 }
 
+#[cfg(all(test, not(target_os = "none")))]
 pub(crate) fn tcp_send_frame() -> Result<Frame, i32> {
     SEND_FRAMES.take().ok_or(ENOBUFS)
 }
@@ -3704,17 +3817,8 @@ pub(crate) fn tcp_send_user_frames(
     oob: bool,
 ) -> Result<usize, i32> {
     let pieces = frames.slice(skip, frames.len() - skip);
-    tcp_send_fragments(conn_id, Some(permit.incarnation), &pieces, oob)
-}
-
-fn tcp_send_fragments(
-    conn_id: &ConnectionId,
-    incarnation: Option<u64>,
-    data: &Fragments,
-    oob: bool,
-) -> Result<usize, i32> {
     with_connection_notify(conn_id, |conn| {
-        if incarnation.is_some_and(|id| id != conn.incarnation) {
+        if permit.incarnation != conn.incarnation {
             return Err(EPIPE);
         }
         if conn.send_shutdown || conn.state == TcpState::Closed {
@@ -3723,8 +3827,8 @@ fn tcp_send_fragments(
         if !conn.may_send_data() {
             return Err(ENOTCONN);
         }
-        let queued = conn.queue_tx(data)?;
-        if queued == 0 && data.len() != 0 {
+        let queued = conn.queue_tx(&pieces)?;
+        if queued == 0 && pieces.len() != 0 {
             return Err(EAGAIN);
         }
         if oob && queued > 0 {

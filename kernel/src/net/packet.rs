@@ -92,6 +92,12 @@ impl<const N: usize> FramePool<N> {
     pub fn capacity(&self) -> usize {
         self.count.load(Ordering::Acquire)
     }
+
+    pub fn has_free(&self) -> bool {
+        self.slots[..self.capacity()]
+            .iter()
+            .any(|slot| slot.refs.load(Ordering::Acquire) == 0)
+    }
 }
 
 /// The writable frame belongs to the caller until shared by cloning. Device
