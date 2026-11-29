@@ -2705,3 +2705,34 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   in 64-page calls; `tests/file_map_orphan_cache_test.py` runs `discard_unobserved` over the tree's methods.
   The kmem checks that encoded 32-byte entries derive their bounds from `ENTRIES_PER_PAGE` and
   `size_of::<FrameMeta>()` (Q6).
+- **E3-6, a page removed while isolated (12.3; #3350 review).** `lru_remove` clears the descriptor's owner
+  under the lists' lock, and the scan's putback, under that lock, sends a kept page with no owner off the
+  lists for good, because a page truncated between the verdict and the putback was listed again and then
+  freed by the scan's reference while the lists still linked it.
+- **E3-6, the writeback snapshot's frames (11.3; #3350 review).** The snapshot keeps naming frames without
+  a reference, and the copy, under the map lock, takes only the run's leading pages whose tree entry is
+  still the snapshot's frame, skipping the first that is not, because a second fsync and reclaim in the gap
+  could free a snapshot frame, and a check under the lock costs no allocation in the writeback path.
+- **E3-6, aging within direct reclaim (12.3; #3350 review).** A batch that isolates 0 pages ends a zone only
+  when both of its lists are empty, because a batch that only promoted referenced pages left the inactive
+  list empty with the candidates on the active one and the call's second batch unused.
+- **E3-6, the page daemon's rounds (12.4; #3350 review).** Each zone under pressure gets a pass of its own,
+  by its own deficit, and after a round that freed 0 pages the next wait sleeps its full period, because
+  the summed want was reclaimed from DMA32 first and an already-true early condition made the daemon spin.
+  The round is `PageDaemon::round`, which the host checks drive.
+- **E3-6, an observer's pages kept for bindings (4.2; #3350 review).** An adoption that keeps pages for
+  bindings or claims marks the cache (`stale_view`), and the binding drops and abandoned populations that
+  follow drop the clean pages and Holes no remaining binding or claim covers, because retention had kept
+  the older generation's bytes past the last unmap.
+- **E3-6, the last close of a dirty cache (4.2; #3350 review).** A BreenFS VNode's pin holds a weak
+  reference to its cache, and its drop wakes the mount's worker when that cache is dirty; the worker's
+  pass then takes the queued node notifications, because an orphan's dirty pages are unreclaimable and
+  its cache otherwise left the index only at an unrelated open. A clean cache's close wakes no thread.
+- **E3-6, the service pin on a failed mount (#3350 review).** A failed mount's pass releases the pin on a
+  VNode that external handles hold once its cache has no binding or population, and the index lets go of a
+  failed mount's cache at the last close, because a retaining cache's unbind no longer requests the
+  eviction that pass used to read.
+- **E3-6, the cache index's storage (4.2; #3350 review).** `MountState::caches` is a sorted vector
+  (`CacheIndex`) rather than a `BTreeMap`, with its room reserved by `try_reserve` in `open_locked` before a
+  VNode exists and in `create_open` before the namespace edit, because a `BTreeMap` insert cannot report
+  an allocation failure. The index's interface to the rest of the mount is unchanged.

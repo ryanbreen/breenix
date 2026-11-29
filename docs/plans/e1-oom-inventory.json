@@ -2911,6 +2911,15 @@
    ]
   },
   {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from CacheIndex::reserve (try_reserve) in open_locked before a VNode exists and in create_open before the namespace edit; insert then uses the reserved room and does not allocate",
+   "rollback": "nothing to roll back: the refused open or create has changed nothing, and create_open releases its grant",
+   "functions": [
+    "CacheIndex::insert"
+   ]
+  },
+  {
    "file": "kernel/src/memory/file_map.rs",
    "owner": "E1-12",
    "error": "promotion reuses the slot just removed and does not allocate",
