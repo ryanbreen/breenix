@@ -559,6 +559,39 @@ fn e1_15_has_no_unreserved_filesystem_allocations() {
     assert!(sites.is_empty(), "E1-15 allocation sites:\n{}", sites.join("\n"));
 }
 
+/// E1-12: the memory syscalls, their placement and advice helpers, and
+/// `memory/` have no allocation that an earlier reservation cannot back, and
+/// each E1-12 row is converted. Code built only with a test feature is outside
+/// the rule.
+#[test]
+fn e1_12_has_no_unreserved_memory_allocations() {
+    let memory = |file: &str| {
+        file.starts_with("kernel/src/memory/")
+            || matches!(
+                file,
+                "kernel/src/syscall/mmap.rs"
+                    | "kernel/src/syscall/memory.rs"
+                    | "kernel/src/syscall/memory_advice.rs"
+                    | "kernel/src/syscall/memory_common.rs"
+            )
+    };
+    let inventory = inventory();
+    let rows = inventory["rows"].as_array().unwrap();
+    let scan = scan_kernel_with_boot_tests(false);
+    let mut sites: Vec<String> = scan.unconditional_apis.iter()
+        .filter(|((file, _), _)| memory(file))
+        .flat_map(|((file, function), apis)| {
+            apis.iter().map(move |(line, api)| format!("{file}:{line} {function} ({api})"))
+        })
+        .collect();
+    for row in rows {
+        if row["owner"] == "E1-12" && row["status"] != "converted" {
+            sites.push(format!("row not converted: {} {}", row["file"], row["functions"]));
+        }
+    }
+    assert!(sites.is_empty(), "E1-12 allocation sites:\n{}", sites.join("\n"));
+}
+
 #[test]
 fn e1_19_has_no_unreserved_device_and_ui_allocations() {
     let scan = scan_kernel();
