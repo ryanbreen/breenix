@@ -2595,17 +2595,19 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   (by size and order, or through a `cfg(test)` seam for the sync receipt and the ext2 tail batch) and
   reads the live mount and the cold image. No boot: the host checks settle each effect (DEV-30).
 
-#### E1-15b publication and edit reservations (DEV-79, DEV-80)
+#### E1-15b publication and edit reservations (DEV-79, DEV-80, DEV-88)
 
-- DEV-79(3) moves the publication boundary after the reservation of preparation memory. A
-  refusal leaves the open generation, its receipts and its acknowledged writes available for retry.
-  Rename, create, unlink and snapshot create and delete also reserve worst-case B-tree edit
-  capacity, including split nodes and new records, before their first change. The read-only latch
-  is for I/O errors and corruption.
-- DEV-80 charges N+1's edit and replay storage to each mutation admitted while N is frozen.
-  Admission returns ENOMEM before changing the scratch view if either reservation is refused.
-  Replay consumes the admitted mutations' reservations in order after N installs. There is no
-  fixed limit on the number of admissions.
+- DEV-79(3) requires that no allocation refusal discard the frozen generation, lose an
+  acknowledged write or take the mount offline. DEV-88(3) amends its mechanism: preparation is
+  restartable from the immutable frozen layer, and the freeze stays pointer, map and queue moves
+  plus the copy of the state preparation edits, taken before anything moves. Rename, create,
+  unlink and snapshot create and delete also reserve worst-case B-tree edit capacity, including
+  split nodes and new records, before their first change. The read-only latch is for I/O errors
+  and corruption.
+- DEV-80 charges N+1's edit storage to each mutation admitted while N is frozen, and admission
+  returns ENOMEM before changing the scratch view if that reservation is refused. There is no
+  fixed limit on the number of admissions. The replay itself restarts from N's installed view
+  (the deviation below).
 - The host allocation sweep counts requests on a successful fixture and refuses each ordinal in
   a fresh child. A child that aborts identifies an allocation that still has no refusal path.
   The live checks cover writability and operation results, and a cold remount checks that
@@ -2650,15 +2652,61 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   aside the chunks and directory room that n inserts can split into, so `insert_reserved` does
   not allocate. Its host tests are a model check against alloc's map, no heap request inside a
   reservation, and an unchanged map after each refused allocation.
-- Open for the coordinator (ledger lines 351, 352 and 358):
-  - The transaction's node, count, head, allocation and FREE-index maps are still alloc's
-    `BTreeMap` and `BTreeSet`, whose inserts abort on refusal, and DEV-79(4) assigns their
-    replacement to E1-21a.
-  - Node items are `Arc<[u8]>`, which has no fallible constructor, so each node decode and each new
-    value can abort.
-  - Preparation's reservation before the freeze needs its edits planned under the mount exclusion
-    (or a restartable preparation).
-  - Until those are ruled, the publication, replay and snapshot-sync cases of the sweep stay red.
+- DEV-88 answered ledger lines 351, 352 and 358:
+  - (1) The ordered map holds the transaction's node, count, allocation, data-allocation and head
+    maps, the DEAD and FREE indexes, the quarantine runs, the publication reads, the ROOT index and
+    changed-root set, and the orphan sets. Preparation's data map (`Files::data`), the prepared
+    commit's node and data maps and `FrozenCommit::prepare`'s fill maps use it too, each reserved
+    before it is filled. E1-21a keeps the other ordered-map rows.
+  - (2) A B-tree item's payload is a `btree::Value`, a range of one fallibly allocated buffer that
+    a decoded leaf's items share. An unplanned edit's copy of a shared node is `Node::try_clone`.
+  - (3) Preparation is restartable. The freeze (`Files::fork_restartable`) copies N's unfrozen
+    state before anything moves: the heads, staged releases, ROOT changes, promotion, the space
+    state (DEAD, FREE and quarantine) and the Files state (roots, orphans, changed roots). A refused
+    copy is ENOMEM with N still open. N's own view stays the seed, which preparation does not edit. Preparation
+    edits the copy, which shares the frozen layer. A refusal in preparation (`park`) drops
+    the copy and leaves N, its pages and its slot in `MountState::parked`. N's receipts keep waiting,
+    and the mount stays writable. The next publication call prepares a new copy of the seed
+    (`restart_copy`). The touches slot is read in place, and the dirty pages are drained in place
+    (`DirtyPages::write_runs_shared`), so a retry finds both whole.
+  - Retries wait for memory (`vfs::memory`). A refusal records the page daemon's pass count. A
+    retry runs once that count has moved or no zone is under pressure, and is otherwise refused
+    without an attempt. The commit worker looks again one page-daemon period (200 ms) after a
+    refused pass. A mount that fails while N is parked abandons N, waking its receipts with EIO.
+  - Replay is restartable too (see the deviations below). Install keeps N's next view as the replay's
+    seed (`replay_seed`). Replay applies N+1's record to a copy of the seed, which preparation takes
+    outside the exclusion when the replay log's `recorded` flag shows N+1 has changes (a change
+    recorded after that read leaves the first replay share to take the copy). The record is read in
+    place (`ReplayCursor`) and kept whole until the replay completes. A refused replay step drops
+    the copy. Once memory frees,
+    the replay starts again from the first record on a new copy of the seed. Until then the scratch
+    view serves N+1, N+1 keeps admitting changes, and the next freeze waits.
+- Design details (DEV-39(2)) of this round:
+  - DEV-80 has each mutation admitted after a freeze reserve its replay cost at admission. The
+    replay's cost is reads, edit pools and map room in a view that does not exist until install,
+    and no allocation interface hands memory reserved at admission to those calls. Replay
+    restarts from the installed view instead, and DEV-80's outcomes hold: a refusal loses no
+    acknowledged write, discards neither generation and does not latch the mount. An admitted
+    mutation still reserves its own record, its copies and its edits (E1-15, DEV-79(3b)).
+  - The write path's dirty maps also move to the ordered map: `DirtyPages`' pages, the open
+    generation's dirty and node maps, and the dirty and refresh sets. The sweep's admitted-write
+    case needs each entry taken before the page edit (`MountState::reserve_dirty`). DEV-88(1)
+    named only the transaction and space maps.
+  - `kernel/src/block/cache.rs` `enter` reported a refused device-queue entry as `IoError`. It now
+    returns `OutOfMemory`. The defect lives there, outside BreenFS, and it turned a refused read
+    during preparation into an I/O failure that latched the mount.
+  - Snapshot create reads its root's reference count (`Transaction::read_count`) before the
+    increment. An empty root's leaf is built (`btree::new_leaf`), and its address's map and FREE
+    room reserved (`reserve_allocations`), before the tree is created. Without that, a refusal in
+    either would poison the transaction after the operation began.
+  - The sweep's replay case asserts that one share completes only when no refusal was reached: a
+    refused share leaves the replay to restart, and the case's publication finishes it.
+  - The host-only SPACE consistency check in `settle` compares only what it could read when the
+    sweep refuses its own reads.
+  - The host-only `Retain` replay record holds a shared snapshot, so records replay by reference.
+  - The latch-branch source check (`failure_latch_error_arms_are_named`) reads the branch names from
+    preparation's error tuples and the one `abandon` dispatch, which the restartable preparation
+    uses in place of an `abandon` call per step.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 

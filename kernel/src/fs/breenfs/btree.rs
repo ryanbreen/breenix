@@ -270,6 +270,20 @@ pub struct Node {
     pub(super) items: Vec<(Key, Value)>,
     pub(super) children: Vec<InternalEntry>,
 }
+impl Node {
+    /// A copy whose item and child lists are allocated fallibly. The items
+    /// share their values' buffers.
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        let refused = |_| Error::allocation(self.header.addr);
+        let mut items = Vec::new();
+        items.try_reserve_exact(self.items.len()).map_err(refused)?;
+        items.extend(self.items.iter().cloned());
+        let mut children = Vec::new();
+        children.try_reserve_exact(self.children.len()).map_err(refused)?;
+        children.extend_from_slice(&self.children);
+        Ok(Self { header: self.header, items, children })
+    }
+}
 
 /// An item's payload: a range of one shared, immutable buffer (DEV-88(2)).
 /// A decoded leaf's items share one copy of its payload area, and a planned
@@ -577,15 +591,27 @@ pub fn create_with<S: NodeStore>(
         insert(store, &mut root, key, value)?;
         return Ok(root);
     }
+    let node = new_leaf(tree, fs_uuid, generation, key, value)?;
+    place_leaf(store, node, key, value)
+}
+/// `create_with`'s root leaf, built before its address is allocated, so a
+/// caller can make the new tree's allocations before its first change
+/// (DEV-79(3b)).
+pub fn new_leaf(tree: u8, fs_uuid: [u8; 16], generation: u64, key: Key, value: &[u8]) -> Result<Arc<Node>, Error> {
     let refused = Error::allocation(0);
     let mut items = Vec::new();
     items.try_reserve_exact(1).map_err(|_| refused)?;
     items.push((key, Value::copy(value)?));
-    let mut node = Arc::try_new(Node {
+    Arc::try_new(Node {
         header: NodeHeader { tree, fs_uuid, generation, addr: 0, level: 0, nitems: 0 },
         items,
         children: Vec::new(),
-    }).map_err(|_| refused)?;
+    }).map_err(|_| refused)
+}
+/// Give `new_leaf`'s node its address and stage it as a tree's root.
+pub fn place_leaf<S: NodeStore>(store: &mut S, mut node: Arc<Node>, key: Key, value: &[u8]) -> Result<BlockPtr, Error> {
+    #[cfg(test)]
+    let tree = node.header.tree;
     let addr = store.alloc()?;
     Arc::get_mut(&mut node).ok_or(Error::Store)?.header.addr = addr;
     let ptr = node.private_ptr();
@@ -1102,10 +1128,12 @@ impl<S: NodeStore> Edit<'_, S> {
         check_bounds(&node, root, lower, upper)?;
         Ok(node)
     }
-    fn own(node: Arc<Node>) -> Node {
-        Arc::try_unwrap(node).unwrap_or_else(|node| {
+    // An unplanned edit's copy of a shared node (a preparation's): fallible,
+    // so a refusal fails the edit and not the kernel.
+    fn own(node: Arc<Node>) -> Result<Node, Error> {
+        Arc::try_unwrap(node).or_else(|node| {
             #[cfg(test)] measurement::edit_cost(|c| { c.copies += 1; c.slots += node.len() as u64; });
-            (*node).clone()
+            node.try_clone()
         })
     }
     fn value(&mut self, value: &[u8]) -> Result<Value, Error> {
@@ -1225,8 +1253,8 @@ impl<S: NodeStore> Edit<'_, S> {
         // Retire this intermediate staging entry before taking its payloads.
         // It has already been checked above and will be replaced or retired.
         self.unstage(parent.child(i).addr);
-        let child = Self::own(child);
-        let sibling = Self::own(sibling);
+        let child = Self::own(child)?;
+        let sibling = Self::own(sibling)?;
         let (mut left, mut right) = if i == 0 { (child, sibling) } else { (sibling, child) };
         self.store.prepare_node(&mut left)?;
         self.store.prepare_node(&mut right)?;
@@ -1268,7 +1296,7 @@ impl<S: NodeStore> Edit<'_, S> {
         key: Key,
         value: Option<&[u8]>,
     ) -> Result<(Links, Option<Value>), Error> {
-        let mut node = Self::own(node);
+        let mut node = Self::own(node)?;
         self.store.prepare_node(&mut node)?;
         let old;
         if node.header.level == 0 {

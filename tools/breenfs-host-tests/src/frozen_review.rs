@@ -625,7 +625,9 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
             next = true;
             edited = Some((NamespaceEdit::Create, true));
             let (done, points) = sweep_allocation(ordinal, || fs.inner.state.lock().materialize());
-            assert!(done, "the write and create fit in one replay share");
+            // A refused share drops its copy; the replay restarts from N's
+            // installed view (DEV-88(3)), and the publication below finishes it.
+            assert!(done || (1..=points).contains(&ordinal), "the write and create fit in one replay share");
             points
         }
         Sweep::AdmitWrite | Sweep::AdmitEdit(_) => {

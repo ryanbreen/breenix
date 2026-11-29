@@ -8,7 +8,7 @@ use super::preempt::preemption_point;
 use super::{
     btree::{self, EditPool, Node, NodeStore, Planned},
     format::{self, BlockPtr, Extent, Free, Key, NodeHeader, Ref, Root},
-    ordered::{OrderedMap, OrderedSet},
+    ordered::{NoMemory, OrderedMap, OrderedSet},
     reserve::Estimate,
     space::{self, Kind},
 };
@@ -143,10 +143,32 @@ struct Head {
     /// Allocated by this transaction: claim FREE and create the REF.
     new: Option<(Kind, Vec<u32>)>,
 }
+impl Head {
+    fn try_clone(&self) -> Result<Self, NoMemory> {
+        let new = match &self.new {
+            Some((kind, crcs)) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(crcs.len()).map_err(|_| NoMemory)?;
+                copy.extend_from_slice(crcs);
+                Some((*kind, copy))
+            }
+            None => None,
+        };
+        Ok(Self { before: self.before, children: self.children, new })
+    }
+}
 
 pub(crate) enum RootChange {
     Delete { id: u64 },
     Put { id: u64, value: Root },
+}
+impl RootChange {
+    fn try_clone(&self) -> Result<Self, Error> {
+        Ok(match self {
+            Self::Delete { id } => Self::Delete { id: *id },
+            Self::Put { id, value } => Self::Put { id: *id, value: value.try_clone()? },
+        })
+    }
 }
 
 /// Read-only node view accepted by the B-tree and space readers.
@@ -453,6 +475,62 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         scratch.scratch = Some(SCRATCH_BASE);
         scratch.frozen_dead = self.dead_pending();
         Ok(scratch)
+    }
+    /// Freeze as `fork` does, and also return the transaction N's preparation
+    /// edits (DEV-88(3)). This transaction stays N's immutable seed: the
+    /// preparation copies its unfrozen state (heads, staged releases, ROOT
+    /// changes, promotion and the space state) before any map moves, and
+    /// shares the frozen layer, so a refused preparation is discarded whole
+    /// and `restart_copy` makes the next one from the seed.
+    pub fn fork_restartable(&mut self, scratch: S, preparation: S) -> Result<(Self, Self), Error> {
+        let mut copy = self.copy_unfrozen(preparation)?;
+        let scratch = self.fork(scratch)?;
+        copy.frozen = self.frozen.clone();
+        Ok((scratch, copy))
+    }
+    /// A fresh preparation of this seed, which `fork_restartable` froze or
+    /// `next_generation` opened (DEV-88(3)): its private maps are empty or in
+    /// the shared frozen layer, so only the unfrozen state is copied.
+    pub fn restart_copy(&self, base: S) -> Result<Self, Error> {
+        if !self.nodes.is_empty() || !self.counts.is_empty() || !self.allocated.is_empty()
+            || !self.data_allocations.is_empty()
+        {
+            return Err(Error::Invalid);
+        }
+        let mut copy = self.copy_unfrozen(base)?;
+        copy.frozen = self.frozen.clone();
+        Ok(copy)
+    }
+    /// Everything but the four private maps and the frozen layer, copied
+    /// fallibly. The copy reads `base` where the seed read its own store.
+    fn copy_unfrozen(&self, base: S) -> Result<Self, Error> {
+        self.healthy()?;
+        if self.scratch.is_some() {
+            return Err(Error::Invalid);
+        }
+        let mut root_changes = VecDeque::new();
+        root_changes.try_reserve_exact(self.root_changes.len()).map_err(no_memory)?;
+        for change in &self.root_changes {
+            root_changes.push_back(change.try_clone()?);
+        }
+        let promotion = self.promotion.as_ref().map(space::Promotion::try_clone).transpose()?;
+        let mut copy = Self::blank(Backing::Owned(base), self.generation, self.original_space, self.state.try_clone()?);
+        copy.space_root = self.space_root;
+        copy.space_nodes = self.space_nodes;
+        copy.original_space_nodes = self.original_space_nodes;
+        copy.free_delta = self.free_delta;
+        copy.allocated_blocks = self.allocated_blocks;
+        copy.heads = self.heads.try_clone_with(Head::try_clone).map_err(no_memory)?;
+        copy.released_new = self.released_new;
+        copy.root_changes = root_changes;
+        copy.staged = self.staged.try_clone().map_err(no_memory)?;
+        copy.promotion = promotion;
+        copy.promoted = self.promoted;
+        copy.changes = self.changes;
+        copy.next_root_id = self.next_root_id;
+        copy.reaped = self.reaped;
+        copy.frozen_dead = self.frozen_dead;
+        Ok(copy)
     }
     /// Whether a DEAD node still holds references to its children, so a live
     /// node can be shared with it even when only one root remains.
@@ -900,10 +978,36 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
         if key.item_type == format::EXTENT {
             return Err(Error::Invalid);
         }
-        let generation = self.generation;
-        let result = btree::create_with(&mut EditStore { txn: self, tree: 1 }, 1, uuid, generation, key, value)
+        // The leaf, and the room its address takes in the maps and the FREE
+        // index, come before the tree is created (DEV-79(3b)).
+        let node = btree::new_leaf(1, uuid, self.generation, key, value)?;
+        self.reserve_allocations(1)?;
+        let result = btree::place_leaf(&mut EditStore { txn: self, tree: 1 }, node, key, value)
             .map_err(Error::from);
         self.result(result)
+    }
+    /// Room for `n` new node addresses: each adds a count, a custody entry, a
+    /// head and a node-map entry, and can split a FREE range in two. Eligible
+    /// PENDING is promoted now when FREE cannot supply them (`reserve_planned`).
+    fn reserve_allocations(&mut self, n: usize) -> Result<(), Error> {
+        if self.scratch.is_none() && !self.state.free.can_supply(4, n as u64) {
+            self.promote_eligible(u64::MAX)?;
+        }
+        self.counts.reserve_inserts(n).map_err(no_memory)?;
+        self.allocated.reserve_inserts(n).map_err(no_memory)?;
+        self.heads.reserve_inserts(n).map_err(no_memory)?;
+        self.nodes.reserve_inserts(n).map_err(no_memory)?;
+        if self.scratch.is_none() {
+            self.state.free.reserve_ranges(2 * n)?;
+        }
+        Ok(())
+    }
+    /// Read the count of the allocation at `start` into the transaction's
+    /// cache, so a later `increment` or `release` of it makes no read
+    /// (DEV-79(3b)). A refusal leaves the transaction healthy and unchanged.
+    pub fn read_count(&mut self, start: u64, length: u64) -> Result<(), Error> {
+        self.healthy()?;
+        self.count(start, length).map(|_| ())
     }
     /// Insert into an FS tree. EXTENT insertion transfers a caller-owned data
     /// reference; replacement of a different REF releases the old reference.
@@ -1194,20 +1298,30 @@ impl<'a, S: NodeStore> Transaction<'a, S> {
     /// not charged for the oracle's own copies.
     #[cfg(test)]
     fn check_space_state(&self) {
+        // This host check reads SPACE through the heap too. Under a check that
+        // refuses allocations it compares only what it could read.
+        let refused = |error: &Error| matches!(error, Error::Tree(btree::Error::Read(btree::ReadFailure {
+            cause: btree::ReadCause::Allocation, .. })));
         let view = self.view();
         let generation = self.generation;
         let mut indexed = self.state.free.ranges();
         let free = |offset| Key { object: 0xffff_ffff_ffff_ff20, item_type: format::FREE, offset };
-        btree::visit_range(&view, self.space_root, free(0), free(u64::MAX), &mut |key, bytes| {
+        let visited = btree::visit_range(&view, self.space_root, free(0), free(u64::MAX), &mut |key, bytes| {
             let stored = (key.offset, Free::decode(bytes)?.length);
             assert_eq!(indexed.next(), Some(stored), "FREE index diverged from SPACE at generation {generation}");
             Ok::<_, Error>(true)
-        }).unwrap();
+        });
+        match visited {
+            Err(error) if refused(&error) => return,
+            visited => visited.unwrap(),
+        }
         assert_eq!(indexed.next(), None, "FREE index has ranges SPACE lacks at generation {generation}");
         for (start, length, released) in self.state.quarantine.runs() {
             let key = Key { object: 0xffff_ffff_ffff_ff30, item_type: format::PENDING, offset: start };
-            let bytes = btree::search(&view, self.space_root, key).unwrap()
-                .unwrap_or_else(|| panic!("quarantine run {start}+{length} is not in PENDING"));
+            let bytes = match btree::search(&view, self.space_root, key).map_err(Error::from) {
+                Err(error) if refused(&error) => return,
+                found => found.unwrap(),
+            }.unwrap_or_else(|| panic!("quarantine run {start}+{length} is not in PENDING"));
             assert_eq!(format::Pending::decode(&bytes).unwrap(),
                 format::Pending { length, released_generation: released });
         }

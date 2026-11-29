@@ -131,6 +131,9 @@ impl<K, V> OrderedMap<K, V> {
     pub fn values(&self) -> impl DoubleEndedIterator<Item = &V> + '_ {
         self.iter().map(|(_, v)| v)
     }
+    pub fn values_mut(&mut self) -> impl DoubleEndedIterator<Item = &mut V> + '_ {
+        self.chunks.iter_mut().flatten().map(|(_, v)| v)
+    }
     pub fn first_key_value(&self) -> Option<(&K, &V)> {
         self.chunks.first().and_then(|c| c.first()).map(|(k, v)| (k, v))
     }
@@ -264,6 +267,24 @@ impl<K: Ord, V> OrderedMap<K, V> {
     }
     pub fn pop_first(&mut self) -> Option<(K, V)> {
         if self.chunks.is_empty() { None } else { Some(self.remove_at(0, 0)) }
+    }
+    /// Keep only the entries `keep` accepts. It removes only, so it makes no
+    /// heap request; an emptied chunk becomes a spare where there is room.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
+        let mut c = 0;
+        while c < self.chunks.len() {
+            let before = self.chunks[c].len();
+            self.chunks[c].retain(|(k, v)| keep(k, v));
+            let after = self.chunks[c].len();
+            self.count(before, -1);
+            self.len -= before - after;
+            if after == 0 {
+                self.retire_chunk(c);
+            } else {
+                self.count(after, 1);
+                c += 1;
+            }
+        }
     }
     pub fn pop_last(&mut self) -> Option<(K, V)> {
         let c = self.chunks.len().checked_sub(1)?;
@@ -461,6 +482,8 @@ impl<K: Ord> OrderedSet<K> {
     pub fn remove<Q: Ord + ?Sized>(&mut self, key: &Q) -> bool where K: Borrow<Q> { self.map.remove(key).is_some() }
     pub fn pop_first(&mut self) -> Option<K> { self.map.pop_first().map(|(k, _)| k) }
     pub fn clear(&mut self) { self.map.clear() }
+    /// Keep only the keys `keep` accepts, without allocating.
+    pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) { self.map.retain(|key, _| keep(key)) }
     pub fn try_clone(&self) -> Result<Self, NoMemory> where K: Clone {
         Ok(Self { map: self.map.try_clone()? })
     }

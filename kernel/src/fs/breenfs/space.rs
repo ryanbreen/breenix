@@ -675,6 +675,10 @@ pub struct Promotion {
     found_limit: Option<u64>,
 }
 impl Promotion {
+    /// A copy, for a preparation that may restart (DEV-88(3)).
+    pub fn try_clone(&self) -> Result<Self, Error> {
+        Ok(Self { released: self.released.try_clone_with(Released::try_clone)?, found_limit: self.found_limit })
+    }
     pub fn is_empty(&self) -> bool {
         self.released.is_empty() && self.found_limit.is_none()
     }

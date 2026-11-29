@@ -419,6 +419,23 @@ impl<'a, W: Wait> CachedNodeStore<'a, W> {
         self.pending = Some(Arc::downgrade(pending));
         self
     }
+    /// Another view of the same generation, cache, device and pending
+    /// buffers, for a restarted replay of the view this store backs
+    /// (DEV-88(3)). It clones shared handles and makes no heap request.
+    pub fn sibling(&self) -> Self {
+        Self {
+            cache: self.cache.clone(),
+            device: NodeDevice {
+                device: self.device.device.clone(),
+                total_blocks: self.device.total_blocks,
+                identity: view_identity(),
+            },
+            fs_uuid: self.fs_uuid,
+            generation: self.generation,
+            pending: self.pending.clone(),
+            decoded: self.decoded.clone(),
+        }
+    }
     /// `durable` is the superblock selected by read-only recovery. The device
     /// must remain unchanged while this read-only mount is in use.
     pub fn new(

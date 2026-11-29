@@ -16,7 +16,7 @@ use super::{
 use crate::block::BlockDevice;
 use core::cell::RefCell;
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::Arc,
     vec::Vec,
 };
@@ -635,7 +635,7 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // Non-private extents retain their generation's immutable REF tree. New
     // extents are served from data until the next Files view is opened.
     space_root: BlockPtr,
-    data: BTreeMap<u64, Vec<u8>>,
+    data: OrderedMap<u64, Vec<u8>>,
     open_inodes: Inodes,
     orphans: OrderedMap<u64, Orphan>,
     // Cleanup newly deferred by this transaction, funded by its namespace grants.
@@ -644,6 +644,22 @@ pub struct Files<'a, S: NodeStore + 'a> {
     extent_maps: RefCell<ExtentMaps>,
     // A namespace operation's edits while it computes them (DEV-79(3b)).
     staged: Option<Staged>,
+}
+/// The Files fields a fork or a restartable copy carries over (DEV-88(3)).
+struct CopiedState {
+    root: Root,
+    root_id: u64,
+    default: Option<Root>,
+    staging: Option<(u64, Root)>,
+    roots: Arc<OrderedMap<u64, Root>>,
+    next_root_id: u64,
+    changed_roots: OrderedSet<u64>,
+    writable: bool,
+    hash_key: [u8; 16],
+    space_root: BlockPtr,
+    open_inodes: Inodes,
+    orphans: OrderedMap<u64, Orphan>,
+    orphan_count: u64,
 }
 /// One tree change a namespace operation stages before the transaction
 /// changes: the tree (an inode's tag), the inode that selects it, the key and
@@ -704,7 +720,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             hash_key: sb.dirhash_key,
             cookies: None,
             space_root: sb.space_root,
-            data: BTreeMap::new(),
+            data: OrderedMap::new(),
             open_inodes: Inodes::default(),
             orphans: OrderedMap::new(),
             orphan_count: 0,
@@ -773,7 +789,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             hash_key: sb.dirhash_key,
             cookies: None,
             space_root: sb.space_root,
-            data: BTreeMap::new(),
+            data: OrderedMap::new(),
             open_inodes: Inodes::default(),
             orphans,
             orphan_count: 0,
@@ -1081,34 +1097,88 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     /// published view. Its data map starts empty: N's private data is written
     /// only by preparation.
     pub fn fork(&mut self, store: S) -> Result<Self, Error> {
-        Ok(Self {
-            txn: self.txn.fork(store)?,
-            root: self.root.clone(),
+        let state = self.copy_state(false)?;
+        let txn = self.txn.fork(store)?;
+        Ok(Self::from_state(state, txn))
+    }
+    /// Freeze as `fork` does, and also return N's preparation view
+    /// (DEV-88(3)). This view stays N's immutable seed. The preparation's
+    /// copy is allocated before the freeze moves any map, so a
+    /// refusal leaves N open and unchanged.
+    pub fn fork_restartable(&mut self, scratch: S, preparation: S) -> Result<(Self, Self), Error> {
+        let copy = self.copy_state(true)?;
+        let fork = self.copy_state(false)?;
+        let (scratch, txn) = self.txn.fork_restartable(scratch, preparation)?;
+        Ok((Self::from_state(fork, scratch), Self::from_state(copy, txn)))
+    }
+    /// A fresh preparation (or replay) of this seed, whose transaction's
+    /// private maps are empty or frozen (DEV-88(3)).
+    pub fn restart_copy(&self, store: S) -> Result<Self, Error> {
+        let state = self.copy_state(true)?;
+        let txn = self.txn.restart_copy(store)?;
+        Ok(Self::from_state(state, txn))
+    }
+    /// The Files state a view over a transaction copy starts from, copied
+    /// fallibly. A scratch fork (`whole` false) starts with empty orphan sets
+    /// and changed roots: the orphan sets decide which orphans preparation
+    /// reclaims, and N+1's unlinks, opens and closes reach them in N's view by
+    /// replay. A restartable copy takes them whole; its seed has no staged
+    /// operation and no private data.
+    fn copy_state(&self, whole: bool) -> Result<CopiedState, Error> {
+        if whole && (self.staged.is_some() || !self.data.is_empty()) {
+            return Err(Error::EIO);
+        }
+        let staging = match &self.staging {
+            Some((id, root)) => Some((*id, root.try_clone()?)),
+            None => None,
+        };
+        let (changed_roots, orphans, orphan_count) = if whole {
+            (self.changed_roots.try_clone().map_err(|_| Error::ENOMEM)?,
+                self.orphans.try_clone().map_err(|_| Error::ENOMEM)?, self.orphan_count)
+        } else {
+            (OrderedSet::new(), OrderedMap::new(), 0)
+        };
+        Ok(CopiedState {
+            root: self.root.try_clone()?,
             root_id: self.root_id,
-            default: self.default.clone(),
-            staging: self.staging.clone(),
+            default: self.default.as_ref().map(Root::try_clone).transpose()?,
+            staging,
             roots: self.roots.clone(),
             next_root_id: self.next_root_id,
-            changed_roots: OrderedSet::new(),
+            changed_roots,
             writable: self.writable,
             hash_key: self.hash_key,
-            // Resolve cookies against the scratch tree when it first needs
-            // them. The publisher keeps its own cache through continuation.
-            cookies: None,
             space_root: self.space_root,
-            data: BTreeMap::new(),
             open_inodes: self.open_inodes.clone(),
-            // The orphan sets decide which orphans preparation reclaims.
-            // The publication loop replays N+1 into N's view before it
-            // freezes again, so the scratch view is not prepared, and N+1's
-            // unlinks, opens and closes reach these sets in N's view by
-            // replay. Shared here, N's reclaim would copy each set it edits.
-            orphans: OrderedMap::new(),
-            orphan_count: 0,
-            // Built on first read of the scratch tree, as cookies are.
+            orphans,
+            orphan_count,
+        })
+    }
+    fn from_state(state: CopiedState, txn: Transaction<'a, S>) -> Self {
+        Self {
+            txn,
+            root: state.root,
+            root_id: state.root_id,
+            default: state.default,
+            staging: state.staging,
+            roots: state.roots,
+            next_root_id: state.next_root_id,
+            changed_roots: state.changed_roots,
+            writable: state.writable,
+            hash_key: state.hash_key,
+            // Resolve cookies against the new tree when it first needs them.
+            // The publisher keeps its own cache through continuation.
+            cookies: None,
+            space_root: state.space_root,
+            // N's private data is written only by preparation.
+            data: OrderedMap::new(),
+            open_inodes: state.open_inodes,
+            orphans: state.orphans,
+            orphan_count: state.orphan_count,
+            // Built on first read, as cookies are.
             extent_maps: RefCell::default(),
             staged: None,
-        })
+        }
     }
     /// The stored INODE item, whether or not the inode is still linked.
     pub fn stored_inode(&self, ino: u64) -> Result<Inode, Error> {
@@ -1212,6 +1282,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.txn.reserve_root_change()?;
         self.reserve_root_records()?;
         self.txn.reserve_root_reference()?;
+        self.txn.read_count(root.root.addr, 4)?;
         self.txn.increment(root.root.addr, 4)?;
         self.txn.update_checked_root(id, root)?;
         self.record_root(id, indexed)?;
@@ -1305,7 +1376,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// The mount snapshots live VNodes under its mutex; drops perform no I/O.
     pub fn retain_open_inodes(&mut self, inodes: BTreeSet<u64>) -> Result<(), Error> {
-        let inodes = Arc::try_new(inodes).map_err(|_| Error::ENOMEM)?;
+        self.retain_open_set(Arc::try_new(inodes).map_err(|_| Error::ENOMEM)?)
+    }
+    /// `retain_open_inodes` with a shared snapshot, which a replayed record
+    /// keeps for a restart (DEV-88(3)).
+    pub fn retain_open_set(&mut self, inodes: Inodes) -> Result<(), Error> {
         let previous = core::mem::replace(&mut self.open_inodes, inodes);
         for &ino in previous.symmetric_difference(&self.open_inodes) {
             let open = self.open_inodes.contains(&ino);
@@ -2280,10 +2355,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let (addr, blocks) = self.txn.allocate_data_run(&crcs[done..], goal)?;
             goal = addr.checked_add(blocks);
             let next = done + blocks as usize;
-            // Publication's data copy: a refusal abandons the generation,
-            // as any failure after its freeze does.
-            self.data
-                .insert(addr, format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?);
+            // Publication's data copy: a refusal drops the preparation's
+            // copy of frozen N, which restarts from its seed (DEV-88(3)).
+            self.data.put(addr, format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?)
+                .map_err(|_| Error::ENOMEM)?;
             self.insert(
                 ino,
                 self.inode_key(ino, format::EXTENT, off + (done * BLOCK_SIZE) as u64),
@@ -2623,7 +2698,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     pub(crate) fn commit_buffers(
         &mut self,
-    ) -> (&mut Transaction<'a, S>, &mut BTreeMap<u64, Vec<u8>>) {
+    ) -> (&mut Transaction<'a, S>, &mut OrderedMap<u64, Vec<u8>>) {
         // Reap can also release a private extent, so filter just before
         // serialization after the last settling pass.
         self.data.retain(|addr, _| {
