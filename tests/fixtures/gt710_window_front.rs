@@ -1,3 +1,4 @@
+#![feature(allocator_api)]
 #![allow(dead_code)] // Production records expose fields covered by other host harnesses.
 extern crate alloc;
 #[macro_export] macro_rules! diag_println { ($($arg:tt)*) => { eprintln!($($arg)*); } }
@@ -40,9 +41,9 @@ struct Ctx{owner:u64,totals:Totals,errors_in_row:u32,state:CtxState,dropped:bool
 struct Resource{lost:bool,invalid:bool,window_sealed:bool,reading:bool,cpu_reading:bool,progress_context:Option<u32>,holds:u32,invalidated_by:u64,writers:u32,
     accepted:Vec<Arc<gpu::window_targets::Writer>>,epoch:u64,generation:u64,last:Option<LastWrite>,
     backing:Arc<Pages>,pitch:u32,image:Vec<u8>}
-#[derive(Default)] struct SyncReq{reading:Vec<u32>,holds:Vec<u32>,ctx:u32,warm:Option<u64>,upload:Option<(u32,u64)>,abandoned:bool}
+#[derive(Default)] struct SyncReq{reading:Vec<u32>,holds:Vec<u32>,ctx:u32,warm:Option<u64>,upload:Option<(u32,u64)>,abandoned:bool,created:Option<u32>}
 mod completion {pub fn finish_write(_: &mut bool,_: &mut u64,_:u64,_:bool,_:bool){panic!("fixture does not submit uploads");}}
-#[derive(Default)] struct Core{canvas:Vec<(u32,())>,procs:BTreeMap<u64,Proc>,done:BTreeMap<u64,Done>,syncs:BTreeMap<u64,SyncReq>,resources:BTreeMap<u32,Resource>,contexts:BTreeMap<u32,Ctx>,sequence:u64}
+#[derive(Default)] struct Core{canvas:Vec<(u32,())>,procs:BTreeMap<u64,Proc>,done:BTreeMap<u64,Done>,syncs:BTreeMap<u64,SyncReq>,resources:BTreeMap<u32,Resource>,contexts:BTreeMap<u32,Ctx>,sequence:u64,epoch:u64}
 impl Core{fn serial(&mut self)->u64{self.sequence+=1;self.sequence} fn device_fence(&mut self)->u64{self.sequence+100}
     fn free_if_unused(&mut self,_:u32){} // Static fixture targets remain installed for assertions.
     fn fault(&mut self){panic!("unexpected device fault");}
@@ -195,7 +196,7 @@ mod window {
         pub acquire_error:bool,pub failed_publications:u64,pub waits:Arc<Waits>,pub log:VecDeque<(u64,Damage)>,
         pub log_floor:u64,pub present:Present}
     impl Window{fn buffer_mut(&mut self,uid:u64)->Option<&mut Buffer>{self.buffers.iter_mut().find(|b|b.uid==uid)} fn tree_len(&self)->u64{self.tree_kib as u64*1024}}
-    pub struct Present{pub pending:Damage}
+    pub struct Present{pub pending:PRESENT_DAMAGE_TYPE}
     pub struct Registry{pub windows:BTreeMap<u64,Window>}
     impl Registry{fn window(&mut self,id:u64,_:&Caller,allow:fn(bool,bool,&Caller)->bool)->Result<&mut Window,i32>{
         if !allow(true,false,&Caller){return Err(EPERM);} self.windows.get_mut(&id).ok_or(ENOENT)
@@ -210,8 +211,10 @@ mod window {
         pub fn copy_out(dst:u64,b:&[u8])->Result<(),i32>{crate::USER.with(|u|u.borrow_mut()[dst as usize..dst as usize+b.len()].copy_from_slice(b));Ok(())}
     }
     pub mod scene{pub fn changed(){}}
+    pub mod pipeline{pub fn record(_:u64,_:u64,_:u64,_:u64){}}
     pub mod present {
         use super::*;
+        // PRESENT_DAMAGE
         // PIN
     }
     pub mod ops {
@@ -237,9 +240,20 @@ mod window {
         REGISTRY.lock().windows.insert(1,Window{id:1,buffers,tree_pins:[0;3],tree:Arc::new(mem::Mem(vec![0x71;2048])),tree_addr:0x10000,tree_kib:1,
             width:8,height:8,front:Some(0),front_commit:1,commit_id:1,accepted_id:1,pixel_gen:1,accepted_pixel_gen:1,pending:None,gate:false,meta:Meta::ZERO,
             acquire_error:false,failed_publications:0,waits:Arc::new(Waits{acquire:Queue,events:Arc::new(Queue),gate:Queue}),
-            log:VecDeque::new(),log_floor:0,present:Present{pending:Damage::none()}});
+            log:VecDeque::new(),log_floor:0,present:Present{pending:PRESENT_DAMAGE_EMPTY}});
     }
     pub fn front()->u64{REGISTRY.lock().windows[&1].front_commit}
+    pub fn match_candidate_base() {
+        let mut registry = REGISTRY.lock();
+        let window = registry.windows.get_mut(&1).unwrap();
+        window.buffers[1].base = window.front_commit;
+    }
+    pub fn admission_state() -> (u64, u64, bool, bool, bool) {
+        let registry = REGISTRY.lock();
+        let window = &registry.windows[&1];
+        (window.front_commit, window.accepted_id, window.pending.is_some(),
+            window.buffers[1].acquired, window.buffers[1].committing)
+    }
     pub fn target(i:usize)->Arc<Target>{REGISTRY.lock().windows[&1].buffers[i].mem.clone()}
     pub fn pin()->present::Pin{let mut r=REGISTRY.lock();let w=r.windows.get_mut(&1).unwrap();let b=&mut w.buffers[w.front.unwrap()];b.pins+=1;present::Pin::new(1,b.uid,b.mem.clone())}
     pub fn commit_candidate()->Result<(),i32>{
@@ -272,6 +286,63 @@ fn setup(){
 fn writer(id:u32)->Arc<gpu::window_targets::Writer>{let w=Arc::new(gpu::window_targets::Writer::new(1,1,19,119));
     with_core(|c|{let r=c.resources.get_mut(&id).unwrap();r.accepted.push(w.clone());r.writers=1;});w}
 fn end(id:u32,w:&gpu::window_targets::Writer){w.end_access();with_core(|c|{c.resources.get_mut(&id).unwrap().writers=0;});event("source-fence-ended");}
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+
+thread_local! {
+    static ALLOCATION_ORDINAL: Cell<usize> = const { Cell::new(0) };
+    static REFUSE_AT: Cell<usize> = const { Cell::new(0) };
+}
+
+struct RefusingAllocator;
+#[global_allocator]
+static ALLOCATOR: RefusingAllocator = RefusingAllocator;
+
+unsafe impl GlobalAlloc for RefusingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let refuse = REFUSE_AT.try_with(|at| {
+            let ordinal = ALLOCATION_ORDINAL.get() + 1;
+            ALLOCATION_ORDINAL.set(ordinal);
+            at.get() == ordinal
+        }).unwrap_or(false);
+        if refuse { std::ptr::null_mut() } else { unsafe { System.alloc(layout) } }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[test]
+fn commit_oom_returns_before_changing_the_front_or_accepting_the_candidate() {
+    let candidate = || {
+        setup();
+        window::match_candidate_base();
+        let output = writer(2);
+        output.publish(fence_status::OK);
+        end(2, &output);
+    };
+    candidate();
+    ALLOCATION_ORDINAL.set(0);
+    let control = window::commit_candidate();
+    let count = ALLOCATION_ORDINAL.get();
+    assert_eq!(control, Ok(()));
+    assert_eq!(window::front(), 2);
+    assert!(count > 0);
+
+    for ordinal in 1..=count {
+        candidate();
+        ALLOCATION_ORDINAL.set(0);
+        REFUSE_AT.set(ordinal);
+        let result = window::commit_candidate();
+        REFUSE_AT.set(0);
+        assert_eq!(result, Err(ENOMEM as i32), "allocation {ordinal} accepted the candidate");
+        assert_eq!(window::admission_state(), (1, 1, false, true, false));
+        assert!(!with_core(|c| c.resources[&2].window_sealed).unwrap());
+        assert_eq!(window::commit_candidate(), Ok(()));
+        assert_eq!(window::front(), 2);
+    }
+}
 #[test] fn pending_native_render_preserves_front_until_ok_and_access_end(){
     setup();let w=writer(2);assert_eq!(window::commit_candidate(),Ok(()));assert_eq!(window::front(),1);
     w.publish(fence_status::OK);window::ops::publish_ready();assert_eq!(window::front(),1);
