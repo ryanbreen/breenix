@@ -1287,6 +1287,16 @@ fn fragmented_image() -> Vec<u8> {
 }
 /// 512-byte sectors of one mapped block.
 const BLOCK_SECTORS: u64 = BLOCK_SIZE as u64 / 512;
+/// `breenfs-check --full` passes `bytes`. This module also builds in
+/// vfs-host-tests, so it runs the checker artifact itself.
+fn check_image(bytes: &[u8], tag: &str) {
+    let path = std::env::temp_dir().join(alloc::format!("breenfs-m3-{}-{tag}.img", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_FILE_BREENFS_breenfs-check"))
+        .arg("--full").arg(&path).output().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
 
 #[test]
 fn m3_truncating_a_fragmented_file_under_a_heap_cap_completes() {
@@ -1310,7 +1320,7 @@ fn m3_truncating_a_fragmented_file_under_a_heap_cap_completes() {
     assert_eq!(blocks, BLOCK_SECTORS, "the trim did not finish");
     assert_eq!(read_at(&fs, &node, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
     let image = disk.image();
-    crate::test_image::check(&image, "m3-trimmed");
+    check_image(&image, "m3-trimmed");
     let (_, cold) = mount(image, false, 2_415_156_121);
     let frag = open(&cold, b"frag");
     assert_eq!(cold.getattr(frag.ino).unwrap().blocks, BLOCK_SECTORS);
@@ -1341,7 +1351,7 @@ fn m3_a_crash_between_trim_batches_resumes_at_mount() {
             "the shrink's publication left no trim in progress to crash in");
         assert_eq!(read_at(&cold, &frag, 0, 4 * BLOCK_SIZE), [FRAGMENT; BLOCK_SIZE]);
     }
-    crate::test_image::check(&crashed, "m3-crashed");
+    check_image(&crashed, "m3-crashed");
     let (disk, fs) = mount(crashed, true, 2_415_156_124);
     let frag = open(&fs, b"frag");
     assert_eq!(fs.getattr(frag.ino).unwrap().blocks, BLOCK_SECTORS, "the mount did not finish the trim");
@@ -1352,7 +1362,7 @@ fn m3_a_crash_between_trim_batches_resumes_at_mount() {
     assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back");
     assert_eq!(fs.fsync(&frag, false), Ok(()));
     let image = disk.image();
-    crate::test_image::check(&image, "m3-resumed");
+    check_image(&image, "m3-resumed");
     let (_, cold) = mount(image, false, 2_415_156_125);
     let bytes = read_at(&cold, &open(&cold, b"frag"), 0, old_size as usize);
     assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back after remount");
