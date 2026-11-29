@@ -1170,6 +1170,15 @@ impl Change {
     fn replay<W: Wait + 'static>(&self, files: &mut FilesView<W>) -> Result<(), ops::Error> {
         match *self {
             Self::Inode { ino, ref before, ref after } => {
+                // N's drain can map pages past a size N+1 shrank to, so N+1's
+                // Trim, replayed here, can leave a trim N+1's view did not
+                // hold. A growth past it finishes it first, batch by batch,
+                // as finish_trim does in the open view (review C1).
+                if after.size > before.size {
+                    while files.pending_trim(ino).is_some_and(|recorded| after.size > recorded) {
+                        files.trim_step(ino)?;
+                    }
+                }
                 let mut inode = files.stored_inode(ino)?;
                 merge_inode(&mut inode, before, after);
                 files.put_inode(ino, inode)
