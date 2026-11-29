@@ -2,10 +2,13 @@
 """Check the ARM64 production kernel's BreenFS recovery and publication stacks."""
 
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
 
+
+ROOT = Path(__file__).resolve().parents[1]
 
 BOOT_PATH = (
     "kernel_main_linked",
@@ -83,8 +86,20 @@ def check(kernel, objdump, path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kernel", type=Path)
+    parser.add_argument("kernel", type=Path, nargs="?",
+                        help="kernel ELF (defaults to BREENIX_ARM_KERNEL or a production build)")
     parser.add_argument("--objdump", default="llvm-objdump")
     parser.add_argument("--path", choices=("boot", "publication", "both"), default="both")
     args = parser.parse_args()
-    check(args.kernel, args.objdump, args.path)
+    kernel = args.kernel
+    if kernel is None:
+        if override := os.environ.get("BREENIX_ARM_KERNEL"):
+            kernel = Path(override)
+        else:
+            target = ROOT / "target/host-checks/kernel-arm64"
+            subprocess.run(["cargo", "build", "--release", "--target", "aarch64-breenix-kernel.json",
+                            "-Z", "build-std=core,alloc", "-Z", "build-std-features=compiler-builtins-mem",
+                            "-p", "kernel", "--bin", "kernel-aarch64", "--target-dir", target],
+                           cwd=ROOT, check=True)
+            kernel = target / "aarch64-breenix-kernel/release/kernel-aarch64"
+    check(kernel, args.objdump, args.path)

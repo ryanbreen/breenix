@@ -37,6 +37,10 @@ existing semantics. The host check reads the linked boot stack bounds and the
 actual release prologues from kernel entry through BreenFS recovery, including
 the first exception frame.
 
+DEV-39(2) review adjustment. The check builds the production ARM64 ELF under
+the shared ARM64 build lock when no ELF is supplied, because the host runner
+invokes it without a kernel argument.
+
 DEV-39(2) deviation. The ruling's proposed MMIO accessor fix does not fit
 the trace because the failing store reached the device-mapped aperture
 after a stack overflow, so the fix removes the oversized mount temporary
