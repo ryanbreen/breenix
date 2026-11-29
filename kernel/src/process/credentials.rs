@@ -74,7 +74,7 @@ impl ExecIdentity {
 }
 
 impl ProcessCredentials {
-    /// Every ID 0 and no supplementary groups: the first process's identity.
+    /// IDs of 0 and no supplementary groups: the first process's identity.
     /// The boot and test form of `try_root`: a refusal stops the kernel.
     pub fn root() -> Self {
         Self::try_root().expect("boot: root credentials")

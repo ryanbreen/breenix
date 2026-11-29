@@ -142,9 +142,8 @@ pub(crate) struct PreparedExecImage {
     cred: super::credentials::ProcessCredentials,
 }
 
-/// Process manager handles all processes in the system
 /// What a spawned child takes from its parent, prepared before the child is
-/// built so the row is complete when it is inserted (E1-13).
+/// built so the row has it when it is inserted (E1-13).
 pub(crate) struct SpawnInherit {
     exe_path: Option<alloc::sync::Arc<Vec<u8>>>,
     parent: ProcessId,
@@ -154,6 +153,7 @@ pub(crate) struct SpawnInherit {
     limits: alloc::sync::Arc<super::limits::Limits>,
 }
 
+/// Process manager handles all processes in the system
 pub struct ProcessManager {
     /// All processes indexed by PID
     processes: BTreeMap<ProcessId, Process>,
@@ -1094,8 +1094,8 @@ impl ProcessManager {
             };
             (inherit, parent.cred.clone())
         };
-        // Room in the parent's children and on the ready queue, so that
-        // nothing after the row is inserted allocates (E1-13).
+        // Room in the parent's children and on the ready queue, so that the
+        // steps after the row insert do not allocate (E1-13).
         self.processes
             .live_row_mut(&parent_pid)
             .ok_or("Parent process not found")?
@@ -1612,8 +1612,8 @@ impl ProcessManager {
             };
             (inherit, parent.cred.clone())
         };
-        // Room in the parent's children and on the ready queue, so that
-        // nothing after the row is inserted allocates (E1-13).
+        // Room in the parent's children and on the ready queue, so that the
+        // steps after the row insert do not allocate (E1-13).
         self.processes
             .live_row_mut(&parent_pid)
             .ok_or("Parent process not found")?
@@ -3646,8 +3646,9 @@ impl ProcessManager {
 
         super::fork::copy_process_state(parent, &mut child_process)?;
         let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
-        // The descriptor references are taken last: nothing after this can be
-        // refused, so a refusal above never drops them under PM (#813, E1-13).
+        // The descriptor references are taken last: the steps after this
+        // cannot be refused, so a refusal above does not drop them under PM
+        // (#813, E1-13; tools/kmem-host-tests/tests/e1_13_lifecycle.rs).
         if let Some(table) = private_fds {
             child_process.fd_table = table.publish();
         }
@@ -3829,8 +3830,9 @@ impl ProcessManager {
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
         let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
-        // The descriptor references are taken last: nothing after this can be
-        // refused, so a refusal above never drops them under PM (#813, E1-13).
+        // The descriptor references are taken last: the steps after this
+        // cannot be refused, so a refusal above does not drop them under PM
+        // (#813, E1-13; tools/kmem-host-tests/tests/e1_13_lifecycle.rs).
         if let Some(table) = private_fds {
             child_process.fd_table = table.publish();
         }
@@ -3861,7 +3863,7 @@ impl ProcessManager {
 
     /// Ready a completed fork child for its row insert, whose room in its
     /// parent's children list was reserved and whose scheduler copy was made
-    /// before (E1-13): nothing here can be refused. The child's address space
+    /// before (E1-13): these steps cannot be refused. The child's address space
     /// is published in its row only now: a failure before this leaves the
     /// table in unpublished custody, released after the PM unlock.
     fn publish_fork_child(
@@ -4194,7 +4196,7 @@ impl ProcessManager {
             child_process.set_main_thread(child_thread);
 
             // Room in the parent's children and on the ready queue first, so
-            // nothing after the insert allocates (E1-13).
+            // the steps after the insert do not allocate (E1-13).
             self.ready_queue.try_reserve(1).map_err(|_| "fork allocation failed")?;
             self.processes
                 .live_row_mut(&parent_pid)

@@ -136,9 +136,9 @@ where
 }
 
 /// Build a kernel thread running `func` and publish it with `spawn_thread`.
-/// Everything the thread, its start block, its registry row and its
-/// admission need is allocated first (E1-13): a refusal returns
-/// `SpawnFailed` with nothing registered or published.
+/// The thread, its start block, its registry row and its admission are
+/// allocated first (E1-13): a refusal returns `SpawnFailed` before the
+/// thread is registered or published.
 fn kthread_run_with<F, S>(
     func: F,
     name: &str,

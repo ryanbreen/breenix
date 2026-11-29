@@ -76,8 +76,8 @@ pub fn spawn_thread_with_privilege(
     #[cfg(target_arch = "aarch64")]
     let tls_block = VirtAddr::new(0);
 
-    // Everything the thread and its admission need is allocated before it
-    // is published (E1-13), so a refusal returns with nothing published.
+    // The thread and its admission are allocated before it is published
+    // (E1-13), so a refusal returns before the thread is published.
     let admission = super::scheduler::reserve_admission(privilege)
         .map_err(|_| "no room to admit the thread")?;
     let name_copy = super::fallible::try_string(name).map_err(|_| "out of memory")?;

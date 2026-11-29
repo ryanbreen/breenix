@@ -1,11 +1,11 @@
-//! E1-13 (#3369, DEV-94(2)): a deadline wait never grows the scheduler's timer
-//! heap. Admission reserves one slot per thread in every CPU's heap, and a
+//! E1-13 (#3369, DEV-94(2)): a deadline wait does not grow the scheduler's
+//! timer heap. Admission reserves one slot per thread in each CPU's heap, and a
 //! push into a full heap first drops the entries that no longer time out a
 //! wait: a wait that a wake ended early leaves its entry behind.
 //!
 //! The model drives the production `DeadlineHeap` with the waits of a fixed
 //! set of threads, each of which has at most one live deadline, and checks
-//! that the heap's buffer never moves or grows. `e1_13_lifecycle.rs` holds
+//! that the heap's buffer does not move or grow. `e1_13_lifecycle.rs` holds
 //! the scheduler to that heap.
 #[allow(dead_code)] // The host model drives push, pop and reservation only.
 #[path = "../../../kernel/src/task/scheduler/deadline_heap.rs"]
@@ -38,8 +38,8 @@ fn early_wakes_do_not_grow_a_reserved_heap() {
     let buffer = heap.buffer();
     let mut waits = Waits { current: vec![None; THREADS] };
     let mut clock = 1_000u64;
-    // Every thread sleeps, is woken before its deadline and sleeps again with
-    // a later one, so the heap fills with entries of ended waits.
+    // Each of the 64 threads sleeps, is woken before its deadline and sleeps
+    // again with a later one, so the heap fills with entries of ended waits.
     for round in 0..2_000u64 {
         for tid in 0..THREADS as u64 {
             if (tid + round) % 3 == 0 {
@@ -55,7 +55,7 @@ fn early_wakes_do_not_grow_a_reserved_heap() {
             assert_eq!(heap.buffer(), buffer, "round {round}: a deadline push moved the heap");
         }
     }
-    // The live waits are all still there, each once.
+    // The live waits are still there, each once.
     let mut live: Vec<(u64, u64)> = heap.iter().map(|e| e.0).filter(|&(d, t)| waits.live(d, t)).collect();
     live.sort_unstable();
     live.dedup();

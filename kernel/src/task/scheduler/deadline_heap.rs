@@ -2,7 +2,7 @@
 //! as `(wake_time_ns, thread_id)` min-heap entries.
 //!
 //! A deadline push does not allocate (#3369, DEV-94(2)). Admission reserves
-//! one entry per admitted thread in every CPU's heap
+//! one entry per admitted thread in each of the MAX_CPUS heaps
 //! (`Scheduler::reserve_admission_capacity`), and a thread has at most one
 //! live deadline. A wait that a wake ends early leaves its entry behind,
 //! though, so the heap can fill with entries that no longer time out a wait.
@@ -53,7 +53,7 @@ impl DeadlineHeap {
     }
 
     /// Make room for `total` entries, so that pushes up to that many do not
-    /// allocate. The heap's capacity never shrinks.
+    /// allocate. The heap's capacity does not shrink.
     pub(crate) fn reserve_total(&mut self, total: usize) -> Result<(), TryReserveError> {
         self.heap.try_reserve(total.saturating_sub(self.heap.len()))
     }

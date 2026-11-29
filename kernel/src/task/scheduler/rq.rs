@@ -2406,9 +2406,10 @@ const RECLAIM_BATCH: usize = 16;
 pub(super) fn reclaim(scheduler: &mut Scheduler) -> alloc::vec::Vec<Box<Thread>> {
     use crate::task::fallible::push_reserved;
     splice_spawned(scheduler);
-    // The pass's lists are reserved before it changes anything: a pass that
-    // cannot allocate them reclaims nothing, keeps the unreclaimed count and
-    // is retried by the next one (plan 7.4, kernel workers; E1-13).
+    // The pass's lists are reserved before it changes the scheduler: a pass
+    // that cannot allocate them returns before it frees a thread, keeps the
+    // unreclaimed count and is retried by the next one (plan 7.4, kernel
+    // workers; E1-13).
     let dead_now = INDEX
         .iter()
         .filter(|slot| live_key(slot.key.load(Ordering::Acquire)) && slot.flags.load(Ordering::Acquire) & DEAD != 0)
@@ -2999,7 +3000,7 @@ pub(super) fn row_thread(pid: u64) -> Option<u64> {
 
 /// Visit the live threads that receive the same interval timers as `tid`
 /// (its thread group), `tid` included, by tid, until `visit` returns false.
-/// Walks the index in place: the signal send path collects nothing (E1-13).
+/// Walks the index in place: the signal send path does not collect (E1-13).
 #[cfg(target_arch = "x86_64")]
 pub(super) fn visit_group_threads(tid: u64, mut visit: impl FnMut(u64) -> bool) {
     let Some(group) = find(tid).map(|slot| slot.group.load(Ordering::Acquire)) else {

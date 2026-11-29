@@ -3763,6 +3763,7 @@
    "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "ProcessManager::build_process_at",
+    "ProcessManager::build_process_with_argv_at",
     "ProcessManager::create_init_process_with_argv_at",
     "ProcessManager::create_process",
     "ProcessManager::finish_build",

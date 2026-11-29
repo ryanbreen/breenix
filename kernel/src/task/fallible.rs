@@ -1,9 +1,10 @@
 //! Fallible allocation for process and thread lifecycle and signals (E1-13).
 //!
-//! Fork, clone, spawn and exec build everything a new thread or image needs
-//! before they publish it, so a refused allocation returns the call's errno
-//! with nothing changed. These helpers are the fallible forms of the boxes,
-//! shared pointers and strings those builds make. They use only `alloc`, so
+//! Fork, clone, spawn and exec build what a new thread or image needs before
+//! they publish it, so a refused allocation returns the call's errno before
+//! the change (tools/kmem-host-tests/tests/e1_13_lifecycle.rs). These
+//! helpers are the fallible forms of the boxes, shared pointers and strings
+//! those builds make. They use only `alloc`, so
 //! the host sweep (`tools/kmem-host-tests/tests/lifecycle_sweep.rs`) runs them
 //! under an allocator that refuses each allocation in turn.
 

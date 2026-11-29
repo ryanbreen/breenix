@@ -199,7 +199,7 @@ pub fn allocate_thread_tls_with_stack(stack_pointer: VirtAddr) -> Result<u64, &'
         let mut manager_lock = TLS_MANAGER.lock();
         let manager = manager_lock.as_mut().ok_or("TLS manager not initialized")?;
 
-        // Room for the entry before the block, so a refusal leaks nothing.
+        // Room for the entry before the block, so a refusal leaks no block.
         manager.tls_blocks.try_reserve(1).map_err(|_| "TLS registration allocation failed")?;
         // Allocate TLS block (doesn't lock TLS_MANAGER - we already hold it)
         let tls_block = allocate_tls_block()?;
@@ -241,8 +241,8 @@ pub fn reserve_thread_tls(thread_id: u64) -> Result<(), &'static str> {
     })
 }
 
-/// Register a thread with a specific TLS block. Refused, with nothing
-/// registered, when the table cannot grow to hold `thread_id`; after
+/// Register a thread with a specific TLS block. Refused, with the thread
+/// unregistered, when the table cannot grow to hold `thread_id`; after
 /// `reserve_thread_tls(thread_id)` it does not allocate.
 pub fn register_thread_tls(thread_id: u64, tls_block: VirtAddr) -> Result<(), &'static str> {
     // Disable interrupts to prevent deadlock with context switch TLS access

@@ -62,8 +62,9 @@ struct Process {
 impl Process {
     fn is_tombstone(&self) -> bool { false }
     fn is_terminated(&self) -> bool { self.terminated }
-    fn fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds) -> Self {
-        Self { name, entry_point, fd_table, ..Self::default() }
+    // The production constructor is fallible (E1-13); the stand-in is not.
+    fn try_fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds) -> Result<Self, ()> {
+        Ok(Self { name, entry_point, fd_table, ..Self::default() })
     }
 }
 #[derive(Default)]
@@ -71,6 +72,7 @@ struct Cwd(u64);
 impl Cwd {
     fn share(&self) -> Self { self.copy() }
     fn copy(&self) -> Self { Self(self.0) }
+    fn try_copy(&self) -> Result<Self, ()> { Ok(self.copy()) }
 }
 #[derive(Default)]
 struct Fds(u64);

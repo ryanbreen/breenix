@@ -36,9 +36,9 @@ fn function<'a>(text: &'a str, name: &str) -> &'a str {
     &text[start..end]
 }
 
-/// #3369: a deadline wait never grows the timer heap. Every timer heap is a
-/// `DeadlineHeap`, every push passes the liveness check its compaction uses,
-/// and admission reserves room in every CPU's heap.
+/// #3369: a deadline wait does not grow the timer heap. The timer heaps are
+/// `DeadlineHeap`s, a push passes the liveness check its compaction uses,
+/// and admission reserves room in each CPU's heap.
 #[test]
 fn the_scheduler_pushes_deadlines_only_into_reserved_heaps() {
     let scheduler = code("kernel/src/task/scheduler.rs");
@@ -79,7 +79,7 @@ const ALLOCATING_STEPS: &[&str] = &[
 ];
 
 /// The allocation-failure sweep's structural half (E1-13 decisions): in each
-/// fork, clone, spawn and exec path, every allocation and every refusal comes
+/// fork, clone, spawn and exec path, the allocations and refusals come
 /// before the step that publishes the child row, writes its TID or commits
 /// the new image. After that step the path takes no allocating step (the
 /// pushes it makes go into room reserved earlier, through `push_reserved` or

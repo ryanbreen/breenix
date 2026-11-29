@@ -3324,8 +3324,8 @@ impl Scheduler {
         self.threads.push(thread);
     }
 
-    /// Grow the thread list, every per-CPU ready queue and every CPU's timer
-    /// heap to hold one more thread than are listed or reserved now
+    /// Grow the thread list, the MAX_CPUS per-CPU ready queues and timer
+    /// heaps to hold one more thread than are listed or reserved now
     /// (DEV-68(2), #3369). The caller counts the room it reserved in
     /// `ADMISSION_RESERVED`, or admits its thread under the same lock.
     fn reserve_admission_capacity(&mut self) -> Result<(), super::fallible::NoMemory> {
@@ -3474,8 +3474,8 @@ impl Scheduler {
         // Threads leave the list only below, which also clears their queue
         // entries, so with no thread terminated no queue entry is stale.
         //
-        // A pass that cannot allocate its bookkeeping reclaims nothing and is
-        // retried by the next one (plan 7.4, kernel workers). Its lists are
+        // A pass that cannot allocate its bookkeeping returns before it frees
+        // a thread and is retried by the next one (plan 7.4, kernel workers). Its lists are
         // reserved before the thread list changes, and the list is filtered
         // in place, so the room admission reserved in it stays (DEV-68(2)).
         let mut freed = alloc::vec::Vec::new();
@@ -8180,8 +8180,8 @@ fn spawn_x86(
 }
 
 /// Thread entries admission has reserved room for and not yet admitted
-/// (`Admission`). The thread list, every ready queue and every timer heap
-/// hold room for the listed threads plus this many (DEV-68(2), #3369), so
+/// (`Admission`). The thread list and the MAX_CPUS ready queues and timer
+/// heaps hold room for the listed threads plus this many (DEV-68(2), #3369), so
 /// admitting a thread, queueing it and pushing its deadline do not allocate.
 static ADMISSION_RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -8203,7 +8203,7 @@ impl AdmissionRoom {
     }
 
     /// Spend the room on the thread being admitted under the scheduler lock.
-    /// False when none was reserved.
+    /// False when it was not reserved.
     fn spend(mut self) -> bool {
         let counted = core::mem::replace(&mut self.counted, false);
         if counted {
@@ -9908,7 +9908,7 @@ pub fn claim_process_threads_for_kill(pid: u64) -> bool {
     if rq_live() {
         let pin = rq::Pin::new();
         let mut threads = alloc::vec::Vec::new();
-        // A refused list claims nothing, as a thread in kill custody does,
+        // A refused list makes no claim, as a thread in kill custody does,
         // and the kill takes its other path (E1-13).
         let mut refused = false;
         rq::each_tid_of_pid(pid, |tid| {
@@ -9988,8 +9988,8 @@ pub fn row_thread(pid: u64) -> Option<u64> {
     rq_live().then(|| rq::row_thread(pid)).flatten()
 }
 
-/// x86_64: every live thread with the process row it belongs to and its
-/// signal state, from the thread index without any lock. None when the list
+/// x86_64: the live threads with the process row each belongs to and its
+/// signal state, from the thread index without a lock. No list when it
 /// cannot be allocated: the caller then takes its process-manager path.
 #[cfg(target_arch = "x86_64")]
 pub fn live_signals() -> Option<alloc::vec::Vec<(u64, u64, alloc::sync::Arc<crate::signal::ThreadSignals>)>> {

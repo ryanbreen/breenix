@@ -2441,8 +2441,8 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
 
     // Window 3: publish the child's main thread to the scheduler, into the
     // room `admission` reserved. `spawn_process` made the scheduler's copy
-    // before it published the row, so nothing here can fail. Outside every PM
-    // window, matching #713 precheck C6 and creation.rs's own "spawn()
+    // before it published the row, so this step cannot fail. Outside the PM
+    // windows, matching #713 precheck C6 and creation.rs's own "spawn()
     // internally uses without_interrupts" note.
     crate::task::scheduler::spawn_admitted(scheduler_thread, admission);
 

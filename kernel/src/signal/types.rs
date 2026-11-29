@@ -783,9 +783,9 @@ impl Default for SignalState {
 }
 
 impl SignalState {
-    /// A new process's signal state: default dispositions, nothing pending,
-    /// nothing blocked. Refused before anything is published when its table
-    /// or thread words cannot be allocated (E1-13).
+    /// A new process's signal state: default dispositions, no signal pending
+    /// or blocked. Refused before the process is published when its table or
+    /// thread words cannot be allocated (E1-13).
     pub fn try_new() -> Result<Self, alloc::alloc::AllocError> {
         let handlers = if let Some(raw) = SIGNAL_HANDLERS_SLAB.alloc() {
             let table = raw as *mut SignalTable;

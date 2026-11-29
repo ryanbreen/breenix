@@ -1,12 +1,13 @@
 use std::cell::Cell;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering},
     Mutex,
 };
 
 use super::{QUEUED_CPUS, SCHEDULER_HELD};
+use crate::deadline_heap::DeadlineHeap;
 use crate::wake_inbox::{WakeInbox, WakeNode};
 
 pub(super) const MAX_CPUS: usize = 4;
@@ -66,9 +67,15 @@ pub(super) struct CpuSchedulerState {
     last_schedule_ticks: u64,
 }
 
-#[derive(Default)]
+/// The production heaps (`scheduler/deadline_heap.rs`, E1-13).
 struct TimerHeap {
-    heaps: [BinaryHeap<Reverse<(u64, u64)>>; MAX_CPUS],
+    heaps: [DeadlineHeap; MAX_CPUS],
+}
+
+impl Default for TimerHeap {
+    fn default() -> Self {
+        Self { heaps: core::array::from_fn(|_| DeadlineHeap::new()) }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -427,7 +434,9 @@ fn peer_expiry_skips_future_timer_and_wakes_claimed_due_timer() {
         thread.state = ThreadState::BlockedOnTimer;
         thread.wake_time_ns = Some(DEADLINE);
         thread.blocked_in_syscall = true;
-        runner.0.heap().push(Reverse((DEADLINE, TID)));
+        // The room admission reserves for the thread (E1-13).
+        runner.0.heap().reserve_total(1).unwrap();
+        runner.0.heap().push(Reverse((DEADLINE, TID)), |_, _| true);
         drop(runner);
 
         CPU.set(1);
@@ -457,7 +466,7 @@ fn peer_expiry_skips_future_timer_and_wakes_claimed_due_timer() {
 
         CPU.set(0);
         let mut runner = Dispatch::try_local(0).unwrap();
-        assert!(runner.0.heap().is_empty());
+        assert_eq!(runner.0.heap().len(), 0);
         let thread = runner.0.thread(TID).unwrap();
         assert!(thread.state == ThreadState::Ready);
         assert_eq!(thread.wake_time_ns, None);

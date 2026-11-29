@@ -249,11 +249,12 @@ pub fn sys_clone_thread(
     #[cfg(target_arch = "x86_64")]
     crate::task::scheduler::reclaim_terminated_threads();
 
-    // Everything admitting the new thread allocates, and its thread-index
-    // slot, before the process manager is taken and before any of the child
-    // is published (DEV-68(2)). Every allocation below comes before the row
-    // is inserted or the TID is written, so a refusal returns ENOMEM (or
-    // EAGAIN for a full thread index) with nothing published (E1-13).
+    // What admitting the new thread allocates, and its thread-index slot,
+    // before the process manager is taken and before the child is published
+    // (DEV-68(2)). The allocations below come before the row is inserted or
+    // the TID is written, so a refusal returns ENOMEM (or EAGAIN for a full
+    // thread index) with the child unpublished (E1-13;
+    // tools/kmem-host-tests/tests/e1_13_lifecycle.rs).
     let admission = match crate::task::scheduler::reserve_admission(ThreadPrivilege::User) {
         Ok(admission) => admission,
         Err(refused) => return SyscallResult::Err(refused.errno()),
@@ -561,7 +562,7 @@ pub fn sys_clone_thread(
     let parent = manager.get_process(parent_pid)
         .expect("parent remains present under PM during clone");
     // The row starts with an empty table; the descriptor references are
-    // taken last, below, so a refusal never drops them under PM (#813, E1-13).
+    // taken last, below, so a refusal does not drop them under PM (#813, E1-13).
     let child_row = crate::ipc::fd::FdTable::try_empty()
         .map_err(|_| ())
         .and_then(|empty| Process::try_fork_child(child_pid, child_name, entry_point, parent, empty).map_err(|_| ()));
@@ -652,7 +653,7 @@ pub fn sys_clone_thread(
         }
     };
 
-    // Nothing below is refused: take the descriptor references now.
+    // The steps below cannot be refused: take the descriptor references now.
     child_process.fd_table = match private_fds {
         Some(table) => table.publish(),
         None => parent_fds.share(),

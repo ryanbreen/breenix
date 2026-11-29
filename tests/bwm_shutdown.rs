@@ -60,8 +60,8 @@ fn direct_spawn_starts_with_fresh_signal_state() {
     let signals = include_str!("../kernel/src/signal/types.rs");
     assert!(manager.contains("let mut process = Process::new(pid, name.clone(), loaded_elf.entry_point)"));
     assert!(manager.contains("let mut process = Process::new(pid, name.clone(), entry_point)"));
-    assert!(process.contains("signals: SignalState::default()"));
-    assert!(signals.contains("thread: Arc::new(ThreadSignals::with_mask(0))"));
+    assert!(process.contains("signals: SignalState::try_new()?"));
+    assert!(signals.contains("thread: Arc::try_new(ThreadSignals::with_mask(0))?"));
     assert!(signals.contains("SignalTable::new()"));
 }
 

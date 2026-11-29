@@ -1,12 +1,12 @@
 //! E1-13: the allocation-failure sweep over the preparation fork, clone,
 //! spawn and exec share (E1 plan 7.4, E1-13 decisions).
 //!
-//! The kernel paths themselves do not build on the host. What they allocate
-//! before they publish goes through `task::fallible` and the scheduler's
-//! `DeadlineHeap` reservation, which do. This sweep drives those production
+//! The kernel paths themselves do not build on the host. The allocations
+//! they make before they publish go through `task::fallible` and the
+//! scheduler's `DeadlineHeap` reservation, which do. This sweep drives those production
 //! helpers in a clone's order through an allocator that refuses the Nth
 //! allocation, for each N in turn, and checks that each refusal is an error
-//! with every earlier allocation given back. An infallible allocation left in
+//! with the earlier allocations given back. An infallible allocation left in
 //! a helper would abort the test process, which is a red result.
 //! `e1_13_lifecycle.rs` checks that the kernel paths make these allocations
 //! before their publication step.
@@ -28,7 +28,7 @@ extern crate alloc;
 
 thread_local! {
     /// On the sweeping thread: allocations left before the refused one, or
-    /// None when nothing is refused.
+    /// no count when no allocation is refused.
     static REFUSE_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
     static COUNTING: Cell<bool> = const { Cell::new(false) };
 }
