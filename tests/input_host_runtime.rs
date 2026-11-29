@@ -6,6 +6,59 @@ use std::sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex};
 #[path = "../kernel/src/input/host.rs"]
 pub mod host;
 pub use host::diagnostics;
+
+// x86's overflow reporter observes host-provided scheduler and serial boundaries.
+#[cfg(target_arch = "x86_64")]
+pub mod per_cpu {
+    pub fn current_thread_id_lock_free() -> Option<u64> { None }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub mod task {
+    pub mod thread {
+        #[derive(Clone, Copy, Debug)]
+        pub enum ThreadState { Running }
+        pub struct Thread {
+            pub owner_pid: Option<u64>,
+            pub state: ThreadState,
+            pub name: &'static str,
+        }
+    }
+    pub mod executor {
+        pub fn input_snapshot() -> (u64, usize, Option<bool>) { (7, 1, Some(false)) }
+    }
+    pub mod dispatch_strand_census {
+        pub fn outstanding_tids(_: &mut [u64]) -> usize { 0 }
+    }
+    pub mod scheduler {
+        use super::thread::{Thread, ThreadState};
+        use crate::diagnostics::ThreadSample;
+
+        pub(crate) fn input_thread_snapshot(tid: u64) -> ThreadSample {
+            let mut sample = ThreadSample::empty(tid);
+            sample.identify(&Thread { owner_pid: None, state: ThreadState::Running, name: "serial" });
+            sample
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub mod time {
+    pub fn get_monotonic_time_ns() -> (u64, u64) {
+        let ns = crate::NOW.load(crate::Ordering::Relaxed);
+        (ns / 1_000_000_000, ns % 1_000_000_000)
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub mod serial {
+    pub static DIAGNOSTICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    pub fn enqueue_log(args: std::fmt::Arguments<'_>) {
+        DIAGNOSTICS.lock().unwrap().push(args.to_string());
+    }
+}
+
 pub use host::{Ack, Channel, Packet, BACKLOG, QUEUED};
 #[path = "../kernel/src/input/host/runtime.rs"]
 pub mod runtime;
@@ -122,5 +175,14 @@ fn runtime_publication_preserves_edges_under_backpressure_and_duplicate_acks() {
     let acks = ACKS.lock().unwrap();
     assert!(acks.iter().any(|a| a == "\nBXKEY_ACK 0000000000000002"));
     assert!(acks.iter().any(|a| a == "\nBXKEY_ACK 0000000000000003"));
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        diagnostics::capture_overflow(256);
+        diagnostics::report_failure();
+        let records = serial::DIAGNOSTICS.lock().unwrap();
+        assert!(records.iter().any(|line| line.starts_with("SERIAL_INPUT_STALL ") && line.contains("rx=256 tasks=1")));
+        assert!(records.iter().any(|line| line.starts_with("SERIAL_INPUT_THREAD tid=7 ") && line.contains("name=serial")));
+    }
 
 }
