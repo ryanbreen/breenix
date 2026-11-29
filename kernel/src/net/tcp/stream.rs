@@ -14,6 +14,10 @@ impl Stream {
         self.len
     }
 
+    pub fn fragment_count(&self) -> usize {
+        self.fragments.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }

@@ -65,6 +65,11 @@ use stream::Stream;
 
 static SEND_FRAMES: FramePool<1024> = FramePool::new();
 static COPY_RX_FRAMES: FramePool<256> = FramePool::new();
+// Charge retained fragment entries as well as bytes. The normal Ethernet
+// receive window fits in this budget, with room to bring a gap back in order.
+const RX_FRAGMENTS_PER_CONNECTION: usize = 96;
+const RX_GAP_FRAGMENTS: usize = 32;
+const TX_FRAGMENTS_PER_CONNECTION: usize = 64;
 
 pub(crate) fn provision_packet_frames() {
     SEND_FRAMES.provision(1024);
@@ -1135,7 +1140,15 @@ impl TcpConnection {
 
     /// Bytes the send buffer can take now.
     pub fn tx_space(&self) -> usize {
-        self.snd_cap.saturating_sub(self.tx_buffer.len())
+        self.snd_cap
+            .saturating_sub(self.tx_buffer.len())
+            .min(self.tx_fragment_space() * FRAME_SIZE)
+    }
+
+    fn tx_fragment_space(&self) -> usize {
+        TX_FRAGMENTS_PER_CONNECTION
+            .min(SEND_FRAMES.capacity() / 2)
+            .saturating_sub(self.tx_buffer.fragment_count())
     }
 
     /// Bytes queued in the send buffer, sent or not.
@@ -1425,7 +1438,12 @@ impl TcpConnection {
     /// Queue as much of `data` as the send buffer takes: the count, 0 when the
     /// buffer is full, ENOBUFS when there is room but no memory for it.
     fn queue_tx(&mut self, fragments: &Fragments) -> Result<usize, i32> {
-        let take = fragments.len().min(self.tx_space());
+        let fragment_bytes = fragments
+            .iter()
+            .take(self.tx_fragment_space())
+            .map(|piece| piece.len())
+            .sum();
+        let take = self.tx_space().min(fragment_bytes);
         if take == 0 {
             return Ok(0);
         }
@@ -2089,20 +2107,26 @@ impl TcpConnection {
         seq: u32,
         payload: &Fragments,
         fin: Option<u32>,
+        limit: usize,
     ) -> Result<u32, ()> {
         let start = self.recv_next;
+        let room = limit.saturating_sub(self.rx_buffer.fragment_count());
         if seq != start {
             RX_GAP_SEGMENTS.fetch_add(1, Ordering::Relaxed);
-            self.pending_rx.insert(seq, payload)?;
+            self.pending_rx.insert(seq, payload, room.min(RX_GAP_FRAGMENTS))?;
             return Ok(0);
         }
         let end = start.wrapping_add(payload.len() as u32);
         let spans = self.pending_rx.contiguous_spans(end);
+        let new_entries = payload.count() + spans + usize::from(self.rcv_up.is_some());
+        if self.pending_rx.len() + new_entries > room {
+            return Err(());
+        }
         // For each saved span, one entry holds the span and at most one
         // additional entry holds part of an incoming fragment split by it.
         // An urgent byte may split one more entry.
         self.rx_buffer
-            .reserve(payload.count() + 2 * spans + usize::from(self.rcv_up.is_some()))?;
+            .reserve(new_entries + spans)?;
         loop {
             let cursor = self.recv_next;
             let until_fin = fin.map_or(usize::MAX, |at| at.wrapping_sub(cursor) as usize);
@@ -2940,6 +2964,14 @@ impl Inbound<'_> {
         self.len() == 0
     }
 
+    fn retention_limit(&self) -> usize {
+        match self {
+            Self::Borrowed(_) => RX_FRAGMENTS_PER_CONNECTION.min(COPY_RX_FRAMES.capacity() / 2),
+            #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+            Self::Owned { .. } => RX_FRAGMENTS_PER_CONNECTION,
+        }
+    }
+
     fn retain(&self, offset: usize, len: usize) -> Result<Fragments, ()> {
         match self {
             Self::Borrowed(bytes) => copy_fragments(&COPY_RX_FRAMES, &bytes[offset..offset + len]),
@@ -3245,7 +3277,9 @@ fn handle_tcp_for_connection(conn: &mut TcpConnection, header: &TcpHeader, paylo
         return;
     }
     let advanced = if len != 0 {
-        match payload.retain(trim, len).and_then(|pieces| conn.receive_payload(seq, &pieces, pending_fin)) {
+        match payload.retain(trim, len).and_then(|pieces| {
+            conn.receive_payload(seq, &pieces, pending_fin, payload.retention_limit())
+        }) {
             Ok(advanced) => advanced,
             Err(()) => {
                 (conn.rcv_up, conn.oob) = urgent_before;

@@ -3,9 +3,6 @@ use super::super::packet::{Fragment, Fragments};
 use super::seq_lt;
 use alloc::vec::Vec;
 
-// Payload is bounded by the advertised sequence interval. Cap metadata
-// separately so a window full of one-byte segments cannot grow without bound.
-const MAX_SPANS: usize = 256;
 const SACK_BLOCKS: usize = 4;
 const SACK_KIND: u8 = 5;
 
@@ -30,6 +27,10 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    pub fn len(&self) -> usize {
+        self.spans.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.spans.is_empty() && self.fin.is_none()
     }
@@ -68,11 +69,11 @@ impl Pending {
     /// Save the whole segment's uncovered bytes, or leave every existing span
     /// and its SACK ordering alone. Arrival zero marks staged spans, which
     /// stay private under the TCP lock until they get their SACK order.
-    pub fn insert(&mut self, seq: u32, payload: &Fragments) -> Result<(), ()> {
+    pub fn insert(&mut self, seq: u32, payload: &Fragments, limit: usize) -> Result<(), ()> {
         let arrival = self.arrival.saturating_add(1);
         let mut next = seq;
         let staged = payload.iter().try_for_each(|piece| {
-            let result = self.stage_spans(next, piece);
+            let result = self.stage_spans(next, piece, limit);
             next = next.wrapping_add(piece.len() as u32);
             result
         });
@@ -91,7 +92,7 @@ impl Pending {
         Ok(())
     }
 
-    fn stage_spans(&mut self, mut seq: u32, payload: &Fragment) -> Result<(), ()> {
+    fn stage_spans(&mut self, mut seq: u32, payload: &Fragment, limit: usize) -> Result<(), ()> {
         let mut offset = 0;
         let mut index = self.spans.partition_point(|span| !seq_lt(seq, span.end()));
         while offset < payload.len() {
@@ -107,7 +108,7 @@ impl Pending {
                 Some(span) => left.min(span.seq.wrapping_sub(seq) as usize),
                 None => left,
             };
-            if self.spans.len() == MAX_SPANS {
+            if self.spans.len() >= limit {
                 return Err(());
             }
             self.spans.try_reserve(1).map_err(|_| ())?;

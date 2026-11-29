@@ -677,3 +677,8 @@ concurrency, loss or RTT named in the prediction.
   scoped allocator counts allocations while the fake device's own capture is
   paused. It uses a 16-entry queue for the exhaustion and coalescing fixture
   because two odd-sized pieces fit individually and eighteen do not.
+- Charge fragment entries as well as bytes because a short fragment still
+  occupies a backing frame. Cap each receive stream and its gap queue at 96
+  entries together, with at most 32 gap entries so filling a hole has room.
+  Cap each send stream at 64 entries. For pools provisioned below their target,
+  cap a connection's borrowed RX and queued TX at half the available capacity.

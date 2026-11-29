@@ -67,7 +67,7 @@ impl<const N: usize> FramePool<N> {
     }
 
     pub fn take(&'static self) -> Option<Frame> {
-        let count = self.count.load(Ordering::Acquire);
+        let count = self.capacity();
         if count == 0 {
             return None;
         }
@@ -87,6 +87,10 @@ impl<const N: usize> FramePool<N> {
                     None
                 }
             })
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.count.load(Ordering::Acquire)
     }
 }
 
