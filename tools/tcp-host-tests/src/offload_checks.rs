@@ -57,4 +57,6 @@ fn whole_segments_leave_as_one_batch_and_a_short_tail_alone() {
     let base = flow.at(5) + 700;
     assert_eq!(data(&flow.sent()), vec![(base, SMSS as usize), (base + SMSS, SMSS as usize)]);
     assert_eq!(stat("offload_segments"), segments + 5);
+    // The shared timer pass must not see an outstanding flight from this check.
+    flow.ack(base + 2 * SMSS);
 }

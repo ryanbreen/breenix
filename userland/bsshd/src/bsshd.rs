@@ -290,6 +290,27 @@ fn main() {
 
 /// Handle a single SSH connection.
 fn handle_connection(fd: Fd, host_key: &HostKey) {
+    const IPPROTO_TCP: i32 = 6;
+    const TCP_NODELAY: i32 = 1;
+    let on = 1i32;
+    // SAFETY: accept supplied this fd and the option points to an i32.
+    let result = unsafe {
+        setsockopt(
+            fd.raw() as i32,
+            IPPROTO_TCP,
+            TCP_NODELAY,
+            (&on as *const i32).cast(),
+            core::mem::size_of_val(&on) as u32,
+        )
+    };
+    if result != 0 {
+        eprintln!(
+            "bsshd: connection setup failed: TCP_NODELAY: {}",
+            std::io::Error::last_os_error()
+        );
+        return;
+    }
+
     let mut authorizer = account::FileAuthorizer::new("/");
     let mut session = ServerSession::new(fd, host_key, &mut authorizer);
 

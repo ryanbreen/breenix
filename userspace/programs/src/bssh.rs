@@ -20,6 +20,10 @@ use libbreenix::types::Fd;
 
 const DEFAULT_KNOWN_HOSTS: &str = "/tmp/bssh_known_hosts";
 
+extern "C" {
+    fn setsockopt(fd: i32, level: i32, name: i32, value: *const u8, length: u32) -> i32;
+}
+
 enum AuthChoice {
     Password(String),
     PublicKey { wrong_key: bool },
@@ -77,6 +81,27 @@ fn main() {
             std::process::exit(1);
         }
     };
+
+    const IPPROTO_TCP: i32 = 6;
+    const TCP_NODELAY: i32 = 1;
+    let on = 1i32;
+    // SAFETY: the stream owns the connected fd and the option points to an i32.
+    let result = unsafe {
+        setsockopt(
+            stream.fd().raw() as i32,
+            IPPROTO_TCP,
+            TCP_NODELAY,
+            (&on as *const i32).cast(),
+            core::mem::size_of_val(&on) as u32,
+        )
+    };
+    if result != 0 {
+        eprintln!(
+            "bssh: connection failed: TCP_NODELAY: {}",
+            std::io::Error::last_os_error()
+        );
+        std::process::exit(1);
+    }
 
     let fd = stream.into_raw_fd();
     let mut session = ClientSession::new(fd);
