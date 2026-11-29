@@ -1177,9 +1177,14 @@ fn reclaimable(inner: &MapInner, index: u64, page: PageRef) -> bool {
 /// does I/O or wakes a thread.
 /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs the_shrinker_is_bounded_by_its_target_and_one_batch and reclaim_keeps_an_eager_mapping_before_its_first_touch.
 pub(crate) fn reclaim(target: usize, wait: bool) -> ReclaimReport {
+    reclaim_zones(lru_zones(), target, wait)
+}
+
+/// `reclaim` over the zones in `zones` only.
+pub(crate) fn reclaim_zones(zones: core::ops::Range<usize>, target: usize, wait: bool) -> ReclaimReport {
     let mut report = ReclaimReport::default();
     let limit = target.saturating_add(RECLAIM_BATCH);
-    for zone in lru_zones() {
+    for zone in zones {
         while report.freed < target && report.scanned < limit {
             let budget = RECLAIM_BATCH.min(limit - report.scanned);
             let mut batch = [0u64; RECLAIM_BATCH];
@@ -1309,10 +1314,16 @@ pub(crate) fn reclaim(target: usize, wait: bool) -> ReclaimReport {
 /// zones' list locks, in calls of at most one batch past what is left,
 /// until `want` are free or a call frees nothing.
 /// claim-lint:ok: tools/breenfs-host-tests/src/file_cache.rs reclaim_frees_the_stream_first_and_never_a_bound_claimed_or_dirty_page.
+#[cfg(test)]
 pub(crate) fn page_daemon_pass(want: usize) -> ReclaimReport {
+    page_daemon_pass_in(lru_zones(), want)
+}
+
+/// `page_daemon_pass` over the zones in `zones` only.
+pub(crate) fn page_daemon_pass_in(zones: core::ops::Range<usize>, want: usize) -> ReclaimReport {
     let mut total = ReclaimReport::default();
     while total.freed < want {
-        let report = reclaim(want - total.freed, true);
+        let report = reclaim_zones(zones.clone(), want - total.freed, true);
         total.scanned += report.scanned;
         total.isolated += report.isolated;
         total.freed += report.freed;
@@ -1371,14 +1382,41 @@ pub(crate) fn start_page_daemon() {
     PAGE_DAEMON.store(if started { DAEMON_RUNNING } else { DAEMON_ABSENT }, Ordering::Release);
 }
 
-/// The frames that bring each zone under pressure back to its `high`
-/// watermark (E1 5.3), or 0 when no zone is under pressure.
-fn pressure_want() -> usize {
-    super::frame_allocator::zone_stats()
-        .iter()
-        .filter(|zone| zone.pressure)
-        .map(|zone| zone.high.saturating_sub(zone.free + zone.cached).max(RECLAIM_BATCH as u64) as usize)
-        .sum()
+/// For each zone, the frames that bring it back to its `high` watermark
+/// (E1 5.3) while it is under pressure, and 0 otherwise.
+fn pressure_wants() -> [usize; super::zone::ZONES] {
+    super::frame_allocator::zone_stats().map(|zone| {
+        if zone.pressure {
+            zone.high.saturating_sub(zone.free + zone.cached).max(RECLAIM_BATCH as u64) as usize
+        } else {
+            0
+        }
+    })
+}
+
+/// The page daemon's state between its rounds (12.4).
+pub(crate) struct PageDaemon {}
+
+impl PageDaemon {
+    pub(crate) const fn new() -> Self {
+        Self {}
+    }
+
+    /// One round: `wait(early)` sleeps up to one period, ending early once
+    /// `early()` holds; then the zones under pressure in `wants()` (each
+    /// zone's want, 0 for a zone not under pressure) get a pass, through
+    /// `pass(zones, want)`, which returns the pages it freed. Returns `None`
+    /// when no zone was under pressure, and the pages freed otherwise.
+    pub(crate) fn round<const N: usize>(
+        &mut self,
+        wants: impl Fn() -> [usize; N],
+        wait: impl FnOnce(&dyn Fn() -> bool),
+        mut pass: impl FnMut(core::ops::Range<usize>, usize) -> usize,
+    ) -> Option<usize> {
+        wait(&|| wants().iter().any(|&want| want != 0));
+        let want: usize = wants().iter().sum();
+        (want != 0).then(|| pass(0..N, want))
+    }
 }
 
 /// The page daemon (12.4): it reads the zones' pressure flags every
@@ -1386,21 +1424,26 @@ fn pressure_want() -> usize {
 /// clean, unmapped cache pages until the zones are back at `high` or a
 /// pass frees nothing. The allocator's slow path runs the shrinker itself
 /// for an allocation that misses, so the daemon only keeps ahead of it.
-/// claim-lint:ok: kernel/src/memory/file_map.rs page_daemon and pressure_want.
+/// claim-lint:ok: kernel/src/memory/file_map.rs page_daemon, PageDaemon::round and pressure_wants.
 fn page_daemon() {
+    let mut daemon = PageDaemon::new();
     loop {
-        let (seconds, nanos) = crate::time::get_monotonic_time_ns();
-        let now = (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64);
-        let _ = crate::task::park::wait(
-            &PAGE_DAEMON_WAKE,
-            || pressure_want() != 0,
-            Some(now.saturating_add(DAEMON_PERIOD_NS)),
-            crate::task::park::WaitMode::Uninterruptible,
+        let ran = daemon.round(
+            pressure_wants,
+            |early| {
+                let (seconds, nanos) = crate::time::get_monotonic_time_ns();
+                let now = (seconds as u64).saturating_mul(1_000_000_000).saturating_add(nanos as u64);
+                let _ = crate::task::park::wait(
+                    &PAGE_DAEMON_WAKE,
+                    early,
+                    Some(now.saturating_add(DAEMON_PERIOD_NS)),
+                    crate::task::park::WaitMode::Uninterruptible,
+                );
+            },
+            |zones, want| page_daemon_pass_in(zones, want).freed,
         );
-        let want = pressure_want();
-        if want != 0 {
+        if ran.is_some() {
             PAGE_DAEMON_PASSES.fetch_add(1, Ordering::Relaxed);
-            page_daemon_pass(want);
         }
     }
 }
