@@ -518,6 +518,49 @@ fn peek_waitall_returns_after_gap_repair_at_the_fragment_cap() {
     assert_eq!(results[1], expected, "overlapping repair");
 }
 
+/// A byte-full window that a short read leaves closed (receiver SWS
+/// avoidance) holds the peer at zero, so a peek for more than the queued
+/// bytes can only return what is queued.
+#[test]
+fn peek_waitall_returns_when_silly_window_avoidance_holds_the_window_closed() {
+    const SHORT_READ: usize = 512;
+    const MSG_PEEK: u64 = 0x2;
+    const MSG_WAITALL: u64 = 0x100;
+
+    let _serial = harness::lock(5_477_000);
+    let mut flow = Flow::connect(40570);
+    let id = flow.id;
+    let socket = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(id))).unwrap();
+    let rcv_cap = tcp::DEFAULT_RCVBUF / 2;
+    let mut remaining = rcv_cap;
+    while remaining > 0 {
+        let len = remaining.min(PAYLOAD);
+        flow.send(len);
+        remaining -= len;
+    }
+    let closed = flow.sent().pop().map(|ack| ack.window);
+    let mut short = [0; SHORT_READ];
+    let short_read = tcp::tcp_recv(&id, &mut short);
+    let update = flow.sent().pop().map(|ack| ack.window);
+    // No wait hook: the fixture reports EAGAIN if the peek would sleep.
+    let mut bytes = vec![0u8; rcv_cap];
+    let peek = process::with_socket_fd(socket.clone(), || {
+        syscall::socket::sys_recvfrom(
+            3,
+            bytes.as_mut_ptr() as u64,
+            bytes.len() as u64,
+            MSG_PEEK | MSG_WAITALL,
+            0,
+            0,
+        )
+    });
+    drop(socket);
+
+    assert_eq!((closed, short_read, update), (Some(0), Ok(SHORT_READ), None));
+    assert_eq!(peek, SyscallResult::Ok((rcv_cap - SHORT_READ) as u64));
+    assert!(bytes[..rcv_cap - SHORT_READ].iter().all(|&byte| byte == 0xa5));
+}
+
 #[test]
 fn full_gap_budget_makes_room_for_a_third_connection() {
     let _serial = harness::lock(5_480_000);
