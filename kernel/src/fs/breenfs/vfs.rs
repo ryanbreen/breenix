@@ -1897,7 +1897,9 @@ impl<W: Wait> MountState<W> {
                     self.next_files = Some(copy);
                     self.replay_cursor = ReplayCursor::default();
                 }
-                Err(ops::Error::ENOMEM) => {
+                // A refusal in the copy's tree or space maps arrives as a
+                // metadata allocation failure (review C1): classify by errno.
+                Err(error) if errno(error) == Errno(ENOMEM) => {
                     self.memory_wait = Some(memory::epoch());
                     return Replayed::More;
                 }
