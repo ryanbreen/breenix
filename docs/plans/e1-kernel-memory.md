@@ -2484,6 +2484,27 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   [semget(2)](https://man7.org/linux/man-pages/man2/semget.2.html) and
   [shmget(2)](https://man7.org/linux/man-pages/man2/shmget.2.html).
 
+#### E1-18 decisions (DEV-39(2), DEV-69)
+
+- E1-15 owns the BreenFS pressure callback at `fs/breenfs/vfs.rs:4323` (at `4bed3f65`) and must
+  allocate it fallibly, call `WriteGroup::try_ready_hold`, and use the existing abandon path with EIO
+  before publishing the frozen generation. Until then the current caller receives a refused group
+  on allocation failure, which `write_cached` rejects before staging or issuing any I/O.
+- E1-14 can use `block::try_devices` for device discovery errors and E1-20 can use
+  `cache_report::try_render` for ENOMEM, because the current devfs and procfs callers still use
+  signatures that return a device list and a string directly.
+- Cache admission and write-batch workspace refusals return an I/O error before submission, and a
+  refused batch sheds its dirty entries because the publisher may abandon it. Clean copies are
+  optional after successful I/O because a failed cache allocation cannot undo a completed request.
+- The system cache uses a static accounting counter because its first access may come from a runtime
+  report or mount, while independent host caches share an owned counter with their snapshots.
+- VirtIO slot waiters may return an I/O error before the first chain, but back off and retry on waiter
+  allocation failure after any chain has been submitted, since the prefix may already be on the media.
+- Recovery-install scratch for both copy and readback is reserved before the first write because the
+  installer must be able to verify the replacement record without another allocation.
+- Boot attachment reserves controller tracking before starting an individual controller; PCI discovery
+  and AHCI poller thread construction remain in the existing PCI and task bootstrap APIs.
+
 ### E1-21: the compile-time end state
 
 - Change:

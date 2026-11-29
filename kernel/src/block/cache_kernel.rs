@@ -1,7 +1,7 @@
 //! System cache ownership and scheduler waits (breenfs design section 1.2).
 use super::cache::{bound_for_memory, BufferCache, PressureWait, Wait};
 use crate::task::waitqueue::WaitQueueHead;
-use core::sync::atomic::{compiler_fence, AtomicU64, Ordering};
+use core::sync::atomic::{compiler_fence, AtomicU64, AtomicUsize, Ordering};
 use spin::Once;
 
 pub struct KernelWait {
@@ -78,6 +78,7 @@ pub(crate) fn park_for_wait_retry() {
 }
 pub type SystemCache = BufferCache<KernelWait>;
 static CACHE: Once<SystemCache> = Once::new();
+static RESIDENT_BYTES: AtomicUsize = AtomicUsize::new(0);
 
 fn shrinker_count() -> usize {
     CACHE.get().map_or(0, SystemCache::reclaimable_frames)
@@ -97,12 +98,13 @@ pub fn system_cache() -> &'static SystemCache {
         CACHE.call_once(|| {
             crate::memory::kmem::register_shrinker(&SHRINKER);
             let memory = crate::memory::frame_allocator::memory_stats().total_bytes;
-            SystemCache::with_capacity(
+            SystemCache::with_static_resident(
                 KernelWait {
                     generation: AtomicU64::new(0),
                     queue: WaitQueueHead::new(),
                 },
                 bound_for_memory(usize::try_from(memory).unwrap_or(usize::MAX)),
+                &RESIDENT_BYTES,
             )
         })
     })

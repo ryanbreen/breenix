@@ -840,7 +840,7 @@ impl VirtioBlockDevice {
                     if engine.is_stopped() {
                         return Err(Some(SubmitError::Stopped));
                     }
-                    let slot = engine.reserve(token).ok_or(None)?;
+                    let slot = BlkQueue::reserve(engine, token).ok_or(None)?;
                     self.completions[slot].completion.reset();
                     let write = match &data {
                         Data::Write(buffer) => Some(&buffer[offset..offset + len]),
@@ -863,7 +863,7 @@ impl VirtioBlockDevice {
                     }
                     Err(None) if count > 0 => break,
                     Err(None) => {
-                        if let Err(reason) = self.wait_for_slot(guard.io) {
+                        if let Err(reason) = self.wait_for_slot(guard.io, next != 0) {
                             failure = Some(reason);
                         }
                     }
@@ -939,7 +939,7 @@ impl VirtioBlockDevice {
 
     /// Wait until a chain slot is free, as admission waits for a range.
     /// Early boot, with one request on the device at a time, never waits.
-    fn wait_for_slot(&self, io: IoContext) -> Result<(), &'static str> {
+    fn wait_for_slot(&self, io: IoContext, submitted: bool) -> Result<(), &'static str> {
         use crate::task::park::{self, WaitEnd, WaitMode};
         let free = || self.with_engine(|engine| engine.free_slots() > 0 || engine.is_stopped());
         if free() {
@@ -948,11 +948,15 @@ impl VirtioBlockDevice {
         if io != IoContext::Sleepable {
             return Err("Block request already in progress during early boot");
         }
-        match park::wait(&self.request_gate.waiters, free, None, WaitMode::Uninterruptible) {
-            Ok(WaitEnd::NoMemory) => Err("Block request waiter publication refused"),
-            Ok(WaitEnd::Killed) => Err("Block request waiter publication refused"),
-            Ok(_) => Ok(()),
-            Err(_) => Err(NOT_SLEEPABLE_ERROR),
+        loop {
+            match park::wait(&self.request_gate.waiters, free, None, WaitMode::Uninterruptible) {
+                // Once a prefix reached the device, a waiter allocation
+                // failure must not turn the remaining range into an error.
+                Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
+                Ok(WaitEnd::NoMemory | WaitEnd::Killed) => return Err("Block request waiter publication refused"),
+                Ok(_) => return Ok(()),
+                Err(_) => return Err(NOT_SLEEPABLE_ERROR),
+            }
         }
     }
 
@@ -1064,6 +1068,7 @@ pub fn init() -> Result<(), &'static str> {
     log::info!("VirtIO block: Found {} device(s)", devices.len());
 
     let mut initialized_devices = alloc::vec::Vec::new();
+    initialized_devices.try_reserve_exact(devices.len()).map_err(|_| "no memory for VirtIO block devices")?;
 
     for (idx, pci_dev) in devices.iter().enumerate() {
         log::info!(
@@ -1074,9 +1079,19 @@ pub fn init() -> Result<(), &'static str> {
             pci_dev.function
         );
 
+        let mut slot = match Arc::<VirtioBlockDevice>::try_new_uninit() {
+            Ok(slot) => slot,
+            // Publish all devices already initialized, so IRQs can find them.
+            Err(_) => {
+                log::warn!("VirtIO block: no memory for another device");
+                break;
+            }
+        };
         match VirtioBlockDevice::new(pci_dev) {
             Ok(block_dev) => {
-                let block_dev = Arc::new(block_dev);
+                Arc::get_mut(&mut slot).expect("new VirtIO block device slot").write(block_dev);
+                // The private slot was initialized above.
+                let block_dev = unsafe { slot.assume_init() };
                 initialized_devices.push(block_dev.clone());
 
                 // Keep first device as primary for backward compatibility

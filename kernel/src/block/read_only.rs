@@ -6,7 +6,11 @@ use super::{BlockDevice, BlockError};
 struct ReadOnly(Box<dyn BlockDevice>);
 
 pub(crate) fn device(device: Box<dyn BlockDevice>) -> Box<dyn BlockDevice> {
-    Box::new(ReadOnly(device))
+    try_device(device).expect("boot: read-only mount device")
+}
+
+pub(crate) fn try_device(device: Box<dyn BlockDevice>) -> Result<Box<dyn BlockDevice>, BlockError> {
+    Ok(Box::try_new(ReadOnly(device)).map_err(|_| BlockError::IoError)?)
 }
 
 impl BlockDevice for ReadOnly {

@@ -1780,8 +1780,12 @@ fn spawn_completion_poller(cpu: usize) {
     if POLLER_SPAWNED[cpu].swap(true, Ordering::AcqRel) {
         return;
     }
-    let name = alloc::format!("kahci_poll/{cpu}");
-    match crate::task::kthread::kthread_run_on_cpu(move || completion_poller(cpu), &name, cpu) {
+    // One digit covers each CPU with a slot in the poller arrays.
+    const _: () = assert!(POLLER_CPUS <= 10);
+    let mut name = *b"kahci_poll/0";
+    name[11] += cpu as u8;
+    let name = core::str::from_utf8(&name).expect("ASCII AHCI poller name");
+    match crate::task::kthread::kthread_run_on_cpu(move || completion_poller(cpu), name, cpu) {
         Ok(handle) => {
             // Published at the spawn, so the CPU is ready before the poller
             // first runs: a waiter's kick finds it, and its first look finds
@@ -4101,7 +4105,13 @@ const FIRST_SECTORS: usize = 34;
 #[cfg(target_arch = "x86_64")]
 fn report_first_sectors(disk: &AhciBlockDevice) {
     let size = disk.block_size();
-    let mut sectors = alloc::vec![0u8; FIRST_SECTORS * size];
+    let mut sectors = alloc::vec::Vec::new();
+    let bytes = FIRST_SECTORS * size;
+    if sectors.try_reserve_exact(bytes).is_err() {
+        log::warn!("[ahci] first sectors of port {} unreadable: no memory", disk.port_num);
+        return;
+    }
+    sectors.resize(bytes, 0);
     let completed = AHCI_ISR_COMPLETE_HIT[disk.port_num].load(Ordering::Acquire);
     let polled = AHCI_POLLED_COMPLETION_COUNT.load(Ordering::Acquire);
     if let Err(e) = disk.read_blocks(0, FIRST_SECTORS, &mut sectors) {

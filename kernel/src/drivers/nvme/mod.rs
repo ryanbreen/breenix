@@ -922,20 +922,31 @@ pub fn init() -> Result<usize, &'static str> {
         CONTROLLERS.call_once(Vec::new);
         return Err("TSC not calibrated; command deadlines cannot be measured");
     }
-    let candidates: Vec<PciDevice> = pci::get_devices()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(is_nvme)
-        .collect();
-    if candidates.is_empty() {
+    let devices = pci::get_devices().unwrap_or_default();
+    let candidates = devices.iter().filter(|device| is_nvme(device)).take(MAX_CONTROLLERS);
+    let count = candidates.clone().count();
+    if count == 0 {
         CONTROLLERS.call_once(Vec::new);
         return Err("No NVMe controllers found");
     }
 
     let mut attached = Vec::new();
-    for dev in candidates.iter().take(MAX_CONTROLLERS) {
+    attached.try_reserve_exact(count).map_err(|_| "no memory for NVMe controllers")?;
+    for dev in candidates {
+        let mut slot = match Arc::<NvmeController>::try_new_uninit() {
+            Ok(slot) => slot,
+            // Keep already initialized controllers available to their IRQs.
+            Err(_) => {
+                log::warn!("NVMe: no memory for another controller");
+                break;
+            }
+        };
         match NvmeController::new(dev) {
-            Ok(ctrl) => attached.push(Arc::new(ctrl)),
+            Ok(ctrl) => {
+                Arc::get_mut(&mut slot).expect("new NVMe controller slot").write(ctrl);
+                // The private slot was initialized above.
+                attached.push(unsafe { slot.assume_init() });
+            }
             Err(e) => log::warn!(
                 "NVMe {:02x}:{:02x}.{}: not attached: {}",
                 dev.bus,
