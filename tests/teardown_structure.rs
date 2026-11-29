@@ -13379,7 +13379,8 @@ fn validate_nonowning_reclaim_queue_acquisitions(process_task: &str) -> Result<(
                 "PARKED_PROCESS_RECLAIMS.lock()",
                 "PENDING_PROCESS_RECLAIMS.lock()",
             ][..],
-            "if pending.try_reserve(ready_len).is_err() { false } else {",
+            // The batch keeps the room held entries need (E1-13).
+            "if pending.try_reserve(ready_len.saturating_add(held)).is_err() { false } else {",
         ),
     ] {
         let code = normalized_code(function_body(process_task, name));
@@ -13448,7 +13449,7 @@ fn reclaim_queue_validator_rejects_contention_abandonment() {
     // A sweep that drops receipts the pending queue cannot take, uncounted and
     // with their rows unsettled.
     assert!(mutate(
-        "                push_pending_or_abandon(reclaim);\n            }\n        }\n    }\n}",
+        "                push_pending_or_abandon(reclaim, None);\n            }\n        }\n    }\n}",
         "                abandon_unqueued_reclaim(reclaim);\n            }\n        }\n    }\n}",
     )
     .is_err());

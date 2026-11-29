@@ -814,26 +814,31 @@ pub(crate) fn enqueue_reserved_process_reclaim(
     push_pending_or_abandon(reclaim, room)
 }
 
+/// The room a queueing needs, with PENDING_PROCESS_RECLAIMS held: its own
+/// entry and the entries still held (`RECLAIM_ROOM_RESERVED`). A held `room`
+/// is spent first, under the lock, so the room kept for it covers this entry
+/// and reserving it does not allocate.
+fn room_needed(room: Option<ReclaimRoom>) -> usize {
+    if let Some(room) = room {
+        room.spend();
+    }
+    RECLAIM_ROOM_RESERVED.load(Ordering::Acquire).saturating_add(1)
+}
+
 fn push_pending_or_abandon(reclaim: PendingProcessReclaim, room: Option<ReclaimRoom>) -> bool {
     let mut reclaim = Some(reclaim);
     let queued = crate::arch_without_interrupts(|| {
         #[cfg(feature = "force_reclaim_queue_contention")]
         probe_forced_contention(reclaim.as_ref().map(|reclaim| reclaim.pid));
         let mut pending = PENDING_PROCESS_RECLAIMS.lock();
-        // A held entry is spent first; the room every queueing keeps for the
-        // entries still held then already covers this one.
-        if let Some(room) = room {
-            room.spend();
-        }
-        let room_needed = RECLAIM_ROOM_RESERVED.load(Ordering::Acquire).saturating_add(1);
         #[cfg(feature = "boot_tests")]
         let reservation = if boot_forces_reclaim_reserve_failure() {
             pending.try_reserve(usize::MAX)
         } else {
-            pending.try_reserve(room_needed)
+            pending.try_reserve(room_needed(room))
         };
         #[cfg(not(feature = "boot_tests"))]
-        let reservation = pending.try_reserve(room_needed);
+        let reservation = pending.try_reserve(room_needed(room));
         if reservation.is_err() {
             false
         } else {
