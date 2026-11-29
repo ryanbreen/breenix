@@ -743,6 +743,34 @@ fn e1_15b_snapshot_delete_refusals_preserve_acknowledged_writes() {
     namespace_refusals(NamespaceEdit::DeleteRoot, format::NODE_SIZE);
 }
 
+// Review M2 on #3362 (second review): open(O_CREAT) and a pathname socket's
+// bind create and open the inode in one call (create_open). With no file
+// open, the open-inode set takes its first chunk for the new inode. Each
+// refused allocation must be ENOMEM with no name made, live or cold.
+#[test]
+fn e1_15b_create_open_refusals_name_no_file() {
+    use super::dirty_heap_bound::sweep_allocation;
+    // Ordinal 0 counts the call's allocations without refusing one.
+    let case = |ordinal: usize| -> usize {
+        let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_114);
+        let mut made = None;
+        let (result, points) = sweep_allocation(ordinal, || fs.create_open(ROOT_DIR, DESTINATION,
+            NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o600, 0, 0)), &mut |node| { made = Some(node); Ok(()) }));
+        let context = (ordinal, points, result);
+        assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{context:?}");
+        assert_eq!(fs.lookup(ROOT_DIR, DESTINATION).is_ok(), result.is_ok(), "the name and the result disagree: {context:?}");
+        assert_eq!(fs.read_only(), Ok(false), "{context:?}");
+        drop(made);
+        publish_open(&fs);
+        let (_, cold) = mount(disk.image(), false, 2_415_156_115);
+        assert_eq!(cold.lookup(ROOT_DIR, DESTINATION).is_ok(), result.is_ok(), "cold: {context:?}");
+        points
+    };
+    let total = case(0);
+    assert!(total > 0);
+    for ordinal in 1..=total { case(ordinal); }
+}
+
 // Review M1 on #3362 (second review): N creates a snapshot and the delete runs
 // in N+1 while N is frozen. The root's count is then N's, not N+1's own, so
 // the release writes a new entry into N+1's count map. Each refused
