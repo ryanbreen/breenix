@@ -2087,34 +2087,54 @@ impl MapState {
             {
                 cursor += 1;
             }
-            let run = &snapshot[start..cursor];
+            let mut run = &snapshot[start..cursor];
             let offset = run[0].index * PAGE_SIZE;
-            let length = (run.len() * PAGE_SIZE as usize).min(size.saturating_sub(offset) as usize);
+            let mut length = (run.len() * PAGE_SIZE as usize).min(size.saturating_sub(offset) as usize);
             let generation = if length == 0 {
                 None
             } else {
                 #[cfg(test)]
                 fill_window::snapshot(run[0].index);
                 let inner = self.state.inner.lock();
-                for (slot, page) in run.iter().enumerate() {
-                    let at = slot * PAGE_SIZE as usize;
-                    if at >= length {
-                        break;
-                    }
-                    let ptr = (super::physical_memory_offset().as_u64()
-                        + page.frame.start_address().as_u64()) as *const u8;
-                    // SAFETY: the map lock pins the snapshot frames during the copy.
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(
-                            ptr,
-                            bytes.as_mut_ptr().add(at),
-                            (PAGE_SIZE as usize).min(length - at),
-                        );
-                    }
+                // The snapshot holds no reference to its frames. A page whose
+                // tree entry is no longer the snapshot's frame left the cache
+                // meanwhile (reclaim after another writeback cleaned it, or a
+                // truncation), and its frame may be free: the run stops before
+                // it, it is skipped, and the pages after it make the next run.
+                let kept = run
+                    .iter()
+                    .take_while(|page| inner.pages.get(page.index).is_some_and(|tree| tree.frame == page.frame))
+                    .count();
+                if kept < run.len() {
+                    cursor = start + kept + 1;
+                    run = &run[..kept];
+                    length = length.min(kept * PAGE_SIZE as usize);
                 }
-                drop(inner);
-                handle.filesystem.writeback_pages(handle, run[0].index, &bytes[..length], file.as_ref())?;
-                file.staged_writeback_generation()
+                if length == 0 {
+                    drop(inner);
+                    None
+                } else {
+                    for (slot, page) in run.iter().enumerate() {
+                        let at = slot * PAGE_SIZE as usize;
+                        if at >= length {
+                            break;
+                        }
+                        let ptr = (super::physical_memory_offset().as_u64()
+                            + page.frame.start_address().as_u64()) as *const u8;
+                        // SAFETY: each frame of `run` is still its page's tree
+                        // entry (checked above), and the map lock keeps it there.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                ptr,
+                                bytes.as_mut_ptr().add(at),
+                                (PAGE_SIZE as usize).min(length - at),
+                            );
+                        }
+                    }
+                    drop(inner);
+                    handle.filesystem.writeback_pages(handle, run[0].index, &bytes[..length], file.as_ref())?;
+                    file.staged_writeback_generation()
+                }
             };
             latest = latest.max(generation);
             let inner = self.state.inner.lock();
