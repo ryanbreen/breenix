@@ -3194,7 +3194,10 @@ impl<W: Wait + 'static> BreenFs<W> {
                 0o040000 => Ok(()),
                 _ => Err(Errno(ENOTDIR)),
             }) {
-                state.files.files.exclude_staging_tree().map_err(errno)?;
+                // The attach has made no change yet: drop the draft's indexed
+                // orphans and trims with it, so the error is the read's and
+                // no staged work outlives the attach (review C3).
+                state.files.files.abandon_staging_tree().map_err(errno)?;
                 let pins = state.forget_staged()?;
                 drop(state);
                 drop(pins);

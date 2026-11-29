@@ -856,19 +856,33 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         Ok(())
     }
 
-    /// Index a tree's ORPHAN and TRIM items under its namespace tag.
+    /// Index a tree's ORPHAN and TRIM items under its namespace tag. A refusal
+    /// part way removes the entries it added, so no item of a tree that is
+    /// not included stays indexed (review C3).
     fn include_orphans(&mut self, root: &Root, tag: u64) -> Result<(), Error> {
-        let orphans = btree::range(&self.txn.view(), root.root,
-            key(ORPHAN_OBJECT, format::ORPHAN, 0),
-            key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?;
-        for (record, _) in orphans {
-            if record.offset >= STAGING_TREE { return Err(Error::EIO); }
-            let ino = record.offset | tag;
-            self.orphans.put(ino, Orphan { work: true, unvalidated: true }).map_err(|_| Error::ENOMEM)?;
+        let result = (|| {
+            let orphans = btree::range(&self.txn.view(), root.root,
+                key(ORPHAN_OBJECT, format::ORPHAN, 0),
+                key(ORPHAN_OBJECT, format::ORPHAN, u64::MAX))?;
+            for (record, _) in orphans {
+                if record.offset >= STAGING_TREE { return Err(Error::EIO); }
+                let ino = record.offset | tag;
+                self.orphans.put(ino, Orphan { work: true, unvalidated: true }).map_err(|_| Error::ENOMEM)?;
+            }
+            read_trims(&self.txn.view(), root, tag, &mut self.trims)
+        })();
+        if result.is_err() {
+            self.forget_tagged_work(tag);
         }
-        read_trims(&self.txn.view(), root, tag, &mut self.trims)?;
+        result?;
         self.trim_seen |= !self.trims.is_empty();
         Ok(())
+    }
+    /// Remove the ORPHAN and TRIM index entries of namespace tag `tag`. It
+    /// only removes, so it makes no heap request.
+    fn forget_tagged_work(&mut self, tag: u64) {
+        self.orphans.retain(|&ino, _| ino & TREE_TAGS != tag);
+        self.trims.retain(|&ino, _| ino & TREE_TAGS != tag);
     }
 
     pub fn includes_default_tree(&self) -> bool { self.default.is_some() }
@@ -909,6 +923,17 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.forget_staged()?;
         self.staging = None;
         Ok(id)
+    }
+
+    /// Stop serving a staging tree whose attach failed before its first change
+    /// (review C3): its ORPHAN and TRIM entries are only the index the attach
+    /// built, and the items stay in the draft for its next attach.
+    pub fn abandon_staging_tree(&mut self) -> Result<(), Error> {
+        self.staging.as_ref().ok_or(Error::EINVAL)?;
+        self.forget_staged()?;
+        self.forget_tagged_work(STAGING_TREE);
+        self.staging = None;
+        Ok(())
     }
 
     /// Drop per-inode state of the staging tag. The next attach reuses the
