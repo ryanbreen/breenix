@@ -485,6 +485,27 @@ fn e1_18_has_no_unreserved_storage_allocations() {
     assert!(sites.is_empty(), "E1-18 allocation sites:\n{}", sites.join("\n"));
 }
 
+/// E1-15: BreenFS and ext2 have no allocation that an earlier reservation
+/// cannot back, and each of their inventory rows is converted.
+#[test]
+fn e1_15_has_no_unreserved_filesystem_allocations() {
+    let filesystem = |file: &str| {
+        file.starts_with("kernel/src/fs/breenfs/") || file.starts_with("kernel/src/fs/ext2/")
+    };
+    let scan = scan_kernel();
+    let mut sites: Vec<_> = scan.unconditional.iter()
+        .filter(|((file, _), _)| filesystem(file))
+        .map(|((file, function), line)| format!("{file}:{line} {function}"))
+        .collect();
+    let inventory = inventory();
+    for row in inventory["rows"].as_array().unwrap() {
+        if row["owner"] == "E1-15" && row["status"] != "converted" {
+            sites.push(format!("row not converted: {} {}", row["file"], row["functions"]));
+        }
+    }
+    assert!(sites.is_empty(), "E1-15 allocation sites:\n{}", sites.join("\n"));
+}
+
 #[test]
 fn every_runtime_allocation_site_has_an_owner() {
     let scan = scan_kernel();
