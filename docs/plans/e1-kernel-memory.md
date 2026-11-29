@@ -2760,12 +2760,10 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
     is therefore unreachable from a refused allocation in the driver. The driver check is
     `contended_publication_write_completes_when_heap_refuses_a_waiter` (`tests/ahci_admission_test.py`).
     BreenFS's in-memory sweep device cannot reach the driver, so no BreenFS-side check is added.
-  - Open, for the coordinator: the RAM block device (`block/memory_device.rs`) under the volatile
-    BreenFS mount of /tmp and /run (`fs/vfs/boot.rs`, `mount_volatile_if_needed`) takes a heap
-    entry and a frame on a page's first write and reports a refusal as `IoError`. A publication
-    there abandons N and latches that mount, C3's mechanism on a device #3368 did not cover.
-    Preallocating its 64 MiB, reserving at admission, or reporting a retryable refusal is a
-    choice of that device's memory budget and interface, so this PR leaves it.
+  - The RAM block device (`block/memory_device.rs`) under the volatile BreenFS mount of /tmp
+    and /run took a heap entry and a frame on a page's first write and reported a refusal as
+    `IoError`, C3's mechanism on a device #3368 did not cover. The second review's C1 closes it
+    (below).
   - `tools/vfs-host-tests` compiles the BreenFS core through its own module list. It now declares
     `ordered`, and its error adapter drops `AhciReadError::WaiterAllocation`, which #3368 removed.
   - `tests/breenfs_commit_preemption_test.py` follows the loops this PR moved: `drain_dirty`,
@@ -2788,6 +2786,35 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
     but the decode makes five fallible requests: the workspace, the payload bytes, the payload's
     `Arc`, the item vector and the node. Each comes before any state changes. Getting to one
     would change the node's data structure, so that is left to the coordinator.
+- Second review of #3362 (3 Critical, 4 Major; DEV-39(2) details):
+  - C1: the RAM disk takes and zeroes its 16,384 pages in `MemoryDevice::new`, and
+    `write_blocks` only copies, applying DEV-93(3)'s rule (a block driver does not allocate to
+    admit a write after setup) to this device. The design had it sparse; dense costs its whole
+    64 MiB of frames, but only on boots with a read-only root and a format-3 intent, and a
+    refusal now meets the boot's volatile mount (ENOMEM) instead of a publication.
+  - C2: `MountState::memory_waits` counts refused publication steps (`wait_for_memory`).
+    Shutdown reads the wait state and the count when it closes admission, and takes a sync
+    timeout for a memory wait when N waited then, a step was refused during the sync, or N waits
+    now, because install clears `parked` and `memory_wait` before shutdown can read them.
+  - C3, rebutted for this PR: the infallible deadline push is in `task/completion.rs` and the
+    scheduler's deadline heaps, which this PR does not change. It is on main (#3369, against
+    8faaf018e), and DEV-96(2) leaves it to E1-13's timer reserve.
+  - M1: `reserve_root_release` reserves the count entry too. A count read from frozen N lives
+    in N's map, so N+1's release inserts a new one. Snapshot create needs no change: it syncs
+    first and waits while N is frozen or a replay runs.
+  - M2: `Files::reserve_open` unshares the open set and reserves its insert, and `create_open`
+    takes it before the namespace edit. The host stub of `MapState::new` uses `Arc::try_new`,
+    as the kernel's does, so the sweep can refuse it.
+  - M4, rebutted for this PR: the VirtIO stop, broken-ring and NVMe wedge cases came with
+    #3370 (4efb262dc on main); this PR's diff touches no driver or driver test.
+  - M3, open for the coordinator: a shrink plans the trim's EXTENT deletions into one
+    `EditPool` (`OpenFiles::prepare_trim`), and `btree::plan` adds per change 2 spare leaves, 2h+1 spare internal nodes and
+    3h+4 shells, plus, once a node's planned shrink crosses the merge threshold, its sibling's
+    entries as room again for each later change. The pool grows with the extent count.
+    Bounding it changes either the B-tree's interface (a planned range delete, whose cost is
+    the two boundary leaves and the path, with interior leaves released whole) or the trim's
+    phase boundary (trims in bounded batches after the size edit, with a recorded pending trim
+    beyond EOF). Both are DEV-39(2) architecture, so this PR leaves it.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 

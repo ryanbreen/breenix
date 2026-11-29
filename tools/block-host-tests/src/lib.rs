@@ -88,7 +88,7 @@ fn ram_disk_first_write_to_a_page_makes_no_allocation() {
 
     const SECTOR: usize = 512;
     let disk = MemoryDevice::new().unwrap();
-    // Three pages, none written before.
+    // Sectors 4 to 27 span pages 0 to 3, which this device has not written.
     let bytes = [0x6b; 24 * SECTOR];
     let (written, refused) = fail_alloc::fail_nth(0, || disk.write_blocks(4, 24, &bytes));
     assert_eq!((written, refused), (Ok(()), false), "the write asked the heap for memory");
@@ -98,7 +98,7 @@ fn ram_disk_first_write_to_a_page_makes_no_allocation() {
 }
 
 // The device takes its pages at setup: a refusal there, of the page vector
-// or of a page, is OutOfMemory, and a later write never sees one.
+// or of a page, is OutOfMemory.
 #[test]
 fn ram_disk_setup_refusal_is_out_of_memory() {
     use memory_device::MemoryDevice;

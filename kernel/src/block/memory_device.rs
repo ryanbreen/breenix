@@ -1,5 +1,5 @@
-//! Boot-local storage for the volatile BreenFS volume. Every page is
-//! allocated when the device is made, so a write never allocates (DEV-93(3)).
+//! Boot-local storage for the volatile BreenFS volume. `new` allocates the
+//! device's pages, and `write_blocks` only copies into them (DEV-93(3)).
 use super::{BlockDevice, BlockError};
 use alloc::vec::Vec;
 use core::{
