@@ -540,3 +540,32 @@ fn a_fatal_exec_hands_its_reclaim_room_to_the_exit() {
     }
     assert!(failures.is_empty(), "a fatal exec's exit queues without exec's reclaim room:\n{}", failures.join("\n"));
 }
+
+/// #3371 second review, Major 4: exec's close room is sized by the
+/// descriptors the commit closes, those marked FD_CLOEXEC
+/// (`close_cloexec`). Sized by every open descriptor, an ordinary open
+/// into an existing slot after the preparation made the commit's top-up
+/// ask for room it never uses, and a refusal of it ended the process.
+#[test]
+fn exec_sizes_its_close_room_by_its_cloexec_descriptors() {
+    let manager = code("kernel/src/process/manager.rs");
+    let fd = code("kernel/src/ipc/fd.rs");
+    let mut failures = Vec::new();
+    let mut bodies_read = vec![("hold_exec_room".to_string(), function(&manager, "hold_exec_room").to_string())];
+    for (index, body) in bodies(&manager, "exec_process_with_argv").into_iter().enumerate() {
+        bodies_read.push((format!("exec_process_with_argv #{index}"), body));
+    }
+    for (label, body) in &bodies_read {
+        if body.contains("open_fd_count()") {
+            failures.push(format!("{label}: close room sized by open_fd_count"));
+        }
+        if !body.contains("cloexec_fd_count()") {
+            failures.push(format!("{label}: close room not sized by cloexec_fd_count"));
+        }
+    }
+    let counts = fd.contains("fn cloexec_fd_count(") && flat(function(&fd, "cloexec_fd_count")).contains("flags::FD_CLOEXEC");
+    if !counts {
+        failures.push("cloexec_fd_count does not count FD_CLOEXEC descriptors".to_string());
+    }
+    assert!(failures.is_empty(), "exec's close room asks for room its commit does not use:\n{}", failures.join("\n"));
+}
