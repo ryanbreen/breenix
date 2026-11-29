@@ -922,3 +922,33 @@ owner, not a wait.
 - The state reads behind the DEV-85(3) snapshot adapter are not read-only: a
   read that observes a pending ACK sends it after unlocking, as DEV-86(2c)
   requires.
+
+### PR 6 third matched pair (DEV-87(2d))
+
+Detached `origin/main` at `cb4305f32` ran first as `e10-6-main3-20261129`, admitted
+at load 8.74. Head `2fa0494db` followed as `e10-6-head3-20261129` at 6.78. Both
+series used matched root and workload digests, five samples per cell and 100
+verified receipts.
+
+| Row | Main Breenix [range] | Head Breenix [range] | Change | DEV-82(2) |
+| --- | ---: | ---: | ---: | --- |
+| TCP TX (MB/s) | 258.89 [253.11–266.57] | 277.07 [272.04–282.27] | +7.02% | Pass |
+| TCP RX (MB/s) | 429.76 [414.09–436.53] | 302.77 [290.05–312.58] | -29.55% | Regression |
+| SCP up (s) | 0.1578 [0.1458–0.1736] | 0.1799 [0.1705–0.1821] | +13.96% | Regression |
+| SCP down (s) | 0.1677 [0.1627–0.1929] | 0.1966 [0.1652–0.2008] | +17.24% | Regression |
+| SSH round trip (s) | 0.0184 [0.0178–0.0201] | 0.0181 [0.0179–0.0223] | -1.79% | Pass |
+
+The head recorded 0 admission drops and 0 retransmissions over the series. At
+the head, TX samples took 498 to 531 virtio-net interrupts each, against about
+5,000 at `8c3b7ac74`. They lost 0 to 23 output claims each, and at most one ACK
+per sample waited in the backlog. PR 6 stays draft (DEV-87(3)).
+
+Open RX finding from the saved receipts: head TCP RX samples made 2,785 to
+3,928 context switches and 859 to 1,333 reschedule IPIs on CPU1, against 460
+to 605 and 269 to 350 on main. Each sample sent 9,447 to 10,024 ACK or
+window-update outputs and lost 17,900 to 25,200 output claims, 5,900 to
+8,600 of them in interrupt context. Interrupt-context receive accounted for
+70 to 81 ms of each 102 to 110 ms sample. The reader and NetRx contend for
+output ownership, and the reader is woken several times more often than on
+main. The next step is to read the receive wake and window-update path end to
+end on main and at the head, as the transmit path was read.
