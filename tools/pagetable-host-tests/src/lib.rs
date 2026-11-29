@@ -7,6 +7,23 @@ mod kernel_walk;
 #[path = "../../../kernel/src/memory/table_prepare.rs"]
 mod table_prepare;
 
+/// The kernel's lock types, at their kernel paths so the address-space core
+/// compiles here unchanged.
+mod sync {
+    #[path = "../../../../kernel/src/sync/lock_core.rs"]
+    pub mod lock_core;
+    #[path = "../../../../kernel/src/sync/sleep_lock.rs"]
+    pub mod sleep_lock;
+    #[path = "../../../../kernel/src/sync/validator.rs"]
+    pub mod validator;
+}
+
+mod memory {
+    #[path = "../../../../kernel/src/memory/address_space_core.rs"]
+    pub mod address_space_core;
+}
+
+mod address_space_checks;
 mod kernel_walk_checks;
 mod table_prepare_checks;
 
