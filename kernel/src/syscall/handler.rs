@@ -715,9 +715,7 @@ fn deliver_signals_on_syscall_return(frame: &mut SyscallFrame) -> bool {
 
     if let Some(ref mut manager) = *manager_guard {
         // Find the process for this thread
-        if let Some((_pid, process, shared_table)) =
-            manager.find_process_and_shared_table_by_thread_mut(current_thread_id)
-        {
+        if let Some((_pid, process)) = manager.find_process_by_thread_mut(current_thread_id) {
             // Check interval timers
             crate::signal::delivery::check_and_fire_alarm(process);
             crate::signal::delivery::collect_itimer_signals(process);
@@ -745,9 +743,7 @@ fn deliver_signals_on_syscall_return(frame: &mut SyscallFrame) -> bool {
             // We have deliverable signals - need to set up signal frame
             // First, switch to process's page table for signal delivery
             // (signal delivery writes to user stack memory)
-            if let Some(ref page_table) = process.page_table {
-                let page_table_frame = page_table.level_4_frame();
-                let cr3_value = page_table_frame.start_address().as_u64();
+            if let Some(cr3_value) = process.cr3_value() {
                 unsafe {
                     use x86_64::registers::control::{Cr3, Cr3Flags};
                     use x86_64::structures::paging::PhysFrame;
@@ -784,18 +780,29 @@ fn deliver_signals_on_syscall_return(frame: &mut SyscallFrame) -> bool {
                 r15: frame.r15,
             };
 
-            // Deliver the signal
-            let signal_result = crate::signal::delivery::deliver_caught_signal_on_syscall_return(
-                process,
-                shared_table,
-                &mut user_return,
-                &mut saved_regs,
-            );
-
-            // A frame that cannot be installed ends the process outside PM.
-            if let crate::signal::delivery::SignalDeliveryResult::FrameFault = signal_result {
-                drop(manager_guard);
-                crate::signal::delivery::exit_frame_fault_on_syscall_return();
+            // Choose the signal under PROCESS_MANAGER; its frame is written
+            // once the lock is released and committed under it (E2.8).
+            let signal_result =
+                crate::signal::delivery::plan_caught_signal_on_syscall_return(process);
+            drop(manager_guard);
+            let crate::signal::delivery::SignalDeliveryResult::Handler(plan) = signal_result else {
+                return false;
+            };
+            match crate::signal::delivery::install_planned_frame(&plan, &mut user_return, &mut saved_regs) {
+                Ok(()) if crate::signal::delivery::commit_planned_frame_for_thread(&plan) => {
+                    crate::arch_impl::x86_64::fpu::reset_current();
+                }
+                // A frame that cannot be installed ends the process.
+                Err(crate::memory::anon_map::PrepareWriteError::Fault) => {
+                    let _ = crate::signal::delivery::planned_frame_fault(&plan);
+                    crate::signal::delivery::exit_frame_fault_on_syscall_return();
+                }
+                // Not written, or not committed: the signal stays pending
+                // for this return's reschedule check.
+                _ => {
+                    crate::per_cpu::set_need_resched(true);
+                    return false;
+                }
             }
 
             // Copy modified values back to syscall frame
@@ -817,16 +824,6 @@ fn deliver_signals_on_syscall_return(frame: &mut SyscallFrame) -> bool {
             frame.r13 = saved_regs.r13;
             frame.r14 = saved_regs.r14;
             frame.r15 = saved_regs.r15;
-
-            // Handle termination case
-            if let crate::signal::delivery::SignalDeliveryResult::Terminated(_notification) =
-                signal_result
-            {
-                // Process was terminated by signal - switch to idle
-                crate::task::scheduler::set_need_resched();
-                crate::task::scheduler::switch_to_idle();
-                // Note: parent notification will happen through normal scheduler path
-            }
         }
     }
     false
