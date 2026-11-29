@@ -2171,8 +2171,8 @@ impl TcpConnection {
         others: impl Iterator<Item = &'a mut TcpConnection>,
     ) -> Result<u32, ()> {
         let start = self.recv_next;
-        let room = self.rx_fragment_limit.saturating_sub(self.rx_buffer.fragment_count());
         if seq != start {
+            let room = self.rx_fragment_limit.saturating_sub(self.rx_buffer.fragment_count());
             RX_GAP_SEGMENTS.fetch_add(1, Ordering::Relaxed);
             // Share the gap budget across connections and both RX sources.
             // A gap-only workload must leave enough backing for in-order data.
@@ -2187,13 +2187,11 @@ impl TcpConnection {
         }
         let end = start.wrapping_add(payload.len() as u32);
         let spans = self.pending_rx.contiguous_spans(end);
+        // Stream capacity: for each saved span, one entry holds the span and at
+        // most one more holds part of an incoming fragment split by it. An
+        // urgent byte may split one more entry. Slots are counted below as the
+        // bytes are taken, so this only sizes the allocation.
         let new_entries = payload.count() + spans + usize::from(self.rcv_up.is_some());
-        if self.pending_rx.len() + new_entries > room {
-            return Err(());
-        }
-        // For each saved span, one entry holds the span and at most one
-        // additional entry holds part of an incoming fragment split by it.
-        // An urgent byte may split one more entry.
         self.rx_buffer
             .reserve(new_entries + spans)?;
         loop {
@@ -2208,7 +2206,14 @@ impl TcpConnection {
                 let len = span.bytes.len().min(until_fin);
                 let mut pieces = Fragments::new();
                 pieces.push(span.bytes.clone()).unwrap();
-                let taken = self.take_payload(cursor, &pieces, 0, len);
+                // A span taken whole moves its slot to the stream. A part
+                // left queued keeps one slot of its own.
+                let room = self.rx_fragment_room();
+                let mut fit = self.fit_entries(cursor, &pieces, 0, len, room);
+                if fit < len {
+                    fit = self.fit_entries(cursor, &pieces, 0, len, room.saturating_sub(1));
+                }
+                let taken = self.take_payload(cursor, &pieces, 0, fit);
                 self.recv_next = cursor.wrapping_add(taken as u32);
                 if taken < len {
                     self.pending_rx.restore_front(span, taken);
@@ -2222,13 +2227,55 @@ impl TcpConnection {
             let until_span = next.map_or(usize::MAX, |at| at.wrapping_sub(cursor) as usize);
             let len = (end.wrapping_sub(cursor) as usize).min(until_span).min(until_fin);
             let offset = cursor.wrapping_sub(start) as usize;
-            let taken = self.take_payload(cursor, payload, offset, len);
+            let room = self.rx_fragment_room();
+            let fit = self.fit_entries(cursor, payload, offset, len, room);
+            let taken = self.take_payload(cursor, payload, offset, fit);
             self.recv_next = cursor.wrapping_add(taken as u32);
             if taken < len {
                 break;
             }
         }
+        if self.recv_next == start {
+            return Err(());
+        }
         Ok(self.recv_next.wrapping_sub(start))
+    }
+
+    /// The longest prefix of `len` bytes at `offset` that `take_payload` can
+    /// publish as at most `entries` new stream entries. Whenever a slot is
+    /// free, the piece at RCV.NXT fits, so an open window always makes
+    /// progress. An urgent byte leaves the stream, so the pieces on either
+    /// side of it count separately.
+    fn fit_entries(
+        &self,
+        seq: u32,
+        payload: &Fragments,
+        offset: usize,
+        len: usize,
+        entries: usize,
+    ) -> usize {
+        let fit = |offset: usize, len: usize, mut entries: usize| {
+            let mut bytes = 0;
+            for (_, range) in payload.ranges(offset, len) {
+                if entries == 0 {
+                    break;
+                }
+                entries -= 1;
+                bytes += range.len();
+            }
+            (bytes, entries)
+        };
+        if let Some(up) = self.rcv_up {
+            let at = up.wrapping_sub(seq) as usize;
+            if at < len {
+                let (before, left) = fit(offset, at, entries);
+                if before < at {
+                    return before;
+                }
+                return at + 1 + fit(offset + at + 1, len - at - 1, left).0;
+            }
+        }
+        fit(offset, len, entries).0
     }
 
     /// When the next keepalive probe is due, while SO_KEEPALIVE is on and the
