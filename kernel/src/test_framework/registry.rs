@@ -3390,11 +3390,7 @@ fn tcp_accept_waits_for_final_ack() -> TestResult {
             tcp::handle_tcp(&ip, ip.payload);
         }
     };
-    let syn_ack_seq = || {
-        tcp::with_tcp_connections(|connections| {
-            connections.get(&child_id).map(|connection| connection.send_next)
-        })
-    };
+    let syn_ack_seq = || tcp::tcp_snapshot(&child_id).map(|snapshot| snapshot.send_next);
 
     let result = (|| {
         inject(CLIENT_ISN, 0, tcp::TcpFlags::syn(), false);

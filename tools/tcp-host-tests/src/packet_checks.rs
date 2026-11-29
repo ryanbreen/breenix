@@ -802,7 +802,6 @@ fn tcp_concurrency_full_gap_budget_requests_trim_on_holder_next_pass() {
     first.send_at(first_seq.wrapping_sub(1), &[0]);
     let sack = first.sent().last().unwrap().sack.clone();
 
-
     third.send_at(third_seq, &[0xa5]);
     third.send_at(third.peer_next(), &[1, 2]);
     let mut bytes = [0; 3];
@@ -813,7 +812,9 @@ fn tcp_concurrency_full_gap_budget_requests_trim_on_holder_next_pass() {
     assert_eq!(dropped, 1);
     assert!(rejected_sack.is_empty());
     assert!(!sack.is_empty());
-    assert!(sack.iter().all(|&(_, end)| end.wrapping_sub(first_seq) <= 43));
+    assert!(sack
+        .iter()
+        .all(|&(_, end)| end.wrapping_sub(first_seq) <= 43));
     assert_eq!(third_read, Ok(3));
     assert_eq!(bytes, [1, 2, 0xa5]);
 }
@@ -821,10 +822,10 @@ fn tcp_concurrency_full_gap_budget_requests_trim_on_holder_next_pass() {
 #[test]
 fn tcp_concurrency_gap_holder_close_returns_requested_credit_once() {
     let _serial = harness::lock(5_490_000);
-    let first = Flow::connect(40568);
-    let second = Flow::connect(40569);
-    let third = Flow::connect(40570);
-    let fourth = Flow::connect(40571);
+    let first = Flow::connect(43641);
+    let second = Flow::connect(43642);
+    let third = Flow::connect(43643);
+    let fourth = Flow::connect(43644);
     let drops = || harness::stat("rx_admission_drops");
     let fill = |flow: &Flow| {
         for i in 1..=32 {
@@ -885,9 +886,9 @@ fn shared_pressure_keeps_mmio_receive_moving() {
         tcp::tcp_close_connection(&flow.id, true, false).unwrap();
     }
     assert!(!replenished, "the reader needed the copy pool to make progress");
-    // The third holder can retain a third of the 64-span budget by
-    // reclaiming slots from the first two. Its remaining arrivals hit its share.
-    assert_eq!((gap_drops, read, bytes), (32 - 64 / 3, Ok(64), packet));
+    // Only the third holder runs once the budget fills, so the first two
+    // retain all 64 spans until a later pass can service the trim request.
+    assert_eq!((gap_drops, read, bytes), (32, Ok(64), packet));
 }
 
 #[test]

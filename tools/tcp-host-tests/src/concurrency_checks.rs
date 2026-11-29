@@ -32,11 +32,14 @@ fn tcp_concurrency_receive_at_owner_release_is_delivered_once() {
                 // RX and the unrelated flow's completed receive while this
                 // owner still holds state.
                 std::thread::scope(|scope| {
-                    scope.spawn(|| {
-                        flow.send_at(seq, b"once");
-                        independent.send_at(independent.peer_next(), b"other");
-                        assert_eq!(independent.read(5), 5);
-                    }).join().unwrap();
+                    scope
+                        .spawn(|| {
+                            flow.send_at(seq, b"once");
+                            independent.send_at(independent.peer_next(), b"other");
+                            assert_eq!(independent.read(5), 5);
+                        })
+                        .join()
+                        .unwrap();
                 });
             }
         },
@@ -67,6 +70,10 @@ fn tcp_concurrency_close_reuses_tuple_with_rx_and_tx_pins() {
                 Event::Submit(43620) if !replaced.replace(true) => {
                     assert!(held().is_empty(), "device submission under {:?}", held());
                     flow.send_at(flow.peer_next(), b"old RX");
+                    assert!(
+                        !tcp::tcp_has_data(&flow.id),
+                        "RX bypassed the reserved TX handoff"
+                    );
                     abort(&flow);
                     harness::take_sent(43620);
                     let fresh = Flow::connect(43620);
@@ -82,7 +89,10 @@ fn tcp_concurrency_close_reuses_tuple_with_rx_and_tx_pins() {
     );
     let fresh = replacement.take().expect("old output reached submission");
     assert_eq!(retired.get(), 1);
-    assert!(harness::data(&fresh.sent()).is_empty(), "old data left on reused tuple");
+    assert!(
+        harness::data(&fresh.sent()).is_empty(),
+        "old data left on reused tuple"
+    );
     assert!(!tcp::tcp_has_data(&fresh.id));
     fresh.send_at(fresh.peer_next(), b"new RX");
     let mut bytes = [0; 6];
@@ -94,15 +104,36 @@ fn tcp_concurrency_close_reuses_tuple_with_rx_and_tx_pins() {
 }
 
 fn listener(port: u16) -> tcp::ListenerId {
-    tcp::tcp_listen(LOCAL_IP, port, 1, ProcessId(1), false, 64, tcp::DEFAULT_RCVBUF, None).unwrap()
+    tcp::tcp_listen(
+        LOCAL_IP,
+        port,
+        1,
+        ProcessId(1),
+        false,
+        64,
+        tcp::DEFAULT_RCVBUF,
+        None,
+    )
+    .unwrap()
 }
 
 fn deliver(child: &ConnectionId, seq: u32, ack: u32, flags: TcpFlags) {
     let wire = tcp::build_tcp_packet_with_checksum(
-        child.remote_ip, child.local_ip, child.remote_port, child.local_port,
-        seq, ack, flags, u16::MAX, &[],
+        child.remote_ip,
+        child.local_ip,
+        child.remote_port,
+        child.local_port,
+        seq,
+        ack,
+        flags,
+        u16::MAX,
+        &[],
     );
-    let ip = Ipv4Packet { src_ip: child.remote_ip, dst_ip: child.local_ip, payload: &wire };
+    let ip = Ipv4Packet {
+        src_ip: child.remote_ip,
+        dst_ip: child.local_ip,
+        payload: &wire,
+    };
     tcp::handle_tcp(&ip, wire.as_slice());
 }
 
@@ -112,10 +143,15 @@ fn tcp_concurrency_listener_close_during_ready_publication_releases_child() {
     let port = 43630;
     let old = listener(port);
     let child = ConnectionId {
-        local_ip: LOCAL_IP, local_port: port, remote_ip: PEER_IP, remote_port: PEER_PORT,
+        local_ip: LOCAL_IP,
+        local_port: port,
+        remote_ip: PEER_IP,
+        remote_port: PEER_PORT,
     };
     deliver(&child, 10, 0, TcpFlags::syn());
-    let ack = tcp::tcp_sender_info(&child).unwrap().send_next;
+    let snapshot = tcp::tcp_snapshot(&child).unwrap();
+    assert_eq!((snapshot.rx_publish_ns, snapshot.rx_len), (0, 0));
+    let ack = snapshot.send_next;
     let retired = Rc::new(Cell::new(0));
     with_hook(
         {

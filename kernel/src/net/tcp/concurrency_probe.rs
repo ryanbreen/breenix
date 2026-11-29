@@ -23,6 +23,10 @@ std::thread_local! {
 pub(super) struct Held(Lock);
 
 pub(super) fn acquire(lock: Lock) -> Held {
+    assert!(
+        crate::interrupts_masked(),
+        "{lock:?} acquired with interrupts enabled"
+    );
     HELD.with_borrow_mut(|held| {
         if let Some(&previous) = held.last() {
             let allowed = match (previous, lock) {
@@ -43,7 +47,17 @@ pub(super) fn acquire(lock: Lock) -> Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        assert_eq!(HELD.with_borrow_mut(Vec::pop), Some(self.0));
+        HELD.with_borrow_mut(|held| {
+            if held.last() == Some(&self.0) {
+                held.pop();
+            } else {
+                // The handoff unlocks state with its backlog gate still held.
+                assert!(
+                    matches!(held.as_slice(), [Lock("state", a), Lock("backlog", b)] if a == b)
+                );
+                assert_eq!(held.remove(0), self.0);
+            }
+        });
     }
 }
 

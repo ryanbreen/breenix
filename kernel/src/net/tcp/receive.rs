@@ -2,14 +2,35 @@
 use super::super::packet::{Fragment, Fragments};
 use super::seq_lt;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 const SACK_BLOCKS: usize = 4;
 const SACK_KIND: u8 = 5;
 
-// Gap admission runs under the TCP table lock. Charge each queued span
-// conservatively, even when multiple spans refer to the same backing.
+// A queued span owns one global charge even if it shares frame backing.
 static GAP_SPANS: AtomicUsize = AtomicUsize::new(0);
+const COUNT_MASK: u64 = 63;
+const NO_TRIM: u64 = COUNT_MASK;
+const TRIM_SHIFT: u32 = 6;
+const OWNER_SHIFT: u32 = 12;
+const MAX_HOLDERS: usize = 64;
+
+// Each live holder publishes its incarnation, span count and pending trim
+// target in one word. A request can only modify the observed incarnation.
+static HOLDERS: [AtomicU64; MAX_HOLDERS] = [const { AtomicU64::new(0) }; MAX_HOLDERS];
+
+fn request_trim(slot: usize, observed: u64, share: usize) {
+    let owner = observed >> OWNER_SHIFT;
+    let marked = HOLDERS[slot].fetch_update(Ordering::AcqRel, Ordering::Acquire, |word| {
+        let target = (word >> TRIM_SHIFT) & COUNT_MASK;
+        (word >> OWNER_SHIFT == owner && (word & COUNT_MASK) > share as u64).then(|| {
+            (word & !(COUNT_MASK << TRIM_SHIFT)) | (target.min(share as u64) << TRIM_SHIFT)
+        })
+    });
+    if marked.is_ok() {
+        super::note_timer_deadline(super::now_ms());
+    }
+}
 
 pub(super) struct Span {
     pub seq: u32,
@@ -34,6 +55,7 @@ pub(super) struct Pending {
     // In sequence order, disjoint, and within one receive window of RCV.NXT.
     spans: Vec<Span>,
     arrival: u64,
+    holder: Option<usize>,
     pub fin: Option<u32>,
 }
 
@@ -108,52 +130,90 @@ impl Pending {
         self.spans.pop();
     }
 
-    /// Save the whole segment's uncovered bytes within the caller's share.
-    /// Reclaim from the largest other holder only after staging succeeds.
-    pub fn insert<'a>(
+    pub fn refresh_holder(&mut self) {
+        let Some(slot) = self.holder else {
+            return;
+        };
+        let count = self.spans.len();
+        if count == 0 {
+            HOLDERS[slot].store(0, Ordering::Release);
+            self.holder = None;
+        } else {
+            let _ = HOLDERS[slot].fetch_update(Ordering::Release, Ordering::Relaxed, |word| {
+                Some((word & !COUNT_MASK) | count as u64)
+            });
+        }
+    }
+
+    pub fn trim_requested(&mut self) {
+        if let Some(slot) = self.holder {
+            let word = HOLDERS[slot].fetch_or(NO_TRIM << TRIM_SHIFT, Ordering::AcqRel);
+            let target = ((word >> TRIM_SHIFT) & COUNT_MASK) as usize;
+            self.spans.truncate(target);
+            self.refresh_holder();
+        }
+    }
+
+    /// Save every uncovered span within this socket's share and the atomic
+    /// global limit. Pressure requests a trim on the holder's own next pass.
+    pub fn insert(
         &mut self,
         seq: u32,
         payload: &Fragments,
         limit: usize,
         shared_limit: usize,
-        others: impl Iterator<Item = &'a mut Pending>,
+        incarnation: u64,
     ) -> Result<(), ()> {
         if shared_limit == 0 {
             return Err(());
         }
-        let mut holders = 1; // Include this connection's prospective charge.
+        let own_slot = self.holder;
+        let mut holders = 1;
         let mut largest = None;
         let mut largest_len = 0;
-        for other in others.filter(|other| other.len() != 0) {
-            holders += 1;
-            if other.len() > largest_len {
-                largest_len = other.len();
-                largest = Some(other);
+        for (slot, hint) in HOLDERS.iter().enumerate() {
+            let word = hint.load(Ordering::Acquire);
+            let len = (word & COUNT_MASK) as usize;
+            if len != 0 {
+                holders += usize::from(Some(slot) != own_slot);
+                if len > largest_len {
+                    largest = Some((slot, word));
+                    largest_len = len;
+                }
             }
         }
         let share = (shared_limit / holders).max(1);
-        let limit = limit.min(share);
-        // An arrival tag of 0 marks private spans until staging and reclaim
-        // finish under the TCP table lock.
+        if own_slot.is_none() {
+            let word = (incarnation << OWNER_SHIFT) | (NO_TRIM << TRIM_SHIFT);
+            self.holder = HOLDERS.iter().position(|hint| {
+                hint.compare_exchange(0, word, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            });
+            if self.holder.is_none() {
+                if let Some((slot, word)) = largest {
+                    request_trim(slot, word, share);
+                }
+                return Err(());
+            }
+        }
         let arrival = self.arrival.saturating_add(1);
         let mut next = seq;
+        let mut exhausted = false;
         let staged = payload.iter().try_for_each(|piece| {
-            let result = self.stage_spans(next, piece, limit);
+            let result = self.stage_spans(next, piece, limit.min(share), shared_limit, &mut exhausted);
             next = next.wrapping_add(piece.len() as u32);
             result
         });
         if staged.is_err() {
+            if exhausted || GAP_SPANS.load(Ordering::Acquire) >= shared_limit {
+                if let Some((slot, word)) = largest {
+                    request_trim(slot, word, share);
+                }
+            }
+            // An arrival tag of zero marks the private additions made above.
             self.spans.retain(|span| span.arrival != 0);
+            self.refresh_holder();
             return Err(());
-        }
-        let excess = GAP_SPANS.load(Ordering::Relaxed).saturating_sub(shared_limit);
-        if excess != 0 {
-            // The admission is at most one share. If it spills past the
-            // global limit, the largest peer holds enough to cover the spill.
-            // RFC 2018 §8 permits reclaiming SACKed data. Drop the farthest
-            // spans first and leave the nearest ones for gap repair.
-            let victim = largest.expect("a gap admission over budget has another holder");
-            victim.spans.truncate(largest_len - excess);
         }
         self.arrival = arrival;
         let end = seq.wrapping_add(payload.len() as u32);
@@ -163,10 +223,18 @@ impl Pending {
             }
             span.arrival = arrival;
         }
+        self.refresh_holder();
         Ok(())
     }
 
-    fn stage_spans(&mut self, mut seq: u32, payload: &Fragment, limit: usize) -> Result<(), ()> {
+    fn stage_spans(
+        &mut self,
+        mut seq: u32,
+        payload: &Fragment,
+        limit: usize,
+        shared_limit: usize,
+        exhausted: &mut bool,
+    ) -> Result<(), ()> {
         let mut offset = 0;
         let mut index = self.spans.partition_point(|span| !seq_lt(seq, span.end()));
         while offset < payload.len() {
@@ -186,8 +254,13 @@ impl Pending {
                 return Err(());
             }
             self.spans.try_reserve(1).map_err(|_| ())?;
+            if GAP_SPANS.fetch_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
+                (count < shared_limit).then_some(count + 1)
+            }).is_err() {
+                *exhausted = true;
+                return Err(());
+            }
             let bytes = payload.slice(offset..offset + uncovered);
-            GAP_SPANS.fetch_add(1, Ordering::Relaxed);
             self.spans.insert(index, Span { seq, bytes, arrival: 0 });
             seq = seq.wrapping_add(uncovered as u32);
             offset += uncovered;
@@ -241,5 +314,13 @@ impl Pending {
             option[4..].copy_from_slice(&block.end.to_be_bytes());
         }
         &encoded[..end + 2] // Two zero bytes end the option list and align it.
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(slot) = self.holder {
+            HOLDERS[slot].store(0, Ordering::Release);
+        }
     }
 }

@@ -322,8 +322,23 @@ pub mod tracing {
     }
 }
 
+std::thread_local! {
+    static IRQ_MASKED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
 pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            IRQ_MASKED.set(self.0);
+        }
+    }
+    let _restore = Restore(IRQ_MASKED.replace(true));
     f()
+}
+
+pub(crate) fn interrupts_masked() -> bool {
+    IRQ_MASKED.get()
 }
 
 pub fn arch_halt_with_interrupts() {}

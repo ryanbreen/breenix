@@ -246,11 +246,9 @@ or next-deadline selection. Use the wheel's populated buckets to find the next
 deadline. Measure pacing resolution before making it the default.
 [Varghese and Lauck, Hashed and Hierarchical Timing Wheels](https://www.cs.columbia.edu/~nahum/w6998/papers/sosp87-timing-wheels.pdf).
 
-### Lock order pending coordinator ruling
+### Lock order (ruled by DEV-83)
 
-The current TCP table lock serializes state, index changes and listener
-admission. Splitting it introduces the order below. PRs 6, 7, 11 and 12
-require a coordinator ruling on it under DEV-39(2).
+DEV-83(3) approves this order for PRs 6, 7, 11 and 12.
 
 - A socket owner may take its own backlog gate while holding socket state for
   the empty-check and release handoff. RX enqueues under the gate and drops it
@@ -276,8 +274,12 @@ require a coordinator ruling on it under DEV-39(2).
   taking any socket state lock. Receive readers pin a reference from a
   snapshot and revalidate before delivery.
 
-These are the only nestings proposed among E10 network locks. Routing,
-device submission and notifications run after the network locks are released.
+- Mask interrupts on every acquisition of a lock the receive path may
+  take in interrupt or completion context, including the backlog gate,
+  any timer-wheel lock used in those contexts, and UDP snapshot publication.
+
+These are the approved nestings among E10 network locks. Release the
+network locks before routing, device submission, wakes or notifications.
 
 ### Socket memory, readiness and local delivery
 
@@ -805,3 +807,47 @@ Known limits (Minors 3 and 4 of the #3364 Opus review, recorded and not fixed he
   advertised right edge can move left (the window shrinks), which RFC 9293
   §3.8.6 discourages. The byte-limited window moves left only by window-scale
   rounding, less than `2^shift` bytes per window update.
+
+
+### PR 6 details (DEV-39(2), DEV-83, DEV-85)
+
+- Bind and listener indexes select one of 16 shards by port so both exact
+  and wildcard listeners on that port are available under one acquisition.
+  Established shards mix the local and remote ports and remote address so
+  children of one listener can occupy different shards. The existing
+  keyed buckets still compare the complete key.
+- Bind entries carry the incarnation reference and read its published reuse
+  and expiry values because a bind conflict check cannot acquire protocol
+  state from a shard. Unlink compares the pinned incarnation in both indexes.
+- A listener reserves both its pending slot and room in the ready queue
+  before publishing a child to the established index. Closing detaches both
+  queues before taking any child lock. Pooling pending and ready capacity
+  preserves the existing backlog limit when applications change it.
+- The RX backlog grows on contention, up to 32 segments, and an owner drains
+  up to 16 at a time. Direct RX retains only the accepted range. A contended
+  arrival retains the driver-owned fragments or copies the borrowed data into
+  the existing pool because its driver buffer can expire before the owner
+  runs. The worker retries a budgeted pass through the durable wake path.
+- The output owner stamps one packet or offload batch before submitting it.
+  An ACK arriving during submission waits on that incarnation's RX backlog
+  until the owner commits the flight or records the refusal, so a full ring
+  leaves the unsent range out of the flight. Once a submission has claimed
+  publication, close keeps the old tuple reserved until that submission
+  returns. Prepared work that has yet to claim publication is cancelled by
+  close. TCP and DMA continue to retire their references independently.
+- Gap charges use the existing atomic global count. A bounded array of
+  atomic holder hints carries the incarnation, span count and requested
+  target. The holder sheds the highest spans on its own next pass and
+  teardown returns any remaining charges. This replaces synchronous peer
+  eviction under DEV-85(2). The in-order repair rule from DEV-84 still applies.
+- Option snapshots carry their publication order because the fd's option lock
+  and TCP state must be acquired separately. The descriptor reserves
+  bind, connect, listen and disconnect transitions before releasing its own
+  metadata lock for network work. For diagnostics the snapshot adapter pins
+  through the index and copies the requested fields under just one state lock.
+- PR 6 keeps the timer scan and pins entries before visiting their state.
+  The timer wheel and its visit-count check are PR 7.
+- The production lock probes verify ordering and interrupt masking in the
+  scripted host peers. The rig's `network,tcp-send,tcp-recv` selection also
+  measures the bundled SSH round-trip row. Its case list has no concurrent
+  flows row.

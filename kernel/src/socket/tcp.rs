@@ -15,6 +15,7 @@
 //! dissolves a connection, and MSG_TRUNC on a stream discards the bytes.
 
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
 use super::addr::SockAddr;
@@ -50,6 +51,7 @@ pub enum TcpSockState {
 
 struct Inner {
     state: TcpSockState,
+    changing: bool,
     /// The address and port bind() gave, which connect to AF_UNSPEC returns
     /// the socket to.
     bound: Option<([u8; 4], u16)>,
@@ -59,11 +61,24 @@ pub struct TcpSock {
     inner: Mutex<Inner>,
 }
 
+// Reserve the task-side transition without holding the descriptor lock across
+// TCP index changes, submission or notifications.
+struct StateChange<'a>(&'a TcpSock);
+
+impl Drop for StateChange<'_> {
+    fn drop(&mut self) {
+        self.0.inner.lock().changing = false;
+    }
+}
+
+static NEXT_OPTION_SNAPSHOT: AtomicU64 = AtomicU64::new(1);
+
 impl TcpSock {
     pub fn new() -> TcpSock {
         TcpSock {
             inner: Mutex::new(Inner {
                 state: TcpSockState::Unbound,
+                changing: false,
                 bound: None,
             }),
         }
@@ -74,6 +89,7 @@ impl TcpSock {
         TcpSock {
             inner: Mutex::new(Inner {
                 state: TcpSockState::Connected(conn),
+                changing: false,
                 bound: None,
             }),
         }
@@ -206,6 +222,15 @@ impl TcpSock {
         self.inner.lock().state
     }
 
+    fn begin_change(&self, busy: i32) -> Result<StateChange<'_>, i32> {
+        let mut inner = self.inner.lock();
+        if inner.changing {
+            return Err(busy);
+        }
+        inner.changing = true;
+        Ok(StateChange(self))
+    }
+
     /// The connection this socket carries, once connect or accept made one.
     pub fn connection(&self) -> Option<ConnectionId> {
         match self.state() {
@@ -221,6 +246,7 @@ impl TcpSock {
         TcpSock {
             inner: Mutex::new(Inner {
                 state,
+                changing: false,
                 bound: inner.bound.take(),
             }),
         }
@@ -231,24 +257,26 @@ impl TcpSock {
     /// address bind() gave, or to unbound.
     fn disconnect(&self, sk: &Socket) -> Result<(), i32> {
         let reuse = sk.common.reuseaddr();
-        let mut inner = self.inner.lock();
-        match inner.state {
+        let change = self.begin_change(errno::EALREADY)?;
+        match self.state() {
             TcpSockState::Unbound | TcpSockState::Bound { .. } => return Ok(()),
             TcpSockState::Listening { id, .. } => tcp::tcp_unlisten(id),
             TcpSockState::Connected(conn) => {
                 let _ = tcp::tcp_close_connection(&conn, true, reuse);
             }
         }
-        inner.state = match inner.bound {
-            Some((addr, port)) if tcp::tcp_bind_port(addr, port, reuse).is_ok() => {
+        let bound = self.inner.lock().bound;
+        let rebound = bound.filter(|&(addr, port)| tcp::tcp_bind_port(addr, port, reuse).is_ok());
+        {
+            let mut inner = self.inner.lock();
+            inner.bound = rebound;
+            inner.state = if let Some((addr, port)) = rebound {
                 TcpSockState::Bound { addr, port }
-            }
-            _ => {
-                inner.bound = None;
+            } else {
                 TcpSockState::Unbound
-            }
-        };
-        drop(inner);
+            };
+        }
+        drop(change);
         crate::net::drain_loopback_queue();
         Ok(())
     }
@@ -279,16 +307,31 @@ fn is_local_addr(addr: [u8; 4]) -> bool {
 
 /// Apply the socket's options when a connection is made and as they change.
 fn apply_options(sk: &Socket, conn: &ConnectionId) -> bool {
-    tcp::tcp_set_options(conn, || {
-        sk.common.with_opts(|o| tcp::ConnOptions {
+    let (revision, options) = sk.common.with_opts(|o| {
+        (
+        NEXT_OPTION_SNAPSHOT.fetch_add(1, Ordering::Relaxed),
+        tcp::ConnOptions {
             rcvbuf: o.rcvbuf,
             sndbuf: o.sndbuf,
             keepalive: o.keepalive,
             nodelay: o.nodelay,
             reuse: o.reuseaddr,
             ttl: o.ttl,
-        })
-    })
+        },
+    )
+    });
+    tcp::tcp_set_options(conn, revision, options)
+}
+
+fn apply_listener_options(sk: &Socket, id: ListenerId) {
+    let (revision, ttl, rcvbuf) = sk.common.with_opts(|o| {
+        (
+            NEXT_OPTION_SNAPSHOT.fetch_add(1, Ordering::Relaxed),
+            o.ttl,
+            o.rcvbuf,
+        )
+    });
+    tcp::tcp_set_listener_options(id, revision, ttl, rcvbuf);
 }
 
 /// SO_LINGER with a positive time: wait, at most that long, for the peer to
@@ -331,8 +374,8 @@ impl ProtoOps for TcpSock {
                 .map_err(|errno| errno as i32)?;
         }
         let reuse = sk.common.reuseaddr();
-        let mut inner = self.inner.lock();
-        if !matches!(inner.state, TcpSockState::Unbound) {
+        let _change = self.begin_change(errno::EINVAL)?;
+        if !matches!(self.state(), TcpSockState::Unbound) {
             return Err(errno::EINVAL);
         }
         if !is_local_addr(addr) {
@@ -344,6 +387,7 @@ impl ProtoOps for TcpSock {
             tcp::tcp_bind_port(addr, port, reuse)?;
             port
         };
+        let mut inner = self.inner.lock();
         inner.state = TcpSockState::Bound { addr, port };
         inner.bound = Some((addr, port));
         Ok(())
@@ -353,9 +397,9 @@ impl ProtoOps for TcpSock {
         let backlog = backlog.max(0) as usize;
         let pid = super::object::caller_pid();
         let reuse = sk.common.reuseaddr();
-        let mut inner = self.inner.lock();
+        let _change = self.begin_change(errno::EINVAL)?;
         let (ttl, rcvbuf) = sk.common.with_opts(|o| (o.ttl, o.rcvbuf));
-        let (addr, port, autobound) = match inner.state {
+        let (addr, port, autobound) = match self.state() {
             TcpSockState::Bound { addr, port } => (addr, port, false),
             // Linux binds a socket that was never bound to an ephemeral port.
             TcpSockState::Unbound => ([0; 4], tcp::tcp_bind_ephemeral([0; 4])?, true),
@@ -377,7 +421,8 @@ impl ProtoOps for TcpSock {
             Some(Arc::downgrade(sk)),
         ) {
             Ok(id) => {
-                inner.state = TcpSockState::Listening { addr, port, id };
+                self.inner.lock().state = TcpSockState::Listening { addr, port, id };
+                apply_listener_options(sk, id);
                 Ok(())
             }
             // A socket that bound keeps its binding; an ephemeral one gives
@@ -431,9 +476,9 @@ impl ProtoOps for TcpSock {
         };
         let pid = super::object::caller_pid();
         let conn = {
-            let mut inner = self.inner.lock();
+            let _change = self.begin_change(errno::EALREADY)?;
             let (ttl, rcvbuf) = sk.common.with_opts(|o| (o.ttl, o.rcvbuf));
-            let (bind_addr, local_port, autobound) = match inner.state {
+            let (bind_addr, local_port, autobound) = match self.state() {
                 // An exhausted ephemeral range is EADDRNOTAVAIL for connect.
                 TcpSockState::Unbound => match tcp::tcp_bind_ephemeral([0; 4]) {
                     Ok(port) => ([0; 4], port, true),
@@ -464,8 +509,8 @@ impl ProtoOps for TcpSock {
                 };
             tcp::tcp_prepare_stream(&conn);
             tcp::tcp_set_owner(&conn, Arc::downgrade(sk));
+            self.inner.lock().state = TcpSockState::Connected(conn);
             apply_options(sk, &conn);
-            inner.state = TcpSockState::Connected(conn);
             conn
         };
         // The loopback SYN, SYN+ACK and ACK go through now, with no lock held.
@@ -657,7 +702,7 @@ impl ProtoOps for TcpSock {
                 }
             }
             TcpSockState::Listening { id, .. } => {
-                tcp::tcp_set_listener_options(id, || sk.common.with_opts(|o| (o.ttl, o.rcvbuf)));
+                apply_listener_options(sk, id);
             }
             _ => {}
         }
