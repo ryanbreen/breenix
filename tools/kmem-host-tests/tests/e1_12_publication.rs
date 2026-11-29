@@ -228,3 +228,23 @@ fn mprotect_prepares_every_vma_before_changing_one() {
     before(&code, ".abandon(", "file_map::protect_commit(", what);
     before(&code, "resolve_cow_write(", "file_map::protect_commit(", what);
 }
+
+/// A shared writable mapping clears its file's set-ID bits (and changes its
+/// ctime) before the mapping is published, outside PROCESS_MANAGER. The
+/// refusals that need no PROCESS_MANAGER come before that clear: mmap's
+/// population and its room for the VMA and the binding, and mprotect's
+/// coverage, access and RLIMIT_DATA checks and its room for the VMA splits
+/// and file parts.
+#[test]
+fn set_id_bits_are_cleared_after_the_refusals_that_can_come_first() {
+    let mm = "kernel/src/syscall/mmap.rs";
+    let file = only(mm, "map_file");
+    before(&file, "file_map::populate_stream(", "drop_writer_privilege(", "map_file");
+    before(&file, "reserve_binding(", "drop_writer_privilege(", "map_file");
+    at(&only(mm, "sys_mmap"), "vmas.try_reserve(3)", "sys_mmap");
+    let protect = only(mm, "sys_mprotect");
+    let what = "sys_mprotect";
+    before(&protect, "mprotect_allowed(", "drop_writer_privilege(", what);
+    before(&protect, "limits::DATA", "drop_writer_privilege(", what);
+    before(&protect, "plans.try_reserve(", "drop_writer_privilege(", what);
+}
