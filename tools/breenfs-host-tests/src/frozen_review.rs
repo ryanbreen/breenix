@@ -768,6 +768,9 @@ enum Sweep {
     // Review C6: a snapshot create into a catalogue whose ordered-map
     // node is full.
     Catalogue,
+    // Review C2 on #3362: a write extends a file whose inode is in a leaf
+    // this generation has not copied, after an acknowledged write elsewhere.
+    ExtendingWrite,
     AdmitWrite,
     AdmitEdit(NamespaceEdit),
     Edit(NamespaceEdit),
@@ -779,6 +782,7 @@ const SWEEPS: &[Sweep] = &[
     Sweep::ReplayOpen,
     Sweep::RetainTouch,
     Sweep::Catalogue,
+    Sweep::ExtendingWrite,
     Sweep::AdmitWrite,
     Sweep::AdmitEdit(NamespaceEdit::Create),
     Sweep::AdmitEdit(NamespaceEdit::Rename),
@@ -806,6 +810,14 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
         for i in 0u8.. {
             if fs.inner.state.lock().roots.len() >= 11 { break; }
             fs.snapshot_request(&snapshot(&[b's', b'0' + i / 10, b'0' + i % 10], 0), true).unwrap();
+        }
+    }
+    if matches!(case, Sweep::ExtendingWrite) {
+        // Enough inodes that the last one's item is in another leaf than
+        // the acknowledged file's.
+        for i in 0..300u32 {
+            let name = [b'f', b'0' + (i / 100) as u8, b'0' + (i / 10 % 10) as u8, b'0' + (i % 10) as u8];
+            fs.create(ROOT_DIR, &name, regular()).unwrap();
         }
     }
     let node = open(&fs, b"file");
@@ -873,6 +885,19 @@ fn sweep_case(case: Sweep, ordinal: usize) -> usize {
             writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
             assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
             edited = Some((NamespaceEdit::Snapshot, result.is_ok()));
+            points
+        }
+        Sweep::ExtendingWrite => {
+            let far = open(&fs, b"f299");
+            let (result, points) = sweep_allocation(ordinal, || write_at(&fs, &far, 0, NEXT)
+                .map(|bytes| assert_eq!(bytes, NEXT.len())).map_err(WriteError::errno));
+            writable_with_acknowledged_bytes(&fs, &node, (case, ordinal, result));
+            assert!(matches!(result, Ok(()) | Err(Errno(ENOMEM))), "{result:?}");
+            let expected: &[u8] = if result.is_ok() { NEXT } else { &[] };
+            assert_eq!(read_at(&fs, &far, 0, NEXT.len()), expected);
+            fs.fsync(&far, false).unwrap();
+            let (_, cold) = mount(disk.image(), false, 2_415_156_107);
+            assert_eq!(read_at(&cold, &open(&cold, b"f299"), 0, NEXT.len()), expected);
             points
         }
         Sweep::AdmitWrite | Sweep::AdmitEdit(_) => {
