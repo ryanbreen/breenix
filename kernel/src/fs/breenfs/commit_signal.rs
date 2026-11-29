@@ -8,6 +8,9 @@ pub struct CommitSignal {
     pub mappings: AtomicBool,
     pub started: AtomicBool,
     pub stop: AtomicBool,
+    // A VNode's last release left its cache dirty: the worker takes the
+    // queued node notifications (E3 plan 4.2).
+    pub released: AtomicBool,
     // Worker requests do not change admission or complete an fsync.
     pub worker: WakeSignal,
     waiters: WakeSignal,
@@ -83,6 +86,7 @@ impl CommitSignal {
             mappings: AtomicBool::new(false),
             started: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            released: AtomicBool::new(false),
             worker: WakeSignal::new(),
             waiters: WakeSignal::new(),
         }

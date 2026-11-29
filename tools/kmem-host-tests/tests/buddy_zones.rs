@@ -39,7 +39,7 @@ const BASE: u64 = GIB / PAGE;
 /// A world of one `DMA32` zone over `frames` frames at 1 GiB, plus the pages
 /// the metadata is carved from, sealed with no `NORMAL` zone.
 fn one_zone(frames: u64, class: Mobility) -> World {
-    let world = World::new(&[(GIB, GIB + frames * PAGE + (frames * 32).next_multiple_of(PAGE) + 4 * MIB)]);
+    let world = World::new(&[(GIB, GIB + frames * PAGE + (frames * size_of::<frame_meta::FrameMeta>() as u64).next_multiple_of(PAGE) + 4 * MIB)]);
     world.seed(DMA32, BASE, BASE + frames, class);
     world.seal(0);
     world

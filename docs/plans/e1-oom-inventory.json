@@ -2897,7 +2897,26 @@
    "rollback": "a refused claim is not published and a refused fill batch drops before its merge",
    "functions": [
     "claim_pages",
-    "fill_claimed"
+    "fill_claimed",
+    "merge_batch"
+   ]
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "Lru::insert links the page through its frame descriptor and does not allocate",
+   "rollback": "nothing to roll back: the page is already in its cache's tree",
+   "functions": [
+    "lru_insert"
+   ]
+  },
+  {
+   "file": "kernel/src/fs/breenfs/vfs.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM from CacheIndex::reserve (try_reserve) in open_locked before a VNode exists and in create_open before the namespace edit; insert then uses the reserved room and does not allocate",
+   "rollback": "nothing to roll back: the refused open or create has changed nothing, and create_open releases its grant",
+   "functions": [
+    "CacheIndex::insert"
    ]
   },
   {
@@ -2932,7 +2951,7 @@
     "MapState::prepare_write",
     "MapState::writeback_snapshot",
     "PageVec::merge_reserved",
-    "PageVec::try_insert",
+    "PageMap::try_insert",
     "bind",
     "dontcopy_ranges",
     "entry_flags",

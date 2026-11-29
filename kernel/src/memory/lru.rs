@@ -229,7 +229,7 @@ impl Lru {
     pub fn age_active<P: PageLinks>(&mut self, pages: &mut P, budget: usize) -> usize {
         let mut moved = 0;
         let mut looked = 0;
-        while looked < budget && self.inactive.len < self.active.len / 2 && self.active.tail != NIL {
+        while looked < budget && self.inactive.len * 2 < self.active.len && self.active.tail != NIL {
             looked += 1;
             let page = self.active.tail;
             let links = self.active.unlink(pages, page);

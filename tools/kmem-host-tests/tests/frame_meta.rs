@@ -497,8 +497,10 @@ fn each_usable_frame_has_one_entry_and_holes_have_none() {
 
 /// 64 ranges of 768 KiB, spread across 1 TiB. A layout that needs a
 /// contiguous 1 MiB array per section fits in 0 of the 64. The page-granular
-/// layout places the metadata in at most 192 pages, with one root page, at
-/// most 16 leaf pages and at most 64 descriptors, under 200 KiB together.
+/// layout places the metadata in at most one page more per range than 768 KiB
+/// covers (192 pages at 32-byte entries, 256 at E3's 64-byte ones), with one
+/// root page, at most 16 leaf pages and at most 64 descriptors, no larger
+/// together than those pages (196 KiB at 32-byte entries).
 #[test]
 fn sparse_ranges_across_a_terabyte_need_no_large_run() {
     let ranges: Vec<(u64, u64)> = (0..64u64)
@@ -514,11 +516,14 @@ fn sparse_ranges_across_a_terabyte_need_no_large_run() {
     let map = frame_meta::build(&mut set, &memory).expect("frame metadata");
     let stats = map.stats();
 
-    assert!(stats.metadata_pages <= 192, "{stats:?}");
+    let covered = frame_meta::ENTRIES_PER_PAGE as u64 * PAGE;
+    assert!(stats.metadata_pages as u64 <= 64 * (((768u64 << 10).div_ceil(covered)) + 1), "{stats:?}");
     assert_eq!(stats.root_pages, 1, "{stats:?}");
     assert!(stats.leaf_pages <= 16 && stats.sections <= 64, "{stats:?}");
     let directory = (stats.root_pages + stats.leaf_pages + stats.descriptor_pages) as u64 * PAGE;
-    assert!(directory < 200 << 10, "{stats:?}");
+    // A section descriptor holds a pointer per metadata page of 2^15 frames.
+    let descriptor = (1u64 << 15) / frame_meta::ENTRIES_PER_PAGE as u64 * 8;
+    assert!(directory <= 17 * PAGE + (64 * descriptor).next_multiple_of(PAGE), "{stats:?}");
 
     for range in set.iter() {
         for pfn in range.start / PAGE..range.end / PAGE {

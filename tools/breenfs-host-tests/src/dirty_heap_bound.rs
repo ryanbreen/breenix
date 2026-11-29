@@ -251,7 +251,7 @@ fn small_file_creates_need_no_vmap_sized_writeback_buffers() {
 
 #[test]
 fn multi_page_writeback_reserves_only_the_dirty_run() {
-    let mut pages = crate::dirty::DirtyPages::default();
+    let mut pages = super::super::dirty::DirtyPages::default();
     let mut bytes = [0; 2 * BLOCK_SIZE];
     fill(&mut bytes, 0);
     pages.write(0, &bytes, |_, _| unreachable!()).unwrap();

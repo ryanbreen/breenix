@@ -105,7 +105,7 @@ fn replay(files: usize) {
             for i in 0..files {
                 let ino = 16+i as u64;
                 let inode = state.files.inode(ino).unwrap();
-                let node = fs.new_node(ino, inode, state.durable.generation).unwrap();
+                let node = fs.new_node(ino, inode, state.durable.generation, None).unwrap();
                 let entry = state.nodes.entry(ino).or_default();
                 entry.node = Arc::downgrade(&node);
                 entry.touched = Some(node.pin::<NodePin<outstanding_grants::NoWait>>().unwrap().touched.clone());

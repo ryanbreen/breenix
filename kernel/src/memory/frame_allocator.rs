@@ -387,6 +387,13 @@ pub(crate) fn release_external_leaf_frame(frame: PhysFrame) -> ReturnOutcome {
     return_lease(current_lease_for_frame(frame))
 }
 
+/// The metadata entry of an allocated frame, whose page-cache descriptor
+/// fields the file cache keeps (E3 plan 4.4). The caller holds a reference
+/// to the frame.
+pub(crate) fn frame_desc(frame: PhysFrame) -> Option<&'static super::frame_meta::FrameMeta> {
+    frame_meta()?.entry(pfn(frame))
+}
+
 /// Derive one mapping reference from allocator state before its descriptor is
 /// published. The caller must roll the reference back if mapping fails.
 pub(crate) fn acquire_leaf_mapping(frame: PhysFrame) -> Result<LeafMappingClass, &'static str> {

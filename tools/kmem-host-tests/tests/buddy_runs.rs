@@ -94,7 +94,11 @@ fn a_2mib_run_returns_after_the_frontier_passes_seed_e1080001() {
     while let Some(pfn) = allocator.one() {
         taken.push(pfn);
     }
-    assert!(taken.len() > frames - 256, "the map less its metadata is allocated");
+    // The metadata takes one page per ENTRIES_PER_PAGE frames and a few
+    // directory pages; twice the former bounds both (256 at 32-byte entries,
+    // 512 at E3's 64-byte ones).
+    let metadata = 2 * frames / frame_meta::ENTRIES_PER_PAGE;
+    assert!(taken.len() > frames - metadata, "the map less its metadata is allocated");
 
     let run_start = base + 7 * 512;
     let mut back: Vec<u64> = taken.iter().copied().filter(|&pfn| (run_start..run_start + 512).contains(&pfn)).collect();

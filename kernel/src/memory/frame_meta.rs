@@ -44,8 +44,10 @@ const NO_FRAME: u64 = u64::MAX;
 
 /// The state of one 4 KiB frame (4.3). `next` and `slab` are the two words
 /// of the plan's `use` union: a free buddy head uses both as its list links;
-/// a slab page, and the first frame of a vmap allocation, the second.
-#[repr(C, align(32))]
+/// a slab page, and the first frame of a vmap allocation, the second; a page
+/// on a page-cache LRU list, both (E3 plan 4.4). The last 32 bytes are the
+/// page-cache descriptor fields of E3 plan 4.4, which E1 5.7 reserved.
+#[repr(C, align(64))]
 pub struct FrameMeta {
     /// Two state bits and a 30-bit generation that only increases.
     state_gen: AtomicU32,
@@ -74,6 +76,18 @@ pub struct FrameMeta {
     /// plan's `use` union), and the buddy clears it when it hands the frame
     /// out.
     slab: AtomicU64,
+    /// The address of the file cache whose tree holds this frame, while it
+    /// holds it or a reclaim scan has it isolated; 0 otherwise (E3 4.4).
+    cache: AtomicU64,
+    /// The frame's page index in that file.
+    index: AtomicU64,
+    /// The page-cache flags (`file_map::PG_*`), the LRU bits in the low byte.
+    pflags: AtomicU32,
+    /// Bumped by each store fault through a shared writable mapping, so a
+    /// writeback snapshot can tell whether the page changed after it.
+    version: AtomicU32,
+    /// The BreenFS generation that holds the page's staged dirty bytes.
+    dirty_gen: AtomicU64,
 }
 
 /// `flags`: the first frame of a free block on a buddy list.
@@ -86,7 +100,7 @@ const CLASS_SHIFT: u32 = 3;
 /// `flags`: the mobility class.
 pub const CLASS_MASK: u8 = 0b11 << CLASS_SHIFT;
 
-const _: () = assert!(size_of::<FrameMeta>() == 32);
+const _: () = assert!(size_of::<FrameMeta>() == 64);
 
 impl FrameMeta {
     pub fn state(&self) -> u32 {
@@ -214,6 +228,69 @@ impl FrameMeta {
     /// allocation is freed.
     pub fn set_vmap_record(&self, record: u64) {
         self.slab.store(record, Ordering::Release);
+    }
+
+    /// The owning file cache's address, or 0 (E3 plan 4.4).
+    #[inline]
+    pub fn cache(&self) -> u64 {
+        self.cache.load(Ordering::Acquire)
+    }
+
+    /// Record the frame's owner and page index as it enters a cache's tree,
+    /// with its page flags cleared; `set_cache(0, 0)` as it leaves.
+    #[inline]
+    pub fn set_cache(&self, cache: u64, index: u64) {
+        self.index.store(index, Ordering::Relaxed);
+        if cache != 0 {
+            self.pflags.store(0, Ordering::Relaxed);
+        }
+        self.cache.store(cache, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn page_index(&self) -> u64 {
+        self.index.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    pub fn pflags(&self) -> u32 {
+        self.pflags.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn pflags_set(&self, bits: u32) {
+        self.pflags.fetch_or(bits, Ordering::AcqRel);
+    }
+
+    #[inline]
+    pub fn pflags_clear(&self, bits: u32) {
+        self.pflags.fetch_and(!bits, Ordering::AcqRel);
+    }
+
+    /// Replace the flags with `new` if they hold `current`; else return them.
+    #[inline]
+    pub fn pflags_exchange(&self, current: u32, new: u32) -> Result<u32, u32> {
+        self.pflags.compare_exchange(current, new, Ordering::AcqRel, Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn version(&self) -> u32 {
+        self.version.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn bump_version(&self) {
+        self.version.fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[inline]
+    pub fn dirty_gen(&self) -> u64 {
+        self.dirty_gen.load(Ordering::Acquire)
+    }
+
+    #[inline]
+    pub fn set_dirty_gen(&self, generation: u64) {
+        self.dirty_gen.store(generation, Ordering::Release);
     }
 }
 
@@ -962,6 +1039,11 @@ pub fn build(set: &mut RangeSet, storage: &impl RangeStorage) -> Result<FrameMet
                             block_class: AtomicU8::new(0),
                             next: AtomicU64::new(NO_FRAME),
                             slab: AtomicU64::new(0),
+                            cache: AtomicU64::new(0),
+                            index: AtomicU64::new(0),
+                            pflags: AtomicU32::new(0),
+                            version: AtomicU32::new(0),
+                            dirty_gen: AtomicU64::new(0),
                         });
                     }
                     *page_slot = entries.cast::<MetaPage>();
