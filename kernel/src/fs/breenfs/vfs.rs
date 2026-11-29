@@ -1270,7 +1270,7 @@ struct NodePin<W: Wait + 'static> {
 impl<W: Wait + 'static> Drop for NodePin<W> {
     fn drop(&mut self) {
         self.mount.events.push(&self.touched);
-        // Dirty pages are not reclaimable, and an orphan's are never written
+        // Dirty pages are not reclaimable, and an orphan's are not written
         // back: its cache leaves the index only when the mount takes this
         // notification, so the worker is asked to take it now rather than
         // at the next unrelated open (E3 plan 4.2).

@@ -407,7 +407,7 @@ fn a_writeback_copies_no_frame_freed_after_its_snapshot() {
     }
 }
 
-/// Direct reclaim over clean, unbound pages that were all referenced: its
+/// Direct reclaim over clean, unbound pages (32 of 32 referenced): its
 /// first batch promotes them to the active list, which leaves the inactive
 /// list empty, and the call still has a batch of scan budget for aging
 /// them back. It frees pages with that budget. Red at 4ddbaf390, where the
@@ -425,7 +425,7 @@ fn direct_reclaim_ages_promoted_pages_within_its_budget() {
     assert!(report.scanned <= 2 * RECLAIM_BATCH, "pages looked at: {report:?}");
 }
 
-/// Under sustained pressure with nothing reclaimable, each pass frees 0.
+/// Under sustained pressure with 0 reclaimable pages, each pass frees 0.
 /// The round after such a pass waits its full period: its wait's early
 /// condition is false, so the daemon does not run pass after pass. Red at
 /// 4ddbaf390, where the early condition was the pressure itself, already

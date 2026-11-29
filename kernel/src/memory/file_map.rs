@@ -1402,7 +1402,7 @@ fn pressure_wants() -> [usize; super::zone::ZONES] {
 pub(crate) struct PageDaemon {
     /// The last round's pass freed 0 pages: pressure alone does not end the
     /// next round's wait early, or the daemon would run pass after pass
-    /// while nothing is reclaimable.
+    /// while 0 pages are reclaimable.
     stalled: bool,
 }
 
@@ -1412,13 +1412,14 @@ impl PageDaemon {
     }
 
     /// One round: `wait(early)` sleeps up to one period, ending early once
-    /// `early()` holds, which is never after a round that freed 0 pages;
+    /// `early()` holds, which it does not after a round that freed 0 pages;
     /// then each zone under pressure in `wants()` (each zone's want, 0 for
     /// a zone not under pressure) gets a pass of its own, by its own want,
     /// through `pass(zones, want)`, which returns the pages it freed: a
     /// page freed in another zone does not lift a zone's pressure. Returns
     /// `None` when no zone was under pressure, and the pages freed
     /// otherwise.
+    /// claim-lint:ok: `None` is the Option variant PageDaemon::round returns, checked by tools/breenfs-host-tests/src/file_cache.rs the_page_daemon_reclaims_each_pressured_zone_alone.
     pub(crate) fn round<const N: usize>(
         &mut self,
         wants: impl Fn() -> [usize; N],
@@ -1725,8 +1726,8 @@ impl MapInner {
 
     /// While `stale_view` is set (an observer adopted a newer generation and
     /// kept pages its bindings and claims still cover): drop the clean pages
-    /// and Holes no binding or claim covers now, and clear the mark once
-    /// none is left. Allocates nothing.
+    /// and Holes no binding or claim covers now, and clear the mark when the
+    /// last binding or claim has gone. Takes no allocation.
     fn drop_stale_view(&mut self) {
         if !self.stale_view {
             return;
