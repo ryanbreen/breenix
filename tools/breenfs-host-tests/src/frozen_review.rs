@@ -1551,3 +1551,21 @@ fn m7_the_space_that_admits_a_shrink_finishes_its_trim() {
     let bytes = read_at(&fs, &node, 0, old_size as usize);
     assert!(bytes[BLOCK_SIZE..].iter().all(|&byte| byte == 0), "a trimmed extent's bytes came back");
 }
+
+// Review M8 on #3362: a write that starts at RLIMIT_FSIZE is refused for the
+// limit (the caller raises SIGXFSZ), not for the trim it would finish first.
+// With every block granted away, a trim batch cannot be admitted.
+#[test]
+fn m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim() {
+    let block = BLOCK_SIZE as u64;
+    let (_, fs) = mount(fragmented_image(), true, 2_415_156_208);
+    let node = open(&fs, b"frag");
+    assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+    assert!(fs.inner.state.lock().files.pending_trim(node.ino).is_some(), "the shrink left no trim pending");
+    let held = hold_all_but(&fs, 0);
+    let at_limit = |at| fs.write(&node, WriteReq { at, limit: block, clear_setid: false }, b"x").map(|w| w.bytes);
+    let (appended, written) = (at_limit(WriteAt::Append), at_limit(WriteAt::Offset(block)));
+    fs.inner.state.lock().reservations.release(held);
+    assert!(matches!(appended, Err(WriteError::FileSizeLimit)), "append: {appended:?}");
+    assert!(matches!(written, Err(WriteError::FileSizeLimit)), "write at the limit: {written:?}");
+}
