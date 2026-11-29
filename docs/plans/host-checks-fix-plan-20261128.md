@@ -675,7 +675,9 @@ The PR body records observed outcomes per cluster.
 - The GPU quota fixtures supply the fallible process-row method and the ctxctl
   check compares the same two status words using the fixed array returned by
   production. The clock fixture uses production diagnostic formatting and
-  hashing, with host memory for the read-only BAR.
+  hashing, with host memory for the read-only BAR. The batch fixture models
+  abandoned waiters in the current receipt table and still requires all 256
+  outstanding request records to remain available for retirement.
 - Input bindings use the two-device registration call and model retry as EAGAIN.
   ENOMEM takes a different production path that retires a physical report and
   publishes loss. The compositor admission fixture exercises admission at the
