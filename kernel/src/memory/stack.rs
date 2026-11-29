@@ -78,13 +78,18 @@ impl GuardedStack {
         let stack_start = allocation_start + 4096u64; // Skip guard page
         let stack_top = stack_start + stack_size as u64;
 
+        // Room for each frame's record, before the first frame is mapped.
+        let mut frames = alloc::vec::Vec::new();
+        frames
+            .try_reserve_exact(stack_size / 4096)
+            .map_err(|_| "out of memory for stack")?;
         // Built before mapping, so an error return drops what was mapped.
         let mut stack = GuardedStack {
             allocation_start,
             stack_top,
             stack_size,
             privilege,
-            frames: alloc::vec::Vec::with_capacity(stack_size / 4096),
+            frames,
         };
         stack.map_stack_pages(mapper)?;
 
@@ -385,6 +390,11 @@ pub fn allocate_stack_with_privilege(
     run.try_reserve_exact(stack_pages)
         .map_err(|_| "out of memory for stack")?;
     run.resize(stack_pages, None);
+    // Room for the stack's frame records, before any frame is taken.
+    let mut frames = alloc::vec::Vec::new();
+    frames
+        .try_reserve_exact(stack_pages)
+        .map_err(|_| "out of memory for stack")?;
     let base =
         allocate_contiguous_frames(stack_pages, crate::memory::zone::Want::Any, &mut run).ok_or("out of memory for stack")?;
     let base_phys = base.start_address().as_u64();
@@ -395,7 +405,7 @@ pub fn allocate_stack_with_privilege(
         stack_top: VirtAddr::new(HHDM_BASE + base_phys + size as u64),
         stack_size: size,
         privilege,
-        frames: alloc::vec::Vec::with_capacity(stack_pages),
+        frames,
     };
     for frame in run.into_iter().flatten() {
         // Zero the frame via HHDM
