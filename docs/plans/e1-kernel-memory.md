@@ -2814,7 +2814,77 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
     Bounding it changes either the B-tree's interface (a planned range delete, whose cost is
     the two boundary leaves and the path, with interior leaves released whole) or the trim's
     phase boundary (trims in bounded batches after the size edit, with a recorded pending trim
-    beyond EOF). Both are DEV-39(2) architecture, so this PR leaves it.
+    beyond EOF). Both are DEV-39(2) architecture, so the second answer left it to the
+    coordinator. DEV-97(3) ruled for the batches; the section below closes it.
+- M3 closed by bounded batched trims (DEV-97(3)). This changes the trim's phase boundary: a
+  shrink now removes at most 16 extents past its new size in its own unit.
+  - The record is an on-disk item, stored as the ORPHAN items are: TRIM 0x41 at
+    (0xFFFF_FFFF_FFFF_FF00, 0x41, ino), with an 8-byte little-endian payload, the file's new size
+    (`format::TRIM`). `docs/fs/breenfs-format.md` and `docs/fs/breenfs-design.md` gain the row, and
+    F7 now allows a file with a TRIM item to hold extents at or past that size rounded up to
+    4 KiB. Those extents count in `nblocks` and keep their bytes until a batch removes them.
+    The item's size equals the file's size: only a shrink writes it, and a growth past it
+    finishes the trim first.
+  - A batch (`Files::trim_batch`) changes at most `TRIM_BATCH` = 16 EXTENT items at or past the
+    size rounded up, in key order, plus the TRIM item and the inode. The item that crosses that
+    offset keeps its head as a bookend, the same reference changes `remove_range` makes; it
+    starts less than 256 blocks before the offset, since a data REF covers at most 256 blocks,
+    so the batch visits from there without collecting the file's extents. The TRIM item is
+    written when extents remain past the batch and removed once a batch reaches the last one. `nblocks` is the
+    stored value less the blocks the batch unmapped. A write unit plans up to 256 EXTENT
+    inserts for one run (`reserve_data`), so a batch's plan fits what one unit reserves.
+  - The shrink itself is the first batch (`OpenFiles::prepare_trim`, planned before the page
+    edit as before), and publishes its size, its first batch and the TRIM item together.
+    Deviation (DEV-39(2)): DEV-97(3) has the worker trim the extents past the size; the shrink trims the
+    first 16 itself, so a file with at most 16 extents past its new end is trimmed in one unit
+    without a TRIM item, as before this change.
+  - The worker runs one batch of the lowest pending trim per generation, in preparation after
+    orphan reclaim (`Files::prepare_commit_trimming`), when the ledger grants the batch's
+    blocks (`trim_batch_estimate`, `Operation::Truncate`), as reaping does. A refused grant
+    leaves the trim pending and asks for no publication; a refused allocation parks N like any
+    preparation step (DEV-88(3)) and is not reported to the caller, who has returned. Install
+    asks for the next publication while a trim remains, and refreshes the trimmed file's
+    cached inode, whose `nblocks` the batch changed.
+  - Mount continues a pending trim from its record through the orphan path: recovery starts
+    that path on a TRIM item as well as an ORPHAN one, and commits until no trim remains, one
+    batch per commit, before the mount is exposed. Orphan reclaim removes a reclaimed file's
+    TRIM item.
+  - A write that ends past the TRIM item's size, an append, and a growing resize first finish
+    the trim (`BreenFs::finish_trim`). Each batch is its own unit, with a `reserve_metadata`
+    grant for 18 edits and a `Change::TrimStep` replay record; a refusal returns ENOMEM before
+    the growth, keeping the batches that ran. `ops::write_edits` returns EIO for a write that
+    would map blocks past a pending trim's size, which the VFS does not issue, and the
+    whole-file `ops::truncate` (host tools) finishes a pending trim in its one unit.
+  - Replay: `Change::Trim` replays the bounded shrink, continuing from what N's preparation
+    left, and `Change::TrimStep` replays one batch, a no-op when N's preparation finished
+    the trim.
+  - Design details (DEV-39(2)): the scratch fork copies the trim index, which the orphan sets
+    do not, because N+1's writes must see a trim N has pending. The freeze's replay-bounds
+    shortcut is off while a trim is pending, as with orphans. The commit-preemption source
+    check names `prepare_commit_trimming`, where `prepare_commit`'s body moved. The OOM
+    inventory gains rows for `Files::trim_batch`, `Files::set_trim` and the trimmed file's
+    refresh entry in `BreenFs::prepare_frozen`.
+  - The checker: N6 accepts a TRIM item in the orphan object with an 8-byte payload, F7
+    accepts extents at or past its size rounded up and requires the item to name a regular
+    file whose size it records, and the full-mode check of bytes past the size skips those extents.
+    `ownership.rs` attributes a TRIM item to its inode.
+  - The checks, red on 30b75064 (the shrink returned ENOMEM):
+    `m3_truncating_a_fragmented_file_under_a_heap_cap_completes` and
+    `m3_a_crash_between_trim_batches_resumes_at_mount` (`frozen_review.rs`), on a file of 400
+    one-block extents under an 8 MiB heap allowance (`dirty_heap_bound::with_heap_cap`).
+    Measured once each with a probe that was not committed: at 30b75064 the shrink alone
+    peaked at 19.2 MB above its start; with the batches the shrink peaked at 0.49 MB, and the
+    shrink, fsync and the 23 further publications that finished the trim at 1.46 MB.
+  - Open for the coordinator:
+    - No feature bit marks a TRIM item. A kernel built before this change (for example after
+      an A/B rollback) ignores the item; its reads stay within the file's size, but growing
+      that file there would show the pending extents' bytes. An ro_compat bit set while a
+      TRIM item exists would refuse such a writable mount; that is a format compatibility
+      change, so it is left to a ruling.
+    - Orphan reclaim still deletes an unlinked file's items in one preparation unit
+      (`delete_inode`), so reclaiming a fragmented file grows preparation's heap with its
+      extent count. A refusal there parks and retries, but under a cap that stays full it
+      does not finish. Bounding it the same way is a follow-up.
 
 #### E1-19 (DEV-39(2), DEV-69, DEV-70, DEV-71)
 
