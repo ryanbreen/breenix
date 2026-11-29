@@ -6418,9 +6418,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             let grant = state.reserve_create(dir, false)?;
             Ok((attrs, bits, grant))
         })?;
-        // Room for the new file's cache-index and node entries, before the namespace edit.
+        // Room for the new file's cache-index, node and open-set entries,
+        // before the namespace edit (review M2).
         if let Err(error) = state.caches.reserve()
             .and_then(|()| state.nodes.reserve_inserts(1).map_err(|_| Errno(ENOMEM)))
+            .and_then(|()| state.files.files.reserve_open().map_err(errno))
         {
             state.reservations.release(grant.grant);
             return Err(error);

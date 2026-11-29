@@ -1476,6 +1476,12 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         Arc::get_mut(&mut self.open_inodes).ok_or(Error::EIO)
     }
+    /// Room to mark one more inode open, with the set unshared, so a
+    /// `set_inode_open(_, true)` after an operation's change makes no heap
+    /// request (create_open, review M2).
+    pub fn reserve_open(&mut self) -> Result<(), Error> {
+        self.open_set_mut()?.reserve_inserts(1).map_err(|_| Error::ENOMEM)
+    }
     /// Update one VNode lifetime without rebuilding the open-inode snapshot.
     /// A refusal is ENOMEM with the set unchanged.
     pub fn set_inode_open(&mut self, ino: u64, open: bool) -> Result<(), Error> {
