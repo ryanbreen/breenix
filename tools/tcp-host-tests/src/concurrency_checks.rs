@@ -97,7 +97,7 @@ fn tcp_concurrency_receive_during_read_snapshot_drains_before_copy() {
 }
 
 #[test]
-fn tcp_concurrency_close_reuses_tuple_with_rx_and_tx_pins() {
+fn tcp_concurrency_close_cancels_prepared_output_and_reuses_tuple() {
     let _clock = harness::lock(6_100_000);
     let flow = Flow::connect(43620);
     let independent = Flow::connect(43621);
@@ -109,7 +109,7 @@ fn tcp_concurrency_close_reuses_tuple_with_rx_and_tx_pins() {
             let (retired, replacement, replaced) =
                 (retired.clone(), replacement.clone(), replaced.clone());
             move |event| match event {
-                Event::Submit(43620) if !replaced.replace(true) => {
+                Event::Prepared(43620) if !replaced.replace(true) => {
                     assert!(held().is_empty(), "device submission under {:?}", held());
                     flow.send_at(flow.peer_next(), b"old RX");
                     assert!(
@@ -129,7 +129,7 @@ fn tcp_concurrency_close_reuses_tuple_with_rx_and_tx_pins() {
         },
         || flow.write(7),
     );
-    let fresh = replacement.take().expect("old output reached submission");
+    let fresh = replacement.take().expect("old output was prepared");
     assert_eq!(retired.get(), 1);
     assert!(
         harness::data(&fresh.sent()).is_empty(),
@@ -222,4 +222,88 @@ fn tcp_concurrency_listener_close_during_ready_publication_releases_child() {
     assert_eq!(tcp::tcp_get_state(&child), Some(TcpState::Established));
     tcp::tcp_close_connection(&child, true, false).unwrap();
     tcp::tcp_unlisten(new);
+}
+
+#[test]
+fn dev86_in_order_burst_does_not_overflow_dispatch_or_create_slot_loss() {
+    const SEGMENT: usize = 512;
+    const PORT: u16 = 43650;
+    const SEGMENTS: usize = 66;
+
+    let _clock = harness::lock(6_300_000);
+    let flow = Flow::connect_sack(PORT);
+    let start = flow.peer_next();
+    let before_dispatch = harness::stat("rx_backlog_dispatch_drops");
+    let before_slots = harness::stat("rx_slot_drops");
+    let submitted = Rc::new(Cell::new(false));
+    with_hook(
+        {
+            let submitted = submitted.clone();
+            move |event| {
+                if event == Event::Submit(PORT) && !submitted.replace(true) {
+                    for i in 0..33 {
+                        let offset = (i * SEGMENT) as u32;
+                        flow.send_at(start.wrapping_add(offset), &[i as u8; SEGMENT]);
+                    }
+                }
+            }
+        },
+        || flow.write(7),
+    );
+    assert!(submitted.get());
+    let received_on_release = tcp::tcp_snapshot(&flow.id).unwrap().rx_len;
+    for i in 33..SEGMENTS {
+        let offset = (i * SEGMENT) as u32;
+        flow.send_at(start.wrapping_add(offset), &[i as u8; SEGMENT]);
+    }
+    let dispatch_loss = harness::stat("rx_backlog_dispatch_drops") - before_dispatch;
+    let slot_loss = harness::stat("rx_slot_drops") - before_slots;
+    let mut received = vec![0; SEGMENTS * SEGMENT];
+    let mut read = 0;
+    while let Ok(len) = tcp::tcp_recv(&flow.id, &mut received[read..]) {
+        if len == 0 {
+            break;
+        }
+        read += len;
+    }
+    abort(&flow);
+    assert_eq!(
+        (dispatch_loss, slot_loss, received_on_release, read),
+        (0, 0, 33 * SEGMENT, received.len()),
+        "the releasing output owner drains the burst without opening a hole"
+    );
+    for (i, segment) in received.chunks_exact(SEGMENT).enumerate() {
+        assert!(segment.iter().all(|&byte| byte == i as u8));
+    }
+}
+
+#[test]
+fn dev86_close_during_submission_retires_only_after_publication() {
+    const PORT: u16 = 43651;
+    let _clock = harness::lock(6_400_000);
+    let flow = Flow::connect(PORT);
+    let retired = Rc::new(Cell::new(0));
+    let closed_while_publishing = Rc::new(Cell::new(None));
+    with_hook(
+        {
+            let retired = retired.clone();
+            let closed_while_publishing = closed_while_publishing.clone();
+            move |event| match event {
+                Event::Submit(PORT) if closed_while_publishing.get().is_none() => {
+                    assert!(held().is_empty());
+                    abort(&flow);
+                    closed_while_publishing.set(Some(retired.get()));
+                }
+                Event::Retired(PORT) => retired.set(retired.get() + 1),
+                _ => {}
+            }
+        },
+        || flow.write(7),
+    );
+    assert_eq!(closed_while_publishing.get(), Some(0));
+    assert_eq!(retired.get(), 1);
+    assert_eq!(harness::data(&flow.sent()), [(flow.data_start, 7)]);
+    let replacement = Flow::connect(PORT);
+    assert!(!tcp::tcp_has_data(&replacement.id));
+    abort(&replacement);
 }

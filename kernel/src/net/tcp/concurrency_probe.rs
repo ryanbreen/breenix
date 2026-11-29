@@ -10,6 +10,8 @@ pub(crate) enum Event {
     LastDrain(u16),
     ReceiveRead(u16),
     ChildReady(u16),
+    BeforeOutput(u16),
+    Prepared(u16),
     Submit(u16),
     Retired(u16),
 }

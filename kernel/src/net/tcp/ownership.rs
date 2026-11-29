@@ -185,6 +185,8 @@ impl Connection {
         let mut limit = super::super::tcp_batch_limit(self.id.remote_ip);
         let mut blocked = false;
         for _ in 0..64 {
+            #[cfg(test)]
+            concurrency_probe::event(concurrency_probe::Event::BeforeOutput(self.id.local_port));
             let Some(work) = self.update(false, |conn| {
                 let work = conn.prepare_output(limit);
                 if matches!(work, Err(super::super::BatchError::Refused)) {
@@ -205,7 +207,10 @@ impl Connection {
             };
 
             #[cfg(test)]
-            concurrency_probe::event(concurrency_probe::Event::Submit(self.id.local_port));
+            {
+                concurrency_probe::event(concurrency_probe::Event::Prepared(self.id.local_port));
+                concurrency_probe::event(concurrency_probe::Event::Submit(self.id.local_port));
+            }
             if self
                 .lifetime
                 .compare_exchange(LIVE, LIVE | PUBLISHING, Ordering::AcqRel, Ordering::Acquire)
@@ -667,5 +672,73 @@ pub(super) mod fixtures {
                 core::mem::swap(&mut self.connections[index], &mut ESTABLISHED[index].lock());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod dev86_checks {
+    use super::*;
+    use crate::harness::{self, Flow};
+    use std::sync::mpsc;
+
+    #[test]
+    fn dev86_state_reader_releases_pending_ack_without_a_worker() {
+        const PORT: u16 = 43652;
+        let _clock = harness::lock(6_500_000);
+        let mut flow = Flow::connect(PORT);
+        // The next in-order segment makes the ACK immediately due.
+        flow.send(4);
+        let pin = find(&flow.id).unwrap();
+        let before = harness::stat("rx_ack_worker_deferrals");
+        let (start, wait_start) = mpsc::channel();
+        let (owned, wait_owned) = mpsc::channel();
+        let (release, wait_release) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(move || {
+                wait_start.recv().unwrap();
+                pin.read(|_| {
+                    owned.send(()).unwrap();
+                    wait_release.recv().unwrap();
+                });
+            });
+            let armed = core::cell::Cell::new(true);
+            concurrency_probe::with_hook(
+                move |event| {
+                    if event == concurrency_probe::Event::BeforeOutput(PORT) && armed.replace(false)
+                    {
+                        start.send(()).unwrap();
+                        wait_owned.recv().unwrap();
+                    }
+                },
+                || flow.send(4),
+            );
+            release.send(()).unwrap();
+            reader.join().unwrap();
+        });
+        let expected = flow.peer_next();
+        let ack = flow.sent().last().map(|ack| ack.ack);
+        let deferrals = harness::stat("rx_ack_worker_deferrals") - before;
+        tcp_close_connection(&flow.id, true, false).unwrap();
+        assert_eq!((ack, deferrals), (Some(expected), 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "acquiring Lock(\"backlog\"")]
+    fn dev86_listener_identity_does_not_authorize_connection_backlog() {
+        let _clock = harness::lock(6_600_000);
+        let id = tcp_listen(
+            crate::net::LOCAL_IP,
+            43653,
+            1,
+            crate::process::process::ProcessId(1),
+            false,
+            64,
+            DEFAULT_RCVBUF,
+            None,
+        )
+        .unwrap();
+        let pin = listener(id).unwrap();
+        let backlog = Mutex::new(());
+        pin.update(|_| locked(&backlog, "backlog", id.generation, |_| ()));
     }
 }
