@@ -25,6 +25,8 @@ const INLINE: u8 = 0x21;
 const XATTR: u8 = 0x30;
 const ORPHAN: u8 = 0x40;
 const TRIM: u8 = 0x41;
+/// ro_compat bit 0: some root holds a TRIM item.
+pub const RO_COMPAT_TRIM: u64 = 1;
 
 const MAX_SYMLINK: usize = 4095;
 const MAX_XATTR_VALUE: usize = 4096;
@@ -171,7 +173,7 @@ impl Walk<'_> {
     /// F1-F10 for each root, as errors prefixed with the root's id; the ROOT-name half of F10
     /// once. In full mode, F7's zero tails are read from the image.
     /// claim-lint:ok: docs/fs/breenfs-format.md section 3 (F1-F10) and section 5 (full mode).
-    pub fn check_files(&self, full: bool, report: &mut Report) -> io::Result<()> {
+    pub fn check_files(&self, full: bool, ro_compat: u64, report: &mut Report) -> io::Result<()> {
         let mut seen_names = BTreeSet::new();
         for root in &self.roots {
             if let Some(why) = name_problem(&root.name) {
@@ -189,6 +191,10 @@ impl Walk<'_> {
             let tree = Tree::build(root, &items);
             let mut out = Vec::new();
             tree.check(&self.dirhash_key, &mut out);
+            // F7: a writer that does not know TRIM may mount only read-only.
+            if !tree.trims.is_empty() && ro_compat & RO_COMPAT_TRIM == 0 {
+                out.push(("F7", format!("{} TRIM item(s), and M's ro_compat leaves bit 0 (TRIM) clear", tree.trims.len())));
+            }
             if full {
                 self.zero_tails(&tree, &mut out)?;
             }

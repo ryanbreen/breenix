@@ -15,6 +15,12 @@ pub const ORPHAN: u8 = 0x40;
 /// is the file's new size. Extents at or past that size rounded up to a block
 /// wait for their trim batches.
 pub const TRIM: u8 = 0x41;
+/// ro_compat bit 0: some root holds a TRIM item. A writer that does not know
+/// TRIM would grow a file over the extents still to trim, so it may mount the
+/// filesystem read-only only (offset 72's rule for unknown bits).
+pub const RO_COMPAT_TRIM: u64 = 1;
+/// The ro_compat bits this writer implements.
+pub const RO_COMPAT_KNOWN: u64 = RO_COMPAT_TRIM;
 pub const REF: u8 = 0x80;
 pub const FREE: u8 = 0x81;
 pub const PENDING: u8 = 0x82;

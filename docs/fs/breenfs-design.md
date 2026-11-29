@@ -121,7 +121,7 @@ off size field
  52   4  zero
  56   8  total_blocks
  64   8  compat     (unknown bits: mount)
- 72   8  ro_compat  (unknown bits: read-only only)
+ 72   8  ro_compat  (unknown bits: read-only only; bit 0 = TRIM, set while some root holds a TRIM item)
  80   8  incompat   (unknown bits: refuse; v1 = bit 0, BASE)
  88  24  space_root (BlockPtr)
 112   8  free_blocks
@@ -356,7 +356,7 @@ the mount turns read-only and the harness fails. <!-- claim-lint:ok: Normative b
 | Refcount | 2^32 − 1 (overflow: EMLINK) |
 | Inode numbers, root ids | 64-bit, not reused |
 
-The feature masks are the version; v1 sets only incompat bit 0. A change a v1 reader would misread takes a new
+The feature masks are the version; v1 sets incompat bit 0, and ro_compat bit 0 (TRIM) while some root holds a TRIM item, so a writer that predates TRIM mounts read-only. A change a v1 reader would misread takes a new
 incompat bit; new superblock fields use the zero area behind a bit; the checker and extractor refuse unknown incompat
 bits. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 2.9, not a measured result. -->
 
@@ -406,7 +406,7 @@ quarter full are only warnings.
 - **F7** A regular file's extents are aligned, disjoint and start below `size` rounded up to 4 KiB, with
   `extent_offset + num_blocks ≤ phys_len` and flags 0; `nblocks` is their sum. In full mode, bytes past `size` are
   zero. A file with a TRIM item, whose `size` the item records, may also hold extents at or past that size rounded up to
-  4 KiB; they await trim batches, count in `nblocks` and keep the bytes they had. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 3, not a measured result. -->
+  4 KiB; they await trim batches, count in `nblocks` and keep the bytes they had. While any TRIM item exists, M sets ro_compat bit 0. <!-- claim-lint:ok: Normative breenfs design requirement from docs/fs/breenfs-design.md section 3, not a measured result. -->
 - **F8** A symlink has one INLINE item of length `size` and no extents. Directories, devices, FIFOs and sockets have
   neither; only directories have nonzero size (their entry count).
 - **F9** Xattr names are unique, at offset SipHash(name), within limits.

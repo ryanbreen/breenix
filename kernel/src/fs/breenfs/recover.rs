@@ -104,7 +104,7 @@ pub(crate) fn recover_detailed(
     }
     let (chosen_block, mut chosen) = chosen.ok_or_else(|| Failure::new(Error::NoGeneration, "generation", rejected, "valid-generation"))?;
     if writable {
-        if chosen.ro_compat != 0 {
+        if chosen.ro_compat & !format::RO_COMPAT_KNOWN != 0 {
             return Err(Failure::new(Error::ReadOnly, "writable-features", chosen_block, "writable-features"));
         }
         let mut changed = false;

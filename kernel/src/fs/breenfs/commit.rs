@@ -137,7 +137,7 @@ impl Committer {
         self.pending_scrub = Some((generation, errors));
     }
     pub fn read_only(&self) -> bool {
-        self.failed || self.durable.ro_compat != 0
+        self.failed || self.durable.ro_compat & !format::RO_COMPAT_KNOWN != 0
     }
     /// The generation a receipt taken now would name.
     pub fn open_generation(&self) -> u64 {
@@ -173,7 +173,8 @@ impl Committer {
         data: &D,
     ) -> Result<Superblock, Error> {
         self.committing(|mount| {
-            let prepared = mount.prepare(device, txn, data)?;
+            // A bare transaction edits no file tree: it keeps no trim.
+            let prepared = mount.prepare(device, txn, data, super::ops::TrimMark::default())?;
             prepared.write_direct(device, data)?;
             Ok(prepared.sb)
         })
@@ -185,8 +186,9 @@ impl Committer {
     ) -> Result<Superblock, Error> {
         self.committing(|mount| {
             files.prepare_commit(u64::MAX).map_err(|_| Error::EIO)?;
+            let trims = files.trim_mark();
             let (txn, data) = files.commit_buffers();
-            let prepared = mount.prepare(device, txn, data)?;
+            let prepared = mount.prepare(device, txn, data, trims)?;
             prepared.write_direct(device, data)?;
             Ok(prepared.sb)
         })
@@ -287,8 +289,9 @@ impl FrozenCommit {
         device: &dyn BlockDevice,
         files: &mut super::ops::Files<'_, S>,
     ) -> Result<PreparedCommit, Error> {
+        let trims = files.trim_mark();
         let (txn, data) = files.commit_buffers();
-        let mut prepared = self.prepare(device, txn, data)?;
+        let mut prepared = self.prepare(device, txn, data, trims)?;
         prepared.data = core::mem::take(data);
         Ok(prepared)
     }
@@ -306,6 +309,7 @@ impl FrozenCommit {
         device: &dyn BlockDevice,
         txn: &mut Transaction<'_, S>,
         data: &D,
+        trims: super::ops::TrimMark,
     ) -> Result<PreparedCommit, Error> {
         let generation = self.generation;
         if txn.generation() != generation || self.durable.total_blocks > partition_blocks(device)? {
@@ -331,6 +335,18 @@ impl FrozenCommit {
         sb.next_root_id = sb.next_root_id.max(txn.next_root_id());
         sb.free_blocks = txn.free_blocks(base_free).ok_or(Error::EIO)?;
         let view = txn.view();
+        // ro_compat TRIM is set while some root holds a TRIM item (review C2).
+        // The roots are read only when a trim could have reached a root the
+        // writer does not index: the bit was set, or a trim existed in this
+        // generation, for instance before a snapshot copied it.
+        let trimmed = trims.pending || ((trims.seen || self.durable.ro_compat & format::RO_COMPAT_TRIM != 0)
+            && super::ops::any_trim(&view, space_root).map_err(|error| match error {
+                super::ops::Error::ENOMEM => Error::BlockRead(BlockError::OutOfMemory),
+                super::ops::Error::Metadata(failure) => Error::NodeRead(failure),
+                _ => Error::EIO,
+            })?);
+        sb.ro_compat = sb.ro_compat & !format::RO_COMPAT_TRIM
+            | if trimmed { format::RO_COMPAT_TRIM } else { 0 };
         // live_data names each allocation once.
         let mut expected_data = 0;
         for (start, length) in txn.live_data() {

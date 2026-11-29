@@ -27,6 +27,14 @@ const MAX_FILE_SIZE: u64 = (1u64 << 63) - 4096;
 /// write's unit plans up to 256 EXTENT inserts for one run (vfs.rs
 /// `reserve_data`), so a batch's plan fits the room one unit reserves.
 pub(super) const TRIM_BATCH: usize = 16;
+/// What a commit needs to set ro_compat TRIM (review C2): whether a trim is
+/// pending in the trees this view indexes, and whether one was pending at
+/// some point of the generation.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TrimMark {
+    pub pending: bool,
+    pub seen: bool,
+}
 /// The open-inode set, shared copy-on-write with forks and copies; a
 /// change copies it fallibly first (review C6).
 pub(super) type Inodes = Arc<OrderedSet<u64>>;
@@ -650,6 +658,9 @@ pub struct Files<'a, S: NodeStore + 'a> {
     // Pending trims (DEV-97(3)): each file's TRIM item, by inode, with the
     // size its trim batches cut its extents back to.
     trims: OrderedMap<u64, u64>,
+    // A trim was pending at some point of this generation, so a snapshot may
+    // have copied its TRIM item to a root this view does not index (review C2).
+    trim_seen: bool,
     // Decoded EXTENT items of recently read inodes; see ExtentMaps.
     extent_maps: RefCell<ExtentMaps>,
     // A namespace operation's edits while it computes them (DEV-79(3b)).
@@ -671,6 +682,7 @@ struct CopiedState {
     orphans: OrderedMap<u64, Orphan>,
     orphan_count: u64,
     trims: OrderedMap<u64, u64>,
+    trim_seen: bool,
 }
 /// One tree change a namespace operation stages before the transaction
 /// changes: the tree (an inode's tag), the inode that selects it, the key and
@@ -750,6 +762,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphans: OrderedMap::new(),
             orphan_count: 0,
             trims: OrderedMap::new(),
+            trim_seen: false,
             extent_maps: RefCell::default(),
             staged: None,
         };
@@ -799,6 +812,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         }
         let mut trims = OrderedMap::new();
         read_trims(&store, &root, 0, &mut trims)?;
+        let trim_seen = !trims.is_empty();
         let roots = Arc::try_new(roots).map_err(|_| Error::ENOMEM)?;
         Ok(Self {
             txn: Transaction::new_owned(
@@ -822,6 +836,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphans,
             orphan_count: 0,
             trims,
+            trim_seen,
             extent_maps: RefCell::default(),
             staged: None,
         })
@@ -851,7 +866,9 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let ino = record.offset | tag;
             self.orphans.put(ino, Orphan { work: true, unvalidated: true }).map_err(|_| Error::ENOMEM)?;
         }
-        read_trims(&self.txn.view(), root, tag, &mut self.trims)
+        read_trims(&self.txn.view(), root, tag, &mut self.trims)?;
+        self.trim_seen |= !self.trims.is_empty();
+        Ok(())
     }
 
     pub fn includes_default_tree(&self) -> bool { self.default.is_some() }
@@ -1033,7 +1050,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
                 }
             }
             // trim_batch reserved a new entry's room before its first change.
-            Follow::Trim { ino, end: Some(end) } => { self.trims.insert_reserved(ino, end); }
+            Follow::Trim { ino, end: Some(end) } => {
+                self.trims.insert_reserved(ino, end);
+                self.trim_seen = true;
+            }
             Follow::Trim { ino, end: None } => { self.trims.remove(&ino); }
         }
         Ok(())
@@ -1232,6 +1252,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphans,
             orphan_count,
             trims: self.trims.try_clone().map_err(|_| Error::ENOMEM)?,
+            trim_seen: self.trim_seen,
         })
     }
     fn from_state(state: CopiedState, txn: Transaction<'a, S>) -> Self {
@@ -1256,6 +1277,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             orphans: state.orphans,
             orphan_count: state.orphan_count,
             trims: state.trims,
+            trim_seen: state.trim_seen,
             // Built on first read, as cookies are.
             extent_maps: RefCell::default(),
             staged: None,
@@ -1291,6 +1313,7 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
         self.next_root_id = sb.next_root_id;
         self.changed_roots.clear();
         self.orphan_count = 0;
+        self.trim_seen = !self.trims.is_empty();
         Ok(())
     }
     fn require_writable(&self) -> Result<(), Error> {
@@ -2641,6 +2664,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
     /// Whether a file's trim is pending (DEV-97(3)).
     pub fn has_trims(&self) -> bool { !self.trims.is_empty() }
+    /// This generation's trims, for ro_compat TRIM (review C2).
+    pub(crate) fn trim_mark(&self) -> TrimMark {
+        TrimMark { pending: self.has_trims(), seen: self.trim_seen }
+    }
     /// The size `ino`'s pending trim cuts its extents back to.
     pub fn pending_trim(&self, ino: u64) -> Option<u64> { self.trims.get(&ino).copied() }
     /// The file the next publication's trim batch belongs to.
@@ -2977,6 +3004,21 @@ fn valid_time(at: Time) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+/// Whether a root that the space tree at `space_root` names holds a TRIM
+/// item (review C2). Each root costs one lookup of its orphan object's range.
+pub(super) fn any_trim<S: NodeStore>(store: &S, space_root: BlockPtr) -> Result<bool, Error> {
+    let roots = btree::range(store, space_root,
+        key(0xffff_ffff_ffff_ff10, format::ROOT, 0), key(0xffff_ffff_ffff_ff10, format::ROOT, u64::MAX))?;
+    for (_, bytes) in roots {
+        preemption_point();
+        let root = Root::decode(&bytes)?;
+        if !btree::range_limit(store, root.root,
+            key(ORPHAN_OBJECT, format::TRIM, 0), key(ORPHAN_OBJECT, format::TRIM, u64::MAX), 1)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 /// Index `root`'s TRIM items under namespace tag `tag` (DEV-97(3)).
 fn read_trims<S: NodeStore>(store: &S, root: &Root, tag: u64, trims: &mut OrderedMap<u64, u64>) -> Result<(), Error> {
