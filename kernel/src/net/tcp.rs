@@ -2172,8 +2172,9 @@ impl TcpConnection {
         self.publish_rx(payload, offset, len)
     }
 
-    /// Append in-order bytes and any newly contiguous queued spans. When a
-    /// retransmission overlaps queued data, keep the first copy we received.
+    /// Append in-order bytes and any newly contiguous queued spans. A queued
+    /// span the incoming segment covers entirely gives way to the incoming
+    /// copy; a span it reaches only in part keeps the first copy we received.
     fn receive_payload<'a>(
         &mut self,
         seq: u32,
@@ -2186,11 +2187,12 @@ impl TcpConnection {
             let room = self.rx_fragment_limit.saturating_sub(self.rx_buffer.fragment_count());
             RX_GAP_SEGMENTS.fetch_add(1, Ordering::Relaxed);
             // Share the gap budget across connections and both RX sources.
-            // A gap-only workload must leave enough backing for in-order data.
+            // A gap-only workload must leave enough backing for in-order data,
+            // and the connection keeps one slot for the segment at RCV.NXT.
             self.pending_rx.insert(
                 seq,
                 payload,
-                room.min(RX_GAP_FRAGMENTS),
+                room.saturating_sub(1).min(RX_GAP_FRAGMENTS),
                 COPY_RX_FRAMES.capacity() / 4,
                 others.map(|conn| &mut conn.pending_rx),
             )?;
@@ -2211,7 +2213,16 @@ impl TcpConnection {
             if until_fin == 0 {
                 break;
             }
-            let next = self.pending_rx.next_seq();
+            // Queued spans the incoming bytes cover entirely give way to them,
+            // so the segment stays one entry per fragment and each span's
+            // slot returns as those bytes are taken.
+            let incoming = seq_lt(cursor, end);
+            let reach = cursor.wrapping_add((end.wrapping_sub(cursor) as usize).min(until_fin) as u32);
+            let (covered, next) = if incoming {
+                self.pending_rx.covered(reach)
+            } else {
+                (0, self.pending_rx.next_seq())
+            };
             if next == Some(cursor) {
                 let span = self.pending_rx.take_front();
                 let len = span.bytes.len().min(until_fin);
@@ -2232,16 +2243,26 @@ impl TcpConnection {
                 }
                 continue;
             }
-            if !seq_lt(cursor, end) {
+            if !incoming {
                 break;
             }
             let until_span = next.map_or(usize::MAX, |at| at.wrapping_sub(cursor) as usize);
             let len = (end.wrapping_sub(cursor) as usize).min(until_span).min(until_fin);
             let offset = cursor.wrapping_sub(start) as usize;
             let room = self.rx_fragment_room();
-            let fit = self.fit_entries(cursor, payload, offset, len, room);
+            // Count back only the covered spans the fitted prefix passes.
+            let mut refund = covered;
+            let fit = loop {
+                let fit = self.fit_entries(cursor, payload, offset, len, room + refund);
+                let passed = self.pending_rx.covered(cursor.wrapping_add(fit as u32)).0;
+                if passed == refund {
+                    break fit;
+                }
+                refund = passed;
+            };
             let taken = self.take_payload(cursor, payload, offset, fit);
             self.recv_next = cursor.wrapping_add(taken as u32);
+            self.pending_rx.discard_through(self.recv_next);
             if taken < len {
                 break;
             }

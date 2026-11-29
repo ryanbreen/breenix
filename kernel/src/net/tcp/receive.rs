@@ -77,6 +77,30 @@ impl Pending {
         count
     }
 
+    /// The leading spans that end at or before `end`, and the start of the
+    /// first span that does not.
+    pub fn covered(&self, end: u32) -> (usize, Option<u32>) {
+        let count = self
+            .spans
+            .iter()
+            .take_while(|span| !seq_lt(end, span.end()))
+            .count();
+        (count, self.spans.get(count).map(|span| span.seq))
+    }
+
+    /// The stream now holds the bytes before `end`: drop the spans they
+    /// cover and the front of a span they reach into.
+    pub fn discard_through(&mut self, end: u32) {
+        let (count, _) = self.covered(end);
+        self.spans.drain(..count);
+        if let Some(span) = self.spans.first_mut() {
+            if seq_lt(span.seq, end) {
+                span.bytes.trim_front(end.wrapping_sub(span.seq) as usize);
+                span.seq = end;
+            }
+        }
+    }
+
     /// Save the whole segment's uncovered bytes within the caller's share.
     /// Reclaim from the largest other holder only after staging succeeds.
     pub fn insert<'a>(
