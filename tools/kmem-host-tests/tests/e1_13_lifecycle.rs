@@ -174,12 +174,15 @@ fn exec_detaches_the_descriptor_table_last() {
     for name in ["exec_process", "exec_process_with_argv"] {
         for (index, body) in bodies(&manager, name).into_iter().enumerate() {
             let label = format!("{name} #{index}");
-            let (Some(unshare), Some(transfer)) = (body.find(".unshare()"), body.find("self.transfer_address_space(")) else {
+            // `unshare` refuses; `unshare_into` fills room prepared before the kill (Major 8).
+            let unshare = body.find(".unshare()").or_else(|| body.find(".unshare_into("));
+            let (Some(unshare), Some(transfer)) = (unshare, body.find("self.transfer_address_space(")) else {
                 failures.push(format!("{label}: no unshare or transfer step"));
                 continue;
             };
-            let between = &body[unshare + ".unshare()".len()..transfer];
-            let between = between.trim_start().strip_prefix(".map_err(|_| \"exec allocation failed\")?;").unwrap_or(between);
+            // From the end of the unshare's statement, its own refusal included.
+            let statement_end = body[unshare..].find(';').map_or(unshare, |end| unshare + end + 1);
+            let between = &body[statement_end..transfer];
             for step in ALLOCATING_STEPS {
                 if between.contains(step) {
                     failures.push(format!("{label}: `{step}` after the unshare"));
@@ -358,4 +361,94 @@ fn spawn_argv_copy_failures_fail_the_call() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// #3371 review Major 8 (DEV-98(2)): exec prepares the room its commit takes
+/// before it ends the other threads of its process. Each exec arm runs
+/// through `exec_point::run`, whose preparation (`prepare_exec_room`) comes
+/// before its kill (`end_other_threads`) and whose refusal past the kill ends
+/// the process (`end_exec_past_point_of_no_return`). The preparation
+/// (`hold_exec_room`) makes
+/// the five steps the commit took after the kill (NullStdio, the old-root
+/// room, the ready-queue room, the descriptor-table unshare and the
+/// deferred-close room) and the new address space's lifetime record.
+#[test]
+fn exec_prepares_its_room_before_ending_other_threads() {
+    let manager = code("kernel/src/process/manager.rs");
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let mut failures = Vec::new();
+    for (label, body, arms) in [
+        ("x86 sys_execv_with_frame", function(&handlers, "sys_execv_with_frame"), 2),
+        ("aarch64 sys_exec_aarch64", function(&arm, "sys_exec_aarch64"), 1),
+    ] {
+        let runs: Vec<usize> = body.match_indices("exec_point::run(").map(|(at, _)| at).collect();
+        let prepares: Vec<usize> = body.match_indices("prepare_exec_room(").map(|(at, _)| at).collect();
+        let kills: Vec<usize> = body.match_indices("end_other_threads(").map(|(at, _)| at).collect();
+        let ends = body.matches("end_exec_past_point_of_no_return(").count();
+        if runs.len() != arms || prepares.len() != arms || kills.len() != arms || ends != arms {
+            failures.push(format!(
+                "{label}: {} exec_point runs, {} preparations, {} kills, {} fatal ends for {arms} arms",
+                runs.len(), prepares.len(), kills.len(), ends
+            ));
+            continue;
+        }
+        for ((run, prepare), kill) in runs.iter().zip(&prepares).zip(&kills) {
+            if !(run < prepare && prepare < kill) {
+                failures.push(format!("{label}: the room is not prepared inside exec_point::run before the kill"));
+            }
+        }
+    }
+    // The syscalls prepare with `prepare_exec_room`, which takes
+    // PROCESS_MANAGER and makes the steps in `hold_exec_room`.
+    if !function(&manager, "prepare_exec_room").contains("hold_exec_room(") {
+        failures.push("prepare_exec_room does not make the room with hold_exec_room".into());
+    }
+    let prepare = function(&manager, "hold_exec_room");
+    for step in [
+        "NullStdio::try_new(",
+        "pending_old_page_tables",
+        "reserve_ready_room(",
+        "ExecFdRoom::try_prepare(",
+        "closes.try_reserve(",
+        "AddressSpaceLifetime::new()",
+    ] {
+        if !prepare.contains(step) {
+            failures.push(format!("hold_exec_room: no `{step}`"));
+        }
+    }
+    assert!(failures.is_empty(), "exec prepares after it ends the other threads:\n{}", failures.join("\n"));
+}
+
+/// #3371 review Major 8 (DEV-98(2)): exec's commit, which runs after the
+/// other threads are ended, makes no allocation and returns no ENOMEM. Its
+/// only refusals are the descriptor room's top-ups (`cover`), for a table a
+/// CLONE_FILES sharer grew after the preparation, and they give
+/// `EXEC_PAST_POINT_OF_NO_RETURN`, which ends the process.
+#[test]
+fn exec_commit_refuses_only_past_the_point_of_no_return() {
+    let manager = code("kernel/src/process/manager.rs");
+    let found = bodies(&manager, "exec_process_with_argv");
+    assert_eq!(found.len(), 2, "one exec_process_with_argv per architecture");
+    let mut failures = Vec::new();
+    for (index, body) in found.iter().enumerate() {
+        let label = format!("exec_process_with_argv #{index}");
+        for step in ALLOCATING_STEPS {
+            if body.contains(step) {
+                failures.push(format!("{label}: `{step}`"));
+            }
+        }
+        for refusal in ["\"exec allocation failed\"", "NullStdio::try_new(", ".unshare()"] {
+            if body.contains(refusal) {
+                failures.push(format!("{label}: `{refusal}`"));
+            }
+        }
+        let flat: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        let covers = flat.matches(".cover(").count();
+        let fatal = flat.matches(".map_err(|_|EXEC_PAST_POINT_OF_NO_RETURN)?;").count();
+        if covers < 2 || covers != fatal {
+            failures.push(format!("{label}: {covers} room top-ups, {fatal} of them past the point of no return"));
+        }
+    }
+    assert!(failures.is_empty(), "exec's commit can still refuse after the kill:\n{}", failures.join("\n"));
 }
