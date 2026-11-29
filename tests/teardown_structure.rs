@@ -4237,8 +4237,9 @@ const RECLAIM_ENQUEUE_CALLS: &[(&str, &str, usize)] = &[
     ("kernel/src/process/mod.rs", "fn exit_process_and_retire", 1),
     ("kernel/src/process/mod.rs", "impl Drop for RetirementReceipt::fn drop", 1),
     // The roots an exec superseded (`defer_superseded_roots`), queued by the
-    // exec system calls once PM is released, and by the exec-detach oracle's
-    // fixture execs the same way.
+    // exec system calls once PM is released, into room they reserved before
+    // the commit (`enqueue_reserved_process_reclaim`, E1-13), and by the
+    // exec-detach oracle's fixture execs the same way.
     ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "fn sys_exec_aarch64", 1),
     ("kernel/src/syscall/handlers.rs", "#[cfg(target_arch=x86_64)] fn sys_execv_with_frame", 2),
     ("kernel/src/task/process_task.rs", "impl ProcessScheduler::fn handle_thread_exit", 1),
@@ -4718,9 +4719,14 @@ fn validate_remove_from_ready_queue_call_sites(
 fn validate_reclaim_enqueue_callers(
     sources: &[(String, String)],
 ) -> Result<(), Vec<String>> {
+    // Both entry points queue a receipt: the reserved form queues into room
+    // held before a commit with no error return (exec, E1-13).
     validate_census(
         &census(sources, |source, mask| {
-            call_offsets(source, mask, "enqueue_process_reclaim")
+            let mut calls = call_offsets(source, mask, "enqueue_process_reclaim");
+            calls.extend(call_offsets(source, mask, "enqueue_reserved_process_reclaim"));
+            calls.sort_unstable();
+            calls
         }),
         RECLAIM_ENQUEUE_CALLS,
     )

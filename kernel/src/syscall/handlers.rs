@@ -1959,6 +1959,13 @@ pub fn sys_execv_with_frame(
             Ok(image) => Some(image),
             Err(error) => return SyscallResult::Err(super::exec::manager_errno(error)),
         };
+        // Room on the reclaim queue for the roots the commit supersedes, held
+        // before the commit and before any peer is ended: after the commit a
+        // queue that cannot grow would abandon them (E1-13).
+        let mut reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
+            Ok(room) => Some(room),
+            Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+        };
         // `attempt` gives back no result while another thread of the process
         // still runs (`ProcessManager::exec_blocked_by_group`); the loop below
         // waits for that thread again.
@@ -2034,7 +2041,7 @@ pub fn sys_execv_with_frame(
 
             // The roots exec superseded retire once no CPU can still walk them.
             if let Some(reclaim) = superseded.and_then(|mut receipt| receipt.take_contents()) {
-                crate::task::process_task::enqueue_process_reclaim(reclaim);
+                crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
             }
 
             log::info!(
@@ -2143,6 +2150,13 @@ pub fn sys_execv_with_frame(
             Ok(image) => Some(image),
             Err(error) => return SyscallResult::Err(super::exec::manager_errno(error)),
         };
+        // Room on the reclaim queue for the roots the commit supersedes, held
+        // before the commit and before any peer is ended: after the commit a
+        // queue that cannot grow would abandon them (E1-13).
+        let mut reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
+            Ok(room) => Some(room),
+            Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+        };
         // `attempt` gives back no result while another thread of the process
         // still runs (`ProcessManager::exec_blocked_by_group`); the loop below
         // waits for that thread again.
@@ -2221,7 +2235,7 @@ pub fn sys_execv_with_frame(
 
             // The roots exec superseded retire once no CPU can still walk them.
             if let Some(reclaim) = superseded.and_then(|mut receipt| receipt.take_contents()) {
-                crate::task::process_task::enqueue_process_reclaim(reclaim);
+                crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
             }
 
             log::info!(

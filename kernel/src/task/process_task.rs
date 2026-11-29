@@ -758,20 +758,82 @@ fn boot_forces_reclaim_reserve_failure() -> bool {
     BOOT_RECLAIM_FORCE_RESERVE_FAILURE.load(Ordering::Acquire) != 0
 }
 
-fn push_pending_or_abandon(reclaim: PendingProcessReclaim) -> bool {
+/// Entries of PENDING_PROCESS_RECLAIMS held for receipts their callers will
+/// queue (`reserve_process_reclaim`). Every queueing keeps this many entries
+/// of spare capacity beyond its own, so queueing into a held entry does not
+/// allocate (E1-13). Raised only under the queue's lock.
+static RECLAIM_ROOM_RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// One entry of reclaim-queue room, counted in `RECLAIM_ROOM_RESERVED` and
+/// given back when dropped unspent.
+pub(crate) struct ReclaimRoom {
+    held: bool,
+}
+
+impl ReclaimRoom {
+    fn spend(mut self) {
+        if core::mem::replace(&mut self.held, false) {
+            RECLAIM_ROOM_RESERVED.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl Drop for ReclaimRoom {
+    fn drop(&mut self) {
+        if self.held {
+            RECLAIM_ROOM_RESERVED.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Hold one entry of room on the reclaim queue for a receipt a commit with
+/// no error return will produce: exec's superseded roots (E1-13). Refused,
+/// with nothing held, when the queue cannot grow. Takes the queue's lock, so
+/// the caller holds neither PROCESS_MANAGER nor a scheduler lock.
+pub(crate) fn reserve_process_reclaim() -> Result<ReclaimRoom, super::fallible::NoMemory> {
+    crate::arch_without_interrupts(|| {
+        let mut pending = PENDING_PROCESS_RECLAIMS.lock();
+        let held = RECLAIM_ROOM_RESERVED.load(Ordering::Acquire);
+        pending
+            .try_reserve(held.saturating_add(1))
+            .map_err(|_| super::fallible::NoMemory)?;
+        RECLAIM_ROOM_RESERVED.store(held + 1, Ordering::Release);
+        Ok(ReclaimRoom { held: true })
+    })
+}
+
+/// `enqueue_process_reclaim` into the room `room` holds, which does not
+/// allocate. With no room it queues as `enqueue_process_reclaim` does.
+pub(crate) fn enqueue_reserved_process_reclaim(
+    reclaim: PendingProcessReclaim,
+    room: Option<ReclaimRoom>,
+) -> bool {
+    if crate::process::process_manager_held_on_current_cpu() {
+        crate::trace_count!(crate::tracing::providers::teardown::RECLAIM_ENQUEUE_UNDER_PM);
+    }
+    push_pending_or_abandon(reclaim, room)
+}
+
+fn push_pending_or_abandon(reclaim: PendingProcessReclaim, room: Option<ReclaimRoom>) -> bool {
     let mut reclaim = Some(reclaim);
     let queued = crate::arch_without_interrupts(|| {
         #[cfg(feature = "force_reclaim_queue_contention")]
         probe_forced_contention(reclaim.as_ref().map(|reclaim| reclaim.pid));
         let mut pending = PENDING_PROCESS_RECLAIMS.lock();
+        // A held entry is spent first; the room every queueing keeps for the
+        // entries still held then already covers this one.
+        if let Some(room) = room {
+            room.spend();
+        }
+        let room_needed = RECLAIM_ROOM_RESERVED.load(Ordering::Acquire).saturating_add(1);
         #[cfg(feature = "boot_tests")]
         let reservation = if boot_forces_reclaim_reserve_failure() {
             pending.try_reserve(usize::MAX)
         } else {
-            pending.try_reserve(1)
+            pending.try_reserve(room_needed)
         };
         #[cfg(not(feature = "boot_tests"))]
-        let reservation = pending.try_reserve(1);
+        let reservation = pending.try_reserve(room_needed);
         if reservation.is_err() {
             false
         } else {
@@ -821,7 +883,7 @@ pub(crate) fn enqueue_process_reclaim(reclaim: PendingProcessReclaim) -> bool {
     }
     #[cfg(all(target_arch = "aarch64", feature = "force_reclaim_queue_contention"))]
     let forced = force_reclaim_queue_contention(&reclaim).then_some(reclaim.pid);
-    let queued = push_pending_or_abandon(reclaim);
+    let queued = push_pending_or_abandon(reclaim, None);
     #[cfg(all(target_arch = "aarch64", feature = "force_reclaim_queue_contention"))]
     if let Some(pid) = forced {
         if FORCED_CONTENTION_PROBE_FAILED.load(Ordering::Acquire) {
@@ -1752,7 +1814,7 @@ fn park_reclaim(mut reclaim: PendingProcessReclaim) {
     if !parked {
         let mut reclaim = reclaim.take().expect("unparked reclaim retained");
         reclaim.parked = None;
-        push_pending_or_abandon(reclaim);
+        push_pending_or_abandon(reclaim, None);
         return;
     }
     if immediate_unpark {
@@ -1792,7 +1854,9 @@ fn unpark_sweep_with_snapshot(snapshot: scheduler::RetirementSnapshot, row_epoch
         let queued = crate::arch_without_interrupts(|| {
             let mut pending = PENDING_PROCESS_RECLAIMS.lock();
             let ready_len = ready.as_ref().expect("ready reclaims retained").len();
-            if pending.try_reserve(ready_len).is_err() {
+            // Keeping the room held entries need (`RECLAIM_ROOM_RESERVED`).
+            let held = RECLAIM_ROOM_RESERVED.load(Ordering::Acquire);
+            if pending.try_reserve(ready_len.saturating_add(held)).is_err() {
                 false
             } else {
                 pending.extend(ready.take().expect("ready reclaims queued once"));
@@ -1803,7 +1867,7 @@ fn unpark_sweep_with_snapshot(snapshot: scheduler::RetirementSnapshot, row_epoch
             // One at a time: each receipt the queue still cannot take is
             // counted and its row's retirement settled, not left a tombstone.
             for reclaim in ready.take().expect("unqueued ready reclaims retained") {
-                push_pending_or_abandon(reclaim);
+                push_pending_or_abandon(reclaim, None);
             }
         }
     }
@@ -1954,7 +2018,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                     if reclaim.proof_failures == PROOF_FAILURES_BEFORE_PARK {
                         park_reclaim(reclaim);
                     } else {
-                        push_pending_or_abandon(reclaim);
+                        push_pending_or_abandon(reclaim, None);
                     }
                 } else if reclaim.reclaim_bounded(if boot_test_owned {
                     crate::memory::process_memory::RETIRE_FRAME_BUDGET
@@ -1993,7 +2057,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                     crate::trace_count!(
                         crate::tracing::providers::teardown::PT_RETIRE_BUDGET_REQUEUED
                     );
-                    push_pending_or_abandon(reclaim);
+                    push_pending_or_abandon(reclaim, None);
                 }
 
                 if !boot_test_owned {
