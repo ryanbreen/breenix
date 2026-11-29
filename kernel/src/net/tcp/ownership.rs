@@ -210,7 +210,8 @@ impl Connection {
     }
 
     pub fn drive(self: &Arc<Self>) {
-        let mut blocked = false;
+        // The completion pass count read before the last refusal.
+        let mut blocked = None;
         loop {
             if !self.live()
                 || (!self.output_ready.load(Ordering::Acquire)
@@ -252,7 +253,7 @@ impl Connection {
                 // a holder that is still busy will run the ACK when it releases.
                 self.output_owner.swap(false, Ordering::AcqRel);
                 TX_OWNED.add(owned);
-                if !self.after_release(busy, blocked) {
+                if !self.after_release(busy, &mut blocked) {
                     break false;
                 }
                 rounds += 1;
@@ -274,7 +275,7 @@ impl Connection {
 
     /// Act on what arrived during an output run, before the releasing
     /// thread becomes preemptible. True when it runs output again.
-    fn after_release(self: &Arc<Self>, busy: bool, blocked: bool) -> bool {
+    fn after_release(self: &Arc<Self>, busy: bool, blocked: &mut Option<u64>) -> bool {
         if !self.live() {
             return false;
         }
@@ -292,11 +293,20 @@ impl Connection {
                 schedule_work();
             }
         } else if self.output_ready.load(Ordering::Acquire) {
-            TX_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
-            self.note_deferral();
-            if blocked {
-                TX_RETRY.store(true, Ordering::Release);
+            if let Some(pass) = *blocked {
+                // Publish the request, then look for a completion pass
+                // since the refusal. A pass this read misses swaps the
+                // request after it is published.
+                TX_RETRY.store(true, Ordering::SeqCst);
+                if TX_COMPLETION_PASSES.load(Ordering::SeqCst) != pass {
+                    *blocked = None;
+                    return true;
+                }
+                TX_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
+                self.note_deferral();
             } else {
+                TX_WORKER_DEFERRALS.fetch_add(1, Ordering::Relaxed);
+                self.note_deferral();
                 schedule_work();
             }
         }
@@ -305,15 +315,17 @@ impl Connection {
 
     /// Run without waiting for another CPU's state holder. Finishing a
     /// submission already owns the dispatch and clears its stamp under state.
-    fn drive_owned(self: &Arc<Self>, blocked: &mut bool) -> bool {
+    fn drive_owned(self: &Arc<Self>, blocked: &mut Option<u64>) -> bool {
         let mut limit = super::super::tcp_batch_limit(self.id.remote_ip);
         let mut passes = 0;
         while passes < 64 || self.ack_ready.load(Ordering::Acquire) {
             passes += 1;
+            // Read before this pass can observe a refusal.
+            let pass = TX_COMPLETION_PASSES.load(Ordering::SeqCst);
             #[cfg(test)]
             concurrency_probe::event(concurrency_probe::Event::BeforeOutput(self.id.local_port));
             let Some(work) = self.update_state(false, |conn| {
-                if *blocked && conn.controls.first().is_none() {
+                if blocked.is_some() && conn.controls.first().is_none() {
                     return Ok(None);
                 }
                 let work = conn.prepare_output(limit);
@@ -333,7 +345,9 @@ impl Connection {
             let (mut work, window_extension) = match work {
                 Ok(Some(work)) => work,
                 Ok(None) | Err(_) => {
-                    *blocked |= work.is_err();
+                    if work.is_err() {
+                        *blocked = Some(pass);
+                    }
                     if self.rx_pending.load(Ordering::Acquire) {
                         continue;
                     }
@@ -368,11 +382,11 @@ impl Connection {
             if result == Err(super::super::BatchError::Unavailable) {
                 limit = None;
             } else if result.is_err() {
-                *blocked = true;
+                *blocked = Some(pass);
             }
             if !self.rx_pending.load(Ordering::Acquire)
                 && (!self.output_ready.load(Ordering::Acquire)
-                    || (*blocked && !self.ack_ready.load(Ordering::Acquire)))
+                    || (blocked.is_some() && !self.ack_ready.load(Ordering::Acquire)))
             {
                 break;
             }

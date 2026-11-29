@@ -246,10 +246,18 @@ fn schedule_work() {
     flush_timer_kick();
 }
 
+/// Passes of `drain_deferred_tx`. Each completion path runs one after it
+/// returns device room, so an owner refused before a pass may retry.
+static TX_COMPLETION_PASSES: AtomicU64 = AtomicU64::new(0);
+
 /// The receive and completion workers retry each pending incarnation without
 /// waiting for another CPU's state holder.
 pub fn drain_deferred_tx() {
-    if !TX_RETRY.swap(false, Ordering::AcqRel) {
+    // Count the pass before taking the request. A refused owner publishes
+    // its request and then reads the count, so it either sees this pass
+    // and retries itself, or this swap sees its request.
+    TX_COMPLETION_PASSES.fetch_add(1, Ordering::SeqCst);
+    if !TX_RETRY.swap(false, Ordering::SeqCst) {
         return;
     }
     let Ok(pins) = ownership::connections() else {
