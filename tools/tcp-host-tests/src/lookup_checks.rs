@@ -8,6 +8,124 @@ use crate::net::LOCAL_IP;
 use crate::process::process::ProcessId;
 
 use crate::random::siphash as fixture_hash;
+use crate::socket::{
+    addr::SockAddr,
+    object::{ProtoOps, Socket, SocketProto},
+    tcp::{TcpSock, TcpSockState},
+};
+
+fn socket() -> std::sync::Arc<Socket> {
+    Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::new())).unwrap()
+}
+
+#[test]
+fn socket_connect_stream_reservation_precedes_syn_and_publication() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    let port = 15030;
+    let sk = socket();
+    let SocketProto::Tcp(sock) = &sk.proto else {
+        unreachable!()
+    };
+    sock.bind(
+        &sk,
+        &SockAddr::Inet {
+            addr: LOCAL_IP,
+            port,
+        },
+    )
+    .unwrap();
+    let peer = SockAddr::Inet {
+        addr: PEER_IP,
+        port: PEER_PORT,
+    };
+    let id = ConnectionId {
+        local_ip: LOCAL_IP,
+        local_port: port,
+        remote_ip: PEER_IP,
+        remote_port: PEER_PORT,
+    };
+    let entry = std::mem::size_of::<crate::net::packet::Fragment>();
+
+    for count in [64, 128] {
+        let (result, failed) =
+            crate::fail_alloc::fail_size(count * entry, || sock.connect(&sk, &peer, true));
+        assert!(
+            failed,
+            "stream reservation of {count} entries was not reached"
+        );
+        assert_eq!(result, Err(ENOMEM));
+        assert_eq!(tcp_get_state(&id), None);
+        assert!(matches!(sock.state(), TcpSockState::Bound { port: bound, .. } if bound == port));
+        assert_eq!(tcp_bind_port(LOCAL_IP, port, false), Err(EADDRINUSE));
+        assert!(harness::take_sent(port).is_empty());
+    }
+
+    assert_eq!(
+        sock.connect(&sk, &peer, true),
+        Err(crate::errno::EINPROGRESS)
+    );
+    assert_eq!(tcp_get_state(&id), Some(TcpState::SynSent));
+    assert_eq!(harness::take_sent(port).len(), 1);
+}
+
+#[test]
+fn socket_accept_stream_reservation_keeps_child_queued_on_failure() {
+    let _clock = harness::lock(1000);
+    let _fixture = Fixture::new();
+    let port = 15031;
+    let sk = socket();
+    let SocketProto::Tcp(sock) = &sk.proto else {
+        unreachable!()
+    };
+    sock.bind(
+        &sk,
+        &SockAddr::Inet {
+            addr: LOCAL_IP,
+            port,
+        },
+    )
+    .unwrap();
+    sock.listen(&sk, 4).unwrap();
+    let TcpSockState::Listening { id, .. } = sock.state() else {
+        unreachable!()
+    };
+    deliver(LOCAL_IP, port, PEER_PORT, 19, 0, TcpFlags::syn());
+    let reply = harness::take_sent(port);
+    assert_eq!(reply.len(), 1);
+    deliver(
+        LOCAL_IP,
+        port,
+        PEER_PORT,
+        20,
+        reply[0].seq.wrapping_add(1),
+        TcpFlags::ack(),
+    );
+    assert_eq!(tcp_pending_accept_depth(id), 1);
+    let entry = std::mem::size_of::<crate::net::packet::Fragment>();
+
+    for count in [64, 128] {
+        let (result, failed) =
+            crate::fail_alloc::fail_size(count * entry, || sock.accept(&sk, true));
+        assert!(
+            failed,
+            "stream reservation of {count} entries was not reached"
+        );
+        assert_eq!(result.err(), Some(ENOMEM));
+        assert_eq!(tcp_pending_accept_depth(id), 1);
+        assert!(harness::take_sent(port).is_empty());
+    }
+
+    let (_, peer) = sock.accept(&sk, true).unwrap();
+    assert!(matches!(
+        peer,
+        SockAddr::Inet {
+            addr: PEER_IP,
+            port: PEER_PORT
+        }
+    ));
+    assert_eq!(tcp_pending_accept_depth(id), 0);
+}
 
 fn visits(index: Index, f: impl FnOnce()) -> usize {
     VISITS.set([0; 3]);
