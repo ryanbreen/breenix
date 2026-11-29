@@ -4,8 +4,11 @@
 mod table_reclaim;
 #[path = "../../../kernel/src/memory/kernel_walk.rs"]
 mod kernel_walk;
+#[path = "../../../kernel/src/memory/table_prepare.rs"]
+mod table_prepare;
 
 mod kernel_walk_checks;
+mod table_prepare_checks;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};

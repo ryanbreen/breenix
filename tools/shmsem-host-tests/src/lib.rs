@@ -226,12 +226,17 @@ pub mod syscall {
         pub fn sys_munmap(_a: u64, _l: u64) -> super::SyscallResult {
             super::SyscallResult::Ok(0)
         }
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub enum EmptyTables {
+            Reclaim,
+        }
         pub fn clear_for_mapping(
             p: &mut crate::process::Process,
             start: u64,
             end: u64,
             _prot: crate::memory::vma::Protection,
             flags: crate::memory::vma::MmapFlags,
+            _tables: EmptyTables,
         ) -> Result<(), u64> {
             use crate::memory::vma::MmapFlags;
             let overlaps = p
@@ -260,6 +265,9 @@ pub mod syscall {
             }
         }
         pub fn record_future(_p: &mut crate::process::Process, _start: u64, _end: u64) {}
+        pub fn check_limit(_p: &crate::process::Process, _bytes: u64) -> Result<(), u64> {
+            Ok(())
+        }
         pub fn populate(thread: u64, start: u64, end: u64) -> Result<(), u64> {
             for a in (start..end).step_by(4096) {
                 crate::object::prepare_population(thread, a)?;
@@ -286,6 +294,7 @@ pub mod syscall {
         }
         pub fn flush_new_mapping(_a: crate::memory::Addr) {}
         pub fn flush_tlb(_a: crate::memory::Addr) {}
+        pub fn release_placement(_p: &mut crate::process::Process, _start: u64, _end: u64) {}
         pub fn place_below_hint(p: &mut crate::process::Process, len: u64) -> Option<u64> {
             let mut top = p.mmap_hint;
             loop {

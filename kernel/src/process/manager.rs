@@ -600,7 +600,7 @@ impl ProcessManager {
                 "Failed to create process page table"
             })?,
             pid.as_u64(),
-        );
+        )?;
         crate::serial_println!("manager.create_process: ProcessPageTable created");
 
         // WORKAROUND: We'd like to clear existing userspace mappings before loading ELF
@@ -865,7 +865,7 @@ impl ProcessManager {
                         "Failed to create process page table"
                     })?,
                     pid.as_u64(),
-                );
+                )?;
                 let loaded_elf = elf::load_elf_into_page_table(&elf_data, page_table.as_mut())?;
                 (page_table, loaded_elf, elf_data.len(), alloc::vec::Vec::new())
             }
@@ -1116,7 +1116,7 @@ impl ProcessManager {
                 "Failed to create process page table"
             })?,
             pid.as_u64(),
-        );
+        )?;
         crate::serial_println!("manager.create_process [ARM64]: ProcessPageTable created");
 
         // Load the ELF binary into the process's page table
@@ -1342,7 +1342,7 @@ impl ProcessManager {
                         "Failed to create process page table"
                     })?,
                     pid.as_u64(),
-                );
+                )?;
                 let loaded_elf = crate::arch_impl::aarch64::elf::load_elf_into_page_table(
                     &elf_data,
                     page_table.as_mut(),
@@ -4145,7 +4145,7 @@ impl ProcessManager {
             crate::memory::process_memory::ProcessPageTable::new()
                 .map_err(|_| "Failed to create new page table for exec")?,
             pid.as_u64(),
-        );
+        )?;
         log::info!("exec_process: New page table created successfully");
 
         // Unmap the old program's pages in common userspace ranges
@@ -5444,7 +5444,7 @@ impl ProcessManager {
             crate::memory::process_memory::ProcessPageTable::new()
                 .map_err(|_| "Failed to create new page table for exec")?,
             pid.as_u64(),
-        );
+        )?;
         log::info!("exec_process [ARM64]: New page table created successfully");
 
         // Unmap the old program's pages in common userspace ranges

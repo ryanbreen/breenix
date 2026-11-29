@@ -1519,6 +1519,17 @@ pub struct Binding {
     handle: Arc<VNode>,
 }
 
+impl Binding {
+    /// Widen a binding `bind_pending` registered to cover `vma`, the VMA it
+    /// was registered for, with no allocation.
+    pub(crate) fn cover(&self, vma: &Vma) {
+        let mut inner = self.handle.map.state.inner.lock();
+        if let Some(rec) = inner.rec_mut(self.id) {
+            rec.pages = vma.size() / PAGE_SIZE;
+        }
+    }
+}
+
 impl Drop for Binding {
     fn drop(&mut self) {
         let map = &self.handle.map;
@@ -2145,6 +2156,18 @@ impl MapState {
     /// only while an exec holds the gate as its writer (`fs/vfs/exec.rs`).
     pub(crate) fn refuse_text_busy(&self, shared: bool, may_write: bool) -> Result<(), &'static str> {
         self.state.inner.lock().refuse_text_busy(shared, may_write)
+    }
+
+    /// Room for one more binding, made before an mmap changes anything the
+    /// refusal of it could not undo. `bind` reserves again, which allocates
+    /// only if another binding used this room meanwhile.
+    pub(crate) fn reserve_binding(&self) -> Result<(), &'static str> {
+        self.state
+            .inner
+            .lock()
+            .bindings
+            .try_reserve(1)
+            .map_err(|_| "Out of memory for file binding")
     }
 
     /// Bindings that can store into this file without another fault.
@@ -4560,6 +4583,26 @@ pub(crate) fn bind(
     claim: Option<SharedWriteClaim>,
     exec: bool,
 ) -> Result<Binding, &'static str> {
+    let binding = bind_pending(handle, pid, pt, vma, pgoff, may_write, claim, exec)?;
+    binding.cover(vma);
+    Ok(binding)
+}
+
+/// `bind`, with the binding covering no page until `Binding::cover`: mmap
+/// registers it before it clears the range a MAP_FIXED request replaces, so
+/// the refusals here come before that mapping is removed. Until it covers its
+/// range, no fault, writeback or eviction finds a page of it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bind_pending(
+    handle: Arc<VNode>,
+    pid: ProcessId,
+    pt: &ProcessPageTable,
+    vma: &Vma,
+    pgoff: u64,
+    may_write: bool,
+    claim: Option<SharedWriteClaim>,
+    exec: bool,
+) -> Result<Binding, &'static str> {
     let shared = vma.flags.bits() & 3 != 2;
     let claim = if shared && vma.prot.contains(Protection::WRITE) {
         Some(claim.ok_or("Shared write mapping without its claim")?)
@@ -4583,7 +4626,7 @@ pub(crate) fn bind(
             pid,
             space: pt.address_space(),
             va: vma.start.as_u64(),
-            pages: vma.size() / PAGE_SIZE,
+            pages: 0,
             pgoff,
             prot: vma.prot,
             shared: vma.flags.bits() & 3 != 2,
@@ -4854,6 +4897,73 @@ pub(crate) fn isolate(
     Ok(Some(index + cuts.len() - usize::from(start > vma_start)))
 }
 
+/// Join the file VMA that ends at `at` with the one that starts there, the
+/// two halves `isolate` cut at `at` earlier in the same PROCESS_MANAGER
+/// section, back into the first: a caller whose later step was refused
+/// undoes its split this way. The join needs no allocation: the first binding's
+/// parked copies keep the room the split moved the second's out of, so the
+/// VMAs and bindings are as they were before the split. Err, with the VMAs
+/// unchanged, when the two are not halves of one binding.
+pub(crate) fn rejoin(vmas: &mut Vec<Vma>, at: u64) -> Result<(), &'static str> {
+    const NOT_HALVES: &str = "Not the halves of one file VMA split";
+    let left = vmas
+        .iter()
+        .position(|v| v.backing.is_some() && v.end.as_u64() == at)
+        .ok_or(NOT_HALVES)?;
+    let right = vmas
+        .iter()
+        .position(|v| v.backing.is_some() && v.start.as_u64() == at)
+        .ok_or(NOT_HALVES)?;
+    let (Some(head), Some(tail)) = (vmas[left].backing.as_ref(), vmas[right].backing.as_ref())
+    else {
+        return Err(NOT_HALVES);
+    };
+    if !Arc::ptr_eq(&head.handle, &tail.handle)
+        || vmas[left].prot != vmas[right].prot
+        || vmas[left].flags != vmas[right].flags
+    {
+        return Err(NOT_HALVES);
+    }
+    let (head_id, tail_id) = (head.id, tail.id);
+    {
+        let mut inner = head.handle.map.state.inner.lock();
+        let first = inner.bindings.iter().position(|rec| rec.id == head_id);
+        let second = inner.bindings.iter().position(|rec| rec.id == tail_id);
+        let (Some(first), Some(second)) = (first, second) else {
+            return Err("File binding missing from its reverse map");
+        };
+        let (h, t) = (&inner.bindings[first], &inner.bindings[second]);
+        if h.va + h.pages * PAGE_SIZE != at
+            || t.va != at
+            || h.pgoff + h.pages != t.pgoff
+            || h.prot != t.prot
+            || h.shared != t.shared
+            || h.may_write != t.may_write
+            || h.exec != t.exec
+        {
+            return Err(NOT_HALVES);
+        }
+        let parked = inner.bindings[second].parked.len();
+        inner.bindings[first]
+            .parked
+            .try_reserve(parked)
+            .map_err(|_| "Out of memory for VMA join")?;
+        let moved = core::mem::take(&mut inner.bindings[second].parked);
+        let pages = inner.bindings[second].pages;
+        let head = &mut inner.bindings[first];
+        // The second half's copies index pages past the first's, so the
+        // first stays sorted.
+        head.parked.extend(moved);
+        head.pages += pages;
+        inner.bindings[second].pages = 0;
+    }
+    vmas[left].end = vmas[right].end;
+    // Dropping the second half's binding removes its record, and the shared
+    // write count `isolate` gave it.
+    drop(vmas.remove(right));
+    Ok(())
+}
+
 /// Remove the leaves of file VMA `vmas[index]`. The caller keeps its binding
 /// alive until the shared leaf batch is flushed, then removes the VMA.
 pub(crate) fn unmap(
@@ -4889,29 +4999,68 @@ pub(crate) fn shared_writer(vma: &Vma) -> Option<Arc<VNode>> {
     (rec.shared && rec.may_write).then(|| binding.handle.clone())
 }
 
-/// mprotect of `[start, end)`, which must lie within one file VMA; returns
-/// `Ok(false)` when `start` is not in a file VMA. The range is split out and
-/// every entry in it removed, and faults install them again under the new
-/// protection; a private copy is parked in its binding instead of being
-/// lost. Everything that can fail, the private copies' references and the
-/// split with room to park them, runs before the first change, so on error
-/// the PTEs, bindings and VMAs are as they were. If an entry's custody
-/// disagrees, its descriptor is still cleared, the old protection is kept and
-/// the error is returned, as munmap does. PROCESS_MANAGER held.
-pub(crate) fn protect(
+/// mprotect's change of one file VMA's part `[start, end)`, prepared and not
+/// yet made: the part is split out, the private copies its entries hold are
+/// referenced, and the shared write authority it adds is counted. Its
+/// entries, binding and VMA protection are unchanged until `protect_commit`.
+pub(crate) struct ProtectPlan {
+    start: u64,
+    end: u64,
+    handle: Arc<VNode>,
+    copies: Vec<(u64, CachePage)>,
+    gains: bool,
+    cut_start: bool,
+    cut_end: bool,
+}
+
+impl ProtectPlan {
+    /// Undo the plan, when a later part of the same mprotect is refused: the
+    /// gained authority is returned, the copies' references dropped, and the
+    /// split joined back, start first so the original binding takes both
+    /// halves back into the room it had, with no allocation.
+    pub(crate) fn abandon(self, vmas: &mut Vec<Vma>) {
+        if self.gains {
+            self.handle.map.state.inner.lock().writable_shared -= 1;
+        }
+        drop(self.copies);
+        if self.cut_start {
+            let _ = rejoin(vmas, self.start);
+        }
+        if self.cut_end {
+            let _ = rejoin(vmas, self.end);
+        }
+    }
+}
+
+/// Prepare mprotect of `[start, end)`, which must lie within one file VMA,
+/// to `prot`. Everything that can fail runs here, before any entry, binding
+/// or protection changes: the entries' custody is checked, the private copies
+/// are referenced, shared write authority it adds is counted (a frozen root
+/// refuses it, DEV-44), and the part is split out with room to park the
+/// copies. On error the PTEs, bindings and VMAs are as they were. Err("Not a
+/// file VMA") when `start` is not in one. PROCESS_MANAGER held.
+pub(crate) fn protect_prepare(
     vmas: &mut Vec<Vma>,
-    pt: &mut ProcessPageTable,
+    pt: &ProcessPageTable,
     start: u64,
     end: u64,
     prot: Protection,
-) -> Result<bool, &'static str> {
-    let Some(binding) = vmas
+) -> Result<ProtectPlan, &'static str> {
+    let Some(vma) = vmas
         .iter()
         .find(|vma| vma.start.as_u64() <= start && start < vma.end.as_u64())
-        .and_then(|vma| vma.backing.as_ref())
     else {
-        return Ok(false);
+        return Err("Not a file VMA");
     };
+    let (vma_start, vma_end) = (vma.start.as_u64(), vma.end.as_u64());
+    let Some(binding) = vma.backing.as_ref() else {
+        return Err("Not a file VMA");
+    };
+    // The commit removes the part's entries; a disagreeing custody
+    // record is refused now, before any change.
+    if !pt.can_unmap_range(start, end) {
+        return Err("File mapping entry custody disagreed");
+    }
     let handle = binding.handle.clone();
     // Private copies are the entries that do not map their cache page.
     let mut copies = Vec::new();
@@ -4946,17 +5095,45 @@ pub(crate) fn protect(
         }
         gains
     };
-    let undo = |error: &'static str| {
+    if let Err(error) = isolate(vmas, start, end, copies.len()) {
         if gains {
             handle.map.state.inner.lock().writable_shared -= 1;
         }
-        error
+        return Err(error);
+    }
+    Ok(ProtectPlan {
+        start,
+        end,
+        handle,
+        copies,
+        gains,
+        cut_start: start > vma_start,
+        cut_end: end < vma_end,
+    })
+}
+
+/// Make the change `plan` prepared: the part's entries are removed, and
+/// faults install them again under `prot`; a private copy is parked in its
+/// binding instead of being lost. The commit needs no allocation: `protect_prepare` made
+/// room to park the copies. PROCESS_MANAGER held since the plan was made.
+pub(crate) fn protect_commit(
+    vmas: &mut [Vma],
+    pt: &mut ProcessPageTable,
+    plan: ProtectPlan,
+    prot: Protection,
+) -> Result<(), &'static str> {
+    let ProtectPlan { start, end, copies, gains, .. } = plan;
+    let Some(index) = vmas
+        .iter()
+        .position(|v| v.backing.is_some() && v.start.as_u64() == start)
+    else {
+        return Err("Not a file VMA");
     };
-    let index = isolate(vmas, start, end, copies.len()).map_err(|error| undo(error))?
-        .ok_or_else(|| undo("Not a file VMA"))?;
-    let binding = vmas[index].backing.as_ref().ok_or_else(|| undo("Not a file VMA"))?;
-    // Commit: nothing below allocates. PROCESS_MANAGER is held throughout,
-    // so no fault observes the binding and the VMA apart.
+    let Some(binding) = vmas[index].backing.as_ref() else {
+        return Err("Not a file VMA");
+    };
+    // PROCESS_MANAGER is held throughout, so no fault observes the binding
+    // and the VMA apart.
     let mut inner = binding.handle.map.state.inner.lock();
     let valid = pages(inner.mapped_size);
     let Some(rec) = inner.rec_mut(binding.id) else {
@@ -5001,7 +5178,7 @@ pub(crate) fn protect(
     drop(inner);
     binding.handle.map.request_writeback();
     vmas[index].prot = prot;
-    Ok(true)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

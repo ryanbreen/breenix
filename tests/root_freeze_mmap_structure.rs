@@ -3,12 +3,15 @@
 //! address space as it was.
 //!
 //! `map_file` in kernel/src/syscall/mmap.rs clears the target range with
-//! `clear_for_mapping`, which unmaps whatever a MAP_FIXED request replaces,
-//! and then registers the binding. If the freeze refusal is decided only by
-//! `file_map::bind`, after the clear, a refused MAP_FIXED has already removed
-//! the old mapping and its private pages. So the shared write authority must
-//! be claimed (counted, then checked against the freeze, under the file's map
-//! lock) before the clear, and the claim handed to `bind`.
+//! `clear_for_mapping`, which unmaps whatever a MAP_FIXED request replaces.
+//! If the freeze refusal is decided only after the clear, a refused
+//! MAP_FIXED has already removed the old mapping and its private pages. So
+//! the shared write authority must be claimed (counted, then checked against
+//! the freeze, under the file's map lock) before the clear, and the claim
+//! handed to the binding. Since E1-12 the binding itself is registered before
+//! the clear too (`file_map::bind_pending`, covering no page), so its
+//! refusal also leaves the old mapping, and it covers its range only after
+//! the clear (`Binding::cover`).
 //!
 //! mmap.rs needs the process manager and page tables, so the host cannot run
 //! it; this reads the production source.
@@ -48,13 +51,18 @@ fn map_file_claims_shared_write_before_clearing_the_range() {
     let body = function(&text, "map_file");
     let claim = position(body, "file_map::claim_shared_write(", "shared write claim");
     let clear = position(body, "clear_for_mapping(", "range clear");
-    let bind = position(body, "file_map::bind(", "binding");
+    let bind = position(body, "file_map::bind_pending(", "binding");
+    let cover = position(body, ".cover(", "binding cover");
     assert!(
         claim < clear,
         "map_file clears the range before claiming shared write authority: a refused \
          MAP_FIXED would lose the mapping it replaces"
     );
-    assert!(clear < bind, "map_file binds before clearing the range");
+    assert!(
+        claim < bind && bind < clear && clear < cover,
+        "map_file must register the binding after the claim and before the clear, and \
+         cover its range only after the clear"
+    );
     let call = &body[bind..];
     let args = &call[..call.find(") {").expect("the bind call's argument list")];
     assert!(args.contains("claim"), "map_file does not hand its claim to file_map::bind: {args}");
@@ -63,13 +71,15 @@ fn map_file_claims_shared_write_before_clearing_the_range() {
 #[test]
 fn bind_takes_the_claim_rather_than_deciding_the_refusal() {
     let text = source("kernel/src/memory/file_map.rs");
-    let body = function(&text, "bind");
-    assert!(
-        body.contains("SharedWriteClaim"),
-        "file_map::bind must take the caller's SharedWriteClaim"
-    );
-    assert!(
-        !body.contains("gain_writable_shared("),
-        "file_map::bind decides the freeze refusal itself, after the caller cleared the range"
-    );
+    for name in ["bind", "bind_pending"] {
+        let body = function(&text, name);
+        assert!(
+            body.contains("SharedWriteClaim"),
+            "file_map::{name} must take the caller's SharedWriteClaim"
+        );
+        assert!(
+            !body.contains("gain_writable_shared("),
+            "file_map::{name} decides the freeze refusal itself"
+        );
+    }
 }

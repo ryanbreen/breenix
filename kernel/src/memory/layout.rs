@@ -128,8 +128,6 @@ pub const USERSPACE_CODE_DATA_END: u64 = 0x0000_0000_8000_0000;
 /// all, so a `MAP_FIXED` mapping outside the three windows this file's
 /// closed allow-list recognizes would return memory userspace could touch
 /// directly but no syscall could ever accept via a user pointer.
-/// `MMAP_REGION_START` is also still read by `VmaList::find_free_region`
-/// (`#[allow(dead_code)]`, zero live callers) -- unchanged by this fix.
 pub const MMAP_REGION_START: u64 = 0x7000_0000_0000;
 
 /// End of mmap allocation region (gap before stack)

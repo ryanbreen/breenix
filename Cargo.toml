@@ -709,6 +709,9 @@ name = "libc_locale"
 name = "libc_phdr_host"
 
 [[test]]
+name = "libc_program_break_host"
+
+[[test]]
 name = "libc_pthread_primitives_test"
 
 [[test]]

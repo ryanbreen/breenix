@@ -1141,8 +1141,10 @@ pub fn frame_census() -> Result<alloc::string::String, i32> {
     use core::fmt::Write;
     const ENOMEM: i32 = -12;
 
+    let mut text = alloc::string::String::new();
     let Some(meta) = frame_meta() else {
-        return Ok(alloc::string::String::from("ledger 0\n"));
+        CensusText(&mut text).write_str("ledger 0\n").map_err(|_| ENOMEM)?;
+        return Ok(text);
     };
     // Per site (index 0 = unknown): frames, of which mapped by a process page
     // table (owned leaf references) and registered external leaves.
@@ -1214,31 +1216,46 @@ pub fn frame_census() -> Result<alloc::string::String, i32> {
     }
     rows.sort_unstable_by(|a, b| b.2[0].cmp(&a.2[0]));
 
-    let mut text = alloc::string::String::new();
     text.try_reserve(64 + rows.len() * 80).map_err(|_| ENOMEM)?;
-    let _ = write!(
-        text,
+    let mut out = CensusText(&mut text);
+    write!(
+        out,
         "used {}\nallocated {}\nlost {}\nfree_list {}\n",
         used,
         allocated,
         used.saturating_sub(allocated),
         free_list
-    );
+    )
+    .map_err(|_| ENOMEM)?;
     for owner in FrameOwner::ALL {
-        let _ = writeln!(text, "owner {} {}", owner.name(), by_owner[owner as usize]);
+        writeln!(out, "owner {} {}", owner.name(), by_owner[owner as usize]).map_err(|_| ENOMEM)?;
     }
     for (file, line, counts) in rows {
-        let _ = writeln!(
-            text,
+        writeln!(
+            out,
             "site {} mapped={} external={} {}:{}",
             counts[0],
             counts[1],
             counts[2],
             short_source_path(file),
             line
-        );
+        )
+        .map_err(|_| ENOMEM)?;
     }
     Ok(text)
+}
+
+/// The census text, grown only by fallible reservations: a refused one is a
+/// `fmt::Error`, which `frame_census` reports as ENOMEM. The reservation above
+/// is an estimate; a long source path can need more.
+struct CensusText<'a>(&'a mut alloc::string::String);
+
+impl core::fmt::Write for CensusText<'_> {
+    fn write_str(&mut self, part: &str) -> core::fmt::Result {
+        self.0.try_reserve(part.len()).map_err(|_| core::fmt::Error)?;
+        self.0.push_str(part);
+        Ok(())
+    }
 }
 
 /// A kernel source path without `kernel/src/`, and a dependency's (absolute,

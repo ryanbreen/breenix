@@ -1176,8 +1176,10 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
 
     // Create child page table OUTSIDE PM lock (heap allocation safe — interrupts enabled)
     crate::serial_line::Line::new().char(b'3'); // Fork: allocating page table
-    let child_page_table = match crate::memory::process_memory::ProcessPageTable::new() {
-        Ok(pt) => crate::memory::process_memory::UnpublishedPageTable::new(pt, parent_pid.as_u64()),
+    let child_page_table = match crate::memory::process_memory::ProcessPageTable::new()
+        .and_then(|pt| crate::memory::process_memory::UnpublishedPageTable::new(pt, parent_pid.as_u64()))
+    {
+        Ok(pt) => pt,
         Err(_e) => return (-12_i64) as u64, // -ENOMEM
     };
     crate::serial_line::Line::new().char(b'4'); // Fork: page table allocated
