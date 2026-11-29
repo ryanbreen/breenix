@@ -41,6 +41,7 @@ static CAN_SLEEP: AtomicBool = AtomicBool::new(true);
 static ABORT: AtomicBool = AtomicBool::new(false);
 static CLOCK: AtomicU64 = AtomicU64::new(1);
 static SHARED_PUBLISH: AtomicBool = AtomicBool::new(false);
+static REFUSE_WAITER_ALLOCATION: AtomicBool = AtomicBool::new(false);
 
 pub mod instructions {
     pub mod interrupts {
@@ -67,7 +68,21 @@ mod arch_impl {
         }
     }
 }
+#[path = "block_wait_host.rs"]
+mod block_wait_host;
+#[path = "../../kernel/src/drivers/block_wait.rs"]
+pub(crate) mod block_wait;
+
 mod drivers {
+    pub mod ahci {
+        pub mod admission_wait {
+            pub fn pause_write_admission() -> bool {
+                crate::run_park_hook();
+                true
+            }
+        }
+    }
+    pub(crate) use crate::block_wait;
     pub mod pci {
         pub struct Device;
     }
@@ -87,20 +102,36 @@ mod sync {
             super::virtio::block::host_cases::before_masked_section();
             self.raw_lock()
         }
+        pub fn try_lock(&self) -> Option<std::sync::MutexGuard<'_, T>> {
+            self.0.0.try_lock().ok()
+        }
         pub fn raw_lock(&self) -> std::sync::MutexGuard<'_, T> {
             self.0.lock()
         }
     }
 }
 mod task {
+    pub mod event_queue {
+        pub use crate::block_wait_host::Hooks;
+    }
+    pub mod park_core {
+        pub use crate::block_wait_host::ParkHooks;
+    }
+    pub mod thread {
+        pub use crate::block_wait_host::{current_kill_pending, KillCustody};
+        pub fn current_wait_must_unwind() -> bool { current_kill_pending() }
+    }
     pub mod waitqueue {
-        pub use crate::WaitQueueHead;
+        pub use crate::{block_wait_host::KernelHooks, WaitQueueHead};
     }
     pub mod completion {
         pub use crate::Completion;
     }
     pub mod park {
-        use crate::{Ordering, WaitQueueHead, CAN_SLEEP};
+        pub use crate::block_wait_host::Arrival;
+        pub fn release_baseline() {}
+        pub fn retake_baseline(_: ()) {}
+        use crate::{Ordering, WaitQueueHead, CAN_SLEEP, REFUSE_WAITER_ALLOCATION};
         #[derive(PartialEq, Eq, Clone, Copy)]
         pub enum IoContext {
             Sleepable,
@@ -136,10 +167,13 @@ mod task {
             if admit() {
                 return Ok(WaitEnd::Condition);
             }
-            let hook = crate::PARK_HOOK.lock().unwrap().expect("unexpected park");
-            hook();
+            if REFUSE_WAITER_ALLOCATION.load(Ordering::SeqCst) {
+                return Ok(WaitEnd::NoMemory);
+            }
+            crate::run_park_hook();
             Ok(WaitEnd::Woken)
         }
+        pub fn retry_pause() { crate::run_park_hook(); }
     }
 }
 mod block {
@@ -155,6 +189,10 @@ mod block {
 }
 
 static PARK_HOOK: StdMutex<Option<fn()>> = StdMutex::new(None);
+fn run_park_hook() {
+    let hook = PARK_HOOK.lock().unwrap().expect("unexpected park");
+    hook();
+}
 pub struct WaitQueueHead;
 impl WaitQueueHead {
     pub const fn new() -> Self {

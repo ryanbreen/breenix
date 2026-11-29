@@ -15,7 +15,6 @@ pub enum AhciReadError {
     /// this CPU: the controller has no interrupt and this CPU no poller.
     CompletionNotReady,
     Interrupted,
-    WaiterAllocation,
     WaitPublication,
     AdmissionTimeout,
     ControllerAbsent,
