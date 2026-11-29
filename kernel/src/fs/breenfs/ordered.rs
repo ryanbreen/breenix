@@ -64,7 +64,9 @@ impl<K, V> OrderedMap<K, V> {
     /// split is triggered by an insert into a full chunk. With n <= HALF only
     /// chunks already holding more than CAP - n entries can split, each once;
     /// otherwise each original chunk splits once and each later split needs
-    /// HALF + 1 inserts into a chunk made by an earlier split.
+    /// HALF inserts into a chunk made by an earlier split: the half that
+    /// took the splitting insert holds HALF + 1 entries and splits on the
+    /// insert after it holds CAP (review M8). A merged chunk holds at most HALF.
     fn splits(&self, n: usize) -> usize {
         if n == 0 {
             return 0;
@@ -72,7 +74,7 @@ impl<K, V> OrderedMap<K, V> {
         let bound = if n <= HALF {
             self.near_full[..n].iter().map(|&c| c as usize).sum::<usize>()
         } else {
-            self.chunks.len().saturating_add(n / (HALF + 1) + 1)
+            self.chunks.len().saturating_add(n / HALF + 1)
         };
         // One more chunk: removals between the reservation and the inserts
         // can empty the map, and its first insert then needs a chunk.
