@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 pub const PEER_IP: [u8; 4] = [10, 0, 2, 2];
+const LOOPBACK_IP: [u8; 4] = [127, 0, 0, 1];
 pub const PEER_PORT: u16 = 5001;
 /// The MSS both ends offer, and so the connection's SMSS.
 pub const SMSS: u32 = 1460;
@@ -150,9 +151,8 @@ pub fn ip_output(src: [u8; 4], dst: [u8; 4], segment: &[u8]) -> Result<(), &'sta
     if let Some(result) = crate::packet_checks::wire_output(segment) {
         return result;
     }
-    assert_eq!(
-        (src, dst),
-        (LOCAL_IP, PEER_IP),
+    assert!(
+        (src, dst) == (LOCAL_IP, PEER_IP) || (src, dst) == (LOOPBACK_IP, LOOPBACK_IP),
         "a segment left for an address no check uses"
     );
     assert_eq!(
@@ -194,10 +194,18 @@ impl Flow {
     /// of `mss` and a 65535-byte window. With `lose_syn`, the first SYN is
     /// lost and the SYN+ACK answers the one the retransmission timer resends.
     pub fn open(local_port: u16, mss: u16, lose_syn: bool) -> Flow {
+        Self::open_to(local_port, PEER_IP, mss, lose_syn)
+    }
+
+    pub fn loopback(local_port: u16) -> Flow {
+        Self::open_to(local_port, LOOPBACK_IP, tcp::LOOPBACK_MSS, false)
+    }
+
+    fn open_to(local_port: u16, peer_ip: [u8; 4], mss: u16, lose_syn: bool) -> Flow {
         let id = tcp::tcp_connect(
             [0; 4],
             local_port,
-            PEER_IP,
+            peer_ip,
             PEER_PORT,
             crate::process::process::ProcessId(1),
             64,
@@ -300,11 +308,11 @@ impl Flow {
         segment.extend_from_slice(&[0, 0, 0, 0]);
         segment.extend_from_slice(options);
         segment.extend_from_slice(payload);
-        let checksum = tcp::tcp_checksum(PEER_IP, LOCAL_IP, &segment);
+        let checksum = tcp::tcp_checksum(self.id.remote_ip, self.id.local_ip, &segment);
         segment[16..18].copy_from_slice(&checksum.to_be_bytes());
         let ip = crate::net::ipv4::Ipv4Packet {
-            src_ip: PEER_IP,
-            dst_ip: LOCAL_IP,
+            src_ip: self.id.remote_ip,
+            dst_ip: self.id.local_ip,
             payload: &segment,
         };
         tcp::handle_tcp(&ip, segment.as_slice());

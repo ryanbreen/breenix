@@ -390,6 +390,38 @@ fn shared_pressure_keeps_a_borrowed_receiver_moving() {
 }
 
 #[test]
+fn shared_pressure_keeps_a_full_loopback_segment_moving() {
+    let _serial = harness::lock(5_450_000);
+    // Three unread streams hold all 224 shared copy frames. Each small
+    // borrowed segment occupies one frame, regardless of its byte length.
+    let mut slow: Vec<_> = (40560..40563).map(Flow::connect).collect();
+    for (flow, segments) in slow.iter_mut().zip([96, 96, 32]) {
+        for _ in 0..segments {
+            flow.send(64);
+        }
+        assert!(matches!(
+            tcp::tcp_recvmsg(&flow.id, tcp::RecvInto::Discard(8192), true, 0),
+            Ok(tcp::RecvResult::Data(n)) if n == segments * 64
+        ));
+    }
+    let mut reader = Flow::loopback(40563);
+    let len = usize::from(tcp::LOOPBACK_MSS);
+    let mut bytes = vec![0; len];
+    // Both receives need the same four reserve frames, with a read in between.
+    let reads: Vec<_> = (0..2)
+        .map(|_| {
+            reader.send(len);
+            tcp::tcp_recv(&reader.id, &mut bytes)
+        })
+        .collect();
+    for flow in slow.iter().chain([&reader]) {
+        tcp::tcp_close_connection(&flow.id, true, false).unwrap();
+    }
+    assert_eq!(reads, [Ok(len), Ok(len)]);
+    assert!(bytes.iter().all(|&byte| byte == 0xa5));
+}
+
+#[test]
 fn shared_pressure_keeps_mmio_receive_moving() {
     let _serial = harness::lock(5_500_000);
     let mut cfg = Config::legacy(f::MAC | f::STATUS | f::ANY_LAYOUT);
