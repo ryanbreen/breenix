@@ -682,6 +682,12 @@ concurrency, loss or RTT named in the prediction.
   entries together, with at most 32 gap entries so filling a hole has room.
   Cap each send stream at 64 entries. For pools provisioned below their target,
   cap a connection's borrowed RX and queued TX at half the available capacity.
+  A default 106,496-byte receive window spans 73 segments at a 1,460-byte MSS.
+  The 192 MMIO spares cover two such windows and part of a third, with
+  overflow competing for the shared 256-frame copy pool.
+  Bulk copy-in packs a default 64 KiB send window into 16 frames, so the
+  1,024-frame send pool covers up to 64 such windows. Short writes, DMA pins
+  and in-progress copies also count against that shared physical capacity.
 - Hold one send preparation lease per connection because concurrent copy-in
   must count against the same fragment allowance as queued bytes. On shared
   pool pressure, use the existing TCP timer to notify blocked writers once a
