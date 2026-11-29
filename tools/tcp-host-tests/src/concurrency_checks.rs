@@ -356,3 +356,63 @@ fn dev86_close_during_submission_retires_only_after_publication() {
     assert!(!tcp::tcp_has_data(&replacement.id));
     abort(&replacement);
 }
+
+#[test]
+fn dev87_output_owner_cannot_be_preempted_while_submitting() {
+    const PORT: u16 = 43660;
+    let _clock = harness::lock(6_700_000);
+    let flow = Flow::connect(PORT);
+    let preemptible = Rc::new(Cell::new(None));
+    with_hook(
+        {
+            let preemptible = preemptible.clone();
+            move |event| {
+                if event == Event::Submit(PORT) && preemptible.get().is_none() {
+                    preemptible.set(Some(crate::per_cpu::preemptible()));
+                }
+            }
+        },
+        || flow.write(2 * harness::SMSS as usize),
+    );
+    abort(&flow);
+    // A preempted owner would leave every arrival queued behind its flag.
+    assert_eq!(preemptible.get(), Some(false));
+}
+
+#[test]
+fn dev87_ack_interrupt_during_submission_runs_after_the_owner_releases() {
+    const PORT: u16 = 43661;
+    let _clock = harness::lock(6_750_000);
+    let flow = Flow::connect(PORT);
+    let submitting = Rc::new(Cell::new(false));
+    let ran_during_submission = Rc::new(Cell::new(None));
+    with_hook(
+        {
+            let submitting = submitting.clone();
+            let ran = ran_during_submission.clone();
+            move |event| {
+                if event != Event::Submit(PORT) || submitting.get() || ran.get().is_some() {
+                    return;
+                }
+                submitting.set(true);
+                let during = submitting.clone();
+                let ran = ran.clone();
+                // The peer's ACK of the first segment interrupts the owner.
+                crate::per_cpu::interrupt(move || {
+                    ran.set(Some(during.get()));
+                    flow.ack(flow.at(1));
+                });
+                submitting.set(false);
+            }
+        },
+        || flow.write(4 * harness::SMSS as usize),
+    );
+    let acknowledged = flow.info().send_unack;
+    abort(&flow);
+    // The ACK waits for the release instead of running on top of the
+    // submission, and the release runs it before the write returns.
+    assert_eq!(
+        (ran_during_submission.get(), acknowledged),
+        (Some(false), flow.at(1))
+    );
+}
