@@ -403,6 +403,10 @@ pub(crate) fn interrupts_masked() -> bool {
     IRQ_MASKED.get()
 }
 
+pub fn arch_interrupts_enabled() -> bool {
+    !IRQ_MASKED.get()
+}
+
 pub fn arch_halt_with_interrupts() {}
 
 mod newreno_checks;

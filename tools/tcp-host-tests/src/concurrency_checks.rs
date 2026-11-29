@@ -375,7 +375,7 @@ fn dev87_output_owner_cannot_be_preempted_while_submitting() {
         || flow.write(2 * harness::SMSS as usize),
     );
     abort(&flow);
-    // A preempted owner would leave every arrival queued behind its flag.
+    // A preempted owner would leave arrivals queued behind its flag.
     assert_eq!(preemptible.get(), Some(false));
 }
 

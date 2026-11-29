@@ -864,10 +864,11 @@ Three slow TCP RX samples recorded 13 to 14 drops each, while the two faster
 samples recorded 0. The diagnostic run predicts that if submission is
 blocking receive progress, those drops will appear at the 32-segment backlog
 limit while a dispatch is outstanding. If the copied RX path is starved
-instead, the frame-pool counter will rise. The progress-take counter counts a
-lost claim only when a subsequent check still finds a free eligible frame.
-The ACK worker counter counts released output with an immediate ACK still
-queued for retry. Ordinary delayed ACK deadlines retain their existing timer.
+instead, the frame-pool counter will rise. Since DEV-87 the progress-take
+counter counts each claim that is retried after another socket took its
+slot. The ACK worker counter counts queued RX handed to the TCP worker by
+`drive()` or by a state release. Ordinary delayed ACK deadlines retain their
+existing timer.
 
 The ARM64 QEMU diagnostic series at `cd219f4a4` passed quiet admission at
 load 2.80. TCP RX recorded 41 dispatch backlog drops and 13 slot drops over
@@ -898,3 +899,26 @@ device refusal keeps the existing retry behavior. Progress frame claims
 publish the owner before exposing the live reference and rescan after a
 lost claim, because each socket serializes its own charge while sharing the
 reserve with other sockets.
+
+### PR 6 transmit attribution (DEV-87)
+
+The saved head2 TCP TX receipts kept CPU0 busy for the whole sample, as main2
+did, with about 5,050 virtio-net interrupts per 32 MB sample against about 520
+on main. Main sent the whole window under the table guard, which masks IRQs on
+ARM64 and disables bottom halves on x86, so ACKs waited in the RX ring for one
+NetRx pass. The head submitted with both enabled. The instrumented series
+`e10-6-txdiag-20261129` at `8c3b7ac74` recorded about 22,000 submissions per
+sample. About 20,100 output claims were lost in interrupt context, and about
+18,000 ACKs were queued behind an outstanding dispatch for a total of 159 ms.
+Worker handoffs numbered 0 to 3 per sample and writer space waits 0 to 2.
+The added cost was one interrupt and receive per few segments on top of the
+owner, not a wait.
+
+- Deviation (DEV-39(2)): output ownership runs with bottom halves disabled from
+  before the claim until after the release, and the release runs the softirqs
+  raised meanwhile where an interrupt return would. This restores the batching
+  that the table guard gave, and the owner cannot be preempted while it holds
+  the flag. No lock is added, and the DEV-83(3) order is unchanged.
+- The state reads behind the DEV-85(3) snapshot adapter are not read-only: a
+  read that observes a pending ACK sends it after unlocking, as DEV-86(2c)
+  requires.

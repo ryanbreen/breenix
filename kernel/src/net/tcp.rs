@@ -1084,7 +1084,7 @@ pub struct TcpConnection {
     // Some(true) means another sender needs a wake when the lease ends.
     tx_preparing: Option<bool>,
     tx_pool_retry_ms: Option<u64>,
-    /// When a write was first refused for send space, 0 when none waits.
+    /// When a write was first refused for send space, or 0 with no refusal.
     tx_space_wait_ns: u64,
     /// Bytes at the front of `tx_buffer` that have been sent.
     tx_sent: usize,

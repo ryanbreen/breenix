@@ -215,6 +215,9 @@ impl Connection {
             {
                 return;
             }
+            // Bottom halves stay disabled from before the claim until after its
+            // release, so the owner cannot be preempted holding the flag.
+            let section = OutputSection::enter();
             if self.output_owner.swap(true, Ordering::AcqRel) {
                 OUTPUT_CLAIMS_LOST.fetch_add(1, Ordering::Relaxed);
                 if crate::per_cpu::in_interrupt() {
@@ -234,6 +237,8 @@ impl Connection {
             // a holder that is still busy will run the ACK when it releases.
             self.output_owner.swap(false, Ordering::AcqRel);
             TX_OWNED.add(owned);
+            // Receive the ACKs that arrived during the run in one pass.
+            drop(section);
             if !self.live() {
                 return;
             }
@@ -449,6 +454,41 @@ impl Connection {
         } else {
             RX_ADMISSION_DROPS.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+/// Output ownership runs with bottom halves disabled. A device interrupt
+/// during submission then only raises its softirq, which runs once the
+/// owner releases. Its receive pass takes the ACKs of the run together,
+/// instead of one interrupt and receive per few segments on top of the
+/// owner.
+struct OutputSection;
+
+impl OutputSection {
+    fn enter() -> Self {
+        crate::per_cpu::bh_disable();
+        Self
+    }
+}
+
+impl Drop for OutputSection {
+    fn drop(&mut self) {
+        crate::per_cpu::bh_enable();
+        // Run them where an interrupt return would. A caller that masked
+        // interrupts leaves them to the next interrupt exit. x86 also leaves
+        // a PREEMPT section's softirqs to its outermost preempt_enable.
+        if !crate::arch_interrupts_enabled() {
+            return;
+        }
+        #[cfg(target_arch = "x86_64")]
+        if crate::per_cpu::preempt_count() != 0 {
+            return;
+        }
+        crate::arch_without_interrupts(|| {
+            if crate::per_cpu::softirq_pending() != 0 && crate::task::softirqd::is_initialized() {
+                crate::task::softirqd::do_softirq();
+            }
+        });
     }
 }
 
