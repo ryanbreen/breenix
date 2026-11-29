@@ -532,6 +532,38 @@ fn e1_15b_shutdown_under_refusal_keeps_the_mount_and_parked_n() {
     assert_eq!(read_at(&cold, &open(&cold, b"file"), 0, PREFIX.len()), PREFIX);
 }
 
+// Review C2 on #3362 (second review): N installs just after shutdown's sync
+// reaches its deadline, so install clears the memory wait before shutdown
+// reads it. The timeout was still spent waiting for memory: shutdown must
+// report ENOMEM without latching, and the N+1 write it was waiting for must
+// publish afterwards.
+#[test]
+fn e1_15b_shutdown_whose_n_installs_at_its_deadline_keeps_n_plus_1() {
+    const NEXT: &[u8] = b"next";
+    let (disk, fs, node, generation) = parked_mount(2_415_156_110);
+    assert_eq!(write_at(&fs, &node, BLOCK_SIZE as u64, NEXT), Ok(NEXT.len()));
+    let installed = Rc::new(RefCell::new(None));
+    let (seen, worker) = (installed.clone(), fs.clone());
+    super::measurement::on_sync_timeout(Box::new(move || {
+        super::memory::hold(false);
+        let published = super::measurement::as_worker(&worker, || worker.commit_generation_up_to(0, generation, true));
+        let state = worker.inner.state.lock();
+        *seen.borrow_mut() = Some((published, state.parked.is_none(), state.memory_wait.is_none()));
+    }));
+    let result = fs.shutdown("e1-15b", 0);
+    assert_eq!(installed.borrow_mut().take(), Some((Ok(true), true, true)),
+        "N did not install, clearing the memory wait, at the sync's deadline");
+    let (failure, closed) = { let state = fs.inner.state.lock(); (state.failure, state.closed) };
+    assert_eq!(result, Err(Errno(ENOMEM)), "shutdown did not report the memory wait it timed out in");
+    assert_eq!((failure, closed), (None, false), "shutdown latched or kept admission closed");
+    writable_with_acknowledged_bytes(&fs, &node, "after the refused shutdown");
+    fs.fsync(&node, false).unwrap();
+    let (_, cold) = mount(disk.image(), false, 2_415_156_111);
+    let cold_node = open(&cold, b"file");
+    assert_eq!(read_at(&cold, &cold_node, 0, PREFIX.len()), PREFIX);
+    assert_eq!(read_at(&cold, &cold_node, BLOCK_SIZE as u64, NEXT.len()), NEXT, "the N+1 write was lost");
+}
+
 // Review C7: a mount that fails while N is parked still completes N. Its
 // shutdown abandons N, waking N's receipts and releasing N's grants, before
 // the worker stops.

@@ -56,6 +56,16 @@ pub mod measurement {
         static WRITE_PART: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
             const { core::cell::RefCell::new(None) };
         static REFUSED_RECEIPT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+        static SYNC_TIMEOUT: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnOnce()>>> =
+            const { core::cell::RefCell::new(None) };
+    }
+    /// Run `hook` once on this thread when a sync's receipt wait next reaches
+    /// its deadline, with no mount lock held, before the sync returns.
+    pub fn on_sync_timeout(hook: alloc::boxed::Box<dyn FnOnce()>) {
+        SYNC_TIMEOUT.with(|slot| *slot.borrow_mut() = Some(hook));
+    }
+    pub(super) fn sync_timed_out() {
+        if let Some(hook) = SYNC_TIMEOUT.with(|slot| slot.borrow_mut().take()) { hook(); }
     }
     /// Refuse this thread's `nth` next sync receipt (0 turns it off).
     pub fn refuse_receipt(nth: usize) { REFUSED_RECEIPT.with(|n| n.set(nth)); }
@@ -5217,6 +5227,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 return result;
             }
             if deadline.is_some_and(|limit| monotonic_ns() >= limit) {
+                #[cfg(test)]
+                measurement::sync_timed_out();
                 return Err(Errno(ETIMEDOUT));
             }
             // Host conformance drives the same worker pass explicitly. Kernel
