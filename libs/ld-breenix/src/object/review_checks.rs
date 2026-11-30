@@ -59,7 +59,11 @@ fn mapped_relocations_read_no_program_headers() {
         }
     }
     let bias = mapped.as_ptr() as u64;
-    let snapshot = |bytes: &[u8]| Some(&*Box::leak(bytes.to_vec().into_boxed_slice()));
+    let snapshot = |size, initialize: &mut dyn FnMut(&mut [u8])| {
+        let mut bytes = vec![0; size].into_boxed_slice();
+        initialize(&mut bytes);
+        Some(&*Box::leak(bytes))
+    };
     // SAFETY: the dynamic data and all file-backed PT_LOADs point into mapped.
     let root = unsafe { Object::from_mapped(b"/fixture", headers, bias, bias + get(24), snapshot) }
         .unwrap();

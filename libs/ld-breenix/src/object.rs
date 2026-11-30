@@ -287,7 +287,7 @@ impl<'a> Object<'a> {
         Self::from_image(unsafe { Image::from_mapped(name, headers, bias, entry, snapshot)? })
     }
 
-    fn from_image(image: Image<'a>) -> Result<Self, Error<'a>> {
+    pub(crate) fn from_image(image: Image<'a>) -> Result<Self, Error<'a>> {
         let mut dynamic = None;
         let mut relro = None;
         let mut tls = None;

@@ -312,8 +312,10 @@ fn executable_relocates_from_mapped_metadata() {
     disk[root.file_offset("DYNAMIC")..].fill(0);
     let bias = mapped.as_mut_ptr() as u64;
     let phdr = phdr.unwrap();
-    let snapshot = |bytes: &[u8]| -> Option<&'static [u8]> {
-        Some(Box::leak(bytes.to_vec().into_boxed_slice()))
+    let snapshot = |size, initialize: &mut dyn FnMut(&mut [u8])| -> Option<&'static [u8]> {
+        let mut bytes = vec![0; size].into_boxed_slice();
+        initialize(&mut bytes);
+        Some(Box::leak(bytes))
     };
     // SAFETY: the fixture's PT_LOAD ranges point into `mapped`.
     let main = unsafe {

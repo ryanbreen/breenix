@@ -7,6 +7,7 @@ std::thread_local! {
 
 const ELF_HEADER_SIZE: u64 = 64;
 const PROGRAM_HEADER_SIZE: u64 = 56;
+const LOAD_RANGE_SIZE: usize = 24;
 pub(crate) const PT_LOAD: u32 = 1;
 pub(crate) const PT_DYNAMIC: u32 = 2;
 const PT_INTERP: u32 = 3;
@@ -92,13 +93,15 @@ impl<'a> Bytes<'a> {
 pub(crate) struct Image<'a> {
     pub file: Bytes<'a>,
     headers: Bytes<'a>,
+    load_count: usize,
+    load_ranges: Option<&'a [u8]>,
     mapped: Option<Mapped>,
     pub bias: u64,
     pub shared: bool,
     pub machine: Machine,
 }
 
-pub(crate) type Snapshot = fn(&[u8]) -> Option<&'static [u8]>;
+pub(crate) type Snapshot = fn(usize, &mut dyn FnMut(&mut [u8])) -> Option<&'static [u8]>;
 
 #[derive(Debug, Clone, Copy)]
 struct Mapped {
@@ -162,6 +165,8 @@ impl<'a> Image<'a> {
         let mut image = Self {
             file,
             headers,
+            load_count: 0,
+            load_ranges: None,
             mapped: None,
             bias,
             shared: kind == 3,
@@ -183,9 +188,12 @@ impl<'a> Image<'a> {
         let mut image = Self {
             file,
             headers: Bytes {
-                data: snapshot(headers).ok_or_else(|| file.error(ErrorKind::Capacity))?,
+                data: snapshot(headers.len(), &mut |copy| copy.copy_from_slice(headers))
+                    .ok_or_else(|| file.error(ErrorKind::Capacity))?,
                 ..file
             },
+            load_count: 0,
+            load_ranges: None,
             mapped: Some(Mapped {
                 #[cfg(feature = "interpreter")]
                 phdr: headers.as_ptr() as u64,
@@ -196,6 +204,13 @@ impl<'a> Image<'a> {
             machine: Machine::PROCESS,
         };
         image.validate_loads()?;
+        let mut index = Ok(());
+        let ranges = snapshot(image.load_ranges_size(), &mut |bytes| {
+            index = image.write_load_ranges(bytes);
+        })
+        .ok_or_else(|| file.error(ErrorKind::Capacity))?;
+        index?;
+        image = image.with_load_ranges(ranges)?;
         let link_entry = entry.checked_sub(bias)
             .ok_or_else(|| file.error(ErrorKind::InvalidProgramHeader))?;
         image.address(link_entry, 1, 1, 0)?;
@@ -207,6 +222,7 @@ impl<'a> Image<'a> {
             let segment = segment?;
             match segment.kind {
                 PT_LOAD => {
+                    self.load_count += 1;
                     if segment.file_size > segment.mem_size
                         || segment
                             .address
@@ -256,6 +272,38 @@ impl<'a> Image<'a> {
                     align: header.u64(48)?,
                 })
             })
+    }
+
+    pub fn load_ranges_size(&self) -> usize {
+        self.load_count * LOAD_RANGE_SIZE
+    }
+
+    /// Save link-time memory bounds so relocation doesn't decode PHDRs.
+    pub fn write_load_ranges(&self, out: &mut [u8]) -> Result<(), Error<'a>> {
+        let mut ranges = out.chunks_exact_mut(LOAD_RANGE_SIZE);
+        for segment in self.segments() {
+            let segment = segment?;
+            if segment.kind == PT_LOAD {
+                let invalid = || self.at(segment.header_offset, ErrorKind::InvalidProgramHeader);
+                let range = ranges.next().ok_or_else(invalid)?;
+                let end = segment.address.checked_add(segment.mem_size).ok_or_else(invalid)?;
+                range[..8].copy_from_slice(&segment.address.to_ne_bytes());
+                range[8..16].copy_from_slice(&end.to_ne_bytes());
+                range[16..20].copy_from_slice(&segment.flags.to_ne_bytes());
+            }
+        }
+        if ranges.len() != 0 || !ranges.into_remainder().is_empty() {
+            return Err(self.file.error(ErrorKind::InvalidProgramHeader));
+        }
+        Ok(())
+    }
+
+    pub fn with_load_ranges(mut self, ranges: &'a [u8]) -> Result<Self, Error<'a>> {
+        if ranges.len() != self.load_ranges_size() {
+            return Err(self.file.error(ErrorKind::InvalidProgramHeader));
+        }
+        self.load_ranges = Some(ranges);
+        Ok(self)
     }
 
     /// Translate an ELF virtual address through a readable, file-backed PT_LOAD.
@@ -319,7 +367,8 @@ impl<'a> Image<'a> {
         // caller of snapshot_at checked this span against a readable PT_LOAD.
         // Keep a copy because later relocations can write to the load.
         let source = unsafe { core::slice::from_raw_parts(address as *const u8, size) };
-        let data = (mapped.snapshot)(source).ok_or_else(|| self.at(offset, ErrorKind::Capacity))?;
+        let data = (mapped.snapshot)(size, &mut |copy| copy.copy_from_slice(source))
+            .ok_or_else(|| self.at(offset, ErrorKind::Capacity))?;
         Ok(Bytes { data, offset, ..self.file })
     }
 
@@ -331,6 +380,20 @@ impl<'a> Image<'a> {
         flags: u32,
         source: u64,
     ) -> Result<u64, Error<'a>> {
+        if let Some(ranges) = self.load_ranges {
+            // Writable loads are usually last. Every matching range gives
+            // the same result because the image has one validated bias.
+            if ranges.rchunks_exact(LOAD_RANGE_SIZE).any(|range| {
+                let start = u64::from_ne_bytes(range[..8].try_into().unwrap());
+                let end = u64::from_ne_bytes(range[8..16].try_into().unwrap());
+                let permissions = u32::from_ne_bytes(range[16..20].try_into().unwrap());
+                permissions & flags == flags && address >= start
+                    && end.checked_sub(address).is_some_and(|left| size <= left)
+            }) {
+                return Ok(self.bias + address);
+            }
+            return Err(self.at(source, ErrorKind::Bounds));
+        }
         for segment in self.segments() {
             let segment = segment?;
             if segment.kind == PT_LOAD
