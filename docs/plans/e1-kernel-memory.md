@@ -3388,6 +3388,11 @@ Deviations, one sentence of reason each:
 - A group is marked on each of its members rather than on one row, because a member can exit, be
   reaped or change group before the signals are sent, and the mark names the group so that a member
   that changes group does not redirect them.
+- Removing the last row that carries a group's mark marks the rows then in the group
+  (`hand_on_orphan_hangup`, from `take_row_unconditionally`), instead of a fork or setpgid copying
+  the mark to each joining row, because the row removal is one place and the joins are many, and a
+  member forked into the group after the exit would otherwise outlive the marked rows and lose the
+  signals (review of ff66f8a43).
 - A group another exit marked is signalled by whichever exit takes it first, and once, because only
   one exit newly orphans a group, and the marks record the group rather than the exit.
 - The orphan check runs inside `exit_process_locked`, before its SIGCHLD step, instead of after it

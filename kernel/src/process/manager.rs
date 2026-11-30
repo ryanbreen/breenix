@@ -2334,6 +2334,9 @@ impl ProcessManager {
     #[must_use]
     fn take_row_unconditionally(&mut self, pid: ProcessId) -> Option<Process> {
         let row = self.processes.remove(&pid)?;
+        if let Some(pgid) = row.job.orphan_hangup {
+            self.hand_on_orphan_hangup(pgid);
+        }
         // Publishing the row counted a start (exit_tally::record_start beside
         // each insert into the map). A terminated row recorded its exit in
         // terminate or terminate_minimal; a row removed live reaches neither.
@@ -2664,6 +2667,21 @@ impl ProcessManager {
             row.job.orphan_hangup = Some(pgid);
         }
         true
+    }
+
+    /// Keep group `pgid`'s pending SIGHUP and SIGCONT when a row carrying its
+    /// mark has been removed: if no row still carries it, mark the rows now
+    /// in the group. Rows join a marked group unmarked (a fork publishes the
+    /// child as built), so without this the members the exit found could each
+    /// be reaped before `take_orphaned_group` while a later member lives on.
+    /// A scan with no allocation, run only when a marked row goes.
+    fn hand_on_orphan_hangup(&mut self, pgid: ProcessId) {
+        if self.processes.values().any(|row| row.job.orphan_hangup == Some(pgid)) {
+            return;
+        }
+        for row in self.processes.values_mut().filter(|row| row.pgid == pgid) {
+            row.job.orphan_hangup = Some(pgid);
+        }
     }
 
     /// The next process group an exit marked as orphaned

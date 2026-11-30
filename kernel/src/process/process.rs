@@ -148,7 +148,9 @@ pub struct JobControl {
     /// stopped member, and the group has not yet been sent SIGHUP and
     /// SIGCONT. Each member of the group carries the mark, so a member that
     /// exits or changes group before the signals are sent leaves it on the
-    /// others (`ProcessManager::take_orphaned_group`, E1-13b).
+    /// others (`ProcessManager::take_orphaned_group`, E1-13b), and removing
+    /// the last marked row marks the group's rows then present
+    /// (`ProcessManager::hand_on_orphan_hangup`).
     pub orphan_hangup: Option<ProcessId>,
 }
 
