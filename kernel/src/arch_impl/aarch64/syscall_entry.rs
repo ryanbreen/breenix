@@ -648,7 +648,11 @@ fn report_last_userspace_exit(exit_code: i32) {
 /// a kill claimed this thread first: it must not end its row itself, and waits
 /// for that kill to switch it away (`KillCustody::enter_after_claim`).
 fn exit_by_signal_aarch64(sig: u32, custody: Option<crate::task::thread::KillCustody>) -> ! {
-    let custody = custody.unwrap_or_else(crate::task::thread::KillCustody::enter_after_claim);
+    // A direct call, so the park records this site (`#[track_caller]`).
+    let custody = match custody {
+        Some(custody) => custody,
+        None => crate::task::thread::KillCustody::enter_after_claim(),
+    };
     let Some(thread_id) = crate::task::scheduler::current_thread_id() else {
         panic!("AArch64 signal exit invoked without a current scheduler thread");
     };
