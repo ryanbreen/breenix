@@ -234,10 +234,11 @@ fn f9_cross_thread_frees_preserve_contents_and_alignment() {
     let live = std::sync::Barrier::new(THREADS);
     std::thread::scope(|scope| {
         let (senders, receivers): (Vec<_>, Vec<_>) = channels.into_iter().unzip();
+        let mut workers = Vec::new();
         for (thread, receive) in receivers.into_iter().enumerate() {
             let send = senders[(thread + 1) % THREADS].clone();
             let live = &live;
-            scope.spawn(move || unsafe {
+            workers.push(scope.spawn(move || unsafe {
                 for round in 0..ROUNDS {
                     let mut blocks = Vec::new();
                     for i in 0..48 {
@@ -296,7 +297,12 @@ fn f9_cross_thread_frees_preserve_contents_and_alignment() {
                         free(p);
                     }
                 }
-            });
+            }));
+        }
+        // Join the OS threads, including their TLS destructors, before
+        // inspecting allocator mappings.
+        for worker in workers {
+            worker.join().unwrap();
         }
     });
     unsafe { __breenix_malloc_release_cached() };

@@ -1,8 +1,10 @@
-//! Size-class arenas for malloc. Allocation uses the head of a per-class
-//! partial list. A second per-class list links each arena: cache release
-//! walks it, and a fork child rebuilds the partial index from its links.
+//! Thread-local free lists backed by size-class arenas. A slot is reserved
+//! in its arena until it comes back to the central heap, whether it is in
+//! use or in a thread's cache. Threads can therefore cache blocks they did
+//! not allocate, without consulting or modifying the allocating thread.
+use core::cell::UnsafeCell;
 use core::ptr::{self, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::*};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, Ordering::*};
 use libbreenix::{raw, syscall::nr};
 
 pub(super) const ALIGNMENT: usize = 16;
@@ -11,14 +13,20 @@ const CLASSES: usize = 12; // 16, 32, ... 32768 bytes
 const MAX_ARENA_BYTES: usize = 256 * 1024;
 const PAGE_SIZE: usize = 4096;
 const ARENA_TAG: usize = 1;
+const CLASS_MASK: usize = 0xf;
+const FRESH: usize = 1 << 5;
 const WAITERS: u32 = 1 << 31;
 const FUTEX_PRIVATE: u64 = 128;
+const CACHE_SLOTS: usize = 8;
+const IDLE: u8 = 0;
+const BUSY: u8 = 1;
+const CLOSED: u8 = 2;
 
 #[repr(C, align(16))]
 struct Arena {
     all: Links,
     partial: Links,
-    // Live slots (including the continuation slots of a grown block).
+    // Allocated or cached slots, including continuation slots of grown blocks.
     live: AtomicU64,
     // Pages that may still need discarding, and slots ever exposed to callers.
     touched: u64,
@@ -43,6 +51,142 @@ static FORK_HELD: AtomicBool = AtomicBool::new(false);
 static ALL: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
 static PARTIAL: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
 static EMPTY: [AtomicPtr<Arena>; CLASSES] = [const { AtomicPtr::new(null_mut()) }; CLASSES];
+static CACHES: AtomicPtr<ThreadCache> = AtomicPtr::new(null_mut());
+static FORK_CACHES_PENDING: AtomicBool = AtomicBool::new(false);
+static FORK_SURVIVOR: AtomicPtr<ThreadCache> = AtomicPtr::new(null_mut());
+
+#[derive(Clone, Copy)]
+struct Entry {
+    block: *mut u8,
+    tag: usize,
+}
+
+impl Entry {
+    const EMPTY: Self = Self {
+        block: null_mut(),
+        tag: 0,
+    };
+
+    #[inline]
+    unsafe fn allocation(self, clear: usize) -> (*mut u8, usize) {
+        if clear != 0 && self.tag & FRESH == 0 {
+            crate::string::memset(self.block, 0, clear);
+        }
+        (self.block, self.tag & !FRESH)
+    }
+}
+
+/// Bounded LIFO free list. The active entries live together in the thread
+/// descriptor, so a fork can inspect a list without looking inside free blocks.
+struct Bin {
+    entries: [Entry; CACHE_SLOTS],
+    len: usize,
+}
+
+impl Bin {
+    const fn new() -> Self {
+        Self {
+            entries: [Entry::EMPTY; CACHE_SLOTS],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn pop_entry(&mut self) -> Option<Entry> {
+        let index = self.len.checked_sub(1)?;
+        self.len = index;
+        Some(self.entries[index])
+    }
+
+    #[inline]
+    fn push_entry(&mut self, entry: Entry) {
+        self.entries[self.len] = entry;
+        self.len += 1;
+    }
+}
+
+pub(crate) struct ThreadCache {
+    state: AtomicU8,
+    linked: AtomicBool,
+    next: AtomicPtr<Self>,
+    bins: UnsafeCell<[Bin; CLASSES]>,
+}
+
+impl ThreadCache {
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(IDLE),
+            linked: AtomicBool::new(false),
+            next: AtomicPtr::new(null_mut()),
+            bins: UnsafeCell::new([const { Bin::new() }; CLASSES]),
+        }
+    }
+
+    // A raw clone can inherit its creator's descriptor, and a signal can
+    // interrupt even a local edit. Neither caller waits for this cache.
+    #[inline]
+    fn enter(&self) -> Option<CacheHold<'_>> {
+        self.state
+            .compare_exchange(IDLE, BUSY, Acquire, Relaxed)
+            .ok()?;
+        Some(CacheHold(self))
+    }
+
+    #[inline]
+    unsafe fn pop(&self, class: usize) -> Option<Entry> {
+        let _local = self.enter()?;
+        (*self.bins.get())[class].pop_entry()
+    }
+
+    #[inline]
+    unsafe fn push(&self, class: usize, entry: Entry) -> bool {
+        let Some(_local) = self.enter() else {
+            return false;
+        };
+        let bin = &mut (*self.bins.get())[class];
+        if !self.linked.load(Relaxed) || bin.len == batch(class) * 2 {
+            return false;
+        }
+        bin.push_entry(entry);
+        true
+    }
+}
+
+struct CacheHold<'a>(&'a ThreadCache);
+
+impl Drop for CacheHold<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        self.0.state.store(IDLE, Release);
+    }
+}
+
+fn batch(class: usize) -> usize {
+    // Limit both the descriptor size and the memory kept in each bin.
+    const BATCHES: [usize; CLASSES] = [4, 4, 4, 4, 4, 4, 4, 4, 3, 1, 1, 1];
+    BATCHES[class]
+}
+
+unsafe fn link_cache(cache: &ThreadCache) {
+    if !cache.linked.load(Relaxed) {
+        cache.next.store(CACHES.load(Relaxed), Relaxed);
+        CACHES.store(ptr::from_ref(cache).cast_mut(), Release);
+        cache.linked.store(true, Relaxed);
+    }
+}
+
+unsafe fn unlink_cache(cache: &ThreadCache) {
+    let mut link = &CACHES;
+    while !link.load(Relaxed).is_null() {
+        let current = &*link.load(Relaxed);
+        if ptr::eq(current, cache) {
+            link.store(cache.next.load(Relaxed), Release);
+            cache.linked.store(false, Relaxed);
+            return;
+        }
+        link = &current.next;
+    }
+}
 
 fn futex(op: u64, value: u32) {
     unsafe {
@@ -69,7 +213,7 @@ impl Guard {
     fn acquire() -> Option<Self> {
         let id = crate::malloc_thread_id();
         let Err(mut observed) = OWNER.compare_exchange(0, id, Acquire, Relaxed) else {
-            return Some(Self);
+            return Some(Self::entered());
         };
         if observed & !WAITERS == id {
             // Same-thread reentry from a signal handler cannot wait for
@@ -87,7 +231,7 @@ impl Guard {
         loop {
             if observed == 0 {
                 match OWNER.compare_exchange(0, id | WAITERS, Acquire, Relaxed) {
-                    Ok(_) => return Some(Self),
+                    Ok(_) => return Some(Self::entered()),
                     Err(other) => observed = other,
                 }
             } else if observed & WAITERS == 0 {
@@ -100,6 +244,16 @@ impl Guard {
                 observed = OWNER.load(Relaxed);
             }
         }
+    }
+
+    fn entered() -> Self {
+        if FORK_CACHES_PENDING.load(Relaxed) {
+            FORK_CACHES_PENDING.store(false, Relaxed);
+            // The interrupted owner in a fork child has now finished its
+            // edit. Only the child has access to this inherited list.
+            unsafe { recover_caches(FORK_SURVIVOR.load(Relaxed)) };
+        }
+        Self
     }
 }
 
@@ -147,23 +301,61 @@ pub(crate) unsafe fn after_fork(pid: u32) {
     let owner = OWNER.load(Acquire) & !WAITERS;
     // The survivor's descriptor still holds its ID from before the fork.
     let id = crate::malloc_thread_id();
+    let survivor = crate::malloc_thread_cache();
     if owner != 0 && owner == id {
         if FORK_HELD.swap(false, Relaxed) {
             // libc fork held the lock across the syscall: the indexes are
             // whole, and no thread waits in the child.
+            recover_caches(survivor);
             OWNER.store(0, Release);
         } else {
             // A handler forked while this thread was inside the allocator.
             // That call still owns the indexes and releases them on return;
             // give its ownership this thread's ID in the child.
+            FORK_SURVIVOR.store(survivor.cast_mut(), Relaxed);
+            FORK_CACHES_PENDING.store(true, Relaxed);
             OWNER.store(crate::fork_child_thread_id(), Relaxed);
         }
-    } else if owner != 0 {
-        rebuild_indexes();
-        FORK_HELD.store(false, Relaxed);
-        OWNER.store(0, Release);
+    } else {
+        if owner != 0 {
+            rebuild_indexes();
+            FORK_HELD.store(false, Relaxed);
+        }
+        // The direct fork syscall has no allocator prepare hook. A cache
+        // page and a span page may reflect different points in a transfer.
+        // Abandon the other threads' reservations rather than release a
+        // slot that a different thread might already have received.
+        keep_fork_survivor(survivor);
+        if owner != 0 {
+            OWNER.store(0, Release);
+        }
     }
     PROCESS.store(pid, Release);
+}
+
+unsafe fn recover_caches(survivor: *const ThreadCache) {
+    let mut cache = CACHES.load(Relaxed);
+    while let Some(current) = cache.as_ref() {
+        cache = current.next.load(Acquire);
+        if !ptr::eq(current, survivor) && current.state.load(Acquire) == IDLE {
+            for bin in &mut *current.bins.get() {
+                while let Some(entry) = bin.pop_entry() {
+                    return_entry(entry);
+                }
+            }
+        }
+    }
+    keep_fork_survivor(survivor);
+}
+
+unsafe fn keep_fork_survivor(survivor: *const ThreadCache) {
+    CACHES.store(null_mut(), Relaxed);
+    if let Some(cache) = survivor.as_ref() {
+        if cache.linked.load(Relaxed) {
+            cache.next.store(null_mut(), Relaxed);
+            CACHES.store(survivor.cast_mut(), Relaxed);
+        }
+    }
 }
 
 pub fn class(size: usize) -> Option<usize> {
@@ -198,7 +390,11 @@ pub fn is_arena_tag(tag: usize) -> bool {
 }
 
 fn arena(tag: usize) -> *mut Arena {
-    ptr::with_exposed_provenance_mut(tag & !ARENA_TAG)
+    ptr::with_exposed_provenance_mut(tag & !(PAGE_SIZE - 1))
+}
+
+fn tag_class(tag: usize) -> usize {
+    (tag >> 1) & CLASS_MASK
 }
 
 fn run_slots(class: usize, size: usize) -> usize {
@@ -206,7 +402,7 @@ fn run_slots(class: usize, size: usize) -> usize {
 }
 
 pub unsafe fn block_capacity(tag: usize, requested: usize) -> usize {
-    let class = (*arena(tag)).class;
+    let class = tag_class(tag);
     run_slots(class, requested) * stride(class) - HEADER
 }
 
@@ -282,22 +478,32 @@ unsafe fn apply_deferred() {
     }
 }
 
-// Keep the usual allocation entry point small. The zeroing path uses the
-// same cache operation and can clear only the recycled slots.
+// The central-heap tests hold a refill in its mapping callback and make
+// single-slot requests without consuming anything in the caller's cache.
+#[cfg(test)]
 pub unsafe fn take(class: usize, map: impl FnOnce(usize) -> *mut u8) -> Option<(*mut u8, usize)> {
-    take_inner(class, map, 0)
+    refill(class, None, map, 0)
 }
 
-pub unsafe fn take_zeroed(
+#[inline]
+pub unsafe fn take_cached(
     class: usize,
     map: impl FnOnce(usize) -> *mut u8,
-    size: usize,
+    clear: usize,
 ) -> Option<(*mut u8, usize)> {
-    take_inner(class, map, size)
+    let cache = crate::malloc_thread_cache().as_ref();
+    if let Some(cache) = cache {
+        if let Some(entry) = cache.pop(class) {
+            return Some(entry.allocation(clear));
+        }
+    }
+    refill(class, cache, map, clear)
 }
 
-unsafe fn take_inner(
+#[cold]
+unsafe fn refill(
     class: usize,
+    cache: Option<&ThreadCache>,
     map: impl FnOnce(usize) -> *mut u8,
     clear: usize,
 ) -> Option<(*mut u8, usize)> {
@@ -305,6 +511,48 @@ unsafe fn take_inner(
     if DEFERRED.load(Relaxed) {
         apply_deferred();
     }
+
+    // Mapping is allowed to reenter on the same thread. Take the local hold
+    // only after the mapping is ready, and do not wait for a local hold.
+    let arena = find_or_map_arena(class, map)?;
+    let free = !(*arena).live.load(Relaxed) & low_bits(slots(class));
+    let first = free.trailing_zeros() as usize;
+    let mut mask = 1 << first;
+    let used = (*arena).used;
+    let entry = entry_at(arena, class, first, used);
+    if let Some((cache, _local)) = cache.and_then(|cache| Some((cache, cache.enter()?))) {
+        link_cache(cache);
+        let bin = &mut (*cache.bins.get())[class];
+        let count = batch(class).saturating_sub(bin.len);
+        let mut remaining = free & !mask;
+        for _ in 1..count {
+            if remaining == 0 {
+                break;
+            }
+            let bit = remaining & remaining.wrapping_neg();
+            mask |= bit;
+            remaining ^= bit;
+        }
+        // Publish the reservation before any of its entries can leave the
+        // cache. The first block goes directly back to the caller.
+        let mut cached = mask & !(1 << first);
+        claim_slots(arena, mask);
+        while cached != 0 {
+            let index = cached.ilog2() as usize;
+            bin.push_entry(entry_at(arena, class, index, used));
+            cached ^= 1 << index;
+        }
+    } else {
+        claim_slots(arena, mask);
+    }
+    drop(guard);
+    Some(entry.allocation(clear))
+}
+
+unsafe fn find_or_map_arena(
+    class: usize,
+    map: impl FnOnce(usize) -> *mut u8,
+) -> Option<*mut Arena> {
     let head = &PARTIAL[class];
     let mut arena = head.load(Relaxed);
     if arena.is_null() {
@@ -327,18 +575,18 @@ unsafe fn take_inner(
     if arena == EMPTY[class].load(Relaxed) {
         EMPTY[class].store(null_mut(), Relaxed);
     }
-    let index = (*arena).live.load(Relaxed).trailing_ones() as usize;
-    let mask = 1 << index;
-    let clear = if (*arena).used & mask != 0 { clear } else { 0 };
-    claim_slots(arena, mask);
-    let p = arena
+    Some(arena)
+}
+
+unsafe fn entry_at(arena: *mut Arena, class: usize, index: usize, used: u64) -> Entry {
+    let block = arena
         .cast::<u8>()
         .add(size_of::<Arena>() + index * stride(class) + HEADER);
-    drop(guard);
-    if clear != 0 {
-        crate::string::memset(p, 0, clear);
+    let mut tag = arena.expose_provenance() | (class << 1) | ARENA_TAG;
+    if used & (1 << index) == 0 {
+        tag |= FRESH;
     }
-    Some((p, arena.expose_provenance() | ARENA_TAG))
+    Entry { block, tag }
 }
 
 unsafe fn claim_slots(arena: *mut Arena, mask: u64) {
@@ -365,24 +613,97 @@ fn slot_index(arena: *mut Arena, block: *mut u8, class: usize) -> usize {
     (block.addr() - arena.addr() - size_of::<Arena>() - HEADER) / stride(class)
 }
 
+#[inline]
+pub unsafe fn put_cached(
+    tag: usize,
+    block: *mut u8,
+    size: usize,
+    unmap: impl FnMut(*mut u8, usize) -> bool,
+) {
+    let class = tag_class(tag);
+    let cache = crate::malloc_thread_cache().as_ref();
+    let entry = Entry { block, tag };
+    if size <= capacity(class) {
+        if let Some(cache) = cache {
+            if cache.push(class, entry) {
+                return;
+            }
+        }
+    }
+    drain_or_put(cache, entry, size, class, unmap);
+}
+
+#[cold]
+unsafe fn drain_or_put(
+    cache: Option<&ThreadCache>,
+    entry: Entry,
+    size: usize,
+    class: usize,
+    mut unmap: impl FnMut(*mut u8, usize) -> bool,
+) {
+    let Some(_guard) = Guard::acquire() else {
+        defer_run(entry, size, class);
+        return;
+    };
+    if size <= capacity(class) {
+        if let Some((cache, _local)) = cache.and_then(|cache| Some((cache, cache.enter()?))) {
+            link_cache(cache);
+            let bin = &mut (*cache.bins.get())[class];
+            if bin.len == batch(class) * 2 {
+                // Remove each entry before centrally releasing its slot.
+                for _ in 0..batch(class) {
+                    let old = bin.pop_entry().unwrap();
+                    let arena = return_entry(old);
+                    keep_or_retire(arena, class, &mut unmap);
+                }
+            }
+            bin.push_entry(entry);
+            return;
+        }
+    }
+    let arena = arena(entry.tag);
+    release_slots(arena, run_mask(arena, class, entry.block, size));
+    keep_or_retire(arena, class, unmap);
+}
+
+fn run_mask(arena: *mut Arena, class: usize, block: *mut u8, size: usize) -> u64 {
+    low_bits(run_slots(class, size)) << slot_index(arena, block, class)
+}
+
+unsafe fn defer_run(entry: Entry, size: usize, class: usize) {
+    let arena = arena(entry.tag);
+    (*arena)
+        .deferred
+        .fetch_or(run_mask(arena, class, entry.block, size), Relaxed);
+    DEFERRED.store(true, Release);
+}
+
+unsafe fn return_entry(entry: Entry) -> *mut Arena {
+    let arena = arena(entry.tag);
+    let class = tag_class(entry.tag);
+    let bit = 1 << slot_index(arena, entry.block, class);
+    if entry.tag & FRESH != 0 {
+        (*arena).used &= !bit;
+    }
+    release_slots(arena, bit);
+    arena
+}
+
+#[cfg(test)]
 pub unsafe fn put_run(
     tag: usize,
     block: *mut u8,
     size: usize,
+    unmap: impl FnMut(*mut u8, usize) -> bool,
+) {
+    drain_or_put(None, Entry { block, tag }, size, tag_class(tag), unmap);
+}
+
+unsafe fn keep_or_retire(
+    arena: *mut Arena,
+    class: usize,
     unmap: impl FnOnce(*mut u8, usize) -> bool,
 ) {
-    let arena = arena(tag);
-    let class = (*arena).class;
-    let mask = low_bits(run_slots(class, size)) << slot_index(arena, block, class);
-    let Some(_guard) = Guard::acquire() else {
-        // The owner's ID reentered: a handler on the owner thread, or a raw
-        // clone that shares its descriptor. Keep the slot until we can edit
-        // both the bitmap and partial-list membership together.
-        (*arena).deferred.fetch_or(mask, Relaxed);
-        DEFERRED.store(true, Release);
-        return;
-    };
-    release_slots(arena, mask);
     if (*arena).live.load(Relaxed) == 0 {
         if EMPTY[class].load(Relaxed).is_null() {
             EMPTY[class].store(arena, Relaxed);
@@ -392,7 +713,13 @@ pub unsafe fn put_run(
     }
 }
 
-pub unsafe fn resize(tag: usize, block: *mut u8, requested: *mut usize, size: usize) -> bool {
+pub unsafe fn resize(
+    tag: usize,
+    block: *mut u8,
+    requested: *mut usize,
+    size: usize,
+    mut unmap: impl FnMut(*mut u8, usize) -> bool,
+) -> bool {
     let arena = arena(tag);
     let class = (*arena).class;
     let old_slots = run_slots(class, requested.read());
@@ -408,6 +735,17 @@ pub unsafe fn resize(tag: usize, block: *mut u8, requested: *mut usize, size: us
     let Some(_guard) = Guard::acquire() else {
         return false;
     };
+    if let Some(cache) = crate::malloc_thread_cache().as_ref() {
+        if let Some(_local) = cache.enter() {
+            // Return this thread's reservations so realloc can claim its
+            // free neighbors. The realloc'd block itself keeps the arena live.
+            let bin = &mut (*cache.bins.get())[class];
+            while let Some(entry) = bin.pop_entry() {
+                let arena = return_entry(entry);
+                keep_or_retire(arena, class, &mut unmap);
+            }
+        }
+    }
     let change = (low_bits(old_slots) ^ low_bits(new_slots)) << index;
     if new_slots > old_slots {
         if (*arena).live.load(Relaxed) & change != 0 {
@@ -444,6 +782,47 @@ unsafe fn retire(
     }
 }
 
+/// Close the cache after thread destructors. The reaper also calls this after
+/// the kernel reports a thread has ended through a direct thread-exit syscall.
+/// A reaper can take over an edit abandoned by its dead owner.
+pub(crate) unsafe fn close_thread_cache(
+    cache: &ThreadCache,
+    reaping: bool,
+    mut unmap: impl FnMut(*mut u8, usize) -> bool,
+) -> bool {
+    if cache.state.load(Acquire) == CLOSED {
+        return true;
+    }
+    if !cache.linked.load(Acquire)
+        && cache
+            .state
+            .compare_exchange(IDLE, CLOSED, Acquire, Relaxed)
+            .is_ok()
+    {
+        return true;
+    }
+    let Some(_guard) = Guard::acquire() else {
+        return false;
+    };
+    if reaping {
+        cache.state.store(CLOSED, Release);
+    } else if cache
+        .state
+        .compare_exchange(IDLE, CLOSED, Acquire, Relaxed)
+        .is_err()
+    {
+        return false;
+    }
+    unlink_cache(cache);
+    for (class, bin) in (&mut *cache.bins.get()).iter_mut().enumerate() {
+        while let Some(entry) = bin.pop_entry() {
+            let arena = return_entry(entry);
+            keep_or_retire(arena, class, &mut unmap);
+        }
+    }
+    true
+}
+
 /// Unmap empty arenas and discard pages that do not intersect a live slot.
 pub unsafe fn drain(
     mut unmap: impl FnMut(*mut u8, usize) -> bool,
@@ -454,6 +833,17 @@ pub unsafe fn drain(
     };
     if DEFERRED.load(Relaxed) {
         apply_deferred();
+    }
+    // The calling thread can give up its reservations now. Other threads
+    // return theirs in batches or when they exit.
+    if let Some(cache) = crate::malloc_thread_cache().as_ref() {
+        if let Some(_local) = cache.enter() {
+            for bin in &mut *cache.bins.get() {
+                while let Some(entry) = bin.pop_entry() {
+                    return_entry(entry);
+                }
+            }
+        }
     }
     let mut count = 0;
     for (class, head) in ALL.iter().enumerate() {
@@ -526,7 +916,7 @@ mod tests {
         ptr::null_mut()
     }
 
-    unsafe fn put(tag: usize, block: *mut u8, unmap: impl FnOnce(*mut u8, usize) -> bool) {
+    unsafe fn put(tag: usize, block: *mut u8, unmap: impl FnMut(*mut u8, usize) -> bool) {
         put_run(tag, block, 1, unmap);
     }
 
@@ -615,7 +1005,10 @@ mod tests {
     fn hold_on_another_thread(
         class: usize,
         release: impl FnOnce() -> bool + Send + 'static,
-    ) -> (std::thread::JoinHandle<(usize, usize, bool)>, std::sync::mpsc::Receiver<()>) {
+    ) -> (
+        std::thread::JoinHandle<(usize, usize, bool)>,
+        std::sync::mpsc::Receiver<()>,
+    ) {
         let (held, entered) = std::sync::mpsc::sync_channel(0);
         let holder = std::thread::spawn(move || unsafe {
             let mut waited = false;
@@ -677,10 +1070,16 @@ mod tests {
             // The handler returns; the interrupted call finishes and releases.
             drop(frame);
             let resumed = unsafe { take(0, no_mapping) }.is_some();
-            unsafe { _exit(i32::from(!raw_kept) | i32::from(!hook_kept) << 1 | i32::from(!resumed) << 2) };
+            unsafe {
+                _exit(i32::from(!raw_kept) | i32::from(!hook_kept) << 1 | i32::from(!resumed) << 2)
+            };
         }
         drop(frame);
-        assert_eq!(wait_for(pid), 0, "child status: 1 raw fork, 2 hook, 4 release (<<8)");
+        assert_eq!(
+            wait_for(pid),
+            0,
+            "child status: 1 raw fork, 2 hook, 4 release (<<8)"
+        );
         unsafe {
             put(tag, live, unmap);
             assert_eq!(drain(unmap, no_discard), 1);
@@ -728,7 +1127,10 @@ mod tests {
         .unwrap();
         let (first, first_tag, waited) = holder.join().unwrap();
         crate::OWN_PROCESS.with(|own| own.set(None));
-        assert!(waited, "contender entered while a live thread held the lock");
+        assert!(
+            waited,
+            "contender entered while a live thread held the lock"
+        );
         assert_eq!(tag, first_tag);
         unsafe {
             put(tag, p, unmap);
@@ -775,7 +1177,11 @@ mod tests {
         let (clone_block, clone_tag) = clone_handle.recv().unwrap().join().unwrap();
         let (first, first_tag, _) = holder.join().unwrap();
         unsafe {
-            put(clone_tag, ptr::with_exposed_provenance_mut(clone_block), unmap);
+            put(
+                clone_tag,
+                ptr::with_exposed_provenance_mut(clone_block),
+                unmap,
+            );
             put(first_tag, ptr::with_exposed_provenance_mut(first), unmap);
         }
         // Bypassing here leaves the waiter bit unset under the clone's hold,

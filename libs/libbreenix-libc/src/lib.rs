@@ -100,7 +100,7 @@ fn panic(_info: &core::panic::PanicInfo) -> ! {
 // =============================================================================
 
 pub use pthread::__errno_location;
-pub(crate) use pthread::{fork_child_thread_id, malloc_thread_id};
+pub(crate) use pthread::{fork_child_thread_id, malloc_thread_cache, malloc_thread_id};
 pub use stdlib::exit::exit;
 pub use stdlib::malloc::{calloc, free, malloc, realloc};
 

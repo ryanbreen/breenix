@@ -224,6 +224,8 @@ Each mechanism has an ID that the per-row sections and the fix list refer to.
   - malloc-1t pays the same path uncontended: 17.3 ns per pair against 5.4 ns.
 - **Closing design.** E7: per-thread caches in front of single-class spans, with O(1) free lists and a central heap used only to refill and drain them.
 
+  **F9 implementation notes (DEV-39(2)).** A span keeps its existing fixed-size slots, and realloc returns the caller's cached slots before attempting in-place growth into adjacent slots. Explicit cache release drains the caller's cache and the central heap because other live threads still own their cached slots. A fork through libc holds the central heap across the syscall so the child can return other threads' idle cache entries; a direct fork has only the child hook, so it leaves their bounded reservations in the child's heap to avoid releasing slots from a partially copied transfer.
+
 ### M9. BreenFS metadata operations: copies, re-decoding, and waits on the commit worker
 
 - **Where.**

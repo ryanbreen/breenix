@@ -11,6 +11,7 @@ pub(crate) use atfork::{atfork_child, atfork_parent, atfork_prepare};
 pub(crate) use cancel::{cancel_syscall, reserved_block};
 
 use crate::lifecycle::{run_handlers, run_thread_exit, Handler, HandlerList};
+use crate::stdlib::alloc_cache::{self, ThreadCache};
 use crate::stdlib::exit::{alloc_handler, release_handler};
 use super::{EBUSY, EINVAL, ENOMEM, EPERM};
 use core::ptr::{null, null_mut};
@@ -158,6 +159,7 @@ impl Attr {
 struct Thread {
     next: *mut Thread,
     id: AtomicU32,
+    malloc_cache: ThreadCache,
     // The kernel's CLONE_CHILD_SETTID/CLEARTID word: the thread ID while the
     // thread runs, 0 once it has ended and no longer uses its memory.
     clear: AtomicU32,
@@ -191,6 +193,8 @@ struct Thread {
     extra_values: *mut Values,
     reads: *mut ReadBlock,
 }
+// The cache and its publication state must fit in one fork snapshot page.
+const _: () = assert!(core::mem::offset_of!(Thread, malloc_cache) + size_of::<ThreadCache>() <= PAGE);
 static REGISTRY: Lock = Lock::new();
 static PROCESS: AtomicU32 = AtomicU32::new(0);
 static RUNTIME_READY: AtomicBool = AtomicBool::new(false);
@@ -294,6 +298,7 @@ unsafe fn alloc_thread(guard: usize, stack: usize) -> *mut Thread {
         Thread {
             next: null_mut(),
             id: AtomicU32::new(0),
+            malloc_cache: ThreadCache::new(),
             clear: AtomicU32::new(0),
             state: 0,
             creating: false,
@@ -356,6 +361,11 @@ unsafe fn alloc_thread(guard: usize, stack: usize) -> *mut Thread {
     p
 }
 unsafe fn free_thread(p: *mut Thread) {
+    if !close_malloc_cache(p, true) {
+        // A reentrant call cannot wait on the interrupted central owner.
+        // Its cache may still be linked and must remain mapped.
+        return;
+    }
     let mapping = (*p).mapping;
     let len = (*p).mapping_len;
     let guard = (*p).mapping_guard;
@@ -555,6 +565,25 @@ pub(crate) fn malloc_thread_id() -> u32 {
         }
     }
     tid()
+}
+
+#[inline]
+pub(crate) fn malloc_thread_cache() -> *const ThreadCache {
+    if !RUNTIME_READY.load(Acquire) {
+        return null();
+    }
+    let p = unsafe { descriptor_from_tp() };
+    if p.is_null() {
+        null()
+    } else {
+        unsafe { &raw const (*p).malloc_cache }
+    }
+}
+
+unsafe fn close_malloc_cache(p: *mut Thread, reaping: bool) -> bool {
+    alloc_cache::close_thread_cache(&(*p).malloc_cache, reaping, |ptr, len| {
+        crate::stdlib::malloc::unmap(ptr, len)
+    })
 }
 
 /// The ID malloc_thread_id reports for a fork child's survivor once
@@ -1128,6 +1157,7 @@ pub unsafe extern "C" fn pthread_exit(value: *mut u8) -> ! {
                 wake(&(*m).owner, u32::MAX);
             }
         }
+        close_malloc_cache(p, false);
         (*p).result = value;
     }
     // The kernel ends the process when its last thread ends, with the status
