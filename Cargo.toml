@@ -190,6 +190,9 @@ name = "breenfs_boot_formats_structure"
 name = "breenfs_commit_faults"
 
 [[test]]
+name = "breenfs_crc_once_structure"
+
+[[test]]
 name = "breenfs_mount_args"
 
 [[test]]
