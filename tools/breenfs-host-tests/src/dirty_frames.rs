@@ -364,8 +364,8 @@ fn each_description_sees_a_failed_generation_once() {
     assert_eq!(fs.fsync_description(&node, false, &c), Ok(()), "a description opened after the failure");
 }
 
-/// A shrink refused the frame for the frozen generation's copy changes
-/// nothing: G freezes with pages 0 and 1; during G's drain page 2 is written
+/// A shrink refused the frame for the frozen generation's copy keeps the
+/// file whole: G freezes with pages 0 and 1; during G's drain page 2 is written
 /// in G+1, then a truncate to the middle of page 1 (whose frame G shares) is
 /// refused that copy's frame. The truncate returns ENOMEM, and after an fsync
 /// a cold mount reads G, G and H. Red on the old code, which trimmed G+1's
@@ -393,7 +393,7 @@ fn a_shrink_refused_the_frozen_copy_keeps_the_later_write() {
 
 /// fsync of a file `create_open` made publishes it: a cold mount finds its
 /// name. Red on the old code, whose new cache's last change was generation
-/// 0, so the fsync took the durable-file shortcut and published nothing.
+/// 0, so the fsync took the durable-file shortcut and published no generation.
 #[test]
 fn fsync_of_a_created_file_publishes_it() {
     let (disk, fs, _) = formatted(0x8a, 3_408_014, 16_384);

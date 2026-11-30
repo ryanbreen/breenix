@@ -2877,7 +2877,9 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   touch stamps count as a change. A clean directory's fsync takes the same shortcut.
 - **E3-8, writeback errors (11.6).** `OpenFile` keeps `wb_seen`, sampled at open, and `sys_fsync` of a
   regular file goes through `FileSystem::fsync_description`; the mount's latch advances `wb_err` for each
-  file whose changes the open or the frozen generation held (`MountState::fail`). On a latched mount an
+  file whose changes the open or the frozen generation held (`MountState::fail`): its dirty or frozen
+  pages, or a `last_change` past the durable generation, because a metadata edit (a create, a mode or
+  owner change, a link) holds no page and its loss must still reach fsync. On a latched mount an
   fsync through a description returns EIO once per failure and then 0; an fsync with no description, and
   a directory's, return EIO as before.
 - **E3-8, mapped stores (11.2, 11.2a): open item for the coordinator.** A shared writable page keeps

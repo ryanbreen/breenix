@@ -2080,11 +2080,18 @@ impl<W: Wait> MountState<W> {
         // The open generation, and the frozen one if any, will not be
         // published: each file whose changes they hold sees EIO once from an
         // fsync through each description that predates this (docs/plans/
-        // e3-page-cache.md 11.6). Allocates nothing.
-        // claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs each_description_sees_a_failed_generation_once.
-        let frozen = self.pending.as_ref().map(|pages| pages.nodes.keys());
-        for ino in self.dirty.keys().chain(self.dirty_nodes.iter()).chain(frozen.into_iter().flatten()) {
-            if let Some(kept) = self.caches.get(ino) {
+        // e3-page-cache.md 11.6). A file's changes include its metadata
+        // edits, which raise its last change and hold no dirty page.
+        // Allocates nothing.
+        // claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs each_description_sees_a_failed_generation_once and a_description_sees_a_failed_metadata_change_once.
+        let durable = self.durable.generation;
+        let frozen = self.pending.as_ref().map(|pages| &pages.nodes);
+        for (ino, kept) in self.caches.from(0) {
+            if kept.map.last_change() > durable
+                || self.dirty.contains_key(ino)
+                || self.dirty_nodes.contains(ino)
+                || frozen.is_some_and(|nodes| nodes.contains_key(ino))
+            {
                 kept.map.note_wb_err();
             }
         }
