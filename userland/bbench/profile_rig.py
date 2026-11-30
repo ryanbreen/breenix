@@ -75,6 +75,29 @@ def guest_elves(home=rig.BREENIX_HOME, inputs=None):
     return {f"{home}/bbench/bin/{name}": inputs.get(source, source) for name, source in uploads.items()}
 
 
+def guest_paths(guest, bprof, dump):
+    """Guest paths for the images `dump` has no name for, {(mount, inode): path}. The
+    kernel names only files opened or exec'd while started, so a process exec'd
+    before the capture (a worker already running) has image records but no path;
+    `bprof paths` walks the guest's tree for them. Only the pairs asked for are
+    taken from its answer; a pair it does not find stays unnamed."""
+    wanted = sorted({(image["mount"], image["ino"]) for image in dump["images"]}
+                    - set(dump["names"]))
+    if not wanted:
+        return {}
+    result = guest.ssh([bprof, "paths", *(f"{mount}:{ino}" for mount, ino in wanted)],
+                       timeout=600, check=False)
+    found = {}
+    for line in result.stdout.decode(errors="replace").splitlines():
+        parts = line.split(" ", 2)
+        if len(parts) != 3 or not (parts[0].isdigit() and parts[1].isdigit()):
+            continue
+        key = (int(parts[0]), int(parts[1]))
+        if key in wanted:
+            found[key] = parts[2]
+    return found
+
+
 class ProfileRig(rig.Rig):
     """The rig's Breenix guest alone, on the profiled kernel."""
 
@@ -157,8 +180,11 @@ class ProfileRig(rig.Rig):
         if fetched:
             guest.ssh(["/bin/rm", "-f", self.dump_path(name)], check=False)
         report = None
+        guest_names = {}
         if fetched:
             dump = bprof_report.parse_dump(local.read_bytes())
+            guest_names = guest_paths(guest, self.bin("breenix", "bprof"), dump)
+            dump["names"].update(guest_names)
             guests = guest_elves(guest.home, self.inputs)
             guests[f"{guest.home}/bbench/bin/bprof"] = self.bprof
             report = bprof_report.analyse(dump, self.kernel,
@@ -174,6 +200,10 @@ class ProfileRig(rig.Rig):
                     f"## {row.id}\n\nNo dump: {receipt['error'] if receipt else 'the sample did not run'}\n")
                 continue
             shutil.copyfile(local, directory / "profile.bin")
+            # The guest's names for images the dump left unnamed, for --reanalyse.
+            (directory / "guest-names.json").write_text(json.dumps(
+                [[mount, ino, path] for (mount, ino), path in sorted(guest_names.items())],
+                indent=1) + "\n")
             (directory / "report.md").write_text(bprof_report.render(f"{row.id} (case {case})", report))
             (directory / "report.json").write_text(json.dumps(report, indent=1) + "\n")
             profiled = None

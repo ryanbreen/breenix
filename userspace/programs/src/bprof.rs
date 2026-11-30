@@ -6,6 +6,7 @@
 //!   bprof dump FILE              write the stopped instrument's dump to FILE
 //!   bprof run FILE -- PROG ARGS  reset, start, run PROG, stop, dump to FILE;
 //!                                exits with PROG's status
+//!   bprof paths MOUNT:INODE...   print MOUNT INODE PATH for each file found
 use std::io::Write;
 use std::process::{exit, Command};
 
@@ -84,8 +85,60 @@ fn dump(path: &str) {
     eprintln!("bprof: wrote {size} bytes to {path}");
 }
 
+/// Print `MOUNT INODE PATH` for each regular file that `wanted` names as
+/// `MOUNT:INODE`, found by walking the tree from `/` without following
+/// symbolic links (the pseudo-filesystems /proc, /dev and /sys are skipped).
+/// A file on mount M has st_dev M + 1 (`fill_node_stat` in
+/// kernel/src/syscall/fs.rs). The dump names images only for files opened or
+/// exec'd while started; this names the rest, such as a worker exec'd before
+/// the capture. Unreadable directories are skipped.
+fn paths(wanted: &[String]) {
+    use std::os::unix::fs::MetadataExt;
+    let mut want: Vec<(u64, u64)> = Vec::new();
+    for word in wanted {
+        let parsed = word
+            .split_once(':')
+            .and_then(|(mount, ino)| Some((mount.parse().ok()?, ino.parse().ok()?)));
+        match parsed {
+            Some(key) => want.push(key),
+            None => usage(),
+        }
+    }
+    let mut stack = vec![std::path::PathBuf::from("/")];
+    while let Some(directory) = stack.pop() {
+        if want.is_empty() {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.is_dir() {
+                if !["/proc", "/dev", "/sys"].iter().any(|skip| path == std::path::Path::new(skip)) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !metadata.is_file() || metadata.dev() == 0 {
+                continue;
+            }
+            let key = (metadata.dev() - 1, metadata.ino());
+            if let Some(index) = want.iter().position(|wanted| *wanted == key) {
+                want.swap_remove(index);
+                println!("{} {} {}", key.0, key.1, path.display());
+            }
+        }
+    }
+}
+
 fn usage() -> ! {
-    eprintln!("usage: bprof start|stop|reset|status | dump FILE | run FILE -- PROG [ARGS...]");
+    eprintln!(
+        "usage: bprof start|stop|reset|status | dump FILE | run FILE -- PROG [ARGS...] | paths MOUNT:INODE..."
+    );
     exit(2);
 }
 
@@ -102,6 +155,7 @@ fn main() {
                 exit(1);
             }
         },
+        Some("paths") => paths(&args[2..]),
         Some("dump") => match args.get(2) {
             Some(path) => dump(path),
             None => usage(),
