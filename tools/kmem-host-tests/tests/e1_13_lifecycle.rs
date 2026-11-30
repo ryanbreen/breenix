@@ -107,6 +107,49 @@ fn a_rearmed_timed_wait_counts_its_entry_only_while_the_heap_holds_it() {
     assert_eq!(armed, 2, "a re-arm decision outside the two deciders");
 }
 
+/// #3369, PR #3386 review: x86_64 publishes a spawned thread into `SPAWNED`
+/// without the scheduler-wide lock, and `rq::reclaim` (the idle loop's pass)
+/// splices that list while holding the scheduler-wide lock alone, not the
+/// other CPUs' run-queue locks. A CPU's ready queue and timer heap change only
+/// under that CPU's lock, so the splice must not grow them: each thread is
+/// published with room reserved under the whole scheduler first, and the
+/// splice admits only reserved room. The boot form (`spawn`, which init's
+/// console start uses) published with no room, so splicing it grew the
+/// MAX_CPUS heaps while another CPU could be pushing a block wait's deadline.
+#[test]
+fn x86_spawned_threads_are_published_with_reserved_room() {
+    let scheduler = code("kernel/src/task/scheduler.rs");
+    let rq = code("kernel/src/task/scheduler/rq.rs");
+    let mut publications = 0;
+    for (at, _) in scheduler.match_indices("spawn_x86(") {
+        if scheduler[..at].ends_with("fn ") {
+            continue;
+        }
+        let line_end = scheduler[at..].find('\n').map_or(scheduler.len(), |i| at + i);
+        let call = &scheduler[at..line_end];
+        publications += 1;
+        assert!(
+            !call.contains("unreserved"),
+            "scheduler.rs publishes into SPAWNED with no reserved room: {call}"
+        );
+    }
+    assert!(publications >= 2, "expected the boot form and Admission::publish to call spawn_x86");
+    let spawn = function(&scheduler, "spawn");
+    let reserved = spawn.find("reserve_room(").expect("the boot form does not reserve its room");
+    let published = spawn.find("spawn_x86(").expect("the boot form does not publish through spawn_x86");
+    assert!(reserved < published, "the boot form reserves after it publishes:\n{spawn}");
+    let splice = function(&rq, "splice_spawned");
+    assert!(
+        splice.contains("admit_reserved(") && !splice.contains("admit_thread("),
+        "splice_spawned admits through a path that may reserve:\n{splice}"
+    );
+    let admit = function(&scheduler, "admit_reserved");
+    assert!(
+        admit.contains("is_counted()") && !admit.contains("reserve_admission_capacity"),
+        "admit_reserved does not refuse unreserved room:\n{admit}"
+    );
+}
+
 /// The allocating and refusable steps a lifecycle path must take before it
 /// publishes the child or the new image: the infallible allocators the scan
 /// knows, the scheduler copy, and the fallible forms E1-13 added.
