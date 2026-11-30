@@ -389,6 +389,10 @@ mod readahead_checks;
 mod file_cache;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/dirty_frames.rs"]
+mod dirty_frames;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/read_cache.rs"]
 mod read_cache;
 

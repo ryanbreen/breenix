@@ -475,6 +475,18 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     fn fsync(&self, _node: &VNode, _data_only: bool) -> Result<(), Errno> {
         Err(Errno(EOPNOTSUPP))
     }
+    /// fsync through an open file description, which records in `seen` the
+    /// node's writeback error sequence it last saw (`MapState::wb_err_seq`,
+    /// docs/plans/e3-page-cache.md 11.6). A filesystem that keeps the
+    /// sequence reports each failure once per description.
+    fn fsync_description(
+        &self,
+        node: &VNode,
+        data_only: bool,
+        _seen: &core::sync::atomic::AtomicU64,
+    ) -> Result<(), Errno> {
+        self.fsync(node, data_only)
+    }
     fn writeback_pages(
         &self,
         _node: &VNode,

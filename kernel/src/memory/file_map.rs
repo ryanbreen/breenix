@@ -2684,6 +2684,31 @@ impl MapState {
         }
     }
 
+    /// The generation whose write() bytes page `index` holds, while it holds
+    /// them (docs/plans/e3-page-cache.md 5.1, E3-8). Before E3-8 a
+    /// generation's bytes live in BreenFS's dirty maps, and no cache page
+    /// holds them.
+    #[cfg(test)]
+    pub(crate) fn page_generation(&self, _index: u64) -> Option<u64> {
+        None
+    }
+
+    /// A copy of the bytes the cache holds for page `index`.
+    #[cfg(test)]
+    pub(crate) fn cached_page(&self, index: u64) -> Option<Vec<u8>> {
+        let inner = self.state.inner.lock();
+        let page = inner.pages.get(index)?;
+        // SAFETY: the map lock keeps the tree's reference to the frame; a page.
+        Some(unsafe { core::slice::from_raw_parts(page.ptr(), PAGE_SIZE as usize) }.to_vec())
+    }
+
+    /// The file's writeback error sequence (11.6). Before E3-8 no
+    /// generation's failure advances one.
+    #[cfg(test)]
+    pub(crate) fn wb_err_seq(&self) -> u64 {
+        0
+    }
+
     /// The file's bytes may have changed anywhere without a mutation of this
     /// mount (an observer mount adopted a newer generation): mark each
     /// population's claim on the file whole, so it fills its pages again
