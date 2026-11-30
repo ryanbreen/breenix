@@ -1894,6 +1894,10 @@ The builder resolved these details against the code. Each has one sentence of re
   named registry tests, and `scripts/run-arm64-boot-test.sh` takes `BREENIX_ARM64_BOOT_TEST_SMP` and
   `BREENIX_ARM64_BOOT_TEST_TIMEOUT`, because its default boot has one CPU and a one-CPU ARM64 boot wedges
   before the registry's tests start (#617); unset, both behave as before.
+- **The M7 and M8 probes run in the serial stage and wait for their receipt** (`TestStage::SerialBoot`;
+  `finish_probe` returns once `boot_reclaim_locations` finds the probe's pid in neither reclaim queue),
+  because each probe's process takes frames and queues a receipt, which the parallel cohort's
+  `fork_exit_defer_reclaim_pairing_test` would count in its exact frame and retired-root accounting.
 - **E2.8's checks follow the moved names.** `fault_lock_order_structure.rs` checks the handlers reach the
   mapping lock through `memory::fault::resolve` and that only `resolve_fault` sleeps;
   `context_restore_structure.rs`'s timer, dispatch and terminated-delivery checks read the continuation.
