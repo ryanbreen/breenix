@@ -1,6 +1,6 @@
 # Box-speed gap plan: ARM64 QEMU, Breenix against Linux
 
-30 Nov 2026, written 9:05 to 9:40 AM ET, under rulings DEV-121(3c) and DEV-27(4)d.
+30 Nov 2026, written 9:05 to 9:25 AM ET, under rulings DEV-121(3c) and DEV-27(4)d.
 
 **This document is a plan. It changes no code.** It attributes each of the 23 bbench rows that run more than 2× slower than Linux to the Breenix mechanism that costs the time. It then ranks the fixes by how far each one lowers the geometric mean of the 31 row ratios, per hour of work. Each ranked fix carries a predicted ratio. Lanes can check their before/after pairs against these predictions (DEV-121(4)).
 
