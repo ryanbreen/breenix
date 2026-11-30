@@ -2992,6 +2992,10 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   scatter-gather stay with E4 as 11.3 says. Runs shorter than `RUN_BYTES` that are adjacent on the
   device are joined into one request first, because the staged submit joined them and the rig's
   `disk.create` row (thousands of one-block files) rose 13.3% with disjoint ranges without it.
+- **E3-10, the admission queue (11.3, #3392 review).** `publication_storage` reserves the device's
+  admission queue with `BufferCache::reserve_admission`, beside the write group, because a mount reads
+  outside admission, so its first commit can be the device's first admission, and a refused queue inside
+  `write_cached` would latch the mount with EIO where the plan's refusals before the freeze return ENOMEM.
 - **E3-10, data reads (6.2).** `DataReader` goes: a read-only mount's reads, a view's reads, an edit's
   cold-page staging and the drain read `DataBlocks` directly, as fills have since E3-7. With no data
   entries, a no-wait pass has no resident run to take, so `Deferral::resident`, `keep_resident` and

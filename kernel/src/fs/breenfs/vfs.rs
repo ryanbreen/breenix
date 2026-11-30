@@ -5407,7 +5407,11 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     /// The write group with its pressure callback and the shared slot of the
     /// prepared commit: one publication attempt's fixed-size allocations.
+    /// The device's admission queue too: a mount reads outside admission, so
+    /// its first commit may be the device's first admission, and a refusal
+    /// inside write_cached would fail the mount (#3392 review).
     fn publication_storage(&self) -> Result<(WriteGroup, Arc<core::mem::MaybeUninit<super::commit::PreparedCommit>>), Errno> {
+        self.inner.cache.buffers().reserve_admission(self.inner.device.as_ref()).map_err(|_| Errno(ENOMEM))?;
         let group = self.write_group()?;
         let slot = Arc::<super::commit::PreparedCommit>::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
         Ok((group, slot))

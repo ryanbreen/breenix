@@ -654,6 +654,18 @@ impl State {
         self.link_newest(key);
     }
 
+    fn reserve_queue(&mut self, device: usize) -> Result<(), BlockError> {
+        if self.devices.get(&device).is_none() {
+            #[cfg(test)]
+            if measurement::queue_refused() {
+                return Err(BlockError::OutOfMemory);
+            }
+            self.devices.reserve_entry()?;
+            self.devices.insert_reserved(device, Queue::default());
+        }
+        Ok(())
+    }
+
     /// The next newer key, and for an unpinned entry with no waiter, the
     /// frames its removal returns.
     fn reclaimable(&self, key: Key) -> (Option<Key>, Option<usize>) {
@@ -917,16 +929,18 @@ impl<W: Wait> BufferCache<W> {
         crate::arch_without_interrupts(|| f(&mut self.state.lock()))
     }
 
+    /// Allocate `device`'s admission queue when it lacks one. A queue is
+    /// kept for the cache's lifetime, so once this succeeds, admissions for
+    /// `device` do not allocate. A caller that cannot stop cleanly once its
+    /// I/O starts, such as a BreenFS publication, reserves it first and takes
+    /// a refusal as OutOfMemory before it changes its state (#3392 review).
+    pub fn reserve_admission(&self, device: &dyn BlockDevice) -> Result<(), BlockError> {
+        self.with(|state| state.reserve_queue(device.identity()))
+    }
+
     fn enter(&self, device: usize) -> Result<Admission<'_, W>, BlockError> {
         let ticket = self.with(|state| {
-            if state.devices.get(&device).is_none() {
-                #[cfg(test)]
-                if measurement::queue_refused() {
-                    return Err(BlockError::OutOfMemory);
-                }
-                state.devices.reserve_entry()?;
-                state.devices.insert_reserved(device, Queue::default());
-            }
+            state.reserve_queue(device)?;
             let queue = state.devices.get_mut(&device).unwrap();
             let ticket = queue.next;
             queue.next = queue
