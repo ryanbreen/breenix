@@ -169,7 +169,10 @@ bbench's receipt, and `report.md`/`report.json` from
 `scripts/profile/bprof_report.py`, symbolized against the profiled kernel and
 the userland ELFs of the same build (the programs, the loader and libc, and the
 hosted rustc and Cargo named by `BREENIX_RUSTC_PORT_BUILDS` and
-`BREENIX_K7_STAGE`). Rows that share a case share its profile. With
+`BREENIX_K7_STAGE`). The binaries the rig uploads under other names (bbench-oz,
+bbench-o3 and the others under `bbench/bin`) are found by their guest path;
+any other image is found by file name, and a name two different ELFs share is
+left unresolved. Rows that share a case share its profile. With
 `--baseline`, `DIR/SUMMARY.md` collects the reports and sets each row's
 profiled value beside that series' unprofiled median, which shows the
 instrument's overhead. Profile runs write no series; they are single samples on
@@ -179,7 +182,9 @@ The instrument samples each CPU's PC at 4 kHz and accounts syscalls (count and
 time from entry to exit), page faults by kind, idle time, IRQ handler time and
 virtio-blk requests. Its report explains how the CPU time split is made; the
 one bias to keep in mind is that code running with IRQs masked cannot be
-sampled where it runs.
+sampled where it runs. When a CPU's sample ring fills (65,536 samples, 16 s of
+one busy CPU), the split is marked partial and the dropped share of that CPU's
+busy time is left unattributed.
 
 ## Rows
 

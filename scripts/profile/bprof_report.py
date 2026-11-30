@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Report one dump of Breenix's ARM64 profiling instrument (kernel/src/profile.rs).
 
-  bprof_report.py DUMP --kernel KERNEL_ELF [--elf PATH ...] [--out REPORT.md] [--json OUT.json]
+  bprof_report.py DUMP --kernel KERNEL_ELF [--elf PATH ...] [--guest GUEST=HOST ...] [--out REPORT.md] [--json OUT.json]
 
 DUMP is what `bprof dump` or `bprof run` wrote in the guest. KERNEL_ELF is the
 profiled kernel the dump came from, and each --elf is a userland ELF, or a
-directory searched for ELFs, from the same build: an EL0 sample's image is found
-by the guest path's file name. The report gives:
+directory searched for ELFs, from the same build. An EL0 sample's image is the
+mapping its process had at its PC at the sample's time; its host ELF is found by
+the guest path (--guest GUEST=HOST, for files uploaded under another name), else
+by the guest path's file name when one host ELF has that name. The report gives:
 
 - the split of CPU time into user, kernel-syscall (by syscall), kernel-fault (by
   kind), other kernel work, kernel threads, interrupts and idle;
@@ -16,8 +18,10 @@ by the guest path's file name. The report gives:
 
 How the split is made: the window is its CPUs' online time (stop - start, times
 each CPU that took sampler interrupts). Idle and interrupt time are the kernel's
-CNTVCT accounting. The rest, busy time outside interrupt handlers, is divided
-by the samples' shares: a sample at EL0 is user time; at EL1 it is the kernel
+CNTVCT accounting. The rest, each CPU's busy time outside interrupt handlers, is
+divided among that CPU's non-idle sampler interrupts: the samples it kept and
+those its full ring dropped. The dropped share is reported as unattributed and
+the split as partial. A kept sample at EL0 is user time; at EL1 it is the kernel
 context its thread was in (a syscall, a fault), else a kernel thread's, else
 other kernel work (scheduling, exception entry and return). Samples cannot land
 where IRQs are masked: the timer is taken where they are unmasked. A sample taken
@@ -31,9 +35,11 @@ llvm-tools), else from each ELF's own symbol table.
 import argparse
 from bisect import bisect_right
 from collections import Counter, defaultdict
+import hashlib
 import json
 import os
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import struct
@@ -133,7 +139,8 @@ def parse_dump(data):
 
 def syscall_names(source=ROOT / "kernel/src/syscall/mod.rs"):
     """ARM64 syscall numbers to names, read from the kernel's own table: the aarch64
-    `SyscallNumber::from_u64` arms and the `*_SYSCALL_NUMBER` constants."""
+    `SyscallNumber::from_u64` arms and the `*_SYSCALL_NUMBER` constants, and the
+    profiler's control syscall from `SYSCALL` in the same tree's profile/mod.rs."""
     names = {}
     try:
         text = Path(source).read_text()
@@ -146,7 +153,13 @@ def syscall_names(source=ROOT / "kernel/src/syscall/mod.rs"):
             names.setdefault(int(number), snake(name))
     for name, number in re.findall(r"const (\w+)_SYSCALL_NUMBER: u64 = (\d+);", text):
         names.setdefault(int(number), name.lower())
-    names.setdefault(520, "profile")
+    try:
+        profile = (Path(source).parent.parent / "profile/mod.rs").read_text()
+    except OSError:
+        profile = ""
+    match = re.search(r"pub const SYSCALL: u64 = (\d+);", profile)
+    if match:
+        names.setdefault(int(match.group(1)), "profile")
     return names
 
 
@@ -269,41 +282,77 @@ class Symbolizer:
         return self.cache.get((path, address), f"0x{address:x}")
 
 
-def index_elves(paths):
-    """Host ELFs by file name, from files and the files directly in directories.
-    The first one given for a name wins."""
-    index = {}
-    for path in map(Path, paths):
-        candidates = [path] if path.is_file() else sorted(path.iterdir()) if path.is_dir() else []
-        for candidate in candidates:
-            if not candidate.is_file() or candidate.name in index:
+def _content_key(path):
+    data = path.read_bytes()
+    return len(data), hashlib.sha256(data).digest()
+
+
+class ElfIndex:
+    """Host ELFs for guest paths. A guest path in `guests` (the rig's uploads, which
+    it renames) maps to its host file. Any other guest path is matched by file name
+    against the ELFs in the given files and directories, only when that name has
+    one ELF there (identical copies count once): two different ELFs with one name
+    leave it unresolved (`is_ambiguous`)."""
+
+    def __init__(self, paths=(), guests=None):
+        self.guests = {posixpath.normpath(str(guest)): Path(host) for guest, host in (guests or {}).items()}
+        self.by_name = defaultdict(list)
+        for path in map(Path, paths):
+            candidates = [path] if path.is_file() else sorted(path.iterdir()) if path.is_dir() else []
+            for candidate in candidates:
+                if not candidate.is_file():
+                    continue
+                try:
+                    with candidate.open("rb") as handle:
+                        if handle.read(4) != b"\x7fELF":
+                            continue
+                except OSError:
+                    continue
+                self.by_name[candidate.name].append(candidate)
+        self.unique = {}
+        for name, candidates in self.by_name.items():
+            if len(candidates) == 1:
+                self.unique[name] = candidates[0]
                 continue
             try:
-                with candidate.open("rb") as handle:
-                    if handle.read(4) != b"\x7fELF":
-                        continue
+                distinct = {_content_key(candidate): candidate for candidate in candidates}
             except OSError:
                 continue
-            index[candidate.name] = candidate
-    return index
+            if len(distinct) == 1:
+                self.unique[name] = candidates[0]
+
+    def find(self, guest):
+        host = self.guests.get(posixpath.normpath(guest))
+        if host is not None:
+            return host
+        return self.unique.get(Path(guest).name)
+
+    def is_ambiguous(self, guest):
+        """Whether `guest` went unresolved because different ELFs share its name."""
+        name = Path(guest).name
+        return self.find(guest) is None and name in self.by_name
+
+
+def index_elves(paths, guests=None):
+    """An `ElfIndex` of the ELFs in `paths` (files, or the files directly in
+    directories), with `guests` mapping guest paths to host files first."""
+    return ElfIndex(paths, guests)
 
 
 # ---------------------------------------------------------------- analysis
 
 def image_of(sample, by_pid):
-    """The snapshotted mapping holding an EL0 sample's PC: the pid's first snapshot
-    taken after the sample (its exit or exec), else its last one."""
-    snapshots = by_pid.get(sample["pid"])
-    if not snapshots:
-        return None
-    later = [image for image in snapshots if image["ts"] >= sample["ts"]]
-    if later:
-        first = min(image["ts"] for image in later)
-        pool = [image for image in later if image["ts"] == first]
-    else:
-        last = max(image["ts"] for image in snapshots)
-        pool = [image for image in snapshots if image["ts"] == last]
-    return next((image for image in pool if image["start"] <= sample["pc"] < image["end"]), None)
+    """The mapping an EL0 sample's PC was in. An image record says the mapping
+    existed at its time, and the kernel records each mapping at or after its end
+    (the munmap, mprotect or fixed mmap that removed it, an exit, an exec, or stop),
+    so of the pid's records at or after the sample that cover its PC, the earliest
+    is the mapping live at the sample. None when no such record exists."""
+    best = None
+    for image in by_pid.get(sample["pid"], ()):
+        if image["ts"] >= sample["ts"] and image["start"] <= sample["pc"] < image["end"]:
+            if best is None or image["ts"] < best["ts"]:
+                best = image
+    return best
 
 
 def category(sample, syscall_name):
@@ -340,13 +389,36 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
     total = window * len(online)
     idle = sum(seconds(cpu["idle_time"]) for cpu in dump["cpus"])
     irq = sum(seconds(cpu["irq_time"]) for cpu in dump["cpus"])
-    busy = max(total - idle - irq, 0.0)
     samples = dump["samples"]
-    categories = Counter(category(sample, syscall_name) for sample in samples)
     stored = len(samples)
-    split = {"idle": idle, "interrupts": irq}
-    for name, count in categories.items():
-        split[name] = busy * count / stored if stored else 0.0
+    split = defaultdict(float, {"idle": idle, "interrupts": irq})
+    # Each CPU's busy time is divided among the non-idle sampler interrupts it
+    # took: the samples it kept, and those its full ring dropped. The dropped
+    # share stays unattributed rather than following the kept samples' mix.
+    by_cpu = defaultdict(list)
+    for sample in samples:
+        by_cpu[sample["cpu"]].append(sample)
+    unattributed_full = unattributed_none = 0.0
+    for index, cpu in enumerate(dump["cpus"]):
+        if not cpu["ticks"]:
+            continue
+        busy = max(window - seconds(cpu["idle_time"]) - seconds(cpu["irq_time"]), 0.0)
+        parts = len(by_cpu[index]) + cpu["dropped"]
+        if not parts:
+            unattributed_none += busy
+            continue
+        for sample in by_cpu[index]:
+            split[category(sample, syscall_name)] += busy / parts
+        unattributed_full += busy * cpu["dropped"] / parts
+    if unattributed_full:
+        split["unattributed (samples dropped, ring full)"] = unattributed_full
+    if unattributed_none:
+        split["unattributed (busy CPU, no samples)"] = unattributed_none
+    split = dict(split)
+    partial = [{"cpu": index, "kept": len(by_cpu[index]), "dropped": cpu["dropped"],
+                "sampled_until_s": seconds(max(s["ts"] for s in by_cpu[index]) - dump["start"])
+                if by_cpu[index] else 0.0}
+               for index, cpu in enumerate(dump["cpus"]) if cpu["ticks"] and cpu["dropped"]]
 
     # Kernel functions.
     kernel_pcs = Counter(sample["pc"] for sample in samples if sample["flags"] & FLAG_EL1)
@@ -366,9 +438,10 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
     by_pid = defaultdict(list)
     for image in dump["images"]:
         by_pid[image["pid"]].append(image)
-    elves = elves or {}
+    elves = elves if elves is not None else ElfIndex()
     user_functions = Counter()
     user_images = Counter()
+    ambiguous = set()
     pending = defaultdict(list)
     for sample in samples:
         if sample["flags"] & (FLAG_EL1 | FLAG_MASKED_RETURN):
@@ -381,7 +454,9 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
         guest = dump["names"].get((image["mount"], image["ino"]),
                                   f"[inode {image['ino']} on mount {image['mount']}]")
         user_images[guest] += 1
-        host = elves.get(Path(guest).name)
+        host = elves.find(guest)
+        if host is None and elves.is_ambiguous(guest):
+            ambiguous.add(Path(guest).name)
         if image["pgoff"] == 2**64 - 1 or host is None or symbolizer is None:
             user_functions[(guest, f"+0x{sample['pc'] - image['start']:x}")] += 1
             continue
@@ -423,6 +498,8 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
         "context_switches": sum(cpu["context_switches"] for cpu in dump["cpus"]),
         "irqs": sum(cpu["irqs"] for cpu in dump["cpus"]),
         "split": split,
+        "partial": partial,
+        "ambiguous_elves": sorted(ambiguous),
         "kernel_functions": kernel_functions.most_common(40),
         "kernel_samples": sum(kernel_pcs.values()) + masked,
         "masked_samples": masked,
@@ -466,11 +543,21 @@ def render(name, report):
                       "path ran with IRQs masked and were taken at the first user instruction after "
                       f"the return; they are charged to the work returned from, and listed as "
                       f"`{MASKED}` among the kernel functions."]
-    lines += ["", "### CPU time split", "", "| part | CPU-s | share |", "|---|---:|---:|"]
+    lines += ["", "### CPU time split", ""]
+    if report.get("partial"):
+        cpus = "; ".join(f"CPU {row['cpu']} kept {row['kept']} and dropped {row['dropped']}, "
+                         f"its last kept sample {row['sampled_until_s']:.3f} s in"
+                         for row in report["partial"])
+        lines += [f"This split is partial: a sample ring filled ({cpus}). The dropped "
+                  "samples' share of each such CPU's busy time is unattributed, not divided "
+                  "by the kept samples' mix.", ""]
+    lines += ["| part | CPU-s | share |", "|---|---:|---:|"]
     total = report["cpu_s"]
     groups = time_split_groups(report["split"])
     for part in ("user", "kernel-syscall", "kernel-fault", "kernel-other", "kernel-thread",
-                 "interrupts", "idle"):
+                 "unattributed", "interrupts", "idle"):
+        if part == "unattributed" and not groups.get(part):
+            continue
         lines.append(f"| {part} | {groups.get(part, 0.0):.3f} | {share(groups.get(part, 0.0), total)} |")
     detail = sorted(((n, v) for n, v in report["split"].items()
                      if n.startswith(("kernel-syscall ", "kernel-fault "))), key=lambda x: -x[1])
@@ -491,6 +578,9 @@ def render(name, report):
     if report["user_images"]:
         lines += ["", "User samples by image: " + ", ".join(
             f"{Path(image).name} {count}" for image, count in report["user_images"][:8]) + "."]
+    if report.get("ambiguous_elves"):
+        lines += ["", "Left unresolved because different host ELFs share the name: " +
+                  ", ".join(report["ambiguous_elves"]) + "."]
     lines += ["", "### Syscalls", "",
               "| syscall | nr | count | completed | total ms (entry to exit) | mean µs | max µs | sampled CPU ms |",
               "|---|---:|---:|---:|---:|---:|---:|---:|"]
@@ -518,13 +608,16 @@ def main(argv=None):
     parser.add_argument("dump", type=Path)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--elf", action="append", default=[], help="userland ELF or directory")
+    parser.add_argument("--guest", action="append", default=[], metavar="GUEST=HOST",
+                        help="the host ELF of a guest path uploaded under another name")
     parser.add_argument("--name", help="report heading (default: the dump's file name)")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--json", type=Path)
     args = parser.parse_args(argv)
     dump = parse_dump(args.dump.read_bytes())
     symbolizer = Symbolizer(find_symbolizer())
-    report = analyse(dump, args.kernel, index_elves(args.elf), symbolizer)
+    guests = dict(item.split("=", 1) for item in args.guest)
+    report = analyse(dump, args.kernel, index_elves(args.elf, guests), symbolizer)
     text = render(args.name or args.dump.stem, report)
     if args.out:
         args.out.write_text(text)

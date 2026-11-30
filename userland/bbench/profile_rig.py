@@ -49,7 +49,7 @@ def rows_of(case):
 
 
 def userland_elves():
-    """The userland ELFs of this build, in the order their names are matched: the
+    """The userland ELFs of this build, matched by file name when one ELF has it: the
     rig's bbench, the programs, the dynamic loader and libc the image carries, and
     the hosted toolchain the compile rows stage (RIG.md, Inputs)."""
     paths = [rig.BREENIX_RELEASE, rig.ROOT / "userspace/programs/target/kd/aarch64"]
@@ -61,6 +61,18 @@ def userland_elves():
     if stage:
         paths.append(Path(stage) / "aarch64/bin")
     return [path for path in paths if path.exists()]
+
+
+def guest_elves(home=rig.BREENIX_HOME, inputs=None):
+    """The bbench builds the rig uploads under other names (rig.Rig.setup), by the
+    guest path they run from: the run's verified clones when `inputs` has them, else
+    the build's files. The report looks these up by guest path before file name."""
+    inputs = inputs or {}
+    uploads = {"bbench": rig.BREENIX_RELEASE / "bbench",
+               "bbench-exit": rig.BREENIX_RELEASE / "bbench-exit",
+               "bbench-oz": rig.BREENIX_OZ / "bbench",
+               "bbench-o3": rig.BREENIX_O3 / "bbench"}
+    return {f"{home}/bbench/bin/{name}": inputs.get(source, source) for name, source in uploads.items()}
 
 
 class ProfileRig(rig.Rig):
@@ -147,7 +159,10 @@ class ProfileRig(rig.Rig):
         report = None
         if fetched:
             dump = bprof_report.parse_dump(local.read_bytes())
-            report = bprof_report.analyse(dump, self.kernel, bprof_report.index_elves(userland_elves()),
+            guests = guest_elves(guest.home, self.inputs)
+            guests[f"{guest.home}/bbench/bin/bprof"] = self.bprof
+            report = bprof_report.analyse(dump, self.kernel,
+                                          bprof_report.index_elves(userland_elves(), guests),
                                           bprof_report.Symbolizer(bprof_report.find_symbolizer()))
         for row in rows_of(case):
             directory = out / row.id
@@ -215,7 +230,9 @@ def reanalyse(out, rows):
     """Rewrite each row's report from its saved dump, against OUT's profiled kernel."""
     kernel = out / "kernel-aarch64-profile"
     symbolizer = bprof_report.Symbolizer(bprof_report.find_symbolizer())
-    elves = bprof_report.index_elves(userland_elves())
+    guests = guest_elves()
+    guests[f"{rig.BREENIX_HOME}/bbench/bin/bprof"] = BPROF
+    elves = bprof_report.index_elves(userland_elves(), guests)
     for row_id in rows:
         directory = out / row_id
         dump_path = directory / "profile.bin"
