@@ -323,7 +323,33 @@ impl PipeBuffer {
 }
 
 #[cfg(feature = "boot_tests")]
-pub(crate) type ObservedPipe = alloc::sync::Arc<spin::Mutex<PipeBuffer>>;
+pub(crate) struct ObservedPipe(Arc<spin::Mutex<PipeBuffer>>);
+
+#[cfg(feature = "boot_tests")]
+impl ObservedPipe {
+    pub(crate) fn matching_writers(
+        own: &super::fd::FdKind,
+        other: &super::fd::FdKind,
+    ) -> Result<(Self, bool), u64> {
+        use super::fd::FdKind;
+        use crate::syscall::errno::{EINVAL, EPERM};
+
+        let (buffer, fifo) = match own {
+            FdKind::PipeWrite(buffer) => (buffer, false),
+            FdKind::FifoWrite(_, buffer, _) => (buffer, true),
+            _ => return Err(EINVAL as u64),
+        };
+        match other {
+            FdKind::PipeWrite(other) | FdKind::FifoWrite(_, other, _)
+                if Arc::ptr_eq(buffer, other) => Ok((Self(buffer.clone()), fifo)),
+            _ => Err(EPERM as u64),
+        }
+    }
+
+    pub(crate) fn identity(&self) -> u64 {
+        Arc::as_ptr(&self.0) as u64
+    }
+}
 
 #[cfg(feature = "boot_tests")]
 pub(crate) struct PipeWriteObservation {
@@ -334,7 +360,7 @@ pub(crate) struct PipeWriteObservation {
 /// Boot witness: snapshot the writer's queue membership and pipe usage together.
 #[cfg(feature = "boot_tests")]
 pub(crate) fn observe_pipe_writer(buffer: &ObservedPipe, tid: u64) -> PipeWriteObservation {
-    let buffer = buffer.lock();
+    let buffer = buffer.0.lock();
     PipeWriteObservation {
         queued: buffer.write_waiters.contains_waiter(tid),
         occupancy: buffer.available(),

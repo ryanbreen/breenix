@@ -33,11 +33,16 @@ impl<const N: usize> FramePoolBuilder<N> {
     /// Keep the runs already reserved if the next run cannot be allocated.
     pub fn provision(&mut self, wanted: usize) -> usize {
         let target = wanted.min(N);
+        if self.slots.len() >= target {
+            return self.slots.len();
+        }
+        // VirtIO adds queue pairs and spare frames in separate calls.
+        // Reserve the bounded slot array before the first DMA run.
+        if self.slots.capacity() == 0 && self.slots.try_reserve_exact(N).is_err() {
+            return 0;
+        }
         while self.slots.len() < target {
             let run = (target - self.slots.len()).min(RUN);
-            if self.slots.try_reserve(run).is_err() {
-                break;
-            }
             let Some(buffer) =
                 crate::memory::dma::alloc(run * FRAME_SIZE, crate::memory::dma::Limit::Any)
             else {
@@ -60,7 +65,10 @@ impl<const N: usize> FramePoolBuilder<N> {
     pub fn finish<const PROGRESS: usize>(self) -> FramePool<PROGRESS> {
         // Slots stay at stable addresses for the boot, just like their DMA
         // backing. Frame references travel independently through TCP and DMA.
-        FramePool { slots: self.slots.leak(), ..FramePool::empty() }
+        FramePool {
+            slots: alloc::boxed::Box::leak(self.slots.into_boxed_slice()),
+            ..FramePool::empty()
+        }
     }
 }
 

@@ -23,6 +23,7 @@ class AsyncFiles(unittest.TestCase):
         # These are the I/O boundary replacements, including baseline synchronous I/O.
         methods = methods.replace('std::fs::read(&path)', 'blocked_read(&path)')
         io_module = io_module.replace('std::fs::read(&path)', 'crate::check::blocked_read(&path)')
+        io_module = io_module.replace('#[path = "files.rs"]\nmod files;', 'use super::files;')
         frame = item(app[app.index('fn main()'):], '        let presentation_failed = if redraw {') + ' else { false };'
         frame = frame.replace('&mut win', 'win').replace('&mut app', 'app')
         code = (ROOT / 'tests/fixtures/guskit_async_file.rs').read_text()
