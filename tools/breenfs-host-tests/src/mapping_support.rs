@@ -704,7 +704,7 @@ impl HostBinding {
         assert!(store.is_none() || inner.bindings[slot].writable);
         // The page a fault maps is production's choice (`fault_frame`, which
         // `resolve_page` calls); only the page-table install is modeled.
-        let frame = inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
+        let frame = inner.fault_frame(index, false).map_err(|_| HostFault::Sigbus)?;
         let shared = inner.bindings[slot].shared;
         let cache = inner.pages.get(index).unwrap();
         if store.is_some() && shared {
@@ -730,5 +730,64 @@ impl HostBinding {
         let byte = unsafe { ptr.read() };
         map.refresh(&inner);
         Ok(byte)
+    }
+    /// The kernel's file fault for a fault that may park (`file_map::resolve_file_page`
+    /// with a fill slot, then `memory::fault::mapping_fault`), on a VMA that
+    /// maps the binding's pages from `FAULT_VA` with `prot` and is `vma_pages`
+    /// long. Production chooses the frame (`fault_frame`), the fill and its
+    /// cluster (`fault_cluster`, `fill_for_fault`), the entry flags
+    /// (`entry_flags`) and fault-around (`around_window`, `map_around`);
+    /// `table` stands for the process's page table. Returns the entries
+    /// fault-around added.
+    pub fn fault(&self, table: &mut HostTable, offset: u64, prot: Protection, vma_pages: u64) -> Result<u64, HostFault> {
+        let node = &self.0.node;
+        let address = FAULT_VA + offset;
+        let page = address - address % PAGE_SIZE;
+        // A fill runs, then the access runs again and faults once more.
+        for _ in 0..2 {
+            let mut inner = node.map.state.inner.lock();
+            let index = offset / PAGE_SIZE;
+            let valid = pages(inner.mapped_size);
+            if index >= valid {
+                return Err(HostFault::Sigbus);
+            }
+            let rec = inner.bindings.iter().find(|r| r.id == self.0.id).unwrap();
+            let (shared, pgoff, bound) = (rec.shared, rec.pgoff, rec.pages);
+            if table.mapped(page) {
+                return Ok(0);
+            }
+            match inner.fault_frame(index, true) {
+                Ok(frame) => {
+                    let flags = entry_flags(prot, shared);
+                    assert!(table.map(page, frame, flags));
+                    if shared && prot.contains(Protection::WRITE) {
+                        return Ok(0);
+                    }
+                    let window = around_window(address, FAULT_VA, FAULT_VA + vma_pages * PAGE_SIZE, FAULT_VA, pgoff, valid);
+                    let exec = prot.contains(Protection::EXEC);
+                    return Ok(map_around(&mut inner, table, self.0.id, address, window, (FAULT_VA, pgoff), flags, exec));
+                }
+                Err(error) if error == ABSENT_PAGE => {
+                    let (first, last) = fault_cluster(index, pgoff, pgoff + bound, valid);
+                    drop(inner);
+                    fill_for_fault(node, index, first, last).map_err(|_| HostFault::Sigbus)?;
+                }
+                Err(_) => return Err(HostFault::Sigbus),
+            }
+        }
+        panic!("a fault filled its page and the access faulted on it again");
+    }
+}
+/// Where `HostBinding::fault`'s VMA starts.
+pub const FAULT_VA: u64 = 0x4000_0000;
+/// A process page table for `HostBinding::fault`: entries by virtual address.
+#[derive(Default)]
+pub struct HostTable {
+    pub entries: alloc::collections::BTreeMap<u64, (PhysFrame, PageTableFlags)>,
+}
+impl AroundTable for HostTable {
+    fn mapped(&self, address: u64) -> bool { self.entries.contains_key(&address) }
+    fn map(&mut self, address: u64, frame: PhysFrame, flags: PageTableFlags) -> bool {
+        self.entries.insert(address, (frame, flags)).is_none()
     }
 }

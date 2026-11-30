@@ -85,6 +85,14 @@ fn main() {
         "impl core::ops::Deref for Population",
         "pub(crate) fn populate(",
         "pub(crate) fn populate_stream(",
+        // Lazy mappings (E3-11): mmap's population, a fault's fill of an
+        // absent page and its cluster, and fault-around's window and installs.
+        "pub(crate) fn populate_for_mmap(",
+        "pub(crate) fn fault_cluster(",
+        "pub(crate) fn fill_for_fault(",
+        "pub(crate) trait AroundTable",
+        "pub(crate) fn around_window(",
+        "fn map_around<",
         "fn read_ahead(",
         "pub(crate) fn populate_through(",
         "enum Transfer<'a>",
@@ -172,6 +180,8 @@ fn main() {
         "static RECLAIM_ISOLATED", "static RECLAIM_FREED", "static RECLAIM_BUSY",
         "struct CacheNodes;", "struct DescLinks;", "const SPARE_NODES", "const PAGE_ENTRY_BYTES",
         "pub(crate) const RECLAIM_BATCH",
+        "pub(crate) const LAZY_MAPPINGS", "pub(crate) const FAULT_AROUND_PAGES",
+        "pub(crate) const ABSENT_PAGE",
         "pub(crate) struct WriteOpen(", "struct ExecLoad(", "pub(crate) const TEXT_BUSY"] {
         let start = source.find(marker).unwrap_or_else(|| panic!("missing {marker}"));
         let end = start + source[start..].find(";\n").unwrap();

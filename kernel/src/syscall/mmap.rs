@@ -552,12 +552,14 @@ fn map_file(
     };
     // The descriptor's readahead state is the mapping's stream until the VMA
     // carries its own (docs/plans/e3-page-cache.md 8.1).
-    let population = match &_description.kind {
-        crate::ipc::FdKind::RegularFile(file) => {
-            file_map::populate_stream(&handle, pgoff, vma.size() / PAGE_SIZE, &file.readahead)
-        }
-        _ => file_map::populate(&handle, pgoff, vma.size() / PAGE_SIZE),
+    let stream = match &_description.kind {
+        crate::ipc::FdKind::RegularFile(file) => Some(&file.readahead),
+        _ => None,
     };
+    // MAP_POPULATE and MAP_LOCKED ask for the pages now (9.1).
+    const MAP_LOCKED: u32 = 0x2000;
+    let eager = vma.flags.contains(MmapFlags::POPULATE) || vma.flags.bits() & MAP_LOCKED != 0;
+    let population = file_map::populate_for_mmap(&handle, pgoff, vma.size() / PAGE_SIZE, stream, eager);
     let _population = population.map_err(|error: MapError| error.errno() as u64)?;
     // The set-ID clear changes the inode, so the refusals that can come
     // before it do: the population above, and room for the binding (the
