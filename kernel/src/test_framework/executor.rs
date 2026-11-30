@@ -365,6 +365,9 @@ pub fn run_all_tests() -> u32 {
     // Use serial_println! for test markers (works on both x86_64 and ARM64)
     // log::info!() is silently discarded on ARM64 due to lack of logger backend
     serial_println!("[BOOT_TESTS:START]");
+    if let Some(list) = SELECTION {
+        serial_println!("[BOOT_TESTS:SELECTION:{}]", list);
+    }
     serial_println!("[STAGE:{}:ADVANCE]", TestStage::SerialBoot.name());
     #[cfg(not(target_arch = "aarch64"))]
     crate::task::strand_oracle::sample_now();
@@ -711,8 +714,20 @@ fn count_arch_filtered_tests(subsystem: &Subsystem) -> u32 {
     subsystem
         .tests
         .iter()
-        .filter(|t| t.arch.matches_current() && deferral_issue(t.name).is_none())
+        .filter(|t| t.arch.matches_current() && deferral_issue(t.name).is_none() && selected(t.name))
         .count() as u32
+}
+
+/// A targeted run's selection: a kernel built with `BREENIX_BOOT_TESTS_ONLY`
+/// set to a comma-separated list of registry test names counts and runs only
+/// those tests, and says so at the start (`[BOOT_TESTS:SELECTION:...]`), for a
+/// run that may boot only the cases one change reaches (ruling DEV-102). A
+/// kernel built without it runs every test, as before.
+const SELECTION: Option<&str> = option_env!("BREENIX_BOOT_TESTS_ONLY");
+
+/// Whether registry test `name` is in this kernel's selection.
+fn selected(name: &str) -> bool {
+    SELECTION.is_none_or(|list| list.split(',').any(|entry| entry.trim() == name))
 }
 
 /// Registry tests deferred on this architecture, each with the open issue that
@@ -770,6 +785,7 @@ fn count_stage_filtered_tests(subsystem: &Subsystem, stage: TestStage) -> u32 {
             t.arch.matches_current()
                 && t.stage == stage
                 && deferral_issue(t.name).is_none()
+                && selected(t.name)
                 && (already_run & (1u64 << idx)) == 0
             // Not already run
         })
@@ -791,6 +807,7 @@ fn count_pending_tests(subsystem: &Subsystem) -> u32 {
             t.arch.matches_current()
                 && t.stage <= current
                 && deferral_issue(t.name).is_none()
+                && selected(t.name)
                 && (already_run & (1u64 << idx)) == 0
         })
         .count() as u32
@@ -835,6 +852,10 @@ fn run_subsystem_stage_tests(id: SubsystemId, target_stage: TestStage) {
         // Announce deferred tests rather than skipping them silently.
         if let Some(issue) = deferral_issue(test.name) {
             serial_println!("[TEST:{}:{}:DEFERRED:#{}]", id_name, test.name, issue);
+            continue;
+        }
+        // Outside a targeted run's selection, which the start announced.
+        if !selected(test.name) {
             continue;
         }
 
