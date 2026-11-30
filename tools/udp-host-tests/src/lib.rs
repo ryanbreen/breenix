@@ -209,6 +209,58 @@ mod tests {
         }
     }
 
+    /// A blocking send that finds another send's cork flush in progress waits
+    /// for it. When registering that wait is refused, the send reports ENOBUFS,
+    /// as every other refused send allocation does, and delivers nothing; the
+    /// flush in progress still delivers its datagram once.
+    #[test]
+    fn e1_16_refused_send_wait_reports_enobufs() {
+        use socket::object::SendMsg;
+
+        let _serial = serial();
+        let sender = endpoint();
+        let receiver = endpoint();
+        receiver.ops().bind(&receiver, &address(45310)).unwrap();
+        let mut first = SendMsg {
+            data: b"prefix",
+            dest: Some(address(45310)),
+            flags: 0x8000, // MSG_MORE
+            nonblock: true,
+            rights: Vec::new(),
+            cred: (),
+        };
+        assert_eq!(sender.ops().sendmsg(&sender, &mut first), Ok(6));
+        let outcome = Arc::new(std::sync::Mutex::new(None));
+        let (blocked, record) = (sender.clone(), outcome.clone());
+        net::DURING_OUTPUT.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let mut late = SendMsg {
+                    data: b"late",
+                    dest: Some(address(45310)),
+                    flags: 0,
+                    nonblock: false,
+                    rights: Vec::new(),
+                    cred: (),
+                };
+                let result =
+                    crate::fail_alloc::fail_nth(0, || blocked.ops().sendmsg(&blocked, &mut late));
+                *record.lock().unwrap() = Some(result);
+            }))
+        });
+        first.data = b"end";
+        first.flags = 0;
+        assert_eq!(sender.ops().sendmsg(&sender, &mut first), Ok(3));
+        let (result, failed) = outcome.lock().unwrap().take().expect("the second send ran");
+        assert!(failed, "the second send must register a wait");
+        assert_eq!(result, Err(errno::ENOBUFS));
+        let (count, message) = recv(&receiver, 16, 0);
+        assert_eq!(count, Ok(9));
+        assert_eq!(message.data, b"prefixend");
+        assert_eq!(recv(&receiver, 16, 0).0, Err(errno::EAGAIN));
+        assert_eq!(send(&sender, b"late", Some(address(45310))), Ok(4));
+        assert_eq!(recv(&receiver, 16, 0).1.data, b"late");
+    }
+
     #[test]
     fn dup_reference_keeps_binding_until_last_detached_release() {
         let _serial = serial();

@@ -69,7 +69,16 @@ pub mod dhcp {
         false
     }
 }
+std::thread_local! {
+    /// Run once inside the next output, after UDP has released its socket
+    /// state, as another sender on the same socket would run meanwhile.
+    pub static DURING_OUTPUT: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        core::cell::RefCell::new(None);
+}
 pub fn ip_output(src: [u8; 4], dst: [u8; 4], protocol: u8, ttl: u8, data: &[u8]) -> Result<(), TxError> {
+    if let Some(during) = DURING_OUTPUT.with(|hook| hook.borrow_mut().take()) {
+        during();
+    }
     let packet = ipv4::Ipv4Packet::try_build(src, dst, protocol, ttl, data)?;
     if is_local_addr(dst) || is_broadcast_addr(dst) {
         let ip = ipv4::Ipv4Packet::parse(&packet).unwrap();
