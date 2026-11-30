@@ -186,6 +186,15 @@ sampled where it runs. When a CPU's sample ring fills (65,536 samples, 16 s of
 one busy CPU), the split is marked partial and the dropped share of that CPU's
 busy time is left unattributed.
 
+Open (review of #3397, Critical): on a `profile` kernel, syscall 520 checks no
+credentials, so any process can start a capture and read system-wide samples,
+image paths and kernel PCs. The rig drives it as `sshtest` (uid 2000, in no
+privileged group), and the rig's image has no sudo policy, so a root-only check
+would stop the rig. Closing it needs a ruling on the access model: root only,
+with a way for the rig to run `bprof` as root; captures scoped to the caller's
+uid, which needs the uid where samples are taken; or the profile kernel kept to
+the rig's single-account guest.
+
 ## Rows
 
 The rig runs bbench's default set in each guest.
