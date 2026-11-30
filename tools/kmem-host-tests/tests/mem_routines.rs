@@ -13,6 +13,15 @@
 
 use std::alloc::{alloc, dealloc, Layout};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+/// Held by the tests that change a word the routines read, so a test running
+/// in parallel does not see another test's setting.
+static GLOBALS: Mutex<()> = Mutex::new(());
+
+fn hold_globals() -> MutexGuard<'static, ()> {
+    GLOBALS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// The assembler macros the shared body needs, for this host's object format.
 /// The host build defines only the `breenix_kmem_*` names: it must not replace
@@ -321,6 +330,7 @@ fn memset_zeroes_many_blocks_at_every_alignment() {
 fn public_memset_reads_the_block_size() {
     // The public entry takes its block size from breenix_kmem_zva_bytes, which
     // the kernel sets once at boot from DCZID_EL0 (0 until then).
+    let _globals = hold_globals();
     let entry = |dst: *mut u8, c: i32, n: usize| {
         // SAFETY: check_memset passes a range inside its buffer.
         unsafe { breenix_kmem_memset(dst, c, n) }
@@ -330,4 +340,78 @@ fn public_memset_reads_the_block_size() {
         check_memset(MAX_LEN, &[0x00, 0xa5], zva, &entry);
     }
     breenix_kmem_zva_bytes.store(0, Ordering::SeqCst);
+}
+
+// The tests above pass for any correct copy or fill, including the byte loops
+// the kernel linked before F2. The two below pass only for F2's paths: each
+// fails on a routine that moves or stores one byte at a time.
+
+/// The probe both copy checks use: `memcpy` from `GUARD` to `GUARD + 8`, 64
+/// bytes, so the ranges overlap by 56 bytes. A routine that loads a byte and
+/// stores it before loading the next repeats the first 8 source bytes across
+/// the destination. F2's 64-byte loop loads the 64 bytes before it stores one,
+/// so the destination receives the source as it was. Neither is a valid
+/// `memcpy` use; the probe only shows which path ran.
+const PROBE_LEN: usize = 64;
+const PROBE_SHIFT: usize = 8;
+
+/// The buffer before the probe, and after it for a block copy and for a byte
+/// loop.
+fn probe_expectations(buffer: &mut Buffer) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    fill_pattern(buffer.bytes(), 0x9e37);
+    let before = buffer.bytes().to_vec();
+    let (src, dst) = (GUARD, GUARD + PROBE_SHIFT);
+    let mut block = before.clone();
+    block[dst..dst + PROBE_LEN].copy_from_slice(&before[src..src + PROBE_LEN]);
+    let mut bytewise = before.clone();
+    for i in 0..PROBE_LEN {
+        bytewise[dst + i] = bytewise[src + i];
+    }
+    assert_ne!(block, bytewise, "the probe must tell the two paths apart");
+    (before, block, bytewise)
+}
+
+/// Run the probe on a buffer already holding `before`.
+fn run_probe(buffer: &mut Buffer, before: &[u8]) -> Vec<u8> {
+    buffer.bytes().copy_from_slice(before);
+    // SAFETY: both ranges lie inside the buffer; the overlap is the probe.
+    unsafe { breenix_kmem_memcpy(buffer.at(GUARD + PROBE_SHIFT), buffer.at(GUARD), PROBE_LEN) };
+    buffer.bytes().to_vec()
+}
+
+#[test]
+fn memcpy_moves_whole_blocks_not_bytes() {
+    let mut buffer = Buffer::new(GUARD + PROBE_SHIFT + PROBE_LEN + GUARD);
+    let (before, block, bytewise) = probe_expectations(&mut buffer);
+    let after = run_probe(&mut buffer, &before);
+    assert_ne!(after, bytewise, "memcpy moved one byte at a time");
+    assert_eq!(after, block, "memcpy did not move the 64 bytes as one block");
+}
+
+#[test]
+fn eligible_zero_fill_issues_dc_zva() {
+    // Of the routines' instructions, DC ZVA alone writes outside the address
+    // it is given: it clears the naturally aligned block that holds the
+    // address (Arm ARM, DC ZVA). Tell the public entry the block is 16 bytes
+    // on a host whose block is larger, and start the fill 16 bytes into a
+    // host block. If the fill issues DC ZVA, the 16 bytes before the range
+    // become 0x00; stores of any width leave them alone.
+    let _globals = hold_globals();
+    let block = host_zva_bytes() as usize;
+    assert!(block > 16, "this host's DC ZVA block is {block} bytes; the witness needs more than 16");
+    let mut buffer = Buffer::new(4 * block + GUARD);
+    buffer.bytes().fill(0xaa);
+    let start = block + 16;
+    breenix_kmem_zva_bytes.store(16, Ordering::SeqCst);
+    // SAFETY: the range lies inside the buffer, as do the host blocks it touches.
+    unsafe { breenix_kmem_memset(buffer.at(start), 0, 2 * block) };
+    breenix_kmem_zva_bytes.store(0, Ordering::SeqCst);
+    let bytes = buffer.bytes();
+    assert!(bytes[start..start + 2 * block].iter().all(|&b| b == 0), "the range was not zeroed");
+    assert_eq!(&bytes[..block], &vec![0xaa; block][..], "a block below the range changed");
+    assert!(
+        bytes[block..start].iter().all(|&b| b == 0),
+        "the eligible zero fill did not issue DC ZVA: the bytes before the range in its first block are {:02x?}",
+        &bytes[block..start]
+    );
 }
