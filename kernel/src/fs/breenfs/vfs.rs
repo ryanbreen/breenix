@@ -6800,6 +6800,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // A new incarnation: any cache an earlier one of the number left is
         // not its. The room was reserved above, under this lock.
         state.caches.insert(ino, RetainedCache { incarnation: node.incarnation, map: node.map.clone() });
+        // The open generation made this inode, so fsync's shortcut must not
+        // read the new cache as durable (docs/plans/e3-page-cache.md 11.6).
+        node.map.note_change(state.open_generation());
         let entry = state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
         entry.node = Arc::downgrade(&node);
         entry.links = links;
