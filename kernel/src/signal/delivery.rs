@@ -2059,7 +2059,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
     let parent_pid = notification.parent_pid;
     let child_pid = notification.child_pid;
 
-    log::info!(
+    log::debug!(
         "notify_parent_of_termination_deferred: notifying parent {} about child {} termination",
         parent_pid.as_u64(),
         child_pid.as_u64()
@@ -2119,7 +2119,7 @@ pub fn notify_parent_of_termination_deferred(notification: &ParentNotification) 
         if signal_eligible {
             crate::task::scheduler::wake_for_signal(parent_tid, false);
         }
-        log::info!(
+        log::debug!(
             "notify_parent_of_termination_deferred: unblocked parent thread {} for child {} termination",
             parent_tid,
             child_pid.as_u64()

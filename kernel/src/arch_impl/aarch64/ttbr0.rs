@@ -322,13 +322,50 @@ pub(crate) fn note_shadow_publish(value: u64) {
 /// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1-serial.txt
 /// and its 2 siblings
 pub fn emit_asid_census() {
-    crate::diag_println!(
-        "[TTBR0_ASID_CENSUS:untagged={}:tagged={}:kernel={}:cleared={}]",
-        ASID_PUBLISH_UNTAGGED.load(Ordering::Relaxed),
-        ASID_PUBLISH_TAGGED.load(Ordering::Relaxed),
-        ASID_PUBLISH_KERNEL.load(Ordering::Relaxed),
-        ASID_PUBLISH_CLEARED.load(Ordering::Relaxed),
+    let mut line = [0u8; 160];
+    let n = compose_asid_census(&mut line);
+    if let Some(record) = line.get(..n) {
+        crate::serial_line::TeeLine::with_level(log::Level::Debug).bytes(record);
+    }
+}
+
+/// Ask for the ASID census from a process exit. The exit does not write it: the
+/// line is written, with the counters as they are then, ahead of the next
+/// record that reaches the UART (`serial_line::census_due`, F4).
+pub fn asid_census_due() {
+    crate::serial_line::census_due();
+}
+
+/// The census line, newline included, composed into `out`; returns its length
+/// (cut short if `out` is too small).
+pub fn compose_asid_census(out: &mut [u8]) -> usize {
+    struct Cursor<'a> {
+        out: &'a mut [u8],
+        len: usize,
+    }
+    impl core::fmt::Write for Cursor<'_> {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            for &byte in text.as_bytes() {
+                if let Some(slot) = self.out.get_mut(self.len) {
+                    *slot = byte;
+                    self.len += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+    let mut cursor = Cursor { out, len: 0 };
+    let _ = core::fmt::Write::write_fmt(
+        &mut cursor,
+        format_args!(
+            "[TTBR0_ASID_CENSUS:untagged={}:tagged={}:kernel={}:cleared={}]\n",
+            ASID_PUBLISH_UNTAGGED.load(Ordering::Relaxed),
+            ASID_PUBLISH_TAGGED.load(Ordering::Relaxed),
+            ASID_PUBLISH_KERNEL.load(Ordering::Relaxed),
+            ASID_PUBLISH_CLEARED.load(Ordering::Relaxed),
+        ),
     );
+    cursor.len
 }
 
 #[inline(always)]

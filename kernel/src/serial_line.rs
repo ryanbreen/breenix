@@ -17,6 +17,9 @@
 //! Lines posted on paths that may not log (`log_notice`) are written here from
 //! thread context only: by the next logged record a thread writes, and by the idle
 //! loop ([`write_notices_from_thread`]). Each is a whole line of its own.
+//!
+//! Process lifecycle paths (fork, exec, exit) write no record to the UART at
+//! the default log level (F4, [`lifecycle_diagnostic`], [`census_due`]).
 use crate::serial_writer::Writer;
 use crate::uart_owner::{self, Kind, Port};
 use core::mem::MaybeUninit;
@@ -174,6 +177,10 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>(
     let mut ownership = if normal { Ownership::acquire_ordered() } else { Ownership::acquire() };
     if terminal_thread || (TEE && in_thread_context()) {
         write_queued(&mut ownership);
+    }
+    // `normal` was decided before ownership masked interrupts.
+    if normal {
+        write_due_census(&mut ownership);
     }
     let kind = if writer == Writer::Tty { terminal_kind(bytes) } else { Kind::Plain };
     uart_owner::write::<Uart, TEE>(writer, bytes, kind, &mut ownership);
@@ -364,6 +371,7 @@ fn send_queued_owned(ownership: &mut Ownership) -> usize {
     if n == 0 {
         return 0;
     }
+    write_due_census(ownership);
     if let Some(sent) = record.get(..n) {
         uart_owner::write::<Uart, false>(Writer::Tty, sent, terminal_kind(sent), ownership);
     }
@@ -464,6 +472,75 @@ pub fn set_output_stopped(stopped: bool) {
         if tid != 0 && TX_STATE.swap(TX_RUNNING, Ordering::AcqRel) == TX_IDLE {
             crate::task::scheduler::wake_thread_any_context(tid);
         }
+    }
+}
+
+// =============================================================================
+// Process lifecycle records (F4)
+// =============================================================================
+//
+// fork, exec and exit write no record to the UART at the default log level. A
+// lifecycle record written synchronously held its process on the UART, a
+// trapped register access per byte under a hypervisor (about 1.1 ms of each
+// child's 1.6 ms in the ARM64 QEMU fork-exec row, plan M4), and 115200-baud
+// byte times on hardware. What tests and gates read is kept: the exit line in
+// the kernel log, which `suite_console` reads from /proc/kmsg, and the ASID
+// census on serial, which the strict and production-profile gates read.
+
+/// The kernel log level asks for debug records (`log::set_max_level`).
+pub fn debug_records() -> bool {
+    log::max_level() >= log::LevelFilter::Debug
+}
+
+/// A one-character breadcrumb (fork's phases), written to serial only when
+/// the log level asks for debug records.
+pub fn breadcrumb(marker: u8) {
+    if debug_records() {
+        Line::new().char(marker);
+    }
+}
+
+/// A lifecycle diagnostic line (the `[syscall] exit` trace): into the
+/// kernel log, and to serial as well only when the log level asks for debug
+/// records. Capture alone writes no UART byte; it waits only for a record
+/// another CPU is writing, as any kernel log record does.
+pub fn lifecycle_diagnostic(args: core::fmt::Arguments) {
+    if debug_records() {
+        use core::fmt::Write;
+        let _ = TeeLine::with_level(log::Level::Debug).write_fmt(args);
+    } else {
+        capture_fmt(args);
+    }
+}
+
+/// An exit asked for an ASID census that has not been written yet.
+static CENSUS_DUE: AtomicBool = AtomicBool::new(false);
+
+/// Ask for the ASID census (`ttbr0::asid_census_due`). The line is written,
+/// with the counters' values at that time, ahead of the next record that
+/// reaches the UART from thread context: a logged kernel record, a terminal
+/// record, or one the transmit thread sends. Asks made before it is written
+/// share one line. So a record on the wire after an exit follows a census
+/// at least as recent as that exit, and the exit itself does not write it.
+pub fn census_due() {
+    CENSUS_DUE.store(true, Ordering::Release);
+}
+
+/// Longest census line: its text and four 20-digit counters.
+const CENSUS_BYTES: usize = 160;
+
+/// Write the census if one is due, under the ownership of the record about to
+/// be written. Thread context only, as for the posted notices.
+fn write_due_census(ownership: &mut Ownership) {
+    if !CENSUS_DUE.load(Ordering::Acquire) || !CENSUS_DUE.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let mut line = [0u8; CENSUS_BYTES];
+    let n = crate::arch_impl::aarch64::ttbr0::compose_asid_census(&mut line);
+    if let Some(record) = line.get(..n) {
+        // Written on behalf of the exits that asked, not the current thread.
+        crate::tracing::providers::output::count_unattributed(record.len() as u64);
+        uart_owner::write::<Uart, true>(Writer::Kernel, record, Kind::Line, ownership);
     }
 }
 

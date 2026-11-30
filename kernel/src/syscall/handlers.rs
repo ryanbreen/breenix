@@ -1858,7 +1858,7 @@ pub fn sys_execv_with_frame(
     // ELF loading from ext2 filesystem requires interrupts for VirtIO I/O.
     // Only the final frame manipulation needs to be interrupt-safe.
 
-    log::info!(
+    log::debug!(
         "sys_execv_with_frame called: program_name_ptr={:#x}, argv_ptr={:#x}",
         program_name_ptr,
         argv_ptr
@@ -2044,7 +2044,7 @@ pub fn sys_execv_with_frame(
             frame.r15 = 0;
 
             // Set up CR3 for the new process page table, off the commit receipt.
-            log::info!("sys_execv: Setting next_cr3 to {:#x}", new_cr3);
+            log::debug!("sys_execv: Setting next_cr3 to {:#x}", new_cr3);
             unsafe {
                 crate::per_cpu::set_next_cr3(new_cr3);
                 core::arch::asm!(
@@ -2059,7 +2059,7 @@ pub fn sys_execv_with_frame(
                 crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
             }
 
-            log::info!(
+            log::debug!(
                 "sys_execv: Frame updated - RIP={:#x}, RSP={:#x}",
                 frame.rip,
                 frame.rsp
@@ -2253,7 +2253,7 @@ pub fn sys_execv_with_frame(
 
             // Set up CR3 for the new process page table, off the commit receipt (K3: never
             // read the process manager after drop).
-            log::info!("sys_execv: Setting next_cr3 to {:#x}", new_cr3);
+            log::debug!("sys_execv: Setting next_cr3 to {:#x}", new_cr3);
             unsafe {
                 crate::per_cpu::set_next_cr3(new_cr3);
                 core::arch::asm!(
@@ -2268,7 +2268,7 @@ pub fn sys_execv_with_frame(
                 crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
             }
 
-            log::info!(
+            log::debug!(
                 "sys_execv: Frame updated - RIP={:#x}, RSP={:#x}",
                 frame.rip,
                 frame.rsp

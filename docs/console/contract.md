@@ -73,6 +73,12 @@ census, the `PT_ROOT_CUSTODY` and `TOMBSTONE_CENSUS` censuses, the process-creat
 (`/proc/kmsg`) keep them, and the INFO-and-above rule above keeps them off tty1. On x86-64 only `log`
 records reach the screen; serial lines do not.
 
+Process lifecycle paths (fork, exec, exit) write no record to the UART at the default log level (F4,
+`docs/plans/speed-gap-plan-20261130.md` M4). On ARM64 the `[syscall] exit` trace goes to the kernel log
+only, and to serial as well when the log level is DEBUG; an exit's `TTBR0_ASID_CENSUS` line is written to
+serial, with the counters' values at that time, ahead of the next record that reaches the UART, and exits
+in between share it. Fork's phase breadcrumbs are written only at the DEBUG level.
+
 ### 1.4 Terminals in the background
 
 A VT that is not in the foreground is a terminal like any other; only its screen is not shown.
