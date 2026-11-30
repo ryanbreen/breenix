@@ -773,3 +773,55 @@ fn exec_closes_past_its_close_room_without_a_refusal() {
     }
     assert!(failures.is_empty(), "exec's close room can still be refused past the kill:\n{}", failures.join("\n"));
 }
+
+/// #3375 review, Major: a forked or spawned child's address space enforces
+/// the limits its row reports. The space reads RLIMIT_AS, RLIMIT_DATA,
+/// RLIMIT_STACK and RLIMIT_MEMLOCK from its own `Mapping::limits`, and
+/// getrlimit and setrlimit use the row's `limits`, so the two must be one
+/// `Arc`. The row takes its inherited copy when it is made (fork) or before
+/// its mapping is built (spawn); no step after the mapping exists replaces
+/// it; and a fork child's space is published with the row's copy.
+#[test]
+fn a_childs_address_space_enforces_the_limits_its_row_reports() {
+    let process = code("kernel/src/process/process.rs");
+    let fork = code("kernel/src/process/fork.rs");
+    let manager = code("kernel/src/process/manager.rs");
+    let mut failures = Vec::new();
+    let row = bodies(&process, "try_fork_child")
+        .into_iter()
+        .find(|body| body.contains("parent: &Self"))
+        .expect("Process::try_fork_child");
+    if !flat(&row).contains("child.limits=parent.limits.try_inherit()?;") {
+        failures.push("Process::try_fork_child does not give the row its inherited limits".to_string());
+    }
+    for (name, body) in [
+        ("copy_process_state", function(&fork, "copy_process_state")),
+        ("finish_build", function(&manager, "finish_build")),
+    ] {
+        if flat(body).contains(".limits=") {
+            failures.push(format!("{name} replaces the row's limits after its address space was built"));
+        }
+    }
+    let publish = flat(function(&manager, "publish_child_memory"));
+    match (publish.find("mapping.limits=child_process.limits.clone();"), publish.find("Building::new(mapping")) {
+        (Some(limits), Some(build)) if limits < build => {}
+        _ => failures.push("publish_child_memory publishes a space without the row's limits".to_string()),
+    }
+    let builds = bodies(&manager, "build_process_with_argv_at");
+    if builds.len() != 2 {
+        failures.push(format!("expected 2 build_process_with_argv_at bodies, found {}", builds.len()));
+    }
+    for (index, body) in builds.iter().enumerate() {
+        let body = flat(body);
+        match (
+            body.find("process.limits=inherit.limits.clone();"),
+            body.find("Mapping::new(process.limits.clone()"),
+        ) {
+            (Some(limits), Some(mapping)) if limits < mapping => {}
+            _ => failures.push(format!(
+                "build_process_with_argv_at #{index}: the mapping is built before the row takes its inherited limits"
+            )),
+        }
+    }
+    assert!(failures.is_empty(), "a child's space enforces other limits than its row reports:\n{}", failures.join("\n"));
+}
