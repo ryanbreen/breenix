@@ -21,6 +21,20 @@ mod fail_alloc;
 
 mod net;
 
+// ARP posts one notice; the kernel's loggers use the rest of the API.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/log_notice.rs"]
+mod log_notice;
+
+/// The receive-path trace counters ARP bumps; the checks do not read them.
+pub mod tracing {
+    pub mod providers {
+        pub mod net_rx {
+            pub fn count_arp() {}
+        }
+    }
+}
+
 pub mod memory {
     pub use virtio_net_host_tests::memory::dma;
 }
