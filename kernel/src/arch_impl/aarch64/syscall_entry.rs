@@ -162,6 +162,21 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     ) {
         crate::profile::snapshot_current_images();
     }
+    // And the executable mappings a munmap, mprotect, mremap or fixed mmap
+    // removes, at their end.
+    #[cfg(feature = "profile")]
+    let profile_mapping_change = match resolved_num {
+        Some(SyscallNumber::Munmap | SyscallNumber::Mprotect | SyscallNumber::Mremap) => {
+            crate::profile::MappingChange::enter()
+        }
+        Some(SyscallNumber::Mmap)
+            if crate::memory::vma::MmapFlags::from_bits_truncate(arg4 as u32)
+                .contains(crate::memory::vma::MmapFlags::FIXED) =>
+        {
+            crate::profile::MappingChange::enter()
+        }
+        _ => None,
+    };
 
     let result = match resolved_num {
         Some(SyscallNumber::Exit) => sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true),
@@ -243,6 +258,10 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
             }
         },
     };
+    #[cfg(feature = "profile")]
+    if let Some(change) = profile_mapping_change {
+        change.finish();
+    }
 
     // The return path runs braked for both classes (design §4.5).
     crate::task::thread::syscall_return_braked(class);

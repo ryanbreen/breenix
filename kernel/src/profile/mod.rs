@@ -24,20 +24,33 @@
 //!   virtio-blk requests, bytes and time waiting on them. Context switches and
 //!   IRQs are the deltas of the tracing counters over the window.
 //! - **User images.** Which file each EL0 PC belongs to is resolved on the Mac
-//!   from two tables: the executable file mappings of each process, snapshotted
-//!   when it calls exit, exit_group or execve (`snapshot_current_images`), and the
-//!   path of each file opened or exec'd while started (`note_name`).
+//!   from two tables: executable file mappings (`Image`), and the path of each
+//!   file opened or exec'd while started (`note_name`). An image record says the
+//!   mapping existed at its time: one is written for each mapping a munmap,
+//!   mprotect, mremap or fixed mmap removes (`MappingChange`), for each mapping
+//!   a process holds when it calls exit, exit_group or execve, and at stop for
+//!   every process still running. A mapping's last record is at or after its
+//!   end, so an EL0 sample belongs to the first record at or after it that
+//!   covers its PC.
+//!
+//! Each start opens a new capture (`gate`): it clears the previous one, and
+//! work that began in an earlier capture never counts into it. Stop waits until
+//! no CPU is still writing the capture, and one control operation runs at a
+//! time, so a dump reads a quiet capture.
 //!
 //! The control syscall (`sys_profile`) starts, stops, resets and dumps it. This
 //! is a diagnostic kernel: the syscall checks no credentials, so the rig's
 //! unprivileged SSH account can drive it. The dump format is documented on
 //! `dump_into` and parsed by `scripts/profile/bprof_report.py`.
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::arch_impl::aarch64::constants::MAX_CPUS;
 use crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame;
 use crate::syscall::SyscallResult;
+
+mod gate;
 
 /// The control syscall's number (Breenix-specific; unused by Linux's table).
 pub const SYSCALL: u64 = 520;
@@ -81,8 +94,8 @@ const CTX_IRQ: u32 = 3 << 16;
 /// `Sample::flags`.
 const FLAG_EL1: u32 = 1;
 const FLAG_KTHREAD: u32 = 2;
-/// An EL0 sample at the PC this CPU just returned to, within one sampling
-/// interval of the return: the timer fired while the kernel's entry or exit
+/// An EL0 sample at the PC this CPU just returned to, whose timer was pending
+/// at that return (`gate::masked_return`): it fired while the kernel's exit
 /// path ran with IRQs masked and was taken at the first user instruction.
 /// `ctx` is then the kernel work the thread returned from (`LAST`).
 const FLAG_MASKED_RETURN: u32 = 4;
@@ -104,7 +117,8 @@ struct Sample {
 }
 const _: () = assert!(core::mem::size_of::<Sample>() == 32);
 
-/// One executable file mapping of a process: 56 bytes, as dumped.
+/// One executable file mapping of a process, as it was at `ts`: 56 bytes, as
+/// dumped.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Image {
@@ -119,6 +133,17 @@ struct Image {
     ino: u64,
 }
 const _: () = assert!(core::mem::size_of::<Image>() == 56);
+
+impl Image {
+    fn same_mapping(&self, other: &Image) -> bool {
+        self.pid == other.pid
+            && self.start == other.start
+            && self.end == other.end
+            && self.pgoff == other.pgoff
+            && self.mount == other.mount
+            && self.ino == other.ino
+    }
+}
 
 /// A file's path, by its mount and inode: 224 bytes, as dumped.
 #[repr(C)]
@@ -177,7 +202,8 @@ impl Cpu {
     }
 }
 
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Which capture is live, who is writing it, and the one control operation.
+static GATE: gate::Gate<MAX_CPUS> = gate::Gate::new();
 /// The sampling interval in counter ticks, set at start.
 static INTERVAL: AtomicU64 = AtomicU64::new(0);
 static START: AtomicU64 = AtomicU64::new(0);
@@ -235,6 +261,12 @@ static TABLES: spin::Mutex<Tables> = spin::Mutex::new(Tables {
     names_dropped: 0,
 });
 
+/// Run `f` on the tables with local IRQs masked, so a holder is never
+/// preempted while another CPU spins for the lock.
+fn with_tables<R>(f: impl FnOnce(&mut Tables) -> R) -> R {
+    crate::arch_without_interrupts(|| f(&mut TABLES.lock()))
+}
+
 #[inline(always)]
 fn now() -> u64 {
     let value: u64;
@@ -243,13 +275,51 @@ fn now() -> u64 {
     value
 }
 
+/// The compare value of this CPU's virtual timer. On VMware's dual-timer path
+/// the physical timer can fire first; its deadline is not read, so a sample it
+/// delivers is never flagged as a masked return.
+#[inline(always)]
+fn timer_deadline() -> u64 {
+    let value: u64;
+    // SAFETY: reading the compare value has no side effects.
+    unsafe { core::arch::asm!("mrs {}, cntv_cval_el0", out(reg) value, options(nomem, nostack)) };
+    value
+}
+
 #[inline(always)]
 fn active() -> bool {
-    ACTIVE.load(Ordering::Relaxed)
+    GATE.active()
 }
 
 fn this_cpu() -> usize {
     crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize
+}
+
+/// Run `f` as a writer of capture `generation` on `cpu`, local IRQs masked so
+/// stop never waits on a preempted writer; nothing when that capture is no
+/// longer live.
+#[inline(always)]
+fn write_on(cpu: usize, generation: u64, f: impl FnOnce(&Cpu)) {
+    if generation == 0 {
+        return;
+    }
+    crate::arch_without_interrupts(|| {
+        let Some(state) = CPUS.get(cpu) else {
+            return;
+        };
+        if let Some(_writer) = GATE.enter(cpu, generation) {
+            f(state);
+        }
+    });
+}
+
+/// `write_on` the current CPU, read with IRQs masked.
+#[inline(always)]
+fn write(generation: u64, f: impl FnOnce(&Cpu)) {
+    if generation == 0 {
+        return;
+    }
+    crate::arch_without_interrupts(|| write_on(this_cpu(), generation, f));
 }
 
 /// The current thread's tid and owning pid (0 for a kernel thread).
@@ -294,13 +364,13 @@ pub fn init() {
         let ring = ring.leak();
         cpu.ring.store(ring.as_mut_ptr(), Ordering::Release);
     }
-    let mut tables = TABLES.lock();
-    if tables.images.try_reserve_exact(IMAGE_CAPACITY).is_err()
-        || tables.names.try_reserve_exact(NAME_CAPACITY).is_err()
-    {
+    let reserved = with_tables(|tables| {
+        tables.images.try_reserve_exact(IMAGE_CAPACITY).is_ok()
+            && tables.names.try_reserve_exact(NAME_CAPACITY).is_ok()
+    });
+    if !reserved {
         crate::serial_println!("[profile] could not reserve the image tables");
     }
-    drop(tables);
     crate::serial_println!(
         "[profile] instrument ready: {} Hz, {} samples per CPU, syscall {}",
         SAMPLE_HZ,
@@ -343,15 +413,20 @@ pub fn subtick(cpu: usize, period: u64) -> bool {
     false
 }
 
-/// Record the PC sample of one timer interrupt on `cpu`. IRQ context: it uses
-/// atomics and one store into the ring reserved at boot; no lock, allocation
-/// or output.
+/// Record the PC sample of one timer interrupt on `cpu`, before the handler
+/// re-arms the timer. IRQ context: it uses atomics and one store into the ring
+/// reserved at boot; no lock, allocation or output.
 #[inline(always)]
 pub fn sample(frame: &Aarch64ExceptionFrame, cpu: usize) {
-    if !active() {
+    let generation = GATE.live();
+    if generation == 0 {
         return;
     }
     let Some(state) = CPUS.get(cpu) else {
+        return;
+    };
+    // Stop waits for this writer to leave before anyone reads or resets the ring.
+    let Some(_writer) = GATE.enter(cpu, generation) else {
         return;
     };
     state.ticks.fetch_add(1, Ordering::Relaxed);
@@ -372,18 +447,22 @@ pub fn sample(frame: &Aarch64ExceptionFrame, cpu: usize) {
     if pid == 0 {
         flags |= FLAG_KTHREAD;
     }
-    let interval = INTERVAL.load(Ordering::Relaxed);
     let mut ctx = if el1 { context_of(tid) } else { 0 };
-    if !el1
-        && frame.elr == state.return_pc.load(Ordering::Relaxed)
-        && ts.wrapping_sub(state.return_at.load(Ordering::Relaxed)) < interval
-    {
+    if gate::masked_return(
+        el1,
+        frame.elr,
+        state.return_pc.load(Ordering::Relaxed),
+        state.return_at.load(Ordering::Relaxed),
+        timer_deadline(),
+    ) {
         flags |= FLAG_MASKED_RETURN;
         ctx = last_of(tid);
     }
     let value = Sample { pc: frame.elr, ts, pid: pid as u32, tid: tid as u32, ctx, flags };
-    // SAFETY: `len < RING_SAMPLES`, the ring holds that many, and only this
-    // CPU's timer interrupt (IRQs masked) writes this CPU's ring.
+    // SAFETY: `len < RING_SAMPLES` and the ring holds that many. Only this
+    // CPU's timer interrupt writes this CPU's ring, and the timer interrupt
+    // stays active until it ends, so it does not nest. Readers and resets run
+    // only after stop has waited for this writer (`gate`).
     unsafe { ring.add(len).write(value) };
     state.len.store(len + 1, Ordering::Release);
 }
@@ -393,21 +472,21 @@ pub fn sample(frame: &Aarch64ExceptionFrame, cpu: usize) {
 /// Credit `cpu`'s idle time when its idle thread starts (`idle`) or stops.
 #[inline]
 pub fn idle_change(cpu: usize, idle: bool) {
-    if !active() {
+    let generation = GATE.live();
+    if generation == 0 {
         return;
     }
-    let Some(state) = CPUS.get(cpu) else {
-        return;
-    };
     let now = now();
-    if idle {
-        state.idle_since.store(now, Ordering::Relaxed);
-    } else {
-        let since = state.idle_since.swap(0, Ordering::Relaxed);
-        if since != 0 && now > since {
-            state.idle_time.fetch_add(now - since, Ordering::Relaxed);
+    write_on(cpu, generation, |state| {
+        if idle {
+            state.idle_since.store(now, Ordering::Relaxed);
+        } else {
+            let since = state.idle_since.swap(0, Ordering::Relaxed);
+            if since != 0 && now > since {
+                state.idle_time.fetch_add(now - since, Ordering::Relaxed);
+            }
         }
-    }
+    });
 }
 
 /// Record a return to EL0 on this CPU: its PC and time (`FLAG_MASKED_RETURN`).
@@ -427,30 +506,33 @@ pub fn note_return(frame: &Aarch64ExceptionFrame) {
 /// interrupted EL0 becomes its thread's last kernel work when it ends.
 pub struct IrqScope {
     start: u64,
+    generation: u64,
     from_el0: bool,
 }
 
 impl IrqScope {
     #[inline(always)]
     pub fn enter(frame: *const Aarch64ExceptionFrame) -> Self {
-        if !active() {
-            return Self { start: 0, from_el0: false };
+        let generation = GATE.live();
+        if generation == 0 {
+            return Self { start: 0, generation: 0, from_el0: false };
         }
         // SAFETY: the assembly entry passes the frame it just saved.
         let from_el0 = unsafe { frame.as_ref() }.is_some_and(|frame| frame.spsr & 0xF == 0);
-        Self { start: now(), from_el0 }
+        Self { start: now(), generation, from_el0 }
     }
 }
 
 impl Drop for IrqScope {
     #[inline(always)]
     fn drop(&mut self) {
-        if self.start == 0 {
+        if self.generation == 0 {
             return;
         }
-        if let Some(state) = CPUS.get(this_cpu()) {
-            state.irq_time.fetch_add(now().wrapping_sub(self.start), Ordering::Relaxed);
-        }
+        let elapsed = now().wrapping_sub(self.start);
+        write(self.generation, |state| {
+            state.irq_time.fetch_add(elapsed, Ordering::Relaxed);
+        });
         if self.from_el0 {
             note_last(current_ids().0, CTX_IRQ);
         }
@@ -458,10 +540,11 @@ impl Drop for IrqScope {
 }
 
 /// One syscall, from `handle_el0_syscall`'s entry to its result (both dispatch
-/// paths): its count at entry, its time when it returns. The thread's context
-/// reads as the syscall meanwhile.
+/// paths): its count at entry, its time when it returns, both in the capture
+/// that was live at entry. The thread's context reads as the syscall meanwhile.
 pub struct SyscallScope {
     start: u64,
+    generation: u64,
     slot: usize,
     tid: u64,
     previous: u64,
@@ -471,28 +554,34 @@ pub struct SyscallScope {
 impl SyscallScope {
     #[inline(always)]
     pub fn enter(number: u64) -> Self {
-        if !active() {
-            return Self { start: 0, slot: 0, tid: 0, previous: 0, ctx: 0 };
+        let generation = GATE.live();
+        if generation == 0 {
+            return Self { start: 0, generation: 0, slot: 0, tid: 0, previous: 0, ctx: 0 };
         }
         let slot = (number as usize).min(SYSCALL_SLOTS - 1);
-        SYS_COUNT[slot].fetch_add(1, Ordering::Relaxed);
+        write(generation, |_| {
+            SYS_COUNT[slot].fetch_add(1, Ordering::Relaxed);
+        });
         let (tid, _) = current_ids();
         let ctx = CTX_SYSCALL | (number.min(0xFFFF) as u32);
         let previous = context_slot(tid).swap(context_word(tid, ctx), Ordering::Relaxed);
-        Self { start: now(), slot, tid, previous, ctx }
+        Self { start: now(), generation, slot, tid, previous, ctx }
     }
 }
 
 impl Drop for SyscallScope {
     #[inline(always)]
     fn drop(&mut self) {
-        if self.start == 0 {
+        if self.generation == 0 {
             return;
         }
         let elapsed = now().wrapping_sub(self.start);
-        SYS_DONE[self.slot].fetch_add(1, Ordering::Relaxed);
-        SYS_TIME[self.slot].fetch_add(elapsed, Ordering::Relaxed);
-        SYS_MAX[self.slot].fetch_max(elapsed, Ordering::Relaxed);
+        let slot = self.slot;
+        write(self.generation, |_| {
+            SYS_DONE[slot].fetch_add(1, Ordering::Relaxed);
+            SYS_TIME[slot].fetch_add(elapsed, Ordering::Relaxed);
+            SYS_MAX[slot].fetch_max(elapsed, Ordering::Relaxed);
+        });
         context_slot(self.tid).store(self.previous, Ordering::Relaxed);
         note_last(self.tid, self.ctx);
     }
@@ -503,6 +592,7 @@ impl Drop for SyscallScope {
 /// block request meanwhile is `FAULT_FILE_IO`.
 pub struct FaultScope {
     start: u64,
+    generation: u64,
     tid: u64,
     previous: u64,
     io: u32,
@@ -511,20 +601,21 @@ pub struct FaultScope {
 impl FaultScope {
     #[inline(always)]
     pub fn enter() -> Self {
-        if !active() {
-            return Self { start: 0, tid: 0, previous: 0, io: 0 };
+        let generation = GATE.live();
+        if generation == 0 {
+            return Self { start: 0, generation: 0, tid: 0, previous: 0, io: 0 };
         }
         let (tid, _) = current_ids();
         let previous = context_slot(tid).swap(context_word(tid, CTX_FAULT | FAULT_PENDING), Ordering::Relaxed);
         let io = IO_MARKS[(tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
-        Self { start: now(), tid, previous, io }
+        Self { start: now(), generation, tid, previous, io }
     }
 }
 
 impl Drop for FaultScope {
     #[inline(always)]
     fn drop(&mut self) {
-        if self.start == 0 {
+        if self.generation == 0 {
             return;
         }
         let elapsed = now().wrapping_sub(self.start);
@@ -535,8 +626,10 @@ impl Drop for FaultScope {
             kind = FAULT_FILE_IO;
         }
         let kind = (kind as usize).min(FAULT_KINDS - 1);
-        FAULT_COUNT[kind].fetch_add(1, Ordering::Relaxed);
-        FAULT_TIME[kind].fetch_add(elapsed, Ordering::Relaxed);
+        write(self.generation, |_| {
+            FAULT_COUNT[kind].fetch_add(1, Ordering::Relaxed);
+            FAULT_TIME[kind].fetch_add(elapsed, Ordering::Relaxed);
+        });
         context_slot(self.tid).store(self.previous, Ordering::Relaxed);
         // A fault inside a syscall returns to it, not to EL0.
         if self.previous as u32 == 0 || self.previous >> 32 != self.tid & 0xFFFF_FFFF {
@@ -562,6 +655,7 @@ pub fn fault_kind(kind: u32) {
 /// One block request: count, bytes and the time from issue to completion.
 pub struct BlockScope {
     start: u64,
+    generation: u64,
     kind: usize,
     bytes: u64,
 }
@@ -569,24 +663,29 @@ pub struct BlockScope {
 impl BlockScope {
     #[inline(always)]
     pub fn enter(kind: usize, bytes: usize) -> Self {
-        if !active() {
-            return Self { start: 0, kind, bytes: 0 };
+        let generation = GATE.live();
+        if generation == 0 {
+            return Self { start: 0, generation: 0, kind, bytes: 0 };
         }
         let (tid, _) = current_ids();
         IO_MARKS[(tid as usize) & (TID_SLOTS - 1)].fetch_add(1, Ordering::Relaxed);
-        Self { start: now(), kind: kind.min(2), bytes: bytes as u64 }
+        Self { start: now(), generation, kind: kind.min(2), bytes: bytes as u64 }
     }
 }
 
 impl Drop for BlockScope {
     #[inline(always)]
     fn drop(&mut self) {
-        if self.start == 0 {
+        if self.generation == 0 {
             return;
         }
-        BLOCK_COUNT[self.kind].fetch_add(1, Ordering::Relaxed);
-        BLOCK_BYTES[self.kind].fetch_add(self.bytes, Ordering::Relaxed);
-        BLOCK_TIME[self.kind].fetch_add(now().wrapping_sub(self.start), Ordering::Relaxed);
+        let elapsed = now().wrapping_sub(self.start);
+        let (kind, bytes) = (self.kind, self.bytes);
+        write(self.generation, |_| {
+            BLOCK_COUNT[kind].fetch_add(1, Ordering::Relaxed);
+            BLOCK_BYTES[kind].fetch_add(bytes, Ordering::Relaxed);
+            BLOCK_TIME[kind].fetch_add(elapsed, Ordering::Relaxed);
+        });
     }
 }
 
@@ -595,78 +694,167 @@ impl Drop for BlockScope {
 /// Record the path a file was opened or exec'd by, while started. Process
 /// context only.
 pub fn note_name(mount: usize, ino: u64, path: &[u8]) {
-    if !active() {
+    let generation = GATE.live();
+    if generation == 0 {
         return;
     }
-    let mut tables = TABLES.lock();
     let mount = mount as u64;
-    if tables.names.iter().any(|name| name.mount == mount && name.ino == ino) {
-        return;
-    }
-    if tables.names.len() >= tables.names.capacity().min(NAME_CAPACITY) {
-        tables.names_dropped += 1;
-        return;
-    }
     let mut name = Name { mount, ino, len: 0, _pad: 0, path: [0; NAME_BYTES] };
     // Keep the end of a long path: the file name is what identifies an image.
     let kept = &path[path.len().saturating_sub(NAME_BYTES)..];
     name.path[..kept.len()].copy_from_slice(kept);
     name.len = kept.len() as u32;
-    tables.names.push(name);
+    with_tables(|tables| {
+        // A start since the check cleared the tables for its own capture.
+        if GATE.live() != generation
+            || tables.names.iter().any(|seen| seen.mount == mount && seen.ino == ino)
+        {
+            return;
+        }
+        if tables.names.len() >= tables.names.capacity().min(NAME_CAPACITY) {
+            tables.names_dropped += 1;
+            return;
+        }
+        tables.names.push(name);
+    });
 }
 
-/// Snapshot the current process's executable file mappings, before an exit or
+/// The executable file mappings of `space`, process `pid`'s, at `ts`.
+fn images_of(space: &crate::memory::address_space::AddressSpace, pid: u64, ts: u64) -> Option<Vec<Image>> {
+    let mapping = space.read();
+    let mut found: Vec<Image> = Vec::new();
+    let executable = mapping
+        .vmas
+        .iter()
+        .filter(|vma| vma.prot.contains(crate::memory::vma::Protection::EXEC) && vma.backing.is_some())
+        .count();
+    found.try_reserve_exact(executable).ok()?;
+    for vma in mapping.vmas.iter() {
+        if !vma.prot.contains(crate::memory::vma::Protection::EXEC) {
+            continue;
+        }
+        let Some(backing) = vma.backing.as_ref() else {
+            continue;
+        };
+        let (mount, ino, pgoff) = backing.profile_identity(vma.start.as_u64());
+        found.push(Image {
+            ts,
+            pid: pid as u32,
+            prot: vma.prot.bits() as u32,
+            start: vma.start.as_u64(),
+            end: vma.end.as_u64(),
+            pgoff,
+            mount: mount as u64,
+            ino,
+        });
+    }
+    Some(found)
+}
+
+/// Add image records to capture `generation`. A mapping recorded again (each
+/// thread of a process exits, say) keeps one record at its latest time.
+fn record_images(generation: u64, found: Vec<Image>) {
+    if found.is_empty() {
+        return;
+    }
+    with_tables(|tables| {
+        if GATE.live() != generation {
+            return;
+        }
+        for image in found {
+            let recent = tables.images.len().saturating_sub(256);
+            if let Some(seen) = tables.images[recent..].iter_mut().rev().find(|seen| seen.same_mapping(&image)) {
+                seen.ts = seen.ts.max(image.ts);
+                continue;
+            }
+            if tables.images.len() >= tables.images.capacity().min(IMAGE_CAPACITY) {
+                tables.images_dropped += 1;
+                continue;
+            }
+            tables.images.push(image);
+        }
+    });
+}
+
+/// Record the current process's executable file mappings, before an exit or
 /// an exec takes them away. Process context only, while started.
 pub fn snapshot_current_images() {
-    if !active() {
+    let generation = GATE.live();
+    if generation == 0 {
         return;
     }
     let (_, pid) = current_ids();
     let Some(space) = crate::memory::address_space::current() else {
         return;
     };
-    let ts = now();
-    // Read the mappings first: the table's lock is held only to append.
-    let mut found: Vec<Image> = Vec::new();
-    {
-        let mapping = space.read();
-        if found.try_reserve_exact(mapping.vmas.len()).is_err() {
-            return;
-        }
-        for vma in mapping.vmas.iter() {
-            if !vma.prot.contains(crate::memory::vma::Protection::EXEC) {
-                continue;
+    if let Some(found) = images_of(&space, pid, now()) {
+        record_images(generation, found);
+    }
+}
+
+/// Record every running process's executable file mappings: the stop-time
+/// record of each mapping that has not ended. Process context only.
+fn snapshot_all_images(generation: u64) {
+    let spaces: Vec<(u64, Arc<crate::memory::address_space::AddressSpace>)> =
+        crate::process::with_process_manager(|manager| {
+            let mut spaces = Vec::new();
+            for (pid, process) in manager.iter_processes() {
+                if let Some(space) = process.address_space.as_ref() {
+                    if spaces.try_reserve(1).is_err() {
+                        break;
+                    }
+                    spaces.push((pid.as_u64(), space.clone()));
+                }
             }
-            let Some(backing) = vma.backing.as_ref() else {
-                continue;
-            };
-            let (mount, ino, pgoff) = backing.profile_identity(vma.start.as_u64());
-            found.push(Image {
-                ts,
-                pid: pid as u32,
-                prot: vma.prot.bits() as u32,
-                start: vma.start.as_u64(),
-                end: vma.end.as_u64(),
-                pgoff,
-                mount: mount as u64,
-                ino,
-            });
+            spaces
+        })
+        .unwrap_or_default();
+    let ts = now();
+    for (pid, space) in spaces {
+        if let Some(found) = images_of(&space, pid, ts) {
+            record_images(generation, found);
         }
     }
-    let mut tables = TABLES.lock();
-    for image in found {
-        // One process's threads each exit: keep one copy of a mapping.
-        let recent = tables.images.len().saturating_sub(256);
-        if tables.images[recent..].iter().any(|seen| {
-            seen.pid == image.pid && seen.start == image.start && seen.end == image.end && seen.ino == image.ino
-        }) {
-            continue;
+}
+
+/// A syscall that can remove mappings (munmap, mprotect, mremap, a fixed
+/// mmap): the executable mappings it removed are recorded when it returns,
+/// at their end.
+pub struct MappingChange {
+    generation: u64,
+    pid: u64,
+    before: Vec<Image>,
+}
+
+impl MappingChange {
+    pub fn enter() -> Option<Self> {
+        let generation = GATE.live();
+        if generation == 0 {
+            return None;
         }
-        if tables.images.len() >= tables.images.capacity().min(IMAGE_CAPACITY) {
-            tables.images_dropped += 1;
-            continue;
+        let (_, pid) = current_ids();
+        let space = crate::memory::address_space::current()?;
+        let before = images_of(&space, pid, 0)?;
+        if before.is_empty() {
+            return None;
         }
-        tables.images.push(image);
+        Some(Self { generation, pid, before })
+    }
+
+    pub fn finish(self) {
+        let Some(space) = crate::memory::address_space::current() else {
+            return;
+        };
+        let ts = now();
+        let Some(after) = images_of(&space, self.pid, ts) else {
+            return;
+        };
+        let mut ended = self.before;
+        ended.retain(|image| !after.iter().any(|kept| kept.same_mapping(image)));
+        for image in ended.iter_mut() {
+            image.ts = ts;
+        }
+        record_images(self.generation, ended);
     }
 }
 
@@ -686,13 +874,28 @@ const EBUSY: u64 = 16;
 const ENOMEM: u64 = 12;
 const EFAULT: u64 = 14;
 
+type Control<'a> = gate::Control<'a, MAX_CPUS>;
+
 /// `profile(op, a1, a2, a3)`: start, stop, reset, the dump's size, read the
-/// dump at an offset into a buffer, or the status (1 while started).
+/// dump at an offset into a buffer, or the status (1 while started). One
+/// operation other than status runs at a time; another gets EBUSY.
 pub fn sys_profile(args: [u64; 6]) -> SyscallResult {
+    if args[0] == OP_STATUS {
+        return SyscallResult::Ok(u64::from(active()));
+    }
+    let Some(control) = GATE.control() else {
+        return SyscallResult::Err(EBUSY);
+    };
     match args[0] {
-        OP_START => start(),
-        OP_STOP => stop(),
-        OP_RESET => reset(),
+        OP_START => start(&control),
+        OP_STOP => stop(&control),
+        OP_RESET => {
+            if active() {
+                return SyscallResult::Err(EBUSY);
+            }
+            reset_state();
+            SyscallResult::Ok(0)
+        }
         OP_DUMP_SIZE => {
             if active() {
                 return SyscallResult::Err(EBUSY);
@@ -700,77 +903,17 @@ pub fn sys_profile(args: [u64; 6]) -> SyscallResult {
             SyscallResult::Ok(dump_size() as u64)
         }
         OP_DUMP_READ => dump_read(args[1], args[2], args[3]),
-        OP_STATUS => SyscallResult::Ok(u64::from(active())),
         _ => SyscallResult::Err(EINVAL),
     }
 }
 
-fn start() -> SyscallResult {
-    if active() {
-        return SyscallResult::Err(EBUSY);
-    }
-    if CPUS.iter().any(|cpu| cpu.ring.load(Ordering::Acquire).is_null()) {
-        return SyscallResult::Err(ENOMEM);
-    }
-    let frequency = crate::arch_impl::aarch64::timer::frequency_hz();
-    if frequency == 0 {
-        return SyscallResult::Err(EINVAL);
-    }
-    INTERVAL.store((frequency / SAMPLE_HZ).max(1), Ordering::Relaxed);
-    let now = now();
-    for (index, cpu) in CPUS.iter().enumerate() {
-        cpu.ctxsw_start.store(
-            crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(index),
-            Ordering::Relaxed,
-        );
-        cpu.irq_start.store(
-            crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(index),
-            Ordering::Relaxed,
-        );
-        let idle = crate::task::scheduler::is_cpu_idle(index);
-        cpu.idle_since.store(if idle { now } else { 0 }, Ordering::Relaxed);
-    }
-    START.store(now, Ordering::Relaxed);
-    STOP.store(0, Ordering::Relaxed);
-    ACTIVE.store(true, Ordering::Release);
-    SyscallResult::Ok(0)
-}
-
-fn stop() -> SyscallResult {
-    if !active() {
-        return SyscallResult::Err(EINVAL);
-    }
-    // The controlling process is still running: its images too.
-    snapshot_current_images();
-    if !ACTIVE.swap(false, Ordering::AcqRel) {
-        return SyscallResult::Err(EINVAL);
-    }
-    let now = now();
-    STOP.store(now, Ordering::Relaxed);
-    for (index, cpu) in CPUS.iter().enumerate() {
-        let since = cpu.idle_since.swap(0, Ordering::Relaxed);
-        if since != 0 && now > since {
-            cpu.idle_time.fetch_add(now - since, Ordering::Relaxed);
-        }
-        let switches = crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(index);
-        cpu.ctxsw.fetch_add(
-            switches.saturating_sub(cpu.ctxsw_start.load(Ordering::Relaxed)),
-            Ordering::Relaxed,
-        );
-        let irqs = crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(index);
-        cpu.irqs.fetch_add(irqs.saturating_sub(cpu.irq_start.load(Ordering::Relaxed)), Ordering::Relaxed);
-    }
-    SyscallResult::Ok(0)
-}
-
-fn reset() -> SyscallResult {
-    if active() {
-        return SyscallResult::Err(EBUSY);
-    }
+/// Clear every sample, counter and table. No capture is live, and the caller
+/// holds the control token, so no writer is inside.
+fn reset_state() {
     for cpu in CPUS.iter() {
         for field in [
             &cpu.dropped, &cpu.idle_samples, &cpu.ticks, &cpu.irq_time, &cpu.idle_time,
-            &cpu.idle_since, &cpu.ctxsw, &cpu.irqs,
+            &cpu.idle_since, &cpu.ctxsw, &cpu.irqs, &cpu.return_pc, &cpu.return_at,
         ] {
             field.store(0, Ordering::Relaxed);
         }
@@ -791,13 +934,72 @@ fn reset() -> SyscallResult {
             slot.store(0, Ordering::Relaxed);
         }
     }
-    let mut tables = TABLES.lock();
-    tables.images.clear();
-    tables.names.clear();
-    tables.images_dropped = 0;
-    tables.names_dropped = 0;
+    with_tables(|tables| {
+        tables.images.clear();
+        tables.names.clear();
+        tables.images_dropped = 0;
+        tables.names_dropped = 0;
+    });
     START.store(0, Ordering::Relaxed);
     STOP.store(0, Ordering::Relaxed);
+}
+
+/// Open a new capture: the previous one's samples, counters and tables go.
+fn start(control: &Control<'_>) -> SyscallResult {
+    if active() {
+        return SyscallResult::Err(EBUSY);
+    }
+    if CPUS.iter().any(|cpu| cpu.ring.load(Ordering::Acquire).is_null()) {
+        return SyscallResult::Err(ENOMEM);
+    }
+    let frequency = crate::arch_impl::aarch64::timer::frequency_hz();
+    if frequency == 0 {
+        return SyscallResult::Err(EINVAL);
+    }
+    reset_state();
+    INTERVAL.store((frequency / SAMPLE_HZ).max(1), Ordering::Relaxed);
+    let now = now();
+    for (index, cpu) in CPUS.iter().enumerate() {
+        cpu.ctxsw_start.store(
+            crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(index),
+            Ordering::Relaxed,
+        );
+        cpu.irq_start.store(
+            crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(index),
+            Ordering::Relaxed,
+        );
+        let idle = crate::task::scheduler::is_cpu_idle(index);
+        cpu.idle_since.store(if idle { now } else { 0 }, Ordering::Relaxed);
+    }
+    START.store(now, Ordering::Relaxed);
+    STOP.store(0, Ordering::Relaxed);
+    control.open();
+    SyscallResult::Ok(0)
+}
+
+/// Close the capture and wait until no CPU is writing it.
+fn stop(control: &Control<'_>) -> SyscallResult {
+    let generation = GATE.live();
+    if generation == 0 {
+        return SyscallResult::Err(EINVAL);
+    }
+    // Every process still running: the mappings that have not ended.
+    snapshot_all_images(generation);
+    if !control.close(core::hint::spin_loop) {
+        return SyscallResult::Err(EINVAL);
+    }
+    let now = now();
+    STOP.store(now, Ordering::Relaxed);
+    for (index, cpu) in CPUS.iter().enumerate() {
+        let since = cpu.idle_since.swap(0, Ordering::Relaxed);
+        if since != 0 && now > since {
+            cpu.idle_time.fetch_add(now - since, Ordering::Relaxed);
+        }
+        let switches = crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(index);
+        cpu.ctxsw.store(switches.saturating_sub(cpu.ctxsw_start.load(Ordering::Relaxed)), Ordering::Relaxed);
+        let irqs = crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(index);
+        cpu.irqs.store(irqs.saturating_sub(cpu.irq_start.load(Ordering::Relaxed)), Ordering::Relaxed);
+    }
     SyscallResult::Ok(0)
 }
 
@@ -837,7 +1039,7 @@ impl Window<'_> {
     /// does not reach the window.
     ///
     /// # Safety
-    /// `data` is readable for `len` bytes.
+    /// `data` is readable for `len` bytes, and nothing writes them meanwhile.
     unsafe fn raw(&mut self, data: *const u8, len: usize) {
         let window_end = self.offset + self.out.len() as u64;
         if self.position + len as u64 <= self.offset || self.position >= window_end {
@@ -866,77 +1068,82 @@ impl Window<'_> {
 /// names    `Name` records (224 bytes)
 /// samples  each CPU's `Sample` records (32 bytes), CPU 0 first
 /// ```
+///
+/// The caller holds the control token with no capture live, so the samples
+/// and counters do not change while it runs (`gate`).
 fn dump_into(window: &mut Window<'_>) {
-    let tables = TABLES.lock();
-    window.bytes(DUMP_MAGIC);
-    window.u32(DUMP_VERSION);
-    window.u32(MAX_CPUS as u32);
-    window.u64(crate::arch_impl::aarch64::timer::frequency_hz());
-    window.u64(SAMPLE_HZ);
-    window.u64(START.load(Ordering::Relaxed));
-    window.u64(STOP.load(Ordering::Relaxed));
-    window.u32(SYSCALL_SLOTS as u32);
-    window.u32(FAULT_KINDS as u32);
-    window.u32(RING_SAMPLES as u32);
-    window.u32(core::mem::size_of::<Sample>() as u32);
-    window.u32(tables.images.len() as u32);
-    window.u32(tables.names.len() as u32);
-    window.u32(NAME_BYTES as u32);
-    window.u32(CPU_FIELDS as u32);
-    window.u64(tables.images_dropped);
-    window.u64(tables.names_dropped);
-    for cpu in CPUS.iter() {
-        let fields = [
-            cpu.len.load(Ordering::Acquire) as u64,
-            cpu.dropped.load(Ordering::Relaxed),
-            cpu.idle_samples.load(Ordering::Relaxed),
-            cpu.ticks.load(Ordering::Relaxed),
-            cpu.irq_time.load(Ordering::Relaxed),
-            cpu.idle_time.load(Ordering::Relaxed),
-            cpu.ctxsw.load(Ordering::Relaxed),
-            cpu.irqs.load(Ordering::Relaxed),
-        ];
-        for field in fields {
-            window.u64(field);
+    with_tables(|tables| {
+        window.bytes(DUMP_MAGIC);
+        window.u32(DUMP_VERSION);
+        window.u32(MAX_CPUS as u32);
+        window.u64(crate::arch_impl::aarch64::timer::frequency_hz());
+        window.u64(SAMPLE_HZ);
+        window.u64(START.load(Ordering::Relaxed));
+        window.u64(STOP.load(Ordering::Relaxed));
+        window.u32(SYSCALL_SLOTS as u32);
+        window.u32(FAULT_KINDS as u32);
+        window.u32(RING_SAMPLES as u32);
+        window.u32(core::mem::size_of::<Sample>() as u32);
+        window.u32(tables.images.len() as u32);
+        window.u32(tables.names.len() as u32);
+        window.u32(NAME_BYTES as u32);
+        window.u32(CPU_FIELDS as u32);
+        window.u64(tables.images_dropped);
+        window.u64(tables.names_dropped);
+        for cpu in CPUS.iter() {
+            let fields = [
+                cpu.len.load(Ordering::Acquire) as u64,
+                cpu.dropped.load(Ordering::Relaxed),
+                cpu.idle_samples.load(Ordering::Relaxed),
+                cpu.ticks.load(Ordering::Relaxed),
+                cpu.irq_time.load(Ordering::Relaxed),
+                cpu.idle_time.load(Ordering::Relaxed),
+                cpu.ctxsw.load(Ordering::Relaxed),
+                cpu.irqs.load(Ordering::Relaxed),
+            ];
+            for field in fields {
+                window.u64(field);
+            }
+            for _ in fields.len()..CPU_FIELDS {
+                window.u64(0);
+            }
         }
-        for _ in fields.len()..CPU_FIELDS {
-            window.u64(0);
+        for slot in 0..SYSCALL_SLOTS {
+            window.u64(SYS_COUNT[slot].load(Ordering::Relaxed));
+            window.u64(SYS_DONE[slot].load(Ordering::Relaxed));
+            window.u64(SYS_TIME[slot].load(Ordering::Relaxed));
+            window.u64(SYS_MAX[slot].load(Ordering::Relaxed));
         }
-    }
-    for slot in 0..SYSCALL_SLOTS {
-        window.u64(SYS_COUNT[slot].load(Ordering::Relaxed));
-        window.u64(SYS_DONE[slot].load(Ordering::Relaxed));
-        window.u64(SYS_TIME[slot].load(Ordering::Relaxed));
-        window.u64(SYS_MAX[slot].load(Ordering::Relaxed));
-    }
-    for kind in 0..FAULT_KINDS {
-        window.u64(FAULT_COUNT[kind].load(Ordering::Relaxed));
-        window.u64(FAULT_TIME[kind].load(Ordering::Relaxed));
-    }
-    for kind in 0..3 {
-        window.u64(BLOCK_COUNT[kind].load(Ordering::Relaxed));
-        window.u64(BLOCK_BYTES[kind].load(Ordering::Relaxed));
-        window.u64(BLOCK_TIME[kind].load(Ordering::Relaxed));
-    }
-    // SAFETY: each table's initialized elements, viewed as bytes.
-    unsafe {
-        window.raw(
-            tables.images.as_ptr().cast(),
-            tables.images.len() * core::mem::size_of::<Image>(),
-        );
-        window.raw(
-            tables.names.as_ptr().cast(),
-            tables.names.len() * core::mem::size_of::<Name>(),
-        );
-    }
-    drop(tables);
+        for kind in 0..FAULT_KINDS {
+            window.u64(FAULT_COUNT[kind].load(Ordering::Relaxed));
+            window.u64(FAULT_TIME[kind].load(Ordering::Relaxed));
+        }
+        for kind in 0..3 {
+            window.u64(BLOCK_COUNT[kind].load(Ordering::Relaxed));
+            window.u64(BLOCK_BYTES[kind].load(Ordering::Relaxed));
+            window.u64(BLOCK_TIME[kind].load(Ordering::Relaxed));
+        }
+        // SAFETY: each table's initialized elements, viewed as bytes, under
+        // the table lock.
+        unsafe {
+            window.raw(
+                tables.images.as_ptr().cast(),
+                tables.images.len() * core::mem::size_of::<Image>(),
+            );
+            window.raw(
+                tables.names.as_ptr().cast(),
+                tables.names.len() * core::mem::size_of::<Name>(),
+            );
+        }
+    });
     for cpu in CPUS.iter() {
         let len = cpu.len.load(Ordering::Acquire);
         let ring = cpu.ring.load(Ordering::Acquire);
         if ring.is_null() {
             continue;
         }
-        // SAFETY: the first `len` samples are written, and sampling is stopped.
+        // SAFETY: the first `len` samples are written, and with no capture
+        // live and the control token held, no writer touches the ring.
         unsafe { window.raw(ring.cast(), len * core::mem::size_of::<Sample>()) };
     }
 }
