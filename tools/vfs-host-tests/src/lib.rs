@@ -69,14 +69,18 @@ pub mod page_readahead;
 pub mod cache_tree;
 #[path = "../../../kernel/src/memory/lru.rs"]
 pub mod cache_lru;
+// The dirty limit and its charge (E3-9), which BreenFS admission uses.
+#[path = "../../../kernel/src/memory/dirty_limit.rs"]
+pub mod page_dirty_limit;
 // Share the pinned-frame fixture and production mapping entry points.
 pub mod memory {
     pub fn physical_memory_offset() -> HostOffset { HostOffset }
     pub struct HostOffset;
     impl HostOffset { pub fn as_u64(&self) -> u64 { 0 } }
     pub use super::page_readahead as readahead;
-    pub use super::cache_tree as page_tree;
     pub use super::cache_lru as lru;
+    pub use super::cache_tree as page_tree;
+    pub use super::page_dirty_limit as dirty_limit;
     pub mod file_map { include!("../../breenfs-host-tests/src/mapping_support.rs"); }
 }
 
