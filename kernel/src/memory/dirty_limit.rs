@@ -58,6 +58,21 @@ impl Limits {
     }
 }
 
+/// A mount's account of the cache frames that stores through shared writable
+/// mappings dirtied (`MAPPED_DIRTY`, E3 plan 11.5, E3-8b). A page cache tells
+/// its mount how many of its frames hold such stores as that number changes;
+/// the mount charges a frame without the check when a store fault dirties it,
+/// and counts the frames in the charge it settles to, so a cleaned frame's
+/// charge goes at the mount's next settle. Callable with any lock held: the
+/// implementation only does atomic arithmetic.
+pub trait StoreCharge: Send + Sync {
+    /// `pages` more frames hold mapped stores.
+    fn stored(&self, pages: u64);
+    /// `pages` fewer frames hold mapped stores: they were cleaned, truncated
+    /// or discarded, or their cache went.
+    fn cleaned(&self, pages: u64);
+}
+
 /// A charge did not fit: the writer requests its mount's commit and parks on
 /// the writeback-progress channel, then retries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,8 +176,8 @@ impl DirtyCount {
         })
     }
 
-    /// Charge a store fault's page without the check (before E2.9 a store
-    /// fault cannot park; mapped admission and the background freeze catch up).
+    /// Charge a store fault's page without the check (until E3-11 a store
+    /// fault does not park; mapped admission and the background freeze catch up).
     pub fn charge_unchecked(&self, mount: &MountCharge, pages: u64) {
         mount.charged.fetch_add(pages, Ordering::AcqRel);
         self.charged.fetch_add(pages, Ordering::AcqRel);

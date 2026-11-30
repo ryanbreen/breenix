@@ -910,6 +910,9 @@ name = "shared_qemu_cleanup"
 name = "shared_qemu_harness_cleanup"
 
 [[test]]
+name = "shared_store_fault_structure"
+
+[[test]]
 name = "sntp_client"
 
 [[test]]

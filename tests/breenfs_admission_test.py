@@ -80,6 +80,8 @@ impl Pool {
         if fits { self.charged.set(self.charged.get() + pages); }
         fits
     }
+    // A mapped admission's no-check charge (E3-8b, docs/plans/e3-page-cache.md 11.5).
+    fn charge_unchecked(&self, _: &DirtyMount, pages: u64) { self.charged.set(self.charged.get() + pages); }
     fn note_throttle(&self) { self.throttles.set(self.throttles.get() + 1); }
     fn ask_all(&self) {}
 }
@@ -99,6 +101,9 @@ struct MountState<W> {
 }
 impl<W> MountState<W> {
     fn writable(&self) -> Result<(), Errno> { Ok(()) }
+    // The generation bytes a publication could release: the model's open
+    // generation (it has no frozen one).
+    fn charged(&self) -> u64 { self.dirty_bytes }
     fn settle_dirty(&mut self, _: bool) {
         self.dirty_in_flight = 0;
         self.dirty_charge.pool.charged.set(self.dirty_bytes.div_ceil(BLOCK_SIZE as u64));
