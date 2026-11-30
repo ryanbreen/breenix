@@ -7063,7 +7063,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 let write = if within != 0 && (mapped_tail || frozen_tail || open.pages.get(tail).is_some()) {
                     open.cache.get_or_insert_with(|| node.map.downgrade());
                     let pages = &open.pages;
-                    let write = node.map.prepare_cache_write(tail, tail + 1, |_| true, |index, page| {
+                    let mut write = node.map.prepare_cache_write(tail, tail + 1, |_| true, |index, page| {
                         match pages.get(index) {
                             Some(old) => {
                                 page.copy_from_slice(old);
@@ -7072,6 +7072,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                             None => read(index * block, page),
                         }
                     })?;
+                    // The frozen generation's copy is taken here, before the
+                    // dirty map is trimmed, so a refused frame leaves the map whole.
+                    if frozen_tail {
+                        write.reserve_copy(tail)?;
+                    }
                     open.pages.reserve_shares(1)?;
                     Some(write)
                 } else {
@@ -7084,12 +7089,6 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 // changes no visible page (x11c C1).
                 let end = size.div_ceil(BLOCK_SIZE as u64);
                 open.hide_frozen_from = Some(open.hide_frozen_from.map_or(end, |from| from.min(end)));
-                Ok(write)
-            });
-            let result = result.and_then(|mut write| {
-                if let (true, Some(write)) = (frozen_tail, write.as_mut()) {
-                    write.reserve_copy(tail)?;
-                }
                 Ok(write)
             });
             if staged.needs_io() {
