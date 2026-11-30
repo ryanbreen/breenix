@@ -189,7 +189,8 @@ def verify_hosted_libc(kd, records, k5, rustc, cargo, *, arch='x86_64', abi_refe
             raise ValueError(f'{abi_reference}: SHA-256 differs from the K5 libc ABI reference')
         libc_digest = sha256(libc)
         count = hosted_libc_abi.check(rust_tools(), abi_reference, libc)
-        print(f'{libc}: retains {count} K5 exports and allocator has no getpid', flush=True)
+        print(f'{libc}: retains {count} K5 exports and allocator has no getpid',
+              file=sys.stderr, flush=True)
         if sha256(libc) != libc_digest:
             raise ValueError(f'{libc}: changed during validation')
         runtime = {'ld-breenix.so': sha256(kd / 'ld-breenix.so'), 'libc.so': libc_digest}

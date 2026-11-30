@@ -134,6 +134,7 @@ Each mechanism has an ID that the per-row sections and the fix list refer to.
   - The K5/K7 pin records take its new digest.
   - A host check fails when the staged `libc.so` and `libc.a` come from different source trees, so the two cannot drift apart again.
   - F1 uses the image builders' existing `--kd-libc` path against the same checkout as the ordinary static build and checks the resulting DSO at image staging, because the current boot paths use KD and the K5/K7 digests record historical link inputs.
+  - The ARM64 ext2 checks compare `/lib/libc.so` to the KD build's SHA-256 because the K5/K7 digest identifies the ABI reference used for linking.
 
 ### M3. Per-return bookkeeping on each syscall and exception
 
