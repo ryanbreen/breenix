@@ -96,6 +96,20 @@ impl Waiters {
         slept.as_ref().is_some_and(|w| w.is_removed() || found.is_none_or(|f| !Arc::ptr_eq(w, f)))
     }
     pub fn wake(&self) {}
+    /// Room for `sleepers` registrations beyond those registered now, as
+    /// `WaitQueueHead::try_reserve_waiters` grows the kernel's list.
+    pub fn reserve(&self, sleepers: usize) -> bool {
+        watch();
+        let wanted = self.registered.load(Ordering::SeqCst) + sleepers;
+        if self.room.load(Ordering::SeqCst) >= wanted {
+            return true;
+        }
+        if REFUSE_SLEEPER_ROOM.with(Cell::get) {
+            return false;
+        }
+        self.room.store(wanted, Ordering::SeqCst);
+        true
+    }
     /// Register, sleep until the script ends it, and unregister.
     pub fn wait(&self, seen: u64, _deadline: &IpcDeadline) -> WaitEnd {
         watch();

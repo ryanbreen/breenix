@@ -149,6 +149,8 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
     // Once the deadline has passed the operations are tried once more, so
     // that a wake that came before it is not lost to a late resume.
     let mut timed_out = false;
+    // Sleepers this call has reserved room for on the set's queue.
+    let mut room = 0;
     loop {
         let t = now();
         let mut guard = SYSV_SEM.lock();
@@ -198,6 +200,22 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
             Ok(Attempt::Block { num, zero, .. }) => SemWaiter { tid, num, zero },
         };
         entry.obj.set.waiters.retain(|w| w.tid != tid);
+        // A sleeper is counted in the set's waiters (GETNCNT, GETZCNT) from
+        // before it registers on the queue until after it leaves it, so room
+        // on the queue for every counted waiter lets this one register
+        // without allocating. The room is reserved with the table unlocked
+        // and the operations tried again, so a refusal comes before this
+        // call is counted.
+        let sleepers = entry.obj.set.waiters.len() + 1;
+        if room < sleepers {
+            let w = entry.obj.waiters.clone();
+            drop(guard);
+            if !w.reserve(sleepers) {
+                return err(ENOMEM);
+            }
+            room = sleepers;
+            continue;
+        }
         if state::try_push(&mut entry.obj.set.waiters, block).is_err() {
             return err(ENOMEM);
         }
@@ -209,8 +227,9 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
             entry.obj.set.waiters.retain(|w| w.tid != tid);
         }
         match end {
-            // The wait could not reserve its place on the queue, or a
-            // signal ended it: semop is never restarted.
+            // The wait could not take its place on the queue (the room
+            // reserved above makes that unexpected), or a signal ended it:
+            // semop is never restarted.
             WaitEnd::Interrupted(e) if e == ENOMEM as u64 => return err(ENOMEM),
             WaitEnd::Interrupted(_) => return err(EINTR),
             WaitEnd::TimedOut => timed_out = true,
