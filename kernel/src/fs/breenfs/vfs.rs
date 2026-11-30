@@ -4589,7 +4589,9 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// past the size its TRIM item records (DEV-97(3)): the extents still to
     /// trim would otherwise come back into the file. Each batch is its own
     /// unit, with its own grant and replay record. A refusal returns before
-    /// the change, with the batches already run kept.
+    /// the change, with the batches already run kept. A retry admits
+    /// `incoming`, the bytes the caller's change was admitted for, so the
+    /// change keeps the charge for the pages it dirties (#3384 review).
     fn finish_trim<'a>(
         &'a self,
         cost: CostOp,
@@ -4597,10 +4599,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         ino: u64,
         end: u64,
         split: Split,
+        incoming: u64,
     ) -> Result<MountGuard<'a, MountState<W>>, Errno> {
         while state.files.pending_trim(ino).is_some_and(|recorded| end > recorded) {
             let (mut next, grant) = self.reserve_with_pressure(
-                cost, state, || self.admit_data(ino, BLOCK_SIZE as u64, split, cost), |state| {
+                cost, state, || self.admit_data(ino, incoming, split, cost), |state| {
                     state.root_change(ino, &self.inner.root_frozen)?;
                     state.reserve_trim_batch(ino)
                 })?;
@@ -4638,7 +4641,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             };
             if req.limit == u64::MAX || start < req.limit {
                 let end = start.saturating_add(bytes.len() as u64).min(req.limit);
-                admitted = self.finish_trim(cost, admitted, node.ino, end, split)?;
+                admitted = self.finish_trim(cost, admitted, node.ino, end, split, touched_bytes(bytes.len()))?;
             }
         }
         let (mut state, ((inode, old_size), offset, length, grant, before, prepared)) = self.reserve_with_pressure(
@@ -7174,7 +7177,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         loop {
         // Growing past a pending trim's recorded size finishes the trim
         // first (DEV-97(3)); a shrink continues it from its own first batch.
-        admitted = self.finish_trim(CostOp::Resize, admitted, node.ino, size, Split::No)?;
+        admitted = self.finish_trim(CostOp::Resize, admitted, node.ino, size, Split::No, BLOCK_SIZE as u64)?;
         let (mut state, (inode, mapped_tail, planned, before)) = self.reserve_with_pressure(
             CostOp::Resize, admitted, || self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize), |state| {
                 let inode = state.regular(node.ino)?;
