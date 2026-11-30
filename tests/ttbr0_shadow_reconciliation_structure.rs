@@ -2495,10 +2495,22 @@ fn the_shadow_setters_feed_the_runtime_census() {
         );
     }
 
+    // Both the synchronous census and the one an exit asks for (F4) print the
+    // line `compose_asid_census` composes.
+    let composer = function_body(&ttbr0, "compose_asid_census");
+    assert!(
+        composer.contains("[TTBR0_ASID_CENSUS:untagged="),
+        "the census marker the gates pin has to be the one the kernel prints"
+    );
     let emitter = function_body(&ttbr0, "emit_asid_census");
     assert!(
-        emitter.contains("[TTBR0_ASID_CENSUS:untagged="),
-        "the census marker the gates pin has to be the one the kernel prints"
+        emitter.contains("compose_asid_census("),
+        "the synchronous census has to print the composed line the gates pin"
+    );
+    let serial_line = repo_text("kernel/src/serial_line.rs");
+    assert!(
+        function_body(&serial_line, "write_due_census").contains("compose_asid_census("),
+        "the census an exit asks for has to print the composed line the gates pin"
     );
 }
 

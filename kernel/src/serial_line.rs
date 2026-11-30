@@ -17,10 +17,14 @@
 //! Lines posted on paths that may not log (`log_notice`) are written here from
 //! thread context only: by the next logged record a thread writes, and by the idle
 //! loop ([`write_notices_from_thread`]). Each is a whole line of its own.
+//!
+//! Process lifecycle paths (fork, exec, exit) write no record to the UART at
+//! the default log level (F4, [`lifecycle_diagnostic`], [`census_due`]).
 use crate::serial_writer::Writer;
 use crate::uart_owner::{self, Kind, Port};
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 /// Assembly buffer size. Records up to this length are written in one owned piece.
 const CAPACITY: usize = 1024;
@@ -172,9 +176,16 @@ fn emit<const TEE: bool, const TERMINAL: bool, const UNATTRIBUTED: bool>(
     // keep bounded takeover, including panic output with IRQs already masked.
     let normal = attributed && (terminal_thread || (TEE && in_thread_context()));
     let mut ownership = if normal { Ownership::acquire_ordered() } else { Ownership::acquire() };
+    // Exit lines posted for the kernel log go in ahead of this logged record.
+    if TEE {
+        capture_exit_lines(&mut ownership);
+    }
     if terminal_thread || (TEE && in_thread_context()) {
         write_queued(&mut ownership);
     }
+    // A record, raw, emergency and IRQ-masked ones too, follows the census
+    // the exits before it asked for.
+    write_due_census::<TEE>(&mut ownership);
     let kind = if writer == Writer::Tty { terminal_kind(bytes) } else { Kind::Plain };
     uart_owner::write::<Uart, TEE>(writer, bytes, kind, &mut ownership);
     drop(ownership);
@@ -192,13 +203,22 @@ fn in_thread_context() -> bool {
 /// Write out the lines posted on paths that may not log (`log_notice`), oldest
 /// first, each a whole line of its own. Output paths call
 /// [`write_notices_from_thread`] to drain from thread context.
+///
+/// The same drain points write a due ASID census and capture the exit lines
+/// posted for the kernel log, so neither waits for a record that may not come
+/// (the idle loop calls this when no other record comes).
 pub fn write_notices() {
-    if crate::log_notice::pending() {
+    let notices = crate::log_notice::pending();
+    if notices || census_pending() || exit_lines_pending() {
         let mut ownership = if in_thread_context() { Ownership::acquire_ordered() } else { Ownership::acquire() };
-        crate::log_notice::take(|line| {
-            uart_owner::write::<Uart, true>(Writer::Kernel, line, Kind::Line, &mut ownership);
-            crate::console::log_bytes_at(log::Level::Warn, line);
-        });
+        capture_exit_lines(&mut ownership);
+        write_due_census::<true>(&mut ownership);
+        if notices {
+            crate::log_notice::take(|line| {
+                uart_owner::write::<Uart, true>(Writer::Kernel, line, Kind::Line, &mut ownership);
+                crate::console::log_bytes_at(log::Level::Warn, line);
+            });
+        }
     }
 }
 
@@ -211,7 +231,7 @@ pub fn write_notices() {
 pub fn write_notices_from_thread() {
     if in_thread_context() {
         crate::serial_writer::drain_terminal();
-        if crate::log_notice::pending() { write_notices(); }
+        write_notices();
     }
 }
 
@@ -222,6 +242,7 @@ pub fn try_write(bytes: &[u8]) -> bool {
     match Ownership::try_acquire() {
         Some(mut ownership) => {
             crate::output_accounting::count(bytes.len(), true);
+            write_due_census::<false>(&mut ownership);
             uart_owner::write::<Uart, false>(Writer::Kernel, bytes, Kind::Plain, &mut ownership);
             true
         }
@@ -364,6 +385,7 @@ fn send_queued_owned(ownership: &mut Ownership) -> usize {
     if n == 0 {
         return 0;
     }
+    write_due_census::<true>(ownership);
     if let Some(sent) = record.get(..n) {
         uart_owner::write::<Uart, false>(Writer::Tty, sent, terminal_kind(sent), ownership);
     }
@@ -466,6 +488,237 @@ pub fn set_output_stopped(stopped: bool) {
         }
     }
 }
+
+// =============================================================================
+// Process lifecycle records (F4)
+// =============================================================================
+//
+// fork, exec and exit write no record to the UART at the default log level. A
+// lifecycle record written synchronously held its process on the UART, a
+// trapped register access per byte under a hypervisor (about 1.1 ms of each
+// child's 1.6 ms in the ARM64 QEMU fork-exec row, plan M4), and 115200-baud
+// byte times on hardware. What tests and gates read is kept: the exit line in
+// the kernel log, which `suite_console` reads from /proc/kmsg, and the ASID
+// census on serial, which the strict and production-profile gates read.
+
+/// The kernel log level asks for debug records (`log::set_max_level`).
+pub fn debug_records() -> bool {
+    log::max_level() >= log::LevelFilter::Debug
+}
+
+/// A one-character breadcrumb (fork's phases), written to serial only when
+/// the log level asks for debug records, and then only if the UART is free:
+/// a breadcrumb does not wait for another CPU's record ([`try_write`]).
+pub fn breadcrumb(marker: u8) {
+    if debug_records() {
+        try_write(&[marker]);
+    }
+}
+
+/// A lifecycle diagnostic line (the `[syscall] exit` trace): into the kernel
+/// log, and to serial as well only when the log level asks for debug records.
+///
+/// At the default level the line is posted to a fixed slot ([`EXIT_SLOTS`])
+/// and captured into the kernel log at once if the UART is free, or else by
+/// the next drain: the next logged record, the idle loop, or a `/proc/kmsg`
+/// read ([`capture_pending_exit_lines`]). So the exit neither writes a UART
+/// byte nor waits for another CPU's ownership. Only an exit that finds 32 of 32
+/// slots taken waits, as any kernel log record does, and captures the 33 lines.
+/// A line the capture rings still refuse then goes to serial, as before F4,
+/// rather than being dropped.
+pub fn lifecycle_diagnostic(args: core::fmt::Arguments) {
+    if debug_records() {
+        use core::fmt::Write;
+        let _ = TeeLine::with_level(log::Level::Debug).write_fmt(args);
+        return;
+    }
+    if post_exit_line(args) {
+        if let Some(mut ownership) = Ownership::try_acquire() {
+            capture_exit_lines(&mut ownership);
+        }
+        return;
+    }
+    let mut ownership = if in_thread_context() { Ownership::acquire_ordered() } else { Ownership::acquire() };
+    capture_exit_lines(&mut ownership);
+    let posted = post_exit_line(args);
+    if posted {
+        capture_exit_lines(&mut ownership);
+    }
+    drop(ownership);
+    if !posted {
+        use core::fmt::Write;
+        let _ = TeeLine::with_level(log::Level::Debug).write_fmt(args);
+    }
+}
+
+/// Capture the exit lines still waiting for the kernel log. A `/proc/kmsg`
+/// reader calls this before it reads, so a waited-for child's line is there.
+/// Thread context.
+pub fn capture_pending_exit_lines() {
+    if exit_lines_pending() {
+        capture_exit_lines(&mut Ownership::acquire_ordered());
+    }
+}
+
+/// Exit lines that can wait for the kernel log at once.
+const EXIT_SLOTS: usize = 32;
+/// The longest exit line: `[syscall] exit(-2147483648) pid=` and a 20-digit
+/// pid, ` name=` and a 64-byte `LogName`, and the newline (123 bytes).
+const EXIT_LINE: usize = 128;
+
+const SLOT_FREE: u8 = 0;
+const SLOT_COMPOSING: u8 = 1;
+const SLOT_POSTED: u8 = 2;
+const SLOT_CAPTURING: u8 = 3;
+
+/// One exit line waiting for the kernel log.
+struct ExitSlot {
+    state: AtomicU8,
+    /// Post order, so the kernel log keeps the order the exits posted in.
+    order: AtomicU64,
+    len: AtomicUsize,
+    line: UnsafeCell<[u8; EXIT_LINE]>,
+}
+
+// SAFETY: `line` is written only by the poster that moved `state` from FREE to
+// COMPOSING, before the Release store of POSTED, and read only by the drain
+// that moved it from POSTED to CAPTURING after an Acquire; that drain returns
+// it to FREE or POSTED with a Release.
+unsafe impl Sync for ExitSlot {}
+
+impl ExitSlot {
+    const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(SLOT_FREE),
+            order: AtomicU64::new(0),
+            len: AtomicUsize::new(0),
+            line: UnsafeCell::new([0; EXIT_LINE]),
+        }
+    }
+}
+
+static EXIT_LINES: [ExitSlot; EXIT_SLOTS] = [const { ExitSlot::new() }; EXIT_SLOTS];
+/// The next post's order.
+static EXIT_ORDER: AtomicU64 = AtomicU64::new(0);
+/// Slots posted or being posted and not yet captured.
+static EXIT_WAITING: AtomicUsize = AtomicUsize::new(0);
+
+fn exit_lines_pending() -> bool {
+    EXIT_WAITING.load(Ordering::Acquire) != 0
+}
+
+/// Compose `args` into a free slot and post it; false when 32 of 32 slots are taken.
+/// A line longer than a slot keeps its first bytes and its newline.
+fn post_exit_line(args: core::fmt::Arguments) -> bool {
+    struct Fill<'a> {
+        bytes: &'a mut [u8; EXIT_LINE],
+        len: usize,
+    }
+    impl core::fmt::Write for Fill<'_> {
+        fn write_str(&mut self, text: &str) -> core::fmt::Result {
+            for &byte in text.as_bytes() {
+                if let Some(slot) = self.bytes.get_mut(self.len) {
+                    *slot = byte;
+                    self.len += 1;
+                }
+            }
+            Ok(())
+        }
+    }
+    let Some(slot) = EXIT_LINES.iter().find(|slot| {
+        slot.state
+            .compare_exchange(SLOT_FREE, SLOT_COMPOSING, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+    }) else {
+        return false;
+    };
+    EXIT_WAITING.fetch_add(1, Ordering::AcqRel);
+    // SAFETY: COMPOSING gives this caller the line alone (see `Sync`).
+    let mut fill = Fill { bytes: unsafe { &mut *slot.line.get() }, len: 0 };
+    let _ = core::fmt::Write::write_fmt(&mut fill, args);
+    if fill.len == EXIT_LINE {
+        if let Some(last) = fill.bytes.last_mut() {
+            *last = b'\n';
+        }
+    }
+    slot.len.store(fill.len, Ordering::Relaxed);
+    slot.order.store(EXIT_ORDER.fetch_add(1, Ordering::Relaxed), Ordering::Relaxed);
+    slot.state.store(SLOT_POSTED, Ordering::Release);
+    true
+}
+
+/// Capture the posted exit lines into the kernel log, oldest first, under the
+/// ownership of the record being written. One the capture rings refuse stays
+/// posted for the next drain, and so do those after it.
+fn capture_exit_lines(ownership: &mut Ownership) {
+    while exit_lines_pending() {
+        let oldest = EXIT_LINES
+            .iter()
+            .filter(|slot| slot.state.load(Ordering::Acquire) == SLOT_POSTED)
+            .min_by_key(|slot| slot.order.load(Ordering::Relaxed));
+        let Some(slot) = oldest else { return };
+        if slot
+            .state
+            .compare_exchange(SLOT_POSTED, SLOT_CAPTURING, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            continue;
+        }
+        // SAFETY: CAPTURING gives this drain the line alone (see `Sync`).
+        let line = unsafe { &*slot.line.get() };
+        let captured = line
+            .get(..slot.len.load(Ordering::Relaxed))
+            .is_some_and(|record| uart_owner::capture_owned(record, ownership));
+        if !captured {
+            slot.state.store(SLOT_POSTED, Ordering::Release);
+            return;
+        }
+        slot.state.store(SLOT_FREE, Ordering::Release);
+        EXIT_WAITING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Exits that asked for an ASID census, and how many of those asks a census
+/// on the wire already answers. A census is due while they differ.
+static CENSUS_ASKED: AtomicU64 = AtomicU64::new(0);
+static CENSUS_WRITTEN: AtomicU64 = AtomicU64::new(0);
+
+/// Ask for the ASID census (`ttbr0::asid_census_due`). The line is written,
+/// with the counters' values at that time, ahead of the next record any writer
+/// puts on the UART (a logged, raw, emergency or terminal record, or a
+/// breadcrumb), and by the idle loop if no record comes. Asks made before it is
+/// written share one line. So a record on the wire after an exit follows a
+/// census at least as recent as that exit, and the exit itself does not write it.
+pub fn census_due() {
+    CENSUS_ASKED.fetch_add(1, Ordering::Release);
+}
+
+fn census_pending() -> bool {
+    CENSUS_WRITTEN.load(Ordering::Acquire) < CENSUS_ASKED.load(Ordering::Acquire)
+}
+
+/// Longest census line: its text and four 20-digit counters.
+const CENSUS_BYTES: usize = 160;
+
+/// Write the census if one is due, under the ownership of the record about to
+/// be written. Any context: the composer does not format or allocate.
+/// The asks are marked answered only once the census is on the wire, so a
+/// writer that skips an owner stalled before its census writes one itself.
+fn write_due_census<const TEE: bool>(ownership: &mut Ownership) {
+    let asked = CENSUS_ASKED.load(Ordering::Acquire);
+    if CENSUS_WRITTEN.load(Ordering::Acquire) >= asked {
+        return;
+    }
+    let mut line = [0u8; CENSUS_BYTES];
+    let n = crate::arch_impl::aarch64::ttbr0::compose_asid_census(&mut line);
+    if let Some(record) = line.get(..n) {
+        // Written on behalf of the exits that asked, not the current thread.
+        crate::tracing::providers::output::count_unattributed(record.len() as u64);
+        uart_owner::write::<Uart, TEE>(Writer::Kernel, record, Kind::Line, ownership);
+    }
+    CENSUS_WRITTEN.fetch_max(asked, Ordering::AcqRel);
+}
+
 
 /// A record assembled on the stack. A newline completes the record and writes
 /// it; dropping the buffer writes any unterminated remainder.

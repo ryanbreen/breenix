@@ -5459,7 +5459,7 @@ impl ProcessManager {
         crate::tracing::providers::process::trace_exec_entry(pid.as_u64() as u32);
         let is_current_process = self.current_pid == Some(pid);
         if is_current_process {
-            log::info!(
+            log::debug!(
                 "exec_process_with_argv [ARM64]: Executing on current process - special handling required"
             );
         }
@@ -5697,11 +5697,11 @@ impl ProcessManager {
         );
 
         if is_current_process {
-            log::info!(
+            log::debug!(
                 "exec_process_with_argv [ARM64]: Current process exec - page table will be used on next context switch"
             );
         } else if is_scheduled {
-            log::info!(
+            log::debug!(
                 "exec_process_with_argv [ARM64]: Process {} is scheduled - new page table will be used on next schedule",
                 pid.as_u64()
             );
