@@ -106,12 +106,5 @@ sdk_clean_archive() {
 # bitcode or data.
 # libm's support traits, which compiler_builtins' integer and float helpers use, are not math.
 sdk_no_libm_math() {
-    python3 -c '
-import re, sys
-mark = re.compile(rb"libm_math|compiler_builtins4math|compiler_builtins\.\.math\.\.|libm/src/math/(?!support/)")
-bad = [path for path in sys.argv[1:] if mark.search(open(path, "rb").read())]
-for path in bad:
-    print(f"build-sdk: {path} carries libm math", file=sys.stderr)
-sys.exit(1 if bad else 0)
-' "$@" || sdk_die "an SDK archive carries the libm crate's math"
+    python3 "$SDK_ROOT/scripts/libm_archive_guard.py" "$@" || sdk_die "an SDK archive carries the libm crate's math"
 }

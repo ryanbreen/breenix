@@ -1,6 +1,7 @@
 //! Boot-only, read-only witnesses for #813. No query performs a wake or transfer.
 use super::{errno, userptr, SyscallResult};
 use crate::ipc::fd::FdKind;
+use crate::ipc::pipe::{observe_pipe_writer, ObservedPipe};
 use crate::socket::object::SocketProto;
 use alloc::sync::Arc;
 
@@ -75,7 +76,7 @@ fn query(fd: u64, arg: u64) -> Result<(), u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
     enum Target {
         Sockets(Arc<crate::socket::object::Socket>, Arc<crate::socket::object::Socket>),
-        Pipe(Arc<spin::Mutex<crate::ipc::pipe::PipeBuffer>>, u64),
+        Pipe(ObservedPipe, u64),
     }
     let target = {
         let guard = crate::process::manager();
@@ -133,9 +134,9 @@ fn query(fd: u64, arg: u64) -> Result<(), u64> {
         Target::Pipe(buffer, kind) => {
             witness.kind = kind;
             witness.identity = Arc::as_ptr(&buffer) as u64;
-            let buffer = buffer.lock();
-            witness.queued = buffer.write_waiters.contains_waiter(witness.tid) as u64;
-            witness.occupancy = buffer.available() as u64;
+            let observation = observe_pipe_writer(&buffer, witness.tid);
+            witness.queued = observation.queued as u64;
+            witness.occupancy = observation.occupancy as u64;
             witness.capacity = crate::ipc::pipe::PIPE_BUF_SIZE as u64;
             witness.atomic_limit = crate::ipc::pipe::PIPE_BUF as u64;
         }

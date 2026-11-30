@@ -354,18 +354,71 @@ fn path_dependencies_except(manifest: &Path, except: &str) -> Vec<(PathBuf, bool
     let doc: toml::Value = fs::read_to_string(manifest).unwrap().parse().unwrap();
     let base = manifest.parent().unwrap();
     let mut out = Vec::new();
-    let mut collect = |doc: &toml::Value| for kind in ["dependencies", "build-dependencies"] {
+    let mut collect = |doc: &toml::Value, top_level| for kind in ["dependencies", "build-dependencies"] {
         for (key, dep) in doc.get(kind).and_then(toml::Value::as_table).into_iter().flatten() {
             let package = dep.get("package").and_then(toml::Value::as_str).unwrap_or(key);
-            if package.replace('_', "-") == except { continue; }
+            if package.replace('_', "-") == except {
+                assert!(top_level && kind == "dependencies" && key == except
+                    && dep.get("path").and_then(toml::Value::as_str) == Some("../../libs/libimg-encode"),
+                    "unexpected direct PNG encoder dependency: {kind}.{key}");
+                continue;
+            }
             if let Some(path) = dep.get("path").and_then(toml::Value::as_str) {
                 out.push((base.join(path).join("Cargo.toml"), selects_suite_artifacts(dep)));
             }
         }
     };
-    collect(&doc);
-    for target in doc.get("target").and_then(toml::Value::as_table).into_iter().flat_map(|t| t.values()) { collect(target); }
+    collect(&doc, true);
+    for target in doc.get("target").and_then(toml::Value::as_table).into_iter().flat_map(|t| t.values()) { collect(target, false); }
     out
+}
+
+// DEV-116(3) permits one direct encoder call in Gus Kit's file-save helper.
+const GUSKIT_SAVE: &str = "userspace/programs/src/guskit/files.rs";
+
+fn check_encoder_source(relative: &str, source: &str, names: &[String]) {
+    use proc_macro2::{TokenStream, TokenTree};
+    use quote::ToTokens;
+
+    fn count_names(tokens: TokenStream, names: &[String]) -> usize {
+        tokens.into_iter().map(|token| match token {
+            TokenTree::Ident(id) => usize::from(id == "libimg_encode" || names.iter().any(|name| id == name)),
+            TokenTree::Group(group) => count_names(group.stream(), names),
+            _ => 0,
+        }).sum()
+    }
+
+    struct DirectCalls(usize);
+    impl<'ast> Visit<'ast> for DirectCalls {
+        fn visit_expr_call(&mut self, call: &'ast ExprCall) {
+            if let Expr::Path(path) = &*call.func {
+                if path.qself.is_none() && path.path.segments.len() == 2
+                    && path.path.segments[0].ident == "libimg_encode"
+                    && path.path.segments[1].ident == "encode"
+                {
+                    self.0 += 1;
+                }
+            }
+            visit::visit_expr_call(self, call);
+        }
+        // Local items do not form part of the file-save function's call site.
+        fn visit_item(&mut self, _: &'ast syn::Item) {}
+    }
+
+    let file = syn::parse_file(source).expect("owned Rust source must parse");
+    let total = count_names(file.to_token_stream(), names);
+    if relative == GUSKIT_SAVE {
+        let mut calls = DirectCalls(0);
+        let save = file.items.iter().find_map(|item| match item {
+            syn::Item::Fn(function) if function.sig.ident == "encode" => Some(function),
+            _ => None,
+        }).expect("Gus Kit file-save encoder");
+        calls.visit_block(&save.block);
+        assert_eq!(calls.0, 1, "{relative}: file save must call libimg-encode directly once");
+        assert_eq!(total, 1, "{relative}: PNG encoder reach outside Gus Kit's file-save call");
+    } else {
+        assert_eq!(total, 0, "{relative}: PNG encoder reach outside a suite or the Gus Kit save route");
+    }
 }
 
 #[test]
@@ -378,14 +431,14 @@ fn png_encoder_is_unreachable_from_upload_capable_crates() {
             "{krate}: PNG encoder reachable through production dependencies");
     }
     // Ruling B26: the suites share userspace/programs' manifest with the installed programs, so
-    // its direct encoder dependency is the suites' expectation allowance, as libgfx-ref's is.
-    // No other dependency may reach the encoder, and no source outside a suite may name it.
+    // its direct encoder dependency serves suite expectations and the DEV-116(3) save route.
     let programs = root.join("userspace/programs/Cargo.toml");
     for (dependency, suite_artifacts) in path_dependencies_except(&programs, "libimg-encode") {
         assert!(!encoder_reachable(&dependency, suite_artifacts, &mut HashSet::new()),
             "userspace/programs: PNG encoder reachable through {}", dependency.display());
     }
     let ui = root.join("libs/libuitest/Cargo.toml");
+    assert!(!encoder_reachable(&ui, false, &mut HashSet::new()), "libuitest enables the encoder outside suite-artifacts");
     assert!(encoder_reachable(&ui, true, &mut HashSet::new()), "suite artifact producers require the PNG encoder");
     let doc: toml::Value = fs::read_to_string(&programs).unwrap().parse().unwrap();
     let features = doc["features"].as_table().unwrap();
@@ -399,8 +452,7 @@ fn png_encoder_is_unreachable_from_upload_capable_crates() {
         let relative = path.strip_prefix(root).unwrap().to_string_lossy().into_owned();
         if relative.contains("/suite_") { continue; }
         let source = fs::read_to_string(&path).unwrap();
-        assert!(!source.contains("libimg_encode") && !reference_uses(&source, &names),
-            "{relative}: names the PNG encoder outside a suite");
+        check_encoder_source(&relative, &source, &names);
     }
 }
 

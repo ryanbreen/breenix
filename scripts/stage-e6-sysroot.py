@@ -22,6 +22,7 @@ import sys
 import tempfile
 import tomllib
 
+from libm_archive_guard import require_clean_archives
 from userspace_generation import ARCHES, MARKER, TARGETS, digest, verify_inputs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,9 +166,7 @@ def stage(arch, snapshot, output, rustc=None):
                     raise ValueError(f'{name}: missing or ambiguous {component} archive')
             if panic == 'unwind':
                 build_bunwind(work, result, record, manifest, target, lib, cargo, build_env)
-            subprocess.run(['bash', '-c', '. "$1"; shift; sdk_no_libm_math "$@"',
-                            'stage-e6-sysroot', ROOT / 'sdk/builder/lib.sh', *sorted(lib.glob('*.rlib'))],
-                           env=env, check=True)
+            require_clean_archives(sorted(lib.glob('*.rlib')))
 
         if arch == 'x86_64':
             # The staged C-facing alias has the same ABI as ordinary Rust.

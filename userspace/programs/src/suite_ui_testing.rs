@@ -45,6 +45,10 @@ mod settle_composite;
 mod proof;
 use breenix_suite::suite::{case, category, suite, Suite};
 
+fn encode_reference(image: &libimg::png::Image) -> Result<Vec<u8>, String> {
+    libimg_encode::encode(image).map_err(|error| format!("reference encode: {error:?}"))
+}
+
 static SUITE: Suite = suite("ui-testing", "UI test framework", &[
     category("runner", "Proof executor & subreaper", &[
         // A clean scenario run in the inner executor returns Pass. (claim-lint:ok: docs/gui/plan.md section 17 specifies this future case.)

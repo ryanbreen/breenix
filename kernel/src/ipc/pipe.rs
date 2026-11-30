@@ -322,6 +322,25 @@ impl PipeBuffer {
     }
 }
 
+#[cfg(feature = "boot_tests")]
+pub(crate) type ObservedPipe = alloc::sync::Arc<spin::Mutex<PipeBuffer>>;
+
+#[cfg(feature = "boot_tests")]
+pub(crate) struct PipeWriteObservation {
+    pub queued: bool,
+    pub occupancy: usize,
+}
+
+/// Boot witness: snapshot the writer's queue membership and pipe usage together.
+#[cfg(feature = "boot_tests")]
+pub(crate) fn observe_pipe_writer(buffer: &ObservedPipe, tid: u64) -> PipeWriteObservation {
+    let buffer = buffer.lock();
+    PipeWriteObservation {
+        queued: buffer.write_waiters.contains_waiter(tid),
+        occupancy: buffer.available(),
+    }
+}
+
 /// Create a new pipe
 ///
 /// Returns (read_buffer, write_buffer) where both point to the same underlying buffer
