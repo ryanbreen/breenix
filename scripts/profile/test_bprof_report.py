@@ -111,8 +111,14 @@ class ReportTest(unittest.TestCase):
         cpus = [
             # samples, dropped, idle_samples, ticks, irq_time, idle_time, csw, irqs
             (0, 0, 10, 100, 100_000, 400_000, 5, 50),
-            (0, 1, 20, 100, 100_000, 400_000, 7, 60),
+            (0, 0, 20, 100, 100_000, 400_000, 7, 60),
         ]
+        # The profiled kernel: one function at each EL1 sample's PC.
+        self.kernel = self.dir / "kernel-aarch64"
+        make_elf(self.kernel, 0xffff0000_00001000, 0x1000,
+                 [(0xffff0000_00001000, 0x100, "sys_read"),
+                  (0xffff0000_00002000, 0x100, "anon_fault"),
+                  (0xffff0000_00003000, 0x100, "kthread_loop")])
         syscalls = {63: (10, 10, 50_000, 9_000), 93: (1, 0, 0, 0)}
         faults = {0: (4, 8_000), 3: (2, 2_000)}
         block = {0: (3, 12288, 30_000)}
@@ -131,7 +137,7 @@ class ReportTest(unittest.TestCase):
 
         symbolizer = bprof_report.Symbolizer(tool=None)
         elves = bprof_report.index_elves([self.dir])
-        report = bprof_report.analyse(dump, kernel=None, elves=elves, symbolizer=symbolizer,
+        report = bprof_report.analyse(dump, kernel=self.kernel, elves=elves, symbolizer=symbolizer,
                                       names=self.names)
         # 2 s on 2 CPUs; idle 0.8 s and IRQs 0.2 s; 3 s busy shared by 8 samples.
         # The masked-return sample is read's kernel time, not user time.
@@ -145,6 +151,8 @@ class ReportTest(unittest.TestCase):
         self.assertAlmostEqual(groups["kernel-thread"], 3.0 / 8)
         self.assertEqual(report["masked_samples"], 1)
         self.assertIn((bprof_report.MASKED, 1), report["kernel_functions"])
+        for function in ("sys_read", "anon_fault", "kthread_loop"):
+            self.assertIn((function, 1), report["kernel_functions"])
         functions = {(image, name): count for image, name, count in report["user_functions"]}
         self.assertEqual(functions[("/usr/bin/tool", "tool_loop")], 2)
         self.assertEqual(functions[("/usr/bin/tool", "tool_main")], 1)
@@ -152,10 +160,11 @@ class ReportTest(unittest.TestCase):
         read = next(row for row in report["syscalls"] if row["number"] == 63)
         self.assertAlmostEqual(read["mean_us"], 5000.0)
         self.assertEqual(read["samples"], 2)
-        self.assertEqual(report["dropped"], 1)
+        self.assertEqual(report["dropped"], 0)
         self.assertEqual(report["context_switches"], 12)
         text = bprof_report.render("case", report)
         self.assertIn("| read | 63 | 10 | 10 |", text)
+        self.assertNotIn("partial", text)
 
     def test_truncated_dump_refused(self):
         with self.assertRaises(bprof_report.DumpError):
@@ -163,11 +172,80 @@ class ReportTest(unittest.TestCase):
         with self.assertRaises(bprof_report.DumpError):
             bprof_report.parse_dump(b"NOTPROF!" + self.dump_bytes[8:])
 
-    def test_syscall_names_from_kernel_table(self):
-        names = bprof_report.syscall_names()
+    def test_full_ring_leaves_the_unsampled_part_unattributed(self):
+        # CPU 0 was busy for the whole 2 s window. Its ring kept 4 kernel samples
+        # (read) and dropped the next 12, so only a quarter of its busy time is
+        # known to be read's; the rest must not be extrapolated from those 4.
+        ctx_read = (1 << 16) | 63
+        samples = [(0, 0xffff0000_00001000, 1_000_100 + n, 7, 9, ctx_read, 1) for n in range(4)]
+        cpus = [(0, 12, 0, 16, 0, 0, 0, 0), (0, 0, 0, 0, 0, 0, 0, 0)]
+        dump = bprof_report.parse_dump(make_dump(samples, [], [], {}, {}, {}, cpus,
+                                                 1_000_000, 3_000_000))
+        report = bprof_report.analyse(dump, names=self.names)
+        groups = bprof_report.time_split_groups(report["split"])
+        self.assertAlmostEqual(report["cpu_s"], 2.0)
+        self.assertAlmostEqual(report["split"]["kernel-syscall read"], 2.0 * 4 / 16)
+        self.assertAlmostEqual(groups["unattributed"], 2.0 * 12 / 16)
+        self.assertIn("partial", bprof_report.render("case", report))
+
+    def test_image_is_the_mapping_live_at_the_sample(self):
+        # A library pid 7 unmapped at 2.0 s, and tool, recorded at its exit at 2.9 s.
+        # A sample in tool at 1.5 s belongs to tool, though the library's record
+        # is the first after it; a sample after the last record has no image.
+        images = [(2_000_000, 7, 5, 0x20000, 0x21000, 0, 1, 50),
+                  (2_900_000, 7, 5, 0x10000, 0x12000, 1, 1, 42)]
+        names = [(1, 42, b"/usr/bin/tool"), (1, 50, b"/usr/lib/libx.so")]
+        samples = [(0, 0x10150, 1_500_000, 7, 9, 0, 0), (0, 0x10010, 2_950_000, 7, 9, 0, 0)]
+        cpus = [(0, 0, 0, 2, 0, 0, 0, 0), (0, 0, 0, 0, 0, 0, 0, 0)]
+        dump = bprof_report.parse_dump(make_dump(samples, images, names, {}, {}, {}, cpus,
+                                                 1_000_000, 3_000_000))
+        report = bprof_report.analyse(dump, elves=bprof_report.index_elves([self.dir]),
+                                      symbolizer=bprof_report.Symbolizer(tool=None), names=self.names)
+        functions = {(image, name): count for image, name, count in report["user_functions"]}
+        self.assertEqual(functions.get(("/usr/bin/tool", "tool_loop")), 1)
+        self.assertEqual(functions.get(("[pid 7, no image]", "0x10010")), 1)
+
+    def test_elves_are_found_by_guest_path(self):
+        # Two different host ELFs share the name "tool": a guest "/usr/bin/tool" is
+        # left unresolved rather than matched to either. The rig names the -Oz
+        # bbench, uploaded as bbench-oz, by its guest path.
+        other = self.dir / "other"
+        other.mkdir()
+        make_elf(other / "tool", 0x400000, 0x1000, [(0x400100, 0x200, "other_loop")])
+        variant = self.dir / "oz"
+        variant.mkdir()
+        make_elf(variant / "bbench", 0x400000, 0x1000, [(0x400100, 0x200, "bench_loop")])
+        guest_oz = "/etc/breenix/test-ssh/home/bbench/bin/bbench-oz"
+        images = [(2_900_000, 7, 5, 0x10000, 0x12000, 1, 1, 42),
+                  (2_900_000, 8, 5, 0x30000, 0x32000, 1, 1, 60)]
+        names = [(1, 42, b"/usr/bin/tool"), (1, 60, guest_oz.encode())]
+        samples = [(0, 0x10150, 1_500_000, 7, 9, 0, 0), (1, 0x30150, 1_500_000, 8, 10, 0, 0)]
+        cpus = [(0, 0, 0, 1, 0, 0, 0, 0), (0, 0, 0, 1, 0, 0, 0, 0)]
+        dump = bprof_report.parse_dump(make_dump(samples, images, names, {}, {}, {}, cpus,
+                                                 1_000_000, 3_000_000))
+        elves = bprof_report.index_elves([self.dir, other], guests={guest_oz: variant / "bbench"})
+        report = bprof_report.analyse(dump, elves=elves, symbolizer=bprof_report.Symbolizer(tool=None),
+                                      names=self.names)
+        functions = {(image, name): count for image, name, count in report["user_functions"]}
+        self.assertEqual(functions.get((guest_oz, "bench_loop")), 1)
+        self.assertEqual(functions.get(("/usr/bin/tool", "+0x150")), 1)
+        self.assertNotIn(("/usr/bin/tool", "tool_loop"), functions)
+        self.assertNotIn(("/usr/bin/tool", "other_loop"), functions)
+
+    def test_profile_syscall_name_comes_from_the_kernel_source(self):
+        tree = self.dir / "tree/kernel/src"
+        (tree / "syscall").mkdir(parents=True)
+        (tree / "syscall/mod.rs").write_text(
+            '    #[cfg(target_arch = "aarch64")]\n    pub fn from_u64(value: u64) -> Option<Self> {\n'
+            "        match value {\n            63 => Some(Self::Read),\n            _ => None,\n"
+            "        }\n    }\n")
+        names = bprof_report.syscall_names(tree / "syscall/mod.rs")
         self.assertEqual(names.get(63), "read")
-        self.assertEqual(names.get(64), "write")
-        self.assertEqual(names.get(520), "profile")
+        self.assertNotIn(520, names, "a kernel without the profiler names syscall 520")
+        (tree / "profile").mkdir()
+        (tree / "profile/mod.rs").write_text("pub const SYSCALL: u64 = 520;\n")
+        self.assertEqual(bprof_report.syscall_names(tree / "syscall/mod.rs").get(520), "profile")
+        self.assertEqual(bprof_report.syscall_names().get(520), "profile")
 
 
 if __name__ == "__main__":
