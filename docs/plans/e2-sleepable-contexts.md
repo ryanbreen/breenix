@@ -1737,6 +1737,13 @@ The builder resolved these details against the code. Each has one sentence of re
     hand-off it drove; E1-13 had edited it to follow `begin_fork`'s fallible copies, which no other host
     test calls. It drives `begin_fork` through the shared `Arc` and checks that a refused thread copy
     takes no PID or claim; the hand-off case stays with the row count.
+- **A child's row takes its inherited limits before its space is built (#3375 review).** The space
+  enforces RLIMIT_AS, RLIMIT_DATA, RLIMIT_STACK and RLIMIT_MEMLOCK from `Mapping::limits` while getrlimit
+  and setrlimit use the row's `limits`, so `Process::try_fork_child` makes the fork child's copy, spawn
+  takes `SpawnInherit::limits` before `Mapping::new`, and `publish_child_memory` publishes the space with
+  the row's `Arc`; `copy_process_state` and `finish_build` no longer replace it, because they run after
+  the mapping exists. `tests/subreaper_reparent.rs`, which compiles `try_fork_child` against stand-ins,
+  gains a stand-in `Limits` and checks the child's copy.
 
 ### E2.9: restartable sleeping faults
 

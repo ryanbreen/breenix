@@ -1168,6 +1168,11 @@ impl ProcessManager {
             );
         }
         process.cred = cred.clone();
+        // A spawned child's inherited limits, before its mapping is built:
+        // the space enforces the limits the row reports (#3375 review).
+        if let Some(inherit) = inherit.as_ref() {
+            process.limits = inherit.limits.clone();
+        }
         let mut space = crate::memory::address_space::Building::new(
             crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
             Some(page_table.publish()),
@@ -1261,7 +1266,8 @@ impl ProcessManager {
 
     /// The last steps of a build that can be refused, before the row is
     /// inserted: a spawned child takes what it inherits (`inherit`) and the
-    /// scheduler's copy of its main thread is made (E1-13).
+    /// scheduler's copy of its main thread is made (E1-13). Its limits were
+    /// taken before its mapping was built, which shares them.
     fn finish_build(
         process: &mut Process,
         inherit: Option<SpawnInherit>,
@@ -1274,7 +1280,6 @@ impl ProcessManager {
                 process.pgid = inherit.pgid;
                 process.cwd = inherit.cwd;
                 process.nice = inherit.nice;
-                process.limits = inherit.limits;
                 process
                     .fd_table
                     .set_limit(process.limits.get(crate::process::limits::NOFILE).soft);
@@ -1653,6 +1658,11 @@ impl ProcessManager {
             );
         }
         process.cred = cred.clone();
+        // A spawned child's inherited limits, before its mapping is built:
+        // the space enforces the limits the row reports (#3375 review).
+        if let Some(inherit) = inherit.as_ref() {
+            process.limits = inherit.limits.clone();
+        }
         let mut space = crate::memory::address_space::Building::new(
             crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
             Some(page_table.publish()),
@@ -3428,6 +3438,9 @@ impl ProcessManager {
 
     /// Publish a fork child's address space in its row, just before the row
     /// is inserted. The fixtures that publish the table themselves pass none.
+    ///
+    /// The space enforces the row's own limits, which getrlimit reports
+    /// (#3375 review), whichever limits the copy built its mapping with.
     fn publish_child_memory(
         child_process: &mut Process,
         memory: &mut Option<ForkChildMemory>,
@@ -3435,9 +3448,10 @@ impl ProcessManager {
     ) {
         if let Some(memory) = memory.take() {
             let pid = child_process.id.as_u64();
-            let mapping = memory.mapping.unwrap_or_else(|| {
+            let mut mapping = memory.mapping.unwrap_or_else(|| {
                 crate::memory::address_space::Mapping::new(child_process.limits.clone(), pid)
             });
+            mapping.limits = child_process.limits.clone();
             let mut space = crate::memory::address_space::Building::new(mapping, Some(memory.page_table.publish()), pid);
             (space.tables.stack_bottom, space.tables.stack_top) = memory.stack;
             child_process.address_space = Some(space.finish_into(slot));

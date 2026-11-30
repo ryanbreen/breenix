@@ -577,7 +577,9 @@ impl Process {
     }
 
     /// Create a fork child without inheriting the parent's subreaper setting,
-    /// refused as `try_new` is.
+    /// refused as `try_new` is. The child gets its copy of the parent's limits
+    /// here, before its address space's mapping is built with them (#3375
+    /// review); a CLONE_VM child shares the parent's instead (`sys_clone_thread`).
     pub fn try_fork_child(
         id: ProcessId,
         name: String,
@@ -586,6 +588,7 @@ impl Process {
         fd_table: FdTable,
     ) -> Result<Self, alloc::alloc::AllocError> {
         let mut child = Self::try_with_fd_table(id, name, entry_point, fd_table)?;
+        child.limits = parent.limits.try_inherit()?;
         child.reaper = parent.reaper.try_fork_child()?;
         child.forked_without_exec = true;
         Ok(child)
