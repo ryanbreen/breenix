@@ -455,16 +455,38 @@ fn e1_11_has_no_infallible_runtime_allocations() {
     assert!(sites.is_empty(), "E1-11 allocation sites:\n{}", sites.join("\n"));
 }
 
+/// E1-16: `net/` and `socket/` have no unconditional allocation, every
+/// conditional site (a `push`, `insert` or `extend` the scan cannot tell
+/// from an unreserved one) lies in a function whose row is converted and so
+/// names the reservation that backs it, and each E1-16 row is converted.
 #[test]
 fn e1_16_has_no_unreserved_runtime_allocations() {
-    let scan = scan_kernel();
+    let inventory = inventory();
+    let rows = inventory["rows"].as_array().unwrap();
+    let converted: BTreeSet<(String, String)> = rows.iter()
+        .filter(|row| row["status"] == "converted")
+        .flat_map(|row| {
+            let file = row["file"].as_str().unwrap().to_string();
+            row["functions"].as_array().unwrap().iter()
+                .map(move |f| (file.clone(), f.as_str().unwrap().to_string()))
+        })
+        .collect();
     let net_or_socket = |file: &str| {
         file.starts_with("kernel/src/net/") || file.starts_with("kernel/src/socket/")
     };
-    let sites: Vec<_> = scan.unconditional.iter()
-        .filter(|((file, _), _)| net_or_socket(file))
+    let scan = scan_kernel();
+    let mut sites: Vec<_> = scan.sites.iter()
+        .filter(|(site @ (file, _), _)| {
+            net_or_socket(file)
+                && (scan.unconditional.contains_key(*site) || !converted.contains(*site))
+        })
         .map(|((file, function), line)| format!("{file}:{line} {function}"))
         .collect();
+    for row in rows {
+        if row["owner"] == "E1-16" && row["status"] != "converted" {
+            sites.push(format!("row not converted: {} {}", row["file"], row["functions"]));
+        }
+    }
     assert!(sites.is_empty(), "E1-16 allocation sites:\n{}", sites.join("\n"));
 }
 
