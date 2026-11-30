@@ -351,3 +351,34 @@ fn a_failed_worker_restart_leaves_admission_closed() {
     write_at(&fs, &node, 0, b"after");
     assert_eq!(read_at(&fs, &node, 0, 5), b"after");
 }
+
+/// #3384 review (Major): a throttled writer asks each mount holding dirty
+/// pages to freeze (`DirtyPool::ask_all`). A mount below its share of
+/// `background` freezes only for that ask, so a pass the heap refuses before
+/// the freeze must keep the ask for its memory retry, as it keeps an fsync's
+/// request; else the writer waits for the commit interval.
+#[test]
+fn a_freeze_ask_survives_a_refused_pass() {
+    let (_disk, fs) = formatted(0x98, 3_409_021, 16_384);
+    let node = create(&fs, b"asked");
+    write_at(&fs, &node, 0, &[0x5a; 4 * BS]);
+    let generation = durable(&fs);
+    {
+        let state = fs.inner.state.lock();
+        let pool = state.dirty_charge.pool();
+        let share = pool.limits().mount_background(pool.writers());
+        assert!(state.dirty_bytes.div_ceil(BS as u64) < share, "the mount is not below its background share");
+        pool.ask_all();
+    }
+    // The pass is refused before the freeze, as by a refused write group.
+    super::memory::hold(true);
+    fs.inner.state.lock().wait_for_memory();
+    let refused = measurement::as_worker(&fs, || fs.commit_due(0));
+    super::memory::hold(false);
+    assert_eq!(refused, Err(Errno(ENOMEM)));
+    assert_eq!(durable(&fs), generation);
+    // The worker's memory retry, with the interval not yet passed.
+    assert_eq!(measurement::as_worker(&fs, || fs.commit_due(0)), Ok(true),
+        "the retry did not freeze for the throttled writer's ask");
+    assert_eq!(durable(&fs), generation + 1);
+}
