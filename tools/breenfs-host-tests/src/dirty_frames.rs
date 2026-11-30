@@ -364,6 +364,33 @@ fn each_description_sees_a_failed_generation_once() {
     assert_eq!(fs.fsync_description(&node, false, &c), Ok(()), "a description opened after the failure");
 }
 
+/// A shrink refused the frame for the frozen generation's copy changes
+/// nothing: G freezes with pages 0 and 1; during G's drain page 2 is written
+/// in G+1, then a truncate to the middle of page 1 (whose frame G shares) is
+/// refused that copy's frame. The truncate returns ENOMEM, and after an fsync
+/// a cold mount reads G, G and H. Red on the old code, which trimmed G+1's
+/// dirty map before it took the copy, so page 2 read 00s.
+#[test]
+fn a_shrink_refused_the_frozen_copy_keeps_the_later_write() {
+    let (disk, fs, node) = formatted(0x89, 3_408_012, 16_384);
+    write_at(&fs, &node, 0, &[b'G'; 2 * BS]);
+    let (live, file) = (fs.clone(), node.clone());
+    let refused = commit_after(&fs, "drain-dirty", move || {
+        write_at(&live, &file, 2 * BS as u64, &[b'H'; BS]);
+        super::dirty_heap_bound::fail_allocation(BS, 1, || {
+            live.resize(&file, (BS + BS / 2) as u64, false, &|_| Ok(()))
+        })
+    });
+    assert_eq!(refused, Err(Errno(ENOMEM)), "the refused shrink");
+    let mut expected = vec![b'G'; 2 * BS];
+    expected.extend_from_slice(&[b'H'; BS]);
+    assert!(read_at(&fs, &node, 0, 4 * BS) == expected, "the file after the refused shrink");
+    fs.fsync(&node, false).unwrap();
+    let cold = observer(&disk, 3_408_013);
+    let cold_node = cold.open(node.ino).unwrap();
+    assert!(read_at(&cold, &cold_node, 0, 4 * BS) == expected, "the file on disk");
+}
+
 /// One step of the cache invariant's model sequences.
 #[derive(Clone, Copy, Debug)]
 enum Step {
