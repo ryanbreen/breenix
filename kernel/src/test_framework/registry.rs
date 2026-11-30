@@ -10532,7 +10532,28 @@ static INTERRUPT_TESTS: &[TestDef] = &[
         timeout_ms: 2000,
         stage: TestStage::PostScheduler,
     },
+    // E2.9: a nofault user copy whose fault would wait takes its fault exit
+    // (arch_impl::aarch64::user_space_probe, #3377 review M8).
+    TestDef {
+        name: "nofault_copy_that_would_wait_takes_its_fixup",
+        func: test_nofault_copy_that_would_wait_takes_its_fixup,
+        arch: Arch::Aarch64,
+        timeout_ms: 15000,
+        stage: TestStage::PostScheduler,
+    },
 ];
+
+/// E2.9's nofault-copy kernel test (`arch_impl::aarch64::user_space_probe`).
+fn test_nofault_copy_that_would_wait_takes_its_fixup() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch_impl::aarch64::user_space_probe::nofault_copy_that_would_wait_takes_its_fixup()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Pass
+    }
+}
 
 /// E2.9's sync-return kernel test (`arch_impl::aarch64::sync_return_probe`).
 fn test_slept_el1_exception_resumes_on_its_own_stack() -> TestResult {
