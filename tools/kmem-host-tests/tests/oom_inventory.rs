@@ -729,6 +729,26 @@ fn every_runtime_allocation_site_has_an_owner() {
     );
 }
 
+/// The x86-64 handler frame's xstate image is written from the thread's own
+/// signal scratch (`FpuState::standard`), which is allocated, fallibly, with
+/// the thread. Delivery therefore has no allocation to refuse: a refusal there
+/// left the signal pending and retried on every return, and the fallback
+/// trampoline was already on the user stack by then (#3383 review).
+#[test]
+fn x86_signal_frame_install_allocates_nothing() {
+    let file = "kernel/src/signal/delivery.rs";
+    let function = "install_user_handler_x86_64";
+    let scan = scan_kernel();
+    let apis = scan.all_apis.get(&(file.to_string(), function.to_string()));
+    assert!(apis.is_none(), "{file} {function} allocates: {apis:?}");
+    let source = std::fs::read_to_string(repo().join(file)).unwrap();
+    let start = source.find(&format!("fn {function}(")).expect("installer present");
+    let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
+    for fallible in ["try_reserve", "Vec::new", "Box::try_new"] {
+        assert!(!body.contains(fallible), "{file} {function} calls {fallible}");
+    }
+}
+
 #[test]
 fn a_row_without_owner_error_or_rollback_is_refused() {
     let complete = serde_json::json!({
