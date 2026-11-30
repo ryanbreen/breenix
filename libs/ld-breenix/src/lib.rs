@@ -3,11 +3,15 @@
 
 //! Slice-based ELF64 dynamic linking for the Breenix interpreter.
 
+#[cfg(test)]
+extern crate std;
+
 mod elf;
 mod object;
 #[cfg(feature = "interpreter")]
 pub mod runtime;
 mod scope;
+mod symbol_hash;
 #[path = "../../libbreenix-libc/src/tls_module.rs"]
 pub mod tls_module;
 #[path = "../../libbreenix-libc/src/tls_variant_i.rs"]

@@ -285,7 +285,10 @@ if [[ "$KD_LIBC" == 1 ]]; then
     shared_manifest="$(python3 "$PROJECT_ROOT/scripts/rust-host/prepare-kd-libc.py" \
         "$libc_dir" "$kd_dir/libc-source" "$ARCH")"
     libc_target="$HOSTED_TARGET_JSON"
+    libc_hash_style=sysv
     if [[ "$ARCH" == aarch64 ]]; then
+        # ARM stages the source-built DSO. The x86-64 DSO is still byte-pinned.
+        libc_hash_style=both
         # Rust emits an archive here. LLD makes the DSO separately, so keep
         # the archive and CRT on the target settings used for the libc pin.
         libc_target="$kd_dir/libc-source/$TARGET_DIR-hosted.json"
@@ -310,7 +313,7 @@ PY
         .rodata.breenix_dso_handle=.data.rel.ro.breenix_dso_handle,alloc,load,data,contents \
         "$kd_dir/libc/$TARGET_DIR-hosted/release/libc.a" "$kd_dir/libc-pic.a"
     python3 "$PROJECT_ROOT/scripts/libc-clean-archive.py" --archive "$kd_dir/libc-pic.a" --tool-dir "$rust_tools" --shared-libc "$ARCH"
-    "$rust_tools/gcc-ld/ld.lld" -shared --no-undefined --fatal-warnings --eh-frame-hdr --hash-style=sysv \
+    "$rust_tools/gcc-ld/ld.lld" -shared --no-undefined --fatal-warnings --eh-frame-hdr --hash-style="$libc_hash_style" \
         -soname libc.so --version-script "$libc_dir/hosted-libc.exports" \
         -o "$kd_dir/libc.so" --whole-archive "$kd_dir/libc-pic.a" --no-whole-archive
     rlibs="$(python3 - "$kd_dir/libc-build.jsonl" <<'PY'

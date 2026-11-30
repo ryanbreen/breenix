@@ -1,6 +1,10 @@
+#[cfg(test)]
+mod review_checks;
+
 use core::ops::Range;
 
 use crate::elf::{Bytes, Image, Machine, PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_TLS};
+use crate::symbol_hash::{SymbolHash, SymbolName};
 use crate::tls_module::TlsModule;
 use crate::tls_variant_i::StaticTls;
 use crate::{Error, ErrorKind};
@@ -31,6 +35,7 @@ const DT_FLAGS: u64 = 30;
 const DT_PREINIT_ARRAY: u64 = 32;
 const DT_PREINIT_ARRAYSZ: u64 = 33;
 const DT_RELR: u64 = 36;
+const DT_GNU_HASH: u64 = 0x6fff_fef5;
 const DT_VERSYM: u64 = 0x6fff_fff0;
 const DYN_SIZE: u64 = 16;
 const SYMBOL_SIZE: u64 = 24;
@@ -78,9 +83,8 @@ pub struct Object<'a> {
     dynamic: Bytes<'a>,
     strings: Bytes<'a>,
     symbols: Bytes<'a>,
-    hash: Bytes<'a>,
-    buckets: u64,
-    chains: u64,
+    hash: SymbolHash<'a>,
+    symbol_count: u64,
     rela: Option<Bytes<'a>>,
     plt: Option<Bytes<'a>>,
     #[cfg(feature = "interpreter")]
@@ -127,6 +131,7 @@ struct Entry {
 
 struct Tags<'a> {
     entries: [Option<Entry>; DT_RELR as usize + 1],
+    gnu_hash: Option<Entry>,
     dynamic: Bytes<'a>,
 }
 
@@ -136,6 +141,7 @@ impl<'a> Tags<'a> {
             return Err(dynamic.error(ErrorKind::InvalidDynamic));
         }
         let mut entries = [None; DT_RELR as usize + 1];
+        let mut gnu_hash = None;
         for offset in (0..dynamic.data.len() as u64).step_by(DYN_SIZE as usize) {
             let kind = dynamic.u64(offset)?;
             let entry = Entry {
@@ -145,6 +151,7 @@ impl<'a> Tags<'a> {
             if kind == 0 {
                 return Ok(Self {
                     entries,
+                    gnu_hash,
                     dynamic: dynamic.slice(0, offset)?,
                 });
             }
@@ -159,7 +166,9 @@ impl<'a> Tags<'a> {
                     ..dynamic.error(ErrorKind::UnsupportedDynamic(kind))
                 });
             }
-            if matches!(
+            let duplicate = if kind == DT_GNU_HASH {
+                gnu_hash.replace(entry).is_some()
+            } else if matches!(
                 kind,
                 DT_PLTRELSZ
                     | DT_SONAME
@@ -180,8 +189,12 @@ impl<'a> Tags<'a> {
                     | DT_FLAGS
                     | DT_PREINIT_ARRAY
                     | DT_PREINIT_ARRAYSZ
-            ) && entries[kind as usize].replace(entry).is_some()
-            {
+            ) {
+                entries[kind as usize].replace(entry).is_some()
+            } else {
+                false
+            };
+            if duplicate {
                 return Err(Error {
                     offset: entry.offset,
                     ..dynamic.error(ErrorKind::InvalidDynamic)
@@ -274,7 +287,7 @@ impl<'a> Object<'a> {
         Self::from_image(unsafe { Image::from_mapped(name, headers, bias, entry, snapshot)? })
     }
 
-    fn from_image(image: Image<'a>) -> Result<Self, Error<'a>> {
+    pub(crate) fn from_image(image: Image<'a>) -> Result<Self, Error<'a>> {
         let mut dynamic = None;
         let mut relro = None;
         let mut tls = None;
@@ -360,18 +373,26 @@ impl<'a> Object<'a> {
             .map(|entry| string(strings, entry))
             .transpose()?;
 
-        let hash_tag = tags.require(DT_HASH)?;
-        let hash_header = image.file_at(hash_tag.value, 8, hash_tag.offset)?;
-        let buckets = u64::from(hash_header.u32(0)?);
-        let chains = u64::from(hash_header.u32(4)?);
-        if buckets == 0 || chains == 0 {
-            return Err(hash_header.error(ErrorKind::InvalidHash));
-        }
-        // The counts are 32-bit ELF words. Their sum and byte sizes fit u64.
-        let hash = image.file_at(hash_tag.value, 4 * (2 + buckets + chains), hash_tag.offset)?;
+        let sysv = tags
+            .get(DT_HASH)
+            .map(|tag| {
+                let header = image.file_at(tag.value, 8, tag.offset)?;
+                Ok((tag, header, SymbolHash::sysv_count(header)?))
+            })
+            .transpose()?;
+        let (hash, symbol_count) = if let Some(tag) = tags.gnu_hash {
+            SymbolHash::gnu(image, tag.value, tag.offset, sysv.map(|(_, _, count)| count))?
+        } else if let Some((tag, header, count)) = sysv {
+            (SymbolHash::sysv(image, tag.value, tag.offset, header, count)?, count)
+        } else {
+            return Err(dynamic.error(ErrorKind::InvalidDynamic));
+        };
         tags.expect_value(DT_SYMENT, SYMBOL_SIZE)?;
         let symtab = tags.require(DT_SYMTAB)?;
-        let symbols = image.file_at(symtab.value, SYMBOL_SIZE * chains, symtab.offset)?;
+        let size = SYMBOL_SIZE
+            .checked_mul(symbol_count)
+            .ok_or_else(|| image.at(symtab.offset, ErrorKind::InvalidHash))?;
+        let symbols = image.file_at(symtab.value, size, symtab.offset)?;
 
         let rela = if let Some((entry, size)) = tags.pair(DT_RELA, DT_RELASZ, RELA_SIZE)? {
             tags.expect_value(DT_RELAENT, RELA_SIZE)?;
@@ -391,8 +412,7 @@ impl<'a> Object<'a> {
             strings,
             symbols,
             hash,
-            buckets,
-            chains,
+            symbol_count,
             rela,
             plt,
             #[cfg(feature = "interpreter")]
@@ -471,7 +491,7 @@ impl<'a> Object<'a> {
         })
     }
 
-    fn symbol_address(self, symbol: Symbol<'a>) -> Result<u64, Error<'a>> {
+    fn symbol_address(&self, symbol: Symbol<'a>) -> Result<u64, Error<'a>> {
         // TLS offsets and indirect functions require other handling.
         if !matches!(symbol.kind, 0..=3) {
             return Err(self.at(symbol.offset, ErrorKind::InvalidSymbol));
@@ -486,36 +506,57 @@ impl<'a> Object<'a> {
         }
     }
 
-    /// Find an externally visible definition in this object's SysV hash table.
+    /// Find an externally visible definition using this object's preferred hash table.
     pub fn lookup(self, name: &[u8]) -> Result<Option<u64>, Error<'a>> {
-        self.lookup_symbol(name)?
+        if name.contains(&0) {
+            return Ok(None);
+        }
+        let query = SymbolName::new(name);
+        self.lookup_symbol(&query)?
             .map(|symbol| self.symbol_address(symbol))
             .transpose()
     }
 
-    fn lookup_symbol(self, name: &[u8]) -> Result<Option<Symbol<'a>>, Error<'a>> {
-        let bucket = u64::from(elf_hash(name)) % self.buckets;
-        let mut link = 4 * (2 + bucket);
-        // An index visited twice can't lead to an unseen definition.
-        for _ in 0..self.chains {
-            let index = u64::from(self.hash.u32(link)?);
-            if index == 0 {
+    pub(crate) fn name_hash(&self, query: &SymbolName<'_>) -> u32 {
+        self.hash.name_hash(query)
+    }
+
+    fn lookup_symbol(&self, query: &SymbolName<'_>) -> Result<Option<Symbol<'a>>, Error<'a>> {
+        self.hash.find(query, self.symbol_count, |index| {
+            let bytes = self.symbols.slice(index * SYMBOL_SIZE, SYMBOL_SIZE)?;
+            let info = bytes.u16(4)?;
+            let binding = (info as u8) >> 4;
+            let visibility = ((info >> 8) as u8) & 3;
+            let section = bytes.u16(6)?;
+            if section == SHN_UNDEF
+                || !matches!(binding, STB_GLOBAL | STB_WEAK)
+                || !matches!(visibility, STV_DEFAULT | STV_PROTECTED)
+            {
                 return Ok(None);
             }
-            if index >= self.chains {
-                break;
+            let start = bytes.u32(0)? as usize;
+            // The requested name already has a length. Candidate names only
+            // need to match that many bytes followed by their NUL terminator.
+            let tail = self
+                .strings
+                .data
+                .get(start..)
+                .filter(|tail| !tail.is_empty())
+                .ok_or_else(|| bytes.error(ErrorKind::InvalidString))?;
+            let length = query.bytes.len();
+            if tail.get(length) != Some(&0) || tail.get(..length) != Some(query.bytes) {
+                return Ok(None);
             }
-            let symbol = self.symbol(index)?;
-            if symbol.name == name
-                && symbol.section != SHN_UNDEF
-                && matches!(symbol.binding, STB_GLOBAL | STB_WEAK)
-                && matches!(symbol.visibility, STV_DEFAULT | STV_PROTECTED)
-            {
-                return Ok(Some(symbol));
-            }
-            link = 4 * (2 + self.buckets + index);
-        }
-        Err(self.at(self.hash.offset + link, ErrorKind::InvalidHash))
+            Ok(Some(Symbol {
+                name: &tail[..length],
+                offset: bytes.offset,
+                binding,
+                visibility,
+                kind: (info as u8) & 15,
+                section,
+                value: bytes.u64(8)?,
+            }))
+        })
     }
 
     /// Search an already ordered scope, stopping at its first definition.
@@ -523,9 +564,20 @@ impl<'a> Object<'a> {
         objects: impl IntoIterator<Item = Self>,
         name: &[u8],
     ) -> Result<Option<u64>, Error<'a>> {
+        if name.contains(&0) {
+            return Ok(None);
+        }
+        Ok(Self::lookup_named_scope(objects, &SymbolName::new(name))?
+            .map(|(_, address)| address))
+    }
+
+    pub(crate) fn lookup_named_scope(
+        objects: impl IntoIterator<Item = Self>,
+        query: &SymbolName<'_>,
+    ) -> Result<Option<(&'a [u8], u64)>, Error<'a>> {
         for object in objects {
-            if let Some(address) = object.lookup(name)? {
-                return Ok(Some(address));
+            if let Some(symbol) = object.lookup_symbol(query)? {
+                return Ok(Some((symbol.name, object.symbol_address(symbol)?)));
             }
         }
         Ok(None)
@@ -579,7 +631,7 @@ impl<'a> Object<'a> {
             .find(|segment| segment.kind == crate::elf::PT_LOAD)?
             .address
             + self.bias();
-        let nearest = (1..self.chains)
+        let nearest = (1..self.symbol_count)
             .filter_map(|index| {
                 let symbol = self.symbol(index).ok()?;
                 let value = self.symbol_address(symbol).ok()?;
@@ -598,11 +650,16 @@ impl<'a> Object<'a> {
         })
     }
 
-    fn resolve(self, scope: &[Self], index: u64, offset: u64) -> Result<u64, Error<'a>> {
+    fn resolve(
+        &self,
+        resolver: &mut Resolver<'_, 'a>,
+        index: u64,
+        offset: u64,
+    ) -> Result<u64, Error<'a>> {
         if index == 0 {
             return Ok(0);
         }
-        if index >= self.chains {
+        if index >= self.symbol_count {
             return Err(self.at(offset, ErrorKind::InvalidRelocation));
         }
         let symbol = self.symbol(index)?;
@@ -615,8 +672,8 @@ impl<'a> Object<'a> {
             if symbol.section != SHN_UNDEF {
                 return self.symbol_address(symbol);
             }
-        } else if let Some(address) = Self::lookup_scope(scope.iter().copied(), symbol.name)? {
-            return Ok(address);
+        } else if let Some((slot, definition)) = resolver.lookup(symbol.name)? {
+            return resolver.objects[slot].symbol_address(definition);
         }
         if symbol.section == SHN_UNDEF && symbol.binding == STB_WEAK {
             return Ok(0);
@@ -628,8 +685,8 @@ impl<'a> Object<'a> {
     }
 
     fn tlsdesc_offset(
-        self,
-        scope: &[Self],
+        &self,
+        resolver: &mut Resolver<'_, 'a>,
         index: u64,
         addend: i64,
         entry: Bytes<'a>,
@@ -639,22 +696,17 @@ impl<'a> Object<'a> {
         let mut owner = self;
         let mut value = 0;
         if index != 0 {
-            if index >= self.chains {
+            if index >= self.symbol_count {
                 return Err(invalid());
             }
             let mut symbol = self.symbol(index)?;
             if symbol.binding != STB_LOCAL && symbol.visibility == STV_DEFAULT {
-                let mut definition = None;
-                for &object in scope {
-                    if let Some(found) = object.lookup_symbol(symbol.name)? {
-                        definition = Some((object, found));
-                        break;
-                    }
-                }
-                (owner, symbol) = definition.ok_or_else(|| Error {
+                let (slot, definition) = resolver.lookup(symbol.name)?.ok_or_else(|| Error {
                     detail: symbol.name,
                     ..entry.error(ErrorKind::UndefinedSymbol)
                 })?;
+                owner = &resolver.objects[slot];
+                symbol = definition;
             }
             if symbol.kind != STT_TLS
                 || !matches!(symbol.binding, STB_LOCAL | STB_GLOBAL | STB_WEAK)
@@ -666,7 +718,7 @@ impl<'a> Object<'a> {
         }
 
         let mut layout = StaticTls::new();
-        for &object in scope {
+        for object in resolver.objects {
             if let Some(template) = object.tls {
                 let base = layout.push(template).ok_or_else(invalid)? as u64;
                 if object.name() == owner.name() && object.bias() == owner.bias() {
@@ -684,27 +736,36 @@ impl<'a> Object<'a> {
     /// Discard the pending load on error. Stores emitted before the error
     /// may already have been applied to the pending image by the caller.
     pub fn relocate(self, scope: &[Self], write: impl FnMut(Patch)) -> Result<(), Error<'a>> {
-        let module = scope
+        self.relocate_initial(&mut Resolver::new(scope), write)
+    }
+
+    pub(crate) fn relocate_initial(
+        &self,
+        resolver: &mut Resolver<'_, 'a>,
+        write: impl FnMut(Patch),
+    ) -> Result<(), Error<'a>> {
+        let module = resolver
+            .objects
             .iter()
             .filter(|object| object.tls.is_some())
             .position(|object| object.name() == self.name() && object.bias() == self.bias())
             .map_or(0, |slot| slot + 1);
-        self.relocate_impl(scope, module, true, write)
+        self.relocate_impl(resolver, module, true, write)
     }
 
     #[cfg(feature = "interpreter")]
     pub(crate) fn relocate_with_module(
-        self,
-        scope: &[Self],
+        &self,
+        resolver: &mut Resolver<'_, 'a>,
         module: usize,
         write: impl FnMut(Patch),
     ) -> Result<(), Error<'a>> {
-        self.relocate_impl(scope, module, false, write)
+        self.relocate_impl(resolver, module, false, write)
     }
 
     fn relocate_impl(
-        self,
-        scope: &[Self],
+        &self,
+        resolver: &mut Resolver<'_, 'a>,
         module: usize,
         static_tls: bool,
         mut write: impl FnMut(Patch),
@@ -724,7 +785,7 @@ impl<'a> Object<'a> {
                 let index = info >> 32;
                 let addend = entry.u64(16)? as i64;
                 if tlsdesc && static_tls {
-                    let offset = self.tlsdesc_offset(scope, index, addend, entry)?;
+                    let offset = self.tlsdesc_offset(resolver, index, addend, entry)?;
                     write(Patch { address, value: tlsdesc_resolver as *const () as u64 });
                     write(Patch { address: address + 8, value: offset });
                     continue;
@@ -747,10 +808,10 @@ impl<'a> Object<'a> {
                         Machine::Aarch64,
                         R_AARCH64_ABS64 | R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT,
                     ) => self
-                        .resolve(scope, index, entry.offset)?
+                        .resolve(resolver, index, entry.offset)?
                         .wrapping_add_signed(addend),
                     (Machine::Amd64, R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT) => {
-                        self.resolve(scope, index, entry.offset)?
+                        self.resolve(resolver, index, entry.offset)?
                     }
                     // AMD64 psABI §4.4.1: the local-dynamic GOT pair names
                     // this object's module and has a 0 offset.
@@ -766,6 +827,88 @@ impl<'a> Object<'a> {
             }
         }
         Ok(())
+    }
+}
+
+type Definition<'a> = (usize, Symbol<'a>);
+
+/// The order of this scope is fixed for the whole relocation batch.
+pub(crate) struct Resolver<'scope, 'a> {
+    objects: &'scope [Object<'a>],
+    cache: ResolutionCache<'a, Option<Definition<'a>>>,
+}
+
+impl<'scope, 'a> Resolver<'scope, 'a> {
+    pub(crate) fn new(objects: &'scope [Object<'a>]) -> Self {
+        Self {
+            objects,
+            cache: ResolutionCache::new(),
+        }
+    }
+
+    fn lookup(&mut self, name: &'a [u8]) -> Result<Option<Definition<'a>>, Error<'a>> {
+        let Some(first) = self.objects.first() else {
+            return Ok(None);
+        };
+        let query = SymbolName::new(name);
+        // On a cache miss the first object is always searched. Use its
+        // preferred hash here and reuse that computation in the search.
+        let hash = first.name_hash(&query);
+        if let Some(value) = self.cache.get(0, name, hash) {
+            return Ok(value);
+        }
+        let mut definition = None;
+        for (slot, object) in self.objects.iter().enumerate() {
+            if let Some(symbol) = object.lookup_symbol(&query)? {
+                definition = Some((slot, symbol));
+                break;
+            }
+        }
+        self.cache.insert(0, name, hash, definition);
+        Ok(definition)
+    }
+}
+
+const CACHE_SLOTS: usize = 256;
+
+#[derive(Clone, Copy)]
+struct CachedResolution<'a, T> {
+    scope: usize,
+    hash: u32,
+    name: &'a [u8],
+    value: T,
+}
+
+/// Bounded storage usable before libc is initialized. Collisions replace an
+/// entry. The complete name and scope must match before returning a hit.
+pub(crate) struct ResolutionCache<'a, T> {
+    entries: [Option<CachedResolution<'a, T>>; CACHE_SLOTS],
+}
+
+impl<'a, T: Copy> ResolutionCache<'a, T> {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: [None; CACHE_SLOTS],
+        }
+    }
+
+    fn slot(scope: usize, hash: u32) -> usize {
+        (scope ^ (hash ^ (hash >> 16)) as usize) & (CACHE_SLOTS - 1)
+    }
+
+    pub(crate) fn get(&self, scope: usize, name: &[u8], hash: u32) -> Option<T> {
+        let entry = self.entries[Self::slot(scope, hash)]?;
+        (entry.scope == scope && entry.hash == hash && entry.name == name)
+            .then_some(entry.value)
+    }
+
+    pub(crate) fn insert(&mut self, scope: usize, name: &'a [u8], hash: u32, value: T) {
+        self.entries[Self::slot(scope, hash)] = Some(CachedResolution {
+            scope,
+            hash,
+            name,
+            value,
+        });
     }
 }
 
@@ -785,15 +928,4 @@ fn string<'a>(strings: Bytes<'a>, entry: Entry) -> Result<LinkString<'a>, Error<
         bytes,
         offset: entry.offset,
     })
-}
-
-fn elf_hash(name: &[u8]) -> u32 {
-    // gABI §8.5 folds the high nibble after incorporating each byte.
-    let mut hash = 0u32;
-    for &byte in name {
-        hash = (hash << 4).wrapping_add(u32::from(byte));
-        let high = hash & 0xf000_0000;
-        hash = (hash ^ (high >> 24)) & !high;
-    }
-    hash
 }

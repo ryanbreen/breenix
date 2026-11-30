@@ -127,19 +127,18 @@ impl Drop for Mapping {
     }
 }
 
-fn snapshot(bytes: &[u8]) -> Option<&'static [u8]> {
-    if bytes.is_empty() {
+fn snapshot(size: usize, initialize: &mut dyn FnMut(&mut [u8])) -> Option<&'static [u8]> {
+    if size == 0 {
+        initialize(&mut []);
         return Some(&[]);
     }
-    let mapping = Mapping::anonymous(bytes.len(), PROT_READ | PROT_WRITE).ok()?;
-    // SAFETY: this private mapping is separate from the executable, survives
-    // process startup, and is exposed only as immutable metadata.
-    let copy = unsafe {
-        ptr::copy_nonoverlapping(bytes.as_ptr(), mapping.address, bytes.len());
-        slice::from_raw_parts(mapping.address, mapping.len)
-    };
+    let mapping = Mapping::anonymous(size, PROT_READ | PROT_WRITE).ok()?;
+    // SAFETY: this fresh private mapping is writable for initialization.
+    // It survives process startup and we retain only immutable metadata.
+    let bytes = unsafe { slice::from_raw_parts_mut(mapping.address, mapping.len) };
+    initialize(bytes);
     core::mem::forget(mapping);
-    Some(copy)
+    Some(bytes)
 }
 
 struct OpenFile(Fd);
@@ -197,15 +196,23 @@ impl Drop for OpenFile {
 
 struct DependencyFile {
     identity: (u64, u64),
-    name: Mapping,
+    metadata: Mapping,
+    name_len: usize,
     view: Mapping,
     bias: u64,
     _loads: Mapping,
 }
 
 impl DependencyFile {
+    fn name(&self) -> &[u8] {
+        &self.metadata.bytes()[..self.name_len]
+    }
+
     fn object(&self) -> Result<Object<'_>, Error<'_>> {
-        Object::parse(self.name.path(), self.view.bytes(), self.bias)
+        let file = Bytes { name: self.name(), data: self.view.bytes(), offset: 0 };
+        let ranges = &self.metadata.bytes()[self.name_len + 1..];
+        let image = Image::parse(file, self.bias)?.with_load_ranges(ranges)?;
+        Object::from_image(image)
     }
 }
 
@@ -315,11 +322,20 @@ impl FileSet<'_> {
             absolute[len..end].copy_from_slice(path);
             &absolute[..end]
         };
-        let name = Mapping::name(path).map_err(|error| syscall(main, "mmap object name", error))?;
+        let name_len = path.len();
+        let metadata_size = name_len + 1 + image.load_ranges_size();
+        let metadata = Mapping::anonymous(metadata_size, PROT_READ | PROT_WRITE)
+            .map_err(|error| syscall(main, "mmap object metadata", error))?;
+        // SAFETY: this is a fresh private mapping with room for the name,
+        // its NUL terminator and the PT_LOAD index.
+        let bytes = unsafe { slice::from_raw_parts_mut(metadata.address, metadata.len) };
+        bytes[..name_len].copy_from_slice(path);
+        image.write_load_ranges(&mut bytes[name_len + 1..]).map_err(stable)?;
         let (bias, loads) = map_loads(image, &fd, self.page).map_err(stable)?;
         let object = slot.get_or_init(|| DependencyFile {
             identity,
-            name,
+            metadata,
+            name_len,
             view,
             bias,
             _loads: loads,
@@ -331,7 +347,7 @@ impl FileSet<'_> {
         self.loaded
             .iter()
             .filter_map(OnceCell::get)
-            .find(|file| file.name.path() == object.name() && file.bias == object.bias())
+            .find(|file| file.name() == object.name() && file.bias == object.bias())
             .map(|file| file.identity)
     }
 }
@@ -484,9 +500,10 @@ fn relocate_and_initialize(stack: *const usize, auxv: &Auxv) {
         files.open(path, &[])
     })
     .unwrap_or_else(|error| fail(error));
+    let mut resolver = crate::object::Resolver::new(scope.objects());
     for object in scope.objects() {
         object
-            .relocate(scope.objects(), |patch| {
+            .relocate_initial(&mut resolver, |patch| {
                 // SAFETY: the relocation core bounds this store to the object's writable PT_LOAD.
                 unsafe { (patch.address as *mut u64).write_unaligned(patch.value.to_le()) };
             })

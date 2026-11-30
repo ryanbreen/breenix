@@ -8,13 +8,13 @@
   "features": [
     "all-static"
   ],
-  "cargo_sha256": "bfa71b70d7877a78d1eb15b3ec489897a437566777d23a4a46987cb31442dde3",
+  "cargo_sha256": "33455a6c25cd9ed7a2f293c700da673199640d6bea850bc78574600f08b24886",
   "mac_cargo_sha256": "d2e8fbde0080ee2ced108abb5175f2d1dd8afc732ed2a1fbafba477835da0b86",
   "libc_sha256": "572bc86088a24df8ef184999f7b95e2318bcceb1e3145f43831dcc478809093b",
-  "map_sha256": "6d4996d7e1a9147ed131e24fd87fd7b7cfd8acee2f4179343a0494afd3720c21",
+  "map_sha256": "2834a9e736a4b2d652bd61c97a605d892c43dd1a4d5a79baf76137600d5b026b",
   "k5_compiler_digests": {
-    "hosted_rustc_sha256": "f8f83ae1ab45ead92757fb151bd8cdb1f0adb822b33d6d754b737469badc5100",
-    "hosted_driver_sha256": "67cbf4eaec12fdb7cd725adb5ca14e0f27011e4ac6bd8ea40718f4689e954c36",
+    "hosted_rustc_sha256": "10a4a9ddaf0072d81a3ad86055e9693bf36fd450934dd12096c8a37b24db43ad",
+    "hosted_driver_sha256": "aca2888d951a5c71ef95c64e59717c55d471756f0dfa286209d9ccea80b36df9",
     "mac_rustc_sha256": "b3e90b74fd944e6812a0e4a23ad89f98cdc4887c17faf82e8f6e767300be10d6"
   },
   "hosted_sysroot_sha256": {

@@ -77,7 +77,7 @@ def link_hosted(args):
     maps = Path(os.environ['BREENIX_X2_STAGE']) / 'maps'
     maps.mkdir(parents=True, exist_ok=True)
     lld = os.environ['BREENIX_X2_LLD']
-    os.execv(lld, [lld, *filtered, '--no-dependent-libraries', '--hash-style=sysv',
+    os.execv(lld, [lld, *filtered, '--no-dependent-libraries', '--hash-style=both',
                    '--fatal-warnings', '-z', 'now', '-z', 'relro', '-rpath', '$ORIGIN/../lib',
                    inputs / 'breenix-crt.o', '--allow-shlib-undefined',
                    '--image-base=0x40000000', '--dynamic-linker=/lib/ld-breenix.so',

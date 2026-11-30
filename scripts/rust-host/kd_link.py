@@ -119,7 +119,7 @@ def main(args):
         link = list(without_runpath(link))
         runpath = '$ORIGIN/../lib'
         link.extend(('--fatal-warnings', '-z', 'max-page-size=4096'))
-    link.extend(('--no-dependent-libraries', '--hash-style=sysv', '-z', 'now',
+    link.extend(('--no-dependent-libraries', '--hash-style=both', '-z', 'now',
                  '-z', 'relro', '-rpath', runpath))
 
     if driver:
