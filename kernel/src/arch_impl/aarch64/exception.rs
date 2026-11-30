@@ -275,11 +275,27 @@ fn raise_el0_fault_signal(
     match queue_el0_fault_signal(sig, info) {
         None => true,
         Some(true) => {
-            crate::arch_impl::aarch64::context_switch::check_and_deliver_signals_for_current_thread_arm64(frame);
+            // The handler's frame is written by the return-to-user
+            // continuation, in task context (E2.9).
+            if crate::signal::user_work::continue_to_user_arm64(frame) == crate::signal::user_work::WorkEnd::Abandon {
+                abandon_el0_return(frame);
+            }
             true
         }
         Some(false) => false,
     }
+}
+
+/// The continuation found the thread must not return to EL0: it ends here,
+/// and this exception returns to the idle loop, as a fault that ends its
+/// process does.
+fn abandon_el0_return(frame: &mut Aarch64ExceptionFrame) {
+    terminate_current_scheduler_thread();
+    crate::task::scheduler::set_need_resched();
+    frame.elr = crate::arch_impl::aarch64::idle_loop_arm64 as *const () as u64;
+    frame.spsr = 0x5; // EL1h, interrupts enabled
+    set_idle_stack_for_eret();
+    crate::task::scheduler::switch_to_idle();
 }
 
 /// An EL0 fault with no teardown of its own: raise `sig` with `info`, and

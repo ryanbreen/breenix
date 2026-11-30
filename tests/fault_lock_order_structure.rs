@@ -372,8 +372,10 @@ const USER_WRITES: &[&str] = &["write_user_bytes_nofault(", "write_user_memory("
 /// The return paths that deliver a caught signal, and so write frames.
 const FRAME_CALLERS: &[(&str, &str)] = &[
     ("kernel/src/syscall/handler.rs", "deliver_signals_on_syscall_return"),
-    ("kernel/src/interrupts/context_switch.rs", "deliver_signals_on_user_return"),
-    ("kernel/src/arch_impl/aarch64/context_switch.rs", "check_and_deliver_signals_for_current_thread_arm64"),
+    // E2.9: the interrupt returns write no frame; the return-to-user
+    // continuation does (`signal::user_work`), and on ARM64 it runs the
+    // syscall return's writer below.
+    ("kernel/src/signal/user_work.rs", "deliver_x86"),
     ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "deliver_signals_aarch64"),
 ];
 

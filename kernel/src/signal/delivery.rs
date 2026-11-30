@@ -1701,7 +1701,7 @@ pub fn hold_stopped_thread_on_syscall_return() {
 /// End a syscall return whose thread must never run user code again: it was
 /// terminated, or its process's row is gone. The thread is marked terminated
 /// and waits, preemptible, for the scheduler to switch away for good.
-fn abandon_syscall_return() -> ! {
+pub(crate) fn abandon_syscall_return() -> ! {
     crate::task::scheduler::with_current(|scheduler| {
         if let Some(thread) = scheduler.current_thread_mut() {
             thread.set_terminated();

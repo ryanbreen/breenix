@@ -976,7 +976,7 @@ fn validate_dispatch_takes_no_process_manager(source: &str) -> Result<(), String
         "setup_first_userspace_entry",
         "refuse_user_dispatch",
         "check_and_deliver_signals_for_current_thread",
-        "deliver_timer_signal_lockless",
+        "deliver_signals_on_user_return",
     ] {
         let body = function_body(source, name).ok_or_else(|| format!("missing fn {name}"))?;
         let mask = code_mask(body);
@@ -1154,29 +1154,17 @@ fn validate_timer_delivery_takes_no_process_manager(
         "deliver_timer_signal_lockless does not write and report both timer deliveries",
     )?;
 
-    let user_return = function_body(context_switch, "deliver_signals_on_user_return")
-        .ok_or_else(|| "missing fn deliver_signals_on_user_return".to_string())?;
+    // E2.9: the interrupt return writes no frame; the return-to-user
+    // continuation tries the lockless delivery before PROCESS_MANAGER.
+    let continuation = function_body(context_switch, "deliver_x86")
+        .ok_or_else(|| "missing fn deliver_x86 in signal/user_work.rs".to_string())?;
     ordered_in(
-        &normalized_code(user_return).replace(' ', ""),
+        &normalized_code(continuation).replace(' ', ""),
         &[
-            "ifdeliver_timer_signal_lockless(thread_id,saved_regs,interrupt_frame){return;}",
-            "crate::process::poll_manager()",
+            "ifdelivery::deliver_current_timer_signal_lockless(thread_id,&mutuser_return,&mutuser.regs){apply_x86(user,&user_return);returnfalse;}",
+            "crate::process::manager()",
         ],
-        "the interrupt return takes the process manager before the lockless timer delivery",
-    )?;
-    let interrupt_adapter = function_body(context_switch, "deliver_timer_signal_lockless")
-        .ok_or_else(|| "missing fn deliver_timer_signal_lockless in context_switch.rs".to_string())?;
-    if !unconditional_returns(interrupt_adapter).is_empty() {
-        return Err("the interrupt-return adapter returns before it delivers".to_string());
-    }
-    ordered_in(
-        &normalized_code(interrupt_adapter).replace(' ', ""),
-        &[
-            "if!crate::signal::delivery::deliver_current_timer_signal_lockless(thread_id,&mutuser_return,saved_regs,){returnfalse;}",
-            "frame.instruction_pointer=x86_64::VirtAddr::new(user_return.rip);",
-            "true}",
-        ],
-        "the interrupt-return adapter does not act on the lockless delivery",
+        "the return-to-user continuation takes the process manager before the lockless timer delivery",
     )
 }
 
@@ -1780,14 +1768,14 @@ fn dispatch_no_pm_validator_rejects_ungated_delivery() {
 #[test]
 fn timer_delivery_takes_no_process_manager() {
     let source = repo_text("kernel/src/signal/delivery.rs");
-    let context_switch = repo_text("kernel/src/interrupts/context_switch.rs");
+    let context_switch = repo_text("kernel/src/signal/user_work.rs");
     assert_eq!(validate_timer_delivery_takes_no_process_manager(&source, &context_switch), Ok(()));
 }
 
 #[test]
 fn timer_delivery_validator_rejects_a_manager_acquisition() {
     let source = repo_text("kernel/src/signal/delivery.rs");
-    let context_switch = repo_text("kernel/src/interrupts/context_switch.rs");
+    let context_switch = repo_text("kernel/src/signal/user_work.rs");
     let mutant = mutate_function(
         &source,
         "deliver_current_lockless",
@@ -1816,7 +1804,7 @@ fn timer_delivery_validator_rejects_a_manager_acquisition() {
 #[test]
 fn timer_delivery_validator_rejects_disabled_delivery() {
     let source = repo_text("kernel/src/signal/delivery.rs");
-    let context_switch = repo_text("kernel/src/interrupts/context_switch.rs");
+    let context_switch = repo_text("kernel/src/signal/user_work.rs");
     let leaf = function_body(&source, "deliver_timer_signal_lockless").unwrap();
     let open = leaf.find('{').unwrap();
     let start = leaf.as_ptr() as usize - source.as_ptr() as usize;
@@ -1842,16 +1830,9 @@ fn timer_delivery_validator_rejects_disabled_delivery() {
     assert!(validate_timer_delivery_takes_no_process_manager(&mutant, &context_switch).is_err());
     let mutant = mutate_function(
         &context_switch,
-        "deliver_signals_on_user_return",
-        "    if deliver_timer_signal_lockless(thread_id, saved_regs, interrupt_frame) {\n        return;\n    }\n",
+        "deliver_x86",
+        "    if delivery::deliver_current_timer_signal_lockless(thread_id, &mut user_return, &mut user.regs) {\n        apply_x86(user, &user_return);\n        return false;\n    }\n",
         "",
-    );
-    assert!(validate_timer_delivery_takes_no_process_manager(&source, &mutant).is_err());
-    let mutant = mutate_function(
-        &context_switch,
-        "deliver_timer_signal_lockless",
-        "    let mut user_return = crate::signal::delivery::X86UserReturn {",
-        "    return false;\n    let mut user_return = crate::signal::delivery::X86UserReturn {",
     );
     assert!(validate_timer_delivery_takes_no_process_manager(&source, &mutant).is_err());
 }
@@ -5017,9 +4998,15 @@ fn validate_abort_dispatch_preserves_resume_state(source: &str) -> Result<(), St
     Ok(())
 }
 
+/// E2.9: an x86 interrupt return writes no frame and delivers nothing; the
+/// return-to-user continuation does (`signal::user_work::deliver_x86`), in
+/// task context. Its Terminated arm abandons the return to Ring 3
+/// (`abandon_syscall_return`: the thread is marked terminated and halts until
+/// the scheduler switches it out), rolls nothing back, and does not return
+/// first.
 fn validate_terminated_signal_dispatch_switches_to_idle(source: &str) -> Result<(), String> {
-    let body = function_body(source, "deliver_signals_on_user_return")
-        .ok_or_else(|| "missing fn deliver_signals_on_user_return".to_string())?;
+    let body = function_body(source, "deliver_x86")
+        .ok_or_else(|| "missing fn deliver_x86".to_string())?;
     let mask = code_mask(body);
     let bytes = body.as_bytes();
     let arm = identifier_offsets(body, &mask, "Terminated")
@@ -5042,25 +5029,22 @@ fn validate_terminated_signal_dispatch_switches_to_idle(source: &str) -> Result<
             braced_block(body, &mask, arrow + 1)
         })
         .ok_or_else(|| {
-            "deliver_signals_on_user_return has no SignalDeliveryResult::Terminated arm".to_string()
+            "deliver_x86 has no SignalDeliveryResult::Terminated arm".to_string()
         })?;
     let arm_mask = code_mask(arm);
 
     if !identifier_offsets(arm, &arm_mask, "abort_dispatch_and_resume").is_empty() {
         return Err("Terminated arm rolls back scheduler bookkeeping".to_string());
     }
-    if identifier_offsets(arm, &arm_mask, "setup_idle_return").is_empty() {
-        return Err("Terminated arm does not install an idle return frame".to_string());
-    }
-    let switch_offset = identifier_offsets(arm, &arm_mask, "switch_to_idle")
+    let switch_offset = identifier_offsets(arm, &arm_mask, "abandon_syscall_return")
         .first()
         .copied()
-        .ok_or_else(|| "Terminated arm does not switch scheduler state to idle".to_string())?;
+        .ok_or_else(|| "Terminated arm does not abandon the return to user mode".to_string())?;
     if identifier_offsets(arm, &arm_mask, "return")
         .first()
         .is_some_and(|return_offset| *return_offset < switch_offset)
     {
-        return Err("Terminated arm returns before switching scheduler state to idle".to_string());
+        return Err("Terminated arm returns before abandoning the return to user mode".to_string());
     }
     Ok(())
 }
@@ -5277,7 +5261,7 @@ fn abort_dispatch_validator_rejects_unguarded_resume_dequeue() {
 
 #[test]
 fn terminated_signal_dispatch_completes_switch_to_idle() {
-    let source = repo_text("kernel/src/interrupts/context_switch.rs");
+    let source = repo_text("kernel/src/signal/user_work.rs");
     assert_eq!(
         validate_terminated_signal_dispatch_switches_to_idle(&source),
         Ok(())
@@ -5287,13 +5271,11 @@ fn terminated_signal_dispatch_completes_switch_to_idle() {
 #[test]
 fn terminated_signal_validator_rejects_bookkeeping_rollback() {
     let synthetic = r#"
-        fn deliver_signals_on_user_return(thread_id: u64, resume_thread_id: u64) {
+        fn deliver_x86(thread_id: u64, resume_thread_id: u64) {
             match signal_result {
                 SignalDeliveryResult::Terminated(notification) => {
                     scheduler::abort_dispatch_and_resume(thread_id, resume_thread_id);
-                    scheduler::set_need_resched();
-                    setup_idle_return(interrupt_frame);
-                    scheduler::switch_to_idle();
+                    delivery::abandon_syscall_return();
                 }
                 SignalDeliveryResult::NoAction => {}
             }
@@ -5305,13 +5287,12 @@ fn terminated_signal_validator_rejects_bookkeeping_rollback() {
 #[test]
 fn terminated_signal_validator_rejects_return_without_completed_switch() {
     let synthetic = r#"
-        fn deliver_signals_on_user_return() {
+        fn deliver_x86() {
             match signal_result {
                 SignalDeliveryResult::Terminated(notification) => {
-                    scheduler::set_need_resched();
-                    setup_idle_return(interrupt_frame);
+                    delivery::notify_parent_of_termination_deferred(&notification);
                     return;
-                    scheduler::switch_to_idle();
+                    delivery::abandon_syscall_return();
                 }
                 SignalDeliveryResult::NoAction => {}
             }

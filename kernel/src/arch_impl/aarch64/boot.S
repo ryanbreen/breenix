@@ -729,6 +729,13 @@ irq_handler:
     mov x0, sp
     bl handle_irq
 
+    // The return-to-user continuation (E2.9): for an IRQ taken from EL0,
+    // after handle_irq's EOI and before the switch decision, on this
+    // thread's own stack. It writes any owed signal frame in task context,
+    // with interrupts enabled, and returns with them masked.
+    mov x0, sp
+    bl aarch64_user_work
+
     // Check if we need to reschedule before returning from IRQ
     // from_el0 = 1 if SPSR_EL1.M[3:2] indicates EL0 (bit 2 == 0)
     //
