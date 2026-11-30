@@ -144,9 +144,11 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
 
     let resolved_num = SyscallNumber::from_u64(syscall_num);
 
-    // A SIGKILL never takes this thread before the syscall's return path:
-    // see `KillCustody::enter_syscall`.
-    let custody = crate::task::thread::KillCustody::enter_syscall();
+    // A SIGKILL does not take this thread before the syscall's return
+    // path: see `KillCustody::enter_syscall_as`. The class decides whether the
+    // syscall keeps the entry's level while it runs (design §4.4).
+    let class = crate::syscall::class::of(resolved_num);
+    let custody = crate::task::thread::KillCustody::enter_syscall_as(class);
 
     let result = match resolved_num {
         Some(SyscallNumber::Exit) => sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true),
@@ -164,6 +166,7 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
             // SIGRETURN restores ALL registers from signal frame - don't overwrite X0 after
             match crate::syscall::signal::sys_sigreturn_with_frame_aarch64(frame) {
                 crate::syscall::SyscallResult::Ok(_) => {
+                    crate::task::thread::syscall_return_braked(class);
                     drop(custody);
                     check_and_deliver_signals_aarch64(frame);
                     Aarch64PerCpu::preempt_enable();
@@ -228,6 +231,8 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
         },
     };
 
+    // The return path runs braked for both classes (design §4.5).
+    crate::task::thread::syscall_return_braked(class);
     drop(custody);
 
     // Set return value in X0
@@ -978,7 +983,7 @@ fn dispatch_syscall_enum(
         SyscallNumber::Prlimit64 => result_to_u64(crate::syscall::handlers::sys_prlimit64(
             arg1, arg2, arg3, arg4,
         )),
-        SyscallNumber::Uname => result_to_u64(crate::syscall::handlers::sys_uname(arg1)),
+        SyscallNumber::Uname => result_to_u64(crate::syscall::leaf::sys_uname(arg1)),
         // epoll
         SyscallNumber::EpollCreate1 => {
             result_to_u64(crate::syscall::epoll::sys_epoll_create1(arg1 as u32))
@@ -1081,7 +1086,7 @@ fn sys_get_time() -> u64 {
 
 /// sys_getpid - Get the current process ID (ARM64)
 fn sys_getpid() -> u64 {
-    result_to_u64(crate::syscall::handlers::sys_getpid())
+    result_to_u64(crate::syscall::leaf::sys_getpid())
 }
 
 /// sys_getppid - Get the parent process ID (ARM64)

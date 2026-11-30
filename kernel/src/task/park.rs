@@ -345,6 +345,15 @@ pub(crate) fn enter_syscall_custody(custody: &impl park_core::CustodyHooks, base
     park_core::enter_syscall(&HOOKS, custody, baseline);
 }
 
+/// The start of a syscall's return path (`park_core::return_braked`): a
+/// syscall that ran at `baseline` takes the syscall brake back, and the
+/// thread's baseline is the brake's until the return to user mode. The
+/// level is raised before the baseline's per-CPU read of the thread.
+#[inline]
+pub(crate) fn return_braked(baseline: u32) {
+    park_core::return_braked(&HOOKS, baseline);
+}
+
 /// The return to user mode: no syscall brake from here on.
 pub(crate) fn leave_syscall() {
     if let Some(thread) = current_thread() {

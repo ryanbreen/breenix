@@ -1296,24 +1296,44 @@ impl KillCustody {
     /// SIGKILL never takes a thread inside one: it stays pending, wakes the
     /// thread's wait, and ends the process at the syscall's return, once the
     /// stack has been unwound. A thread a kill claimed while it was in user
-    /// mode has not started the syscall and owns nothing yet. It waits,
+    /// mode has not started the syscall and has opened no section. It waits,
     /// preemptible, for the termination to switch it away, or for the claim to
     /// be withdrawn (`park_core::enter_syscall`). Called with the syscall's
-    /// preempt_disable() in force.
+    /// preempt_disable() in force; returns at `class`'s depth, which is also
+    /// the thread's park baseline until the return path
+    /// ([`syscall_return_braked`]): the entry's level is kept for a braked
+    /// syscall and released for a preemptible one (design §4.4).
+    /// claim-lint:ok: the rule is enforced by compare-and-swap in
+    /// `Thread::claim_for_kill` and `EntryCustody::try_open`, kernel/src/task/thread.rs.
     #[track_caller]
-    pub fn enter_syscall() -> Self {
+    pub fn enter_syscall_as(class: crate::syscall::class::SyscallClass) -> Self {
         // The entry's level pins this read: the hooks below reach the thread
         // through it, not through this CPU's data.
         let Some(thread) = current_cpu_thread() else {
+            if class == crate::syscall::class::SyscallClass::Preemptible {
+                crate::per_cpu::preempt_enable();
+            }
             return KillCustody(None);
         };
-        let site = core::panic::Location::caller() as *const core::panic::Location<'static> as u64;
-        // The syscall brake taken before this call is the thread's park
-        // baseline until the return to user mode (`resume_user_time`).
-        super::park::enter_syscall_custody(&EntryCustody { thread, site }, 1);
         thread.switch_timer_mode(false);
+        let site = core::panic::Location::caller() as *const core::panic::Location<'static> as u64;
+        super::park::enter_syscall_custody(&EntryCustody { thread, site }, class.baseline());
         KillCustody(Some(&thread.kill_custody))
     }
+
+    /// `enter_syscall_as` for a braked syscall.
+    #[track_caller]
+    pub fn enter_syscall() -> Self {
+        Self::enter_syscall_as(crate::syscall::class::SyscallClass::Braked)
+    }
+}
+
+/// The start of a syscall's return path, after its dispatch, for `class`:
+/// the return path runs braked for both classes (`park_core::return_braked`).
+/// A preemptible syscall takes the syscall brake back here.
+#[inline]
+pub fn syscall_return_braked(class: crate::syscall::class::SyscallClass) {
+    super::park::return_braked(class.baseline());
 }
 
 /// The running thread's custody at syscall entry, for
@@ -1357,6 +1377,18 @@ impl super::park_core::CustodyHooks for EntryCustody {
 /// Threads a kill claimed at syscall entry, waiting for the claim's
 /// withdrawal (`park_core::enter_syscall`).
 static KILL_CLAIM_WITHDRAWN: super::waitqueue::WaitQueueHead = super::waitqueue::WaitQueueHead::new();
+
+/// Wake the threads waiting at syscall entry for a claim's withdrawal, after
+/// the code that withdrew claims (`Thread::release_kill_claim`) has done so.
+/// Through the inbox, so a caller holding the process manager may call it;
+/// not under the scheduler lock, which a waiter takes inside the queue's
+/// lock. A woken thread whose claim still stands waits again. The entry of a
+/// waiter a kill terminated instead stays on the queue until the next wake
+/// clears it; thread IDs come from a counter that only increases
+/// (`NEXT_THREAD_ID`), so that wake finds no live thread with its ID.
+pub(crate) fn wake_kill_claim_waiters() {
+    KILL_CLAIM_WITHDRAWN.wake_up_deferred();
+}
 
 /// Charge the calling thread's CPU time to user mode from here on, if it was
 /// being charged to system mode. The return to user mode calls this last,
@@ -1426,9 +1458,14 @@ pub fn current_thread_exec_victim() -> bool {
 /// The calling thread's own user and system nanoseconds, charged up to now
 /// first. None from a kernel thread.
 pub fn current_thread_cpu_split_ns() -> Option<(u64, u64)> {
-    let thread = current_cpu_thread()?;
-    thread.charge_timer_cpu();
-    Some(thread.signals.cpu_split_ns())
+    // A preemptible syscall reaches this (clock_gettime's thread CPU-time
+    // clock, E2.10a): the per-CPU read of the thread is masked, so it is
+    // this thread's, and the charge counts up to now on its own CPU.
+    crate::arch_without_interrupts(|| {
+        let thread = current_cpu_thread()?;
+        thread.charge_timer_cpu();
+        Some(thread.signals.cpu_split_ns())
+    })
 }
 
 impl Drop for KillCustody {

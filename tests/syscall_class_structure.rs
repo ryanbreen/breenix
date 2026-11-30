@@ -8,9 +8,9 @@
 //!   migrate between loading this CPU's TSS pointer and its write, which would
 //!   leave the old CPU's RSP0 on this thread's stack (§4.5). Red before
 //!   E2.10a: the handler wrote RSP0 on its return and on the sigreturn arm.
-//! * TABLE: `syscall/class.rs` classes every `SyscallNumber` with one of the
+//! * TABLE: `syscall/class.rs` gives each `SyscallNumber` one of the
 //!   §4.4 groups a-f, and the converted groups are exactly class a's arms.
-//! * ARMS: every `SyscallNumber` arm of the x86 and ARM64 dispatchers has a
+//! * ARMS: each `SyscallNumber` arm of the x86 and ARM64 dispatchers has a
 //!   class, and getrandom, which blocks until the pool is ready, is not in
 //!   class a. Arms with no `SyscallNumber` (the numbered dispatch) stay braked.
 //! * MODULES: the handlers a converted arm reaches live in modules that name

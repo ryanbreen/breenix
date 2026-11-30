@@ -779,7 +779,7 @@ impl<H: ParkHooks> Drop for Braked<'_, H> {
 /// the thread read at entry, while the entry's level pins that read.
 pub trait CustodyHooks {
     /// Open the syscall's custody section. False while a kill claims the
-    /// thread: it owns nothing yet, and its termination is imminent.
+    /// thread: it has opened no section yet, and its termination is imminent.
     fn try_open(&self) -> bool;
     /// Whether a kill still claims the thread.
     fn claimed(&self) -> bool;
@@ -794,20 +794,59 @@ pub trait CustodyHooks {
 }
 
 /// Open the syscall's custody section for the running thread, recording
-/// `baseline`, the preemption levels the syscall holds while it runs (design
-/// §3.2). Called with the entry's level held. A thread a kill claimed while
-/// it was in user mode waits, preemptible, for its termination or for the
-/// claim's withdrawal, then opens the section.
+/// `baseline`, the preemption levels the syscall's class holds while it runs
+/// (design §3.2, §4.4), and leaving the depth there: 1 for a braked class,
+/// 0 for a preemptible one. Called with the entry's one level held, which
+/// pins the entry's reads until the class's baseline is recorded.
+///
+/// A thread a kill claimed while it was in user mode has opened no section
+/// yet. It parks on the custody queue, uninterruptibly, until the claim is
+/// withdrawn; the park releases exactly the class's baseline, so it holds no
+/// level while parked and releases no level the class does not hold. A
+/// termination finds it parked and switches it away. With interrupts masked
+/// at entry (x86), the park enables them first, as the syscall would next.
+/// If the park cannot publish (no memory for the entry, or a kill pending
+/// that refuses the sleep), it lets this CPU run other work until the next
+/// interrupt, its baseline released, and looks again.
 pub fn enter_syscall<P: ParkHooks, C: CustodyHooks>(park: &P, custody: &C, baseline: u32) {
+    let opened = custody.try_open();
+    custody.record_baseline(baseline);
+    for _ in baseline..park.depth() {
+        park.lower();
+    }
+    if opened {
+        return;
+    }
     loop {
+        if !park.irqs_enabled() {
+            park.set_irqs(true);
+        }
+        let end = wait(park, custody.site(), custody.withdrawals(), || !custody.claimed(), None, WaitMode::Uninterruptible);
+        if !matches!(end, Ok(WaitEnd::Condition | WaitEnd::Woken)) {
+            for _ in 0..baseline {
+                park.lower();
+            }
+            custody.halt();
+            for _ in 0..baseline {
+                park.raise();
+            }
+        }
         if custody.try_open() {
-            custody.record_baseline(baseline);
             return;
         }
-        park.lower();
-        custody.halt();
+    }
+}
+
+/// The syscall's return path, for any class: it runs braked, at depth 1
+/// with baseline 1, as before E2.10, so its per-CPU reads are pinned and its
+/// stop and signal waits release the one level they expect. A preemptible
+/// class takes its level back here. The return to user mode clears the
+/// baseline and the entry's level.
+pub fn return_braked<P: ParkHooks>(park: &P, baseline: u32) {
+    for _ in baseline..1 {
         park.raise();
     }
+    park.set_baseline(1);
 }
 
 // ---------------------------------------------------- lock-skipping wakers

@@ -9995,12 +9995,19 @@ pub fn claim_process_threads_for_kill(pid: u64) -> bool {
                 for thread in threads.iter().take(claimed) {
                     thread.release_kill_claim();
                 }
+                super::thread::wake_kill_claim_waiters();
                 return false;
             }
         }
         return true;
     }
-    with_scheduler(|scheduler| scheduler.claim_process_threads_for_kill(pid)).unwrap_or(true)
+    let claimed = with_scheduler(|scheduler| scheduler.claim_process_threads_for_kill(pid)).unwrap_or(true);
+    if !claimed {
+        // Outside the scheduler lock: a waiter publishes under the custody
+        // queue's lock and then takes the scheduler's.
+        super::thread::wake_kill_claim_waiters();
+    }
+    claimed
 }
 
 /// x86_64: make every scheduler thread of process row `pid` non-runnable

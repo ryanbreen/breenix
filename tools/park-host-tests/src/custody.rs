@@ -10,7 +10,7 @@
 //! CPU, instead of parking.
 
 use crate::model::{Action, At, Event, Model};
-use crate::park_core::enter_syscall;
+use crate::park_core::{enter_syscall, return_braked};
 
 const BRAKED: u32 = 1;
 const PREEMPTIBLE: u32 = 0;
@@ -32,7 +32,7 @@ fn receipts(model: &Model) -> usize {
 
 /// Entry leaves each class at its own baseline, depth equal to it, custody
 /// open once and no receipt: a braked syscall holds its one level, a
-/// preemptible one none. A claimed entry gets there after the claim is
+/// preemptible one holds 0. A claimed entry gets there after the claim is
 /// withdrawn, and its wait releases no level the class does not hold.
 #[test]
 fn entry_leaves_each_class_at_its_baseline_with_custody_open() {
@@ -55,7 +55,7 @@ fn entry_leaves_each_class_at_its_baseline_with_custody_open() {
     }
 }
 
-/// A thread a kill claimed in user mode owns nothing. It parks on the
+/// A thread a kill claimed in user mode has opened no section. It parks on the
 /// custody queue with no section open and no level held, whatever its class,
 /// so a termination finds it switched out and the CPU runs other work; it
 /// does not halt as the current thread. The withdrawal's wake ends the park
@@ -94,6 +94,25 @@ fn a_claimed_entry_parks_owning_nothing_until_the_withdrawal() {
                 assert_eq!(model.depth(), baseline, "{case}: depth after entry");
                 assert_eq!(model.custody(), 1, "{case}: custody opened once");
             }
+        }
+    }
+}
+
+/// The return path, after the dispatch, runs braked for each class: depth 1
+/// and baseline 1, so its stop and signal waits release the one level they
+/// expect, and custody is as the entry left it. This guards `return_braked`,
+/// which E2.10a adds, so it cannot be red on the tree before it.
+#[test]
+fn the_return_path_runs_braked_for_each_class() {
+    for baseline in [BRAKED, PREEMPTIBLE] {
+        for (arch, irqs) in ENTRY_IRQS {
+            let case = format!("{} {arch}", class_name(baseline));
+            let model = Model::syscall_entry(irqs);
+            enter_syscall(&model, &model, baseline);
+            return_braked(&model, baseline);
+            assert_eq!(model.depth(), 1, "{case}: depth on the return path");
+            assert_eq!(model.baseline(), 1, "{case}: baseline on the return path");
+            assert_eq!(model.custody(), 1, "{case}: custody unchanged by the return path");
         }
     }
 }

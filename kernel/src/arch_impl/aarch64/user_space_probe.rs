@@ -505,7 +505,8 @@ pub fn syscall_point(point: SyscallPoint) {
     {
         return;
     }
-    let depth = crate::per_cpu_aarch64::preempt_count() & super::constants::PREEMPT_MASK;
+    // The depth as the park contract reads it (`park::context_inputs`).
+    let depth = crate::task::park::context_inputs().depth;
     POINT_DEPTH.store(depth as u64, Ordering::SeqCst);
     RIVAL_GO.store(true, Ordering::SeqCst);
     RIVAL_QUEUE.wake_up();
@@ -602,7 +603,7 @@ pub fn converted_syscall_is_preempted_and_resumes_intact() -> TestResult {
     let pid = probe.pid.as_u64();
     let tid = probe.tid;
     let done = wait_until(5_000_000_000, || SYSCALL_DONE.load(Ordering::SeqCst));
-    // The rival is released by the point; if the probe never reached it,
+    // The rival is released by the point; if the probe did not reach it,
     // release it here so it can be joined.
     RIVAL_GO.store(true, Ordering::SeqCst);
     RIVAL_QUEUE.wake_up();
