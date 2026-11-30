@@ -183,18 +183,15 @@ pub(crate) struct ForkCopy {
     child_pid: ProcessId,
     parent_thread: Thread,
     child_process: Process,
-    vmas: Vec<crate::memory::vma::Vma>,
-    /// The parent's ranges the child gets no page of (window mappings).
-    skip: Vec<(u64, u64)>,
+    /// The child's mapping metadata, which `copy` fills from the parent's.
+    child_mapping: Option<crate::memory::address_space::Mapping>,
+    /// The child's user stack bounds, the parent's at the copy.
+    child_stack: (u64, u64),
     child_page_table: crate::memory::process_memory::UnpublishedPageTable,
-    /// The table of the address space the caller runs in, read only by
-    /// `copy`. An exit or exec of the row owning it can hand its Box to
-    /// another row on the same root mid-copy (`transfer_address_space`),
-    /// which moves the Box, not the table. The table is released only when
-    /// no live row on its root shares its lifetime. The calling row is one
-    /// until its syscall returns: a kill waits for its `KillCustody`, so the
-    /// row is not terminated. The claim keeps changes off the table.
-    parent_page_table: *const ProcessPageTable,
+    /// The address space the caller runs in (E2.8). `copy` holds its mapping
+    /// lock exclusive and its page-table lock: no fault installs into it, no
+    /// mapping call changes it and no revocation edits it meanwhile.
+    parent_space: alloc::sync::Arc<crate::memory::address_space::AddressSpace>,
     claim: crate::memory::fork_copy::CopyClaim,
     /// The child's share of the parent's SEM_UNDO adjustments (CLONE_SYSVSEM).
     undo: SharedUndo,
@@ -225,7 +222,8 @@ impl Drop for SharedUndo {
 /// in unpublished custody, and its file bindings.
 pub(crate) struct ForkChildMemory {
     page_table: crate::memory::process_memory::UnpublishedPageTable,
-    vmas: Vec<crate::memory::vma::Vma>,
+    mapping: Option<crate::memory::address_space::Mapping>,
+    stack: (u64, u64),
     /// CLONE_CHILD_SETTID: stored into `page_table` before it is published.
     child_set_tid: Option<u64>,
 }
@@ -240,22 +238,49 @@ pub(crate) struct AbandonedFork {
 }
 
 impl ForkCopy {
-    /// Share the parent's pages with the child, write-protecting the parent's
-    /// writable private ones, then give the claim on the parent's address
-    /// space up (`CopyClaim::end_copy`). Called without PROCESS_MANAGER, with
-    /// interrupts enabled and preemption disabled, as `CopyClaim::take`
-    /// requires.
+    /// Give the child its own bindings of the parent's file mappings and its
+    /// copy of the parent's mapping metadata, share the parent's pages with
+    /// the child, write-protecting the parent's writable private ones, then
+    /// give the claim on the parent's address space up (`CopyClaim::end_copy`).
+    ///
+    /// Called without PROCESS_MANAGER, with interrupts enabled and preemption
+    /// disabled, as `CopyClaim::take` requires. The parent's mapping lock is
+    /// taken exclusive and its page-table lock for the whole copy (E2.8): a
+    /// parent thread that faults meanwhile refaults until the copy ends, and
+    /// a revocation of the parent's file pages waits for it.
     pub(crate) fn copy(&mut self) -> Result<(), &'static str> {
-        // SAFETY: see `parent_page_table`.
-        let parent = unsafe { &*self.parent_page_table };
-        let copied =
-            super::fork::setup_cow_pages_with_vmas(
-                parent,
-                &mut self.child_page_table,
-                &self.vmas,
-                &self.skip,
-            )
-            .map(|_| ());
+        let parent_space = self.parent_space.clone();
+        let parent = parent_space.change(false);
+        let copied = (|| {
+            let vmas = crate::memory::file_map::fork_vmas(
+                &parent.mapping.vmas,
+                self.child_pid,
+                &self.child_page_table,
+            )?;
+            let skip = crate::memory::file_map::dontcopy_ranges(&parent.mapping.vmas)?;
+            let table = parent.tables.table.as_deref().ok_or("Parent process has no page table")?;
+            super::fork::setup_cow_pages_with_vmas(table, &mut self.child_page_table, &vmas, &skip)?;
+            // The child starts with the parent's heap, mmap state, memory
+            // usage and stack bounds: its table shares the parent's pages,
+            // grown stack pages included.
+            let mut mapping = crate::memory::address_space::Mapping::new(
+                self.child_process.limits.clone(),
+                self.child_pid.as_u64(),
+            );
+            mapping.vmas = vmas;
+            mapping.heap_start = parent.mapping.heap_start;
+            mapping.heap_end = parent.mapping.heap_end;
+            mapping.mmap_hint = parent.mapping.mmap_hint;
+            mapping.memory_usage.code_size = parent.mapping.memory_usage.code_size;
+            mapping.memory_usage.heap_size = parent.mapping.memory_usage.heap_size;
+            mapping.memory_usage.stack_size = parent.mapping.memory_usage.stack_size;
+            mapping.image_size = parent.mapping.image_size;
+            mapping.image_data_size = parent.mapping.image_data_size;
+            self.child_mapping = Some(mapping);
+            self.child_stack = (parent.tables.stack_bottom, parent.tables.stack_top);
+            Ok(())
+        })();
+        drop(parent);
         self.claim.end_copy();
         copied
     }
@@ -340,7 +365,8 @@ impl ExecRoom {
 
 struct HeldExecRoom {
     null_stdio: crate::ipc::fd::NullStdio,
-    lifetime: alloc::sync::Arc<super::process::AddressSpaceLifetime>,
+    /// The new address space's allocation (`memory::address_space::reserve`).
+    space: crate::memory::address_space::SpaceSlot,
     ready: ReadyRoom,
     descriptors: crate::ipc::fd::ExecFdRoom,
     /// The entry the wait for the ended threads registers in.
@@ -377,7 +403,7 @@ impl ProcessManager {
     /// Major 8, DEV-98(2)): the image's `NullStdio`, the old root's entry, a
     /// ready-queue entry, the descriptor-table unshare and the deferred-close
     /// room (in `closes`) sized from the table now, and the new address
-    /// space's lifetime record. The old root's entry stays with the row, which
+    /// space's allocation (E2.8). The old root's entry stays with the row, which
     /// only exec's commit pushes to and which keeps its capacity when
     /// `exec_take_over_group` rekeys it.
     fn hold_exec_room(
@@ -394,19 +420,17 @@ impl ProcessManager {
         } else {
             crate::ipc::fd::NullStdio::none()
         };
-        // The ended threads hand their address space, with the roots it
-        // still holds, to a row still on it (`transfer_address_space`), so
-        // the caller's list needs room for those roots and its own old one.
-        let others = self.old_roots_on_address_space(pid);
+        // The commit retires at most one table, its own old one: a row that
+        // leaves a shared space takes no other row's roots (E2.8,
+        // `hand_off_address_space`).
         let row = self.processes.live_row_mut(&pid).ok_or("Process not found")?;
-        row.pending_old_page_tables.try_reserve(others.saturating_add(1)).map_err(|_| NO_MEMORY)?;
+        row.pending_old_page_tables.try_reserve(1).map_err(|_| NO_MEMORY)?;
         let descriptors = crate::ipc::fd::ExecFdRoom::try_prepare(&row.fd_table).map_err(|_| NO_MEMORY)?;
         closes.try_reserve(row.fd_table.cloexec_fd_count())?;
-        let lifetime = alloc::sync::Arc::try_new(super::process::AddressSpaceLifetime::new())
-            .map_err(|_| NO_MEMORY)?;
+        let space = crate::memory::address_space::reserve().map_err(|_| NO_MEMORY)?;
         let ready = self.reserve_ready_room()?;
         let waiter = crate::syscall::exec::reserve_other_threads_wait().map_err(|_| NO_MEMORY)?;
-        Ok(HeldExecRoom { null_stdio, lifetime, ready, descriptors, waiter })
+        Ok(HeldExecRoom { null_stdio, space, ready, descriptors, waiter })
     }
 
     /// Check `pid`'s exec room again at its point of no return, under the
@@ -448,26 +472,6 @@ impl ProcessManager {
             return Some(true);
         }
         Some(past_kill && self.processes.live_row(&pid)?.cred.after_exec(prepared.image, true) == prepared.cred)
-    }
-
-    /// The superseded roots the other rows on `pid`'s address space hold:
-    /// those an exec by `pid` may inherit when those rows end before its
-    /// commit. The lists only shrink until then; only an exec commit by the
-    /// row owning the address space grows one, and that exec ends `pid` first.
-    fn old_roots_on_address_space(&self, pid: ProcessId) -> usize {
-        let Some(lifetime) = self.processes.live_row(&pid).and_then(|row| row.address_space_lifetime.as_ref()) else {
-            return 0;
-        };
-        self.processes
-            .iter()
-            .filter(|(&other, row)| {
-                other != pid
-                    && row
-                        .address_space_lifetime
-                        .as_ref()
-                        .is_some_and(|theirs| alloc::sync::Arc::ptr_eq(theirs, lifetime))
-            })
-            .fold(0usize, |count, (_, row)| count.saturating_add(row.pending_old_page_tables.len()))
     }
 
     /// Room in the ready queue for one push, beyond the entries exec
@@ -938,8 +942,12 @@ impl ProcessManager {
 
         // Create the process
         crate::serial_println!("manager.create_process: Creating Process struct");
-        let mut process = Process::new(pid, name.clone(), loaded_elf.entry_point);
-        process.page_table = Some(page_table.publish());
+        let process = Process::new(pid, name.clone(), loaded_elf.entry_point);
+        let mut space = crate::memory::address_space::Building::new(
+            crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
+            Some(page_table.publish()),
+            pid.as_u64(),
+        );
         // Unpublished-construction ownership boundary (issue 588). From here
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
@@ -951,30 +959,30 @@ impl ProcessManager {
 
         // Initialize heap tracking - heap starts at end of loaded segments (page aligned)
         let heap_base = loaded_elf.segments_end;
-        process.image_size = loaded_elf.image_size;
-        process.image_data_size = loaded_elf.data_size;
-        process.heap_start = heap_base;
-        process.heap_end = heap_base;
+        space.mapping.image_size = loaded_elf.image_size;
+        space.mapping.image_data_size = loaded_elf.data_size;
+        space.mapping.heap_start = heap_base;
+        space.mapping.heap_end = heap_base;
         crate::serial_println!(
             "manager.create_process: Process struct created, heap_start={:#x}",
             heap_base
         );
 
         // Update memory usage
-        process.memory_usage.code_size = elf_data.len();
+        space.mapping.memory_usage.code_size = elf_data.len();
 
         // The user stack, where exec puts it: pages the process page table
         // owns, returned with its other leaves.
         use crate::memory::layout::{USER_STACK_REGION_START, USER_STACK_SIZE};
         let stack_top = VirtAddr::new(USER_STACK_REGION_START + USER_STACK_SIZE as u64);
-        process.memory_usage.stack_size = USER_STACK_SIZE;
-        process.user_stack_top = stack_top.as_u64();
-        process.user_stack_bottom = stack_top.as_u64() - USER_STACK_SIZE as u64;
+        space.mapping.memory_usage.stack_size = USER_STACK_SIZE;
+        space.tables.stack_top = stack_top.as_u64();
+        space.tables.stack_bottom = stack_top.as_u64() - USER_STACK_SIZE as u64;
 
         crate::serial_println!(
             "manager.create_process: Mapping user stack into process page table"
         );
-        if let Some(ref mut page_table) = process.page_table {
+        if let Some(ref mut page_table) = space.tables.table {
             let stack_bottom = stack_top - USER_STACK_SIZE as u64;
             crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom, stack_top)
                 .map_err(|e| {
@@ -989,8 +997,7 @@ impl ProcessManager {
         // No arguments or environment, but the runtime still needs the ELF
         // auxiliary vector to discover program headers and initialize TLS.
         let initial_rsp = Self::setup_argv_on_stack(
-            process
-                .page_table
+            space.tables.table
                 .as_ref()
                 .ok_or("Process page table not available for argv setup")?,
             stack_top.as_u64(),
@@ -1010,6 +1017,8 @@ impl ProcessManager {
         let thread =
             self.create_main_thread_with_sp(&mut *process, stack_top, VirtAddr::new(initial_rsp))?;
         crate::serial_println!("manager.create_process: Main thread created");
+        // The address space, before the thread that runs on it (E2.8).
+        process.address_space = Some(space.finish()?);
         process.set_main_thread(thread);
         crate::serial_println!("manager.create_process: Main thread set on process");
 
@@ -1151,7 +1160,6 @@ impl ProcessManager {
         let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
         let mut process = Process::try_new(pid, row_name, loaded_elf.entry_point, fds)
             .map_err(|_| "process allocation failed")?;
-        process.vmas = image_vmas;
         process.cmdline = Some(super::process::cmdline_of(argv)?);
         if let Some(parent_pid) = parent_pid {
             crate::tty::ctty::inherit(
@@ -1160,7 +1168,17 @@ impl ProcessManager {
             );
         }
         process.cred = cred.clone();
-        process.page_table = Some(page_table.publish());
+        // A spawned child's inherited limits, before its mapping is built:
+        // the space enforces the limits the row reports (#3375 review).
+        if let Some(inherit) = inherit.as_ref() {
+            process.limits = inherit.limits.clone();
+        }
+        let mut space = crate::memory::address_space::Building::new(
+            crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
+            Some(page_table.publish()),
+            pid.as_u64(),
+        );
+        space.mapping.vmas = image_vmas;
         // Unpublished-construction ownership boundary (issue 588). From here
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
@@ -1171,21 +1189,21 @@ impl ProcessManager {
         let process = unpublished.as_mut();
 
         let heap_base = loaded_elf.segments_end;
-        process.image_size = loaded_elf.image_size;
-        process.image_data_size = loaded_elf.data_size;
-        process.heap_start = heap_base;
-        process.heap_end = heap_base;
-        process.memory_usage.code_size = code_size;
+        space.mapping.image_size = loaded_elf.image_size;
+        space.mapping.image_data_size = loaded_elf.data_size;
+        space.mapping.heap_start = heap_base;
+        space.mapping.heap_end = heap_base;
+        space.mapping.memory_usage.code_size = code_size;
 
         // --- Stack: where exec puts it, pages the process page table owns ---
         use crate::memory::layout::{USER_STACK_REGION_START, USER_STACK_SIZE};
         let stack_top = VirtAddr::new(USER_STACK_REGION_START + USER_STACK_SIZE as u64);
         let stack_bottom = stack_top - USER_STACK_SIZE as u64;
-        process.memory_usage.stack_size = USER_STACK_SIZE;
-        process.user_stack_top = stack_top.as_u64();
-        process.user_stack_bottom = stack_bottom.as_u64();
+        space.mapping.memory_usage.stack_size = USER_STACK_SIZE;
+        space.tables.stack_top = stack_top.as_u64();
+        space.tables.stack_bottom = stack_bottom.as_u64();
 
-        if let Some(ref mut page_table) = process.page_table {
+        if let Some(ref mut page_table) = space.tables.table {
             crate::memory::process_memory::map_new_user_stack(page_table, stack_bottom, stack_top)
                 .map_err(|e| {
                     log::error!(
@@ -1207,7 +1225,7 @@ impl ProcessManager {
             b"SHELL=/bin/bsh\0",
         ];
         process.cmdline_area = Some(Self::argv_area(stack_top.as_u64(), argv, &default_env));
-        let initial_rsp = if let Some(ref page_table) = process.page_table {
+        let initial_rsp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
                 page_table,
                 stack_top.as_u64(),
@@ -1230,6 +1248,8 @@ impl ProcessManager {
         // SP-carrying thread creator before this).
         let thread =
             self.create_main_thread_with_sp(&mut *process, stack_top, VirtAddr::new(initial_rsp))?;
+        // The address space, before the thread that runs on it (E2.8).
+        process.address_space = Some(space.finish()?);
         process.set_main_thread(thread);
 
         log::info!(
@@ -1246,7 +1266,8 @@ impl ProcessManager {
 
     /// The last steps of a build that can be refused, before the row is
     /// inserted: a spawned child takes what it inherits (`inherit`) and the
-    /// scheduler's copy of its main thread is made (E1-13).
+    /// scheduler's copy of its main thread is made (E1-13). Its limits were
+    /// taken before its mapping was built, which shares them.
     fn finish_build(
         process: &mut Process,
         inherit: Option<SpawnInherit>,
@@ -1259,7 +1280,6 @@ impl ProcessManager {
                 process.pgid = inherit.pgid;
                 process.cwd = inherit.cwd;
                 process.nice = inherit.nice;
-                process.limits = inherit.limits;
                 process
                     .fd_table
                     .set_limit(process.limits.get(crate::process::limits::NOFILE).soft);
@@ -1400,8 +1420,12 @@ impl ProcessManager {
         // Create the process
         crate::serial_println!("manager.create_process [ARM64]: Creating Process struct");
         let entry_point = VirtAddr::new(loaded_elf.entry_point);
-        let mut process = Process::new(pid, name.clone(), entry_point);
-        process.page_table = Some(page_table.publish());
+        let process = Process::new(pid, name.clone(), entry_point);
+        let mut space = crate::memory::address_space::Building::new(
+            crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
+            Some(page_table.publish()),
+            pid.as_u64(),
+        );
         // Unpublished-construction ownership boundary (issue 588). From here
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
@@ -1413,17 +1437,17 @@ impl ProcessManager {
 
         // Initialize heap tracking - heap starts at end of loaded segments (page aligned)
         let heap_base = loaded_elf.segments_end;
-        process.image_size = loaded_elf.image_size;
-        process.image_data_size = loaded_elf.data_size;
-        process.heap_start = heap_base;
-        process.heap_end = heap_base;
+        space.mapping.image_size = loaded_elf.image_size;
+        space.mapping.image_data_size = loaded_elf.data_size;
+        space.mapping.heap_start = heap_base;
+        space.mapping.heap_end = heap_base;
         crate::serial_println!(
             "manager.create_process [ARM64]: Process struct created, heap_start={:#x}",
             heap_base
         );
 
         // Update memory usage
-        process.memory_usage.code_size = elf_data.len();
+        space.mapping.memory_usage.code_size = elf_data.len();
 
         // The user stack, below USER_STACK_REGION_START as exec puts it: pages
         // the process page table owns, returned with its other leaves.
@@ -1439,11 +1463,11 @@ impl ProcessManager {
             user_stack_top
         );
 
-        process.memory_usage.stack_size = USER_STACK_SIZE;
-        process.user_stack_top = user_stack_top;
-        process.user_stack_bottom = user_stack_bottom;
+        space.mapping.memory_usage.stack_size = USER_STACK_SIZE;
+        space.tables.stack_top = user_stack_top;
+        space.tables.stack_bottom = user_stack_bottom;
 
-        let initial_tpidr_el0 = if let Some(ref mut page_table) = process.page_table {
+        let initial_tpidr_el0 = if let Some(ref mut page_table) = space.tables.table {
             crate::memory::process_memory::map_new_user_stack(
                 page_table,
                 VirtAddr::new(user_stack_bottom),
@@ -1472,8 +1496,7 @@ impl ProcessManager {
         // No arguments or environment, but the runtime still needs the ELF
         // auxiliary vector to discover program headers and initialize TLS.
         let initial_sp = VirtAddr::new(Self::setup_argv_on_stack(
-            process
-                .page_table
+            space.tables.table
                 .as_ref()
                 .ok_or("Process page table unavailable")?,
             user_stack_top,
@@ -1498,6 +1521,8 @@ impl ProcessManager {
             initial_tpidr_el0,
         )?;
         crate::serial_println!("manager.create_process [ARM64]: Main thread created");
+        // The address space, before the thread that runs on it (E2.8).
+        process.address_space = Some(space.finish()?);
         process.set_main_thread(thread);
         crate::serial_println!("manager.create_process [ARM64]: Main thread set on process");
 
@@ -1625,7 +1650,6 @@ impl ProcessManager {
         let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
         let mut process = Process::try_new(pid, row_name, entry_point, fds)
             .map_err(|_| "process allocation failed")?;
-        process.vmas = image_vmas;
         process.cmdline = Some(super::process::cmdline_of(argv)?);
         if let Some(parent_pid) = parent_pid {
             crate::tty::ctty::inherit(
@@ -1634,7 +1658,17 @@ impl ProcessManager {
             );
         }
         process.cred = cred.clone();
-        process.page_table = Some(page_table.publish());
+        // A spawned child's inherited limits, before its mapping is built:
+        // the space enforces the limits the row reports (#3375 review).
+        if let Some(inherit) = inherit.as_ref() {
+            process.limits = inherit.limits.clone();
+        }
+        let mut space = crate::memory::address_space::Building::new(
+            crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
+            Some(page_table.publish()),
+            pid.as_u64(),
+        );
+        space.mapping.vmas = image_vmas;
         // Unpublished-construction ownership boundary (issue 588). From here
         // until the row insert below, every error exit drops this guard, which
         // releases the address space through the same never-installed path exec
@@ -1646,13 +1680,13 @@ impl ProcessManager {
 
         // Initialize heap tracking
         let heap_base = loaded_elf.segments_end;
-        process.image_size = loaded_elf.image_size;
-        process.image_data_size = loaded_elf.data_size;
-        process.heap_start = heap_base;
-        process.heap_end = heap_base;
+        space.mapping.image_size = loaded_elf.image_size;
+        space.mapping.image_data_size = loaded_elf.data_size;
+        space.mapping.heap_start = heap_base;
+        space.mapping.heap_end = heap_base;
 
         // Update memory usage
-        process.memory_usage.code_size = code_size;
+        space.mapping.memory_usage.code_size = code_size;
 
         // The user stack, below USER_STACK_REGION_START as exec puts it: pages
         // the process page table owns, returned with its other leaves.
@@ -1670,11 +1704,11 @@ impl ProcessManager {
             user_stack_top
         );
 
-        process.memory_usage.stack_size = USER_STACK_SIZE;
-        process.user_stack_top = user_stack_top;
-        process.user_stack_bottom = user_stack_bottom;
+        space.mapping.memory_usage.stack_size = USER_STACK_SIZE;
+        space.tables.stack_top = user_stack_top;
+        space.tables.stack_bottom = user_stack_bottom;
 
-        let initial_tpidr_el0 = if let Some(ref mut page_table) = process.page_table {
+        let initial_tpidr_el0 = if let Some(ref mut page_table) = space.tables.table {
             crate::memory::process_memory::map_new_user_stack(
                 page_table,
                 VirtAddr::new(user_stack_bottom),
@@ -1703,7 +1737,7 @@ impl ProcessManager {
             b"SHELL=/bin/bsh\0",
         ];
         process.cmdline_area = Some(Self::argv_area(user_stack_top, argv, &default_env));
-        let initial_sp = if let Some(ref page_table) = process.page_table {
+        let initial_sp = if let Some(ref page_table) = space.tables.table {
             Self::setup_argv_on_stack(
                 page_table,
                 user_stack_top,
@@ -1733,6 +1767,8 @@ impl ProcessManager {
             VirtAddr::new(initial_sp),
             initial_tpidr_el0,
         )?;
+        // The address space, before the thread that runs on it (E2.8).
+        process.address_space = Some(space.finish()?);
         process.set_main_thread(thread);
 
         log::info!(
@@ -1940,6 +1976,7 @@ impl ProcessManager {
             signals: crate::task::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0))
                 .map_err(|_| "thread allocation failed")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: Some(process.id.as_u64()),
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -2041,6 +2078,7 @@ impl ProcessManager {
             signals: crate::task::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0))
                 .map_err(|_| "thread allocation failed")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: Some(process.id.as_u64()),
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -2919,100 +2957,30 @@ impl ProcessManager {
         })
     }
 
-    /// A thread group's address space lives as long as any of its rows does
-    /// (#1321). `pid` is ending and owns an address space a live CLONE_VM row
-    /// still runs on: move the address space, and everything that describes
-    /// it, to that row, which then owns it and releases it when it ends in
-    /// turn. The ending row is left with nothing to release. Returns whether
-    /// the address space moved.
+/// A thread group's address space lives as long as any of its rows does
+    /// (#1321). `pid` is ending: when another row still runs on its address
+    /// space (`AddressSpace::rows`), this row leaves it to them and is left
+    /// with no table to release. Returns whether it left a shared space.
     ///
-    /// Called under PROCESS_MANAGER from every exit path before it releases a
-    /// row's address space. Replacing the heir's metadata and dropping the
-    /// final lifetime token can free their allocations.
+    /// Called under PROCESS_MANAGER from each exit path before it releases a
+    /// row's address space. Rows join and leave a space only under this lock,
+    /// so the count is exact here.
     pub(crate) fn hand_off_address_space(&mut self, pid: ProcessId) -> bool {
-        let moved = self.transfer_address_space(pid);
-        if let Some(row) = self.processes.live_row_mut(&pid) {
-            row.address_space_lifetime.take();
+        let Some(row) = self.processes.live_row_mut(&pid) else {
+            return false;
+        };
+        if !row.address_space.as_ref().is_some_and(|space| space.rows() > 1) {
+            return false;
         }
-        moved
-    }
-
-    fn transfer_address_space(&mut self, pid: ProcessId) -> bool {
-        let Some(root) = self
-            .processes
-            .live_row(&pid)
-            .and_then(|row| row.page_table.as_ref())
-            .map(|table| table.level_4_frame().start_address().as_u64())
-        else {
-            return false;
-        };
-        let Some(heir) = self
-            .processes
-            .iter()
-            .find(|(&peer, row)| {
-                peer != pid
-                    && !row.is_terminated()
-                    && row.page_table.is_none()
-                    && row.inherited_cr3 == Some(root)
-                    && self.processes.live_row(&pid).and_then(|from| {
-                        Some(alloc::sync::Arc::ptr_eq(
-                            from.address_space_lifetime.as_ref()?,
-                            row.address_space_lifetime.as_ref()?,
-                        ))
-                    }) == Some(true)
-            })
-            .map(|(&peer, _)| peer)
-        else {
-            // A row copying this root for fork qualifies as heir (see
-            // `ForkCopy::parent_page_table`). Finding no heir means its copy
-            // has ended before the caller releases the table.
-            assert!(
-                !crate::memory::fork_copy::copying(root),
-                "an address space was released while a fork copies it"
-            );
-            return false;
-        };
-        // Do not wait for a fork copying this root: it may be this CPU's own,
-        // interrupted by an exit drained on its way out of an IRQ (ARM64).
-        // Moving the Box leaves the table where the copy reads it.
-        let Some(from) = self.processes.live_row_mut(&pid) else {
-            return false;
-        };
-        let page_table = from.page_table.take();
-        let vmas = core::mem::take(&mut from.vmas);
-        let memory_locks = core::mem::take(&mut from.memory_locks);
-        let pending_old_page_tables = core::mem::take(&mut from.pending_old_page_tables);
-        let memory_usage = core::mem::take(&mut from.memory_usage);
-        let fb_mmap = from.fb_mmap.take();
-        let (heap_start, heap_end, mmap_hint) = (from.heap_start, from.heap_end, from.mmap_hint);
-        let mmap_pending = core::mem::take(&mut from.mmap_pending);
-        let mmap_gaps = from.mmap_gaps.take();
-        let (stack_bottom, stack_top) = (from.user_stack_bottom, from.user_stack_top);
-        let (image_size, image_data_size) = (from.image_size, from.image_data_size);
-        from.address_space_release_deferred = false;
-        let to = self
-            .processes
-            .live_row_mut(&heir)
-            .expect("the heir was found under this same guard");
-        to.page_table = page_table;
-        to.vmas = vmas;
-        to.memory_locks = memory_locks;
-        // Into the heir's own room where it has some: a non-leader exec
-        // reserved its old root's entry there (`hold_exec_room`).
-        crate::task::fallible::merge_reserved(&mut to.pending_old_page_tables, pending_old_page_tables);
-        to.memory_usage = memory_usage;
-        to.fb_mmap = fb_mmap;
-        to.heap_start = heap_start;
-        to.heap_end = heap_end;
-        to.mmap_hint = mmap_hint;
-        to.mmap_pending = mmap_pending;
-        to.mmap_gaps = mmap_gaps;
-        to.user_stack_bottom = stack_bottom;
-        to.user_stack_top = stack_top;
-        to.image_size = image_size;
-        to.image_data_size = image_data_size;
+        let space = row.address_space.take().expect("checked above");
+        let last = space.leave_row();
+        debug_assert!(!last, "a shared address space kept its other rows");
+        row.address_space_release_deferred = false;
+        // The rows that keep the space hold their own references.
+        drop(space);
         true
     }
+
 
     /// Remove a process from the ready queue
     pub fn remove_from_ready_queue(&mut self, pid: ProcessId) -> bool {
@@ -3088,104 +3056,13 @@ impl ProcessManager {
         self.get_process_mut(pid).map(|process| (pid, process))
     }
 
-    /// Resolve CLONE_VM callers to the row owning their address space.
-    pub fn find_address_space_by_thread_mut(
-        &mut self,
-        thread: u64,
-    ) -> Option<(ProcessId, &mut Process)> {
-        let (pid, process) = self.find_process_by_thread(thread)?;
-        match process
-            .inherited_cr3
-            .filter(|_| process.page_table.is_none())
-        {
-            Some(root) => self.find_process_by_cr3_mut(root),
-            None => self.get_process_mut(pid).map(|p| (pid, p)),
-        }
-    }
 
-    /// Find a thread's row together with the page table of the address space it
-    /// runs in when another row owns that table. A CLONE_VM thread keeps only
-    /// `inherited_cr3`, so writes into its memory under this guard go through
-    /// the owner's table and stack metadata. The owner is `None` when the row
-    /// owns its own address space.
-    pub fn find_process_and_shared_table_by_thread_mut(
-        &mut self,
-        thread_id: u64,
-    ) -> Option<(ProcessId, &mut Process, Option<&mut Process>)> {
-        let (pid, shared_root) = self
-            .find_process_by_thread(thread_id)
-            .map(|(pid, process)| {
-                let shared_root = if process.page_table.is_none() {
-                    process.inherited_cr3
-                } else {
-                    None
-                };
-                (pid, shared_root)
-            })?;
-        let Some(root) = shared_root else {
-            return self.get_process_mut(pid).map(|process| (pid, process, None));
-        };
-        let mut row = None;
-        let mut table = None;
-        for (candidate_pid, candidate) in self.processes.iter_mut() {
-            if *candidate_pid == pid {
-                row = Some(candidate);
-            } else if table.is_none() && !candidate.is_tombstone() {
-                if let Some(page_table) = candidate.page_table.as_deref_mut() {
-                    if page_table.level_4_frame().start_address().as_u64() == root {
-                        table = Some(candidate);
-                    }
-                }
-            }
-        }
-        row.map(|process| (pid, process, table))
-    }
 
-    /// Find a process by its CR3 (page table frame)
-    #[allow(dead_code)]
-    pub fn find_process_by_cr3(&self, cr3: u64) -> Option<(ProcessId, &Process)> {
-        self.processes
-            .iter()
-            .find(|(_, process)| {
-                if process.is_tombstone() {
-                    return false;
-                }
-                if let Some(ref pt) = process.page_table {
-                    pt.level_4_frame().start_address().as_u64() == cr3
-                } else {
-                    false
-                }
-            })
-            .map(|(pid, process)| (*pid, process))
-    }
 
-    /// Find a process by its CR3 (page table frame) - mutable version
-    pub fn find_process_by_cr3_mut(&mut self, cr3: u64) -> Option<(ProcessId, &mut Process)> {
-        log::trace!("find_process_by_cr3_mut: Looking for CR3={:#x}", cr3);
 
-        let result = self
-            .processes
-            .iter_mut()
-            .find(|(_, process)| {
-                if process.is_tombstone() {
-                    return false;
-                }
-                if let Some(ref pt) = process.page_table {
-                    pt.level_4_frame().start_address().as_u64() == cr3
-                } else {
-                    false
-                }
-            })
-            .map(|(pid, process)| (*pid, process));
 
-        if let Some((pid, _)) = &result {
-            log::trace!("Found: Process {} has CR3={:#x}", pid.as_u64(), cr3);
-        } else {
-            log::trace!("NOT FOUND: No process has CR3={:#x}", cr3);
-        }
 
-        result
-    }
+
 
     /// Debug print all processes
     pub fn debug_processes(&self) {
@@ -3225,6 +3102,48 @@ impl ProcessManager {
         self.fork_process_with_context(parent_pid, None)
     }
 
+    /// The child address space of a fork made inside one PROCESS_MANAGER
+    /// section (the in-kernel fork fixtures): its bindings, copied tables and
+    /// mapping metadata. That section may not wait for the parent's mapping
+    /// lock (E2.8), so it only tries it, and a busy lock fails the fork.
+    #[cfg(target_arch = "x86_64")]
+    fn fixture_fork_memory(
+        &self,
+        parent_pid: ProcessId,
+        child_pid: ProcessId,
+        child_page_table: Box<ProcessPageTable>,
+    ) -> Result<ForkChildMemory, &'static str> {
+        let parent = self.processes.live_row(&parent_pid).ok_or("Parent process not found")?;
+        let space = parent.address_space.clone().ok_or("Parent process has no page table")?;
+        use crate::memory::process_memory::UnpublishedPageTable;
+        let mut child_page_table = UnpublishedPageTable::from_box(
+            child_page_table,
+            parent_pid.as_u64(),
+        );
+        let parent_mapping = space.try_write().ok_or("Parent address space busy")?;
+        let mut tables = space.tables();
+        let vmas = crate::memory::file_map::fork_vmas(&parent_mapping.vmas, child_pid, &child_page_table)?;
+        let skip = crate::memory::file_map::dontcopy_ranges(&parent_mapping.vmas)?;
+        let table = tables.table.as_deref_mut().ok_or("Parent process has no page table")?;
+        super::fork::setup_cow_pages_with_vmas(table, &mut child_page_table, &vmas, &skip)?;
+        let mut mapping = crate::memory::address_space::Mapping::new(parent.limits.clone(), child_pid.as_u64());
+        mapping.vmas = vmas;
+        mapping.heap_start = parent_mapping.heap_start;
+        mapping.heap_end = parent_mapping.heap_end;
+        mapping.mmap_hint = parent_mapping.mmap_hint;
+        mapping.memory_usage.code_size = parent_mapping.memory_usage.code_size;
+        mapping.memory_usage.heap_size = parent_mapping.memory_usage.heap_size;
+        mapping.memory_usage.stack_size = parent_mapping.memory_usage.stack_size;
+        mapping.image_size = parent_mapping.image_size;
+        mapping.image_data_size = parent_mapping.image_data_size;
+        Ok(ForkChildMemory {
+            page_table: child_page_table,
+            mapping: Some(mapping),
+            stack: (tables.stack_bottom, tables.stack_top),
+            child_set_tid: None,
+        })
+    }
+
     /// Fork a process with a pre-allocated page table
     /// This version accepts a page table created outside the lock to avoid deadlock
     /// Note: Fork requires architecture-specific register manipulation
@@ -3234,7 +3153,7 @@ impl ProcessManager {
         parent_pid: ProcessId,
         userspace_rsp: Option<u64>,
         return_rip: Option<u64>,
-        mut child_page_table: Box<ProcessPageTable>,
+        child_page_table: Box<ProcessPageTable>,
     ) -> Result<ProcessId, &'static str> {
         // Get the parent process info we need (including page table for memory copying)
         let (
@@ -3244,14 +3163,6 @@ impl ProcessManager {
             parent_cwd,
             parent_thread_info,
             parent_fpu,
-            parent_heap_start,
-            parent_heap_end,
-            parent_mmap_hint,
-            parent_code_size,
-            parent_heap_size,
-            parent_stack_size,
-            parent_user_stack_top,
-            parent_user_stack_bottom,
         ) = {
             let parent = self
                 .processes
@@ -3275,37 +3186,11 @@ impl ProcessManager {
                 } else {
                     None
                 },
-                parent.heap_start,
-                parent.heap_end,
-                parent.mmap_hint,
-                parent.memory_usage.code_size,
-                parent.memory_usage.heap_size,
-                parent.memory_usage.stack_size,
-                parent.user_stack_top,
-                parent.user_stack_bottom,
             )
         };
 
         // Allocate a new PID for the child
         let child_pid = self.allocate_ordinary_pid();
-
-        // Each file VMA needs its own binding in the child's address space.
-        let parent_vmas = crate::memory::file_map::fork_vmas(
-            &self
-                .processes
-                .live_row(&parent_pid)
-                .ok_or("Parent process not found")?
-                .vmas,
-            child_pid,
-            &child_page_table,
-        )?;
-        let skip = crate::memory::file_map::dontcopy_ranges(
-            &self
-                .processes
-                .live_row(&parent_pid)
-                .ok_or("Parent process not found")?
-                .vmas,
-        )?;
 
         log::info!(
             "Forking process {} '{}' -> child PID {}",
@@ -3327,8 +3212,6 @@ impl ProcessManager {
         child_process.exe_path = parent_row.exe_path.clone();
         child_process.cmdline = parent_row.cmdline.clone();
         child_process.cmdline_area = parent_row.cmdline_area;
-        child_process.image_size = parent_row.image_size;
-        child_process.image_data_size = parent_row.image_data_size;
         child_process.parent = Some(parent_pid);
         // POSIX: Child inherits parent's process group, session, and working directory
         child_process.pgid = parent_pgid;
@@ -3341,53 +3224,9 @@ impl ProcessManager {
         // COPY-ON-WRITE FORK: Share pages between parent and child
         // This is independent of the loader profile. The boot_tests-only
         // retirement cohorts supply their own parent and child page tables.
-        {
-            // Get mutable access to parent's page table for CoW setup
-            let parent = self
-                .processes
-                .live_row_mut(&parent_pid)
-                .ok_or("Parent process not found during CoW setup")?;
-            let mut parent_page_table = parent
-                .page_table
-                .take()
-                .ok_or("Parent process has no page table")?;
-
-            // Set up Copy-on-Write sharing between parent and child.
-            // Pass VMAs so MAP_SHARED regions are shared directly (no CoW).
-            let cow_result = super::fork::setup_cow_pages_with_vmas(
-                parent_page_table.as_mut(),
-                child_page_table.as_mut(),
-                &parent_vmas,
-                &skip,
-            );
-
-            // Restore the live parent before propagating a CoW setup error.
-            parent.page_table = Some(parent_page_table);
-            let pages_shared = cow_result?;
-
-            log::info!(
-                "fork_process_with_page_table: Set up {} pages for CoW sharing",
-                pages_shared
-            );
-
-            // Child inherits parent's heap bounds and mmap state
-            child_process.heap_start = parent_heap_start;
-            child_process.heap_end = parent_heap_end;
-            child_process.mmap_hint = parent_mmap_hint;
-            child_process.vmas = parent_vmas;
-
-            // Child inherits parent's memory usage (CoW shares the same pages)
-            child_process.memory_usage.code_size = parent_code_size;
-            child_process.memory_usage.heap_size = parent_heap_size;
-            child_process.memory_usage.stack_size = parent_stack_size;
-            // The child's page table copies the parent's stack, grown pages
-            // included, so it grows from the same bounds.
-            child_process.user_stack_top = parent_user_stack_top;
-            child_process.user_stack_bottom = parent_user_stack_bottom;
-        }
 
         {
-            child_process.page_table = Some(child_page_table);
+            let mut memory = Some(self.fixture_fork_memory(parent_pid, child_pid, child_page_table)?);
 
             // Continue with the rest of the fork logic...
             self.complete_fork(
@@ -3399,7 +3238,7 @@ impl ProcessManager {
                 return_rip,
                 None, // No parent context - will use parent_thread.context
                 child_process,
-                &mut None,
+                &mut memory,
                 false,
             )
             .map(|(pid, _)| pid)
@@ -3423,7 +3262,7 @@ impl ProcessManager {
     ) -> Result<ForkCopy, &'static str> {
         crate::tracing::providers::process::trace_fork_entry(parent_pid.as_u64() as u32);
 
-        let (parent_thread, address_space_pid, parent_page_table) = {
+        let (parent_thread, parent_space) = {
             let parent = self
                 .processes
                 .live_row(&parent_pid)
@@ -3434,25 +3273,10 @@ impl ProcessManager {
                 .ok_or("Parent process has no main thread")?
                 .try_clone()
                 .map_err(|_| "fork allocation failed")?;
-            // A CLONE_VM caller supplies its own thread and process state,
-            // but another row can own the table and its mapping metadata.
-            let (owner_pid, owner) = if parent.page_table.is_some() {
-                (parent_pid, parent)
-            } else {
-                parent.inherited_cr3
-                    .and_then(|root| self.find_process_by_cr3(root))
-                    .filter(|(_, owner)| {
-                        parent.address_space_lifetime.as_ref()
-                            .zip(owner.address_space_lifetime.as_ref())
-                            .is_some_and(|(caller, owner)| alloc::sync::Arc::ptr_eq(caller, owner))
-                    })
-                    .ok_or("Parent process has no page table")?
-            };
-            let table: *const ProcessPageTable = owner
-                .page_table
-                .as_deref()
-                .ok_or("Parent process has no page table")?;
-            (thread, owner_pid, table)
+            // A CLONE_VM caller shares its address space with other rows;
+            // the copy reaches it through the caller's own reference.
+            let space = parent.address_space.clone().ok_or("Parent process has no page table")?;
+            (thread, space)
         };
 
         // Allocate a new PID for the child
@@ -3461,16 +3285,6 @@ impl ProcessManager {
             .processes
             .live_row(&parent_pid)
             .ok_or("Parent process not found")?;
-        let address_space = if address_space_pid == parent_pid {
-            parent
-        } else {
-            self.processes.live_row(&address_space_pid)
-                .expect("the address space owner was found under this same guard")
-        };
-
-        // Each file VMA needs its own binding in the child's address space.
-        let vmas = crate::memory::file_map::fork_vmas(&address_space.vmas, child_pid, &child_page_table)?;
-        let skip = crate::memory::file_map::dontcopy_ranges(&address_space.vmas)?;
 
         // The child starts at the parent's entry point, in the parent's
         // process group, session and working directory (POSIX), with the
@@ -3502,19 +3316,8 @@ impl ProcessManager {
             parent.cwd.try_copy().map_err(|_| "fork allocation failed")?
         };
         child_process.clear_child_tid = clone.child_clear_tid;
-        child_process.heap_start = address_space.heap_start;
-        child_process.heap_end = address_space.heap_end;
-        child_process.mmap_hint = address_space.mmap_hint;
-        child_process.memory_usage.code_size = address_space.memory_usage.code_size;
-        child_process.memory_usage.heap_size = address_space.memory_usage.heap_size;
-        child_process.memory_usage.stack_size = address_space.memory_usage.stack_size;
-        child_process.user_stack_top = address_space.user_stack_top;
-        child_process.user_stack_bottom = address_space.user_stack_bottom;
-        child_process.image_size = address_space.image_size;
-        child_process.image_data_size = address_space.image_data_size;
 
-        // SAFETY: the row owning the table cannot move it under this guard.
-        let root = unsafe { (*parent_page_table).level_4_frame().start_address().as_u64() };
+        let root = parent_space.root();
         let child_space = child_page_table.address_space();
         let undo = if clone.share_undo {
             crate::ipc::sysv::share_undo(parent_pid, child_pid).map_err(|_| "fork allocation failed")?;
@@ -3527,10 +3330,10 @@ impl ProcessManager {
             child_pid,
             parent_thread,
             child_process,
-            vmas,
-            skip,
+            child_mapping: None,
+            child_stack: (0, 0),
             child_page_table,
-            parent_page_table,
+            parent_space,
             claim: crate::memory::fork_copy::CopyClaim::take(root, child_space),
             undo,
             child_set_tid: clone.child_set_tid,
@@ -3561,7 +3364,8 @@ impl ProcessManager {
             child_pid,
             parent_thread,
             child_process,
-            vmas,
+            child_mapping,
+            child_stack,
             child_page_table,
             claim,
             child_set_tid,
@@ -3569,7 +3373,8 @@ impl ProcessManager {
         } = fork;
         let memory = ForkChildMemory {
             page_table: child_page_table,
-            vmas,
+            mapping: child_mapping,
+            stack: child_stack,
             child_set_tid,
         };
         let refusal = match (copied, self.processes.live_row(&parent_pid)) {
@@ -3633,10 +3438,27 @@ impl ProcessManager {
 
     /// Publish a fork child's address space in its row, just before the row
     /// is inserted. The fixtures that publish the table themselves pass none.
-    fn publish_child_memory(child_process: &mut Process, memory: &mut Option<ForkChildMemory>) {
+    ///
+    /// The space enforces the row's own limits, which getrlimit reports
+    /// (#3375 review), whichever limits the copy built its mapping with.
+    fn publish_child_memory(
+        child_process: &mut Process,
+        memory: &mut Option<ForkChildMemory>,
+        slot: crate::memory::address_space::SpaceSlot,
+    ) {
         if let Some(memory) = memory.take() {
-            child_process.vmas = memory.vmas;
-            child_process.page_table = Some(memory.page_table.publish());
+            let pid = child_process.id.as_u64();
+            let mut mapping = memory.mapping.unwrap_or_else(|| {
+                crate::memory::address_space::Mapping::new(child_process.limits.clone(), pid)
+            });
+            mapping.limits = child_process.limits.clone();
+            let mut space = crate::memory::address_space::Building::new(mapping, Some(memory.page_table.publish()), pid);
+            (space.tables.stack_bottom, space.tables.stack_top) = memory.stack;
+            child_process.address_space = Some(space.finish_into(slot));
+            // The thread runs on it from its first dispatch (E2.8).
+            if let Some(thread) = child_process.main_thread.as_mut() {
+                thread.address_space = child_process.address_space.clone();
+            }
         }
     }
 
@@ -3784,6 +3606,8 @@ impl ProcessManager {
         memory: &mut Option<ForkChildMemory>,
         scheduler_copy: bool,
     ) -> Result<(ProcessId, Option<Thread>), &'static str> {
+        // The child's address space allocation, before anything is published.
+        let space_slot = crate::memory::address_space::reserve()?;
         use crate::memory::arch_stub::VirtAddr;
 
         // NOTE: No logging in this function — runs under PM lock (interrupts disabled
@@ -3901,14 +3725,14 @@ impl ProcessManager {
 
         super::fork::copy_process_state(parent, &mut child_process)?;
         Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
-        let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
+        let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
         // cannot be refused, so a refusal above does not drop them under PM
         // (#813, E1-13; tools/kmem-host-tests/tests/e1_13_lifecycle.rs).
         if let Some(table) = private_fds {
             child_process.fd_table = table.publish();
         }
-        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory);
+        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
         self.processes.insert(child_pid, child_process);
 
         // Lock-free trace: fork exit with child PID
@@ -3960,6 +3784,8 @@ impl ProcessManager {
         memory: &mut Option<ForkChildMemory>,
         scheduler_copy: bool,
     ) -> Result<(ProcessId, Option<Thread>), &'static str> {
+        // The child's address space allocation, before anything is published.
+        let space_slot = crate::memory::address_space::reserve()?;
         // Room in the parent's children, before the parent's table is borrowed
         // for the copy below (E1-13).
         self.processes
@@ -4086,14 +3912,14 @@ impl ProcessManager {
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
         Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
-        let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
+        let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
         // cannot be refused, so a refusal above does not drop them under PM
         // (#813, E1-13; tools/kmem-host-tests/tests/e1_13_lifecycle.rs).
         if let Some(table) = private_fds {
             child_process.fd_table = table.publish();
         }
-        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory);
+        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
         self.processes.insert(child_pid, child_process);
 
         // Lock-free trace: fork exit with child PID
@@ -4122,18 +3948,26 @@ impl ProcessManager {
     /// parent's children list was reserved and whose scheduler copy was made
     /// before (E1-13): these steps cannot be refused. The child's address space
     /// is published in its row only now: a failure before this leaves the
-    /// table in unpublished custody, released after the PM unlock.
+    /// table in unpublished custody, released after the PM unlock. The
+    /// scheduler's copy (`scheduler_copy`) was cloned before the space
+    /// existed, so it takes its reference here too: the thread finds its
+    /// space from its first fault (E2.8).
     fn publish_fork_child(
         &mut self,
         parent_pid: ProcessId,
         child_pid: ProcessId,
         child_process: &mut Process,
         memory: &mut Option<ForkChildMemory>,
+        slot: crate::memory::address_space::SpaceSlot,
+        scheduler_copy: Option<&mut Thread>,
     ) {
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
             parent.add_child(child_pid);
         }
-        Self::publish_child_memory(child_process, memory);
+        Self::publish_child_memory(child_process, memory, slot);
+        if let Some(thread) = scheduler_copy {
+            thread.address_space = child_process.address_space.clone();
+        }
         child_process.publish_identity();
         child_process.publish_fd_table();
         crate::task::exit_tally::record_start();
@@ -4208,8 +4042,6 @@ impl ProcessManager {
         child_process.exe_path = parent.exe_path.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
-        child_process.image_size = parent.image_size;
-        child_process.image_data_size = parent.image_data_size;
         child_process.parent = Some(parent_pid);
         // POSIX: Child inherits parent's process group, session, and working directory
         child_process.pgid = parent_pgid;
@@ -4217,17 +4049,9 @@ impl ProcessManager {
         child_process.cwd = parent_cwd;
 
         // Extract parent heap/mmap bounds and memory usage before we drop the parent borrow
-        let parent_heap_start = parent.heap_start;
-        let parent_heap_end = parent.heap_end;
-        let parent_mmap_hint = parent.mmap_hint;
-        let parent_code_size = parent.memory_usage.code_size;
-        let parent_heap_size = parent.memory_usage.heap_size;
-        let parent_stack_size = parent.memory_usage.stack_size;
-        let parent_user_stack_top = parent.user_stack_top;
-        let parent_user_stack_bottom = parent.user_stack_bottom;
 
         // Verify parent has a page table
-        if parent.page_table.is_none() {
+        if parent.address_space.is_none() {
             return Err("Parent process has no page table");
         }
 
@@ -4235,88 +4059,17 @@ impl ProcessManager {
         log::debug!("fork_process: About to create child page table");
         let child_page_table_result = crate::memory::process_memory::ProcessPageTable::new();
         log::debug!("fork_process: ProcessPageTable::new() returned");
-        let mut child_page_table = Box::try_new(
+        let child_page_table = Box::try_new(
             child_page_table_result.map_err(|_| "Failed to create child page table")?,
         )
         .map_err(|_| "fork allocation failed")?;
         log::debug!("fork_process: Child page table created successfully");
 
-        // Each file VMA needs its own binding in the child's address space.
-        let parent_vmas = crate::memory::file_map::fork_vmas(
-            &self
-                .processes
-                .live_row(&parent_pid)
-                .ok_or("Parent process not found")?
-                .vmas,
-            child_pid,
-            &child_page_table,
-        )?;
-        let skip = crate::memory::file_map::dontcopy_ranges(
-            &self
-                .processes
-                .live_row(&parent_pid)
-                .ok_or("Parent process not found")?
-                .vmas,
-        )?;
-
         // COPY-ON-WRITE FORK: Share pages between parent and child
         {
-            // Get mutable access to parent's page table for CoW setup
-            let parent_mut = self
-                .processes
-                .live_row_mut(&parent_pid)
-                .ok_or("Parent process not found during CoW setup")?;
-            let mut parent_page_table = parent_mut
-                .page_table
-                .take()
-                .ok_or("Parent process has no page table")?;
-
-            // Log page table addresses for debugging
-            log::debug!(
-                "Parent page table CR3: {:#x}",
-                parent_page_table.level_4_frame().start_address()
-            );
-            log::debug!(
-                "Child page table CR3: {:#x}",
-                child_page_table.level_4_frame().start_address()
-            );
-
-            // Set up Copy-on-Write sharing between parent and child.
-            // Pass VMAs so MAP_SHARED regions are shared directly (no CoW).
-            let cow_result = super::fork::setup_cow_pages_with_vmas(
-                parent_page_table.as_mut(),
-                child_page_table.as_mut(),
-                &parent_vmas,
-                &skip,
-            );
-
-            // Restore the live parent before propagating a CoW setup error.
-            parent_mut.page_table = Some(parent_page_table);
-            let pages_shared = cow_result?;
-
-            log::info!(
-                "fork_process_with_context: Set up {} pages for CoW sharing",
-                pages_shared
-            );
-
-            // Child inherits parent's heap bounds and mmap state
-            child_process.heap_start = parent_heap_start;
-            child_process.heap_end = parent_heap_end;
-            child_process.mmap_hint = parent_mmap_hint;
-            child_process.vmas = parent_vmas;
-
-            // Child inherits parent's memory usage (CoW shares the same pages)
-            child_process.memory_usage.code_size = parent_code_size;
-            child_process.memory_usage.heap_size = parent_heap_size;
-            child_process.memory_usage.stack_size = parent_stack_size;
-            // The child's page table copies the parent's stack, grown pages
-            // included, so it grows from the same bounds.
-            child_process.user_stack_top = parent_user_stack_top;
-            child_process.user_stack_bottom = parent_user_stack_bottom;
-        }
-
-        {
-            child_process.page_table = Some(child_page_table);
+            let mut memory = Some(self.fixture_fork_memory(parent_pid, child_pid, child_page_table)?);
+            let slot = crate::memory::address_space::reserve()?;
+            Self::publish_child_memory(&mut child_process, &mut memory, slot);
 
             log::info!(
                 "Created page table for child process {}",
@@ -4401,6 +4154,7 @@ impl ProcessManager {
                 signals: crate::task::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0))
                     .map_err(|_| "fork allocation failed")?,
                 signal_timers: None,
+                address_space: None,
                 owner_pid: Some(child_pid.as_u64()),
                 cached_ttbr0: parent_thread.cached_ttbr0,
                 wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -4427,15 +4181,8 @@ impl ProcessManager {
             // IMPORTANT: Set RAX to 0 for the child (fork return value)
             child_thread.context.rax = 0;
 
-            // Inherit parent's user stack bounds
-            {
-                let parent = self
-                    .processes
-                    .live_row(&parent_pid)
-                    .ok_or("Parent process not found for stack bounds")?;
-                child_process.user_stack_top = parent.user_stack_top;
-                child_process.user_stack_bottom = parent.user_stack_bottom;
-            }
+            // The parent's user stack bounds came with the child's address
+            // space (`fixture_fork_memory`).
 
             // Copy all other process state (fd_table, signals, verify pgid/sid)
             {
@@ -4658,10 +4405,7 @@ impl ProcessManager {
         )?;
 
         // Re-borrow the process for the remaining updates.
-        let new_address_space_lifetime = alloc::sync::Arc::try_new(
-            super::process::AddressSpaceLifetime::new(),
-        )
-        .map_err(|_| "exec allocation failed")?;
+        let space_slot = crate::memory::address_space::reserve()?;
 
         if self.exec_blocked_by_group(pid) {
             return Err(EXEC_GROUP_RUNNING);
@@ -4676,19 +4420,17 @@ impl ProcessManager {
             .unshare()
             .map_err(|_| "exec allocation failed")?;
 
-        // Rows still on the old address space that share no thread group with
-        // this one (CLONE_VM only, vfork) keep it, and own it from here on.
-        self.transfer_address_space(pid);
-
         // Preparation and reservations succeeded; publication below has no error return.
         let process = self
             .processes
             .live_row_mut(&pid)
-            .ok_or("Process not found during update")?;
-        let old_page_table = process.page_table.take().map(|mut pt| {
-            pt.retain_file_vmas(&mut process.vmas);
-            pt
-        });
+            .expect("exec process validated before its unshare");
+        // The new address space, built here and committed below (E2.8).
+        let mut space = crate::memory::address_space::Building::new(
+            crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
+            None,
+            pid.as_u64(),
+        );
 
         // Use our manually calculated stack top
         let new_stack_top = stack_top;
@@ -4720,10 +4462,10 @@ impl ProcessManager {
         process.cred.suid = process.cred.euid;
         process.cred.sgid = process.cred.egid;
         process.publish_identity();
-        process.image_size = loaded_elf.image_size;
-        process.image_data_size = loaded_elf.data_size;
-        process.heap_start = heap_base;
-        process.heap_end = heap_base;
+        space.mapping.image_size = loaded_elf.image_size;
+        space.mapping.image_data_size = loaded_elf.data_size;
+        space.mapping.heap_start = heap_base;
+        space.mapping.heap_end = heap_base;
 
         // Reset signal handlers per POSIX: user-defined handlers become SIG_DFL,
         // SIG_IGN handlers are preserved
@@ -4735,10 +4477,10 @@ impl ProcessManager {
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
         // Reset mmap state for the new address space
-        process.mmap_hint = crate::memory::vma::MMAP_REGION_END;
-        process.vmas.clear();
-        process.mmap_gaps = None;
-        process.memory_locks.clear();
+        space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
+        space.mapping.vmas.clear();
+        space.mapping.mmap_gaps = None;
+        space.tables.memory_locks.clear();
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
         let ipc_close_pid = crate::ipc::object::close_owner(process.id, process.thread_group_id);
@@ -4751,20 +4493,30 @@ impl ProcessManager {
         );
 
         // Replace the page table with the new one containing the loaded program
-        process.page_table = Some(new_page_table.publish());
+        space.tables.table = Some(new_page_table.publish());
         // The row now owns a new address space: it borrows no other row's
         // root and keeps no share of the one it left, which the rows still
         // on it keep (`transfer_address_space` above). It leads its process:
         // it is its process's only thread (`exec_blocked_by_group`).
-        process.inherited_cr3 = None;
-        process.address_space_lifetime = Some(new_address_space_lifetime);
         process.thread_group_id = None;
         process.exec_id = super::process::next_exec_id();
         process.publish_identity();
 
         // Replace the stack
-        process.user_stack_top = USER_STACK_TOP;
-        process.user_stack_bottom = USER_STACK_TOP - USER_STACK_SIZE as u64;
+        space.tables.stack_top = USER_STACK_TOP;
+        space.tables.stack_bottom = USER_STACK_TOP - USER_STACK_SIZE as u64;
+
+        // The row leaves its old address space for the new one (E2.8). The
+        // last row to leave it retires its table, with the old VMAs and their
+        // file bindings moved into it (`AddressSpace::retire_tables`).
+        let new_space = space.finish_into(space_slot);
+        let old_page_table = process
+            .address_space
+            .replace(new_space.clone())
+            .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
+        if let Some(thread) = process.main_thread.as_mut() {
+            thread.address_space = Some(new_space.clone());
+        }
 
         // Update the main thread context for the new program
         if let Some(ref mut thread) = process.main_thread {
@@ -5135,7 +4887,7 @@ impl ProcessManager {
             // A program running with an identity its caller lacks starts
             // with descriptors 0 to 2 open (`NullStdio`).
             null_stdio,
-            lifetime: new_address_space_lifetime,
+            space: space_slot,
             ready,
             descriptors,
             waiter,
@@ -5173,9 +4925,6 @@ impl ProcessManager {
         #[cfg(target_arch = "aarch64")]
         let new_entry_point = loaded_elf.entry_point;
 
-        // Rows still on the old address space that share no thread group with
-        // this one (CLONE_VM only, vfork) keep it, and own it from here on.
-        self.transfer_address_space(pid);
 
         // Preparation and reservations succeeded; publication below has no error return.
         let process = self
@@ -5185,10 +4934,12 @@ impl ProcessManager {
         process.drain_old_page_tables();
         // Preparation succeeded. Keep the old root deferred
         // until this CPU has adopted the new image; no error returns follow.
-        if let Some(mut old_pt) = process.page_table.take() {
-            old_pt.retain_file_vmas(&mut process.vmas);
-            crate::task::fallible::push_reserved(&mut process.pending_old_page_tables, old_pt);
-        }
+        // The new address space, built here and committed below (E2.8).
+        let mut space = crate::memory::address_space::Building::new(
+            crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
+            None,
+            pid.as_u64(),
+        );
 
         // Update the process with new program data
         if let Some(name) = program_name {
@@ -5203,10 +4954,10 @@ impl ProcessManager {
 
         // Reset heap bounds for the new program
         let heap_base = loaded_elf.segments_end;
-        process.image_size = loaded_elf.image_size;
-        process.image_data_size = loaded_elf.data_size;
-        process.heap_start = heap_base;
-        process.heap_end = heap_base;
+        space.mapping.image_size = loaded_elf.image_size;
+        space.mapping.image_data_size = loaded_elf.data_size;
+        space.mapping.heap_start = heap_base;
+        space.mapping.heap_end = heap_base;
 
         // Reset signal handlers and mmap state per POSIX
         process.signals.exec_reset();
@@ -5216,17 +4967,17 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        process.mmap_hint = crate::memory::vma::MMAP_REGION_END;
+        space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
         #[cfg(target_arch = "x86_64")]
         if exec_vmas.is_empty() {
-            process.vmas.clear();
+            space.mapping.vmas.clear();
         } else {
-            process.vmas = exec_vmas;
+            space.mapping.vmas = exec_vmas;
         }
         #[cfg(target_arch = "aarch64")]
-        process.vmas.clear();
-        process.mmap_gaps = None;
-        process.memory_locks.clear();
+        space.mapping.vmas.clear();
+        space.mapping.mmap_gaps = None;
+        space.tables.memory_locks.clear();
 
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
@@ -5236,26 +4987,38 @@ impl ProcessManager {
         room.closes.release_record_locks(process.lock_owner.id());
 
         // Replace the page table with the new one
-        process.page_table = Some(new_page_table.publish());
+        space.tables.table = Some(new_page_table.publish());
         // The row now owns a new address space: it borrows no other row's
         // root and keeps no share of the one it left, which the rows still
         // on it keep (`transfer_address_space` above). It leads its process:
         // it is its process's only thread (`exec_blocked_by_group`).
-        process.inherited_cr3 = None;
-        process.address_space_lifetime = Some(new_address_space_lifetime);
         process.thread_group_id = None;
         process.exec_id = super::process::next_exec_id();
         process.cred = cred;
         process.publish_identity();
-        let new_cr3 = process
-            .page_table
+        let new_cr3 = space.tables.table
             .as_ref()
             .expect("exec published its prepared page table")
             .level_4_frame()
             .start_address()
             .as_u64();
-        process.user_stack_top = stack_top.as_u64();
-        process.user_stack_bottom = stack_top.as_u64() - user_stack_size as u64;
+        space.tables.stack_top = stack_top.as_u64();
+        space.tables.stack_bottom = stack_top.as_u64() - user_stack_size as u64;
+
+        // The row leaves its old address space for the new one (E2.8). The
+        // last row to leave it retires its table, with the old VMAs and their
+        // file bindings moved into it (`AddressSpace::retire_tables`).
+        let new_space = space.finish_into(space_slot);
+        let old_page_table = process
+            .address_space
+            .replace(new_space.clone())
+            .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
+        if let Some(thread) = process.main_thread.as_mut() {
+            thread.address_space = Some(new_space.clone());
+        }
+        if let Some(old_pt) = old_page_table {
+            crate::task::fallible::push_reserved(&mut process.pending_old_page_tables, old_pt);
+        }
 
         // Update the main thread context for the new program
         let thread = process
@@ -5313,7 +5076,7 @@ impl ProcessManager {
         let account = thread.cpu_account.clone();
         let timers = thread.signal_timers.clone();
         let sched_commit = crate::task::scheduler::ExecSchedCommit::new(
-            thread_id, ctx, st, sb, kst, tls, new_cr3, account, timers,
+            thread_id, ctx, st, sb, kst, tls, new_cr3, account, timers, Some(new_space.clone()),
         );
 
         // Handle page table switching
@@ -5584,7 +5347,7 @@ impl ProcessManager {
             // A program running with an identity its caller lacks starts
             // with descriptors 0 to 2 open (`NullStdio`).
             null_stdio,
-            lifetime: new_address_space_lifetime,
+            space: space_slot,
             ready,
             descriptors,
             waiter,
@@ -5621,9 +5384,6 @@ impl ProcessManager {
         #[cfg(target_arch = "aarch64")]
         let new_entry_point = loaded_elf.entry_point;
 
-        // Rows still on the old address space that share no thread group with
-        // this one (CLONE_VM only, vfork) keep it, and own it from here on.
-        self.transfer_address_space(pid);
 
         // Preparation and reservations succeeded; publication below has no error return.
         let process = self
@@ -5631,10 +5391,12 @@ impl ProcessManager {
             .live_row_mut(&pid)
             .expect("exec process validated before preparing its image");
         process.drain_old_page_tables();
-        let old_page_table = process.page_table.take().map(|mut pt| {
-            pt.retain_file_vmas(&mut process.vmas);
-            pt
-        });
+        // The new address space, built here and committed below (E2.8).
+        let mut space = crate::memory::address_space::Building::new(
+            crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
+            None,
+            pid.as_u64(),
+        );
 
         if let Some(name) = program_name {
             log::debug!(
@@ -5651,10 +5413,10 @@ impl ProcessManager {
 
         // Reset heap bounds for the new program
         let heap_base = loaded_elf.segments_end;
-        process.image_size = loaded_elf.image_size;
-        process.image_data_size = loaded_elf.data_size;
-        process.heap_start = heap_base;
-        process.heap_end = heap_base;
+        space.mapping.image_size = loaded_elf.image_size;
+        space.mapping.image_data_size = loaded_elf.data_size;
+        space.mapping.heap_start = heap_base;
+        space.mapping.heap_end = heap_base;
 
         process.signals.exec_reset();
         // exec deletes the caller's POSIX timers, and the signals they sent
@@ -5663,14 +5425,14 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        process.mmap_hint = crate::memory::vma::MMAP_REGION_END;
+        space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
         if exec_vmas.is_empty() {
-            process.vmas.clear();
+            space.mapping.vmas.clear();
         } else {
-            process.vmas = exec_vmas;
+            space.mapping.vmas = exec_vmas;
         }
-        process.mmap_gaps = None;
-        process.memory_locks.clear();
+        space.mapping.mmap_gaps = None;
+        space.tables.memory_locks.clear();
 
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
@@ -5679,26 +5441,35 @@ impl ProcessManager {
         process.fd_table.open_closed_stdio(null_stdio);
         room.closes.release_record_locks(process.lock_owner.id());
 
-        process.page_table = Some(new_page_table.publish());
+        space.tables.table = Some(new_page_table.publish());
         // The row now owns a new address space: it borrows no other row's
         // root and keeps no share of the one it left, which the rows still
         // on it keep (`transfer_address_space` above). It leads its process:
         // it is its process's only thread (`exec_blocked_by_group`).
-        process.inherited_cr3 = None;
-        process.address_space_lifetime = Some(new_address_space_lifetime);
         process.thread_group_id = None;
         process.exec_id = super::process::next_exec_id();
         process.cred = cred;
         process.publish_identity();
-        let new_ttbr0 = process
-            .page_table
+        let new_ttbr0 = space.tables.table
             .as_ref()
             .expect("exec published its prepared page table")
             .level_4_frame()
             .start_address()
             .as_u64();
-        process.user_stack_top = stack_top.as_u64();
-        process.user_stack_bottom = stack_top.as_u64() - user_stack_size as u64;
+        space.tables.stack_top = stack_top.as_u64();
+        space.tables.stack_bottom = stack_top.as_u64() - user_stack_size as u64;
+
+        // The row leaves its old address space for the new one (E2.8). The
+        // last row to leave it retires its table, with the old VMAs and their
+        // file bindings moved into it (`AddressSpace::retire_tables`).
+        let new_space = space.finish_into(space_slot);
+        let old_page_table = process
+            .address_space
+            .replace(new_space.clone())
+            .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
+        if let Some(thread) = process.main_thread.as_mut() {
+            thread.address_space = Some(new_space.clone());
+        }
 
         let thread = process
             .main_thread
@@ -5748,7 +5519,7 @@ impl ProcessManager {
         let account = thread.cpu_account.clone();
         let timers = thread.signal_timers.clone();
         let sched_commit = crate::task::scheduler::ExecSchedCommit::new(
-            thread_id, ctx, st, sb, kst, tls, new_ttbr0, account, timers,
+            thread_id, ctx, st, sb, kst, tls, new_ttbr0, account, timers, Some(new_space.clone()),
         );
 
         if is_current_process {
@@ -5960,10 +5731,7 @@ impl ProcessManager {
             stack_top.as_u64()
         );
 
-        let new_address_space_lifetime = alloc::sync::Arc::try_new(
-            super::process::AddressSpaceLifetime::new(),
-        )
-        .map_err(|_| "exec allocation failed")?;
+        let space_slot = crate::memory::address_space::reserve()?;
 
         if self.exec_blocked_by_group(pid) {
             return Err(EXEC_GROUP_RUNNING);
@@ -5978,20 +5746,18 @@ impl ProcessManager {
             .unshare()
             .map_err(|_| "exec allocation failed")?;
 
-        // Rows still on the old address space that share no thread group with
-        // this one (CLONE_VM only, vfork) keep it, and own it from here on.
-        self.transfer_address_space(pid);
-
         // All fallible construction is complete; only now supersede the live
         // address space and transfer the unpublished table into the Process.
         let process = self
             .processes
             .live_row_mut(&pid)
-            .ok_or("Process not found during update")?;
-        let old_page_table = process.page_table.take().map(|mut pt| {
-            pt.retain_file_vmas(&mut process.vmas);
-            pt
-        });
+            .expect("exec process validated before its unshare");
+        // The new address space, built here and committed below (E2.8).
+        let mut space = crate::memory::address_space::Building::new(
+            crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
+            None,
+            pid.as_u64(),
+        );
 
         // Update the process with new program data
         // This kernel-internal API loads bytes rather than a filesystem path.
@@ -6011,10 +5777,10 @@ impl ProcessManager {
         process.cred.suid = process.cred.euid;
         process.cred.sgid = process.cred.egid;
         process.publish_identity();
-        process.image_size = loaded_elf.image_size;
-        process.image_data_size = loaded_elf.data_size;
-        process.heap_start = heap_base;
-        process.heap_end = heap_base;
+        space.mapping.image_size = loaded_elf.image_size;
+        space.mapping.image_data_size = loaded_elf.data_size;
+        space.mapping.heap_start = heap_base;
+        space.mapping.heap_end = heap_base;
 
         // Reset signal handlers and mmap state per POSIX
         process.signals.exec_reset();
@@ -6024,10 +5790,10 @@ impl ProcessManager {
         // The thread's exit-notification word belonged to the old image.
         process.clear_child_tid = None;
         process.signals.drop_timer_signals();
-        process.mmap_hint = crate::memory::vma::MMAP_REGION_END;
-        process.vmas.clear();
-        process.mmap_gaps = None;
-        process.memory_locks.clear();
+        space.mapping.mmap_hint = crate::memory::vma::MMAP_REGION_END;
+        space.mapping.vmas.clear();
+        space.mapping.mmap_gaps = None;
+        space.tables.memory_locks.clear();
         process.publish_fd_table();
         // Close FD_CLOEXEC file descriptors per POSIX
         let ipc_close_pid = crate::ipc::object::close_owner(process.id, process.thread_group_id);
@@ -6040,27 +5806,36 @@ impl ProcessManager {
         );
 
         // Replace the page table with the new one containing the loaded program
-        process.page_table = Some(new_page_table.publish());
+        space.tables.table = Some(new_page_table.publish());
         // The row now owns a new address space: it borrows no other row's
         // root and keeps no share of the one it left, which the rows still
         // on it keep (`transfer_address_space` above). It leads its process:
         // it is its process's only thread (`exec_blocked_by_group`).
-        process.inherited_cr3 = None;
-        process.address_space_lifetime = Some(new_address_space_lifetime);
         process.thread_group_id = None;
         process.exec_id = super::process::next_exec_id();
         process.publish_identity();
-        let new_ttbr0 = process
-            .page_table
+        let new_ttbr0 = space.tables.table
             .as_ref()
-            .ok_or("exec [ARM64]: published page table missing")?
+            .expect("exec [ARM64]: the table was published just above")
             .level_4_frame()
             .start_address()
             .as_u64();
 
         // Replace the stack
-        process.user_stack_top = user_stack_top;
-        process.user_stack_bottom = user_stack_top - USER_STACK_SIZE as u64;
+        space.tables.stack_top = user_stack_top;
+        space.tables.stack_bottom = user_stack_top - USER_STACK_SIZE as u64;
+
+        // The row leaves its old address space for the new one (E2.8). The
+        // last row to leave it retires its table, with the old VMAs and their
+        // file bindings moved into it (`AddressSpace::retire_tables`).
+        let new_space = space.finish_into(space_slot);
+        let old_page_table = process
+            .address_space
+            .replace(new_space.clone())
+            .and_then(|old| if old.leave_row() { old.retire_tables() } else { None });
+        if let Some(thread) = process.main_thread.as_mut() {
+            thread.address_space = Some(new_space.clone());
+        }
 
         // Update the main thread context for the new program (ARM64-specific)
         let thread = process
@@ -6125,7 +5900,7 @@ impl ProcessManager {
         let account = thread.cpu_account.clone();
         let timers = thread.signal_timers.clone();
         let sched_commit = crate::task::scheduler::ExecSchedCommit::new(
-            thread_id, ctx, st, sb, kst, tls, new_ttbr0, account, timers,
+            thread_id, ctx, st, sb, kst, tls, new_ttbr0, account, timers, Some(new_space.clone()),
         );
 
         log::info!(

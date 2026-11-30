@@ -23,10 +23,19 @@ static ACTIVE:AtomicBool=AtomicBool::new(true);static RETIRED:AtomicBool=AtomicB
 fn owns_display(_:u64,_:&process::Process)->bool{OWNER.load(Ordering::SeqCst)}
 mod process {
  pub struct Cred {pub euid:u32}
- pub struct Process {pub fb_mmap:Option<super::Pane>,pub cred:Cred}
+ pub struct Process {pub cred:Cred}
  pub struct Manager {p:Process}
  impl Manager {pub fn find_process_by_thread(&self,_:u64)->Option<(u64,&Process)>{Some((1,&self.p))}}
- pub fn manager()->Box<Option<Manager>>{Box::new(Some(Manager{p:Process{fb_mmap:Some(super::Pane{whole_screen:true,user_addr:4096,user_stride:32,height:4,width:8}),cred:Cred{euid:if super::ROOT_USER.load(super::Ordering::SeqCst){0}else{99}}}}))}
+ pub fn manager()->Box<Option<Manager>>{Box::new(Some(Manager{p:Process{cred:Cred{euid:if super::ROOT_USER.load(super::Ordering::SeqCst){0}else{99}}}}))}
+}
+// The framebuffer mapping is the address space's (E2.8).
+mod memory {
+ pub mod address_space {
+  pub struct Mapping {pub fb_mmap:Option<super::super::Pane>}
+  pub struct Space;
+  impl Space {pub fn read(&self)->Mapping{Mapping{fb_mmap:Some(super::super::Pane{whole_screen:true,user_addr:4096,user_stride:32,height:4,width:8})}}}
+  pub fn current()->Option<Space>{Some(Space)}
+ }
 }
 mod syscall {
  pub mod memory_common {pub fn get_current_thread_id()->Option<u64>{Some(1)}}

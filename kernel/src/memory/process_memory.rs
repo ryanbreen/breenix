@@ -2249,53 +2249,6 @@ impl ProcessPageTable {
         self.leaves.search(address).is_some_and(|leaf| matches!(leaf.mapping, LeafMapping::Owned))
     }
 
-    /// Copy a kernel buffer into this address space without a user-VA fault.
-    /// The caller holds PROCESS_MANAGER, so mappings cannot change underneath
-    /// the copy. Resolve CoW through the owned table rather than reacquiring PM
-    /// from a nested data abort. No byte may bypass EL0 write permissions.
-    pub(crate) fn write_user_memory(&mut self, start: u64, bytes: &[u8], pid: u64) -> bool {
-        self.assert_unclaimed();
-        if start == 0 || !crate::memory::layout::is_valid_user_range(start, bytes.len()) {
-            return false;
-        }
-        let mut offset = 0;
-        while offset < bytes.len() {
-            let addr = start + offset as u64;
-            let page = Page::<Size4KiB>::containing_address(VirtAddr::new(addr));
-            let Some((_, flags)) = self.get_page_info(page) else {
-                return false;
-            };
-            if !flags.contains(PageTableFlags::USER_ACCESSIBLE) {
-                return false;
-            }
-            if is_cow_page(flags) && !self.resolve_cow_write(addr, pid) {
-                return false;
-            }
-            let Some((frame, flags)) = self.get_page_info(page) else {
-                return false;
-            };
-            if !flags.contains(PageTableFlags::WRITABLE) {
-                return false;
-            }
-            let within_page = (addr & 0xfff) as usize;
-            let count = core::cmp::min(4096 - within_page, bytes.len() - offset);
-            let dst = crate::memory::physical_memory_offset().as_u64()
-                + frame.start_address().as_u64()
-                + within_page as u64;
-            // SAFETY: the mapped frame is owned by this table, the destination
-            // stays within its page, and bytes is a live kernel buffer.
-            unsafe {
-                core::ptr::copy_nonoverlapping(bytes.as_ptr().add(offset), dst as *mut u8, count);
-                #[cfg(target_arch = "aarch64")]
-                if !flags.contains(PageTableFlags::NO_EXECUTE) {
-                    crate::arch_impl::aarch64::cache::sync_user_page(dst & !0xfff);
-                }
-            }
-            offset += count;
-        }
-        true
-    }
-
     /// Get frame and flags for a mapped page
     ///
     /// Returns the physical frame and page table flags for a 4KB page.

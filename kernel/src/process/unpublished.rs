@@ -77,7 +77,9 @@ impl Drop for UnpublishedProcess {
         let Some(mut process) = self.process.take() else {
             return;
         };
-        if let Some(page_table) = process.page_table.take() {
+        // The row's address space is its own until publication (E2.8).
+        let page_table = process.address_space.take().and_then(|space| space.tables().table.take());
+        if let Some(page_table) = page_table {
             // Same release the exec path already proves: mapped user leaves
             // first, then the table frames and the root, with no cross-CPU
             // liveness grace period. from_box keeps the table where it is
@@ -105,20 +107,28 @@ pub(crate) fn commit_preserves_live_table_for_gate() -> Option<[usize; 4]> {
 
     const GATE_PID: u64 = u64::MAX - 5;
 
+    // The address space's own allocation comes before the first count, so
+    // the counts see only the table (E2.8).
+    let slot = crate::memory::address_space::reserve().ok()?;
     let used_before = used_frames();
     let page_table = ProcessPageTable::new().ok()?;
     let used_constructed = used_frames();
 
     let pid = ProcessId::new(GATE_PID);
     let mut process = Process::new(pid, String::from("unpublished_commit_gate"), zero_addr());
-    process.page_table = Some(Box::new(page_table));
+    let mapping = crate::memory::address_space::Mapping::new(process.limits.clone(), GATE_PID);
+    process.address_space = Some(
+        crate::memory::address_space::Building::new(mapping, Some(Box::new(page_table)), GATE_PID)
+            .finish_into(slot),
+    );
 
     let guard = UnpublishedProcess::new(process, GATE_PID);
     let mut process = guard.commit();
     let used_committed = used_frames();
 
-    let page_table = process.page_table.take()?;
-    drop(UnpublishedPageTable::from_box(page_table, GATE_PID));
+    let space = process.address_space.take()?;
+    let page_table = space.tables().table.take();
+    drop(UnpublishedPageTable::from_box(page_table?, GATE_PID));
     let used_released = used_frames();
 
     Some([used_before, used_constructed, used_committed, used_released])

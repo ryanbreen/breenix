@@ -833,23 +833,6 @@ extern "x86-interrupt" fn alignment_check_handler(mut stack_frame: InterruptStac
     panic!("alignment check in the kernel at {:#x}", stack_frame.instruction_pointer.as_u64());
 }
 
-/// Handle a Copy-on-Write page fault
-///
-/// This function is called when a page fault occurs due to a write to a
-/// CoW-shared page. It:
-/// 1. Checks if the page has the COW_FLAG set
-/// 2. If the frame is no longer shared (refcount == 1), just makes it writable
-/// 3. Otherwise, allocates a new frame, copies the page, and remaps
-///
-/// Returns true if the fault was handled (was a CoW fault), false otherwise.
-///
-/// Every page-table edit here happens under PROCESS_MANAGER. No x86 holder can be
-/// switched out (`manager()` holds a preempt brake, the other acquisitions mask
-/// interrupts), so when the lock is held on this CPU the fault interrupted the
-/// holding section itself (a kernel write to user memory under PM, such as
-/// signal-frame setup during a dispatch), and the edit runs on that section's
-/// behalf through `handle_cow_direct`. Otherwise the holder is running on
-/// another CPU and the fault polls for it (`fault_manager`).
 /// Copy-on-Write statistics - re-export from architecture-independent module
 pub use crate::memory::cow_stats;
 
@@ -857,36 +840,29 @@ pub use crate::memory::cow_stats;
 enum FaultManagerUnavailable {
     /// This CPU holds it: the fault interrupted the holding section, which
     /// cannot be waited for.
-    HeldHere(crate::process::PmHeldOnThisCpu),
+    HeldHere,
     /// Another CPU held it for the whole poll. The faulting code had
     /// interrupts enabled, so the fault returns and the instruction runs again
     /// once pending interrupts have been taken.
     Busy,
 }
 
-/// The process manager for resolving a page fault.
+/// The process manager for raising the signal of a user fault the address
+/// space could not resolve. Resolution itself takes no PROCESS_MANAGER
+/// (E2.8): only the signal does.
 ///
 /// A holder on another CPU is polled for with `poll_manager`, the bounded
-/// wait an interrupt return uses: the lock is taken at the holder's next
-/// release, and the bound keeps an interrupt that holder may need from this
-/// CPU from waiting longer than that. When the poll runs out, code that
-/// faulted with interrupts enabled returns and faults again
-/// (`FaultManagerUnavailable::Busy`), dropping the handler's preempt count, so
-/// a busy lock never keeps the thread from being switched out. Code that
-/// faulted with interrupts masked could not take an interrupt or be switched
-/// out anyway, and keeps polling.
-///
-/// Trying the lock once per fault, as the handler used to, lost almost every
-/// time against CPUs that take it for every switch: a process of a ring
-/// passing a token with sched_yield faulted on its first copy-on-write write
-/// after fork for whole quanta, keeping its CPU and the token, and the ring
-/// stopped (#1265).
+/// wait an interrupt return uses. When the poll runs out, code that faulted
+/// with interrupts enabled returns and faults again
+/// (`FaultManagerUnavailable::Busy`), so a busy lock does not keep the thread
+/// from being switched out (#1265). Code that faulted with interrupts masked
+/// keeps polling.
 fn fault_manager(
     may_retry: bool,
 ) -> Result<crate::process::TryProcessManagerGuard, FaultManagerUnavailable> {
     loop {
-        if let Some(held) = crate::process::pm_held_on_this_cpu() {
-            return Err(FaultManagerUnavailable::HeldHere(held));
+        if crate::process::pm_held_on_this_cpu().is_some() {
+            return Err(FaultManagerUnavailable::HeldHere);
         }
         if let Some(guard) = crate::process::poll_manager() {
             return Ok(guard);
@@ -897,60 +873,91 @@ fn fault_manager(
     }
 }
 
+/// The address space a fault taken under the root `cr3` resolves in: the
+/// faulting thread's own (`memory::address_space::current_for_fault`), read
+/// without a lock, when the hardware root is its root. A kernel access
+/// through any other table is not resolved here.
+fn fault_space(cr3: u64) -> Option<&'static crate::memory::address_space::AddressSpace> {
+    crate::memory::address_space::current_for_fault()
+        .filter(|space| space.root() & !0xfff == cr3 & !0xfff)
+}
+
+/// The fault's answer when the mapping lock stayed busy: retry the access,
+/// or, for a copy that may not wait (`write_user_bytes_nofault`), take its
+/// fault exit.
+fn contended() -> bool {
+    !crate::syscall::userptr::uaccess_nofault()
+}
+
+/// The mapping lock shared for a fault, without sleeping (E2.8, §5.1): the
+/// core's bounded try, and on contention the caller answers `contended()`, a
+/// refault (or a nofault copy's fixup). A user-mode fault stands aside for a
+/// waiting writer, which its return to Ring 3 lets this CPU run. A
+/// kernel-mode fault (a syscall's user copy, under the syscall's preemption
+/// brake) cannot yield, so only a holder, which runs until it releases, holds
+/// it off; with interrupts masked its refault takes no interrupt, as a poll
+/// would not.
+fn fault_mapping(
+    space: &crate::memory::address_space::AddressSpace,
+    from_user: bool,
+) -> Option<crate::memory::address_space::MappingRead<'_>> {
+    if from_user {
+        space.fault_mapping_or_yield()
+    } else {
+        space.fault_mapping()
+    }
+}
+
+/// Handle a copy-on-write write fault: a write to a present page that fork
+/// (or a private file mapping) left read-only with the CoW flag. A frame no
+/// longer shared is made writable; otherwise the page is copied into a new
+/// frame. Returns true if the fault was handled (or is to be retried), false
+/// if it was not a copy-on-write fault.
+///
+/// The address space's mapping lock is held shared, which excludes a fork
+/// copying it and a protection change, and the page-table lock for the edit.
 fn handle_cow_fault(
     faulting_addr: VirtAddr,
     error_code: PageFaultErrorCode,
     cr3: u64,
-    may_retry: bool,
+    from_user: bool,
 ) -> bool {
-    // CoW faults are:
-    // - Protection violation (page is present but not writable)
-    // - Caused by write
-    if !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION) {
-        return false;
-    }
-    if !error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE) {
+    // CoW faults are a protection violation caused by a write.
+    if !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
+        || !error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE)
+    {
         return false;
     }
 
     cow_stats::TOTAL_FAULTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
 
-    // While a fork copies this address space the write is retried without
-    // taking the lock on each pass; the check under the lock decides.
-    if may_retry && crate::memory::fork_copy::copying(cr3) {
-        return true;
-    }
-
-    match fault_manager(may_retry) {
-        Ok(mut guard) => {
-            cow_stats::MANAGER_PATH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            handle_cow_with_manager(&mut guard, faulting_addr, cr3)
-        }
-        Err(FaultManagerUnavailable::HeldHere(held)) => {
-            cow_stats::DIRECT_PATH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            handle_cow_direct(&held, faulting_addr, cr3)
-        }
-        Err(FaultManagerUnavailable::Busy) => true,
-    }
+    let Some(space) = fault_space(cr3) else {
+        return false;
+    };
+    let Some(_mapping) = fault_mapping(space, from_user) else {
+        return contended();
+    };
+    cow_stats::MANAGER_PATH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let mut tables = space.tables();
+    let Some(page_table) = tables.table.as_deref_mut() else {
+        return false;
+    };
+    resolve_cow_write(page_table, faulting_addr, cr3)
 }
 
-/// Resolve a fault in a private file mapping (`memory::file_map`). With
-/// `user_thread`, an access that cannot complete raises its signal in that
-/// thread's process. A fault taken inside a PROCESS_MANAGER section on this
-/// CPU cannot wait for it and is not a file fault.
+/// Resolve a fault in a private anonymous, shared-memory or file mapping
+/// (`memory::anon_map`, `memory::file_map`) of the faulting thread's address
+/// space, under its mapping lock shared. The signal of a user access that
+/// cannot complete is raised by the caller, which may take PROCESS_MANAGER.
 fn file_mapping_fault(
     address: u64,
     error_code: PageFaultErrorCode,
     cr3: u64,
-    user_thread: Option<u64>,
-    may_retry: bool,
-) -> (
-    crate::memory::file_map::FaultOutcome,
-    Option<crate::process::TryProcessManagerGuard>,
-) {
-    use crate::memory::file_map::{handle_fault, Access, FaultOutcome};
+    from_user: bool,
+) -> crate::memory::file_map::FaultOutcome {
+    use crate::memory::file_map::{Access, FaultOutcome};
     if error_code.contains(PageFaultErrorCode::MALFORMED_TABLE) {
-        return (FaultOutcome::NotFile, None);
+        return FaultOutcome::NotFile;
     }
     let access = if error_code.contains(PageFaultErrorCode::INSTRUCTION_FETCH) {
         Access::Execute
@@ -959,25 +966,15 @@ fn file_mapping_fault(
     } else {
         Access::Read
     };
-    match crate::memory::anon_map::handle_fault(cr3, address, access, user_thread, || {
-        fault_manager(may_retry).ok()
-    }) {
-        FaultOutcome::NotFile => {}
-        outcome => return (outcome, None),
-    }
-    match fault_manager(may_retry) {
-        Ok(mut guard) => {
-            let outcome = match guard.as_mut() {
-                Some(manager) => handle_fault(manager, cr3, address, access, user_thread),
-                None => FaultOutcome::NotFile,
-            };
-            // Keep the guard for signal disposition or the generic user fault;
-            // no second poll is needed after the mapping check.
-            (outcome, Some(guard))
-        }
-        Err(FaultManagerUnavailable::HeldHere(_)) => (FaultOutcome::NotFile, None),
-        // Retried as for a copy-on-write fault.
-        Err(FaultManagerUnavailable::Busy) => (FaultOutcome::Resolved, None),
+    let Some(space) = fault_space(cr3) else {
+        return FaultOutcome::NotFile;
+    };
+    let Some(mapping) = fault_mapping(space, from_user) else {
+        return if contended() { FaultOutcome::Resolved } else { FaultOutcome::NotFile };
+    };
+    match crate::memory::anon_map::handle_fault(space, &mapping, address, access) {
+        FaultOutcome::NotFile => crate::memory::file_map::handle_fault(space, &mapping, address, access),
+        outcome => outcome,
     }
 }
 
@@ -1026,9 +1023,10 @@ fn resolve_stale_translation(
     true
 }
 
-/// Handle CoW fault through the process manager (normal path)
-fn handle_cow_with_manager(
-    guard: &mut crate::process::TryProcessManagerGuard,
+/// Break copy-on-write for the page at `faulting_addr` in `page_table`, the
+/// table rooted at `cr3`. Mapping lock and page-table lock held.
+fn resolve_cow_write(
+    page_table: &mut crate::memory::process_memory::ProcessPageTable,
     faulting_addr: VirtAddr,
     cr3: u64,
 ) -> bool {
@@ -1036,27 +1034,6 @@ fn handle_cow_with_manager(
     use crate::memory::frame_metadata::frame_is_shared;
     use crate::memory::process_memory::{is_cow_page, make_private_flags};
     use x86_64::structures::paging::{Page, Size4KiB};
-
-    let pm = match guard.as_mut() {
-        Some(pm) => pm,
-        None => return false,
-    };
-
-    // A fork copying this address space keeps it unchanged until it is done
-    // (`memory::fork_copy`): the write runs again and faults again.
-    if crate::memory::fork_copy::copying(cr3) {
-        return true;
-    }
-
-    let (_pid, process) = match pm.find_process_by_cr3_mut(cr3) {
-        Some(p) => p,
-        None => return false,
-    };
-
-    let page_table = match &mut process.page_table {
-        Some(pt) => pt,
-        None => return false,
-    };
 
     let page = Page::<Size4KiB>::containing_address(faulting_addr);
 
@@ -1131,141 +1108,6 @@ fn handle_cow_with_manager(
     true
 }
 
-/// Handle CoW fault directly via CR3, on behalf of the PM section the fault
-/// interrupted.
-///
-/// This function walks the page table manually and modifies entries directly.
-/// It runs under PROCESS_MANAGER, held by the section this fault interrupted;
-/// the `_held` proof is what makes that true, so it cannot be called otherwise.
-fn handle_cow_direct(
-    _held: &crate::process::PmHeldOnThisCpu,
-    faulting_addr: VirtAddr,
-    cr3: u64,
-) -> bool {
-    use crate::memory::frame_allocator::{
-        acquire_leaf_mapping, allocate_frame, deallocate_leaf_frame, LeafMappingClass,
-        ReturnOutcome,
-    };
-    use crate::memory::frame_metadata::{frame_decref, frame_is_shared};
-    use crate::memory::process_memory::{is_cow_page, make_private_flags};
-    use x86_64::structures::paging::{PageTable, PageTableFlags, PhysFrame, Size4KiB};
-
-    // The section this fault interrupted holds PROCESS_MANAGER and cannot
-    // release it, so a fork copying this address space is waited for here;
-    // its CPU needs neither the lock nor this one to finish
-    // (`memory::fork_copy::wait`).
-    crate::memory::fork_copy::wait(cr3);
-
-    let phys_offset = crate::memory::physical_memory_offset();
-    let virt_addr = faulting_addr;
-
-    // Walk the page table hierarchy to find the L1 entry
-    unsafe {
-        // L4 table
-        let l4_virt = phys_offset + cr3;
-        let l4_table = &mut *(l4_virt.as_mut_ptr() as *mut PageTable);
-        let l4_idx = ((virt_addr.as_u64() >> 39) & 0x1FF) as usize;
-        let l4_entry = &l4_table[l4_idx];
-
-        if l4_entry.is_unused() || !l4_entry.flags().contains(PageTableFlags::PRESENT) {
-            return false;
-        }
-
-        // L3 table
-        let l3_virt = phys_offset + l4_entry.addr().as_u64();
-        let l3_table = &mut *(l3_virt.as_mut_ptr() as *mut PageTable);
-        let l3_idx = ((virt_addr.as_u64() >> 30) & 0x1FF) as usize;
-        let l3_entry = &l3_table[l3_idx];
-
-        if l3_entry.is_unused() || !l3_entry.flags().contains(PageTableFlags::PRESENT) {
-            return false;
-        }
-        if l3_entry.flags().contains(PageTableFlags::HUGE_PAGE) {
-            return false; // 1GB huge pages not supported for CoW
-        }
-
-        // L2 table
-        let l2_virt = phys_offset + l3_entry.addr().as_u64();
-        let l2_table = &mut *(l2_virt.as_mut_ptr() as *mut PageTable);
-        let l2_idx = ((virt_addr.as_u64() >> 21) & 0x1FF) as usize;
-        let l2_entry = &l2_table[l2_idx];
-
-        if l2_entry.is_unused() || !l2_entry.flags().contains(PageTableFlags::PRESENT) {
-            return false;
-        }
-        if l2_entry.flags().contains(PageTableFlags::HUGE_PAGE) {
-            return false; // 2MB huge pages not supported for CoW
-        }
-
-        // L1 table - this is where we modify the entry
-        let l1_virt = phys_offset + l2_entry.addr().as_u64();
-        let l1_table = &mut *(l1_virt.as_mut_ptr() as *mut PageTable);
-        let l1_idx = ((virt_addr.as_u64() >> 12) & 0x1FF) as usize;
-        let l1_entry = &mut l1_table[l1_idx];
-
-        if l1_entry.is_unused() || !l1_entry.flags().contains(PageTableFlags::PRESENT) {
-            return false;
-        }
-
-        let old_flags = l1_entry.flags();
-        let old_frame = PhysFrame::<Size4KiB>::containing_address(l1_entry.addr());
-
-        if resolve_stale_write_translation(cr3, faulting_addr) {
-            return true;
-        }
-
-        // Check if this is a CoW page
-        if !is_cow_page(old_flags) {
-            return false;
-        }
-
-        crate::tracing::providers::counters::count_cow_fault();
-
-        // Check if we're the only reference
-        if !frame_is_shared(old_frame) {
-            // Sole owner - just update flags to make writable. A permission
-            // upgrade, flushed on this CPU only, as in `handle_cow_with_manager`.
-            let new_flags = make_private_flags(old_flags);
-            l1_entry.set_addr(l1_entry.addr(), new_flags);
-            x86_64::instructions::tlb::flush(faulting_addr);
-            cow_stats::SOLE_OWNER_OPT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            return true;
-        }
-
-        // Multiple references - need to copy
-        let new_frame = match allocate_frame() {
-            Some(frame) => frame,
-            None => return false,
-        };
-
-        // Copy page contents
-        let src = (phys_offset + old_frame.start_address().as_u64()).as_ptr::<u8>();
-        let dst = (phys_offset + new_frame.start_address().as_u64()).as_mut_ptr::<u8>();
-        core::ptr::copy_nonoverlapping(src, dst, 4096);
-
-        // The virtual-page custody record remains Owned across a CoW
-        // replacement. Acquire the new allocator-derived reference before the
-        // descriptor becomes visible, then release the old reference after.
-        if acquire_leaf_mapping(new_frame) != Ok(LeafMappingClass::Owned) {
-            let _ = deallocate_leaf_frame(new_frame);
-            return false;
-        }
-        let new_flags = make_private_flags(old_flags);
-        l1_entry.set_addr(new_frame.start_address(), new_flags);
-
-        // Every CPU drops the old translation before the old frame can be
-        // returned: a stale entry would keep writes landing in a freed frame.
-        crate::memory::tlb::flush_user_page(cr3, faulting_addr);
-
-        if frame_decref(old_frame) && deallocate_leaf_frame(old_frame) == ReturnOutcome::Returned {
-            crate::trace_count!(crate::tracing::providers::teardown::LEAF_FRAMES_RETURNED);
-        }
-
-        cow_stats::PAGES_COPIED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        true
-    }
-}
-
 /// Whether `fault_addr` is in or near the user stack region, the only place
 /// `handle_stack_growth` grows a stack. A stack grows downward, so its faults
 /// land BELOW the current stack bottom but still within the overall region.
@@ -1283,54 +1125,30 @@ fn in_user_stack_growth_range(fault_addr: u64) -> bool {
 /// this function extends the stack by allocating and mapping new pages. This allows
 /// stacks to grow on demand up to MAX_USER_STACK_SIZE without pre-allocating memory.
 ///
-/// Returns true if the fault was handled (stack was grown), false otherwise.
-///
-/// A process manager busy on another CPU is polled for (`fault_manager`);
-/// past the poll, with `may_retry`, this returns true without growing
-/// anything, and the faulting instruction runs again and faults again.
-fn handle_stack_growth(faulting_addr: VirtAddr, cr3: u64, may_retry: bool) -> bool {
+/// Returns true if the fault was handled (stack was grown, or the access is
+/// to be retried), false otherwise. The stack bounds and the new entries are
+/// under the page-table lock, with the mapping lock shared (E2.8).
+fn handle_stack_growth(faulting_addr: VirtAddr, cr3: u64, from_user: bool) -> bool {
     let fault_addr = faulting_addr.as_u64();
 
     if !in_user_stack_growth_range(fault_addr) {
         return false;
     }
-
-    // While a fork copies this address space the access is retried without
-    // taking the lock on each pass; the check under the lock decides.
-    if may_retry && crate::memory::fork_copy::copying(cr3) {
-        return true;
-    }
-
-    // A holder on this CPU is the section this fault interrupted, which
-    // cannot be waited for; no stack is grown on its behalf.
-    let mut guard = match fault_manager(may_retry) {
-        Ok(guard) => guard,
-        Err(FaultManagerUnavailable::HeldHere(_)) => return false,
-        Err(FaultManagerUnavailable::Busy) => return true,
+    let Some(space) = fault_space(cr3) else {
+        return false;
     };
-
-    let pm = match guard.as_mut() {
-        Some(pm) => pm,
-        None => return false,
+    let Some(mapping) = fault_mapping(space, from_user) else {
+        return contended();
     };
-
-    // The stack of an address space a fork is copying grows once the copy is
-    // done (`memory::fork_copy`): the access runs again and faults again.
-    if crate::memory::fork_copy::copying(cr3) {
-        return true;
-    }
-
-    let (_pid, process) = match pm.find_process_by_cr3_mut(cr3) {
-        Some(p) => p,
-        None => return false,
-    };
-
+    let mut tables = space.tables();
     // The fault must be below the current stack bottom (stack grows down).
     // Any access between the current bottom and the stack's maximum extent
     // grows it, as on Linux: a function whose frame is larger than the
     // distance to the current bottom touches its first page far below it
-    // (a 128 KiB local array lands 64 KiB past a fresh 64 KiB stack).
-    fault_addr < process.user_stack_bottom && process.grow_user_stack(fault_addr)
+    // (a 128 KiB local array lands 64 KiB past a fresh 64 KiB stack). A
+    // fault reads no process row, so RLIMIT_MEMLOCK has no root exemption.
+    fault_addr < tables.stack_bottom
+        && crate::process::limits::grow_user_stack(&mapping, &mut tables, fault_addr, false)
 }
 
 extern "x86-interrupt" fn page_fault_handler(
@@ -1369,14 +1187,14 @@ extern "x86-interrupt" fn page_fault_handler(
         if let Some(fixup) = crate::syscall::userptr::uaccess_fixup(rip, cr2) {
             crate::per_cpu::preempt_disable();
             let addr = x86_64::VirtAddr::new(cr2);
-            let resolved = if crate::syscall::userptr::uaccess_nofault() {
-                false
-            } else if is_potential_cow {
-                handle_cow_fault(addr, error_code, cr3, may_retry)
+            // A nofault copy resolves what needs no wait and takes the fault
+            // exit when the mapping lock is busy (`contended`).
+            let resolved = if is_potential_cow {
+                handle_cow_fault(addr, error_code, cr3, false)
             } else {
                 (!error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
-                    && handle_stack_growth(addr, cr3, may_retry))
-                    || file_mapping_fault(cr2, error_code, cr3, None, may_retry).0
+                    && handle_stack_growth(addr, cr3, false))
+                    || file_mapping_fault(cr2, error_code, cr3, false)
                         == crate::memory::file_map::FaultOutcome::Resolved
             };
             crate::per_cpu::preempt_enable();
@@ -1399,38 +1217,24 @@ extern "x86-interrupt" fn page_fault_handler(
     // complete raises SIGSEGV/SIGBUS through the process's signal
     // dispositions and is retried until the signal is taken; a kernel one
     // continues below as before.
-    let mut mapping_guard = None;
     if cr2 < crate::memory::layout::USER_STACK_REGION_END {
         let from_user = (stack_frame.code_segment.0 & 3) == 3;
         crate::per_cpu::preempt_disable();
-        let (outcome, guard) = file_mapping_fault(
-            cr2,
-            error_code,
-            cr3,
-            if from_user {
-                crate::per_cpu::current_thread_id_lock_free()
-            } else {
-                None
-            },
-            may_retry,
-        );
+        let outcome = file_mapping_fault(cr2, error_code, cr3, from_user);
         crate::per_cpu::preempt_enable();
         match outcome.delivered() {
-            crate::memory::file_map::FaultOutcome::NotFile => {
-                if from_user { mapping_guard = guard; }
-            }
+            crate::memory::file_map::FaultOutcome::NotFile => {}
             crate::memory::file_map::FaultOutcome::Signal(_) if !from_user => {}
             crate::memory::file_map::FaultOutcome::Signal(sig) => {
-                // Raised for the thread. A handler runs on the reschedule
-                // vector's return; the default action ends the process here.
-                // A process manager busy on another CPU past `fault_manager`'s
-                // poll leaves the access to fault again.
-                let caught = guard.or_else(|| fault_manager(may_retry).ok()).map(|guard| {
-                    let thread = crate::per_cpu::current_thread_id_lock_free();
-                    guard.as_ref().is_some_and(|manager| {
-                        thread
-                            .and_then(|tid| manager.find_process_by_thread(tid))
-                            .is_none_or(|(_, process)| process.signals.get_handler(sig).is_handler())
+                // Raised for the thread, under PROCESS_MANAGER, which only the
+                // signal needs. A handler runs on the reschedule vector's
+                // return; the default action ends the process here. A process
+                // manager busy on another CPU past `fault_manager`'s poll
+                // leaves the access to fault again.
+                let info = crate::memory::anon_map::fault_info(sig, cr2);
+                let caught = fault_manager(may_retry).ok().map(|mut guard| {
+                    guard.as_mut().is_none_or(|manager| {
+                        raise_user_fault_signal_locked(manager, sig, info) != Some(false)
                     })
                 });
                 match caught {
@@ -1476,17 +1280,13 @@ extern "x86-interrupt" fn page_fault_handler(
         panic!("Stack overflow - guard page accessed");
     }
 
-    if !from_userspace || is_potential_cow || in_user_stack_growth_range(cr2) {
-        drop(mapping_guard.take());
-    }
-
     // Try to handle as Copy-on-Write fault
     // This handles writes to pages that were marked read-only during fork()
     // We check if the address is in userspace (< 0x8000_0000_0000) rather than
     // just checking if the fault came from userspace. This allows the kernel
     // to trigger CoW when writing to user memory (e.g., signal frame setup).
     let is_user_address = accessed_addr.as_u64() < crate::memory::layout::USER_STACK_REGION_END;
-    if is_user_address && handle_cow_fault(accessed_addr, error_code, cr3, may_retry) {
+    if is_user_address && handle_cow_fault(accessed_addr, error_code, cr3, from_userspace) {
         // CoW fault handled successfully - resume execution
         crate::per_cpu::preempt_enable();
         return;
@@ -1498,7 +1298,7 @@ extern "x86-interrupt" fn page_fault_handler(
     if from_userspace
         && !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
         && !error_code.contains(PageFaultErrorCode::INSTRUCTION_FETCH)
-        && handle_stack_growth(accessed_addr, cr3, may_retry)
+        && handle_stack_growth(accessed_addr, cr3, from_userspace)
     {
         crate::per_cpu::preempt_enable();
         return;
@@ -1521,7 +1321,7 @@ extern "x86-interrupt" fn page_fault_handler(
     // run, the reschedule vector's return path delivers it before the
     // instruction runs again; the default action ends the process below.
     if from_userspace {
-        let Some(mut guard) = mapping_guard.take().or_else(|| fault_manager(may_retry).ok()) else {
+        let Some(mut guard) = fault_manager(may_retry).ok() else {
             crate::per_cpu::preempt_enable();
             return;
         };
@@ -1530,9 +1330,13 @@ extern "x86-interrupt" fn page_fault_handler(
         if error_code.contains(PageFaultErrorCode::CAUSED_BY_WRITE) {
             needed |= x86_64::structures::paging::PageTableFlags::WRITABLE;
         }
+        // A copy-on-write break holds the page-table lock throughout.
         let raced = !error_code.contains(PageFaultErrorCode::INSTRUCTION_FETCH)
             && accessed_addr.as_u64() < crate::memory::layout::USER_STACK_REGION_END
-            && resolve_stale_translation(cr3, accessed_addr, needed);
+            && fault_space(cr3).is_some_and(|space| {
+                let _tables = space.tables();
+                resolve_stale_translation(cr3, accessed_addr, needed)
+            });
         let caught = !raced
             && guard.as_mut().is_some_and(|manager| {
                 let code = if error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION) {

@@ -1942,13 +1942,10 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
     let (cpu_online, cpu_sample_ticks, cpu_capacity_ticks) = procfs_cpu_accounting_ticks();
     let scheduler_state = crate::task::scheduler::get_process_display_state(pid);
 
-    // VmRSS walks the process's tables: a fork copying them is waited for
-    // with the lock released (`memory::fork_copy`).
-    let manager_guard = crate::process::manager_once_copied(|manager| {
-        manager
-            .get_process(ProcessId::new(pid))
-            .and_then(|process| process.cr3_value())
-    });
+    // The memory lines come from the address space, read under its own
+    // locks before PROCESS_MANAGER is taken (E2.8).
+    let memory = crate::memory::address_space::MemorySnapshot::of_process(pid);
+    let manager_guard = crate::process::manager();
     let manager = match manager_guard.as_ref() {
         Some(m) => m,
         None => return copy_text("Process manager not available\n"),
@@ -1992,29 +1989,14 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
     // Count open file descriptors
     let fd_count = process.fd_table.open_fd_count();
 
-    // Memory sizes in kB
-    let vm_code_kb = process.memory_usage.code_size / 1024;
-    let vm_heap_kb = process.memory_usage.heap_size / 1024;
-    let vm_stack_kb = process.memory_usage.stack_size / 1024;
+    // Memory sizes in kB, from the snapshot of the space the process runs on.
+    let vm_code_kb = memory.code / 1024;
+    let vm_heap_kb = memory.heap / 1024;
+    let vm_stack_kb = memory.stack / 1024;
     // Resident user pages, counted from the page table the process runs on.
     // User mappings are 4 KiB leaves; kernel entries carry no user access.
-    let vm_rss_kb = process.page_table.as_ref().map_or(0, |table| {
-        #[cfg(not(target_arch = "x86_64"))]
-        use crate::memory::arch_stub::PageTableFlags;
-        #[cfg(target_arch = "x86_64")]
-        use x86_64::structures::paging::PageTableFlags;
-        let mut resident = 0u64;
-        let _ = table.walk_mapped_pages(|_, _, flags| {
-            if flags.contains(PageTableFlags::USER_ACCESSIBLE) {
-                resident += 1;
-            }
-        });
-        resident * 4
-    });
-    let vm_pte_frames = manager.find_process_by_cr3(process.inherited_cr3.unwrap_or_else(|| {
-        process.page_table.as_ref().map_or(0, |table| table.level_4_frame().start_address().as_u64())
-    })).and_then(|(_, owner)| owner.page_table.as_ref())
-        .map_or(0, |table| table.table_frames());
+    let vm_rss_kb = memory.resident_pages * 4;
+    let vm_pte_frames = memory.table_frames;
     let (user_ns, system_ns) = process.cpu.split_ns();
     let cpu_time_us = user_ns / 1_000 + system_ns / 1_000;
 
@@ -2055,19 +2037,12 @@ fn generate_pid_status(pid: u64) -> Result<String, i32> {
         process.cred.egid,
         children.as_str(),
         fd_count,
-        // The bytes mapped as RLIMIT_AS counts them, from the address space's owner row.
-        manager
-            .find_process_by_cr3(process.inherited_cr3.unwrap_or_else(|| {
-                process.page_table.as_ref().map_or(0, |t| t.level_4_frame().start_address().as_u64())
-            }))
-            .map_or(process.mapped_bytes(), |(_, owner)| owner.mapped_bytes())
-            / 1024,
+        // The bytes mapped as RLIMIT_AS counts them, of the shared address space.
+        memory.mapped / 1024,
         vm_code_kb,
         vm_heap_kb,
         vm_stack_kb,
-        manager.find_process_by_cr3(process.inherited_cr3.unwrap_or_else(|| {
-            process.page_table.as_ref().map_or(0, |t| t.level_4_frame().start_address().as_u64())
-        })).map_or(0, |(_, owner)| owner.memory_locks.bytes() / 1024),
+        memory.locked / 1024,
         vm_rss_kb,
         status_memory::vm_pte(vm_pte_frames),
         process.cpu.ticks(),
@@ -2088,13 +2063,10 @@ fn generate_pid_stat(pid: u64) -> Result<Vec<u8>, i32> {
     crate::task::scheduler::charge_process_cpu(pid);
     let scheduler_state = crate::task::scheduler::get_process_display_state(pid);
 
-    // The resident-page walk reads the process's tables: wait out a fork
-    // copying them with the lock released, as /proc/[pid]/status does.
-    let manager_guard = crate::process::manager_once_copied(|manager| {
-        manager
-            .get_process(ProcessId::new(pid))
-            .and_then(|process| process.cr3_value())
-    });
+    // The memory fields come from the address space, read under its own
+    // locks before PROCESS_MANAGER is taken, as /proc/[pid]/status does.
+    let memory = crate::memory::address_space::MemorySnapshot::of_process(pid);
+    let manager_guard = crate::process::manager();
     let manager = manager_guard.as_ref().ok_or(ENOENT)?;
     let process = manager.get_process(ProcessId::new(pid)).ok_or(ENOENT)?;
 
@@ -2123,30 +2095,8 @@ fn generate_pid_stat(pid: u64) -> Result<Vec<u8>, i32> {
         .iter_processes()
         .filter(|(id, row)| !row.is_terminated() && row.thread_group_id.unwrap_or(id.as_u64()) == group)
         .count() as u64;
-    let rss_pages = process.page_table.as_ref().map_or(0, |table| {
-        #[cfg(not(target_arch = "x86_64"))]
-        use crate::memory::arch_stub::PageTableFlags;
-        #[cfg(target_arch = "x86_64")]
-        use x86_64::structures::paging::PageTableFlags;
-        let mut resident = 0u64;
-        let _ = table.walk_mapped_pages(|_, _, flags| {
-            if flags.contains(PageTableFlags::USER_ACCESSIBLE) {
-                resident += 1;
-            }
-        });
-        resident
-    });
-    let usage = &process.memory_usage;
-    let vsize = process
-        .vmas
-        .iter()
-        .map(|vma| vma.end.as_u64().saturating_sub(vma.start.as_u64()))
-        .fold(
-            process
-                .image_size
-                .saturating_add((usage.heap_size + usage.stack_size) as u64),
-            u64::saturating_add,
-        );
+    let rss_pages = memory.resident_pages;
+    let vsize = memory.virtual_size;
     let signals = &process.signals;
     let (mut ignored, mut caught) = (0u64, 0u64);
     for sig in 1..=crate::signal::constants::NSIG {
@@ -2257,14 +2207,13 @@ fn generate_pid_cmdline(pid: u64) -> Result<Vec<u8>, i32> {
         if process.cmdline_area != Some((addr, len)) {
             return false;
         }
-        // A thread's row reads its process's address space.
-        let table = process.page_table.as_deref().or_else(|| {
-            process
-                .thread_group_id
-                .and_then(|group| manager.get_process(crate::process::ProcessId::new(group)))
-                .and_then(|leader| leader.page_table.as_deref())
-        });
-        let Some(table) = table else {
+        // The address space the row runs on, through its page-table lock,
+        // which PROCESS_MANAGER may hold (E2.8).
+        let Some(space) = process.address_space.clone() else {
+            return false;
+        };
+        let tables = space.tables();
+        let Some(table) = tables.table.as_deref() else {
             return false;
         };
         table.read_user_bytes(addr, len, &mut content);

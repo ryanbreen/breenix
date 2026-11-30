@@ -75,6 +75,22 @@ impl Parker {
         }
     }
 
+    /// After a release under a lock the scheduler path takes
+    /// (PROCESS_MANAGER): wake the announced contenders through the
+    /// lock-free wake inbox, not the scheduler lock.
+    fn released_deferred(&self) {
+        #[cfg(not(test))]
+        if crate::task::park::should_wake(&self.waiters) {
+            self.queue.wake_up_deferred();
+        }
+        #[cfg(test)]
+        if self.waiters.load(Ordering::SeqCst) != 0 {
+            self.host.deferred_wakes.fetch_add(1, Ordering::SeqCst);
+            let _sleep = self.host.sleep.lock().unwrap();
+            self.host.wake.notify_all();
+        }
+    }
+
     /// Park for one round until `free()` holds. False when an interruptible
     /// acquisition must unwind for a kill.
     #[cfg(not(test))]
@@ -124,6 +140,7 @@ impl Parker {
 
     #[cfg(test)]
     fn wake(&self) {
+        self.host.direct_wakes.fetch_add(1, Ordering::SeqCst);
         let _sleep = self.host.sleep.lock().unwrap();
         self.host.wake.notify_all();
     }
@@ -133,6 +150,11 @@ impl Parker {
 #[derive(Default)]
 struct HostPark {
     parks: core::sync::atomic::AtomicU64,
+    /// Wakes made from the release itself; in the kernel these enter the
+    /// scheduler.
+    direct_wakes: core::sync::atomic::AtomicU64,
+    /// Wakes routed through the deferred path (`release_deferred`).
+    deferred_wakes: core::sync::atomic::AtomicU64,
     sleep: std::sync::Mutex<()>,
     wake: std::sync::Condvar,
 }
@@ -310,7 +332,9 @@ const WRITER: u32 = 1 << 31;
 
 /// A reader-writer lock whose contenders sleep. A waiting writer holds off
 /// new readers, so readers cannot starve it; a reader therefore must not
-/// take the same lock for reading again while it holds it.
+/// take the same lock for reading again while it holds it. The one
+/// exception is `try_read_ahead_of_waiters`, for a reader that cannot yield
+/// to the waiting writer.
 pub struct SleepRwLock<T> {
     state: AtomicU32,
     writers_waiting: AtomicU32,
@@ -344,9 +368,26 @@ impl<T> SleepRwLock<T> {
 
     #[track_caller]
     pub fn try_read(&self) -> Option<SleepReadGuard<'_, T>> {
+        self.try_read_admitting(false)
+    }
+
+    /// Shared access unless a writer holds the lock now, admitted ahead of
+    /// writers that are only waiting. For a reader that polls where it cannot
+    /// yield its CPU (a kernel-mode page fault with preemption held): a
+    /// waiting writer is parked and may be queued on that CPU, where it
+    /// cannot run while the reader polls, while a holding writer runs until
+    /// it releases.
+    #[track_caller]
+    pub fn try_read_ahead_of_waiters(&self) -> Option<SleepReadGuard<'_, T>> {
+        self.try_read_admitting(true)
+    }
+
+    #[track_caller]
+    fn try_read_admitting(&self, ahead_of_waiters: bool) -> Option<SleepReadGuard<'_, T>> {
         let mut state = self.state.load(Ordering::SeqCst);
         loop {
-            if state & WRITER != 0 || self.writers_waiting.load(Ordering::SeqCst) != 0 || state + 1 == WRITER {
+            let held_off = !ahead_of_waiters && self.writers_waiting.load(Ordering::SeqCst) != 0;
+            if state & WRITER != 0 || held_off || state + 1 == WRITER {
                 return None;
             }
             match self.state.compare_exchange_weak(state, state + 1, Ordering::SeqCst, Ordering::Relaxed) {
@@ -408,6 +449,18 @@ impl<T> SleepRwLock<T> {
     pub fn parks(&self) -> u64 {
         self.parker.host.parks.load(Ordering::SeqCst)
     }
+
+    /// Host checks: releases that woke contenders directly.
+    #[cfg(test)]
+    pub fn direct_wakes(&self) -> u64 {
+        self.parker.host.direct_wakes.load(Ordering::SeqCst)
+    }
+
+    /// Host checks: releases that woke contenders through the deferred path.
+    #[cfg(test)]
+    pub fn deferred_wakes(&self) -> u64 {
+        self.parker.host.deferred_wakes.load(Ordering::SeqCst)
+    }
 }
 
 /// Shared access, released by the thread that acquired the lock.
@@ -458,6 +511,18 @@ impl<T> DerefMut for SleepWriteGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         // SAFETY: the writer is the only holder.
         unsafe { &mut *self.lock.value.get() }
+    }
+}
+
+impl<T> SleepWriteGuard<'_, T> {
+    /// Release from under a lock the scheduler path takes (PROCESS_MANAGER):
+    /// the contenders are woken through the lock-free wake inbox.
+    pub fn release_deferred(self) {
+        let lock = self.lock;
+        core::mem::forget(self);
+        note_released(&lock.class);
+        lock.state.fetch_and(!WRITER, Ordering::SeqCst);
+        lock.parker.released_deferred();
     }
 }
 

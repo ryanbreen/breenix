@@ -82,7 +82,10 @@ pub fn test_minimal_userspace() {
         if let Some(manager) = manager.as_mut() {
             // Get process 1's page table (hello_world process)
             if let Some(process) = manager.get_process_mut(crate::process::ProcessId::new(1)) {
-                if let Some(ref mut page_table) = process.page_table {
+                // The process's page table, under its page-table lock (E2.8).
+                let space = process.address_space.clone();
+                let mut tables = space.as_ref().map(|space| space.tables());
+                if let Some(page_table) = tables.as_mut().and_then(|tables| tables.table.as_deref_mut()) {
                     // Use the same frame that we mapped in kernel page table
                     // Get the frame from kernel mapping
                     let frame = {
@@ -201,7 +204,10 @@ pub fn test_minimal_userspace() {
     if let Some(mut manager) = crate::process::try_manager() {
         if let Some(manager) = manager.as_mut() {
             if let Some(process) = manager.get_process_mut(crate::process::ProcessId::new(1)) {
-                if let Some(ref mut page_table) = process.page_table {
+                // The process's page table, under its page-table lock (E2.8).
+                let space = process.address_space.clone();
+                let mut tables = space.as_ref().map(|space| space.tables());
+                if let Some(page_table) = tables.as_mut().and_then(|tables| tables.table.as_deref_mut()) {
                     // Get the stack frame from kernel mapping
                     let stack_frame_addr = {
                         use x86_64::structures::paging::Mapper;
@@ -290,7 +296,10 @@ pub fn test_minimal_userspace() {
     if let Some(mut manager) = crate::process::try_manager() {
         if let Some(manager) = manager.as_mut() {
             if let Some(process) = manager.get_process_mut(crate::process::ProcessId::new(1)) {
-                if let Some(ref page_table) = process.page_table {
+                // The process's page table, under its page-table lock (E2.8).
+                let space = process.address_space.clone();
+                let tables = space.as_ref().map(|space| space.tables());
+                if let Some(page_table) = tables.as_ref().and_then(|tables| tables.table.as_deref()) {
                     let cr3_frame = page_table.level_4_frame();
 
                     unsafe {

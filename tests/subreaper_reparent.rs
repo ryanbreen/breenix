@@ -131,10 +131,10 @@ fn production_constructors_exec_and_ancestor_selection() {
     let with_fd_table = item(process_impl, "fn try_with_fd_table(");
     let allocation = item(with_fd_table, "Process {");
     let fields = allocation.lines().filter(|line| {
-        ["reaper:", "forked_without_exec:", "has_exec:"].iter()
+        ["reaper:", "forked_without_exec:", "has_exec:", "limits:"].iter()
             .any(|field| line.trim_start().starts_with(field))
-    }).collect::<Vec<_>>().join("\n");
-    assert_eq!(fields.lines().count(), 3);
+    }).collect::<Vec<_>>().join("\n").replace("super::limits::", "limits::");
+    assert_eq!(fields.lines().count(), 4);
     // Project only unrelated row fields out of the literal. Keep the production
     // reaper and image-lifetime initializers, fork constructor and exec method.
     let with_fd_table = with_fd_table.replace(allocation, &format!("Process {{\n{fields}\n}}"))
@@ -148,8 +148,21 @@ type String = alloc::string::String;
 type VirtAddr = u64;
 struct FdTable;
 impl FdTable {{ fn new() -> Self {{ Self }} }}
+// The row's limits: a fork child gets its own copy of the parent's values.
+mod limits {{
+    use std::sync::atomic::{{AtomicU64, Ordering}};
+    pub struct Limits(pub AtomicU64);
+    impl Limits {{
+        pub fn try_new() -> Result<std::sync::Arc<Self>, std::alloc::AllocError> {{
+            Ok(std::sync::Arc::new(Self(AtomicU64::new(0))))
+        }}
+        pub fn try_inherit(&self) -> Result<std::sync::Arc<Self>, std::alloc::AllocError> {{
+            Ok(std::sync::Arc::new(Self(AtomicU64::new(self.0.load(Ordering::Acquire)))))
+        }}
+    }}
+}}
 {pieces}
-struct Process {{ reaper: ReaperState, forked_without_exec: bool, has_exec: bool }}
+struct Process {{ reaper: ReaperState, forked_without_exec: bool, has_exec: bool, limits: std::sync::Arc<limits::Limits> }}
 impl Process {{
     {methods}
 }}
@@ -158,8 +171,11 @@ fn lifecycle() {{
     let mut parent = Process::new(10, String::new(), 0);
     assert!(!parent.reaper.is_subreaper());
     parent.reaper.set_subreaper(true);
+    parent.limits.0.store(7, std::sync::atomic::Ordering::Release);
     let child = Process::try_fork_child(11, String::new(), 0, &parent, FdTable).unwrap();
     assert!(child.forked_without_exec);
+    assert_eq!(child.limits.0.load(std::sync::atomic::Ordering::Acquire), 7);
+    assert!(!std::sync::Arc::ptr_eq(&child.limits, &parent.limits));
     assert!(!child.reaper.is_subreaper());
     assert!(parent.reaper.is_subreaper());
     parent.note_exec();

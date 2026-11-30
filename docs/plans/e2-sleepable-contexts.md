@@ -1645,6 +1645,106 @@ the code:
   - `process.fork-exec`.
 - **Boot.** One ARM64 QEMU boot: the new fault path runs on real exception entry.
 
+#### E2.8 as built: deviations (ruling DEV-39(2))
+
+The builder resolved these details against the code. Each has one sentence of reason.
+
+- **A mapping-lock holder runs at a raised preemption depth.** `MappingRead` and `MappingWrite` raise it
+  after the acquisition (which may still park) and lower it after the release, because a fault taken with
+  interrupts masked polls for the lock in E2.8 and may not wait for a holder switched out on its own CPU.
+- **A kernel-mode fault is not held off by a waiting writer; a user-mode fault is.** A kernel-mode fault
+  takes the mapping lock with `SleepRwLock::try_read_ahead_of_waiters` (`AddressSpace::fault_mapping`),
+  and a user-mode fault with `try_read` (`fault_mapping_or_yield`). A busy lock refaults on both
+  architectures, with no loop around the bounded try. The reason: a waiting writer has parked and may be
+  queued on the faulting CPU, which a syscall's user copy (run with preemption held) cannot yield, while a
+  user-mode refault returns to user mode, where that CPU can switch to the writer.
+- **Exclusive sections are today's PROCESS_MANAGER sections.** mmap, munmap, mprotect, brk, madvise, mlock,
+  the shm and window mappings and the fork copy hold the mapping lock over exactly the sections that held
+  PROCESS_MANAGER, sections that do not sleep and do not touch user memory through the hardware; mmap's file population and
+  brk's frame zeroing still run with no lock held.
+- **The stack bounds and the memory-lock records sit under the page-table lock.** A stack-growth fault holds
+  the mapping lock only shared and moves the stack bottom and records new locked pages, so those fields are
+  covered by the page-table lock it takes.
+- **A stack-growth fault checks RLIMIT_MEMLOCK without the root exemption.** The fault reads no process row;
+  the syscalls read the exemption from the identity the row publishes to its thread
+  (`Process::publish_identity`), and the default limit is unlimited.
+- **A row count, not the reference count, decides retirement.** `AddressSpace::leave_row` under
+  PROCESS_MANAGER tells the last row, which takes the table out for the existing reclaim receipt, because a
+  terminated thread's copy in its zombie row could otherwise hold the last reference until the row is
+  reaped, and the reap waits for that receipt.
+- **The last row moves the VMAs into the retiring table under PROCESS_MANAGER with a spinning try.**
+  `AddressSpace::retire_tables` takes the mapping lock with `try_write` in a loop, not a sleeping
+  acquisition, so file bindings keep their custody until the root retires and System V attachments end at
+  exit, as before; no thread runs on the space any more, and its other holders hold it briefly, at a raised
+  depth, and take no PROCESS_MANAGER. The try's guard releases with a deferred wake
+  (`SleepWriteGuard::release_deferred`, through `WaitQueueHead::wake_up_deferred`), so a parked contender
+  is not woken through the scheduler lock under PROCESS_MANAGER. This is used instead of the plan's
+  teardown after the release, because exit and exec hand the retired table to the reclaim receipt they
+  build under PROCESS_MANAGER.
+- **The in-kernel fork fixtures fork under PROCESS_MANAGER.** `fixture_fork_memory` only tries the parent's
+  mapping lock and fails the fork when it is held, because those fixtures may not release the lock they
+  fork under.
+- **File-page revocation finds a binding's space through PROCESS_MANAGER.** Each section picks its binding
+  under `MapState`, finds the space with no cache lock held (`live_space`, which also finds a CLONE_VM
+  sibling's), then takes the page-table lock before `MapState`, as the lock order requires.
+- **Faults raise their signals in the architecture handlers.** The resolution paths return the outcome and
+  name no PROCESS_MANAGER; the handler raises SIGSEGV or SIGBUS under the process manager only when a user
+  access cannot complete, which a resolved fault does not reach.
+- **Signal frames are planned, written and committed.** Delivery chooses the signal and copies its siginfo,
+  action, alternate stack and mask under PROCESS_MANAGER (`FramePlan`), writes the frame with the nofault
+  copy after releasing it, then takes it again to commit: the signal is taken and the handler entered only
+  if the row still delivers the same signal with the same action, because a frame written outside the lock
+  may race a new signal or a sigaction, and an uncommitted frame below the stack pointer is harmless.
+- **Two of the structure checks are guards, not check-first reds.** `fault_paths_do_not_sleep` passes on
+  the parent, whose fault paths did not sleep either, and `the_fault_try_never_parks` reads a file the
+  parent lacks; the other five fail on the parent on the property, because the parent's fault paths name
+  PROCESS_MANAGER and the frame checks find its writers by the user-memory write they reach. The plan asks
+  for the no-sleep test as a guard of E2.8's rule, and the host checks drive the try's behaviour.
+- **Checks that pinned the moved code moved with it.** The structure and fixture checks that read
+  `Process::page_table`, `inherited_cr3`, `transfer_address_space` or the row's mmap fields now read the
+  same property where the code lives (`memory::address_space`, the exec swap, `fixture_fork_memory`).
+  `tests/fork_shared_address_space_test.py` drove the owner-row hand-off (`transfer_address_space`), which
+  E2.8 removes; the shared object's row count replaces it, checked in `tools/pagetable-host-tests`
+  (`a_clone_vm_row_keeps_the_space_until_the_last_row_leaves`).
+- **The nofault copy resolves what needs no wait.** `write_user_bytes_nofault` (now on both architectures)
+  lets the fault handler resolve copy-on-write, first touches and stack growth under the address space's
+  locks, and takes the fixup only when the mapping lock stays busy past its bounded try, because the table
+  copy it replaces (`anon_map::prepare_write`) resolved those pages under PROCESS_MANAGER.
+- **Merged with E1-13 (#3371).** E1-13 made fork, clone, spawn and exec refuse allocations before
+  publication and moved exec's refusals before its point of no return; where its steps meet E2.8's
+  address space, these choices were made:
+  - *exec's new space is allocated by its preparation.* `hold_exec_room` takes the `SpaceSlot` that
+    E1-13's lifetime record held, because E2.8's `reserve()?` in the commit ran after the descriptor
+    table was unshared, a refusal past the point of no return. It reserves one superseded-root entry,
+    since `hand_off_address_space` moves no row's roots (`old_roots_on_address_space` and
+    `fallible::merge_reserved`, whose only caller was the heir merge, went with
+    `transfer_address_space`, and so did `lifecycle_sweep.rs`'s case for the helper).
+  - *A fork child's scheduler copy takes its space at publication.* E1-13 clones the scheduler's copy
+    of the child thread before `publish_child_memory` builds the space, so `publish_fork_child` gives the
+    copy the published `Arc`; without it the child's first fault would find no space.
+  - *clone joins the space's rows after its last refusal.* E1-13's refusal of the scheduler copy came
+    after E2.8's `add_row`, and a refused clone drops its row without leaving the space, so the join
+    moved beside the row insert.
+  - *The legacy `exec_process` bodies look the row up with `expect`.* Their `ok_or(...)?`, validated under
+    the same PROCESS_MANAGER hold, sat after E1-13's transfer marker and now sits between the unshare and
+    the commit, where E1-13's check forbids a refusal.
+  - *E1-13's checks follow the moved steps.* `e1_13_lifecycle.rs` names `.finish_into(space_slot)` where
+    it named `self.transfer_address_space(`, and `address_space::reserve(` where it named
+    `AddressSpaceLifetime::new()`; its old-root check reads E2.8's hand-off. Two checks were added for
+    the fork copy and the clone join. Against the merge commit, 7 of the file's 21 tests fail on these
+    properties.
+  - *`tests/fork_shared_address_space_test.py` stays, retargeted.* E2.8 had deleted it with the
+    hand-off it drove; E1-13 had edited it to follow `begin_fork`'s fallible copies, which no other host
+    test calls. It drives `begin_fork` through the shared `Arc` and checks that a refused thread copy
+    takes no PID or claim; the hand-off case stays with the row count.
+- **A child's row takes its inherited limits before its space is built (#3375 review).** The space
+  enforces RLIMIT_AS, RLIMIT_DATA, RLIMIT_STACK and RLIMIT_MEMLOCK from `Mapping::limits` while getrlimit
+  and setrlimit use the row's `limits`, so `Process::try_fork_child` makes the fork child's copy, spawn
+  takes `SpawnInherit::limits` before `Mapping::new`, and `publish_child_memory` publishes the space with
+  the row's `Arc`; `copy_process_state` and `finish_build` no longer replace it, because they run after
+  the mapping exists. `tests/subreaper_reparent.rs`, which compiles `try_fork_child` against stand-ins,
+  gains a stand-in `Limits` and checks the child's copy.
+
 ### E2.9: restartable sleeping faults
 
 - **Scope.** §5.2, and the return-to-user continuation for signal frames (§5.1). The continuation lands

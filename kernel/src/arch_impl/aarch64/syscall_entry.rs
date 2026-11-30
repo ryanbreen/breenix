@@ -299,12 +299,12 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> bool {
     let mut signal_termination_info: Option<crate::signal::delivery::ParentNotification> = None;
     // A signal death ends the whole thread group (pid and exit status).
     let mut group_death: Option<(crate::process::ProcessId, i32)> = None;
+    // A caught signal chosen under the lock, whose frame is written after it.
+    let mut planned = None;
 
     if let Some(ref mut manager) = *manager_guard {
         // Find the process for this thread
-        if let Some((_pid, process, shared_table)) =
-            manager.find_process_and_shared_table_by_thread_mut(current_thread_id)
-        {
+        if let Some((_pid, process)) = manager.find_process_by_thread_mut(current_thread_id) {
             // Check alarms
             crate::signal::delivery::check_and_fire_alarm(process);
             crate::signal::delivery::collect_itimer_signals(process);
@@ -330,37 +330,13 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> bool {
             }
 
             // Switch to process's page table for signal delivery
-            if let Some(ref page_table) = process.page_table {
-                let ttbr0 = page_table.level_4_frame().start_address().as_u64();
+            if let Some(ttbr0) = process.cr3_value() {
                 crate::arch_impl::aarch64::ttbr0::adopt_process_ttbr0(ttbr0);
             }
 
-            // Read current SP_EL0
-            let user_sp = super::context::read_sp_el0();
-
-            // Create SavedRegisters from exception frame
-            let mut saved_regs =
-                crate::task::process_context::SavedRegisters::from_exception_frame_with_sp(
-                    frame, user_sp,
-                );
-
-            // Deliver signals
-            let signal_result = crate::signal::delivery::deliver_pending_signals(
-                process,
-                shared_table,
-                frame,
-                &mut saved_regs,
-            );
-
-            // Apply changes back to frame
-            saved_regs.apply_to_frame(frame);
-
-            // Update SP_EL0 if it changed
-            if saved_regs.sp != user_sp {
-                unsafe {
-                    super::context::write_sp_el0(saved_regs.sp);
-                }
-            }
+            // Deliver signals: a caught one's frame is written once the lock
+            // is released (E2.8).
+            let signal_result = crate::signal::delivery::deliver_pending_signals(process);
 
             use crate::signal::delivery::SignalDeliveryResult;
             if let crate::process::ProcessState::Terminated(code) = process.state {
@@ -381,6 +357,9 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> bool {
                     crate::task::scheduler::set_need_resched();
                     group_death = Some((process.id, -(crate::signal::constants::SIGSEGV as i32)));
                 }
+                SignalDeliveryResult::Handler(plan) => {
+                    planned = Some((plan, process.id));
+                }
                 SignalDeliveryResult::NoAction | SignalDeliveryResult::Delivered => {}
             }
         }
@@ -388,6 +367,33 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> bool {
 
     // Drop manager guard BEFORE notifying parent to avoid deadlock
     drop(manager_guard);
+
+    // A caught signal's frame, written with PROCESS_MANAGER released and
+    // committed under it (E2.8). This is task context, so the commit waits
+    // for the lock; a frame that could not be written or committed leaves the
+    // signal pending, and the reschedule check before ERET delivers it.
+    if let Some((plan, pid)) = planned {
+        let user_sp = super::context::read_sp_el0();
+        let mut saved_regs =
+            crate::task::process_context::SavedRegisters::from_exception_frame_with_sp(frame, user_sp);
+        match crate::signal::delivery::install_planned_frame(&plan, &saved_regs) {
+            Ok(entry) if crate::signal::delivery::commit_planned_frame_waiting(&plan) => {
+                crate::signal::delivery::apply_planned_frame(&entry, frame, &mut saved_regs);
+                saved_regs.apply_to_frame(frame);
+                if saved_regs.sp != user_sp {
+                    unsafe {
+                        super::context::write_sp_el0(saved_regs.sp);
+                    }
+                }
+            }
+            Err(crate::memory::anon_map::PrepareWriteError::Fault) => {
+                let _ = crate::signal::delivery::planned_frame_fault(&plan);
+                crate::task::scheduler::set_need_resched();
+                group_death = Some((pid, -(crate::signal::constants::SIGSEGV as i32)));
+            }
+            _ => crate::task::scheduler::set_need_resched(),
+        }
+    }
 
     // Notify parent if signal terminated a child - this unblocks waitpid()
     if let Some(notification) = signal_termination_info {
@@ -447,8 +453,8 @@ fn sys_exit_aarch64(
                     let thread_row = process.is_non_leader_thread();
                     let name_val = (!thread_row).then(|| process.name.clone());
                     let clear_child_tid = process.clear_child_tid.map(|tid_addr| {
-                        let address_space_id = process.address_space_lifetime.as_ref()
-                            .map_or(pid_val, |lifetime| lifetime.id);
+                        let address_space_id = process.address_space.as_ref()
+                            .map_or(pid_val, |space| space.id());
                         (address_space_id, tid_addr)
                     });
                     (Some(pid_val), name_val, clear_child_tid, thread_row)

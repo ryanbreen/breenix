@@ -266,23 +266,19 @@ pub fn sys_clone_thread(
     {
         return SyscallResult::Err(super::errno::EAGAIN as u64);
     }
-    let (parent_cr3, parent_tg_id, parent_cwd, parent_lock_owner, parent_signals) = {
+    let (parent_tg_id, parent_cwd, parent_lock_owner, parent_signals) = {
         let process = manager
             .get_process(parent_pid)
             .expect("admitted clone parent remains present under process-manager guard");
 
-        // Get CR3 from page table or inherited_cr3
-        let cr3 = if let Some(ref pt) = process.page_table {
-            pt.level_4_frame().start_address().as_u64()
-        } else if let Some(cr3) = process.inherited_cr3 {
-            cr3
-        } else {
+        // The address space the clone shares.
+        if process.cr3_value().is_none() {
             log::error!(
                 "clone: parent process {} has no page table",
                 parent_pid.as_u64()
             );
             return SyscallResult::Err(super::errno::ENOMEM as u64);
-        };
+        }
 
         // Thread group ID: inherit from parent or use parent's pid
         let tg_id = process.thread_group_id.unwrap_or(parent_pid.as_u64());
@@ -303,7 +299,7 @@ pub fn sys_clone_thread(
         let Ok(signals) = signals else {
             return SyscallResult::Err(super::errno::ENOMEM as u64);
         };
-        (cr3, tg_id, cwd, process.lock_owner.clone(), signals)
+        (tg_id, cwd, process.lock_owner.clone(), signals)
     };
 
     // P5b: refuse a CLONE_VM join into the designated init's thread group. This returns
@@ -524,6 +520,7 @@ pub fn sys_clone_thread(
         cpu_account: None,
         signals: thread_signals,
         signal_timers: None,
+        address_space: None,
         owner_pid: Some(child_pid.as_u64()),
         cached_ttbr0: 0,
         wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -581,8 +578,10 @@ pub fn sys_clone_thread(
     child_process.pgid = parent.pgid;
     crate::tty::ctty::inherit(&mut child_process, parent);
     child_process.parent = Some(parent_pid);
-    child_process.inherited_cr3 = Some(parent_cr3);
-    child_process.address_space_lifetime = parent.address_space_lifetime.clone();
+    // The child runs on the parent's address space (CLONE_VM, E2.8). It joins
+    // the space's rows below, once no refusal follows: a refused clone drops
+    // this row without leaving the space.
+    child_process.address_space = parent.address_space.clone();
     child_process.thread_group_id = (flags & CLONE_THREAD != 0).then_some(parent_tg_id);
     // A thread shares its process's record locks (POSIX fcntl).
     if flags & CLONE_THREAD != 0 {
@@ -657,6 +656,11 @@ pub fn sys_clone_thread(
     // its lock owner through the terminated-state transition, so it joins now.
     if flags & CLONE_THREAD != 0 {
         child_process.lock_owner.join();
+    }
+    // One more row on the parent's address space, under PROCESS_MANAGER, where
+    // rows join and leave (E2.8); its exit leaves it.
+    if let Some(space) = child_process.address_space.as_ref() {
+        space.add_row();
     }
     manager.insert_process(child_pid, child_process);
 

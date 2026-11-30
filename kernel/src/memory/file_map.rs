@@ -43,10 +43,13 @@
 //! preallocation): its transition tries to reserve the Hole room itself, and
 //! the pages it cannot record stay absent.
 //!
-//! Lock order: filesystem, PROCESS_MANAGER, VNode table, `MapState`, zone
-//! LRU lists, frame ledger and allocator; reclaim takes a `MapState` only
-//! with `try_lock`, after releasing the lists (12.3). Signal-frame delivery also takes `MapState`
-//! under PROCESS_MANAGER with interrupts masked. The VNode table may take
+//! Lock order: filesystem, the address space's mapping lock, its page-table
+//! lock, VNode table, `MapState`, zone LRU lists, frame ledger and allocator
+//! (`memory::address_space_core`, E2.8); reclaim takes a `MapState` only
+//! with `try_lock`, after releasing the lists (12.3). A fault tries
+//! `MapState` under the page-table lock. Revocation finds a binding's
+//! address space through PROCESS_MANAGER with no cache lock held, then takes
+//! the page-table lock before `MapState`. The VNode table may take
 //! `MapState` without PM.
 //! The exec/mmap binding gate is acquired after a transfer lease and before
 //! filesystem/PROCESS_MANAGER guards. It spans the image copy, separately from
@@ -67,7 +70,7 @@ use crate::memory::{
     readahead::{self, Cost, Readahead},
     vma::{MmapFlags, Protection, Vma},
 };
-use crate::process::{Process, ProcessId, ProcessManager};
+use crate::process::{Process, ProcessId};
 use crate::task::thread::ThreadState;
 use crate::sync::{SleepReadGuard, SleepRwLock, SleepWriteGuard, SpinLock};
 use crate::task::waitqueue::WaitQueueHead;
@@ -3328,97 +3331,107 @@ impl MapState {
         // The next section resumes at binding `id`, file page `resume`.
         let (mut id, mut resume) = (0u64, first);
         loop {
-            let mut guard = crate::process::manager();
-            let Some(manager) = guard.as_mut() else {
-                return;
-            };
-            let inner = self.state.inner.lock();
-            let mut slot = inner.bindings.partition_point(|rec| rec.id < id);
-            let mut passed = 0;
-            let (rec, low, high) = loop {
-                let Some(rec) = inner.bindings.get(slot) else {
-                    return;
-                };
-                let from = if rec.id == id { resume } else { first };
-                let (low, high) = (from.max(rec.pgoff), last.min(rec.pgoff + rec.pages));
-                if low < high {
-                    break (rec, low, high);
-                }
-                slot += 1;
-                passed += 1;
-                if passed == REVOKE_WINDOW {
-                    break (rec, high, high);
-                }
-            };
-            let stop = high.min(low + REVOKE_WINDOW);
-            if low < stop {
-                // A fork copying the binding's address space keeps it
-                // unchanged until it is done (`fork_copy`): wait for the copy
-                // with both locks released, then run this section again.
-                let copied_root = live_table(manager, rec)
-                    .map(|pt| pt.level_4_frame().start_address().as_u64())
-                    .filter(|&root| super::fork_copy::copying(root));
-                if let Some(root) = copied_root {
-                    drop(inner);
-                    drop(guard);
-                    super::fork_copy::wait(root);
-                    continue;
-                }
-                // A binding with no live table may be a fork's child, copied
-                // but not yet published: wait, with both locks released, for
-                // the fork to publish or abandon it, then run this section
-                // again, so a child that appears keeps no revoked page.
-                if live_table(manager, rec).is_none() && super::fork_copy::forming(rec.space) {
-                    let space = rec.space;
-                    drop(inner);
-                    drop(guard);
-                    while super::fork_copy::forming(space) {
-                        core::hint::spin_loop();
+            // The binding and the window this section revokes, chosen under
+            // MapState alone: the page-table lock comes before it.
+            let (rec_id, pid, space_id, low, stop, high) = {
+                let inner = self.state.inner.lock();
+                let mut slot = inner.bindings.partition_point(|rec| rec.id < id);
+                let mut passed = 0;
+                let (rec, low, high) = loop {
+                    let Some(rec) = inner.bindings.get(slot) else {
+                        return;
+                    };
+                    let from = if rec.id == id { resume } else { first };
+                    let (low, high) = (from.max(rec.pgoff), last.min(rec.pgoff + rec.pages));
+                    if low < high {
+                        break (rec, low, high);
                     }
-                    continue;
-                }
-                if let Some(pt) = live_table(manager, rec) {
-                    let end = rec.page(stop - 1).start_address().as_u64() + PAGE_SIZE;
-                    let mut from = rec.page(low).start_address().as_u64();
-                    let mut leaves = super::process_memory::LeafBatch::new();
-                    while let Some(page) = pt.next_mapped_page(from, end) {
-                        from = page.start_address().as_u64() + PAGE_SIZE;
-                        if aliases {
-                            let index = rec.index(page.start_address().as_u64());
-                            if inner.pages.get(index).is_some_and(|page| page.dirty()) {
-                                continue;
-                            }
-                            let mapped = pt.get_page_info(page).map(|(frame, _)| frame);
-                            let cached = inner.pages.get(index).map(|page| page.frame);
-                            if mapped.is_none() || cached != mapped {
-                                continue;
+                    slot += 1;
+                    passed += 1;
+                    if passed == REVOKE_WINDOW {
+                        break (rec, high, high);
+                    }
+                };
+                (rec.id, rec.pid, rec.space, low, high.min(low + REVOKE_WINDOW), high)
+            };
+            if low < stop {
+                match live_space(pid, space_id) {
+                    // A binding with no live address space may be a fork's
+                    // child, copied but not yet published: wait, with no
+                    // lock held, for the fork to publish or abandon it, then
+                    // run this section again, so a child that appears keeps
+                    // no revoked page.
+                    None if super::fork_copy::forming(space_id) => {
+                        while super::fork_copy::forming(space_id) {
+                            core::hint::spin_loop();
+                        }
+                        continue;
+                    }
+                    // The binding's process exec'd or exited: no thread runs
+                    // in its old table, and the table holds its own references.
+                    None => {}
+                    // A fork copying the space holds its page-table lock for
+                    // the copy, so this waits for the copy to end.
+                    Some(space) => {
+                        let mut tables = space.tables();
+                        let inner = self.state.inner.lock();
+                        let rec = inner.bindings.iter().find(|rec| rec.id == rec_id);
+                        let pt = tables
+                            .table
+                            .as_deref_mut()
+                            .filter(|pt| pt.address_space() == space_id);
+                        if let (Some(rec), Some(pt)) = (rec, pt) {
+                            // The binding may have shrunk since it was chosen.
+                            let (low, stop) = (low.max(rec.pgoff), stop.min(rec.pgoff + rec.pages));
+                            if low < stop {
+                                let end = rec.page(stop - 1).start_address().as_u64() + PAGE_SIZE;
+                                let mut from = rec.page(low).start_address().as_u64();
+                                let mut leaves = super::process_memory::LeafBatch::new();
+                                while let Some(page) = pt.next_mapped_page(from, end) {
+                                    from = page.start_address().as_u64() + PAGE_SIZE;
+                                    if aliases {
+                                        let index = rec.index(page.start_address().as_u64());
+                                        if inner.pages.get(index).is_some_and(|page| page.dirty()) {
+                                            continue;
+                                        }
+                                        let mapped = pt.get_page_info(page).map(|(frame, _)| frame);
+                                        let cached = inner.pages.get(index).map(|page| page.frame);
+                                        if mapped.is_none() || cached != mapped {
+                                            continue;
+                                        }
+                                    }
+                                    revoke_entry(pt, page, &mut leaves);
+                                }
                             }
                         }
-                        revoke_entry(pt, page, &mut leaves);
                     }
                 }
             }
             if stop < high {
-                (id, resume) = (rec.id, stop);
+                (id, resume) = (rec_id, stop);
             } else {
-                (id, resume) = (rec.id + 1, first);
+                (id, resume) = (rec_id + 1, first);
             }
         }
     }
 }
 
-/// The table a binding maps into, if it is still its process's live table.
-/// A binding whose process exec'd or exited no longer matches: nothing runs
-/// in its old table, and the table holds its own frame references.
-fn live_table<'a>(
-    manager: &'a mut ProcessManager,
-    rec: &BindingRec,
-) -> Option<&'a mut ProcessPageTable> {
-    manager
-        .get_process_mut(rec.pid)?
-        .page_table
-        .as_deref_mut()
-        .filter(|pt| pt.address_space() == rec.space)
+/// The live address space a binding maps into: its process's, or, once that
+/// row has left a space its CLONE_VM siblings still run on, a sibling's. A
+/// binding whose space has no row left no longer matches: no thread runs in
+/// its old table, and the table holds its own frame references. Takes
+/// PROCESS_MANAGER, briefly, with no lock of the address space or the cache
+/// held.
+fn live_space(pid: ProcessId, space: u64) -> Option<Arc<crate::memory::address_space::AddressSpace>> {
+    crate::process::with_process_manager(|manager| {
+        let matches = |row: &Process| {
+            row.address_space.as_ref().filter(|candidate| candidate.id() == space).cloned()
+        };
+        manager.get_process(pid).and_then(matches).or_else(|| {
+            manager.iter_processes().find_map(|(_, row)| if row.is_tombstone() { None } else { matches(row) })
+        })
+    })
+    .flatten()
 }
 
 /// Remove one entry. Returns false when its descriptor and custody record
@@ -5644,15 +5657,6 @@ pub(crate) enum FaultOutcome {
 }
 
 impl FaultOutcome {
-    /// The signal a user access raises for this outcome, if any.
-    pub(crate) fn raised(self) -> Option<u32> {
-        match self {
-            FaultOutcome::Signal(signal) => Some(signal),
-            FaultOutcome::OutOfMemory => Some(crate::signal::constants::SIGKILL),
-            FaultOutcome::NotFile | FaultOutcome::Resolved => None,
-        }
-    }
-
     /// The outcome the fault handlers act on: `OutOfMemory` is SIGKILL.
     pub(crate) fn delivered(self) -> Self {
         match self {
@@ -5696,19 +5700,10 @@ fn entry_flags(prot: Protection, writable: bool) -> PageTableFlags {
     flags
 }
 
-/// Resolve a fault at `address` in `process`'s address space. PROCESS_MANAGER
-/// held. The access is classified against the VMA's protection before EOF.
-pub(crate) fn resolve_fault(process: &mut Process, address: u64, access: Access) -> FaultOutcome {
-    let Some(table) = process.page_table.as_deref_mut() else {
-        return FaultOutcome::NotFile;
-    };
-    resolve_page(table, &process.vmas, address, access)
-}
-
-/// Resolve through the owned table and VMA bindings without acquiring PM or
-/// accessing a user virtual address. Signal-frame installation also uses this
-/// for CLONE_VM threads, whose table and bindings belong to another row.
-/// PROCESS_MANAGER is held; the file cache supplies the page without disk I/O.
+/// Resolve through the table and the VMA bindings without accessing a user
+/// virtual address. The mapping lock is held (shared is enough) and the
+/// page-table lock; the file cache supplies the page without disk I/O, and
+/// `MapState` is only tried, as it comes after the page-table lock.
 pub(crate) fn resolve_page(
     pt: &mut ProcessPageTable,
     vmas: &[Vma],
@@ -5810,44 +5805,20 @@ pub(crate) fn resolve_page(
     FaultOutcome::Resolved
 }
 
-/// Resolve a user-address fault taken under the page table rooted at `root`,
-/// and raise the signal of an unresolvable user-mode access in the faulting
-/// thread's process. PROCESS_MANAGER held.
+/// Resolve a user-address fault in a file mapping of `space`, whose mapping
+/// lock the caller holds shared (`AddressSpace::fault_mapping`), taking its
+/// page-table lock. No PROCESS_MANAGER: the signal of an access that cannot
+/// complete is the caller's to raise.
 pub(crate) fn handle_fault(
-    manager: &mut ProcessManager,
-    root: u64,
+    space: &crate::memory::address_space::AddressSpace,
+    mapping: &crate::memory::address_space::Mapping,
     address: u64,
     access: Access,
-    user_thread: Option<u64>,
 ) -> FaultOutcome {
-    // A fork copying this address space keeps it unchanged until it is done
-    // (`fork_copy`): the access runs again and faults again.
-    if super::fork_copy::copying(root) {
-        return FaultOutcome::Resolved;
-    }
-    let outcome = match manager.find_process_by_cr3_mut(root) {
-        Some((_, owner)) => resolve_fault(owner, address, access),
-        None => return FaultOutcome::NotFile,
+    let mut tables = space.tables();
+    let Some(table) = tables.table.as_deref_mut() else {
+        return FaultOutcome::NotFile;
     };
-    if let (FaultOutcome::Signal(signal), Some(tid)) = (outcome, user_thread) {
-        let target = match manager.find_process_by_thread_mut(tid) {
-            Some((_, process)) => Some(process),
-            None => manager
-                .find_process_by_cr3_mut(root)
-                .map(|(_, owner)| owner),
-        };
-        if let Some(process) = target {
-            // A mapping that forbids the access, or a page past the file's end.
-            let code = if signal == SIGSEGV {
-                crate::signal::constants::SEGV_ACCERR
-            } else {
-                crate::signal::constants::BUS_ADRERR
-            };
-            process
-                .signals
-                .force_signal(signal, crate::signal::types::SigInfo::fault(code, address));
-        }
-    }
-    outcome
+    resolve_page(table, &mapping.vmas, address, access)
 }
 

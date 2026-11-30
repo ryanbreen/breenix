@@ -105,14 +105,9 @@ fn new_buffer(reg_uid: u64, width: u32, height: u32, writable: bool) -> Result<B
 /// before the memory is allocated, against the row that holds the caller's address space.
 /// Mapping checks it again.
 fn room_for(bytes: u64) -> Result<(), i32> {
-    let tid = crate::task::scheduler::current_thread_id().ok_or(ENOMEM)?;
     let bytes = bytes.div_ceil(4096) * 4096;
-    let fits = crate::process::with_process_manager(|m| {
-        m.find_address_space_by_thread_mut(tid).is_some_and(|(_, p)| {
-            p.mapped_bytes().saturating_add(bytes) <= p.limits.get(crate::process::limits::AS).soft
-        })
-    })
-    .unwrap_or(false);
+    let fits = crate::memory::address_space::current()
+        .is_some_and(|space| crate::memory::address_space::fits_address_limit(&space, bytes));
     if fits {
         Ok(())
     } else {
@@ -1618,15 +1613,16 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
 
 /// Bytes thread group `tgid` may still map under its `RLIMIT_AS`, 0 when it is gone.
 fn room_of(tgid: u64) -> u64 {
-    crate::process::with_process_manager(|m| {
-        m.get_process(crate::process::ProcessId::new(tgid)).map_or(0, |p| {
-            p.limits
-                .get(crate::process::limits::AS)
-                .soft
-                .saturating_sub(p.mapped_bytes())
-        })
+    // Measured under the group's address space locks, after PROCESS_MANAGER.
+    crate::memory::address_space::space_of(tgid).map_or(0, |space| {
+        let mapping = space.read();
+        let tables = space.tables();
+        mapping
+            .limits
+            .get(crate::process::limits::AS)
+            .soft
+            .saturating_sub(crate::process::limits::mapped_bytes(&mapping, &tables))
     })
-    .unwrap_or(0)
 }
 
 /// Destroy the windows of owners with no live thread left (a backstop for the exit hooks).

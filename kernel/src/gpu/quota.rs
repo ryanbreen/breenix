@@ -86,14 +86,10 @@ impl Charge {
     pub(super) fn new(tgid: u64, bytes: u64, copy: bool) -> Result<Charge, i64> {
         let quota = with_core(|c| c.create_proc(tgid).map(|p| p.quota.clone())).ok_or(ENODEV)??;
         let charged = QuotaCharge::try_new(&quota, bytes, copy).ok_or(ENOMEM)?;
-        let limits = crate::process::with_process_manager(|m| {
-            let p = m.get_process(crate::process::ProcessId::new(tgid)).ok_or(EINVAL)?;
-            if !p.reserve_gpu_bytes(bytes) {
-                return Err(ENOMEM);
-            }
-            Ok(p.limits.clone())
-        })
-        .unwrap_or(Err(EINVAL))?;
+        // The process's address space, its RLIMIT_AS checked under the
+        // mapping lock mmap and brk take (E2.8).
+        let space = crate::memory::address_space::space_of(tgid).ok_or(EINVAL)?;
+        let limits = crate::memory::address_space::reserve_gpu_bytes(&space, bytes).ok_or(ENOMEM)?;
         Ok(Charge { _quota: charged, limits, bytes })
     }
 }

@@ -885,6 +885,10 @@ pub struct Thread {
     pub cpu_account: Option<alloc::sync::Arc<CpuAccount>>,
     pub signals: alloc::sync::Arc<crate::signal::ThreadSignals>,
     pub signal_timers: Option<alloc::sync::Arc<crate::signal::IntervalTimers>>,
+    /// The address space this thread runs on (`memory::address_space`): set
+    /// before it first runs and replaced only by its own exec commit, so the
+    /// thread reads it without a lock. Empty for kernel threads.
+    pub address_space: Option<alloc::sync::Arc<crate::memory::address_space::AddressSpace>>,
 
     /// Owner process PID (for mapping thread CPU time to process in btop).
     /// None for idle threads and kernel-internal threads not associated with a process.
@@ -1457,6 +1461,7 @@ impl Thread {
             cpu_account: self.cpu_account.clone(),
             signals: self.signals.clone(),
             signal_timers: self.signal_timers.clone(),
+            address_space: self.address_space.clone(),
             owner_pid: self.owner_pid,
             cached_ttbr0: self.cached_ttbr0,
             // Carried, not reset: `publish_to_scheduler` clones a process-table
@@ -1614,6 +1619,7 @@ impl Thread {
             cpu_account: None,
             signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: None,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -1695,6 +1701,7 @@ impl Thread {
             cpu_account: None,
             signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: None,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -1779,6 +1786,7 @@ impl Thread {
             cpu_account: None,
             signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: None,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -1846,6 +1854,7 @@ impl Thread {
             cpu_account: None,
             signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: None,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -1925,6 +1934,7 @@ impl Thread {
             cpu_account: None,
             signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: None,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -2000,6 +2010,7 @@ impl Thread {
             cpu_account: None,
             signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: None,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -2126,6 +2137,7 @@ impl Thread {
             cpu_account: None,
             signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: None,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
@@ -2189,6 +2201,7 @@ impl Thread {
             cpu_account: None,
             signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
+            address_space: None,
             owner_pid: None,
             cached_ttbr0: 0,
             wait_loop_iters: core::sync::atomic::AtomicU64::new(0),
