@@ -144,6 +144,14 @@ impl Waiters {
         self.wake_owed.swap(false, Ordering::SeqCst)
     }
 
+    /// Room on the queue for `sleepers` registrations at once, so that a
+    /// sleeper the object already counts registers without allocating. Takes
+    /// the queue's lock, so it is called with no table locked. False when the
+    /// queue cannot grow.
+    pub fn try_reserve(&self, sleepers: usize) -> bool {
+        self.queue.try_reserve_waiters(sleepers)
+    }
+
     /// Sleep until a change after `seen`, the object's removal, `deadline`
     /// or a signal.
     pub fn wait(&self, seen: u64, deadline: &IpcDeadline) -> WaitEnd {

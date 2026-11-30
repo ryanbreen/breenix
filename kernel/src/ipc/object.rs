@@ -63,6 +63,52 @@ pub trait IpcFile: Send + Sync + core::fmt::Debug {
     fn on_close(&self, _pid: crate::process::ProcessId) {}
 }
 
+/// The bytes of linux_dirent64 records one IPC directory read stages before
+/// copying them out: 3 records of a 255-byte name fit, and past that the
+/// call returns a short batch, which getdents(2) permits.
+pub const DIRENT_BATCH: usize = 1024;
+
+/// linux_dirent64 records staged on the stack, so listing an IPC directory
+/// has no allocation to refuse: getdents(2) lists no ENOMEM. A record holds
+/// d_ino at 0, d_off at 8, d_reclen at 16, d_type at 18 and the name at 19,
+/// NUL-terminated and zero-padded to a multiple of 8 bytes.
+pub struct DirentBatch {
+    bytes: [u8; DIRENT_BATCH],
+    len: usize,
+}
+
+impl DirentBatch {
+    pub const fn new() -> Self {
+        Self { bytes: [0; DIRENT_BATCH], len: 0 }
+    }
+
+    /// Append one record whose d_off is `next`, if it fits in the caller's
+    /// `count` bytes and in the batch; false when it does not.
+    pub fn push(&mut self, count: usize, ino: u64, next: u64, kind: u8, name: &[u8]) -> bool {
+        let len = (19 + name.len() + 1 + 7) & !7;
+        if self.len + len > count.min(DIRENT_BATCH) {
+            return false;
+        }
+        let record = &mut self.bytes[self.len..self.len + len];
+        record.fill(0);
+        record[..8].copy_from_slice(&ino.to_ne_bytes());
+        record[8..16].copy_from_slice(&next.to_ne_bytes());
+        record[16..18].copy_from_slice(&(len as u16).to_ne_bytes());
+        record[18] = kind;
+        record[19..19 + name.len()].copy_from_slice(name);
+        self.len += len;
+        true
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
 /// IPC registrations belong to the process, including a close by another row
 /// of a CLONE_THREAD group. Capture this before exec clears group membership.
 pub fn close_owner(

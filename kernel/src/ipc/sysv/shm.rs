@@ -264,8 +264,13 @@ pub fn sys_shmdt(addr: u64) -> SyscallResult {
     // and no more.
     // Dropping each VMA's mapping records the detach time and pid in the
     // object.
+    // munmap refuses before it removes anything, so a refusal leaves this
+    // VMA and the ones after it attached: the call fails with that errno,
+    // and a retry finds them by the same address.
     for (start, end) in ranges {
-        let _ = crate::syscall::mmap::sys_munmap(start, end - start);
+        if let SyscallResult::Err(e) = crate::syscall::mmap::sys_munmap(start, end - start) {
+            return SyscallResult::Err(e);
+        }
     }
     drop(obj);
     SyscallResult::Ok(0)
