@@ -1,6 +1,6 @@
 //! #3384 review (Major): the one charge allowed past `limit` (docs/plans/
-//! e3-page-cache.md 11.5) is a lone part of a mount that holds no charge. Per
-//! mount, every clean mount could take it at once and pass the shared limit
+//! e3-page-cache.md 11.5) is a lone part of a mount that holds no charge.
+//! Granted per mount, each clean mount could take it at once and pass the shared limit
 //! together with ordinary parts; the exception is one part pool-wide.
 use pagecache_host_tests::dirty_limit::{DirtyCount, MountCharge};
 
@@ -26,7 +26,7 @@ fn clean_mounts_pass_the_limit_by_one_part_at_most() {
 #[test]
 fn a_clean_mount_progresses_past_a_limit_smaller_than_its_part() {
     // `limit` fell after the part was sized: a mount alone in the pool, with
-    // nothing charged, is still admitted.
+    // a charge of 0, is still admitted.
     let count = DirtyCount::new();
     let mount = MountCharge::new();
     assert!(count.try_charge(&mount, 51, 20).is_ok());

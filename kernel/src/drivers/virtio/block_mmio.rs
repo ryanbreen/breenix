@@ -1281,7 +1281,7 @@ fn wait_for_slot(device_index: usize, io: IoContext, write: bool, submitted: boo
             // Once a prefix completed, retry the remaining reads if
             // their waiter could not be allocated.
             Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
-            // Nothing of this read was issued yet: a memory refusal.
+            // `submitted` is false, so this read is still pre-issue: a memory refusal.
             Ok(WaitEnd::NoMemory) => return Err(WAITER_NO_MEMORY),
             Ok(WaitEnd::Killed) => return Err(PUBLICATION_REFUSED_ERROR),
             Ok(_) => return Ok(()),
