@@ -38,14 +38,43 @@ pub mod syscall {
     pub mod nr {
         pub const MADVISE: u64 = 0;
         pub const FUTEX: u64 = 1;
-        pub const TGKILL: u64 = 2;
+        pub const MMAP: u64 = 2;
+        pub const MUNMAP: u64 = 3;
     }
 }
 
 pub mod raw {
-    pub unsafe fn syscall6(number: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64) -> u64 {
+    pub unsafe fn syscall6(
+        number: u64,
+        addr: u64,
+        len: u64,
+        prot: u64,
+        flags: u64,
+        fd: u64,
+        off: u64,
+    ) -> u64 {
+        if number == crate::syscall::nr::MMAP {
+            let mapped = crate::mmap(
+                addr as *mut u8,
+                len as usize,
+                prot as i32,
+                flags as i32,
+                fd as i32,
+                off as i64,
+            );
+            return if mapped == crate::MAP_FAILED {
+                (-12i64) as u64
+            } else {
+                mapped as u64
+            };
+        }
         assert_eq!(number, crate::syscall::nr::FUTEX);
         unreachable!("bld links on one thread")
+    }
+
+    pub unsafe fn syscall2(number: u64, addr: u64, len: u64) -> u64 {
+        assert_eq!(number, crate::syscall::nr::MUNMAP);
+        crate::munmap(addr as *mut u8, len as usize) as u64
     }
 
     pub unsafe fn syscall3(number: u64, addr: u64, len: u64, advice: u64) -> u64 {
@@ -72,6 +101,12 @@ fn malloc_thread_id() -> u32 {
 }
 fn fork_child_thread_id() -> u32 {
     unreachable!("the linker probe does not fork")
+}
+
+fn malloc_thread_cache() -> *const stdlib::alloc_cache::ThreadCache {
+    use stdlib::alloc_cache::ThreadCache;
+    thread_local! { static CACHE: ThreadCache = const { ThreadCache::new() }; }
+    CACHE.with(std::ptr::from_ref)
 }
 
 fn getpid() -> i32 {
