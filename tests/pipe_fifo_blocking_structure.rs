@@ -901,6 +901,11 @@ fn observation_seam_is_boot_only_and_queries_do_not_wake() {
     let source = read("kernel/src/syscall/blocking_io_oracle.rs");
     let query = compact(&function(&source, "query"));
     let pipe = read("kernel/src/ipc/pipe.rs");
+    assert!(gated(&pipe, "pub(crate) struct ObservedPipe("));
+    assert!(
+        compact(&lex(&pipe)).contains("structObservedPipe(Arc<spin::Mutex<PipeBuffer>>);"),
+        "the witness must keep the raw pipe lock in a private field"
+    );
     assert!(gated(&pipe, "pub(crate) fn observe_pipe_writer("));
     let observe = compact(&function(&pipe, "observe_pipe_writer"));
     for forbidden in [
@@ -918,9 +923,14 @@ fn observation_seam_is_boot_only_and_queries_do_not_wake() {
     }
     assert!(query.find("copy_from_user(").unwrap() < query.find("manager()").unwrap());
     assert!(query.contains("target_pid!=caller_pid&&target.parent!=Some(caller_pid)"));
-    assert!(query.contains("Arc::ptr_eq(buffer,other)"));
+    assert!(query.contains("ObservedPipe::matching_writers(own,other)"));
+    let matching = compact(&function(&pipe, "matching_writers"));
+    assert!(matching.contains("Arc::ptr_eq(buffer,other)"));
     assert!(query.contains("observe_pipe_writer(&buffer,witness.tid)"));
-    assert!(!query.contains("spin::Mutex"));
+    let oracle = compact(&lex(&source));
+    for forbidden in ["spin::Mutex", "FdKind::PipeWrite", "FdKind::FifoWrite", ".lock(", ".try_lock("] {
+        assert!(!oracle.contains(forbidden), "the syscall witness reaches the pipe lock via {forbidden}");
+    }
     assert!(observe.contains("write_waiters.contains_waiter(tid)"));
     assert!(observe.contains("buffer.available()"));
     assert!(

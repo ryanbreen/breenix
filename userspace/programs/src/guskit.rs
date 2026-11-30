@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use libcollab::wire::DrawOp;
 #[path = "guskit/node.rs"] mod node;
 #[path = "guskit/session_dialog.rs"] mod session_dialog;
-#[path = "guskit/files.rs"] mod files;
 #[path = "guskit/save_barrier.rs"] mod save_barrier;
 #[path = "guskit/file_io.rs"] mod file_io;
 use canvas::{Canvas, History, Point, Radius};

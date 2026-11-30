@@ -1,5 +1,5 @@
 //! Image conversion for Gus Kit's RGB canvas.
-use super::canvas::Canvas;
+use super::Canvas;
 
 fn format(name: &str) -> Result<&str, String> {
     match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
@@ -9,7 +9,7 @@ fn format(name: &str) -> Result<&str, String> {
     }
 }
 
-pub fn encode(name: &str, canvas: &Canvas, width: usize, height: usize) -> Result<Vec<u8>, String> {
+pub(super) fn encode(name: &str, canvas: &Canvas, width: usize, height: usize) -> Result<Vec<u8>, String> {
     let (w, h) = (u32::try_from(width).map_err(|e| e.to_string())?, u32::try_from(height).map_err(|e| e.to_string())?);
     match format(name)? {
         "bmp" => Ok(libimg::bmp::encode_bmp_24(w, h, canvas.pixels())),

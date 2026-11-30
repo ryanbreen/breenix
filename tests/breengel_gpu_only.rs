@@ -373,8 +373,9 @@ fn path_dependencies_except(manifest: &Path, except: &str) -> Vec<(PathBuf, bool
     out
 }
 
-// DEV-116(3) permits one direct encoder call in Gus Kit's file-save helper.
+// DEV-116(3) and DEV-117(1) permit one direct encoder call behind the save module.
 const GUSKIT_SAVE: &str = "userspace/programs/src/guskit/files.rs";
+const GUSKIT_FILE_IO: &str = "userspace/programs/src/guskit/file_io.rs";
 
 fn check_encoder_source(relative: &str, source: &str, names: &[String]) {
     use proc_macro2::{TokenStream, TokenTree};
@@ -413,11 +414,33 @@ fn check_encoder_source(relative: &str, source: &str, names: &[String]) {
             syn::Item::Fn(function) if function.sig.ident == "encode" => Some(function),
             _ => None,
         }).expect("Gus Kit file-save encoder");
+        assert!(matches!(&save.vis, syn::Visibility::Restricted(vis)
+            if vis.path.is_ident("super")), "{relative}: only the save module may call encode");
         calls.visit_block(&save.block);
         assert_eq!(calls.0, 1, "{relative}: file save must call libimg-encode directly once");
         assert_eq!(total, 1, "{relative}: PNG encoder reach outside Gus Kit's file-save call");
     } else {
         assert_eq!(total, 0, "{relative}: PNG encoder reach outside a suite or the Gus Kit save route");
+    }
+    let imports_save_helper = |attr: &syn::Attribute| {
+        matches!(&attr.meta, syn::Meta::NameValue(value) if value.path.is_ident("path")
+            && matches!(&value.value, Expr::Lit(lit) if matches!(&lit.lit, syn::Lit::Str(path)
+                if path.value().ends_with("guskit/files.rs")
+                    || (relative.starts_with("userspace/programs/src/guskit/") && path.value() == "files.rs"))))
+    };
+    let mut save_modules = 0;
+    for item in &file.items {
+        if let syn::Item::Mod(module) = item {
+            if module.attrs.iter().any(imports_save_helper) {
+                assert!(relative == GUSKIT_FILE_IO && module.ident == "files"
+                    && matches!(module.vis, syn::Visibility::Inherited),
+                    "{relative}: Gus Kit's encoder must live in the private file_io::files module");
+                save_modules += 1;
+            }
+        }
+    }
+    if relative == GUSKIT_FILE_IO {
+        assert_eq!(save_modules, 1, "{relative}: missing private save helper");
     }
 }
 

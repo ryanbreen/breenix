@@ -144,8 +144,9 @@ fn main() {
     expect(&installed, &native);
 }
 '''
+        panel = display.index('pub(super) const PANEL_MODES:')
         for marker, source in {
-            '@PANEL@': display[display.index('pub(super) const PANEL_MODES:'):display.index('];') + 2],
+            '@PANEL@': display[panel:display.index('];', panel) + 2],
             '@KERNEL_MODE@': next(line for line in display.splitlines() if 'const KERNEL_MODE:' in line),
             '@DISPLAY_TYPES@': display[display.index('#[derive(Clone, Copy)]'):display.index('/// What a `PRESENT`')],
             '@CURRENT@': item(display, 'pub(super) fn current_mode('),

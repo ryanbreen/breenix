@@ -33,6 +33,7 @@ def file_methods(source, names):
 
 def file_module():
     source = (ROOT / 'userspace/programs/src/guskit/file_io.rs').read_text().replace('//!', '//')
+    source = source.replace('#[path = "files.rs"]\nmod files;', 'use super::files;')
     # These extracted fixtures exercise different subsets of the production request API.
     return '#[allow(dead_code)] mod file_io { use super::libbreenix;\n' + source + '\n}'
 

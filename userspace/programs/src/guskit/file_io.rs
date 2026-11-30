@@ -1,6 +1,9 @@
 //! File work starts only after the requesting input's busy frame commits.
-use super::{canvas::Canvas, files, save_barrier};
+use super::{canvas::Canvas, save_barrier};
 use std::{path::PathBuf, thread::JoinHandle};
+
+#[path = "files.rs"]
+mod files;
 
 pub enum Request {
     Save { path: Option<PathBuf>, image: Canvas, width: usize, height: usize },

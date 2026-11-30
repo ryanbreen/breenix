@@ -76,7 +76,7 @@ fn query(fd: u64, arg: u64) -> Result<(), u64> {
     let tid = crate::task::scheduler::current_thread_id().ok_or(errno::ESRCH as u64)?;
     enum Target {
         Sockets(Arc<crate::socket::object::Socket>, Arc<crate::socket::object::Socket>),
-        Pipe(ObservedPipe, u64),
+        Pipe(ObservedPipe, bool),
     }
     let target = {
         let guard = crate::process::manager();
@@ -100,17 +100,8 @@ fn query(fd: u64, arg: u64) -> Result<(), u64> {
                 Target::Sockets(own.clone(), other.clone())
             }
             (own, other) => {
-                let (buffer, kind) = match own {
-                    FdKind::PipeWrite(buffer) => (buffer, 1),
-                    FdKind::FifoWrite(_, buffer, _) => (buffer, 2),
-                    _ => return Err(errno::EINVAL as u64),
-                };
-                match other {
-                    FdKind::PipeWrite(other) | FdKind::FifoWrite(_, other, _)
-                        if Arc::ptr_eq(buffer, other) => {}
-                    _ => return Err(errno::EPERM as u64),
-                }
-                Target::Pipe(buffer.clone(), kind)
+                let (buffer, fifo) = ObservedPipe::matching_writers(own, other)?;
+                Target::Pipe(buffer, fifo)
             }
         }
     };
@@ -131,9 +122,9 @@ fn query(fd: u64, arg: u64) -> Result<(), u64> {
             witness.capacity = capacity;
             witness.atomic_limit = 0;
         }
-        Target::Pipe(buffer, kind) => {
-            witness.kind = kind;
-            witness.identity = Arc::as_ptr(&buffer) as u64;
+        Target::Pipe(buffer, fifo) => {
+            witness.kind = if fifo { 2 } else { 1 };
+            witness.identity = buffer.identity();
             let observation = observe_pipe_writer(&buffer, witness.tid);
             witness.queued = observation.queued as u64;
             witness.occupancy = observation.occupancy as u64;
