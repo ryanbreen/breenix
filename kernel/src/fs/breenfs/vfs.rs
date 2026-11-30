@@ -97,6 +97,17 @@ pub mod measurement {
             nth => { n.set(nth - 1); false }
         })
     }
+    std::thread_local! {
+        static WORKER_START_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    /// While `refused`, `init_service` on this thread fails to start the
+    /// mount's worker, as a refused kthread_run does in the kernel.
+    pub fn refuse_worker_start(refused: bool) {
+        WORKER_START_REFUSED.with(|cell| cell.set(refused));
+    }
+    pub(super) fn worker_start_refused() -> bool {
+        WORKER_START_REFUSED.with(core::cell::Cell::get)
+    }
     /// Run `hook` on this thread as each write part copies its bytes into its
     /// pages, under the part's mount exclusion.
     pub fn on_part_copy(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
@@ -6387,6 +6398,12 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                     entry.mapped = Some(node);
                 }
             }
+        }
+        // Host checks: the kernel's refused kthread_run below.
+        #[cfg(test)]
+        if measurement::worker_start_refused() {
+            self.inner.signal.started.store(false, Ordering::Release);
+            return Err(Errno(ENOMEM));
         }
         #[cfg(not(test))]
         {

@@ -326,3 +326,28 @@ fn a_latched_mount_does_not_throttle_another_mount() {
     assert_eq!(measurement::dirty_charged(&b), 60);
     assert!(read_at(&a, &a_node, 0, 60 * BS) == vec![0xaa; 60 * BS], "A's pages lost their bytes");
 }
+
+/// #3384 review (Major): an unmount the mount table refuses as busy restarts
+/// the mount's worker (`breenfs/mount.rs`). When the worker cannot start, no
+/// thread publishes the mount's generations, and a writer does not commit
+/// (11.4), so admission stays closed: a write is refused with EROFS rather
+/// than admitted to wait for a publisher. A restart that succeeds reopens it.
+#[test]
+fn a_failed_worker_restart_leaves_admission_closed() {
+    let (_disk, fs) = formatted(0x97, 3_409_020, 16_384);
+    fs.init_service().unwrap();
+    let node = create(&fs, b"restarted");
+    write_at(&fs, &node, 0, b"before");
+    assert_eq!(fs.shutdown("e3-9", u64::MAX), Ok(()));
+    measurement::refuse_worker_start(true);
+    let restarted = fs.init_service();
+    measurement::refuse_worker_start(false);
+    assert_eq!(restarted, Err(Errno(ENOMEM)));
+    let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    let refused = fs.write(&node, req, b"after").map(|written| written.bytes);
+    assert!(matches!(refused, Err(WriteError::Filesystem(Errno(EROFS)))),
+        "a mount with no worker admitted a write: {refused:?}");
+    assert_eq!(fs.init_service(), Ok(()));
+    write_at(&fs, &node, 0, b"after");
+    assert_eq!(read_at(&fs, &node, 0, 5), b"after");
+}
