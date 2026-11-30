@@ -731,6 +731,17 @@ impl UndoLists {
         self.adj.get_mut((list, semid)).ok_or(ENOMEM)
     }
 
+    /// Whether list `list` holds adjustments for set `semid`.
+    pub fn holds(&self, list: u64, semid: i32) -> bool {
+        self.adj.get((list, semid)).is_some()
+    }
+
+    /// Drop list `list`'s adjustments for set `semid` without applying them:
+    /// a record `adjustments` made for operations that did not apply.
+    pub fn discard(&mut self, list: u64, semid: i32) {
+        let _ = self.adj.remove((list, semid));
+    }
+
     /// Task `row` drops its reference: the list, when no other task refers
     /// to it, whose adjustments are now to be applied (`take`).
     pub fn leave(&mut self, row: u64) -> Option<u64> {

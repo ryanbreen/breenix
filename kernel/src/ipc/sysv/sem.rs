@@ -169,10 +169,18 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
                 Ok(list) => list,
                 Err(e) => return err(e),
             };
-            match undo.adjustments(list, id, nsems) {
+            // A record made for operations that do not apply is dropped in
+            // this hold, before anyone sees it: exit applies every record a
+            // list holds, setting sem_otime and waking the set's sleepers.
+            let made = !undo.holds(list, id);
+            let attempt = match undo.adjustments(list, id, nsems) {
                 Ok(adj) => entry.obj.set.attempt(ops, adj, me.pid, t),
                 Err(e) => return err(e),
+            };
+            if made && attempt != Ok(Attempt::Done) {
+                undo.discard(list, id);
             }
+            attempt
         } else {
             entry.obj.set.attempt(ops, &mut [], me.pid, t)
         };
