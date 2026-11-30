@@ -71,10 +71,14 @@ fn main() {{
     let syscall = include_str!("../kernel/src/syscall/socket.rs");
     assert!(function(syscall, "fn send_cred(").contains("caller_ucred()"));
     let channel = include_str!("../libs/libuitest/src/supervisor_runtime.rs");
+    let serve = function(channel, "pub fn serve(");
     assert!(
-        channel.find("channel.require_root_sender()?").unwrap()
-            < channel.find("Message::Ready(").unwrap()
+        serve.find("channel.require_root_sender()?").expect("root sender policy")
+            < serve.find("startup_queue::queue_ready(").expect("startup publication")
     );
+    assert!(serve.contains("|message| channel.queue(message))?"));
+    let startup = include_str!("../libs/libuitest/src/supervisor_startup.rs");
+    assert!(function(startup, "fn queue_ready(").contains("queue(&Message::Ready(pid))"));
 }
 
 #[test]

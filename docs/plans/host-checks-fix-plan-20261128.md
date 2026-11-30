@@ -946,3 +946,45 @@ protected and source-level cases described above.
   - `python-tests:tests/x86_stage_control_test.py`
   - `rust-root-tests:suite_result_records`
   - `rust-root-tests:ui_input_authority`
+## DEV-115 lane B follow-up, 2026-11-30
+
+The [fresh baseline](host-checks-inventory-20261130.md) records the single guarded run against
+`75bcc40e3`, with each failing command and its lane. Keep earlier run counts tied to their own
+heads. The baseline's commands and logs live in `target/host-checks/results` in the lane worktree.
+
+### Repairs and DEV-39(2) details
+
+| Cluster | Resolution |
+| --- | --- |
+| Process lifecycle | `process_group_host.py` uses the production child list and row-map predicates, because #3382 moved adoption into `settle_exit_children` and DEV-60(3) distinguishes retained ancestry from adoption eligibility. |
+| Compositor spawn | The bwm fixture runs both fallible spawn paths and the signal initializer in `try_with_fd_table`, because #3371 and #3385 changed the loader boundary and #3382 reserves a child node before publishing the row. |
+| Memory advice | The MADV_DONTNEED check follows the two passes and their failure propagation with the new signature, because #3375 resolves the current address space inside `dontneed_pass`. |
+| Blocking descriptors | The shared census reads the fallible scratch allocator's actual error path, because #3346 moved device staging into `regular_read::zeroed`. The console open census checks reservation errors, the slave-open ordering and slot rollback, because #3346 made slot reservation fallible. |
+| UI input authority | The startup check follows `serve` into `queue_ready` and verifies it publishes on the protected channel, because #3335 extracted the Ready message into that helper. |
+| Futex teardown | The census asserts the queue and owner indexes under their original single lock, because #3346 replaced the tree-backed indexes with indexes that reserve room before publishing. |
+
+### Still open
+
+- `teardown_structure` also reports `Box::leak` in the BreenFS host dirty-pool and decoded-node
+  backing. That is lane A's case.
+- The pipe/FIFO census also has independent failures around descriptor identity, release and row
+  custody. The baseline lists these with the shared console census failure.
+- `gt710_window_lifetime_test.py` first fails extracting the former `Process::mapped_bytes` method.
+  The fixture still stores VMAs and limits on a process row, and #3375 moved accounting to the
+  address space. A follow-up needs to model image replacement at that boundary and retain the
+  receipt and remnant lifetime checks.
+- `sync_lock_types_structure` reports the raw packet-pool provisioning lock and the pipe witness
+  spelling its backing lock type. The follow-up needs to resolve the provisioning lock contract
+  and the pipe observer's lock boundary.
+- The inventory lists the remaining storage, GPU, suite, toolchain and kernel-profile failures.
+  Keep the open representation and custody decisions on #3314 and the ledger.
+
+### Scoped verification
+
+The guarded runner selected nine commands from the affected clusters. Seven passed
+outright. The console cases passed in all three importers of the shared census.
+`teardown_structure` passed 113 cases, including the futex case, with one lane A case
+remaining. `pipe_fifo_blocking_structure` passed 16 cases and retained its five
+independent baseline failures. The full baseline was run once, and only the fixture
+commands whose inputs changed during repair were retried. The selected logs are in
+`target/host-checks/dev115/final/`. Both runs logged zero guard refusals.
