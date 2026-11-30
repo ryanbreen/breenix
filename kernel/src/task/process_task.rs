@@ -1163,7 +1163,7 @@ impl ProcessScheduler {
                         process.exit_notifications.seed();
                     }
                     let parent_pid = process.parent;
-                    let process_name = process.name.clone();
+                    let process_name = crate::process::LogName::of(&process.name);
 
                     // Extract FDs without closing them under the PM lock.
                     let fd_entries = process.take_fd_entries();

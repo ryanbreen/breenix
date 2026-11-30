@@ -269,6 +269,36 @@ impl ExitNotificationObligations {
     }
 }
 
+/// A process's name copied onto the stack for a log line, for paths that
+/// cannot be refused memory (an exit, E1-13b): cloning the row's `String`
+/// allocates. A name longer than `LogName::CAPACITY` bytes is cut at the last
+/// character boundary that fits.
+#[derive(Clone, Copy)]
+pub struct LogName {
+    bytes: [u8; LogName::CAPACITY],
+    len: usize,
+}
+
+impl LogName {
+    pub const CAPACITY: usize = 64;
+
+    pub fn of(name: &str) -> Self {
+        let mut len = name.len().min(Self::CAPACITY);
+        while !name.is_char_boundary(len) {
+            len -= 1;
+        }
+        let mut bytes = [0; Self::CAPACITY];
+        bytes[..len].copy_from_slice(&name.as_bytes()[..len]);
+        Self { bytes, len }
+    }
+}
+
+impl core::fmt::Display for LogName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(core::str::from_utf8(&self.bytes[..self.len]).unwrap_or(""))
+    }
+}
+
 /// A process represents a running program and an address-space owner.
 pub struct Process {
     pub reaper: ReaperState,

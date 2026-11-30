@@ -3410,6 +3410,27 @@ claim-lint:ok: the red results are tests/exit_walk_host.py's at 61f2a75d8 on 3f7
 No boot: the change has no timing, hardware or publication-order effect those tests
 leave open (DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
 
+Review of ff66f8a43 (three Majors):
+
+- An orphaned group's signals were lost when the members the exit found were reaped before
+  delivery while a member forked in between lived on. Closed by the row-removal handoff in the
+  deviations above; `an_orphaned_group_is_signalled_after_its_found_members_are_removed` was red at
+  ff66f8a43 and green on the parent and on the fix.
+- The shared exit hook (`handle_thread_exit`) and ARM64's `sys_exit_aarch64` and
+  `exit_by_signal_aarch64` cloned the process name for their log lines, which panics when refused.
+  They copy it onto the stack instead (`process::LogName`, 64 bytes, cut at a character boundary),
+  because a log line needs no more and the copy cannot fail;
+  `e1_13_lifecycle an_exit_logs_its_process_name_without_allocating` was red at ff66f8a43.
+- Open, for the coordinator: an ordinary exit's reclaim receipt still grows `PENDING_PROCESS_RECLAIMS`
+  after the exit has committed (`push_pending_or_abandon`), and abandons the page tables, a leak,
+  when it cannot. Only a fatal exec carries room for it (`exit_reclaim_room`). Closing it means each
+  row that can produce a receipt holds a `ReclaimRoom` from before its publication, reserved outside
+  PROCESS_MANAGER because the queue's lock is not taken under it. That adds a room to the interface
+  of each creation path (fork and spawn on both architectures, clone, `create_process`), and it
+  changes the queue's capacity contract from one held entry per pending commit to one per live row.
+  That is a subsystem interface beyond the four DEV-98(3) list sites, so it waits for a ruling
+  (DEV-39(2)), and the PR stays a draft until then.
+
 ### E1-21: the compile-time end state
 
 - Change:
