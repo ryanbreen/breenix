@@ -3980,17 +3980,14 @@
   {
    "file": "kernel/src/process/manager.rs",
    "owner": "E1-13",
-   "status": "exit-path",
+   "status": "converted",
    "error": "none: exit, group kill and reparenting cannot return an error",
    "rollback": "none: the allocation is in an exit or kill path, after the process has begun to end",
    "functions": [
     "ProcessManager::exec_take_over_group",
-    "ProcessManager::groups_orphaned_by_exit",
-    "ProcessManager::reparent_children_to_init",
-    "ProcessManager::thread_group_peers"
+    "ProcessManager::settle_exit_children"
    ],
-   "sites": 6,
-   "reason": "Open item for the coordinator (plan E1-13 decisions): the group-kill peer list, the orphaned-group list and the reaper's children grow with the live rows and are built where no error can be returned; reserving them needs either a cursor walk of the kill path or per-row descendant accounting, a structure change. exec_take_over_group moves the leader's children into the exec'ing row and re-keys it in the processes map."
+   "reason": "E1-13b: the exit path builds no list. A row's children are list nodes fork reserves before it publishes the child (ChildList::try_reserve_one), so an exit's adoption and exec's takeover of the leader's children relink nodes (ChildList::append) and allocate nothing; the orphaned groups are marked on their members and taken one per hold (take_orphaned_group); the group kill marks its peers in place and kills them with a cursor walk in PID order (next_group_peer_to_end). The takeover's re-keying insert into the processes BTreeMap has no fallible form until E1-21a (plan 14.4), as for the other process-table inserts."
   },
   {
    "file": "kernel/src/process/manager.rs",

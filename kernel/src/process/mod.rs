@@ -6,6 +6,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use spin::Mutex;
 
+pub mod child_list;
 pub mod creation;
 pub mod credentials;
 pub mod fork;
@@ -598,7 +599,7 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
                 None,
                 None,
                 exit_code,
-                alloc::vec::Vec::new(),
+                false,
                 None,
                 None,
                 false,
@@ -610,9 +611,11 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
             ExitOutcome::FirstCommit
         };
         let thread_id = process.main_thread.as_ref().map(|thread| thread.id);
-        let children = process.children.clone();
         let terminal_exit = crate::tty::ctty::on_exit_locked(pm, pid);
-        let (receipt, signal_wake) = pm.exit_process_locked(pid, exit_code);
+        // The exit's children go to their reaper there, and the groups it
+        // orphans with a stopped member are marked, asked once per row
+        // whichever exit path gets there first (E1-13b).
+        let (receipt, signal_wake, orphaned) = pm.exit_process_locked(pid, exit_code);
         {
             gpu_owner = crate::gpu::exited_locked(pm, pid);
         }
@@ -626,15 +629,12 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
         let report_claimed = pm
             .get_process_mut(pid)
             .is_some_and(|process| process.exit_notifications.claim_report(report_claimer));
-        // Groups this exit leaves orphaned with a stopped member, asked once
-        // per row whichever exit path gets here first.
-        let orphaned_groups = pm.groups_orphaned_by_exit(pid, &children);
         (
             outcome,
             receipt,
             thread_id,
             reported_exit_code,
-            orphaned_groups,
+            orphaned,
             signal_wake,
             terminal_exit,
             report_claimed,
@@ -649,7 +649,7 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
         crate::ipc::fifo::abandon_fifo_open(open);
     }
 
-    let Some((outcome, receipt, thread_id, reported_exit_code, orphaned_groups, signal_wake, terminal_exit, report_claimed)) = locked else {
+    let Some((outcome, receipt, thread_id, reported_exit_code, orphaned, signal_wake, terminal_exit, report_claimed)) = locked else {
         return ExitOutcome::Missing;
     };
     if let Some(exit) = terminal_exit {
@@ -670,8 +670,8 @@ pub fn exit_process_and_retire(pid: ProcessId, exit_code: i32) -> ExitOutcome {
     #[cfg(target_arch = "x86_64")]
     crate::task::process_task::reclaim_deferred_process_resources();
 
-    for pgid in orphaned_groups {
-        crate::syscall::signal::signal_orphaned_group(pgid);
+    if orphaned {
+        crate::syscall::signal::signal_orphaned_groups();
     }
 
     if report_claimed {

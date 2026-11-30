@@ -241,7 +241,12 @@ fn fork_paths_use_the_child_constructor_and_exec_keeps_state() {
     assert!(reparent.contains("select_child_reaper("));
     assert!(reparent.contains("self.processes.reaper_ancestor(&pid)"));
     assert!(reparent.contains("process.parent = Some(reaper)"));
-    assert!(reparent.contains("live_row_mut(&reaper)"));
+    // The adopter's list takes the children's nodes in the exit's settle
+    // step, after the orphaned groups are marked (E1-13b).
+    let settle = item(MANAGER, "fn settle_exit_children(");
+    assert!(settle.contains("reparent_children_to_init(exiting, &children)"));
+    assert!(settle.contains("live_row_mut(&adopter)"));
+    assert!(settle.contains("row.children.append(&mut children)"));
 }
 
 #[test]

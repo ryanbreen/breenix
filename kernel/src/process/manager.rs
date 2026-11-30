@@ -2,6 +2,7 @@
 
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
+use super::child_list::ChildList;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -552,7 +553,7 @@ impl ProcessManager {
             .processes
             .live_row(&leader)
             .map(|leader_row| leader_row.exit_code.unwrap_or(0));
-        let evicted = match status {
+        let mut evicted = match status {
             Some(status) => match self.reap_row(leader, leader, status) {
                 ReapOutcome::Claimed(evicted) => evicted,
                 ReapOutcome::Refused => return None,
@@ -560,12 +561,14 @@ impl ProcessManager {
             None => None,
         };
         let mut row = self.processes.remove(&pid)?;
-        if let Some(leader_row) = evicted.as_ref() {
+        if let Some(leader_row) = evicted.as_mut() {
             row.parent = leader_row.parent;
             row.start_ms = leader_row.start_ms;
             row.job.report = leader_row.job.report;
             row.job.report_owed = leader_row.job.report_owed;
-            row.children.extend(leader_row.children.iter().copied());
+            // The leader's children move by relinking their list nodes,
+            // which needs no memory past exec's point of no return (E1-13b).
+            row.children.append(&mut leader_row.children);
         }
         row.exec_owner_pending = true;
         row.id = leader;
@@ -573,7 +576,7 @@ impl ProcessManager {
         if let Some(thread) = row.main_thread.as_mut() {
             thread.owner_pid = Some(leader.as_u64());
         }
-        for child in &row.children {
+        for child in row.children.iter() {
             if let Some(child_row) = self.processes.live_row_mut(child) {
                 child_row.parent = Some(leader);
             }
@@ -732,16 +735,19 @@ impl ProcessManager {
         publication.main_thread
     }
 
-    /// Reparent children within the thread group, then to the nearest live
-    /// subreaper ancestor, else to designated init. Without either, keep the
-    /// existing parent. Returns whether reparenting actually ran.
+    /// Reparent `children`, the children of `exiting`, within its thread
+    /// group, then to the nearest live subreaper ancestor, else to designated
+    /// init: each child's `parent` names the row that adopts it, which is
+    /// returned. Without one, the children keep their parent and no adopter
+    /// is returned. The adopter's list gains them in `settle_exit_children`,
+    /// after the exit has asked which groups it left orphaned.
     pub fn reparent_children_to_init(
         &mut self,
         exiting: ProcessId,
-        children: &[ProcessId],
-    ) -> bool {
+        children: &ChildList,
+    ) -> Option<ProcessId> {
         if children.is_empty() {
-            return false;
+            return None;
         }
 
         // A thread's children stay in its process while any sibling survives.
@@ -749,16 +755,13 @@ impl ProcessManager {
             self.processes.live_row(peer).is_some_and(|row| !row.exit_started)
         });
         if let Some(survivor) = survivor {
-            for child in children {
+            for child in children.iter() {
                 if *child == survivor { continue; }
                 if let Some(row) = self.processes.live_row_mut(child) {
                     row.parent = Some(survivor);
                 }
             }
-            if let Some(row) = self.processes.live_row_mut(&survivor) {
-                row.children.extend(children.iter().copied().filter(|child| *child != survivor));
-            }
-            return true;
+            return Some(survivor);
         }
 
         let parent = self.processes.live_row(&exiting).and_then(|row| row.parent);
@@ -770,19 +773,45 @@ impl ProcessManager {
         );
         let Some(reaper) = reaper else {
             crate::tracing::providers::teardown::record_init_reparent(children.len(), false);
-            return false;
+            return None;
         };
 
-        for child in children {
+        for child in children.iter() {
             if let Some(process) = self.processes.live_row_mut(child) {
                 process.parent = Some(reaper);
             }
         }
-        if let Some(process) = self.processes.live_row_mut(&reaper) {
-            process.children.extend_from_slice(children);
-        }
         crate::tracing::providers::teardown::record_init_reparent(children.len(), true);
-        true
+        Some(reaper)
+    }
+
+    /// An exit's bookkeeping for `exiting`'s children, which cannot fail and
+    /// makes no allocation (E1-13b). With `reparent`, the children are given to
+    /// the row `reparent_children_to_init` chooses; then the process groups
+    /// the exit leaves orphaned with a stopped member are marked
+    /// (`mark_groups_orphaned_by_exit`), and the adopter's list takes the
+    /// children's nodes as they are (`ChildList::append`). Children no row
+    /// adopts stay on `exiting`'s list. Returns whether a group was marked:
+    /// the caller then sends the marked groups SIGHUP and SIGCONT outside
+    /// PROCESS_MANAGER (`syscall::signal::signal_orphaned_groups`).
+    pub fn settle_exit_children(&mut self, exiting: ProcessId, reparent: bool) -> bool {
+        let mut children = self
+            .processes
+            .live_row_mut(&exiting)
+            .map(|row| core::mem::take(&mut row.children))
+            .unwrap_or_default();
+        let adopter = if reparent { self.reparent_children_to_init(exiting, &children) } else { None };
+        let orphaned = self.mark_groups_orphaned_by_exit(exiting, &children);
+        if let Some(adopter) = adopter {
+            children.retain(|child| *child != adopter);
+            if let Some(row) = self.processes.live_row_mut(&adopter) {
+                row.children.append(&mut children);
+            }
+        }
+        if let Some(row) = self.processes.live_row_mut(&exiting) {
+            row.children.append(&mut children);
+        }
+        orphaned
     }
 
     /// Create a new process from an ELF binary
@@ -2349,15 +2378,16 @@ impl ProcessManager {
 
     /// Locked half of process exit. The sole caller is
     /// `process::exit_process_and_retire`, which drops PM before enqueueing the
-    /// returned receipt.
+    /// returned receipt, and sends the process groups this exit left orphaned
+    /// their signals when the third result is true (`settle_exit_children`).
     pub(crate) fn exit_process_locked(
         &mut self,
         pid: ProcessId,
         exit_code: i32,
-    ) -> (Option<super::RetirementReceipt>, Option<u64>) {
+    ) -> (Option<super::RetirementReceipt>, Option<u64>, bool) {
         let already_terminated = match self.processes.live_row(&pid) {
             Some(process) => process.is_terminated(),
-            None => return (None, None),
+            None => return (None, None, false),
         };
         crate::tracing::providers::teardown::record_exit_request(already_terminated);
         // The rest of the thread group may still run on this row's address
@@ -2417,16 +2447,9 @@ impl ProcessManager {
 
         }
 
-        let children: Vec<ProcessId> = self
-            .processes
-            .live_row(&pid)
-            .map(|p| p.children.clone())
-            .unwrap_or_default();
-        if self.reparent_children_to_init(pid, &children) {
-            if let Some(exiting) = self.processes.live_row_mut(&pid) {
-                exiting.children.clear();
-            }
-        }
+        // The children go to their reaper, and the groups this exit orphans
+        // are marked, asked once per row whichever exit path gets here first.
+        let orphaned = self.settle_exit_children(pid, true);
 
         // Class-A SIGCHLD obligation: perform the PM-owned effect and mark it
         // completed in this same acquisition. Repeat exit paths do neither.
@@ -2454,7 +2477,7 @@ impl ProcessManager {
             }
         }
 
-        (receipt, signal_wake)
+        (receipt, signal_wake, orphaned)
     }
 
     /// Get the next ready process to run
@@ -2579,54 +2602,81 @@ impl ProcessManager {
         })
     }
 
-    /// The process groups the exit of `exiting` leaves orphaned while they have
-    /// a stopped member; POSIX has each sent SIGHUP and then SIGCONT. Called
-    /// once `exiting` has terminated and `children`, its former children, have
-    /// been reparented. As in Linux's `kill_orphaned_pgrp`, a group counts when
-    /// `exiting` was what kept it connected to its session: its own group, when
-    /// its parent is in another group of the same session, and the group of
-    /// each child in another group of the same session.
+    /// Mark the process groups the exit of `exiting` leaves orphaned while
+    /// they have a stopped member; POSIX has each sent SIGHUP and then
+    /// SIGCONT. Called once `exiting` has terminated and `children`, its
+    /// former children, have been reparented. A group counts when `exiting`
+    /// was what kept it connected to its session: its own group, when its
+    /// parent is in another group of the same session, and the group of each
+    /// child in another group of the same session.
+    ///
+    /// The exit cannot be refused memory, so no list of groups is built
+    /// (E1-13b): each member of a group found is marked with the group
+    /// (`JobControl::orphan_hangup`), and the exit's caller takes the marked
+    /// groups one at a time after PROCESS_MANAGER is released
+    /// (`take_orphaned_group`). A group already marked, by this exit's walk or
+    /// by another exit whose signals are not yet sent, is not marked again.
+    /// Returns whether a group was marked.
     ///
     /// Answered once per row: an exit can pass through more than one exit path
     /// (a signal death terminates the row before its thread's exit hook runs),
     /// and the first to ask is the one that reports.
-    pub fn groups_orphaned_by_exit(
+    pub fn mark_groups_orphaned_by_exit(
         &mut self,
         exiting: ProcessId,
-        children: &[ProcessId],
-    ) -> Vec<ProcessId> {
-        let mut groups = Vec::new();
+        children: &ChildList,
+    ) -> bool {
         match self.processes.live_row_mut(&exiting) {
             Some(row) if !row.job.orphan_check_done => row.job.orphan_check_done = true,
-            _ => return groups,
+            _ => return false,
         }
         let Some(me) = self.processes.live_row(&exiting) else {
-            return groups;
+            return false;
         };
-        let consider = |pgid: ProcessId, groups: &mut Vec<ProcessId>| {
-            if !groups.contains(&pgid)
-                && self.pgrp_is_orphaned(pgid, Some(exiting))
-                && self.pgrp_has_stopped_member(pgid)
-            {
-                groups.push(pgid);
-            }
-        };
-        if let Some(parent) = me
+        let (my_pgid, my_sid) = (me.pgid, me.sid);
+        let own = me
             .parent
             .and_then(|parent| self.processes.live_row(&parent))
-        {
-            if parent.pgid != me.pgid && parent.sid == me.sid {
-                consider(me.pgid, &mut groups);
-            }
+            .is_some_and(|parent| parent.pgid != my_pgid && parent.sid == my_sid);
+        let mut marked = false;
+        if own {
+            marked |= self.mark_orphaned_group(my_pgid, exiting);
         }
-        for child in children {
-            if let Some(child) = self.processes.live_row(child) {
-                if child.pgid != me.pgid && child.sid == me.sid {
-                    consider(child.pgid, &mut groups);
-                }
-            }
+        for child in children.iter() {
+            let pgid = match self.processes.live_row(child) {
+                Some(row) if row.pgid != my_pgid && row.sid == my_sid => row.pgid,
+                _ => continue,
+            };
+            marked |= self.mark_orphaned_group(pgid, exiting);
         }
-        groups
+        marked
+    }
+
+    /// Mark each member of `pgid` with it, when the group is not marked yet,
+    /// is orphaned once `exiting` is gone and has a stopped member. Returns
+    /// whether it marked the group.
+    fn mark_orphaned_group(&mut self, pgid: ProcessId, exiting: ProcessId) -> bool {
+        let marked = self.processes.values().any(|row| row.job.orphan_hangup == Some(pgid));
+        if marked || !self.pgrp_is_orphaned(pgid, Some(exiting)) || !self.pgrp_has_stopped_member(pgid) {
+            return false;
+        }
+        for row in self.processes.values_mut().filter(|row| !row.is_terminated() && row.pgid == pgid) {
+            row.job.orphan_hangup = Some(pgid);
+        }
+        true
+    }
+
+    /// The next process group an exit marked as orphaned
+    /// (`mark_groups_orphaned_by_exit`), its marks cleared, for the caller to
+    /// send SIGHUP and SIGCONT once PROCESS_MANAGER is released. Each step
+    /// clears at least one mark and makes no allocation, so a caller that
+    /// takes groups until no mark is left signals each marked group once.
+    pub fn take_orphaned_group(&mut self) -> Option<ProcessId> {
+        let pgid = self.processes.values().find_map(|row| row.job.orphan_hangup)?;
+        for row in self.processes.values_mut().filter(|row| row.job.orphan_hangup == Some(pgid)) {
+            row.job.orphan_hangup = None;
+        }
+        Some(pgid)
     }
 
     /// Reap `child`, which has terminated, at once when no wait will: it is a
@@ -2804,29 +2854,71 @@ impl ProcessManager {
         for (&owner, row) in self.processes.iter() {
             if owner == pid || (!own_only && row.thread_group_id.unwrap_or(owner.as_u64()) == group) {
                 children.try_reserve(row.children.len()).map_err(|_| crate::syscall::errno::ENOMEM as u64)?;
-                children.extend_from_slice(&row.children);
+                children.extend(row.children.iter().copied());
             }
         }
         Ok(children)
     }
 
-    /// The other live rows of `pid`'s thread group: rows created by `clone`
-    /// with `CLONE_VM` share a group id (`thread_group_id`, or the leader's own
-    /// pid), and together they are one POSIX process.
-    ///
-    /// The group-kill path's form: it cannot return an error, so its list is
-    /// collected as before E1-13 (open item, plan E1-13 decisions).
-    pub fn thread_group_peers(&self, pid: ProcessId) -> Vec<ProcessId> {
-        self.thread_group_peer_ids(pid).collect()
+    /// Apply `mark` to each other live row of `pid`'s thread group, in place,
+    /// and return the group: the group kill's first step, in the hold that
+    /// marks each peer before any is killed (E1-13b). It returns no group,
+    /// and marks no row, when `pid` has no row.
+    pub fn mark_group_peers_for_exit(&mut self, pid: ProcessId, mut mark: impl FnMut(&mut Process)) -> Option<u64> {
+        let group = self.thread_group_of(pid)?;
+        for row in self.group_rows_mut(group).filter(|row| row.id != pid) {
+            mark(row);
+        }
+        Some(group)
     }
 
-    /// `thread_group_peers`, refused when the list cannot be allocated.
+    /// One step of the group kill's walk over the process table (E1-13b):
+    /// the first live row of thread group `group` other than `pid` whose PID
+    /// is above `after` and that `mark` accepts once it has marked it. The
+    /// walk takes PROCESS_MANAGER for each step and builds no list, so an exit
+    /// cannot be refused memory. PIDs are not reused (`allocate_ordinary_pid`
+    /// takes them from a counter), so a row created during the walk has a PID
+    /// above the rows visited and is met; a row that has exited or been
+    /// reaped by the time the walk reaches its PID is passed over; and no row
+    /// is met twice, since each step starts after the last one's PID.
+    pub fn next_group_peer_to_end(
+        &mut self,
+        pid: ProcessId,
+        group: u64,
+        after: Option<ProcessId>,
+        mut mark: impl FnMut(&mut Process) -> bool,
+    ) -> Option<ProcessId> {
+        use core::ops::Bound;
+        let mut after = after;
+        loop {
+            let start = after.map_or(Bound::Unbounded, Bound::Excluded);
+            let peer = self
+                .processes
+                .range((start, Bound::Unbounded))
+                .find(|(&peer, row)| {
+                    peer != pid
+                        && !row.is_tombstone()
+                        && !row.is_terminated()
+                        && row.thread_group_id.unwrap_or(peer.as_u64()) == group
+                })
+                .map(|(&peer, _)| peer)?;
+            if self.processes.live_row_mut(&peer).is_some_and(&mut mark) {
+                return Some(peer);
+            }
+            after = Some(peer);
+        }
+    }
+
+    /// The other live rows of `pid`'s thread group, collected for exec's
+    /// peer kill, refused when the list cannot be allocated: rows created by
+    /// `clone` with `CLONE_VM` share a group id (`thread_group_id`, or the
+    /// leader's own pid), and together they are one POSIX process.
     pub fn try_thread_group_peers(&self, pid: ProcessId) -> Result<Vec<ProcessId>, crate::task::fallible::NoMemory> {
         let count = self.thread_group_peer_ids(pid).count();
         crate::task::fallible::try_collect(self.thread_group_peer_ids(pid), count)
     }
 
-    /// `thread_group_peers`, walked in place rather than collected.
+    /// `try_thread_group_peers`, walked in place rather than collected.
     pub fn thread_group_peer_ids(&self, pid: ProcessId) -> impl Iterator<Item = ProcessId> + '_ {
         let group = self
             .processes

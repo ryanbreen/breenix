@@ -56,7 +56,7 @@ MANAGER_FNS = [
 # list-building forms, this tree the walks (GLUE below calls whichever exists).
 for name in ["thread_group_peers", "groups_orphaned_by_exit", "settle_exit_children",
              "mark_groups_orphaned_by_exit", "take_orphaned_group", "group_rows", "group_rows_mut",
-             "mark_group_peers_for_exit", "next_group_peer_to_end"]:
+             "mark_orphaned_group", "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end"]:
     if "fn " + name + "(" in manager:
         MANAGER_FNS.append(name)
 DELIVERY_FNS = ["terminate_thread_group_peers"]

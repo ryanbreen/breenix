@@ -1,5 +1,6 @@
 //! Process structure and lifecycle
 
+use super::child_list::ChildList;
 use crate::ipc::FdTable;
 #[cfg(not(target_arch = "x86_64"))]
 use crate::memory::arch_stub::VirtAddr;
@@ -143,6 +144,12 @@ pub struct JobControl {
     pub parked: bool,
     /// The row's exit has looked for process groups it left orphaned.
     pub orphan_check_done: bool,
+    /// An exit left this row's process group, the one named, orphaned with a
+    /// stopped member, and the group has not yet been sent SIGHUP and
+    /// SIGCONT. Each member of the group carries the mark, so a member that
+    /// exits or changes group before the signals are sent leaves it on the
+    /// others (`ProcessManager::take_orphaned_group`, E1-13b).
+    pub orphan_hangup: Option<ProcessId>,
 }
 
 /// Where the row sits in the reap/tombstone lifetime.
@@ -333,7 +340,7 @@ pub struct Process {
     pub parent: Option<ProcessId>,
 
     /// Child processes
-    pub children: Vec<ProcessId>,
+    pub children: ChildList,
 
     /// Exit code (if terminated)
     pub exit_code: Option<i32>,
@@ -545,7 +552,7 @@ impl Process {
             main_thread: None,
             threads: Vec::new(),
             parent: None,
-            children: Vec::new(),
+            children: ChildList::new(),
             exit_code: None,
             reaped: None,
             retired: false,
@@ -1171,13 +1178,13 @@ impl Process {
     /// Add a child process
     #[allow(dead_code)]
     pub fn add_child(&mut self, child_id: ProcessId) {
-        crate::task::fallible::push_reserved(&mut self.children, child_id);
+        self.children.push_reserved(child_id);
     }
 
-    /// Room for one more child, taken before the child is published so that
-    /// `add_child` does not allocate (E1-13).
+    /// Room for one more child, its list node, taken before the child is
+    /// published so that `add_child` does not allocate (E1-13, E1-13b).
     pub fn reserve_child(&mut self) -> Result<(), &'static str> {
-        self.children.try_reserve(1).map_err(|_| "out of memory")
+        self.children.try_reserve_one().map_err(|_| "out of memory")
     }
 
     /// Remove a child process
