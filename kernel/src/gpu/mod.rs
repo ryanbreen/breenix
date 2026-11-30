@@ -3327,7 +3327,7 @@ pub fn owner_ended(tgid: u64) {
 pub(crate) fn caller() -> Result<u64, i64> {
     // The immutable thread account already names the owning group. GPU caller
     // identity must not wait for unrelated exec/startup on PROCESS_MANAGER.
-    match crate::syscall::handlers::sys_getpid() {
+    match crate::syscall::leaf::sys_getpid() {
         crate::syscall::SyscallResult::Ok(group) if group != 0 => Ok(group),
         _ => Err(EINVAL),
     }

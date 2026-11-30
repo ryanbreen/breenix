@@ -54,7 +54,7 @@ pub(crate) struct Caller {
 
 pub(crate) fn caller() -> Result<Caller, u64> {
     let cred = Credentials::current(false)?;
-    let pid = match crate::syscall::handlers::sys_getpid() {
+    let pid = match crate::syscall::leaf::sys_getpid() {
         SyscallResult::Ok(pid) => pid as i32,
         SyscallResult::Err(_) => 0,
     };

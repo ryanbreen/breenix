@@ -14,7 +14,7 @@ pub fn sys_reboot(magic: u64, magic2: u64, command: u64) -> SyscallResult {
     }
     // The service supervisor owns shutdown ordering; root's CLI asks it over
     // the credential-checked control socket rather than bypassing it.
-    let caller = match crate::syscall::handlers::sys_getpid() {
+    let caller = match crate::syscall::leaf::sys_getpid() {
         SyscallResult::Ok(pid) => crate::process::ProcessId::new(pid),
         SyscallResult::Err(errno) => return SyscallResult::Err(errno),
     };

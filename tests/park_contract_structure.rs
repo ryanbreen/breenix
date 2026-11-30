@@ -221,7 +221,6 @@ const CLASSIFIED: &[(&str, &str, &str, &str)] = &[
     // Syscall waits that release the syscall's level by hand. Each syscall
     // class moves onto park::wait when E2.10 makes it preemptible (design
     // §4.4), because at baseline 0 the hand release would underflow.
-    ("LEVEL", "kernel/src/task/thread.rs", "enter_syscall", "E2.10a: the custody park"),
     ("LEVEL", "kernel/src/syscall/handlers.rs", "read_pipe", "E2.10b: file and pipe I/O"),
     ("LEVEL", "kernel/src/syscall/handlers.rs", "sys_read", "E2.10b: file and pipe I/O"),
     ("LEVEL", "kernel/src/syscall/fs.rs", "handle_fifo_open", "E2.10b: file and pipe I/O"),

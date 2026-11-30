@@ -138,8 +138,8 @@ fn entry_order(handler: &str) -> Result<(), String> {
     let body = fn_body(handler, "rust_syscall_handler");
     let brake = first(body, "preempt_disable()");
     let refusal = first(body, "if !frame.is_from_userspace()");
-    let custody = first(body, "KillCustody::enter_syscall()");
-    let dispatch = first(body, "SyscallNumber::from_u64(");
+    let custody = first(body, "KillCustody::enter_syscall");
+    let dispatch = first(body, "Some(SyscallNumber::Exit)");
     let found = enables(body);
     let [enable] = found.as_slice() else {
         return Err(format!("rust_syscall_handler enables interrupts {} times; it must do so once", found.len()));

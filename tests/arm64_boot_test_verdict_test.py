@@ -58,6 +58,31 @@ exec sleep 60
 
 GREETING = "Breenix ARM64 Kernel Starting\nHello from ARM64!\n"
 
+PASSING_POST = """========================================
+Current exception level: EL1
+MMU already enabled
+Initializing memory management
+Memory management ready
+Initializing Generic Timer
+Timer frequency: 62500000
+[boot] Initializing GIC...
+[boot] GIC initialized (version 2)
+Enabling UART interrupts
+Enabling GIC IRQ 33
+Enabling interrupts
+Interrupts enabled:
+Initializing device drivers
+Initializing network stack
+Initializing filesystem
+Initializing per-CPU data
+Initializing process manager
+Initializing scheduler
+Initializing timer interrupt
+Timer interrupt initialized
+Breenix ARM64 Boot Complete
+[BOOT_TESTS:PASS]
+""" + GREETING
+
 
 def tree(scratch):
     for name in COPIED:
@@ -108,6 +133,10 @@ CASES = [
      "quick", True, True),
     ("a kernel without boot tests keeps the greeting-only quick check",
      GREETING, "quick", False, True),
+    ("the kernel's GIC startup line and passing verdict pass full POST",
+     PASSING_POST, "full", True, True),
+    ("the kernel's GIC startup line and passing verdict pass interrupt mode",
+     PASSING_POST, "interrupt", True, True),
 ]
 
 

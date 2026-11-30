@@ -249,8 +249,10 @@ pub fn get_tss_rsp0() -> u64 {
 
 /// Set the executing CPU's TSS.RSP0.
 ///
-/// Called on the syscall path, so it reads the TSS pointer straight from this
-/// CPU's per-CPU data: one GS-relative load, no lock.
+/// It reads the TSS pointer straight from this CPU's per-CPU data: one
+/// GS-relative load, no lock. Boot calls it; the syscall return no longer
+/// does (E2.10a), since a preemptible syscall may migrate between that read
+/// and the write.
 pub fn set_tss_rsp0(kernel_stack_top: VirtAddr) {
     let tss = crate::per_cpu::tss_ptr();
     if !tss.is_null() {

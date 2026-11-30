@@ -27,7 +27,6 @@
 
 use super::{SyscallNumber, SyscallResult};
 use core::sync::atomic::{AtomicBool, Ordering};
-use x86_64::VirtAddr;
 
 // Import tracing - these are inlined to ~5 instructions when disabled
 use crate::tracing::providers::syscall::{trace_entry, trace_exit};
@@ -209,9 +208,12 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     // (2 atomic loads + branch, no function call on fast path)
     trace_entry(syscall_num);
 
-    // A SIGKILL never takes this thread before the syscall's return path:
-    // see `KillCustody::enter_syscall`.
-    let custody = crate::task::thread::KillCustody::enter_syscall();
+    // A SIGKILL does not take this thread before the syscall's return
+    // path: see `KillCustody::enter_syscall_as`. The class decides whether
+    // the syscall keeps the entry's level while it runs (design §4.4).
+    let number = SyscallNumber::from_u64(syscall_num);
+    let class = super::class::of(number);
+    let custody = crate::task::thread::KillCustody::enter_syscall_as(class);
 
     // The frame is saved and custody is open, so the syscall runs with
     // interrupts enabled, still under the brake (design §4.3). entry.asm masks
@@ -220,7 +222,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
 
     // Dispatch to the appropriate syscall handler
     // NOTE: No logging here! This is the hot path.
-    let result = match SyscallNumber::from_u64(syscall_num) {
+    let result = match number {
         Some(SyscallNumber::Exit) => super::handlers::sys_exit(args.0 as i32),
         Some(SyscallNumber::Write) => super::handlers::sys_write(args.0, args.1, args.2),
         Some(SyscallNumber::Read) => super::handlers::sys_read(args.0, args.1, args.2),
@@ -247,9 +249,9 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             super::mmap::sys_munmap(addr, length)
         }
         Some(SyscallNumber::Exec) => super::handlers::sys_execv_with_frame(frame, args.0, args.1, args.2),
-        Some(SyscallNumber::GetPid) => super::handlers::sys_getpid(),
-        Some(SyscallNumber::Getppid) => super::handlers::sys_getppid(),
-        Some(SyscallNumber::GetTid) => super::handlers::sys_gettid(),
+        Some(SyscallNumber::GetPid) => super::leaf::sys_getpid(),
+        Some(SyscallNumber::Getppid) => super::leaf::sys_getppid(),
+        Some(SyscallNumber::GetTid) => super::leaf::sys_gettid(),
         Some(SyscallNumber::SetTidAddress) => super::handlers::sys_set_tid_address(args.0),
         Some(SyscallNumber::ExitGroup) => super::handlers::sys_exit_group(args.0 as i32),
         Some(SyscallNumber::ClockGetTime) => {
@@ -308,14 +310,10 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             }
             // A signal that arrived during the call, a deferred SIGKILL
             // included, is delivered as on every other syscall return.
+            crate::task::thread::syscall_return_braked(class);
             drop(custody);
             check_and_deliver_signals_on_syscall_return(frame);
             crate::task::thread::resume_user_time();
-            // Perform cleanup that normally happens after result handling
-            let kernel_stack_top = crate::per_cpu::kernel_stack_top();
-            if kernel_stack_top != 0 {
-                crate::gdt::set_tss_rsp0(VirtAddr::new(kernel_stack_top));
-            }
             crate::irq_log::flush_local_try();
             crate::per_cpu::preempt_enable();
             return;
@@ -520,7 +518,7 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
         Some(SyscallNumber::Prlimit64) => {
             super::handlers::sys_prlimit64(args.0, args.1, args.2, args.3)
         }
-        Some(SyscallNumber::Uname) => super::handlers::sys_uname(args.0),
+        Some(SyscallNumber::Uname) => super::leaf::sys_uname(args.0),
         // epoll
         Some(SyscallNumber::EpollCreate1) => super::epoll::sys_epoll_create1(args.0 as u32),
         Some(SyscallNumber::EpollCtl) => {
@@ -582,6 +580,8 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             }
         },
     };
+    // The return path runs braked for both classes (design §4.5).
+    crate::task::thread::syscall_return_braked(class);
     drop(custody);
 
     // Set return value in RAX
@@ -615,15 +615,10 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     check_and_deliver_signals_on_syscall_return(frame);
     crate::task::thread::resume_user_time();
 
-    // CRITICAL FIX: Update TSS.RSP0 before returning to userspace
-    // When userspace triggers an interrupt (like int3), the CPU switches to kernel
-    // mode and uses TSS.RSP0 as the kernel stack. This must be set correctly!
-    let kernel_stack_top = crate::per_cpu::kernel_stack_top();
-    if kernel_stack_top != 0 {
-        crate::gdt::set_tss_rsp0(VirtAddr::new(kernel_stack_top));
-    } else {
-        log::error!("CRITICAL: Cannot set TSS.RSP0 - kernel_stack_top is 0!");
-    }
+    // TSS.RSP0 is not written here (design §4.5): dispatch sets it, with
+    // this CPU's kernel stack top, for each thread it switches in
+    // (`per_cpu::update_tss_rsp0`), and a syscall that may migrate must not
+    // write it through a TSS pointer it read on another CPU.
 
     // Flush any pending IRQ logs before returning to userspace
     crate::irq_log::flush_local_try();

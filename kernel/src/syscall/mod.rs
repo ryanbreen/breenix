@@ -18,6 +18,8 @@ pub mod memory_common;
 pub mod mmap;
 pub mod time;
 pub mod clocks;
+pub mod class;
+pub mod leaf;
 pub mod sleep;
 pub mod userptr;
 // Syscall handler - the main dispatcher
