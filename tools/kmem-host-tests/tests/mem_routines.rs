@@ -46,6 +46,12 @@ _\name:
     adrp \reg, _breenix_kmem_zva_bytes@PAGE
     ldr \reg, [\reg, _breenix_kmem_zva_bytes@PAGEOFF]
     .endm
+    .macro KMEM_LOAD_APERTURE lo, hi
+    adrp \lo, _breenix_kmem_aperture@PAGE
+    add \lo, \lo, _breenix_kmem_aperture@PAGEOFF
+    ldr \hi, [\lo, #8]
+    ldr \lo, [\lo]
+    .endm
 "#
     };
 }
@@ -72,6 +78,12 @@ macro_rules! host_prelude {
     adrp \reg, breenix_kmem_zva_bytes
     ldr \reg, [\reg, :lo12:breenix_kmem_zva_bytes]
     .endm
+    .macro KMEM_LOAD_APERTURE lo, hi
+    adrp \lo, breenix_kmem_aperture
+    add \lo, \lo, :lo12:breenix_kmem_aperture
+    ldr \hi, [\lo, #8]
+    ldr \lo, [\lo]
+    .endm
 "#
     };
 }
@@ -86,6 +98,18 @@ std::arch::global_asm!(concat!(
 #[no_mangle]
 #[allow(non_upper_case_globals)]
 static breenix_kmem_zva_bytes: AtomicU64 = AtomicU64::new(0);
+
+/// The address window `[lo, hi)` the routines treat as the firmware
+/// framebuffer (empty when both are 0). Only
+/// `framebuffer_aperture_keeps_byte_accesses` sets it, over its own buffer.
+#[no_mangle]
+#[allow(non_upper_case_globals)]
+static breenix_kmem_aperture: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+fn set_aperture(start: *mut u8, len: usize) {
+    breenix_kmem_aperture[0].store(start as u64, Ordering::SeqCst);
+    breenix_kmem_aperture[1].store(start as u64 + len as u64, Ordering::SeqCst);
+}
 
 extern "C" {
     fn breenix_kmem_memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;
@@ -414,4 +438,58 @@ fn eligible_zero_fill_issues_dc_zva() {
         "the eligible zero fill did not issue DC ZVA: the bytes before the range in its first block are {:02x?}",
         &bytes[block..start]
     );
+}
+
+#[test]
+fn framebuffer_aperture_keeps_byte_accesses() {
+    // A range that touches the registered framebuffer window is copied and
+    // set one byte at a time, as before F2, so neither wide accesses nor
+    // DC ZVA reach the device's aperture. The window here covers one byte
+    // of a test buffer, which no other test uses.
+    let _globals = hold_globals();
+
+    // Copies: the block probe, with the window over one source byte that is
+    // outside the destination, then over one destination byte that is
+    // outside the source. Each must take the byte loop.
+    let mut buffer = Buffer::new(GUARD + PROBE_SHIFT + PROBE_LEN + GUARD);
+    let (before, _, bytewise) = probe_expectations(&mut buffer);
+    for (side, at) in [("source", GUARD), ("destination", GUARD + PROBE_SHIFT + PROBE_LEN - 1)] {
+        set_aperture(buffer.at(at), 1);
+        let after = run_probe(&mut buffer, &before);
+        set_aperture(std::ptr::null_mut(), 0);
+        assert_eq!(after, bytewise, "a copy whose {side} touches the aperture did not move single bytes");
+    }
+
+    // A 0x00 fill of two host blocks, told the block is 16 bytes (the DC ZVA
+    // witness in eligible_zero_fill_issues_dc_zva), with the window over the
+    // range's last byte: only the range may change.
+    let block = host_zva_bytes() as usize;
+    assert!(block > 16, "this host's DC ZVA block is {block} bytes; the witness needs more than 16");
+    let mut zeroed = Buffer::new(4 * block + GUARD);
+    zeroed.bytes().fill(0xaa);
+    let (start, len) = (block + 16, 2 * block);
+    let mut expected = zeroed.bytes().to_vec();
+    expected[start..start + len].fill(0);
+    set_aperture(zeroed.at(start + len - 1), 1);
+    // SAFETY: the range lies inside the buffer.
+    unsafe { breenix_kmem_memset_zva(zeroed.at(start), 0, len, 16) };
+    set_aperture(std::ptr::null_mut(), 0);
+    if let Some(at) = first_difference(zeroed.bytes(), &expected) {
+        panic!("a 0x00 fill touching the aperture changed byte {at} outside its range {start}..{}: DC ZVA ran", start + len);
+    }
+
+    // A backward move inside the window stays a correct memmove.
+    let mut moved = Buffer::new(GUARD + MAX_LEN + ALIGNS + GUARD);
+    for (from, to, len) in [(GUARD, GUARD + 13, 200usize), (GUARD + 3, GUARD + 8, 64), (GUARD, GUARD + 1, 15)] {
+        fill_pattern(moved.bytes(), (from * 1000 + to + len) as u32);
+        let mut expected = moved.bytes().to_vec();
+        let source = expected[from..from + len].to_vec();
+        expected[to..to + len].copy_from_slice(&source);
+        set_aperture(moved.at(from), 1);
+        // SAFETY: both ranges lie inside the buffer; memmove allows overlap.
+        let returned = unsafe { breenix_kmem_memmove(moved.at(to), moved.at(from), len) };
+        set_aperture(std::ptr::null_mut(), 0);
+        assert_eq!(returned, moved.at(to));
+        assert_eq!(first_difference(moved.bytes(), &expected), None, "memmove {from} -> {to}, {len} bytes, in the aperture");
+    }
 }
