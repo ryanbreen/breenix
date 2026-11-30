@@ -170,7 +170,9 @@ pub fn bound_for_memory(memory: usize) -> usize {
 /// Frame-backed storage (docs/plans/e3-page-cache.md 14): a block of 2^order
 /// frames of the reclaimable class. In the kernel it comes from the frame
 /// allocator and is reached through the direct map; a host fixture stands
-/// it in with a page-aligned allocation of the same size.
+/// it in with a page-aligned allocation of the same size. A new block's
+/// bytes are uninitialized, so it is filled through its raw pointer, and its
+/// slices cover only the `len` bytes it was filled with.
 mod frames {
     pub const FRAME: usize = 4096;
 
@@ -183,19 +185,16 @@ mod frames {
     pub struct Block {
         lease: Option<crate::memory::frame_meta::BlockLease>,
         bytes: *mut u8,
+        len: usize,
     }
 
     #[cfg(any(target_os = "none", target_os = "breenix"))]
     impl Block {
-        pub fn try_new(order: u8) -> Option<Self> {
+        fn try_new(order: u8) -> Option<Self> {
             use crate::memory::{frame_allocator, kmem::Ctx, zone::Want};
             let lease = frame_allocator::alloc_pages(order, Want::Any, Ctx::Normal).ok()?;
             let at = crate::memory::physical_memory_offset().as_u64() + lease.pfn() * FRAME as u64;
-            Some(Self { lease: Some(lease), bytes: at as *mut u8 })
-        }
-
-        pub fn len(&self) -> usize {
-            FRAME << self.lease.as_ref().map_or(0, |lease| lease.order())
+            Some(Self { lease: Some(lease), bytes: at as *mut u8, len: 0 })
         }
     }
 
@@ -213,19 +212,16 @@ mod frames {
     pub struct Block {
         layout: core::alloc::Layout,
         bytes: *mut u8,
+        len: usize,
     }
 
     #[cfg(not(any(target_os = "none", target_os = "breenix")))]
     impl Block {
-        pub fn try_new(order: u8) -> Option<Self> {
+        fn try_new(order: u8) -> Option<Self> {
             let layout = core::alloc::Layout::from_size_align(FRAME << order, FRAME).ok()?;
             // SAFETY: the layout has a nonzero size.
             let bytes = unsafe { alloc::alloc::alloc(layout) };
-            (!bytes.is_null()).then_some(Self { layout, bytes })
-        }
-
-        pub fn len(&self) -> usize {
-            self.layout.size()
+            (!bytes.is_null()).then_some(Self { layout, bytes, len: 0 })
         }
     }
 
@@ -238,14 +234,25 @@ mod frames {
     }
 
     impl Block {
+        /// The smallest block that holds `from`, holding a copy of it.
+        pub fn try_copy(from: &[u8]) -> Option<Self> {
+            let mut block = Self::try_new(order(from.len()))?;
+            // SAFETY: the new block owns at least `from.len()` bytes at
+            // `bytes`, which no reference reaches and `from` cannot overlap.
+            unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), block.bytes, from.len()) };
+            block.len = from.len();
+            Some(block)
+        }
+
         pub fn as_slice(&self) -> &[u8] {
-            // SAFETY: the block owns len() bytes at `bytes` until it drops.
-            unsafe { core::slice::from_raw_parts(self.bytes, self.len()) }
+            // SAFETY: the block owns its first `len` bytes until it drops,
+            // and try_copy wrote them.
+            unsafe { core::slice::from_raw_parts(self.bytes, self.len) }
         }
 
         pub fn as_mut_slice(&mut self) -> &mut [u8] {
             // SAFETY: as as_slice, and `&mut self` makes this the only view.
-            unsafe { core::slice::from_raw_parts_mut(self.bytes, self.len()) }
+            unsafe { core::slice::from_raw_parts_mut(self.bytes, self.len) }
         }
     }
 
@@ -276,9 +283,7 @@ impl Storage {
 
     fn try_copy(bytes: &[u8]) -> Result<Self, BlockError> {
         if bytes.len() >= frames::FRAME {
-            let mut block = frames::Block::try_new(frames::order(bytes.len())).ok_or(BlockError::OutOfMemory)?;
-            block.as_mut_slice()[..bytes.len()].copy_from_slice(bytes);
-            Ok(Self::Frames(block))
+            frames::Block::try_copy(bytes).map(Self::Frames).ok_or(BlockError::OutOfMemory)
         } else {
             let mut copy = Vec::new();
             copy.try_reserve_exact(bytes.len()).map_err(|_| BlockError::OutOfMemory)?;
