@@ -322,13 +322,63 @@ pub(crate) fn note_shadow_publish(value: u64) {
 /// docs/planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1-serial.txt
 /// and its 2 siblings
 pub fn emit_asid_census() {
-    crate::diag_println!(
-        "[TTBR0_ASID_CENSUS:untagged={}:tagged={}:kernel={}:cleared={}]",
-        ASID_PUBLISH_UNTAGGED.load(Ordering::Relaxed),
-        ASID_PUBLISH_TAGGED.load(Ordering::Relaxed),
-        ASID_PUBLISH_KERNEL.load(Ordering::Relaxed),
-        ASID_PUBLISH_CLEARED.load(Ordering::Relaxed),
-    );
+    let mut line = [0u8; 160];
+    let n = compose_asid_census(&mut line);
+    if let Some(record) = line.get(..n) {
+        crate::serial_line::TeeLine::with_level(log::Level::Debug).bytes(record);
+    }
+}
+
+/// Ask for the ASID census from a process exit. The exit does not write it: the
+/// line is written, with the counters as they are then, ahead of the next
+/// record that reaches the UART (`serial_line::census_due`, F4).
+pub fn asid_census_due() {
+    crate::serial_line::census_due();
+}
+
+/// The census line, newline included, composed into `out`; returns its length
+/// (cut short if `out` is too small).
+///
+/// No formatting machinery and no panicking index: every UART writer, the raw
+/// records the timer's lockup report writes among them, puts a due census ahead
+/// of its record (`serial_line::write_due_census`), so this stays on the
+/// lockup report's allocation-free, direct-call path.
+/// claim-lint:ok: 6 of 6 writer kinds in `serial_lifecycle_census_precedes_every_writer`
+/// and `serial_lifecycle_census_precedes_the_next_record`, tests/fixtures/serial_line_cases.rs;
+/// scripts/check-aarch64-lockup-no-alloc.sh passes on the ARM64 kernel
+pub fn compose_asid_census(out: &mut [u8]) -> usize {
+    let fields: [(&[u8], u64); 4] = [
+        (b"[TTBR0_ASID_CENSUS:untagged=", ASID_PUBLISH_UNTAGGED.load(Ordering::Relaxed)),
+        (b":tagged=", ASID_PUBLISH_TAGGED.load(Ordering::Relaxed)),
+        (b":kernel=", ASID_PUBLISH_KERNEL.load(Ordering::Relaxed)),
+        (b":cleared=", ASID_PUBLISH_CLEARED.load(Ordering::Relaxed)),
+    ];
+    let mut len = 0;
+    let mut put = |byte: u8| {
+        if let Some(slot) = out.get_mut(len) {
+            *slot = byte;
+            len += 1;
+        }
+    };
+    for (label, value) in fields {
+        label.iter().copied().for_each(&mut put);
+        let mut digits = [0u8; 20];
+        let mut n = 0;
+        let mut rest = value;
+        loop {
+            if let Some(digit) = digits.get_mut(n) {
+                *digit = b'0' + (rest % 10) as u8;
+            }
+            n += 1;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        digits.iter().take(n).rev().copied().for_each(&mut put);
+    }
+    b"]\n".iter().copied().for_each(&mut put);
+    len
 }
 
 #[inline(always)]

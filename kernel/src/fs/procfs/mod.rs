@@ -1122,12 +1122,17 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::Pids => text(generate_pids()),
         ProcEntryType::KmsgSequence => {
             require(Operation::KernelLog)?;
+            #[cfg(target_arch = "aarch64")]
+            crate::serial_line::capture_pending_exit_lines();
             text(crate::log_buffer::sequenced_snapshot().map_err(oom))
         },
         ProcEntryType::Kmsg => {
             // The serial ring can contain privileged TTY output. Authorize
             // before generating the open-time snapshot, as for console/check.
             require(Operation::KernelLog)?;
+            // Exit lines still waiting for the kernel log go in first (F4).
+            #[cfg(target_arch = "aarch64")]
+            crate::serial_line::capture_pending_exit_lines();
             text(crate::log_buffer::read_all().map_err(oom))
         },
         ProcEntryType::Mounts => Ok(generate_mounts()),

@@ -448,3 +448,36 @@ fn a_capture_only_record_excludes_a_logger_even_after_its_ticket_is_skipped() {
     );
     assert_eq!(&*CAPTURED.lock().unwrap(), b"census done\nafter\n");
 }
+
+/// `capture_owned` (F4's exit lines) shares the capture exclusion: while a
+/// stalled CPU is in the capture rings, a CPU that skipped its ticket is
+/// refused whole and captures no byte; once the rings are free the same
+/// record goes in whole. It writes no UART byte either way.
+#[test]
+fn an_owned_capture_is_refused_whole_while_another_cpu_is_capturing() {
+    let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    WIRE.lock().unwrap().clear();
+    CAPTURED.lock().unwrap().clear();
+    OPEN.store(0, Ordering::Relaxed);
+    struct Record;
+    impl std::fmt::Display for Record {
+        fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            out.write_str("held ")?;
+            let refused = thread::spawn(|| {
+                let ownership = Ownership::<Test>::acquire();
+                !uart_owner::capture_owned::<Test>(b"exit line\n", &ownership)
+            })
+            .join()
+            .unwrap();
+            assert!(refused, "an owned capture entered the rings another CPU is in");
+            out.write_str("done\n")
+        }
+    }
+    assert!(uart_owner::capture_only::<Test>(format_args!("{Record}")));
+    assert_eq!(&*CAPTURED.lock().unwrap(), b"held done\n");
+    let ownership = Ownership::<Test>::acquire();
+    assert!(uart_owner::capture_owned::<Test>(b"exit line\n", &ownership));
+    drop(ownership);
+    assert_eq!(&*CAPTURED.lock().unwrap(), b"held done\nexit line\n");
+    assert!(WIRE.lock().unwrap().is_empty(), "a capture wrote the UART");
+}

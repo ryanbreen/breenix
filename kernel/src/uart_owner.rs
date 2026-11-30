@@ -351,6 +351,14 @@ pub fn capture_only<P: Port>(args: core::fmt::Arguments) -> bool {
     })
 }
 
+/// Capture `bytes` as one record in the kernel log under `ownership`, writing
+/// no UART byte. False, having captured no byte, when another writer is in the
+/// capture rings (a CPU whose ticket was skipped, or a fault taken inside them
+/// on this CPU): the caller keeps the record and captures it later.
+pub fn capture_owned<P: Port>(bytes: &[u8], ownership: &Ownership<P>) -> bool {
+    capturing::<P>(ownership.tag, || bytes.iter().copied().for_each(P::capture))
+}
+
 /// Write `byte` if this CPU still owns the UART. False, having written
 /// nothing, once a waiter has skipped its ticket.
 ///
