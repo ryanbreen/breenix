@@ -180,7 +180,7 @@ fn main() {
         "static RECLAIM_ISOLATED", "static RECLAIM_FREED", "static RECLAIM_BUSY",
         "struct CacheNodes;", "struct DescLinks;", "const SPARE_NODES", "const PAGE_ENTRY_BYTES",
         "pub(crate) const RECLAIM_BATCH",
-        "pub(crate) const LAZY_MAPPINGS", "pub(crate) const FAULT_AROUND_PAGES",
+        "pub(crate) const FAULT_AROUND_PAGES",
         "pub(crate) const ABSENT_PAGE",
         "pub(crate) struct WriteOpen(", "struct ExecLoad(", "pub(crate) const TEXT_BUSY"] {
         let start = source.find(marker).unwrap_or_else(|| panic!("missing {marker}"));

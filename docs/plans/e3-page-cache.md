@@ -3009,6 +3009,38 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-10, the host's frames.** A host fixture stands a block of frames in with a page-aligned allocation
   of the same size, and `tools/test-support/fail_alloc.rs` counts those bytes per thread, so the
   shrinker check counts the frames a cached node holds and the frames a shrink returns.
+- **E3-11 (F6), lazy mappings on ARM64 only.** `FAULTS_FILL` is true on ARM64 and false on x86-64, so
+  x86's `map_file` keeps populating its whole range and its faults keep mapping resident pages only,
+  because an x86 syscall runs with interrupts masked until E2 section 4.3 and its user copies therefore
+  fault in the atomic mode, where a fill may not park (9.2 step 3 would make each of them EFAULT).
+  Fault-around (9.3) runs on both architectures.
+- **E3-11, fault-around skips shared writable VMAs.** 9.3 maps their neighbours read-only for a first
+  store to dirty, but `resolve_page` has no path that upgrades a present read-only entry of a shared
+  mapping on a store, so those neighbours are left to their own faults and the change adds no new store
+  path.
+- **E3-11, the fault-around window is aligned by virtual address** (16 pages, clipped to the VMA, to
+  the binding's record and to EOF), so it stays inside the faulting page's last-level table; the fill's
+  read-around cluster (9.4) is aligned by file page index, clipped to the binding and to EOF.
+- **E3-11, no `MADV_RANDOM` window and no sequential growth.** VMAs carry no advice and no readahead
+  state yet, so the window and the cluster are fixed at 16 pages; 9.4's stream growth and its queued
+  next window wait for that state.
+- **E3-11, concurrent fills.** A fault claims its cluster without the `Filling` window flag, as
+  `read_cached` does (E3-7), so two faults on one absent page may both read it and the merge keeps the
+  first copy (`merge_batch`), because the cache publishes a page only at its merge and has no per-page
+  `Filling` entry for the second fault to wait on.
+- **E3-11, kept as before.** Poisoned pages still give SIGBUS instead of refilling, the EOF extension
+  still inserts Hole entries for bound pages (still correct: the extended bytes read as 00), and reclaim
+  keeps the pages a binding covers (12.2's "Before E3-11" column). Each is a follow-up; the gap plan ranks no
+  row behind any of them (docs/plans/speed-gap-plan-20261130.md, section 4).
+- **E3-11, populations fill first.** `syscall::memory_advice::populate` (mlock, mlockall's future
+  locking) calls `file_map::prefill_for_population` for each page, which fills an absent file page with
+  no VM lock held, because the population itself runs under the mapping lock and could not. MAP_POPULATE
+  and MAP_LOCKED mappings stay eager in `map_file`.
+- **E3-11, the checks.** "mmap populates no PTEs" is checked as "mmap's population puts no page in the
+  cache", because `map_file` installed no entry before E3-11 either. The checks are host tests in
+  `tools/vfs-host-tests/tests/mapped_coherence.rs` through `HostBinding::fault`, which runs the
+  production frame choice, fill, cluster, entry flags and fault-around window, not through
+  `tools/pagetable-host-tests`' `resolve_fault` seam, whose fixture has no file cache.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 

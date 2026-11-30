@@ -556,9 +556,12 @@ fn map_file(
         crate::ipc::FdKind::RegularFile(file) => Some(&file.readahead),
         _ => None,
     };
-    // MAP_POPULATE and MAP_LOCKED ask for the pages now (9.1).
+    // Where faults fill, mmap creates the VMA only; MAP_POPULATE and
+    // MAP_LOCKED ask for the pages now (docs/plans/e3-page-cache.md 9.1).
     const MAP_LOCKED: u32 = 0x2000;
-    let eager = vma.flags.contains(MmapFlags::POPULATE) || vma.flags.bits() & MAP_LOCKED != 0;
+    let eager = !file_map::FAULTS_FILL
+        || vma.flags.contains(MmapFlags::POPULATE)
+        || vma.flags.bits() & MAP_LOCKED != 0;
     let population = file_map::populate_for_mmap(&handle, pgoff, vma.size() / PAGE_SIZE, stream, eager);
     let _population = population.map_err(|error: MapError| error.errno() as u64)?;
     // The set-ID clear changes the inode, so the refusals that can come
