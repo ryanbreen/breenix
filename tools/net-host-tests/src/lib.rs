@@ -35,6 +35,21 @@ pub mod tracing {
     }
 }
 
+/// The monotonic clock the pending-ARP queue reads, held where a check sets it.
+pub mod time {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    pub static NOW_MS: AtomicU64 = AtomicU64::new(0);
+
+    pub fn get_monotonic_time() -> u64 {
+        NOW_MS.load(Ordering::Relaxed)
+    }
+
+    pub mod timer {
+        pub const MS_PER_TICK: u64 = 1;
+    }
+}
+
 pub mod memory {
     pub use virtio_net_host_tests::memory::dma;
 }

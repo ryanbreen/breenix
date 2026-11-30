@@ -50,7 +50,39 @@ pub fn driver_transmit(data: &[u8]) -> Result<(), &'static str> {
 
 pub fn net_lock_guard() {}
 
-pub fn flush_arp_pending_packets(_: &[u8; 4], _: &[u8; 6]) {}
+// The kernel's pending-ARP queue, sending through `send_ethernet` below.
+#[path = "../../../kernel/src/net/arp_pending.rs"]
+mod arp_pending;
+pub(crate) use arp_pending::flush_arp_pending_packets;
+
+#[path = "arp_pending_checks.rs"]
+mod arp_pending_checks;
+
+#[derive(Debug)]
+pub enum TxError {
+    NoBufs,
+}
+
+/// The loopback queue's byte charge, which only loopback delivery may change.
+pub static LOOPBACK_QUEUE_BYTES: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+std::thread_local! {
+    /// Run once inside the next `send_ethernet`, as another context sending
+    /// meanwhile would.
+    pub static DURING_SEND: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        core::cell::RefCell::new(None);
+}
+
+/// Build the frame on the heap and hand it to the device, as the kernel does.
+pub fn send_ethernet(dst_mac: &[u8; 6], ethertype: u16, payload: &[u8]) -> Result<(), &'static str> {
+    if let Some(during) = DURING_SEND.with(|hook| hook.borrow_mut().take()) {
+        during();
+    }
+    let frame = ethernet::EthernetFrame::build(&HOST_MAC, dst_mac, ethertype, payload)
+        .map_err(|_| "No buffer space available")?;
+    driver_transmit(&frame)
+}
 
 pub mod dhcp {
     pub fn observe_arp(_: [u8; 6], _: [u8; 4], _: [u8; 4]) {}

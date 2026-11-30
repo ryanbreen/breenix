@@ -9,8 +9,8 @@ use super::{HOST_IP, HOST_MAC, TRANSMITTED};
 const PEER_MAC: [u8; 6] = [0x02, 0, 0, 0, 0, 7];
 const PEER_IP: [u8; 4] = [10, 0, 2, 7];
 
-/// Both checks read the one transmit record.
-fn serial() -> std::sync::MutexGuard<'static, ()> {
+/// The ARP and pending-queue checks read the one transmit record.
+pub(super) fn serial() -> std::sync::MutexGuard<'static, ()> {
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
