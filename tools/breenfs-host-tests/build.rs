@@ -87,6 +87,7 @@ fn main() {
         "pub(crate) fn populate_stream(",
         // Lazy mappings (E3-11): mmap's population, a fault's fill of an
         // absent page and its cluster, and fault-around's window and installs.
+        "pub(crate) fn mmap_populates(",
         "pub(crate) fn populate_for_mmap(",
         "pub(crate) fn fault_cluster(",
         "pub(crate) fn fill_for_fault(",

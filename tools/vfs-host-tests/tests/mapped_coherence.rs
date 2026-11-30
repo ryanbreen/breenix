@@ -324,3 +324,26 @@ fn fault_around_keeps_private_writes_copy_on_write() {
     assert_eq!(shared.fault(&mut table, 0, read_write, 16), Ok(0));
     assert_eq!(entry_page(&table), vec![0]);
 }
+
+// E3-11, review of #3406: under mlockall(MCL_FUTURE) without MCL_ONFAULT a
+// new file mapping is locked, so mmap reads its 64 pages before it
+// publishes the mapping, as for MAP_LOCKED, and a failed read refuses the
+// mmap. Red when the lock state is ignored: mmap then publishes with no page
+// read, and the population after publication cannot refuse it.
+#[test]
+fn a_future_locked_mmap_populates_before_it_publishes() {
+    use crate::memory::file_map::{mmap_populates, populate_for_mmap};
+    const MAP_PRIVATE: u32 = 0x02;
+    let (_fs, _disk, node) = fixture(&numbered(64, 0));
+    let eager = mmap_populates(MAP_PRIVATE, true);
+    let Ok(population) = populate_for_mmap(&node, 0, 64, None, eager) else { panic!("population failed") };
+    assert_eq!(node.map.cache_counts().0, 64, "a future-locked mmap left pages to its faults");
+    drop(population);
+    // MCL_ONFAULT, or no MCL_FUTURE: the pages wait for their faults.
+    let (_fs, _disk, node) = fixture(&numbered(64, 0));
+    let Ok(population) = populate_for_mmap(&node, 0, 64, None, mmap_populates(MAP_PRIVATE, false)) else {
+        panic!("population failed")
+    };
+    assert_eq!(node.map.cache_counts().0, 0, "an unlocked mmap populated its pages");
+    drop(population);
+}
