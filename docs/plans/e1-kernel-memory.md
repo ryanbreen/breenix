@@ -3497,8 +3497,10 @@ rules of E2.8 and E2.9 are unchanged, and no lock order is added.
   the queue or parked. Under the queue's lock the spare capacity is at least that count. A receipt keeps
   its room until it is dropped: queueing spends it into the entry it takes (`ReclaimRoom::spend`), and
   the drain's removal holds it again in the same hold (`taken_from_queue`, `hold_again`). So a requeue
-  after a blocked root check, a park whose own queue cannot grow, and the unpark batch each queue into
-  spare capacity. `room_needed` sizes a queueing as the held count plus one entry per receipt with no room. A
+  after a blocked root check, a park whose own queue cannot grow, and an ended park each queue into
+  spare capacity. The unpark sweep moves ended parks one at a time: each leaves the parked queue in one
+  hold and is queued by `push_pending_or_abandon` after that hold ends, so it needs no staging
+  allocation and no hold takes both queues (#3385 review). `room_needed` sizes a queueing as the held count plus one entry per receipt with no room. A
   dropped room that is still held is given back (`Drop`), whether its row, its receipt or its exec ends.
 - exec. A committed exec still queues its superseded roots into the room it reserved
   (`enqueue_reserved_process_reclaim`); that receipt is separate from the row's exit, which keeps the
@@ -3522,6 +3524,16 @@ Deviations, one sentence of reason each:
   already reports.
 - The queue's capacity now rises with the peak number of live rows, one receipt's size each, and does
   not shrink, because the room for an exit that cannot be refused has to exist before the exit.
+- The unpark sweep no longer stages ended parks in a fresh vector and queues them as one batch; it moves
+  them one at a time through `push_pending_or_abandon`, because the staging allocation was refused under
+  heap exhaustion and left receipts parked whose rooms already held their entries (#3385 review). A
+  receipt with no room (the fixture rows above) that the queue cannot take is now abandoned and counted
+  at the sweep instead of staying parked, as a failed batch already did. The #1693 shape pins in
+  `tests/teardown_structure.rs` follow the new shape and keep their properties: the sweep holds only
+  the parked queue, takes no try-lock and abandons only through `push_pending_or_abandon`, and the
+  mutation that drops receipts is still rejected, with one more mutation for a sweep that takes the
+  pending queue inside its parked hold. `unpark_sweep_with_snapshot` leaves the E1 OOM inventory's
+  `process_task.rs` row, because it no longer allocates.
 
 Check first, two checks, red on e79b2f6e7:
 
@@ -3537,6 +3549,11 @@ Check first, two checks, red on e79b2f6e7:
   bodies reserve the room before the PROCESS_MANAGER hold that builds the row (with `ENOMEM` for the 5
   system calls), and the row builders and clone put it on the row before the insert. On e79b2f6e7 it
   reported 16 findings.
+- After the #3385 review, `tests/reclaim_room_host.py` also copies `unpark_sweep_with_snapshot`. Its
+  second schedule parks 4 taken receipts, ends 3 of the 4 parks and runs the sweep with the allocator
+  refusing; each ended park must reach the pending queue with no allocation request and no abandon. At
+  9bc19dd46 it failed: 4 of 4 receipts stayed parked.
+  claim-lint:ok: the red result is tests/reclaim_room_host.py run at commit bac6c23cd, whose kernel tree is 9bc19dd46's.
 
 No boot: the change has no timing, hardware or publication-order effect those checks leave open
 (DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).

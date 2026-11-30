@@ -1888,65 +1888,42 @@ fn park_reclaim(mut reclaim: PendingProcessReclaim) {
     crate::trace_count!(crate::tracing::providers::teardown::RECLAIM_PARK_RESIDENT);
 }
 
+/// Move each parked receipt whose park has ended back to the pending queue.
+///
+/// One receipt at a time: it leaves the parked queue in one hold, and is
+/// queued after that hold ends, so no hold takes the other queue and the sweep
+/// stages no receipt in a vector of its own. A receipt holding a room queues
+/// into the entry that room is owed (E1-13c), so an exhausted heap cannot keep
+/// an ended park parked; one with no room is queued, or abandoned and counted
+/// with its row settled, by `push_pending_or_abandon` (#3385 review).
 fn unpark_sweep_with_snapshot(snapshot: scheduler::RetirementSnapshot, row_epoch: u64) {
-    let mut ready = alloc::vec::Vec::new();
-    crate::arch_without_interrupts(|| {
-        let mut parked = PARKED_PROCESS_RECLAIMS.lock();
-        let mut index = 0;
-        while index < parked.len() {
-            let reason = parked[index]
-                .parked
-                .as_ref()
-                .and_then(|record| record.unpark_reason(&snapshot, row_epoch));
-            if let Some(reason) = reason {
-                if ready.try_reserve(1).is_err() {
-                    index += 1;
-                    continue;
+    // Where the scan resumes. A removal moves the last receipt into `index`,
+    // so it is examined next; a peer's removal in between can only defer a
+    // receipt to the next sweep.
+    let mut index = 0;
+    loop {
+        let next = crate::arch_without_interrupts(|| {
+            let mut parked = PARKED_PROCESS_RECLAIMS.lock();
+            while index < parked.len() {
+                let reason = parked[index]
+                    .parked
+                    .as_ref()
+                    .and_then(|record| record.unpark_reason(&snapshot, row_epoch));
+                if let Some(reason) = reason {
+                    let mut reclaim = parked.swap_remove(index);
+                    reclaim.parked = None;
+                    reclaim.proof_failures = 0;
+                    record_unpark(reason);
+                    return Some(reclaim);
                 }
-                let mut reclaim = parked.swap_remove(index);
-                reclaim.parked = None;
-                reclaim.proof_failures = 0;
-                record_unpark(reason);
-                ready.push(reclaim);
-            } else {
                 index += 1;
             }
-        }
-    });
-    if !ready.is_empty() {
-        let mut ready = Some(ready);
-        let queued = crate::arch_without_interrupts(|| {
-            let mut pending = PENDING_PROCESS_RECLAIMS.lock();
-            let batch = ready.as_ref().expect("ready reclaims retained");
-            let ready_len = batch.len();
-            let rooms = batch
-                .iter()
-                .filter(|reclaim| reclaim.room.as_ref().is_some_and(ReclaimRoom::is_held))
-                .count();
-            // Keeping the room the other held entries need
-            // (`RECLAIM_ROOM_RESERVED`): the batch's own rooms are among them and
-            // cover their receipts' entries (`room_needed`).
-            let held = room_needed(ready_len, rooms).saturating_sub(ready_len);
-            if pending.try_reserve(ready_len.saturating_add(held)).is_err() {
-                false
-            } else {
-                let mut batch = ready.take().expect("ready reclaims queued once");
-                for reclaim in batch.iter_mut() {
-                    if let Some(room) = reclaim.room.as_mut() {
-                        room.spend();
-                    }
-                }
-                pending.extend(batch);
-                true
-            }
+            None
         });
-        if !queued {
-            // One at a time: each receipt the queue still cannot take is
-            // counted and its row's retirement settled, not left a tombstone.
-            for reclaim in ready.take().expect("unqueued ready reclaims retained") {
-                push_pending_or_abandon(reclaim, None);
-            }
-        }
+        let Some(reclaim) = next else {
+            break;
+        };
+        push_pending_or_abandon(reclaim, None);
     }
 }
 

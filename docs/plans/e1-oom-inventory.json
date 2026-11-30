@@ -4699,8 +4699,7 @@
     "drain_deferred_fault_sigsegv_exits",
     "park_reclaim",
     "push_pending_or_abandon",
-    "spill_fault_exit",
-    "unpark_sweep_with_snapshot"
+    "spill_fault_exit"
    ],
    "status": "converted",
    "reason": "The deferred fault-exit ring is fixed; each Vec push follows a try_reserve, or spills into the fixed ring, in the same function."
