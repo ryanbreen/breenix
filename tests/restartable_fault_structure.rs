@@ -304,3 +304,44 @@ fn x86_continuation_resumes_user_time_before_its_iretq() {
     let exit = continuation.find("x86_user_work_exit(").expect("the continuation returns to Ring 3");
     assert!(masked < resumed && resumed < exit, "user time resumes after the mask and before the IRETQ");
 }
+
+// The #3377 review's Major on the M7 and M8 probes
+// (arch_impl/aarch64/user_space_probe.rs): each creates a process, so its
+// root, tables and kernel stack come from the frame allocator, and its row
+// is retired by a receipt on the deferred-reclaim queue. The parallel cohort's
+// fork/exit pairing test scores both exactly over its window
+// (`allocator_used_after == allocator_used_before`, one retired root per
+// child), so a probe in that cohort can move its figures.
+//
+// Check-first against 5f64c27c4: the probes are PostScheduler tests and
+// `finish_probe` returns once the receipt is queued.
+
+/// The `stage:` of the registry entry named `name`.
+fn registry_stage(registry: &str, name: &str) -> String {
+    let quoted = format!("name: \"{name}\"");
+    let at = registry.find(&quoted).unwrap_or_else(|| panic!("no registry entry `{name}`"));
+    let entry = &registry[at..at + registry[at..].find('}').expect("entry closes")];
+    let stage = entry.find("stage:").unwrap_or_else(|| panic!("`{name}` names no stage"));
+    entry[stage + "stage:".len()..].split(',').next().unwrap_or("").trim().to_string()
+}
+
+/// The two user-space probes run alone, before the parallel cohort, and
+/// each leaves the machine as it found it: `finish_probe` waits until the
+/// probe's receipt has left both reclaim queues.
+#[test]
+fn user_space_probes_run_alone_and_retire_before_returning() {
+    let registry = repo_text("kernel/src/test_framework/registry.rs");
+    for name in ["nofault_copy_that_would_wait_takes_its_fixup", "caught_signal_frame_fault_parks_and_completes_once"]
+    {
+        assert_eq!(
+            registry_stage(&registry, name),
+            "TestStage::SerialBoot",
+            "`{name}` runs in the parallel cohort, beside exact frame and reclaim accounting"
+        );
+    }
+    let code = rust_code(&repo_text("kernel/src/arch_impl/aarch64/user_space_probe.rs"));
+    let finish = body(&code, "fn finish_probe(");
+    let queued = finish.find("retire_through_exit_path(").expect("`finish_probe` retires the probe's row");
+    let retired = finish.rfind("boot_reclaim_locations(").expect("`finish_probe` never waits for the receipt to retire");
+    assert!(queued < retired, "`finish_probe` checks the reclaim queues before it queues the receipt");
+}
