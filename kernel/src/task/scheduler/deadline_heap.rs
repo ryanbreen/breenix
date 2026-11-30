@@ -32,6 +32,8 @@ impl DeadlineHeap {
         self.heap.pop()
     }
 
+    /// The host models read the entries; the kernel asks `holds`.
+    #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Entry> {
         self.heap.iter()
     }
