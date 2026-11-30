@@ -254,6 +254,9 @@ pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
     let mut address = start;
     while address < end {
         let mut prepared = None;
+        // An absent page of a file mapping fills first, with no VM lock held
+        // (docs/plans/e3-page-cache.md 9.1, E3-11).
+        crate::memory::file_map::prefill_for_population(address)?;
         loop {
             crate::ipc::shmem::prepare_population(address)?;
             let outcome = {

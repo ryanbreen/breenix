@@ -22,15 +22,18 @@
 //! ETXTBSY, and an exec of a file with writers (`writers`) copies its pages
 //! instead of sharing the cache's.
 //!
-//! Invariant: for every binding and every file page index `i` in its range
+//! A binding's pages: for every binding and every file page index `i` in its range
 //! below the mapped page count, `i` is resident in the cache, or `i` is a
 //! Hole (a page an EOF extension made valid and no write has reached since,
 //! whose bytes are zero), or `i` is poisoned (its bytes are unknown until
-//! re-read). A fault needs no I/O: it maps the resident page, gives a Hole a
+//! re-read), or `i` is absent. A fault maps the resident page, gives a Hole a
 //! zero frame of its own and maps it, or raises SIGBUS for a poisoned page.
-//! An index in none of the three is absent: its bytes are unknown, so a fault
-//! on it is SIGBUS, counted in `absent_bound`, and never a page of zeros
-//! (docs/plans/e3-page-cache.md, sections 5.1 and 5.3).
+//! An absent index's bytes are unknown. A fault that may park (E3-11) reads
+//! it from the filesystem with no VM lock held and runs the access again; a
+//! fault that may not park is SIGBUS, counted in `absent_bound`, and never a
+//! page of zeros (docs/plans/e3-page-cache.md, sections 5.1, 5.3 and 9.2).
+//! Before E3-11 mmap populated its whole range, so no bound index was
+//! absent; now mmap populates only what it is asked to (9.1, `mmap_populates`).
 //! claim-lint:ok: normative invariant of docs/plans/e3-page-cache.md 5.3, enforced by MapInner::fault_frame and checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
 //!
 //! Allocation: the hooks that run after the disk changes (commit, failed
@@ -54,8 +57,9 @@
 //! The exec/mmap binding gate is acquired after a transfer lease and before
 //! filesystem/PROCESS_MANAGER guards. It spans the image copy, separately from
 //! the page-cache mutex. No disk I/O runs under PROCESS_MANAGER or that mutex. No path
-//! takes a filesystem guard with PROCESS_MANAGER held: faults never touch the
-//! filesystem, and mmap releases PROCESS_MANAGER before taking the mount guard.
+//! takes a filesystem guard with PROCESS_MANAGER held: a fault fills with no
+//! VM lock and no PROCESS_MANAGER held (`FaultFill`), and mmap releases
+//! PROCESS_MANAGER before taking the mount guard.
 //! claim-lint:ok: Lock and fault contract in docs/fs/breenfs-design.md section 1.1.
 
 #[cfg(not(target_arch = "x86_64"))]
@@ -263,6 +267,10 @@ pub(crate) fn readahead_counts() -> [u64; 4] {
 /// The error `bind` returns for a shared mapping with write authority of a
 /// running image; mmap reports it as ETXTBSY.
 pub(crate) const TEXT_BUSY: &str = "Text file busy";
+
+/// The pages of fault-around's window (docs/plans/e3-page-cache.md 9.3) and
+/// of the cluster a fault's fill reads around a miss (9.4).
+pub(crate) const FAULT_AROUND_PAGES: u64 = 16;
 
 fn pages(size: u64) -> u64 {
     size.div_ceil(PAGE_SIZE)
@@ -2152,9 +2160,18 @@ impl MapInner {
         poisoned.entries.sort_unstable_by_key(|(index, _)| *index);
     }
 
+    /// Whether the bound index `index` below EOF is absent: not resident,
+    /// not a Hole and not poisoned, so its bytes are unknown until a fill
+    /// reads them (docs/plans/e3-page-cache.md 5.1). A fault that may park
+    /// fills it with no lock held, before its access runs again
+    /// (`fill_for_fault`); `fault_frame` refuses it.
+    fn absent(&self, index: u64) -> bool {
+        !self.pages.contains(index) && !self.holes.contains(index) && !self.poisoned.contains(index)
+    }
+
     /// The cache frame a fault maps for the bound index `index` below EOF.
-    /// An error is SIGBUS for the access. Called under the map lock with
-    /// PROCESS_MANAGER held, so it does no I/O.
+    /// An error is SIGBUS for the access. Called under the map lock, so it
+    /// does no I/O.
     fn fault_frame(&mut self, index: u64) -> Result<PhysFrame, &'static str> {
         if self.poisoned.contains(index) {
             return Err("Unknown mapped file bytes");
@@ -2163,7 +2180,7 @@ impl MapInner {
             return Ok(page.frame);
         }
         if !self.holes.contains(index) {
-            // Absent: the bytes are unknown, and a fault cannot read them
+            // Absent: the bytes are unknown, and this fault may not read them
             // (docs/plans/e3-page-cache.md 5.3). It gets no page of 00 bytes.
             ABSENT_BOUND.fetch_add(1, Ordering::Relaxed);
             return Err("Absent bound file page");
@@ -3489,7 +3506,7 @@ impl MapError {
 /// A population's claim on the pages it populates. Until it is dropped,
 /// after mmap or exec has published the binding or given up, eviction keeps
 /// the claimed pages: the binding is published later, and a fault on a bound
-/// page the cache lacks is SIGBUS (`MapInner::fault_frame`).
+/// page the cache lacks is SIGBUS for a fault that may not park (`MapInner::fault_frame`).
 pub(crate) struct PageClaim {
     map: MapState,
     id: u64,
@@ -3914,6 +3931,85 @@ pub(crate) fn populate_stream(
     let population = populate(handle, first, count)?;
     read_ahead(handle, end, miss, hit.then_some(at), stream);
     Ok(population)
+}
+
+/// Whether mmap populates a file mapping with the mmap `flags` before it
+/// publishes it (docs/plans/e3-page-cache.md 9.1, E3-11): MAP_POPULATE and
+/// MAP_LOCKED ask for that, and so does `locks_future`, whether
+/// mlockall(MCL_FUTURE) without MCL_ONFAULT holds for the process, which
+/// locks the new mapping. A populated mapping's read error refuses the mmap
+/// before publication; the population after it only maps entries.
+pub(crate) fn mmap_populates(flags: u32, locks_future: bool) -> bool {
+    const MAP_LOCKED: u32 = 0x2000;
+    const MAP_POPULATE: u32 = 0x8000;
+    locks_future || flags & (MAP_LOCKED | MAP_POPULATE) != 0
+}
+
+/// The population mmap makes before it binds `count` pages from `first`
+/// (docs/plans/e3-page-cache.md 9.1, E3-11). An `eager` mapping populates
+/// them all, through the descriptor's readahead `stream` when it has one:
+/// MAP_POPULATE and MAP_LOCKED ask for that. Any other mapping populates no page: its pages fill
+/// from its faults (`fill_for_fault`). The population returned is the
+/// transfer the binding is published through.
+/// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
+pub(crate) fn populate_for_mmap(
+    handle: &Arc<VNode>,
+    first: u64,
+    count: u64,
+    stream: Option<&SpinLock<Readahead>>,
+    eager: bool,
+) -> Result<Population, MapError> {
+    let count = if eager { count } else { 0 };
+    match stream {
+        Some(stream) => populate_stream(handle, first, count, stream),
+        None => populate(handle, first, count),
+    }
+}
+
+/// The pages a fault's fill claims around a miss at `index`
+/// (docs/plans/e3-page-cache.md 9.4): the aligned cluster of
+/// `FAULT_AROUND_PAGES` pages holding it, clipped to the binding's file pages
+/// `[low, high)` and to the `valid` pages below EOF. `index` lies in both.
+pub(crate) fn fault_cluster(index: u64, low: u64, high: u64, valid: u64) -> (u64, u64) {
+    let base = index - index % FAULT_AROUND_PAGES;
+    (base.max(low), base.saturating_add(FAULT_AROUND_PAGES).min(high).min(valid))
+}
+
+/// Fill the absent page `index` of `handle` for a fault that may park
+/// (docs/plans/e3-page-cache.md 9.2, "Absent"), with the rest of its cluster
+/// `[first, last)` (`fault_cluster`), in batches of the fill interface
+/// (`fill_claimed`). It runs with no VM lock held (section 15), and a page
+/// another claim holds is waited for. It maps nothing: the access runs again,
+/// and its next fault maps the page.
+/// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
+///
+/// Ok when the page is cached now, a Hole, or past EOF (the next fault maps
+/// it, or raises SIGBUS). Otherwise the fill's error, which is SIGBUS for the
+/// access (POSIX `mmap`: a reference to a page that cannot be read). A page
+/// of the cluster that cannot be read does not fail the fault on another:
+/// a device request that covers it fails whole, so when the cluster leaves
+/// `index` unfilled, `index` is filled again on its own.
+pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) -> Result<(), MapError> {
+    let map = &handle.map;
+    let settled = || {
+        let inner = map.state.inner.lock();
+        inner.pages.contains(index) || inner.holes.contains(index) || index >= pages(inner.mapped_size)
+    };
+    let mut transfer = Transfer::Lazy(None);
+    let mut fill = |first: u64, last: u64| -> Result<(), MapError> {
+        // The claim keeps the filled pages from eviction until the binding,
+        // which covers them, is what keeps them.
+        let claim = claim_pages(map, first, last, false)?;
+        fill_claimed(handle, &mut transfer, claim.id, first, last, Others::Wait, true)
+    };
+    let mut filled = fill(first, last);
+    if filled.is_err() && (first, last) != (index, index + 1) && !settled() {
+        filled = fill(index, index + 1);
+    }
+    if settled() {
+        return Ok(());
+    }
+    Err(filled.err().unwrap_or(MapError::Io(Errno(crate::syscall::errno::EIO))))
 }
 
 /// The readahead a stream's demand ending at `end` asks for (`populate_stream`).
@@ -5711,15 +5807,167 @@ fn entry_flags(prot: Protection, writable: bool) -> PageTableFlags {
     flags
 }
 
+/// A page table that fault-around installs into (docs/plans/e3-page-cache.md 9.3).
+pub(crate) trait AroundTable {
+    /// Whether the page at `address` has an entry.
+    fn mapped(&self, address: u64) -> bool;
+    /// Map `frame` at `address` with `flags`; false when the table refused.
+    fn map(&mut self, address: u64, frame: PhysFrame, flags: PageTableFlags) -> bool;
+}
+
+/// Fault-around's window (docs/plans/e3-page-cache.md 9.3) for a fault at
+/// `address` in the VMA `[start, end)`, whose binding maps file page `pgoff`
+/// at `va`, of a file with `valid` pages below EOF: the aligned
+/// `FAULT_AROUND_PAGES` pages holding `address`, clipped to the VMA and to
+/// EOF. Aligned by address, it stays inside the last-level table that maps
+/// `address`.
+pub(crate) fn around_window(address: u64, start: u64, end: u64, va: u64, pgoff: u64, valid: u64) -> (u64, u64) {
+    let span = FAULT_AROUND_PAGES * PAGE_SIZE;
+    let base = address - address % span;
+    let eof = va.saturating_add(valid.saturating_sub(pgoff).saturating_mul(PAGE_SIZE));
+    (base.max(start), base.saturating_add(span).min(end).min(eof))
+}
+
+/// Fault-around (docs/plans/e3-page-cache.md 9.3): after a fault at
+/// `address` mapped its page, map each other page of `window`
+/// (`around_window`) that has no entry and whose file page is resident in
+/// the cache, with `flags`. The binding `id` maps file page `pgoff` at `va`.
+/// The caller makes `flags` read-only for any writable mapping: a private
+/// one's entries are copy-on-write, so a store still faults and copies. It
+/// starts no I/O and waits for nothing. A Hole, an absent or poisoned page,
+/// and a page the binding keeps a private copy of (`parked`), are left to
+/// their own faults. Called under the map lock. Returns the pages it mapped.
+/// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
+#[allow(clippy::too_many_arguments)]
+fn map_around<T: AroundTable>(
+    inner: &mut MapInner,
+    table: &mut T,
+    id: u64,
+    address: u64,
+    window: (u64, u64),
+    (va, pgoff): (u64, u64),
+    flags: PageTableFlags,
+    exec: bool,
+) -> u64 {
+    let faulted = address - address % PAGE_SIZE;
+    // The binding's record, found once: a file can have many bindings.
+    let Some(slot) = inner.bindings.iter().position(|rec| rec.id == id) else {
+        return 0;
+    };
+    let mut mapped = 0;
+    let mut at = window.0;
+    while at < window.1 {
+        let index = pgoff + (at - va) / PAGE_SIZE;
+        let frame = inner.pages.get(index).map(|page| page.frame).filter(|_| {
+            at != faulted
+                && !inner.poisoned.contains(index)
+                && !inner.bindings[slot].parked.iter().any(|(parked, _)| *parked == index)
+                && !table.mapped(at)
+        });
+        if let Some(frame) = frame {
+            if exec {
+                inner.make_executable(index);
+            }
+            if !table.map(at, frame, flags) {
+                break;
+            }
+            mapped += 1;
+        }
+        at += PAGE_SIZE;
+    }
+    mapped
+}
+
+impl AroundTable for ProcessPageTable {
+    fn mapped(&self, address: u64) -> bool {
+        self.get_page_info(Page::containing_address(VirtAddr::new(address))).is_some()
+    }
+
+    fn map(&mut self, address: u64, frame: PhysFrame, flags: PageTableFlags) -> bool {
+        self.map_page(Page::containing_address(VirtAddr::new(address)), frame, flags).is_ok()
+    }
+}
+
+/// A fault's fill of an absent page (docs/plans/e3-page-cache.md 9.2), taken
+/// under the fault's locks and run once it has dropped them
+/// (`memory::fault::mapping_fault`, `fill_for_fault`).
+pub(crate) struct FaultFill {
+    handle: Arc<VNode>,
+    index: u64,
+    cluster: (u64, u64),
+}
+
+impl FaultFill {
+    /// Run the fill: `Resolved` when the access may run again.
+    pub(crate) fn run(self) -> FaultOutcome {
+        match fill_for_fault(&self.handle, self.index, self.cluster.0, self.cluster.1) {
+            Ok(()) => FaultOutcome::Resolved,
+            Err(MapError::NoMemory) => FaultOutcome::OutOfMemory,
+            Err(MapError::Io(_)) => FaultOutcome::Signal(SIGBUS),
+        }
+    }
+}
+
+/// Fill the page at `address` of the current space before a population maps
+/// it (`syscall::memory_advice::populate`: mlock, mlockall and MAP_LOCKED),
+/// when it is an absent page of a file mapping, as a fault does
+/// (docs/plans/e3-page-cache.md 9.1-9.2): with no VM lock held, so the
+/// population then finds it resident. An error is the population's errno.
+pub(crate) fn prefill_for_population(address: u64) -> Result<(), u64> {
+    let Some(space) = super::address_space::current() else {
+        return Ok(());
+    };
+    let fill = {
+        let mapping = space.read();
+        let Some(binding) = mapping
+            .vmas
+            .iter()
+            .find(|vma| vma.start.as_u64() <= address && address < vma.end.as_u64())
+            .and_then(|vma| vma.backing.as_ref())
+        else {
+            return Ok(());
+        };
+        let mut inner = binding.handle.map.state.inner.lock();
+        let valid = pages(inner.mapped_size);
+        let Some(rec) = inner.rec_mut(binding.id) else {
+            return Ok(());
+        };
+        let (index, low, high) = (rec.index(address), rec.pgoff, rec.pgoff + rec.pages);
+        if index >= valid || !inner.absent(index) {
+            return Ok(());
+        }
+        FaultFill { handle: binding.handle.clone(), index, cluster: fault_cluster(index, low, high, valid) }
+    };
+    match fill.run() {
+        FaultOutcome::Resolved => Ok(()),
+        _ => Err(crate::syscall::errno::ENOMEM as u64),
+    }
+}
+
 /// Resolve through the table and the VMA bindings without accessing a user
 /// virtual address. The mapping lock is held (shared is enough) and the
 /// page-table lock; the file cache supplies the page without disk I/O, and
-/// `MapState` is only tried, as it comes after the page-table lock.
+/// `MapState` is only tried, as it comes after the page-table lock. An
+/// absent page is SIGBUS, counted in `absent_bound`.
 pub(crate) fn resolve_page(
     pt: &mut ProcessPageTable,
     vmas: &[Vma],
     address: u64,
     access: Access,
+) -> FaultOutcome {
+    resolve_file_page(pt, vmas, address, access, None)
+}
+
+/// `resolve_page` for a fault that may park and fill (`fill`): an absent
+/// page leaves its fill there, to run once the fault has dropped its locks
+/// (docs/plans/e3-page-cache.md 9.2, "Absent"), and resolves, so the access
+/// runs again after the fill.
+fn resolve_file_page(
+    pt: &mut ProcessPageTable,
+    vmas: &[Vma],
+    address: u64,
+    access: Access,
+    fill: Option<&mut Option<FaultFill>>,
 ) -> FaultOutcome {
     let Some(vma) = vmas
         .iter()
@@ -5794,6 +6042,12 @@ pub(crate) fn resolve_page(
         drop(parked);
         return FaultOutcome::Resolved;
     }
+    let (va, pgoff, bound) = (rec.va, rec.pgoff, rec.pages);
+    if let Some(fill) = fill.filter(|_| inner.absent(index)) {
+        let cluster = fault_cluster(index, pgoff, pgoff + bound, pages(mapped_size));
+        *fill = Some(FaultFill { handle: object.clone(), index, cluster });
+        return FaultOutcome::Resolved;
+    }
     let Ok(frame) = inner.fault_frame(index) else {
         return FaultOutcome::Signal(SIGBUS);
     };
@@ -5810,8 +6064,19 @@ pub(crate) fn resolve_page(
         inner.pages.set_dirty(index, true);
         object.map.state.dirty.store(true, Ordering::Release);
     }
-    if pt.map_page(page, frame, entry_flags(prot, shared)).is_err() {
+    let flags = entry_flags(prot, shared);
+    if pt.map_page(page, frame, flags).is_err() {
         return FaultOutcome::Signal(SIGBUS);
+    }
+    // A shared writable mapping maps a page writable only once a store has
+    // dirtied it (9.5), so its neighbours are left to their own faults.
+    if !(shared && prot.contains(Protection::WRITE)) {
+        // The VMA's part that the binding's record covers.
+        let start = vma.start.as_u64().max(va);
+        let end = vma.end.as_u64().min(va.saturating_add(bound.saturating_mul(PAGE_SIZE)));
+        let window = around_window(address, start, end, va, pgoff, pages(mapped_size));
+        let exec = prot.contains(Protection::EXEC);
+        map_around(&mut inner, pt, binding.id, address, window, (va, pgoff), flags, exec);
     }
     FaultOutcome::Resolved
 }
@@ -5819,17 +6084,19 @@ pub(crate) fn resolve_page(
 /// Resolve a user-address fault in a file mapping of `space`, whose mapping
 /// lock the caller holds shared (`AddressSpace::fault_mapping`), taking its
 /// page-table lock. No PROCESS_MANAGER: the signal of an access that cannot
-/// complete is the caller's to raise.
+/// complete is the caller's to raise. A fault that may park passes `fill`:
+/// an absent page's fill is left there (`resolve_file_page`).
 pub(crate) fn handle_fault(
     space: &crate::memory::address_space::AddressSpace,
     mapping: &crate::memory::address_space::Mapping,
     address: u64,
     access: Access,
+    fill: Option<&mut Option<FaultFill>>,
 ) -> FaultOutcome {
     let mut tables = space.tables();
     let Some(table) = tables.table.as_deref_mut() else {
         return FaultOutcome::NotFile;
     };
-    resolve_page(table, &mapping.vmas, address, access)
+    resolve_file_page(table, &mapping.vmas, address, access, fill)
 }
 

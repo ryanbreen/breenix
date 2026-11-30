@@ -129,7 +129,7 @@ pub fn sys_mmap(
     // page table in each section. The hint before this call chose an address
     // below it; a mapping that then fails gives the address back.
     let mut previous_hint = None;
-    let (start_addr, end_addr, root) = {
+    let (start_addr, end_addr, root, locks_future) = {
         let space = &mut address_space.change_current();
 
         // A fixed mapping (MAP_FIXED, or MAP_FIXED_NOREPLACE, which refuses to
@@ -237,7 +237,10 @@ pub fn sys_mmap(
         };
 
         let root = page_table.level_4_frame().start_address().as_u64();
-        (start_addr, end_addr, root)
+        // Under mlockall(MCL_FUTURE) without MCL_ONFAULT the new mapping is
+        // locked and populated: a file mapping populates before it publishes.
+        let locks = &space.tables.memory_locks;
+        (start_addr, end_addr, root, locks.future && !locks.onfault)
     };
 
     let give_back = |errno: u64| {
@@ -261,6 +264,7 @@ pub fn sys_mmap(
             ),
             offset / PAGE_SIZE,
             may_write,
+            locks_future,
         ) {
             Ok((start, eager)) => {
                 if eager {
@@ -534,7 +538,10 @@ fn file_mapping(
 /// `_description` is the request's descriptor, held until the binding is
 /// published or refused: its write access counts in the file's writers, so a
 /// close meanwhile cannot let an exec start sharing the file's pages
-/// (ETXTBSY, docs/plans/e3-page-cache.md 10.3).
+/// (ETXTBSY, docs/plans/e3-page-cache.md 10.3). `locks_future` is whether
+/// mlockall(MCL_FUTURE), without MCL_ONFAULT, held when mmap placed the
+/// mapping (`file_map::mmap_populates`).
+#[allow(clippy::too_many_arguments)]
 fn map_file(
     _description: crate::ipc::fd::FileDescriptor,
     handle: Arc<VNode>,
@@ -543,6 +550,7 @@ fn map_file(
     vma: Vma,
     pgoff: u64,
     may_write: bool,
+    locks_future: bool,
 ) -> Result<(u64, bool), u64> {
     use crate::memory::file_map::{self, MapError};
     let object = handle.clone();
@@ -552,12 +560,14 @@ fn map_file(
     };
     // The descriptor's readahead state is the mapping's stream until the VMA
     // carries its own (docs/plans/e3-page-cache.md 8.1).
-    let population = match &_description.kind {
-        crate::ipc::FdKind::RegularFile(file) => {
-            file_map::populate_stream(&handle, pgoff, vma.size() / PAGE_SIZE, &file.readahead)
-        }
-        _ => file_map::populate(&handle, pgoff, vma.size() / PAGE_SIZE),
+    let stream = match &_description.kind {
+        crate::ipc::FdKind::RegularFile(file) => Some(&file.readahead),
+        _ => None,
     };
+    // Faults fill, so mmap creates the VMA only, unless the mapping asks for
+    // its pages now (docs/plans/e3-page-cache.md 9.1).
+    let eager = file_map::mmap_populates(vma.flags.bits(), locks_future);
+    let population = file_map::populate_for_mmap(&handle, pgoff, vma.size() / PAGE_SIZE, stream, eager);
     let _population = population.map_err(|error: MapError| error.errno() as u64)?;
     // The set-ID clear changes the inode, so the refusals that can come
     // before it do: the population above, and room for the binding (the

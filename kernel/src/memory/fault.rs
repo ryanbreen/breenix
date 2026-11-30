@@ -100,6 +100,12 @@ pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
 /// `space` (`memory::anon_map`, then `memory::file_map`). A page of a VMA
 /// an mmap is still installing (`Vma::reservation`) waits for the mmap's
 /// next exclusive section, which installs pages, instead of refaulting.
+///
+/// A fault that may park fills an absent file page (docs/plans/e3-page-cache.md
+/// 9.2, "Absent"): its lookup leaves the fill (`file_map::FaultFill`), which
+/// runs here once `resolve` has dropped the mapping lock, and the access runs
+/// again and maps the page. A fault that may not park takes `absent_bound`'s
+/// SIGBUS, which a kernel copy turns into EFAULT through its fixup.
 pub(crate) fn mapping_fault(
     regime: &Regime,
     space: &AddressSpace,
@@ -107,7 +113,11 @@ pub(crate) fn mapping_fault(
     access: Access,
     from_user: bool,
 ) -> Resolution {
-    resolve(regime, space, from_user, |mapping| {
+    let may_fill = regime.mode == FaultMode::Sleepable;
+    let mut fill = None;
+    let resolution = resolve(regime, space, from_user, |mapping| {
+        // A restarted lookup decides afresh.
+        fill = None;
         let reserved = space
             .tables()
             .table
@@ -118,7 +128,8 @@ pub(crate) fn mapping_fault(
         }
         lookup_of(match super::anon_map::handle_fault(space, mapping, address, access) {
             FaultOutcome::NotFile => {
-                let outcome = super::file_map::handle_fault(space, mapping, address, access);
+                let slot = if may_fill { Some(&mut fill) } else { None };
+                let outcome = super::file_map::handle_fault(space, mapping, address, access, slot);
                 #[cfg(all(target_arch = "aarch64", feature = "profile"))]
                 if outcome == FaultOutcome::Resolved {
                     crate::profile::fault_kind(crate::profile::FAULT_FILE_CACHE);
@@ -133,7 +144,17 @@ pub(crate) fn mapping_fault(
                 outcome
             }
         })
-    })
+    });
+    match fill {
+        // No VM lock is held here (section 15 of the design).
+        Some(fill) if resolution == Resolution::Resolved => match fill.run() {
+            FaultOutcome::Resolved => Resolution::Resolved,
+            FaultOutcome::Signal(signal) => Resolution::Signal(signal),
+            FaultOutcome::OutOfMemory => Resolution::OutOfMemory,
+            FaultOutcome::NotFile => Resolution::Unhandled,
+        },
+        _ => resolution,
+    }
 }
 
 /// What a fault that would have had to wait and may not does: a user access
