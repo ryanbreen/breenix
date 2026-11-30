@@ -315,6 +315,29 @@ fn code_of(rel: &str) -> String {
 #[test]
 fn packet_pool_provisioning_requires_an_unpublished_owner() {
     let code = code_of("kernel/src/net/packet.rs");
+    check_packet_pool(&code);
+}
+
+#[test]
+#[should_panic(expected = "the published pool must have no provisioning path")]
+fn packet_pool_rejects_provisioning_after_frame() {
+    let code = code_of("kernel/src/net/packet.rs");
+    check_packet_pool(&format!(
+        "{code}\nimpl<const P: usize> FramePool<P> {{ pub fn provision(&self, _: usize) {{}} }}"
+    ));
+}
+
+#[test]
+#[should_panic(expected = "unreviewed call .collect(")]
+fn packet_pool_rejects_an_unreviewed_generic_call() {
+    let code = code_of("kernel/src/net/packet.rs").replace(
+        "pub fn capacity(&self) -> usize {",
+        "pub fn capacity(&self) -> usize { let _ = self.slots.iter().collect::<Vec<_>>();",
+    );
+    check_packet_pool(&code);
+}
+
+fn check_packet_pool(code: &str) {
     let provision = code.split_once("fn provision(").expect("packet pool provisioning").1;
     assert!(provision.starts_with("&mut self,"), "provisioning must require exclusive access");
     let (published, _) = code.split_once("pub struct FramePool<").expect("published pool").1
@@ -355,10 +378,10 @@ fn packet_pool_provisioning_requires_an_unpublished_owner() {
             }
         }
     }
-    let reserve = fn_bodies(&code, "provision")[0];
+    let reserve = fn_bodies(code, "provision")[0];
     assert_eq!(reserve.matches(".try_reserve_exact(").count(), 1, "reserve packet slots exactly once");
     assert!(reserve.find(".try_reserve_exact(") < reserve.find("while "), "reserve slots before DMA runs");
-    assert!(fn_bodies(&code, "finish")[0].contains("into_boxed_slice()"), "the leaked slot slice must discard spare capacity");
+    assert!(fn_bodies(code, "finish")[0].contains("into_boxed_slice()"), "the leaked slot slice must discard spare capacity");
 }
 
 #[test]
