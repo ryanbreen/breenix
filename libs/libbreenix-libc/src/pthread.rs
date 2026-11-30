@@ -170,7 +170,8 @@ struct Thread {
     // Creation handshake for an explicitly scheduled thread: 0 wait, 1 run,
     // 2 end without running.
     ready: AtomicU32,
-    // Base FIFO/RR priority for rwlock admission, or zero for other policies.
+    // Base FIFO/RR priority for rwlock admission, 0 for other policies, or
+    // UNKNOWN_PRIORITY plus a generation until this thread first needs it.
     rwlock_priority: AtomicU32,
     result: *mut u8,
     start: Option<Start>,
@@ -305,7 +306,7 @@ unsafe fn alloc_thread(guard: usize, stack: usize) -> *mut Thread {
             state: 0,
             creating: false,
             ready: AtomicU32::new(1),
-            rwlock_priority: AtomicU32::new(0),
+            rwlock_priority: AtomicU32::new(UNKNOWN_PRIORITY),
             result: null_mut(),
             start: None,
             arg: null_mut(),
@@ -514,7 +515,6 @@ pub unsafe fn startup(envp: *const *const u8) {
     let id = tid();
     (*t).id.store(id, Relaxed);
     (*t).clear.store(id, Relaxed);
-    refresh_rwlock_priority(t);
     raw::syscall1(nr::SET_TID_ADDRESS, &(*t).clear as *const AtomicU32 as u64);
     HEAD = t;
     PROCESS.store(pid(), Relaxed);
@@ -546,7 +546,8 @@ pub unsafe extern "C" fn __breenix_after_fork() {
         (*survivor).id.store(id, Relaxed);
         (*survivor).clear.store(id, Relaxed);
         (*survivor).state = 0;
-        refresh_rwlock_priority(survivor);
+        // A reset-on-fork policy can leave the child with another policy.
+        forget_rwlock_priority(survivor);
         raw::syscall1(
             nr::SET_TID_ADDRESS,
             &(*survivor).clear as *const AtomicU32 as u64,
@@ -651,7 +652,6 @@ unsafe fn current() -> *mut Thread {
         (*p).id.store(id, Relaxed);
         // Its creator owns its exit notification; the word reads it running.
         (*p).clear.store(id, Relaxed);
-        refresh_rwlock_priority(p);
         (*p).next = HEAD;
         HEAD = p;
     }
@@ -877,11 +877,6 @@ extern "C" fn entry(arg: u64) -> ! {
                 libbreenix::process::exit(0);
             }
         }
-        // The kernel has applied inheritance or the explicit creation
-        // policy. Serialize the initial snapshot with libc's policy setters.
-        REGISTRY.lock();
-        refresh_rwlock_priority(p);
-        REGISTRY.unlock();
         let result = ((*p).start.unwrap())((*p).arg);
         pthread_exit(result)
     }
@@ -2341,6 +2336,29 @@ struct RwWaiter {
     next: *mut RwWaiter,
     priority: u32,
 }
+// FIFO/RR priorities are small, so the top bit marks a stale cache and the
+// low bits then carry its generation.
+const UNKNOWN_PRIORITY: u32 = 1 << 31;
+/// The calling thread's base FIFO/RR priority, or 0 for other policies.
+/// The kernel is asked once; libc's setters and fork mark the answer stale.
+unsafe fn rwlock_priority(thread: *mut Thread) -> u32 {
+    let cached = (*thread).rwlock_priority.load(Acquire);
+    if cached & UNKNOWN_PRIORITY == 0 {
+        return cached;
+    }
+    let policy = raw::syscall1(nr::SCHED_GETSCHEDULER, 0) as i64;
+    let mut priority = 0i32;
+    if policy == 1 || policy == 2 {
+        raw::syscall2(nr::SCHED_GETPARAM, 0, &mut priority as *mut i32 as u64);
+    }
+    let priority = priority.max(0) as u32 & !UNKNOWN_PRIORITY;
+    // A setter that ran during the query changed the generation; this answer
+    // still serves the current call, and the next one asks again.
+    let _ = (*thread)
+        .rwlock_priority
+        .compare_exchange(cached, priority, Release, Relaxed);
+    priority
+}
 unsafe fn remove_writer(r: *mut Rwlock, w: *mut RwWaiter) {
     let mut link = core::ptr::addr_of_mut!((*r).writers);
     while *link != w {
@@ -2358,7 +2376,7 @@ unsafe fn reader_admitted(r: *mut Rwlock, thread: *mut Thread, recursive: bool) 
     }
     // POSIX permits writer preference for SCHED_OTHER. With FIFO/RR, only
     // pending realtime writers of at least the reader's priority exclude it.
-    let priority = (*thread).rwlock_priority.load(Acquire);
+    let priority = rwlock_priority(thread);
     if priority == 0 {
         return false;
     }
@@ -2391,9 +2409,10 @@ unsafe fn rw_take(p: *mut u8, write: bool, attempt: bool, deadline: *const i64, 
     if !write && held.is_null() {
         return EAGAIN;
     }
+    // A queued writer keeps its priority from acquisition time.
     let mut waiter = RwWaiter {
         next: null_mut(),
-        priority: 0,
+        priority: if write && !attempt { rwlock_priority(thread) } else { 0 },
     };
     (*r).gate.lock();
     // Linux's policy: a lock or timed lock by the thread holding the rwlock
@@ -2404,8 +2423,6 @@ unsafe fn rw_take(p: *mut u8, write: bool, attempt: bool, deadline: *const i64, 
         return EDEADLK;
     }
     if write && !attempt {
-        // As before, a queued writer keeps its priority at acquisition time.
-        waiter.priority = (*thread).rwlock_priority.load(Acquire);
         waiter.next = (*r).writers;
         (*r).writers = &mut waiter;
         (*r).writers_waiting += 1;
@@ -2724,17 +2741,16 @@ pub unsafe extern "C" fn sigwait(set: *const u64, sig: *mut i32) -> i32 {
         return 0;
     }
 }
-/// Snapshot the base policy at thread setup or after one of libc's setters.
-/// Other threads in this process update the descriptor under REGISTRY. Raw
-/// syscalls and setters in another process cannot update our thread state.
-unsafe fn refresh_rwlock_priority(thread: *mut Thread) {
-    let id = (*thread).id.load(Relaxed) as u64;
-    let policy = raw::syscall1(nr::SCHED_GETSCHEDULER, id) as i64;
-    let mut priority = 0i32;
-    if policy == 1 || policy == 2 {
-        raw::syscall2(nr::SCHED_GETPARAM, id, &mut priority as *mut i32 as u64);
-    }
-    (*thread).rwlock_priority.store(priority as u32, Release);
+/// Mark a thread's cached rwlock priority stale after one of libc's setters
+/// or a fork. The generation changes so a query already in flight on that
+/// thread cannot publish its older answer. Raw syscalls and setters in
+/// another process do not reach this state.
+unsafe fn forget_rwlock_priority(thread: *mut Thread) {
+    let _ = (*thread)
+        .rwlock_priority
+        .fetch_update(Release, Relaxed, |v| {
+            Some(UNKNOWN_PRIORITY | (v.wrapping_add(1) & !UNKNOWN_PRIORITY))
+        });
 }
 
 /// Apply a policy or priority change while the caller holds REGISTRY,
@@ -2750,7 +2766,7 @@ unsafe fn set_scheduling(
         None => raw::syscall2(nr::SCHED_SETPARAM, id, param as u64),
     } as i64;
     if result == 0 && !thread.is_null() {
-        refresh_rwlock_priority(thread);
+        forget_rwlock_priority(thread);
     }
     result
 }

@@ -103,14 +103,47 @@ fn contended_write_lock_does_not_query_scheduling_policy() {
     unsafe {
         THREAD = &mut thread;
         LOCK = &mut lock;
+        let (waits, queries) = (WAITS, POLICY_QUERIES);
         assert_eq!(pthread_rwlock_wrlock(LOCK.cast()), 0);
-        let waits = WAITS;
+        let waits = WAITS - waits;
         assert_eq!(waits, 1);
         assert_eq!(lock.writer, 3);
         assert_eq!(lock.writers_waiting, 0);
         assert!(lock.writers.is_null());
-        let queries = POLICY_QUERIES;
-        assert_eq!(queries, 0, "the queued writer queried kernel scheduling policy");
+        let queries = POLICY_QUERIES - queries;
+        assert_eq!(queries, 0,"the queued writer queried kernel scheduling policy");
+    }
+}
+
+#[test]
+fn stale_priority_is_queried_once_per_thread() {
+    let mut thread = Thread {
+        id: AtomicU32::new(3),
+        rwlock_priority: AtomicU32::new(UNKNOWN_PRIORITY | 7),
+        reads: null_mut(),
+    };
+    let mut lock = Rwlock {
+        gate: Lock::new(),
+        readers: 1,
+        writer: 0,
+        writers_waiting: 0,
+        writers: null_mut(),
+        sequence: AtomicU32::new(0),
+    };
+    unsafe {
+        THREAD = &mut thread;
+        LOCK = &mut lock;
+        let before = POLICY_QUERIES;
+        assert_eq!(pthread_rwlock_wrlock(LOCK.cast()), 0);
+        let first = POLICY_QUERIES - before;
+        // The mock kernel reports SCHED_FIFO priority 4.
+        assert_eq!(first, 2);
+        assert_eq!(thread.rwlock_priority.load(Relaxed), 4);
+        lock.writer = 0;
+        lock.readers = 1;
+        assert_eq!(pthread_rwlock_wrlock(LOCK.cast()), 0);
+        let second = POLICY_QUERIES - before - first;
+        assert_eq!(second, 0, "the cached priority was queried again");
     }
 }
 """
@@ -131,7 +164,8 @@ def main():
              str(source), "-o", str(binary)],
             cwd=LIBC, check=True,
         )
-        return subprocess.run([str(binary)], check=False).returncode
+        # The cases share the mock kernel's counters.
+        return subprocess.run([str(binary), "--test-threads=1"], check=False).returncode
 
 
 if __name__ == "__main__":
