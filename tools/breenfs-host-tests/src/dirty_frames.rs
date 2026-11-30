@@ -411,6 +411,30 @@ fn fsync_of_a_created_file_publishes_it() {
     assert_eq!(cold.lookup(ROOT_DIR, b"new"), Ok(node.ino), "the created file on a cold mount");
 }
 
+/// A failed generation whose only change to file f was its mode: g's fsync
+/// of that generation fails, and a description of f opened before the
+/// failure then sees EIO once from fsync, then 0. Red on the old code, whose
+/// latch advanced the error sequence only for files with dirty pages, so
+/// f's description saw 0.
+#[test]
+fn a_description_sees_a_failed_metadata_change_once() {
+    let disk = Arc::new(FlushFailing(Disk::new(), AtomicBool::new(false)));
+    let sb = superblock(0x8b);
+    let mut files = Files::format(DeviceStore(&disk.0), &sb).unwrap();
+    files.fsync(&disk.0, &mut Committer::format(sb)).unwrap();
+    drop(files);
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 3_408_016, 1).unwrap();
+    let (f, g) = (create(&fs, b"f"), create(&fs, b"g"));
+    fs.fsync(&f, false).unwrap();
+    let seen = AtomicU64::new(f.map.wb_err_seq());
+    fs.setattr(f.ino, SetAttr { mode: Some(0o644), ..SetAttr::default() }).unwrap();
+    write_at(&fs, &g, 0, &[b'B'; BS]);
+    disk.1.store(true, Ordering::Release);
+    assert_eq!(fs.fsync(&g, false), Err(Errno(EIO)), "g's fsync of the failing generation");
+    assert_eq!(fs.fsync_description(&f, false, &seen), Err(Errno(EIO)), "f's fsync after the failure");
+    assert_eq!(fs.fsync_description(&f, false, &seen), Ok(()), "f's second fsync");
+}
+
 /// One step of the cache invariant's model sequences.
 #[derive(Clone, Copy, Debug)]
 enum Step {
