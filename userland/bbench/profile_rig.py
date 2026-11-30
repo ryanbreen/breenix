@@ -124,10 +124,16 @@ class ProfileRig(rig.Rig):
         return value
 
     def profile_case(self, case, out):
-        name = f"{self.args.run}-{case}-1"
+        number = 1
+        if self.args.warmup:
+            # The series' medians are mostly of later samples: one unprofiled sample
+            # first leaves the caches as they were for those.
+            self.sample(case, 1, "breenix")
+            number = 2
+        name = f"{self.args.run}-{case}-{number}"
         self.profiling = name
         try:
-            self.sample(case, 1, "breenix")
+            self.sample(case, number, "breenix")
         finally:
             self.profiling = None
         guest = self.guests["breenix"]
@@ -194,8 +200,10 @@ def summarize(out, rows, baseline=None, linux=None, meta=None):
     lines = ["# Breenix ARM64 profile of the rows over 2x Linux", ""]
     if meta:
         lines += [f"Profiled at {meta['commit']} on {meta['when']} (UTC), kernel built with the "
-                  f"`profile` feature (SHA-256 {meta['kernel_sha256'][:16]}), one sample per case. "
-                  f"Run `{meta['run']}`.", ""]
+                  f"`profile` feature (SHA-256 {meta['kernel_sha256'][:16]}), one profiled sample "
+                  f"per case" + (", each after one unprofiled warm-up sample of that case"
+                                 if meta.get("warmup") else ", the case's first") +
+                  f". Run `{meta['run']}`.", ""]
     if base_series:
         lines += [f"Unprofiled medians: series `{base_series['id']}` (kernel {base_series['kernelCommit']})"
                   + (" and its Linux twin." if linux_rows else "."), ""]
@@ -205,7 +213,7 @@ def summarize(out, rows, baseline=None, linux=None, meta=None):
               "Syscall times run from entry to exit and include blocking. Rows that share a bbench "
               "case (small-files, sequential, file-map, rustc-version) share one profile: the "
               "syscall table shows which part belongs to which row.", ""]
-    lines += ["## Overhead", "", "| row | unprofiled median (Breenix) | Linux median | profiled | profiled / median |",
+    lines += ["## Overhead", "", "| row | unprofiled median (Breenix) | Linux median | profiled | profiled time / unprofiled time |",
               "|---|---:|---:|---:|---:|"]
     for row_id in rows:
         info_path = out / row_id / "row.json"
@@ -245,6 +253,8 @@ def main(argv=None):
     parser.add_argument("--baseline", type=Path, help="a Breenix series file for SUMMARY.md")
     parser.add_argument("--linux", type=Path, help="the baseline's Linux series file")
     parser.add_argument("--headed", action="store_true")
+    parser.add_argument("--warmup", action="store_true",
+                        help="run each case once unprofiled, then profile its second sample")
     parser.add_argument("--summary-only", action="store_true",
                         help="rewrite SUMMARY.md from OUT's reports without booting")
     parser.add_argument("--build-kernel-only", action="store_true",
@@ -282,7 +292,7 @@ def main(argv=None):
     if not PROFILE_KERNEL.is_file():
         parser.error(f"missing {PROFILE_KERNEL}: build it without --prebuilt-kernel")
     profile = ProfileRig(args, commit, PROFILE_KERNEL)
-    meta = {"run": args.run, "commit": commit, "cases": cases,
+    meta = {"run": args.run, "commit": commit, "cases": cases, "warmup": args.warmup,
             "when": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
             "kernel_sha256": rig.sha256(PROFILE_KERNEL), "bprof_sha256": rig.sha256(BPROF),
             "run_dir": str(profile.run_dir), "results": {}}

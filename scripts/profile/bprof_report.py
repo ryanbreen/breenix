@@ -44,6 +44,8 @@ ROOT = Path(__file__).resolve().parents[2]
 MAGIC = b"BXPROF1\0"
 FAULT_KINDS = ("anonymous zero-fill", "file-backed from cache", "file-backed needing I/O",
                "copy-on-write", "other")
+# A sample's fault context before the resolution names the kind (profile.rs).
+FAULT_PENDING = 5
 BLOCK_KINDS = ("read", "write", "flush")
 CPU_FIELDS = ("samples", "dropped", "idle_samples", "ticks", "irq_time", "idle_time",
               "context_switches", "irqs")
@@ -315,6 +317,8 @@ def category(sample, syscall_name):
         return f"kernel-syscall {syscall_name(ctx & 0xFFFF)}"
     if ctx & 0xFFFF0000 == CTX_FAULT:
         kind = ctx & 0xFFFF
+        if kind == FAULT_PENDING:
+            return "kernel-fault (kind not yet decided when sampled)"
         return f"kernel-fault {FAULT_KINDS[kind] if kind < len(FAULT_KINDS) else kind}"
     if sample["flags"] & FLAG_KTHREAD:
         return "kernel-thread"

@@ -62,6 +62,9 @@ pub const FAULT_FILE_IO: u32 = 2;
 pub const FAULT_COW: u32 = 3;
 pub const FAULT_OTHER: u32 = 4;
 const FAULT_KINDS: usize = 5;
+/// A fault's context until its resolution names the kind; a fault that ends
+/// without one is counted as `FAULT_OTHER`.
+const FAULT_PENDING: u32 = 5;
 
 /// Block request kinds, in dump order.
 pub const BLOCK_READ: usize = 0;
@@ -512,7 +515,7 @@ impl FaultScope {
             return Self { start: 0, tid: 0, previous: 0, io: 0 };
         }
         let (tid, _) = current_ids();
-        let previous = context_slot(tid).swap(context_word(tid, CTX_FAULT | FAULT_OTHER), Ordering::Relaxed);
+        let previous = context_slot(tid).swap(context_word(tid, CTX_FAULT | FAULT_PENDING), Ordering::Relaxed);
         let io = IO_MARKS[(tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
         Self { start: now(), tid, previous, io }
     }
@@ -734,6 +737,11 @@ fn start() -> SyscallResult {
 }
 
 fn stop() -> SyscallResult {
+    if !active() {
+        return SyscallResult::Err(EINVAL);
+    }
+    // The controlling process is still running: its images too.
+    snapshot_current_images();
     if !ACTIVE.swap(false, Ordering::AcqRel) {
         return SyscallResult::Err(EINVAL);
     }

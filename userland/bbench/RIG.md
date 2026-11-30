@@ -147,6 +147,40 @@ guest, and its remaining samples are recorded as lost
 its warm-up build succeeded. After a failed warm-up, each sample records the
 warm-up error and runs no build (`test_rig.CargoNoopWarmup`).
 
+## Profiling a row
+
+```sh
+scripts/bench-qemu-arm64.sh profile --run prof-20261130 --cases small-files,getpid \
+    [--out DIR] [--baseline SERIES --linux LINUX_SERIES]
+```
+
+Profile mode attributes where a row's time goes on Breenix (ruling DEV-121(3a)).
+It needs `build-breenix` at HEAD, builds the kernel with the `profile` feature
+(`kernel/src/profile.rs`) into `target/profile` before taking the host's QEMU
+slot, and boots only the Breenix guest, on that kernel, with the stamped image
+and bbench binaries. It uploads `bprof` (`userspace/programs/src/bprof.rs`) and
+runs each case once as `bprof run DUMP -- bbench ...`: bprof starts the
+instrument, runs bbench, stops it and writes the dump. The Cargo no-op warm-up
+runs unprofiled.
+
+For each row of each case, `DIR/<row id>/` (by default
+`~/Library/Caches/breenix-bench/profiles/<run>/`) gets the dump (`profile.bin`),
+bbench's receipt, and `report.md`/`report.json` from
+`scripts/profile/bprof_report.py`, symbolized against the profiled kernel and
+the userland ELFs of the same build (the programs, the loader and libc, and the
+hosted rustc and Cargo named by `BREENIX_RUSTC_PORT_BUILDS` and
+`BREENIX_K7_STAGE`). Rows that share a case share its profile. With
+`--baseline`, `DIR/SUMMARY.md` collects the reports and sets each row's
+profiled value beside that series' unprofiled median, which shows the
+instrument's overhead. Profile runs write no series; they are single samples on
+an instrumented kernel.
+
+The instrument samples each CPU's PC at 4 kHz and accounts syscalls (count and
+time from entry to exit), page faults by kind, idle time, IRQ handler time and
+virtio-blk requests. Its report explains how the CPU time split is made; the
+one bias to keep in mind is that code running with IRQs masked cannot be
+sampled where it runs.
+
 ## Rows
 
 The rig runs bbench's default set in each guest.
