@@ -3,8 +3,9 @@
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
-use spin::Mutex;
 
+// The queue itself, ARP_PENDING_QUEUE, is declared in net/mod.rs beside the
+// other network tables its guard covers.
 use super::{ethernet, TxError};
 
 const MAX_ARP_PENDING_QUEUE_SIZE: usize = 16;
@@ -26,14 +27,13 @@ const MAX_ARP_PENDING_QUEUE_SIZE: usize = 16;
 const ARP_PENDING_TTL_MS: u64 = 5_000 * crate::time::timer::MS_PER_TICK;
 
 /// IPv4 packets waiting for ARP resolution of their next hop.
-struct PendingArpPacket {
+pub(super) struct PendingArpPacket {
     next_hop: [u8; 4],
     queued_at_ms: u64,
     ip_packet: Vec<u8>,
 }
 
 static ARP_PENDING_DROPS: AtomicU64 = AtomicU64::new(0);
-static ARP_PENDING_QUEUE: Mutex<Vec<PendingArpPacket>> = Mutex::new(Vec::new());
 
 pub(super) fn enqueue_arp_pending_packet(
     next_hop: [u8; 4],
@@ -41,7 +41,7 @@ pub(super) fn enqueue_arp_pending_packet(
 ) -> Result<(), TxError> {
     let now_ms = crate::time::get_monotonic_time();
     let _guard = super::net_lock_guard();
-    let mut queue = ARP_PENDING_QUEUE.lock();
+    let mut queue = super::ARP_PENDING_QUEUE.lock();
 
     let cutoff_ms = now_ms.saturating_sub(ARP_PENDING_TTL_MS);
     queue.retain(|packet| packet.queued_at_ms >= cutoff_ms);
@@ -68,7 +68,7 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
     let now_ms = crate::time::get_monotonic_time();
     let packets = {
         let _guard = super::net_lock_guard();
-        let mut queue = ARP_PENDING_QUEUE.lock();
+        let mut queue = super::ARP_PENDING_QUEUE.lock();
         let packets = core::mem::take(&mut *queue);
         drop(queue);
         packets
@@ -101,7 +101,7 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
     }
 
     let _guard = super::net_lock_guard();
-    let mut queue = ARP_PENDING_QUEUE.lock();
+    let mut queue = super::ARP_PENDING_QUEUE.lock();
     let mut remaining = remaining.into_iter();
     while let Some(packet) = remaining.next() {
         // Other contexts may have refilled the queue since it was taken.

@@ -299,6 +299,8 @@ impl Drop for LoopbackPacket {
 }
 
 static LOOPBACK_QUEUE: Mutex<Vec<LoopbackPacket>> = Mutex::new(Vec::new());
+/// IPv4 packets waiting for ARP resolution, managed by `arp_pending`.
+static ARP_PENDING_QUEUE: Mutex<Vec<arp_pending::PendingArpPacket>> = Mutex::new(Vec::new());
 /// Taken loopback packets whose delivery has to be offered again, oldest first.
 ///
 /// A packet comes back here when a receive structure it needs was held on
