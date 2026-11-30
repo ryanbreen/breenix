@@ -15,7 +15,22 @@ use alloc::{
     vec::Vec,
 };
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use spin::Mutex;
+// The registry's sections are a few pointer reads, not taken in hard IRQ.
+#[cfg(not(test))]
+use crate::sync::SpinLock as Mutex;
+/// Host checks: the kernel's SpinLock raises the preemption depth, which the
+/// host does not model; the registry takes a host mutex instead.
+#[cfg(test)]
+struct Mutex<T>(std::sync::Mutex<T>);
+#[cfg(test)]
+impl<T> Mutex<T> {
+    const fn new(value: T) -> Self {
+        Self(std::sync::Mutex::new(value))
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, T> {
+        self.0.lock().unwrap()
+    }
+}
 
 pub(super) struct DirtyPool {
     pub(super) count: DirtyCount,
