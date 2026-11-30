@@ -37,6 +37,16 @@ pub mod wait {
         ON_WAIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
     }
 
+    thread_local! {
+        static REFUSE_REGISTRATION: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+
+    /// The next blocking wait fails as the kernel's does when registering
+    /// the waiter on the socket's queue is refused (`socket/wait.rs`).
+    pub fn refuse_next_registration() {
+        REFUSE_REGISTRATION.with(|refuse| refuse.set(true));
+    }
+
     pub fn now_ns() -> u64 {
         crate::harness::now_ms() * 1_000_000
     }
@@ -51,6 +61,9 @@ pub mod wait {
             return result;
         }
         if !nonblock {
+            if REFUSE_REGISTRATION.with(|refuse| refuse.replace(false)) {
+                return Err(crate::errno::ENOMEM);
+            }
             let hook = ON_WAIT.with(|slot| slot.borrow_mut().take());
             if let Some(hook) = hook {
                 hook();

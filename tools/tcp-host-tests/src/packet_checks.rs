@@ -880,6 +880,30 @@ fn shared_pressure_keeps_a_fresh_writer_moving() {
     assert_eq!(after_ack, (true, Ok(64)));
 }
 
+/// send(2) reports a refused allocation as ENOBUFS, as TCP's sendmsg does
+/// for this same wait. write, send and sendto reach the stream through
+/// `send_user`, whose wait registers the sender before any byte is taken.
+#[test]
+fn e1_16_refused_send_wait_reports_enobufs() {
+    let _serial = harness::lock(5_350_000);
+    let flow = Flow::connect(40517);
+    let sk = Socket::new(2, 1, 6, SocketProto::Tcp(TcpSock::connected(flow.id))).unwrap();
+    tcp::tcp_set_owner(&flow.id, std::sync::Arc::downgrade(&sk));
+    let mut held = Vec::new();
+    while let Ok(frame) = tcp::tcp_send_frame() {
+        held.push(frame);
+    }
+    crate::socket::wait::refuse_next_registration();
+    process::with_socket_fd(sk, || {
+        let payload = [0x5a; 64];
+        assert_eq!(
+            syscall::socket::sys_sendto(3, payload.as_ptr() as u64, payload.len() as u64, 0, 0, 0),
+            SyscallResult::Err(crate::errno::ENOBUFS as u64)
+        );
+    });
+    drop(held);
+}
+
 #[test]
 fn blocking_send_retries_when_shared_backing_returns() {
     let _serial = harness::lock(5_300_000);
