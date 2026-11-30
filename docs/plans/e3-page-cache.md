@@ -2927,7 +2927,8 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   mapped writeback admits it into a generation (`writeback_pages`, through `admit_data`), not at the
   store, because the store fault that re-dirties a write-protected page is E2.9's and E3-8b's (E3-8's
   open item); until E3-8b, mapped stores can pass `limit` by the shared writable pages stored since
-  the last mapped writeback, as 11.5 allows before E2.9.
+  the last mapped writeback, as 11.5 allows before E2.9. E3-8b moves the cache frame's charge to the
+  store fault (below).
 - **E3-9, `dirtyable` (11.4).** The clean cache frames are the zones' LRU lengths less the charged
   frames, so clean mapped pages count, because the LRU keeps no mapped count and reclaim takes mapped
   pages from E3-13; the kernel recomputes the limits at most once a millisecond, because the free count
@@ -3009,6 +3010,62 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-10, the host's frames.** A host fixture stands a block of frames in with a page-aligned allocation
   of the same size, and `tools/test-support/fail_alloc.rs` counts those bytes per thread, so the
   shrinker check counts the frames a cached node holds and the frames a shrink returns.
+- **E3-8b, where the write-protect runs (11.2, 11.2a).** The mapped admission write-protects each run
+  just before it copies the run into the open generation (`MapState::writeback_snapshot`), rather than
+  the freeze doing it, because the copy 11.2 orders after the write-protect is that admission's copy
+  (`writeback_pages` stages the bytes into the generation's own frames); the freeze then finds the
+  pages in G's dirty map with no writable entry left on them. A receipt (`PG_RECEIPT`) now holds with
+  writable shared bindings, and the completion cleans such pages, because a store after the
+  write-protect faults and changes the page's version. <!-- claim-lint:ok: design record; tools/breenfs-host-tests/src/dirty_frames.rs a_page_not_stored_after_a_freeze_is_not_written_in_the_next_generation. -->
+- **E3-8b, the write-protect removes the entry (11.2).** It removes each writable entry of a shared
+  writable binding that maps the cache's page, through E2.8's `revoke` with a third mode
+  (`Revoke::Writes`), rather than clearing the entry's write bit, because the revoke is the reverse
+  map's existing removal, with its TLB batch, its custody records and its wait for a forming fork; a
+  later load maps the page read-only and a later store re-dirties it.
+- **E3-8b, the re-dirtying store fault (9.5).** `resolve_page` maps a shared page writable only for a
+  store through a writable binding, which marks it dirty first (`MapInner::shared_fault`); a load maps
+  it read-only, and a store through that read-only entry re-dirties the page and makes the entry
+  writable in place (`update_page_flags`). The x86-64 user-copy path sends a write-protection fault
+  that copy-on-write does not take to the file mapping too, because a `read()` into a write-protected
+  shared page would otherwise return EFAULT (`interrupts.rs`, Tier 2, a repair); ARM64's data abort
+  already did. <!-- claim-lint:ok: tests/shared_store_fault_structure.rs and tools/breenfs-host-tests/src/dirty_frames.rs a_store_after_a_freeze_faults_once_and_is_redirtied_in_the_next_generation. -->
+- **E3-8b, the store charge (11.5).** A store fault charges its frame at once, without the check, through
+  `memory::dirty_limit::StoreCharge`, which the mount's `DirtyMount` implements and `MapState::new`
+  takes, because the fault holds the page-table and map locks and may only do atomic arithmetic. Each
+  cache counts its `PG_DIRTY` pages (`PageMap::mapped`) and `MapState::refresh` tells the mount of each
+  change; the mount's settle counts those frames, so a cleaned frame's charge goes at the next settle
+  (the mapped completion now settles), rather than at the clean, which could race the settle below
+  zero. This replaces E3-9's charge at the admission for the cache frame; the admission still charges
+  the bounce frames it stages, which 11.5 counts too. When that charge does not fit and the mount
+  holds no generation bytes a publication could release, the mapped admission (`CostOp::Writeback`
+  in `admit`) charges without the check, because only its own progress releases the store faults'
+  charges: always checked, 4004 stored pages against a 2048-frame `limit` left the worker
+  republishing an empty generation forever. While the mount does hold generation bytes the worker
+  still publishes them first (design 7.3). The 4004-page mapped-writeback fixture
+  (`mapped_batch_fixture`) now fixes 81,920 dirtyable frames, because its checks are about the
+  service's page budget and its 16 MiB of stores would otherwise pass the default fixture's 8 MiB
+  `limit`. A latched mount's store faults do not charge. <!-- claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs mapped_stores_past_the_dirty_limit_still_reach_the_disk, which times out with the fallback removed. -->
+- **E3-8b, a fifth check.** `mapped_stores_past_the_dirty_limit_still_reach_the_disk` guards that
+  fallback; it is not red on the old tree, which charged no mapped store.
+  <!-- claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs a_store_fault_charges_its_page_to_the_dirty_limit. -->
+- **E3-8b, the background admission (11.2a, 11.4).** When a mount's mapped frames pass its share of
+  `background`, or a throttled writer asked it to freeze, the worker requests the mapped writeback of
+  each dirty cache (`request_mapped_admission`), and the existing service admits the pages within its
+  page budget and asks for the generation it staged into, because a charge taken at the store would
+  otherwise hold a throttled writer until the mapping's owner called msync, fsync or munmap.
+- **E3-8b, the checks.** They are in `tools/breenfs-host-tests/src/dirty_frames.rs`. "The space
+  reservation is charged once" is checked as one mapped-writeback edit of the page across G and G+1,
+  the edit that reserves its space and records the inode; the ENOSPC variant fills the volume with no
+  paused fault, as the refusal does not depend on the pause. The host binding model records whether
+  each entry is writable and counts faults, and its fault takes the production `shared_fault`.
+- **E3-8b, open for the coordinator (11.2).** A `write()` whose page a generation shares (`PG_GEN`,
+  E3-8's `CacheWrite` with no writable binding at its preparation) can still be stored into through a
+  binding gained after it, while a frozen generation drains that frame, as E3-8 recorded above: the
+  drain's copy under the slot lock keeps G's image self-consistent and the page stays dirty for the
+  next generation, so no store is lost. Closing it needs the freeze to copy such pages before it hands
+  them to the drain, or the store fault to reach the frozen generation's slot; the first adds a
+  traversal to the freeze section (E24 coordinator 597), the second an interface between the cache and
+  BreenFS's dirty maps, so it is not done here.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 
