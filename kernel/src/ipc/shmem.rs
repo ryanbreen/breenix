@@ -287,13 +287,26 @@ pub(crate) fn population_snapshot(
 /// Invalidate an object's resident pages beyond the new rounded EOF,
 /// including MAP_PRIVATE copies. VMAs retain their offsets and size so later
 /// touches get SIGBUS and regrowth faults onto the new canonical object page.
+///
+/// Nothing here allocates. A shrink that fails keeps the old size, so it may
+/// not fail once a private copy is gone: that copy's writes would be lost and
+/// the next fault would read the shared page again. The one refusal left is a
+/// mapped page without a custody record, which is an integrity fault.
 fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
+    use crate::memory::address_space::AddressSpace;
+    /// Address spaces taken in one PROCESS_MANAGER hold, kept on the stack.
+    const BATCH: usize = 16;
     let first = len.div_ceil(PAGE_SIZE) * PAGE_SIZE;
+    // The rows are walked in PID order, a batch at a time. PIDs are never
+    // reused (`ProcessManager::allocate_ordinary_pid`), so a row that a fork
+    // publishes during the walk has a PID above every row walked so far and is
+    // reached in a later batch. `walked` is the PID of the last row whose
+    // space was walked to its end.
+    let mut walked = 0u64;
     loop {
-        // The address spaces of the live rows, taken under PROCESS_MANAGER
-        // and walked after it is released, each under its own locks (E2.8).
-        let mut spaces: alloc::vec::Vec<Arc<crate::memory::address_space::AddressSpace>> =
-            alloc::vec::Vec::new();
+        // Taken under PROCESS_MANAGER and walked after it is released, each
+        // space under its own locks (E2.8).
+        let mut batch: [Option<(u64, Arc<AddressSpace>)>; BATCH] = Default::default();
         {
             let guard = crate::process::manager();
             if crate::memory::fork_copy::any_forming() {
@@ -304,22 +317,31 @@ fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
             let Some(manager) = guard.as_ref() else {
                 return Ok(());
             };
-            for (_, process) in manager.iter_processes() {
+            let mut taken = 0;
+            for (pid, process) in manager.iter_processes() {
+                if taken == BATCH {
+                    break;
+                }
+                let pid = pid.as_u64();
                 let Some(space) = process.address_space.as_ref() else {
                     continue;
                 };
-                if spaces.iter().any(|seen| Arc::ptr_eq(seen, space)) {
+                if pid <= walked || batch[..taken].iter().flatten().any(|(_, seen)| Arc::ptr_eq(seen, space)) {
                     continue;
                 }
-                spaces.try_reserve(1).map_err(|_| ENOMEM as u64)?;
-                spaces.push(space.clone());
+                batch[taken] = Some((pid, space.clone()));
+                taken += 1;
+            }
+            if taken == 0 {
+                return Ok(());
             }
         }
         let mut removed = 0;
-        'spaces: for space in &spaces {
+        'spaces: for (pid, space) in batch.iter().flatten() {
             let mapping = space.read();
             let mut tables = space.tables();
             let Some(table) = tables.table.as_deref_mut() else {
+                walked = *pid;
                 continue;
             };
             for vma in &mapping.vmas {
@@ -343,18 +365,19 @@ fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
                         .release();
                     removed += 1;
                     if removed == 64 {
+                        // This space is taken again from its start.
                         break 'spaces;
                     }
                 }
             }
+            walked = *pid;
         }
-        if removed < 64 {
-            return Ok(());
+        drop(batch);
+        // First-touch publication is blocked by object.resizing, so a walked
+        // space gains no page past `first`; a fork of one copies none.
+        if removed == 64 {
+            crate::task::scheduler::yield_current();
         }
-        // First-touch publication is blocked by object.resizing. Rescan the
-        // live spaces so a newly published fork is included.
-        drop(spaces);
-        crate::task::scheduler::yield_current();
     }
 }
 
