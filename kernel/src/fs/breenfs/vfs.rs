@@ -471,6 +471,10 @@ mod readahead_checks;
 mod file_cache;
 
 #[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/worker_wakes.rs"]
+mod worker_wakes;
+
+#[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/dirty_frames.rs"]
 mod dirty_frames;
 
