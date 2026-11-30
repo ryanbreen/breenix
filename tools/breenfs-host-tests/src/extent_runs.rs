@@ -508,3 +508,31 @@ fn a_cold_read_survives_each_refused_cache_allocation() {
     }
     assert!(nth > 2, "a cold read made only {} cache allocations", nth - 1);
 }
+
+/// Publication compares each staged data block with the CRC its REF records
+/// before any block reaches the device (review of #3408, Critical). A staged
+/// copy that changed after `replace_extent` computed its CRCs is refused with
+/// EIO, and the disk is left exactly as it was; were it written, its checked
+/// read would fail later instead.
+#[test]
+fn a_staged_block_changed_after_checksumming_is_refused_before_any_write() {
+    let disk = Disk::new();
+    let sb = superblock(0x6c);
+    let mut committer = Committer::format(sb.clone());
+    let mut files = Files::format(DeviceStore(&disk), &sb).unwrap();
+    let ino = files.create(2, b"staged", 0o100644, at(1)).unwrap();
+    files.write(&Data(&disk), ino, 0, &vec![0x3c; 3 * BLOCK_SIZE], at(2)).unwrap();
+    let before = disk.bytes.lock().unwrap().clone();
+    {
+        let (_, data) = files.commit_buffers();
+        let run = data.values_mut().next().expect("the write staged a data run");
+        assert_eq!(run.len(), 3 * BLOCK_SIZE, "the fixture needs one three-block run");
+        run[BLOCK_SIZE + 17] ^= 0x01;
+    }
+    let result = files.fsync(&disk, &mut committer);
+    assert!(
+        matches!(result, Err(ops::Error::EIO)),
+        "publication accepted a staged block that no longer matches its CRC: {result:?}"
+    );
+    assert!(*disk.bytes.lock().unwrap() == before, "publication wrote to the disk before refusing");
+}
