@@ -2509,6 +2509,17 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
 
 /// sys_getpid - Get the current process ID
 pub fn sys_getpid() -> SyscallResult {
+    let result = current_pid();
+    // The E2.10a kernel test's named point: the result is computed.
+    #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]
+    crate::arch_impl::aarch64::user_space_probe::syscall_point(
+        crate::arch_impl::aarch64::user_space_probe::SyscallPoint::GetPid,
+    );
+    result
+}
+
+/// The calling thread's process ID (`sys_getpid`).
+fn current_pid() -> SyscallResult {
     // The running thread's shared CPU account has the immutable group ID.
     // No process-manager or scheduler serialization is needed to read it.
     let group = crate::arch_without_interrupts(|| {

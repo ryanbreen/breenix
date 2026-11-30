@@ -46,11 +46,26 @@ fn start_probe(
     entry: extern "C" fn(u64, u64) -> !,
     configure: impl FnOnce(&mut crate::process::Process),
 ) -> Result<Probe, &'static str> {
+    start_probe_on(probe_cpu()?, name, entry, configure)
+}
+
+/// A CPU other than this one and CPU 0 for a probe.
+fn probe_cpu() -> Result<usize, &'static str> {
     let here = crate::task::scheduler::current_cpu();
     let cpu = if here == 1 { 2 } else { 1 };
     if cpu >= crate::task::scheduler::online_cpus() {
         return Err("the probe needs a third CPU");
     }
+    Ok(cpu)
+}
+
+/// `start_probe` on `cpu`.
+fn start_probe_on(
+    cpu: usize,
+    name: &str,
+    entry: extern "C" fn(u64, u64) -> !,
+    configure: impl FnOnce(&mut crate::process::Process),
+) -> Result<Probe, &'static str> {
     let elf = crate::memory::process_memory::valid_executable_fixture();
     // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
     let reclaim_room = crate::task::process_task::reserve_process_reclaim();
@@ -436,6 +451,190 @@ pub fn caught_signal_frame_fault_parks_and_completes_once() -> TestResult {
     }
     if FRAME_RESTARTS.load(Ordering::SeqCst) == 0 {
         return TestResult::Fail("no fault restarted after its wait");
+    }
+    TestResult::Pass
+}
+
+// ============================== E2.10a: a converted syscall is preempted
+
+/// A named point inside a syscall where the E2.10a kernel test asks for a
+/// reschedule.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SyscallPoint {
+    /// `sys_getpid`, its result computed and not yet returned.
+    GetPid = 1,
+}
+
+/// The thread whose next pass through the point acts, and the point.
+static POINT_TID: AtomicU64 = AtomicU64::new(0);
+static POINT_ARMED: AtomicU8 = AtomicU8::new(0);
+/// The preemption depth the probe held at the point; `u64::MAX` before it.
+static POINT_DEPTH: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Whether the rival had run when the probe was back at the point.
+static POINT_PREEMPTED: AtomicBool = AtomicBool::new(false);
+/// The rival: a kernel thread pinned to the probe's CPU, parked until the
+/// point lets it go. It records the CPU it ran on, plus one.
+static RIVAL_QUEUE: crate::task::waitqueue::WaitQueueHead = crate::task::waitqueue::WaitQueueHead::new();
+static RIVAL_GO: AtomicBool = AtomicBool::new(false);
+static RIVAL_RAN_ON: AtomicU64 = AtomicU64::new(0);
+/// The syscall's return register and the thread the probe was after it.
+static SYSCALL_X0: AtomicU64 = AtomicU64::new(0);
+static SYSCALL_TID_AFTER: AtomicU64 = AtomicU64::new(0);
+static SYSCALL_DONE: AtomicBool = AtomicBool::new(false);
+
+/// ARM64's getpid number.
+const NR_GETPID: u64 = 172;
+
+/// How long the point waits for the rival to run after it asks for the
+/// reschedule. On the braked path the rival cannot run here until the
+/// syscall returns, so this bounds the red result.
+const POINT_WAIT_NS: u64 = 1_000_000_000;
+
+/// The point inside the syscall: once, for the armed thread, release the
+/// rival onto this CPU's queue, set `need_resched`, and take a reschedule
+/// SGI, as an interrupt arriving here would. A preemptible syscall is
+/// switched out to the rival there and resumes; a braked one keeps the CPU,
+/// and the rival has not run when the bounded wait ends.
+pub fn syscall_point(point: SyscallPoint) {
+    let Some(tid) = crate::task::scheduler::current_thread_id() else {
+        return;
+    };
+    if POINT_TID.load(Ordering::SeqCst) != tid
+        || POINT_ARMED.compare_exchange(point as u8, 0, Ordering::SeqCst, Ordering::SeqCst).is_err()
+    {
+        return;
+    }
+    let depth = crate::per_cpu_aarch64::preempt_count() & super::constants::PREEMPT_MASK;
+    POINT_DEPTH.store(depth as u64, Ordering::SeqCst);
+    RIVAL_GO.store(true, Ordering::SeqCst);
+    RIVAL_QUEUE.wake_up();
+    let cpu = super::cpu::cpu_id() as u8;
+    crate::per_cpu_aarch64::set_need_resched(true);
+    super::gic::send_sgi(super::constants::SGI_RESCHEDULE as u8, cpu);
+    let start = crate::arch_read_timestamp();
+    while RIVAL_RAN_ON.load(Ordering::SeqCst) == 0
+        && crate::arch_ticks_to_nanos(crate::arch_read_timestamp().wrapping_sub(start)) < POINT_WAIT_NS
+    {
+        core::hint::spin_loop();
+    }
+    POINT_PREEMPTED.store(RIVAL_RAN_ON.load(Ordering::SeqCst) != 0, Ordering::SeqCst);
+}
+
+/// The probe: getpid through the syscall body (`handle_el0_syscall`), with
+/// the level `rust_syscall_handler_aarch64` takes before it, from a frame as
+/// `svc` leaves it.
+extern "C" fn syscall_probe_entry(thread_id: u64, _pid: u64) -> ! {
+    // SAFETY: the probe runs with interrupts enabled, as a syscall entry
+    // leaves them once the frame is saved.
+    unsafe { super::cpu::enable_interrupts() };
+    // SAFETY: the frame's fields are plain u64s, for which zeroed bytes are
+    // a valid value; the fields that matter are set below.
+    let mut frame: super::exception_frame::Aarch64ExceptionFrame = unsafe { core::mem::zeroed() };
+    frame.x8 = NR_GETPID;
+    frame.elr = USER_PC;
+    frame.spsr = 0; // EL0t, interrupts enabled
+    POINT_TID.store(thread_id, Ordering::SeqCst);
+    POINT_ARMED.store(SyscallPoint::GetPid as u8, Ordering::SeqCst);
+    crate::per_cpu_aarch64::preempt_disable();
+    super::syscall_entry::handle_el0_syscall(&mut frame);
+    SYSCALL_X0.store(frame.x0, Ordering::SeqCst);
+    SYSCALL_TID_AFTER.store(crate::task::scheduler::current_thread_id().unwrap_or(0), Ordering::SeqCst);
+    SYSCALL_DONE.store(true, Ordering::SeqCst);
+    exit_probe(thread_id)
+}
+
+/// A converted syscall is preempted inside its handler and resumes with its
+/// result intact (design §8, "E2.10a-f", the fixed-point kernel test).
+///
+/// A process's thread runs getpid through the real syscall body. At the
+/// named point in `sys_getpid`, after the result is computed, it releases a
+/// rival kernel thread pinned to its own CPU, sets `need_resched` and takes
+/// a reschedule SGI. Under the syscall brake the exit keeps the thread on its
+/// CPU and the rival cannot run until the syscall returns, so the point sees
+/// that it has not run. getpid is class a, preemptible from E2.10a: the exit
+/// switches the thread out at depth 0, the rival runs on that CPU, and the
+/// thread resumes and returns its own pid.
+pub fn converted_syscall_is_preempted_and_resumes_intact() -> TestResult {
+    for flag in [&POINT_PREEMPTED, &RIVAL_GO, &SYSCALL_DONE] {
+        flag.store(false, Ordering::SeqCst);
+    }
+    for word in [&POINT_TID, &RIVAL_RAN_ON, &SYSCALL_X0, &SYSCALL_TID_AFTER] {
+        word.store(0, Ordering::SeqCst);
+    }
+    POINT_ARMED.store(0, Ordering::SeqCst);
+    POINT_DEPTH.store(u64::MAX, Ordering::SeqCst);
+    if crate::syscall::SyscallNumber::from_u64(NR_GETPID) != Some(crate::syscall::SyscallNumber::GetPid) {
+        return TestResult::Fail("ARM64 syscall 172 is not getpid");
+    }
+    let cpu = match probe_cpu() {
+        Ok(cpu) => cpu,
+        Err(reason) => return TestResult::Fail(reason),
+    };
+    let rival = crate::task::kthread::kthread_run_on_cpu(
+        || {
+            while !RIVAL_GO.load(Ordering::SeqCst) {
+                let _ = crate::task::park::wait(
+                    &RIVAL_QUEUE,
+                    || RIVAL_GO.load(Ordering::SeqCst),
+                    None,
+                    crate::task::park::WaitMode::Uninterruptible,
+                );
+            }
+            RIVAL_RAN_ON.store(super::cpu::cpu_id() + 1, Ordering::SeqCst);
+        },
+        "e210a_rival",
+        cpu,
+    );
+    let rival = match rival {
+        Ok(rival) => rival,
+        Err(_) => return TestResult::Fail("could not start the rival thread"),
+    };
+    let probe = match start_probe_on(cpu, "e210a_syscall_probe", syscall_probe_entry, |_| {}) {
+        Ok(probe) => probe,
+        Err(reason) => {
+            RIVAL_GO.store(true, Ordering::SeqCst);
+            RIVAL_QUEUE.wake_up();
+            let _ = crate::task::kthread::kthread_join(&rival);
+            return TestResult::Fail(reason);
+        }
+    };
+    let pid = probe.pid.as_u64();
+    let tid = probe.tid;
+    let done = wait_until(5_000_000_000, || SYSCALL_DONE.load(Ordering::SeqCst));
+    // The rival is released by the point; if the probe never reached it,
+    // release it here so it can be joined.
+    RIVAL_GO.store(true, Ordering::SeqCst);
+    RIVAL_QUEUE.wake_up();
+    let finished = finish_probe(probe);
+    if crate::task::kthread::kthread_join(&rival).is_err() {
+        return TestResult::Fail("could not join the rival thread");
+    }
+    if let Err(reason) = finished {
+        return TestResult::Fail(reason);
+    }
+    if !done {
+        return TestResult::Fail("the probe's syscall never returned");
+    }
+    if POINT_DEPTH.load(Ordering::SeqCst) == u64::MAX {
+        return TestResult::Fail("the probe's syscall did not reach the point in sys_getpid");
+    }
+    if !POINT_PREEMPTED.load(Ordering::SeqCst) {
+        return TestResult::Fail(
+            "the syscall kept its CPU at the point: the rival on its CPU had not run when the reschedule's wait ended",
+        );
+    }
+    if RIVAL_RAN_ON.load(Ordering::SeqCst) != cpu as u64 + 1 {
+        return TestResult::Fail("the rival ran on a CPU other than the probe's");
+    }
+    if POINT_DEPTH.load(Ordering::SeqCst) != 0 {
+        return TestResult::Fail("the syscall held a preemption level at the point");
+    }
+    if SYSCALL_X0.load(Ordering::SeqCst) != pid {
+        return TestResult::Fail("the preempted getpid did not return its process's pid");
+    }
+    if SYSCALL_TID_AFTER.load(Ordering::SeqCst) != tid {
+        return TestResult::Fail("the probe resumed as another thread");
     }
     TestResult::Pass
 }
