@@ -2381,6 +2381,7 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 | E1-11 | Syscall entry, user copies and staging buffers (`syscall/` except the files other rows name), `time/`, `random/`, `interrupts/` (interrupt handlers may not allocate; a site there moves to preallocated state) | `ENOMEM`, before any user-visible effect | `regular-read-host-tests` |
 | E1-12 | Memory syscalls and VMAs (`syscall/mmap.rs`, `syscall/memory.rs`, `memory/vma.rs`) and the rest of `memory/` | `ENOMEM`, before the VMA or page-table change is published | `pagetable-host-tests` |
 | E1-13 | Process and thread lifecycle: fork, clone, exec, spawn (`process/`, `task/`, `arch_impl/` runtime paths) and signals (`signal/`, `syscall/signal.rs`) | `EAGAIN` or `ENOMEM` per the call. `sigqueue` returns `EAGAIN` (POSIX: no resources to queue), before the signal is queued. Kernel-generated signals use per-thread preallocated slots and do not allocate | structural guard only |
+| E1-13c | Reclaim-queue room for each row's exit (`task/process_task.rs`; the creation paths in `process/`, `syscall/handlers.rs`, `syscall/clone.rs`, `arch_impl/aarch64/syscall_entry.rs` and the init launchers), DEV-108(1) | `ENOMEM` at fork, clone and spawn, and an error at process creation, before the row is published; the exit then queues its receipt into the row's room and cannot be refused | `tests/reclaim_room_host.py`; `kmem-host-tests` (structural) |
 | E1-14a | Descriptor snapshots and table copies (`ipc/fd.rs` and callers across syscalls, process lifecycle and Unix sockets) | `ENOMEM` before the copy acquires endpoint references or installs descriptors | `ipc-host-tests` |
 | E1-14 | VFS and path walk (`fs/vfs`, `fs/namei.rs`, `ipc/fd.rs`) and the other in-memory filesystems and locks (`fs/devfs`, `fs/devptsfs`, `fs/ufs`, `fs/flock*.rs`, `fs/locks.rs`) | `ENOMEM`, before the dentry, fd or lock is published | `vfs-host-tests`, `resolve-host-tests` |
 | E1-15 | BreenFS and ext2 runtime (`fs/breenfs`, `fs/ext2`) | `ENOMEM` before any disk change, by the reservation rule | `breenfs-host-tests`, `ext2-host-tests` |
@@ -3468,6 +3469,77 @@ E2.9 without inventory rows.
   before publication, and signal delivery has no caller to return ENOMEM to, so the buffer's
   allocation stays where the thread is created, which already refuses a failed one before the thread
   is published, and delivery takes no allocation at all.
+
+#### E1-13c: a row holds its exit's room on the reclaim queue (DEV-108(1); DEV-39(2))
+
+An exit cannot be refused once it has committed, so its reclaim receipt must reach
+`PENDING_PROCESS_RECLAIMS` without growing it. Before this row only exec held room for a receipt
+(`reserve_process_reclaim`), and an ordinary exit's receipt grew the queue in
+`push_pending_or_abandon`; a queue that could not grow abandoned the receipt and leaked its page
+tables. DEV-108(1) approved the design: each row that can produce a receipt holds a `ReclaimRoom` from
+before it is published, and the queue's capacity contract becomes one held entry per live row. E1's rule
+holds: a refused reservation is `ENOMEM` before publication, and the exit does not allocate. The lock
+rules of E2.8 and E2.9 are unchanged, and no lock order is added.
+
+- Creation. fork and spawn on both architectures, clone, `create_user_process` (both
+  architectures) and the init launchers reserve the room with `reserve_process_reclaim`, after
+  `reserve_admission` and before the PROCESS_MANAGER hold that builds the row, because the queue's lock
+  is not taken under PROCESS_MANAGER. A refusal is `ENOMEM` for the system calls and an error for the
+  boot creations. The room is an argument of `begin_fork`, `spawn_process`, `create_process`,
+  `create_process_with_argv` and the init constructors, and the row builders put it on the row
+  (`Process::exit_reclaim_room`) before `processes.insert`; clone puts it on its row before
+  `insert_process`. A creation refused after its reservation drops the unpublished row, and the room
+  with it.
+- The exit. `defer_process_resources` moves the row's room into the receipt, as it did for a fatal
+  exec, and the queueing spends it.
+- The queue's contract. `RECLAIM_ROOM_RESERVED` counts the rooms not on a queued receipt: one for each
+  live row, each exec holding room for its superseded roots, and each receipt the drain has taken out of
+  the queue or parked. Under the queue's lock the spare capacity is at least that count. A receipt keeps
+  its room until it is dropped: queueing spends it into the entry it takes (`ReclaimRoom::spend`), and
+  the drain's removal holds it again in the same hold (`taken_from_queue`, `hold_again`). So a requeue
+  after a blocked root check, a park whose own queue cannot grow, and the unpark batch each queue into
+  spare capacity. `room_needed` sizes a queueing as the held count plus one entry per receipt with no room. A
+  dropped room that is still held is given back (`Drop`), whether its row, its receipt or its exec ends.
+- exec. A committed exec still queues its superseded roots into the room it reserved
+  (`enqueue_reserved_process_reclaim`); that receipt is separate from the row's exit, which keeps the
+  row's own room. A fatal exec gives the row exec's room only when the row lacks one.
+
+Deviations, one sentence of reason each:
+
+- The room stays on its receipt until the receipt is dropped instead of being spent at the first
+  queueing, because a receipt the drain takes out of the queue leaves an entry that rows created in the
+  meantime could reserve, and its requeue then needed growth (the check below found this on the old
+  contract).
+- `begin_fork` takes `Option<ReclaimRoom>`, and the boot fixtures that fork under PROCESS_MANAGER
+  (`fork_process_aarch64`, `fork_process_with_context`, `fork_process_with_page_table`) publish their
+  rows without a room, as do the boot fixtures that insert rows they built themselves (`insert_process`),
+  because they cannot take the queue's lock under that hold; their exits queue with growth, as an
+  ordinary exit did before this row.
+- `ReclaimRoom` and `reserve_process_reclaim` are `pub`, because the init launchers in the kernel
+  binaries (`main.rs`, `main_aarch64.rs`) reserve init's room before they take PROCESS_MANAGER.
+- The boot and test fixtures that create rows through `create_process` and `create_process_with_argv`
+  reserve their rooms before their PROCESS_MANAGER hold, and map a refusal into the error each fixture
+  already reports.
+- The queue's capacity now rises with the peak number of live rows, one receipt's size each, and does
+  not shrink, because the room for an exit that cannot be refused has to exist before the exit.
+
+Check first, two checks, red on e79b2f6e7:
+
+- `tests/reclaim_room_host.py` copies `ReclaimRoom`, `RECLAIM_ROOM_RESERVED`,
+  `reserve_process_reclaim`, `room_needed`, `push_pending_or_abandon`, `enqueue_process_reclaim`,
+  `enqueue_reserved_process_reclaim` and `taken_from_queue` out of `task/process_task.rs` and runs them
+  with the allocator refusing while rows exit. 8 rows are created with their rooms and exit; the drain
+  takes their 8 receipts; 8 more rows are created and exit; the 8 taken receipts are queued again. Each
+  exit and requeue must queue with no allocation request and no abandon, and at the end no room is held.
+  On e79b2f6e7's queue it failed: pid 1's receipt was abandoned at its requeue.
+  claim-lint:ok: the red result is tests/reclaim_room_host.py run against a detached e79b2f6e7 worktree.
+- `e1_13_lifecycle every_row_creation_holds_a_reclaim_room_before_publication` checks the 9 creation
+  bodies reserve the room before the PROCESS_MANAGER hold that builds the row (with `ENOMEM` for the 5
+  system calls), and the row builders and clone put it on the row before the insert. On e79b2f6e7 it
+  reported 16 findings.
+
+No boot: the change has no timing, hardware or publication-order effect those checks leave open
+(DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
 
 ### E1-21: the compile-time end state
 
