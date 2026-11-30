@@ -113,7 +113,7 @@ pub(crate) fn mapping_fault(
     access: Access,
     from_user: bool,
 ) -> Resolution {
-    let may_fill = super::file_map::FAULTS_FILL && regime.mode == FaultMode::Sleepable;
+    let may_fill = regime.mode == FaultMode::Sleepable;
     let mut fill = None;
     let resolution = resolve(regime, space, from_user, |mapping| {
         // A restarted lookup decides afresh.

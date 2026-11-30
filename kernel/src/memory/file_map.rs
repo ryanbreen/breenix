@@ -28,13 +28,12 @@
 //! whose bytes are zero), or `i` is poisoned (its bytes are unknown until
 //! re-read), or `i` is absent. A fault maps the resident page, gives a Hole a
 //! zero frame of its own and maps it, or raises SIGBUS for a poisoned page.
-//! An absent index's bytes are unknown. Where faults fill (`FAULTS_FILL`,
-//! E3-11), a fault that may park reads it from the filesystem with no VM
-//! lock held and runs the access again; a fault that may not park, and every
-//! fault where faults do not fill, is SIGBUS, counted in `absent_bound`, and
-//! never a page of zeros (docs/plans/e3-page-cache.md, sections 5.1, 5.3 and
-//! 9.2). Before E3-11 mmap populated its whole range, so no bound index was
-//! absent; where faults fill, mmap populates nothing (9.1).
+//! An absent index's bytes are unknown. A fault that may park (E3-11) reads
+//! it from the filesystem with no VM lock held and runs the access again; a
+//! fault that may not park is SIGBUS, counted in `absent_bound`, and never a
+//! page of zeros (docs/plans/e3-page-cache.md, sections 5.1, 5.3 and 9.2).
+//! Before E3-11 mmap populated its whole range, so no bound index was
+//! absent; now mmap populates only what it is asked to (9.1, `mmap_populates`).
 //! claim-lint:ok: normative invariant of docs/plans/e3-page-cache.md 5.3, enforced by MapInner::fault_frame and checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
 //!
 //! Allocation: the hooks that run after the disk changes (commit, failed
@@ -268,15 +267,6 @@ pub(crate) fn readahead_counts() -> [u64; 4] {
 /// The error `bind` returns for a shared mapping with write authority of a
 /// running image; mmap reports it as ETXTBSY.
 pub(crate) const TEXT_BUSY: &str = "Text file busy";
-
-/// Whether a file fault may fill an absent page (docs/plans/e3-page-cache.md
-/// 9.1-9.2, E3-11), so that mmap creates the VMA only. ARM64 runs syscalls
-/// with interrupts unmasked, so a user access and the user-copy routine's
-/// access may park (E2.9) and fill. An x86 syscall runs with interrupts
-/// masked until E2 section 4.3, so its user copies could not fill: x86's
-/// mmap keeps populating each page, and its faults keep mapping resident
-/// pages only. Fault-around (9.3) runs on both.
-pub(crate) const FAULTS_FILL: bool = cfg!(target_arch = "aarch64");
 
 /// The pages of fault-around's window (docs/plans/e3-page-cache.md 9.3) and
 /// of the cluster a fault's fill reads around a miss (9.4).
@@ -3516,7 +3506,7 @@ impl MapError {
 /// A population's claim on the pages it populates. Until it is dropped,
 /// after mmap or exec has published the binding or given up, eviction keeps
 /// the claimed pages: the binding is published later, and a fault on a bound
-/// page the cache lacks is SIGBUS where faults cannot fill it (`MapInner::fault_frame`).
+/// page the cache lacks is SIGBUS for a fault that may not park (`MapInner::fault_frame`).
 pub(crate) struct PageClaim {
     map: MapState,
     id: u64,
@@ -3946,8 +3936,7 @@ pub(crate) fn populate_stream(
 /// The population mmap makes before it binds `count` pages from `first`
 /// (docs/plans/e3-page-cache.md 9.1, E3-11). An `eager` mapping populates
 /// them all, through the descriptor's readahead `stream` when it has one:
-/// MAP_POPULATE and MAP_LOCKED ask for that, and so does every mapping whose
-/// faults cannot fill. Any other mapping populates no page: its pages fill
+/// MAP_POPULATE and MAP_LOCKED ask for that. Any other mapping populates no page: its pages fill
 /// from its faults (`fill_for_fault`). The population returned is the
 /// transfer the binding is published through.
 /// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
@@ -5912,9 +5901,6 @@ impl FaultFill {
 /// (docs/plans/e3-page-cache.md 9.1-9.2): with no VM lock held, so the
 /// population then finds it resident. An error is the population's errno.
 pub(crate) fn prefill_for_population(address: u64) -> Result<(), u64> {
-    if !FAULTS_FILL {
-        return Ok(());
-    }
     let Some(space) = super::address_space::current() else {
         return Ok(());
     };

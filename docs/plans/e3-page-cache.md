@@ -3009,11 +3009,12 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-10, the host's frames.** A host fixture stands a block of frames in with a page-aligned allocation
   of the same size, and `tools/test-support/fail_alloc.rs` counts those bytes per thread, so the
   shrinker check counts the frames a cached node holds and the frames a shrink returns.
-- **E3-11 (F6), lazy mappings on ARM64 only.** `FAULTS_FILL` is true on ARM64 and false on x86-64, so
-  x86's `map_file` keeps populating its whole range and its faults keep mapping resident pages only,
-  because an x86 syscall runs with interrupts masked until E2 section 4.3 and its user copies therefore
-  fault in the atomic mode, where a fill may not park (9.2 step 3 would make each of them EFAULT).
-  Fault-around (9.3) runs on both architectures.
+- **E3-11 (F6), lazy mappings on both architectures.** No compile-time gate decides whether a fault
+  fills: the fault's mode does (`FaultMode::Sleepable`), because an x86 syscall has dispatched with
+  interrupts enabled since E2.7 (`syscall/handler.rs`) and the x86 user-copy fault path takes its mode
+  from the saved interrupt flag, as ARM64's does. The first round gated the fill to ARM64 on the
+  belief that x86 syscalls still ran masked; the review of #3406 showed otherwise, and
+  `tests/lazy_mmap_both_arches_structure.rs` now guards it. Fault-around (9.3) runs on both.
 - **E3-11, fault-around skips shared writable VMAs.** 9.3 maps their neighbours read-only for a first
   store to dirty, but `resolve_page` has no path that upgrades a present read-only entry of a shared
   mapping on a store, so those neighbours are left to their own faults and the change adds no new store
