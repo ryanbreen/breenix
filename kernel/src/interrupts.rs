@@ -1175,8 +1175,13 @@ extern "x86-interrupt" fn page_fault_handler(
         if let Some(fixup) = crate::syscall::userptr::uaccess_fixup(rip, cr2) {
             let regime = crate::memory::fault::Regime::enter(false, may_retry, true);
             let addr = x86_64::VirtAddr::new(cr2);
+            // A write to a shared file page's read-only entry is not
+            // copy-on-write: the file mapping re-dirties the page and makes
+            // the entry writable (docs/plans/e3-page-cache.md 9.5, E3-8b).
             let resolved = if is_potential_cow {
                 handle_cow_fault(addr, error_code, cr3, false, &regime)
+                    || file_mapping_fault(cr2, error_code, cr3, false, &regime)
+                        == crate::memory::file_map::FaultOutcome::Resolved
             } else {
                 (!error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
                     && handle_stack_growth(addr, cr3, false, &regime))
