@@ -172,7 +172,17 @@ hosted rustc and Cargo named by `BREENIX_RUSTC_PORT_BUILDS` and
 `BREENIX_K7_STAGE`). The binaries the rig uploads under other names (bbench-oz,
 bbench-o3 and the others under `bbench/bin`) are found by their guest path;
 any other image is found by file name, and a name two different ELFs share is
-left unresolved. Rows that share a case share its profile. With
+left unresolved. The kernel names only the files opened or exec'd while a
+capture is started, so for an image the dump leaves unnamed (a worker exec'd
+before the capture) the rig asks the guest's `bprof paths` to find its path by
+mount and inode, and keeps the answers as `guest-names.json`. An EL0 sample
+taken while a munmap, mprotect, fixed mmap or execve was changing the mapping at
+its PC is listed as `[pid N, mapping changing]` instead of being charged to
+either mapping. The run keeps the ELFs it uploaded under other names in
+`DIR/elves` (`DIR/elves.json` maps each guest path to its copy), and each
+`report.json` records the SHA-256 of each ELF it symbolized against, so
+`--summary-only --reanalyse` re-reads those copies and stops when an ELF it
+would use has changed since the run. Rows that share a case share its profile. With
 `--baseline`, `DIR/SUMMARY.md` collects the reports and sets each row's
 profiled value beside that series' unprofiled median, which shows the
 instrument's overhead. Profile runs write no series; they are single samples on
@@ -186,14 +196,15 @@ sampled where it runs. When a CPU's sample ring fills (65,536 samples, 16 s of
 one busy CPU), the split is marked partial and the dropped share of that CPU's
 busy time is left unattributed.
 
-Open (review of #3397, Critical): on a `profile` kernel, syscall 520 checks no
-credentials, so any process can start a capture and read system-wide samples,
-image paths and kernel PCs. The rig drives it as `sshtest` (uid 2000, in no
-privileged group), and the rig's image has no sudo policy, so a root-only check
-would stop the rig. Closing it needs a ruling on the access model: root only,
-with a way for the rig to run `bprof` as root; captures scoped to the caller's
-uid, which needs the uid where samples are taken; or the profile kernel kept to
-the rig's single-account guest.
+Access (ruling DEV-126, review of #3397): on a `profile` kernel, syscall 520
+checks no credentials, so any process can start a capture and read system-wide
+samples, image paths and kernel PCs. The rig drives it as `sshtest` (uid 2000,
+in no privileged group). The ruling keeps that open control to the profile
+kernel: syscall 520 exists only with the `profile` feature, no production,
+release, R240 or suite image is built with it, and the profile kernel boots
+only as the rig's single-account guest on the operator's Mac. If `profile` is
+ever enabled in an image with more than one account, or one that leaves the
+laptop, the access model is decided again first.
 
 ## Rows
 
