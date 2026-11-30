@@ -2331,7 +2331,15 @@ impl<W: Wait> MountState<W> {
                     kept.map.note_change(generation);
                 }
             }
-            self.signal.worker.wake();
+            // Wake the worker only for a request an edit raised (the
+            // reservation trigger in finish_metadata). An edit makes no other
+            // freeze condition true: the interval, the `background` share
+            // (admission), fsync and pressure each wake it where raised. A
+            // wake with nothing due switches a sleeping worker in beside the
+            // editor for one empty pass (DEV-130(2)).
+            if self.signal.requested.load(Ordering::Acquire) {
+                self.signal.worker.wake();
+            }
         }
         result.map_err(|error| if partial { Errno(EIO) } else { errno(error) })
     }
@@ -4768,7 +4776,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                 state.inodes.insert(node.ino, inode);
                 node.size.store(inode.size, Ordering::Release);
                 *node.times.lock() = attributes(node.ino, inode)?.times;
-                state.signal.worker.wake();
+                // No worker wake: admission already woke it if this write
+                // took the generation past its `background` share, and a
+                // write makes no other freeze condition true (DEV-130(2)).
             }
         }
         // The frozen generation keeps its bytes for the frames this write
