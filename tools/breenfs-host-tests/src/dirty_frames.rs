@@ -709,3 +709,177 @@ fn index_updates_move_few_entries_beside_many_kept_caches() {
     assert!(fs.inner.state.lock().caches.len() >= 2_000, "the written files' caches left the index");
     assert!(moved <= 400 * 128, "{moved} index entries moved by 400 updates");
 }
+
+// E3-8b (docs/plans/e3-page-cache.md 9.5, 11.2, 11.2a and 11.5): a page
+// stored through a shared writable mapping is write-protected when it enters
+// a generation, so its next store faults and re-dirties it for a later
+// generation, and a store fault charges the page to the dirty limit.
+
+/// The device block that holds page `page` of `ino` in the open view.
+fn page_block(fs: &Fs, ino: u64, page: u64) -> u64 {
+    let extents = fs.inner.state.lock().files.extents(ino).unwrap();
+    let at = page * BS as u64;
+    extents.iter()
+        .find_map(|(key, extent)| {
+            let span = u64::from(extent.num_blocks) * BS as u64;
+            (key.offset <= at && at < key.offset + span)
+                .then(|| extent.phys_start + u64::from(extent.extent_offset) + (at - key.offset) / BS as u64)
+        })
+        .unwrap_or_else(|| panic!("no extent holds page {page} of {ino}"))
+}
+
+/// A shared mapped page stored before G's freeze and again after it: the
+/// store after G faults once more, because G write-protected the page, and a
+/// second store to the page does not fault again. G's image holds the bytes
+/// from before the later stores, and G+1's holds them. Red on the old tree,
+/// whose mapped writeback left the page's entry writable, so the store after
+/// G took no fault.
+#[test]
+fn a_store_after_a_freeze_faults_once_and_is_redirtied_in_the_next_generation() {
+    let (disk, fs, f) = formatted(0x90, 3_408_030, 16_384);
+    write_at(&fs, &f, 0, &[b'A'; BS]);
+    fs.fsync(&f, false).unwrap();
+    let binding = bind_host(f.clone(), BS as u64, true, true, true);
+    binding.store(0, b'B').unwrap();
+    assert_eq!(binding.faults(), 1, "the first store's fault");
+    fs.fsync(&f, false).unwrap();
+    let g = Arc::new(disk.copy());
+    binding.store(1, b'C').unwrap();
+    binding.store(2, b'D').unwrap();
+    assert_eq!(binding.faults(), 2, "faults after G's freeze: one for the first store after it, none for the second");
+    assert!(f.map.has_dirty(), "the store after G left the page clean");
+    fs.fsync(&f, false).unwrap();
+    let page = |image: &Arc<Disk>, id| {
+        let cold = observer(image, id);
+        let node = cold.open(f.ino).unwrap();
+        read_at(&cold, &node, 0, 3)
+    };
+    assert_eq!(page(&g, 3_408_031), b"BAA", "G's image of page 0");
+    assert_eq!(page(&disk, 3_408_032), b"BCD", "G+1's image of page 0");
+}
+
+/// Pages 0 and 1 stored through a shared mapping enter G; after G only page
+/// 1 is stored again. G+1 rewrites page 1's block and leaves page 0's where
+/// G put it. Red on the old tree, whose mapped writeback kept every page of
+/// a writable shared mapping dirty (2 of 2 after G) and staged page 0 again in G+1, which
+/// moved it to a new block.
+#[test]
+fn a_page_not_stored_after_a_freeze_is_not_written_in_the_next_generation() {
+    let (_disk, fs, f) = formatted(0x91, 3_408_033, 16_384);
+    write_at(&fs, &f, 0, &[b'A'; 2 * BS]);
+    fs.fsync(&f, false).unwrap();
+    let binding = bind_host(f.clone(), 2 * BS as u64, true, true, true);
+    binding.store(0, b'B').unwrap();
+    binding.store(BS as u64, b'C').unwrap();
+    fs.fsync(&f, false).unwrap();
+    let (page0, page1) = (page_block(&fs, f.ino, 0), page_block(&fs, f.ino, 1));
+    assert_eq!(f.map.cache_counts().1, 0, "dirty pages after G");
+    binding.store(BS as u64 + 1, b'D').unwrap();
+    assert_eq!(f.map.cache_counts().1, 1, "dirty pages after the store to page 1");
+    fs.fsync(&f, false).unwrap();
+    assert_eq!(page_block(&fs, f.ino, 0), page0, "G+1 wrote page 0, which no store reached after G");
+    assert_ne!(page_block(&fs, f.ino, 1), page1, "G+1 did not write page 1");
+    assert_eq!(read_at(&fs, &f, BS as u64, 2), b"CD", "page 1's stores");
+}
+
+/// Mapped admission around a store fault paused after its lookup: f's page
+/// is clean and no write() touched f; G (a write of g) freezes and installs
+/// during the pause; then the fault completes and G+1 freezes and installs.
+/// G+1's image holds the stored byte and G's does not, and the page's bytes
+/// are admitted once (one mapped writeback edit, which reserves the page's
+/// space and records f in G+1's changed set). The old tree admits mapped pages through
+/// the same writeback, so this guards the admission the change keeps and is
+/// not red there.
+#[test]
+fn a_store_fault_paused_across_a_publication_enters_the_next_generation() {
+    use super::super::preempt::context::{self, Event};
+    use std::{cell::RefCell, rc::Rc};
+    let (disk, fs, f) = formatted(0x92, 3_408_034, 16_384);
+    write_at(&fs, &f, 0, &[b'A'; BS]);
+    fs.fsync(&f, false).unwrap();
+    let g = create(&fs, b"g");
+    let binding = bind_host(f.clone(), BS as u64, true, true, true);
+    let edits = Rc::new(core::cell::Cell::new(0));
+    let counted = edits.clone();
+    context::observer(Some(Box::new(move |event| {
+        if matches!(event, Event::Phase { op: "writeback", phase: "inode-edit", begin: true }) {
+            counted.set(counted.get() + 1);
+        }
+    })));
+    let start = durable(&fs);
+    let image = Rc::new(RefCell::new(None));
+    let (live, other, device, kept) = (fs.clone(), g.clone(), disk.clone(), image.clone());
+    crate::memory::file_map::pause_store_fault(move || {
+        write_at(&live, &other, 0, &[b'G'; BS]);
+        live.fsync(&other, false).unwrap();
+        *kept.borrow_mut() = Some(Arc::new(device.copy()));
+    });
+    binding.store(0, b'M').unwrap();
+    assert_eq!(durable(&fs), start + 1, "G did not install during the paused fault");
+    fs.fsync(&f, false).unwrap();
+    context::observer(None);
+    assert_eq!(durable(&fs), start + 2, "G+1 did not install");
+    let g_image = image.borrow_mut().take().expect("the pause ran");
+    let view = |image: &Arc<Disk>, id| {
+        let cold = observer(image, id);
+        let node = cold.open(f.ino).unwrap();
+        read_at(&cold, &node, 0, 1)
+    };
+    assert_eq!(view(&g_image, 3_408_035), b"A", "G's image of f's page");
+    assert_eq!(view(&disk, 3_408_036), b"M", "G+1's image of f's page");
+    assert_eq!(edits.get(), 1, "mapped writeback edits of f's page");
+}
+
+/// The ENOSPC variant: the volume is filled first, so the mapped admission
+/// of f's stored page cannot reserve its space and fsync returns ENOSPC; the
+/// page keeps the stored byte and stays dirty. Not red on the old tree,
+/// whose mapped writeback reported the same refusal.
+#[test]
+fn a_mapped_store_on_a_full_volume_fails_fsync_with_enospc_and_keeps_its_bytes() {
+    let (_disk, fs, f) = formatted(0x93, 3_408_037, 16_384);
+    write_at(&fs, &f, 0, &[b'A'; BS]);
+    fs.fsync(&f, false).unwrap();
+    let binding = bind_host(f.clone(), BS as u64, true, true, true);
+    let fill = create(&fs, b"fill");
+    // Fill until a round after a publication adds no block: admission's
+    // worst-case reservation gives space back once a generation installs.
+    let mut at = 0u64;
+    loop {
+        let round = at;
+        for chunk in [256 * BS, BS] {
+            while let Ok(n) = write(&fs, &fill, at, &vec![b'F'; chunk]) {
+                if n == 0 {
+                    break;
+                }
+                at += n as u64;
+            }
+        }
+        let _ = fs.fsync(&fill, false);
+        if at == round {
+            break;
+        }
+    }
+    binding.store(0, b'M').unwrap();
+    assert_eq!(fs.fsync(&f, false), Err(Errno(ENOSPC)), "f's fsync on the full volume");
+    assert_eq!(binding.load(0), Ok(b'M'), "the stored byte");
+    assert!(f.map.has_dirty(), "the refused page left dirty custody");
+}
+
+/// A store fault on a clean shared page charges that page to the dirty limit
+/// at once, a second store to the same page adds 0 frames, and the charge is
+/// released once fsync has made the page clean. Red on the old tree, which
+/// charged a mapped page only when its writeback admitted it.
+#[test]
+fn a_store_fault_charges_its_page_to_the_dirty_limit() {
+    let (_disk, fs, f) = formatted(0x94, 3_408_038, 16_384);
+    write_at(&fs, &f, 0, &[b'A'; 2 * BS]);
+    fs.fsync(&f, false).unwrap();
+    assert_eq!(super::measurement::dirty_charged(&fs), 0, "frames charged before the stores");
+    let binding = bind_host(f.clone(), 2 * BS as u64, true, true, true);
+    binding.store(0, b'M').unwrap();
+    binding.store(1, b'N').unwrap();
+    binding.store(BS as u64, b'O').unwrap();
+    assert_eq!(super::measurement::dirty_charged(&fs), 2, "frames charged by the stores to pages 0 and 1");
+    fs.fsync(&f, false).unwrap();
+    assert_eq!(super::measurement::dirty_charged(&fs), 0, "frames charged once fsync made the pages clean");
+}

@@ -67,7 +67,9 @@ struct BindingRec {
     /// One of a running image's PT_LOADs (E3-3).
     exec: bool,
     parked: Vec<(u64, CachePage)>,
-    leaves: Vec<(u64, PhysFrame)>,
+    /// The binding's page-table entries: page index, frame, and whether the
+    /// entry is writable.
+    leaves: Vec<(u64, PhysFrame, bool)>,
 }
 impl BindingRec {
     fn writable_shared(&self) -> bool { self.shared && self.writable }
@@ -455,7 +457,7 @@ impl MapState {
         let mut inner = self.state.inner.lock();
         let MapInner { pages, bindings, .. } = &mut *inner;
         for rec in bindings {
-            rec.leaves.retain(|(index, frame)| {
+            rec.leaves.retain(|(index, frame, _)| {
                 if *index < first || *index >= last { return true; }
                 aliases && pages.get(*index).is_some_and(|p| p.dirty() || p.frame != *frame)
             });
@@ -479,9 +481,25 @@ impl HostWeakMap {
 pub type MapWeak = HostWeakMap;
 #[derive(Clone)]
 pub struct HostBinding(Arc<HostBindingOwner>);
-struct HostBindingOwner { node: Arc<VNode>, id: u64 }
+struct HostBindingOwner {
+    node: Arc<VNode>,
+    id: u64,
+    /// The faults its accesses took: an access its entry permits takes 0.
+    faults: AtomicUsize,
+}
 #[derive(Debug, PartialEq, Eq)]
 pub enum HostFault { Sigbus }
+std::thread_local! {
+    /// Run once by this thread's next store fault through a shared binding,
+    /// after the fault's page lookup and with the map lock released: a fault
+    /// paused between its lookup and its marking of the page.
+    static STORE_FAULT_PAUSE: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        core::cell::RefCell::new(None);
+}
+/// Pause this thread's next shared store fault after its lookup, running `hook`.
+pub fn pause_store_fault(hook: impl FnOnce() + 'static) {
+    STORE_FAULT_PAUSE.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
 pub fn bind_host(node: Arc<VNode>, length: u64, shared: bool, writable: bool, populate: bool) -> HostBinding {
     try_bind_host(node, length, shared, writable, populate).unwrap()
 }
@@ -515,13 +533,13 @@ pub fn try_bind_host(
     node.map.refresh(&inner);
     drop(inner);
     let id = publish_host(&node, &*io, length, shared, writable)?;
-    Ok(HostBinding(Arc::new(HostBindingOwner { node, id })))
+    Ok(HostBinding::new(node, id))
 }
 /// Publish a read-only private binding through the transfer that production
 /// `populate` returned, as mmap's `map_file` does after population.
 pub fn bind_populated(node: Arc<VNode>, io: &dyn MappingIo, length: u64) -> HostBinding {
     let id = publish_host(&node, io, length, false, false).unwrap();
-    HostBinding(Arc::new(HostBindingOwner { node, id }))
+    HostBinding::new(node, id)
 }
 /// A read-only private binding of the first `length` bytes, registered in the
 /// map directly, for a filesystem whose host build has no mapping transfer
@@ -532,7 +550,7 @@ pub fn bind_unpopulated(node: Arc<VNode>, length: u64) -> HostBinding {
     inner.bindings.push(BindingRec { id, pgoff: 0, pages: pages(length), shared: false,
         writable: false, may_write: false, exec: false, parked: Vec::new(), leaves: Vec::new() });
     drop(inner);
-    HostBinding(Arc::new(HostBindingOwner { node, id }))
+    HostBinding::new(node, id)
 }
 /// A shared read-only binding of the first `length` bytes mapped from a
 /// descriptor open for writing: it keeps write authority, so mprotect can
@@ -547,7 +565,7 @@ pub fn bind_shared_authority(node: Arc<VNode>, length: u64) -> HostBinding {
     inner.bindings.push(BindingRec { id, pgoff: 0, pages: pages(length), shared: true,
         writable: false, may_write: true, exec: false, parked: Vec::new(), leaves: Vec::new() });
     drop(inner);
-    HostBinding(Arc::new(HostBindingOwner { node, id }))
+    HostBinding::new(node, id)
 }
 // Page-table and VMA stand-ins for the production `ExecImage::map` and
 // `entry_flags`. The host table records the entries exec installs; the flag
@@ -651,7 +669,7 @@ pub fn bind(
         writable: shared && vma.prot.contains(Protection::WRITE), may_write, exec,
         parked: Vec::new(), leaves: Vec::new() });
     drop(inner);
-    Ok(HostBinding(Arc::new(HostBindingOwner { node: handle, id })))
+    Ok(HostBinding::new(handle, id))
 }
 fn publish_host(node: &VNode, io: &dyn MappingIo, length: u64, shared: bool, writable: bool) -> Result<u64, Errno> {
     let mut id = 0;
@@ -690,7 +708,14 @@ impl HostBinding {
     pub fn has_leaf(&self, index: u64) -> bool {
         let inner = self.0.node.map.state.inner.lock();
         inner.bindings.iter().find(|rec| rec.id == self.0.id).unwrap()
-            .leaves.iter().any(|(i, _)| *i == index)
+            .leaves.iter().any(|(i, _, _)| *i == index)
+    }
+    /// The faults this binding's accesses have taken.
+    pub fn faults(&self) -> usize {
+        self.0.faults.load(Ordering::Acquire)
+    }
+    fn new(node: Arc<VNode>, id: u64) -> Self {
+        HostBinding(Arc::new(HostBindingOwner { node, id, faults: AtomicUsize::new(0) }))
     }
     fn access(&self, offset: u64, store: Option<u8>) -> Result<u8, HostFault> {
         let map = &self.0.node.map;
@@ -699,16 +724,41 @@ impl HostBinding {
         if index >= pages(inner.mapped_size) {
             return Err(HostFault::Sigbus);
         }
-        let slot = inner.bindings.iter().position(|r| r.id == self.0.id).unwrap();
+        let mut slot = inner.bindings.iter().position(|r| r.id == self.0.id).unwrap();
         assert!(inner.bindings[slot].covers(index));
         assert!(store.is_none() || inner.bindings[slot].writable);
+        let shared = inner.bindings[slot].shared;
+        // An access a shared binding's entry permits takes no fault: it
+        // reaches the entry's frame directly, as the MMU does.
+        if shared {
+            let entry = inner.bindings[slot].leaves.iter().find(|(i, _, _)| *i == index).copied();
+            if let Some((_, frame, _)) = entry.filter(|entry| store.is_none() || entry.2) {
+                let ptr = (frame.0 as *mut u8).wrapping_add((offset % PAGE_SIZE) as usize);
+                // SAFETY: the entry's reference keeps its host frame; one byte of it.
+                if let Some(byte) = store { unsafe { ptr.write(byte) }; }
+                // SAFETY: as above.
+                return Ok(unsafe { ptr.read() });
+            }
+        }
+        self.0.faults.fetch_add(1, Ordering::AcqRel);
+        if shared && store.is_some() {
+            if let Some(pause) = STORE_FAULT_PAUSE.with(|slot| slot.borrow_mut().take()) {
+                // The fault's lookup, then the pause with no lock held.
+                inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
+                drop(inner);
+                pause();
+                inner = map.state.inner.lock();
+                slot = inner.bindings.iter().position(|r| r.id == self.0.id).unwrap();
+            }
+        }
         // The page a fault maps is production's choice (`fault_frame`, which
         // `resolve_page` calls); only the page-table install is modeled.
         let frame = inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
-        let shared = inner.bindings[slot].shared;
         let cache = inner.pages.get(index).unwrap();
-        if store.is_some() && shared {
-            // As `resolve_page` marks a store fault on a shared page.
+        // As `resolve_page` marks a store fault on a shared page: the entry
+        // it installs is writable. A load maps the page read-only.
+        let writable = store.is_some() && shared;
+        if writable {
             cache.desc().bump_version();
             cache.set(PG_ICACHE_CLEAN | PG_RECEIPT | PG_RECEIPT_GEN, false);
             inner.pages.set_dirty(index, true);
@@ -724,7 +774,10 @@ impl HostBinding {
             }
             rec.parked.iter().find(|(i, _)| *i == index).unwrap().1.frame
         };
-        if !rec.leaves.iter().any(|(i, _)| *i == index) { rec.leaves.push((index, frame)); }
+        match rec.leaves.iter_mut().find(|(i, _, _)| *i == index) {
+            Some(leaf) => *leaf = (index, frame, writable),
+            None => rec.leaves.push((index, frame, writable)),
+        }
         let ptr = (frame.0 as *mut u8).wrapping_add((offset % PAGE_SIZE) as usize);
         if let Some(byte) = store { unsafe { ptr.write(byte) }; }
         let byte = unsafe { ptr.read() };
