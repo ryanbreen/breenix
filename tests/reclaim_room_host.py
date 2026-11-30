@@ -18,6 +18,10 @@ drain take receipts out of the queue while new rows are created, and puts the
 taken receipts back, as a drain whose proof is still blocked does. Every exit
 and every requeue must queue with no allocation, and nothing may be abandoned.
 
+A second schedule parks the taken receipts and ends all but one park; the
+unpark sweep (`unpark_sweep_with_snapshot`) must move each ended park back to
+the pending queue with the allocator still refusing (#3385 review).
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -51,7 +55,7 @@ reserved = re.search(r"static RECLAIM_ROOM_RESERVED:[^;]*;", source).group(0)
 items = [reserved, "pub(crate) " + block(source, "struct ReclaimRoom {"), block(source, "impl ReclaimRoom {"),
          block(source, "impl Drop for ReclaimRoom {")]
 FNS = ["reserve_process_reclaim", "enqueue_reserved_process_reclaim", "push_pending_or_abandon",
-       "enqueue_process_reclaim"]
+       "enqueue_process_reclaim", "unpark_sweep_with_snapshot"]
 # Both trees size a queueing with `room_needed`; this tree's drain holds a
 # taken receipt's room again (`taken_from_queue`).
 for name in ["room_needed", "taken_from_queue"]:
@@ -146,14 +150,39 @@ pub mod task {
     pub mod process_task {
         use core::sync::atomic::Ordering;
 
-        /// The receipt's fields the queueing reads.
+        /// The receipt's fields the queueing and the unpark sweep read.
         pub(crate) struct PendingProcessReclaim {
             pub(crate) pid: u64,
-            pub(crate) parked: Option<()>,
+            pub(crate) parked: Option<ParkRecord>,
+            pub(crate) proof_failures: u32,
             pub(crate) room: Option<ReclaimRoom>,
         }
 
+        pub(crate) mod scheduler {
+            pub(crate) struct RetirementSnapshot;
+        }
+
+        pub(crate) enum UnparkReason {
+            Epoch,
+        }
+
+        /// A park whose end the sweep's snapshot has, or has not, reached.
+        pub(crate) struct ParkRecord {
+            pub(crate) ended: bool,
+        }
+
+        impl ParkRecord {
+            fn unpark_reason(&self, _snapshot: &scheduler::RetirementSnapshot, _row_epoch: u64) -> Option<UnparkReason> {
+                self.ended.then_some(UnparkReason::Epoch)
+            }
+        }
+
+        fn record_unpark(_reason: UnparkReason) {}
+
         pub(crate) static PENDING_PROCESS_RECLAIMS: crate::irq_safe_mutex::IrqSafeMutex<
+            alloc::vec::Vec<PendingProcessReclaim>,
+        > = crate::irq_safe_mutex::IrqSafeMutex::new(alloc::vec::Vec::new());
+        pub(crate) static PARKED_PROCESS_RECLAIMS: crate::irq_safe_mutex::IrqSafeMutex<
             alloc::vec::Vec<PendingProcessReclaim>,
         > = crate::irq_safe_mutex::IrqSafeMutex::new(alloc::vec::Vec::new());
 
@@ -191,7 +220,7 @@ fn create(pid: u64) -> Row {
 /// The exit: its receipt takes the row's room (`defer_process_resources`) and
 /// is queued once PROCESS_MANAGER is released, with every allocation refused.
 fn exit(row: &mut Row) -> bool {
-    let receipt = PendingProcessReclaim { pid: row.pid, parked: None, room: row.exit_reclaim_room.take() };
+    let receipt = PendingProcessReclaim { pid: row.pid, parked: None, proof_failures: 0, room: row.exit_reclaim_room.take() };
     refusing(|| process_task::enqueue_process_reclaim(receipt))
 }
 
@@ -245,6 +274,41 @@ fn an_exit_under_a_refusing_allocator_queues_its_receipt() {
     drop(queued);
     drop(first);
     drop(second);
+    assert_eq!(process_task::held_rooms(), 0, "rooms left held after every receipt and row ended");
+}
+
+/// A parked receipt whose park has ended goes back to the pending queue with
+/// the heap refusing: its room already holds the entry it takes, so the sweep
+/// must not need a fresh allocation to move it (#3385 review).
+#[test]
+fn unpark_under_a_refusing_allocator_queues_each_ended_park() {
+    const ROWS: u64 = 4;
+    let abandoned = ABANDONED.load(Ordering::Acquire);
+    let mut rows: Vec<Row> = (201..201 + ROWS).map(create).collect();
+    for row in rows.iter_mut() {
+        assert!(exit(row), "pid {}'s exit did not queue its receipt", row.pid);
+    }
+    // The drain takes every receipt and parks it; the first park has not ended.
+    for n in 0..ROWS {
+        let mut receipt = take();
+        receipt.parked = Some(process_task::ParkRecord { ended: n != 0 });
+        process_task::PARKED_PROCESS_RECLAIMS.lock().push(receipt);
+    }
+    let refused_before = refused();
+    refusing(|| process_task::unpark_sweep_with_snapshot(process_task::scheduler::RetirementSnapshot, 0));
+    let parked: Vec<PendingProcessReclaim> = core::mem::take(&mut *process_task::PARKED_PROCESS_RECLAIMS.lock());
+    let still: Vec<u64> = parked.iter().map(|receipt| receipt.pid).collect();
+    assert_eq!(still.len(), 1, "receipts whose park ended stayed parked: {still:?}");
+    assert!(parked[0].parked.as_ref().is_some_and(|record| !record.ended), "the unended park left the parked queue");
+    let queued: Vec<PendingProcessReclaim> = core::mem::take(&mut *process_task::PENDING_PROCESS_RECLAIMS.lock());
+    assert_eq!(queued.len() as u64, ROWS - 1, "the ended parks were not queued");
+    assert!(queued.iter().all(|receipt| receipt.parked.is_none()), "a queued receipt still carries its park");
+    assert_eq!(refused() - refused_before, 0, "the sweep asked the allocator for room");
+    assert_eq!(ABANDONED.load(Ordering::Acquire), abandoned, "the sweep abandoned receipts");
+
+    drop(parked);
+    drop(queued);
+    drop(rows);
     assert_eq!(process_task::held_rooms(), 0, "rooms left held after every receipt and row ended");
 }
 '''
