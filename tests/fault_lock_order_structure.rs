@@ -6,9 +6,11 @@
 //!   functions they call, name neither PROCESS_MANAGER nor its acquisitions
 //!   (`manager()`, `try_manager`, `poll_manager`, `with_process_manager`)
 //!   nor `find_process_by_cr3*`.
-//! - No E2.8 fault path sleeps: no path calls `park::wait` or takes the mapping
-//!   lock with a sleeping acquisition, and each architecture's fault paths
-//!   take it through the bounded `fault_mapping` try, with no loop around it.
+//! - The fault paths sleep only in `AddressSpaceCore::resolve_fault` (E2.9):
+//!   no handler or lookup calls `park::wait` or takes the mapping lock with a
+//!   sleeping acquisition, and each architecture's fault paths reach the lock
+//!   through `memory::fault::resolve`. (E2.8's version pinned the bounded
+//!   `fault_mapping` try, which E2.9 keeps for atomic faults only.)
 //! - A signal frame is written only after PROCESS_MANAGER is released: the
 //!   frame writers (found by the user-memory write they reach, not by name)
 //!   take no `Process`, reach no PROCESS_MANAGER acquisition, and no caller
@@ -18,7 +20,7 @@
 //! the property: the PROCESS_MANAGER names, the bounded try, and both frame
 //! checks, which name the parent's own writers (`deliver_pending_signals`,
 //! `deliver_caught_signal_on_syscall_return`) called with `manager_guard`
-//! held. `fault_paths_do_not_sleep` passes on the parent, whose fault paths
+//! held. `fault_paths_sleep_only_through_resolve_fault` passes on the parent, whose fault paths
 //! did not sleep either: it is a guard. `the_fault_try_never_parks` reads a
 //! file the parent does not have: it is a guard of the core's try, whose
 //! behaviour `tools/pagetable-host-tests` drives.

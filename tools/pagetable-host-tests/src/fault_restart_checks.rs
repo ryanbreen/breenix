@@ -12,8 +12,8 @@
 //! filled, a frame, and an install under the page-table lock that rechecks
 //! the entry.
 //!
-//! Check-first: against the pre-change step, which answers every wait with
-//! `Busy` (a refault) and never parks, each case but
+//! Check-first: against the pre-change step, which answers a wait with
+//! `Busy` (a refault) and does not park, each case but
 //! `an_atomic_fault_that_would_wait_does_not_park` fails on its outcome or on
 //! the park it expects. That one is a guard of the atomic rule, which the
 //! pre-change step already kept.
@@ -331,7 +331,7 @@ fn an_allocation_reclaim_cannot_satisfy_fails_after_bounded_waits() {
     let reclaim = Arc::new(Progress::new());
     let mut env = Script { reclaim: Some(reclaim.clone()), ..Script::default() };
     for _ in 0..FAULT_MEMORY_WAITS {
-        // Each reclaim pass makes progress but frees nothing this fault can use.
+        // Each reclaim pass makes progress but frees no frame this fault can use.
         let reclaim = reclaim.clone();
         env = env.then(At::Asleep(Box::new(move || reclaim.advance())));
     }

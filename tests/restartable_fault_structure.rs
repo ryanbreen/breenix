@@ -11,13 +11,13 @@
 //!   clears DAIF.I and DAIF.F only on an EL0 return, so a user-copy fault
 //!   taken in an interrupts-masked section returns masked.
 //! - The interrupt- and exception-return paths on both architectures write
-//!   no signal frame: they name none of the frame writers. The ARM64 IRQ
+//!   no signal frame: they name no frame writer. The ARM64 IRQ
 //!   return runs the continuation (`aarch64_user_work`) after `handle_irq`
 //!   (its EOI) and before the switch decision; the x86 interrupt return hands
 //!   owed work to the continuation (`user_work::redirect_x86`).
 //!
 //! Check-first: each test fails on the parent tree (86bad12bb) on the
-//! property. Its epilogue loads SP from `[x16, #40]` on every EL1 return and
+//! property. Its epilogue loads SP from `[x16, #40]` on its EL1 return and
 //! clears DAIF.I and DAIF.F with one `bic` for both ELs, and both
 //! architectures' interrupt returns call `install_planned_frame`.
 //!

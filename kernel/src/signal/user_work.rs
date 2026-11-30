@@ -27,7 +27,7 @@
 //!   delivers, then returns to Ring 3 itself (`x86_user_work_exit`).
 
 /// What the ARM64 continuation's delivery left for the return. (The x86
-/// continuation returns to Ring 3 itself, or never.)
+/// continuation returns to Ring 3 itself, or does not return.)
 #[cfg(target_arch = "aarch64")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkEnd {
@@ -42,8 +42,8 @@ pub(crate) enum WorkEnd {
 
 /// The IRQ return's continuation, from `boot.S`'s `irq_handler` after
 /// `handle_irq` and before `check_need_resched_and_switch_arm64`, with
-/// interrupts masked. Does nothing for an IRQ taken at EL1 or before per-CPU
-/// data exists, or for a thread that owes nothing. A thread delivery
+/// interrupts masked. Returns at once for an IRQ taken at EL1 or before
+/// per-CPU data exists, or for a thread that owes no work. A thread delivery
 /// abandons is left with a reschedule pending, which the switch decision that
 /// follows carries out.
 #[cfg(target_arch = "aarch64")]
@@ -112,7 +112,7 @@ struct UserFrame {
 
 /// One stash per CPU, written by [`redirect_x86`] and read by
 /// [`x86_user_work_continue`] before it enables interrupts: between the two
-/// this CPU runs only the entry stub's exit, the IRETQ and the entry, all
+/// this CPU runs only the entry stub's exit, the IRETQ and the entry, each
 /// with interrupts masked, so no other thread runs here in between.
 #[cfg(target_arch = "x86_64")]
 struct Stash(core::cell::UnsafeCell<core::mem::MaybeUninit<UserFrame>>);
@@ -169,7 +169,7 @@ core::arch::global_asm!(
 /// Hand a NoSwitch interrupt return's owed work to the continuation: stash
 /// the user context, and point the interrupt return at
 /// [`x86_user_work_entry`] in Ring 0, on this thread's kernel stack top,
-/// with interrupts masked. A thread that owes nothing is left alone.
+/// with interrupts masked. A thread that owes no work is left alone.
 #[cfg(target_arch = "x86_64")]
 pub(crate) fn redirect_x86(
     saved_regs: &crate::task::process_context::SavedRegisters,
@@ -209,8 +209,8 @@ pub(crate) fn redirect_x86(
 /// The x86 continuation, entered from [`x86_user_work_entry`].
 #[cfg(target_arch = "x86_64")]
 extern "C" fn x86_user_work_continue() -> ! {
-    // SAFETY: written by `redirect_x86` on this CPU, which nothing has run
-    // on since but the masked exit, IRETQ and entry.
+    // SAFETY: written by `redirect_x86` on this CPU, on which only the
+    // masked exit, IRETQ and entry have run since.
     let mut user = unsafe { (*STASH[crate::per_cpu::cpu_id()].0.get()).assume_init_read() };
     // Not inside the entry stub's register restore any more.
     crate::per_cpu::clear_preempt_active();
@@ -255,7 +255,7 @@ extern "C" fn x86_user_work_continue() -> ! {
 /// One pass of the x86 continuation's delivery, in task context: what the
 /// syscall return does (`syscall::handler`), plus the default dispositions
 /// it leaves to an interrupt return. True when the thread is stopped and
-/// nothing was delivered.
+/// no signal was delivered.
 #[cfg(target_arch = "x86_64")]
 fn deliver_x86(user: &mut UserFrame) -> bool {
     use crate::signal::delivery::{self, SignalDeliveryResult, X86UserReturn};

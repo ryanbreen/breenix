@@ -144,7 +144,7 @@ pub fn slept_el1_exception_resumes_on_its_own_stack() -> crate::test_framework::
 }
 
 /// An EL1 synchronous exception taken with DAIF.I and DAIF.F set returns
-/// with them set. The pre-E2.9 epilogue clears both on every return.
+/// with them set. The pre-E2.9 epilogue's one return sequence clears both.
 pub fn masked_el1_exception_returns_masked() -> crate::test_framework::registry::TestResult {
     use crate::test_framework::registry::TestResult;
     let daif: u64;

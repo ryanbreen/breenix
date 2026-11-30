@@ -286,7 +286,7 @@ pub(crate) fn check_and_deliver_signals_aarch64(frame: &mut Aarch64ExceptionFram
 }
 
 /// One pass of `check_and_deliver_signals_aarch64`: true when the process is
-/// stopped, or has a stop to take, and nothing was delivered. Sets `abandon`
+/// stopped, or has a stop to take, and no signal was delivered. Sets `abandon`
 /// when the thread must not return to EL0.
 fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame, abandon: &mut bool) -> bool {
     if crate::per_cpu_aarch64::current_thread().is_some_and(|thread| !thread.needs_user_return_check()) {

@@ -20,13 +20,14 @@
 //! its parked contenders through the scheduler, which comes before
 //! PROCESS_MANAGER, so `try_write`'s guard releases with a deferred wake.
 //!
-//! E2.8 does not let a fault sleep. A fault tries the mapping lock a bounded
-//! number of times and does not park; on contention it keeps today's
-//! behaviour, a refault. E2.9 replaces that with a park. Until then each
-//! holder of the mapping lock, shared or exclusive, runs at a raised
-//! preemption depth from acquisition to release: a fault taken with
-//! interrupts masked polls for the lock, so its holder may not be
-//! switched out on that CPU. Acquiring it may still park (`read`, `write`).
+//! A fault resolves through `resolve_fault` (E2.9, §5.2). One that may park
+//! tries the mapping lock once and, when it is held or the page must wait,
+//! parks on a progress sequence and restarts; one that may not (an atomic
+//! context, a nofault copy) tries a bounded number of times and refaults, as
+//! in E2.8. Each holder of the mapping lock, shared or exclusive, runs at a
+//! raised preemption depth from acquisition to release: an atomic fault
+//! polls for the lock, so its holder may not be switched out on that CPU.
+//! Acquiring it may still park (`read`, `write`).
 //!
 //! A writer that is only waiting has parked and is not running. A user-mode
 //! fault stands aside for it (`fault_mapping_or_yield`): its refault returns
@@ -319,7 +320,7 @@ pub enum Lookup<W> {
     Unhandled,
     /// The page is installed, by this fault or another: the access re-executes.
     Resolved,
-    /// The access can never complete: SIGSEGV or SIGBUS for a user access,
+    /// The access cannot complete: SIGSEGV or SIGBUS for a user access,
     /// the uaccess fixup and EFAULT for a kernel copy.
     Signal(u32),
     /// No frame could back the page.
@@ -357,7 +358,7 @@ pub enum Resolution {
     /// The fault would have had to wait and may not: a user access refaults,
     /// a nofault copy takes its fixup.
     Busy,
-    /// A kill ended the fault's wait. Nothing is installed: a user access
+    /// A kill ended the fault's wait. No entry is installed: a user access
     /// returns to the kill at the exit, a kernel copy takes its fixup.
     Killed,
 }
@@ -367,7 +368,7 @@ pub trait FaultEnv {
     /// Park until `progress` moves past `seen` (Killable, no deadline).
     fn park(&self, progress: &Progress, seen: u64) -> ProgressEnd;
     /// Reclaim's progress to wait on for an allocation that failed, with the
-    /// sequence to wait past, or `None` when reclaim reports it cannot make
+    /// sequence to wait past, or no target when reclaim reports it cannot make
     /// progress for this request.
     fn reclaim(&self) -> Option<(&Progress, u64)>;
     /// The fault restarts after a wait, for the `restarts`th time.
@@ -386,20 +387,20 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     /// architectures' fault handlers call.
     ///
     /// * `Atomic`: the bounded try (E2.8); a busy lock or a wait is `Busy`,
-    ///   a refault or a nofault copy's fixup. It never parks.
+    ///   a refault or a nofault copy's fixup. It does not park.
     /// * `Sleepable`: one try, standing aside for a waiting writer. A busy
     ///   lock, or a lookup that must wait, parks on the progress sequence it
     ///   read while it still held what told it to wait (the space's change
     ///   sequence, read before the try or under the lock; a wait target's,
     ///   read by the lookup under the lock), with the mapping lock dropped.
     ///   A wait that ends by the target moving, or by a wake, restarts the
-    ///   fault from the top: nothing from the earlier lookup is kept, so the
-    ///   VMA, its protection, its identity and the entry are all looked up
-    ///   again. A kill ends it with nothing installed; a park that could not
+    ///   fault from the top: no result of the earlier lookup is kept, so the
+    ///   VMA, its protection, its identity and the entry are looked up
+    ///   again. A kill ends it before it installs an entry; a park that could not
     ///   reserve its queue entry fails as out of memory; a refused park is
     ///   `Busy`. A lookup that finds no memory waits on reclaim's progress
-    ///   at most `FAULT_MEMORY_WAITS` times, and not at all when reclaim
-    ///   reports it cannot make progress.
+    ///   at most `FAULT_MEMORY_WAITS` times, and returns at once when
+    ///   reclaim reports it cannot make progress.
     pub fn resolve_fault<E: FaultEnv, W: AsRef<Progress>>(
         &self,
         env: &E,

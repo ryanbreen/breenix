@@ -27,7 +27,7 @@ impl Regime {
     /// Enter for a fault: `from_user` for a user-mode access; `may_sleep`
     /// when it is a user-mode access or a user-copy routine's, and the
     /// interrupted context had interrupts enabled. `atomic_level` keeps the
-    /// one preemption level x86's handler has always held around an atomic
+    /// one preemption level x86's handler held before E2.9 around an atomic
     /// resolution.
     pub(crate) fn enter(from_user: bool, may_sleep: bool, atomic_level: bool) -> Self {
         let level = (from_user && may_sleep).then(crate::task::park::Braked::new);
@@ -115,7 +115,7 @@ pub(crate) fn busy_refaults() -> bool {
     !crate::syscall::userptr::uaccess_nofault()
 }
 
-/// A kill ended the fault's wait, and nothing is installed. A user-mode
+/// A kill ended the fault's wait, and no entry is installed. A user-mode
 /// access returns to user mode and is taken at once by an interrupt, whose
 /// return runs the continuation that carries out the kill
 /// (`signal::user_work`); true. A kernel copy takes its fixup, so its syscall

@@ -4998,12 +4998,12 @@ fn validate_abort_dispatch_preserves_resume_state(source: &str) -> Result<(), St
     Ok(())
 }
 
-/// E2.9: an x86 interrupt return writes no frame and delivers nothing; the
+/// E2.9: an x86 interrupt return writes no frame and delivers no signal; the
 /// return-to-user continuation does (`signal::user_work::deliver_x86`), in
 /// task context. Its Terminated arm abandons the return to Ring 3
 /// (`abandon_syscall_return`: the thread is marked terminated and halts until
-/// the scheduler switches it out), rolls nothing back, and does not return
-/// first.
+/// the scheduler switches it out), with no rollback and no return before
+/// it.
 fn validate_terminated_signal_dispatch_switches_to_idle(source: &str) -> Result<(), String> {
     let body = function_body(source, "deliver_x86")
         .ok_or_else(|| "missing fn deliver_x86".to_string())?;

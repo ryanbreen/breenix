@@ -1794,6 +1794,72 @@ The builder resolved these details against the code. Each has one sentence of re
 - **Boot.** One ARM64 QEMU boot of the cases that fault: restart depends on the hardware's exception
   return.
 
+#### E2.9 as built: deviations (ruling DEV-39(2))
+
+The builder resolved these details against the code. Each has one sentence of reason.
+
+- **The seam's shape.** It is `AddressSpaceCore::resolve_fault(env, from_user, mode, lookup) -> Resolution`,
+  with the lookup a closure run under the mapping lock shared and a `FaultEnv` for the park, and
+  `memory::fault` maps `Resolution` to the handlers' `FaultOutcome`, because the address, the access and
+  what to look up (copy-on-write, stack growth, anonymous, shared-memory and file pages) are each
+  architecture handler's, while the protocol is common and compiles on the host unchanged.
+- **The restart runs inside `resolve_fault`.** After a wait the fault takes the lock again and repeats the
+  whole lookup from the start, instead of returning for the access to re-execute,
+  so the retry count and the memory-wait bound survive the restart.
+- **One wait target for the mapping lock and the mmap still installing.** A busy lock and a page of a VMA
+  whose population is in flight (`Vma::reservation`, #3232's window between population and bind) both
+  park, Killable, on the space's change sequence (`sync::Progress`, moved after each exclusive release),
+  because the mmap installs each batch in an exclusive section, so one sequence covers both without a
+  per-lock kill path.
+- **Atomic faults keep E2.8's bounded try** rather than one try, because that is the behaviour E2.8
+  recorded and its host checks pin.
+- **A user-mode fault takes one `park::Braked` level before it unmasks**, so it runs in a syscall's regime
+  (depth and baseline 1) and parks the way a syscall does, because an interrupt return could otherwise
+  preempt a user thread in kernel mode at depth 0, a state the dispatch paths do not restore for user
+  threads (`memory::fault::Regime`). The continuation does the same.
+- **Only user-mode faults and the user-copy routine's faults sleep.** Other kernel accesses to user memory
+  stay atomic, because they have no fixup to unwind through when a kill ends the wait.
+- **Memory waits fail at once in the kernel.** E1 publishes no reclaim progress sequence, so the kernel's
+  `KernelFaultEnv::reclaim` answers `None` and a fault with no frame ends as `OutOfMemory`, which E1's rule delivers as
+  SIGKILL (not the plan's SIGBUS); a park that cannot reserve its queue entry also ends as
+  `OutOfMemory`. The host check drives the bounded waits (`FAULT_MEMORY_WAITS`) with a model reclaimer. <!-- claim-lint:ok: `None` is the return value of KernelFaultEnv::reclaim in kernel/src/memory/address_space.rs, not a count. -->
+- **A kill ends a user-mode fault by refaulting with an interrupt armed** (x86's reschedule vector,
+  ARM64's wake SGI), whose return runs the continuation that takes the kill, because the ARM64 sync
+  epilogue's return to EL0 makes no return-to-user check of its own.
+- **The file mapping's own retries keep their refault.** `file_map::resolve_page`'s busy `MapState` try
+  and its pending size transition have no progress sequence yet; E3-11's page states give them one, and
+  the page cache is lane A's.
+- **The x86 continuation runs behind a Ring 0 redirect.** The timer's EOI and the user CR3 restore are the
+  Tier-1 entry stub's last steps before IRETQ, so `user_work::redirect_x86` stashes the user context per
+  CPU and points the IRETQ at `x86_user_work_entry` on the thread's kernel stack top, interrupts masked;
+  the continuation returns to Ring 3 with its own IRETQ, because that runs it after the EOI without a
+  Tier-1 edit. A thread a switch just dispatched re-arms the reschedule vector instead, because its
+  return runs on another thread's stack.
+- **The ARM64 continuation is called from `boot.S`'s `irq_handler`**, after `handle_irq` and before
+  `check_need_resched_and_switch_arm64`, because inside the switch path the per-CPU switch state is in
+  flight.
+- **`user_work` is the existing return-work hint** (`Thread::needs_user_return_check`), and the masked
+  exit's recheck re-arms an interrupt rather than looping, because a frame that could not be written
+  leaves the hint set and a loop would spin with interrupts masked.
+- **x86's syscall return keeps its own frame write** in `syscall/handler.rs`, a Tier-1 file, which already
+  runs in task context and now writes through the faulting copy; ARM64's syscall return and its
+  continuation share one writer, and the structure test pins that no interrupt or exception return
+  writes a frame.
+- **The signal raise keeps `fault_manager`'s bounded poll.** The `Busy`-returns-`Resolved` the plan lists
+  is the resolution path's (`interrupts.rs:980` at f52fd83c), which E2.8 removed; raising the signal is a
+  separate PROCESS_MANAGER section that a later class conversion can move.
+- **The kernel tests are in the `boot_tests` registry**, which hosts the in-kernel tests, and are driven
+  by an EL1 `brk` the probe handles (`arch_impl/aarch64/sync_return_probe.rs`), because a kernel test
+  thread has no user address space to take a user-copy fault in; the epilogue under test is the same.
+  The probe overwrites this CPU's `user_rsp_scratch` after it unmasks and parks, which is the stale-slot
+  return without depending on a migration that cannot be forced for a parked thread.
+- **One host case is a guard.** `an_atomic_fault_that_would_wait_does_not_park` passes on the seam,
+  whose atomic answer was already `Busy`; the other 10 fail on it. The continuation's own checks are the
+  structure test's, since it is a mechanism the PR adds.
+- **E2.8's checks follow the moved names.** `fault_lock_order_structure.rs` checks the handlers reach the
+  mapping lock through `memory::fault::resolve` and that only `resolve_fault` sleeps;
+  `context_restore_structure.rs`'s timer, dispatch and terminated-delivery checks read the continuation.
+
 ### E2.10a-f: preemptible syscalls by class
 
 - **Scope.** §4.4-§4.5, one PR per class. 10a carries this group's Tier-1 commit: the class table, the
