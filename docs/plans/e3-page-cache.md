@@ -2904,6 +2904,12 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   checks no longer count dirty pages, which are frames; the failed-mount retirement check counts host
   frames. A host test thread has its own decoded-node budget (`node_cache::decoded_heap`), because the
   process-wide one made `large_directory_cost`'s decode bound depend on the checks running beside it.
+- **E3-8, the cache index's storage (4.2).** `CacheIndex` keeps its entries in the fallible chunked
+  `OrderedMap` (`breenfs/ordered.rs`) rather than E3-6's sorted vector, with the same reservation before
+  the open or create that records an entry, because written files now keep their caches in the index and
+  an empty directory's idle cache leaves it at each close and returns at each open, so each update moved
+  the entries after it (the rig's small-files rows: 1.87 billion entries moved on insert in one sample). The
+  index's interface to the rest of the mount is unchanged.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 

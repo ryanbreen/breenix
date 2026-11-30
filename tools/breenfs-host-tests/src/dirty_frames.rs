@@ -80,7 +80,7 @@ fn a_written_file_reads_back_after_fsync_with_no_device_read() {
 /// `materialize` completes, then page 5 is read. The read returns G's bytes
 /// with 0 device reads, and page 5 is still G's Writeback page. The old tree
 /// kept installed pages in no reclaimable cache, so this guards the rule the
-/// PR adds; it is red there all the same (4 device reads at the check
+/// PR adds; it is red there even so (4 device reads at the check
 /// commit), because the old cache held no page 5, and the read's miss read
 /// the reclaimed pages after it ahead.
 #[test]
@@ -470,11 +470,11 @@ fn the_cache_invariant_holds_after_every_step_seed_e3080001() {
 
 /// The cache index under many kept caches: 2,000 written files keep their
 /// caches (and pages) in the mount's index, then an empty directory is opened
-/// and closed 200 times, as every path walk through it does. Each close takes
+/// and closed 200 times, as a path walk through it does. Each close takes
 /// the directory's idle cache out of the index and each open puts it back;
 /// those 400 updates move at most a chunk's worth of entries each, not the
-/// whole index. Red on the old tree, whose sorted-vector index moved every
-/// entry after the directory's on each update (the rig's small-files row:
+/// whole index. Red on the old tree, whose sorted-vector index moved the
+/// entries after the directory's on each update (the rig's small-files row:
 /// 1.87 billion entries moved on insert in one sample).
 #[test]
 fn index_updates_move_few_entries_beside_many_kept_caches() {

@@ -874,65 +874,68 @@ struct RetainedCache {
     incarnation: u64,
     map: MapState,
 }
-// The mount's cache index (4.2): entries sorted by inode, in a vector whose
-// growth is reserved fallibly (`reserve`) before the open or create that
-// records an entry changes anything.
+// The mount's cache index (4.2): entries by inode in the fallible ordered
+// map (`OrderedMap`), whose room `reserve` sets aside before the open or
+// create that records an entry changes anything. An insert or removal moves
+// at most a chunk of entries, so the idle caches of directories leaving the
+// index at each close and returning at each open cost the same beside many
+// kept caches as beside a few.
 #[derive(Default)]
-struct CacheIndex(Vec<(u64, RetainedCache)>);
+struct CacheIndex(OrderedMap<u64, RetainedCache>);
 impl CacheIndex {
-    fn find(&self, ino: u64) -> Result<usize, usize> {
-        self.0.binary_search_by_key(&ino, |(key, _)| *key)
-    }
     fn get(&self, ino: &u64) -> Option<&RetainedCache> {
-        self.find(*ino).ok().map(|slot| &self.0[slot].1)
+        self.0.get(ino)
     }
     fn contains_key(&self, ino: &u64) -> bool {
-        self.find(*ino).is_ok()
+        self.0.contains_key(ino)
     }
     #[cfg(test)]
     fn len(&self) -> usize {
         self.0.len()
     }
     fn remove(&mut self, ino: &u64) -> Option<RetainedCache> {
-        self.find(*ino).ok().map(|slot| {
-            #[cfg(test)]
-            cache_index_growth::moved(self.0.len() - slot - 1);
-            self.0.remove(slot).1
-        })
+        #[cfg(test)]
+        let before = super::ordered::measurement::moved();
+        let removed = self.0.remove(ino);
+        #[cfg(test)]
+        cache_index_growth::moved((super::ordered::measurement::moved() - before) as usize);
+        removed
     }
     fn retain(&mut self, mut keep: impl FnMut(&u64, &RetainedCache) -> bool) {
-        self.0.retain(|(ino, kept)| keep(ino, kept));
+        self.0.retain(|ino, kept| keep(ino, kept));
     }
     // The entries from inode `from` on.
     fn from(&self, from: u64) -> impl Iterator<Item = (&u64, &RetainedCache)> {
-        let slot = self.0.partition_point(|(ino, _)| *ino < from);
-        self.0[slot..].iter().map(|(ino, kept)| (ino, kept))
+        self.0.range(from..)
     }
     // Room for one more entry, or ENOMEM.
     fn reserve(&mut self) -> Result<(), Errno> {
-        if self.0.len() < self.0.capacity() {
+        if self.0.reserved() != 0 {
             return Ok(());
         }
         #[cfg(test)]
         if cache_index_growth::refused() {
             return Err(Errno(ENOMEM));
         }
-        self.0.try_reserve(1).map_err(|_| Errno(ENOMEM))
+        self.0.reserve_inserts(1).map_err(|_| Errno(ENOMEM))
     }
     // Record `kept` for `ino`, replacing an entry, in room `reserve` made.
     // With no room reserved the entry is not recorded, rather than grown
     // into: the cache then lives only as long as its VNodes, as it did
     // before the index.
     fn insert(&mut self, ino: u64, kept: RetainedCache) {
-        match self.find(ino) {
-            Ok(slot) => self.0[slot].1 = kept,
-            Err(slot) if self.0.len() < self.0.capacity() => {
-                #[cfg(test)]
-                cache_index_growth::moved(self.0.len() - slot);
-                self.0.insert(slot, (ino, kept))
-            }
-            Err(_) => {}
+        if let Some(slot) = self.0.get_mut(&ino) {
+            *slot = kept;
+            return;
         }
+        if self.0.reserved() == 0 {
+            return;
+        }
+        #[cfg(test)]
+        let before = super::ordered::measurement::moved();
+        self.0.insert_reserved(ino, kept);
+        #[cfg(test)]
+        cache_index_growth::moved((super::ordered::measurement::moved() - before) as usize);
     }
 }
 // Mapping pins are held separately until cache retirement or stopped-service

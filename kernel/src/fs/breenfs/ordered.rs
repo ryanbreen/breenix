@@ -11,6 +11,21 @@ use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::ops::{Bound, RangeBounds};
 
+/// Host checks: the entries this thread's inserts and removals moved within
+/// and between chunks, and the chunk slots its directory updates moved.
+#[cfg(test)]
+pub mod measurement {
+    use core::cell::Cell;
+    std::thread_local! {
+        static MOVED: Cell<u64> = const { Cell::new(0) };
+    }
+    pub fn moved() -> u64 {
+        MOVED.with(Cell::get)
+    }
+    pub(super) fn add(entries: usize) {
+        MOVED.with(|moved| moved.set(moved.get() + entries as u64));
+    }
+}
 /// The heap refused the memory an insert or a reservation needs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NoMemory;
@@ -121,6 +136,8 @@ impl<K, V> OrderedMap<K, V> {
         Ok(chunk)
     }
     fn retire_chunk(&mut self, index: usize) {
+        #[cfg(test)]
+        measurement::add(self.chunks.len() - index - 1);
         let chunk = self.chunks.remove(index);
         debug_assert!(chunk.is_empty());
         // A spare can be pushed without allocating only into existing room.
@@ -200,6 +217,8 @@ impl<K: Ord, V> OrderedMap<K, V> {
         };
         if self.chunks[c].len() < CAP {
             let len = self.chunks[c].len();
+            #[cfg(test)]
+            measurement::add(len - i);
             self.chunks[c].insert(i, (key, value));
             self.count(len, -1);
             self.count(len + 1, 1);
@@ -218,6 +237,8 @@ impl<K: Ord, V> OrderedMap<K, V> {
         right.extend(self.chunks[c].drain(HALF..));
         self.count(CAP, -1);
         let (target, at) = if i <= HALF { (c, i) } else { (c + 1, i - HALF) };
+        #[cfg(test)]
+        measurement::add(HALF + self.chunks.len() - c - 1 + HALF);
         self.chunks.insert(c + 1, right);
         let len = self.chunks[target].len();
         self.chunks[target].insert(at, (key, value));
@@ -249,6 +270,8 @@ impl<K: Ord, V> OrderedMap<K, V> {
     }
     fn remove_at(&mut self, c: usize, i: usize) -> (K, V) {
         let len = self.chunks[c].len();
+        #[cfg(test)]
+        measurement::add(len - i - 1);
         let entry = self.chunks[c].remove(i);
         self.count(len, -1);
         self.len -= 1;
@@ -261,6 +284,8 @@ impl<K: Ord, V> OrderedMap<K, V> {
         // so removals do not leave one chunk per entry.
         if len - 1 < CAP / 4 && c + 1 < self.chunks.len() && len - 1 + self.chunks[c + 1].len() <= HALF {
             let next = self.chunks[c + 1].len();
+            #[cfg(test)]
+            measurement::add(next);
             self.count(next, -1);
             self.count(len - 1, -1);
             let (left, right) = self.chunks.split_at_mut(c + 1);
