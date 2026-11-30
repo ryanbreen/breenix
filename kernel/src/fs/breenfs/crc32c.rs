@@ -22,8 +22,6 @@
 //! cores report the same feature, as the cores of one machine do on the
 //! targets Breenix runs on (identical virtual CPUs under a hypervisor; one
 //! x86 processor model). ARMv8.1-A makes the CRC32 instructions mandatory.
-//!
-//! `crc32c_copy.rs` adds routines that copy as they checksum.
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -63,13 +61,13 @@ static TABLES: [[u32; 256]; 8] = tables();
 
 /// Advance `crc` over one byte.
 #[inline(always)]
-pub(crate) fn table_byte(crc: u32, byte: u8) -> u32 {
+fn table_byte(crc: u32, byte: u8) -> u32 {
     TABLES[0][((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8)
 }
 
 /// Advance `crc` over the eight bytes of `word`, first byte in the low bits.
 #[inline(always)]
-pub(crate) fn table_word(crc: u32, word: u64) -> u32 {
+fn table_word(crc: u32, word: u64) -> u32 {
     let x = word ^ u64::from(crc);
     let at = |shift: u32| ((x >> shift) & 0xff) as usize;
     TABLES[7][at(0)]
@@ -111,17 +109,17 @@ pub fn update_table(crc: u32, bytes: &[u8]) -> u32 {
 /// The CRC-32C instruction, one word or one byte at a time. Callers have
 /// established that the CPU implements it (`hardware_available`).
 #[cfg(target_arch = "aarch64")]
-pub(crate) mod hardware {
+mod hardware {
     use core::arch::aarch64::{__crc32cb, __crc32cd};
 
     #[inline]
     #[target_feature(enable = "crc")]
-    pub(crate) unsafe fn word(crc: u32, word: u64) -> u32 {
+    pub(super) unsafe fn word(crc: u32, word: u64) -> u32 {
         __crc32cd(crc, word)
     }
     #[inline]
     #[target_feature(enable = "crc")]
-    pub(crate) unsafe fn byte(crc: u32, byte: u8) -> u32 {
+    pub(super) unsafe fn byte(crc: u32, byte: u8) -> u32 {
         __crc32cb(crc, byte)
     }
 }
@@ -131,9 +129,9 @@ pub(crate) mod hardware {
 /// not through a target feature, so that no SSE register can appear in kernel
 /// code that does not save them.
 #[cfg(target_arch = "x86_64")]
-pub(crate) mod hardware {
+mod hardware {
     #[inline]
-    pub(crate) unsafe fn word(crc: u32, word: u64) -> u32 {
+    pub(super) unsafe fn word(crc: u32, word: u64) -> u32 {
         let mut value = u64::from(crc);
         // SAFETY: the caller established SSE4.2; CRC32 touches no memory or flags.
         unsafe {
@@ -143,7 +141,7 @@ pub(crate) mod hardware {
         value as u32
     }
     #[inline]
-    pub(crate) unsafe fn byte(crc: u32, byte: u8) -> u32 {
+    pub(super) unsafe fn byte(crc: u32, byte: u8) -> u32 {
         let mut value = crc;
         // SAFETY: as for `word`.
         unsafe {

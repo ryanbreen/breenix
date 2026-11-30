@@ -5,7 +5,7 @@ use super::preempt::preemption_point;
 use super::{
     btree::{self, NodeStore},
     commit::{self, Committer},
-    crc32c, crc32c_copy,
+    crc32c,
     format::{
         self, BlockPtr, DirRecord, Extent, Inode, Key, Root, Superblock, Time, Xattr, BLOCK_SIZE,
     },
@@ -2526,25 +2526,11 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     // Logical runs are bounded to 1 MiB (design 1.2); fragmented FREE space
     // can require several physical extents for one such run.
     fn replace_extent(&mut self, ino: u64, off: u64, bytes: &[u8]) -> Result<(), Error> {
-        let count = bytes.len() / BLOCK_SIZE;
         let mut crcs = Vec::new();
-        crcs.try_reserve_exact(count).map_err(|_| Error::ENOMEM)?;
-        // Publication's data copy: a refusal drops the preparation's copy of
-        // frozen N, which restarts from its seed (DEV-88(3)). One pass fills
-        // it and computes each block's CRC from the words it stores, so the
-        // REF's CRCs describe the bytes publication writes and publication
-        // does not compute them again (gap plan M5; commit.rs DataCheck).
-        let mut staged = Vec::new();
-        staged.try_reserve_exact(count * BLOCK_SIZE).map_err(|_| Error::ENOMEM)?;
-        for (to, from) in staged.spare_capacity_mut()[..count * BLOCK_SIZE]
-            .chunks_exact_mut(BLOCK_SIZE)
-            .zip(bytes.chunks_exact(BLOCK_SIZE))
-        {
-            preemption_point();
-            crcs.push(crc32c_copy::checksum_copy(to, from));
-        }
-        // SAFETY: checksum_copy initialized each of the count blocks.
-        unsafe { staged.set_len(count * BLOCK_SIZE) };
+        crcs.try_reserve_exact(bytes.len() / BLOCK_SIZE).map_err(|_| Error::ENOMEM)?;
+        crcs.extend(bytes
+            .chunks_exact(BLOCK_SIZE)
+            .map(|bytes| { preemption_point(); crc32c::checksum(bytes) }));
         let mut done = 0;
         let mut goal = self.data_goal(ino, off)?;
         while done < crcs.len() {
@@ -2552,12 +2538,10 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
             let (addr, blocks) = self.txn.allocate_data_run(&crcs[done..], goal)?;
             goal = addr.checked_add(blocks);
             let next = done + blocks as usize;
-            let run = if done == 0 && next == count {
-                core::mem::take(&mut staged)
-            } else {
-                split_run(&staged[done * BLOCK_SIZE..next * BLOCK_SIZE], &crcs[done..next])?
-            };
-            self.data.put(addr, run).map_err(|_| Error::ENOMEM)?;
+            // Publication's data copy: a refusal drops the preparation's
+            // copy of frozen N, which restarts from its seed (DEV-88(3)).
+            self.data.put(addr, format::copied(&bytes[done * BLOCK_SIZE..next * BLOCK_SIZE])?)
+                .map_err(|_| Error::ENOMEM)?;
             self.insert(
                 ino,
                 self.inode_key(ino, format::EXTENT, off + (done * BLOCK_SIZE) as u64),
@@ -3020,19 +3004,6 @@ impl<'a, S: NodeStore + 'a> Files<'a, S> {
     }
 }
 pub(super) const ORPHAN_OBJECT: u64 = 0xffff_ffff_ffff_ff00;
-/// One run's copy when free space split a range across several runs. The
-/// copy is made after the CRCs were computed, so it is checked against them,
-/// as publication did before F5 (gap plan M5).
-fn split_run(staged: &[u8], crcs: &[u32]) -> Result<Vec<u8>, Error> {
-    let run = format::copied(staged)?;
-    for (block, &crc) in run.chunks_exact(BLOCK_SIZE).zip(crcs) {
-        preemption_point();
-        if crc32c::checksum(block) != crc {
-            return Err(Error::EIO);
-        }
-    }
-    Ok(run)
-}
 fn root_inode(generation: u64, at: Time) -> Inode {
     Inode {
         mode: 0o40755, nlink: 2, parent: 2, next_index: 2, created_generation: generation,
