@@ -17,9 +17,14 @@
 //! `an_atomic_fault_that_would_wait_does_not_park` fails on its outcome or on
 //! the park it expects. That one is a guard of the atomic rule, which the
 //! pre-change step already kept.
+//!
+//! The #3377 review's cases (a kill pending when a wake wins, a kill in one
+//! of a handler's steps, a wait that cannot register) fail on the review
+//! seam (`FaultSteps::step` runs every step; `kill_pending` is not read; a
+//! park with no queue entry is out of memory) on their outcome.
 use crate::address_space_checks::HostCpu;
 use crate::memory::address_space_core::{
-    install_absent, AddressSpaceCore, FaultEnv, FaultMode, Installed, Lookup, PageInstall, Resolution,
+    install_absent, AddressSpaceCore, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, PageInstall, Resolution,
     FAULT_MEMORY_WAITS,
 };
 use crate::sync::sleep_lock::{Progress, ProgressEnd};
@@ -315,8 +320,69 @@ fn a_change_before_registration_ends_the_wait_without_sleeping() {
 }
 
 #[test]
-fn a_failed_park_is_a_permanent_failure() {
-    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+fn a_kill_that_arrives_with_the_wake_installs_nothing() {
+    // The wake (or the advance before registering) wins the park word; the
+    // kill is pending by the time the fault would look again (#3377 review).
+    for from_user in [true, false] {
+        for asleep in [true, false] {
+            let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+            let frames = Frames::with(&[100]);
+            let lookups = Cell::new(0);
+            let kill = Cell::new(false);
+            let munmap = RefCell::new(Some(space.write()));
+            let change: Box<dyn FnOnce() + '_> = Box::new(|| {
+                drop(munmap.borrow_mut().take());
+                kill.set(true);
+            });
+            let step = if asleep { At::Asleep(change) } else { At::BeforeRegistering(change) };
+            let env = Script { kill: Some(&kill), ..Script::default() }.then(step);
+            let end = space.resolve_fault(&env, from_user, FaultMode::Sleepable, |map| {
+                lookup(&space, map, BASE, true, &frames, &lookups)
+            });
+            let case = format!("from_user={from_user} asleep={asleep}");
+            assert_eq!(end, Resolution::Killed, "{case}");
+            assert_eq!(lookups.get(), 0, "{case}: nothing is looked up once the kill is pending");
+            assert!(space.tables().leaves.is_empty(), "{case}: nothing is installed after the kill");
+        }
+    }
+}
+
+#[test]
+fn a_kill_in_one_step_ends_the_handler_before_the_next_step() {
+    // A kernel copy's copy-on-write step waits and is killed; the handler's
+    // next step would back an absent writable page and retry the copy
+    // (#3377 review). A user access's steps end the same way.
+    for from_user in [true, false] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let frames = Frames::with(&[100]);
+        let lookups = Cell::new(0);
+        let sibling = RefCell::new(Some(space.write()));
+        let env = Script::default().then(At::Ends(
+            ProgressEnd::Killed,
+            Box::new(|| drop(sibling.borrow_mut().take())),
+        ));
+        let steps = FaultSteps::new();
+        let cow = steps.step(|| {
+            space.resolve_fault(&env, from_user, FaultMode::Sleepable, |_| Lookup::<Arc<Progress>>::Unhandled)
+        });
+        assert_eq!(cow, Resolution::Killed, "from_user={from_user}");
+        let mapping = steps.step(|| {
+            space.resolve_fault(&env, from_user, FaultMode::Sleepable, |map| {
+                lookup(&space, map, BASE, true, &frames, &lookups)
+            })
+        });
+        assert_eq!(mapping, Resolution::Killed, "from_user={from_user}: the next step ends with the kill");
+        assert_eq!(lookups.get(), 0, "from_user={from_user}: the next step looks nothing up");
+        assert!(space.tables().leaves.is_empty(), "from_user={from_user}: nothing is installed after the kill");
+    }
+}
+
+#[test]
+fn a_wait_that_cannot_register_refaults_and_a_reclaim_wait_fails() {
+    // The mapping lock held by a munmap; the park finds no memory for its
+    // queue entry. The fault refaults (`Busy`), as before E2.9, and waits
+    // for nothing a frame would buy.
+    let space = self::space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
     let frames = Frames::with(&[100]);
     let lookups = Cell::new(0);
     let munmap = RefCell::new(Some(space.write()));
@@ -324,9 +390,30 @@ fn a_failed_park_is_a_permanent_failure() {
         ProgressEnd::NoMemory,
         Box::new(|| drop(munmap.borrow_mut().take())),
     ));
-    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::OutOfMemory);
-    assert_eq!((lookups.get(), env.restarts.get()), (0, 0), "the fault does not run again");
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Busy);
+    assert_eq!((lookups.get(), env.restarts.get()), (0, 0), "the fault does not run again here");
     assert!(space.tables().leaves.is_empty());
+
+    // A page of an mmap that has its frames and is still installing them
+    // (#3377 review): the same refault, with no frame taken.
+    let space = self::space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    space.write().reserved.insert(BASE);
+    let lookups = Cell::new(0);
+    let env = Script::default().then(At::Ends(ProgressEnd::NoMemory, Box::new(|| {})));
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Busy);
+    assert_eq!(lookups.get(), 1);
+    assert_eq!(frames.free.lock().unwrap().len(), 1, "the fault allocated nothing");
+
+    // A wait on reclaim that cannot register: no frame and no wait, so out
+    // of memory (E1's rule).
+    let space = self::space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let none = Frames::default();
+    let lookups = Cell::new(0);
+    let reclaim = Arc::new(Progress::new());
+    let env = Script { reclaim: Some(reclaim), ..Script::default() }
+        .then(At::Ends(ProgressEnd::NoMemory, Box::new(|| {})));
+    assert_eq!(resolve(&space, &env, BASE, true, &none, &lookups), Resolution::OutOfMemory);
+    assert_eq!((env.parks.get(), lookups.get()), (1, 1));
 }
 
 #[test]

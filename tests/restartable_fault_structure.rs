@@ -21,6 +21,9 @@
 //! clears DAIF.I and DAIF.F with one `bic` for both ELs, and both
 //! architectures' interrupt returns call `install_planned_frame`.
 //!
+//! The #3377 review's x86 return-path findings and the kill's interrupt are
+//! checked at the end of this file, against the review seam.
+//!
 //! Host-side only: a text read of the tree.
 //! Run: `scripts/run-structure-tests.sh restartable_fault_structure`.
 
@@ -211,4 +214,93 @@ fn x86_interrupt_return_hands_owed_work_to_the_continuation() {
         code.contains("user_work::redirect_x86("),
         "the x86 interrupt return does not hand owed work to the continuation"
     );
+}
+
+// ------------------------------------------------- #3377 review answers
+//
+// Check-first against the review seam 20fc099c7: each test below fails there
+// on its property.
+
+/// The text from `open` (at the first occurrence of `start` in `code`) to
+/// its matching `close`, inclusive; `code` has comments and strings blanked.
+fn delimited<'a>(code: &'a str, start: &str, open: u8, close: u8) -> &'a str {
+    let at = code.find(start).unwrap_or_else(|| panic!("no `{start}`"));
+    let bytes = code.as_bytes();
+    let first = at + code[at..].bytes().position(|b| b == open).unwrap_or_else(|| panic!("no body after `{start}`"));
+    let mut depth = 0usize;
+    for (offset, &b) in bytes[first..].iter().enumerate() {
+        if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 {
+                return &code[first..=first + offset];
+            }
+        }
+    }
+    panic!("unbalanced body after `{start}`")
+}
+
+/// The braced body that follows `start`.
+fn body<'a>(code: &'a str, start: &str) -> &'a str {
+    delimited(code, start, b'{', b'}')
+}
+
+/// The x86 dispatch arm re-arms an interrupt for the continuation without
+/// asking for a reschedule: one that also requests a switch lets two
+/// signalled threads hand the CPU to each other forever, neither reaching
+/// its continuation.
+#[test]
+fn x86_dispatch_rearm_requests_no_reschedule() {
+    let switch = rust_code(&repo_text("kernel/src/interrupts/context_switch.rs"));
+    let arm = body(&switch, "fn deliver_signals_on_user_return(");
+    assert!(
+        !arm.contains("retry_after_interrupts_x86("),
+        "the dispatch arm re-arms with `retry_after_interrupts_x86`, which requests a reschedule"
+    );
+    assert!(arm.contains("arm_user_work_x86("), "the dispatch arm does not re-arm the continuation's interrupt");
+    let scheduler = rust_code(&repo_text("kernel/src/task/scheduler.rs"));
+    let rearm = body(&scheduler, "pub fn arm_user_work_x86(");
+    for request in ["RESCHED_REQUESTED", "set_need_resched"] {
+        assert!(!rearm.contains(request), "`arm_user_work_x86` requests a reschedule (`{request}`)");
+    }
+    assert!(rearm.contains("RETRY_VECTOR"), "`arm_user_work_x86` sends no self-interrupt");
+}
+
+/// A killed user-mode fault arms its interrupt only once the fault's regime
+/// has masked interrupts again, so the interrupt is taken from user mode,
+/// where its return runs the continuation, not in kernel mode on the way out.
+#[test]
+fn a_killed_fault_arms_its_interrupt_after_remasking() {
+    let code = rust_code(&repo_text("kernel/src/memory/fault.rs"));
+    let release = body(&code, "impl Drop for Regime");
+    const ARMS: &[&str] = &["send_sgi(", "arm_user_work_x86(", "retry_after_interrupts_x86("];
+    let outside = code.replacen(release, "", 1);
+    for arm in ARMS {
+        assert!(!outside.contains(arm), "fault.rs arms `{arm}` outside the regime's release");
+    }
+    let masked = release.find("arch_disable_interrupts()").expect("the release masks interrupts");
+    let armed = ARMS.iter().filter_map(|arm| release.find(arm)).min().expect("the release arms the kill's interrupt");
+    assert!(masked < armed, "the release arms the kill's interrupt before it masks interrupts");
+}
+
+/// x86 writes the signal frame's xstate bytes with interrupts enabled: the
+/// image is taken under `export_signal`'s mask and copied out after it.
+#[test]
+fn x86_xstate_is_written_outside_the_masked_export() {
+    let code = rust_code(&repo_text("kernel/src/signal/delivery.rs"));
+    let export = delimited(&code, "fpu::export_signal(", b'(', b')');
+    assert!(!export.contains(".write("), "the xstate image is written to the user stack inside `export_signal`");
+}
+
+/// The x86 continuation's own return to Ring 3 resumes user time, as the
+/// interrupt return it replaces does (`ReturnUserTime`).
+#[test]
+fn x86_continuation_resumes_user_time_before_its_iretq() {
+    let code = rust_code(&repo_text("kernel/src/signal/user_work.rs"));
+    let continuation = body(&code, "fn x86_user_work_continue(");
+    let masked = continuation.rfind("arch_disable_interrupts()").expect("the continuation masks interrupts");
+    let resumed = continuation.find("resume_user_time()").expect("the continuation does not resume user time");
+    let exit = continuation.find("x86_user_work_exit(").expect("the continuation returns to Ring 3");
+    assert!(masked < resumed && resumed < exit, "user time resumes after the mask and before the IRETQ");
 }
