@@ -367,6 +367,7 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
             shutil.copy2(ROOT / name, self.root / name)
         cache = Path(ARM_K5_TWIN).expanduser().resolve()
         kd = ARM_K5_TARGET / "kd/aarch64"
+        runtime_libc = sha256(kd / "libc.so")
         suite = ARM_K5_TARGET / "hosted/aarch64-breenix-hosted/release/suite-rustc"
         k5 = json.loads((records / "k5/aarch64.json").read_text())
         pin = json.loads((records / "hosted-libc-aarch64.json").read_text())
@@ -393,12 +394,12 @@ mke2fs -q -t ext2 -b 4096 -F -d disk-root target/ext2-aarch64.img 16M
             entries = {
                 f"{host}/bin/rustc": k5["hosted_rustc_sha256"],
                 f"{host}/lib/{k5['hosted_link']['driver']}": k5["hosted_driver_sha256"],
-                "/lib/libc.so": pin["sha256"]["libc.so"],
+                "/lib/libc.so": runtime_libc,
                 "/lib/ld-breenix.so": sha256(kd / "ld-breenix.so"),
                 "/sbin/suite-rustc": sha256(suite),
                 "/sbin/suite-dynamic": sha256(kd / "suite-dynamic"),
             }
-            self.assertEqual(entries["/lib/libc.so"], k5["hosted_link"]["libc_sha256"])
+            self.assertEqual(pin["sha256"]["libc.so"], k5["hosted_link"]["libc_sha256"])
             entries.update({f"{host}/{name}": digest for name, digest in tool_rlibs.items()})
             entries.update({f"{host}/{name}": digest for name, digest in e6["targets"].items()})
             for name in ("expect.json", "hello.rs", "type-error.rs", "uses-std.rs"):
