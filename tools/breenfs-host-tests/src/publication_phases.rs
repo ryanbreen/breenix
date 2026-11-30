@@ -130,7 +130,9 @@ fn replay(files: usize) {
         }
         let heights = { let s=fs.inner.state.lock(); let p=s.files.reservation_paths(316).unwrap(); [p.fs_height,p.space_height] };
         take();
-        fs.fsync(&root, false).unwrap();
+        // The publication of the open generation: since E3-8 an fsync of the
+        // unchanged root joins no generation (docs/plans/e3-page-cache.md 11.6).
+        fs.sync_generation(None, false).unwrap();
         let rows = take();
         assert_eq!(fs.inner.state.lock().durable.generation, before+1);
         for (phase,c) in rows {

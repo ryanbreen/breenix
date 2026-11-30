@@ -37,6 +37,9 @@ struct MapShared {
     eviction_pending: AtomicBool,
     writeback_requests: AtomicU64,
     syncers: AtomicUsize,
+    /// The production fsync and writeback-error state (E3-8, 11.6).
+    last_change: AtomicU64,
+    wb_err: AtomicU64,
 }
 struct MapInner {
     mapped_size: u64,
@@ -269,11 +272,18 @@ impl CachePage {
             });
         }
         // SAFETY: the layout has a nonzero size.
-        let storage = unsafe { alloc::alloc::alloc_zeroed(HOST_FRAME) };
-        assert!(!storage.is_null(), "host frame allocation");
+        let storage = host_frame_scope(HostFrameScope::Frame, || unsafe { alloc::alloc::alloc_zeroed(HOST_FRAME) });
+        if storage.is_null() {
+            // As the production frame allocator refuses: a host test that
+            // refuses this request refuses the frame.
+            return Err("Out of memory for file page");
+        }
         let frame = PhysFrame(storage as usize);
-        let desc = *HOST_FRAMES.lock().unwrap().entry(frame_pfn(frame))
-            .or_insert_with(|| Box::leak(Box::new(HostDesc::default())));
+        let _ = LIVE_FRAMES.try_with(|count| count.set(count.get() + 1));
+        // The descriptor stands for frame metadata, which the kernel does not
+        // take from the heap.
+        let desc = host_frame_scope(HostFrameScope::Metadata, || *HOST_FRAMES.lock().unwrap().entry(frame_pfn(frame))
+            .or_insert_with(|| Box::leak(Box::new(HostDesc::default()))));
         desc.refs.store(1, Ordering::Release);
         desc.clear_links();
         desc.pool.store(LRU_POOL.with(core::cell::Cell::get), Ordering::Relaxed);
@@ -290,6 +300,35 @@ impl CachePage {
 }
 std::thread_local! {
     static QUARANTINE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    static FRAME_SCOPE: core::cell::Cell<HostFrameScope> = const { core::cell::Cell::new(HostFrameScope::Heap) };
+}
+/// What a host allocation stands for (E3-8: dirty pages are frames). The
+/// host tests' counting allocator charges only the heap, refuses the heap and
+/// frames (as the kernel's frame allocator can refuse), and never refuses or
+/// counts the host stand-in for frame metadata.
+/// claim-lint:ok: tools/breenfs-host-tests/src/dirty_heap_bound.rs Counting, which reads frame_scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostFrameScope {
+    Heap,
+    Frame,
+    Metadata,
+}
+/// The scope of this thread's allocations now.
+pub fn frame_scope() -> HostFrameScope {
+    FRAME_SCOPE.try_with(core::cell::Cell::get).unwrap_or(HostFrameScope::Heap)
+}
+std::thread_local! {
+    static LIVE_FRAMES: core::cell::Cell<isize> = const { core::cell::Cell::new(0) };
+}
+/// The host frames this thread holds: allocated and not yet freed.
+pub fn live_host_frames() -> isize {
+    LIVE_FRAMES.with(core::cell::Cell::get)
+}
+fn host_frame_scope<T>(scope: HostFrameScope, run: impl FnOnce() -> T) -> T {
+    let previous = FRAME_SCOPE.with(|slot| slot.replace(scope));
+    let result = run();
+    FRAME_SCOPE.with(|slot| slot.set(previous));
+    result
 }
 /// The byte a quarantined freed frame holds.
 pub const FREED_BYTE: u8 = 0xf5;
@@ -310,7 +349,8 @@ impl Drop for CachePage {
                 return;
             }
             // SAFETY: the last reference to a frame `allocate` made.
-            unsafe { alloc::alloc::dealloc(self.frame.0 as *mut u8, HOST_FRAME) };
+            host_frame_scope(HostFrameScope::Frame, || unsafe { alloc::alloc::dealloc(self.frame.0 as *mut u8, HOST_FRAME) });
+            let _ = LIVE_FRAMES.try_with(|count| count.set(count.get() - 1));
         }
     }
 }
@@ -347,6 +387,8 @@ impl MapState {
                 eviction_pending: AtomicBool::new(false),
                 writeback_requests: AtomicU64::new(0),
                 syncers: AtomicUsize::new(0),
+                last_change: AtomicU64::new(0),
+                wb_err: AtomicU64::new(0),
             }).map_err(|_| Errno(crate::syscall_errno::ENOMEM))?;
         // As production `MapState::new` does: the pages' descriptors name the
         // cache through this weak reference (docs/plans/e3-page-cache.md 12.3).
@@ -428,6 +470,10 @@ impl HostWeakMap {
     pub fn alive(&self) -> bool { self.0.strong_count() != 0 }
     /// Whether the cache is still alive and holds dirty pages.
     pub fn alive_dirty(&self) -> bool { self.0.upgrade().is_some_and(|state| state.dirty.load(Ordering::Acquire)) }
+    /// The cache, while it is alive (production `MapWeak::upgrade`).
+    pub fn upgrade(&self) -> Option<MapState> {
+        self.0.upgrade().map(|state| MapState { mapped_size: HostMappedSize(state.clone()), state })
+    }
 }
 /// The kernel's weak cache reference is this host one.
 pub type MapWeak = HostWeakMap;

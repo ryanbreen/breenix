@@ -726,10 +726,8 @@
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
    "rollback": "before the open view, the open transaction or the device changes: owned copies, room and Arcs are taken first. A refusal inside a B-tree edit fails the open transaction, as any error there does; a refusal in preparation or replay after the freeze drops only that copy of frozen or installed N, which restarts from its seed (DEV-88(3))",
    "functions": [
-    "DirtyPages::shrink",
     "DirtyPages::write",
-    "DirtyPages::write_runs",
-    "zero_page"
+    "DirtyPages::write_runs"
    ],
    "status": "converted"
   },
@@ -3585,6 +3583,17 @@
    ],
    "status": "converted",
    "reason": "Each resize and push follows a try_reserve_exact of its full length."
+  },
+  {
+   "file": "kernel/src/memory/file_map.rs",
+   "owner": "E1-12",
+   "error": "ENOMEM",
+   "rollback": "before the write changes the cache or the generation's dirty map: the prepared frames, frame references and tree nodes are dropped (docs/plans/e3-page-cache.md 7.2, E3-8)",
+   "functions": [
+    "MapState::prepare_cache_write"
+   ],
+   "status": "converted",
+   "reason": "Each push follows a try_reserve_exact of the write's page count; frames, references and tree nodes are taken before CacheWrite::publish, which allocates nothing."
   },
   {
    "file": "kernel/src/memory/frame_allocator.rs",

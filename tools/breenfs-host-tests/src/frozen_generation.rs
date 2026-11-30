@@ -1369,7 +1369,9 @@ fn populated_readdir_edit_and_publication_codec_budget() {
             }
         }
     })));
-    fs.fsync(&root, false).unwrap();
+    // The publication of the open generation: since E3-8 an fsync of the
+    // unchanged root joins no generation (docs/plans/e3-page-cache.md 11.6).
+    fs.sync_generation(None, false).unwrap();
     context::observer(None);
 
     let samples = samples.borrow();

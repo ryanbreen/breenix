@@ -2837,6 +2837,81 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   `read(2)` can see a concurrent write between its chunks, as the old tree's per-chunk mount lock could,
   because holding `io` across the chunks is a change to `kernel/src/syscall/` (DEV-67's other lane) and
   E3-15 removes the staging (7.4).
+- **E3-8, the generation's batch (11.1).** Each generation keeps its per-inode map of pages
+  (`DirtyPages`), whose entries are now references to frames (`GenFrame`), and the freeze moves the map
+  whole as before, rather than finding the pages by a tagged walk of the changed files' caches, because
+  the freeze section does moves only (E24 597/601) and a walk there would visit every dirty page under the
+  mount exclusion; the map is 11.1's batch list of (cache, index, frame), built as writes dirty pages.
+- **E3-8, a write's frames (7.2).** A `write()` changes the cache's page in place, or puts a new frame
+  into the tree, and the open generation's map shares that frame (`CacheWrite`, `insert_shared`); the
+  pages, frame references, tree nodes, map entries and frozen-generation copies are taken before the publication,
+  which allocates nothing. A mapped admission (`writeback_pages`), and a write while a shared writable
+  binding exists, give the generation frames of its own, because a store through a writable entry
+  changes the cache's frame with no fault. <!-- claim-lint:ok: design record of E3-8; kernel/src/memory/file_map.rs MapState::prepare_cache_write and CacheWrite::publish. -->
+- **E3-8, a write into a frozen generation's frame (11.2, 5.4).** The write gives the frozen generation a
+  copy (`CacheWrite::give_copy`, under the frame's slot lock) and then changes the cache's frame in place,
+  rather than putting a new frame into the tree and revoking the old frame's entries, because then no
+  mapping keeps showing the frozen bytes and no revocation is needed; the drain copies each frame under
+  the same slot lock, so it reads the frozen bytes whole. A shrink's tail zeroing does the same (7.5).
+- **E3-8, the flag (4.4, 5.1).** A page a generation's map shares carries `PG_GEN` with `dirty_gen`, and
+  the tree's WRITEBACK tag mirrors it, rather than `DIRTY`, because the DIRTY tag drives today's mapped
+  writeback service, which would copy those pages into another generation. Dirty and Writeback are both
+  `PG_GEN` (Writeback when `dirty_gen` is a frozen or installed generation); reclaim and the clean-page
+  drops keep a `PG_GEN` page (`PageRef::dirty`), and the generation's frame reference also keeps reclaim's
+  reference count check from taking it.
+- **E3-8, adoption (11.2).** An install with no replay pending cleans the generation's pages after the
+  install section, on the worker; with a replay pending, the stale views' drop does once `materialize`
+  has replaced the scratch view; a failed generation's pages are not cleaned. Cleaning clears `PG_GEN`
+  where the tree still holds the generation's frame with its generation, so a page a later write took is
+  left to that write's generation.
+- **E3-8, the fill's lookup (6.2).** The fill keeps the generation maps' lookup before the extents, now
+  over frame references, because a page a generation holds is in the tree while that cache lives (the
+  invariant check below shows it), and the lookup keeps the bytes right for a cache that leaves memory
+  with its last VNode before the generation is durable.
+- **E3-8, the drain (11.3, 6.3).** Each run, a single page too, is copied out of its frames under their
+  slot locks into one buffer, from which `Files::write` stages the blocks and computes their CRCs once;
+  the data blocks still go through the block cache's staging until E3-10 (section 14).
+- **E3-8, fsync (11.6).** `last_dirty_gen` is `MapState::last_change`, raised by each write's publication,
+  each edit of the inode (`edited`) and each mapped admission; a cache made for an inode with no kept cache
+  starts at the open generation, because the inode may have changed before the cache existed. Pending
+  touch stamps count as a change. A clean directory's fsync takes the same shortcut.
+- **E3-8, writeback errors (11.6).** `OpenFile` keeps `wb_seen`, sampled at open, and `sys_fsync` of a
+  regular file goes through `FileSystem::fsync_description`; the mount's latch advances `wb_err` for each
+  file whose changes the open or the frozen generation held (`MountState::fail`): its dirty or frozen
+  pages, or a `last_change` past the durable generation, because a metadata edit (a create, a mode or
+  owner change, a link) holds no page and its loss must still reach fsync. On a latched mount an
+  fsync through a description returns EIO once per failure and then 0; an fsync with no description, and
+  a directory's, return EIO as before.
+- **E3-8, mapped stores (11.2, 11.2a): open item for the coordinator.** A shared writable page keeps
+  today's admission and is not write-protected at the freeze, because write-protecting it needs the
+  reverse-map revocation of a dirty page's writable entries (`revoke`, which E2.8 rewrote) and a store
+  fault that re-dirties it (E2.9), the other lane's paths in this round. The three checks that name it (a
+  store after a freeze faults once; a page never stored again is not written in G+1; mapped admission
+  around a paused store fault) are not in this PR. A binding gained after a `write()` shared its frame can
+  store into a frozen generation's frame during its drain: the drain's copy under the slot lock keeps G's
+  image self-consistent (it may hold stores made after the freeze), and the page stays `DIRTY` for the
+  mapped writeback, so no store is lost. <!-- claim-lint:ok: design record of E3-8; kernel/src/memory/file_map.rs GenFrame::copy_to and adopt_generation, which clears PG_GEN only. -->
+- **E3-8, the checks.** The stable-page crash check enumerates the selections of each of G's flush windows
+  at block granularity on a recording block device, recovering each image with `recover::recover`,
+  because the vfs adapter's checks also compile in `tools/vfs-host-tests`, which has no corpus harness. The
+  refused-frame check refuses the second write's first page-sized allocation, page 1's frame here (page 0
+  is resident and changes in place). Host frames are refusable but not charged to the host heap
+  (`HostFrameScope`), as the kernel takes them from the frame allocator, and their descriptors stand for
+  frame metadata.
+- **E3-8, existing checks.** Fixtures that write files before a scenario that starts cold drop the clean
+  pages the write left (`advise_dontneed`: `file_cache::files`, the GUI reset check, `write_conformance`'s
+  mapped-writeback check, whose synthetic snapshot would otherwise be older than the cached page); checks
+  that published the mount through an fsync of an unchanged file now publish it through
+  `sync_generation` or `sync`; the latch-arms structure check names `fn edit_pages<T>(`; the heap-share
+  checks no longer count dirty pages, which are frames; the failed-mount retirement check counts host
+  frames. A host test thread has its own decoded-node budget (`node_cache::decoded_heap`), because the
+  process-wide one made `large_directory_cost`'s decode bound depend on the checks running beside it.
+- **E3-8, the cache index's storage (4.2).** `CacheIndex` keeps its entries in the fallible chunked
+  `OrderedMap` (`breenfs/ordered.rs`) rather than E3-6's sorted vector, with the same reservation before
+  the open or create that records an entry, because written files now keep their caches in the index and
+  an empty directory's idle cache leaves it at each close and returns at each open, so each update moved
+  the entries after it (the rig's small-files rows: 1.87 billion entries moved on insert in one sample). The
+  index's interface to the rest of the mount is unchanged.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 

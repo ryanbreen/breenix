@@ -770,6 +770,10 @@ fn writeback_pages_joins_the_transaction_and_msync_is_durable() {
     )
     .unwrap();
     fs.sync().unwrap();
+    // The shrink's last page stays cached (E3-8), and mapped admission takes a
+    // cached page's bytes from the cache, where mapped stores land: drop the
+    // clean pages, so the synthetic snapshots below are the newest bytes.
+    crate::memory::file_map::advise_dontneed(&node, 0, 3);
     let before = disk.bytes.lock().unwrap().clone();
     let generation = recover::recover(disk.as_ref(), false).unwrap().generation;
     let mapping = fs.mapping_io(&node).unwrap();

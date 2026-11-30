@@ -23,7 +23,25 @@ use spin::Mutex;
 // system-wide ceiling as well as a budget derived from usable physical RAM.
 const DECODED_HEAP_CAP: usize = 4 * 1024 * 1024;
 const MIN_NODE_CHARGE: usize = NODE_SIZE / 4;
+#[cfg(any(target_os = "none", target_os = "breenix"))]
 static DECODED_HEAP: CacheBudget = CacheBudget::new();
+
+/// The system-wide decoded-node budget. A host test thread has one of its
+/// own, so the cost bounds a host check measures do not depend on the
+/// decoded nodes of the checks running beside it (as `metadata_ram_bytes`
+/// keeps them independent of the runner's memory).
+#[cfg(any(target_os = "none", target_os = "breenix"))]
+fn decoded_heap() -> &'static CacheBudget {
+    &DECODED_HEAP
+}
+#[cfg(not(any(target_os = "none", target_os = "breenix")))]
+fn decoded_heap() -> &'static CacheBudget {
+    extern crate std;
+    std::thread_local! {
+        static BUDGET: &'static CacheBudget = std::boxed::Box::leak(std::boxed::Box::new(CacheBudget::new()));
+    }
+    BUDGET.with(|budget| *budget)
+}
 
 pub(super) fn metadata_ram_bytes() -> usize {
     #[cfg(any(target_os = "none", target_os = "breenix"))]
@@ -333,7 +351,7 @@ impl DecodedNodes {
         }
         let mut state = self.state.lock();
         if state.table.is_none() {
-            let Some(charge) = DECODED_HEAP.charge(table_bytes, self.limit) else {
+            let Some(charge) = decoded_heap().charge(table_bytes, self.limit) else {
                 return;
             };
             if state.entries.try_reserve_exact(slots).is_err() {
@@ -360,7 +378,7 @@ impl DecodedNodes {
             };
             state.bytes -= state.entries.remove(index).charge.bytes;
         }
-        let Some(charge) = DECODED_HEAP.charge(bytes, self.limit) else {
+        let Some(charge) = decoded_heap().charge(bytes, self.limit) else {
             return;
         };
         let Err(index) = state.entries.binary_search_by_key(&key, DecodedEntry::key) else {

@@ -42,7 +42,8 @@ impl BlockDevice for CountDisk {
 }
 
 fn walk(fs: Arc<BreenFs<NoWait>>, disk: &CountDisk, dir: u64, names: &[Vec<u8>], buffer: usize) -> bool {
-    let open = OpenFile { node: fs.open(dir).unwrap(), fs };
+    let node = fs.open(dir).unwrap();
+    let open = OpenFile::new(fs, node);
     measurement::take_decodes();
     measurement::take_geometry();
     disk.calls.store(0, Ordering::Relaxed);

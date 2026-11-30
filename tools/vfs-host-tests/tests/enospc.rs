@@ -366,9 +366,11 @@ fn full_disk_namespace_refuses_atomically_and_deletes_use_reserve() {
         remove_name(fs.as_ref(), b"empty", true);
         fs.resize(&truncated, 0, false, &|_| Ok(())).unwrap();
         fs.xattr(fill.ino, Xattr::Remove { name: b"user.old" }).unwrap();
-        fs.fsync(&fill, false).unwrap();
-        fs.fsync(&fill, false).unwrap();
-        fs.fsync(&fill, false).unwrap();
+        // Three publications of the mount: since E3-8 an fsync of a file
+        // whose last change is durable joins no generation (11.6).
+        fs.sync().unwrap();
+        fs.sync().unwrap();
+        fs.sync().unwrap();
         let after = fs.statfs().unwrap();
         let metadata_after = metadata_blocks(&disk);
         assert!(after.available_blocks > available, "deletion did not return usable space");

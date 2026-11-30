@@ -29,6 +29,7 @@ pub(super) type Fs = BreenFs<YieldWait>;
 /// success having copied only the blocks before it. A request that reaches
 /// the block of `fail` fails with its error.
 pub(super) struct Disk {
+    blocks: u64,
     bytes: HostMutex<Vec<u8>>,
     reads: HostMutex<Vec<(u64, usize)>>,
     short: HostMutex<Option<u64>>,
@@ -36,8 +37,13 @@ pub(super) struct Disk {
 }
 impl Disk {
     pub(super) fn new() -> Self {
+        Self::with_blocks(DISK_BLOCKS)
+    }
+    /// A disk of `blocks` filesystem blocks.
+    pub(super) fn with_blocks(blocks: u64) -> Self {
         Self {
-            bytes: HostMutex::new(vec![0; DISK_BLOCKS as usize * BLOCK_SIZE]),
+            blocks,
+            bytes: HostMutex::new(vec![0; blocks as usize * BLOCK_SIZE]),
             reads: HostMutex::new(Vec::new()),
             short: HostMutex::new(None),
             fail: HostMutex::new(None),
@@ -77,7 +83,7 @@ impl BlockDevice for Disk {
         Ok(())
     }
     fn block_size(&self) -> usize { BLOCK_SIZE }
-    fn num_blocks(&self) -> u64 { DISK_BLOCKS }
+    fn num_blocks(&self) -> u64 { self.blocks }
     fn flush(&self) -> Result<(), BlockError> { Ok(()) }
 }
 

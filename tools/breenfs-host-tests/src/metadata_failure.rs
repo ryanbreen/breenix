@@ -193,14 +193,15 @@ fn retire_after_latch(dirty: bool) {
     map.request_writeback();
     drop(node);
     assert_eq!(fs.mapped_nodes(core::convert::identity).unwrap().len(), 1, "failed mount hid its mapping pin");
-    let live = super::dirty_heap_bound::live();
+    // Host frames stand for the frame allocator's, not the heap (E3-8).
+    let live = crate::memory::file_map::live_host_frames();
     for _ in 0..pages.div_ceil(crate::memory::file_map::EVICT_BUDGET as u64) {
         assert_eq!(fs.commit_due(0), Err(Errno(EIO)));
     }
     assert!(!map.nonempty(), "failed mount retained unbound mapped pages");
     assert!(!map.has_dirty());
     assert!(weak.upgrade().is_none(), "service retained the last VNode pin");
-    assert!(live - super::dirty_heap_bound::live() >= (pages * BLOCK_SIZE as u64) as isize,
+    assert!(live - crate::memory::file_map::live_host_frames() >= pages as isize,
         "page flags cleared without releasing the host frames");
     assert_eq!(disk.writes.load(Ordering::Relaxed), writes);
     assert_eq!(fs.failure(), Some(("observed-metadata", EIO)));

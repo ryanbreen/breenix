@@ -792,10 +792,7 @@ fn getdents_cookie_survives_concurrent_unlink() {
     let pin = node.pin::<FileHandle>().expect("ext2 inode pin");
     assert_eq!(pin.object.key.incarnation, node.incarnation);
     assert!(node.pin::<u64>().is_none());
-    let file = OpenFile {
-        fs: fs.clone(),
-        node,
-    };
+    let file = OpenFile::new(fs.clone(), node);
     assert_eq!(file.dirents(0, &mut |_, _| Ok(false)), Ok(0));
     let mut seen = Vec::new();
     let cookie = file
@@ -1088,7 +1085,7 @@ fn batched_dirents_supply_resumable_cookies() {
     let fs = Arc::new(Ext2Adapter::new(disk.pin()));
     let root = fs.create(fs.root().unwrap(), b"batch", NewNode::Directory { attrs: attrs(0o755) }).unwrap();
     for name in [b"a", b"b", b"c"] { regular(fs.as_ref(), root, name); }
-    let open = OpenFile { node: fs.open(root).unwrap(), fs };
+    let open = OpenFile::new(fs.clone(), fs.open(root).unwrap());
     let mut batch = Vec::new();
     let end = open.dirents(0, &mut |entry, cookie| { batch.push((entry, cookie)); Ok(true) }).unwrap();
     assert_eq!(batch.len(), 5);
