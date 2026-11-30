@@ -71,10 +71,20 @@ pub struct VirtioReadFailure {
     pub last_used_idx: u32,
     pub device_status: u32,
 }
+/// The VirtIO read gate's reason when a read's waiter could not be allocated,
+/// for its range or for a chain slot, before any of the read was issued.
+pub const WAITER_NO_MEMORY: &str = "Block MMIO request waiter could not be allocated";
+
 impl VirtioReadFailure {
     /// A kill refused the request before it was acquired or issued.
     pub fn context_refused(self) -> bool {
         matches!(self.stage, "gate-publish-refused" | "gate-kill-claimed")
+    }
+
+    /// The read was refused before issue because its waiter could not be
+    /// allocated: a memory refusal, which the caller retries once memory frees.
+    pub fn memory_refused(self) -> bool {
+        self.reason == WAITER_NO_MEMORY
     }
 
     /// The request was refused before it was issued, so it establishes no
@@ -84,6 +94,7 @@ impl VirtioReadFailure {
     /// `read_sectors` refuses before `transfer` issues anything.
     pub fn pre_issue(self) -> bool {
         self.context_refused()
+            || self.memory_refused()
             || matches!(self.stage, "gate-not-sleepable" | "gate-early-boot-busy" | "irq-unavailable")
     }
 }

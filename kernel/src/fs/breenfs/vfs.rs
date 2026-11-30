@@ -8164,6 +8164,8 @@ fn read_cause_errno(cause: super::btree::ReadCause) -> Errno {
         ReadCause::Ahci(AhciReadError::Interrupted) => EINTR,
         ReadCause::Ahci(AhciReadError::WaitPublication) => EAGAIN,
         ReadCause::Ahci(AhciReadError::AdmissionTimeout) => ETIMEDOUT,
+        // The read gate could not allocate the read's waiter (#3384 review).
+        ReadCause::Driver(failure) if failure.memory_refused() => ENOMEM,
         ReadCause::Driver(failure) if failure.context_refused() => EAGAIN,
         // A no-wait pass's deferral; its operation reads and passes again.
         ReadCause::Deferred => EAGAIN,
@@ -8188,7 +8190,7 @@ fn recovery_errno(error: super::commit::Error) -> Errno {
 /// leaves frozen N to retry (DEV-88(3)); EIO for the rest.
 fn commit_errno(error: super::commit::Error) -> Errno {
     match error {
-        super::commit::Error::BlockRead(BlockError::OutOfMemory) => Errno(ENOMEM),
+        super::commit::Error::BlockRead(error) if read_cause_errno(error.into()) == Errno(ENOMEM) => Errno(ENOMEM),
         super::commit::Error::NodeRead(failure) if read_cause_errno(failure.cause) == Errno(ENOMEM) => Errno(ENOMEM),
         _ => Errno(EIO),
     }
