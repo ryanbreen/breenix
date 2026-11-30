@@ -38,10 +38,12 @@ from a committed tree, with the hosted toolchain's build caches named the way
 the rustc and cargo suite boots name them:
 
 ```sh
-BREENIX_RUSTC_PORT_BUILDS=$HOME/Library/Caches/breenix-e25/ak5 \
-BREENIX_K7_STAGE=<K7 stage directory holding aarch64/bin/cargo> \
+BREENIX_RUSTC_PORT_BUILDS=$HOME/Library/Caches/breenix-e25/ak5-gnuhash-20261130 \
+BREENIX_K7_STAGE=$HOME/Library/Caches/breenix-e25/ak7-gnuhash-20261130/stage \
     scripts/bench-qemu-arm64.sh build-breenix
 ```
+
+These two stage inputs were relinked with both hash tables for F8 under DEV-128; the old stage (`breenix-e25/ak5` and the earlier K7 stage) serves only trees before F8.
 
 `BREENIX_RUSTC_PORT_BUILDS` is the ARM K5 cache. Its `hosted/` supplies the
 compiler and driver, and `shared-libc/libc.so` supplies the ABI reference for
