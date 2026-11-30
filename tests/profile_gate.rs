@@ -11,7 +11,7 @@
 #[path = "../kernel/src/profile/gate.rs"]
 mod gate;
 
-use gate::{masked_return, Gate};
+use gate::{masked_return, DumpRefusal, Gate};
 
 #[test]
 fn close_waits_for_a_writer_inside_the_capture() {
@@ -76,4 +76,28 @@ fn masked_return_needs_the_timer_pending_at_the_return() {
     assert!(!masked_return(true, pc, pc, returned_at, returned_at - 500));
     // No return recorded yet on this CPU.
     assert!(!masked_return(false, 0, 0, 0, 0));
+}
+
+#[test]
+fn a_dump_reads_one_capture_from_start_to_end() {
+    // Review of #3397: `bprof dump` reads the dump in chunks, each its own
+    // control operation, so a reset or a whole new capture between two chunks
+    // spliced two captures into one file. A dump pins the contents it began
+    // on, and a read of anything else is refused.
+    let gate: Gate<1> = Gate::new();
+    let control = gate.control().unwrap();
+    control.open();
+    assert!(control.close(|| {}));
+    let pin = control.contents();
+    assert_eq!(control.dump(pin), Ok(()));
+    assert_eq!(control.dump(pin), Ok(()), "reading a dump changed its contents");
+    // Another `bprof run` between two chunks: reset, start, stop.
+    control.clear();
+    assert_eq!(control.dump(pin), Err(DumpRefusal::Stale), "a reset kept the pin");
+    let pin = control.contents();
+    control.open();
+    assert_eq!(control.dump(pin), Err(DumpRefusal::Live));
+    assert!(control.close(|| {}));
+    assert_eq!(control.dump(pin), Err(DumpRefusal::Stale), "a new capture kept the pin");
+    assert_eq!(control.dump(control.contents()), Ok(()));
 }
