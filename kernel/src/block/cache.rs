@@ -755,6 +755,22 @@ pub mod measurement {
     pub(super) fn move_leaves(moved: usize) {
         INDEX_LEAF_MOVES.with(|count| count.set(count.get() + moved));
     }
+    std::thread_local! {
+        static REFUSE_QUEUES: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        static QUEUE_REFUSALS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+    /// While `on`, refuse this thread's allocations of a device's admission
+    /// queue, as a heap that stays exhausted would (#3392 review).
+    pub fn refuse_queues(on: bool) { REFUSE_QUEUES.with(|refuse| refuse.set(on)); }
+    /// The admission-queue allocations this thread has refused.
+    pub fn queue_refusals() -> usize { QUEUE_REFUSALS.with(|count| count.get()) }
+    pub(super) fn queue_refused() -> bool {
+        let refused = REFUSE_QUEUES.with(|refuse| refuse.get());
+        if refused {
+            QUEUE_REFUSALS.with(|count| count.set(count.get() + 1));
+        }
+        refused
+    }
     std::thread_local! { static DISCARD: core::cell::Cell<u64> = const { core::cell::Cell::new(0) }; }
     pub fn discard_visits() -> u64 { DISCARD.with(|n| n.get()) }
     pub(super) fn discard_visit() { DISCARD.with(|n| n.set(n.get()+1)); }
@@ -904,6 +920,10 @@ impl<W: Wait> BufferCache<W> {
     fn enter(&self, device: usize) -> Result<Admission<'_, W>, BlockError> {
         let ticket = self.with(|state| {
             if state.devices.get(&device).is_none() {
+                #[cfg(test)]
+                if measurement::queue_refused() {
+                    return Err(BlockError::OutOfMemory);
+                }
                 state.devices.reserve_entry()?;
                 state.devices.insert_reserved(device, Queue::default());
             }
