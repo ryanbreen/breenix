@@ -2559,6 +2559,22 @@ pub fn retry_after_interrupts_x86() {
     }
 }
 
+/// x86_64: take an interrupt on this CPU as soon as it next has interrupts
+/// enabled, by the same self-IPI, without asking it to reschedule: for a
+/// return to Ring 3 that owes work the return-to-user continuation does
+/// (E2.9, `signal::user_work`). The interrupt's return then finds no switch
+/// to make, and hands the work to the continuation. A request to reschedule
+/// as well could switch to another thread that owes work, whose return asks
+/// the same, so two such threads could pass the CPU between them with
+/// neither reaching its continuation.
+#[cfg(target_arch = "x86_64")]
+pub fn arm_user_work_x86() {
+    let cpu = current_cpu_id_raw();
+    if cpu < MAX_CPUS {
+        send_vector_x86(cpu, crate::interrupts::RETRY_VECTOR);
+    }
+}
+
 /// x86_64: arrange for this CPU to pick again once every CPU in `owners`
 /// has left the stack of a thread this CPU passed over. The owner sends the
 /// reschedule IPI when it clears its `LEAVING_STACK` entry; an owner that

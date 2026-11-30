@@ -1477,7 +1477,8 @@ fn check_and_deliver_signals_for_current_thread(
 /// EOI (`signal::user_work::redirect_x86`). A thread a switch just dispatched
 /// is on this CPU's frame but not on its own stack yet, so its return re-arms
 /// an interrupt instead, taken as soon as Ring 3 unmasks, whose return with
-/// no switch hands the work over.
+/// no switch hands the work over. The re-arm requests no reschedule
+/// (`arm_user_work_x86`), so that return does not switch again.
 fn deliver_signals_on_user_return(
     saved_regs: &mut SavedRegisters,
     interrupt_frame: &mut InterruptStackFrame,
@@ -1487,7 +1488,7 @@ fn deliver_signals_on_user_return(
         UserReturn::NoSwitch => crate::signal::user_work::redirect_x86(saved_regs, interrupt_frame),
         UserReturn::Dispatch => {
             note_fact(DispatchLogFact::SignalDeliverableUser);
-            scheduler::retry_after_interrupts_x86();
+            scheduler::arm_user_work_x86();
         }
     }
 }
