@@ -2912,6 +2912,51 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   an empty directory's idle cache leaves it at each close and returns at each open, so each update moved
   the entries after it (the rig's small-files rows: 1.87 billion entries moved on insert in one sample). The
   index's interface to the rest of the mount is unchanged.
+- **E3-9, the charge's bookkeeping (11.5).** Each mount's charge is settled, under its exclusion, to the
+  frames its open, frozen and not yet replayed installed generations' maps hold, plus the pages its
+  admitted holder charged and has not dirtied yet (`MountState::settle_dirty`): at admission, at the
+  write's publication, at install, at the replay's end, after a truncation, at a failure and at each
+  worker pass, rather than at each page's transition, because those maps already count the frames
+  11.5 charges (the frozen generation's copies a write gave it, and the mapped writeback's own frames).
+- **E3-9, `dirtyable` (11.4).** The clean cache frames are the zones' LRU lengths less the charged
+  frames, so clean mapped pages count, because the LRU keeps no mapped count and reclaim takes mapped
+  pages from E3-13; the kernel recomputes the limits at most once a millisecond, because the free count
+  reads each CPU's frame cache and admission runs for each `write()`.
+- **E3-9, the page daemon's request (11.4).** A throttled writer asks each mount that holds a charge to
+  freeze (`DirtyPool::ask_all`), and that mount's worker freezes if its open generation holds dirty
+  pages, rather than the page daemon asking when the count passes `background`, because the mount's own
+  share check already freezes at `background` and only a writer at `limit` needs the other mounts'
+  pages; "the mount's dirty count" in the share check is its open generation's pages.
+- **E3-9, the generation hold (11.5a).** A part's mount exclusion is its hold, because a part copies its
+  bytes from the syscall layer's kernel copy under that exclusion today, so no part faults or fills and
+  no freeze can run inside one; E3-15 moves the copy out of the exclusion and adds the counted hold.
+- **E3-9, the drain (11.3).** Unchanged from E3-8: each run is copied out of its frames into one buffer
+  and its blocks are staged through the block cache until E3-10 (section 14), sequential before E4.
+- **E3-9, no inline commit (11.4).** `await_publication` no longer publishes when no worker runs: a
+  writer waits for the mount's worker, as fsync already does; the host's stand-in for the absent worker
+  thread stays under `cfg(test)`, and a check that runs a worker thread turns it off
+  (`measurement::host_worker`). The commit worker's own admission, while it stages mappings, still
+  publishes past the limit (design 7.3), and it charges past the queue, because the queued writers wait
+  for its progress.
+- **E3-9, arrival order (11.5).** Throttled writers take tickets (`dirty_limit::ArrivalQueue`); the first
+  64 keep arrival order and a later one waits unordered for room, and a killed writer behind the head is
+  marked and skipped, because a fixed set of marks needs no allocation and lets a kill leave at once.
+- **E3-9, the host model (section 18).** The checks fix `dirtyable` rather than RAM, at the plan's 2048
+  MiB (`background` about 205 MiB rather than the settled guest's 160 MiB), because a fixed input makes
+  `limit` and `background` constants of the fixture; the default fixture keeps 40 MiB, so the existing
+  checks keep today's 8 MiB `limit` and 4 MiB `background`.
+- **E3-9, the checks.** The light writer's bound is checked on the pure queue
+  (`tools/pagecache-host-tests/tests/throttle_order.rs`), because which writer retries first after a
+  release is a scheduling choice a BreenFS fixture cannot fix; it is red on the old tree, which has no
+  queue. The four-writer check keeps the plan's proportions on the default fixture's 2,048-page `limit`
+  (614 frozen pages, writers of 819), because the old tree cannot set a 100-page limit and the check
+  should run the same case against its fixed budget; its frozen generation's copies are the frames a
+  write gave it (11.2), and the mapped bounce frames of 11.2 are E3-8b's. The 1 GiB check's red count
+  on the old tree is 248 publications (4.13 MiB each on average), not the 256 of the plan's arithmetic,
+  so its bound reads "at most 8" against a measured 248. The admission harness
+  (`tests/breenfs_admission_test.py`) now models the dirty limit's pool, and its writer with no worker
+  waits instead of publishing. Two sites E2.9 added without inventory rows (`start_probe`,
+  `install_user_handler_x86_64`) got rows, so the inventory guard is green at this head.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 

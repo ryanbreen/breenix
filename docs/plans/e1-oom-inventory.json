@@ -38,6 +38,16 @@
    "reason": "The fine-deadline table is a fixed per-CPU array: insert reports a full table and does not use the heap."
   },
   {
+   "file": "kernel/src/arch_impl/aarch64/user_space_probe.rs",
+   "owner": "test",
+   "error": "outside the runtime rule: built only with a test feature",
+   "rollback": "none: converted when a test feature builds alloc with no_global_oom_handling",
+   "functions": [
+    "start_probe"
+   ],
+   "reason": "The module is built only with boot_tests (E2.9's user-space probes); the row was added by E3-9, whose inventory scan found the site unowned."
+  },
+  {
    "file": "kernel/src/arch_impl/x86_64/acpi.rs",
    "owner": "E1-13",
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
@@ -741,6 +751,17 @@
    ],
    "status": "converted",
    "reason": "E1-15b (DEV-88(3)): preparation drains frozen pages in place, so a restart drains the same pages."
+  },
+  {
+   "file": "kernel/src/fs/breenfs/dirty_pool.rs",
+   "owner": "E1-15",
+   "error": "ENOMEM from the mount",
+   "rollback": "before the mount is published: the charge record and its registry slot are taken at mount, with try_new and try_reserve",
+   "functions": [
+    "DirtyMount::new"
+   ],
+   "status": "converted",
+   "reason": "E3-9 (docs/plans/e3-page-cache.md 11.5): each mount's share of the dirty limit; admission and settling allocate nothing."
   },
   {
    "file": "kernel/src/fs/breenfs/format.rs",
@@ -4102,6 +4123,17 @@
     "terminal"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/signal/delivery.rs",
+   "owner": "E1-13",
+   "error": "none: the signal stays pending (PrepareWriteError::Retry) when the xstate buffer cannot be reserved",
+   "rollback": "before the signal frame is written to the user stack",
+   "functions": [
+    "install_user_handler_x86_64"
+   ],
+   "status": "converted",
+   "reason": "E2.9's xstate image is a try_reserve_exact before export_signal; the row was added by E3-9, whose inventory scan found the site unowned."
   },
   {
    "file": "kernel/src/signal/timers.rs",
