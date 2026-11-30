@@ -211,7 +211,7 @@ mod tests {
 
     /// A blocking send that finds another send's cork flush in progress waits
     /// for it. When registering that wait is refused, the send reports ENOBUFS,
-    /// as every other refused send allocation does, and delivers nothing; the
+    /// as its other refused send allocations do, and leaves the receiver empty; the
     /// flush in progress still delivers its datagram once.
     #[test]
     fn e1_16_refused_send_wait_reports_enobufs() {

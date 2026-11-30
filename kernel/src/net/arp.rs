@@ -149,7 +149,7 @@ impl ArpPacket {
     }
 }
 
-/// An ARP packet in a minimum-size Ethernet II frame, zero padded and built in
+/// An ARP packet in a minimum-size Ethernet II frame, padded and built in
 /// place, so ARP output has no allocation to refuse.
 fn arp_frame(
     src_mac: &[u8; 6],

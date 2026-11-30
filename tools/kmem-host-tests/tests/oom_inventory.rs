@@ -455,7 +455,7 @@ fn e1_11_has_no_infallible_runtime_allocations() {
     assert!(sites.is_empty(), "E1-11 allocation sites:\n{}", sites.join("\n"));
 }
 
-/// E1-16: `net/` and `socket/` have no unconditional allocation, every
+/// E1-16: `net/` and `socket/` have no unconditional allocation, each
 /// conditional site (a `push`, `insert` or `extend` the scan cannot tell
 /// from an unreserved one) lies in a function whose row is converted and so
 /// names the reservation that backs it, and each E1-16 row is converted.

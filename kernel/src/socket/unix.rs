@@ -944,8 +944,9 @@ impl ProtoOps for UnixSock {
     }
 }
 
-/// Send and the name queries report a refused allocation as ENOBUFS. Every
-/// name comes from a 108-byte sockaddr, but its owned copy can still fail.
+/// Send and the name queries report a refused allocation as ENOBUFS. A
+/// name comes from a sockaddr of at most 108 bytes, but its owned copy can
+/// still fail.
 fn buffer_errno(error: i32) -> i32 {
     if error == ENOMEM {
         ENOBUFS
