@@ -308,6 +308,15 @@ fn code_of(rel: &str) -> String {
 }
 
 #[test]
+fn packet_pool_provisioning_requires_an_unpublished_owner() {
+    let code = code_of("kernel/src/net/packet.rs");
+    let provision = code.split_once("fn provision(").expect("packet pool provisioning").1;
+    assert!(provision.starts_with("&mut self,"), "provisioning must require exclusive access");
+    let (_, published) = code.split_once("pub struct FramePool<").expect("published pool");
+    assert!(!published.contains("fn provision("), "the published pool must have no provisioning path");
+}
+
+#[test]
 fn irq_safe_mutex_is_an_irq_spin_lock() {
     let code = code_of("kernel/src/irq_safe_mutex.rs").replace(char::is_whitespace, "");
     assert!(

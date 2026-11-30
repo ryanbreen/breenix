@@ -3,11 +3,12 @@
 //! `scripts/build-sdk.sh`, and the hooks below run the suite's host side.
 //! claim-lint:ok: tests/sdk_isolation.rs, `only_the_sdk_suite_reaches_the_sdk`, checks the tracked files.
 //!
-//! A tracked file outside the SDK's own sources and the suite's measurement files fails
+//! A tracked file outside the SDK's own sources, historical Markdown and the suite's measurement files fails
 //! this test if it names `build-sdk.sh` or a path of the SDK's sources or build, and a
 //! file other than the hooks, the suite's own and the ones that only name it fails it if it
 //! names `sdk-suite.py`.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -52,6 +53,9 @@ const SDK_PATHS: &[&str] = &[
     "sdk/libexec/",
     "sdk/templates/",
     "sdk/sdk.toml",
+    "sdk/Cargo.toml",
+    "sdk/build.rs",
+    "sdk/src/",
     "breenix-sdk-build",
     "share/breenix-sdk",
 ];
@@ -69,6 +73,24 @@ fn names_at_component(data: &[u8], needle: &str) -> bool {
 
 fn contains(data: &[u8], needle: &str) -> bool {
     data.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+// DEV-116(5): allow historical Markdown references. Keep scanning scripts
+// with a Markdown suffix if the file is executable or carries a shebang.
+fn is_markdown_prose(path: &str, mode: u32, data: &[u8]) -> bool {
+    path.ends_with(".md") && mode & 0o111 == 0 && !data.starts_with(b"#!")
+}
+
+fn cargo_path_reaches_sdk(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::Table(table) => table.iter().any(|(name, value)| {
+            (name == "path" && value.as_str().is_some_and(|path| {
+                path.starts_with("sdk/") || path.split('/').any(|component| component == "sdk")
+            })) || cargo_path_reaches_sdk(value)
+        }),
+        toml::Value::Array(values) => values.iter().any(cargo_path_reaches_sdk),
+        _ => false,
+    }
 }
 
 /// Tracked files holding "sdk", which every word the checks below look for contains; the
@@ -102,6 +124,15 @@ fn only_the_sdk_suite_reaches_the_sdk() {
             continue;
         }
         let data = std::fs::read(&full).expect("tracked file reads");
+        if is_markdown_prose(&path, full.metadata().unwrap().permissions().mode(), &data) {
+            continue;
+        }
+        if path.rsplit('/').next() == Some("Cargo.toml") {
+            let manifest = std::str::from_utf8(&data).unwrap().parse().expect("valid Cargo manifest");
+            if cargo_path_reaches_sdk(&manifest) {
+                offenders.push(format!("{path} has a Cargo path into the SDK"));
+            }
+        }
         if contains(&data, "build-sdk.sh") {
             offenders.push(format!("{path} names build-sdk.sh"));
         }
