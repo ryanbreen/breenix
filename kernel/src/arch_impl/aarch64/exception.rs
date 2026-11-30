@@ -2692,7 +2692,7 @@ impl Drop for KernelTime {
 #[no_mangle]
 pub extern "C" fn handle_irq(frame: *const Aarch64ExceptionFrame) {
     #[cfg(feature = "profile")]
-    let _profile_irq = crate::profile::IrqScope::enter();
+    let _profile_irq = crate::profile::IrqScope::enter(frame);
     super::irq_mask_account::taken_irq();
     crate::tracing::providers::counters::count_irq();
     let have_percpu = crate::per_cpu_aarch64::is_initialized();

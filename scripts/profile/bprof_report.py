@@ -20,7 +20,10 @@ CNTVCT accounting. The rest, busy time outside interrupt handlers, is divided
 by the samples' shares: a sample at EL0 is user time; at EL1 it is the kernel
 context its thread was in (a syscall, a fault), else a kernel thread's, else
 other kernel work (scheduling, exception entry and return). Samples cannot land
-where IRQs are masked, so masked time is charged to where they were unmasked.
+where IRQs are masked: the timer is taken where they are unmasked. A sample taken
+at the user PC the CPU had just returned to (flagged by the kernel) fired during
+the masked entry or exit path, and is charged to the syscall, fault or IRQ the
+thread returned from.
 
 Symbols come from llvm-symbolizer (PATH, Homebrew's llvm, or rustup's
 llvm-tools), else from each ELF's own symbol table.
@@ -48,6 +51,10 @@ CTX_SYSCALL = 1 << 16
 CTX_FAULT = 2 << 16
 FLAG_EL1 = 1
 FLAG_KTHREAD = 2
+# An EL0 sample at the PC the CPU had just returned to: the timer fired during the
+# kernel's IRQ-masked entry or exit path; `ctx` is the work it returned from.
+FLAG_MASKED_RETURN = 4
+MASKED = "[entry/exit path, IRQs masked]"
 PAGE = 4096
 
 
@@ -298,9 +305,12 @@ def image_of(sample, by_pid):
 
 
 def category(sample, syscall_name):
-    if not sample["flags"] & FLAG_EL1:
+    masked = sample["flags"] & FLAG_MASKED_RETURN
+    if not sample["flags"] & FLAG_EL1 and not masked:
         return "user"
     ctx = sample["ctx"]
+    if masked and ctx & 0xFFFF0000 not in (CTX_SYSCALL, CTX_FAULT):
+        return "kernel-other"
     if ctx & 0xFFFF0000 == CTX_SYSCALL:
         return f"kernel-syscall {syscall_name(ctx & 0xFFFF)}"
     if ctx & 0xFFFF0000 == CTX_FAULT:
@@ -344,6 +354,9 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
     else:
         for pc, count in kernel_pcs.items():
             kernel_functions[f"0x{pc:x}"] += count
+    masked = sum(1 for sample in samples if sample["flags"] & FLAG_MASKED_RETURN)
+    if masked:
+        kernel_functions[MASKED] += masked
 
     # User functions, through each pid's snapshotted executable mappings.
     by_pid = defaultdict(list)
@@ -354,7 +367,7 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
     user_images = Counter()
     pending = defaultdict(list)
     for sample in samples:
-        if sample["flags"] & FLAG_EL1:
+        if sample["flags"] & (FLAG_EL1 | FLAG_MASKED_RETURN):
             continue
         image = image_of(sample, by_pid)
         if image is None:
@@ -383,7 +396,8 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
     syscall_rows = []
     syscall_samples = Counter()
     for sample in samples:
-        if sample["flags"] & FLAG_EL1 and sample["ctx"] & 0xFFFF0000 == CTX_SYSCALL:
+        if (sample["flags"] & (FLAG_EL1 | FLAG_MASKED_RETURN)
+                and sample["ctx"] & 0xFFFF0000 == CTX_SYSCALL):
             syscall_samples[sample["ctx"] & 0xFFFF] += 1
     for number, row in dump["syscalls"].items():
         label = "other (>= 1023)" if number == 1023 else syscall_name(number)
@@ -406,7 +420,8 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
         "irqs": sum(cpu["irqs"] for cpu in dump["cpus"]),
         "split": split,
         "kernel_functions": kernel_functions.most_common(40),
-        "kernel_samples": sum(kernel_pcs.values()),
+        "kernel_samples": sum(kernel_pcs.values()) + masked,
+        "masked_samples": masked,
         "user_functions": [(image, name, count) for (image, name), count
                            in user_functions.most_common(20)],
         "user_samples": sum(user_functions.values()),
@@ -442,6 +457,11 @@ def render(name, report):
                  f"{report['sample_hz']} Hz, {report['dropped']} dropped, "
                  f"{report['idle_samples']} idle; {report['context_switches']} context switches, "
                  f"{report['irqs']} IRQs.")
+    if report.get("masked_samples"):
+        lines += ["", f"{report['masked_samples']} samples fired while the kernel's entry or exit "
+                      "path ran with IRQs masked and were taken at the first user instruction after "
+                      f"the return; they are charged to the work returned from, and listed as "
+                      f"`{MASKED}` among the kernel functions."]
     lines += ["", "### CPU time split", "", "| part | CPU-s | share |", "|---|---:|---:|"]
     total = report["cpu_s"]
     groups = time_split_groups(report["split"])

@@ -72,10 +72,17 @@ pub const BLOCK_FLUSH: usize = 2;
 /// syscall number or a fault kind in the low 16 bits.
 const CTX_SYSCALL: u32 = 1 << 16;
 const CTX_FAULT: u32 = 2 << 16;
+/// An IRQ handler that interrupted EL0 (only in `LAST`).
+const CTX_IRQ: u32 = 3 << 16;
 
 /// `Sample::flags`.
 const FLAG_EL1: u32 = 1;
 const FLAG_KTHREAD: u32 = 2;
+/// An EL0 sample at the PC this CPU just returned to, within one sampling
+/// interval of the return: the timer fired while the kernel's entry or exit
+/// path ran with IRQs masked and was taken at the first user instruction.
+/// `ctx` is then the kernel work the thread returned from (`LAST`).
+const FLAG_MASKED_RETURN: u32 = 4;
 
 const DUMP_MAGIC: &[u8; 8] = b"BXPROF1\0";
 const DUMP_VERSION: u32 = 1;
@@ -140,6 +147,9 @@ struct Cpu {
     ctxsw: AtomicU64,
     irq_start: AtomicU64,
     irqs: AtomicU64,
+    /// The PC and CNTVCT of this CPU's last return to EL0 (`note_return`).
+    return_pc: AtomicU64,
+    return_at: AtomicU64,
 }
 
 impl Cpu {
@@ -158,6 +168,8 @@ impl Cpu {
             ctxsw: AtomicU64::new(0),
             irq_start: AtomicU64::new(0),
             irqs: AtomicU64::new(0),
+            return_pc: AtomicU64::new(0),
+            return_at: AtomicU64::new(0),
         }
     }
 }
@@ -187,6 +199,24 @@ static CONTEXT: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS
 /// Block requests each thread issued, by tid modulo `TID_SLOTS`: a fault that
 /// waited on one is a file fault needing I/O.
 static IO_MARKS: [AtomicU32; TID_SLOTS] = [const { AtomicU32::new(0) }; TID_SLOTS];
+/// The kernel work each thread last left, `(tid << 32) | ctx`, by tid modulo
+/// `TID_SLOTS`: its last syscall or fault, or an IRQ that interrupted EL0.
+static LAST: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS];
+
+#[inline(always)]
+fn note_last(tid: u64, ctx: u32) {
+    LAST[(tid as usize) & (TID_SLOTS - 1)].store(context_word(tid, ctx), Ordering::Relaxed);
+}
+
+#[inline(always)]
+fn last_of(tid: u64) -> u32 {
+    let word = LAST[(tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
+    if word >> 32 == tid & 0xFFFF_FFFF {
+        word as u32
+    } else {
+        0
+    }
+}
 
 struct Tables {
     images: Vec<Image>,
@@ -334,18 +364,21 @@ pub fn sample(frame: &Aarch64ExceptionFrame, cpu: usize) {
     }
     let el1 = frame.spsr & 0xF != 0;
     let (tid, pid) = current_ids();
+    let ts = now();
     let mut flags = if el1 { FLAG_EL1 } else { 0 };
     if pid == 0 {
         flags |= FLAG_KTHREAD;
     }
-    let value = Sample {
-        pc: frame.elr,
-        ts: now(),
-        pid: pid as u32,
-        tid: tid as u32,
-        ctx: if el1 { context_of(tid) } else { 0 },
-        flags,
-    };
+    let interval = INTERVAL.load(Ordering::Relaxed);
+    let mut ctx = if el1 { context_of(tid) } else { 0 };
+    if !el1
+        && frame.elr == state.return_pc.load(Ordering::Relaxed)
+        && ts.wrapping_sub(state.return_at.load(Ordering::Relaxed)) < interval
+    {
+        flags |= FLAG_MASKED_RETURN;
+        ctx = last_of(tid);
+    }
+    let value = Sample { pc: frame.elr, ts, pid: pid as u32, tid: tid as u32, ctx, flags };
     // SAFETY: `len < RING_SAMPLES`, the ring holds that many, and only this
     // CPU's timer interrupt (IRQs masked) writes this CPU's ring.
     unsafe { ring.add(len).write(value) };
@@ -374,23 +407,49 @@ pub fn idle_change(cpu: usize, idle: bool) {
     }
 }
 
-/// An IRQ handler's time, from entry to the end of `handle_irq`.
-pub struct IrqScope(u64);
+/// Record a return to EL0 on this CPU: its PC and time (`FLAG_MASKED_RETURN`).
+/// Called on each ERET path's last kernel work, IRQs masked.
+#[inline(always)]
+pub fn note_return(frame: &Aarch64ExceptionFrame) {
+    if !active() || frame.spsr & 0xF != 0 {
+        return;
+    }
+    if let Some(state) = CPUS.get(this_cpu()) {
+        state.return_pc.store(frame.elr, Ordering::Relaxed);
+        state.return_at.store(now(), Ordering::Relaxed);
+    }
+}
+
+/// An IRQ handler's time, from entry to the end of `handle_irq`. One that
+/// interrupted EL0 becomes its thread's last kernel work when it ends.
+pub struct IrqScope {
+    start: u64,
+    from_el0: bool,
+}
 
 impl IrqScope {
     #[inline(always)]
-    pub fn enter() -> Self {
-        Self(if active() { now() } else { 0 })
+    pub fn enter(frame: *const Aarch64ExceptionFrame) -> Self {
+        if !active() {
+            return Self { start: 0, from_el0: false };
+        }
+        // SAFETY: the assembly entry passes the frame it just saved.
+        let from_el0 = unsafe { frame.as_ref() }.is_some_and(|frame| frame.spsr & 0xF == 0);
+        Self { start: now(), from_el0 }
     }
 }
 
 impl Drop for IrqScope {
     #[inline(always)]
     fn drop(&mut self) {
-        if self.0 != 0 {
-            if let Some(state) = CPUS.get(this_cpu()) {
-                state.irq_time.fetch_add(now().wrapping_sub(self.0), Ordering::Relaxed);
-            }
+        if self.start == 0 {
+            return;
+        }
+        if let Some(state) = CPUS.get(this_cpu()) {
+            state.irq_time.fetch_add(now().wrapping_sub(self.start), Ordering::Relaxed);
+        }
+        if self.from_el0 {
+            note_last(current_ids().0, CTX_IRQ);
         }
     }
 }
@@ -403,20 +462,21 @@ pub struct SyscallScope {
     slot: usize,
     tid: u64,
     previous: u64,
+    ctx: u32,
 }
 
 impl SyscallScope {
     #[inline(always)]
     pub fn enter(number: u64) -> Self {
         if !active() {
-            return Self { start: 0, slot: 0, tid: 0, previous: 0 };
+            return Self { start: 0, slot: 0, tid: 0, previous: 0, ctx: 0 };
         }
         let slot = (number as usize).min(SYSCALL_SLOTS - 1);
         SYS_COUNT[slot].fetch_add(1, Ordering::Relaxed);
         let (tid, _) = current_ids();
         let ctx = CTX_SYSCALL | (number.min(0xFFFF) as u32);
         let previous = context_slot(tid).swap(context_word(tid, ctx), Ordering::Relaxed);
-        Self { start: now(), slot, tid, previous }
+        Self { start: now(), slot, tid, previous, ctx }
     }
 }
 
@@ -431,6 +491,7 @@ impl Drop for SyscallScope {
         SYS_TIME[self.slot].fetch_add(elapsed, Ordering::Relaxed);
         SYS_MAX[self.slot].fetch_max(elapsed, Ordering::Relaxed);
         context_slot(self.tid).store(self.previous, Ordering::Relaxed);
+        note_last(self.tid, self.ctx);
     }
 }
 
@@ -474,6 +535,10 @@ impl Drop for FaultScope {
         FAULT_COUNT[kind].fetch_add(1, Ordering::Relaxed);
         FAULT_TIME[kind].fetch_add(elapsed, Ordering::Relaxed);
         context_slot(self.tid).store(self.previous, Ordering::Relaxed);
+        // A fault inside a syscall returns to it, not to EL0.
+        if self.previous as u32 == 0 || self.previous >> 32 != self.tid & 0xFFFF_FFFF {
+            note_last(self.tid, CTX_FAULT | kind as u32);
+        }
     }
 }
 

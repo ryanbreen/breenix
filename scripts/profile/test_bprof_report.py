@@ -106,6 +106,7 @@ class ReportTest(unittest.TestCase):
             (1, 0xffff0000_00002000, 1_900_000, 7, 9, ctx_fault, 1),  # anon fault
             (1, 0xffff0000_00003000, 2_000_000, 0, 2, 0, 3),          # kthread
             (1, 0x99999, 2_950_000, 8, 10, 0, 0),          # user, pid with no image
+            (0, 0x10154, 1_750_000, 7, 9, ctx_read, 4),    # masked return from read
         ]
         cpus = [
             # samples, dropped, idle_samples, ticks, irq_time, idle_time, csw, irqs
@@ -123,7 +124,7 @@ class ReportTest(unittest.TestCase):
 
     def test_parse_and_attribute(self):
         dump = bprof_report.parse_dump(self.dump_bytes)
-        self.assertEqual(len(dump["samples"]), 7)
+        self.assertEqual(len(dump["samples"]), 8)
         self.assertEqual(dump["names"][(1, 42)], "/usr/bin/tool")
         self.assertEqual(dump["syscalls"][63]["count"], 10)
         self.assertEqual(dump["faults"][3]["count"], 2)
@@ -132,22 +133,25 @@ class ReportTest(unittest.TestCase):
         elves = bprof_report.index_elves([self.dir])
         report = bprof_report.analyse(dump, kernel=None, elves=elves, symbolizer=symbolizer,
                                       names=self.names)
-        # 2 s on 2 CPUs; idle 0.8 s and IRQs 0.2 s; 3 s busy shared by 7 samples.
+        # 2 s on 2 CPUs; idle 0.8 s and IRQs 0.2 s; 3 s busy shared by 8 samples.
+        # The masked-return sample is read's kernel time, not user time.
         self.assertAlmostEqual(report["cpu_s"], 4.0)
         groups = bprof_report.time_split_groups(report["split"])
         self.assertAlmostEqual(groups["idle"], 0.8)
         self.assertAlmostEqual(groups["interrupts"], 0.2)
-        self.assertAlmostEqual(groups["user"], 3.0 * 4 / 7)
-        self.assertAlmostEqual(report["split"]["kernel-syscall read"], 3.0 / 7)
-        self.assertAlmostEqual(report["split"]["kernel-fault anonymous zero-fill"], 3.0 / 7)
-        self.assertAlmostEqual(groups["kernel-thread"], 3.0 / 7)
+        self.assertAlmostEqual(groups["user"], 3.0 * 4 / 8)
+        self.assertAlmostEqual(report["split"]["kernel-syscall read"], 3.0 * 2 / 8)
+        self.assertAlmostEqual(report["split"]["kernel-fault anonymous zero-fill"], 3.0 / 8)
+        self.assertAlmostEqual(groups["kernel-thread"], 3.0 / 8)
+        self.assertEqual(report["masked_samples"], 1)
+        self.assertIn((bprof_report.MASKED, 1), report["kernel_functions"])
         functions = {(image, name): count for image, name, count in report["user_functions"]}
         self.assertEqual(functions[("/usr/bin/tool", "tool_loop")], 2)
         self.assertEqual(functions[("/usr/bin/tool", "tool_main")], 1)
         self.assertEqual(functions[("[pid 8, no image]", "0x99999")], 1)
         read = next(row for row in report["syscalls"] if row["number"] == 63)
         self.assertAlmostEqual(read["mean_us"], 5000.0)
-        self.assertEqual(read["samples"], 1)
+        self.assertEqual(read["samples"], 2)
         self.assertEqual(report["dropped"], 1)
         self.assertEqual(report["context_switches"], 12)
         text = bprof_report.render("case", report)
