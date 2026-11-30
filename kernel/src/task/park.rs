@@ -228,6 +228,18 @@ pub fn context_inputs() -> ContextInputs {
     inputs
 }
 
+/// Whether a page fault taken here may park once it has restored the
+/// interrupted context's interrupt state (E2.9, design §5.2): no interrupt
+/// context, a current thread, and the depth at the thread's baseline. Reads
+/// only this CPU's count and the thread's baseline, with no scheduler lock,
+/// since a fault may interrupt anything; the wait's own admission
+/// (`context`) makes the full decision before it publishes.
+pub(crate) fn fault_may_park() -> bool {
+    !(crate::per_cpu::in_hardirq() || crate::per_cpu::in_softirq() || crate::per_cpu::in_nmi())
+        && current_thread().is_some()
+        && depth() == baseline()
+}
+
 /// Sleepable, at a baseline of exactly one braked level (a syscall, or a
 /// [`Braked`] kernel thread). The sleep paths that release the syscall brake
 /// by hand release exactly one level, so they serve exactly these contexts:

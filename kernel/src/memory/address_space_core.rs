@@ -39,7 +39,7 @@
 //! Host builds compile this file unchanged (`tools/pagetable-host-tests`).
 
 use crate::sync::lock_core::{LockCpu, SpinLock, SpinLockGuard};
-use crate::sync::sleep_lock::{SleepReadGuard, SleepRwLock, SleepWriteGuard};
+use crate::sync::sleep_lock::{Progress, ProgressEnd, SleepReadGuard, SleepRwLock, SleepWriteGuard};
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -56,6 +56,9 @@ pub struct AddressSpaceCore<M, T, C: LockCpu> {
     root: AtomicU64,
     rows: AtomicUsize,
     mapping: SleepRwLock<M>,
+    /// Moves after each exclusive release of the mapping lock: what a fault
+    /// that found the lock held, or a page still being installed, waits on.
+    changes: Progress,
     tables: SpinLock<T, C>,
 }
 
@@ -84,6 +87,8 @@ pub struct MappingWrite<'a, M, C: LockCpu> {
     raised: bool,
     /// Release with a deferred wake (`try_write`, taken under PROCESS_MANAGER).
     deferred: bool,
+    /// The space's change sequence, moved after the release.
+    changes: &'a Progress,
     cpu: PhantomData<fn() -> C>,
 }
 
@@ -120,11 +125,16 @@ impl<M, C: LockCpu> DerefMut for MappingWrite<'_, M, C> {
 
 impl<M, C: LockCpu> Drop for MappingWrite<'_, M, C> {
     fn drop(&mut self) {
+        // Release first, then move the change sequence: a fault that read
+        // the sequence before finding the lock held then finds it moved, or
+        // is woken by the move, with the lock already free.
         if let Some(guard) = self.guard.take() {
             if self.deferred {
                 guard.release_deferred();
+                self.changes.advance_deferred();
             } else {
                 drop(guard);
+                self.changes.advance();
             }
         }
         if self.raised {
@@ -142,8 +152,15 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
             root: AtomicU64::new(0),
             rows: AtomicUsize::new(1),
             mapping: SleepRwLock::new(mapping),
+            changes: Progress::new(),
             tables: SpinLock::new(tables),
         }
+    }
+
+    /// The sequence that moves after each exclusive release of the mapping
+    /// lock.
+    pub fn mapping_progress(&self) -> &Progress {
+        &self.changes
     }
 
     /// The space's identity, not reused by a later space.
@@ -228,7 +245,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     pub fn write(&self) -> MappingWrite<'_, M, C> {
         let guard = self.mapping.write();
         let raised = raise::<C>();
-        MappingWrite { guard: Some(guard), raised, deferred: false, cpu: PhantomData }
+        MappingWrite { guard: Some(guard), raised, deferred: false, changes: &self.changes, cpu: PhantomData }
     }
 
     /// The mapping lock exclusive if it is free now, for a holder of
@@ -238,7 +255,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     pub fn try_write(&self) -> Option<MappingWrite<'_, M, C>> {
         let raised = raise::<C>();
         match self.mapping.try_write() {
-            Some(guard) => Some(MappingWrite { guard: Some(guard), raised, deferred: true, cpu: PhantomData }),
+            Some(guard) => Some(MappingWrite { guard: Some(guard), raised, deferred: true, changes: &self.changes, cpu: PhantomData }),
             None => {
                 if raised {
                     C::lower();
@@ -281,6 +298,114 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     #[cfg(test)]
     pub fn mapping_deferred_wakes(&self) -> u64 {
         self.mapping.deferred_wakes()
+    }
+}
+
+// ------------------------------------------------------------ resolve_fault
+
+/// Whether a fault may park (design §5.2): its context is `Sleepable`
+/// (`park::context`) and it is not a copy that may not wait
+/// (`write_user_bytes_nofault`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaultMode {
+    Sleepable,
+    Atomic,
+}
+
+/// What a fault's lookup found, with the mapping lock held shared.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lookup<W> {
+    /// Not this lookup's to resolve: the caller's next path, or its failure.
+    Unhandled,
+    /// The page is installed, by this fault or another: the access re-executes.
+    Resolved,
+    /// The access can never complete: SIGSEGV or SIGBUS for a user access,
+    /// the uaccess fixup and EFAULT for a kernel copy.
+    Signal(u32),
+    /// No frame could back the page.
+    NoMemory,
+    /// The page waits for `W` to make progress first; the number is `W`'s
+    /// progress sequence as the lookup read it, under the mapping lock.
+    Wait(W, u64),
+    /// The page waits for the space's own mapping to change first (an mmap
+    /// still installing it): the next exclusive release of the mapping lock.
+    WaitMapping,
+}
+
+/// A wait target with no instances, for a caller whose lookups wait only on
+/// the space itself.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoTarget {}
+
+impl AsRef<Progress> for NoTarget {
+    fn as_ref(&self) -> &Progress {
+        match *self {}
+    }
+}
+
+/// How `resolve_fault` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// No lookup claimed the address.
+    Unhandled,
+    /// The access re-executes.
+    Resolved,
+    /// A permanent failure with this signal.
+    Signal(u32),
+    /// No frame, and reclaim cannot make progress for it (E1's rule applies).
+    OutOfMemory,
+    /// The fault would have had to wait and may not: a user access refaults,
+    /// a nofault copy takes its fixup.
+    Busy,
+    /// A kill ended the fault's wait. Nothing is installed: a user access
+    /// returns to the kill at the exit, a kernel copy takes its fixup.
+    Killed,
+}
+
+/// What `resolve_fault` needs from the CPU and the scheduler.
+pub trait FaultEnv {
+    /// Park until `progress` moves past `seen` (Killable, no deadline).
+    fn park(&self, progress: &Progress, seen: u64) -> ProgressEnd;
+    /// Reclaim's progress to wait on for an allocation that failed, with the
+    /// sequence to wait past, or `None` when reclaim reports it cannot make
+    /// progress for this request.
+    fn reclaim(&self) -> Option<(&Progress, u64)>;
+    /// The fault restarts after a wait, for the `restarts`th time.
+    fn restarted(&self, restarts: u32);
+}
+
+/// How many times a fault waits for reclaim before it fails as out of memory.
+pub const FAULT_MEMORY_WAITS: u32 = 4;
+
+impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
+    /// Resolve a fault on this space (design §5.2): take the mapping lock
+    /// shared, run `lookup` under it, and act on what it found.
+    ///
+    /// `from_user` names a user-mode access, which stands aside for a waiting
+    /// writer; `mode` says whether the fault may park. This is the step both
+    /// architectures' fault handlers call.
+    ///
+    /// Today's body: the bounded try, and every wait answered `Busy`, a
+    /// refault or a nofault copy's fixup; it neither parks nor consults
+    /// `env` or `mode` (E2.8).
+    pub fn resolve_fault<E: FaultEnv, W: AsRef<Progress>>(
+        &self,
+        env: &E,
+        from_user: bool,
+        mode: FaultMode,
+        mut lookup: impl FnMut(&M) -> Lookup<W>,
+    ) -> Resolution {
+        let _ = (env, mode);
+        let Some(mapping) = self.fault_try(!from_user) else {
+            return Resolution::Busy;
+        };
+        match lookup(&mapping) {
+            Lookup::Unhandled => Resolution::Unhandled,
+            Lookup::Resolved => Resolution::Resolved,
+            Lookup::Signal(signal) => Resolution::Signal(signal),
+            Lookup::NoMemory => Resolution::OutOfMemory,
+            Lookup::Wait(..) | Lookup::WaitMapping => Resolution::Busy,
+        }
     }
 }
 
