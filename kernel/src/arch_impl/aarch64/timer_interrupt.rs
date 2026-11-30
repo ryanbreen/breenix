@@ -401,28 +401,23 @@ pub fn init() {
             }
         );
 
-        // Read Group enable state (ICC_IGRPEN0_EL1 only accessible when DS=1)
-        let grpen1: u64;
-        unsafe {
-            core::arch::asm!("mrs {}, icc_igrpen1_el1", out(reg) grpen1, options(nomem, nostack));
-        }
-        if gic::ds_enabled() {
-            let grpen0: u64;
-            unsafe {
-                core::arch::asm!("mrs {}, icc_igrpen0_el1", out(reg) grpen0, options(nomem, nostack));
+        if let Some(interface) = gic::system_register_cpu_interface() {
+            let grpen1 = interface.group1_enable();
+            let use_group0 = gic::use_group0();
+            if let Some(grpen0) = interface.group0_enable() {
+                crate::serial_println!(
+                    "[timer] ICC_IGRPEN0={:#x} ICC_IGRPEN1={:#x} USE_GROUP0={} DS=1",
+                    grpen0,
+                    grpen1,
+                    use_group0
+                );
+            } else {
+                crate::serial_println!(
+                    "[timer] ICC_IGRPEN1={:#x} USE_GROUP0={} DS=0 (IGRPEN0 inaccessible)",
+                    grpen1,
+                    use_group0
+                );
             }
-            crate::serial_println!(
-                "[timer] ICC_IGRPEN0={:#x} ICC_IGRPEN1={:#x} USE_GROUP0={} DS=1",
-                grpen0,
-                grpen1,
-                crate::arch_impl::aarch64::gic::use_group0()
-            );
-        } else {
-            crate::serial_println!(
-                "[timer] ICC_IGRPEN1={:#x} USE_GROUP0={} DS=0 (IGRPEN0 inaccessible)",
-                grpen1,
-                crate::arch_impl::aarch64::gic::use_group0()
-            );
         }
     } else {
         // Non-VMware (Parallels, QEMU): use the selected timer only.
@@ -1000,21 +995,19 @@ fn dump_gic_state() {
         }
     }
 
-    // Also read GICv3 system registers (these always work)
-    let (pmr, grpen, bpr, sre): (u64, u64, u64, u64);
-    unsafe {
-        core::arch::asm!("mrs {}, icc_pmr_el1", out(reg) pmr, options(nomem, nostack));
-        core::arch::asm!("mrs {}, icc_igrpen1_el1", out(reg) grpen, options(nomem, nostack));
-        core::arch::asm!("mrs {}, icc_bpr1_el1", out(reg) bpr, options(nomem, nostack));
-        core::arch::asm!("mrs {}, icc_sre_el1", out(reg) sre, options(nomem, nostack));
+    if let Some(interface) = super::gic::system_register_cpu_interface() {
+        let pmr = interface.priority_mask();
+        let grpen = interface.group1_enable();
+        let bpr = interface.group1_binary_point();
+        let sre = interface.system_register_enable();
+        crate::serial_println!(
+            "[timer] ICC regs: PMR={:#x} GRPEN1={:#x} BPR1={:#x} SRE={:#x}",
+            pmr,
+            grpen,
+            bpr,
+            sre
+        );
     }
-    crate::serial_println!(
-        "[timer] ICC regs: PMR={:#x} GRPEN1={:#x} BPR1={:#x} SRE={:#x}",
-        pmr,
-        grpen,
-        bpr,
-        sre
-    );
 
     // Read GICD registers
     unsafe {

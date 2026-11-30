@@ -332,6 +332,84 @@ fn gicc_write(offset: usize, value: u32) {
     }
 }
 
+/// Read-only access to the current CPU's GICv3/v4 system-register interface.
+pub(crate) struct SystemRegisterCpuInterface {
+    _private: (),
+}
+
+/// Return the system-register interface after GIC setup on the current CPU.
+/// GICv2 uses the memory-mapped GICC interface and has no ICC sample.
+#[inline]
+pub(crate) fn system_register_cpu_interface() -> Option<SystemRegisterCpuInterface> {
+    match ACTIVE_GIC_VERSION.load(Ordering::Relaxed) {
+        3 | 4 => Some(SystemRegisterCpuInterface { _private: () }),
+        _ => None,
+    }
+}
+
+impl SystemRegisterCpuInterface {
+    #[inline]
+    pub(crate) fn priority_mask(&self) -> u64 {
+        let value: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, icc_pmr_el1", out(reg) value, options(nomem, nostack));
+        }
+        value
+    }
+
+    pub(crate) fn running_priority(&self) -> u64 {
+        let value: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, icc_rpr_el1", out(reg) value, options(nomem, nostack));
+        }
+        value
+    }
+
+    #[inline]
+    pub(crate) fn group1_enable(&self) -> u64 {
+        let value: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, icc_igrpen1_el1", out(reg) value, options(nomem, nostack));
+        }
+        value
+    }
+
+    pub(super) fn group0_enable(&self) -> Option<u64> {
+        if !ds_enabled() {
+            return None;
+        }
+        let value: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, icc_igrpen0_el1", out(reg) value, options(nomem, nostack));
+        }
+        Some(value)
+    }
+
+    pub(crate) fn control(&self) -> u64 {
+        let value: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, icc_ctlr_el1", out(reg) value, options(nomem, nostack));
+        }
+        value
+    }
+
+    pub(crate) fn group1_binary_point(&self) -> u64 {
+        let value: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, icc_bpr1_el1", out(reg) value, options(nomem, nostack));
+        }
+        value
+    }
+
+    pub(super) fn system_register_enable(&self) -> u64 {
+        let value: u64;
+        unsafe {
+            core::arch::asm!("mrs {}, icc_sre_el1", out(reg) value, options(nomem, nostack));
+        }
+        value
+    }
+}
+
 /// Read a 32-bit GICR register (GICv3 only).
 /// `cpu_offset` is the redistributor offset for this CPU (cpu * 0x20000).
 ///
@@ -1265,13 +1343,10 @@ pub fn dump_irq_state(irq: u32) {
     );
     crate::serial_println!("  priority={:#x}, GICD_CTLR={:#x}", priority, gicd_ctlr);
 
-    if version >= 3 {
-        let pmr: u64;
-        unsafe {
-            core::arch::asm!("mrs {}, icc_pmr_el1", out(reg) pmr, options(nomem, nostack));
-        }
+    if let Some(interface) = system_register_cpu_interface() {
+        let pmr = interface.priority_mask();
         crate::serial_println!("  ICC_PMR={:#x}", pmr);
-    } else {
+    } else if version == 2 {
         let gicc_ctlr = gicc_read(GICC_CTLR);
         let gicc_pmr = gicc_read(GICC_PMR);
         crate::serial_println!("  GICC_CTLR={:#x}, GICC_PMR={:#x}", gicc_ctlr, gicc_pmr);
