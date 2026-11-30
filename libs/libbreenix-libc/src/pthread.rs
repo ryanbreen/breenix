@@ -170,6 +170,8 @@ struct Thread {
     // Creation handshake for an explicitly scheduled thread: 0 wait, 1 run,
     // 2 end without running.
     ready: AtomicU32,
+    // Base FIFO/RR priority for rwlock admission, or zero for other policies.
+    rwlock_priority: AtomicU32,
     result: *mut u8,
     start: Option<Start>,
     arg: *mut u8,
@@ -303,6 +305,7 @@ unsafe fn alloc_thread(guard: usize, stack: usize) -> *mut Thread {
             state: 0,
             creating: false,
             ready: AtomicU32::new(1),
+            rwlock_priority: AtomicU32::new(0),
             result: null_mut(),
             start: None,
             arg: null_mut(),
@@ -511,6 +514,7 @@ pub unsafe fn startup(envp: *const *const u8) {
     let id = tid();
     (*t).id.store(id, Relaxed);
     (*t).clear.store(id, Relaxed);
+    refresh_rwlock_priority(t);
     raw::syscall1(nr::SET_TID_ADDRESS, &(*t).clear as *const AtomicU32 as u64);
     HEAD = t;
     PROCESS.store(pid(), Relaxed);
@@ -542,6 +546,7 @@ pub unsafe extern "C" fn __breenix_after_fork() {
         (*survivor).id.store(id, Relaxed);
         (*survivor).clear.store(id, Relaxed);
         (*survivor).state = 0;
+        refresh_rwlock_priority(survivor);
         raw::syscall1(
             nr::SET_TID_ADDRESS,
             &(*survivor).clear as *const AtomicU32 as u64,
@@ -633,15 +638,12 @@ unsafe fn current() -> *mut Thread {
     // pointer) gets a descriptor on first use; its thread pointer is its own.
     REGISTRY.lock();
     let id = tid();
-    let mut p = HEAD;
-    while !p.is_null() {
-        if (*p).id.load(Relaxed) == id {
-            REGISTRY.unlock();
-            return p;
-        }
-        p = (*p).next;
+    let found = find_tid(id);
+    if !found.is_null() {
+        REGISTRY.unlock();
+        return found;
     }
-    p = alloc_thread(0, 0);
+    let p = alloc_thread(0, 0);
     if !p.is_null() {
         // Its stack is its creator's; no bounds are known to report.
         (*p).attr.size = 0;
@@ -649,6 +651,7 @@ unsafe fn current() -> *mut Thread {
         (*p).id.store(id, Relaxed);
         // Its creator owns its exit notification; the word reads it running.
         (*p).clear.store(id, Relaxed);
+        refresh_rwlock_priority(p);
         (*p).next = HEAD;
         HEAD = p;
     }
@@ -835,6 +838,17 @@ unsafe fn find(handle: usize) -> *mut Thread {
     }
     null_mut()
 }
+/// Look up a thread descriptor while holding REGISTRY.
+unsafe fn find_tid(id: u32) -> *mut Thread {
+    let mut p = HEAD;
+    while !p.is_null() {
+        if (*p).id.load(Relaxed) == id {
+            return p;
+        }
+        p = (*p).next;
+    }
+    null_mut()
+}
 #[no_mangle]
 pub extern "C" fn pthread_self() -> usize {
     unsafe { current() as usize }
@@ -863,6 +877,11 @@ extern "C" fn entry(arg: u64) -> ! {
                 libbreenix::process::exit(0);
             }
         }
+        // The kernel has applied inheritance or the explicit creation
+        // policy. Serialize the initial snapshot with libc's policy setters.
+        REGISTRY.lock();
+        refresh_rwlock_priority(p);
+        REGISTRY.unlock();
         let result = ((*p).start.unwrap())((*p).arg);
         pthread_exit(result)
     }
@@ -2320,16 +2339,7 @@ struct Rwlock {
 }
 struct RwWaiter {
     next: *mut RwWaiter,
-    policy: i32,
-    priority: i32,
-}
-unsafe fn scheduling() -> (i32, i32) {
-    let policy = raw::syscall1(nr::SCHED_GETSCHEDULER, 0) as i64;
-    let mut priority = 0;
-    if policy == 1 || policy == 2 {
-        raw::syscall2(nr::SCHED_GETPARAM, 0, &mut priority as *mut i32 as u64);
-    }
-    (if policy >= 0 { policy as i32 } else { 0 }, priority)
+    priority: u32,
 }
 unsafe fn remove_writer(r: *mut Rwlock, w: *mut RwWaiter) {
     let mut link = core::ptr::addr_of_mut!((*r).writers);
@@ -2339,22 +2349,22 @@ unsafe fn remove_writer(r: *mut Rwlock, w: *mut RwWaiter) {
     *link = (*w).next;
     (*r).writers_waiting -= 1;
 }
-unsafe fn reader_admitted(r: *mut Rwlock, recursive: bool) -> bool {
+unsafe fn reader_admitted(r: *mut Rwlock, thread: *mut Thread, recursive: bool) -> bool {
     if (*r).writer != 0 {
         return false;
     }
     if recursive || (*r).writers_waiting == 0 {
         return true;
     }
-    let (policy, priority) = scheduling();
     // POSIX permits writer preference for SCHED_OTHER. With FIFO/RR, only
     // pending realtime writers of at least the reader's priority exclude it.
-    if policy != 1 && policy != 2 {
+    let priority = (*thread).rwlock_priority.load(Acquire);
+    if priority == 0 {
         return false;
     }
     let mut w = (*r).writers;
     while !w.is_null() {
-        if ((*w).policy == 1 || (*w).policy == 2) && (*w).priority >= priority {
+        if (*w).priority >= priority {
             return false;
         }
         w = (*w).next;
@@ -2381,15 +2391,9 @@ unsafe fn rw_take(p: *mut u8, write: bool, attempt: bool, deadline: *const i64, 
     if !write && held.is_null() {
         return EAGAIN;
     }
-    let (policy, priority) = if write && !attempt {
-        scheduling()
-    } else {
-        (0, 0)
-    };
     let mut waiter = RwWaiter {
         next: null_mut(),
-        policy,
-        priority,
+        priority: 0,
     };
     (*r).gate.lock();
     // Linux's policy: a lock or timed lock by the thread holding the rwlock
@@ -2400,6 +2404,8 @@ unsafe fn rw_take(p: *mut u8, write: bool, attempt: bool, deadline: *const i64, 
         return EDEADLK;
     }
     if write && !attempt {
+        // As before, a queued writer keeps its priority at acquisition time.
+        waiter.priority = (*thread).rwlock_priority.load(Acquire);
         waiter.next = (*r).writers;
         (*r).writers = &mut waiter;
         (*r).writers_waiting += 1;
@@ -2408,7 +2414,7 @@ unsafe fn rw_take(p: *mut u8, write: bool, attempt: bool, deadline: *const i64, 
         let available = if write {
             (*r).writer == 0 && (*r).readers == 0
         } else {
-            reader_admitted(r, (*held).count != 0)
+            reader_admitted(r, thread, (*held).count != 0)
         };
         if available {
             if write {
@@ -2718,14 +2724,48 @@ pub unsafe extern "C" fn sigwait(set: *const u64, sig: *mut i32) -> i32 {
         return 0;
     }
 }
+/// Snapshot the base policy at thread setup or after one of libc's setters.
+/// Other threads in this process update the descriptor under REGISTRY. Raw
+/// syscalls and setters in another process cannot update our thread state.
+unsafe fn refresh_rwlock_priority(thread: *mut Thread) {
+    let id = (*thread).id.load(Relaxed) as u64;
+    let policy = raw::syscall1(nr::SCHED_GETSCHEDULER, id) as i64;
+    let mut priority = 0i32;
+    if policy == 1 || policy == 2 {
+        raw::syscall2(nr::SCHED_GETPARAM, id, &mut priority as *mut i32 as u64);
+    }
+    (*thread).rwlock_priority.store(priority as u32, Release);
+}
+
+/// Apply a policy or priority change while the caller holds REGISTRY,
+/// which keeps the descriptor alive and serializes concurrent libc setters.
+unsafe fn set_scheduling(
+    thread: *mut Thread,
+    id: u64,
+    policy: Option<i32>,
+    param: *const i32,
+) -> i64 {
+    let result = match policy {
+        Some(policy) => raw::syscall3(nr::SCHED_SETSCHEDULER, id, policy as u64, param as u64),
+        None => raw::syscall2(nr::SCHED_SETPARAM, id, param as u64),
+    } as i64;
+    if result == 0 && !thread.is_null() {
+        refresh_rwlock_priority(thread);
+    }
+    result
+}
+
+unsafe fn sched_set(id: i32, policy: Option<i32>, param: *const i32) -> i32 {
+    REGISTRY.lock();
+    let thread = find_tid(if id == 0 { tid() } else { id as u32 });
+    let result = set_scheduling(thread, id as u64, policy, param);
+    REGISTRY.unlock();
+    super::syscall_result_to_c_int(result)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn sched_setscheduler(id: i32, policy: i32, param: *const i32) -> i32 {
-    super::syscall_result_to_c_int(raw::syscall3(
-        nr::SCHED_SETSCHEDULER,
-        id as u64,
-        policy as u64,
-        param as u64,
-    ) as i64)
+    sched_set(id, Some(policy), param)
 }
 #[no_mangle]
 pub unsafe extern "C" fn sched_getscheduler(id: i32) -> i32 {
@@ -2733,7 +2773,7 @@ pub unsafe extern "C" fn sched_getscheduler(id: i32) -> i32 {
 }
 #[no_mangle]
 pub unsafe extern "C" fn sched_setparam(id: i32, param: *const i32) -> i32 {
-    super::syscall_result_to_c_int(raw::syscall2(nr::SCHED_SETPARAM, id as u64, param as u64) as i64)
+    sched_set(id, None, param)
 }
 #[no_mangle]
 pub unsafe extern "C" fn sched_getparam(id: i32, param: *mut i32) -> i32 {
@@ -2765,12 +2805,7 @@ pub unsafe extern "C" fn pthread_setschedparam(
         REGISTRY.unlock();
         return ESRCH;
     }
-    let r = raw::syscall3(
-        nr::SCHED_SETSCHEDULER,
-        (*p).id.load(Relaxed) as u64,
-        policy as u64,
-        param as u64,
-    ) as i64;
+    let r = set_scheduling(p, (*p).id.load(Relaxed) as u64, Some(policy), param);
     REGISTRY.unlock();
     if r < 0 {
         -r as i32
@@ -2815,11 +2850,7 @@ pub unsafe extern "C" fn pthread_setschedprio(handle: usize, priority: i32) -> i
         REGISTRY.unlock();
         return ESRCH;
     }
-    let r = raw::syscall2(
-        nr::SCHED_SETPARAM,
-        (*p).id.load(Relaxed) as u64,
-        &priority as *const i32 as u64,
-    ) as i64;
+    let r = set_scheduling(p, (*p).id.load(Relaxed) as u64, None, &priority);
     REGISTRY.unlock();
     if r < 0 {
         -r as i32
