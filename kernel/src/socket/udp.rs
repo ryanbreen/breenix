@@ -10,7 +10,7 @@ use super::object::{ProtoOps, RecvMsg, SendMsg, Socket, SocketProto};
 use super::wait::wait_until;
 use crate::syscall::errno::{
     EACCES, EADDRINUSE, EADDRNOTAVAIL, EAFNOSUPPORT, EAGAIN, EDESTADDRREQ, EINVAL, EMSGSIZE,
-    ENETUNREACH, ENOBUFS, ENOTCONN, EOPNOTSUPP, EPIPE,
+    ENETUNREACH, ENOBUFS, ENOMEM, ENOTCONN, EOPNOTSUPP, EPIPE,
 };
 
 const ANY: [u8; 4] = [0; 4];
@@ -608,8 +608,12 @@ impl ProtoOps for UdpSock {
                 (!s.flushing_cork).then(|| plan(s, config))
             })
         };
-        let plan = check()
-            .unwrap_or_else(|| wait_until(sk, msg.nonblock, sk.common.snd_deadline(), check))?;
+        // The wait returns ENOMEM when registering this sender is refused, which
+        // a send reports as ENOBUFS like its other refused allocations.
+        let plan = check().unwrap_or_else(|| {
+            wait_until(sk, msg.nonblock, sk.common.snd_deadline(), check)
+                .map_err(|error| if error == ENOMEM { ENOBUFS } else { error })
+        })?;
         let (src, dst, src_port, dst_port, data) = match &plan {
             SendPlan::Buffered => return Ok(msg.data.len()),
             SendPlan::Immediate {
