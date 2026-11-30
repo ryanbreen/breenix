@@ -10541,7 +10541,29 @@ static INTERRUPT_TESTS: &[TestDef] = &[
         timeout_ms: 15000,
         stage: TestStage::PostScheduler,
     },
+    // E2.9: a caught signal's frame write faults, parks and completes once,
+    // through the kill path and the return-to-user continuation
+    // (arch_impl::aarch64::user_space_probe, #3377 review M7).
+    TestDef {
+        name: "caught_signal_frame_fault_parks_and_completes_once",
+        func: test_caught_signal_frame_fault_parks_and_completes_once,
+        arch: Arch::Aarch64,
+        timeout_ms: 15000,
+        stage: TestStage::PostScheduler,
+    },
 ];
+
+/// E2.9's signal-frame kernel test (`arch_impl::aarch64::user_space_probe`).
+fn test_caught_signal_frame_fault_parks_and_completes_once() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch_impl::aarch64::user_space_probe::caught_signal_frame_fault_parks_and_completes_once()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Pass
+    }
+}
 
 /// E2.9's nofault-copy kernel test (`arch_impl::aarch64::user_space_probe`).
 fn test_nofault_copy_that_would_wait_takes_its_fixup() -> TestResult {

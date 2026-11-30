@@ -21,7 +21,7 @@ use crate::test_framework::registry::TestResult;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 /// The reserved VMA: four pages in the mmap window, private and anonymous.
 const VMA_START: u64 = crate::memory::layout::MMAP_REGION_START + 0x0100_0000;
@@ -258,6 +258,176 @@ pub fn nofault_copy_that_would_wait_takes_its_fixup() -> TestResult {
     }
     if installed {
         return TestResult::Fail("the nofault copy installed the reserved page");
+    }
+    TestResult::Pass
+}
+
+// ===================================================== M7: a signal frame
+
+/// The interrupted user context the probe's return carries, and the caught
+/// action it delivers SIGUSR1 to: with SA_RESTORER, so the frame is all the
+/// delivery writes. The addresses are only recorded, never executed.
+const USER_PC: u64 = 0x0040_0000;
+const USER_SP: u64 = VMA_END - 0x40;
+const HANDLER: u64 = 0x0040_1000;
+const RESTORER: u64 = 0x0040_1004;
+
+static FRAME_PUBLISHED: AtomicBool = AtomicBool::new(false);
+static FRAME_RETURNING: AtomicBool = AtomicBool::new(false);
+static FRAME_DONE: AtomicBool = AtomicBool::new(false);
+static FRAME_ELR: AtomicU64 = AtomicU64::new(0);
+static FRAME_X0: AtomicU64 = AtomicU64::new(0);
+static FRAME_SP: AtomicU64 = AtomicU64::new(0);
+static FRAME_SAVED_PC: AtomicU64 = AtomicU64::new(0);
+static FRAME_SAVED_SP: AtomicU64 = AtomicU64::new(0);
+static FRAME_PENDING: AtomicBool = AtomicBool::new(true);
+static FRAME_AGAIN_UNCHANGED: AtomicBool = AtomicBool::new(false);
+static FRAME_RESTARTS: AtomicU64 = AtomicU64::new(0);
+
+/// Where the frame for a return at `USER_SP` goes: below it, 16-byte
+/// aligned (`signal::delivery::install_planned_frame`, SA_RESTORER).
+fn expected_frame_sp() -> u64 {
+    (USER_SP - crate::signal::SignalFrame::SIZE as u64) & !0xF
+}
+
+/// The user word at `address`, read with this thread's page tables.
+fn user_word(address: u64) -> u64 {
+    let mut word = 0u64;
+    let _ = crate::syscall::userptr::read_user_bytes(&mut word as *mut u64 as *mut u8, address, 8);
+    word
+}
+
+/// One return to EL0 through `frame` as the IRQ return makes it: interrupts
+/// masked, at the thread's depth, into the continuation `boot.S` calls after
+/// `handle_irq`. Returns SP_EL0 as the return leaves it.
+fn return_to_user(frame: &mut super::exception_frame::Aarch64ExceptionFrame) -> u64 {
+    // SAFETY: masked for the continuation's entry, as `irq_handler` calls it.
+    unsafe { super::cpu::disable_interrupts() };
+    crate::signal::user_work::aarch64_user_work(frame);
+    let sp = super::context::read_sp_el0();
+    // SAFETY: back to the probe's own state.
+    unsafe { super::cpu::enable_interrupts() };
+    sp
+}
+
+extern "C" fn frame_probe_entry(thread_id: u64, pid: u64) -> ! {
+    use crate::signal::constants::SIGUSR1;
+    // SAFETY: the probe runs with interrupts enabled between its returns.
+    unsafe { super::cpu::enable_interrupts() };
+    // Real publication: the kill path marks the thread's return work.
+    crate::syscall::signal::signal_process_from_kernel(ProcessId::new(pid), SIGUSR1);
+    FRAME_PUBLISHED.store(
+        crate::per_cpu_aarch64::current_thread().is_some_and(|thread| thread.needs_user_return_check()),
+        Ordering::SeqCst,
+    );
+    // SAFETY: an all-zero exception frame is a valid value of its plain u64
+    // fields; the fields that matter are set below.
+    let mut frame: super::exception_frame::Aarch64ExceptionFrame = unsafe { core::mem::zeroed() };
+    frame.elr = USER_PC;
+    frame.spsr = 0; // EL0t, interrupts enabled
+    frame.x19 = 0xE29;
+    // SAFETY: SP_EL0 is this user thread's stack pointer, which the return
+    // under test reads and moves.
+    unsafe { super::context::write_sp_el0(USER_SP) };
+    let restarts = crate::memory::address_space::fault_restarts().0;
+    FRAME_RETURNING.store(true, Ordering::SeqCst);
+    let sp = return_to_user(&mut frame);
+    FRAME_RETURNING.store(false, Ordering::SeqCst);
+    FRAME_RESTARTS.store(crate::memory::address_space::fault_restarts().0.saturating_sub(restarts), Ordering::SeqCst);
+    FRAME_ELR.store(frame.elr, Ordering::SeqCst);
+    FRAME_X0.store(frame.x0, Ordering::SeqCst);
+    FRAME_SP.store(sp, Ordering::SeqCst);
+    let context = sp + core::mem::offset_of!(crate::signal::SignalFrame, uc.uc_mcontext) as u64;
+    FRAME_SAVED_PC.store(
+        user_word(context + core::mem::offset_of!(crate::signal::SigContext, pc) as u64),
+        Ordering::SeqCst,
+    );
+    FRAME_SAVED_SP.store(
+        user_word(context + core::mem::offset_of!(crate::signal::SigContext, sp) as u64),
+        Ordering::SeqCst,
+    );
+    let pending = crate::process::manager()
+        .as_ref()
+        .and_then(|manager| manager.get_process(ProcessId::new(pid)))
+        .is_none_or(|process| process.signals.is_pending(SIGUSR1));
+    FRAME_PENDING.store(pending, Ordering::SeqCst);
+    // A second return: the delivered signal is not delivered again.
+    let elr = frame.elr;
+    let again = return_to_user(&mut frame);
+    FRAME_AGAIN_UNCHANGED.store(again == sp && frame.elr == elr, Ordering::SeqCst);
+    FRAME_DONE.store(true, Ordering::SeqCst);
+    exit_probe(thread_id)
+}
+
+/// A caught signal published by the kill path to a thread returning to EL0,
+/// whose frame lands on pages an mmap is still installing: the IRQ return's
+/// continuation writes the frame in task context, the write faults and
+/// parks until the mmap's exclusive section ends, then restarts and
+/// completes, and the handler is entered exactly once -- SP_EL0 one frame
+/// down, the frame recording the interrupted PC and SP, the signal no longer
+/// pending, and a second return delivering nothing. With the frame written
+/// through the nofault copy, as before E2.9, the write takes its fault exit
+/// instead of parking and the signal stays pending.
+pub fn caught_signal_frame_fault_parks_and_completes_once() -> TestResult {
+    use crate::signal::constants::{SA_RESTORER, SIGUSR1};
+    for flag in [&FRAME_PUBLISHED, &FRAME_RETURNING, &FRAME_DONE, &FRAME_AGAIN_UNCHANGED] {
+        flag.store(false, Ordering::SeqCst);
+    }
+    FRAME_PENDING.store(true, Ordering::SeqCst);
+    for word in [&FRAME_ELR, &FRAME_X0, &FRAME_SP, &FRAME_SAVED_PC, &FRAME_SAVED_SP, &FRAME_RESTARTS] {
+        word.store(0, Ordering::SeqCst);
+    }
+    let action = crate::signal::SignalAction { handler: HANDLER, flags: SA_RESTORER, restorer: RESTORER, mask: 0 };
+    let probe = match start_probe("e29_frame_probe", frame_probe_entry, |process| {
+        process.signals.set_handler(SIGUSR1, action);
+    }) {
+        Ok(probe) => probe,
+        Err(reason) => return TestResult::Fail(reason),
+    };
+    let tid = probe.tid;
+    let mut parked = false;
+    wait_until(2_000_000_000, || {
+        parked |= FRAME_RETURNING.load(Ordering::SeqCst) && blocked(tid);
+        parked || FRAME_DONE.load(Ordering::SeqCst)
+    });
+    let installed_while_parked = parked && page_present(&probe.space, expected_frame_sp());
+    release_reservation(&probe.space);
+    let done = wait_until(5_000_000_000, || FRAME_DONE.load(Ordering::SeqCst));
+    if let Err(reason) = finish_probe(probe) {
+        return TestResult::Fail(reason);
+    }
+    if !done {
+        return TestResult::Fail("the probe's return to user mode never finished");
+    }
+    if !FRAME_PUBLISHED.load(Ordering::SeqCst) {
+        return TestResult::Fail("the kill did not mark the thread's return work");
+    }
+    if !parked {
+        return TestResult::Fail("the signal frame's write did not park on the page its mmap was installing");
+    }
+    if installed_while_parked {
+        return TestResult::Fail("the frame's page was installed while its fault was parked");
+    }
+    if FRAME_ELR.load(Ordering::SeqCst) != HANDLER {
+        return TestResult::Fail("the return did not enter the signal handler");
+    }
+    if FRAME_X0.load(Ordering::SeqCst) != SIGUSR1 as u64 {
+        return TestResult::Fail("the handler was not entered with the signal's number");
+    }
+    if FRAME_SP.load(Ordering::SeqCst) != expected_frame_sp() {
+        return TestResult::Fail("the user stack pointer did not move down by exactly one frame");
+    }
+    if FRAME_SAVED_PC.load(Ordering::SeqCst) != USER_PC || FRAME_SAVED_SP.load(Ordering::SeqCst) != USER_SP {
+        return TestResult::Fail("the frame does not record the interrupted context");
+    }
+    if FRAME_PENDING.load(Ordering::SeqCst) {
+        return TestResult::Fail("the signal is still pending after its frame was committed");
+    }
+    if !FRAME_AGAIN_UNCHANGED.load(Ordering::SeqCst) {
+        return TestResult::Fail("a second return to user mode delivered the signal again");
+    }
+    if FRAME_RESTARTS.load(Ordering::SeqCst) == 0 {
+        return TestResult::Fail("no fault restarted after its wait");
     }
     TestResult::Pass
 }
