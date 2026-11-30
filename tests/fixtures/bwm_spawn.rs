@@ -23,10 +23,10 @@ mod memory {
         impl<T> std::ops::DerefMut for SlabBox<T> {
             fn deref_mut(&mut self) -> &mut T { &mut self.0 }
         }
-        impl Clone for SlabBox<crate::signal::types::SignalTable> {
-            fn clone(&self) -> Self {
+        impl SlabBox<crate::signal::types::SignalTable> {
+            pub fn try_clone(&self) -> Result<Self, std::alloc::AllocError> {
                 // SignalTable contains only two arrays of Copy ABI records.
-                Self(Box::new(unsafe { std::ptr::read(&**self) }))
+                Box::try_new(unsafe { std::ptr::read(&**self) }).map(Self)
             }
         }
     }
@@ -40,14 +40,24 @@ impl<T> Mutex<T> {
 }
 mod ipc { pub mod fd { pub struct FdTableRef; } }
 mod time { pub fn get_monotonic_time_ns() -> (u64, u64) { (0, 0) } }
-#[cfg(target_arch = "aarch64")]
 mod task {
+    #[cfg(target_arch = "aarch64")]
     pub mod lockup {
         // The lockup sampler does not participate in signal selection.
         #[derive(Default)]
         pub(crate) struct CommandName;
     }
+    pub mod process_task {
+        pub struct ReclaimRoom;
+    }
+    pub mod fallible {
+        pub use crate::fallible::push_reserved;
+    }
 }
+#[path = "@ROOT@/kernel/src/task/fallible.rs"]
+mod fallible;
+#[path = "@ROOT@/kernel/src/process/child_list.rs"]
+mod child_list;
 #[cfg(target_arch = "x86_64")]
 mod arch_impl {
     pub mod x86_64 {
@@ -72,27 +82,36 @@ mod signal {
     #[path = "@ROOT@/kernel/src/signal/types.rs"] pub mod types;
 }
 use signal::{constants::*, types::{SignalState, SignalAction, SignalDefaultAction, default_action}};
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)] struct ProcessId(u64);
-impl ProcessId { fn as_u64(self) -> u64 { self.0 } }
-#[derive(Clone)] struct Limits;
-impl Limits { fn inherit(&self) -> Self { self.clone() } fn get(&self, _: u32) -> Limit { Limit { soft: 100 } } }
-struct Limit { soft: u64 }
-struct Cwd;
-impl Cwd { fn copy(&self) -> Self { Self } }
-struct Fds;
-impl Fds { fn set_limit(&mut self, _: u64) {} }
-struct Thread { resource_limits: Option<Limits> }
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)] pub struct ProcessId(u64);
+impl ProcessId {
+    fn new(value: u64) -> Self { Self(value) }
+    fn as_u64(self) -> u64 { self.0 }
+}
+mod fs {
+    pub mod namei {
+        pub struct SharedWorkingDir;
+        impl SharedWorkingDir {
+            pub fn try_copy(&self) -> Result<Self, std::alloc::AllocError> { Ok(Self) }
+        }
+    }
+}
+use fs::namei::SharedWorkingDir;
+use child_list::ChildList;
+struct Thread;
+@SPAWN_INHERIT@
 struct Process {
-    signals: SignalState, pgid: ProcessId, cwd: Cwd, cred: (), nice: i32,
-    limits: Limits, exe_path: Option<Arc<Vec<u8>>>, parent: Option<ProcessId>,
-    fd_table: Fds, main_thread: Option<Thread>, children: Vec<ProcessId>,
+    signals: SignalState, pgid: ProcessId, cwd: SharedWorkingDir, cred: (), nice: i8,
+    limits: Arc<process::limits::Limits>, children: ChildList,
 }
 impl Process {
-    fn loaded() -> Self {
-        Self { signals: @SIGNALS@, pgid: ProcessId(1), cwd: Cwd, cred: (), nice: 0,
-            limits: Limits, exe_path: None, parent: None, fd_table: Fds,
-            main_thread: None, children: Vec::new() }
+    fn loaded() -> Result<Self, std::alloc::AllocError> {
+        Ok(Self {
+            signals: @SIGNALS@, pgid: ProcessId(1), cwd: SharedWorkingDir, cred: (), nice: 0,
+            limits: Arc::new(process::limits::Limits), children: ChildList::new(),
+        })
     }
+    @ADD_CHILD@
+    @RESERVE_CHILD@
 }
 struct Rows(BTreeMap<ProcessId, Process>);
 impl Rows {
@@ -101,7 +120,12 @@ impl Rows {
 }
 mod process {
     pub mod limits {
-        pub const NOFILE: u32 = 7;
+        pub struct Limits;
+        impl Limits {
+            pub fn try_inherit(&self) -> Result<std::sync::Arc<Self>, std::alloc::AllocError> {
+                std::sync::Arc::try_new(Self)
+            }
+        }
         pub fn fork_allowed(_: &super::super::Manager, _: super::super::ProcessId) -> bool { true }
     }
 }
@@ -114,13 +138,33 @@ mod exec_elf {
     }
 }
 #[macro_export] macro_rules! diag_println { ($($arg:tt)*) => { { let _ = format_args!($($arg)*); } }; }
-struct Manager { processes: Rows, arm: bool, events: Vec<&'static str> }
+struct Manager {
+    processes: Rows,
+    ready_queue: Vec<ProcessId>,
+    arm: bool,
+    events: Vec<&'static str>,
+}
 impl Manager {
-    fn create_process_with_argv<'a>(&mut self, _: String, _: impl Into<exec_elf::ProcessImage<'a>>, _: &[&[u8]], _: &(), _: Option<ProcessId>)
-        -> Result<ProcessId, &'static str> {
+    fn allocate_ordinary_pid(&mut self) -> ProcessId { ProcessId(2) }
+    fn try_reserve_ready(&mut self) -> Result<(), std::collections::TryReserveError> {
+        self.ready_queue.try_reserve(1)
+    }
+    // Substitute ELF loading and page-table setup. The child signal state
+    // uses the production Process initializer and SignalState implementation.
+    fn build_process_with_argv_at(
+        &mut self, pid: ProcessId, _: String, _: exec_elf::ProcessImage<'_>, _: &[&[u8]],
+        _: &(), _: Option<ProcessId>, inherit: Option<SpawnInherit>,
+        _: task::process_task::ReclaimRoom,
+    ) -> Result<Option<Thread>, &'static str> {
         self.events.push("load-child");
-        self.processes.0.insert(ProcessId(2), Process::loaded());
-        Ok(ProcessId(2))
+        let mut child = Process::loaded().map_err(|_| "process allocation failed")?;
+        let inherit = inherit.expect("spawn carries the parent attributes");
+        child.pgid = inherit.pgid;
+        child.cwd = inherit.cwd;
+        child.nice = inherit.nice;
+        child.limits = inherit.limits;
+        self.processes.0.insert(pid, child);
+        Ok(Some(Thread))
     }
     @SPAWN_X86@
     @SPAWN_ARM@
@@ -149,9 +193,14 @@ mod libbreenix {
                     let parent = m.processes.live_row(&crate::ProcessId(1)).unwrap();
                     assert!(parent.signals.is_blocked(crate::SIGTERM));
                     assert!(parent.signals.get_handler(crate::SIGTERM).is_handler());
-                    let args = (crate::ProcessId(1), "bterm".into(), &[][..], &[][..], None);
-                    let pid = if m.arm { m.spawn_arm(args.0, args.1, args.2, args.3, args.4) }
-                        else { m.spawn_process(args.0, args.1, args.2, args.3, args.4) }.unwrap();
+                    let room = crate::task::process_task::ReclaimRoom;
+                    let name = "bterm".into();
+                    let parent = crate::ProcessId(1);
+                    let (pid, _) = if m.arm {
+                        m.spawn_arm(parent, name, &[][..], &[], None, room)
+                    } else {
+                        m.spawn_process(parent, name, &[][..], &[], None, room)
+                    }.unwrap();
                     pid.as_u64()
                 })
             }
@@ -173,13 +222,13 @@ fn show_error(_: &[u8], _: children::LaunchError) { panic!("unexpected launch er
 #[test]
 fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
     for arm in [false, true] {
-        let mut parent = Process::loaded();
+        let mut parent = Process::loaded().unwrap();
         parent.signals.block_signals(sig_mask(SIGTERM));
         parent.signals.set_handler(SIGTERM, SignalAction { handler: 0x1000, ..SignalAction::default() });
         parent.signals.set_pending(SIGTERM);
         assert_eq!(parent.signals.next_deliverable_signal(), None);
         let rows = BTreeMap::from([(ProcessId(1), parent)]);
-        KERNEL.with(|k| *k.borrow_mut() = Some(Manager { processes: Rows(rows), arm, events: Vec::new() }));
+        KERNEL.with(|k| *k.borrow_mut() = Some(Manager { processes: Rows(rows), ready_queue: Vec::new(), arm, events: Vec::new() }));
         let mut children = children::Children::default();
         execute_hotkey_action(&HotkeyAction::Exec(b"/usr/bin/bterm".to_vec()), &[], &Stack, &mut children);
         assert!(!children.is_empty());
@@ -187,6 +236,7 @@ fn child_term_is_deliverable_and_default_while_parent_remains_blocked() {
             let mut k = k.borrow_mut();
             let m = k.as_mut().unwrap();
             assert_eq!(m.events, ["spawn-syscall", "load-child"]);
+            assert!(m.ready_queue == [ProcessId(2)]);
             let child = m.processes.live_row_mut(&ProcessId(2)).unwrap();
             assert_eq!(child.signals.blocked(), 0);
             assert!(child.signals.get_handler(SIGTERM).is_default());

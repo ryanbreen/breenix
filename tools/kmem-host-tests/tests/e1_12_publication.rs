@@ -207,10 +207,12 @@ fn map_fixed_refusals_come_before_the_old_mapping_is_removed() {
 #[test]
 fn madvise_dontneed_checks_the_whole_range_before_discarding() {
     let code = only("kernel/src/syscall/memory_advice.rs", "sys_madvise");
-    let what = "sys_madvise";
-    let check = at(&code, "dontneed_pass(thread,start,end,Pass::Check)", what);
-    let discard = at(&code, "dontneed_pass(thread,start,end,Pass::Discard)", what);
-    assert!(check < discard, "{what}: the check pass must come first");
+    before(
+        &code,
+        "dontneed_pass(start,end,Pass::Check)?;",
+        "dontneed_pass(start,end,Pass::Discard)",
+        "sys_madvise",
+    );
 }
 
 /// mprotect over several VMAs changed each in turn, so a later VMA's refused

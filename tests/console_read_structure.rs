@@ -91,8 +91,16 @@ fn device_modes_poll_and_non_sleeping_device_api() {
     let tty = parser::compact(&parser::function(&read("kernel/src/syscall/fs.rs"), "open_tty_slave"));
     assert!(tty.contains("FileDescriptor::try_opened(FdKind::PtySlave(pair.clone()),flags)"));
     assert!(tty.contains("Some(slot)=>Slot::Reserved(slot),"));
-    assert!(tty.contains("process.fd_table.reserve_slot()"));
-    assert!(tty.contains("slot.install(&mutprocess.fd_table,entry)"));
+    assert!(tty.contains(
+        "None=>matchprocess.fd_table.try_reserve_slot(){Ok(fd)=>Slot::Taken(fd),Err(errno)=>returnSyscallResult::Err(errnoasu64),}"
+    ));
+    let reserve = tty.find("process.fd_table.try_reserve_slot()").unwrap();
+    let reopen = tty.find("crate::tty::pty::reopen_slave(pair)").unwrap();
+    let install = tty.find("slot.install(&mutprocess.fd_table,entry)").unwrap();
+    assert!(reserve < reopen && reopen < install);
+    assert!(tty.contains(
+        "ifletErr(e)=crate::tty::pty::reopen_slave(pair){slot.give_back(&mutprocess.fd_table);returnSyscallResult::Err(easu64);}"
+    ));
     assert!(!tty.contains("manager()"));
     assert_eq!(
         opens

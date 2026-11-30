@@ -428,7 +428,13 @@ fn inspect(
                     "Vt",
                     "vt_input",
                 ];
-                if !LEAVES.contains(&token)
+                let empty_vec = token == "new"
+                    && args.is_empty()
+                    && i >= 2
+                    && nodes[i - 1].token() == "::"
+                    && nodes[i - 2].token() == "Vec";
+                if !empty_vec
+                    && !LEAVES.contains(&token)
                     && !["let", "=", ",", "&", "|", "||", "return"].contains(&token)
                     && token
                         .chars()
@@ -481,6 +487,11 @@ fn audit_console_route(handlers: &str, helper: &str) -> Result<(), String> {
         }
     }
     let mut defs = functions(&lex(&read("kernel/src/tty/revoke.rs")));
+    let scratch = read("kernel/src/syscall/regular_read.rs");
+    let zeroed = functions(&lex(&scratch))
+        .remove("zeroed")
+        .expect("read scratch allocation");
+    defs.insert("zeroed".into(), zeroed);
     defs.extend(functions(&lex(handlers)));
     defs.extend(functions(&lex(helper)));
     inspect(route, BTreeMap::new(), &defs, &mut BTreeSet::new())
