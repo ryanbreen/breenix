@@ -4,6 +4,20 @@ use std::cell::Cell;
 
 thread_local! {
     static REMAINING: Cell<Option<usize>> = const { Cell::new(None) };
+    static PAGE_ALIGNED: Cell<isize> = const { Cell::new(0) };
+}
+
+/// Bytes this thread holds in page-aligned allocations, which a host fixture
+/// uses as its stand-in for frames.
+#[allow(dead_code)]
+pub fn page_aligned_bytes() -> isize {
+    PAGE_ALIGNED.with(Cell::get)
+}
+
+fn note_page_aligned(layout: Layout, sign: isize) {
+    if layout.align() >= 4096 {
+        let _ = PAGE_ALIGNED.try_with(|bytes| bytes.set(bytes.get() + sign * layout.size() as isize));
+    }
 }
 
 struct TestAllocator;
@@ -29,10 +43,15 @@ unsafe impl GlobalAlloc for TestAllocator {
         if fails_now() {
             return std::ptr::null_mut();
         }
-        System.alloc(layout)
+        let ptr = System.alloc(layout);
+        if !ptr.is_null() {
+            note_page_aligned(layout, 1);
+        }
+        ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        note_page_aligned(layout, -1);
         System.dealloc(ptr, layout);
     }
 

@@ -15,3 +15,6 @@ doctest = false
 
 [dev-dependencies]
 syn = { version = "2", features = ["full", "visit"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }

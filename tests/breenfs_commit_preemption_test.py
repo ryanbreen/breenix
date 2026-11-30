@@ -25,7 +25,6 @@ LOOPS = {
         'mapped_nodes': ('for entry in state.nodes.values()',),
         'drain_dirty': ('for &ino in &self.dirty_nodes',),
         'commit_generation_up_to': ('for ino in touched',
-                                    'for (start, count) in prepared.data_ranges()',
                                     'for grant in grants'),
         'abandon': ('for grant in frozen.grants',),
         # The refresh walk; the replay walk is replay_share's (E1-15b).
@@ -40,8 +39,12 @@ LOOPS = {
         'wake': ('for waiter in &self.waiters',),
         'prepare': ('for (chunk, crc) in bytes.chunks_exact(BLOCK_SIZE).zip(r.crcs)',
                     'for (addr, len) in ranges'),
-        'write_cached': ('for (&addr, bytes) in self.nodes.iter().chain(self.data.iter())',
-                         'for (i, bytes) in bytes.chunks_exact(sector).enumerate()'),
+        # Nodes are staged a sector at a time; data goes straight to the
+        # device in runs of at most RUN_BYTES (E3-10).
+        'write_cached': ('for (&addr, bytes) in self.nodes.iter()',
+                         'for (i, bytes) in bytes.chunks_exact(sector).enumerate()',
+                         'for run in bytes.chunks(RUN_BYTES)',
+                         'for (&addr, bytes) in self.data.iter()'),
     },
     'ops.rs': {'prepare_commit_trimming': (), 'reclaim_orphans': ()},
     'recover.rs': {'space_items': ('while let Some((ptr, limit)) = todo.pop()',)},

@@ -75,6 +75,47 @@ fn a_written_file_reads_back_after_fsync_with_no_device_read() {
     assert_eq!(disk.take_reads().len(), 0, "device reads of the read back");
 }
 
+/// E3-10 (docs/plans/e3-page-cache.md 14): write 64 MiB, fsync, drop the
+/// clean pages and read the file back through this mount, then read it
+/// through a read-only mount of the same disk. Neither cache holds an entry
+/// for any of the file's blocks, under the device (the commit's writes) or a
+/// mount's data view (reads); the file's bytes are right both times. Red on
+/// the old tree: the commit staged its data through the block cache and left
+/// the last blocks it wrote there clean, and the read-only mount's reads kept
+/// their blocks.
+#[test]
+fn reading_and_writing_64_mib_leaves_no_data_in_the_block_cache() {
+    const MIB: usize = 1024 * 1024;
+    own_lru_pool();
+    let (disk, fs, node) = formatted(0x83, 3_410_001, 32_768);
+    let bytes: Vec<u8> = (0..64 * MIB).map(|i| (i / BS * 11 + i % 241) as u8).collect();
+    for (n, chunk) in bytes.chunks(MIB).enumerate() {
+        assert_eq!(write(&fs, &node, (n * MIB) as u64, chunk).ok(), Some(MIB), "write {n}");
+    }
+    fs.fsync(&node, false).unwrap();
+    page_daemon_pass(100_000);
+    assert!(read_at(&fs, &node, 0, bytes.len()) == bytes, "the read back differs from the write");
+    let observer = super::fill_interface::observer(&disk, 3_410_002);
+    let seen = observer.open(node.ino).unwrap();
+    let mut read = vec![0u8; bytes.len()];
+    let mut done = 0;
+    while done < read.len() {
+        let end = (done + MIB).min(read.len());
+        done += observer.read(&seen, done as u64, &mut read[done..end]).unwrap();
+    }
+    assert!(read == bytes, "the read-only mount's read differs from the write");
+    let extents = fs.inner.state.lock().files.extents(node.ino).unwrap();
+    let blocks = super::fill_interface::data_blocks(&extents);
+    assert_eq!(blocks.len(), 64 * MIB / BS, "the file's extents do not cover it");
+    for (name, mount) in [("writable", &fs), ("read-only", &observer)] {
+        let cache = mount.inner.cache.buffers();
+        let entries = blocks.iter()
+            .filter(|&&block| cache.status(&*disk, block).is_some() || cache.status(&*mount.inner.data, block).is_some())
+            .count();
+        assert_eq!(entries, 0, "the {name} mount's block cache holds {entries} data entries");
+    }
+}
+
 /// Page 5 is written in G, G freezes, another file is written in G+1 so a
 /// replay is pending, and G installs; the production reclaim pass runs before
 /// `materialize` completes, then page 5 is read. The read returns G's bytes
@@ -130,6 +171,75 @@ impl BlockDevice for Recorder {
         Ok(())
     }
 }
+/// A RAM disk of filesystem blocks that records each write request as (first
+/// block, block count).
+struct WriteRequests {
+    bytes: HostMutex<Vec<u8>>,
+    writes: HostMutex<Vec<(u64, usize)>>,
+}
+impl BlockDevice for WriteRequests {
+    fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
+        let at = block as usize * BS;
+        bytes[..BS].copy_from_slice(&self.bytes.lock().unwrap()[at..at + BS]);
+        Ok(())
+    }
+    fn write_block(&self, block: u64, bytes: &[u8]) -> Result<(), BlockError> {
+        self.write_blocks(block, 1, bytes)
+    }
+    fn write_blocks(&self, block: u64, count: usize, bytes: &[u8]) -> Result<(), BlockError> {
+        let at = block as usize * BS;
+        self.bytes.lock().unwrap()[at..at + count * BS].copy_from_slice(&bytes[..count * BS]);
+        self.writes.lock().unwrap().push((block, count));
+        Ok(())
+    }
+    fn block_size(&self) -> usize { BS }
+    fn num_blocks(&self) -> u64 { 16_384 }
+    fn flush(&self) -> Result<(), BlockError> { Ok(()) }
+}
+
+/// E3-10 (docs/plans/e3-page-cache.md 11.3, 14): a commit of 64 one-block
+/// files writes their data in one request per run of LBA-adjacent data
+/// blocks, at most RUN_BYTES each, as the block cache's staged submit joined
+/// them before data stopped passing through it. Red at daa37b47f, which wrote
+/// each file's run on its own: 64 requests for 64 adjacent blocks.
+#[test]
+fn a_commit_joins_adjacent_small_files_into_one_request_per_run() {
+    let device = Arc::new(WriteRequests {
+        bytes: HostMutex::new(vec![0; 16_384 * BS]),
+        writes: HostMutex::new(Vec::new()),
+    });
+    let sb = superblock(0x84);
+    let mut files = Files::format(DeviceStore(device.as_ref()), &sb).unwrap();
+    files.fsync(device.as_ref(), &mut Committer::format(sb)).unwrap();
+    drop(files);
+    let fs = BreenFs::mount_writable(device.clone(), Arc::new(BufferCache::new(YieldWait)), 3_410_003, 1).unwrap();
+    let nodes: Vec<_> = (0..64u8).map(|n| {
+        let node = create(&fs, &[b'f', b'0' + n / 10, b'0' + n % 10]);
+        write_at(&fs, &node, 0, &[n; BS]);
+        node
+    }).collect();
+    device.writes.lock().unwrap().clear();
+    fs.fsync(&nodes[0], false).unwrap();
+    let mut blocks = alloc::collections::BTreeSet::new();
+    for node in &nodes {
+        let extents = fs.inner.state.lock().files.extents(node.ino).unwrap();
+        blocks.extend(super::fill_interface::data_blocks(&extents));
+    }
+    assert_eq!(blocks.len(), 64, "each file holds one data block");
+    let runs = blocks.iter().fold((0, None), |(runs, last): (usize, Option<(u64, usize)>), &block| {
+        match last {
+            Some((end, len)) if end == block && len < crate::block::cache::RUN_BYTES / BS => (runs, Some((block + 1, len + 1))),
+            _ => (runs + 1, Some((block + 1, 1))),
+        }
+    }).0;
+    let data: Vec<_> = device.writes.lock().unwrap().iter().copied()
+        .filter(|&(start, count)| (start..start + count as u64).any(|block| blocks.contains(&block)))
+        .collect();
+    assert!(data.iter().all(|&(start, count)| (start..start + count as u64).all(|block| blocks.contains(&block))),
+        "a data request also wrote metadata: {data:?}");
+    assert_eq!(data.len(), runs, "data write requests for {runs} runs of adjacent blocks: {data:?}");
+}
+
 /// The selections of a flush window's `writes` that reach the media: all of
 /// them up to 12 writes; above that every prefix, every single omission and
 /// 64 seeded subsets (the corpus's shape, design section 5).
@@ -499,7 +609,7 @@ fn random_step(seed: &mut u64) -> Step {
 fn extent_page(fs: &Fs, ino: u64, index: u64) -> Vec<u8> {
     let mut page = vec![0u8; BS];
     let state = fs.inner.state.lock();
-    let result = state.files.read_runs(&fs.data_reader(), ino, index * BS as u64, &mut page, &mut |_, _| {}, None);
+    let result = state.files.read_runs(fs.inner.data.as_ref(), ino, index * BS as u64, &mut page, &mut |_, _| {}, None);
     assert!(result.is_ok(), "the open view failed to read page {index}");
     page
 }

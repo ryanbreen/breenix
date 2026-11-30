@@ -108,7 +108,7 @@ fn frame_site(location: &'static Location<'static>) -> u16 {
                 Ok(_) => {
                     // Until this store the site's frames are unmovable,
                     // which only places them less well.
-                    let class = class_of(FrameOwner::of_site(short_source_path(location.file()), false));
+                    let class = file_class(short_source_path(location.file()));
                     FRAME_SITE_CLASS[index].store(class as u8, Ordering::Relaxed);
                     return index as u16 + 1;
                 }
@@ -119,6 +119,17 @@ fn frame_site(location: &'static Location<'static>) -> u16 {
         index = (index + 1) % FRAME_SITE_SLOTS;
     }
     0
+}
+
+/// The mobility class of the frames allocated in `file`: the block cache's
+/// buffers are clean metadata its shrinker can drop (5.5;
+/// docs/plans/e3-page-cache.md 14); the other files' frames follow their owner.
+fn file_class(file: &str) -> Mobility {
+    if file == "block/cache.rs" {
+        Mobility::Reclaimable
+    } else {
+        class_of(FrameOwner::of_site(file, false))
+    }
 }
 
 /// The mobility class of a census owner's frames.

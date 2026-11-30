@@ -2973,6 +2973,42 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   parts (90 of 100 pages charged, then two 40-page parts); the exception is now one part at a time
   across the mounts sharing the pool, and a clean mount still progresses once the count is back within
   `limit`.
+- **E3-10, buffers below a frame (14).** A buffer of a frame or more is a block of frames (a 16 KiB node
+  is order 2, a 4 KiB ext2 block order 0); a smaller one, such as the 512-byte sectors a commit stages for
+  its nodes and the superblock rings, stays a slab object, because a frame for each sector would charge
+  eight times its bytes. The shrinker frees whole frames only from the frame-backed buffers, and it
+  counts and stops on those frames alone, because a slab entry's bytes and each entry's index overhead
+  return no frame when it drops (#3392 review).
+- **E3-10, the charge (14).** `BUFFER_OVERHEAD` is computed from the types: a whole leaf of index slots,
+  the leaf's directory record and the `Arc`'d `Buffer`, because a lone entry can keep a leaf to itself
+  between merges; a buffer's own bytes are charged as the frames (or slab bytes) it holds.
+- **E3-10, the reclaimable class (14, E1 5.5).** The frame allocator picks a block's class from its
+  allocation site, so `frame_allocator::file_class` names `block/cache.rs` as `RECLAIMABLE` rather than
+  taking a class argument, which `alloc_pages` does not have.
+- **E3-10, data writes (11.3).** The drain still copies each run into one buffer (E3-8), and the commit
+  writes that buffer with `BufferCache::write_uncached` in runs of `RUN_BYTES` under the cache's
+  admission instead of staging it a sector at a time, because the admission keeps the device order
+  with the staged nodes and retires any stale copy of the blocks; the bounce from frames and
+  scatter-gather stay with E4 as 11.3 says. Runs shorter than `RUN_BYTES` that are adjacent on the
+  device are joined into one request first, because the staged submit joined them and the rig's
+  `disk.create` row (thousands of one-block files) rose 13.3% with disjoint ranges without it.
+- **E3-10, the admission queue (11.3, #3392 review).** `publication_storage` reserves the device's
+  admission queue with `BufferCache::reserve_admission`, beside the write group, because a mount reads
+  outside admission, so its first commit can be the device's first admission, and a refused queue inside
+  `write_cached` would latch the mount with EIO where the plan's refusals before the freeze return ENOMEM.
+- **E3-10, data reads (6.2).** `DataReader` goes: a read-only mount's reads, a view's reads, an edit's
+  cold-page staging and the drain read `DataBlocks` directly, as fills have since E3-7. With no data
+  entries, a no-wait pass has no resident run to take, so `Deferral::resident`, `keep_resident` and
+  `BufferCache::read_resident` go too. The host checks whose premise was a data run resident in the
+  block cache go with them (`a_cold_read_keeps_a_resident_run_evicted_during_retry`,
+  `a_cold_fill_keeps_a_resident_run_evicted_during_retry`, and the retirement check
+  `publication_invalidates_reused_data_without_discarding_unchanged_data`), and
+  `a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry` now reads its tail from the device
+  before the hole pass and again after it. `discard_clean_range` keeps its index checks but has no
+  BreenFS caller.
+- **E3-10, the host's frames.** A host fixture stands a block of frames in with a page-aligned allocation
+  of the same size, and `tools/test-support/fail_alloc.rs` counts those bytes per thread, so the
+  shrinker check counts the frames a cached node holds and the frames a shrink returns.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 

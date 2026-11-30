@@ -94,8 +94,8 @@ fn replay(files: usize) {
         let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(outstanding_grants::NoWait)),
             241515583 + files + dirty as usize, 1).unwrap();
         let root = fs.open(2).unwrap();
-        // Keep the populated root's unchanged handles live, and warm their data
-        // cache. Sixty-four unlinked-but-open files exercise orphan retention.
+        // Keep the populated root's unchanged handles live.
+        // Sixty-four unlinked-but-open files exercise orphan retention.
         let mut handles = Vec::new();
         {
             // Establish the identical live-handle set without exercising the
@@ -112,11 +112,6 @@ fn replay(files: usize) {
                 handles.push(Some(node));
             }
             state.files.retain_open_inodes(handles.iter().map(|n| n.as_ref().unwrap().ino).chain([2]).collect());
-        }
-        for i in 0..files {
-            // Warm the same physical data blocks without a per-read inode/open
-            // refresh in setup. Each cache entry still uses production verified I/O.
-            fs.inner.cache.buffers().read_verified(fs.inner.data.as_ref(),20+i as u64,&mut [0; BLOCK_SIZE], |_| true).unwrap();
         }
         for i in 0..64 { fs.remove(2, alloc::format!("file-{i:04}").as_bytes(), Remove { directory: false, expected: 16+i as u64, owner: 0, parent: InodeAttrs { mode: 0o40755, uid: 0, gid: 0 } }).unwrap(); }
         fs.fsync(&root, false).unwrap();
@@ -209,34 +204,4 @@ fn fsync_retains_open_events_in_bounded_shares() {
     }
     assert!(peaks.iter().all(|&(_, peak)| (1..=MAX_RETAIN_OPEN_STEPS).contains(&peak)),
         "retain-open points per exclusion: {peaks:?}, bound={MAX_RETAIN_OPEN_STEPS}");
-}
-
-#[test]
-fn publication_invalidates_reused_data_without_discarding_unchanged_data() {
-    let disk = Arc::new(Disk(HostMutex::new(incremental_files_view::image(1100).clone())));
-    let cache = Arc::new(BufferCache::new(outstanding_grants::NoWait));
-    let fs = BreenFs::mount_writable(disk.clone(), cache.clone(), 241515999, 1).unwrap();
-    let file = fs.open(16).unwrap();
-    // Keep one unchanged data buffer resident. Seed the allocator's free range
-    // with old disk bytes, as a prior generation's cached data would leave it.
-    cache.read_verified(fs.inner.data.as_ref(),21,&mut [0; BLOCK_SIZE], |_| true).unwrap();
-    let unchanged = cache.pin(fs.inner.data.as_ref(),21).unwrap();
-    let sb = fs.inner.state.lock().durable.clone();
-    let (start, length) = super::super::recover::space_items(&super::super::commit::DeviceStore(disk.as_ref()),&sb)
-        .unwrap().into_iter().find_map(|(k,b)| (k.item_type == format::FREE)
-            .then(|| (k.offset,format::Free::decode(&b).unwrap().length))).unwrap();
-    let end = start + length.min(512);
-    let mut old = Vec::new();
-    for block in start..end {
-        cache.read_verified(fs.inner.data.as_ref(),block,&mut [0; BLOCK_SIZE], |_| true).unwrap();
-        old.push(cache.pin(fs.inner.data.as_ref(),block).unwrap());
-    }
-    fs.write(&file,WriteReq { at: WriteAt::Offset(0),limit:u64::MAX,clear_setid:false },b"x").unwrap();
-    fs.fsync(&file,false).unwrap();
-    let extent = fs.inner.state.lock().files.extents(16).unwrap()[0].1;
-    assert!((start..end).contains(&extent.phys_start));
-    assert!(cache.pin(fs.inner.data.as_ref(),extent.phys_start).is_none());
-    assert!(Arc::ptr_eq(&unchanged,&cache.pin(fs.inner.data.as_ref(),21).unwrap()));
-    let mut byte=[0]; fs.read(&file,0,&mut byte).unwrap(); assert_eq!(byte,[b'x']);
-    drop(old);
 }

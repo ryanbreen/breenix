@@ -473,10 +473,6 @@ impl PreparedCommit {
     pub fn superblock(&self) -> &Superblock {
         &self.sb
     }
-    /// Physical data ranges written by this publication, in filesystem blocks.
-    pub fn data_ranges(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
-        self.data.iter().map(|(&start, bytes)| (start, (bytes.len() / BLOCK_SIZE) as u64))
-    }
     pub fn node(&self, addr: u64) -> Option<&[u8]> {
         self.nodes.get(&addr).map(Vec::as_slice)
     }
@@ -512,8 +508,9 @@ impl PreparedCommit {
         })?;
         device.flush().map_err(|_| Error::EIO)
     }
-    /// Hold buffers are submitted in bounded batches when the cache fills.
-    /// No superblock is issued until those batches complete and the data flush
+    /// Node buffers are staged under the hold group and submitted in bounded
+    /// batches when the cache fills; data runs are written straight through.
+    /// No superblock is issued until those writes complete and the data flush
     /// succeeds. A publication error returns immediately, without erasure.
     pub fn write_cached<W: Wait>(
         &self,
@@ -570,12 +567,36 @@ impl PreparedCommit {
             }
             Ok::<(), PublicationError>(())
         };
-        for (&addr, bytes) in self.nodes.iter().chain(self.data.iter()) {
+        for (&addr, bytes) in self.nodes.iter() {
+            preemption_point();
+            write_range(addr * (BLOCK_SIZE / sector) as u64, bytes)?;
+        }
+        // File data does not enter the block cache (docs/plans/e3-page-cache.md
+        // 11.3, 14). Each run of it goes to the device under the cache's
+        // admission, which orders it with the staged nodes and retires any
+        // stale copy of its blocks; the group's submit and the data flush
+        // below still precede the superblock writes. Short runs that are
+        // adjacent on the device are joined in `joined`, up to RUN_BYTES, so
+        // a commit of many small files writes as few requests as the staged
+        // submit did; if that buffer is refused, each run goes on its own.
+        let write_data = |start: u64, bytes: &[u8]| {
+            let mut block = start;
+            for run in bytes.chunks(RUN_BYTES) {
+                preemption_point();
+                cache.write_uncached(device, block, run).map_err(at(DataWrite))?;
+                block += (run.len() / sector) as u64;
+            }
+            Ok::<(), PublicationError>(())
+        };
+        let mut joined = Vec::new();
+        let join = joined.try_reserve_exact(RUN_BYTES).is_ok();
+        let mut joined_start = 0;
+        for (&addr, bytes) in self.data.iter() {
             preemption_point();
             let start = addr * (BLOCK_SIZE / sector) as u64;
             #[cfg(feature = "breenfs_corrupt_inject")]
-            if let Some((injection, target)) = injection.filter(|_| self.data.contains_key(&addr)) {
-                injection.write_selected(target, start, sector, bytes, &mut write_range, |flip| {
+            if let Some((injection, target)) = injection {
+                injection.write_selected(target, start, sector, bytes, &write_data, |flip| {
                     crate::serial_println!(
                         "\n[breenfs] corrupt-inject block={} offset={} bit={}",
                         flip.block, flip.offset, flip.bit
@@ -583,7 +604,22 @@ impl PreparedCommit {
                 })?;
                 continue;
             }
-            write_range(start, bytes)?;
+            let follows = joined_start + (joined.len() / sector) as u64 == start;
+            if !joined.is_empty() && !(follows && joined.len() + bytes.len() <= RUN_BYTES) {
+                write_data(joined_start, &joined)?;
+                joined.clear();
+            }
+            if !join || bytes.len() >= RUN_BYTES {
+                write_data(start, bytes)?;
+                continue;
+            }
+            if joined.is_empty() {
+                joined_start = start;
+            }
+            joined.extend_from_slice(bytes);
+        }
+        if !joined.is_empty() {
+            write_data(joined_start, &joined)?;
         }
         cache.submit(device, group).wait().map_err(at(DataWrite))?;
         #[cfg(feature = "breenfs_commit_window")]

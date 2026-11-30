@@ -99,7 +99,7 @@ def checked_copy(functions):
     return "\n".join(item(source, marker) for marker in functions)
 
 
-def run_test(fixture, name=None, *, miri=False):
+def run_test(fixture, name=None, *, miri=False, miriflags="-Zmiri-symbolic-alignment-check"):
     test_filter = ["--exact", name] if name is not None else []
     BUILD.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
@@ -110,7 +110,7 @@ def run_test(fixture, name=None, *, miri=False):
                 '[package]\nname = "rustiness-regression"\nversion = "0.0.0"\n'
                 'edition = "2021"\n[lib]\npath = "regression.rs"\n[workspace]\n'
             )
-            env = dict(os.environ, MIRIFLAGS="-Zmiri-symbolic-alignment-check", RUSTFLAGS="-Dwarnings")
+            env = dict(os.environ, MIRIFLAGS=miriflags, RUSTFLAGS="-Dwarnings")
             subprocess.run(TASKPOLICY + ["cargo", "miri", "test", name, "--", "--exact"],
                            cwd=path, env=env, check=True, timeout=55)
             return
@@ -316,6 +316,41 @@ fn audio_short_write_checks_only_the_pcm_prefix() {
         fixture = fixture.replace("// CHECKED_COPY", checked_copy(("pub fn read_user_bytes(",)))
         run_test(fixture)
 
+
+    def test_block_cache_frame_storage(self):
+        # The block cache's frame-backed buffer storage, with the host's
+        # stand-in for a block of frames (a page-aligned allocation the
+        # allocator leaves uninitialized, as frame_allocator::alloc_pages does).
+        source = (ROOT / "kernel/src/block/cache.rs").read_text()
+        storage = "\n".join(item(source, marker)
+                            for marker in ("mod frames {", "enum Storage {", "impl Storage {"))
+        fixture = r"""
+#![allow(dead_code, unexpected_cfgs)]
+extern crate alloc;
+use alloc::vec::Vec;
+
+#[derive(Debug)]
+pub enum BlockError { OutOfMemory }
+
+// STORAGE
+
+#[test]
+fn a_frame_snapshot_views_only_bytes_it_wrote() {
+    // One frame, an order-2 node, and a buffer whose order-1 block has a tail.
+    for len in [4096usize, 16384, 4096 + 512] {
+        let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let mut storage = Storage::try_copy(&bytes).unwrap();
+        assert!(storage.as_slice() == &bytes[..], "a {len}-byte snapshot");
+        storage.as_mut_slice()[0] = 7;
+        assert_eq!(storage.as_slice()[0], 7);
+    }
+}
+""".replace("// STORAGE", storage)
+        # A reference to uninitialized bytes is undefined behaviour that a
+        # native run survives; Miri's recursive validation reports it where
+        # the reference is made (#3392 review).
+        run_test(fixture, "a_frame_snapshot_views_only_bytes_it_wrote", miri=True,
+                 miriflags="-Zmiri-recursive-validation")
 
     def test_elf_headers(self):
         source = (ROOT / "kernel/src/elf.rs").read_text()

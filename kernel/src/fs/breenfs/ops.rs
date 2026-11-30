@@ -345,8 +345,8 @@ impl PartialEq for DeferredRun {
     }
 }
 
-/// How a no-wait pass reads clean runs: from memory only, recording the
-/// rest for a read with the mount lock released.
+/// How a no-wait pass reads clean runs: from an earlier read made with the
+/// mount lock released, recording the rest for such a read.
 pub(super) trait Deferral {
     /// Put the run's wanted bytes in `out` (already there, or copied from a
     /// staged read) if an earlier read with the lock released supplied them.
@@ -355,11 +355,6 @@ pub(super) trait Deferral {
     /// contiguous target (`read_runs`), and a fill's (E3-4) placed the
     /// bytes in its frames when it read them.
     fn filled(&mut self, run: &DeferredRun, out: &mut [u8]) -> bool;
-    /// The target already holds this verified resident run. A later pass can
-    /// reuse those bytes even if the block cache evicts the run in the interim.
-    fn keep_resident(&mut self, _run: DeferredRun) {}
-    /// Copy `blocks` device blocks from `phys` into `bytes` when each is resident.
-    fn resident(&mut self, phys: u64, blocks: usize, bytes: &mut [u8]) -> bool;
     /// Record a run to read with the lock released. An error is the run's
     /// failure, which the read's target takes as a failed run.
     fn want(&mut self, run: DeferredRun) -> Result<(), ReadError>;
@@ -492,8 +487,9 @@ impl<'r> Runs<'r> {
     /// place when the target holds the run contiguously, else through
     /// `staging`. A failed run goes to the target, which may go on. With a
     /// deferral (a no-wait pass), a run comes from an earlier read made with
-    /// the lock released, or from resident blocks, or is recorded for such a
-    /// read; the device is not read.
+    /// the lock released, or is recorded for such a read; the device is not
+    /// read, and no block cache holds file data to serve it from
+    /// (docs/plans/e3-page-cache.md 14).
     fn flush(&mut self) -> Result<(), ReadError> {
         if self.blocks == 0 {
             return Ok(());
@@ -515,6 +511,14 @@ impl<'r> Runs<'r> {
                 self.done = at + take;
                 return Ok(());
             }
+            // The pass ends in NeedsIo; these bytes come from the read made
+            // with the lock released. A run the deferral refuses (its read
+            // failed) goes to the target as a failed run.
+            if let Err(error) = deferral.want(run) {
+                self.target.failed(at, take, error)?;
+            }
+            self.done = at + take;
+            return Ok(());
         }
         let (result, staged) = {
             let direct = if skip == 0 && take == length { self.target.contiguous(at, length) } else { None };
@@ -531,34 +535,7 @@ impl<'r> Runs<'r> {
                     &mut self.staging[..length]
                 }
             };
-            let resident = self.deferral.as_deref_mut().map(|deferral| deferral.resident(self.phys, blocks, bytes));
-            let result = match resident {
-                Some(false) => None,
-                Some(true) => {
-                    let corrupt = bytes
-                        .chunks_exact(BLOCK_SIZE)
-                        .zip(crcs)
-                        .position(|(block, expected)| crc32c::checksum(block) != *expected);
-                    #[cfg(feature = "breenfs_corrupt_inject")]
-                    if let Some(n) = corrupt {
-                        crate::serial_println!(
-                            "\n[breenfs] corrupt-read block={} result=ReadError::Data", self.phys + n as u64);
-                    }
-                    Some(if corrupt.is_some() { Err(ReadError::Data) } else { Ok(()) })
-                }
-                None => Some(read_checked(self.device, self.phys, bytes, crcs)),
-            };
-            (result, staged)
-        };
-        let Some(result) = result else {
-            // The pass ends in NeedsIo; these bytes come from the read made
-            // with the lock released. A run the deferral refuses (its read
-            // failed) goes to the target as a failed run.
-            if let Some(Err(error)) = self.deferral.as_deref_mut().map(|deferral| deferral.want(run)) {
-                self.target.failed(at, take, error)?;
-            }
-            self.done = at + take;
-            return Ok(());
+            (read_checked(self.device, self.phys, bytes, crcs), staged)
         };
         match result {
             Ok(()) => {
@@ -566,9 +543,6 @@ impl<'r> Runs<'r> {
                     self.target.copy_in(at, &self.staging[skip..skip + take]);
                 } else {
                     self.target.wrote(at, take);
-                }
-                if let Some(deferral) = self.deferral.as_deref_mut() {
-                    deferral.keep_resident(run);
                 }
             }
             Err(error) => self.target.failed(at, take, error)?,
