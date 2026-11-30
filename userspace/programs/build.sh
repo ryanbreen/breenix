@@ -242,8 +242,9 @@ if [[ "$DYNAMIC" == 1 ]]; then
     BREENIX_KD_BUILD_DIR="$(cd "$kd_dir" && pwd)"
     export BREENIX_KD_BUILD_DIR
     "$SCRIPT_DIR/build.sh" --arch "$ARCH" --kd-libc
-    # A combined image links the dynamic probes against the staged runtime.
-    if [[ -n "${BREENIX_KD_LIBC_INPUT:-}" ]]; then
+    # The x86-64 hosted image still uses its pinned runtime. ARM64 links
+    # the probes and stages libc.so from the current build.
+    if [[ "$ARCH" == x86_64 && -n "${BREENIX_KD_LIBC_INPUT:-}" ]]; then
         cp "$BREENIX_KD_LIBC_INPUT" "$BREENIX_KD_BUILD_DIR/libc.so"
     fi
     "$SCRIPT_DIR/build.sh" --arch "$ARCH" --kd-loader

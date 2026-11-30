@@ -544,13 +544,8 @@ class RunStorage(unittest.TestCase):
         def build(lane, index):
             commit = str(index) * 40
             payload = commit.encode()
-            libc = lane.ROOT / "libc-input"
-            libc.write_bytes(b"libc")
-            kd = lane.ROOT / "kd"
-            kd.mkdir()
-            env = {"BREENIX_KD_LIBC_INPUT": str(libc), "BREENIX_KD_BUILD_DIR": str(kd)}
             lane.git = lambda *words: commit if words[0] == "rev-parse" else ""
-            lane.toolchain_build_env = lambda: env
+            lane.toolchain_build_env = lambda: {}
             lane.BREENIX_BUILD = (["fixture-build"],)
             lane.DISK_BYTES = 4096
 

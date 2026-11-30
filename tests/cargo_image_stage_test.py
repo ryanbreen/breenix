@@ -99,6 +99,7 @@ class CargoImageStageTest(unittest.TestCase):
 
     def check_arm_image(self, selection):
         kd = self.hosted_runtime('aarch64')
+        runtime_libc = sha256(kd / 'libc.so')
         mke2fs, debugfs, dumpe2fs = STAGE.require_e2fsprogs('mke2fs', 'debugfs', 'dumpe2fs')
         k5 = read_json(RECORDS / 'k5/aarch64.json')
         k7 = read_json(RECORDS / 'k7/aarch64.json')
@@ -117,11 +118,11 @@ class CargoImageStageTest(unittest.TestCase):
                 STAGE.main()
 
             driver = k5['hosted_link']['driver']
-            libc = read_json(RECORDS / 'hosted-libc-aarch64.json')['sha256']['libc.so']
-            self.assertEqual(libc, k5['hosted_link']['libc_sha256'])
-            self.assertEqual(libc, k7['libc_sha256'])
+            link_libc = read_json(RECORDS / 'hosted-libc-aarch64.json')['sha256']['libc.so']
+            self.assertEqual(link_libc, k5['hosted_link']['libc_sha256'])
+            self.assertEqual(link_libc, k7['libc_sha256'])
             expected = {
-                '/lib/libc.so': libc,
+                '/lib/libc.so': runtime_libc,
                 '/lib/ld-breenix.so': sha256(kd / 'ld-breenix.so'),
                 f'{PREFIX}/bin/cargo': k7['cargo_sha256'],
                 f'{PREFIX}/bin/rustc': k5['hosted_rustc_sha256'],
