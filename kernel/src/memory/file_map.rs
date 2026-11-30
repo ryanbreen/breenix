@@ -5848,18 +5848,21 @@ fn map_around<T: AroundTable>(
     exec: bool,
 ) -> u64 {
     let faulted = address - address % PAGE_SIZE;
+    // The binding's record, found once: a file can have many bindings.
+    let Some(slot) = inner.bindings.iter().position(|rec| rec.id == id) else {
+        return 0;
+    };
     let mut mapped = 0;
     let mut at = window.0;
     while at < window.1 {
         let index = pgoff + (at - va) / PAGE_SIZE;
-        let skip = at == faulted
-            || inner.poisoned.contains(index)
-            || inner
-                .bindings
-                .iter()
-                .any(|rec| rec.id == id && rec.parked.iter().any(|(parked, _)| *parked == index))
-            || table.mapped(at);
-        if let Some(frame) = (!skip).then(|| inner.pages.get(index).map(|page| page.frame)).flatten() {
+        let frame = inner.pages.get(index).map(|page| page.frame).filter(|_| {
+            at != faulted
+                && !inner.poisoned.contains(index)
+                && !inner.bindings[slot].parked.iter().any(|(parked, _)| *parked == index)
+                && !table.mapped(at)
+        });
+        if let Some(frame) = frame {
             if exec {
                 inner.make_executable(index);
             }
