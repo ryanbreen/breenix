@@ -140,6 +140,15 @@ mod uart_owner {
         CAPTURED.lock().unwrap().write_fmt(args).unwrap();
         true
     }
+    /// As `uart_owner::capture_owned`: capture the whole record under the
+    /// caller's ownership unless the capture exclusion is busy, which refuses it.
+    pub fn capture_owned<P>(bytes: &[u8], _: &Ownership<P>) -> bool {
+        if CAPTURE_BUSY.load(Ordering::Relaxed) {
+            return false;
+        }
+        CAPTURED.lock().unwrap().push_str(std::str::from_utf8(bytes).unwrap());
+        true
+    }
     pub fn write<P, const TEE: bool>(_: Writer, bytes: &[u8], _: Kind, _: &mut Ownership<P>) {
         if bytes.starts_with(b"[TTBR0_ASID_CENSUS") {
             let stall = CENSUS_STALL.lock().unwrap().take();

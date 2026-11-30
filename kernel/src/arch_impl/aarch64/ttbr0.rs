@@ -338,34 +338,47 @@ pub fn asid_census_due() {
 
 /// The census line, newline included, composed into `out`; returns its length
 /// (cut short if `out` is too small).
+///
+/// No formatting machinery and no panicking index: every UART writer, the raw
+/// records the timer's lockup report writes among them, puts a due census ahead
+/// of its record (`serial_line::write_due_census`), so this stays on the
+/// lockup report's allocation-free, direct-call path.
+/// claim-lint:ok: 6 of 6 writer kinds in `serial_lifecycle_census_precedes_every_writer`
+/// and `serial_lifecycle_census_precedes_the_next_record`, tests/fixtures/serial_line_cases.rs;
+/// scripts/check-aarch64-lockup-no-alloc.sh passes on the ARM64 kernel
 pub fn compose_asid_census(out: &mut [u8]) -> usize {
-    struct Cursor<'a> {
-        out: &'a mut [u8],
-        len: usize,
-    }
-    impl core::fmt::Write for Cursor<'_> {
-        fn write_str(&mut self, text: &str) -> core::fmt::Result {
-            for &byte in text.as_bytes() {
-                if let Some(slot) = self.out.get_mut(self.len) {
-                    *slot = byte;
-                    self.len += 1;
-                }
-            }
-            Ok(())
+    let fields: [(&[u8], u64); 4] = [
+        (b"[TTBR0_ASID_CENSUS:untagged=", ASID_PUBLISH_UNTAGGED.load(Ordering::Relaxed)),
+        (b":tagged=", ASID_PUBLISH_TAGGED.load(Ordering::Relaxed)),
+        (b":kernel=", ASID_PUBLISH_KERNEL.load(Ordering::Relaxed)),
+        (b":cleared=", ASID_PUBLISH_CLEARED.load(Ordering::Relaxed)),
+    ];
+    let mut len = 0;
+    let mut put = |byte: u8| {
+        if let Some(slot) = out.get_mut(len) {
+            *slot = byte;
+            len += 1;
         }
+    };
+    for (label, value) in fields {
+        label.iter().copied().for_each(&mut put);
+        let mut digits = [0u8; 20];
+        let mut n = 0;
+        let mut rest = value;
+        loop {
+            if let Some(digit) = digits.get_mut(n) {
+                *digit = b'0' + (rest % 10) as u8;
+            }
+            n += 1;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        digits.iter().take(n).rev().copied().for_each(&mut put);
     }
-    let mut cursor = Cursor { out, len: 0 };
-    let _ = core::fmt::Write::write_fmt(
-        &mut cursor,
-        format_args!(
-            "[TTBR0_ASID_CENSUS:untagged={}:tagged={}:kernel={}:cleared={}]\n",
-            ASID_PUBLISH_UNTAGGED.load(Ordering::Relaxed),
-            ASID_PUBLISH_TAGGED.load(Ordering::Relaxed),
-            ASID_PUBLISH_KERNEL.load(Ordering::Relaxed),
-            ASID_PUBLISH_CLEARED.load(Ordering::Relaxed),
-        ),
-    );
-    cursor.len
+    b"]\n".iter().copied().for_each(&mut put);
+    len
 }
 
 #[inline(always)]

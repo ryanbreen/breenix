@@ -638,26 +638,35 @@ fn exit_by_signal_aarch64(sig: u32) -> ! {
     };
     let row = crate::process::with_process_manager(|manager| {
         manager.find_process_by_thread(thread_id).map(|(pid, process)| {
+            // A thread row of a group whose exit (exit_group, or another
+            // thread's fatal signal) killed it: the process's death is reported
+            // once, by the thread that ended it, not once per thread (F4).
+            let group_peer = sig == crate::signal::constants::SIGKILL
+                && process.group_exit_code.is_some()
+                && process.thread_group_id.is_some_and(|group| group != pid.as_u64());
             (
                 pid,
                 crate::process::LogName::of(&process.name),
                 crate::signal::delivery::signal_death_exit_code(process, sig),
+                group_peer,
             )
         })
     })
     .flatten();
     let exit_code = row.as_ref().map_or_else(
         || crate::signal::delivery::fatal_exit_code(sig).unwrap_or(-(sig as i32)),
-        |&(_, _, exit_code)| exit_code,
+        |&(_, _, exit_code, _)| exit_code,
     );
-    if let Some((pid, name, _)) = row {
-        crate::serial_println!(
-            "[signal] Process {} ({}) terminated by signal {} ({})",
-            pid.as_u64(),
-            name,
-            sig,
-            crate::signal::constants::signal_name(sig)
-        );
+    if let Some((pid, name, _, group_peer)) = row {
+        if !group_peer {
+            crate::serial_println!(
+                "[signal] Process {} ({}) terminated by signal {} ({})",
+                pid.as_u64(),
+                name,
+                sig,
+                crate::signal::constants::signal_name(sig)
+            );
+        }
         crate::signal::delivery::terminate_thread_group_peers(pid, exit_code);
     }
     sys_exit_aarch64(exit_code, None, false)
@@ -1289,7 +1298,6 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         let mut manager_guard = crate::process::manager().after_fork_copy(|manager| {
             manager.get_process(parent_pid).and_then(|parent| parent.cr3_value())
         });
-        crate::serial_line::breadcrumb(b'6'); // Fork: PM lock acquired
         if let Some(ref mut manager) = *manager_guard {
             if !crate::process::limits::fork_allowed(manager, parent_pid) {
                 return (-11_i64) as u64;
@@ -1318,7 +1326,6 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     } else {
         Err("Process manager not available")
     };
-    crate::serial_line::breadcrumb(b'7'); // Fork: finish_fork returned
 
     match fork_result {
         Ok((child_pid, child_thread)) => {
@@ -1328,7 +1335,6 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             // `finish_fork` stored CLONE_CHILD_SETTID before it published the
             // row (`ProcessManager::store_child_set_tid`).
             // Drop PM lock BEFORE any logging or scheduler operations
-            crate::serial_line::breadcrumb(b'8'); // Fork: dropping PM lock
             drop(manager_guard);
             crate::serial_line::breadcrumb(b'9'); // Fork: PM lock dropped
 
