@@ -75,7 +75,8 @@ fn direct_spawn_starts_with_fresh_signal_state() {
         let body = item(&manager[start..], "fn build_process_with_argv_at(");
         assert!(body.contains("let mut process = Process::try_new("));
     }
-    assert!(process.contains("Self::try_with_fd_table(id, name, entry_point, fd_table)"));
+    let constructor = item(process, "pub fn try_new(");
+    assert!(constructor.contains("Self::try_with_fd_table(id, name, entry_point, fd_table)"));
     assert!(process.contains("signals: SignalState::try_new()?"));
     assert!(signals.contains("thread: Arc::try_new(ThreadSignals::with_mask(0))?"));
     assert!(signals.contains("SignalTable::new()"));

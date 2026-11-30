@@ -900,6 +900,9 @@ fn observation_seam_is_boot_only_and_queries_do_not_wake() {
     ));
     let source = read("kernel/src/syscall/blocking_io_oracle.rs");
     let query = compact(&function(&source, "query"));
+    let pipe = read("kernel/src/ipc/pipe.rs");
+    assert!(gated(&pipe, "pub(crate) fn observe_pipe_writer("));
+    let observe = compact(&function(&pipe, "observe_pipe_writer"));
     for forbidden in [
         "wake_up(",
         "prepare_to_wait",
@@ -909,14 +912,17 @@ fn observation_seam_is_boot_only_and_queries_do_not_wake() {
         "finish_wait(",
     ] {
         assert!(
-            !query.contains(forbidden),
+            !query.contains(forbidden) && !observe.contains(forbidden),
             "observation query changes victim state via {forbidden}"
         );
     }
     assert!(query.find("copy_from_user(").unwrap() < query.find("manager()").unwrap());
     assert!(query.contains("target_pid!=caller_pid&&target.parent!=Some(caller_pid)"));
-    assert!(query.contains("Arc::ptr_eq(&buffer,other)"));
-    assert!(query.contains("write_waiters.contains_waiter(witness.tid)"));
+    assert!(query.contains("Arc::ptr_eq(buffer,other)"));
+    assert!(query.contains("observe_pipe_writer(&buffer,witness.tid)"));
+    assert!(!query.contains("spin::Mutex"));
+    assert!(observe.contains("write_waiters.contains_waiter(tid)"));
+    assert!(observe.contains("buffer.available()"));
     assert!(
         query.contains("ThreadState::BlockedOnIO") && query.contains("thread.blocked_in_syscall")
     );
