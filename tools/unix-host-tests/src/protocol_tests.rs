@@ -533,3 +533,25 @@ fn e1_16_send_allocation_sweep() {
         assert!(completed, "send never completed for socket type {kind}");
     }
 }
+
+/// getsockname(2) and getpeername(2) list ENOBUFS, not ENOMEM, for a call
+/// the system lacks the resources to finish. A refused name copy changes
+/// neither name, so the same query succeeds once memory returns.
+#[test]
+fn e1_16_name_queries_report_enobufs_when_the_copy_is_refused() {
+    let l = sk(1);
+    let name = SockAddr::Unix(UnixName::Abstract(b"e1-16-names".to_vec()));
+    l.ops().bind(&l, &name).unwrap();
+    l.ops().listen(&l, 0).unwrap();
+    let c = sk(1);
+    c.ops().connect(&c, &name, true).unwrap();
+    let (s, _) = l.ops().accept(&l, true).unwrap();
+    let (result, failed) = crate::fail_alloc::fail_nth(0, || s.ops().try_local_name(&s));
+    assert!(failed, "the local name query must copy the name");
+    assert_eq!(result, Err(crate::syscall::errno::ENOBUFS));
+    let (result, failed) = crate::fail_alloc::fail_nth(0, || c.ops().peer_name(&c));
+    assert!(failed, "the peer name query must copy the name");
+    assert_eq!(result, Err(crate::syscall::errno::ENOBUFS));
+    assert_eq!(s.ops().try_local_name(&s), Ok(name.clone()));
+    assert_eq!(c.ops().peer_name(&c), Ok(name));
+}

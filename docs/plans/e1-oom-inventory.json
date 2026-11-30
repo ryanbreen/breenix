@@ -3841,7 +3841,9 @@
    "rollback": "Reserve frame and padding before device submission",
    "functions": [
     "EthernetFrame::build"
-   ]
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the header, payload and padding before the resize, extend and padding pushes fill it. ARP no longer calls it: arp_frame builds its 60-byte frames on the stack."
   },
   {
    "file": "kernel/src/net/icmp.rs",
@@ -3850,7 +3852,9 @@
    "rollback": "Echo storage is reserved before encoding or handing a reply to IP",
    "functions": [
     "IcmpPacket::build_echo"
-   ]
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the header and payload before the pushes and extends fill it. A refused echo reply is counted in RX_REPLY_DROPS before anything reaches IP."
   },
   {
    "file": "kernel/src/net/ipv4.rs",
@@ -3859,19 +3863,33 @@
    "rollback": "Reserve the complete packet before passing it to any queue",
    "functions": [
     "Ipv4Packet::try_build"
-   ]
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the whole packet before the header resize and payload extend fill it."
   },
   {
    "file": "kernel/src/net/mod.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send and counted receive requeue or packet linearization drops",
+   "error": "ENOBUFS on send and counted packet linearization drops",
    "rollback": "Reserve the queue slot or stage the complete frame before publishing or dispatching the packet",
    "functions": [
-    "enqueue_arp_pending_packet",
     "enqueue_local_packet",
-    "flush_arp_pending_packets",
     "process_packet_frames"
-   ]
+   ],
+   "status": "converted",
+   "reason": "The loopback queue reserves one slot before each push and returns ENOBUFS without queueing. process_packet_frames has no site of its own: it stages through packet::try_packet_buffer and counts a refusal before dispatch."
+  },
+  {
+   "file": "kernel/src/net/arp_pending.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on send and counted receive requeue drops",
+   "rollback": "Reserve the queue slot before publishing the packet",
+   "functions": [
+    "enqueue_arp_pending_packet",
+    "flush_arp_pending_packets"
+   ],
+   "status": "converted",
+   "reason": "The ARP pending queue reserves one slot before each push and returns ENOBUFS without queueing. A replay send_ethernet refuses, and a requeue with no free or reservable slot, count each packet dropped in ARP_PENDING_DROPS."
   },
   {
    "file": "kernel/src/net/packet.rs",
@@ -3919,7 +3937,9 @@
    "functions": [
     "Buckets::push_reserved",
     "Buckets::try_reserve_one"
-   ]
+   ],
+   "status": "converted",
+   "reason": "try_reserve_one reserves the entry and grows the head array with try_reserve_exact before the resize, and push_reserved fills that entry capacity. This file is E10 PR 6's (#3365); E1-16 changes only its row's status."
   },
   {
    "file": "kernel/src/net/tcp/receive.rs",
@@ -3929,7 +3949,9 @@
    "functions": [
     "Pending::restore_front",
     "Pending::stage_spans"
-   ]
+   ],
+   "status": "converted",
+   "reason": "stage_spans reserves each span slot before its insert. restore_front reinserts into the slot take_front removed in the same publish step, so the insert needs no growth. This file is E10 PR 6's (#3365); E1-16 changes only its row's status."
   },
   {
    "file": "kernel/src/net/tcp/stream.rs",
@@ -3951,7 +3973,9 @@
    "rollback": "Reserve the complete datagram before passing it to IP",
    "functions": [
     "try_build_udp_packet"
-   ]
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the whole datagram before the header and payload extends fill it."
   },
   {
    "file": "kernel/src/process/creation.rs",
@@ -4153,7 +4177,9 @@
    "rollback": "Reserve the owned name before copying bytes",
    "functions": [
     "owned_name"
-   ]
+   ],
+   "status": "converted",
+   "reason": "try_reserve_exact secures the name before the extend copies it."
   },
   {
    "file": "kernel/src/socket/object.rs",
@@ -4164,7 +4190,9 @@
     "Socket::drop",
     "SocketCommon::put_back",
     "SocketCommon::take_stash"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Socket::new reserves a release-queue slot for each live socket, so the drop's push fills reserved capacity. take_stash reserves the split part and put_back reserves both joins before the stash changes."
   },
   {
    "file": "kernel/src/socket/tcp.rs",
@@ -4174,7 +4202,9 @@
    "functions": [
     "TcpSock::recvmsg",
     "recv_oob"
-   ]
+   ],
+   "status": "converted",
+   "reason": "recvmsg reserves the caller's capacity before the resize, and recv_oob reserves its byte before it reads the urgent byte."
   },
   {
    "file": "kernel/src/socket/udp.rs",
@@ -4187,7 +4217,9 @@
     "UdpSock::reserve",
     "UdpSock::sendmsg",
     "receivers"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each push, insert or extend follows a try_reserve of its exact need: the receive payload and queue slot (a counted drop), the receiver snapshot (a counted drop), the bind's held references and port slot, the cork growth and the receive copy. A refused send wait reports ENOBUFS."
   },
   {
    "file": "kernel/src/socket/unix.rs",
@@ -4204,7 +4236,7 @@
   {
    "file": "kernel/src/socket/unix.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send or ENOMEM for endpoint and receive preparation",
+   "error": "ENOBUFS on send and on getsockname or getpeername, or ENOMEM for endpoint and receive preparation",
    "rollback": "Reserve before publishing a name, connection, waiter or new data and preserve E1-14a counted descriptor snapshots",
    "functions": [
     "UnixSock::autobind",
@@ -4213,7 +4245,9 @@
     "UnixSock::register_writer",
     "UnixSock::sendmsg",
     "copy_name"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Each push or extend follows a try_reserve: the autobind name, the pending connection, the writer slot and the receive copy. copy_name reserves before it copies, and send and the name queries report its refusal as ENOBUFS. sendmsg's push is UnixQueue::push, which reserves and returns the message on refusal."
   },
   {
    "file": "kernel/src/socket/unix_msg.rs",
@@ -4227,7 +4261,9 @@
     "UnixQueue::push",
     "UnixQueue::push_stream",
     "validate_graph"
-   ]
+   ],
+   "status": "converted",
+   "reason": "validate_graph reserves its node list, PendingLink::new and register_rights reserve their edges, UnixMsg::new reserves its payload, and UnixQueue::push and push_stream reserve the slot or growth before they link a message."
   },
   {
    "file": "kernel/src/socket/unix_ns.rs",
@@ -4236,7 +4272,9 @@
    "rollback": "Reserve the owner row before linking the namespace binding",
    "functions": [
     "OwnerLease::reserve"
-   ]
+   ],
+   "status": "converted",
+   "reason": "OwnerLease::reserve reserves the owner row before the push, and bind_name allocates the binding before it creates a path node or links the name."
   },
   {
    "file": "kernel/src/sync/validator.rs",

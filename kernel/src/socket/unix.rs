@@ -654,7 +654,7 @@ impl ProtoOps for UnixSock {
             let from = match copy_name(&self.inner.lock().name) {
                 Ok(from) => from,
                 Err(_) if sent > 0 => return Ok(sent),
-                Err(error) => return Err(send_errno(error)),
+                Err(error) => return Err(buffer_errno(error)),
             };
             let remaining = &msg.data[sent..];
             let payload = if self.kind == STREAM {
@@ -670,7 +670,7 @@ impl ProtoOps for UnixSock {
             ) {
                 Ok(message) => Some(message),
                 Err(_) if sent > 0 => return Ok(sent),
-                Err(error) => return Err(send_errno(error)),
+                Err(error) => return Err(buffer_errno(error)),
             };
             let n = wait_until(sk, msg.nonblock, deadline, || {
                 if sk.common.shut_wr() {
@@ -759,7 +759,7 @@ impl ProtoOps for UnixSock {
             let n = match n {
                 Ok(n) => n,
                 Err(_) if sent > 0 => return Ok(sent),
-                Err(error) => return Err(send_errno(error)),
+                Err(error) => return Err(buffer_errno(error)),
             };
             if let Some(peer) = peer_ref.upgrade() {
                 peer.common.notify();
@@ -804,15 +804,17 @@ impl ProtoOps for UnixSock {
         sk.common.notify();
         Ok(())
     }
+    // getsockname(2) and getpeername(2) list ENOBUFS for a call the system
+    // lacks the resources to finish, and no ENOMEM.
     fn try_local_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
-        Ok(SockAddr::Unix(copy_name(&self.inner.lock().name)?))
+        Ok(SockAddr::Unix(copy_name(&self.inner.lock().name).map_err(buffer_errno)?))
     }
     fn peer_name(&self, _sk: &Socket) -> Result<SockAddr, i32> {
         let state = self.inner.lock();
         if !state.connected {
             return Err(ENOTCONN);
         }
-        Ok(SockAddr::Unix(copy_name(&state.peer_name)?))
+        Ok(SockAddr::Unix(copy_name(&state.peer_name).map_err(buffer_errno)?))
     }
     fn poll(&self, sk: &Socket) -> u16 {
         let (listening, queued, connected, read_closed, write_closed, reset, peer) = {
@@ -942,8 +944,10 @@ impl ProtoOps for UnixSock {
     }
 }
 
-/// Every name comes from a 108-byte sockaddr, but its owned copy can still fail.
-fn send_errno(error: i32) -> i32 {
+/// Send and the name queries report a refused allocation as ENOBUFS. A
+/// name comes from a sockaddr of at most 108 bytes, but its owned copy can
+/// still fail.
+fn buffer_errno(error: i32) -> i32 {
     if error == ENOMEM {
         ENOBUFS
     } else {

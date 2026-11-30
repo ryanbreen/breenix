@@ -149,6 +149,22 @@ impl ArpPacket {
     }
 }
 
+/// An ARP packet in a minimum-size Ethernet II frame, padded and built in
+/// place, so ARP output has no allocation to refuse.
+fn arp_frame(
+    src_mac: &[u8; 6],
+    dst_mac: &[u8; 6],
+    packet: &[u8; ARP_PACKET_SIZE],
+) -> [u8; ethernet::ETHERNET_MIN_SIZE] {
+    const _: () = assert!(
+        ethernet::ETHERNET_HEADER_SIZE + ARP_PACKET_SIZE <= ethernet::ETHERNET_MIN_SIZE
+    );
+    let mut frame = [0; ethernet::ETHERNET_MIN_SIZE];
+    EthernetFrame::write_header(&mut frame, src_mac, dst_mac, ETHERTYPE_ARP);
+    frame[ethernet::ETHERNET_HEADER_SIZE..][..ARP_PACKET_SIZE].copy_from_slice(packet);
+    frame
+}
+
 /// Handle an incoming ARP packet
 pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
     crate::tracing::providers::net_rx::count_arp();
@@ -184,12 +200,7 @@ pub fn handle_arp(eth_frame: &EthernetFrame, arp: &ArpPacket) {
                 &arp.sender_ip,
             );
 
-            let frame =
-                ethernet::EthernetFrame::build(&our_mac, &eth_frame.src_mac, ETHERTYPE_ARP, &reply);
-
-            if let Ok(frame) = frame {
-                let _ = driver_transmit(&frame);
-            }
+            let _ = driver_transmit(&arp_frame(&our_mac, &eth_frame.src_mac, &reply));
         }
         ARP_OP_REPLY => {
             if arp.sender_ip == config.gateway {
@@ -273,10 +284,7 @@ pub fn request(target_ip: &[u8; 4]) -> Result<(), &'static str> {
         target_ip,
     );
 
-    let frame =
-        ethernet::EthernetFrame::build(&our_mac, &BROADCAST_MAC, ETHERTYPE_ARP, &arp_packet)?;
-
-    driver_transmit(&frame)?;
+    driver_transmit(&arp_frame(&our_mac, &BROADCAST_MAC, &arp_packet))?;
 
     Ok(())
 }

@@ -21,6 +21,35 @@ mod fail_alloc;
 
 mod net;
 
+// ARP posts one notice; the kernel's loggers use the rest of the API.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/log_notice.rs"]
+mod log_notice;
+
+/// The receive-path trace counters ARP bumps; the checks do not read them.
+pub mod tracing {
+    pub mod providers {
+        pub mod net_rx {
+            pub fn count_arp() {}
+        }
+    }
+}
+
+/// The monotonic clock the pending-ARP queue reads, held where a check sets it.
+pub mod time {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    pub static NOW_MS: AtomicU64 = AtomicU64::new(0);
+
+    pub fn get_monotonic_time() -> u64 {
+        NOW_MS.load(Ordering::Relaxed)
+    }
+
+    pub mod timer {
+        pub const MS_PER_TICK: u64 = 1;
+    }
+}
+
 pub mod memory {
     pub use virtio_net_host_tests::memory::dma;
 }

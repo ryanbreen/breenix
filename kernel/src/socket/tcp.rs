@@ -126,6 +126,8 @@ impl TcpSock {
                 Ok(true) if sent == len => return Ok(sent),
                 Ok(true) => {}
                 Err(_) if sent != 0 => return Ok(sent),
+                // A refused waiter registration, reported as sendmsg does.
+                Err(errno::ENOMEM) => return Err(errno::ENOBUFS),
                 Err(error) => return Err(error),
             }
         }

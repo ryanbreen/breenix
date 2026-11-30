@@ -5,3 +5,87 @@ mod packet;
 
 #[path = "tcp_receive_checks.rs"]
 mod tcp;
+
+// The kernel's ARP and Ethernet code, with the network module's device,
+// configuration and pending-packet hooks below standing in for `net/mod.rs`.
+// Cache management and the frame parser are used by the kernel's receive path.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/arp.rs"]
+pub mod arp;
+#[allow(dead_code)]
+#[path = "../../../kernel/src/net/ethernet.rs"]
+pub mod ethernet;
+
+#[path = "arp_checks.rs"]
+mod arp_checks;
+
+pub struct NetConfig {
+    pub ip_addr: [u8; 4],
+    pub gateway: [u8; 4],
+}
+
+pub const HOST_MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x12, 0x34, 0x56];
+pub const HOST_IP: [u8; 4] = [10, 0, 2, 15];
+
+pub fn config() -> NetConfig {
+    NetConfig { ip_addr: HOST_IP, gateway: [10, 0, 2, 2] }
+}
+
+pub fn get_mac_address() -> Option<[u8; 6]> {
+    Some(HOST_MAC)
+}
+
+/// The frames handed to the device, kept without allocating so a check can
+/// refuse the heap around the code that transmits them.
+pub static TRANSMITTED: spin::Mutex<(usize, [u8; 64])> = spin::Mutex::new((0, [0; 64]));
+
+pub fn driver_transmit(data: &[u8]) -> Result<(), &'static str> {
+    let mut sent = TRANSMITTED.lock();
+    sent.0 += 1;
+    let len = data.len().min(sent.1.len());
+    sent.1 = [0; 64];
+    sent.1[..len].copy_from_slice(&data[..len]);
+    Ok(())
+}
+
+pub fn net_lock_guard() {}
+
+// The kernel's pending-ARP queue, sending through `send_ethernet` below.
+#[path = "../../../kernel/src/net/arp_pending.rs"]
+mod arp_pending;
+pub(crate) use arp_pending::flush_arp_pending_packets;
+static ARP_PENDING_QUEUE: spin::Mutex<Vec<arp_pending::PendingArpPacket>> =
+    spin::Mutex::new(Vec::new());
+
+#[path = "arp_pending_checks.rs"]
+mod arp_pending_checks;
+
+#[derive(Debug)]
+pub enum TxError {
+    NoBufs,
+}
+
+/// The loopback queue's byte charge, which only loopback delivery may change.
+pub static LOOPBACK_QUEUE_BYTES: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+
+std::thread_local! {
+    /// Run once inside the next `send_ethernet`, as another context sending
+    /// meanwhile would.
+    pub static DURING_SEND: core::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        core::cell::RefCell::new(None);
+}
+
+/// Build the frame on the heap and hand it to the device, as the kernel does.
+pub fn send_ethernet(dst_mac: &[u8; 6], ethertype: u16, payload: &[u8]) -> Result<(), &'static str> {
+    if let Some(during) = DURING_SEND.with(|hook| hook.borrow_mut().take()) {
+        during();
+    }
+    let frame = ethernet::EthernetFrame::build(&HOST_MAC, dst_mac, ethertype, payload)
+        .map_err(|_| "No buffer space available")?;
+    driver_transmit(&frame)
+}
+
+pub mod dhcp {
+    pub fn observe_arp(_: [u8; 6], _: [u8; 4], _: [u8; 4]) {}
+}

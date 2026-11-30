@@ -165,17 +165,28 @@ pub mod object {
     }
 }
 pub mod wait {
+    /// A blocking wait first registers the caller on the socket's wait queue,
+    /// which needs memory: the kernel's wait returns ENOMEM when that
+    /// registration is refused (`socket/wait.rs`). The host cannot block, so a
+    /// registration that succeeds ends the check.
     pub fn wait_until<R>(
         _: &super::object::Socket,
         nonblock: bool,
         deadline: Option<u64>,
         mut check: impl FnMut() -> Option<Result<R, i32>>,
     ) -> Result<R, i32> {
-        assert!(
-            nonblock && deadline.is_none(),
-            "host harness cannot certify blocking waits"
-        );
-        check().unwrap_or(Err(11))
+        assert!(deadline.is_none(), "host harness cannot certify timed waits");
+        if let Some(result) = check() {
+            return result;
+        }
+        if nonblock {
+            return Err(crate::errno::EAGAIN);
+        }
+        let mut waiters: Vec<u64> = Vec::new();
+        if waiters.try_reserve(1).is_err() {
+            return Err(crate::errno::ENOMEM);
+        }
+        panic!("host harness cannot certify blocking waits")
     }
 }
 #[path = "../../../kernel/src/socket/udp.rs"]
