@@ -1574,6 +1574,49 @@ fn m8_a_write_at_the_file_size_limit_reports_the_limit_before_a_pending_trim() {
     assert!(matches!(written, Err(WriteError::FileSizeLimit)), "write at the limit: {written:?}");
 }
 
+// #3384 review (Major): an append past a pending trim finishes the trim
+// first. When the trim batch is refused for space, its retry admits again;
+// that admission must charge the append's pages, not one page, so the part
+// is not copied on a one-page charge that its publication then raises past
+// `limit` without the check.
+#[test]
+fn e3_9_an_append_after_a_trim_retry_copies_under_its_full_charge() {
+    use super::super::preempt::context::{self, Event};
+    const PAGES: usize = 4;
+    let block = BLOCK_SIZE as u64;
+    let (_, fs) = mount(fragmented_image(), true, 2_415_384_010);
+    let node = open(&fs, b"frag");
+    assert_eq!(fs.resize(&node, block, false, &|_| Ok(())), Ok(()));
+    assert_eq!(fs.fsync(&node, false), Ok(()));
+    assert!(fs.inner.state.lock().files.pending_trim(node.ino).is_some(), "the shrink left no trim pending");
+    // The first trim batch is refused for space; the publication it asks
+    // for releases the held blocks, so its retry is admitted.
+    let held = Rc::new(RefCell::new(Some(hold_all_but(&fs, 0))));
+    let (release, live, lock_id) = (held.clone(), fs.clone(), &fs.inner.state as *const _ as usize);
+    let mut locked = false;
+    context::observer(Some(Box::new(move |event| match event {
+        Event::Acquire(id) if id == lock_id => locked = true,
+        Event::Release(id) if id == lock_id => locked = false,
+        Event::Point if !locked => {
+            if let Some(grant) = release.borrow_mut().take() { live.inner.state.lock().reservations.release(grant); }
+        }
+        _ => (),
+    })));
+    let mount = fs.inner.state.lock().dirty_charge.clone();
+    let charged = Rc::new(RefCell::new(None));
+    let seen = charged.clone();
+    super::measurement::on_part_copy(Some(Box::new(move || { *seen.borrow_mut() = Some(mount.charge.charged()); })));
+    let appended = fs.write(&node, WriteReq { at: WriteAt::Append, limit: u64::MAX, clear_setid: false },
+        &[b'Q'; PAGES * BLOCK_SIZE]).map(|written| written.bytes);
+    super::measurement::on_part_copy(None);
+    context::observer(None);
+    assert!(held.borrow().is_none(), "the trim batch was never refused and retried");
+    assert_eq!(appended, Ok(PAGES * BLOCK_SIZE));
+    let at_copy = charged.borrow_mut().take().expect("the append copied no part");
+    assert!(at_copy >= PAGES as u64,
+        "the append copied {PAGES} pages under a charge of {at_copy}: its trim retry admitted one page");
+}
+
 // Review M6 on #3362: writable mount recovery ran trim batches for each
 // writable root before it exposed the mount, so a refused batch allocation
 // became EIO and the mount failed, and a trim pending in a root other than

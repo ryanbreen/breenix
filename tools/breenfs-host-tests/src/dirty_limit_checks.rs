@@ -1,0 +1,388 @@
+//! E3-9 (docs/plans/e3-page-cache.md 11.4, 11.5, 11.5a and section 18): the
+//! dirty limit relative to RAM, background freezes, and writers throttled
+//! against writeback progress instead of committing inline.
+//!
+//! The host fixes the frames the limit is relative to (`fix_dirtyable`), so
+//! `limit` is a fifth of them and `background` a tenth, and declares that a
+//! thread of the check runs the mount's worker passes (`host_worker`), so a
+//! throttled writer waits for them instead of standing in for the worker.
+use super::*;
+use super::fill_interface::{superblock, Disk, YieldWait};
+use super::super::commit::DeviceStore;
+use alloc::vec;
+use std::sync::{atomic::AtomicBool as HostFlag, Mutex as HostMutex};
+use std::time::{Duration, Instant};
+
+const ROOT_DIR: u64 = 2;
+const BS: usize = BLOCK_SIZE;
+const MIB: usize = 1024 * 1024;
+type Fs = BreenFs<YieldWait>;
+
+fn formatted(tag: u8, id: usize, blocks: u64) -> (Arc<Disk>, Arc<Fs>) {
+    let disk = Arc::new(Disk::with_blocks(blocks));
+    let sb = Superblock { total_blocks: blocks, ..superblock(tag) };
+    let mut files = Files::format(DeviceStore(disk.as_ref()), &sb).unwrap();
+    files.fsync(disk.as_ref(), &mut Committer::format(sb)).unwrap();
+    drop(files);
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), id, 1).unwrap();
+    (disk, fs)
+}
+fn create(fs: &Fs, name: &[u8]) -> Arc<VNode> {
+    let ino = fs.create(ROOT_DIR, name, NewNode::Regular { attrs: InodeAttrs::new(0o100600, 0, 0) }).unwrap();
+    fs.open(ino).unwrap()
+}
+fn write_at(fs: &Fs, node: &VNode, offset: u64, bytes: &[u8]) {
+    let req = WriteReq { at: WriteAt::Offset(offset), limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(node, req, bytes).ok().map(|written| written.bytes), Some(bytes.len()));
+}
+fn append(fs: &Fs, node: &VNode, bytes: &[u8]) {
+    let req = WriteReq { at: WriteAt::Append, limit: u64::MAX, clear_setid: false };
+    assert_eq!(fs.write(node, req, bytes).ok().map(|written| written.bytes), Some(bytes.len()));
+}
+fn read_at(fs: &Fs, node: &VNode, offset: u64, length: usize) -> Vec<u8> {
+    let mut bytes = vec![0u8; length];
+    assert_eq!(fs.read(node, offset, &mut bytes).unwrap(), length);
+    bytes
+}
+fn durable(fs: &Fs) -> u64 {
+    fs.inner.state.lock().durable.generation
+}
+/// Each page carries its own index, so a lost or misplaced page is visible.
+fn page_bytes(index: u64) -> Vec<u8> {
+    let mut page = vec![(index % 251) as u8; BS];
+    page[..8].copy_from_slice(&index.to_le_bytes());
+    page
+}
+/// Wait until `done` holds, up to `seconds`.
+fn until(seconds: u64, mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    done()
+}
+
+/// With RAM fixed in the model at 2048 MiB, a 1 GiB sequential write in
+/// 1 MiB calls, then an fsync, makes at most 8 publications: the open
+/// generation freezes at `background`, about 205 MiB here. A thread of the
+/// check runs the worker's passes. Red on the old tree, whose writers asked
+/// for a commit at 4 MiB of dirty data: at least 256 publications.
+/// claim-lint:ok: tools/breenfs-host-tests/src/dirty_limit_checks.rs a_gib_sequential_write_makes_at_most_8_publications, this check's assertions.
+#[test]
+fn a_gib_sequential_write_makes_at_most_8_publications() {
+    const GIB: usize = 1024 * MIB;
+    let (_disk, fs) = formatted(0x91, 3_409_001, (GIB + GIB / 2) as u64 / BS as u64);
+    measurement::fix_dirtyable(&fs, 2048 * MIB as u64 / BS as u64);
+    measurement::host_worker(&fs, true);
+    let node = create(&fs, b"sequential");
+    let before = durable(&fs);
+    let stop = Arc::new(HostFlag::new(false));
+    let worker = {
+        let (fs, stop) = (fs.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                let seen = fs.inner.signal.worker.epoch();
+                measurement::service(&fs).unwrap();
+                while fs.inner.signal.worker.epoch() == seen && !stop.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+            }
+        })
+    };
+    let mut chunk = vec![0u8; MIB];
+    let pages = (MIB / BS) as u64;
+    for n in 0..(GIB / MIB) as u64 {
+        for (i, page) in chunk.chunks_exact_mut(BS).enumerate() {
+            page.copy_from_slice(&page_bytes(n * pages + i as u64));
+        }
+        write_at(&fs, &node, n * MIB as u64, &chunk);
+    }
+    fs.fsync(&node, false).unwrap();
+    stop.store(true, Ordering::Release);
+    fs.inner.signal.worker.wake();
+    worker.join().unwrap();
+    let publications = durable(&fs) - before;
+    std::println!("E3_9_SEQUENTIAL publications={publications}");
+    for index in [0, 1, 50_000, 131_071, 200_000, 262_143] {
+        assert!(read_at(&fs, &node, index * BS as u64, BS) == page_bytes(index), "page {index}");
+    }
+    assert!(publications <= 8, "a 1 GiB write made {publications} publications");
+}
+
+/// A writer past `limit` parks until a worker pass drains and installs the
+/// generation holding its pages, and never publishes a generation itself.
+/// The fixed interleaving: the writer writes 12 MiB in 1 MiB calls under a
+/// 4 MiB `limit`; each time it parks, the check sees it stay parked with no
+/// generation published, then runs one worker pass on its own thread. Red on
+/// the old tree, where a writer at its fixed budget committed inline.
+/// claim-lint:ok: tools/breenfs-host-tests/src/dirty_limit_checks.rs a_writer_past_the_limit_parks_until_the_drain_and_never_commits, this check's assertions.
+#[test]
+fn a_writer_past_the_limit_parks_until_the_drain_and_never_commits() {
+    let (_disk, fs) = formatted(0x92, 3_409_002, 16_384);
+    // limit 1024 pages (4 MiB), background 512 pages.
+    measurement::fix_dirtyable(&fs, 5_120);
+    measurement::host_worker(&fs, true);
+    let node = create(&fs, b"throttled");
+    let start = durable(&fs);
+    let done = Arc::new(HostFlag::new(false));
+    let writer = {
+        let (fs, node, done) = (fs.clone(), node.clone(), done.clone());
+        std::thread::spawn(move || {
+            measurement::take_work();
+            for n in 0..12u64 {
+                write_at(&fs, &node, n * MIB as u64, &vec![n as u8 + 1; MIB]);
+            }
+            let published = measurement::take_work()[2];
+            done.store(true, Ordering::Release);
+            published
+        })
+    };
+    let mut seen = 0;
+    let mut passes = 0;
+    loop {
+        assert!(
+            until(60, || done.load(Ordering::Acquire) || measurement::throttle_waits(&fs) > seen),
+            "the writer neither finished nor parked",
+        );
+        if done.load(Ordering::Acquire) {
+            break;
+        }
+        seen = measurement::throttle_waits(&fs);
+        // Parked: a worker pass, which this check runs, releases its charge.
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(!done.load(Ordering::Acquire), "the writer passed the limit without a drain");
+        assert_eq!(durable(&fs), start + passes, "a generation was published with no worker pass");
+        assert!(measurement::service(&fs).unwrap(), "the worker pass published nothing");
+        passes += 1;
+    }
+    let published = writer.join().unwrap();
+    assert_eq!(published, 0, "the writer published {published} generations itself");
+    assert!(passes >= 2, "the writer parked {passes} times for 12 MiB under a 4 MiB limit");
+    fs.fsync(&node, false).unwrap();
+    for n in 0..12u64 {
+        assert!(read_at(&fs, &node, n * MIB as u64, MIB) == vec![n as u8 + 1; MIB], "MiB {n}");
+    }
+}
+
+/// Four writers of 40% of `limit` each, with 30% of it frozen, as a fixed
+/// interleaving: the plan's 40-page writers under a 100-page limit with 30
+/// frozen pages, on the default fixture's 2,048-page limit (819 pages each,
+/// 614 frozen), so the old tree's fixed budget runs the same case. The
+/// charged count never passes `limit`, and it includes the frozen frames and
+/// the copies a write gave the frozen generation: writer 1 overwrites the
+/// frozen pages and 205 more, so G keeps 614 copies while the cache holds 819
+/// new frames; writers 2-4 wait until G installs and the check's passes
+/// drain the open generations. Today's admission checks its fixed budget
+/// before each part, so this is not red on the old tree: it guards that E3-9
+/// keeps the check under the RAM-relative limit and counts frozen and copied
+/// frames.
+/// claim-lint:ok: tools/breenfs-host-tests/src/dirty_limit_checks.rs four_writers_never_charge_past_the_limit_with_frozen_pages, this check's assertions.
+#[test]
+fn four_writers_never_charge_past_the_limit_with_frozen_pages() {
+    const LIMIT: u64 = 2_048;
+    const FROZEN: usize = 614;
+    const WRITER: usize = 819;
+    let (_disk, fs) = formatted(0x93, 3_409_003, 16_384);
+    measurement::host_worker(&fs, true);
+    let nodes: Vec<_> = (0..4).map(|n| create(&fs, &[b'w', b'0' + n])).collect();
+    write_at(&fs, &nodes[0], 0, &vec![0xf0; FROZEN * BS]);
+    let writers = Arc::new(HostMutex::new(Vec::new()));
+    let (live, files, spawned) = (fs.clone(), nodes.clone(), writers.clone());
+    let frozen = super::fill_interface::during_publication(&fs, move || {
+        // G holds the frozen pages.
+        let frozen = measurement::dirty_charged(&live);
+        let spawn = |n: usize| {
+            let (fs, node) = (live.clone(), files[n].clone());
+            std::thread::spawn(move || write_at(&fs, &node, 0, &vec![n as u8 + 1; WRITER * BS]))
+        };
+        spawn(0).join().unwrap();
+        let first = measurement::dirty_charged(&live);
+        for n in 1..4 {
+            let writer = spawn(n);
+            // The throttle count is the rendezvous: writer n parked (#3384 review).
+            assert!(until(30, || measurement::throttle_waits(&live) >= n as u64),
+                "writer {n} was not throttled while G is frozen");
+            assert!(!writer.is_finished(), "writer {n} passed the limit while G is frozen");
+            assert!(measurement::dirty_charged(&live) <= LIMIT, "writer {n} passed the limit");
+            spawned.lock().unwrap().push(writer);
+        }
+        (frozen, first)
+    });
+    assert_eq!(frozen, (FROZEN as u64, (FROZEN + WRITER) as u64), "the frozen pages, then the copies and new frames");
+    let mut done = false;
+    while !done {
+        assert!(measurement::dirty_charged(&fs) <= LIMIT, "the charged count passed the limit");
+        measurement::service(&fs).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        done = writers.lock().unwrap().iter().all(|writer| writer.is_finished());
+    }
+    for writer in writers.lock().unwrap().drain(..) {
+        writer.join().unwrap();
+    }
+    let peak = measurement::dirty_peak(&fs);
+    assert!(peak <= LIMIT, "the charged count reached {peak}");
+    for (n, node) in nodes.iter().enumerate() {
+        assert!(read_at(&fs, node, 0, WRITER * BS) == vec![n as u8 + 1; WRITER * BS], "writer {n}'s pages");
+    }
+}
+
+/// A two-part `O_APPEND` write and a second appender. A freeze requested
+/// during the first part's copy waits for the part, and freezes between the
+/// parts; the second appender waits for the whole first write. A crash image
+/// taken after that generation, while the second part and the second
+/// appender's bytes are dirty, recovers the first part whole and none of the
+/// second; after the fsync the second appender's bytes follow all of the
+/// first's. Today's split rule holds this on the old tree, so it is not red:
+/// it guards the rule under parts sized from `limit`.
+/// claim-lint:ok: tools/breenfs-host-tests/src/dirty_limit_checks.rs a_two_part_append_is_whole_at_the_crash_boundary, this check's assertions.
+#[test]
+fn a_two_part_append_is_whole_at_the_crash_boundary() {
+    let (disk, fs) = formatted(0x94, 3_409_004, 16_384);
+    // The default fixture: `limit` 8 MiB, parts of 4 MiB.
+    measurement::host_worker(&fs, true);
+    let node = create(&fs, b"log");
+    let start = durable(&fs);
+    let part = 4 * MIB;
+    let first: Vec<u8> = (0..2 * part).map(|i| ((i / BS) % 251) as u8 + 1).collect();
+    let freeze = Arc::new(HostMutex::new(None));
+    let second = Arc::new(HostMutex::new(None));
+    let (live, file, worker, appender) = (fs.clone(), node.clone(), freeze.clone(), second.clone());
+    measurement::on_part_copy(Some(Box::new(move || {
+        if worker.lock().unwrap().is_some() {
+            return;
+        }
+        // During the first part's copy, under its exclusion: request a
+        // freeze. It waits for the part.
+        let parks = live.inner.state.parks();
+        let fs = live.clone();
+        let pass = std::thread::spawn(move || {
+            fs.inner.signal.requested.store(true, Ordering::Release);
+            measurement::service(&fs).unwrap()
+        });
+        assert!(until(30, || live.inner.state.parks() > parks), "the freeze did not wait for the part");
+        assert!(!pass.is_finished(), "a generation froze during the part's copy");
+        *worker.lock().unwrap() = Some(pass);
+        let (fs, node) = (live.clone(), file.clone());
+        *appender.lock().unwrap() = Some(std::thread::spawn(move || append(&fs, &node, &[0xbb; BS])));
+    })));
+    let (live, worker) = (fs.clone(), freeze.clone());
+    measurement::on_write_part(Some(Box::new(move || {
+        // Between the parts: the freeze takes the first part.
+        let pass = worker.lock().unwrap().take().expect("no freeze was requested");
+        assert!(pass.join().unwrap(), "the requested freeze published nothing");
+        assert_eq!(durable(&live), start + 1);
+    })));
+    append(&fs, &node, &first);
+    measurement::on_part_copy(None);
+    measurement::on_write_part(None);
+    second.lock().unwrap().take().expect("no second appender").join().unwrap();
+    assert_eq!(durable(&fs), start + 1, "a later generation was published");
+    // The crash image after G.
+    let image = Arc::new(disk.copy());
+    let sb = super::super::recover::recover(image.as_ref(), false).unwrap();
+    let view = Files::new(DeviceStore(image.as_ref()), &sb, 1, false).unwrap();
+    let mut recovered = vec![0u8; 3 * part];
+    let length = view.read(image.as_ref(), node.ino, 0, &mut recovered).unwrap();
+    assert_eq!(length, part, "the crash image holds {length} bytes, not the first part");
+    assert!(recovered[..part] == first[..part], "the first part is not whole in the crash image");
+    fs.fsync(&node, false).unwrap();
+    let mut expected = first.clone();
+    expected.extend_from_slice(&[0xbb; BS]);
+    assert!(read_at(&fs, &node, 0, expected.len()) == expected, "the second appender's bytes");
+}
+
+/// A latched mount does not throttle a writer to another mount: two mounts
+/// share one dirty limit of 100 pages; A holds 60 dirty pages and B 30, A's
+/// mount latches read-only, and B's next 30 pages are admitted with no wait,
+/// as A's pages left the count. A's pages keep their bytes. On the old tree
+/// each mount had its own fixed budget, so no mount could throttle another
+/// and this is not red there. It guards the latch's release of the charge
+/// (`MountState::fail` settles it to 0): with that settle removed, it is red
+/// at B's write (#3384 review).
+/// claim-lint:ok: tools/breenfs-host-tests/src/dirty_limit_checks.rs a_latched_mount_does_not_throttle_another_mount, this check's assertions.
+#[test]
+fn a_latched_mount_does_not_throttle_another_mount() {
+    let (_a_disk, a) = formatted(0x95, 3_409_005, 16_384);
+    let (_b_disk, b) = formatted(0x96, 3_409_006, 16_384);
+    measurement::share_dirty_pool(&a, &b);
+    measurement::fix_dirtyable(&a, 500);
+    measurement::host_worker(&a, true);
+    measurement::host_worker(&b, true);
+    let (a_node, b_node) = (create(&a, b"a"), create(&b, b"b"));
+    write_at(&a, &a_node, 0, &vec![0xaa; 60 * BS]);
+    write_at(&b, &b_node, 0, &vec![0xb1; 30 * BS]);
+    assert_eq!(measurement::dirty_charged(&b), 90);
+    a.inner.state.lock().fail("e3-9-check", Errno(EIO));
+    let done = Arc::new(HostFlag::new(false));
+    let writer = {
+        let (b, node, done) = (b.clone(), b_node.clone(), done.clone());
+        std::thread::spawn(move || {
+            write_at(&b, &node, 30 * BS as u64, &vec![0xb2; 30 * BS]);
+            done.store(true, Ordering::Release);
+        })
+    };
+    assert!(until(30, || done.load(Ordering::Acquire)), "B's writer waited on A's latched pages");
+    writer.join().unwrap();
+    assert_eq!(measurement::throttle_waits(&b), 0);
+    assert_eq!(measurement::dirty_charged(&b), 60);
+    assert!(read_at(&a, &a_node, 0, 60 * BS) == vec![0xaa; 60 * BS], "A's pages lost their bytes");
+}
+
+/// #3384 review (Major): an unmount the mount table refuses as busy restarts
+/// the mount's worker (`breenfs/mount.rs`). When the worker cannot start, no
+/// thread publishes the mount's generations, and a writer does not commit
+/// (11.4), so admission stays closed: a write is refused with EROFS rather
+/// than admitted to wait for a publisher. A restart that succeeds reopens it.
+#[test]
+fn a_failed_worker_restart_leaves_admission_closed() {
+    let (_disk, fs) = formatted(0x97, 3_409_020, 16_384);
+    fs.init_service().unwrap();
+    let node = create(&fs, b"restarted");
+    write_at(&fs, &node, 0, b"before");
+    assert_eq!(fs.shutdown("e3-9", u64::MAX), Ok(()));
+    measurement::refuse_worker_start(true);
+    let restarted = fs.init_service();
+    measurement::refuse_worker_start(false);
+    assert_eq!(restarted, Err(Errno(ENOMEM)));
+    let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    let refused = fs.write(&node, req, b"after").map(|written| written.bytes);
+    assert!(matches!(refused, Err(WriteError::Filesystem(Errno(EROFS)))),
+        "a mount with no worker admitted a write: {refused:?}");
+    assert_eq!(fs.init_service(), Ok(()));
+    write_at(&fs, &node, 0, b"after");
+    assert_eq!(read_at(&fs, &node, 0, 5), b"after");
+}
+
+/// #3384 review (Major): a throttled writer asks each mount holding dirty
+/// pages to freeze (`DirtyPool::ask_all`). A mount below its share of
+/// `background` freezes only for that ask, so a pass the heap refuses before
+/// the freeze must keep the ask for its memory retry, as it keeps an fsync's
+/// request; else the writer waits for the commit interval.
+#[test]
+fn a_freeze_ask_survives_a_refused_pass() {
+    let (_disk, fs) = formatted(0x98, 3_409_021, 16_384);
+    let node = create(&fs, b"asked");
+    write_at(&fs, &node, 0, &[0x5a; 4 * BS]);
+    let generation = durable(&fs);
+    {
+        let state = fs.inner.state.lock();
+        let pool = state.dirty_charge.pool();
+        let share = pool.limits().mount_background(pool.writers());
+        assert!(state.dirty_bytes.div_ceil(BS as u64) < share, "the mount is not below its background share");
+        pool.ask_all();
+    }
+    // The pass is refused before the freeze, as by a refused write group.
+    super::memory::hold(true);
+    fs.inner.state.lock().wait_for_memory();
+    let refused = measurement::as_worker(&fs, || fs.commit_due(0));
+    super::memory::hold(false);
+    assert_eq!(refused, Err(Errno(ENOMEM)));
+    assert_eq!(durable(&fs), generation);
+    // The worker's memory retry, with the interval not yet passed.
+    assert_eq!(measurement::as_worker(&fs, || fs.commit_due(0)), Ok(true),
+        "the retry did not freeze for the throttled writer's ask");
+    assert_eq!(durable(&fs), generation + 1);
+}

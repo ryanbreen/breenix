@@ -165,6 +165,7 @@ impl ReadCause {
     pub fn name(self) -> &'static str {
         match self {
             cause if cause.pre_issue() => "pre-issue",
+            Self::Driver(failure) if failure.memory_refused() => "allocation",
             Self::Driver(failure) if failure.context_refused() => "io-context",
             Self::Device | Self::Ahci(_) | Self::Driver(_) => "device-read",
             Self::Verification => "verification",

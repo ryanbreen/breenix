@@ -49,6 +49,12 @@ impl Disk {
             fail: HostMutex::new(None),
         }
     }
+    /// A disk holding this disk's bytes now: a crash image.
+    pub(super) fn copy(&self) -> Self {
+        let disk = Self::with_blocks(self.blocks);
+        disk.bytes.lock().unwrap().copy_from_slice(&self.bytes.lock().unwrap());
+        disk
+    }
     pub(super) fn take_reads(&self) -> Vec<(u64, usize)> {
         core::mem::take(&mut *self.reads.lock().unwrap())
     }

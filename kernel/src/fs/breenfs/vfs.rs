@@ -5,12 +5,31 @@ mod node_events;
 use node_events::{Events, NodeEvents, Stamps, TouchedTimes};
 #[path = "mutation_cost.rs"]
 mod mutation_cost;
+#[path = "dirty_pool.rs"]
+mod dirty_pool;
+use dirty_pool::{DirtyMount, DirtyPool, QueueTicket};
+
+// Host checks: the default fixture's `limit` and write part, in bytes.
+#[cfg(test)]
+const HOST_DIRTY_LIMIT: u64 = dirty_pool::HOST_DIRTYABLE / 5 * BLOCK_SIZE as u64;
+#[cfg(test)]
+const HOST_WRITE_PART: usize = (HOST_DIRTY_LIMIT / 2) as usize;
+
+/// The dirty limit's counters for `/proc/breenix/pagecache` (docs/plans/
+/// e3-page-cache.md 16): frames charged, `limit`, `background` and the
+/// writers' throttle waits. Atomic reads only.
+#[cfg(not(test))]
+pub fn dirty_limit_counts() -> [u64; 4] {
+    let pool = DirtyPool::kernel();
+    let limits = pool.limits();
+    [pool.count.charged(), limits.limit, limits.background, pool.throttle_waits()]
+}
 use mutation_cost::{Costs, Op as CostOp, Phase as CostPhase};
 use super::{
     abi::*,
     scrub::{self, Scrub},
     commit::{Committer, FrozenCommit, PublicationError},
-    commit_policy::{CommitPolicy, COMMIT_INTERVAL_NS, DIRTY_BUDGET},
+    commit_policy::{CommitPolicy, COMMIT_INTERVAL_NS},
     commit_signal::{monotonic_ns, CommitSignal},
     dirty::DirtyPages,
     format::{self, Inode, Root, Superblock, Time, BLOCK_SIZE},
@@ -55,6 +74,8 @@ pub mod measurement {
         static MATERIALIZED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
         static WRITE_PART: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
             const { core::cell::RefCell::new(None) };
+        static PART_COPY: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
+            const { core::cell::RefCell::new(None) };
         static REFUSED_RECEIPT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         static SYNC_TIMEOUT: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnOnce()>>> =
             const { core::cell::RefCell::new(None) };
@@ -75,6 +96,32 @@ pub mod measurement {
             1 => { n.set(0); true }
             nth => { n.set(nth - 1); false }
         })
+    }
+    std::thread_local! {
+        static WORKER_START_REFUSED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+    }
+    /// While `refused`, `init_service` on this thread fails to start the
+    /// mount's worker, as a refused kthread_run does in the kernel.
+    pub fn refuse_worker_start(refused: bool) {
+        WORKER_START_REFUSED.with(|cell| cell.set(refused));
+    }
+    pub(super) fn worker_start_refused() -> bool {
+        WORKER_START_REFUSED.with(core::cell::Cell::get)
+    }
+    /// Run `hook` on this thread as each write part copies its bytes into its
+    /// pages, under the part's mount exclusion.
+    pub fn on_part_copy(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
+        PART_COPY.with(|slot| *slot.borrow_mut() = hook);
+    }
+    pub(super) fn part_copied() {
+        let hook = PART_COPY.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook();
+            PART_COPY.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.is_none() { *slot = Some(hook); }
+            });
+        }
     }
     /// Run `hook` on this thread after each part of a split write that leaves
     /// more to admit, with no mount lock held (paired generations T-A3).
@@ -169,6 +216,38 @@ pub mod measurement {
         super::dirty_heap_bound::fail_allocation(size, nth, run)
     }
     pub fn take_work() -> [u64; 3] { COMMITS.with(|n| n.replace([0; 3])) }
+    /// Fix the frames `fs`'s dirty limit is relative to (docs/plans/
+    /// e3-page-cache.md 11.4): `limit` is a fifth of them and `background` a
+    /// tenth.
+    pub fn fix_dirtyable<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, frames: u64) {
+        fs.inner.state.lock().dirty_charge.pool().fix_dirtyable(frames);
+    }
+    /// A check's thread runs `fs`'s worker passes: admission waits for them
+    /// instead of standing in for the worker.
+    pub fn host_worker<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>, running: bool) {
+        fs.inner.host_worker.store(running, core::sync::atomic::Ordering::Release);
+    }
+    /// `to` charges `from`'s dirty limit from now on; `to` holds no charge.
+    pub fn share_dirty_pool<W: crate::block::cache::Wait + 'static>(
+        from: &super::BreenFs<W>, to: &super::BreenFs<W>,
+    ) {
+        let pool = from.inner.state.lock().dirty_charge.pool();
+        let mut state = to.inner.state.lock();
+        assert_eq!(state.dirty_charge.charge.charged(), 0, "the mount already holds a charge");
+        state.dirty_charge = super::DirtyMount::new(pool, to.inner.signal.clone()).unwrap();
+    }
+    /// How often writers parked on `fs`'s dirty limit.
+    pub fn throttle_waits<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
+        fs.inner.state.lock().dirty_charge.pool().throttle_waits()
+    }
+    /// The frames charged to `fs`'s dirty limit, by the mounts sharing it.
+    pub fn dirty_charged<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
+        fs.inner.state.lock().dirty_charge.pool().count.charged()
+    }
+    /// The most frames ever charged to `fs`'s dirty limit at once.
+    pub fn dirty_peak<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
+        fs.inner.state.lock().dirty_charge.pool().peak()
+    }
     pub fn scrub_step<W: crate::block::cache::Wait + 'static>(
         fs: &super::BreenFs<W>, budget: usize,
     ) -> Result<bool, crate::fs::errno::Errno> {
@@ -359,6 +438,9 @@ mod metadata_cache;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/metadata_failure.rs"]
 mod metadata_failure;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/waiter_memory.rs"]
+mod waiter_memory;
 
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/frozen_generation.rs"]
@@ -410,6 +492,9 @@ mod clone_reservation;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/lock_order.rs"]
 mod lock_order;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/dirty_limit_checks.rs"]
+mod dirty_limit_checks;
 
 // Extended attributes use ABI errno 61 for an absent attribute.
 const ENODATA: i32 = 61;
@@ -681,6 +766,10 @@ struct Mount<W: Wait + 'static> {
     // The worker's admission found another publisher owning the detached
     // generation and returned EAGAIN; its pass keeps the mappings dirty.
     worker_deferred: AtomicBool,
+    // Host checks: a check's thread runs this mount's worker passes, so
+    // admission waits for it instead of standing in (`measurement::host_worker`).
+    #[cfg(test)]
+    host_worker: AtomicBool,
     mapping_passes: AtomicU64,
     mapping_pages_evicted: AtomicU64,
     mapping_requests_dropped: AtomicU64,
@@ -837,6 +926,12 @@ struct MountState<W: Wait + 'static> {
     // Changes the booted tree admitted since this mount (3.3).
     root_epoch: u64,
     signal: Arc<CommitSignal>,
+    // This mount's charge of the dirty limit (docs/plans/e3-page-cache.md
+    // 11.5), moved only under this exclusion.
+    dirty_charge: Arc<DirtyMount>,
+    // The pages the exclusion's holder charged at its admission that are
+    // not yet dirty: its write publishes them, and a later settle drops them.
+    dirty_in_flight: u64,
 }
 // The kept caches one share of the node notifications sweeps (`retain_open`).
 const CACHE_SWEEP: usize = 8;
@@ -1998,6 +2093,8 @@ impl<W: Wait> MountState<W> {
                     self.fail("replay-open-generation", Errno(EIO));
                 }
             }
+            // Installed N's pages leave the charge with the replay (11.5).
+            self.settle_dirty(true);
         }
         let _refresh = i7::exception("refresh");
         while steps < MATERIALIZE_STEPS {
@@ -2077,6 +2174,9 @@ impl<W: Wait> MountState<W> {
         };
         self.failure = Some((branch, error.0));
         self.failed = true;
+        // The latched mount's pages keep their bytes until unmount but leave
+        // the dirty count, so no other mount's writer waits on them (11.5).
+        self.settle_dirty(false);
         // The open generation, and the frozen one if any, will not be
         // published: each file whose changes they hold sees EIO once from an
         // fsync through each description that predates this (docs/plans/
@@ -2230,9 +2330,24 @@ impl<W: Wait> MountState<W> {
         result.map_err(|error| if partial { Errno(EIO) } else { errno(error) })
     }
     /// Dirty pages plus the private data of the generation being published:
-    /// the bytes mutation admission charges against DIRTY_BUDGET.
+    /// the bytes this mount's charge of the dirty limit holds (docs/plans/
+    /// e3-page-cache.md 11.5). The generation's maps hold the frames a
+    /// write's copy-on-write gave it and the mapped writeback's own copies.
     fn charged(&self) -> u64 {
         self.dirty_bytes + self.frozen_pages().map_or(0, |p| p.bytes)
+    }
+    /// Settle this mount's charge to the frames its dirty data holds, plus,
+    /// with `in_flight`, the pages its holder's admission charged that its
+    /// write has not dirtied yet. A latched mount holds 0 frames (11.5): its
+    /// pages cannot be cleaned before unmount, so they leave the global count.
+    fn settle_dirty(&mut self, in_flight: bool) {
+        if !in_flight || self.failed {
+            self.dirty_in_flight = 0;
+        }
+        let held = if self.failed { 0 } else {
+            self.charged().div_ceil(BLOCK_SIZE as u64) + self.dirty_in_flight
+        };
+        self.dirty_charge.settle(held);
     }
     /// Admission already includes the mounted ROOT update. Add any other
     /// accumulated debt that previous grants did not retain, such as COW
@@ -2414,6 +2529,8 @@ impl<W: Wait> MountState<W> {
             open.pages.insert_shared(index, frame);
         }
         self.dirty_bytes = self.dirty_bytes - before + open.pages.bytes();
+        // The pages the admission charged are dirty now (11.5).
+        self.settle_dirty(false);
     }
     fn finish_data(&mut self, ino: u64, reservation: DataGrant, result: Result<(), Errno>) -> Result<(), Errno> {
         let DataGrant { grant, metadata, first_write_space, funded_debt, replay_space, drain_growth } = reservation;
@@ -3590,6 +3707,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         .map_err(|_| Errno(ENOMEM))?;
         let signal = Arc::try_new(CommitSignal::new()).map_err(|_| Errno(ENOMEM))?;
         let scrub_signal = Arc::try_new(CommitSignal::new()).map_err(|_| Errno(ENOMEM))?;
+        let dirty_charge = DirtyMount::new(DirtyPool::for_mount()?, signal.clone())?;
         let events = Arc::try_new(NodeEvents::default()).map_err(|_| Errno(ENOMEM))?;
         let ledger = Arc::try_new(Mutex::new(Ledger::new(durable.global_reserve)))
             .map_err(|_| Errno(ENOMEM))?;
@@ -3657,6 +3775,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 mapping_retry_ns: 0,
                 pending: None,
                 signal: signal.clone(),
+                dirty_charge,
+                dirty_in_flight: 0,
                 inodes: InodeCache::new(ram),
             }),
             device,
@@ -3678,6 +3798,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             materialize: AtomicBool::new(false),
             worker: core::sync::atomic::AtomicUsize::new(0),
             worker_deferred: AtomicBool::new(false),
+            #[cfg(test)]
+            host_worker: AtomicBool::new(false),
             mapping_passes: AtomicU64::new(0),
             mapping_pages_evicted: AtomicU64::new(0),
             mapping_requests_dropped: AtomicU64::new(0),
@@ -4159,52 +4281,115 @@ impl<W: Wait + 'static> BreenFs<W> {
         let state = self.inner.state.lock();
         state.charged()
     }
-    /// Admit `incoming` dirty bytes (E24 ledger 309, C3). When the open
-    /// transaction passes half the budget the caller asks for a commit; when
-    /// it and the generation being published pass the whole budget, the caller
-    /// sleeps, holding no mount lock, until a generation completes. A call
-    /// larger than the whole budget is admitted alone, once no other bytes are
-    /// charged. write splits its calls at WRITE_PART (N2), so no write admits
-    /// more than half the budget and two edge pages at once.
+    /// Admit `incoming` dirty bytes (docs/plans/e3-page-cache.md 11.4, 11.5).
+    /// The pages are charged to the dirty limit before they become dirty, by
+    /// one compare-and-add that fails past `limit`, and the exclusion returned
+    /// holds the charge until the write publishes them. When the open
+    /// generation passes this mount's share of `background` the caller asks
+    /// for a commit. A charge that does not fit parks the caller, holding no
+    /// mount lock, on the dirty limit's progress channel in arrival order,
+    /// after asking each mount that holds dirty pages to freeze: a writer
+    /// does not commit (11.4). A part past the limit is admitted alone, once its
+    /// mount holds no other charge and the global count is within the limit;
+    /// write splits its calls at `limit / 2`.
     fn admit(&self, incoming: u64, cost: CostOp) -> Result<MountGuard<'_, MountState<W>>, Errno> {
+        let pages = incoming.div_ceil(BLOCK_SIZE as u64);
+        let mut ticket: Option<QueueTicket> = None;
+        let mut parked = false;
         loop {
-            let observed = self.inner.signal.epoch();
-            let state = self.mutation_admission_lock(cost)?;
+            let mut state = self.mutation_admission_lock(cost)?;
             state.writable()?;
-            if state.dirty_bytes.saturating_add(incoming) > DIRTY_BUDGET / 2 {
+            let dirty = state.dirty_charge.clone();
+            let pool = dirty.pool();
+            // Before the charge: a release after it wakes this caller's wait.
+            let progress = pool.progress.epoch();
+            // A charge an earlier holder took and did not publish ends here.
+            state.settle_dirty(false);
+            let limits = pool.limits();
+            if (state.dirty_bytes + incoming).div_ceil(BLOCK_SIZE as u64) > limits.mount_background(pool.writers()) {
                 // edited() also wakes the worker under the mount lock.
                 self.inner.signal.pressure.store(true, Ordering::Release);
                 self.inner.signal.worker.wake();
             }
-            let charged = state.charged();
-            if charged.saturating_add(incoming) <= DIRTY_BUDGET || charged == 0 {
+            if pages == 0 {
+                return Ok(state);
+            }
+            // The commit worker charges past the queue: the writers in it
+            // wait for the worker's progress.
+            let worker = self.is_worker();
+            let may_charge = worker || ticket.as_ref().map_or_else(|| pool.queue.idle(), QueueTicket::turn);
+            if may_charge && pool.try_charge(&dirty, pages, limits.limit) {
+                state.dirty_in_flight = pages;
+                if let Some(ticket) = ticket.take() {
+                    ticket.depart();
+                }
                 return Ok(state);
             }
             drop(state);
-            if !self.is_worker() {
-                // A foreground writer parks on commit progress with no lock
-                // held, then retries (design 7.3).
-                self.await_publication(cost, observed)?;
-                continue;
+            if worker {
+                if self.worker_publish(cost)? {
+                    continue;
+                }
+                return Err(Errno(EAGAIN));
             }
-            // Admission can run on the commit worker while staging mappings.
-            // Publish without servicing mappings recursively; waiting first
-            // would ask that same worker to complete its own generation.
-            self.inner.signal.requested.store(true, Ordering::Release);
-            let published = {
+            if ticket.is_none() {
+                ticket = QueueTicket::enter(pool);
+            }
+            if !core::mem::replace(&mut parked, true) {
+                pool.note_throttle();
+            }
+            pool.ask_all();
+            // The host runs no worker thread unless a check runs one; stand
+            // in for it, as sync_generation does.
+            #[cfg(test)]
+            if !self.host_worker_runs() {
+                self.inner.signal.requested.store(true, Ordering::Release);
                 let _publication = self.inner.costs.span(cost, CostPhase::Publication);
-                self.commit_generation(monotonic_ns())?
-            };
-            if published {
-                continue;
+                if measurement::as_worker(self, || self.commit_due(monotonic_ns()))? {
+                    continue;
+                }
             }
-            // Another publisher owns the detached generation. The worker does
-            // not park on progress it might be the one to make: it stops
-            // staging, its pass keeps the remaining mappings dirty, and that
-            // publisher's completion wakes its loop (design 7.3).
-            self.inner.worker_deferred.store(true, Ordering::Release);
-            return Err(Errno(EAGAIN));
+            let _wait = self.inner.costs.span(cost, CostPhase::Wait);
+            pool.progress.wait(progress, None)?;
         }
+    }
+    /// Admission on the commit worker, which stages mappings through it
+    /// (design 7.3): past the limit it publishes the open generation itself,
+    /// without servicing mappings recursively, since waiting would ask this
+    /// same worker for that generation. Returns false when another publisher
+    /// owns the detached generation: the worker does not park on progress it
+    /// might be the one to make; it stops staging, its pass keeps the
+    /// remaining mappings dirty, and that publisher's completion wakes its loop.
+    fn worker_publish(&self, cost: CostOp) -> Result<bool, Errno> {
+        self.inner.signal.requested.store(true, Ordering::Release);
+        let published = {
+            let _publication = self.inner.costs.span(cost, CostPhase::Publication);
+            self.commit_generation(monotonic_ns())?
+        };
+        if !published {
+            self.inner.worker_deferred.store(true, Ordering::Release);
+        }
+        Ok(published)
+    }
+    /// Host checks: whether a commit worker serves this mount, a pass in
+    /// progress or a check's worker thread (`measurement::host_worker`).
+    #[cfg(test)]
+    fn host_worker_runs(&self) -> bool {
+        self.inner.worker.load(Ordering::Acquire) != 0 || self.inner.host_worker.load(Ordering::Acquire)
+    }
+    /// `init_service` could not start the worker: admission stays as shutdown
+    /// left it, closed on a refused unmount, and the service stays stopped, so
+    /// a retried unmount tears the mount down and a retried restart starts it.
+    fn worker_refused(&self) -> Result<(), Errno> {
+        let mut state = self.inner.state.lock();
+        for entry in state.nodes.values_mut() {
+            entry.mapped = None;
+        }
+        self.inner.signal.stop.store(true, Ordering::Release);
+        self.inner.signal.started.store(false, Ordering::Release);
+        drop(state);
+        self.inner.signal.wake_waiters();
+        Err(Errno(ENOMEM))
     }
     /// Whether the caller is this mount's commit worker (design 7.3).
     fn is_worker(&self) -> bool {
@@ -4213,33 +4398,21 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     /// A foreground caller that needs a publication asks the commit worker
     /// for one and parks on commit progress with no lock held (design 7.3).
-    /// With no worker running (before init_service or after shutdown stops
-    /// it) no worker is there to wait for, so the caller publishes the generation
-    /// itself, as before E2.5.
+    /// It does not publish the generation itself (docs/plans/e3-page-cache.md
+    /// 11.4): like fsync, it waits for the mount's worker.
     fn await_publication(&self, cost: CostOp, observed: u64) -> Result<(), Errno> {
         self.inner.signal.requested.store(true, Ordering::Release);
         self.inner.signal.worker.wake();
-        #[cfg(not(test))]
-        let running = self.inner.signal.started.load(Ordering::Acquire)
-            && self.inner.worker.load(Ordering::Acquire) != 0;
         // The host runs no worker thread unless a check runs one; stand in
         // for it, as sync_generation does.
         #[cfg(test)]
-        let running = self.inner.worker.load(Ordering::Acquire) != 0;
-        let published = if running {
-            false
-        } else {
+        if !self.host_worker_runs() {
             let _publication = self.inner.costs.span(cost, CostPhase::Publication);
-            #[cfg(test)]
-            let published = measurement::as_worker(self, || self.commit_due(monotonic_ns()))?;
-            #[cfg(not(test))]
-            let published = self.commit_generation(monotonic_ns())?;
-            published
-        };
-        if !published {
-            self.mutation_wait(cost, observed, None)?;
+            if measurement::as_worker(self, || self.commit_due(monotonic_ns()))? {
+                return Ok(());
+            }
         }
-        Ok(())
+        self.mutation_wait(cost, observed, None)
     }
     /// Admission for a change to one file's data. Other callers wait while a
     /// write admitted in parts holds the file (N2), so write(2) stays atomic
@@ -4442,7 +4615,9 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// past the size its TRIM item records (DEV-97(3)): the extents still to
     /// trim would otherwise come back into the file. Each batch is its own
     /// unit, with its own grant and replay record. A refusal returns before
-    /// the change, with the batches already run kept.
+    /// the change, with the batches already run kept. A retry admits
+    /// `incoming`, the bytes the caller's change was admitted for, so the
+    /// change keeps the charge for the pages it dirties (#3384 review).
     fn finish_trim<'a>(
         &'a self,
         cost: CostOp,
@@ -4450,10 +4625,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         ino: u64,
         end: u64,
         split: Split,
+        incoming: u64,
     ) -> Result<MountGuard<'a, MountState<W>>, Errno> {
         while state.files.pending_trim(ino).is_some_and(|recorded| end > recorded) {
             let (mut next, grant) = self.reserve_with_pressure(
-                cost, state, || self.admit_data(ino, BLOCK_SIZE as u64, split, cost), |state| {
+                cost, state, || self.admit_data(ino, incoming, split, cost), |state| {
                     state.root_change(ino, &self.inner.root_frozen)?;
                     state.reserve_trim_batch(ino)
                 })?;
@@ -4491,7 +4667,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             };
             if req.limit == u64::MAX || start < req.limit {
                 let end = start.saturating_add(bytes.len() as u64).min(req.limit);
-                admitted = self.finish_trim(cost, admitted, node.ino, end, split)?;
+                admitted = self.finish_trim(cost, admitted, node.ino, end, split, touched_bytes(bytes.len()))?;
             }
         }
         let (mut state, ((inode, old_size), offset, length, grant, before, prepared)) = self.reserve_with_pressure(
@@ -4639,6 +4815,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             page[(start - index * block) as usize..(stop - index * block) as usize]
                 .copy_from_slice(&bytes[(start - offset) as usize..(stop - offset) as usize]);
         });
+        #[cfg(test)]
+        measurement::part_copied();
         state.share_pages(node.ino, written);
         self.inner.costs.record_write(length);
         return Ok(WriteResult {
@@ -4648,22 +4826,35 @@ impl<W: Wait + 'static> BreenFs<W> {
         });
         }
     }
-    /// The parts after the first, which `first` admitted with the mark set.
-    /// An error after some bytes are written returns those bytes, as write(2)
-    /// reports a partial transfer.
+    /// The most bytes one write admits at a time (N2, docs/plans/
+    /// e3-page-cache.md 11.5a): half of `limit`, so one part fills while the
+    /// generation holding the previous part is published. At least a page.
+    fn write_part_bytes(&self) -> usize {
+        // A kernel mount charges the one pool; a host check's mount has
+        // its own unless the check shares one.
+        #[cfg(not(test))]
+        let pages = DirtyPool::kernel().limits().part_pages();
+        #[cfg(test)]
+        let pages = self.inner.state.lock().dirty_charge.pool().limits().part_pages();
+        usize::try_from(pages.saturating_mul(BLOCK_SIZE as u64)).unwrap_or(usize::MAX)
+    }
+    /// The parts after the first, which `first` admitted with the mark set,
+    /// each at most `part_bytes`. An error after some bytes are written
+    /// returns those bytes, as write(2) reports a partial transfer.
     fn write_parts(
         &self,
         first: MountGuard<'_, MountState<W>>,
         node: &VNode,
         req: WriteReq,
         bytes: &[u8],
+        part_bytes: usize,
     ) -> Result<WriteResult, WriteError> {
         let mut state = Some(first);
         let mut part = req;
         let mut start = None;
         let mut done = 0;
         loop {
-            let end = (done + WRITE_PART).min(bytes.len());
+            let end = (done + part_bytes).min(bytes.len());
             let written = match state.take() {
                 Some(guard) => Ok(guard),
                 None => self
@@ -4707,7 +4898,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         }
         let (retry_ns, reservation_pressure) = {
-            let state = self.inner.state.lock();
+            let mut state = self.inner.state.lock();
+            // A charge a refused write took and did not publish ends here
+            // (docs/plans/e3-page-cache.md 11.5).
+            state.settle_dirty(false);
             (state.mapping_retry_ns, state.reservation_pressure && !state.publication_blocked())
         };
         if reservation_pressure && self.commit_generation(now_ns)? {
@@ -5028,7 +5222,17 @@ impl<W: Wait + 'static> BreenFs<W> {
             let fsync = self.inner.signal.requested.swap(false, Ordering::AcqRel);
             let pressure = self.inner.signal.pressure.swap(false, Ordering::AcqRel);
             let reservation_pressure = core::mem::take(&mut state.reservation_pressure);
-            if !state.policy.due(now_ns, state.dirty_bytes, fsync || force || reservation_pressure, pressure) {
+            // The background threshold (docs/plans/e3-page-cache.md 11.4): the
+            // open generation passed this mount's share of `background`, or a
+            // throttled writer asked each mount holding dirty pages to freeze.
+            let asked = state.dirty_charge.take_ask();
+            let background = {
+                let pool = state.dirty_charge.pool();
+                let share = pool.limits().mount_background(pool.writers());
+                state.dirty_bytes != 0
+                    && (asked || state.dirty_bytes.div_ceil(BLOCK_SIZE as u64) >= share)
+            };
+            if !state.policy.due(now_ns, background, fsync || force || reservation_pressure, pressure) {
                 return Ok(false);
             }
             // The write group with its pressure callback, and the shared slot
@@ -5040,6 +5244,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let refused = |state: &mut MountState<W>, error| {
                 if fsync { self.inner.signal.requested.store(true, Ordering::Release); }
                 if pressure { self.inner.signal.pressure.store(true, Ordering::Release); }
+                // A throttled writer's ask, too (#3384 review).
+                if asked { state.dirty_charge.ask(); }
                 state.reservation_pressure |= reservation_pressure;
                 state.wait_for_memory();
                 Err(error)
@@ -5185,6 +5391,9 @@ impl<W: Wait + 'static> BreenFs<W> {
                     Some((core::mem::replace(&mut state.files.files, next), replay_copy))
                 };
                 self.inner.materialize.store(true, Ordering::Release);
+                // N is durable: with no replay pending its pages leave the
+                // charge now, and wake the writers it throttled (11.5).
+                state.settle_dirty(false);
                 if reap && state.dead_remaining != 0 && !state.reap_shutdown {
                     self.inner.signal.requested.store(true, Ordering::Release);
                 }
@@ -5790,6 +5999,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let _strict = i7::strict();
         state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
         state.reserve_dirty(ino)?;
+        let dirty_before = state.dirty_bytes;
         let mut bad_metadata = None;
         let result = {
             let MountState { files, dirty, dirty_bytes, pending, installed, .. } = state;
@@ -5836,6 +6046,11 @@ impl<W: Wait + 'static> BreenFs<W> {
             *dirty_bytes = *dirty_bytes - before + open.pages.bytes();
             result
         };
+        // Pages a truncation dropped leave the charge; the holder's admitted
+        // pages stay charged until its write publishes them (11.5).
+        if state.dirty_bytes < dirty_before {
+            state.settle_dirty(true);
+        }
         if let Some(error) = bad_metadata {
             state.record_metadata(error);
             if latches_on_read(error) { state.fail(branch, Errno(EIO)); }
@@ -6183,22 +6398,30 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn init_service(&self) -> Result<(), Errno> {
         {
             let mut state = self.inner.state.lock();
-            state.closed = false;
             state.reap_shutdown = false;
             if state.failed || state.committer.as_ref().is_none_or(Committer::read_only) {
+                state.closed = false;
                 return Ok(());
             }
             if self.inner.signal.started.swap(true, Ordering::AcqRel) {
+                state.closed = false;
                 return Ok(());
             }
             self.inner.signal.stop.store(false, Ordering::Release);
-            state.closed = false;
+            // Admission reopens below, once the worker runs: a writer does
+            // not commit (docs/plans/e3-page-cache.md 11.4), so a writable
+            // mount with no worker would leave it waiting (#3384 review).
             // A refused unmount can restart a stopped service with bindings.
             for entry in state.nodes.values_mut() {
                 if let Some(node) = entry.node.upgrade().filter(|node| entry.links != 0 && node.map.needs_service()) {
                     entry.mapped = Some(node);
                 }
             }
+        }
+        // Host checks: the kernel's refused kthread_run below.
+        #[cfg(test)]
+        if measurement::worker_start_refused() {
+            return self.worker_refused();
         }
         #[cfg(not(test))]
         {
@@ -6265,10 +6488,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             )
             .is_err()
             {
-                self.inner.signal.started.store(false, Ordering::Release);
-                return Err(Errno(ENOMEM));
+                return self.worker_refused();
             }
         }
+        self.inner.state.lock().closed = false;
         Ok(())
     }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
@@ -6953,14 +7176,16 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // all.
         // claim-lint:ok: tools/breenfs-host-tests/src/read_cache.rs a_read_sees_all_of_a_concurrent_two_page_write_or_none.
         let _io = node.map.io_exclusive();
-        if bytes.len() <= WRITE_PART {
+        let part = self.write_part_bytes();
+        if bytes.len() <= part {
             let state = self.admit_data(node.ino, touched_bytes(bytes.len()), Split::No, CostOp::Write)?;
             return self.write_part(CostOp::Write, state, node, req, bytes);
         }
-        // N2: admit a larger call part by part so its dirty pages stay inside
-        // the budget, holding the file's mark from the first part to the last.
-        let first = self.admit_data(node.ino, touched_bytes(WRITE_PART), Split::Take, CostOp::Write)?;
-        let result = self.write_parts(first, node, req, bytes);
+        // N2, 11.5a: admit a larger call part by part so its dirty pages stay
+        // inside the limit, holding the file's mark from the first part to the
+        // last. The crash boundary is the part.
+        let first = self.admit_data(node.ino, touched_bytes(part), Split::Take, CostOp::Write)?;
+        let result = self.write_parts(first, node, req, bytes, part);
         let mut state = self.mutation_lock(CostOp::Write);
         if let Some(entry) = state.nodes.get_mut(&node.ino) {
             entry.splitting = false;
@@ -6988,7 +7213,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         loop {
         // Growing past a pending trim's recorded size finishes the trim
         // first (DEV-97(3)); a shrink continues it from its own first batch.
-        admitted = self.finish_trim(CostOp::Resize, admitted, node.ino, size, Split::No)?;
+        admitted = self.finish_trim(CostOp::Resize, admitted, node.ino, size, Split::No, BLOCK_SIZE as u64)?;
         let (mut state, (inode, mapped_tail, planned, before)) = self.reserve_with_pressure(
             CostOp::Resize, admitted, || self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize), |state| {
                 let inode = state.regular(node.ino)?;
@@ -7883,9 +8108,6 @@ impl<W: Wait + 'static> MappingIo for Mapping<W> {
         Ok(())
     }
 }
-// The most bytes one write admits at a time (N2). Half the budget lets one
-// part fill while the generation holding the previous part is published.
-const WRITE_PART: usize = (DIRTY_BUDGET / 2) as usize;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Split {
     No,
@@ -7981,6 +8203,8 @@ fn read_cause_errno(cause: super::btree::ReadCause) -> Errno {
         ReadCause::Ahci(AhciReadError::Interrupted) => EINTR,
         ReadCause::Ahci(AhciReadError::WaitPublication) => EAGAIN,
         ReadCause::Ahci(AhciReadError::AdmissionTimeout) => ETIMEDOUT,
+        // The read gate could not allocate the read's waiter (#3384 review).
+        ReadCause::Driver(failure) if failure.memory_refused() => ENOMEM,
         ReadCause::Driver(failure) if failure.context_refused() => EAGAIN,
         // A no-wait pass's deferral; its operation reads and passes again.
         ReadCause::Deferred => EAGAIN,
@@ -8005,7 +8229,7 @@ fn recovery_errno(error: super::commit::Error) -> Errno {
 /// leaves frozen N to retry (DEV-88(3)); EIO for the rest.
 fn commit_errno(error: super::commit::Error) -> Errno {
     match error {
-        super::commit::Error::BlockRead(BlockError::OutOfMemory) => Errno(ENOMEM),
+        super::commit::Error::BlockRead(error) if read_cause_errno(error.into()) == Errno(ENOMEM) => Errno(ENOMEM),
         super::commit::Error::NodeRead(failure) if read_cause_errno(failure.cause) == Errno(ENOMEM) => Errno(ENOMEM),
         _ => Errno(EIO),
     }
