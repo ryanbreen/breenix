@@ -39,6 +39,10 @@ pub fn create_user_process(name: String, elf_data: &[u8]) -> Result<ProcessId, &
     default_argv_buf.try_reserve_exact(1).map_err(|_| "process allocation failed")?;
     default_argv_buf.push(0);
     let argv_slices: &[&[u8]] = &[&default_argv_buf];
+    // The row's exit's room on the reclaim queue, reserved before the row is
+    // published and outside PROCESS_MANAGER (E1-13c).
+    let reclaim_room = crate::task::process_task::reserve_process_reclaim()
+        .map_err(|_| "process allocation failed")?;
     let pid = {
         let mut manager_guard = crate::process::manager();
         crate::serial_println!("create_user_process: Got process manager lock");
@@ -46,7 +50,7 @@ pub fn create_user_process(name: String, elf_data: &[u8]) -> Result<ProcessId, &
             crate::serial_println!("create_user_process: Calling manager.create_process_with_argv");
             let root = super::credentials::ProcessCredentials::root();
             let result =
-                manager.create_process_with_argv(name.clone(), elf_data, argv_slices, &root, None);
+                manager.create_process_with_argv(name.clone(), elf_data, argv_slices, &root, None, reclaim_room);
             crate::serial_println!(
                 "create_user_process: manager.create_process_with_argv returned: {:?}",
                 result.is_ok()
@@ -179,6 +183,10 @@ pub fn create_user_process_before_run<'a>(
     default_argv_buf.try_reserve_exact(1).map_err(|_| "process allocation failed")?;
     default_argv_buf.push(0); // null-terminate
     let argv_slices: &[&[u8]] = &[&default_argv_buf];
+    // The row's exit's room on the reclaim queue, reserved before the row is
+    // published and outside PROCESS_MANAGER (E1-13c).
+    let reclaim_room = crate::task::process_task::reserve_process_reclaim()
+        .map_err(|_| "process allocation failed")?;
     let pid = {
         let mut manager_guard = crate::process::manager();
         crate::serial_println!("create_user_process: Got process manager lock");
@@ -186,7 +194,7 @@ pub fn create_user_process_before_run<'a>(
             crate::serial_println!("create_user_process: Calling manager.create_process_with_argv");
             let root = super::credentials::ProcessCredentials::root();
             let result =
-                manager.create_process_with_argv(name.clone(), elf_data, argv_slices, &root, None);
+                manager.create_process_with_argv(name.clone(), elf_data, argv_slices, &root, None, reclaim_room);
             crate::serial_println!(
                 "create_user_process: manager.create_process_with_argv returned: {:?}",
                 result.is_ok()

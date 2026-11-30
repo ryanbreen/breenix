@@ -67,6 +67,89 @@ fn the_scheduler_pushes_deadlines_only_into_reserved_heaps() {
     assert!(reserve.contains("timer_heap"), "admission does not reserve timer-heap room:\n{reserve}");
 }
 
+/// #3369 (DEV-110(2)): a full heap's compaction drops the entry of a wait a
+/// wake ended and leaves the thread's `timer_pop` record armed. A timed wait
+/// re-armed at the same deadline therefore counts its earlier entry only if
+/// the heap still holds it (`DeadlineHeap::holds`); trusting the record alone
+/// sleeps with no entry, and the deadline does not expire. Each function that
+/// skips the push for an armed wait checks the heap, on both paths.
+#[test]
+fn a_rearmed_timed_wait_counts_its_entry_only_while_the_heap_holds_it() {
+    let scheduler = code("kernel/src/task/scheduler.rs");
+    let rq = code("kernel/src/task/scheduler/rq.rs");
+    // The deciders: `Scheduler::block_current_for_timer` (the whole-scheduler
+    // path) and `rq::block_current` (a CPU's run-queue lock). Each name has
+    // other functions before it in its file; the decider is the one that
+    // holds `already_armed`.
+    let mut deciders = 0;
+    for (file, text, name) in [
+        ("scheduler.rs", &scheduler, "block_current_for_timer"),
+        ("rq.rs", &rq, "block_current"),
+    ] {
+        let pattern = format!("fn {name}(");
+        for (at, _) in text.match_indices(&pattern) {
+            // From the start of its line, so `function` reads its indentation.
+            let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            let body = function(&text[line_start..], name);
+            if !body.contains("already_armed") {
+                continue;
+            }
+            deciders += 1;
+            assert!(
+                body.contains(".holds("),
+                "{file}: {name} skips the deadline push on its timer_pop record alone; \
+                 a compaction may have dropped that entry:\n{body}"
+            );
+        }
+    }
+    let armed = scheduler.matches("let already_armed").count() + rq.matches("let already_armed").count();
+    assert_eq!(deciders, 2, "expected one re-arm decision in each file");
+    assert_eq!(armed, 2, "a re-arm decision outside the two deciders");
+}
+
+/// #3369, PR #3386 review: x86_64 publishes a spawned thread into `SPAWNED`
+/// without the scheduler-wide lock, and `rq::reclaim` (the idle loop's pass)
+/// splices that list while holding the scheduler-wide lock alone, not the
+/// other CPUs' run-queue locks. A CPU's ready queue and timer heap change only
+/// under that CPU's lock, so the splice must not grow them: each thread is
+/// published with room reserved under the whole scheduler first, and the
+/// splice admits only reserved room. The boot form (`spawn`, which init's
+/// console start uses) published with no room, so splicing it grew the
+/// MAX_CPUS heaps while another CPU could be pushing a block wait's deadline.
+#[test]
+fn x86_spawned_threads_are_published_with_reserved_room() {
+    let scheduler = code("kernel/src/task/scheduler.rs");
+    let rq = code("kernel/src/task/scheduler/rq.rs");
+    let mut publications = 0;
+    for (at, _) in scheduler.match_indices("spawn_x86(") {
+        if scheduler[..at].ends_with("fn ") {
+            continue;
+        }
+        let line_end = scheduler[at..].find('\n').map_or(scheduler.len(), |i| at + i);
+        let call = &scheduler[at..line_end];
+        publications += 1;
+        assert!(
+            !call.contains("unreserved"),
+            "scheduler.rs publishes into SPAWNED with no reserved room: {call}"
+        );
+    }
+    assert!(publications >= 2, "expected the boot form and Admission::publish to call spawn_x86");
+    let spawn = function(&scheduler, "spawn");
+    let reserved = spawn.find("reserve_room(").expect("the boot form does not reserve its room");
+    let published = spawn.find("spawn_x86(").expect("the boot form does not publish through spawn_x86");
+    assert!(reserved < published, "the boot form reserves after it publishes:\n{spawn}");
+    let splice = function(&rq, "splice_spawned");
+    assert!(
+        splice.contains("admit_reserved(") && !splice.contains("admit_thread("),
+        "splice_spawned admits through a path that may reserve:\n{splice}"
+    );
+    let admit = function(&scheduler, "admit_reserved");
+    assert!(
+        admit.contains("is_counted()") && !admit.contains("reserve_admission_capacity"),
+        "admit_reserved does not refuse unreserved room:\n{admit}"
+    );
+}
+
 /// The allocating and refusable steps a lifecycle path must take before it
 /// publishes the child or the new image: the infallible allocators the scan
 /// knows, the scheduler copy, and the fallible forms E1-13 added.
@@ -850,4 +933,98 @@ fn an_exit_logs_its_process_name_without_allocating() {
         }
     }
     assert!(failures.is_empty(), "exit paths that allocate for a log line:\n{}", failures.join("\n"));
+}
+
+/// E1-13c (DEV-108(1)): each row that can produce a reclaim receipt holds a
+/// room on the reclaim queue from before it is published, so its exit, which
+/// cannot be refused, queues the receipt without growing the queue. Each
+/// creation path reserves the room (`reserve_process_reclaim`) before it takes
+/// the PROCESS_MANAGER hold that publishes the row, because the queue's lock is
+/// not taken under it, and a refusal is ENOMEM (or an error for the boot
+/// creations); the manager puts the room on the row (`exit_reclaim_room`)
+/// before the row is inserted.
+#[test]
+fn every_row_creation_holds_a_reclaim_room_before_publication() {
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let clone = code("kernel/src/syscall/clone.rs");
+    let creation = code("kernel/src/process/creation.rs");
+    let manager = code("kernel/src/process/manager.rs");
+    let main_x86 = code("kernel/src/main.rs");
+    let main_arm = code("kernel/src/main_aarch64.rs");
+    let mut failures = Vec::new();
+    // (label, body, the call that builds the row under PROCESS_MANAGER,
+    // whether a refusal returns ENOMEM rather than an error string)
+    let mut callers: Vec<(String, String, &str, bool)> = vec![
+        ("x86 sys_fork_with_parent_context".into(), function(&handlers, "sys_fork_with_parent_context").into(), "begin_fork(", true),
+        ("aarch64 sys_fork_aarch64".into(), function(&arm, "sys_fork_aarch64").into(), "begin_fork(", true),
+        ("x86 sys_spawn".into(), function(&handlers, "sys_spawn").into(), "spawn_process(", true),
+        ("aarch64 sys_spawn_aarch64".into(), function(&arm, "sys_spawn_aarch64").into(), "spawn_process(", true),
+        ("sys_clone_thread".into(), function(&clone, "sys_clone_thread").into(), "manager.insert_process(", true),
+        ("x86 launch_x86_production_init".into(), function(&main_x86, "launch_x86_production_init").into(), "create_init_process_with_argv(", false),
+        ("aarch64 start_init_from_elf".into(), function(&main_arm, "start_init_from_elf").into(), "create_init_process_with_argv(", false),
+    ];
+    // ARM64's create_user_process wraps create_user_process_before_run.
+    let mut created: Vec<(String, String)> = bodies(&creation, "create_user_process")
+        .into_iter()
+        .enumerate()
+        .map(|(index, body)| (format!("create_user_process #{index}"), body))
+        .collect();
+    created.push(("create_user_process_before_run".into(), function(&creation, "create_user_process_before_run").into()));
+    for (label, body) in created {
+        if body.contains("create_process_with_argv(") {
+            callers.push((label, body, "create_process_with_argv(", false));
+        }
+    }
+    for (label, body, build, enomem) in &callers {
+        let Some(reserve) = body.find("reserve_process_reclaim(") else {
+            failures.push(format!("{label}: reserves no reclaim room"));
+            continue;
+        };
+        let Some(built) = body.find(build) else {
+            failures.push(format!("{label}: no `{build}`"));
+            continue;
+        };
+        // The PROCESS_MANAGER hold the row is built in: the last one taken before it.
+        let hold = ["process::manager()", "with_process_manager("]
+            .iter()
+            .filter_map(|lock| body[..built].rfind(lock))
+            .max();
+        if hold.map_or(true, |at| at < reserve) {
+            failures.push(format!("{label}: reserves its reclaim room inside the hold that builds the row"));
+        }
+        let refusal = &body[reserve..body.len().min(reserve + 300)];
+        if *enomem && !refusal.contains("ENOMEM") {
+            failures.push(format!("{label}: a refused reclaim room is not ENOMEM"));
+        }
+    }
+    // The room goes on the row before the row is published.
+    let room_then = |label: &str, body: &str, publication: &str, failures: &mut Vec<String>| {
+        match (body.find("exit_reclaim_room"), body.find(publication)) {
+            (Some(room), Some(publish)) if room < publish => {}
+            (_, None) => failures.push(format!("{label}: no publication `{publication}`")),
+            _ => failures.push(format!("{label}: the row is published without its reclaim room")),
+        }
+    };
+    room_then("sys_clone_thread", function(&clone, "sys_clone_thread"), "manager.insert_process(", &mut failures);
+    for name in ["build_process_at", "build_process_with_argv_at"] {
+        let found = bodies(&manager, name);
+        if found.is_empty() {
+            failures.push(format!("manager.rs has no fn {name}"));
+        }
+        for (index, body) in found.iter().enumerate() {
+            room_then(&format!("{name} #{index}"), body, "self.processes.insert(", &mut failures);
+        }
+    }
+    // The ARM64 create_process builds and inserts its row itself.
+    for (index, body) in bodies(&manager, "create_process").iter().enumerate() {
+        if body.contains("self.processes.insert(") {
+            room_then(&format!("create_process #{index}"), body, "self.processes.insert(", &mut failures);
+        }
+    }
+    // A fork's row is built in begin_fork and published by complete_fork.
+    if !function(&manager, "begin_fork").contains("exit_reclaim_room") {
+        failures.push("begin_fork builds the child row without its reclaim room".to_string());
+    }
+    assert!(failures.is_empty(), "rows published without a reclaim room:\n{}", failures.join("\n"));
 }

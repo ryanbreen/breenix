@@ -243,6 +243,13 @@ pub fn sys_clone_thread(
         Ok(admission) => admission,
         Err(refused) => return SyscallResult::Err(refused.errno()),
     };
+    // The new row's exit's room on the reclaim queue: the row may be the last
+    // on its address space when it exits. Reserved outside PROCESS_MANAGER,
+    // because the queue's lock is not taken under it (E1-13c).
+    let reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
+        Ok(room) => room,
+        Err(_) => return SyscallResult::Err(super::errno::ENOMEM as u64),
+    };
     let mut manager_guard = crate::process::manager();
     let manager = match manager_guard.as_mut() {
         Some(m) => m,
@@ -662,6 +669,7 @@ pub fn sys_clone_thread(
     if let Some(space) = child_process.address_space.as_ref() {
         space.add_row();
     }
+    child_process.exit_reclaim_room = Some(reclaim_room);
     manager.insert_process(child_pid, child_process);
 
     // Publication is complete only after the row exists. Make both the row and

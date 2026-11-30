@@ -1947,11 +1947,15 @@ fn start_init_from_elf(
 
     let proc_name = path.rsplit('/').next().unwrap_or(path);
 
+    // Init's exit's room on the reclaim queue, reserved before its row is
+    // published and outside PROCESS_MANAGER (E1-13c).
+    let reclaim_room = kernel::task::process_task::reserve_process_reclaim()
+        .map_err(|_| "init reclaim room refused")?;
     #[cfg_attr(not(feature = "boot_tests"), allow(unused_variables))]
     let (pid, init_thread, designated_pid_raw, reserved_collisions) = {
         let mut manager_guard = kernel::process::manager();
         let manager = manager_guard.as_mut().ok_or("process manager not initialized")?;
-        let ticket = manager.create_init_process_with_argv(String::from(proc_name), exe_path, elf_data, argv)?;
+        let ticket = manager.create_init_process_with_argv(String::from(proc_name), exe_path, elf_data, argv, reclaim_room)?;
         let publication = manager.designate_init(ticket)?;
         // Decide suite controls after designation and before the init thread is published.
         let suite_path = if argv.get(1) == Some(&b"suite".as_slice()) { argv.get(2).copied() } else { None };

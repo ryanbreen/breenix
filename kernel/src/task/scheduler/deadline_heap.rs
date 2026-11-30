@@ -32,8 +32,18 @@ impl DeadlineHeap {
         self.heap.pop()
     }
 
+    /// The host models read the entries; the kernel asks `holds`.
+    #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Entry> {
         self.heap.iter()
+    }
+
+    /// Whether the heap still holds `entry`. A timed wait re-armed at the
+    /// deadline an earlier block pushed counts that entry only while this
+    /// holds: a full heap's compaction drops the entry of a wait a wake
+    /// ended, and the thread's `timer_pop` record does not see that.
+    pub(crate) fn holds(&self, entry: Entry) -> bool {
+        self.heap.iter().any(|kept| *kept == entry)
     }
 
     #[cfg(test)]
@@ -65,7 +75,7 @@ impl DeadlineHeap {
     pub(crate) fn push(&mut self, entry: Entry, mut live: impl FnMut(u64, u64) -> bool) {
         if self.heap.len() == self.heap.capacity() {
             self.compact(&mut live);
-            if self.heap.iter().any(|kept| *kept == entry) {
+            if self.holds(entry) {
                 return;
             }
         }

@@ -430,11 +430,13 @@ fn run_coordinator() {
     let image = crate::memory::process_memory::valid_executable_fixture();
     #[cfg(target_arch = "x86_64")]
     let image = crate::memory::process_memory::x86_valid_executable_fixture();
+    // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+    let reclaim_room = crate::task::process_task::reserve_process_reclaim();
     let leader = {
         let mut manager_guard = crate::process::manager();
         manager_guard.as_mut().and_then(|manager| {
-            manager
-                .create_process(alloc::string::String::from("reclaim_busy_leader"), &image)
+            reclaim_room.map_err(|_| "reclaim room refused")
+                .and_then(|room| manager.create_process(alloc::string::String::from("reclaim_busy_leader"), &image, room))
                 .ok()
         })
     };

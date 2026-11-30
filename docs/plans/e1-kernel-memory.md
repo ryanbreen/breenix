@@ -2381,6 +2381,7 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
 | E1-11 | Syscall entry, user copies and staging buffers (`syscall/` except the files other rows name), `time/`, `random/`, `interrupts/` (interrupt handlers may not allocate; a site there moves to preallocated state) | `ENOMEM`, before any user-visible effect | `regular-read-host-tests` |
 | E1-12 | Memory syscalls and VMAs (`syscall/mmap.rs`, `syscall/memory.rs`, `memory/vma.rs`) and the rest of `memory/` | `ENOMEM`, before the VMA or page-table change is published | `pagetable-host-tests` |
 | E1-13 | Process and thread lifecycle: fork, clone, exec, spawn (`process/`, `task/`, `arch_impl/` runtime paths) and signals (`signal/`, `syscall/signal.rs`) | `EAGAIN` or `ENOMEM` per the call. `sigqueue` returns `EAGAIN` (POSIX: no resources to queue), before the signal is queued. Kernel-generated signals use per-thread preallocated slots and do not allocate | structural guard only |
+| E1-13c | Reclaim-queue room for each row's exit (`task/process_task.rs`; the creation paths in `process/`, `syscall/handlers.rs`, `syscall/clone.rs`, `arch_impl/aarch64/syscall_entry.rs` and the init launchers), DEV-108(1) | `ENOMEM` at fork, clone and spawn, and an error at process creation, before the row is published; the exit then queues its receipt into the row's room and cannot be refused | `tests/reclaim_room_host.py`; `kmem-host-tests` (structural) |
 | E1-14a | Descriptor snapshots and table copies (`ipc/fd.rs` and callers across syscalls, process lifecycle and Unix sockets) | `ENOMEM` before the copy acquires endpoint references or installs descriptors | `ipc-host-tests` |
 | E1-14 | VFS and path walk (`fs/vfs`, `fs/namei.rs`, `ipc/fd.rs`) and the other in-memory filesystems and locks (`fs/devfs`, `fs/devptsfs`, `fs/ufs`, `fs/flock*.rs`, `fs/locks.rs`) | `ENOMEM`, before the dentry, fd or lock is published | `vfs-host-tests`, `resolve-host-tests` |
 | E1-15 | BreenFS and ext2 runtime (`fs/breenfs`, `fs/ext2`) | `ENOMEM` before any disk change, by the reservation rule | `breenfs-host-tests`, `ext2-host-tests` |
@@ -3468,6 +3469,175 @@ E2.9 without inventory rows.
   before publication, and signal delivery has no caller to return ENOMEM to, so the buffer's
   allocation stays where the thread is created, which already refuses a failed one before the thread
   is published, and delivery takes no allocation at all.
+
+#### E1-13c: a row holds its exit's room on the reclaim queue (DEV-108(1); DEV-39(2))
+
+An exit cannot be refused once it has committed, so its reclaim receipt must reach
+`PENDING_PROCESS_RECLAIMS` without growing it. Before this row only exec held room for a receipt
+(`reserve_process_reclaim`), and an ordinary exit's receipt grew the queue in
+`push_pending_or_abandon`; a queue that could not grow abandoned the receipt and leaked its page
+tables. DEV-108(1) approved the design: each row that can produce a receipt holds a `ReclaimRoom` from
+before it is published, and the queue's capacity contract becomes one held entry per live row. E1's rule
+holds: a refused reservation is `ENOMEM` before publication, and the exit does not allocate. The lock
+rules of E2.8 and E2.9 are unchanged, and no lock order is added.
+
+- Creation. fork and spawn on both architectures, clone, `create_user_process` (both
+  architectures) and the init launchers reserve the room with `reserve_process_reclaim`, after
+  `reserve_admission` and before the PROCESS_MANAGER hold that builds the row, because the queue's lock
+  is not taken under PROCESS_MANAGER. A refusal is `ENOMEM` for the system calls and an error for the
+  boot creations. The room is an argument of `begin_fork`, `spawn_process`, `create_process`,
+  `create_process_with_argv` and the init constructors, and the row builders put it on the row
+  (`Process::exit_reclaim_room`) before `processes.insert`; clone puts it on its row before
+  `insert_process`. A creation refused after its reservation drops the unpublished row, and the room
+  with it.
+- The exit. `defer_process_resources` moves the row's room into the receipt, as it did for a fatal
+  exec, and the queueing spends it.
+- The queue's contract. `RECLAIM_ROOM_RESERVED` counts the rooms not on a queued receipt: one for each
+  live row, each exec holding room for its superseded roots, and each receipt the drain has taken out of
+  the queue or parked. Under the queue's lock the spare capacity is at least that count. A receipt keeps
+  its room until it is dropped: queueing spends it into the entry it takes (`ReclaimRoom::spend`), and
+  the drain's removal holds it again in the same hold (`taken_from_queue`, `hold_again`). So a requeue
+  after a blocked root check, a park whose own queue cannot grow, and an ended park each queue into
+  spare capacity. The unpark sweep moves ended parks one at a time: each leaves the parked queue in one
+  hold and is queued by `push_pending_or_abandon` after that hold ends, so it needs no staging
+  allocation and no hold takes both queues (#3385 review). `room_needed` sizes a queueing as the held count plus one entry per receipt with no room. A
+  dropped room that is still held is given back (`Drop`), whether its row, its receipt or its exec ends.
+- exec. A committed exec still queues its superseded roots into the room it reserved
+  (`enqueue_reserved_process_reclaim`); that receipt is separate from the row's exit, which keeps the
+  row's own room. A fatal exec gives the row exec's room only when the row lacks one.
+
+Deviations, one sentence of reason each:
+
+- The room stays on its receipt until the receipt is dropped instead of being spent at the first
+  queueing, because a receipt the drain takes out of the queue leaves an entry that rows created in the
+  meantime could reserve, and its requeue then needed growth (the check below found this on the old
+  contract).
+- `begin_fork` takes `Option<ReclaimRoom>`, and the boot fixtures that fork under PROCESS_MANAGER
+  (`fork_process_aarch64`, `fork_process_with_context`, `fork_process_with_page_table`) publish their
+  rows without a room, as do the boot fixtures that insert rows they built themselves (`insert_process`),
+  because they cannot take the queue's lock under that hold; their exits queue with growth, as an
+  ordinary exit did before this row.
+- `ReclaimRoom` and `reserve_process_reclaim` are `pub`, because the init launchers in the kernel
+  binaries (`main.rs`, `main_aarch64.rs`) reserve init's room before they take PROCESS_MANAGER.
+- The boot and test fixtures that create rows through `create_process` and `create_process_with_argv`
+  reserve their rooms before their PROCESS_MANAGER hold, and map a refusal into the error each fixture
+  already reports.
+- The queue's capacity now rises with the peak number of live rows, one receipt's size each, and does
+  not shrink, because the room for an exit that cannot be refused has to exist before the exit.
+- The unpark sweep no longer stages ended parks in a fresh vector and queues them as one batch; it moves
+  them one at a time through `push_pending_or_abandon`, because the staging allocation was refused under
+  heap exhaustion and left receipts parked whose rooms already held their entries (#3385 review). A
+  receipt with no room (the fixture rows above) that the queue cannot take is now abandoned and counted
+  at the sweep instead of staying parked, as a failed batch already did. The #1693 shape pins in
+  `tests/teardown_structure.rs` follow the new shape and keep their properties: the sweep holds only
+  the parked queue, takes no try-lock and abandons only through `push_pending_or_abandon`, and the
+  mutation that drops receipts is still rejected, with one more mutation for a sweep that takes the
+  pending queue inside its parked hold. `unpark_sweep_with_snapshot` leaves the E1 OOM inventory's
+  `process_task.rs` row, because it no longer allocates.
+
+Check first, two checks, red on e79b2f6e7:
+
+- `tests/reclaim_room_host.py` copies `ReclaimRoom`, `RECLAIM_ROOM_RESERVED`,
+  `reserve_process_reclaim`, `room_needed`, `push_pending_or_abandon`, `enqueue_process_reclaim`,
+  `enqueue_reserved_process_reclaim` and `taken_from_queue` out of `task/process_task.rs` and runs them
+  with the allocator refusing while rows exit. 8 rows are created with their rooms and exit; the drain
+  takes their 8 receipts; 8 more rows are created and exit; the 8 taken receipts are queued again. Each
+  exit and requeue must queue with no allocation request and no abandon, and at the end no room is held.
+  On e79b2f6e7's queue it failed: pid 1's receipt was abandoned at its requeue.
+  claim-lint:ok: the red result is tests/reclaim_room_host.py run against a detached e79b2f6e7 worktree.
+- `e1_13_lifecycle every_row_creation_holds_a_reclaim_room_before_publication` checks the 9 creation
+  bodies reserve the room before the PROCESS_MANAGER hold that builds the row (with `ENOMEM` for the 5
+  system calls), and the row builders and clone put it on the row before the insert. On e79b2f6e7 it
+  reported 16 findings.
+- After the #3385 review, `tests/reclaim_room_host.py` also copies `unpark_sweep_with_snapshot`. Its
+  second schedule parks 4 taken receipts, ends 3 of the 4 parks and runs the sweep with the allocator
+  refusing; each ended park must reach the pending queue with no allocation request and no abandon. At
+  9bc19dd46 it failed: 4 of 4 receipts stayed parked.
+  claim-lint:ok: the red result is tests/reclaim_room_host.py run at commit bac6c23cd, whose kernel tree is 9bc19dd46's.
+
+No boot: the change has no timing, hardware or publication-order effect those checks leave open
+(DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
+
+#### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
+
+Issue #3369 was filed at 8faaf018e. There, `Completion::sleep` published `BlockedOnIO` with a
+deadline, and both block paths pushed it into a growable `BinaryHeap` with an infallible push. E1-13
+(#3371, DEV-94(2)) has since put the deadline's storage in room reserved before the command exists:
+
+- `Scheduler::reserve_admission_capacity` reserves one entry per listed or reserved thread in each
+  of the MAX_CPUS `DeadlineHeap`s, under the whole scheduler. `reserve_admission` returns its refusal
+  as `ENOMEM` or `EAGAIN` at fork, clone and spawn, before the thread is published.
+- A thread has at most one live deadline. A push into a full heap first drops, in place, the entries
+  that no longer time out a wait, and any repeats (`DeadlineHeap::compact`). Room for the new entry is
+  then left, so a push into a full heap does not allocate.
+
+The 5 producers that push into these heaps, each through `push_deadline` on its path:
+
+- the whole-scheduler path (`scheduler.rs`): `block_current_for_timer`, `block_current_for_io_publish`
+  (ARM64's waitqueue waits, and through `block_current_for_io_with_timeout` an I/O wait taken when
+  `with_current` has no run-queue lock) and `block_current_for_compositor`;
+- a CPU's run-queue lock (`rq::block_current`): `Block::Timer` and `Block::Io`, which take the
+  `with_current` waits once the run-queue locks are live. That covers `Completion::sleep` for AHCI,
+  VirtIO block and NVMe, nanosleep, sigtimedwait and the kernel threads' timed sleeps.
+
+Interval and POSIX timers keep their own reserved list and fixed table. The fine-deadline tables
+(`request_wakeup`, `ClockEvent::request`) are fixed arrays that report a full table.
+
+Reading those producers found one defect in E1-13's mechanism. A compaction drops the entry of a wait
+a wake ended, and the thread's `timer_pop` record still says that entry is armed. A sleep stopped and
+continued at the same deadline skips its push when the record says armed.
+`rq::block_current` also checks that this CPU's heap holds the entry, but
+`Scheduler::block_current_for_timer` did not, so after a compaction its sleep had no entry and its
+deadline did not expire. The fix adds `DeadlineHeap::holds`, which both deciders and
+`DeadlineHeap::push` use, and the whole-scheduler path checks this CPU's heap as the run-queue path
+does. That path takes timed sleeps before the run-queue locks are live, and from callers that hold the
+whole scheduler (the `boot_tests` and `coreproof` drivers), so the defect was latent. Timeout, wake and
+DMA custody are unchanged, and no lock is added.
+
+Deviations, one sentence of reason each:
+
+- The mechanism is E1-13's admission reservation, DEV-110(2)'s first option, and no new structure is
+  added, because that reservation is made before the thread exists, which is before any of its
+  commands are submitted, and it covers the 5 producers above, not only block completion.
+- The check for growth under refusal is green on the parent, because E1-13 already closed that path;
+  the check that is red on the parent is the re-arm defect above.
+- The inventory rows for `push_deadline` in `scheduler.rs` and `rq.rs`, and for `DeadlineHeap::push`,
+  were already converted by E1-13. They stay converted, and `DeadlineHeap::holds` does not allocate.
+- The review of PR #3386 found a hole in E1-13's x86_64 mechanism, also present on the parent. It is
+  closed here in the existing structure because it needs only a different order, not a new lock or
+  interface. The boot form `scheduler::spawn` published into `SPAWNED` with no reserved room (init
+  takes this form from console start). `rq::reclaim`, the idle loop's pass, then spliced the thread
+  holding the scheduler-wide lock alone, and `reserve_admission_capacity` grew the MAX_CPUS ready
+  queues and timer heaps without those CPUs' run-queue locks, while another CPU could be pushing a
+  block wait's deadline into its own heap. A refusal there also stopped the kernel. Now the boot form
+  reserves its room under the whole scheduler before it publishes (`reserve_room`, which
+  `reserve_admission` also uses). The splice admits only counted room (`Scheduler::admit_reserved`),
+  so the inventory's `converted` status for `push_deadline` holds on x86_64 as well. The boot form
+  still stops the kernel on a refusal, now under the whole scheduler before publication (plan 7.4).
+
+Checks:
+
+- `kmem-host-tests deadline_heap a_command_in_flight_publishes_its_deadline_with_memory_refused` is
+  #3369's acceptance check. It drives the production `DeadlineHeap` with the test thread's allocator
+  returning null. It fills a heap reserved for 8 threads with entries of ended waits, so that a push
+  would have to grow it. A block waiter then publishes its deadline with its command in flight, while
+  64 other waits compact the heap around it. With the completion arriving, the command retires and is
+  not timed out. With no completion, the expiry pass at its deadline times it out. In both cases the
+  allocator counts 0 attempts, and the heap's capacity and buffer do not change. It passes on the
+  parent. Made to allocate in its compaction, it aborts.
+  claim-lint:ok: the abort is a scratch edit of deadline_heap.rs's compact run once and reverted, recorded in this PR's body.
+- Red on the parent: `e1_13_lifecycle a_rearmed_timed_wait_counts_its_entry_only_while_the_heap_holds_it`
+  (fails on `scheduler.rs`'s `block_current_for_timer`), and `deadline_heap
+  a_rearmed_sleep_keeps_its_deadline_after_a_compaction`, which does not compile without
+  `DeadlineHeap::holds`. The model test stops a sleep and lets another thread's push compact the full
+  heap, which drops the sleep's entry. The re-armed sleep then pushes again, and the expiry ends it at
+  its deadline.
+- Red on 158e10458: `e1_13_lifecycle x86_spawned_threads_are_published_with_reserved_room`. It fails
+  on the boot form's `spawn_x86(thread, AdmissionRoom::unreserved(), ...)`. It also requires that the
+  boot form reserve before it publishes, and that `splice_spawned` admit only through
+  `admit_reserved`, which refuses uncounted room and does not reserve.
+
+No boot (DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
 
 ### E1-21: the compile-time end state
 

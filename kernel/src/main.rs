@@ -2138,6 +2138,10 @@ fn launch_x86_production_init(
         })
     } else { None };
     if kernel::input::host::declares_channel(hostkeys.as_deref()) { kernel::input::host::init()?; }
+    // Init's exit's room on the reclaim queue, reserved before its row is
+    // published and outside PROCESS_MANAGER (E1-13c).
+    let reclaim_room = kernel::task::process_task::reserve_process_reclaim()
+        .map_err(|_| "init reclaim room refused")?;
     let (thread, designated_pid_raw, reserved_collisions) = {
         let mut manager_guard = process::manager();
         let manager = manager_guard
@@ -2167,7 +2171,7 @@ fn launch_x86_production_init(
             argv.extend_from_slice(&[b"--hostkeys", value.as_bytes()]);
         }
         let ticket = manager.create_init_process_with_argv(
-            String::from(name), exe_path, elf_data, &argv,
+            String::from(name), exe_path, elf_data, &argv, reclaim_room,
         )?;
         let publication = manager.designate_init(ticket)?;
         // Decide suite controls after designation and before the init thread is published.

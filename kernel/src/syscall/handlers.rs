@@ -1679,6 +1679,13 @@ fn sys_fork_with_parent_context(
         Ok(admission) => admission,
         Err(refused) => return SyscallResult::Err(refused.errno()),
     };
+    // The child's exit's room on the reclaim queue, reserved before the child
+    // is published and outside PROCESS_MANAGER, because the queue's lock is not
+    // taken under it (E1-13c).
+    let reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
+        Ok(room) => room,
+        Err(_) => return SyscallResult::Err(ENOMEM as u64),
+    };
 
     // Window 2: take what the fork needs from the parent under the PM lock
     // and claim the parent's address space for the copy (`begin_fork`,
@@ -1692,7 +1699,7 @@ fn sys_fork_with_parent_context(
                 if !crate::process::limits::fork_allowed(manager, parent_pid) {
                     return SyscallResult::Err(super::errno::EAGAIN as u64);
                 }
-                manager.begin_fork(parent_pid, child_page_table, &clone)
+                manager.begin_fork(parent_pid, child_page_table, &clone, Some(reclaim_room))
             }
             None => Err("Process manager not available"),
         }
@@ -2459,6 +2466,13 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
         Ok(admission) => admission,
         Err(refused) => return SyscallResult::Err(refused.errno()),
     };
+    // The child's exit's room on the reclaim queue, reserved before the child
+    // is published and outside PROCESS_MANAGER, because the queue's lock is not
+    // taken under it (E1-13c).
+    let reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
+        Ok(room) => room,
+        Err(_) => return SyscallResult::Err(ENOMEM as u64),
+    };
 
     // Window 2: create the child under the PM lock. No arch_without_interrupts
     // / without_interrupts wrapper here — matches creation.rs's documented
@@ -2470,7 +2484,7 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
         let mut manager_guard = crate::process::manager();
         match *manager_guard {
             Some(ref mut manager) => {
-                manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, Some(exe_path))
+                manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, Some(exe_path), reclaim_room)
             }
             None => Err("Process manager not available"),
         }
