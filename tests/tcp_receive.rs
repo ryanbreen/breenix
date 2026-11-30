@@ -3,7 +3,9 @@ extern crate alloc;
 extern crate self as log;
 extern crate self as net;
 extern crate self as spin;
+extern crate spin as spin_crate;
 
+pub use spin_crate::Once;
 use std::cell::{Cell, RefCell};
 
 #[macro_export]

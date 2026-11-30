@@ -62,12 +62,11 @@ fn inner(case: &str, which: u8, client: &mut RecordClient<'_>) -> Result<Scenari
             let last = want.len() - 4;
             want[last] ^= 0xff;
         }
-        let reference = libimg_encode::encode(&libimg::png::Image {
+        let reference = super::encode_reference(&libimg::png::Image {
             width: committed.width,
             height: committed.height,
             pixels: want,
-        })
-        .map_err(|e| format!("reference encode: {e:?}"))?;
+        })?;
         let root = std::path::PathBuf::from(session.config_root());
         fs::write(root.join("reference.png"), &reference).map_err(|e| e.to_string())?;
         let definition = serde_json::json!({"version":1,"case":case,"check":"pixels","kind":"stored",
