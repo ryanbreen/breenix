@@ -30,21 +30,21 @@ fn superblock(bytes: &[u8]) -> Superblock {
 
 mod commit_policy {
     #[test]
-    fn triggers_at_5s_64mib_fsync_and_pressure() {
+    fn triggers_at_5s_background_fsync_and_pressure() {
         use breenfs_host_tests::commit_policy::CommitPolicy;
         // Logical monotonic nanoseconds: no wall clock or timing tolerance.
         let clock = std::cell::Cell::new(37_000_000_000);
         let policy = CommitPolicy::new(clock.get());
-        assert!(!policy.due(clock.get(), 0, false, false));
+        assert!(!policy.due(clock.get(), false, false, false));
         clock.set(clock.get() + 4_999_999_999);
-        assert!(!policy.due(clock.get(), 64 * 1024 * 1024 - 1, false, false));
+        assert!(!policy.due(clock.get(), false, false, false));
         clock.set(clock.get() + 1);
-        assert!(policy.due(clock.get(), 0, false, false));
+        assert!(policy.due(clock.get(), false, false, false));
         let policy = CommitPolicy::new(clock.get());
-        assert!(policy.due(clock.get(), 64 * 1024 * 1024, false, false));
-        assert!(policy.due(clock.get(), 0, true, false));
-        assert!(policy.due(clock.get(), 0, false, true));
-        assert!(!policy.due(clock.get(), 0, false, false));
+        assert!(policy.due(clock.get(), true, false, false));
+        assert!(policy.due(clock.get(), false, true, false));
+        assert!(policy.due(clock.get(), false, false, true));
+        assert!(!policy.due(clock.get(), false, false, false));
     }
 }
 

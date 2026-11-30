@@ -1150,7 +1150,7 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
         ProcEntryType::Frames => generate_frames().map(String::into_bytes),
         ProcEntryType::PageCache => {
             use core::fmt::Write;
-            let mut report = Text::with_capacity(24 * 40)?;
+            let mut report = Text::with_capacity(32 * 40)?;
             writeln!(report, "absent_bound {}", crate::memory::file_map::absent_bound()).map_err(oom)?;
             writeln!(report, "exec_copy_fallbacks {}", crate::memory::file_map::exec_copy_fallbacks()).map_err(oom)?;
             writeln!(report, "etxtbsy_refusals {}", crate::memory::file_map::etxtbsy_refusals()).map_err(oom)?;
@@ -1180,6 +1180,12 @@ pub fn read_entry(entry_type: ProcEntryType) -> Result<Vec<u8>, i32> {
             writeln!(report, "reclaim_freed {}", freed).map_err(oom)?;
             writeln!(report, "reclaim_busy {}", busy).map_err(oom)?;
             writeln!(report, "daemon_passes {}", crate::memory::file_map::page_daemon_passes()).map_err(oom)?;
+            // The dirty limit (docs/plans/e3-page-cache.md 11.4, 11.5, 16).
+            let [charged, limit, background, waits] = crate::fs::breenfs::vfs::dirty_limit_counts();
+            writeln!(report, "dirty_charged_frames {}", charged).map_err(oom)?;
+            writeln!(report, "dirty_limit_frames {}", limit).map_err(oom)?;
+            writeln!(report, "dirty_background_frames {}", background).map_err(oom)?;
+            writeln!(report, "throttle_waits {}", waits).map_err(oom)?;
             Ok(report.finish().into_bytes())
         }
         ProcEntryType::Kmem => {

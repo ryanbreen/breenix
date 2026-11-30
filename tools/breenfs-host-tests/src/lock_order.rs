@@ -683,7 +683,7 @@ fn worker_at_the_full_budget(other_publisher: bool) {
     fs.mapping_io(&mapped).unwrap().publish(&mut |_| Ok(())).unwrap();
     // Another file's dirty pages fill the budget to just short of the whole.
     let other = fs.open(inos.b).unwrap();
-    let fill = pattern(80, DIRTY_BUDGET as usize - 32 * BLOCK_SIZE);
+    let fill = pattern(80, HOST_DIRTY_LIMIT as usize - 32 * BLOCK_SIZE);
     assert_eq!(fs.write(&other, at(0), &fill).map(|w| w.bytes), Ok(fill.len()));
     let publisher = other_publisher.then(|| {
         disk.stop("publisher", false, true);
