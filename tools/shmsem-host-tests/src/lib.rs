@@ -2160,9 +2160,15 @@ fn shared_memory_creation_sweep_leaves_no_name_or_descriptor_on_enomem() {
             break;
         }
         assert_eq!(object::open_path(path, 2, 0), Some(Err(2)));
-        let m = process::manager();
-        let process = m.as_ref().unwrap().rows.get(&1).unwrap();
-        assert!(process.fd_table.get(1).is_none());
+        {
+            let m = process::manager();
+            let process = m.as_ref().unwrap().rows.get(&1).unwrap();
+            assert!(process.fd_table.get(1).is_none());
+        }
+        // A slot held and not installed also leaves fd 1 empty; the next
+        // open taking fd 1 shows the failed open released its reservation.
+        assert!(matches!(object::open_path(path, 0o302, 0o600), Some(Ok(1))), "n={n}");
+        assert_eq!(object::unlink_path(path), Some(Ok(0)));
         if opened != Some(Err(12)) {
             errors.push((n, opened));
         }

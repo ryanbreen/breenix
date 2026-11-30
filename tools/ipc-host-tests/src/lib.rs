@@ -206,6 +206,13 @@ pub mod syscall {
             }
             Ok(unsafe { ptr.read_unaligned() })
         }
+        pub fn write_user_bytes(dst: u64, src: *const u8, len: usize) -> Result<(), u64> {
+            if dst == 0 {
+                return Err(super::errno::EFAULT as u64);
+            }
+            unsafe { core::ptr::copy_nonoverlapping(src, dst as *mut u8, len) };
+            Ok(())
+        }
     }
     pub mod blocking_io {
         use crate::task::waitqueue::{PrepareOutcome, WaitQueueHead};

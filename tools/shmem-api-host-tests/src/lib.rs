@@ -1542,8 +1542,9 @@ fn shared_memory_write_oom_preserves_eof_and_reports_only_committed_bytes() {
     assert_eq!(object::unlink_path(path), Some(Success(0)));
     let mut stat = syscall::fs::Stat::default();
 
+    // write(2) names no room for the data ENOSPC and lists no ENOMEM.
     FAIL_PAGE.with(|fail| fail.set(true));
-    assert_eq!(file.write(b"x", false), Err(12));
+    assert_eq!(file.write(b"x", false), Err(28));
     file.fill_stat(&mut stat);
     assert_eq!(stat.st_size, 0);
     assert_eq!(file.seek(0, 1), Ok(0));
@@ -1553,7 +1554,7 @@ fn shared_memory_write_oom_preserves_eof_and_reports_only_committed_bytes() {
         PREPARED_FRAMES.set(Some(vec![frame]));
         let (result, injected) = fail_alloc::fail_nth(n, || file.write(b"x", false));
         assert!(injected);
-        assert_eq!(result, Err(12));
+        assert_eq!(result, Err(28));
         assert!(!memory::frame_allocator::is_allocated(frame));
         file.fill_stat(&mut stat);
         assert_eq!(stat.st_size, 0);
@@ -1571,6 +1572,34 @@ fn shared_memory_write_oom_preserves_eof_and_reports_only_committed_bytes() {
     assert_eq!(file.write(b"z", false), Ok(1));
     file.fill_stat(&mut stat);
     assert_eq!(stat.st_size, 4097);
+}
+
+/// getdents(2) lists no ENOMEM, so listing /dev/shm must not allocate: with
+/// the first allocation refused it still returns the records `.`, `..`
+/// and the object it created, and no allocation was attempted.
+#[test]
+fn shared_memory_directory_listing_allocates_nothing() {
+    use syscall::SyscallResult::Ok as Success;
+    let _fixture = kernel_fixture();
+    let path = "/dev/shm/listed-without-memory";
+    fd_number(object::open_path(path, 0o302, 0o600));
+    let directory = fd_number(object::open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0));
+    let dir = ipc_file(directory);
+    // The host's stand-in for IrqSafeMutex allocates on its first lock; the
+    // kernel's does not. Take the description's cookie lock once first.
+    assert_eq!(dir.seek(0, 0), Ok(0));
+    let mut bytes = [0u8; 4096];
+    let (listed, injected) =
+        fail_alloc::fail_nth(0, || dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()));
+    assert!(!injected, "getdents allocated and returned {listed:?}");
+    let records = &bytes[..listed.unwrap() as usize];
+    let has = |name: &[u8]| records.windows(name.len()).any(|w| w == name);
+    assert!(has(b".\0") && has(b"..\0") && has(b"listed-without-memory\0"), "{records:?}");
+    let (end, injected) =
+        fail_alloc::fail_nth(0, || dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()));
+    assert!(!injected);
+    assert_eq!(end, Ok(0));
+    assert_eq!(object::unlink_path(path), Some(Success(0)));
 }
 
 #[test]

@@ -33,13 +33,21 @@ fn main() {
     let calls = std::fs::read_to_string(source).unwrap();
     let globals = item_range(&queue, "pub static MQ_NAMES", "/// What fstat reports");
     let types = item_range(&queue, "pub struct MqInner", "/// Which of a queue");
-    let constructor = item_range(&queue, "impl MessageQueue {", "    pub fn ino(");
+    let constructor = item_range(&queue, "impl MessageQueue {", "    pub fn msgsize(");
     let drop_impl = item_range(&queue, "impl Drop for MessageQueue", "/// Tell a registered process");
     let open = item_range(&queue, "fn wanted_access", "/// A queue's status text");
     let open_descriptor = item_range(&calls, "pub(super) fn open_descriptor", "/// mq_unlink(name)");
     std::fs::write(output.join("mq_admission.rs"),
         format!("{globals}{types}{constructor}}}\n{drop_impl}{open}mod calls {{\nuse super::*;\n{open_descriptor}}}"))
         .unwrap();
+
+    // The /dev/mqueue listing, from its record kinds to the end of the file.
+    let source = "../../kernel/src/ipc/mqueue/dev.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let dev = std::fs::read_to_string(source).unwrap();
+    let kinds = item_range(&dev, "const DT_DIR", "/// What `path` names");
+    let directory = &dev[dev.find("/// An open /dev/mqueue directory").unwrap()..];
+    std::fs::write(output.join("mq_directory.rs"), format!("{kinds}{directory}")).unwrap();
 }
 
 fn item_range<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
