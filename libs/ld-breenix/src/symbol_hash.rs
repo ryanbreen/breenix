@@ -21,6 +21,13 @@ pub(crate) enum SymbolHash<'a> {
 }
 
 impl<'a> SymbolHash<'a> {
+    pub(crate) fn name_hash(&self, query: &SymbolName<'_>) -> u32 {
+        match self {
+            Self::Gnu { .. } => query.gnu(),
+            Self::Sysv { .. } => query.sysv(),
+        }
+    }
+
     pub(crate) fn sysv_count(header: Bytes<'a>) -> Result<u64, Error<'a>> {
         let count = u64::from(header.u32(4)?);
         if header.u32(0)? == 0 || count == 0 {

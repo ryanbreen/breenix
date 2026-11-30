@@ -88,7 +88,13 @@ impl Registry {
         } else {
             self.object_handle(handle)? + 1
         };
-        if let Some(address) = self.symbol_cache.get(scope, &query) {
+        let first = if global {
+            self.entries().iter().find(|entry| entry.global)?
+        } else {
+            &self.entries[scope - 1]
+        };
+        let hash = first.object.name_hash(&query);
+        if let Some(address) = self.symbol_cache.get(scope, name, hash) {
             return Some(address);
         }
         let (canonical_name, address) = if global {
@@ -108,7 +114,7 @@ impl Registry {
         .ok()??;
         // Caller-owned dlsym strings need not outlive this call. The symbol
         // table name is resident alongside its definition.
-        self.symbol_cache.insert(scope, canonical_name, query.gnu(), address);
+        self.symbol_cache.insert(scope, canonical_name, hash, address);
         Some(address)
     }
 

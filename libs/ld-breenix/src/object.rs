@@ -517,6 +517,10 @@ impl<'a> Object<'a> {
             .transpose()
     }
 
+    pub(crate) fn name_hash(&self, query: &SymbolName<'_>) -> u32 {
+        self.hash.name_hash(query)
+    }
+
     fn lookup_symbol(&self, query: &SymbolName<'_>) -> Result<Option<Symbol<'a>>, Error<'a>> {
         self.hash.find(query, self.symbol_count, |index| {
             let bytes = self.symbols.slice(index * SYMBOL_SIZE, SYMBOL_SIZE)?;
@@ -843,8 +847,14 @@ impl<'scope, 'a> Resolver<'scope, 'a> {
     }
 
     fn lookup(&mut self, name: &'a [u8]) -> Result<Option<Definition<'a>>, Error<'a>> {
+        let Some(first) = self.objects.first() else {
+            return Ok(None);
+        };
         let query = SymbolName::new(name);
-        if let Some(value) = self.cache.get(0, &query) {
+        // On a cache miss the first object is always searched. Use its
+        // preferred hash here and reuse that computation in the search.
+        let hash = first.name_hash(&query);
+        if let Some(value) = self.cache.get(0, name, hash) {
             return Ok(value);
         }
         let mut definition = None;
@@ -854,7 +864,7 @@ impl<'scope, 'a> Resolver<'scope, 'a> {
                 break;
             }
         }
-        self.cache.insert(0, name, query.gnu(), definition);
+        self.cache.insert(0, name, hash, definition);
         Ok(definition)
     }
 }
@@ -886,10 +896,9 @@ impl<'a, T: Copy> ResolutionCache<'a, T> {
         (scope ^ (hash ^ (hash >> 16)) as usize) & (CACHE_SLOTS - 1)
     }
 
-    pub(crate) fn get(&self, scope: usize, query: &SymbolName<'_>) -> Option<T> {
-        let hash = query.gnu();
+    pub(crate) fn get(&self, scope: usize, name: &[u8], hash: u32) -> Option<T> {
         let entry = self.entries[Self::slot(scope, hash)]?;
-        (entry.scope == scope && entry.hash == hash && entry.name == query.bytes)
+        (entry.scope == scope && entry.hash == hash && entry.name == name)
             .then_some(entry.value)
     }
 
