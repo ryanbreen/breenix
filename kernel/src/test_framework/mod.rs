@@ -164,6 +164,8 @@ pub mod executor;
 pub mod progress;
 #[cfg(feature = "boot_tests")]
 pub mod registry;
+#[cfg(feature = "boot_tests")]
+mod selection;
 
 #[cfg(feature = "boot_tests")]
 pub use display::{init as init_display, is_ready as display_ready, render_progress};

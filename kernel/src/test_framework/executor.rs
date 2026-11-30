@@ -36,7 +36,7 @@
 
 use alloc::format;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use super::progress::{
     get_overall_progress, increment_completed, increment_stage_completed, init_subsystem,
@@ -367,6 +367,15 @@ pub fn run_all_tests() -> u32 {
     serial_println!("[BOOT_TESTS:START]");
     if let Some(list) = SELECTION {
         serial_println!("[BOOT_TESTS:SELECTION:{}]", list);
+        // A name that matches no test on this architecture fails the run
+        // here, before any test starts, rather than dropping out of it
+        // (ruling DEV-104(3)).
+        if let Some(name) = super::selection::first_unmatched(list, registered_here) {
+            SELECTION_REFUSED.store(true, Ordering::Release);
+            serial_println!("[BOOT_TESTS:SELECTION_UNMATCHED:{}]", name);
+            serial_println!("[BOOT_TESTS:FAIL:SELECTION]");
+            return 1;
+        }
     }
     serial_println!("[STAGE:{}:ADVANCE]", TestStage::SerialBoot.name());
     #[cfg(not(target_arch = "aarch64"))]
@@ -725,9 +734,23 @@ fn count_arch_filtered_tests(subsystem: &Subsystem) -> u32 {
 /// kernel built without it runs the registry as before.
 const SELECTION: Option<&str> = option_env!("BREENIX_BOOT_TESTS_ONLY");
 
+/// Set when the selection names a test this architecture does not register.
+/// The run has failed, and `selected` then answers false, so later stages
+/// find no pending test and print no pass.
+static SELECTION_REFUSED: AtomicBool = AtomicBool::new(false);
+
 /// Whether registry test `name` is in this kernel's selection.
 fn selected(name: &str) -> bool {
-    SELECTION.is_none_or(|list| list.split(',').any(|entry| entry.trim() == name))
+    SELECTION.is_none_or(|list| {
+        !SELECTION_REFUSED.load(Ordering::Acquire) && super::selection::selects(list, name)
+    })
+}
+
+/// Whether a test named `name` is registered for this architecture.
+fn registered_here(name: &str) -> bool {
+    SUBSYSTEMS
+        .iter()
+        .any(|s| s.tests.iter().any(|t| t.name == name && t.arch.matches_current()))
 }
 
 /// Registry tests deferred on this architecture, each with the open issue that
