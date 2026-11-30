@@ -3986,8 +3986,9 @@ pub(crate) fn fault_cluster(index: u64, low: u64, high: u64, valid: u64) -> (u64
 /// Ok when the page is cached now, a Hole, or past EOF (the next fault maps
 /// it, or raises SIGBUS). Otherwise the fill's error, which is SIGBUS for the
 /// access (POSIX `mmap`: a reference to a page that cannot be read). A page
-/// of the cluster before `index` whose fill failed does not fail the fault:
-/// `index` is then filled from itself.
+/// of the cluster that cannot be read does not fail the fault on another:
+/// a device request that covers it fails whole, so when the cluster leaves
+/// `index` unfilled, `index` is filled again on its own.
 pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) -> Result<(), MapError> {
     let map = &handle.map;
     let settled = || {
@@ -4002,8 +4003,8 @@ pub(crate) fn fill_for_fault(handle: &VNode, index: u64, first: u64, last: u64) 
         fill_claimed(handle, &mut transfer, claim.id, first, last, Others::Wait, true)
     };
     let mut filled = fill(first, last);
-    if filled.is_err() && first < index && !settled() {
-        filled = fill(index, last);
+    if filled.is_err() && (first, last) != (index, index + 1) && !settled() {
+        filled = fill(index, index + 1);
     }
     if settled() {
         return Ok(());

@@ -3021,7 +3021,9 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   path.
 - **E3-11, the fault-around window is aligned by virtual address** (16 pages, clipped to the VMA, to
   the binding's record and to EOF), so it stays inside the faulting page's last-level table; the fill's
-  read-around cluster (9.4) is aligned by file page index, clipped to the binding and to EOF.
+  read-around cluster (9.4) is aligned by file page index, clipped to the binding and to EOF. A cluster
+  fill that leaves the faulting page unfilled is retried for that page alone, because a device request
+  that covers an unreadable neighbour fails whole (review of #3406).
 - **E3-11, no `MADV_RANDOM` window and no sequential growth.** VMAs carry no advice and no readahead
   state yet, so the window and the cluster are fixed at 16 pages; 9.4's stream growth and its queued
   next window wait for that state.
