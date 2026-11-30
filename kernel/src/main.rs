@@ -1949,6 +1949,11 @@ fn mount_x86_boot_storage() {
     // RAM disk is still unmounted, so the copy is the image as delivered.
     kernel::block::install_requested_root();
 
+    log::info!(
+        "BreenFS CRC-32C: {}",
+        if kernel::fs::breenfs::crc32c::hardware_available() { "SSE4.2 CRC32" } else { "table" }
+    );
+
     // Probe and mount the root filesystem once IRQ-driven block completions can arrive.
     let explicit_mounts = kernel::boot::intent::explicit_mounts_requested();
     match kernel::fs::vfs::mount_root() {

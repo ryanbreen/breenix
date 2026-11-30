@@ -174,7 +174,7 @@ impl Committer {
     ) -> Result<Superblock, Error> {
         self.committing(|mount| {
             // A bare transaction edits no file tree: it keeps no trim.
-            let prepared = mount.prepare(device, txn, data, super::ops::TrimMark::default())?;
+            let prepared = mount.prepare(device, txn, data, super::ops::TrimMark::default(), DataCheck::Verify)?;
             prepared.write_direct(device, data)?;
             Ok(prepared.sb)
         })
@@ -200,7 +200,7 @@ impl Committer {
             files.prepare_commit_trimming(u64::MAX, trim.then_some(&mut trimmed)).map_err(|_| Error::EIO)?;
             let trims = files.trim_mark();
             let (txn, data) = files.commit_buffers();
-            let prepared = mount.prepare(device, txn, data, trims)?;
+            let prepared = mount.prepare(device, txn, data, trims, DataCheck::Computed)?;
             prepared.write_direct(device, data)?;
             Ok(prepared.sb)
         })
@@ -303,7 +303,7 @@ impl FrozenCommit {
     ) -> Result<PreparedCommit, Error> {
         let trims = files.trim_mark();
         let (txn, data) = files.commit_buffers();
-        let mut prepared = self.prepare(device, txn, data, trims)?;
+        let mut prepared = self.prepare(device, txn, data, trims, DataCheck::Computed)?;
         prepared.data = core::mem::take(data);
         Ok(prepared)
     }
@@ -322,6 +322,7 @@ impl FrozenCommit {
         txn: &mut Transaction<'_, S>,
         data: &D,
         trims: super::ops::TrimMark,
+        check: DataCheck,
     ) -> Result<PreparedCommit, Error> {
         let generation = self.generation;
         if txn.generation() != generation || self.durable.total_blocks > partition_blocks(device)? {
@@ -370,9 +371,11 @@ impl FrozenCommit {
                 || length != r.crcs.len() as u64 || bytes.len() != r.crcs.len() * BLOCK_SIZE {
                 return Err(Error::EIO);
             }
-            for (chunk, crc) in bytes.chunks_exact(BLOCK_SIZE).zip(r.crcs) {
-                preemption_point();
-                if crc32c::checksum(chunk) != crc { return Err(Error::EIO); }
+            if check == DataCheck::Verify {
+                for (chunk, crc) in bytes.chunks_exact(BLOCK_SIZE).zip(r.crcs) {
+                    preemption_point();
+                    if crc32c::checksum(chunk) != crc { return Err(Error::EIO); }
+                }
             }
             expected_data += 1;
         }
@@ -744,6 +747,18 @@ fn fill(
     done.insert_reserved(h.addr, (filled, bytes));
     visiting.remove(&h.addr);
     Ok(filled)
+}
+/// Whether `prepare` checks each data block against its REF CRC.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DataCheck {
+    /// The caller supplied both the blocks and their CRCs (`commit`): check
+    /// that they agree before any block is written.
+    Verify,
+    /// `Files::replace_extent` computed each CRC from the words it stored
+    /// into the run it published, in one pass, so the CRCs already describe
+    /// these bytes (gap plan M5); a run split across allocations was checked
+    /// when it was copied (`ops::split_run`).
+    Computed,
 }
 /// A generation's private data runs by starting block, as `prepare` reads
 /// them: the publication's reservable map, or a caller's BTreeMap.

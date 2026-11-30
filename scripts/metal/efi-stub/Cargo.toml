@@ -36,6 +36,10 @@ bench = false
 # The kernel's screen console font (kernel/src/console/raster.rs), so the menu reads like the console.
 noto-sans-mono-bitmap = { version = "=0.3.2", default-features = false, features = ["size_20", "regular", "unicode-basic-latin"] }
 
+# The shared BreenFS CRC-32C source (src/breenfs_crc32c.rs) distinguishes the Breenix kernel's own target.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("breenix"))'] }
+
 [profile.dev]
 panic = "abort"
 

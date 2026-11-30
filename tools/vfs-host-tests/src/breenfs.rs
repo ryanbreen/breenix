@@ -9,6 +9,8 @@ pub mod commit_policy;
 mod commit_signal;
 #[path = "../../../kernel/src/fs/breenfs/crc32c.rs"]
 pub mod crc32c;
+#[path = "../../../kernel/src/fs/breenfs/crc32c_copy.rs"]
+pub mod crc32c_copy;
 #[path = "../../../kernel/src/fs/breenfs/dirty.rs"]
 pub mod dirty;
 #[path = "../../../kernel/src/fs/breenfs/format.rs"]
