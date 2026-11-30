@@ -383,10 +383,15 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame, abandon: &mut bool
 
             // A default action that ends the process must take effect before
             // EL0 runs again. It is carried out without the lock held and does
-            // not return.
+            // not return. Its kill custody is opened in this hold, the hold a
+            // kill claims in (#3405): a group peer's kill from here on is left
+            // pending, and this thread ends its own row. A kill that claimed
+            // the thread first leaves no section to open; the exit then waits
+            // for that kill.
             if let Some(sig) = crate::signal::delivery::take_fatal_default_signal(process) {
+                let custody = crate::task::thread::KillCustody::try_enter();
                 drop(manager_guard);
-                exit_by_signal_aarch64(sig);
+                exit_by_signal_aarch64(sig, custody);
             }
 
             // Switch to process's page table for signal delivery
@@ -494,7 +499,8 @@ fn result_to_u64(result: crate::syscall::SyscallResult) -> u64 {
 /// `for(;;) __syscall(SYS_exit, ec)` loop) would re-enter exit, causing
 /// double-terminate and double-decrement of COW page refcounts.
 ///
-/// `custody` is the exit syscall's own kill-custody section, held until the
+/// `custody` is the exit's kill-custody section, the exit syscall's own or
+/// the one a signal exit opened (`exit_by_signal_aarch64`), held until the
 /// row has exited. `report_exit` logs the `[syscall] exit` line; a signal
 /// death (`exit_by_signal_aarch64`) has printed its own. A thread's row, which
 /// ends no process, logs neither that line nor asks for the ASID census: both
@@ -632,7 +638,21 @@ fn report_last_userspace_exit(exit_code: i32) {
 /// `signal_death_exit_code` gives, and the rest of its thread group dies with
 /// it. Called with no process-manager lock held and with the syscall's
 /// preempt_disable() still in force; never returns.
-fn exit_by_signal_aarch64(sig: u32) -> ! {
+///
+/// `custody` is the exit's kill-custody section, opened in the
+/// process-manager hold that took `sig`, and held, as the exit syscall holds
+/// its own, until the row has exited. Without it, two peers of a group whose
+/// SIGKILL reached them both could each claim the other here, and a claimed
+/// thread that went on to its exit handoff found itself owned by the CPU its
+/// kill had queued it to, not by this one (#3405). An empty `custody` means
+/// a kill claimed this thread first: it must not end its row itself, and waits
+/// for that kill to switch it away (`KillCustody::enter_after_claim`).
+fn exit_by_signal_aarch64(sig: u32, custody: Option<crate::task::thread::KillCustody>) -> ! {
+    // A direct call, so the park records this site (`#[track_caller]`).
+    let custody = match custody {
+        Some(custody) => custody,
+        None => crate::task::thread::KillCustody::enter_after_claim(),
+    };
     let Some(thread_id) = crate::task::scheduler::current_thread_id() else {
         panic!("AArch64 signal exit invoked without a current scheduler thread");
     };
@@ -669,7 +689,7 @@ fn exit_by_signal_aarch64(sig: u32) -> ! {
         }
         crate::signal::delivery::terminate_thread_group_peers(pid, exit_code);
     }
-    sys_exit_aarch64(exit_code, None, false)
+    sys_exit_aarch64(exit_code, Some(custody), false)
 }
 
 /// Dispatch a syscall to the appropriate handler using the resolved SyscallNumber.

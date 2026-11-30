@@ -1320,6 +1320,27 @@ impl KillCustody {
         super::park::enter_syscall_custody(&EntryCustody { thread, site }, class.baseline());
         KillCustody(Some(&thread.kill_custody))
     }
+
+    /// Open a section for the running thread on its return to user mode,
+    /// after `try_enter` found it claimed by a kill: the signal exit's
+    /// custody (#3405). A claim is made under PROCESS_MANAGER and is final
+    /// once that hold ends, so the kill goes on to terminate this thread and
+    /// to end its row. The thread must not end the row itself: it parks,
+    /// preemptible, as a claimed syscall entry does
+    /// (`park_core::enter_syscall`), and the termination switches it away for
+    /// good. Should the claim be withdrawn, the section opens and the caller
+    /// goes on. Called at the return path's braked baseline, with interrupts
+    /// enabled.
+    #[cfg(target_arch = "aarch64")]
+    #[track_caller]
+    pub fn enter_after_claim() -> Self {
+        let Some(thread) = current_cpu_thread() else {
+            return KillCustody(None);
+        };
+        let site = core::panic::Location::caller() as *const core::panic::Location<'static> as u64;
+        super::park::enter_syscall_custody(&EntryCustody { thread, site }, 1);
+        KillCustody(Some(&thread.kill_custody))
+    }
 }
 
 /// The start of a syscall's return path, after its dispatch, for `class`:
