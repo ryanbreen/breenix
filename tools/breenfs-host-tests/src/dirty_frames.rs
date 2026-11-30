@@ -435,6 +435,38 @@ fn a_description_sees_a_failed_metadata_change_once() {
     assert_eq!(fs.fsync_description(&f, false, &seen), Ok(()), "f's second fsync");
 }
 
+/// A store through a shared writable mapping of f, held only by the page's
+/// DIRTY tag, then g's generation fails and the mount latches: the latch
+/// counts f, and fsync of f returns EIO through a description that predates
+/// the failure, again on a second fsync, and through one opened after it,
+/// because the store can no longer reach the disk. Red on the old code,
+/// whose latch did not count map dirt and whose fsync on a failed mount
+/// returned 0 to a description.
+#[test]
+fn a_mapped_store_on_a_latched_mount_is_not_reported_durable() {
+    let disk = Arc::new(FlushFailing(Disk::new(), AtomicBool::new(false)));
+    let sb = superblock(0x8c);
+    let mut files = Files::format(DeviceStore(&disk.0), &sb).unwrap();
+    files.fsync(&disk.0, &mut Committer::format(sb)).unwrap();
+    drop(files);
+    let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(YieldWait)), 3_408_017, 1).unwrap();
+    let (f, g) = (create(&fs, b"f"), create(&fs, b"g"));
+    write_at(&fs, &f, 0, &[b'A'; BS]);
+    fs.fsync(&f, false).unwrap();
+    let (seen, before) = (AtomicU64::new(f.map.wb_err_seq()), f.map.wb_err_seq());
+    let binding = bind_host(f.clone(), BS as u64, true, true, true);
+    binding.store(0, b'M').unwrap();
+    assert!(f.map.has_dirty(), "the shared store left f's page dirty");
+    write_at(&fs, &g, 0, &[b'B'; BS]);
+    disk.1.store(true, Ordering::Release);
+    assert_eq!(fs.fsync(&g, false), Err(Errno(EIO)), "g's fsync of the failing generation");
+    assert_ne!(f.map.wb_err_seq(), before, "the latch did not count f's mapped store");
+    assert_eq!(fs.fsync_description(&f, false, &seen), Err(Errno(EIO)), "f's fsync after the failure");
+    assert_eq!(fs.fsync_description(&f, false, &seen), Err(Errno(EIO)), "f's second fsync, the store still dirty");
+    let later = AtomicU64::new(f.map.wb_err_seq());
+    assert_eq!(fs.fsync_description(&f, false, &later), Err(Errno(EIO)), "a description opened after the failure");
+}
+
 /// One step of the cache invariant's model sequences.
 #[derive(Clone, Copy, Debug)]
 enum Step {
