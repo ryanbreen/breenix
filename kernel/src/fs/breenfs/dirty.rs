@@ -49,11 +49,11 @@ impl DirtyPages {
         self.pages.get(&page).map(GenFrame::bytes)
     }
     /// The generation's frame for `page`.
-    pub(crate) fn frame(&self, page: u64) -> Option<&GenFrame> {
+    pub fn frame(&self, page: u64) -> Option<&GenFrame> {
         self.pages.get(&page)
     }
     /// Each page and the frame that holds its bytes, in page order.
-    pub(crate) fn frames(&self) -> impl Iterator<Item = (u64, &GenFrame)> + '_ {
+    pub fn frames(&self) -> impl Iterator<Item = (u64, &GenFrame)> + '_ {
         self.pages.iter().map(|(&index, frame)| (index, frame))
     }
     /// Room for `count` more pages, so `insert_shared` cannot fail.
@@ -62,7 +62,7 @@ impl DirtyPages {
     }
     /// Record `frame` as page `index`'s, in room `reserve_shares` made.
     /// Returns whether the page is new to the map.
-    pub(crate) fn insert_shared(&mut self, index: u64, frame: GenFrame) -> bool {
+    pub fn insert_shared(&mut self, index: u64, frame: GenFrame) -> bool {
         self.pages.insert_reserved(index, frame).is_none()
     }
     pub fn indexes(&self) -> impl Iterator<Item = u64> + '_ {

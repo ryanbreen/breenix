@@ -44,7 +44,7 @@ fn main() {
         "#[derive(Clone, Copy, Debug)]\nstruct PageRef",
         // Dirty as a page flag (E3-8): a generation's frame references and
         // the write through the cache.
-        "pub(crate) struct GenFrame",
+        "pub struct GenFrame",
         "impl GenFrame",
         "pub(crate) struct CacheWrite",
         "struct WritePage",

@@ -701,7 +701,7 @@ impl Drop for CachePage {
 /// which orders every change of a generation's frame and of the bytes of the
 /// cache frames it shares.
 /// claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs a_write_during_the_drain_leaves_every_crash_image_g_or_g_minus_one.
-pub(crate) struct GenFrame {
+pub struct GenFrame {
     page: Mutex<CachePage>,
 }
 
