@@ -8,8 +8,9 @@
 //! file other than the hooks, the suite's own and the ones that only name it fails it if it
 //! names `sdk-suite.py`.
 
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn repo_root() -> PathBuf {
@@ -75,10 +76,8 @@ fn contains(data: &[u8], needle: &str) -> bool {
     data.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
-// DEV-116(5): allow historical Markdown references. Keep scanning scripts
-// with a Markdown suffix if the file is executable or carries a shebang.
-fn is_markdown_prose(path: &str, mode: u32, data: &[u8]) -> bool {
-    path.ends_with(".md") && mode & 0o111 == 0 && !data.starts_with(b"#!")
+fn is_executable(mode: u32, data: &[u8]) -> bool {
+    mode & 0o111 != 0 || data.starts_with(b"#!")
 }
 
 fn cargo_path_reaches_sdk(value: &toml::Value) -> bool {
@@ -93,17 +92,15 @@ fn cargo_path_reaches_sdk(value: &toml::Value) -> bool {
     }
 }
 
-/// Tracked files holding "sdk", which every word the checks below look for contains; the
-/// checks then read each one exactly.
-fn candidate_files() -> Vec<String> {
+fn git_paths(args: &[&str]) -> Vec<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo_root())
-        .args(["grep", "-l", "-z", "-F", "-e", "sdk", "--"])
+        .args(args)
         .output()
         .expect("git grep runs");
     // git grep exits 1 when nothing matches.
-    assert!(out.status.code().is_some_and(|c| c <= 1), "git grep failed");
+    assert!(out.status.code().is_some_and(|c| c <= 1), "git {args:?} failed");
     out.stdout
         .split(|&b| b == 0)
         .filter(|p| !p.is_empty())
@@ -111,11 +108,73 @@ fn candidate_files() -> Vec<String> {
         .collect()
 }
 
+fn tracked_files_mentioning(needle: &str) -> Vec<String> {
+    git_paths(&["grep", "-l", "-z", "-F", "-e", needle, "--"])
+}
+
+// DEV-117(1): treat a Markdown filename referenced by a tracked build or
+// test input as a dependency. Use path suffixes for full paths and joined
+// components. A bare, ambiguous basename can identify a file alongside the
+// reader or at the repository root.
+fn markdown_inputs(root: &Path) -> HashSet<String> {
+    let markdown = git_paths(&["ls-files", "-z", "--", "*.md"]);
+    let mut by_name: HashMap<&str, Vec<&str>> = HashMap::new();
+    for path in &markdown {
+        by_name.entry(path.rsplit('/').next().unwrap()).or_default().push(path);
+    }
+    let mut inputs = HashSet::new();
+    for path in git_paths(&["grep", "-I", "-l", "-z", "-F", "-e", ".md", "--"]) {
+        let full = root.join(&path);
+        if full.is_symlink() || !full.is_file() {
+            continue;
+        }
+        let data = std::fs::read(&full).expect("tracked file reads");
+        let code = matches!(
+            full.extension().and_then(|ext| ext.to_str()),
+            Some("rs" | "py" | "sh" | "bash" | "c" | "h" | "cpp" | "cc" | "toml" | "mk" | "cmake" | "js" | "ts" | "swift" | "yml" | "yaml")
+        ) || matches!(full.file_name().and_then(|name| name.to_str()), Some("Makefile" | "CMakeLists.txt"));
+        if !code && !is_executable(full.metadata().unwrap().permissions().mode(), &data) {
+            continue;
+        }
+        let source = String::from_utf8_lossy(&data);
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        for line in source.lines().map(str::trim_start) {
+            if ["//", "/*", "*", "#"].iter().any(|prefix| line.starts_with(prefix))
+                || !line.contains(".md")
+            {
+                continue;
+            }
+            let joined = line.replace("\" / \"", "/").replace("' / '", "/")
+                .replace("\").join(\"", "/").replace("').join('", "/");
+            for spelling in joined.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))) {
+                let spelling = spelling.trim_start_matches(['.', '/']);
+                let Some(paths) = by_name.get(spelling.rsplit('/').next().unwrap()) else {
+                    continue;
+                };
+                for &candidate in paths {
+                    let matches = if spelling.contains('/') {
+                        candidate == spelling || candidate.strip_suffix(spelling).is_some_and(|prefix| prefix.ends_with('/'))
+                    } else {
+                        paths.len() == 1 || candidate == spelling
+                            || candidate.rsplit_once('/').is_some_and(|(parent, _)| parent == dir)
+                    };
+                    if matches {
+                        inputs.insert(candidate.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    inputs
+}
+
 #[test]
 fn only_the_sdk_suite_reaches_the_sdk() {
     let root = repo_root();
+    let inputs = markdown_inputs(&root);
     let mut offenders = Vec::new();
-    for path in candidate_files() {
+    // Every prohibited script or path contains "sdk".
+    for path in tracked_files_mentioning("sdk") {
         if is_sdk_or_suite(&path) {
             continue;
         }
@@ -124,7 +183,10 @@ fn only_the_sdk_suite_reaches_the_sdk() {
             continue;
         }
         let data = std::fs::read(&full).expect("tracked file reads");
-        if is_markdown_prose(&path, full.metadata().unwrap().permissions().mode(), &data) {
+        let name = path.rsplit('/').next().unwrap();
+        if name.ends_with(".md") && !inputs.contains(&path)
+            && !is_executable(full.metadata().unwrap().permissions().mode(), &data)
+        {
             continue;
         }
         if path.rsplit('/').next() == Some("Cargo.toml") {

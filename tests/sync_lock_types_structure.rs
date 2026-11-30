@@ -312,8 +312,48 @@ fn packet_pool_provisioning_requires_an_unpublished_owner() {
     let code = code_of("kernel/src/net/packet.rs");
     let provision = code.split_once("fn provision(").expect("packet pool provisioning").1;
     assert!(provision.starts_with("&mut self,"), "provisioning must require exclusive access");
-    let (_, published) = code.split_once("pub struct FramePool<").expect("published pool");
+    let (published, _) = code.split_once("pub struct FramePool<").expect("published pool").1
+        .split_once("pub struct Frame(").expect("end of published pool");
     assert!(!published.contains("fn provision("), "the published pool must have no provisioning path");
+    // RX and TCP callers already hold queue or connection locks. Keep every
+    // published operation restricted to atomics, slice iteration and local
+    // helpers checked here, including methods added under a new name.
+    const CALLS: &[&str] = &[
+        "AtomicU64::new", "AtomicUsize::new", "Frame", "Some",
+        "self.capacity", "self.progress_slot", "self.progress_start",
+        "self.shared_slots", "self.take_from", "self.slots.len",
+        "self.cursor.fetch_add", "slot.refs.load", "slot.refs.compare_exchange",
+        "slot_owner.load", "slot_owner.store", ".compare_exchange", ".len", ".iter", ".chain",
+        ".find_map", ".is_ok", ".any", ".min", ".zip", ".is_none", ".is_some", ".filter", ".ok",
+    ];
+    for (at, _) in published.match_indices("fn ") {
+        let name = ident_at(published, at + "fn ".len());
+        for body in fn_bodies(published, name) {
+            for (at, separator) in body.match_indices(['(', '!']) {
+                let before = body[..at].trim_end();
+                let call = before.rsplit(|c: char| {
+                    !(c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.'))
+                }).next().unwrap();
+                // Parentheses also group expressions and patterns. A macro
+                // invocation, a qualified call or a new helper needs review.
+                if separator == "!" && !body[at + 1..].trim_start().starts_with(['(', '[', '{']) {
+                    continue;
+                }
+                let qualified = call.trim_start_matches(':').trim_start_matches("..");
+                let method = qualified.rsplit_once('.').map(|(_, name)| name);
+                assert!(
+                    matches!(qualified, "" | "if" | "for" | "return" | "let") ||
+                    (separator == "(" && (CALLS.contains(&qualified)
+                        || method.is_some_and(|name| CALLS.iter().any(|allowed| allowed.strip_prefix('.') == Some(name))))),
+                    "FramePool::{name} reaches unreviewed call {call}{separator} from a published pool"
+                );
+            }
+        }
+    }
+    let reserve = fn_bodies(&code, "provision")[0];
+    assert_eq!(reserve.matches(".try_reserve_exact(").count(), 1, "reserve packet slots exactly once");
+    assert!(reserve.find(".try_reserve_exact(") < reserve.find("while "), "reserve slots before DMA runs");
+    assert!(fn_bodies(&code, "finish")[0].contains("into_boxed_slice()"), "the leaked slot slice must discard spare capacity");
 }
 
 #[test]
