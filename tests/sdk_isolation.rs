@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 fn repo_root() -> PathBuf {
@@ -114,8 +114,9 @@ fn tracked_files_mentioning(needle: &str) -> Vec<String> {
 
 // DEV-117(1): treat a Markdown filename referenced by a tracked build or
 // test input as a dependency. Use path suffixes for full paths and joined
-// components. A bare, ambiguous basename can identify a file alongside the
-// reader or at the repository root.
+// components. Resolve paths with parent components relative to the reader.
+// A bare, ambiguous basename can identify a file alongside the reader or at
+// the repository root.
 fn markdown_inputs(root: &Path) -> HashSet<String> {
     let markdown = git_paths(&["ls-files", "-z", "--", "*.md"]);
     let mut by_name: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -148,8 +149,10 @@ fn add_markdown_inputs(
     inputs: &mut HashSet<String>,
 ) {
     let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+    let rust_source = path.ends_with(".rs");
     for line in source.lines().map(str::trim_start) {
-        if ["//", "/*", "*", "#"].iter().any(|prefix| line.starts_with(prefix))
+        if ["//", "/*", "*"].iter().any(|prefix| line.starts_with(prefix))
+            || (!rust_source && line.starts_with('#'))
             || !line.contains(".md")
         {
             continue;
@@ -157,10 +160,19 @@ fn add_markdown_inputs(
         let joined = line.replace("\" / \"", "/").replace("' / '", "/")
             .replace("\").join(\"", "/").replace("').join('", "/");
         for spelling in joined.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))) {
-            let spelling = spelling.trim_start_matches(['.', '/']);
             let Some(paths) = by_name.get(spelling.rsplit('/').next().unwrap()) else {
                 continue;
             };
+            let relative = Path::new(spelling);
+            if relative.components().any(|part| part == Component::ParentDir) {
+                if let Some(resolved) = resolve_reader_path(dir, relative) {
+                    if let Some(&candidate) = paths.iter().find(|&&path| Path::new(path) == resolved) {
+                        inputs.insert(candidate.to_owned());
+                    }
+                }
+                continue;
+            }
+            let spelling = spelling.trim_start_matches(['.', '/']);
             for &candidate in paths {
                 let matches = if spelling.contains('/') {
                     candidate == spelling || candidate.strip_suffix(spelling).is_some_and(|prefix| prefix.ends_with('/'))
@@ -174,6 +186,19 @@ fn add_markdown_inputs(
             }
         }
     }
+}
+
+fn resolve_reader_path(dir: &str, relative: &Path) -> Option<PathBuf> {
+    let mut resolved = PathBuf::from(dir);
+    for part in relative.components() {
+        match part {
+            Component::Normal(name) => resolved.push(name),
+            Component::CurDir => {}
+            Component::ParentDir if resolved.pop() => {}
+            _ => return None,
+        }
+    }
+    Some(resolved)
 }
 
 #[test]

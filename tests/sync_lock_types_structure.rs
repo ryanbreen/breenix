@@ -340,9 +340,32 @@ fn packet_pool_rejects_an_unreviewed_generic_call() {
 fn check_packet_pool(code: &str) {
     let provision = code.split_once("fn provision(").expect("packet pool provisioning").1;
     assert!(provision.starts_with("&mut self,"), "provisioning must require exclusive access");
-    let (published, _) = code.split_once("pub struct FramePool<").expect("published pool").1
-        .split_once("pub struct Frame(").expect("end of published pool");
+    let published = code.split_once("pub struct FramePool<").expect("published pool").1;
     assert!(!published.contains("fn provision("), "the published pool must have no provisioning path");
+    for (at, _) in published.match_indices("impl") {
+        let end = at + "impl".len();
+        let bytes = published.as_bytes();
+        if (at > 0 && is_ident(bytes[at - 1])) || bytes.get(end).is_some_and(|&b| is_ident(b)) {
+            continue;
+        }
+        let rest = &published[end..];
+        let Some(open) = rest.find(['{', ';']) else {
+            continue;
+        };
+        let header = &rest[..open];
+        if header.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| word == "FramePool") {
+            if let Some(body) = braced_body(&rest[open..]) {
+                check_packet_pool_calls(body);
+            }
+        }
+    }
+    let reserve = fn_bodies(code, "provision")[0];
+    assert_eq!(reserve.matches(".try_reserve_exact(").count(), 1, "reserve packet slots exactly once");
+    assert!(reserve.find(".try_reserve_exact(") < reserve.find("while "), "reserve slots before DMA runs");
+    assert!(fn_bodies(code, "finish")[0].contains("into_boxed_slice()"), "the leaked slot slice must discard spare capacity");
+}
+
+fn check_packet_pool_calls(pool: &str) {
     // RX and TCP callers already hold queue or connection locks. Limit
     // published operations to atomics, slice iteration and local helpers
     // checked here, including methods added under a new name.
@@ -354,11 +377,11 @@ fn check_packet_pool(code: &str) {
         "slot_owner.load", "slot_owner.store", ".compare_exchange", ".len", ".iter", ".chain",
         ".find_map", ".is_ok", ".any", ".min", ".zip", ".is_none", ".is_some", ".filter", ".ok",
     ];
-    for (at, _) in published.match_indices("fn ") {
-        let name = ident_at(published, at + "fn ".len());
-        for body in fn_bodies(published, name) {
+    for (at, _) in pool.match_indices("fn ") {
+        let name = ident_at(pool, at + "fn ".len());
+        for body in fn_bodies(pool, name) {
             for (at, separator) in body.match_indices(['(', '!']) {
-                let before = body[..at].trim_end();
+                let before = without_call_generics(body[..at].trim_end());
                 let call = before.rsplit(|c: char| {
                     !(c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '.'))
                 }).next().unwrap();
@@ -378,10 +401,36 @@ fn check_packet_pool(code: &str) {
             }
         }
     }
-    let reserve = fn_bodies(code, "provision")[0];
-    assert_eq!(reserve.matches(".try_reserve_exact(").count(), 1, "reserve packet slots exactly once");
-    assert!(reserve.find(".try_reserve_exact(") < reserve.find("while "), "reserve slots before DMA runs");
-    assert!(fn_bodies(code, "finish")[0].contains("into_boxed_slice()"), "the leaked slot slice must discard spare capacity");
+}
+
+// Walk back over a trailing turbofish, including nested type arguments.
+fn without_call_generics(before: &str) -> &str {
+    if !before.ends_with('>') {
+        return before;
+    }
+    let bytes = before.as_bytes();
+    let mut angles = 1;
+    let mut delimiters = 0;
+    for (at, &byte) in bytes[..bytes.len() - 1].iter().enumerate().rev() {
+        match byte {
+            b')' | b']' | b'}' => delimiters += 1,
+            b'(' | b'[' | b'{' => {
+                if delimiters == 0 {
+                    break;
+                }
+                delimiters -= 1;
+            }
+            b'>' if delimiters == 0 && (at == 0 || bytes[at - 1] != b'-') => angles += 1,
+            b'<' if delimiters == 0 => {
+                angles -= 1;
+                if angles == 0 {
+                    return before[..at].trim_end().strip_suffix("::").map_or(before, str::trim_end);
+                }
+            }
+            _ => {}
+        }
+    }
+    before
 }
 
 #[test]
@@ -682,25 +731,29 @@ fn fn_bodies<'a>(code: &'a str, name: &str) -> Vec<&'a str> {
         let Some(stop) = code[from..].find(|c| c == '{' || c == ';').map(|n| from + n) else {
             continue;
         };
-        if bytes[stop] == b';' {
-            continue;
-        }
-        let mut depth = 0usize;
-        for (i, &b) in bytes[stop..].iter().enumerate() {
-            match b {
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        out.push(&code[stop..stop + i + 1]);
-                        break;
-                    }
-                }
-                _ => {}
-            }
+        if let Some(body) = braced_body(&code[stop..]) {
+            out.push(body);
         }
     }
     out
+}
+
+fn braced_body(code: &str) -> Option<&str> {
+    let rest = code.strip_prefix('{')?;
+    let mut depth = 1;
+    for (at, byte) in rest.bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&code[..at + 2]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Identifiers called by an unqualified name in `body`: `name(`, not

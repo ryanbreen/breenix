@@ -1018,3 +1018,13 @@ spawn constructor link. The respective checks rejected the controls. Local evide
 
 The remaining DEV-115 clusters stay in [the inventory](host-checks-inventory-20261130.md).
 Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
+
+## DEV-119 lane B follow-up, 2026-11-30
+
+- The packet guard bans provisioning through the end of the module and checks calls in each
+  published pool implementation because the same module also contains separate packet types and
+  a fallible buffer allocator.
+- The SDK guard resolves explicit parent-relative paths against the reader's directory because
+  a repository-root README and a crate README can share the same basename.
+- The GIC startup check uses the kernel's version-neutral serial marker in full POST and
+  interrupt mode because both modes had the same stale GICv2 pattern.

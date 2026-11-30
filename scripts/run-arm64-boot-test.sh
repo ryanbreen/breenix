@@ -490,7 +490,7 @@ if [ "$TEST_MODE" = "interrupt" ]; then
     # GIC initialization checks (patterns match actual kernel output)
     declare -a GIC_CHECKS=(
         "Exception Level|Current exception level: EL1"
-        "GICv2 Init|Initializing GICv2"
+        "GIC Init|\[boot\] Initializing GIC\.\.\."
         "GIC Complete|GIC initialized"
         "UART IRQ Enable|Enabling GIC IRQ 33"
         "Timer Init|Initializing timer interrupt"
@@ -1697,7 +1697,7 @@ declare -a POST_CHECKS=(
     "Memory Ready|Memory management ready"
     "Generic Timer|Initializing Generic Timer"
     "Timer Freq|Timer frequency:"
-    "GICv2 Init|Initializing GICv2"
+    "GIC Init|\[boot\] Initializing GIC\.\.\."
     "GIC Ready|GIC initialized"
     "UART IRQ|Enabling UART interrupts"
     "Interrupts Enable|Enabling interrupts"
