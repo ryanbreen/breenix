@@ -62,6 +62,7 @@ mod admission {
     mod directory {
         use super::*;
         use crate::devfs_entries::MQUEUE_DIRECTORY_INO;
+        use crate::ipc::object::DirentBatch;
         use crate::syscall::fs::Stat;
 
         fn fill_directory(_: &mut Stat) {}

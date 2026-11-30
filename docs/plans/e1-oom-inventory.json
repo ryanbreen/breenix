@@ -3225,7 +3225,7 @@
   {
    "file": "kernel/src/ipc/mqueue/calls.rs",
    "owner": "E1-17",
-   "error": "ENOMEM",
+   "error": "ENOMEM, a recorded deviation: mq_send(3) lists no errno for a refused copy",
    "rollback": "before a message is copied in or queued",
    "status": "converted",
    "functions": [
@@ -3235,11 +3235,11 @@
   {
    "file": "kernel/src/ipc/mqueue/dev.rs",
    "owner": "E1-17",
-   "error": "ENOMEM",
-   "rollback": "before directory records are copied out or the position advances",
+   "error": "no allocation: DirentBatch::push appends to a stack batch (`ipc/object.rs`)",
+   "rollback": "nothing to undo: records are staged on the stack before they are copied out or the position advances",
    "status": "converted",
    "functions": [
-    "push_dirent"
+    "MqDirectory::batch"
    ]
   },
   {
@@ -3281,12 +3281,21 @@
   {
    "file": "kernel/src/ipc/shmem/namespace.rs",
    "owner": "E1-17",
+   "error": "no allocation: DirentBatch::push appends to a stack batch (`ipc/object.rs`)",
+   "rollback": "nothing to undo: records are staged on the stack before they are copied out or the position advances",
+   "status": "converted",
+   "functions": [
+    "dirent"
+   ]
+  },
+  {
+   "file": "kernel/src/ipc/shmem/namespace.rs",
+   "owner": "E1-17",
    "error": "ENOMEM",
    "rollback": "before name or link publication, or before shared-memory read position advances",
    "status": "converted",
    "functions": [
     "ShmFile::read",
-    "dirent",
     "link_fd",
     "link_path",
     "open_path",

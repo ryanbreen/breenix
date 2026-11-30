@@ -150,6 +150,7 @@ pub mod syscall {
         pub const EINVAL: i32 = 22;
         pub const ENOMEM: i32 = 12;
         pub const EFBIG: i32 = 27;
+        pub const ENOSPC: i32 = 28;
         pub const ESRCH: i32 = 3;
         pub const EMFILE: i32 = 24;
         pub const EEXIST: i32 = 17;

@@ -244,12 +244,12 @@ impl MessageStore {
         Ok(())
     }
 
-    /// Give back a place `reserve` took and no message used.
+    /// Give back a place `try_reserve_notification` took and no message used.
     pub fn unreserve(&mut self) {
         self.reserved = self.reserved.saturating_sub(1);
     }
 
-    /// Queue `msg` at `prio` in a place `reserve` took: no memory is
+    /// Queue `msg` at `prio` in a place `try_reserve_notification` took: no memory is
     /// allocated, and `maxmsg` does not apply.
     pub fn push_reserved(&mut self, prio: u32, msg: Vec<u8>) {
         self.unreserve();
