@@ -3448,6 +3448,22 @@ Review of 61b2195a6 (two Majors):
   it, because the signals go to the group's members when they are sent, so a mover would not
   receive them anyway, and a mark on a non-member is what let another group's handoff erase it.
 
+#### E1 owner guard: two sites from E2.9 without rows (DEV-108(2))
+
+`every_runtime_allocation_site_has_an_owner` failed on origin/main 29119c157 on two sites added by
+E2.9 without inventory rows. Both now have rows; no kernel code changes.
+
+- `arch_impl/aarch64/user_space_probe.rs` `start_probe` (E2.9's M7 and M8 kernel tests) is owned by
+  `test`: `arch_impl/aarch64/mod.rs` declares the module only with the `boot_tests` feature, which no
+  production kernel enables.
+- `signal/delivery.rs` `install_user_handler_x86_64` is an E1-13 row, `converted`: the xstate buffer is
+  reserved with `try_reserve_exact` before `export_signal` masks interrupts, and `extend_from_slice`
+  runs only when the exported image fits that capacity, so the copy stays within the reserved room.
+- Deviation (DEV-39(2)), one sentence of reason: DEV-108(2) asks for a conversion that returns ENOMEM
+  before publication, but this site was already reserve-first (d4a61eeca), and signal delivery has no
+  caller to return ENOMEM to, so a refused reservation keeps the signal pending (`Retry`), as the
+  frame's other write failures do.
+
 ### E1-21: the compile-time end state
 
 - Change:

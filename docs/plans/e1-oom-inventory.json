@@ -38,6 +38,16 @@
    "reason": "The fine-deadline table is a fixed per-CPU array: insert reports a full table and does not use the heap."
   },
   {
+   "file": "kernel/src/arch_impl/aarch64/user_space_probe.rs",
+   "owner": "test",
+   "error": "panic: built only with the boot_tests feature",
+   "rollback": "none: test fixture",
+   "functions": [
+    "start_probe"
+   ],
+   "reason": "E2.9's M7 and M8 kernel tests: kernel/src/arch_impl/aarch64/mod.rs declares this module only with the boot_tests feature, which no production kernel enables."
+  },
+  {
    "file": "kernel/src/arch_impl/x86_64/acpi.rs",
    "owner": "E1-13",
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
@@ -4099,6 +4109,17 @@
     "terminal"
    ],
    "status": "converted"
+  },
+  {
+   "file": "kernel/src/signal/delivery.rs",
+   "owner": "E1-13",
+   "status": "converted",
+   "error": "none surfaced: a refused reservation returns PrepareWriteError::Retry and the signal stays pending",
+   "rollback": "before the xstate image and signal frame are written, before frame_installed records the delivery and before the return context changes",
+   "functions": [
+    "install_user_handler_x86_64"
+   ],
+   "reason": "The xstate buffer is reserved with try_reserve_exact before export_signal masks interrupts; extend_from_slice runs only when the exported image fits the reserved capacity, so the copy stays within the reserved room (E2.9, d4a61eeca)."
   },
   {
    "file": "kernel/src/signal/timers.rs",
