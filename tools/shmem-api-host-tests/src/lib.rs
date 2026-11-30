@@ -1061,6 +1061,80 @@ fn shrink_crosses_the_invalidation_chunk_boundary() {
     }
 }
 
+/// A shrink that reports ENOMEM leaves the file as it was, so it must not
+/// have discarded a private copy past the new EOF: the next fault would read
+/// the shared page again and lose the private write. With each allocation
+/// refused in turn, a refused shrink keeps all 70 private copies, and one
+/// that succeeds keeps none. 70 pages cross the 64-page invalidation chunk.
+#[test]
+fn a_refused_shrink_discards_no_private_copy() {
+    use memory::{
+        file_map::{Access, FaultOutcome},
+        vma::{MmapFlags, Protection},
+        Addr,
+    };
+    const PAGES: u64 = 70;
+    let path = "/dev/shm/refused-shrink";
+    for n in 0.. {
+        let _lock = kernel_fixture();
+        let fd = fd_number(object::open_path(path, 0xc2, 0o644));
+        let file = ipc_file(fd);
+        file.truncate(PAGES * 4096).unwrap();
+        let prot = Protection::from_bits(3).unwrap();
+        let private = match object::mmap_fd(fd, 0, PAGES * 4096, prot, MmapFlags::PRIVATE, 0).unwrap() {
+            syscall::SyscallResult::Ok(a) => a,
+            other => panic!("{other:?}"),
+        };
+        for page in 0..PAGES {
+            let address = private + page * 4096;
+            prepare_as(1, address).unwrap();
+            let space = row_space(1);
+            let p = space.read();
+            let mut tables = space.tables();
+            let table = tables.table.as_deref_mut().unwrap();
+            for access in [Access::Read, Access::Write] {
+                assert_eq!(object::resolve_page(table, &p.vmas, address, access), FaultOutcome::Resolved);
+            }
+            let frame = table.translate(Addr::new(address)).unwrap();
+            unsafe {
+                *(frame.start_address().as_u64() as *mut u8) = 0x5a;
+            }
+        }
+        // The host's stand-ins for the space locks allocate on their first
+        // lock; the kernel's do not. Take both rows' locks once first.
+        for tid in [1, 2] {
+            let space = row_space(tid);
+            drop(space.read());
+            drop(space.tables());
+        }
+        let (result, injected) = fail_alloc::fail_nth(n, || file.truncate(0));
+        let kept = {
+            let space = row_space(1);
+            let tables = space.tables();
+            let table = tables.table.as_deref().unwrap();
+            (0..PAGES)
+                .filter(|page| {
+                    table.translate(Addr::new(private + page * 4096)).is_some_and(|frame| unsafe {
+                        *(frame.start_address().as_u64() as *const u8) == 0x5a
+                    })
+                })
+                .count()
+        };
+        match result {
+            Ok(()) => assert_eq!(kept, 0, "n={n}"),
+            Err(e) => {
+                assert_eq!(e, 12, "n={n}");
+                assert_eq!(kept, PAGES as usize, "n={n}: a refused shrink discarded private copies");
+            }
+        }
+        assert_eq!(object::unlink_path(path), Some(syscall::SyscallResult::Ok(0)));
+        if !injected {
+            assert_eq!(result, Ok(()));
+            break;
+        }
+    }
+}
+
 #[test]
 fn shared_api_records_attach_detach_and_fixed_noreplace_preserves_existing_mapping() {
     use memory::vma::Protection;
