@@ -335,7 +335,8 @@ static AHCI_ISR_STALE_ACK: [AlignedAtomicU32; MAX_PORTS] =
 /// Per-port completion hit counter: incremented each time the ISR calls complete() for a port.
 static AHCI_ISR_COMPLETE_HIT: [AlignedAtomicU32; MAX_PORTS] =
     [const { AlignedAtomicU32::new(0) }; MAX_PORTS];
-/// ICC_PMR_EL1 value captured at ISR entry (last invocation).
+/// GIC system-register priority mask captured at the last ISR entry.
+#[cfg(target_arch = "aarch64")]
 static AHCI_ISR_LAST_PMR: AtomicU64 = AtomicU64::new(0);
 /// PORT_IS value seen by the ISR for port 1 (last invocation that saw port 1 active).
 static AHCI_LAST_ISR_PORT1_IS: AtomicU32 = AtomicU32::new(0);
@@ -2457,20 +2458,8 @@ fn dump_timeout_state_free(port: usize, cmd_num: u32, regs: Option<TimeoutRegist
         pend_snap[1],
         pend_snap[2]
     );
-    // Read ICC_PMR_EL1 (priority mask) and ICC_RPR_EL1 (running priority)
-    let (pmr, rpr): (u64, u64);
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        core::arch::asm!("mrs {}, icc_pmr_el1", out(reg) pmr, options(nomem, nostack));
-        core::arch::asm!("mrs {}, S3_0_C12_C11_3", out(reg) rpr, options(nomem, nostack));
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        pmr = 0;
-        rpr = 0;
-    }
     crate::serial_println!(
-        "[ahci]   isr_count={} cmd#={} completion_done={} PMR={:#x} RPR={:#x}",
+        "[ahci]   isr_count={} cmd#={} completion_done={}",
         isr_count,
         cmd_num,
         if port < MAX_PORTS {
@@ -2478,8 +2467,6 @@ fn dump_timeout_state_free(port: usize, cmd_num: u32, regs: Option<TimeoutRegist
         } else {
             0
         },
-        pmr,
-        rpr
     );
     crate::serial_println!(
         "[ahci]   port_isr_hits=[{},{}] complete_hits=[{},{}]",
@@ -2489,8 +2476,7 @@ fn dump_timeout_state_free(port: usize, cmd_num: u32, regs: Option<TimeoutRegist
         AHCI_ISR_COMPLETE_HIT[1].load(Ordering::Relaxed),
     );
     crate::serial_println!(
-        "[ahci]   isr_last_pmr={:#x} last_port1_IS={:#x} last_port1_cmd_num={}",
-        AHCI_ISR_LAST_PMR.load(Ordering::Relaxed),
+        "[ahci]   last_port1_IS={:#x} last_port1_cmd_num={}",
         AHCI_LAST_ISR_PORT1_IS.load(Ordering::Relaxed),
         AHCI_LAST_ISR_PORT1_CMD_NUM.load(Ordering::Relaxed),
     );
@@ -2534,26 +2520,19 @@ fn dump_timeout_state_free(port: usize, cmd_num: u32, regs: Option<TimeoutRegist
             (spsr_after_bic >> 6) & 0xF,
         );
     }
-    // Read additional GIC CPU interface state
-    let (igrpen1, icc_ctlr, bpr1): (u64, u64, u64);
     #[cfg(target_arch = "aarch64")]
-    unsafe {
-        core::arch::asm!("mrs {}, icc_igrpen1_el1", out(reg) igrpen1, options(nomem, nostack));
-        core::arch::asm!("mrs {}, icc_ctlr_el1", out(reg) icc_ctlr, options(nomem, nostack));
-        core::arch::asm!("mrs {}, icc_bpr1_el1", out(reg) bpr1, options(nomem, nostack));
+    if let Some(interface) = crate::arch_impl::aarch64::gic::system_register_cpu_interface() {
+        let pmr = interface.priority_mask();
+        let rpr = interface.running_priority();
+        let igrpen1 = interface.group1_enable();
+        let icc_ctlr = interface.control();
+        let bpr1 = interface.group1_binary_point();
+        let last_pmr = AHCI_ISR_LAST_PMR.load(Ordering::Relaxed);
+        crate::serial_println!(
+            "[ahci]   PMR={:#x} RPR={:#x} IGRPEN1={:#x} ICC_CTLR={:#x} BPR1={:#x} isr_last_pmr={:#x}",
+            pmr, rpr, igrpen1, icc_ctlr, bpr1, last_pmr,
+        );
     }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        igrpen1 = 0;
-        icc_ctlr = 0;
-        bpr1 = 0;
-    }
-    crate::serial_println!(
-        "[ahci]   IGRPEN1={:#x} ICC_CTLR={:#x} BPR1={:#x}",
-        igrpen1,
-        icc_ctlr,
-        bpr1,
-    );
     // Read GICD_ISENABLER1 to confirm SPI34 is still enabled at distributor
     #[cfg(target_arch = "aarch64")]
     {
@@ -3528,14 +3507,10 @@ pub fn handle_interrupt() {
         AHCI_ISR_LAST_MPIDR.store(mpidr & 0xFF, Ordering::Relaxed);
     }
 
-    // Snapshot ICC_PMR_EL1 at ISR entry for diagnostic visibility.
+    // Snapshot the priority mask on CPUs with a GIC system-register interface.
     #[cfg(target_arch = "aarch64")]
-    {
-        let pmr: u64;
-        unsafe {
-            core::arch::asm!("mrs {}, icc_pmr_el1", out(reg) pmr, options(nomem, nostack));
-        }
-        AHCI_ISR_LAST_PMR.store(pmr, Ordering::Relaxed);
+    if let Some(interface) = gic::system_register_cpu_interface() {
+        AHCI_ISR_LAST_PMR.store(interface.priority_mask(), Ordering::Relaxed);
     }
 
     // Capture ELR_EL1 and SPSR_EL1 — the interrupted PC and saved PSTATE.
