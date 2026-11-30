@@ -1026,5 +1026,7 @@ Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
   a fallible buffer allocator.
 - The SDK guard resolves explicit parent-relative paths against the reader's directory because
   a repository-root README and a crate README can share the same basename.
+- The SDK guard falls back to suffix matching when resolution finds no tracked file because
+  the BreenFS format test appends a `/../../` suffix to `CARGO_MANIFEST_DIR`.
 - The GIC startup check uses the kernel's version-neutral serial marker in full POST and
   interrupt mode because both modes had the same stale GICv2 pattern.

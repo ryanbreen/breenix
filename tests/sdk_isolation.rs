@@ -168,9 +168,11 @@ fn add_markdown_inputs(
                 if let Some(resolved) = resolve_reader_path(dir, relative) {
                     if let Some(&candidate) = paths.iter().find(|&&path| Path::new(path) == resolved) {
                         inputs.insert(candidate.to_owned());
+                        continue;
                     }
                 }
-                continue;
+                // A string appended to CARGO_MANIFEST_DIR can start with
+                // `/../` and still end in a tracked repository path.
             }
             let spelling = spelling.trim_start_matches(['.', '/']);
             for &candidate in paths {
