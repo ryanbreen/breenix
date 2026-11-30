@@ -146,7 +146,12 @@ fn raw_lock_files() -> BTreeSet<String> {
                 return None;
             }
             let code = code_only(&fs::read_to_string(&path).unwrap());
-            names_raw_lock(&code).then_some(rel)
+            let witness_lock = rel == "kernel/src/syscall/blocking_io_oracle.rs" && {
+                let code = code.replace(char::is_whitespace, "");
+                [".lock(", ".try_lock(", "FdKind::PipeWrite", "FdKind::FifoWrite"]
+                    .iter().any(|pattern| code.contains(pattern))
+            };
+            (names_raw_lock(&code) || witness_lock).then_some(rel)
         })
         .collect()
 }
