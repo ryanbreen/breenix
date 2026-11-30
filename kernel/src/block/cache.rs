@@ -144,9 +144,10 @@ struct Queue {
 
 // The floor keeps a working metadata cache on a small machine.
 const MIN_BYTES: usize = 4 * 1024 * 1024;
-// The cache holds metadata only (docs/plans/e3-page-cache.md 14): BreenFS
-// nodes, ext2's blocks and the superblock rings. File data lives in the page
-// cache, so a small share of RAM is enough; a tuning value.
+// The cache holds BreenFS nodes, the superblock rings, and ext2's blocks,
+// file data included, because ext2 stays MappedOnly (docs/plans/e3-page-cache.md
+// 6.5, 14 and Q3). BreenFS file data lives in the page cache, so a small
+// share of RAM is enough; a tuning value.
 const RAM_SHARE: usize = 32;
 /// One entry's charge beside its bytes, from the index's real size: a whole
 /// leaf of index slots (a lone entry can keep a leaf to itself), the leaf's
@@ -1666,7 +1667,13 @@ impl<W: Wait> BufferCache<W> {
     /// The reclaim hook (E1 plan, 7.3): give back clean, unpinned entries from
     /// the LRU's cold end, up to `target_frames` frames, visiting at most
     /// `target_frames + SHRINK_BATCH` entries. A busy state lock returns 0
-    /// at once; a shrink does not wait, sleep or issue I/O.
+    /// at once; a shrink does not sleep or issue I/O. Dropping a frame-backed
+    /// entry returns its block through frame_allocator::return_block, which
+    /// takes the zone's lock with interrupts masked, as return_lease does
+    /// outside atomic context (the slab layer's returns with its own lock
+    /// held among them) and as the allocator's slow path does. The zone lock
+    /// is innermost: its holders run buddy operations only, and do not
+    /// allocate, reclaim or take this cache's lock (#3392 review).
     pub fn shrink(&self, target_frames: usize) -> usize {
         crate::arch_without_interrupts(|| {
             self.state.try_lock().map_or(0, |mut state| state.shrink(target_frames))

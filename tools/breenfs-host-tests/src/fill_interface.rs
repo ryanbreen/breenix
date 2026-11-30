@@ -203,9 +203,12 @@ fn population_reads_each_run_once_and_leaves_no_data_in_the_block_cache() {
 /// hole, then loses the generation pin before it can fetch that pass's cold
 /// run. The next publication names the original tail again: its pass must
 /// read the tail from the device again, not reuse the run the hole pass
-/// zeroed. Red on 3c0ed7e9, whose fill reported the tail as Data holding
-/// zeros; there the first pass took the tail from the block cache, which
-/// holds no file data since E3-10 (docs/plans/e3-page-cache.md 14).
+/// zeroed. Its first pass reads the tail from the device, since the block
+/// cache keeps no BreenFS file data after E3-10 (docs/plans/e3-page-cache.md
+/// 14). It guards 227120f1c, whose drop of unreached runs in Fills::restart
+/// it needs: with that line removed at the #3392 review's head it is red,
+/// "the retry reused bytes zeroed by the hole pass". It passes on 75bcc40e3,
+/// which has that fix.
 #[test]
 fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
     use super::super::{btree, txn::Transaction};
