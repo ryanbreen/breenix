@@ -157,3 +157,79 @@ fn serial_tx_drain_inflight_or_stopped() {
     drain.join().unwrap();
     assert_eq!(&*WIRE.lock().unwrap(), b"in flight recovered stopped");
 }
+
+// F4: process lifecycle records (`breadcrumb`, `lifecycle_diagnostic`, `census_due`).
+
+fn lifecycle_reset(level: crate::LevelFilter) {
+    WIRE.lock().unwrap().clear();
+    crate::uart_owner::CAPTURED.lock().unwrap().clear();
+    crate::MAX_LEVEL.store(level as usize, Ordering::Relaxed);
+    crate::IRQ_ENABLED.store(true, Ordering::Relaxed);
+    CENSUS_DUE.store(false, Ordering::Relaxed);
+    TX_TID.store(1, Ordering::Release);
+}
+
+fn wire() -> String {
+    String::from_utf8(WIRE.lock().unwrap().clone()).unwrap()
+}
+
+fn census(tagged: u64) -> String {
+    format!("[TTBR0_ASID_CENSUS:untagged=0:tagged={tagged}:kernel=0:cleared=0]\n")
+}
+
+#[test]
+fn serial_lifecycle_records_write_no_uart_byte() {
+    lifecycle_reset(crate::LevelFilter::Info);
+    breadcrumb(b'F');
+    lifecycle_diagnostic(format_args!("[syscall] exit({}) pid={} name={}\n", 0, 7, "/bin/true"));
+    census_due();
+    assert_eq!(wire(), "", "a lifecycle record waited on the UART");
+    assert_eq!(
+        *crate::uart_owner::CAPTURED.lock().unwrap(),
+        "[syscall] exit(0) pid=7 name=/bin/true\n",
+        "the exit line left the kernel log"
+    );
+}
+
+#[test]
+fn serial_lifecycle_census_precedes_the_next_record() {
+    lifecycle_reset(crate::LevelFilter::Info);
+    let tagged = &crate::arch_impl::aarch64::ttbr0::TAGGED;
+    tagged.store(1, Ordering::Relaxed);
+    census_due();
+    tagged.store(5, Ordering::Relaxed);
+    census_due();
+    assert_eq!(wire(), "");
+
+    // Two exits, one line, sampled when written.
+    emit::<true, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
+    assert_eq!(wire(), census(5) + "next\n");
+    emit::<true, false, false>(Writer::Kernel, b"again\n", log::Level::Info, true);
+    assert_eq!(wire(), census(5) + "next\nagain\n", "a census written twice for one mark");
+
+    // Ahead of queued terminal output, as the transmit thread writes it.
+    WIRE.lock().unwrap().clear();
+    tagged.store(6, Ordering::Relaxed);
+    census_due();
+    assert!(TX.lock().push(b"SUITE x PASS\n"));
+    send_queued();
+    assert_eq!(wire(), census(6) + "SUITE x PASS\n");
+
+    // Raw records (breadcrumbs, lockup reports) and emergency output leave it due.
+    WIRE.lock().unwrap().clear();
+    census_due();
+    Line::new().text("raw\n");
+    TeeLine::unattributed().text("panic\n");
+    assert_eq!(wire(), "raw\npanic\n");
+    emit::<true, false, false>(Writer::Kernel, b"log\n", log::Level::Info, true);
+    assert_eq!(wire(), "raw\npanic\n".to_string() + &census(6) + "log\n");
+}
+
+#[test]
+fn serial_lifecycle_debug_level_restores_serial_copies() {
+    lifecycle_reset(crate::LevelFilter::Debug);
+    breadcrumb(b'F');
+    lifecycle_diagnostic(format_args!("[syscall] exit({}) pid={} name={}\n", 0, 7, "/bin/true"));
+    assert_eq!(wire(), "F[syscall] exit(0) pid=7 name=/bin/true\n");
+    lifecycle_reset(crate::LevelFilter::Info);
+}

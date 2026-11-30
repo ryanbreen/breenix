@@ -12,6 +12,21 @@ use std::sync::{
 pub enum Level {
     Info,
     Warn,
+    Debug,
+}
+/// The kernel log level, as `log::max_level` gives it (Info as the kernel sets it).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LevelFilter {
+    Info = 3,
+    Debug = 4,
+}
+pub static MAX_LEVEL: AtomicUsize = AtomicUsize::new(LevelFilter::Info as usize);
+pub fn max_level() -> LevelFilter {
+    if MAX_LEVEL.load(Ordering::Relaxed) == LevelFilter::Debug as usize {
+        LevelFilter::Debug
+    } else {
+        LevelFilter::Info
+    }
 }
 pub struct Mutex<T>(StdMutex<T>);
 impl<T> Mutex<T> {
@@ -95,8 +110,11 @@ mod uart_owner {
             Self(owner, core::marker::PhantomData)
         }
     }
-    pub fn capture_only<P>(_: core::fmt::Arguments) {
-        unreachable!()
+    /// The kernel log (`/proc/kmsg`): what capture alone put there.
+    pub static CAPTURED: StdMutex<String> = StdMutex::new(String::new());
+    pub fn capture_only<P>(args: core::fmt::Arguments) {
+        use core::fmt::Write;
+        CAPTURED.lock().unwrap().write_fmt(args).unwrap();
     }
     pub fn write<P, const TEE: bool>(_: Writer, bytes: &[u8], _: Kind, _: &mut Ownership<P>) {
         for &byte in bytes {
@@ -110,6 +128,23 @@ mod uart_owner {
                     .unwrap()
                     .recv_timeout(Duration::from_secs(5))
                     .unwrap();
+            }
+        }
+    }
+}
+mod arch_impl {
+    pub mod aarch64 {
+        pub mod ttbr0 {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            /// The census's `tagged` counter, which the cases move between marks.
+            pub static TAGGED: AtomicU64 = AtomicU64::new(0);
+            pub fn compose_asid_census(out: &mut [u8]) -> usize {
+                let line = format!(
+                    "[TTBR0_ASID_CENSUS:untagged=0:tagged={}:kernel=0:cleared=0]\n",
+                    TAGGED.load(Ordering::Relaxed)
+                );
+                out[..line.len()].copy_from_slice(line.as_bytes());
+                line.len()
             }
         }
     }
