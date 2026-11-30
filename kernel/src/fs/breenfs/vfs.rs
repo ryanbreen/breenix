@@ -5225,10 +5225,10 @@ impl<W: Wait + 'static> BreenFs<W> {
             // The background threshold (docs/plans/e3-page-cache.md 11.4): the
             // open generation passed this mount's share of `background`, or a
             // throttled writer asked each mount holding dirty pages to freeze.
+            let asked = state.dirty_charge.take_ask();
             let background = {
                 let pool = state.dirty_charge.pool();
                 let share = pool.limits().mount_background(pool.writers());
-                let asked = state.dirty_charge.take_ask();
                 state.dirty_bytes != 0
                     && (asked || state.dirty_bytes.div_ceil(BLOCK_SIZE as u64) >= share)
             };
@@ -5244,6 +5244,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             let refused = |state: &mut MountState<W>, error| {
                 if fsync { self.inner.signal.requested.store(true, Ordering::Release); }
                 if pressure { self.inner.signal.pressure.store(true, Ordering::Release); }
+                // A throttled writer's ask, too (#3384 review).
+                if asked { state.dirty_charge.ask(); }
                 state.reservation_pressure |= reservation_pressure;
                 state.wait_for_memory();
                 Err(error)

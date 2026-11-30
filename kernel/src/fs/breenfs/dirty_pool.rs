@@ -241,6 +241,11 @@ impl DirtyMount {
     pub(super) fn take_ask(&self) -> bool {
         self.asked.swap(false, Ordering::AcqRel)
     }
+
+    /// Keep an ask a refused pass took, for the pass that retries it.
+    pub(super) fn ask(&self) {
+        self.asked.store(true, Ordering::Release);
+    }
 }
 
 impl Drop for DirtyMount {
