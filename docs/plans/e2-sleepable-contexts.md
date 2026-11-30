@@ -1723,7 +1723,8 @@ The builder resolved these details against the code. Each has one sentence of re
     of the child thread before `publish_child_memory` builds the space, so `publish_fork_child` gives the
     copy the published `Arc`; without it the child's first fault would find no space.
   - *clone joins the space's rows after its last refusal.* E1-13's refusal of the scheduler copy came
-    after E2.8's `add_row`, and a refused row never leaves, so the join moved beside the row insert.
+    after E2.8's `add_row`, and a refused clone drops its row without leaving the space, so the join
+    moved beside the row insert.
   - *The legacy `exec_process` bodies look the row up with `expect`.* Their `ok_or(...)?`, validated under
     the same PROCESS_MANAGER hold, sat after E1-13's transfer marker and now sits between the unshare and
     the commit, where E1-13's check forbids a refusal.

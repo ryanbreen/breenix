@@ -476,7 +476,7 @@ fn flat(body: &str) -> String {
 /// Since E2.8 a row leaves a shared space by dropping its reference
 /// (`hand_off_address_space`) and no row's list moves, so the commit pushes
 /// only the table its own row retires, into the one entry the preparation
-/// reserved on that row, and every exec commit pushes through that room.
+/// reserved on that row, and the 4 exec commit bodies push through that room.
 #[test]
 fn exec_old_root_room_survives_the_address_space_handoff() {
     let manager = code("kernel/src/process/manager.rs");
@@ -525,9 +525,9 @@ fn a_fork_childs_scheduler_copy_runs_on_the_child_space() {
 
 /// E2.8 with E1-13: a CLONE_VM child joins its creator's address space
 /// (`add_row`) only after the clone's last refusal. A refused clone drops
-/// its unpublished row, which never leaves the space, so a row counted
-/// before a refusal keeps the space's count above its rows and its tables
-/// are never retired.
+/// its unpublished row without leaving the space, so a row counted
+/// before a refusal keeps the space's count above its rows, and the last
+/// real row's exit does not retire its tables.
 #[test]
 fn clone_joins_the_space_after_its_last_refusal() {
     let clone = code("kernel/src/syscall/clone.rs");
