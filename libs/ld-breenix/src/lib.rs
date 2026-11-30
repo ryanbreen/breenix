@@ -3,6 +3,9 @@
 
 //! Slice-based ELF64 dynamic linking for the Breenix interpreter.
 
+#[cfg(test)]
+extern crate std;
+
 mod elf;
 mod object;
 #[cfg(feature = "interpreter")]

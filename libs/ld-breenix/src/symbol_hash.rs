@@ -168,6 +168,12 @@ impl<'a> SymbolHash<'a> {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static HASH_COMPUTATIONS: core::cell::Cell<(usize, usize)> =
+        const { core::cell::Cell::new((0, 0)) };
+}
+
 pub(crate) struct SymbolName<'a> {
     pub bytes: &'a [u8],
     gnu: OnceCell<u32>,
@@ -185,6 +191,11 @@ impl<'a> SymbolName<'a> {
 
     pub(crate) fn gnu(&self) -> u32 {
         *self.gnu.get_or_init(|| {
+            #[cfg(test)]
+            HASH_COMPUTATIONS.with(|counts| {
+                let (gnu, sysv) = counts.get();
+                counts.set((gnu + 1, sysv));
+            });
             self.bytes.iter().fold(5381u32, |hash, &byte| {
                 hash.wrapping_mul(33).wrapping_add(u32::from(byte))
             })
@@ -193,6 +204,11 @@ impl<'a> SymbolName<'a> {
 
     fn sysv(&self) -> u32 {
         *self.sysv.get_or_init(|| {
+            #[cfg(test)]
+            HASH_COMPUTATIONS.with(|counts| {
+                let (gnu, sysv) = counts.get();
+                counts.set((gnu, sysv + 1));
+            });
             // gABI §8.5 folds the high nibble after incorporating each byte.
             let mut hash = 0u32;
             for &byte in self.bytes {

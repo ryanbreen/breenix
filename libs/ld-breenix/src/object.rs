@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod review_checks;
+
 use core::ops::Range;
 
 use crate::elf::{Bytes, Image, Machine, PF_R, PF_W, PT_DYNAMIC, PT_GNU_RELRO, PT_TLS};

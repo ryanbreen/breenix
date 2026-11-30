@@ -1,5 +1,10 @@
 use crate::{Error, ErrorKind};
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static PROGRAM_HEADERS_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 const ELF_HEADER_SIZE: u64 = 64;
 const PROGRAM_HEADER_SIZE: u64 = 56;
 pub(crate) const PT_LOAD: u32 = 1;
@@ -233,6 +238,8 @@ impl<'a> Image<'a> {
             .chunks_exact(PROGRAM_HEADER_SIZE as usize)
             .enumerate()
             .map(move |(i, data)| {
+                #[cfg(test)]
+                PROGRAM_HEADERS_READ.set(PROGRAM_HEADERS_READ.get() + 1);
                 let header = Bytes {
                     name: headers.name,
                     data,
