@@ -313,13 +313,14 @@ fn write_on(cpu: usize, generation: u64, f: impl FnOnce(&Cpu)) {
     });
 }
 
-/// `write_on` the current CPU, read with IRQs masked.
+/// `write_on` the current CPU. A migration between reading the CPU and
+/// entering is harmless: the writer leaves the count it raised.
 #[inline(always)]
 fn write(generation: u64, f: impl FnOnce(&Cpu)) {
     if generation == 0 {
         return;
     }
-    crate::arch_without_interrupts(|| write_on(this_cpu(), generation, f));
+    write_on(this_cpu(), generation, f);
 }
 
 /// The current thread's tid and owning pid (0 for a kernel thread).
