@@ -438,14 +438,6 @@ if [ "$BUILD" -eq 1 ]; then
         run_build "$ROOT/userspace/programs/build.sh" --arch aarch64 --rust-link
     fi
     if [ "$MODE" = suite ] && [[ ",$SUITE," =~ ,(rustc|cargo|self-host), ]]; then
-        KD_ARM_DIR="${BREENIX_KD_BUILD_DIR:-$ROOT/userspace/programs/target/kd/aarch64}"
-        K5_CACHE="${BREENIX_RUSTC_PORT_BUILDS:-$ROOT/build/rustc-port}"
-        BREENIX_KD_LIBC_INPUT="${BREENIX_KD_LIBC_INPUT:-${BREENIX_HOSTED_LIBC:-$K5_CACHE/shared-libc/libc.so}}"
-        if [ ! -f "$BREENIX_KD_LIBC_INPUT" ] || [ "$BREENIX_KD_LIBC_INPUT" -ef "$KD_ARM_DIR/libc.so" ]; then
-            echo "ARM rustc needs the pinned libc.so as BREENIX_HOSTED_LIBC outside the KD output directory" >&2
-            exit 1
-        fi
-        export BREENIX_KD_LIBC_INPUT
         if [[ ",$SUITE," == *,rustc,* ]]; then
             run_build "$ROOT/userspace/programs/build.sh" --arch aarch64 --hosted-bin suite-rustc --features rustc
         fi
@@ -457,8 +449,8 @@ if [ "$BUILD" -eq 1 ]; then
         fi
         run_build "$ROOT/userspace/programs/build.sh" --arch aarch64 --rustc
         if [[ ",$SUITE," != *,dynamic,* ]]; then
+            run_build "$ROOT/userspace/programs/build.sh" --arch aarch64 --kd-libc
             run_build "$ROOT/userspace/programs/build.sh" --arch aarch64 --kd-loader
-            cp "$BREENIX_KD_LIBC_INPUT" "$KD_ARM_DIR/libc.so"
         fi
     fi
     if [ "$MODE" = suite ] && [[ ",$SUITE," == *,dynamic,* ]]; then

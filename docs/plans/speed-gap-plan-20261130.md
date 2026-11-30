@@ -133,6 +133,7 @@ Each mechanism has an ID that the per-row sections and the fix list refer to.
   - The image's `libc.so` is built from the measured commit, by the same E6 runtime staging that builds `libc.a` (`scripts/stage-e6-runtime.py --shared-libc`).
   - The K5/K7 pin records take its new digest.
   - A host check fails when the staged `libc.so` and `libc.a` come from different source trees, so the two cannot drift apart again.
+  - F1 uses the image builders' existing `--kd-libc` path against the same checkout as the ordinary static build and checks the resulting DSO at image staging, because the current boot paths use KD and the K5/K7 digests record historical link inputs.
 
 ### M3. Per-return bookkeeping on each syscall and exception
 

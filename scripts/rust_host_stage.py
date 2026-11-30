@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'metal'))
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'rust-host'))
 import e6_toolchain
+import hosted_libc_abi
 from metal_root import require_e2fsprogs
 from userspace_generation import require_legacy
 
@@ -177,29 +178,38 @@ def rustc_fixture_entries(artifacts, sysroot, targets, k5, e6, *, arch='x86_64')
         yield name, targets / f'{target}.json', '0444', e6['targets'][name]
 
 
-def verify_hosted_libc(kd, records, k5, rustc, cargo, *, arch='x86_64'):
+def verify_hosted_libc(kd, records, k5, rustc, cargo, *, arch='x86_64', abi_reference=None):
     libc = kd / 'libc.so'
     pin = json.loads((records / f'hosted-libc-{arch}.json').read_text())['sha256']
     if arch == 'aarch64':
         pin = pin['libc.so']
         if pin != k5['hosted_link']['libc_sha256']:
             raise ValueError('ARM hosted libc and K5 build records disagree')
-        # QEMU builds its interpreter locally. It is separate from the pinned
-        # libc and K5 links; carry its digest into the image readback check.
-        runtime = {'ld-breenix.so': sha256(kd / 'ld-breenix.so'), 'libc.so': pin}
+        if sha256(abi_reference) != pin:
+            raise ValueError(f'{abi_reference}: SHA-256 differs from the K5 libc ABI reference')
+        libc_digest = sha256(libc)
+        count = hosted_libc_abi.check(rust_tools(), abi_reference, libc)
+        print(f'{libc}: retains {count} K5 exports and allocator has no getpid', flush=True)
+        if sha256(libc) != libc_digest:
+            raise ValueError(f'{libc}: changed during validation')
+        runtime = {'ld-breenix.so': sha256(kd / 'ld-breenix.so'), 'libc.so': libc_digest}
     else:
         runtime = json.loads((kd / 'build.json').read_text())
-    if runtime['libc.so'] != pin or sha256(libc) != pin:
-        raise ValueError(f'{libc}: SHA-256 differs from the hosted libc pin')
+        if runtime['libc.so'] != pin or sha256(libc) != pin:
+            raise ValueError(f'{libc}: SHA-256 differs from the hosted libc pin')
     verify_hosted_elf(libc, rustc / 'rustc', rustc / k5['hosted_link']['driver'], cargo,
                       arch=arch, interpreter=kd / 'ld-breenix.so' if arch == 'aarch64' else None)
     return runtime
 
 
-def verify_hosted_elf(libc, compiler, driver, cargo, *, arch='x86_64', interpreter=None):
+def rust_tools():
     libdir = subprocess.check_output(['rustc', '--print', 'target-libdir'], cwd=ROOT,
                                      text=True, timeout=10).strip()
-    readobj = Path(libdir).parent / 'bin/llvm-readobj'
+    return Path(libdir).parent / 'bin'
+
+
+def verify_hosted_elf(libc, compiler, driver, cargo, *, arch='x86_64', interpreter=None):
+    readobj = rust_tools() / 'llvm-readobj'
     elf_format = {'x86_64': 'elf64-x86-64', 'aarch64': 'elf64-littleaarch64'}[arch]
 
     def symbols(path, needed, soname=None):
@@ -429,8 +439,8 @@ def stage_hosted_toolchain(image, suites, release, artifacts, rust_link, sysroot
                 or (k6['rustc_sha256'], k6['rustc_commit']) !=
                 (k5['mac_rustc_sha256'], k5['fork_commit'])):
             raise ValueError('K7 and K6 compiler identities must match the K5 build record')
-        if arch == 'aarch64' and k7['libc_sha256'] != kd_record['libc.so']:
-            raise ValueError('ARM K7 and hosted libc build records disagree')
+        if arch == 'aarch64' and k7['libc_sha256'] != k5['hosted_link']['libc_sha256']:
+            raise ValueError('ARM K7 and K5 libc link records disagree')
         if self_host:
             files.extend(tool_target_link_inputs(capture, e6))
         else:
@@ -526,7 +536,11 @@ def main():
         k5 = json.loads((records / f'k5/{args.arch}.json').read_text())
         cargo = k7_stage / 'bin/cargo' if cargo_needed else None
         require_legacy(args.image, release, kd, sysroot, capture, rustc, rust_link, fixture, cargo)
-        kd_record = verify_hosted_libc(kd, records, k5, rustc, cargo, arch=args.arch)
+        abi_reference = Path(os.environ.get('BREENIX_KD_LIBC_INPUT')
+                             or os.environ.get('BREENIX_HOSTED_LIBC')
+                             or cache / 'shared-libc/libc.so').expanduser()
+        kd_record = verify_hosted_libc(kd, records, k5, rustc, cargo,
+                                      arch=args.arch, abi_reference=abi_reference)
 
     staged = stage_cxx_runtime(args.image, args.suite, release / 'suite-cxx-runtime',
                                [PROGRAMS / 'target/cxx-runtime' / args.arch / name for name in CXX_PROBES])
