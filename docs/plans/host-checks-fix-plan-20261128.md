@@ -988,3 +988,24 @@ remaining. `pipe_fifo_blocking_structure` passed 16 cases and retained its five
 independent baseline failures. The full baseline was run once, and only the fixture
 commands whose inputs changed during repair were retried. The selected logs are in
 `target/host-checks/dev115/final/`. Both runs logged zero guard refusals.
+
+## DEV-116 lane B follow-up, 2026-11-30
+
+| Ruling | Resolution and DEV-39(2) details |
+| --- | --- |
+| DEV-116(1) | Network init reserves frames through private builders and hands a finished pool to TCP and to the VirtIO MMIO device. VirtIO MMIO keeps its partial-allocation and queue-depth fallback, and waits to program the data queues until the receive pool and spare capacity have been provisioned. The slot array has boot lifetime because frame handles cross the TCP and DMA boundaries independently of the pool. |
+| DEV-116(2) | The boot-only IPC accessor snapshots a writer's membership and occupancy under the pipe buffer lock. The syscall still checks descriptor identity and snapshots scheduler state after the pipe accessor returns. |
+| DEV-116(3) | Gus Kit's `guskit/files.rs::encode` already calls `libimg-encode` directly. Commit `565bb411c` had already made the `libuitest` edge optional and gated it by `suite-artifacts`. The guard permits one direct call in that named function, checks the suite feature edge and keeps the B26 upload restrictions. |
+| DEV-116(4) | `gt710_core_modes_test.py` runs the production mode queries and native install code with modeled hardware. It checks the published dimensions and scales, including extension slots, and retains both reports across catalogue replacement. No address-space stand-in is needed because these paths operate on display state and copy ABI records. `gt710_window_lifetime_test.py` is a separate exit and remnant fixture and still needs the E2.8 address-space seam. |
+| DEV-116(5) | The SDK isolation guard accepts non-executable Markdown prose and scans build inputs and tracked generated code. The E6 sysroot builder had a real dependency on an SDK shell helper, so the two builders now share the same archive marker check outside the SDK tree. |
+| DEV-116(6) | The compositor shutdown check searches `Process::try_new` for the call to `try_with_fd_table`, so the fork child's call cannot satisfy it. |
+
+The new packet provisioning, pipe observation and SDK isolation checks failed on the parent. The
+scratch controls reintroduced shared packet provisioning and a raw lock, suppressed a queued
+writer, planted an encoder reference in the save module's render function, dropped the native
+extension modes, added SDK dependencies to build and generated inputs, and removed the direct
+spawn constructor link. The respective checks rejected the controls. Local evidence is in
+`target/dev116/mutation-*.log` and the scoped guarded run is under `target/dev116/final/`.
+
+The remaining DEV-115 clusters stay in [the inventory](host-checks-inventory-20261130.md).
+Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).

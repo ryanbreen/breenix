@@ -20,7 +20,7 @@ struct Slot {
     refs: AtomicUsize,
 }
 
-/// Init owns this builder exclusively. Frames cannot escape while it grows.
+/// Init grows this builder and consumes it to expose frame handles.
 pub struct FramePoolBuilder<const N: usize> {
     slots: Vec<Slot>,
 }
