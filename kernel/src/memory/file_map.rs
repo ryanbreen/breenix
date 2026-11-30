@@ -1825,6 +1825,17 @@ impl Binding {
             rec.pages = vma.size() / PAGE_SIZE;
         }
     }
+
+    /// The profiler's identity of the file this binding maps (its mount and
+    /// inode) and the file page at `address`, or `u64::MAX` when the cache is
+    /// busy or the binding's record is gone.
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    pub(crate) fn profile_identity(&self, address: u64) -> (usize, u64, u64) {
+        let page = self.handle.map.state.inner.try_lock().and_then(|mut inner| {
+            inner.rec_mut(self.id).filter(|rec| address >= rec.va).map(|rec| rec.index(address))
+        });
+        (self.handle.mount, self.handle.ino, page.unwrap_or(u64::MAX))
+    }
 }
 
 impl Drop for Binding {

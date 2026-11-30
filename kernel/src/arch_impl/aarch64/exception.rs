@@ -983,6 +983,10 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 }
             }
 
+            // The profiler's fault accounting, to this arm's end.
+            #[cfg(feature = "profile")]
+            let _profile_fault = crate::profile::FaultScope::enter();
+
             // The fault's regime (E2.9, `memory::fault::Regime`): an EL0
             // fault, or the user-copy routine's, taken with IRQs unmasked
             // may sleep and restart; it is released before any signal is
@@ -998,6 +1002,8 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
 
             // Try to handle as CoW fault first
             if handle_cow_fault_arm64(far, iss, ec == exception_class::DATA_ABORT_LOWER, &regime) {
+                #[cfg(feature = "profile")]
+                crate::profile::fault_kind(crate::profile::FAULT_COW);
                 // CoW fault handled successfully, return to userspace
                 #[cfg(all(
                     target_arch = "aarch64",
@@ -1031,6 +1037,8 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             if (from_el0 || crate::syscall::userptr::uaccess_fixup(frame_ref.elr, far).is_some())
                 && handle_stack_growth_arm64(far, iss, from_el0, &regime)
             {
+                #[cfg(feature = "profile")]
+                crate::profile::fault_kind(crate::profile::FAULT_ANON);
                 return;
             }
 
@@ -1378,6 +1386,8 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
         }
 
         exception_class::INSTRUCTION_ABORT_LOWER | exception_class::INSTRUCTION_ABORT_SAME => {
+            #[cfg(feature = "profile")]
+            let _profile_fault = crate::profile::FaultScope::enter();
             let frame_ref = unsafe { &mut *frame };
             let ifsc = (iss & 0x3F) as u16;
             let from_el0 = (frame_ref.spsr & 0xF) == 0;
@@ -2681,6 +2691,8 @@ impl Drop for KernelTime {
 /// This is the main IRQ dispatch point for ARM64.
 #[no_mangle]
 pub extern "C" fn handle_irq(frame: *const Aarch64ExceptionFrame) {
+    #[cfg(feature = "profile")]
+    let _profile_irq = crate::profile::IrqScope::enter(frame);
     super::irq_mask_account::taken_irq();
     crate::tracing::providers::counters::count_irq();
     let have_percpu = crate::per_cpu_aarch64::is_initialized();

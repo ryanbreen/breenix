@@ -203,6 +203,12 @@ path = "src/nonblock_test.rs"
 name = "brk_test"
 path = "src/brk_test.rs"
 
+# Drives the profiling instrument of a kernel built with `profile` (the bench
+# rig's profile mode uploads it; it is not installed in the image).
+[[bin]]
+name = "bprof"
+path = "src/bprof.rs"
+
 # Phase 2: Fork-dependent programs
 [[bin]]
 name = "fork_test"

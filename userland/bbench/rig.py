@@ -97,6 +97,8 @@ EDK2 = Path("/opt/homebrew/share/qemu/edk2-aarch64-code.fd")
 FORK_BASE = {"channel": "nightly-2025-06-24",
              "commit": "706f244db581212cabf2e619e0113d70999b2bbe"}
 LINUX_HOME = "/home/bench"
+# The Breenix guest's sshtest home: the test key's directory (scripts/create_ext2_disk.sh).
+BREENIX_HOME = "/etc/breenix/test-ssh/home"
 LINUX_TOOLCHAIN = (f"{LINUX_HOME}/.rustup/toolchains/{FORK_BASE['channel']}"
                    "-aarch64-unknown-linux-gnu/bin")
 
@@ -324,7 +326,7 @@ class Guest:
         self.profiles = []
         self.key = LINUX_KEY if system == "linux" else BREENIX_KEY
         self.user = "bench" if system == "linux" else "sshtest"
-        self.home = LINUX_HOME if system == "linux" else "/etc/breenix/test-ssh/home"
+        self.home = LINUX_HOME if system == "linux" else BREENIX_HOME
         self.known_hosts = run_dir / f"known_hosts-{system}"
 
     def argv(self):
