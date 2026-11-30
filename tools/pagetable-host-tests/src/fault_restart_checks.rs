@@ -20,7 +20,7 @@
 //!
 //! The #3377 review's cases (a kill pending when a wake wins, a kill in one
 //! of a handler's steps, a wait that cannot register) fail on the review
-//! seam (`FaultSteps::step` runs every step; `kill_pending` is not read; a
+//! seam (`FaultSteps::step` runs each step; `kill_pending` is not read; a
 //! park with no queue entry is out of memory) on their outcome.
 use crate::address_space_checks::HostCpu;
 use crate::memory::address_space_core::{
@@ -380,8 +380,8 @@ fn a_kill_in_one_step_ends_the_handler_before_the_next_step() {
 #[test]
 fn a_wait_that_cannot_register_refaults_and_a_reclaim_wait_fails() {
     // The mapping lock held by a munmap; the park finds no memory for its
-    // queue entry. The fault refaults (`Busy`), as before E2.9, and waits
-    // for nothing a frame would buy.
+    // queue entry. The fault refaults (`Busy`), as before E2.9: the wait
+    // was for progress that needs no frame.
     let space = self::space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
     let frames = Frames::with(&[100]);
     let lookups = Cell::new(0);
