@@ -17,13 +17,29 @@
 //! - One control operation runs at a time (`control`); a second is refused
 //!   rather than made to spin, because control runs in preemptible syscall
 //!   context.
+//! - The capture's contents have a number that each open, close and clear
+//!   changes. A dump read in several operations pins the number it began on,
+//!   and a read of other contents is refused (`Control::dump`): a dump that
+//!   spans a reset or a new capture fails instead of mixing the two
+//!   (claim-lint:ok: tests/profile_gate.rs drives that interleaving).
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 pub struct Gate<const CPUS: usize> {
     active: AtomicBool,
     generation: AtomicU64,
     control: AtomicBool,
+    /// The contents' number; only the control token's holder changes it.
+    contents: AtomicU64,
     writers: [AtomicU32; CPUS],
+}
+
+/// Why a dump read is refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DumpRefusal {
+    /// A capture is live, so its contents are still changing.
+    Live,
+    /// The contents changed since the dump pinned them.
+    Stale,
 }
 
 impl<const CPUS: usize> Gate<CPUS> {
@@ -32,7 +48,8 @@ impl<const CPUS: usize> Gate<CPUS> {
             active: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             control: AtomicBool::new(false),
-            writers: [const { AtomicU32::new(0) }; CPUS],
+            contents: AtomicU64::new(0),
+            writers:[const { AtomicU32::new(0) }; CPUS],
         }
     }
 
@@ -110,6 +127,7 @@ impl<const CPUS: usize> Control<'_, CPUS> {
         // Only the control token's holder changes the generation.
         let generation = self.gate.generation.load(Ordering::Relaxed).wrapping_add(1).max(1);
         self.gate.generation.store(generation, Ordering::SeqCst);
+        self.changed();
         self.gate.active.store(true, Ordering::SeqCst);
         generation
     }
@@ -125,7 +143,33 @@ impl<const CPUS: usize> Control<'_, CPUS> {
                 spin();
             }
         }
+        self.changed();
         true
+    }
+
+    /// The caller cleared the capture's state.
+    pub fn clear(&self) {
+        self.changed();
+    }
+
+    /// The contents' number, for a dump to pin.
+    pub fn contents(&self) -> u64 {
+        self.gate.contents.load(Ordering::Relaxed)
+    }
+
+    /// Whether a dump that pinned `pin` may read now.
+    pub fn dump(&self, pin: u64) -> Result<(), DumpRefusal> {
+        if self.gate.active.load(Ordering::SeqCst) {
+            Err(DumpRefusal::Live)
+        } else if self.contents() != pin {
+            Err(DumpRefusal::Stale)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn changed(&self) {
+        self.gate.contents.fetch_add(1, Ordering::Relaxed);
     }
 }
 

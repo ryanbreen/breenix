@@ -16,12 +16,17 @@ const OP_RESET: u64 = 2;
 const OP_DUMP_SIZE: u64 = 3;
 const OP_DUMP_READ: u64 = 4;
 const OP_STATUS: u64 = 5;
+const OP_DUMP_PIN: u64 = 6;
 const CHUNK: usize = 1 << 20;
 
 fn call(op: u64, a1: u64, a2: u64, a3: u64) -> Result<u64, i64> {
+    call5(op, a1, a2, a3, 0)
+}
+
+fn call5(op: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> Result<u64, i64> {
     // SAFETY: the profile syscall reads its arguments as integers and writes
     // only into the buffer a dump read names.
-    let value = unsafe { libbreenix::syscall::raw::syscall4(SYSCALL, op, a1, a2, a3) };
+    let value = unsafe { libbreenix::syscall::raw::syscall5(SYSCALL, op, a1, a2, a3, a4) };
     let signed = value as i64;
     if (-4095..0).contains(&signed) {
         Err(-signed)
@@ -37,8 +42,18 @@ fn checked(what: &str, op: u64) {
     }
 }
 
+/// Write the dump to `path`. Each step names the contents pinned first, so a
+/// reset or a new capture meanwhile fails the dump (ESTALE) instead of
+/// splicing two captures.
 fn dump(path: &str) {
-    let size = match call(OP_DUMP_SIZE, 0, 0, 0) {
+    let pin = match call(OP_DUMP_PIN, 0, 0, 0) {
+        Ok(pin) => pin,
+        Err(errno) => {
+            eprintln!("bprof: dump pin failed: errno {errno}");
+            exit(1);
+        }
+    };
+    let size = match call(OP_DUMP_SIZE, pin, 0, 0) {
         Ok(size) => size as usize,
         Err(errno) => {
             eprintln!("bprof: dump size failed: errno {errno}");
@@ -48,7 +63,7 @@ fn dump(path: &str) {
     let mut bytes = Vec::with_capacity(size);
     let mut chunk = vec![0u8; CHUNK];
     while bytes.len() < size {
-        match call(OP_DUMP_READ, bytes.len() as u64, chunk.as_mut_ptr() as u64, CHUNK as u64) {
+        match call5(OP_DUMP_READ, bytes.len() as u64, chunk.as_mut_ptr() as u64, CHUNK as u64, pin) {
             Ok(0) => break,
             Ok(read) => bytes.extend_from_slice(&chunk[..read as usize]),
             Err(errno) => {

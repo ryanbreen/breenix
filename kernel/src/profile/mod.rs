@@ -867,6 +867,7 @@ const OP_RESET: u64 = 2;
 const OP_DUMP_SIZE: u64 = 3;
 const OP_DUMP_READ: u64 = 4;
 const OP_STATUS: u64 = 5;
+const OP_DUMP_PIN: u64 = 6;
 /// The most one dump read copies.
 const DUMP_CHUNK: usize = 1 << 20;
 
@@ -874,12 +875,17 @@ const EINVAL: u64 = 22;
 const EBUSY: u64 = 16;
 const ENOMEM: u64 = 12;
 const EFAULT: u64 = 14;
+const ESTALE: u64 = 116;
 
 type Control<'a> = gate::Control<'a, MAX_CPUS>;
 
-/// `profile(op, a1, a2, a3)`: start, stop, reset, the dump's size, read the
-/// dump at an offset into a buffer, or the status (1 while started). One
-/// operation other than status runs at a time; another gets EBUSY.
+/// `profile(op, a1, a2, a3, a4)`: start, stop, reset, the status (1 while
+/// started), and the three steps of a dump: its pin (`OP_DUMP_PIN`), its size
+/// (`a1` the pin) and a read (`a1` offset, `a2` buffer, `a3` length, `a4` the
+/// pin). A dump step is EBUSY while a capture is live and ESTALE once the
+/// contents it pinned have changed, so a dump spanning a reset or a new
+/// capture fails rather than mixing the two.
+/// One operation other than status runs at a time; another gets EBUSY.
 pub fn sys_profile(args: [u64; 6]) -> SyscallResult {
     if args[0] == OP_STATUS {
         return SyscallResult::Ok(u64::from(active()));
@@ -895,16 +901,31 @@ pub fn sys_profile(args: [u64; 6]) -> SyscallResult {
                 return SyscallResult::Err(EBUSY);
             }
             reset_state();
+            control.clear();
             SyscallResult::Ok(0)
         }
-        OP_DUMP_SIZE => {
+        OP_DUMP_PIN => {
             if active() {
                 return SyscallResult::Err(EBUSY);
             }
-            SyscallResult::Ok(dump_size() as u64)
+            SyscallResult::Ok(control.contents())
         }
-        OP_DUMP_READ => dump_read(args[1], args[2], args[3]),
+        OP_DUMP_SIZE => match control.dump(args[1]) {
+            Ok(()) => SyscallResult::Ok(dump_size() as u64),
+            Err(refusal) => SyscallResult::Err(refused(refusal)),
+        },
+        OP_DUMP_READ => match control.dump(args[4]) {
+            Ok(()) => dump_read(args[1], args[2], args[3]),
+            Err(refusal) => SyscallResult::Err(refused(refusal)),
+        },
         _ => SyscallResult::Err(EINVAL),
+    }
+}
+
+fn refused(refusal: gate::DumpRefusal) -> u64 {
+    match refusal {
+        gate::DumpRefusal::Live => EBUSY,
+        gate::DumpRefusal::Stale => ESTALE,
     }
 }
 
@@ -1156,10 +1177,9 @@ fn dump_size() -> usize {
     window.position as usize
 }
 
+/// The caller holds the control token, and the contents are the ones the
+/// dump pinned (`gate::Control::dump`).
 fn dump_read(offset: u64, buffer: u64, len: u64) -> SyscallResult {
-    if active() {
-        return SyscallResult::Err(EBUSY);
-    }
     let len = (len as usize).min(DUMP_CHUNK);
     let mut out: Vec<u8> = Vec::new();
     if out.try_reserve_exact(len).is_err() {
