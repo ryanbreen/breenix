@@ -22,6 +22,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -193,7 +194,42 @@ def fmt(value, unit):
     return f"{value:.4g} {unit}"
 
 
-def summarize(out, rows, baseline=None, linux=None, meta=None):
+def timed_seconds(directory):
+    """The seconds bbench timed for a row in its receipt (its fields, summed)."""
+    try:
+        info = json.loads((directory / "row.json").read_text())
+        receipt = json.loads((directory / "receipt.json").read_text())
+    except (OSError, ValueError):
+        return None
+    row = next((row for row in tables.ROWS if row.id == info["row"]), None)
+    if row is None or receipt.get("error"):
+        return None
+    try:
+        return sum(receipt["wall_ns"] if field == "wall_ns" else receipt["metrics"][field]
+                   for field in row.fields) / 1e9
+    except KeyError:
+        return None
+
+
+def reanalyse(out, rows):
+    """Rewrite each row's report from its saved dump, against OUT's profiled kernel."""
+    kernel = out / "kernel-aarch64-profile"
+    symbolizer = bprof_report.Symbolizer(bprof_report.find_symbolizer())
+    elves = bprof_report.index_elves(userland_elves())
+    for row_id in rows:
+        directory = out / row_id
+        dump_path = directory / "profile.bin"
+        if not dump_path.exists():
+            continue
+        info = json.loads((directory / "row.json").read_text())
+        report = bprof_report.analyse(bprof_report.parse_dump(dump_path.read_bytes()), kernel,
+                                      elves, symbolizer)
+        (directory / "report.md").write_text(
+            bprof_report.render(f"{row_id} (case {info['case']})", report))
+        (directory / "report.json").write_text(json.dumps(report, indent=1) + "\n")
+
+
+def summarize(out, rows, baseline=None, linux=None, meta=None, notes=None):
     """OUT/SUMMARY.md from each row's report.json and row.json."""
     base_series, base = baseline_rows(baseline) if baseline else (None, {})
     linux_rows = baseline_rows(linux)[1] if linux else {}
@@ -213,6 +249,8 @@ def summarize(out, rows, baseline=None, linux=None, meta=None):
               "Syscall times run from entry to exit and include blocking. Rows that share a bbench "
               "case (small-files, sequential, file-map, rustc-version) share one profile: the "
               "syscall table shows which part belongs to which row.", ""]
+    if notes:
+        lines += [Path(notes).read_text().rstrip("\n"), ""]
     lines += ["## Overhead", "", "| row | unprofiled median (Breenix) | Linux median | profiled | profiled time / unprofiled time |",
               "|---|---:|---:|---:|---:|"]
     for row_id in rows:
@@ -228,6 +266,37 @@ def summarize(out, rows, baseline=None, linux=None, meta=None):
         lines.append(f"| {row_id} | {fmt(median, unit)} | {fmt(linux_rows.get(row_id, {}).get('median'), unit)} "
                      f"| {fmt(profiled, unit)}{'' if not info.get('error') else ' (' + str(info['error'])[:60] + ')'} "
                      f"| {ratio} |")
+    lines.append("")
+    lines += ["## At a glance", "",
+              "Each row's Breenix/Linux time ratio from the baseline series, the time bbench timed "
+              "for the row beside the profiled window (the whole bbench case: setup, every row of "
+              "the case, cleanup), and the window's three largest non-idle parts of CPU time with "
+              "its top kernel function. Where the timed part is a small slice of the window, the "
+              "row's own syscalls in its section's syscall table are the precise attribution.", "",
+              "| row | Breenix/Linux | timed | window | busy CPU-s | largest parts (CPU-s) | top kernel function |",
+              "|---|---:|---:|---:|---:|---|---|"]
+    for row_id in rows:
+        report_path = out / row_id / "report.json"
+        if not report_path.exists():
+            lines.append(f"| {row_id} | - | - | - | - | not profiled | - |")
+            continue
+        report = json.loads(report_path.read_text())
+        timed = timed_seconds(out / row_id)
+        breenix, other = base.get(row_id, {}), linux_rows.get(row_id, {})
+        ratio = "-"
+        if breenix.get("median") and other.get("median"):
+            value = (other["median"] / breenix["median"] if breenix.get("better") == "higher"
+                     else breenix["median"] / other["median"])
+            ratio = f"{value:.1f}x"
+        parts = sorted(((name, value) for name, value in report["split"].items() if name != "idle"),
+                       key=lambda item: -item[1])
+        busy = sum(value for _, value in parts)
+        largest = "; ".join(f"{name} {value:.3f}" for name, value in parts[:3])
+        top = report["kernel_functions"][0][0] if report["kernel_functions"] else "-"
+        top = re.sub(r"::h[0-9a-f]{16}.*$", "", top)[:70]
+        timed_text = f"{timed:.4g} s" if timed is not None else "-"
+        lines.append(f"| {row_id} | {ratio} | {timed_text} | {report['window_s']:.3f} s | {busy:.3f} | "
+                     f"{largest} | `{top}` |")
     lines.append("")
     for row_id in rows:
         report_path = out / row_id / "report.md"
@@ -252,11 +321,14 @@ def main(argv=None):
                         "(default: ~/Library/Caches/breenix-bench/profiles/RUN)")
     parser.add_argument("--baseline", type=Path, help="a Breenix series file for SUMMARY.md")
     parser.add_argument("--linux", type=Path, help="the baseline's Linux series file")
+    parser.add_argument("--notes", type=Path, help="Markdown inserted into SUMMARY.md after its preamble")
     parser.add_argument("--headed", action="store_true")
     parser.add_argument("--warmup", action="store_true",
                         help="run each case once unprofiled, then profile its second sample")
     parser.add_argument("--summary-only", action="store_true",
                         help="rewrite SUMMARY.md from OUT's reports without booting")
+    parser.add_argument("--reanalyse", action="store_true",
+                        help="with --summary-only, first rewrite each row's report from its dump")
     parser.add_argument("--build-kernel-only", action="store_true",
                         help="build the profiled kernel and stop (the launcher runs this first)")
     parser.add_argument("--prebuilt-kernel", action="store_true",
@@ -275,7 +347,9 @@ def main(argv=None):
     meta_path = out / "profile-run.json"
     if args.summary_only:
         meta = json.loads(meta_path.read_text()) if meta_path.exists() else None
-        summarize(out, rows, args.baseline, args.linux, meta)
+        if args.reanalyse:
+            reanalyse(out, rows)
+        summarize(out, rows, args.baseline, args.linux, meta, args.notes)
         return 0
     if rig.git("status", "--porcelain", "--untracked-files=no"):
         parser.error("commit the tree first: the profile records its commit")
@@ -309,7 +383,7 @@ def main(argv=None):
         rig.remove_run_disks(profile.run_dir)
     shutil.copyfile(profile.kernel, out / "kernel-aarch64-profile")
     meta_path.write_text(json.dumps(meta, indent=1) + "\n")
-    summarize(out, rows, args.baseline, args.linux, meta)
+    summarize(out, rows, args.baseline, args.linux, meta, args.notes)
     print(f"profile reports in {out}")
     return 0
 

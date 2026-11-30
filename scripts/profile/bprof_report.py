@@ -318,7 +318,7 @@ def category(sample, syscall_name):
     if ctx & 0xFFFF0000 == CTX_FAULT:
         kind = ctx & 0xFFFF
         if kind == FAULT_PENDING:
-            return "kernel-fault (kind not yet decided when sampled)"
+            return "kernel-fault (sampled before its end; kinds: fault table)"
         return f"kernel-fault {FAULT_KINDS[kind] if kind < len(FAULT_KINDS) else kind}"
     if sample["flags"] & FLAG_KTHREAD:
         return "kernel-thread"
@@ -495,12 +495,12 @@ def render(name, report):
               "| syscall | nr | count | completed | total ms (entry to exit) | mean µs | max µs | sampled CPU ms |",
               "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for row in report["syscalls"][:30]:
-        mean = f"{row['mean_us']:.1f}" if row["mean_us"] is not None else "-"
+        mean = f"{row['mean_us']:.3g}" if row["mean_us"] is not None else "-"
         lines.append(f"| {row['name']} | {row['number']} | {row['count']} | {row['done']} | "
                      f"{row['total_s'] * 1e3:.2f} | {mean} | {row['max_us']:.0f} | {row['cpu_s'] * 1e3:.2f} |")
     lines += ["", "### Page faults", "", "| kind | count | total ms | mean µs |", "|---|---:|---:|---:|"]
     for row in report["faults"]:
-        mean = f"{row['mean_us']:.1f}" if row["mean_us"] is not None else "-"
+        mean = f"{row['mean_us']:.3g}" if row["mean_us"] is not None else "-"
         lines.append(f"| {row['kind']} | {row['count']} | {row['total_s'] * 1e3:.2f} | {mean} |")
     lines += ["", "### Block I/O", "", "| kind | requests | MiB | wait ms |", "|---|---:|---:|---:|"]
     for row in report["block"]:
