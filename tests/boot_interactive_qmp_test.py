@@ -341,7 +341,7 @@ fi
         scripts = self.copy_hosted_stage_scripts("userspace-manifest.py")
         for name in ("userspace-manifest.py", "rust_host_stage.py"):
             with self.subTest(script=name):
-                result = subprocess.run(["python3", "-E", "-s", scripts / name, "--help"],
+                result = subprocess.run(["python3", "-E", "-S", scripts / name, "--help"],
                                         cwd=self.root, capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
