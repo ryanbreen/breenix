@@ -228,6 +228,22 @@ fn markdown_inputs_resolve_parent_paths_from_the_reader() {
 }
 
 #[test]
+fn markdown_inputs_keep_manifest_dir_path_suffixes() {
+    let by_name = HashMap::from([(
+        "manifest-input.md",
+        vec!["docs/fs/manifest-input.md", "archive/manifest-input.md"],
+    )]);
+    let mut inputs = HashSet::new();
+    add_markdown_inputs(
+        "tools/example/tests/format_doc.rs",
+        r#"let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/fs/manifest-input.md");"#,
+        &by_name,
+        &mut inputs,
+    );
+    assert_eq!(inputs, HashSet::from(["docs/fs/manifest-input.md".to_owned()]));
+}
+
+#[test]
 fn only_the_sdk_suite_reaches_the_sdk() {
     let root = repo_root();
     let inputs = markdown_inputs(&root);
