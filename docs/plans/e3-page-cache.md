@@ -3036,7 +3036,12 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-11, populations fill first.** `syscall::memory_advice::populate` (mlock, mlockall's future
   locking) calls `file_map::prefill_for_population` for each page, which fills an absent file page with
   no VM lock held, because the population itself runs under the mapping lock and could not. MAP_POPULATE
-  and MAP_LOCKED mappings stay eager in `map_file`.
+  and MAP_LOCKED mappings stay eager in `map_file`, and so does a mapping made under mlockall(MCL_FUTURE)
+  without MCL_ONFAULT (`file_map::mmap_populates`), so a read error refuses that mmap before publication
+  as it did before E3-11. The lock state is the one `sys_mmap` reads when it places the mapping; an
+  mlockall that lands between placement and publication still locks the range (`record_future`), and
+  its pages then fill after publication with the error dropped, as mlockall(MCL_CURRENT)'s own
+  population drops it.
 - **E3-11, the checks.** "mmap populates no PTEs" is checked as "mmap's population puts no page in the
   cache", because `map_file` installed no entry before E3-11 either. The checks are host tests in
   `tools/vfs-host-tests/tests/mapped_coherence.rs` through `HostBinding::fault`, which runs the

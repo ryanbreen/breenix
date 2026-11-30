@@ -3935,14 +3935,14 @@ pub(crate) fn populate_stream(
 
 /// Whether mmap populates a file mapping with the mmap `flags` before it
 /// publishes it (docs/plans/e3-page-cache.md 9.1, E3-11): MAP_POPULATE and
-/// MAP_LOCKED ask for that. `locks_future` is whether mlockall(MCL_FUTURE),
-/// without MCL_ONFAULT, holds for the process.
+/// MAP_LOCKED ask for that, and so does `locks_future`, whether
+/// mlockall(MCL_FUTURE) without MCL_ONFAULT holds for the process, which
+/// locks the new mapping. A populated mapping's read error refuses the mmap
+/// before publication; the population after it only maps entries.
 pub(crate) fn mmap_populates(flags: u32, locks_future: bool) -> bool {
     const MAP_LOCKED: u32 = 0x2000;
     const MAP_POPULATE: u32 = 0x8000;
-    // The review check's seam: the decision before the review of #3406.
-    let _ = locks_future;
-    flags & (MAP_LOCKED | MAP_POPULATE) != 0
+    locks_future || flags & (MAP_LOCKED | MAP_POPULATE) != 0
 }
 
 /// The population mmap makes before it binds `count` pages from `first`
