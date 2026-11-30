@@ -2,9 +2,9 @@
 //! driven natively on an AArch64 host through the kernel's own
 //! `mem_routines.S` and checked against a byte-at-a-time reference.
 //!
-//! Each case runs every length from 0 to 300 at every source and destination
-//! alignment from 0 to 15 and compares the whole buffer, guard bytes on both
-//! sides included, with the reference. `memmove` runs each case in both
+//! Each case runs the 301 lengths 0..=300 at the 16 x 16 source and
+//! destination alignments 0..15 and compares the whole buffer, guard bytes on
+//! both sides included, with the reference. `memmove` runs each case in both
 //! overlap directions. `memset` runs with `DC ZVA` off and with the host's own
 //! block size from DCZID_EL0, so both of its zeroing paths are exercised.
 //!
@@ -87,7 +87,7 @@ extern "C" {
 
 const MAX_LEN: usize = 300;
 const ALIGNS: usize = 16;
-/// Guard bytes on each side of every region the routines may touch.
+/// Guard bytes on each side of the region the routines may touch.
 const GUARD: usize = 64;
 
 /// A 4 KiB-aligned heap buffer, so `base + offset` has a known alignment.
@@ -99,7 +99,7 @@ struct Buffer {
 impl Buffer {
     fn new(len: usize) -> Self {
         let layout = Layout::from_size_align(len, 4096).unwrap();
-        // SAFETY: the layout has a non-zero size.
+        // SAFETY: the layout's size is above 0.
         let ptr = unsafe { alloc(layout) };
         assert!(!ptr.is_null());
         Buffer { ptr, layout }
@@ -124,8 +124,8 @@ impl Drop for Buffer {
     }
 }
 
-/// A byte pattern with no period that divides 8, so a word taken from the
-/// wrong offset never matches.
+/// A pseudo-random byte pattern (xorshift), so a byte taken from the wrong
+/// offset is unlikely to match the expected one.
 fn fill_pattern(bytes: &mut [u8], seed: u32) {
     let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
     for byte in bytes {
@@ -187,7 +187,8 @@ fn overlapping_distances(len: usize, src_align: usize, dst_align: usize) -> Vec<
 
 #[test]
 fn memmove_matches_bytes_in_both_overlap_directions() {
-    let reach = MAX_LEN + ALIGNS;
+    // A multiple of 16, so `from` has exactly `src_align`'s alignment.
+    let reach = (MAX_LEN + ALIGNS).next_multiple_of(ALIGNS);
     let span = GUARD + reach + ALIGNS + MAX_LEN + reach + GUARD;
     let mut buffer = Buffer::new(span);
     let mut directions = [0usize; 2];
@@ -217,7 +218,7 @@ fn memmove_matches_bytes_in_both_overlap_directions() {
             }
         }
     }
-    // Both directions ran at every length that can overlap.
+    // Each direction ran.
     assert!(directions[0] > 0 && directions[1] > 0, "{directions:?}");
 }
 
@@ -229,7 +230,8 @@ fn memmove_without_overlap_and_onto_itself() {
         for src_align in 0..ALIGNS {
             for dst_align in 0..ALIGNS {
                 let low = GUARD + src_align;
-                let high = GUARD + ALIGNS + MAX_LEN + GUARD + dst_align;
+                let high = (GUARD + ALIGNS + MAX_LEN + GUARD).next_multiple_of(ALIGNS) + dst_align;
+                assert_eq!((low % ALIGNS, high % ALIGNS), (src_align, dst_align));
                 for (from, to) in [(low, high), (high, low), (low, low)] {
                     fill_pattern(buffer.bytes(), (len * 4096 + from * 64 + to) as u32 + 3);
                     let mut expected = buffer.bytes().to_vec();
