@@ -840,14 +840,23 @@ fn a_mapped_store_on_a_full_volume_fails_fsync_with_enospc_and_keeps_its_bytes()
     write_at(&fs, &f, 0, &[b'A'; BS]);
     fs.fsync(&f, false).unwrap();
     let binding = bind_host(f.clone(), BS as u64, true, true, true);
-    let fill = create(&fs, b"fill");
-    // Fill until a round after a publication adds no block: admission's
-    // worst-case reservation gives space back once a generation installs.
+    fill_volume(&fs);
+    binding.store(0, b'M').unwrap();
+    assert_eq!(fs.fsync(&f, false), Err(Errno(ENOSPC)), "f's fsync on the full volume");
+    assert_eq!(binding.load(0), Ok(b'M'), "the stored byte");
+    assert!(f.map.has_dirty(), "the refused page left dirty custody");
+}
+
+/// Fill `fs` through a new file `fill` until a round after a publication adds
+/// no block (admission's worst-case reservation gives space back once a
+/// generation installs), and return that file.
+fn fill_volume(fs: &Fs) -> Arc<VNode> {
+    let fill = create(fs, b"fill");
     let mut at = 0u64;
     loop {
         let round = at;
         for chunk in [256 * BS, BS] {
-            while let Ok(n) = write(&fs, &fill, at, &vec![b'F'; chunk]) {
+            while let Ok(n) = write(fs, &fill, at, &vec![b'F'; chunk]) {
                 if n == 0 {
                     break;
                 }
@@ -859,10 +868,61 @@ fn a_mapped_store_on_a_full_volume_fails_fsync_with_enospc_and_keeps_its_bytes()
             break;
         }
     }
-    binding.store(0, b'M').unwrap();
+    fill
+}
+
+/// Run `op` on its own thread and give its result if it returns within
+/// 10 s; past that, the thread is left parked and the result is empty.
+fn within_10s<T: Send + 'static>(op: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(op());
+    });
+    finished.recv_timeout(std::time::Duration::from_secs(10)).ok()
+}
+
+/// A mapped admission refused for space does not throttle writers. Two
+/// mounts share a 20-frame dirty limit; 64 pages stored through a shared
+/// mapping of f on the full mount charge 64 frames, and f's fsync returns
+/// ENOSPC. A 1-byte write to another file on the full mount returns the
+/// volume's answer (the byte, or ENOSPC) within 10 s, and a 1-page write on
+/// the other mount is admitted, because while
+/// the refusal stands the stored frames leave the count, as before the store
+/// charge. Once space is freed, f's fsync writes the stores, and the next
+/// store fault charges its frame again. Red on the parent (#3396 review
+/// Major 1): both writers parked past 10 s with the 64 frames charged.
+#[test]
+fn a_refused_mapped_admission_does_not_throttle_writers() {
+    let (_disk, fs, f) = formatted(0x96, 3_408_041, 16_384);
+    let (_other_disk, other, g) = formatted(0x97, 3_408_042, 16_384);
+    other.fsync(&g, false).unwrap();
+    super::measurement::share_dirty_pool(&fs, &other);
+    write_at(&fs, &f, 0, &vec![b'A'; 64 * BS]);
+    fs.fsync(&f, false).unwrap();
+    let h = create(&fs, b"h");
+    let fill = fill_volume(&fs);
+    super::measurement::fix_dirtyable(&fs, 100);
+    let filled = super::measurement::dirty_charged(&fs);
+    let binding = bind_host(f.clone(), 64 * BS as u64, true, true, true);
+    for page in 0..64u64 {
+        binding.store(page * BS as u64, b'M').unwrap();
+    }
+    assert_eq!(super::measurement::dirty_charged(&fs), filled + 64, "frames the 64 stores charged");
     assert_eq!(fs.fsync(&f, false), Err(Errno(ENOSPC)), "f's fsync on the full volume");
-    assert_eq!(binding.load(0), Ok(b'M'), "the stored byte");
-    assert!(f.map.has_dirty(), "the refused page left dirty custody");
+    let (live, file) = (fs.clone(), h.clone());
+    let same = within_10s(move || write(&live, &file, 0, b"x").map_err(WriteError::errno));
+    assert!(matches!(same, Some(Ok(1) | Err(Errno(ENOSPC)))), "a 1-byte write on the full mount: {same:?}");
+    let (live, file) = (other.clone(), g.clone());
+    let across = within_10s(move || write(&live, &file, 0, &[b'G'; BS]).map_err(WriteError::errno));
+    assert_eq!(across, Some(Ok(BS)), "a 1-page write on the other mount");
+    assert!(super::measurement::dirty_charged(&fs) < 20, "the refused mapped frames stayed in the count");
+    fs.resize(&fill, 0, false, &|_| Ok(())).unwrap();
+    fs.fsync(&fill, false).unwrap();
+    fs.fsync(&f, false).unwrap();
+    other.fsync(&g, false).unwrap();
+    assert!(!f.map.has_dirty(), "f's stored pages after space was freed");
+    binding.store(0, b'N').unwrap();
+    assert_eq!(super::measurement::dirty_charged(&fs), 1, "a store fault's charge after the refusal ended");
 }
 
 /// A store fault on a clean shared page charges that page to the dirty limit
