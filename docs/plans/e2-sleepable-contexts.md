@@ -1894,6 +1894,11 @@ The builder resolved these details against the code. Each has one sentence of re
   named registry tests, and `scripts/run-arm64-boot-test.sh` takes `BREENIX_ARM64_BOOT_TEST_SMP` and
   `BREENIX_ARM64_BOOT_TEST_TIMEOUT`, because its default boot has one CPU and a one-CPU ARM64 boot wedges
   before the registry's tests start (#617); unset, both behave as before.
+- **A `BOOT_TESTS=1` run of that script exits 0 only on the kernel's `[BOOT_TESTS:PASS]`,** whatever its
+  mode, and its wait covers the verdict, because `quick` exited 0 on the boot greeting beside a
+  `[BOOT_TESTS:FAIL...]` line (`tests/arm64_boot_test_verdict_test.py`). The selection gate in
+  `run_all_tests` is checked from its own text by `tests/boot_test_selection_gate_test.py`, since
+  `tests/boot_test_selection.rs` reaches only the name matching.
 - **The M7 and M8 probes run in the serial stage and wait for their receipt** (`TestStage::SerialBoot`;
   `finish_probe` returns once `boot_reclaim_locations` finds the probe's pid in neither reclaim queue),
   because each probe's process takes frames and queues a receipt, which the parallel cohort's
