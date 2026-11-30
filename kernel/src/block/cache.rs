@@ -142,23 +142,189 @@ struct Queue {
     completed: u64,
 }
 
+// The floor keeps a working metadata cache on a small machine.
 const MIN_BYTES: usize = 4 * 1024 * 1024;
-// One eighth of the 64 MiB fixed heap the kernel had until E1-9 retired it.
-// The heap now grows from frames, so that reason no longer holds; E3 sizes
-// the cache from RAM, and E1 keeps the budget unchanged (E1 plan, section 8).
-const MAX_BYTES: usize = 64 * 1024 * 1024 / 8;
-/// Conservative per-snapshot allowance for Arc/Buffer, cache index capacity
-/// and allocator alignment. Detached pins keep the charge until they drop.
-pub const BUFFER_OVERHEAD: usize = 1280;
+// The cache holds BreenFS nodes, the superblock rings, and ext2's blocks,
+// file data included, because ext2 stays MappedOnly (docs/plans/e3-page-cache.md
+// 6.5, 14 and Q3). BreenFS file data lives in the page cache, so a small
+// share of RAM is enough; a tuning value.
+const RAM_SHARE: usize = 32;
+/// One entry's charge beside its bytes, from the index's real size: a whole
+/// leaf of index slots (a lone entry can keep a leaf to itself), the leaf's
+/// directory record, and the Arc that holds the Buffer. Detached pins keep
+/// the charge until they drop.
+pub const BUFFER_OVERHEAD: usize = CACHE_LEAF_ENTRIES * core::mem::size_of::<(Key, Entry)>()
+    + core::mem::size_of::<CacheLeaf>()
+    + core::mem::size_of::<Buffer>()
+    + 2 * core::mem::size_of::<usize>();
 /// The most bytes one coalesced device call carries (E24 ledger 368, #3040).
 /// submit and read_blocks join LBA-contiguous blocks into runs of at most this
 /// size; a driver may still split a run at its own transfer limit.
 pub const RUN_BYTES: usize = 64 * 1024;
 type Key = (usize, u64);
 
-/// RAM policy, additionally capped to one eighth of the smallest kernel heap.
+/// RAM/32 with a 4 MiB floor and no maximum (docs/plans/e3-page-cache.md 14).
 pub fn bound_for_memory(memory: usize) -> usize {
-    (memory / 8).clamp(MIN_BYTES, MAX_BYTES)
+    (memory / RAM_SHARE).max(MIN_BYTES)
+}
+
+/// Frame-backed storage (docs/plans/e3-page-cache.md 14): a block of 2^order
+/// frames of the reclaimable class. In the kernel it comes from the frame
+/// allocator and is reached through the direct map; a host fixture stands
+/// it in with a page-aligned allocation of the same size. A new block's
+/// bytes are uninitialized, so it is filled through its raw pointer, and its
+/// slices cover only the `len` bytes it was filled with.
+mod frames {
+    pub const FRAME: usize = 4096;
+
+    /// The order of the smallest block of frames that holds `len` bytes.
+    pub fn order(len: usize) -> u8 {
+        len.div_ceil(FRAME).max(1).next_power_of_two().trailing_zeros() as u8
+    }
+
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    pub struct Block {
+        lease: Option<crate::memory::frame_meta::BlockLease>,
+        bytes: *mut u8,
+        len: usize,
+    }
+
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    impl Block {
+        fn try_new(order: u8) -> Option<Self> {
+            use crate::memory::{frame_allocator, kmem::Ctx, zone::Want};
+            let lease = frame_allocator::alloc_pages(order, Want::Any, Ctx::Normal).ok()?;
+            let at = crate::memory::physical_memory_offset().as_u64() + lease.pfn() * FRAME as u64;
+            Some(Self { lease: Some(lease), bytes: at as *mut u8, len: 0 })
+        }
+
+        /// The frames the block holds, which its drop returns.
+        pub fn frames(&self) -> usize {
+            1 << self.lease.as_ref().map_or(0, |lease| lease.order())
+        }
+    }
+
+    #[cfg(any(target_os = "none", target_os = "breenix"))]
+    impl Drop for Block {
+        fn drop(&mut self) {
+            if let Some(lease) = self.lease.take() {
+                // A refused return leaks the block, and return_block counts it.
+                let _ = crate::memory::frame_allocator::return_block(lease);
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    pub struct Block {
+        layout: core::alloc::Layout,
+        bytes: *mut u8,
+        len: usize,
+    }
+
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    impl Block {
+        fn try_new(order: u8) -> Option<Self> {
+            let layout = core::alloc::Layout::from_size_align(FRAME << order, FRAME).ok()?;
+            // SAFETY: the layout has a nonzero size.
+            let bytes = unsafe { alloc::alloc::alloc(layout) };
+            (!bytes.is_null()).then_some(Self { layout, bytes, len: 0 })
+        }
+
+        /// The frames the block stands in for, which its drop returns.
+        pub fn frames(&self) -> usize {
+            self.layout.size() / FRAME
+        }
+    }
+
+    #[cfg(not(any(target_os = "none", target_os = "breenix")))]
+    impl Drop for Block {
+        fn drop(&mut self) {
+            // SAFETY: allocated with this layout in try_new.
+            unsafe { alloc::alloc::dealloc(self.bytes, self.layout) };
+        }
+    }
+
+    impl Block {
+        /// The smallest block that holds `from`, holding a copy of it.
+        pub fn try_copy(from: &[u8]) -> Option<Self> {
+            let mut block = Self::try_new(order(from.len()))?;
+            // SAFETY: the new block owns at least `from.len()` bytes at
+            // `bytes`, which no reference reaches and `from` cannot overlap.
+            unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), block.bytes, from.len()) };
+            block.len = from.len();
+            Some(block)
+        }
+
+        pub fn as_slice(&self) -> &[u8] {
+            // SAFETY: the block owns its first `len` bytes until it drops,
+            // and try_copy wrote them.
+            unsafe { core::slice::from_raw_parts(self.bytes, self.len) }
+        }
+
+        pub fn as_mut_slice(&mut self) -> &mut [u8] {
+            // SAFETY: as as_slice, and `&mut self` makes this the only view.
+            unsafe { core::slice::from_raw_parts_mut(self.bytes, self.len) }
+        }
+    }
+
+    // SAFETY: a block is plain memory owned by one Buffer; shared access is
+    // read-only, and writes need `&mut`.
+    unsafe impl Send for Block {}
+    unsafe impl Sync for Block {}
+}
+
+/// A buffer's bytes: frames for a block of a frame or more (a 16 KiB BreenFS
+/// node is an order-2 block, a 4 KiB ext2 block one frame), and a slab object
+/// for a smaller one, such as the 512-byte sectors a commit stages, which a
+/// frame would hold eight times over.
+enum Storage {
+    Frames(frames::Block),
+    Heap(Vec<u8>),
+}
+
+impl Storage {
+    /// The bytes a buffer of `len` bytes takes from memory.
+    fn charged(len: usize) -> usize {
+        if len >= frames::FRAME {
+            frames::FRAME << frames::order(len)
+        } else {
+            len
+        }
+    }
+
+    fn try_copy(bytes: &[u8]) -> Result<Self, BlockError> {
+        if bytes.len() >= frames::FRAME {
+            frames::Block::try_copy(bytes).map(Self::Frames).ok_or(BlockError::OutOfMemory)
+        } else {
+            let mut copy = Vec::new();
+            copy.try_reserve_exact(bytes.len()).map_err(|_| BlockError::OutOfMemory)?;
+            copy.extend_from_slice(bytes);
+            Ok(Self::Heap(copy))
+        }
+    }
+
+    /// The frames dropping this storage returns: a slab object's bytes go
+    /// back to the slab, which gives whole frames back on its own (E1 7.2).
+    fn frames(&self) -> usize {
+        match self {
+            Self::Frames(block) => block.frames(),
+            Self::Heap(_) => 0,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Frames(block) => block.as_slice(),
+            Self::Heap(bytes) => bytes,
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> &mut [u8] {
+        match self {
+            Self::Frames(block) => block.as_mut_slice(),
+            Self::Heap(bytes) => bytes,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -192,24 +358,25 @@ impl Drop for Charge {
 
 /// An immutable buffer snapshot. Holding its Arc pins the bytes against eviction.
 pub struct Buffer {
-    bytes: Vec<u8>,
-    charge: Charge,
+    bytes: Storage,
+    len: usize,
+    // Held, not read: its drop returns the buffer's charge, also after a
+    // write has detached the snapshot from its key.
+    _charge: Charge,
 }
 
 impl Deref for Buffer {
     type Target = [u8];
 
     fn deref(&self) -> &[u8] {
-        &self.bytes[..self.charge.size - BUFFER_OVERHEAD]
+        &self.bytes.as_slice()[..self.len]
     }
 }
 
 impl Buffer {
     fn try_snapshot(bytes: &[u8], charge: Charge) -> Result<Arc<Self>, BlockError> {
-        let mut copy = Vec::new();
-        copy.try_reserve_exact(bytes.len()).map_err(|_| BlockError::OutOfMemory)?;
-        copy.extend_from_slice(bytes);
-        Arc::try_new(Self { bytes: copy, charge }).map_err(|_| BlockError::OutOfMemory)
+        let copy = Storage::try_copy(bytes)?;
+        Arc::try_new(Self { bytes: copy, len: bytes.len(), _charge: charge }).map_err(|_| BlockError::OutOfMemory)
     }
 }
 
@@ -488,15 +655,29 @@ impl State {
         self.link_newest(key);
     }
 
+    fn reserve_queue(&mut self, device: usize) -> Result<(), BlockError> {
+        if self.devices.get(&device).is_none() {
+            #[cfg(test)]
+            if measurement::queue_refused() {
+                return Err(BlockError::OutOfMemory);
+            }
+            self.devices.reserve_entry()?;
+            self.devices.insert_reserved(device, Queue::default());
+        }
+        Ok(())
+    }
+
+    /// The next newer key, and for an unpinned entry with no waiter, the
+    /// frames its removal returns.
     fn reclaimable(&self, key: Key) -> (Option<Key>, Option<usize>) {
         let Entry { status: BufferState::Clean { buffer, newer, .. }, waiters, .. } =
             self.buffers.get(&key).expect("LRU key")
         else {
             unreachable!("LRU links only clean entries");
         };
-        let size = (*waiters == 0 && Arc::strong_count(buffer) == 1)
-            .then_some(buffer.charge.size);
-        (*newer, size)
+        let frames = (*waiters == 0 && Arc::strong_count(buffer) == 1)
+            .then(|| buffer.bytes.frames());
+        (*newer, frames)
     }
 
     fn reserve_charge(
@@ -505,15 +686,15 @@ impl State {
         bound: usize,
         resident: &Resident,
     ) -> Option<Charge> {
-        let size = size.checked_add(BUFFER_OVERHEAD)?;
+        let size = Storage::charged(size).checked_add(BUFFER_OVERHEAD)?;
         if size > bound {
             return None;
         }
         while resident.load(Ordering::Relaxed) > bound - size {
             let mut victim = self.oldest?;
             loop {
-                let (newer, size) = self.reclaimable(victim);
-                if size.is_some() {
+                let (newer, frames) = self.reclaimable(victim);
+                if frames.is_some() {
                     break;
                 }
                 victim = newer?;
@@ -527,27 +708,28 @@ impl State {
         })
     }
 
-    /// Drop clean, unpinned entries from the LRU's cold end until their
-    /// charged bytes reach `target_frames` frames, visiting at most
-    /// `target_frames + SHRINK_BATCH` entries. Returns the whole frames given back.
+    /// Drop clean, unpinned entries from the LRU's cold end until the frames
+    /// their storage holds reach `target_frames`, visiting at most
+    /// `target_frames + SHRINK_BATCH` entries. Returns those frames: a
+    /// slab-backed entry and each entry's index overhead return 0 frames
+    /// here (#3392 review).
     fn shrink(&mut self, target_frames: usize) -> usize {
-        let goal = target_frames.saturating_mul(FRAME_BYTES);
         let budget = target_frames.saturating_add(SHRINK_BATCH);
         let (mut freed, mut visits, mut next) = (0, 0, self.oldest);
-        while freed < goal && visits < budget {
+        while freed < target_frames && visits < budget {
             let Some(key) = next else {
                 break;
             };
-            let (newer, size) = self.reclaimable(key);
+            let (newer, frames) = self.reclaimable(key);
             next = newer;
             visits += 1;
             #[cfg(test)] measurement::shrink_visit();
-            if let Some(size) = size {
-                freed += size;
+            if let Some(frames) = frames {
+                freed += frames;
                 self.remove(key);
             }
         }
-        freed / FRAME_BYTES
+        freed
     }
 }
 
@@ -585,6 +767,22 @@ pub mod measurement {
 
     pub(super) fn move_leaves(moved: usize) {
         INDEX_LEAF_MOVES.with(|count| count.set(count.get() + moved));
+    }
+    std::thread_local! {
+        static REFUSE_QUEUES: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        static QUEUE_REFUSALS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    }
+    /// While `on`, refuse this thread's allocations of a device's admission
+    /// queue, as a heap that stays exhausted would (#3392 review).
+    pub fn refuse_queues(on: bool) { REFUSE_QUEUES.with(|refuse| refuse.set(on)); }
+    /// The admission-queue allocations this thread has refused.
+    pub fn queue_refusals() -> usize { QUEUE_REFUSALS.with(|count| count.get()) }
+    pub(super) fn queue_refused() -> bool {
+        let refused = REFUSE_QUEUES.with(|refuse| refuse.get());
+        if refused {
+            QUEUE_REFUSALS.with(|count| count.set(count.get() + 1));
+        }
+        refused
     }
     std::thread_local! { static DISCARD: core::cell::Cell<u64> = const { core::cell::Cell::new(0) }; }
     pub fn discard_visits() -> u64 { DISCARD.with(|n| n.get()) }
@@ -635,8 +833,9 @@ impl<W: Wait> BufferCache<W> {
         }
     }
 
-    /// Charged heap budget: data and metadata, including in-flight reservations
-    /// and snapshots detached by writes.
+    /// Charged budget: each buffer's storage (whole frames from a frame up)
+    /// and its index overhead, including in-flight reservations and snapshots
+    /// detached by writes.
     pub fn resident_bytes(&self) -> usize {
         self.resident.load(Ordering::Relaxed)
     }
@@ -665,34 +864,6 @@ impl<W: Wait> BufferCache<W> {
                 _ => None,
             }
         })
-    }
-
-    /// Copy `count` consecutive resident blocks into `bytes` without device
-    /// admission, which can queue behind another caller's in-flight request.
-    /// False, with `bytes` unspecified, when any block is not resident.
-    pub fn read_resident(&self, device: &dyn BlockDevice, start: u64, count: usize, bytes: &mut [u8]) -> bool {
-        let size = device.block_size();
-        if size == 0 || bytes.len() < count.saturating_mul(size) {
-            return false;
-        }
-        let identity = device.identity();
-        let found = self.with(|state| {
-            for i in 0..count {
-                let key = (identity, start + i as u64);
-                state.touch(key);
-                match state.buffers.get(&key).map(|entry| &entry.status) {
-                    Some(BufferState::Clean { buffer, .. } | BufferState::Dirty { buffer, .. }) => {
-                        bytes[i * size..][..size].copy_from_slice(buffer);
-                    }
-                    _ => return false,
-                }
-            }
-            true
-        });
-        if found {
-            self.count_by(count, |c| &mut c.hits);
-        }
-        found
     }
 
     /// Count one block the caller read from `device` itself, outside device
@@ -759,12 +930,18 @@ impl<W: Wait> BufferCache<W> {
         crate::arch_without_interrupts(|| f(&mut self.state.lock()))
     }
 
+    /// Allocate `device`'s admission queue when it lacks one. A queue is
+    /// kept for the cache's lifetime, so once this succeeds, admissions for
+    /// `device` do not allocate. A caller that cannot stop cleanly once its
+    /// I/O starts, such as a BreenFS publication, reserves it first and takes
+    /// a refusal as OutOfMemory before it changes its state (#3392 review).
+    pub fn reserve_admission(&self, device: &dyn BlockDevice) -> Result<(), BlockError> {
+        self.with(|state| state.reserve_queue(device.identity()))
+    }
+
     fn enter(&self, device: usize) -> Result<Admission<'_, W>, BlockError> {
         let ticket = self.with(|state| {
-            if state.devices.get(&device).is_none() {
-                state.devices.reserve_entry()?;
-                state.devices.insert_reserved(device, Queue::default());
-            }
+            state.reserve_queue(device)?;
             let queue = state.devices.get_mut(&device).unwrap();
             let ticket = queue.next;
             queue.next = queue
@@ -1176,7 +1353,8 @@ impl<W: Wait> BufferCache<W> {
                     return Err(BlockError::IoError);
                 }
                 if let Some(buffer) = Arc::get_mut(buffer) {
-                    buffer.bytes.copy_from_slice(bytes);
+                    let len = buffer.len;
+                    buffer.bytes.as_mut_slice()[..len].copy_from_slice(bytes);
                     return Ok(true);
                 }
             }
@@ -1489,7 +1667,13 @@ impl<W: Wait> BufferCache<W> {
     /// The reclaim hook (E1 plan, 7.3): give back clean, unpinned entries from
     /// the LRU's cold end, up to `target_frames` frames, visiting at most
     /// `target_frames + SHRINK_BATCH` entries. A busy state lock returns 0
-    /// at once; a shrink does not wait, sleep or issue I/O.
+    /// at once; a shrink does not sleep or issue I/O. Dropping a frame-backed
+    /// entry returns its block through frame_allocator::return_block, which
+    /// takes the zone's lock with interrupts masked, as return_lease does
+    /// outside atomic context (the slab layer's returns with its own lock
+    /// held among them) and as the allocator's slow path does. The zone lock
+    /// is innermost: its holders run buddy operations only, and do not
+    /// allocate, reclaim or take this cache's lock (#3392 review).
     pub fn shrink(&self, target_frames: usize) -> usize {
         crate::arch_without_interrupts(|| {
             self.state.try_lock().map_or(0, |mut state| state.shrink(target_frames))

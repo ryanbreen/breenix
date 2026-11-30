@@ -199,74 +199,16 @@ fn population_reads_each_run_once_and_leaves_no_data_in_the_block_cache() {
     assert_eq!(cached, 0, "population left {cached} file blocks in the block cache");
 }
 
-/// A cold first run evicts the resident last run while the mount lock is
-/// released. The retry must keep the verified bytes it already copied.
-#[test]
-fn a_cold_read_keeps_a_resident_run_evicted_during_retry() {
-    let disk = Arc::new(Disk::new());
-    let (ino, extents, expected) = layout(&disk, 0x3a, &[(0, 1), (2, 1)]);
-    let cache = Arc::new(BufferCache::with_capacity(
-        YieldWait, BLOCK_SIZE + crate::block::cache::BUFFER_OVERHEAD,
-    ));
-    let fs = BreenFs::mount(disk.clone(), cache.clone(), 3_405_001, 1).unwrap();
-    let node = fs.open(ino).unwrap();
-    let phys = |n: usize| extents[n].1.phys_start + u64::from(extents[n].1.extent_offset);
-    let (cold, resident) = (phys(0), phys(1));
-    let mut bytes = vec![0; expected.len()];
-    assert_eq!(fs.read(&node, (2 * BLOCK_SIZE) as u64, &mut bytes[..BLOCK_SIZE]), Ok(BLOCK_SIZE));
-    assert!(cache.pin(&*fs.inner.data, resident).is_some());
-    assert!(cache.pin(&*fs.inner.data, cold).is_none());
-    disk.take_reads();
-
-    assert_eq!(fs.read(&node, 0, &mut bytes), Ok(expected.len()));
-    assert!(bytes == expected, "the retry changed the file bytes");
-    let requests: Vec<_> = disk.take_reads().into_iter()
-        .filter(|&(block, _)| block == cold || block == resident).collect();
-    assert_eq!(requests, [(cold, 1)], "the retry fetched a run already copied");
-}
-
-/// Evict a fill's cached tail as the verified bytes go into its frames.
-/// The retry must report those pages without reading the tail again.
-#[test]
-fn a_cold_fill_keeps_a_resident_run_evicted_during_retry() {
-    let disk = Arc::new(Disk::new());
-    let (ino, extents, expected) = layout(&disk, 0x3b, &[(0, 1), (2, 2)]);
-    let fs = observer(&disk, 3_405_002);
-    let node = fs.open(ino).unwrap();
-    let io = fs.mapping_io(&node).unwrap();
-    let cold = extents[0].1.phys_start + u64::from(extents[0].1.extent_offset);
-    let resident = extents[1].1.phys_start + u64::from(extents[1].1.extent_offset);
-    let mut tail = vec![0; 2 * BLOCK_SIZE];
-    assert_eq!(fs.read(&node, (2 * BLOCK_SIZE) as u64, &mut tail), Ok(tail.len()));
-    disk.take_reads();
-
-    let mount = fs.clone();
-    fill_window::on_copy(Some(Box::new(move |page| {
-        if page == 2 {
-            mount.inner.cache.buffers().discard_clean_range(&*mount.inner.data, resident, 2);
-        }
-    })));
-    let mut batch = FillBatch::new(0, expected.len() as u64, 4).unwrap();
-    let result = fs.fill(&node, &*io, &mut batch);
-    fill_window::on_copy(None);
-    result.unwrap();
-
-    use FillPage::{Data, Hole};
-    assert_eq!((0..4).map(|n| batch.outcome(n)).collect::<Vec<_>>(), [Data, Hole, Data, Data]);
-    for n in 0..4 {
-        assert!(batch.page_mut(n)[..] == expected[n * BLOCK_SIZE..(n + 1) * BLOCK_SIZE], "page {n}");
-    }
-    let blocks = data_blocks(&extents);
-    let requests: Vec<_> = disk.take_reads().into_iter().filter(|(block, _)| blocks.contains(block)).collect();
-    assert_eq!(requests, [(cold, 1)], "the retry fetched a run already copied into frames");
-}
-
-/// A read-only fill copies a resident tail, adopts a commit that makes
-/// the tail a hole, then loses the generation pin before it can fetch that
-/// pass's cold run, and the tail leaves the block cache meanwhile. The next
-/// publication names the original tail again: its pass must read the tail
-/// from the device, not reuse the run the hole pass zeroed. Red on
-/// 3c0ed7e9, whose fill reported the tail as Data holding zeros.
+/// A read-only fill reads its tail, adopts a commit that makes the tail a
+/// hole, then loses the generation pin before it can fetch that pass's cold
+/// run. The next publication names the original tail again: its pass must
+/// read the tail from the device again, not reuse the run the hole pass
+/// zeroed. Its first pass reads the tail from the device, since the block
+/// cache keeps no BreenFS file data after E3-10 (docs/plans/e3-page-cache.md
+/// 14). It guards 227120f1c, whose drop of unreached runs in Fills::restart
+/// it needs: with that line removed at the #3392 review's head it is red,
+/// "the retry reused bytes zeroed by the hole pass". It passes on 75bcc40e3,
+/// which has that fix.
 #[test]
 fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
     use super::super::{btree, txn::Transaction};
@@ -277,7 +219,6 @@ fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
         before_hole: Option<Superblock>,
         saved_root: u64,
         restored: Option<(Superblock, Held)>,
-        tail: u64,
         abandoned: Option<u64>,
     }
 
@@ -293,9 +234,6 @@ fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
                     panic!("the hole pass must need one data run before it can return");
                 };
                 self.abandoned = Some(new.phys);
-                // Evict the tail while the lock is released, so the next pass
-                // can only take its bytes from the device or the stale run.
-                fs.inner.cache.buffers().discard_clean_range(&*fs.inner.data, self.tail, 1);
                 let (sb, held) = self.restored.take().unwrap();
                 // The final generation's metadata is already available to the
                 // pass, so fetching metadata cannot mask the skipped cleanup.
@@ -361,14 +299,9 @@ fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
     let first = files.fsync(disk.as_ref(), &mut Committer::format(template)).unwrap();
     let extents = Files::new(DeviceStore(disk.as_ref()), &first, 1, false).unwrap().extents(ino).unwrap();
     let phys = |n: usize| extents[n].1.phys_start + u64::from(extents[n].1.extent_offset);
-    let (cold, resident) = (phys(0), phys(1));
+    let (cold, tail) = (phys(0), phys(1));
 
     let fs = observer(&disk, 3_405_003);
-    let node = fs.open(ino).unwrap();
-    assert_eq!(fs.read(&node, 3 * bs, &mut [0; BLOCK_SIZE]), Ok(BLOCK_SIZE));
-    let cache = fs.inner.cache.buffers();
-    assert!(cache.pin(&*fs.inner.data, resident).is_some());
-    assert!(cache.pin(&*fs.inner.data, cold).is_none());
     disk.take_reads();
 
     let mut batch = FillBatch::new(0, 4 * bs, 4).unwrap();
@@ -379,7 +312,6 @@ fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
         before_hole: Some(first),
         saved_root,
         restored: None,
-        tail: resident,
         abandoned: None,
     };
     fs.passes(&mut op).unwrap();
@@ -387,8 +319,8 @@ fn a_read_only_fill_refetches_a_run_overwritten_before_a_pin_retry() {
     assert_eq!(batch.outcome(3), FillPage::Data);
     assert!(batch.page_mut(3).iter().all(|&byte| byte == b'R'), "the retry reused bytes zeroed by the hole pass");
     let requests: Vec<_> = disk.take_reads().into_iter()
-        .filter(|&(block, _)| [cold, resident, abandoned].contains(&block)).collect();
-    assert_eq!(requests, [(cold, 1), (resident, 1)], "the abandoned run was read, or the tail was not");
+        .filter(|&(block, _)| [cold, tail, abandoned].contains(&block)).collect();
+    assert_eq!(requests, [(cold, 1), (tail, 1), (tail, 1)], "the abandoned run was read, or the tail was not read again");
 }
 
 /// A read-only read records a cold run, then loses the pin to a newer

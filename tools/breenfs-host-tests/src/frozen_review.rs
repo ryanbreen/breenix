@@ -321,6 +321,37 @@ fn refused_write_group_leaves_the_generation_to_retry() {
     assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the retry");
 }
 
+// #3392 review: a mount reads its nodes and data outside the block cache's
+// admission, so its first commit allocates the device's admission queue.
+// While that allocation is refused, the commit returns ENOMEM with the
+// generation open and the mount writable, and once memory returns the
+// retry publishes, as after a refused write group. Red on b53da71fc: the
+// first node's staging was refused, the submit it retried through was
+// refused too, and the commit latched the mount with EIO.
+#[test]
+fn a_refused_admission_queue_leaves_the_first_commit_to_retry() {
+    use crate::block::cache::measurement::{queue_refusals, refuse_queues};
+    let (disk, fs) = mount(image(16384, 64, &[(b"file", 1, b'A')]), true, 2_415_156_301);
+    let node = open(&fs, b"file");
+    assert_eq!(write_at(&fs, &node, 0, &[b'N'; BLOCK_SIZE]), Ok(BLOCK_SIZE));
+    let generation = fs.inner.state.lock().durable.generation + 1;
+    let before = queue_refusals();
+    refuse_queues(true);
+    let refused = fs.commit_generation_up_to(0, generation, true);
+    refuse_queues(false);
+    assert!(queue_refusals() > before, "the commit allocated no admission queue");
+    assert_eq!(refused, Err(Errno(ENOMEM)), "a refused admission queue did not return ENOMEM");
+    {
+        let state = fs.inner.state.lock();
+        assert!(!state.failed, "a refused admission queue failed the mount");
+        assert_eq!(state.durable.generation + 1, generation, "a refused admission queue published");
+    }
+    assert_eq!(fs.commit_generation_up_to(0, generation, true), Ok(true), "the retry did not publish");
+    let (_, cold) = mount(disk.image(), false, 2_415_156_302);
+    let cold_node = open(&cold, b"file");
+    assert!(read_at(&cold, &cold_node, 0, BLOCK_SIZE) == [b'N'; BLOCK_SIZE], "cold bytes after the retry");
+}
+
 // E1-15 review (#3356): each check below refuses one allocation of one
 // production call, chosen by its size and its order among same-sized
 // allocations, and then reads the live mount and the cold image. A refused
