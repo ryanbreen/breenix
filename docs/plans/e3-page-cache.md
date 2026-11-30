@@ -3045,6 +3045,14 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   (`mapped_batch_fixture`) now fixes 81,920 dirtyable frames, because its checks are about the
   service's page budget and its 16 MiB of stores would otherwise pass the default fixture's 8 MiB
   `limit`. A latched mount's store faults do not charge. <!-- claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs mapped_stores_past_the_dirty_limit_still_reach_the_disk, which times out with the fallback removed. -->
+- **E3-8b, a refused mapped admission (11.5; #3396 review Major 1).** When a mapped admission's
+  reservation is refused with ENOSPC, the mount's mapped frames leave the count (`refuse_mapped`, read
+  by `DirtyMount::mapped_charged` in `settle_dirty` and by `StoreCharge::stored`) until a later mapped
+  admission reserves space, as a latched mount's do, because the only release for those frames is the
+  admission the full volume keeps refusing: counted, they parked writers on this mount and on the
+  mounts sharing the limit with no deadline. While the refusal stands, mapped stores are unthrottled,
+  as they were before the store charge. The next mapped admission that reserves space ends it: the
+  worker retries a refused service after `COMMIT_INTERVAL_NS`, and fsync and msync admit as well. <!-- claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs a_refused_mapped_admission_does_not_throttle_writers, red on 85b066706 with the writer parked past 10 s (1 of 1 runs). -->
 - **E3-8b, a fifth check.** `mapped_stores_past_the_dirty_limit_still_reach_the_disk` guards that
   fallback; it is not red on the old tree, which charged no mapped store.
   <!-- claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs a_store_fault_charges_its_page_to_the_dirty_limit. -->

@@ -219,6 +219,10 @@ pub(super) struct DirtyMount {
     /// The mount latched read-only: its pages leave the count (11.5), so a
     /// store fault no longer charges.
     latched: AtomicBool,
+    /// The mount's last mapped admission was refused for space: until one
+    /// reserves space again, its mapped frames leave the count, since no
+    /// release can come from an admission the volume refuses (E3-8b).
+    refused: AtomicBool,
 }
 
 impl DirtyMount {
@@ -230,6 +234,7 @@ impl DirtyMount {
             asked: AtomicBool::new(false),
             mapped: AtomicU64::new(0),
             latched: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
         })
         .map_err(|_| Errno(ENOMEM))?;
         let mut mounts = pool.mounts.lock();
@@ -269,9 +274,25 @@ impl DirtyMount {
         self.mapped.load(Ordering::Acquire)
     }
 
+    /// The mapped frames the mount's charge holds: 0 while it is latched or
+    /// its mapped admission stands refused for space (E3-8b).
+    pub(super) fn mapped_charged(&self) -> u64 {
+        if self.charges_stores() { self.mapped() } else { 0 }
+    }
+
+    fn charges_stores(&self) -> bool {
+        !self.latched.load(Ordering::Acquire) && !self.refused.load(Ordering::Acquire)
+    }
+
     /// The mount latched read-only: store faults stop charging (11.5).
     pub(super) fn latch(&self) {
         self.latched.store(true, Ordering::Release);
+    }
+
+    /// A mapped admission was refused for space (`true`), or reserved space
+    /// again (`false`). The caller settles under the mount's exclusion.
+    pub(super) fn refuse_mapped(&self, refused: bool) {
+        self.refused.store(refused, Ordering::Release);
     }
 
     /// Keep an ask a refused pass took, for the pass that retries it.
@@ -285,11 +306,11 @@ impl DirtyMount {
 /// (docs/plans/e3-page-cache.md 11.5, E3-8b). A cleaned frame's charge goes
 /// at the next settle, which runs under the mount's exclusion: releasing it
 /// here could race that settle under its count. A latched mount's frames are not
-/// charged.
+/// charged, nor are a mount's while its mapped admission stands refused for space.
 impl StoreCharge for DirtyMount {
     fn stored(&self, pages: u64) {
         self.mapped.fetch_add(pages, Ordering::AcqRel);
-        if !self.latched.load(Ordering::Acquire) {
+        if self.charges_stores() {
             self.pool.count.charge_unchecked(&self.charge, pages);
             #[cfg(test)]
             self.pool.peak.fetch_max(self.pool.count.charged(), Ordering::AcqRel);

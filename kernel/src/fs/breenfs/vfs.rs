@@ -2355,7 +2355,8 @@ impl<W: Wait> MountState<W> {
         self.dirty_charge.asked() || mapped >= pool.limits().mount_background(pool.writers())
     }
     /// The frames include the cache frames that hold stores through shared
-    /// writable mappings, which each store fault charged (E3-8b).
+    /// writable mappings, which each store fault charged (E3-8b), except
+    /// while the mount's mapped admission stands refused for space.
     fn settle_dirty(&mut self, in_flight: bool) {
         if !in_flight || self.failed {
             self.dirty_in_flight = 0;
@@ -2364,7 +2365,7 @@ impl<W: Wait> MountState<W> {
             self.dirty_charge.latch();
         }
         let held = if self.failed { 0 } else {
-            self.charged().div_ceil(BLOCK_SIZE as u64) + self.dirty_in_flight + self.dirty_charge.mapped()
+            self.charged().div_ceil(BLOCK_SIZE as u64) + self.dirty_in_flight + self.dirty_charge.mapped_charged()
         };
         self.dirty_charge.settle(held);
     }
@@ -7441,7 +7442,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let mut admitted = self.admit(touched_bytes(bounce.len()), CostOp::Writeback)?;
         let mut staged = Staged::default();
         loop {
-        let (mut state, (inode, length, grant, before, prepared)) = self.reserve_with_pressure(
+        let reserved = self.reserve_with_pressure(
             CostOp::Writeback, admitted, || self.admit(touched_bytes(bounce.len()), CostOp::Writeback), |state| {
                 if !mapping.writable {
                     return Err(Errno(EROFS).into());
@@ -7462,9 +7463,26 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 let grant = state.reserve_data(node.ino, offset, length, Operation::Allocate, false)?;
                 Ok((inode, length, Some(grant), before, Some(prepared)))
             },
-        )?;
+        );
+        let (mut state, (inode, length, grant, before, prepared)) = match reserved {
+            Ok(reserved) => reserved,
+            Err(Errno(ENOSPC)) => {
+                // Only this admission's progress releases the store faults'
+                // charge, and the volume refuses it: those frames leave the
+                // count until a mapped admission reserves space, so writers
+                // here and on the mounts sharing the limit get the volume's
+                // answer rather than park (E3-8b; #3396 review Major 1).
+                let mut state = self.inner.state.lock();
+                state.dirty_charge.refuse_mapped(true);
+                state.settle_dirty(false);
+                return Err(Errno(ENOSPC));
+            }
+            Err(error) => return Err(error),
+        };
         let _edit = self.inner.costs.span(CostOp::Writeback, CostPhase::Edit);
         let Some(grant) = grant else { return Ok(()); };
+        // Space was reserved: the stored frames count again (E3-8b).
+        state.dirty_charge.refuse_mapped(false);
         // A write may have completed since the caller's snapshot, or while a
         // refused attempt staged its EOF page with the lock released. It
         // copied its bytes into the mapped pages under this lock, so take
