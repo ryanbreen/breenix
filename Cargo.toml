@@ -685,6 +685,9 @@ name = "launcher_smoke_xhci_evidence_structure"
 name = "layout_setid"
 
 [[test]]
+name = "lazy_mmap_both_arches_structure"
+
+[[test]]
 name = "leaf_audit_cursor"
 
 [[test]]
