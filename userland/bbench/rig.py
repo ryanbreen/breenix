@@ -134,6 +134,7 @@ BREENIX_BUILD = (
      "--features", "rustc"],
     ["userspace/programs/build.sh", "--arch", "aarch64", "--cargo-suite"],
     ["userspace/programs/build.sh", "--arch", "aarch64", "--rustc"],
+    ["userspace/programs/build.sh", "--arch", "aarch64", "--kd-libc"],
     ["userspace/programs/build.sh", "--arch", "aarch64", "--kd-loader"],
     ["scripts/create_ext2_disk.sh", "--arch", "aarch64"],
     ["cargo", "build", "--release", "--target", "aarch64-breenix-kernel.json",
@@ -1192,9 +1193,6 @@ def build_breenix():
         ensure_breenix_key()
         for words in BREENIX_BUILD:
             run_command(words, cwd=ROOT, env=env)
-        # As the suite boot does after --kd-loader: the pinned libc beside the loader.
-        kd = Path(env.get("BREENIX_KD_BUILD_DIR", ROOT / "userspace/programs/target/kd/aarch64"))
-        shutil.copyfile(env["BREENIX_KD_LIBC_INPUT"], kd / "libc.so")
         stage_image(env)
         if (git("rev-parse", "HEAD") != commit
                 or git("status", "--porcelain", "--untracked-files=no")):
@@ -1212,11 +1210,6 @@ def toolchain_build_env():
     if missing:
         raise ValueError(f"set {' and '.join(missing)} to the ARM K5 cache and the K7 stage "
                          "(userland/bbench/RIG.md, Inputs)")
-    cache = Path(env["BREENIX_RUSTC_PORT_BUILDS"])
-    # The tool target's sysroot is the E6 capture rust_host_stage.py selects by default
-    # (scripts/rust-host/e6_toolchain.py), not the K5 cache's legacy sysroot.
-    env.setdefault("BREENIX_KD_LIBC_INPUT",
-                   env.get("BREENIX_HOSTED_LIBC") or str(cache / "shared-libc/libc.so"))
     env["BREENIX_TEST_SSH_KEY_DIR"] = str(BREENIX_KEY.parent)
     env["BREENIX_ROOT_BUILD_VOLUME"] = f"breenix-bbench-{WORKTREE_CACHE.name}"
     return env

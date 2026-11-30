@@ -43,8 +43,9 @@ BREENIX_K7_STAGE=<K7 stage directory holding aarch64/bin/cargo> \
     scripts/bench-qemu-arm64.sh build-breenix
 ```
 
-`BREENIX_RUSTC_PORT_BUILDS` is the ARM K5 cache (`hosted/` and
-`shared-libc/libc.so`); `BREENIX_K7_STAGE` holds the ARM K7 Cargo whose digest
+`BREENIX_RUSTC_PORT_BUILDS` is the ARM K5 cache. Its `hosted/` supplies the
+compiler and driver, and `shared-libc/libc.so` supplies the ABI reference for
+the locally built `libc.so`. `BREENIX_K7_STAGE` holds the ARM K7 Cargo whose digest
 `toolchain/rust-host/k7/aarch64.json` pins. The tool target's E6 sysroot and link
 inputs come from the capture `scripts/rust-host/e6_toolchain.py` makes with the
 K5 Mac twin (`BREENIX_E6_TOOLCHAIN`, by default
@@ -58,6 +59,7 @@ userspace/programs/build.sh --arch aarch64 --rust-link
 userspace/programs/build.sh --arch aarch64 --hosted-bin suite-rustc --features rustc
 userspace/programs/build.sh --arch aarch64 --cargo-suite
 userspace/programs/build.sh --arch aarch64 --rustc
+userspace/programs/build.sh --arch aarch64 --kd-libc
 userspace/programs/build.sh --arch aarch64 --kd-loader
 scripts/create_ext2_disk.sh --arch aarch64
 cargo build --release --target aarch64-breenix-kernel.json -Z build-std=core,alloc \
@@ -66,7 +68,8 @@ cargo build --release --target aarch64-breenix-kernel.json -Z build-std=core,all
 
 It then copies `target/ext2-aarch64.img`, stages the hosted toolchain into that
 copy with `scripts/rust_host_stage.py --suite rustc,cargo` (the suites' own
-staging, which checks each file against the K5 and K7 build records), extends it
+staging, which checks the K5 and K7 binaries against their build records and the
+new shared libc against the pinned K5 exports), extends it
 to 8192 MiB, and converts it to a BreenFS root with `scripts/create-breenfs-root.sh`
 (the converter `scripts/lib/root-fs.sh` runs for `--root-fs breenfs`; it uses
 Docker on macOS). The result is
