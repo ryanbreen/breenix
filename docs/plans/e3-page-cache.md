@@ -2918,6 +2918,11 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   write's publication, at install, at the replay's end, after a truncation, at a failure and at each
   worker pass, rather than at each page's transition, because those maps already count the frames
   11.5 charges (the frozen generation's copies a write gave it, and the mapped writeback's own frames).
+- **E3-9, mapped stores (11.5).** A page stored through a shared writable mapping is charged when the
+  mapped writeback admits it into a generation (`writeback_pages`, through `admit_data`), not at the
+  store, because the store fault that re-dirties a write-protected page is E2.9's and E3-8b's (E3-8's
+  open item); until E3-8b, mapped stores can pass `limit` by the shared writable pages stored since
+  the last mapped writeback, as 11.5 allows before E2.9.
 - **E3-9, `dirtyable` (11.4).** The clean cache frames are the zones' LRU lengths less the charged
   frames, so clean mapped pages count, because the LRU keeps no mapped count and reclaim takes mapped
   pages from E3-13; the kernel recomputes the limits at most once a millisecond, because the free count
