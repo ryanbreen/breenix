@@ -847,6 +847,15 @@ pub(super) mod cache_index_growth {
     use core::cell::Cell;
     std::thread_local! {
         static REFUSED: Cell<bool> = const { Cell::new(false) };
+        static MOVED: Cell<u64> = const { Cell::new(0) };
+    }
+    /// The index entries this thread's index updates moved since the last
+    /// call: the cost of an insert or a removal.
+    pub fn take_moved() -> u64 {
+        MOVED.with(|moved| moved.replace(0))
+    }
+    pub(super) fn moved(entries: usize) {
+        MOVED.with(|moved| moved.set(moved.get() + entries as u64));
     }
     /// Run `run` with this thread's cache-index growth refused.
     pub fn refusing<T>(run: impl FnOnce() -> T) -> T {
@@ -880,8 +889,16 @@ impl CacheIndex {
     fn contains_key(&self, ino: &u64) -> bool {
         self.find(*ino).is_ok()
     }
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.len()
+    }
     fn remove(&mut self, ino: &u64) -> Option<RetainedCache> {
-        self.find(*ino).ok().map(|slot| self.0.remove(slot).1)
+        self.find(*ino).ok().map(|slot| {
+            #[cfg(test)]
+            cache_index_growth::moved(self.0.len() - slot - 1);
+            self.0.remove(slot).1
+        })
     }
     fn retain(&mut self, mut keep: impl FnMut(&u64, &RetainedCache) -> bool) {
         self.0.retain(|(ino, kept)| keep(ino, kept));
@@ -909,7 +926,11 @@ impl CacheIndex {
     fn insert(&mut self, ino: u64, kept: RetainedCache) {
         match self.find(ino) {
             Ok(slot) => self.0[slot].1 = kept,
-            Err(slot) if self.0.len() < self.0.capacity() => self.0.insert(slot, (ino, kept)),
+            Err(slot) if self.0.len() < self.0.capacity() => {
+                #[cfg(test)]
+                cache_index_growth::moved(self.0.len() - slot);
+                self.0.insert(slot, (ino, kept))
+            }
             Err(_) => {}
         }
     }

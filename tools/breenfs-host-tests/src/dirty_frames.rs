@@ -467,3 +467,32 @@ fn the_cache_invariant_holds_after_every_step_seed_e3080001() {
         }
     }
 }
+
+/// The cache index under many kept caches: 2,000 written files keep their
+/// caches (and pages) in the mount's index, then an empty directory is opened
+/// and closed 200 times, as every path walk through it does. Each close takes
+/// the directory's idle cache out of the index and each open puts it back;
+/// those 400 updates move at most a chunk's worth of entries each, not the
+/// whole index. Red on the old tree, whose sorted-vector index moved every
+/// entry after the directory's on each update (the rig's small-files row:
+/// 1.87 billion entries moved on insert in one sample).
+#[test]
+fn index_updates_move_few_entries_beside_many_kept_caches() {
+    let (_disk, fs, _) = formatted(0x8a, 3_408_020, 16_384);
+    let dir = fs.create(ROOT_DIR, b"d", NewNode::Directory { attrs: InodeAttrs::new(0o40755, 0, 0) }).unwrap();
+    for n in 0..2_000u32 {
+        let node = create(&fs, format!("k{n:05}").as_bytes());
+        write_at(&fs, &node, 0, &[n as u8; BS]);
+    }
+    let other = fs.open(ROOT_DIR).unwrap();
+    super::cache_index_growth::take_moved();
+    for _ in 0..200 {
+        drop(fs.open(dir).unwrap());
+        // The next holder takes the close notification (`retain_open`).
+        drop(fs.open(ROOT_DIR).unwrap());
+    }
+    drop(other);
+    let moved = super::cache_index_growth::take_moved();
+    assert!(fs.inner.state.lock().caches.len() >= 2_000, "the written files' caches left the index");
+    assert!(moved <= 400 * 128, "{moved} index entries moved by 400 updates");
+}
