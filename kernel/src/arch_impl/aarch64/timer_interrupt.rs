@@ -523,13 +523,17 @@ fn fine_interval(ticks: u64, delivery: bool) -> u64 {
 }
 
 /// Whether `cpu` has a fine deadline due now: its timer interrupt delivers it,
-/// so it is not a profiler sub-tick. IRQ context, local IRQs masked.
+/// so it is not a profiler sub-tick. IRQ context; under split EOI local IRQs
+/// may be open here, so the read masks them as `fine_interval` does.
 #[cfg(feature = "profile")]
 fn fine_deadline_due(cpu: usize) -> bool {
     let Some(fine) = FINE_DEADLINES.get(cpu) else { return false; };
-    // SAFETY: this CPU owns the slot and local IRQs are masked.
-    let fine = unsafe { &*fine.0.get() };
-    fine.next() <= crate::signal::monotonic_nanos()
+    let next = crate::arch_without_interrupts(|| {
+        // SAFETY: this CPU owns the slot and local IRQs are masked, so no
+        // nested `fine_interval` holds it.
+        unsafe { &*fine.0.get() }.next()
+    });
+    next <= crate::signal::monotonic_nanos()
 }
 
 /// Arm the timer to fire after `ticks` counter increments from now.
