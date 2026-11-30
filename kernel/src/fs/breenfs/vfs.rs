@@ -4377,6 +4377,20 @@ impl<W: Wait + 'static> BreenFs<W> {
     fn host_worker_runs(&self) -> bool {
         self.inner.worker.load(Ordering::Acquire) != 0 || self.inner.host_worker.load(Ordering::Acquire)
     }
+    /// `init_service` could not start the worker: admission stays as shutdown
+    /// left it, closed on a refused unmount, and the service stays stopped, so
+    /// a retried unmount tears the mount down and a retried restart starts it.
+    fn worker_refused(&self) -> Result<(), Errno> {
+        let mut state = self.inner.state.lock();
+        for entry in state.nodes.values_mut() {
+            entry.mapped = None;
+        }
+        self.inner.signal.stop.store(true, Ordering::Release);
+        self.inner.signal.started.store(false, Ordering::Release);
+        drop(state);
+        self.inner.signal.wake_waiters();
+        Err(Errno(ENOMEM))
+    }
     /// Whether the caller is this mount's commit worker (design 7.3).
     fn is_worker(&self) -> bool {
         let worker = self.inner.worker.load(Ordering::Acquire);
@@ -6382,16 +6396,19 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
     fn init_service(&self) -> Result<(), Errno> {
         {
             let mut state = self.inner.state.lock();
-            state.closed = false;
             state.reap_shutdown = false;
             if state.failed || state.committer.as_ref().is_none_or(Committer::read_only) {
+                state.closed = false;
                 return Ok(());
             }
             if self.inner.signal.started.swap(true, Ordering::AcqRel) {
+                state.closed = false;
                 return Ok(());
             }
             self.inner.signal.stop.store(false, Ordering::Release);
-            state.closed = false;
+            // Admission reopens below, once the worker runs: a writer does
+            // not commit (docs/plans/e3-page-cache.md 11.4), so a writable
+            // mount with no worker would leave it waiting (#3384 review).
             // A refused unmount can restart a stopped service with bindings.
             for entry in state.nodes.values_mut() {
                 if let Some(node) = entry.node.upgrade().filter(|node| entry.links != 0 && node.map.needs_service()) {
@@ -6402,8 +6419,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // Host checks: the kernel's refused kthread_run below.
         #[cfg(test)]
         if measurement::worker_start_refused() {
-            self.inner.signal.started.store(false, Ordering::Release);
-            return Err(Errno(ENOMEM));
+            return self.worker_refused();
         }
         #[cfg(not(test))]
         {
@@ -6470,10 +6486,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             )
             .is_err()
             {
-                self.inner.signal.started.store(false, Ordering::Release);
-                return Err(Errno(ENOMEM));
+                return self.worker_refused();
             }
         }
+        self.inner.state.lock().closed = false;
         Ok(())
     }
     fn shutdown(&self, name: &str, deadline: u64) -> Result<(), Errno> {
