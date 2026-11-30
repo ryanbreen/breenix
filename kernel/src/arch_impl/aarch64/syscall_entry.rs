@@ -495,11 +495,14 @@ fn result_to_u64(result: crate::syscall::SyscallResult) -> u64 {
 /// double-terminate and double-decrement of COW page refcounts.
 ///
 /// `custody` is the exit syscall's own kill-custody section, held until the
-/// row has exited. `report_exit` prints the `[syscall] exit` line; a signal
+/// row has exited. `report_exit` logs the `[syscall] exit` line; a signal
 /// death (`exit_by_signal_aarch64`) has printed its own. A thread's row, which
-/// ends no process, prints neither that line nor the ASID census: both are
-/// written to the UART synchronously, at about 2.5 ms per exit on ARM64 QEMU,
-/// which made a program's thread creation and join cost that much each (#2088).
+/// ends no process, logs neither that line nor asks for the ASID census: both
+/// were once written to the UART synchronously, at about 2.5 ms per exit on
+/// ARM64 QEMU, which made a program's thread creation and join cost that much
+/// each (#2088). A process's exit now writes neither to the UART either (F4):
+/// the line goes to the kernel log and the census is written ahead of the next
+/// record (`serial_line::census_due`).
 fn sys_exit_aarch64(
     exit_code: i32,
     custody: Option<crate::task::thread::KillCustody>,
@@ -538,12 +541,18 @@ fn sys_exit_aarch64(
             crate::syscall::futex::futex_wake_cleared_tid(tg_id, tid_addr);
         }
 
-        // Log outside PM lock
+        // Outside the PM lock. The line goes to the kernel log, where
+        // suite_console reads it from /proc/kmsg, and to serial only at the
+        // debug log level: an exit waits on no UART (F4).
         if report_exit && !thread_row {
             if let (Some(pid), Some(name)) = (pid_for_log, &name_for_log) {
-                crate::diag_println!("[syscall] exit({}) pid={} name={}", exit_code, pid, name);
+                crate::serial_line::lifecycle_diagnostic(format_args!(
+                    "[syscall] exit({}) pid={} name={}\n", exit_code, pid, name
+                ));
             } else {
-                crate::diag_println!("[syscall] exit({}) thread={}", exit_code, thread_id);
+                crate::serial_line::lifecycle_diagnostic(format_args!(
+                    "[syscall] exit({}) thread={}\n", exit_code, thread_id
+                ));
             }
         }
 
@@ -572,14 +581,12 @@ fn sys_exit_aarch64(
         // 1 of 1 `[PT_ROOT_CUSTODY:` line in a whole production boot are both in
         // docs/planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1-serial.txt
         //
-        // This is the ordinary syscall exit path in normal context, not the
-        // ERET corridor, and it already prints twice above; the emission adds
-        // one `serial_println!` per process exit and no work to a hot path.
-        // claim-lint:ok: 1 of 1 emission is this call; the 15 census lines a
-        // production boot prints are in
-        // docs/planning/green-program/aarch64-testing/serials/asid-ratchet/04-prod-boot1-serial.txt
+        // Each exit asks for the census without writing it (F4). The line is
+        // written, with the counters as they are then, ahead of the next record
+        // that reaches the UART, so a serial record after an exit follows a
+        // census at least as recent as that exit; exits in between share it.
         if !thread_row {
-            crate::arch_impl::aarch64::ttbr0::emit_asid_census();
+            crate::arch_impl::aarch64::ttbr0::asid_census_due();
         }
 
         crate::task::process_task::ProcessScheduler::handle_thread_exit(thread_id, exit_code);
@@ -591,12 +598,7 @@ fn sys_exit_aarch64(
             .unwrap_or(false);
 
         if !has_other_userspace_threads {
-            crate::serial_println!();
-            crate::serial_println!("========================================");
-            crate::serial_println!("  Userspace Test Complete!");
-            crate::serial_println!("  Exit code: {}", exit_code);
-            crate::serial_println!("========================================");
-            crate::serial_println!();
+            report_last_userspace_exit(exit_code);
         }
 
         // The row has exited: a kill now finds it terminated and does nothing.
@@ -609,6 +611,18 @@ fn sys_exit_aarch64(
     }
 
     panic!("AArch64 sys_exit invoked without a current scheduler thread");
+}
+
+/// The last userspace thread exited: the report `run-aarch64-test-suite.sh`
+/// reads. Written once, when no userspace thread is left, so it is not a
+/// per-process record.
+fn report_last_userspace_exit(exit_code: i32) {
+    crate::serial_println!();
+    crate::serial_println!("========================================");
+    crate::serial_println!("  Userspace Test Complete!");
+    crate::serial_println!("  Exit code: {}", exit_code);
+    crate::serial_println!("========================================");
+    crate::serial_println!();
 }
 
 /// Finish a syscall return whose pending signal `sig`, taken by
@@ -624,26 +638,35 @@ fn exit_by_signal_aarch64(sig: u32) -> ! {
     };
     let row = crate::process::with_process_manager(|manager| {
         manager.find_process_by_thread(thread_id).map(|(pid, process)| {
+            // A thread row of a group whose exit (exit_group, or another
+            // thread's fatal signal) killed it: the process's death is reported
+            // once, by the thread that ended it, not once per thread (F4).
+            let group_peer = sig == crate::signal::constants::SIGKILL
+                && process.group_exit_code.is_some()
+                && process.thread_group_id.is_some_and(|group| group != pid.as_u64());
             (
                 pid,
                 crate::process::LogName::of(&process.name),
                 crate::signal::delivery::signal_death_exit_code(process, sig),
+                group_peer,
             )
         })
     })
     .flatten();
     let exit_code = row.as_ref().map_or_else(
         || crate::signal::delivery::fatal_exit_code(sig).unwrap_or(-(sig as i32)),
-        |&(_, _, exit_code)| exit_code,
+        |&(_, _, exit_code, _)| exit_code,
     );
-    if let Some((pid, name, _)) = row {
-        crate::serial_println!(
-            "[signal] Process {} ({}) terminated by signal {} ({})",
-            pid.as_u64(),
-            name,
-            sig,
-            crate::signal::constants::signal_name(sig)
-        );
+    if let Some((pid, name, _, group_peer)) = row {
+        if !group_peer {
+            crate::serial_println!(
+                "[signal] Process {} ({}) terminated by signal {} ({})",
+                pid.as_u64(),
+                name,
+                sig,
+                crate::signal::constants::signal_name(sig)
+            );
+        }
         crate::signal::delivery::terminate_thread_group_peers(pid, exit_code);
     }
     sys_exit_aarch64(exit_code, None, false)
@@ -1193,7 +1216,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         crate::arch_impl::aarch64::timer_interrupt::CPU0_BREADCRUMB_CTL
             .store(ctl, core::sync::atomic::Ordering::Relaxed);
     }
-    crate::serial_line::Line::new().char(b'F'); // Fork entry
+    crate::serial_line::breadcrumb(b'F'); // Fork entry
 
     // Read SP_EL0 (user stack pointer) which isn't in the exception frame
     let user_sp: u64;
@@ -1221,7 +1244,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     };
 
     // Phase 1: Read parent info under PM lock (NO logging — interrupts disabled)
-    crate::serial_line::Line::new().char(b'1'); // Fork phase 1: PM lock
+    crate::serial_line::breadcrumb(b'1'); // Fork phase 1: PM lock
     let parent_pid = {
         let manager_guard = crate::process::manager();
         let process_info = if let Some(ref manager) = *manager_guard {
@@ -1234,7 +1257,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             None => return (-3_i64) as u64, // -ESRCH
         }
     }; // PM lock dropped, interrupts restored
-    crate::serial_line::Line::new().char(b'2'); // Fork phase 1 done, PM lock dropped
+    crate::serial_line::breadcrumb(b'2'); // Fork phase 1 done, PM lock dropped
 
     // Reclaim quiesced process frames and scheduler-owned kernel stacks before
     // consuming more of either finite allocator pool.
@@ -1242,14 +1265,14 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     crate::task::scheduler::reclaim_terminated_threads();
 
     // Create child page table OUTSIDE PM lock (heap allocation safe — interrupts enabled)
-    crate::serial_line::Line::new().char(b'3'); // Fork: allocating page table
+    crate::serial_line::breadcrumb(b'3'); // Fork: allocating page table
     let child_page_table = match crate::memory::process_memory::ProcessPageTable::new()
         .and_then(|pt| crate::memory::process_memory::UnpublishedPageTable::new(pt, parent_pid.as_u64()))
     {
         Ok(pt) => pt,
         Err(_e) => return (-12_i64) as u64, // -ENOMEM
     };
-    crate::serial_line::Line::new().char(b'4'); // Fork: page table allocated
+    crate::serial_line::breadcrumb(b'4'); // Fork: page table allocated
 
     // Everything admitting the child's thread allocates, before any of the
     // child is published (DEV-68(2)): a refusal returns ENOMEM or EAGAIN.
@@ -1270,12 +1293,11 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     // Phase 2: take what the fork needs from the parent under the PM lock and
     // claim the parent's address space for the copy (NO logging inside —
     // interrupts disabled by PM lock).
-    crate::serial_line::Line::new().char(b'5'); // Fork phase 2: PM lock
+    crate::serial_line::breadcrumb(b'5'); // Fork phase 2: PM lock
     let fork = {
         let mut manager_guard = crate::process::manager().after_fork_copy(|manager| {
             manager.get_process(parent_pid).and_then(|parent| parent.cr3_value())
         });
-        crate::serial_line::Line::new().char(b'6'); // Fork: PM lock acquired
         if let Some(ref mut manager) = *manager_guard {
             if !crate::process::limits::fork_allowed(manager, parent_pid) {
                 return (-11_i64) as u64;
@@ -1304,7 +1326,6 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     } else {
         Err("Process manager not available")
     };
-    crate::serial_line::Line::new().char(b'7'); // Fork: finish_fork returned
 
     match fork_result {
         Ok((child_pid, child_thread)) => {
@@ -1314,20 +1335,19 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             // `finish_fork` stored CLONE_CHILD_SETTID before it published the
             // row (`ProcessManager::store_child_set_tid`).
             // Drop PM lock BEFORE any logging or scheduler operations
-            crate::serial_line::Line::new().char(b'8'); // Fork: dropping PM lock
             drop(manager_guard);
-            crate::serial_line::Line::new().char(b'9'); // Fork: PM lock dropped
+            crate::serial_line::breadcrumb(b'9'); // Fork: PM lock dropped
 
             if let Some((child_thread_id, child_thread)) = child_info {
                 clone.store_parent_tid(child_thread_id);
-                crate::serial_line::Line::new().char(b'S'); // Fork: calling spawn_front
+                crate::serial_line::breadcrumb(b'S'); // Fork: calling spawn_front
                 crate::task::scheduler::spawn_front_admitted(child_thread, admission);
                 crate::tracing::providers::process::trace_spawn_front(
                     current_thread_id as u16,
                     child_thread_id as u16,
                 );
                 // Breadcrumb: child created and spawned
-                crate::serial_line::Line::new().char(b'C'); // Child created
+                crate::serial_line::breadcrumb(b'C'); // Child created
                 if cpu_id == 0 {
                     crate::arch_impl::aarch64::timer_interrupt::CPU0_BREADCRUMB_ID
                         .store(51, core::sync::atomic::Ordering::Relaxed);
@@ -1416,7 +1436,7 @@ fn sys_exec_aarch64(
     // Trace: exec syscall entered
     super::trace::trace_exec(b'E');
 
-    log::info!(
+    log::debug!(
         "sys_exec_aarch64: program_name_ptr={:#x}, argv_ptr={:#x}",
         program_name_ptr,
         argv_ptr

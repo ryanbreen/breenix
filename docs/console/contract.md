@@ -73,6 +73,16 @@ census, the `PT_ROOT_CUSTODY` and `TOMBSTONE_CENSUS` censuses, the process-creat
 (`/proc/kmsg`) keep them, and the INFO-and-above rule above keeps them off tty1. On x86-64 only `log`
 records reach the screen; serial lines do not.
 
+Process lifecycle paths (fork, exec, exit) write no per-process record to the UART at the default log
+level (F4, `docs/plans/speed-gap-plan-20261130.md` M4). On ARM64 the `[syscall] exit` trace goes to the
+kernel log only, and to serial as well when the log level is DEBUG; it is in `/proc/kmsg` by the time a
+reader opens it. An exit's `TTBR0_ASID_CENSUS` line is written to serial, with the counters' values at that
+time, ahead of the next record any writer puts on the UART, or by the idle loop if none comes; exits in
+between share it. Fork's phase breadcrumbs are written only at the DEBUG level, and only when the UART is
+free. A process killed by a signal writes one `[signal] Process N ... terminated by signal` line; the
+other threads its death or `exit_group` kills write none. claim-lint:ok: the `serial_lifecycle_` cases in
+tests/fixtures/serial_line_cases.rs and tests/lifecycle_records_test.py check these.
+
 ### 1.4 Terminals in the background
 
 A VT that is not in the foreground is a terminal like any other; only its screen is not shown.
