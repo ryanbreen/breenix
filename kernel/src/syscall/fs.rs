@@ -607,6 +607,11 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
             Ok(entry) => entry,
             Err(error) => return SyscallResult::Err(error.into()),
         };
+        // The profiler names the images a dynamic loader maps from this file.
+        #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+        if is_reg {
+            crate::profile::note_name(node.mount, node.ino, &raw);
+        }
         if is_reg && flags & O_TRUNC != 0 {
             if let Err(error) = FileSystem::resize(fs.as_ref(), &node, 0, cred.euid != 0, &|_| Ok(())) {
                 return SyscallResult::Err(error.into());
