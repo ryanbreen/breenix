@@ -883,3 +883,34 @@ fn a_store_fault_charges_its_page_to_the_dirty_limit() {
     fs.fsync(&f, false).unwrap();
     assert_eq!(super::measurement::dirty_charged(&fs), 0, "frames charged once fsync made the pages clean");
 }
+
+/// Mapped stores past the dirty limit still reach the disk: 64 pages stored
+/// against a 20-frame `limit` are charged at their stores, and fsync's mapped
+/// admission, whose progress alone can release those charges, charges its
+/// bounce frames without the check once the mount holds no generation bytes,
+/// so the fsync completes within 10 s and the image holds the stores. Not red
+/// on the old tree, which charged no mapped store; it guards the admission
+/// rule the store charge needs (with the rule removed, fsync did not return
+/// within the 10 s: 1 of 1 runs).
+#[test]
+fn mapped_stores_past_the_dirty_limit_still_reach_the_disk() {
+    let (disk, fs, f) = formatted(0x95, 3_408_039, 16_384);
+    write_at(&fs, &f, 0, &vec![b'A'; 64 * BS]);
+    fs.fsync(&f, false).unwrap();
+    super::measurement::fix_dirtyable(&fs, 100);
+    let binding = bind_host(f.clone(), 64 * BS as u64, true, true, true);
+    for page in 0..64u64 {
+        binding.store(page * BS as u64, b'M').unwrap();
+    }
+    assert_eq!(super::measurement::dirty_charged(&fs), 64, "frames the 64 stores charged");
+    let (done, finished) = std::sync::mpsc::channel();
+    let (live, file) = (fs.clone(), f.clone());
+    std::thread::spawn(move || {
+        let _ = done.send(live.fsync(&file, false));
+    });
+    let result = finished.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(result, Ok(Ok(())), "fsync of 64 stored pages past a 20-frame limit");
+    let cold = observer(&disk, 3_408_040);
+    let node = cold.open(f.ino).unwrap();
+    assert_eq!(read_at(&cold, &node, 63 * BS as u64, 2), b"MA", "the last page's store on the device");
+}
