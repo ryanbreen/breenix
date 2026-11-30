@@ -40,4 +40,7 @@ mod budget;
 mod tests;
 
 #[cfg(test)]
+mod custody;
+
+#[cfg(test)]
 mod block_io;

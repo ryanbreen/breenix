@@ -163,7 +163,7 @@ fn reference(arrivals: &[(At, Action)], mode: WaitMode) -> Result<Arrival, u32> 
         let mut blocked = true;
         let apply = |action: Action, blocked: &mut bool| -> Option<Arrival> {
             let end = match action {
-                Action::Wake(_) | Action::IrqWake(_) => Some(Arrival::Woken),
+                Action::Wake(_) | Action::IrqWake(_) | Action::Withdraw => Some(Arrival::Woken),
                 Action::Deadline => {
                     passed.set(true);
                     blocked.then_some(Arrival::Timeout)
