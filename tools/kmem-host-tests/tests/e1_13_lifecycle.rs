@@ -825,3 +825,29 @@ fn a_childs_address_space_enforces_the_limits_its_row_reports() {
     }
     assert!(failures.is_empty(), "a child's space enforces other limits than its row reports:\n{}", failures.join("\n"));
 }
+
+/// An exit cannot be refused memory, so the name its log lines print is a
+/// copy on the stack (`process::LogName`), not a clone of the row's `String`
+/// (E1-13b review): the shared exit hook and ARM64's exit and signal-death
+/// paths each copied it, and a refused clone panics.
+#[test]
+fn an_exit_logs_its_process_name_without_allocating() {
+    let task = code("kernel/src/task/process_task.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let mut failures = Vec::new();
+    for (label, body) in [
+        ("handle_thread_exit", function(&task, "handle_thread_exit")),
+        ("sys_exit_aarch64", function(&arm, "sys_exit_aarch64")),
+        ("exit_by_signal_aarch64", function(&arm, "exit_by_signal_aarch64")),
+    ] {
+        for step in ["name.clone()", ".to_string()", ".to_owned()", "format!(", "String::from("] {
+            if body.contains(step) {
+                failures.push(format!("{label}: `{step}`"));
+            }
+        }
+        if !body.contains("LogName::of(") {
+            failures.push(format!("{label}: no `LogName::of(` copy of the name"));
+        }
+    }
+    assert!(failures.is_empty(), "exit paths that allocate for a log line:\n{}", failures.join("\n"));
+}
