@@ -704,7 +704,7 @@ impl HostBinding {
         assert!(store.is_none() || inner.bindings[slot].writable);
         // The page a fault maps is production's choice (`fault_frame`, which
         // `resolve_page` calls); only the page-table install is modeled.
-        let frame = inner.fault_frame(index, false).map_err(|_| HostFault::Sigbus)?;
+        let frame = inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
         let shared = inner.bindings[slot].shared;
         let cache = inner.pages.get(index).unwrap();
         if store.is_some() && shared {
@@ -734,7 +734,7 @@ impl HostBinding {
     /// The kernel's file fault for a fault that may park (`file_map::resolve_file_page`
     /// with a fill slot, then `memory::fault::mapping_fault`), on a VMA that
     /// maps the binding's pages from `FAULT_VA` with `prot` and is `vma_pages`
-    /// long. Production chooses the frame (`fault_frame`), the fill and its
+    /// long. Production chooses the frame (`absent`, `fault_frame`), the fill and its
     /// cluster (`fault_cluster`, `fill_for_fault`), the entry flags
     /// (`entry_flags`) and fault-around (`around_window`, `map_around`);
     /// `table` stands for the process's page table. Returns the entries
@@ -756,7 +756,13 @@ impl HostBinding {
             if table.mapped(page) {
                 return Ok(0);
             }
-            match inner.fault_frame(index, true) {
+            if inner.absent(index) {
+                let (first, last) = fault_cluster(index, pgoff, pgoff + bound, valid);
+                drop(inner);
+                fill_for_fault(node, index, first, last).map_err(|_| HostFault::Sigbus)?;
+                continue;
+            }
+            match inner.fault_frame(index) {
                 Ok(frame) => {
                     let flags = entry_flags(prot, shared);
                     assert!(table.map(page, frame, flags));
@@ -766,11 +772,6 @@ impl HostBinding {
                     let window = around_window(address, FAULT_VA, FAULT_VA + vma_pages * PAGE_SIZE, FAULT_VA, pgoff, valid);
                     let exec = prot.contains(Protection::EXEC);
                     return Ok(map_around(&mut inner, table, self.0.id, address, window, (FAULT_VA, pgoff), flags, exec));
-                }
-                Err(error) if error == ABSENT_PAGE => {
-                    let (first, last) = fault_cluster(index, pgoff, pgoff + bound, valid);
-                    drop(inner);
-                    fill_for_fault(node, index, first, last).map_err(|_| HostFault::Sigbus)?;
                 }
                 Err(_) => return Err(HostFault::Sigbus),
             }

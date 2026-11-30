@@ -282,9 +282,6 @@ pub(crate) const FAULTS_FILL: bool = cfg!(target_arch = "aarch64");
 /// of the cluster a fault's fill reads around a miss (9.4).
 pub(crate) const FAULT_AROUND_PAGES: u64 = 16;
 
-/// `MapInner::fault_frame`'s error for an absent page a fault may fill.
-pub(crate) const ABSENT_PAGE: &str = "Absent file page to fill";
-
 fn pages(size: u64) -> u64 {
     size.div_ceil(PAGE_SIZE)
 }
@@ -2173,23 +2170,27 @@ impl MapInner {
         poisoned.entries.sort_unstable_by_key(|(index, _)| *index);
     }
 
+    /// Whether the bound index `index` below EOF is absent: not resident,
+    /// not a Hole and not poisoned, so its bytes are unknown until a fill
+    /// reads them (docs/plans/e3-page-cache.md 5.1). A fault that may park
+    /// fills it with no lock held, before its access runs again
+    /// (`fill_for_fault`); `fault_frame` refuses it.
+    fn absent(&self, index: u64) -> bool {
+        !self.pages.contains(index) && !self.holes.contains(index) && !self.poisoned.contains(index)
+    }
+
     /// The cache frame a fault maps for the bound index `index` below EOF.
-    /// An error is SIGBUS for the access, except `ABSENT_PAGE`: an absent
-    /// page that a fault which may park (`may_fill`) fills, with no lock
-    /// held, before its access runs again (`fill_for_fault`). Called under
-    /// the map lock, so it does no I/O.
-    fn fault_frame(&mut self, index: u64, may_fill: bool) -> Result<PhysFrame, &'static str> {
+    /// An error is SIGBUS for the access. Called under the map lock, so it
+    /// does no I/O.
+    fn fault_frame(&mut self, index: u64) -> Result<PhysFrame, &'static str> {
         if self.poisoned.contains(index) {
             return Err("Unknown mapped file bytes");
         }
         if let Some(page) = self.pages.get(index) {
             return Ok(page.frame);
         }
-        if may_fill && !self.holes.contains(index) {
-            return Err(ABSENT_PAGE);
-        }
         if !self.holes.contains(index) {
-            // Absent: the bytes are unknown, and a fault cannot read them
+            // Absent: the bytes are unknown, and this fault may not read them
             // (docs/plans/e3-page-cache.md 5.3). It gets no page of 00 bytes.
             ABSENT_BOUND.fetch_add(1, Ordering::Relaxed);
             return Err("Absent bound file page");
@@ -5039,7 +5040,7 @@ impl<'a> ExecImage<'a> {
         // fault gives one.
         let frame = match inner.pages.get(index) {
             Some(page) => page.frame,
-            None if inner.holes.contains(index) => inner.fault_frame(index, false)?,
+            None if inner.holes.contains(index) => inner.fault_frame(index)?,
             None => return Err("Absent exec image page"),
         };
         if executable {
@@ -5930,11 +5931,7 @@ pub(crate) fn prefill_for_population(address: u64) -> Result<(), u64> {
             return Ok(());
         };
         let (index, low, high) = (rec.index(address), rec.pgoff, rec.pgoff + rec.pages);
-        if index >= valid
-            || inner.pages.contains(index)
-            || inner.holes.contains(index)
-            || inner.poisoned.contains(index)
-        {
+        if index >= valid || !inner.absent(index) {
             return Ok(());
         }
         FaultFill { handle: binding.handle.clone(), index, cluster: fault_cluster(index, low, high, valid) }
@@ -6044,16 +6041,13 @@ fn resolve_file_page(
         return FaultOutcome::Resolved;
     }
     let (va, pgoff, bound) = (rec.va, rec.pgoff, rec.pages);
-    let frame = match inner.fault_frame(index, fill.is_some()) {
-        Ok(frame) => frame,
-        Err(error) if error == ABSENT_PAGE => {
-            if let Some(fill) = fill {
-                let cluster = fault_cluster(index, pgoff, pgoff + bound, pages(mapped_size));
-                *fill = Some(FaultFill { handle: object.clone(), index, cluster });
-            }
-            return FaultOutcome::Resolved;
-        }
-        Err(_) => return FaultOutcome::Signal(SIGBUS),
+    if let Some(fill) = fill.filter(|_| inner.absent(index)) {
+        let cluster = fault_cluster(index, pgoff, pgoff + bound, pages(mapped_size));
+        *fill = Some(FaultFill { handle: object.clone(), index, cluster });
+        return FaultOutcome::Resolved;
+    }
+    let Ok(frame) = inner.fault_frame(index) else {
+        return FaultOutcome::Signal(SIGBUS);
     };
     object.map.state.resident.store(true, Ordering::Release);
     if prot.contains(Protection::EXEC) {
