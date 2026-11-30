@@ -1785,6 +1785,11 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 return;
             }
             let imm = iss & 0xFFFF;
+            // The E2.9 sync-return kernel tests' fixed points.
+            #[cfg(feature = "boot_tests")]
+            if super::sync_return_probe::on_brk(frame, imm) {
+                return;
+            }
             crate::serial_println!("[exception] Breakpoint (BRK #{}) at {:#x}", imm, frame.elr);
             // Skip the BRK instruction
             frame.elr += 4;

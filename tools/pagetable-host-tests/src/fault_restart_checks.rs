@@ -1,0 +1,447 @@
+//! `AddressSpaceCore::resolve_fault` (E2.9, docs/plans/e2-sleepable-contexts.md
+//! §5.2 and the E2.9 section): restartable sleeping faults, as fixed
+//! interleavings driven through the production step both architectures'
+//! fault handlers call.
+//!
+//! Each case places the other side's change at a named point of the fault's
+//! wait: while it sleeps (the hook runs the change, then reports the wake),
+//! or after the fault dropped the mapping lock and before it registered (the
+//! hook runs the change, then registers for real, which finds the sequence
+//! moved). The model lookup is the kernel's shape: the VMA, the access
+//! against its protection, a page an mmap is still installing, a page being
+//! filled, a frame, and an install under the page-table lock that rechecks
+//! the entry.
+//!
+//! Check-first: against the pre-change step, which answers every wait with
+//! `Busy` (a refault) and never parks, each case but
+//! `an_atomic_fault_that_would_wait_does_not_park` fails on its outcome or on
+//! the park it expects. That one is a guard of the atomic rule, which the
+//! pre-change step already kept.
+use crate::address_space_checks::HostCpu;
+use crate::memory::address_space_core::{
+    install_absent, AddressSpaceCore, FaultEnv, FaultMode, Installed, Lookup, PageInstall, Resolution,
+    FAULT_MEMORY_WAITS,
+};
+use crate::sync::sleep_lock::{Progress, ProgressEnd};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+const PAGE: u64 = 0x1000;
+const BASE: u64 = 0x40_0000;
+const SIGSEGV: u32 = 11;
+
+/// A VMA: its end, whether it is writable, and the identity of its backing
+/// object (a new mapping at the same address has a new one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Vma {
+    end: u64,
+    write: bool,
+    backing: u64,
+}
+
+/// The mapping metadata under the mapping lock.
+#[derive(Default)]
+struct Map {
+    vmas: BTreeMap<u64, Vma>,
+    /// Pages an mmap has published but not installed yet (`Vma::reservation`).
+    reserved: BTreeSet<u64>,
+    /// Pages being filled, each with its fill's progress.
+    filling: BTreeMap<u64, Arc<Progress>>,
+}
+
+impl Map {
+    fn covering(&self, address: u64) -> Option<Vma> {
+        self.vmas
+            .range(..=address)
+            .next_back()
+            .and_then(|(_, vma)| (address < vma.end).then_some(*vma))
+    }
+}
+
+/// A page table: one leaf per page, naming its frame and the backing it was
+/// installed for.
+#[derive(Default)]
+struct Table {
+    leaves: BTreeMap<u64, (u64, u64)>,
+}
+
+impl PageInstall for Table {
+    type Frame = (u64, u64);
+    fn mapped(&self, address: u64) -> bool {
+        self.leaves.contains_key(&(address & !(PAGE - 1)))
+    }
+    fn install(&mut self, address: u64, frame: (u64, u64)) -> Result<(), (u64, u64)> {
+        self.leaves.insert(address & !(PAGE - 1), frame);
+        Ok(())
+    }
+}
+
+type Space = AddressSpaceCore<Map, Table, HostCpu>;
+
+fn space(vmas: &[(u64, u64, bool, u64)]) -> Space {
+    let mut map = Map::default();
+    for &(start, end, write, backing) in vmas {
+        map.vmas.insert(start, Vma { end, write, backing });
+    }
+    Space::new(1, map, Table::default())
+}
+
+/// Frames to back pages, and the ones handed back.
+#[derive(Default)]
+struct Frames {
+    free: Mutex<Vec<u64>>,
+    returned: Mutex<Vec<u64>>,
+}
+
+impl Frames {
+    fn with(frames: &[u64]) -> Self {
+        Self { free: Mutex::new(frames.to_vec()), returned: Mutex::default() }
+    }
+    fn take(&self) -> Option<u64> {
+        self.free.lock().unwrap().pop()
+    }
+    fn give_back(&self, frame: u64) {
+        self.returned.lock().unwrap().push(frame);
+    }
+}
+
+/// The kernel's lookup shape, run under the mapping lock shared.
+fn lookup(space: &Space, map: &Map, address: u64, write: bool, frames: &Frames, lookups: &Cell<u32>) -> Lookup<Arc<Progress>> {
+    lookups.set(lookups.get() + 1);
+    let page = address & !(PAGE - 1);
+    let Some(vma) = map.covering(address) else {
+        return Lookup::Signal(SIGSEGV);
+    };
+    if write && !vma.write {
+        return Lookup::Signal(SIGSEGV);
+    }
+    if map.reserved.contains(&page) && !space.tables().mapped(page) {
+        return Lookup::WaitMapping;
+    }
+    if let Some(fill) = map.filling.get(&page) {
+        return Lookup::Wait(fill.clone(), fill.seq());
+    }
+    if space.tables().mapped(page) {
+        return Lookup::Resolved;
+    }
+    let Some(frame) = frames.take() else {
+        return Lookup::NoMemory;
+    };
+    let mut tables = space.tables();
+    match install_absent(&mut *tables, page, (frame, vma.backing)) {
+        Installed::Installed => Lookup::Resolved,
+        Installed::AlreadyMapped((frame, _)) | Installed::Failed((frame, _)) => {
+            frames.give_back(frame);
+            Lookup::Resolved
+        }
+    }
+}
+
+/// What happens at one of the fault's parks.
+enum At<'a> {
+    /// The fault registers and sleeps; this change runs; it is woken.
+    Asleep(Box<dyn FnOnce() + 'a>),
+    /// This change runs after the fault dropped the mapping lock and before
+    /// it registers; then it registers for real.
+    BeforeRegistering(Box<dyn FnOnce() + 'a>),
+    /// The park ends this way, after this change.
+    Ends(ProgressEnd, Box<dyn FnOnce() + 'a>),
+}
+
+/// A scripted `FaultEnv`: each park takes the next step.
+#[derive(Default)]
+struct Script<'a> {
+    steps: RefCell<VecDeque<At<'a>>>,
+    parks: Cell<u32>,
+    slept: Cell<u32>,
+    restarts: Cell<u32>,
+    reclaim: Option<Arc<Progress>>,
+}
+
+impl<'a> Script<'a> {
+    fn then(self, step: At<'a>) -> Self {
+        self.steps.borrow_mut().push_back(step);
+        self
+    }
+}
+
+impl FaultEnv for Script<'_> {
+    fn park(&self, progress: &Progress, seen: u64) -> ProgressEnd {
+        self.parks.set(self.parks.get() + 1);
+        match self.steps.borrow_mut().pop_front() {
+            Some(At::Asleep(change)) => {
+                self.slept.set(self.slept.get() + 1);
+                change();
+                assert_ne!(progress.seq(), seen, "the change the fault slept for moved its progress");
+                ProgressEnd::Woken
+            }
+            Some(At::BeforeRegistering(change)) => {
+                change();
+                progress.wait_past(seen)
+            }
+            Some(At::Ends(end, change)) => {
+                change();
+                end
+            }
+            None => panic!("the fault parked more often than the case expects"),
+        }
+    }
+
+    fn reclaim(&self) -> Option<(&Progress, u64)> {
+        self.reclaim.as_deref().map(|progress| (progress, progress.seq()))
+    }
+
+    fn restarted(&self, restarts: u32) {
+        assert_eq!(restarts, self.restarts.get() + 1, "restarts are counted one by one");
+        self.restarts.set(restarts);
+    }
+}
+
+fn resolve(space: &Space, env: &Script<'_>, address: u64, write: bool, frames: &Frames, lookups: &Cell<u32>) -> Resolution {
+    space.resolve_fault(env, true, FaultMode::Sleepable, |map| lookup(space, map, address, write, frames, lookups))
+}
+
+#[test]
+fn a_fault_behind_a_munmap_sleeps_and_finds_the_vma_gone() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let frames = Frames::with(&[100]);
+    let lookups = Cell::new(0);
+    let munmap = RefCell::new(Some(space.write()));
+    let env = Script::default().then(At::Asleep(Box::new(|| {
+        let mut writer = munmap.borrow_mut().take().unwrap();
+        writer.vmas.clear();
+        drop(writer);
+    })));
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Signal(SIGSEGV));
+    assert_eq!((env.parks.get(), env.slept.get()), (1, 1), "the fault slept once behind the munmap");
+    assert!(space.tables().leaves.is_empty(), "no stale entry is installed");
+    assert_eq!(lookups.get(), 1, "the one lookup ran after the wake");
+}
+
+#[test]
+fn a_fault_behind_an_mprotect_gets_the_new_protection() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, false, 1)]);
+    let frames = Frames::with(&[100]);
+    let lookups = Cell::new(0);
+    let mprotect = RefCell::new(Some(space.write()));
+    let env = Script::default().then(At::Asleep(Box::new(|| {
+        let mut writer = mprotect.borrow_mut().take().unwrap();
+        writer.vmas.get_mut(&BASE).unwrap().write = true;
+        drop(writer);
+    })));
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Resolved);
+    assert_eq!(env.slept.get(), 1);
+    assert_eq!(space.tables().leaves.get(&BASE), Some(&(100, 1)), "the write is resolved under the new protection");
+}
+
+#[test]
+fn a_parent_fault_during_a_fork_copy_writes_no_entry_until_the_copy_ends() {
+    let parent = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let frames = Frames::with(&[100]);
+    let lookups = Cell::new(0);
+    let copy = RefCell::new(Some(parent.write()));
+    let child_copy = RefCell::new(None);
+    let env = Script::default().then(At::Asleep(Box::new(|| {
+        let writer = copy.borrow_mut().take().unwrap();
+        // The copy reads the parent's entries while it holds the lock.
+        *child_copy.borrow_mut() = Some(parent.tables().leaves.clone());
+        drop(writer);
+    })));
+    assert_eq!(resolve(&parent, &env, BASE, true, &frames, &lookups), Resolution::Resolved);
+    assert_eq!(env.slept.get(), 1, "the parent fault slept for the copy");
+    assert_eq!(child_copy.borrow().as_ref().map(BTreeMap::len), Some(0), "no entry was written during the copy");
+    assert_eq!(parent.tables().leaves.get(&BASE), Some(&(100, 1)), "the fault resolves after the copy");
+}
+
+#[test]
+fn a_kill_during_the_sleep_installs_nothing() {
+    for from_user in [true, false] {
+        let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+        let frames = Frames::with(&[100]);
+        let lookups = Cell::new(0);
+        let munmap = RefCell::new(Some(space.write()));
+        let env = Script::default().then(At::Ends(
+            ProgressEnd::Killed,
+            Box::new(|| drop(munmap.borrow_mut().take())),
+        ));
+        let end = space.resolve_fault(&env, from_user, FaultMode::Sleepable, |map| {
+            lookup(&space, map, BASE, true, &frames, &lookups)
+        });
+        // A user access returns to the kill; a kernel copy takes its fixup.
+        assert_eq!(end, Resolution::Killed, "from_user={from_user}");
+        assert_eq!(lookups.get(), 0, "nothing is looked up after the kill");
+        assert!(space.tables().leaves.is_empty(), "nothing is installed after the kill");
+    }
+}
+
+#[test]
+fn a_change_before_registration_ends_the_wait_without_sleeping() {
+    // A munmap that ends between the fault's try and its registration.
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let frames = Frames::with(&[100, 101]);
+    let lookups = Cell::new(0);
+    let munmap = RefCell::new(Some(space.write()));
+    let env = Script::default().then(At::BeforeRegistering(Box::new(|| {
+        let mut writer = munmap.borrow_mut().take().unwrap();
+        writer.vmas.clear();
+        drop(writer);
+    })));
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Signal(SIGSEGV));
+    assert_eq!((env.parks.get(), env.slept.get()), (1, 0), "the wait ended at registration");
+
+    // A fill that completes after the fault dropped the mapping lock.
+    let space = self::space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let fill = Arc::new(Progress::new());
+    space.write().filling.insert(BASE, fill.clone());
+    let lookups = Cell::new(0);
+    let env = Script::default().then(At::BeforeRegistering(Box::new(|| {
+        space.write().filling.remove(&BASE);
+        fill.advance();
+    })));
+    assert_eq!(resolve(&space, &env, BASE, false, &frames, &lookups), Resolution::Resolved);
+    assert_eq!((env.parks.get(), env.slept.get()), (1, 0), "the wait ended at registration");
+    assert_eq!(lookups.get(), 2, "the retry looked again and found the fill done");
+    assert!(space.tables().mapped(BASE));
+    assert_eq!(fill.parks(), 0, "nothing slept on the fill");
+}
+
+#[test]
+fn a_failed_park_is_a_permanent_failure() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let frames = Frames::with(&[100]);
+    let lookups = Cell::new(0);
+    let munmap = RefCell::new(Some(space.write()));
+    let env = Script::default().then(At::Ends(
+        ProgressEnd::NoMemory,
+        Box::new(|| drop(munmap.borrow_mut().take())),
+    ));
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::OutOfMemory);
+    assert_eq!((lookups.get(), env.restarts.get()), (0, 0), "the fault does not run again");
+    assert!(space.tables().leaves.is_empty());
+}
+
+#[test]
+fn an_allocation_reclaim_cannot_satisfy_fails_after_bounded_waits() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let frames = Frames::default();
+    let lookups = Cell::new(0);
+    let reclaim = Arc::new(Progress::new());
+    let mut env = Script { reclaim: Some(reclaim.clone()), ..Script::default() };
+    for _ in 0..FAULT_MEMORY_WAITS {
+        // Each reclaim pass makes progress but frees nothing this fault can use.
+        let reclaim = reclaim.clone();
+        env = env.then(At::Asleep(Box::new(move || reclaim.advance())));
+    }
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::OutOfMemory);
+    assert_eq!(env.slept.get(), FAULT_MEMORY_WAITS, "the fault waited a bounded number of times");
+    assert_eq!(env.restarts.get(), FAULT_MEMORY_WAITS, "the retry counter shows each wait");
+    assert_eq!(lookups.get(), FAULT_MEMORY_WAITS + 1);
+
+    // Reclaim that reports it cannot make progress: no wait at all.
+    let env = Script::default();
+    let lookups = Cell::new(0);
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::OutOfMemory);
+    assert_eq!((env.parks.get(), lookups.get()), (0, 1));
+}
+
+#[test]
+fn a_vma_replaced_while_the_fault_sleeps_installs_the_new_mappings_page() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let frames = Frames::with(&[100]);
+    let lookups = Cell::new(0);
+    let remap = RefCell::new(Some(space.write()));
+    let env = Script::default().then(At::Asleep(Box::new(|| {
+        let mut writer = remap.borrow_mut().take().unwrap();
+        writer.vmas.insert(BASE, Vma { end: BASE + 4 * PAGE, write: true, backing: 2 });
+        drop(writer);
+    })));
+    assert_eq!(resolve(&space, &env, BASE, true, &frames, &lookups), Resolution::Resolved);
+    assert_eq!(space.tables().leaves.get(&BASE), Some(&(100, 2)), "the page is the new mapping's");
+}
+
+#[test]
+fn a_fault_on_a_page_an_mmap_is_still_installing_waits_for_the_install() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    space.write().reserved.insert(BASE);
+    let frames = Frames::with(&[100]);
+    let lookups = Cell::new(0);
+    let env = Script::default().then(At::Asleep(Box::new(|| {
+        // The mmap's next batch installs the page, under the mapping lock.
+        let mut writer = space.write();
+        space.tables().leaves.insert(BASE, (7, 1));
+        writer.reserved.remove(&BASE);
+        drop(writer);
+    })));
+    assert_eq!(resolve(&space, &env, BASE, false, &frames, &lookups), Resolution::Resolved);
+    assert_eq!(env.slept.get(), 1, "the fault waited for the install");
+    assert_eq!(space.tables().leaves.get(&BASE), Some(&(7, 1)), "the mmap's page stands");
+    assert_eq!(frames.free.lock().unwrap().len(), 1, "the fault allocated nothing");
+}
+
+#[test]
+fn an_atomic_fault_that_would_wait_does_not_park() {
+    let space = space(&[(BASE, BASE + 4 * PAGE, true, 1)]);
+    let frames = Frames::with(&[100]);
+    let lookups = Cell::new(0);
+    let _munmap = space.write();
+    let env = Script::default();
+    for from_user in [true, false] {
+        let end = space.resolve_fault(&env, from_user, FaultMode::Atomic, |map| {
+            lookup(&space, map, BASE, true, &frames, &lookups)
+        });
+        assert_eq!(end, Resolution::Busy, "a nofault copy takes its fixup, a user access refaults");
+    }
+    assert_eq!(env.parks.get(), 0, "an atomic fault never parks");
+}
+
+/// A `FaultEnv` that parks for real, for faults on several threads.
+#[derive(Default)]
+struct Parking {
+    parks: AtomicU32,
+}
+
+impl FaultEnv for Parking {
+    fn park(&self, progress: &Progress, seen: u64) -> ProgressEnd {
+        self.parks.fetch_add(1, Ordering::SeqCst);
+        progress.wait_past(seen)
+    }
+    fn reclaim(&self) -> Option<(&Progress, u64)> {
+        None
+    }
+    fn restarted(&self, _restarts: u32) {}
+}
+
+#[test]
+fn two_faults_on_one_page_behind_one_change_install_one_frame() {
+    let space = Arc::new(space(&[(BASE, BASE + 4 * PAGE, true, 1)]));
+    let frames = Arc::new(Frames::with(&[100, 101]));
+    let env = Arc::new(Parking::default());
+    let writer = space.write();
+    let faults: Vec<_> = (0..2)
+        .map(|_| {
+            let (space, frames, env) = (space.clone(), frames.clone(), env.clone());
+            thread::spawn(move || {
+                let lookups = Cell::new(0);
+                space.resolve_fault(&*env, true, FaultMode::Sleepable, |map| {
+                    lookup(&space, map, BASE, true, &frames, &lookups)
+                })
+            })
+        })
+        .collect();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while env.parks.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+        thread::yield_now();
+    }
+    let parked = env.parks.load(Ordering::SeqCst);
+    drop(writer);
+    let ends: Vec<_> = faults.into_iter().map(|fault| fault.join().unwrap()).collect();
+    assert_eq!(parked, 2, "both faults parked behind the change (ends {ends:?})");
+    assert_eq!(ends, vec![Resolution::Resolved; 2]);
+    assert_eq!(space.tables().leaves.len(), 1, "one frame backs the page");
+    let installed = space.tables().leaves[&BASE].0;
+    let returned = frames.returned.lock().unwrap().clone();
+    assert!(returned.is_empty() || returned == vec![201 - installed], "a second frame, if taken, was handed back");
+}

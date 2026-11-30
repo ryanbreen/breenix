@@ -859,6 +859,9 @@ name = "qemu_kill_by_name_structure"
 name = "repo_symlink_hygiene"
 
 [[test]]
+name = "restartable_fault_structure"
+
+[[test]]
 name = "ring_span_report_site_structure"
 
 [[test]]

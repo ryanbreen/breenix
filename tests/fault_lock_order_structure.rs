@@ -288,41 +288,35 @@ fn fault_paths_do_not_name_the_process_manager() {
 }
 
 #[test]
-fn fault_paths_do_not_sleep() {
+fn fault_paths_sleep_only_through_resolve_fault() {
+    // E2.9 lets a fault park, in `AddressSpaceCore::resolve_fault` alone: the
+    // handlers and the lookups they run under the mapping lock do not.
     let found: Vec<String> = FAULT_PATHS.iter().flat_map(|p| violations(p, SLEEPING_NAMES)).collect();
-    assert!(found.is_empty(), "fault paths may sleep:\n{}", found.join("\n"));
+    assert!(found.is_empty(), "fault paths may sleep outside resolve_fault:\n{}", found.join("\n"));
 }
 
 #[test]
-fn each_architecture_takes_the_mapping_lock_with_the_bounded_try() {
+fn each_architecture_takes_the_mapping_lock_through_resolve_fault() {
     for path in FAULT_PATHS.iter().filter(|p| p.takes_mapping_lock) {
         let code = code_only(&repo_text(path.file));
-        let bodies = closure(&code, path.roots);
         for root in path.roots {
-            let reaches = bodies.iter().any(|(function, body)| {
-                (function == root || closure(&code, &[root]).iter().any(|(f, _)| f == function))
-                    && body.contains("fault_mapping(")
-            });
-            assert!(reaches, "{}: `{root}` does not take the mapping lock through `fault_mapping`", path.file);
-        }
-        // The bounded try is the whole wait: a lock that stays busy refaults
-        // (the plan's bounded retry, then a refault), so the architecture's
-        // wrapper around the core's try does not loop on it.
-        let wrappers = fn_bodies(&code, "fault_mapping");
-        assert!(!wrappers.is_empty(), "{}: no `fault_mapping` wrapper", path.file);
-        for wrapper in wrappers {
-            for word in ["loop", "while", "for"] {
-                let looping = wrapper
-                    .match_indices(word)
-                    .any(|(at, _)| {
-                        let bytes = wrapper.as_bytes();
-                        (at == 0 || !is_ident(bytes[at - 1]))
-                            && bytes.get(at + word.len()).is_some_and(|&b| !is_ident(b))
-                    });
-                assert!(!looping, "{}: `fault_mapping` loops (`{word}`) around the bounded try", path.file);
-            }
+            let reaches = closure(&code, &[root])
+                .iter()
+                .any(|(_, body)| body.contains("memory::fault::resolve(") || body.contains("memory::fault::mapping_fault("));
+            assert!(reaches, "{}: `{root}` does not resolve through `memory::fault`", path.file);
+            assert!(
+                !closure(&code, &[root]).iter().any(|(_, body)| body.contains("fault_mapping(")),
+                "{}: `{root}` takes the mapping lock itself",
+                path.file
+            );
         }
     }
+    let binding = code_only(&repo_text("kernel/src/memory/fault.rs"));
+    let resolve = fn_bodies(&binding, "resolve");
+    assert_eq!(resolve.len(), 1, "one memory::fault::resolve");
+    assert!(resolve[0].contains(".resolve_fault("), "memory::fault::resolve goes through resolve_fault");
+    let mapping = fn_bodies(&binding, "mapping_fault");
+    assert!(mapping.iter().all(|body| body.contains("resolve(")), "mapping_fault goes through resolve");
 }
 
 #[test]

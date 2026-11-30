@@ -10516,7 +10516,47 @@ static INTERRUPT_TESTS: &[TestDef] = &[
         timeout_ms: 2000,
         stage: TestStage::EarlyBoot,
     },
+    // E2.9: the sync epilogue resumes an exception that slept, and restores
+    // a masked context's DAIF (docs/plans/e2-sleepable-contexts.md).
+    TestDef {
+        name: "slept_el1_exception_resumes_on_its_own_stack",
+        func: test_slept_el1_exception_resumes_on_its_own_stack,
+        arch: Arch::Aarch64,
+        timeout_ms: 10000,
+        stage: TestStage::PostScheduler,
+    },
+    TestDef {
+        name: "masked_el1_exception_returns_masked",
+        func: test_masked_el1_exception_returns_masked,
+        arch: Arch::Aarch64,
+        timeout_ms: 2000,
+        stage: TestStage::PostScheduler,
+    },
 ];
+
+/// E2.9's sync-return kernel test (`arch_impl::aarch64::sync_return_probe`).
+fn test_slept_el1_exception_resumes_on_its_own_stack() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch_impl::aarch64::sync_return_probe::slept_el1_exception_resumes_on_its_own_stack()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Pass
+    }
+}
+
+/// E2.9's masked sync-return kernel test (`arch_impl::aarch64::sync_return_probe`).
+fn test_masked_el1_exception_returns_masked() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch_impl::aarch64::sync_return_probe::masked_el1_exception_returns_masked()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Pass
+    }
+}
 
 /// Process subsystem tests (Phase 4j)
 ///
