@@ -10109,9 +10109,12 @@ fn phase_one_retirement_fence_and_lock_domains_are_structural() {
     assert!(park.contains("let fence_at_park = snapshot_at_park.as_fence();"));
     assert!(!park.contains("reclaim.after_epoch"));
     let unpark = function_body(process, "unpark_sweep_with_snapshot");
+    // The sweep holds only the parked queue, and hands each ended park to the
+    // pending queue's publisher after that hold (#3385 review).
+    assert!(!unpark.contains("PENDING_PROCESS_RECLAIMS"));
     assert!(
         unpark.find("PARKED_PROCESS_RECLAIMS.lock()").unwrap()
-            < unpark.find("PENDING_PROCESS_RECLAIMS.lock()").unwrap()
+            < unpark.find("push_pending_or_abandon(").unwrap()
     );
 
     assert!(scheduler.contains("pub(crate) struct RetirementFence"));
@@ -13367,25 +13370,27 @@ fn gate_producer_validator_rejects_arch_any_double_registration() {
 /// `push_pending_or_abandon`, which counts it and settles its row; the other
 /// paths hand a receipt they cannot queue to it.
 fn validate_nonowning_reclaim_queue_acquisitions(process_task: &str) -> Result<(), ()> {
-    for (name, locks, refusal) in [
+    for (name, locks, refusal, refusals) in [
         (
             "push_pending_or_abandon",
             &["PENDING_PROCESS_RECLAIMS.lock()"][..],
             "if reservation.is_err() { false } else {",
+            1,
         ),
         (
             "park_reclaim",
             &["PARKED_PROCESS_RECLAIMS.lock()"][..],
             "if parked.try_reserve(1).is_err() { false } else {",
+            1,
         ),
         (
             "unpark_sweep_with_snapshot",
-            &[
-                "PARKED_PROCESS_RECLAIMS.lock()",
-                "PENDING_PROCESS_RECLAIMS.lock()",
-            ][..],
-            // The batch keeps the room held entries need (E1-13).
-            "if pending.try_reserve(ready_len.saturating_add(held)).is_err() { false } else {",
+            &["PARKED_PROCESS_RECLAIMS.lock()"][..],
+            // Each ended park leaves the parked hold and is queued after it by
+            // the publisher, which owns refusal; the sweep has no refusal
+            // branch of its own and no staging vector (#3385 review).
+            "}); let Some(reclaim) = next else { break; }; push_pending_or_abandon(reclaim, None);",
+            0,
         ),
     ] {
         let code = normalized_code(function_body(process_task, name));
@@ -13397,7 +13402,7 @@ fn validate_nonowning_reclaim_queue_acquisitions(process_task: &str) -> Result<(
             || code.contains("target_arch")
             || code.matches(".lock()").count() != locks.len()
             || !offsets.windows(2).all(|pair| pair[0] < pair[1])
-            || code.matches("false").count() != 1
+            || code.matches("false").count() != refusals
             || !code.contains(refusal)
         {
             return Err(());
@@ -13454,8 +13459,14 @@ fn reclaim_queue_validator_rejects_contention_abandonment() {
     // A sweep that drops receipts the pending queue cannot take, uncounted and
     // with their rows unsettled.
     assert!(mutate(
-        "                push_pending_or_abandon(reclaim, None);\n            }\n        }\n    }\n}",
-        "                abandon_unqueued_reclaim(reclaim);\n            }\n        }\n    }\n}",
+        "        push_pending_or_abandon(reclaim, None);\n    }\n}",
+        "        abandon_unqueued_reclaim(reclaim);\n    }\n}",
+    )
+    .is_err());
+    // A sweep that takes the pending queue inside its parked hold.
+    assert!(mutate(
+        "                    record_unpark(reason);\n                    return Some(reclaim);",
+        "                    record_unpark(reason);\n                    PENDING_PROCESS_RECLAIMS.lock().push(reclaim);\n                    return None;",
     )
     .is_err());
     // A give-up that is no longer counted.

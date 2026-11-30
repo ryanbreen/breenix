@@ -166,8 +166,9 @@ pub(crate) fn close_remaining_cloexec() {
 /// after the other threads of `pid`'s process were ended, so the process
 /// ends with SIGKILL (`exec_point::run`, DEV-98(2)). SIGKILL is left pending
 /// on the calling row, whose thread acts on it at its return from the
-/// system call, as a peer exec marks the thread it runs on. Exec's room on
-/// the reclaim queue goes to the row, whose exit queues its roots in it. The thread is
+/// system call, as a peer exec marks the thread it runs on. The row's exit
+/// queues its roots in the room the row has held since its creation; exec's
+/// room goes to the row only if the row lacks one (E1-13c). The thread is
 /// then marked kill-pending, as a deferred kill marks its victim's
 /// (`kill_process_now`): x86-64's return acts on SIGKILL without
 /// PROCESS_MANAGER only for a marked thread
@@ -180,8 +181,10 @@ pub(crate) fn end_exec_past_point_of_no_return(
     crate::process::with_process_manager(|manager| {
         if let Some(row) = manager.get_process_mut(pid) {
             row.signals.set_pending(crate::signal::constants::SIGKILL);
-            // The exit queues the running image's roots into exec's room.
-            row.exit_reclaim_room = reclaim_room;
+            // The exit queues the running image's roots into the row's room.
+            if row.exit_reclaim_room.is_none() {
+                row.exit_reclaim_room = reclaim_room;
+            }
         }
     });
     crate::task::scheduler::with_current(|sched| {

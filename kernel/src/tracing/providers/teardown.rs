@@ -3696,11 +3696,15 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
     // the row the previous body left as the process, so one real leader serves
     // the whole oracle.
     let mut leader_pid = {
+        // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+        let reclaim_room = crate::task::process_task::reserve_process_reclaim();
         let mut manager_guard = crate::process::manager();
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for exec detach leader insert");
         };
-        match manager.create_process(alloc::string::String::from("exec_detach_leader"), &valid) {
+        match reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| {
+            manager.create_process(alloc::string::String::from("exec_detach_leader"), &valid, room)
+        }) {
             Ok(pid) => pid,
             Err(_) => return TestResult::Fail("exec detach leader page-table allocation failed"),
         }
@@ -4421,14 +4425,17 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
 
     let valid = crate::memory::process_memory::valid_executable_fixture();
     let pid = {
+        // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+        let reclaim_room = crate::task::process_task::reserve_process_reclaim();
         let mut manager_guard = crate::process::manager();
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for creating-dispatch process");
         };
-        match manager.create_process(
+        match reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| manager.create_process(
             alloc::string::String::from("creating_dispatch_probe"),
             &valid,
-        ) {
+            room,
+        )) {
             Ok(pid) => pid,
             Err(_) => {
                 return TestResult::Fail("creating-dispatch process creation failed");
@@ -5142,22 +5149,26 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     // A1: reject an image before the loader has a complete ELF header.
     {
         let image = too_small_image();
+        // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+        let reclaim_room = crate::task::process_task::reserve_process_reclaim();
         let mut manager_guard = crate::process::manager();
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for init designation A1");
         };
         #[cfg(target_arch = "x86_64")]
-        let construction =
-            manager.create_init_process(alloc::string::String::from("init_oracle_a1"), &image);
+        let construction = reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| {
+            manager.create_init_process(alloc::string::String::from("init_oracle_a1"), &image, room)
+        });
         #[cfg(target_arch = "aarch64")]
         let construction = {
             let argv = [b"/sbin/init".as_slice()];
-            manager.create_init_process_with_argv(
+            reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| manager.create_init_process_with_argv(
                 alloc::string::String::from("init_oracle_a1"),
                 b"/sbin/init",
                 &image,
                 &argv,
-            )
+                room,
+            ))
         };
         match construction {
             Err(_) => construct_failed += 1,
@@ -5181,22 +5192,26 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
     // process page table has been constructed.
     {
         let image = out_of_bounds_segment_image();
+        // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+        let reclaim_room = crate::task::process_task::reserve_process_reclaim();
         let mut manager_guard = crate::process::manager();
         let Some(manager) = manager_guard.as_mut() else {
             return TestResult::Fail("process manager unavailable for init designation A2");
         };
         #[cfg(target_arch = "x86_64")]
-        let construction =
-            manager.create_init_process(alloc::string::String::from("init_oracle_a2"), &image);
+        let construction = reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| {
+            manager.create_init_process(alloc::string::String::from("init_oracle_a2"), &image, room)
+        });
         #[cfg(target_arch = "aarch64")]
         let construction = {
             let argv = [b"/sbin/init".as_slice()];
-            manager.create_init_process_with_argv(
+            reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| manager.create_init_process_with_argv(
                 alloc::string::String::from("init_oracle_a2"),
                 b"/sbin/init",
                 &image,
                 &argv,
-            )
+                room,
+            ))
         };
         match construction {
             Err("Segment data out of bounds") => construct_failed += 1,

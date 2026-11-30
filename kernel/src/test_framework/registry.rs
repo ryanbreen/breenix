@@ -8586,13 +8586,15 @@ fn test_arm64_pty_ioctl_path() -> TestResult {
         // This row lends the kernel test an fd table without scheduling its user
         // thread. Withdraw the PID returned by creation after the ioctl check.
         let created = {
+            // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+            let reclaim_room = crate::task::process_task::reserve_process_reclaim();
             let mut manager_guard = crate::process::manager();
             manager_guard.as_mut().map(|manager| {
                 const ELF: &[u8] = include_bytes!(concat!(
                     env!("CARGO_MANIFEST_DIR"),
                     "/../userspace/programs/aarch64/simple_exit.elf"
                 ));
-                manager.create_process(String::from("pty_ioctl_test"), ELF)
+                reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| manager.create_process(String::from("pty_ioctl_test"), ELF, room))
             })
         };
         let pid = match created {
@@ -9275,19 +9277,22 @@ fn test_tty_foreground_pgrp() -> TestResult {
     // cannot exit while the legs assert.
     let mut fixtures = alloc::vec::Vec::new();
     {
+        // The rows' exits' rooms, reserved outside PROCESS_MANAGER (E1-13c).
+        let reclaim_rooms = [(); 3].map(|()| crate::task::process_task::reserve_process_reclaim());
         let mut manager = crate::process::manager();
         let Some(ref mut manager) = *manager else {
             return TestResult::Fail("process manager missing");
         };
         let root = crate::process::credentials::ProcessCredentials::root();
-        for _ in 0..3 {
-            let pid = match manager.create_process_with_argv(
+        for reclaim_room in reclaim_rooms {
+            let pid = match reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| manager.create_process_with_argv(
                 String::from("tty_pgrp_live"),
                 &elf,
                 &[b"tty_pgrp_live\0"],
                 &root,
                 None,
-            ) {
+                room,
+            )) {
                 Ok(pid) => pid,
                 Err(_) => break,
             };

@@ -851,3 +851,97 @@ fn an_exit_logs_its_process_name_without_allocating() {
     }
     assert!(failures.is_empty(), "exit paths that allocate for a log line:\n{}", failures.join("\n"));
 }
+
+/// E1-13c (DEV-108(1)): each row that can produce a reclaim receipt holds a
+/// room on the reclaim queue from before it is published, so its exit, which
+/// cannot be refused, queues the receipt without growing the queue. Each
+/// creation path reserves the room (`reserve_process_reclaim`) before it takes
+/// the PROCESS_MANAGER hold that publishes the row, because the queue's lock is
+/// not taken under it, and a refusal is ENOMEM (or an error for the boot
+/// creations); the manager puts the room on the row (`exit_reclaim_room`)
+/// before the row is inserted.
+#[test]
+fn every_row_creation_holds_a_reclaim_room_before_publication() {
+    let handlers = code("kernel/src/syscall/handlers.rs");
+    let arm = code("kernel/src/arch_impl/aarch64/syscall_entry.rs");
+    let clone = code("kernel/src/syscall/clone.rs");
+    let creation = code("kernel/src/process/creation.rs");
+    let manager = code("kernel/src/process/manager.rs");
+    let main_x86 = code("kernel/src/main.rs");
+    let main_arm = code("kernel/src/main_aarch64.rs");
+    let mut failures = Vec::new();
+    // (label, body, the call that builds the row under PROCESS_MANAGER,
+    // whether a refusal returns ENOMEM rather than an error string)
+    let mut callers: Vec<(String, String, &str, bool)> = vec![
+        ("x86 sys_fork_with_parent_context".into(), function(&handlers, "sys_fork_with_parent_context").into(), "begin_fork(", true),
+        ("aarch64 sys_fork_aarch64".into(), function(&arm, "sys_fork_aarch64").into(), "begin_fork(", true),
+        ("x86 sys_spawn".into(), function(&handlers, "sys_spawn").into(), "spawn_process(", true),
+        ("aarch64 sys_spawn_aarch64".into(), function(&arm, "sys_spawn_aarch64").into(), "spawn_process(", true),
+        ("sys_clone_thread".into(), function(&clone, "sys_clone_thread").into(), "manager.insert_process(", true),
+        ("x86 launch_x86_production_init".into(), function(&main_x86, "launch_x86_production_init").into(), "create_init_process_with_argv(", false),
+        ("aarch64 start_init_from_elf".into(), function(&main_arm, "start_init_from_elf").into(), "create_init_process_with_argv(", false),
+    ];
+    // ARM64's create_user_process wraps create_user_process_before_run.
+    let mut created: Vec<(String, String)> = bodies(&creation, "create_user_process")
+        .into_iter()
+        .enumerate()
+        .map(|(index, body)| (format!("create_user_process #{index}"), body))
+        .collect();
+    created.push(("create_user_process_before_run".into(), function(&creation, "create_user_process_before_run").into()));
+    for (label, body) in created {
+        if body.contains("create_process_with_argv(") {
+            callers.push((label, body, "create_process_with_argv(", false));
+        }
+    }
+    for (label, body, build, enomem) in &callers {
+        let Some(reserve) = body.find("reserve_process_reclaim(") else {
+            failures.push(format!("{label}: reserves no reclaim room"));
+            continue;
+        };
+        let Some(built) = body.find(build) else {
+            failures.push(format!("{label}: no `{build}`"));
+            continue;
+        };
+        // The PROCESS_MANAGER hold the row is built in: the last one taken before it.
+        let hold = ["process::manager()", "with_process_manager("]
+            .iter()
+            .filter_map(|lock| body[..built].rfind(lock))
+            .max();
+        if hold.map_or(true, |at| at < reserve) {
+            failures.push(format!("{label}: reserves its reclaim room inside the hold that builds the row"));
+        }
+        let refusal = &body[reserve..body.len().min(reserve + 300)];
+        if *enomem && !refusal.contains("ENOMEM") {
+            failures.push(format!("{label}: a refused reclaim room is not ENOMEM"));
+        }
+    }
+    // The room goes on the row before the row is published.
+    let room_then = |label: &str, body: &str, publication: &str, failures: &mut Vec<String>| {
+        match (body.find("exit_reclaim_room"), body.find(publication)) {
+            (Some(room), Some(publish)) if room < publish => {}
+            (_, None) => failures.push(format!("{label}: no publication `{publication}`")),
+            _ => failures.push(format!("{label}: the row is published without its reclaim room")),
+        }
+    };
+    room_then("sys_clone_thread", function(&clone, "sys_clone_thread"), "manager.insert_process(", &mut failures);
+    for name in ["build_process_at", "build_process_with_argv_at"] {
+        let found = bodies(&manager, name);
+        if found.is_empty() {
+            failures.push(format!("manager.rs has no fn {name}"));
+        }
+        for (index, body) in found.iter().enumerate() {
+            room_then(&format!("{name} #{index}"), body, "self.processes.insert(", &mut failures);
+        }
+    }
+    // The ARM64 create_process builds and inserts its row itself.
+    for (index, body) in bodies(&manager, "create_process").iter().enumerate() {
+        if body.contains("self.processes.insert(") {
+            room_then(&format!("create_process #{index}"), body, "self.processes.insert(", &mut failures);
+        }
+    }
+    // A fork's row is built in begin_fork and published by complete_fork.
+    if !function(&manager, "begin_fork").contains("exit_reclaim_room") {
+        failures.push("begin_fork builds the child row without its reclaim room".to_string());
+    }
+    assert!(failures.is_empty(), "rows published without a reclaim room:\n{}", failures.join("\n"));
+}

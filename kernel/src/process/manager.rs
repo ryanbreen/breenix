@@ -821,9 +821,10 @@ impl ProcessManager {
         &mut self,
         name: String,
         elf_data: &[u8],
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<ProcessId, &'static str> {
         let pid = self.allocate_ordinary_pid();
-        self.build_process_at(pid, name, elf_data)?;
+        self.build_process_at(pid, name, elf_data, room)?;
         crate::serial_println!(
             "manager.create_process: Adding PID {} to ready queue",
             pid.as_u64()
@@ -838,6 +839,7 @@ impl ProcessManager {
         pid: ProcessId,
         name: String,
         elf_data: &[u8],
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<(), &'static str> {
         crate::serial_println!(
             "manager.create_process: ENTRY - name='{}', elf_size={}",
@@ -971,7 +973,9 @@ impl ProcessManager {
 
         // Create the process
         crate::serial_println!("manager.create_process: Creating Process struct");
-        let process = Process::new(pid, name.clone(), loaded_elf.entry_point);
+        let mut process = Process::new(pid, name.clone(), loaded_elf.entry_point);
+        // The exit's room on the reclaim queue, held from before publication (E1-13c).
+        process.exit_reclaim_room = Some(room);
         let mut space = crate::memory::address_space::Building::new(
             crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
             Some(page_table.publish()),
@@ -1070,8 +1074,9 @@ impl ProcessManager {
         provisional_pid: ProcessId,
         name: String,
         elf_data: &[u8],
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<InitDesignationTicket, &'static str> {
-        self.build_process_at(provisional_pid, name, elf_data)?;
+        self.build_process_at(provisional_pid, name, elf_data, room)?;
         self.hold_init_publication(provisional_pid)
     }
 
@@ -1080,8 +1085,9 @@ impl ProcessManager {
         &mut self,
         name: String,
         elf_data: &[u8],
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<InitDesignationTicket, &'static str> {
-        self.create_init_process_at(ProcessId::new(RESERVED_INIT_PID), name, elf_data)
+        self.create_init_process_at(ProcessId::new(RESERVED_INIT_PID), name, elf_data, room)
     }
 
     /// Create a new process from an ELF binary with argc/argv support (x86_64 version).
@@ -1101,10 +1107,11 @@ impl ProcessManager {
         argv: &[&[u8]],
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<ProcessId, &'static str> {
         self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
-        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None)?;
+        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None, room)?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
@@ -1119,6 +1126,7 @@ impl ProcessManager {
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
         inherit: Option<SpawnInherit>,
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<Option<Thread>, &'static str> {
         // --- Page table + ELF load (build_process_at's block) ---
         // A filesystem image arrives already read into its own table.
@@ -1189,6 +1197,8 @@ impl ProcessManager {
         let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
         let mut process = Process::try_new(pid, row_name, loaded_elf.entry_point, fds)
             .map_err(|_| "process allocation failed")?;
+        // The exit's room on the reclaim queue, held from before publication (E1-13c).
+        process.exit_reclaim_room = Some(room);
         process.cmdline = Some(super::process::cmdline_of(argv)?);
         if let Some(parent_pid) = parent_pid {
             crate::tty::ctty::inherit(
@@ -1339,6 +1349,7 @@ impl ProcessManager {
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         exe_path: Option<Vec<u8>>,
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<(ProcessId, Thread), &'static str> {
         // Capture parent attributes before creating the child.
         if !crate::process::limits::fork_allowed(self, parent_pid) {
@@ -1372,7 +1383,7 @@ impl ProcessManager {
         self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
-            .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit))?
+            .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit), room)?
             .ok_or("spawned row has no main thread")?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
@@ -1393,6 +1404,7 @@ impl ProcessManager {
         &mut self,
         name: String,
         elf_data: &[u8],
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<ProcessId, &'static str> {
         crate::serial_println!(
             "manager.create_process [ARM64]: ENTRY - name='{}', elf_size={}",
@@ -1449,7 +1461,9 @@ impl ProcessManager {
         // Create the process
         crate::serial_println!("manager.create_process [ARM64]: Creating Process struct");
         let entry_point = VirtAddr::new(loaded_elf.entry_point);
-        let process = Process::new(pid, name.clone(), entry_point);
+        let mut process = Process::new(pid, name.clone(), entry_point);
+        // The exit's room on the reclaim queue, held from before publication (E1-13c).
+        process.exit_reclaim_room = Some(room);
         let mut space = crate::memory::address_space::Building::new(
             crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
             Some(page_table.publish()),
@@ -1606,10 +1620,11 @@ impl ProcessManager {
         argv: &[&[u8]],
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<ProcessId, &'static str> {
         self.try_reserve_ready().map_err(|_| "process allocation failed")?;
         let pid = self.allocate_ordinary_pid();
-        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None)?;
+        self.build_process_with_argv_at(pid, name, image.into(), argv, cred, parent_pid, None, room)?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, pid);
         Ok(pid)
     }
@@ -1624,6 +1639,7 @@ impl ProcessManager {
         cred: &super::credentials::ProcessCredentials,
         parent_pid: Option<ProcessId>,
         inherit: Option<SpawnInherit>,
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<Option<Thread>, &'static str> {
         crate::diag_println!(
             "manager.create_process_with_argv [ARM64]: ENTRY - name='{}', elf_size={}, argc={}",
@@ -1679,6 +1695,8 @@ impl ProcessManager {
         let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
         let mut process = Process::try_new(pid, row_name, entry_point, fds)
             .map_err(|_| "process allocation failed")?;
+        // The exit's room on the reclaim queue, held from before publication (E1-13c).
+        process.exit_reclaim_room = Some(room);
         process.cmdline = Some(super::process::cmdline_of(argv)?);
         if let Some(parent_pid) = parent_pid {
             crate::tty::ctty::inherit(
@@ -1825,6 +1843,7 @@ impl ProcessManager {
         exe_path: &[u8],
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<InitDesignationTicket, &'static str> {
         if !exe_path.starts_with(b"/") {
             return Err("init executable path must be absolute");
@@ -1841,6 +1860,7 @@ impl ProcessManager {
             &super::credentials::ProcessCredentials::root(),
             None,
             None,
+            room,
         )?;
         self.processes.live_row_mut(&provisional_pid)
             .ok_or("init process missing")?.exe_path = Some(exe_path);
@@ -1853,6 +1873,7 @@ impl ProcessManager {
         exe_path: &[u8],
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<InitDesignationTicket, &'static str> {
         self.create_init_process_with_argv_at(
             ProcessId::new(RESERVED_INIT_PID),
@@ -1860,6 +1881,7 @@ impl ProcessManager {
             exe_path,
             image,
             argv,
+            room,
         )
     }
 
@@ -1878,6 +1900,7 @@ impl ProcessManager {
         image: impl Into<crate::exec_elf::ProcessImage<'a>>,
         argv: &[&[u8]],
         exe_path: Option<Vec<u8>>,
+        room: crate::task::process_task::ReclaimRoom,
     ) -> Result<(ProcessId, Thread), &'static str> {
         // Capture parent attributes before creating child
         if !crate::process::limits::fork_allowed(self, parent_pid) {
@@ -1911,7 +1934,7 @@ impl ProcessManager {
         self.try_reserve_ready().map_err(|_| "spawn allocation failed")?;
         let child_pid = self.allocate_ordinary_pid();
         let thread = self
-            .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit))?
+            .build_process_with_argv_at(child_pid, name, image.into(), argv, &cred, Some(parent_pid), Some(inherit), room)?
             .ok_or("spawned row has no main thread")?;
         crate::task::fallible::push_reserved(&mut self.ready_queue, child_pid);
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
@@ -3405,6 +3428,7 @@ impl ProcessManager {
         parent_pid: ProcessId,
         child_page_table: crate::memory::process_memory::UnpublishedPageTable,
         clone: &crate::syscall::clone::ForkClone,
+        room: Option<crate::task::process_task::ReclaimRoom>,
     ) -> Result<ForkCopy, &'static str> {
         crate::tracing::providers::process::trace_fork_entry(parent_pid.as_u64() as u32);
 
@@ -3448,6 +3472,10 @@ impl ProcessManager {
             parent,
             child_fds,
         ).map_err(|_| "fork allocation failed")?;
+        // The exit's room on the reclaim queue, held from before publication
+        // (E1-13c). The boot fixtures that fork under PROCESS_MANAGER give it no
+        // room, because the queue's lock is not taken under that hold.
+        child_process.exit_reclaim_room = room;
         child_process.exe_path = parent.exe_path.clone();
         child_process.cmdline = parent.cmdline.clone();
         child_process.cmdline_area = parent.cmdline_area;
@@ -6368,10 +6396,13 @@ impl ProcessManager {
             child_page_table,
             parent_pid.as_u64(),
         );
+        // A fixture under PROCESS_MANAGER cannot reserve the child's reclaim
+        // room, whose lock is not taken under it; its exit queues with growth.
         let mut fork = self.begin_fork(
             parent_pid,
             child_page_table,
             &crate::syscall::clone::ForkClone::FORK,
+            None,
         )?;
         let copied = fork.copy();
         let mut abandoned = None;

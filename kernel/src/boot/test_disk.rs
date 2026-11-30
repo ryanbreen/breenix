@@ -211,11 +211,14 @@ pub fn run_userspace_from_disk(binary_name: &str) -> Result<(), &'static str> {
 
     // Create a process using the process manager - this properly registers
     // the process and thread so fork() can find them
+    // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+    let reclaim_room = crate::task::process_task::reserve_process_reclaim();
     let pid = {
         let mut manager_guard = crate::process::manager();
         if let Some(ref mut manager) = *manager_guard {
             let root = crate::process::credentials::ProcessCredentials::root();
-            manager.create_process_with_argv(String::from(binary_name), &elf_data, &argv, &root, None)?
+            let room = reclaim_room.map_err(|_| "reclaim room refused")?;
+            manager.create_process_with_argv(String::from(binary_name), &elf_data, &argv, &root, None, room)?
         } else {
             return Err("Process manager not initialized");
         }

@@ -433,9 +433,11 @@ pub struct Process {
     /// group as a fatal signal's otherwise does
     /// (`terminate_thread_group_peers`): that thread lives on as the process.
     pub killed_by_exec: bool,
-    /// Room on the reclaim queue an exec ended past its point of no return
-    /// left for this row's exit (`exec::end_exec_past_point_of_no_return`),
-    /// carried by the exit's receipt (`defer_process_resources`).
+    /// Room on the reclaim queue for this row's exit, reserved by its creation
+    /// before the row was published (fork, clone, spawn, process creation;
+    /// E1-13c) and carried by the exit's receipt (`defer_process_resources`),
+    /// so the exit queues the receipt without growing the queue. Only the
+    /// boot fixtures that fork under PROCESS_MANAGER publish a row without one.
     pub(crate) exit_reclaim_room: Option<crate::task::process_task::ReclaimRoom>,
     /// The row has its exec PID, but scheduler ownership has not caught up.
     /// PM serializes this flag with kill claiming; such kills stay pending.

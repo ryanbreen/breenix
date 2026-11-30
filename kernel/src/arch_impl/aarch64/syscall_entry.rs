@@ -1213,6 +1213,13 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
         Ok(admission) => admission,
         Err(refused) => return (-(refused.errno() as i64)) as u64,
     };
+    // The child's exit's room on the reclaim queue, reserved before the child
+    // is published and outside PROCESS_MANAGER, because the queue's lock is not
+    // taken under it (E1-13c).
+    let reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
+        Ok(room) => room,
+        Err(_) => return (-(crate::syscall::errno::ENOMEM as i64)) as u64,
+    };
 
     // Phase 2: take what the fork needs from the parent under the PM lock and
     // claim the parent's address space for the copy (NO logging inside —
@@ -1227,7 +1234,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             if !crate::process::limits::fork_allowed(manager, parent_pid) {
                 return (-11_i64) as u64;
             }
-            manager.begin_fork(parent_pid, child_page_table, &clone)
+            manager.begin_fork(parent_pid, child_page_table, &clone, Some(reclaim_room))
         } else {
             Err("Process manager not available")
         }
@@ -1851,6 +1858,13 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
         Ok(admission) => admission,
         Err(refused) => return (-(refused.errno() as i64)) as u64,
     };
+    // The child's exit's room on the reclaim queue, reserved before the child
+    // is published and outside PROCESS_MANAGER, because the queue's lock is not
+    // taken under it (E1-13c).
+    let reclaim_room = match crate::task::process_task::reserve_process_reclaim() {
+        Ok(room) => room,
+        Err(_) => return (-(crate::syscall::errno::ENOMEM as i64)) as u64,
+    };
 
     // Create the process under PM lock (same pattern as create_user_process —
     // no arch_without_interrupts needed, the PM lock provides synchronization).
@@ -1859,7 +1873,7 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
     let child = {
         let mut manager_guard = crate::process::manager();
         if let Some(ref mut manager) = *manager_guard {
-            manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, Some(exe_path))
+            manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, Some(exe_path), reclaim_room)
         } else {
             Err("Process manager not available")
         }
