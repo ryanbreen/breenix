@@ -2878,10 +2878,14 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-8, writeback errors (11.6).** `OpenFile` keeps `wb_seen`, sampled at open, and `sys_fsync` of a
   regular file goes through `FileSystem::fsync_description`; the mount's latch advances `wb_err` for each
   file whose changes the open or the frozen generation held (`MountState::fail`): its dirty or frozen
-  pages, or a `last_change` past the durable generation, because a metadata edit (a create, a mode or
-  owner change, a link) holds no page and its loss must still reach fsync. On a latched mount an
-  fsync through a description returns EIO once per failure and then 0; an fsync with no description, and
-  a directory's, return EIO as before.
+  pages, a `last_change` past the durable generation, because a metadata edit (a create, a mode or
+  owner change, a link) holds no page and its loss must still reach fsync, or a cache that holds
+  `DIRTY` pages (`MapState::has_dirty`), because a store through a shared mapping is held only by that
+  tag until the mapped writeback stages it. On a latched mount an fsync through a description returns
+  EIO once per failure and then 0, except that it returns EIO each time while the file's cache still
+  holds `DIRTY` pages, since a writable binding can store after the latch and nothing can write it
+  back; an fsync with no description, and a directory's, return EIO as before (DEV-107(1); fresh
+  review of #3379). <!-- claim-lint:ok: design record; tools/breenfs-host-tests/src/dirty_frames.rs a_mapped_store_on_a_latched_mount_is_not_reported_durable. -->
 - **E3-8, mapped stores (11.2, 11.2a): open item for the coordinator.** A shared writable page keeps
   today's admission and is not write-protected at the freeze, because write-protecting it needs the
   reverse-map revocation of a dirty page's writable entries (`revoke`, which E2.8 rewrote) and a store
@@ -2890,7 +2894,8 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   around a paused store fault) are not in this PR. A binding gained after a `write()` shared its frame can
   store into a frozen generation's frame during its drain: the drain's copy under the slot lock keeps G's
   image self-consistent (it may hold stores made after the freeze), and the page stays `DIRTY` for the
-  mapped writeback, so no store is lost. <!-- claim-lint:ok: design record of E3-8; kernel/src/memory/file_map.rs GenFrame::copy_to and adopt_generation, which clears PG_GEN only. -->
+  mapped writeback, so no store is lost while the mount is healthy; on a latched mount that `DIRTY`
+  page makes fsync return EIO (the writeback errors item above). <!-- claim-lint:ok: design record of E3-8; kernel/src/memory/file_map.rs GenFrame::copy_to and adopt_generation, which clears PG_GEN only. -->
 - **E3-8, the checks.** The stable-page crash check enumerates the selections of each of G's flush windows
   at block granularity on a recording block device, recovering each image with `recover::recover`,
   because the vfs adapter's checks also compile in `tools/vfs-host-tests`, which has no corpus harness. The

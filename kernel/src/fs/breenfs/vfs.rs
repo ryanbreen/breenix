@@ -2081,13 +2081,15 @@ impl<W: Wait> MountState<W> {
         // published: each file whose changes they hold sees EIO once from an
         // fsync through each description that predates this (docs/plans/
         // e3-page-cache.md 11.6). A file's changes include its metadata
-        // edits, which raise its last change and hold no dirty page.
-        // Allocates nothing.
-        // claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs each_description_sees_a_failed_generation_once and a_description_sees_a_failed_metadata_change_once.
+        // edits, which raise its last change and hold no dirty page, and
+        // stores through shared mappings, which only the cache's DIRTY tags
+        // hold until the mapped writeback stages them. Allocates nothing.
+        // claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs each_description_sees_a_failed_generation_once, a_description_sees_a_failed_metadata_change_once and a_mapped_store_on_a_latched_mount_is_not_reported_durable.
         let durable = self.durable.generation;
         let frozen = self.pending.as_ref().map(|pages| &pages.nodes);
         for (ino, kept) in self.caches.from(0) {
             if kept.map.last_change() > durable
+                || kept.map.has_dirty()
                 || self.dirty.contains_key(ino)
                 || self.dirty_nodes.contains(ino)
                 || frozen.is_some_and(|nodes| nodes.contains_key(ino))
@@ -5732,7 +5734,11 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// generation. Through a description (`seen`, the writeback error
     /// sequence it last saw), a failed generation that held the file's
     /// changes is reported once, and a description opened after the
-    /// failure is not blamed for it.
+    /// failure is not blamed for it. On a failed mount, a file whose cache
+    /// still holds dirty pages returns EIO through any description: those
+    /// stores, including ones made through a writable binding after the
+    /// latch, can no longer reach the disk.
+    /// claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs a_mapped_store_on_a_latched_mount_is_not_reported_durable.
     fn fsync_seen(&self, node: &VNode, seen: Option<&AtomicU64>) -> Result<(), Errno> {
         let _operation = self.inner.costs.span(CostOp::Fsync, CostPhase::Operation);
         self.check_node(node)?;
@@ -5747,7 +5753,8 @@ impl<W: Wait + 'static> BreenFs<W> {
         let clean = {
             let state = self.mutation_admission_lock(CostOp::Fsync)?;
             if state.failed {
-                return report(if seen.is_some() { Ok(()) } else { Err(Errno(EIO)) });
+                let lost = seen.is_none() || node.map.has_dirty();
+                return report(if lost { Err(Errno(EIO)) } else { Ok(()) });
             }
             let touched = state.nodes.get(&node.ino)
                 .and_then(|entry| entry.touched.as_ref())
