@@ -124,6 +124,7 @@ pub mod syscall {
     pub enum SyscallResult { Ok(u64), Err(u64) }
     pub mod handlers {
         use super::SyscallResult;
+        use crate::ProcessRowMap;
 CHANGE
         #[test]
         fn credentials_commit_to_siblings_and_refusal_preserves_identity() {

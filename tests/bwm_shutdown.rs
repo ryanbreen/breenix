@@ -101,7 +101,10 @@ fn hotkey_spawn_delivers_term_with_default_action_on_both_spawn_paths() {
     let fixture = include_str!("fixtures/bwm_spawn.rs")
         .replace("@ROOT@", root.to_str().unwrap())
         .replace("@SIGNALS@", initializer)
-        .replace("@SPAWN_INHERIT@", &item(&manager, "struct SpawnInherit {"))
+        .replace(
+            "@SPAWN_INHERIT@",
+            &item(&manager, "struct SpawnInherit {").replace("super::limits::", "crate::process::limits::"),
+        )
         .replace("@ADD_CHILD@", &item(&process, "pub fn add_child("))
         .replace("@RESERVE_CHILD@", &item(&process, "pub fn reserve_child("))
         .replace("@SPAWN_X86@", &item(&manager[first..], spawn_method))
