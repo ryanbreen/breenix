@@ -1,0 +1,120 @@
+//! bprof: drive the kernel profiling instrument (kernel/src/profile.rs), which a
+//! kernel built with the `profile` feature has. The bench rig's profile mode
+//! (scripts/bench-qemu-arm64.sh profile) runs each row as `bprof run`.
+//!
+//!   bprof start | stop | reset | status
+//!   bprof dump FILE              write the stopped instrument's dump to FILE
+//!   bprof run FILE -- PROG ARGS  reset, start, run PROG, stop, dump to FILE;
+//!                                exits with PROG's status
+use std::io::Write;
+use std::process::{exit, Command};
+
+const SYSCALL: u64 = 520;
+const OP_START: u64 = 0;
+const OP_STOP: u64 = 1;
+const OP_RESET: u64 = 2;
+const OP_DUMP_SIZE: u64 = 3;
+const OP_DUMP_READ: u64 = 4;
+const OP_STATUS: u64 = 5;
+const CHUNK: usize = 1 << 20;
+
+fn call(op: u64, a1: u64, a2: u64, a3: u64) -> Result<u64, i64> {
+    // SAFETY: the profile syscall reads its arguments as integers and writes
+    // only into the buffer a dump read names.
+    let value = unsafe { libbreenix::syscall::raw::syscall4(SYSCALL, op, a1, a2, a3) };
+    let signed = value as i64;
+    if (-4095..0).contains(&signed) {
+        Err(-signed)
+    } else {
+        Ok(value)
+    }
+}
+
+fn checked(what: &str, op: u64) {
+    if let Err(errno) = call(op, 0, 0, 0) {
+        eprintln!("bprof: {what} failed: errno {errno} (is this a kernel built with the profile feature?)");
+        exit(1);
+    }
+}
+
+fn dump(path: &str) {
+    let size = match call(OP_DUMP_SIZE, 0, 0, 0) {
+        Ok(size) => size as usize,
+        Err(errno) => {
+            eprintln!("bprof: dump size failed: errno {errno}");
+            exit(1);
+        }
+    };
+    let mut bytes = Vec::with_capacity(size);
+    let mut chunk = vec![0u8; CHUNK];
+    while bytes.len() < size {
+        match call(OP_DUMP_READ, bytes.len() as u64, chunk.as_mut_ptr() as u64, CHUNK as u64) {
+            Ok(0) => break,
+            Ok(read) => bytes.extend_from_slice(&chunk[..read as usize]),
+            Err(errno) => {
+                eprintln!("bprof: dump read at {} failed: errno {errno}", bytes.len());
+                exit(1);
+            }
+        }
+    }
+    if bytes.len() != size {
+        eprintln!("bprof: dump ended at {} of {size} bytes", bytes.len());
+        exit(1);
+    }
+    let written = std::fs::File::create(path).and_then(|mut file| file.write_all(&bytes));
+    if let Err(error) = written {
+        eprintln!("bprof: cannot write {path}: {error}");
+        exit(1);
+    }
+    eprintln!("bprof: wrote {size} bytes to {path}");
+}
+
+fn usage() -> ! {
+    eprintln!("usage: bprof start|stop|reset|status | dump FILE | run FILE -- PROG [ARGS...]");
+    exit(2);
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("start") => checked("start", OP_START),
+        Some("stop") => checked("stop", OP_STOP),
+        Some("reset") => checked("reset", OP_RESET),
+        Some("status") => match call(OP_STATUS, 0, 0, 0) {
+            Ok(state) => println!("{}", if state == 1 { "started" } else { "stopped" }),
+            Err(errno) => {
+                eprintln!("bprof: status failed: errno {errno}");
+                exit(1);
+            }
+        },
+        Some("dump") => match args.get(2) {
+            Some(path) => dump(path),
+            None => usage(),
+        },
+        Some("run") => {
+            let (Some(path), Some("--")) = (args.get(2), args.get(3).map(String::as_str)) else {
+                usage();
+            };
+            let Some(program) = args.get(4) else {
+                usage();
+            };
+            // A run left started by an earlier, interrupted one is stopped first.
+            if call(OP_STATUS, 0, 0, 0) == Ok(1) {
+                checked("stop", OP_STOP);
+            }
+            checked("reset", OP_RESET);
+            checked("start", OP_START);
+            let status = Command::new(program).args(&args[5..]).status();
+            checked("stop", OP_STOP);
+            dump(path);
+            match status {
+                Ok(status) => exit(status.code().unwrap_or(1)),
+                Err(error) => {
+                    eprintln!("bprof: cannot run {program}: {error}");
+                    exit(1);
+                }
+            }
+        }
+        _ => usage(),
+    }
+}

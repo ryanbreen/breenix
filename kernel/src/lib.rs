@@ -120,6 +120,9 @@ pub mod boot;
 pub mod trace;
 // DTrace-style tracing framework with per-CPU ring buffers
 pub mod tracing;
+// ARM64 profiling instrument: PC sampling and kernel accounting (DEV-121(3a)).
+#[cfg(all(target_arch = "aarch64", feature = "profile"))]
+pub mod profile;
 // BXCAP: bounded, lock-free failure-trace capture (see kernel/src/capture/mod.rs)
 pub mod capture;
 // The BXCAP `edge=PANIC` oracle. A sibling of `capture/` rather than a member

@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""The ARM64 QEMU rig's profile mode (ruling DEV-121(3a)): attribute where a row's
+time goes on Breenix.
+
+  profile_rig.py --run ID --cases a,b [--out DIR] [--baseline SERIES] [--headed]
+
+Run it through scripts/bench-qemu-arm64.sh profile, which holds the host's QEMU
+slot. It builds the kernel with the `profile` feature (kernel/src/profile.rs) into
+target/profile, boots the Breenix guest of the rig's shape on that kernel with the
+image and bbench binaries build-breenix stamped at HEAD, and runs each named case
+once under `bprof run`, which starts the instrument, runs bbench, stops it and
+dumps it. Each row the case produces gets, under OUT/<row id>/: the dump
+(`profile.bin`), bbench's receipt, and the report scripts/profile/bprof_report.py
+makes against the profiled kernel and the userland ELFs of the same build.
+
+These runs are not timed comparisons and write no series: one sample each, on an
+instrumented kernel. With --baseline (a Breenix series file) OUT/SUMMARY.md sets
+each row's profiled value beside that series' unprofiled median, so the
+instrument's overhead is known.
+"""
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+
+import rig
+import tables
+
+sys.path.insert(0, str(rig.ROOT / "scripts/profile"))
+import bprof_report  # noqa: E402
+
+PROFILE_TARGET = rig.ROOT / "target/profile"
+PROFILE_KERNEL = PROFILE_TARGET / "aarch64-breenix-kernel/release/kernel-aarch64"
+BPROF = rig.BREENIX_RELEASE / "bprof"
+KERNEL_BUILD = ["cargo", "build", "--release", "--features", "profile",
+                "--target", "aarch64-breenix-kernel.json", "-Z", "build-std=core,alloc",
+                "-Z", "build-std-features=compiler-builtins-mem", "-p", "kernel",
+                "--bin", "kernel-aarch64", "--target-dir", str(PROFILE_TARGET)]
+# The profile mode runs one sample of each case.
+PROFILE_CASES = tuple(case for case in rig.CASES if case != "network")
+
+
+def rows_of(case):
+    return [row for row in tables.ROWS if row.case == case]
+
+
+def userland_elves():
+    """The userland ELFs of this build, in the order their names are matched: the
+    rig's bbench, the programs, the dynamic loader and libc the image carries, and
+    the hosted toolchain the compile rows stage (RIG.md, Inputs)."""
+    paths = [rig.BREENIX_RELEASE, rig.ROOT / "userspace/programs/target/kd/aarch64"]
+    builds = os.environ.get("BREENIX_RUSTC_PORT_BUILDS")
+    if builds:
+        paths += [Path(builds) / "hosted/bin", Path(builds) / "hosted/lib",
+                  Path(builds) / "shared-libc"]
+    stage = os.environ.get("BREENIX_K7_STAGE")
+    if stage:
+        paths.append(Path(stage) / "aarch64/bin")
+    return [path for path in paths if path.exists()]
+
+
+class ProfileRig(rig.Rig):
+    """The rig's Breenix guest alone, on the profiled kernel."""
+
+    def __init__(self, args, commit, kernel):
+        super().__init__(args, commit)
+        self.kernel = kernel
+        self.profiling = None
+        self.bprof = None
+
+    def boot(self):
+        disk = self.run_dir / "breenix-disk.raw"
+        stamped = tuple(path for path in rig.BREENIX_ARTIFACTS if path != rig.BREENIX_KERNEL)
+        with rig.cache_lock(rig.WORKTREE_CACHE / ".lock"):
+            rig.check_breenix_key_and_image()
+            self.build, self.inputs = rig.snapshot_inputs(rig.BUILD_STAMP, self.commit, stamped,
+                                                          self.run_dir / "inputs")
+            self.inputs.pop(rig.BREENIX_IMAGE).rename(disk)
+        kernel = self.run_dir / "inputs/kernel-aarch64-profile"
+        bprof = self.run_dir / "inputs/bprof"
+        rig.run_command(["cp", "-c", self.kernel, kernel])
+        rig.run_command(["cp", "-c", BPROF, bprof])
+        self.kernel, self.bprof = kernel, bprof
+        self.guests["breenix"] = rig.Guest("breenix", self.run_dir, disk, self.args.headed,
+                                           kernel=kernel)
+        self.guests["breenix"].start()
+        self.setup("breenix")
+        return self.commit
+
+    def setup(self, system):
+        super().setup(system)
+        guest = self.guests[system]
+        target = f"{guest.home}/bbench/bin/bprof"
+        result = guest.scp(self.bprof, guest.remote(target))
+        if result.returncode:
+            raise RuntimeError(f"breenix: upload of bprof failed: {result.stderr!r}")
+        guest.ssh(["/bin/chmod", "755", target])
+        if guest.ssh([target, "status"], check=False).returncode:
+            raise RuntimeError("breenix: the guest kernel has no profiling instrument")
+
+    def dump_path(self, sample):
+        return f"{self.guests['breenix'].home}/bbench/profile-{sample}.bin"
+
+    def bbench(self, system, sample, words, binary="bbench", timeout=900, case=None):
+        if sample != self.profiling:
+            return super().bbench(system, sample, words, binary, timeout, case)
+        guest = self.guests[system]
+        data, reports = self.dirs(system)
+        argv = [self.bin(system, "bprof"), "run", self.dump_path(sample), "--",
+                *self.compile_env(system, case), self.bin(system, binary), data, reports, sample,
+                *words]
+        result = guest.ssh(argv, timeout=timeout, check=False)
+        (self.run_dir / f"{sample}.bprof.stderr").write_bytes(result.stderr)
+        try:
+            value = json.loads(result.stdout)
+        except ValueError:
+            return rig.failure_receipt(sample, words, f"no receipt (ssh exit {result.returncode}: "
+                                       f"{result.stderr.decode(errors='replace').strip()[:300]})")
+        if value.get("sample") != sample:
+            return rig.failure_receipt(sample, words, "receipt names another sample")
+        return value
+
+    def profile_case(self, case, out):
+        name = f"{self.args.run}-{case}-1"
+        self.profiling = name
+        try:
+            self.sample(case, 1, "breenix")
+        finally:
+            self.profiling = None
+        guest = self.guests["breenix"]
+        receipt_path = self.out["breenix"] / f"{name}.json"
+        receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else None
+        local = self.run_dir / f"{name}.bin"
+        fetched = guest.alive() and guest.scp(guest.remote(self.dump_path(name)), local).returncode == 0
+        if fetched:
+            guest.ssh(["/bin/rm", "-f", self.dump_path(name)], check=False)
+        report = None
+        if fetched:
+            dump = bprof_report.parse_dump(local.read_bytes())
+            report = bprof_report.analyse(dump, self.kernel, bprof_report.index_elves(userland_elves()),
+                                          bprof_report.Symbolizer(bprof_report.find_symbolizer()))
+        for row in rows_of(case):
+            directory = out / row.id
+            directory.mkdir(parents=True, exist_ok=True)
+            if receipt is not None:
+                (directory / "receipt.json").write_text(json.dumps(receipt, indent=1) + "\n")
+            if not fetched:
+                (directory / "report.md").write_text(
+                    f"## {row.id}\n\nNo dump: {receipt['error'] if receipt else 'the sample did not run'}\n")
+                continue
+            shutil.copyfile(local, directory / "profile.bin")
+            (directory / "report.md").write_text(bprof_report.render(f"{row.id} (case {case})", report))
+            (directory / "report.json").write_text(json.dumps(report, indent=1) + "\n")
+            profiled = None
+            if receipt and receipt.get("error") is None:
+                values = tables.values([receipt], row.fields, row.scale)
+                profiled = values[0] if values else None
+            (directory / "row.json").write_text(json.dumps({
+                "row": row.id, "case": case, "sample": name, "profiled_value": profiled,
+                "error": receipt.get("error") if receipt else "no receipt",
+                "shared_with": [other.id for other in rows_of(case) if other.id != row.id],
+            }, indent=1) + "\n")
+        return fetched
+
+
+def build_profile_kernel():
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR")}
+    rig.run_command(KERNEL_BUILD, cwd=rig.ROOT, env=env)
+    if not PROFILE_KERNEL.is_file():
+        raise ValueError(f"the profiled kernel was not built at {PROFILE_KERNEL}")
+
+
+# ---------------------------------------------------------------- summary
+
+def baseline_rows(path):
+    series = json.loads(Path(path).read_text())
+    return series, {row["id"]: row for row in series["rows"]}
+
+
+def fmt(value, unit):
+    if value is None:
+        return "-"
+    return f"{value:.4g} {unit}"
+
+
+def summarize(out, rows, baseline=None, linux=None, meta=None):
+    """OUT/SUMMARY.md from each row's report.json and row.json."""
+    base_series, base = baseline_rows(baseline) if baseline else (None, {})
+    linux_rows = baseline_rows(linux)[1] if linux else {}
+    lines = ["# Breenix ARM64 profile of the rows over 2x Linux", ""]
+    if meta:
+        lines += [f"Profiled at {meta['commit']} on {meta['when']} (UTC), kernel built with the "
+                  f"`profile` feature (SHA-256 {meta['kernel_sha256'][:16]}), one sample per case. "
+                  f"Run `{meta['run']}`.", ""]
+    if base_series:
+        lines += [f"Unprofiled medians: series `{base_series['id']}` (kernel {base_series['kernelCommit']})"
+                  + (" and its Linux twin." if linux_rows else "."), ""]
+    lines += ["How to read it: the CPU time split divides the profiled window's online CPU time "
+              "(CPUs x wall). Idle and interrupt time are the kernel's CNTVCT accounting; the rest "
+              "is split by PC samples (EL0 = user; EL1 by the thread's syscall or fault context). "
+              "Syscall times run from entry to exit and include blocking. Rows that share a bbench "
+              "case (small-files, sequential, file-map, rustc-version) share one profile: the "
+              "syscall table shows which part belongs to which row.", ""]
+    lines += ["## Overhead", "", "| row | unprofiled median (Breenix) | Linux median | profiled | profiled / median |",
+              "|---|---:|---:|---:|---:|"]
+    for row_id in rows:
+        info_path = out / row_id / "row.json"
+        info = json.loads(info_path.read_text()) if info_path.exists() else {}
+        baseline_row = base.get(row_id, {})
+        unit = baseline_row.get("unit", "")
+        median = baseline_row.get("median")
+        profiled = info.get("profiled_value")
+        ratio = "-"
+        if median and profiled:
+            ratio = f"{(median / profiled if baseline_row.get('better') == 'higher' else profiled / median):.2f}x"
+        lines.append(f"| {row_id} | {fmt(median, unit)} | {fmt(linux_rows.get(row_id, {}).get('median'), unit)} "
+                     f"| {fmt(profiled, unit)}{'' if not info.get('error') else ' (' + str(info['error'])[:60] + ')'} "
+                     f"| {ratio} |")
+    lines.append("")
+    for row_id in rows:
+        report_path = out / row_id / "report.md"
+        info_path = out / row_id / "row.json"
+        info = json.loads(info_path.read_text()) if info_path.exists() else {}
+        if not report_path.exists():
+            lines += [f"## {row_id}", "", "Not profiled.", ""]
+            continue
+        text = report_path.read_text()
+        if info.get("shared_with"):
+            text = text.replace("\n", f"\n\nShares its profile with {', '.join(info['shared_with'])}.\n", 1)
+        lines.append(text)
+    (out / "SUMMARY.md").write_text("\n".join(lines) + "\n")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--run", required=True, help="run ID (letters, digits, hyphens)")
+    parser.add_argument("--cases", required=True, help="comma-separated rig cases")
+    parser.add_argument("--out", type=Path, help="where the rows' dumps and reports go "
+                        "(default: ~/Library/Caches/breenix-bench/profiles/RUN)")
+    parser.add_argument("--baseline", type=Path, help="a Breenix series file for SUMMARY.md")
+    parser.add_argument("--linux", type=Path, help="the baseline's Linux series file")
+    parser.add_argument("--headed", action="store_true")
+    parser.add_argument("--summary-only", action="store_true",
+                        help="rewrite SUMMARY.md from OUT's reports without booting")
+    parser.add_argument("--build-kernel-only", action="store_true",
+                        help="build the profiled kernel and stop (the launcher runs this first)")
+    parser.add_argument("--prebuilt-kernel", action="store_true",
+                        help="use the profiled kernel already in target/profile")
+    args = parser.parse_args(argv)
+    args.count = 1
+    if not args.run.replace("-", "").isalnum():
+        parser.error("--run must contain only letters, digits or hyphens")
+    cases = args.cases.split(",")
+    unknown = set(cases) - set(PROFILE_CASES)
+    if unknown:
+        parser.error(f"unknown cases: {', '.join(sorted(unknown))}")
+    out = args.out or rig.CACHE / "profiles" / args.run
+    out.mkdir(parents=True, exist_ok=True)
+    rows = [row.id for case in cases for row in rows_of(case)]
+    meta_path = out / "profile-run.json"
+    if args.summary_only:
+        meta = json.loads(meta_path.read_text()) if meta_path.exists() else None
+        summarize(out, rows, args.baseline, args.linux, meta)
+        return 0
+    if rig.git("status", "--porcelain", "--untracked-files=no"):
+        parser.error("commit the tree first: the profile records its commit")
+    commit = rig.git("rev-parse", "HEAD")
+    rig.read_build_stamp(rig.BUILD_STAMP, commit)
+    rig.check_breenix_key_and_image()
+    if not BPROF.is_file():
+        parser.error(f"missing {BPROF}: run build-breenix")
+    if args.build_kernel_only:
+        build_profile_kernel()
+        return 0
+    if not args.prebuilt_kernel:
+        build_profile_kernel()
+    if not PROFILE_KERNEL.is_file():
+        parser.error(f"missing {PROFILE_KERNEL}: build it without --prebuilt-kernel")
+    profile = ProfileRig(args, commit, PROFILE_KERNEL)
+    meta = {"run": args.run, "commit": commit, "cases": cases,
+            "when": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),
+            "kernel_sha256": rig.sha256(PROFILE_KERNEL), "bprof_sha256": rig.sha256(BPROF),
+            "run_dir": str(profile.run_dir), "results": {}}
+    try:
+        profile.boot()
+        for case in cases:
+            print(f"profile {case}", flush=True)
+            meta["results"][case] = profile.profile_case(case, out)
+            meta_path.write_text(json.dumps(meta, indent=1) + "\n")
+    finally:
+        for guest in profile.guests.values():
+            guest.stop()
+        profile.endpoint.shutdown()
+        rig.remove_run_disks(profile.run_dir)
+    shutil.copyfile(profile.kernel, out / "kernel-aarch64-profile")
+    meta_path.write_text(json.dumps(meta, indent=1) + "\n")
+    summarize(out, rows, args.baseline, args.linux, meta)
+    print(f"profile reports in {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    rig.signal.signal(rig.signal.SIGTERM, lambda *_: sys.exit(143))
+    raise SystemExit(main())

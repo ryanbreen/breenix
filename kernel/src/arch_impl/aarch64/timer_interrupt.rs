@@ -93,6 +93,8 @@ pub fn note_cpu_idle_change(cpu: usize, idle: bool) {
     if cpu >= crate::arch_impl::aarch64::constants::MAX_CPUS {
         return;
     }
+    #[cfg(feature = "profile")]
+    crate::profile::idle_change(cpu, idle);
     let tick = tick_now();
     if idle {
         let _ = CPU_IDLE_SINCE[cpu].compare_exchange(
@@ -495,6 +497,9 @@ pub fn request_wakeup(deadline_ns: u64) -> bool {
     })
 }
 fn fine_interval(ticks: u64, delivery: bool) -> u64 {
+    // While the profiler samples, an arm is at most its sampling interval.
+    #[cfg(feature = "profile")]
+    let ticks = crate::profile::clamp_interval(ticks);
     crate::arch_without_interrupts(|| {
         let cpu = super::percpu::Aarch64PerCpu::cpu_id() as usize;
         let Some(fine) = FINE_DEADLINES.get(cpu) else { return ticks; };
@@ -515,6 +520,16 @@ fn fine_interval(ticks: u64, delivery: bool) -> u64 {
             .div_ceil(1_000_000_000).max(1);
         ticks.min(fine)
     })
+}
+
+/// Whether `cpu` has a fine deadline due now: its timer interrupt delivers it,
+/// so it is not a profiler sub-tick. IRQ context, local IRQs masked.
+#[cfg(feature = "profile")]
+fn fine_deadline_due(cpu: usize) -> bool {
+    let Some(fine) = FINE_DEADLINES.get(cpu) else { return false; };
+    // SAFETY: this CPU owns the slot and local IRQs are masked.
+    let fine = unsafe { &*fine.0.get() };
+    fine.next() <= crate::signal::monotonic_nanos()
 }
 
 /// Arm the timer to fire after `ticks` counter increments from now.
@@ -635,6 +650,26 @@ pub extern "C" fn timer_interrupt_handler(frame: *const Aarch64ExceptionFrame) {
     }
 
     let cpu_id = crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize;
+
+    // The profiler's PC sample. Between two scheduler ticks its interrupts only
+    // sample: acknowledge, re-arm and return, so the tick bookkeeping below
+    // keeps its 1 ms rhythm. An interrupt with a fine deadline due is a full one.
+    #[cfg(feature = "profile")]
+    {
+        if let Some(frame) = unsafe { frame.as_ref() } {
+            crate::profile::sample(frame, cpu_id);
+        }
+        if crate::profile::subtick(cpu_id, TICKS_PER_INTERRUPT.load(Ordering::Relaxed))
+            && !fine_deadline_due(cpu_id)
+        {
+            unsafe {
+                core::arch::asm!("msr cntv_ctl_el0, {}", in(reg) 3u64, options(nomem, nostack));
+                core::arch::asm!("isb", options(nomem, nostack, preserves_flags));
+            }
+            arm_timer(TICKS_PER_INTERRUPT.load(Ordering::Relaxed));
+            return;
+        }
+    }
 
     // Use the entry frame's saved pre-IRQ PSTATE. A nested IRQ can overwrite
     // live SPSR_EL1 before this handler reads it; bits [9:6] are the DAIF mask.

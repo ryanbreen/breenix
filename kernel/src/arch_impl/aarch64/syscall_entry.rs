@@ -129,6 +129,9 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
 pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     let syscall_num = frame.syscall_number();
     trace_entry(syscall_num);
+    // The profiler's per-syscall count and time, both dispatch paths below.
+    #[cfg(feature = "profile")]
+    let profile_syscall = crate::profile::SyscallScope::enter(syscall_num);
 
     let arg1 = frame.arg1();
     let arg2 = frame.arg2();
@@ -149,6 +152,16 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     // syscall keeps the entry's level while it runs (design §4.4).
     let class = crate::syscall::class::of(resolved_num);
     let custody = crate::task::thread::KillCustody::enter_syscall_as(class);
+
+    // The profiler resolves EL0 PCs through each process's executable
+    // mappings, recorded before an exit or an exec removes them.
+    #[cfg(feature = "profile")]
+    if matches!(
+        resolved_num,
+        Some(SyscallNumber::Exit | SyscallNumber::ExitGroup | SyscallNumber::Exec)
+    ) {
+        crate::profile::snapshot_current_images();
+    }
 
     let result = match resolved_num {
         Some(SyscallNumber::Exit) => sys_exit_aarch64((arg1 as i32) & 0xff, Some(custody), true),
@@ -237,6 +250,8 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
 
     // Set return value in X0
     trace_exit(result as i64);
+    #[cfg(feature = "profile")]
+    drop(profile_syscall);
     frame.set_return_value(result);
 
     // A wait a signal interrupted, to be resumed (SA_RESTART): return to the

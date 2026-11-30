@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""Report one dump of Breenix's ARM64 profiling instrument (kernel/src/profile.rs).
+
+  bprof_report.py DUMP --kernel KERNEL_ELF [--elf PATH ...] [--out REPORT.md] [--json OUT.json]
+
+DUMP is what `bprof dump` or `bprof run` wrote in the guest. KERNEL_ELF is the
+profiled kernel the dump came from, and each --elf is a userland ELF, or a
+directory searched for ELFs, from the same build: an EL0 sample's image is found
+by the guest path's file name. The report gives:
+
+- the split of CPU time into user, kernel-syscall (by syscall), kernel-fault (by
+  kind), other kernel work, kernel threads, interrupts and idle;
+- the top 40 kernel and top 20 user functions by samples;
+- each syscall's count and mean time from entry to exit, and the fault and
+  block-I/O tables.
+
+How the split is made: the window is its CPUs' online time (stop - start, times
+each CPU that took sampler interrupts). Idle and interrupt time are the kernel's
+CNTVCT accounting. The rest, busy time outside interrupt handlers, is divided
+by the samples' shares: a sample at EL0 is user time; at EL1 it is the kernel
+context its thread was in (a syscall, a fault), else a kernel thread's, else
+other kernel work (scheduling, exception entry and return). Samples cannot land
+where IRQs are masked, so masked time is charged to where they were unmasked.
+
+Symbols come from llvm-symbolizer (PATH, Homebrew's llvm, or rustup's
+llvm-tools), else from each ELF's own symbol table.
+"""
+import argparse
+from bisect import bisect_right
+from collections import Counter, defaultdict
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+MAGIC = b"BXPROF1\0"
+FAULT_KINDS = ("anonymous zero-fill", "file-backed from cache", "file-backed needing I/O",
+               "copy-on-write", "other")
+BLOCK_KINDS = ("read", "write", "flush")
+CPU_FIELDS = ("samples", "dropped", "idle_samples", "ticks", "irq_time", "idle_time",
+              "context_switches", "irqs")
+CTX_SYSCALL = 1 << 16
+CTX_FAULT = 2 << 16
+FLAG_EL1 = 1
+FLAG_KTHREAD = 2
+PAGE = 4096
+
+
+class DumpError(ValueError):
+    pass
+
+
+def parse_dump(data):
+    """The dump as a dict (layout: `dump_into` in kernel/src/profile.rs)."""
+    if data[:8] != MAGIC:
+        raise DumpError("not a Breenix profile dump (bad magic)")
+    at = 8
+
+    def take(fmt):
+        nonlocal at
+        size = struct.calcsize(fmt)
+        if at + size > len(data):
+            raise DumpError(f"dump truncated at byte {at}")
+        values = struct.unpack_from(fmt, data, at)
+        at += size
+        return values
+
+    version, cpus = take("<II")
+    if version != 1:
+        raise DumpError(f"dump version {version} is not 1")
+    frequency, sample_hz, start, stop = take("<QQQQ")
+    (syscall_slots, fault_kinds, ring_samples, sample_bytes, n_images, n_names, name_bytes,
+     cpu_fields) = take("<8I")
+    images_dropped, names_dropped = take("<QQ")
+    if sample_bytes != 32:
+        raise DumpError(f"sample size {sample_bytes} is not 32")
+    cpu_rows = []
+    for _ in range(cpus):
+        values = take(f"<{cpu_fields}Q")
+        cpu_rows.append(dict(zip(CPU_FIELDS, values)))
+    syscalls = {}
+    for number in range(syscall_slots):
+        count, done, time, longest = take("<QQQQ")
+        if count or done:
+            syscalls[number] = {"count": count, "done": done, "time": time, "max": longest}
+    faults = []
+    for kind in range(fault_kinds):
+        count, time = take("<QQ")
+        faults.append({"kind": FAULT_KINDS[kind] if kind < len(FAULT_KINDS) else f"kind {kind}",
+                       "count": count, "time": time})
+    block = []
+    for kind in BLOCK_KINDS:
+        count, size, time = take("<QQQ")
+        block.append({"kind": kind, "count": count, "bytes": size, "time": time})
+    images = []
+    for _ in range(n_images):
+        ts, pid, prot, begin, end, pgoff, mount, ino = take("<QIIQQQQQ")
+        images.append({"ts": ts, "pid": pid, "prot": prot, "start": begin, "end": end,
+                       "pgoff": pgoff, "mount": mount, "ino": ino})
+    names = {}
+    for _ in range(n_names):
+        mount, ino, length, _pad = take("<QQII")
+        (raw,) = take(f"<{name_bytes}s")
+        names[(mount, ino)] = raw[:length].decode(errors="replace")
+    samples = []
+    for cpu, row in enumerate(cpu_rows):
+        for _ in range(row["samples"]):
+            pc, ts, pid, tid, ctx, flags = take("<QQIIII")
+            samples.append({"cpu": cpu, "pc": pc, "ts": ts, "pid": pid, "tid": tid,
+                            "ctx": ctx, "flags": flags})
+    if at != len(data):
+        raise DumpError(f"{len(data) - at} bytes after the last sample")
+    return {"frequency": frequency, "sample_hz": sample_hz, "start": start, "stop": stop,
+            "cpus": cpu_rows, "syscalls": syscalls, "faults": faults, "block": block,
+            "images": images, "names": names, "samples": samples,
+            "images_dropped": images_dropped, "names_dropped": names_dropped,
+            "ring_samples": ring_samples}
+
+
+def syscall_names(source=ROOT / "kernel/src/syscall/mod.rs"):
+    """ARM64 syscall numbers to names, read from the kernel's own table: the aarch64
+    `SyscallNumber::from_u64` arms and the `*_SYSCALL_NUMBER` constants."""
+    names = {}
+    try:
+        text = Path(source).read_text()
+    except OSError:
+        return names
+    marker = text.find('#[cfg(target_arch = "aarch64")]\n    pub fn from_u64')
+    if marker >= 0:
+        body = text[marker:text.find("_ => None", marker)]
+        for number, name in re.findall(r"(\d+)\s*=>\s*Some\(Self::(\w+)\)", body):
+            names.setdefault(int(number), snake(name))
+    for name, number in re.findall(r"const (\w+)_SYSCALL_NUMBER: u64 = (\d+);", text):
+        names.setdefault(int(number), name.lower())
+    names.setdefault(520, "profile")
+    return names
+
+
+def snake(name):
+    return re.sub(r"(?<!^)(?=[A-Z])", "_", name).lower()
+
+
+# ---------------------------------------------------------------- ELF
+
+class Elf:
+    """An ELF64 little-endian file's PT_LOADs and function symbols."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        data = self.path.read_bytes()
+        if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+            raise ValueError(f"{path} is not an ELF64 little-endian file")
+        (e_type, _machine, _version, _entry, phoff, shoff, _flags, _ehsize, phentsize, phnum,
+         shentsize, shnum, shstrndx) = struct.unpack_from("<HHIQQQIHHHHHH", data, 16)
+        self.kind = e_type
+        self.loads = []
+        for index in range(phnum):
+            p_type, _p_flags, offset, vaddr, _paddr, filesz, memsz, _align = struct.unpack_from(
+                "<IIQQQQQQ", data, phoff + index * phentsize)
+            if p_type == 1:
+                self.loads.append((offset, vaddr, filesz, memsz))
+        self.symbols = []
+        sections = [struct.unpack_from("<IIQQQQIIQQ", data, shoff + index * shentsize)
+                    for index in range(shnum)]
+        for section in sections:
+            sh_type, sh_offset, sh_size, sh_link, sh_entsize = (
+                section[1], section[4], section[5], section[6], section[9])
+            if sh_type not in (2, 11) or sh_entsize != 24:
+                continue
+            strings = sections[sh_link]
+            str_offset = strings[4]
+            for at in range(sh_offset, sh_offset + sh_size, 24):
+                st_name, st_info, _other, st_shndx, st_value, st_size = struct.unpack_from(
+                    "<IBBHQQ", data, at)
+                if st_info & 0xF != 2 or st_shndx == 0 or st_value == 0:
+                    continue
+                end = data.index(b"\0", str_offset + st_name)
+                self.symbols.append((st_value, st_size,
+                                     data[str_offset + st_name:end].decode(errors="replace")))
+        self.symbols.sort()
+        self.starts = [symbol[0] for symbol in self.symbols]
+        del data
+
+    def vaddr_of_offset(self, offset):
+        """The link-time address of file byte `offset`, by the PT_LOAD holding it."""
+        for p_offset, vaddr, filesz, memsz in self.loads:
+            if p_offset <= offset < p_offset + max(filesz, memsz):
+                return vaddr + offset - p_offset
+        return None
+
+    def symbol(self, address):
+        index = bisect_right(self.starts, address) - 1
+        if index < 0:
+            return None
+        start, size, name = self.symbols[index]
+        if size and address >= start + size:
+            return None
+        return name
+
+
+def find_symbolizer():
+    candidates = [shutil.which("llvm-symbolizer"), "/opt/homebrew/opt/llvm/bin/llvm-symbolizer",
+                  "/usr/local/opt/llvm/bin/llvm-symbolizer"]
+    sysroot = Path.home() / ".rustup/toolchains"
+    if sysroot.is_dir():
+        candidates += sorted(str(path) for path in sysroot.glob("*/lib/rustlib/*/bin/llvm-symbolizer"))
+    return next((path for path in candidates if path and os.access(path, os.X_OK)), None)
+
+
+class Symbolizer:
+    """Function names for addresses of one ELF, cached; llvm-symbolizer when present."""
+
+    def __init__(self, tool=None):
+        self.tool = tool
+        self.elves = {}
+        self.cache = {}
+
+    def elf(self, path):
+        if path not in self.elves:
+            try:
+                self.elves[path] = Elf(path)
+            except (OSError, ValueError, struct.error):
+                self.elves[path] = None
+        return self.elves[path]
+
+    def resolve(self, path, addresses):
+        """Fill the cache for `addresses` (link-time) of the ELF at `path`."""
+        wanted = sorted({a for a in addresses if (path, a) not in self.cache})
+        if not wanted:
+            return
+        names = {}
+        if self.tool:
+            names = self.llvm(path, wanted)
+        elf = self.elf(path)
+        for address in wanted:
+            name = names.get(address)
+            if not name or name == "??":
+                name = (elf.symbol(address) if elf else None) or f"0x{address:x}"
+            self.cache[(path, address)] = name
+
+    def llvm(self, path, addresses):
+        argv = [self.tool, f"--obj={path}", "--functions=linkage", "--demangle", "--no-inlines",
+                "--output-style=LLVM"]
+        try:
+            result = subprocess.run(argv, input="\n".join(f"0x{a:x}" for a in addresses) + "\n",
+                                    capture_output=True, text=True, timeout=600)
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        blocks = [block.splitlines() for block in result.stdout.strip("\n").split("\n\n")]
+        if len(blocks) != len(addresses):
+            return {}
+        return {address: (block[0] if block else "??") for address, block in zip(addresses, blocks)}
+
+    def name(self, path, address):
+        return self.cache.get((path, address), f"0x{address:x}")
+
+
+def index_elves(paths):
+    """Host ELFs by file name, from files and the files directly in directories.
+    The first one given for a name wins."""
+    index = {}
+    for path in map(Path, paths):
+        candidates = [path] if path.is_file() else sorted(path.iterdir()) if path.is_dir() else []
+        for candidate in candidates:
+            if not candidate.is_file() or candidate.name in index:
+                continue
+            try:
+                with candidate.open("rb") as handle:
+                    if handle.read(4) != b"\x7fELF":
+                        continue
+            except OSError:
+                continue
+            index[candidate.name] = candidate
+    return index
+
+
+# ---------------------------------------------------------------- analysis
+
+def image_of(sample, by_pid):
+    """The snapshotted mapping holding an EL0 sample's PC: the pid's first snapshot
+    taken after the sample (its exit or exec), else its last one."""
+    snapshots = by_pid.get(sample["pid"])
+    if not snapshots:
+        return None
+    later = [image for image in snapshots if image["ts"] >= sample["ts"]]
+    if later:
+        first = min(image["ts"] for image in later)
+        pool = [image for image in later if image["ts"] == first]
+    else:
+        last = max(image["ts"] for image in snapshots)
+        pool = [image for image in snapshots if image["ts"] == last]
+    return next((image for image in pool if image["start"] <= sample["pc"] < image["end"]), None)
+
+
+def category(sample, syscall_name):
+    if not sample["flags"] & FLAG_EL1:
+        return "user"
+    ctx = sample["ctx"]
+    if ctx & 0xFFFF0000 == CTX_SYSCALL:
+        return f"kernel-syscall {syscall_name(ctx & 0xFFFF)}"
+    if ctx & 0xFFFF0000 == CTX_FAULT:
+        kind = ctx & 0xFFFF
+        return f"kernel-fault {FAULT_KINDS[kind] if kind < len(FAULT_KINDS) else kind}"
+    if sample["flags"] & FLAG_KTHREAD:
+        return "kernel-thread"
+    return "kernel-other"
+
+
+def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
+    names = names if names is not None else syscall_names()
+    frequency = dump["frequency"] or 1
+
+    def syscall_name(number):
+        return names.get(number, f"sys_{number}")
+
+    def seconds(ticks):
+        return ticks / frequency
+
+    online = [cpu for cpu in dump["cpus"] if cpu["ticks"]]
+    window = seconds(max(dump["stop"] - dump["start"], 0))
+    total = window * len(online)
+    idle = sum(seconds(cpu["idle_time"]) for cpu in dump["cpus"])
+    irq = sum(seconds(cpu["irq_time"]) for cpu in dump["cpus"])
+    busy = max(total - idle - irq, 0.0)
+    samples = dump["samples"]
+    categories = Counter(category(sample, syscall_name) for sample in samples)
+    stored = len(samples)
+    split = {"idle": idle, "interrupts": irq}
+    for name, count in categories.items():
+        split[name] = busy * count / stored if stored else 0.0
+
+    # Kernel functions.
+    kernel_pcs = Counter(sample["pc"] for sample in samples if sample["flags"] & FLAG_EL1)
+    kernel_functions = Counter()
+    if kernel and symbolizer:
+        symbolizer.resolve(str(kernel), kernel_pcs)
+        for pc, count in kernel_pcs.items():
+            kernel_functions[symbolizer.name(str(kernel), pc)] += count
+    else:
+        for pc, count in kernel_pcs.items():
+            kernel_functions[f"0x{pc:x}"] += count
+
+    # User functions, through each pid's snapshotted executable mappings.
+    by_pid = defaultdict(list)
+    for image in dump["images"]:
+        by_pid[image["pid"]].append(image)
+    elves = elves or {}
+    user_functions = Counter()
+    user_images = Counter()
+    pending = defaultdict(list)
+    for sample in samples:
+        if sample["flags"] & FLAG_EL1:
+            continue
+        image = image_of(sample, by_pid)
+        if image is None:
+            user_functions[(f"[pid {sample['pid']}, no image]", f"0x{sample['pc']:x}")] += 1
+            user_images[f"[pid {sample['pid']}, no image]"] += 1
+            continue
+        guest = dump["names"].get((image["mount"], image["ino"]),
+                                  f"[inode {image['ino']} on mount {image['mount']}]")
+        user_images[guest] += 1
+        host = elves.get(Path(guest).name)
+        if image["pgoff"] == 2**64 - 1 or host is None or symbolizer is None:
+            user_functions[(guest, f"+0x{sample['pc'] - image['start']:x}")] += 1
+            continue
+        elf = symbolizer.elf(str(host))
+        offset = image["pgoff"] * PAGE + sample["pc"] - image["start"]
+        address = elf.vaddr_of_offset(offset) if elf else None
+        if address is None:
+            user_functions[(guest, f"file+0x{offset:x}")] += 1
+            continue
+        pending[str(host)].append((guest, address))
+    for host, entries in pending.items():
+        symbolizer.resolve(host, [address for _, address in entries])
+        for guest, address in entries:
+            user_functions[(guest, symbolizer.name(host, address))] += 1
+
+    syscall_rows = []
+    syscall_samples = Counter()
+    for sample in samples:
+        if sample["flags"] & FLAG_EL1 and sample["ctx"] & 0xFFFF0000 == CTX_SYSCALL:
+            syscall_samples[sample["ctx"] & 0xFFFF] += 1
+    for number, row in dump["syscalls"].items():
+        label = "other (>= 1023)" if number == 1023 else syscall_name(number)
+        syscall_rows.append({
+            "number": number, "name": label, "count": row["count"], "done": row["done"],
+            "total_s": seconds(row["time"]),
+            "mean_us": seconds(row["time"]) / row["done"] * 1e6 if row["done"] else None,
+            "max_us": seconds(row["max"]) * 1e6,
+            "cpu_s": split.get(f"kernel-syscall {label}", 0.0),
+            "samples": syscall_samples.get(number, 0)})
+    syscall_rows.sort(key=lambda row: (-row["total_s"], -row["count"]))
+
+    return {
+        "window_s": window, "cpus": len(online), "cpu_s": total,
+        "sample_hz": dump["sample_hz"], "samples": stored,
+        "dropped": sum(cpu["dropped"] for cpu in dump["cpus"]),
+        "idle_samples": sum(cpu["idle_samples"] for cpu in dump["cpus"]),
+        "ticks": sum(cpu["ticks"] for cpu in dump["cpus"]),
+        "context_switches": sum(cpu["context_switches"] for cpu in dump["cpus"]),
+        "irqs": sum(cpu["irqs"] for cpu in dump["cpus"]),
+        "split": split,
+        "kernel_functions": kernel_functions.most_common(40),
+        "kernel_samples": sum(kernel_pcs.values()),
+        "user_functions": [(image, name, count) for (image, name), count
+                           in user_functions.most_common(20)],
+        "user_samples": sum(user_functions.values()),
+        "user_images": user_images.most_common(),
+        "syscalls": syscall_rows,
+        "faults": [{**row, "total_s": seconds(row["time"]),
+                    "mean_us": seconds(row["time"]) / row["count"] * 1e6 if row["count"] else None}
+                   for row in dump["faults"]],
+        "block": [{**row, "total_s": seconds(row["time"])} for row in dump["block"]],
+        "images": len(dump["images"]), "images_dropped": dump["images_dropped"],
+        "names_dropped": dump["names_dropped"],
+    }
+
+
+# ---------------------------------------------------------------- report
+
+def share(value, total):
+    return f"{100 * value / total:.1f}%" if total else "-"
+
+
+def time_split_groups(split):
+    """The split folded to its top level, with syscalls and faults kept apart."""
+    groups = Counter()
+    for name, value in split.items():
+        groups[name.split(" ", 1)[0]] += value
+    return groups
+
+
+def render(name, report):
+    lines = [f"## {name}", ""]
+    lines.append(f"Window {report['window_s']:.3f} s on {report['cpus']} CPUs "
+                 f"({report['cpu_s']:.3f} CPU-s); {report['samples']} samples stored at "
+                 f"{report['sample_hz']} Hz, {report['dropped']} dropped, "
+                 f"{report['idle_samples']} idle; {report['context_switches']} context switches, "
+                 f"{report['irqs']} IRQs.")
+    lines += ["", "### CPU time split", "", "| part | CPU-s | share |", "|---|---:|---:|"]
+    total = report["cpu_s"]
+    groups = time_split_groups(report["split"])
+    for part in ("user", "kernel-syscall", "kernel-fault", "kernel-other", "kernel-thread",
+                 "interrupts", "idle"):
+        lines.append(f"| {part} | {groups.get(part, 0.0):.3f} | {share(groups.get(part, 0.0), total)} |")
+    detail = sorted(((n, v) for n, v in report["split"].items()
+                     if n.startswith(("kernel-syscall ", "kernel-fault "))), key=lambda x: -x[1])
+    if detail:
+        lines += ["", "Kernel time by syscall and fault kind (sampled):", "",
+                  "| context | CPU-s | share |", "|---|---:|---:|"]
+        for context, value in detail[:25]:
+            lines.append(f"| {context} | {value:.3f} | {share(value, total)} |")
+    lines += ["", "### Top kernel functions", "",
+              "| # | function | samples | of kernel |", "|---:|---|---:|---:|"]
+    for rank, (function, count) in enumerate(report["kernel_functions"], 1):
+        lines.append(f"| {rank} | `{function[:110]}` | {count} | {share(count, report['kernel_samples'])} |")
+    lines += ["", "### Top user functions", "",
+              "| # | image | function | samples | of user |", "|---:|---|---|---:|---:|"]
+    for rank, (image, function, count) in enumerate(report["user_functions"], 1):
+        lines.append(f"| {rank} | `{Path(image).name}` | `{function[:100]}` | {count} | "
+                     f"{share(count, report['user_samples'])} |")
+    if report["user_images"]:
+        lines += ["", "User samples by image: " + ", ".join(
+            f"{Path(image).name} {count}" for image, count in report["user_images"][:8]) + "."]
+    lines += ["", "### Syscalls", "",
+              "| syscall | nr | count | completed | total ms (entry to exit) | mean µs | max µs | sampled CPU ms |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    for row in report["syscalls"][:30]:
+        mean = f"{row['mean_us']:.1f}" if row["mean_us"] is not None else "-"
+        lines.append(f"| {row['name']} | {row['number']} | {row['count']} | {row['done']} | "
+                     f"{row['total_s'] * 1e3:.2f} | {mean} | {row['max_us']:.0f} | {row['cpu_s'] * 1e3:.2f} |")
+    lines += ["", "### Page faults", "", "| kind | count | total ms | mean µs |", "|---|---:|---:|---:|"]
+    for row in report["faults"]:
+        mean = f"{row['mean_us']:.1f}" if row["mean_us"] is not None else "-"
+        lines.append(f"| {row['kind']} | {row['count']} | {row['total_s'] * 1e3:.2f} | {mean} |")
+    lines += ["", "### Block I/O", "", "| kind | requests | MiB | wait ms |", "|---|---:|---:|---:|"]
+    for row in report["block"]:
+        lines.append(f"| {row['kind']} | {row['count']} | {row['bytes'] / 1048576:.1f} | "
+                     f"{row['total_s'] * 1e3:.2f} |")
+    if report["images_dropped"] or report["names_dropped"]:
+        lines += ["", f"Image table dropped {report['images_dropped']} mappings and "
+                      f"{report['names_dropped']} names."]
+    return "\n".join(lines) + "\n"
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("dump", type=Path)
+    parser.add_argument("--kernel", type=Path, required=True)
+    parser.add_argument("--elf", action="append", default=[], help="userland ELF or directory")
+    parser.add_argument("--name", help="report heading (default: the dump's file name)")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--json", type=Path)
+    args = parser.parse_args(argv)
+    dump = parse_dump(args.dump.read_bytes())
+    symbolizer = Symbolizer(find_symbolizer())
+    report = analyse(dump, args.kernel, index_elves(args.elf), symbolizer)
+    text = render(args.name or args.dump.stem, report)
+    if args.out:
+        args.out.write_text(text)
+    else:
+        sys.stdout.write(text)
+    if args.json:
+        args.json.write_text(json.dumps(report, indent=1) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

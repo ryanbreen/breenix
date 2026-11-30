@@ -1329,6 +1329,8 @@ pub fn read_sectors(
             "Sector out of range", "read-range"));
     };
     let bytes = buffer.len();
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let _profile_io = crate::profile::BlockScope::enter(crate::profile::BLOCK_READ, bytes);
     let guard = REQUEST_GATES[device_index].admit(start_sector, end, false).map_err(|reason|
         read_failure(device_index, Some(state), start_sector, bytes, reason, admission_stage(reason)))?;
     if !completion_ready(device_index, guard.io) {
@@ -1369,6 +1371,8 @@ pub fn write_sectors(
         .checked_add((buffer.len() / SECTOR_SIZE) as u64)
         .filter(|end| *end <= state.capacity)
         .ok_or("Sector out of range")?;
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let _profile_io = crate::profile::BlockScope::enter(crate::profile::BLOCK_WRITE, buffer.len());
     let guard = REQUEST_GATES[device_index].admit(start_sector, end, true)?;
     if !completion_ready(device_index, guard.io) {
         return Err(COMPLETION_NOT_READY_ERROR);
@@ -1385,6 +1389,8 @@ pub fn flush(device_index: usize) -> Result<(), &'static str> {
     if state.device_features & features::RO != 0 || state.device_features & features::FLUSH == 0 {
         return Ok(());
     }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    let _profile_io = crate::profile::BlockScope::enter(crate::profile::BLOCK_FLUSH, 0);
     let guard = REQUEST_GATES[device_index].admit_flush()?;
     if !completion_ready(device_index, guard.io) {
         return Err(COMPLETION_NOT_READY_ERROR);
