@@ -1433,9 +1433,12 @@ fn insert_in_arm64_exec(manager: &str, function_name: &str, insertion: &str) -> 
     mutated
 }
 
+/// Each publication entry notes the publication first, once, before the
+/// step that publishes: its own critical section, or (E1-13's admitted
+/// entries and the boot form) the admission's or the boot path's publisher.
 fn validate_creation_publication_seams(scheduler: &str) -> Result<(), String> {
     let functions = module_function_bodies(scheduler);
-    for name in ["spawn", "spawn_front", "spawn_as_current"] {
+    for name in ["spawn", "spawn_admitted", "spawn_front_admitted", "spawn_on_cpu_admitted", "spawn_as_current"] {
         let bodies = functions.get(name).map(Vec::as_slice).unwrap_or(&[]);
         if bodies.len() != 1 {
             return Err(format!(
@@ -1446,8 +1449,11 @@ fn validate_creation_publication_seams(scheduler: &str) -> Result<(), String> {
         let body = bodies[0];
         let mask = code_mask(body);
         let notes = code_offsets(body, &mask, "note_scheduler_publication()");
-        let critical_sections = code_offsets(body, &mask, "without_interrupts(");
-        if notes.len() != 1 || critical_sections.len() != 1 || notes[0] >= critical_sections[0] {
+        let publications: Vec<usize> = ["without_interrupts(", "publish_locked(", "spawn_x86(", ".publish("]
+            .iter()
+            .flat_map(|step| code_offsets(body, &mask, step))
+            .collect();
+        if notes.len() != 1 || publications.is_empty() || publications.iter().any(|&step| notes[0] >= step) {
             return Err(format!(
                 "{name} must publish exactly once before entering without_interrupts"
             ));
@@ -2328,8 +2334,8 @@ fn creation_publication_seams_are_first_and_unique() {
 fn negative_creation_publication_after_without_interrupts_is_rejected() {
     let scheduler = repo_text("kernel/src/task/scheduler.rs");
     let mutated = scheduler.replacen(
-        "pub fn spawn(thread: Box<Thread>) {\n    note_scheduler_publication();",
-        "pub fn spawn(thread: Box<Thread>) {\n    without_interrupts(|| {});\n    note_scheduler_publication();",
+        "pub fn spawn(mut thread: Box<Thread>) {\n    note_scheduler_publication();",
+        "pub fn spawn(mut thread: Box<Thread>) {\n    without_interrupts(|| {});\n    note_scheduler_publication();",
         1,
     );
     assert_ne!(mutated, scheduler, "publication-order mutation applied");

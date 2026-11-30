@@ -11,7 +11,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use super::errno::{
-    EAFNOSUPPORT, EBADF, EFAULT, EINVAL, EMFILE, EMSGSIZE, ENOBUFS, ENOMEM, EOPNOTSUPP, EPIPE,
+    EAFNOSUPPORT, EBADF, EFAULT, EINTR, EINVAL, EMFILE, EMSGSIZE, ENOBUFS, ENOMEM, EOPNOTSUPP, EPIPE,
     EPROTONOSUPPORT, ESOCKTNOSUPPORT, ESRCH,
 };
 use super::{userptr, SyscallResult};
@@ -161,12 +161,17 @@ fn unhold(slots: &[i32]) {
     });
 }
 
-/// Install `entries` in held `slots`, pairwise. A held slot is this call's
-/// alone, so installing into it cannot fail; an entry left over (the
-/// process is gone) is closed.
-fn install(slots: &[i32], entries: impl IntoIterator<Item = FileDescriptor>) {
+/// Install `entries` in held `slots`, pairwise, and return how many were
+/// installed: those are `slots`' first ones. A held slot is this call's
+/// alone, so the refusal it can meet is a marked thread's
+/// (`ipc::fd::refuse_marked_installer`), which gives that slot back
+/// (`FdTableInner::install_held`); the slots past it are given back here.
+/// Those slots are not this call's to close. An entry left over (refused,
+/// or the process is gone) is closed.
+fn install(slots: &[i32], entries: impl IntoIterator<Item = FileDescriptor>) -> usize {
     let mut entries = entries.into_iter();
     let mut rejected = None;
+    let mut installed = 0;
     let _ = with_table(|table| {
         for (index, fd) in slots.iter().enumerate() {
             let Some(entry) = entries.next() else {
@@ -179,9 +184,21 @@ fn install(slots: &[i32], entries: impl IntoIterator<Item = FileDescriptor>) {
                 }
                 break;
             }
+            installed += 1;
         }
     });
     discard_rights(rejected.into_iter().chain(entries));
+    installed
+}
+
+/// `install` for a call that reports the slots it holds: EINTR when fewer
+/// were installed, for a thread exec's kill marked (SIGKILL is pending, so
+/// its caller does not see the result) or a process that is gone.
+fn install_all(slots: &[i32], entries: impl IntoIterator<Item = FileDescriptor>) -> Result<(), i32> {
+    if install(slots, entries) < slots.len() {
+        return Err(EINTR);
+    }
+    Ok(())
 }
 
 fn socket_entry(socket: Arc<Socket>, cloexec: bool, nonblock: bool) -> Result<FileDescriptor, i32> {
@@ -283,7 +300,7 @@ pub fn sys_socket(domain: u64, sock_type: u64, protocol: u64) -> SyscallResult {
         let socket = create(int_arg(domain), kind, int_arg(protocol))?;
         let entry = socket_entry(socket, cloexec, nonblock)?;
         let slots = hold(1)?;
-        install(&slots, [entry]);
+        install_all(&slots, [entry])?;
         Ok(slots[0] as u64)
     })())
 }
@@ -311,7 +328,7 @@ pub fn sys_socketpair(domain: u64, sock_type: u64, protocol: u64, sv_ptr: u64) -
             unhold(&slots);
             return Err(errno as i32);
         }
-        install(&slots, [first, second]);
+        install_all(&slots, [first, second])?;
         Ok(0)
     })())
 }
@@ -416,7 +433,7 @@ pub fn sys_accept4(fd: u64, addr_ptr: u64, addrlen_ptr: u64, accept_flags: u64) 
         });
         match accepted {
             Ok(entry) => {
-                install(&slots, [entry]);
+                install_all(&slots, [entry])?;
                 Ok(slots[0] as u64)
             }
             Err(errno) => {
@@ -1047,7 +1064,7 @@ fn deliver_rights(
     }
     let truncated = fit < rights.len();
     let mut rights = rights.into_iter();
-    install(
+    let installed = install(
         &slots,
         rights.by_ref().take(fit).map(|mut entry| {
             entry.flags = if cloexec { flags::FD_CLOEXEC } else { 0 };
@@ -1055,6 +1072,11 @@ fn deliver_rights(
         }),
     );
     discard_rights(rights);
+    // Only the installed slots are this call's to close if a later step
+    // fails: the rest were given back, and a CLONE_FILES sharer may hold
+    // their numbers by then.
+    let mut slots = slots;
+    slots.truncate(installed);
     (cmsg_align(len).min(controllen as usize), truncated, slots)
 }
 

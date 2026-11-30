@@ -714,6 +714,24 @@ impl Default for WorkingDir {
     }
 }
 
+impl WorkingDir {
+    /// `clone`, refusing instead of stopping the kernel when a virtual
+    /// directory's name cannot be copied.
+    fn try_clone(&self) -> Result<Self, core::alloc::AllocError> {
+        Ok(match self {
+            Self::Virtual(path) => {
+                let mut copy = String::new();
+                copy.try_reserve_exact(path.len()).map_err(|_| core::alloc::AllocError)?;
+                copy.push_str(path);
+                Self::Virtual(copy)
+            }
+            Self::Root => Self::Root,
+            Self::Fs { mount, dir } => Self::Fs { mount: *mount, dir: dir.clone() },
+            Self::User { mount, node, handle } => Self::User { mount: *mount, node: *node, handle: handle.clone() },
+        })
+    }
+}
+
 /// A process's working directory and its root directory.
 #[derive(Debug)]
 struct Dirs {
@@ -766,6 +784,26 @@ impl SharedWorkingDir {
             Dirs { cwd: dirs.cwd.clone(), root: dirs.root.clone(), umask: dirs.umask }
         });
         Self(Some(Arc::new(spin::Mutex::new(dirs))))
+    }
+
+    /// `copy`, refusing instead of stopping the kernel when the copy cannot be
+    /// allocated: fork, spawn and a clone without `CLONE_FS` make it before
+    /// they publish the child (E1-13, DEV-68(1)).
+    pub fn try_copy(&self) -> Result<Self, core::alloc::AllocError> {
+        let dirs = match self.0.as_ref() {
+            None => Dirs::default(),
+            Some(shared) => {
+                let dirs = shared.lock();
+                Dirs { cwd: dirs.cwd.try_clone()?, root: dirs.root.try_clone()?, umask: dirs.umask }
+            }
+        };
+        Ok(Self(Some(Arc::try_new(spin::Mutex::new(dirs))?)))
+    }
+
+    /// `default`, refusing instead of stopping the kernel when the share
+    /// cannot be allocated (E1-13, DEV-68(1)).
+    pub fn try_new() -> Result<Self, core::alloc::AllocError> {
+        Ok(Self(Some(Arc::try_new(spin::Mutex::new(Dirs::default()))?)))
     }
 
     /// The file creation mask.

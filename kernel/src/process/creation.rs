@@ -35,7 +35,8 @@ pub fn create_user_process(name: String, elf_data: &[u8]) -> Result<ProcessId, &
     // mutual exclusion - interrupt protection is not needed.
     // argv[0] is the process name, as on ARM64; without it the program sees argc=0.
     crate::serial_println!("create_user_process: Acquiring process manager lock");
-    let mut default_argv_buf = name.as_bytes().to_vec();
+    let mut default_argv_buf = crate::task::fallible::try_to_vec(name.as_bytes()).map_err(|_| "process allocation failed")?;
+    default_argv_buf.try_reserve_exact(1).map_err(|_| "process allocation failed")?;
     default_argv_buf.push(0);
     let argv_slices: &[&[u8]] = &[&default_argv_buf];
     let pid = {
@@ -87,7 +88,10 @@ pub fn create_user_process(name: String, elf_data: &[u8]) -> Result<ProcessId, &
                             main_thread.id
                         );
                         let thread_id = main_thread.id;
-                        Ok((Box::new(main_thread.publish_to_scheduler()), thread_id))
+                        // Boot and test creation: a refusal after the row is
+                        // inserted stops the kernel (plan 7.4).
+                        let copy = main_thread.try_publish_to_scheduler().expect("boot: scheduler thread copy");
+                        Ok((Box::try_new(copy).expect("boot: scheduler thread box"), thread_id))
                     } else {
                         log::error!(
                             "create_user_process: Thread {} is not a user thread!",
@@ -171,7 +175,8 @@ pub fn create_user_process_before_run<'a>(
     // Use create_process_with_argv to set up a proper argc/argv on the user stack.
     // Without this, the process sees argc=0 and argv=NULL.
     crate::serial_println!("create_user_process: Acquiring process manager lock");
-    let mut default_argv_buf = name.as_bytes().to_vec();
+    let mut default_argv_buf = crate::task::fallible::try_to_vec(name.as_bytes()).map_err(|_| "process allocation failed")?;
+    default_argv_buf.try_reserve_exact(1).map_err(|_| "process allocation failed")?;
     default_argv_buf.push(0); // null-terminate
     let argv_slices: &[&[u8]] = &[&default_argv_buf];
     let pid = {
@@ -220,7 +225,10 @@ pub fn create_user_process_before_run<'a>(
                             main_thread.id
                         );
                         let thread_id = main_thread.id;
-                        Ok((Box::new(main_thread.publish_to_scheduler()), thread_id))
+                        // Boot and test creation: a refusal after the row is
+                        // inserted stops the kernel (plan 7.4).
+                        let copy = main_thread.try_publish_to_scheduler().expect("boot: scheduler thread copy");
+                        Ok((Box::try_new(copy).expect("boot: scheduler thread box"), thread_id))
                     } else {
                         log::error!(
                             "create_user_process: Thread {} is not a user thread!",
@@ -280,7 +288,8 @@ pub fn create_user_process_before_run<'a>(
 pub fn init_user_process(elf_data: &[u8]) -> Result<ProcessId, &'static str> {
     log::info!("init_user_process: Creating init process (PID 1)");
 
-    let pid = create_user_process(String::from("init"), elf_data)?;
+    let name = crate::task::fallible::try_string("init").map_err(|_| "process allocation failed")?;
+    let pid = create_user_process(name, elf_data)?;
 
     log::info!(
         "init_user_process: Successfully created init process with PID {}",
@@ -296,7 +305,8 @@ pub fn init_user_process(elf_data: &[u8]) -> Result<ProcessId, &'static str> {
 pub fn init_user_process(elf_data: &[u8]) -> Result<ProcessId, &'static str> {
     log::info!("init_user_process: Creating init process (PID 1) (ARM64)");
 
-    let pid = create_user_process(String::from("init"), elf_data)?;
+    let name = crate::task::fallible::try_string("init").map_err(|_| "process allocation failed")?;
+    let pid = create_user_process(name, elf_data)?;
 
     log::info!(
         "init_user_process: Successfully created init process with PID {} (ARM64)",

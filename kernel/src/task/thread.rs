@@ -1374,6 +1374,15 @@ pub fn current_thread_signals() -> Option<&'static crate::signal::ThreadSignals>
     current_cpu_thread().map(|thread| &*thread.signals)
 }
 
+/// Whether an exec by another thread of the calling thread's process has
+/// marked it to end (`ThreadSignals::exec_victim`, stored under
+/// PROCESS_MANAGER by `terminate_peers_for_exec`). False from a kernel
+/// thread. Read under PROCESS_MANAGER, it sees the marks published before
+/// that hold (`ipc::fd::refuse_marked_installer`).
+pub fn current_thread_exec_victim() -> bool {
+    current_thread_signals().is_some_and(|signals| signals.exec_victim.load(Ordering::Acquire))
+}
+
 /// The calling thread's own user and system nanoseconds, charged up to now
 /// first. None from a kernel thread.
 pub fn current_thread_cpu_split_ns() -> Option<(u64, u64)> {
@@ -1392,11 +1401,25 @@ impl Drop for KillCustody {
 
 impl Clone for Thread {
     fn clone(&self) -> Self {
+        self.clone_named(self.name.clone())
+    }
+}
+
+impl Thread {
+    /// `clone`, refused when the thread's owned name cannot be copied: the
+    /// form fork and fork-style clone snapshot the parent's thread with
+    /// (E1-13).
+    pub fn try_clone(&self) -> Result<Thread, super::fallible::NoMemory> {
+        Ok(self.clone_named(super::fallible::try_string(&self.name)?))
+    }
+
+    /// A copy of this thread carrying `name`, which the caller has copied.
+    fn clone_named(&self, name: alloc::string::String) -> Thread {
         Thread {
             id: self.id,
             wake: None,
             park: super::park::ParkState::new(),
-            name: self.name.clone(),
+            name,
             state: self.state,
             #[cfg(target_arch = "aarch64")]
             wait_site: WaitSite::default(),
@@ -1482,8 +1505,22 @@ impl Thread {
     /// owner and is freed only behind the scheduler's two-epoch retirement grace;
     /// the row's copy is left holding `None` because ownership moved, not because
     /// it leaked.
+    ///
+    /// The boot and test form of `try_publish_to_scheduler`: a refused copy
+    /// of the name stops the kernel.
     pub fn publish_to_scheduler(&mut self) -> Thread {
-        let mut published = self.clone();
+        self.try_publish_to_scheduler().expect("boot: scheduler thread copy")
+    }
+
+    /// `publish_to_scheduler`, refused before the copy takes anything from
+    /// the row when its name cannot be copied. Fork, clone and spawn make the
+    /// copy before they publish the row (E1-13).
+    pub fn try_publish_to_scheduler(&mut self) -> Result<Thread, super::fallible::NoMemory> {
+        let published = self.try_clone()?;
+        Ok(self.finish_publication(published))
+    }
+
+    fn finish_publication(&mut self, mut published: Thread) -> Thread {
         published.kernel_stack_allocation = self.kernel_stack_allocation.take();
         #[cfg(target_arch = "x86_64")]
         {
@@ -1580,7 +1617,7 @@ impl Thread {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
             address_space: None,
             owner_pid: None,
@@ -1662,7 +1699,7 @@ impl Thread {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
             address_space: None,
             owner_pid: None,
@@ -1747,7 +1784,7 @@ impl Thread {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
             address_space: None,
             owner_pid: None,
@@ -1772,13 +1809,13 @@ impl Thread {
         stack_bottom: VirtAddr,
         tls_block: VirtAddr,
         privilege: ThreadPrivilege,
-    ) -> Self {
+    ) -> Result<Self, &'static str> {
         let id = NEXT_THREAD_ID.fetch_add(1, Ordering::SeqCst);
 
         // Set up initial context - entry point goes directly in X30 (LR)
         let context = CpuContext::new(VirtAddr::new(entry_point as u64), stack_top, privilege);
 
-        Self {
+        Ok(Self {
             id,
             wake: None,
             park: super::park::ParkState::new(),
@@ -1815,7 +1852,7 @@ impl Thread {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
             address_space: None,
             owner_pid: None,
@@ -1824,7 +1861,7 @@ impl Thread {
             kill_custody: core::sync::atomic::AtomicU64::new(0),
             futex_group: core::sync::atomic::AtomicU64::new(0),
             cpu_affinity: None,
-        }
+        })
     }
 
     /// Create a new userspace thread (x86_64)
@@ -1895,7 +1932,7 @@ impl Thread {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
             address_space: None,
             owner_pid: None,
@@ -1917,7 +1954,7 @@ impl Thread {
         entry_point: VirtAddr,
         stack_top: VirtAddr,
         tls_block: VirtAddr,
-    ) -> Self {
+    ) -> Result<Self, &'static str> {
         let id = NEXT_THREAD_ID.fetch_add(1, Ordering::SeqCst);
 
         // For AArch64, use a simple TLS placeholder
@@ -1934,7 +1971,7 @@ impl Thread {
         // Set up initial context for userspace
         let context = CpuContext::new(entry_point, stack_top, ThreadPrivilege::User);
 
-        Self {
+        Ok(Self {
             id,
             wake: None,
             park: super::park::ParkState::new(),
@@ -1971,7 +2008,7 @@ impl Thread {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
             address_space: None,
             owner_pid: None,
@@ -1980,7 +2017,7 @@ impl Thread {
             kill_custody: core::sync::atomic::AtomicU64::new(0),
             futex_group: core::sync::atomic::AtomicU64::new(0),
             cpu_affinity: None,
-        }
+        })
     }
 
     /// Get the thread ID
@@ -2098,7 +2135,7 @@ impl Thread {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
             address_space: None,
             owner_pid: None,
@@ -2121,11 +2158,11 @@ impl Thread {
         stack_bottom: VirtAddr,
         tls_block: VirtAddr,
         privilege: ThreadPrivilege,
-    ) -> Self {
+    ) -> Result<Self, &'static str> {
         // Set up initial context - entry point goes directly in X30 (LR)
         let context = CpuContext::new(VirtAddr::new(entry_point as u64), stack_top, privilege);
 
-        Self {
+        Ok(Self {
             id,
             wake: None,
             park: super::park::ParkState::new(),
@@ -2162,7 +2199,7 @@ impl Thread {
             cpu_ticks_total: 0,
             resource_limits: None,
             cpu_account: None,
-            signals: alloc::sync::Arc::new(crate::signal::ThreadSignals::with_mask(0)),
+            signals: super::fallible::try_arc(crate::signal::ThreadSignals::with_mask(0)).map_err(|_| "out of memory")?,
             signal_timers: None,
             address_space: None,
             owner_pid: None,
@@ -2171,7 +2208,7 @@ impl Thread {
             kill_custody: core::sync::atomic::AtomicU64::new(0),
             futex_group: core::sync::atomic::AtomicU64::new(0),
             cpu_affinity: None,
-        }
+        })
     }
 }
 

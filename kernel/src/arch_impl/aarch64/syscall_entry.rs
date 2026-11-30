@@ -15,7 +15,6 @@
 //!   - ERET instead of IRETQ/SYSRET
 //!   - TTBR0_EL1/TTBR1_EL1 instead of CR3
 
-use alloc::boxed::Box;
 #[cfg(not(breenix_bas_kernel_asm))]
 use core::arch::global_asm;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -1190,6 +1189,15 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     };
     crate::serial_line::Line::new().char(b'4'); // Fork: page table allocated
 
+    // Everything admitting the child's thread allocates, before any of the
+    // child is published (DEV-68(2)): a refusal returns ENOMEM or EAGAIN.
+    let admission = match crate::task::scheduler::reserve_admission(
+        crate::task::thread::ThreadPrivilege::User,
+    ) {
+        Ok(admission) => admission,
+        Err(refused) => return (-(refused.errno() as i64)) as u64,
+    };
+
     // Phase 2: take what the fork needs from the parent under the PM lock and
     // claim the parent's address space for the copy (NO logging inside —
     // interrupts disabled by PM lock).
@@ -1230,23 +1238,12 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
     crate::serial_line::Line::new().char(b'7'); // Fork: finish_fork returned
 
     match fork_result {
-        Ok(child_pid) => {
-            // Extract child thread info while still under PM lock (no logging!)
-            let child_info = if let Some(ref mut manager) = *manager_guard {
-                manager.get_process_mut(child_pid).and_then(|p| {
-                    p.main_thread.as_mut().map(|t| {
-                        let thread_id = t.id;
-                        (thread_id, Box::new(t.publish_to_scheduler()))
-                    })
-                })
-            } else {
-                None
-            };
+        Ok((child_pid, child_thread)) => {
+            // finish_fork made the scheduler's copy before it published the row.
+            let child_info = Some((child_thread.id, child_thread));
 
-            if let (Some((child_thread_id, _)), Some(ref mut manager)) = (&child_info, &mut *manager_guard) {
-                clone.store_child_tid(manager, child_pid, *child_thread_id);
-            }
-
+            // `finish_fork` stored CLONE_CHILD_SETTID before it published the
+            // row (`ProcessManager::store_child_set_tid`).
             // Drop PM lock BEFORE any logging or scheduler operations
             crate::serial_line::Line::new().char(b'8'); // Fork: dropping PM lock
             drop(manager_guard);
@@ -1255,7 +1252,7 @@ fn sys_fork_aarch64(frame: &Aarch64ExceptionFrame, clone: crate::syscall::clone:
             if let Some((child_thread_id, child_thread)) = child_info {
                 clone.store_parent_tid(child_thread_id);
                 crate::serial_line::Line::new().char(b'S'); // Fork: calling spawn_front
-                crate::task::scheduler::spawn_front(child_thread);
+                crate::task::scheduler::spawn_front_admitted(child_thread, admission);
                 crate::tracing::providers::process::trace_spawn_front(
                     current_thread_id as u16,
                     child_thread_id as u16,
@@ -1344,7 +1341,9 @@ fn sys_exec_aarch64(
     argv_ptr: u64,
     envp_ptr: u64,
 ) -> u64 {
-    let mut closes = crate::ipc::fd::DeferredFdCloses::default();
+    // The FD_CLOEXEC descriptors a committed exec closed, closed as the
+    // last step, outside PROCESS_MANAGER.
+    let mut closed: Option<crate::ipc::fd::DeferredFdCloses> = None;
     // Trace: exec syscall entered
     super::trace::trace_exec(b'E');
 
@@ -1441,7 +1440,7 @@ fn sys_exec_aarch64(
         Ok(name) => name,
         Err(errno) => return (-(errno as i64)) as u64,
     };
-    let mut prepared = match crate::process::manager::ProcessManager::prepare_exec_image(
+    let prepared = match crate::process::manager::ProcessManager::prepare_exec_image(
         current_pid,
         process_image,
         Some(&process_name),
@@ -1451,19 +1450,27 @@ fn sys_exec_aarch64(
         image_identity,
         image_cred,
     ) {
-        Ok(image) => Some(image),
+        Ok(image) => image,
         Err(error) => return (-(crate::syscall::exec::manager_errno(error) as i64)) as u64,
     };
-    // `attempt` gives back no result while another thread of the process still
-    // runs (`ProcessManager::exec_blocked_by_group`); the loop below waits for
-    // that thread again.
-    let mut attempt = |current_pid: crate::process::ProcessId| without_interrupts(|| {
+    // Room on the reclaim queue for the roots the commit supersedes, held
+    // before the commit and before any peer is ended: after the commit a queue
+    // that cannot grow would abandon them (E1-13).
+    let reclaim_room = core::cell::Cell::new(match crate::task::process_task::reserve_process_reclaim() {
+        Ok(room) => Some(room),
+        Err(_) => return (-12_i64) as u64, // -ENOMEM
+    });
+    // `attempt` gives back `GroupRunning` while another thread of the process
+    // still runs (`ProcessManager::exec_blocked_by_group`); `exec_point::run`
+    // waits for that thread and tries again.
+    let attempt = |current_pid: crate::process::ProcessId,
+                   room: &mut crate::process::manager::ExecRoom| without_interrupts(|| {
         let mut manager_guard = crate::process::manager();
         let previous_ttbr0;
         let exec_result = {
             let Some(manager) = manager_guard.as_mut() else {
                 log::error!("sys_exec_aarch64: Process manager not available");
-                return Some((-12_i64) as u64); // -ENOMEM
+                return crate::syscall::exec_point::Attempt::Refused; // which ends the process
             };
 
             // Trace: calling exec_process_with_argv (process manager)
@@ -1477,7 +1484,7 @@ fn sys_exec_aarch64(
             previous_ttbr0 = read_ttbr0_for_exec();
             super::switch_ttbr0_to_kernel();
 
-            manager.exec_process_with_argv(current_pid, &mut prepared, &mut closes)
+            manager.exec_process_with_argv(current_pid, room)
         };
 
         let (new_entry_point, new_rsp, commit, superseded) = match exec_result {
@@ -1489,12 +1496,15 @@ fn sys_exec_aarch64(
             Err(e) => {
                 restore_ttbr0_after_failed_exec(previous_ttbr0);
                 if e == crate::process::manager::EXEC_GROUP_RUNNING {
-                    return None;
+                    return crate::syscall::exec_point::Attempt::GroupRunning;
+                }
+                if e == crate::process::manager::EXEC_PAST_POINT_OF_NO_RETURN {
+                    return crate::syscall::exec_point::Attempt::PastNoReturn;
                 }
                 log::error!("sys_exec_aarch64: Failed to exec process: {}", e);
                 // No receipt was produced, so there is nothing to commit; the guard drops on
                 // return from this closure.
-                return Some((-(crate::syscall::exec::manager_errno(e) as i64)) as u64);
+                return crate::syscall::exec_point::Attempt::Refused;
             }
         };
 
@@ -1528,7 +1538,7 @@ fn sys_exec_aarch64(
         super::trace::trace_exec(b'P');
         // The roots exec superseded retire once no CPU can still walk them.
         if let Some(reclaim) = superseded.and_then(|mut receipt| receipt.take_contents()) {
-            crate::task::process_task::enqueue_process_reclaim(reclaim);
+            crate::task::process_task::enqueue_reserved_process_reclaim(reclaim, reclaim_room.take());
         }
 
         // The prepared image chooses the EL0 entry, including PT_INTERP handoff.
@@ -1590,22 +1600,27 @@ fn sys_exec_aarch64(
         // Trace: about to return 0 from exec syscall
         super::trace::trace_exec(b'R');
 
-        Some(0)
+        closed = Some(room.take_closes());
+        crate::syscall::exec_point::Attempt::Committed(0)
     });
-    let mut current_pid = current_pid;
-    let result = loop {
-        current_pid = match crate::syscall::exec::end_other_threads(current_pid) {
-            Ok(pid) => pid,
-            Err(errno) => return (-(errno as i64)) as u64,
-        };
-        if let Some(result) = attempt(current_pid) {
-            break result;
-        }
+    // The room the commit takes is made before the other threads are ended;
+    // past that kill a refusal ends the process (DEV-98(2)).
+    let result = match crate::syscall::exec_point::run(
+        current_pid,
+        |pid| crate::process::manager::ProcessManager::prepare_exec_room(pid, prepared),
+        |pid, room| crate::syscall::exec::kill_other_threads(pid, room),
+        |pid| crate::syscall::exec::wait_for_other_threads(pid),
+        attempt,
+        |pid| crate::syscall::exec::end_exec_past_point_of_no_return(pid, reclaim_room.take()),
+    ) {
+        Ok(result) => result,
+        Err(errno) => return (-(errno as i64)) as u64,
     };
 
     // The new image holds no GPU handles (docs/gui/gpu.md section 1.16); with no lock held.
     if result == 0 {
         crate::gpu::owner_ended(old_gpu_owner);
+        crate::syscall::exec::close_remaining_cloexec();
     }
 
     // The exec lock-order counters are only live after an exec has actually run. This is the only
@@ -1617,6 +1632,7 @@ fn sys_exec_aarch64(
         crate::test_framework::emit_exec_lock_order_counters();
     }
 
+    drop(closed);
     result
 }
 
@@ -1722,26 +1738,36 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
         const MAX_ARGS: usize = 64;
         for i in 0..MAX_ARGS {
             let arg_ptr_addr = argv_ptr + (i * core::mem::size_of::<u64>()) as u64;
+            // A failed copy fails the call, as x86's sys_spawn does: only the
+            // NULL entry or MAX_ARGS ends argv.
             let arg_ptr: u64 = match copy_from_user(arg_ptr_addr as *const u64) {
                 Ok(ptr) => ptr,
-                Err(_) => break,
+                Err(errno) => return (-(errno as i64)) as u64,
             };
             if arg_ptr == 0 {
                 break;
             }
             let arg_string = match copy_cstr_from_user(arg_ptr) {
                 Ok(s) => s,
-                Err(_) => break,
+                Err(errno) => return (-(errno as i64)) as u64,
             };
             let mut arg = arg_string.into_bytes();
-            arg.push(0);
-            argv_vec.push(arg);
+            if arg.try_reserve_exact(1).is_err() || argv_vec.try_reserve(1).is_err() {
+                return (-12_i64) as u64; // -ENOMEM
+            }
+            crate::task::fallible::push_reserved(&mut arg, 0);
+            crate::task::fallible::push_reserved(&mut argv_vec, arg);
         }
     }
     if argv_vec.is_empty() {
-        let mut arg0 = program_path.as_bytes().to_vec();
-        arg0.push(0);
-        argv_vec.push(arg0);
+        let Ok(mut arg0) = crate::task::fallible::try_to_vec(program_path.as_bytes()) else {
+            return (-12_i64) as u64; // -ENOMEM
+        };
+        if arg0.try_reserve_exact(1).is_err() || argv_vec.try_reserve(1).is_err() {
+            return (-12_i64) as u64; // -ENOMEM
+        }
+        crate::task::fallible::push_reserved(&mut arg0, 0);
+        crate::task::fallible::push_reserved(&mut argv_vec, arg0);
     }
 
     // Load ELF from filesystem (with interrupts enabled for I/O) into the
@@ -1749,7 +1775,9 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
     let loaded = if program_path.contains('/') {
         load_elf_from_ext2(&program_path, crate::exec_elf::Purpose::Spawn)
     } else {
-        let bin_path = alloc::format!("/bin/{}", program_path);
+        let Ok(bin_path) = crate::task::fallible::try_format(format_args!("/bin/{}", program_path)) else {
+            return (-12_i64) as u64; // -ENOMEM
+        };
         load_elf_from_ext2(&bin_path, crate::exec_elf::Purpose::Spawn).inspect_err(|errno| {
             crate::serial_println!("[spawn] Failed to load /bin/{}: {}", program_path, errno);
         })
@@ -1786,14 +1814,33 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
         .next()
         .unwrap_or(&program_path)
         .trim_end_matches(".elf");
-    let process_name = alloc::string::String::from(short_name);
+    let Ok(process_name) = crate::task::fallible::try_string(short_name) else {
+        return (-12_i64) as u64; // -ENOMEM
+    };
 
     // Create argv slices
-    let argv_slices: alloc::vec::Vec<&[u8]> = argv_vec.iter().map(|v| v.as_slice()).collect();
+    let mut argv_slices: alloc::vec::Vec<&[u8]> = alloc::vec::Vec::new();
+    if argv_slices.try_reserve_exact(argv_vec.len()).is_err() {
+        return (-12_i64) as u64; // -ENOMEM
+    }
+    for arg in &argv_vec {
+        crate::task::fallible::push_reserved(&mut argv_slices, arg.as_slice());
+    }
+
+    // Everything admitting the child's thread allocates, before any of the
+    // child is published (DEV-68(2)).
+    let admission = match crate::task::scheduler::reserve_admission(
+        crate::task::thread::ThreadPrivilege::User,
+    ) {
+        Ok(admission) => admission,
+        Err(refused) => return (-(refused.errno() as i64)) as u64,
+    };
 
     // Create the process under PM lock (same pattern as create_user_process —
     // no arch_without_interrupts needed, the PM lock provides synchronization).
-    let child_pid = {
+    // spawn_process makes the scheduler's copy of the child's main thread
+    // before it publishes the row.
+    let child = {
         let mut manager_guard = crate::process::manager();
         if let Some(ref mut manager) = *manager_guard {
             manager.spawn_process(parent_pid, process_name, elf_vec, &argv_slices, Some(exe_path))
@@ -1802,41 +1849,11 @@ fn sys_spawn_aarch64(path_ptr: u64, argv_ptr: u64) -> u64 {
         }
     };
 
-    match child_pid {
-        Ok(pid) => {
+    match child {
+        Ok((pid, thread)) => {
             // Add the child's main thread to the scheduler so it actually runs.
-            // create_process_with_argv stores the thread on the Process but does
-            // NOT enqueue it — we must do that here, mirroring create_user_process.
-            let scheduler_thread = {
-                let mut manager_guard = crate::process::manager();
-                if let Some(ref mut manager) = *manager_guard {
-                    if let Some(process) = manager.get_process_mut(pid) {
-                        if let Some(ref mut main_thread) = process.main_thread {
-                            Some(Box::new(main_thread.publish_to_scheduler()))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            };
-            let scheduled = if let Some(thread) = scheduler_thread {
-                crate::task::scheduler::spawn(thread);
-                true
-            } else {
-                false
-            };
-            if scheduled {
-                crate::diag_println!("[spawn] Success: child PID {} scheduled", pid.as_u64());
-            } else {
-                crate::serial_println!(
-                    "[spawn] Warning: child PID {} created but not scheduled",
-                    pid.as_u64()
-                );
-            }
+            crate::task::scheduler::spawn_admitted(thread, admission);
+            crate::diag_println!("[spawn] Success: child PID {} scheduled", pid.as_u64());
             pid.as_u64()
         }
         Err("Process limit exceeded") => (-11_i64) as u64, // -EAGAIN

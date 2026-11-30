@@ -34,7 +34,8 @@ impl Executor {
     pub fn new() -> Self {
         Executor {
             tasks: BTreeMap::new(),
-            task_queue: Arc::new(ArrayQueue::new(100)),
+            // Built at boot for the console kthread: a refusal stops the boot (plan 7.4).
+            task_queue: Arc::try_new(ArrayQueue::new(100)).expect("boot: executor queue"),
             waker_cache: BTreeMap::new(),
         }
     }
@@ -175,10 +176,12 @@ struct TaskWaker {
 impl TaskWaker {
     #[allow(dead_code)] // Used in kernel_main_continue (conditionally compiled)
     fn new(task_id: TaskId, task_queue: Arc<ArrayQueue<TaskId>>) -> Waker {
-        Waker::from(Arc::new(TaskWaker {
+        // Once per task, at its first poll; the executor's tasks are spawned at
+        // boot, so a refusal stops the boot (plan 7.4).
+        Waker::from(Arc::try_new(TaskWaker {
             task_id,
             task_queue,
-        }))
+        }).expect("boot: task waker"))
     }
 
     #[allow(dead_code)] // Used in kernel_main_continue (conditionally compiled)

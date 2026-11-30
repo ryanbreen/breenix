@@ -55,12 +55,14 @@ pub struct ReaperState {
 }
 
 impl ReaperState {
-    pub fn new_process() -> Self {
-        Self { child_subreaper: alloc::sync::Arc::new(core::sync::atomic::AtomicBool::new(false)) }
+    /// A new process's clear state, refused before the process is published
+    /// when it cannot be allocated (E1-13).
+    pub fn try_new_process() -> Result<Self, alloc::alloc::AllocError> {
+        Ok(Self { child_subreaper: alloc::sync::Arc::try_new(core::sync::atomic::AtomicBool::new(false))? })
     }
 
-    pub fn fork_child(&self) -> Self {
-        Self::new_process()
+    pub fn try_fork_child(&self) -> Result<Self, alloc::alloc::AllocError> {
+        Self::try_new_process()
     }
 
     pub fn share_thread(&self) -> Self {
@@ -390,6 +392,10 @@ pub struct Process {
     /// group as a fatal signal's otherwise does
     /// (`terminate_thread_group_peers`): that thread lives on as the process.
     pub killed_by_exec: bool,
+    /// Room on the reclaim queue an exec ended past its point of no return
+    /// left for this row's exit (`exec::end_exec_past_point_of_no_return`),
+    /// carried by the exit's receipt (`defer_process_resources`).
+    pub(crate) exit_reclaim_room: Option<crate::task::process_task::ReclaimRoom>,
     /// The row has its exec PID, but scheduler ownership has not caught up.
     /// PM serializes this flag with kill claiming; such kills stay pending.
     pub(crate) exec_owner_pending: bool,
@@ -489,15 +495,32 @@ pub fn next_exec_id() -> u64 {
 }
 
 impl Process {
-    /// Create a new process
+    /// Create a new process: the boot and test form of `try_new`, which stops
+    /// the kernel when a refusal leaves it no process to create.
     pub fn new(id: ProcessId, name: String, entry_point: VirtAddr) -> Self {
-        Self::with_fd_table(id, name, entry_point, FdTable::new())
+        Self::try_with_fd_table(id, name, entry_point, FdTable::new()).expect("boot: process row")
     }
 
-    fn with_fd_table(id: ProcessId, name: String, entry_point: VirtAddr, fd_table: FdTable) -> Self {
-        Process {
-            reaper: ReaperState::new_process(),
-            limits: super::limits::Limits::new(),
+    /// Create a new process with `fd_table`, refused before the row is
+    /// published when its shared state cannot be allocated (E1-13).
+    pub fn try_new(
+        id: ProcessId,
+        name: String,
+        entry_point: VirtAddr,
+        fd_table: FdTable,
+    ) -> Result<Self, alloc::alloc::AllocError> {
+        Self::try_with_fd_table(id, name, entry_point, fd_table)
+    }
+
+    fn try_with_fd_table(
+        id: ProcessId,
+        name: String,
+        entry_point: VirtAddr,
+        fd_table: FdTable,
+    ) -> Result<Self, alloc::alloc::AllocError> {
+        Ok(Process {
+            reaper: ReaperState::try_new_process()?,
+            limits: super::limits::Limits::try_new()?,
             id,
             // A process the kernel creates starts in init's process group and
             // session, which init (PID 1) leads, rather than leading its own:
@@ -506,11 +529,11 @@ impl Process {
             pgid: ProcessId(super::RESERVED_INIT_PID),
             sid: ProcessId(super::RESERVED_INIT_PID),
             ctty: Some(crate::tty::ctty::TtyId::CONSOLE),
-            cred: super::credentials::ProcessCredentials::root(),
+            cred: super::credentials::ProcessCredentials::try_root()?,
             nice: 0,
-            cpu: alloc::sync::Arc::new(crate::task::thread::CpuAccount::new(id.as_u64())),
+            cpu: alloc::sync::Arc::try_new(crate::task::thread::CpuAccount::new(id.as_u64()))?,
             // Default working directory is root
-            cwd: crate::fs::namei::SharedWorkingDir::default(),
+            cwd: crate::fs::namei::SharedWorkingDir::try_new()?,
             name,
             forked_without_exec: false,
             exe_path: None,
@@ -529,17 +552,18 @@ impl Process {
             retirement_receipts: 0,
             exit_notifications: ExitNotificationObligations::new(),
             address_space: None,
-            signals: SignalState::default(),
+            signals: SignalState::try_new()?,
             fd_table,
             pending_fifo_opens: Vec::new(),
             group_exit_code: None,
-            itimers: alloc::sync::Arc::new(crate::signal::IntervalTimers::default()),
+            itimers: alloc::sync::Arc::try_new(crate::signal::IntervalTimers::default())?,
             thread_group_id: None,
             exec_id: 0,
-            lock_owner: crate::fs::locks::LockOwner::new(id.as_u64()),
+            lock_owner: crate::fs::locks::LockOwner::try_new(id.as_u64())?,
             clear_child_tid: None,
             exit_started: false,
             killed_by_exec: false,
+            exit_reclaim_room: None,
             exec_owner_pending: false,
             pending_old_page_tables: Vec::new(),
             has_display_ownership: false,
@@ -549,21 +573,22 @@ impl Process {
             address_space_release_deferred: false,
             unqueued_fatal_exit: None,
             group_exit_reported: false,
-        }
+        })
     }
 
-    /// Create a fork child without inheriting the parent's subreaper setting.
-    pub fn fork_child(
+    /// Create a fork child without inheriting the parent's subreaper setting,
+    /// refused as `try_new` is.
+    pub fn try_fork_child(
         id: ProcessId,
         name: String,
         entry_point: VirtAddr,
         parent: &Self,
         fd_table: FdTable,
-    ) -> Self {
-        let mut child = Self::with_fd_table(id, name, entry_point, fd_table);
-        child.reaper = parent.reaper.fork_child();
+    ) -> Result<Self, alloc::alloc::AllocError> {
+        let mut child = Self::try_with_fd_table(id, name, entry_point, fd_table)?;
+        child.reaper = parent.reaper.try_fork_child()?;
         child.forked_without_exec = true;
-        child
+        Ok(child)
     }
 
     /// Commit the image-lifetime flags. Process reaper state survives exec.
@@ -1143,7 +1168,13 @@ impl Process {
     /// Add a child process
     #[allow(dead_code)]
     pub fn add_child(&mut self, child_id: ProcessId) {
-        self.children.push(child_id);
+        crate::task::fallible::push_reserved(&mut self.children, child_id);
+    }
+
+    /// Room for one more child, taken before the child is published so that
+    /// `add_child` does not allocate (E1-13).
+    pub fn reserve_child(&mut self) -> Result<(), &'static str> {
+        self.children.try_reserve(1).map_err(|_| "out of memory")
     }
 
     /// Remove a child process

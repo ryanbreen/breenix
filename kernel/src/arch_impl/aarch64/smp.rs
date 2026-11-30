@@ -642,8 +642,6 @@ pub extern "C" fn secondary_cpu_entry_rust(cpu_id: u64) -> ! {
 fn create_and_register_idle_thread(cpu_id: usize) {
     use crate::memory::arch_stub::VirtAddr;
     use crate::task::thread::{Thread, ThreadPrivilege, ThreadState};
-    use alloc::boxed::Box;
-    use alloc::format;
 
     set_bringup_stage(cpu_id, BRINGUP_STAGE_ALLOCATING_IDLE_THREAD);
 
@@ -652,14 +650,12 @@ fn create_and_register_idle_thread(cpu_id: usize) {
     let boot_stack_bottom = VirtAddr::new(super::constants::percpu_kernel_stack_bottom(cpu_id));
     let dummy_tls = VirtAddr::zero();
 
-    let mut idle_task = Box::new(Thread::new(
-        format!("swapper/{}", cpu_id),
-        idle_thread_fn,
-        boot_stack_top,
-        boot_stack_bottom,
-        dummy_tls,
-        ThreadPrivilege::Kernel,
-    ));
+    // Secondary CPU bring-up runs before PID 1: a refusal stops the boot (plan 7.4).
+    let name = crate::task::fallible::try_format(format_args!("swapper/{}", cpu_id))
+        .expect("boot: idle thread name");
+    let idle = Thread::new(name, idle_thread_fn, boot_stack_top, boot_stack_bottom, dummy_tls, ThreadPrivilege::Kernel)
+        .expect("boot: idle thread");
+    let mut idle_task = alloc::boxed::Box::try_new(idle).expect("boot: idle thread box");
     set_bringup_stage(cpu_id, BRINGUP_STAGE_IDLE_THREAD_ALLOCATED);
 
     // CRITICAL: Set kernel_stack_top to this CPU's boot stack. Without this,

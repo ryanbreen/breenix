@@ -51,11 +51,12 @@ impl DeferredFaultExitBuffer {
             .all(|slot| slot.load(Ordering::Acquire) == DEFERRED_FAULT_EXIT_EMPTY)
     }
 
-    fn drain(&self, out: &mut alloc::vec::Vec<u64>) {
+    /// Take each queued exit and hand it to `each`, without collecting them.
+    fn drain(&self, mut each: impl FnMut(u64)) {
         for slot in &self.slots {
             let tid = slot.swap(DEFERRED_FAULT_EXIT_EMPTY, Ordering::AcqRel);
             if tid != DEFERRED_FAULT_EXIT_EMPTY {
-                out.push(tid);
+                each(tid);
             }
         }
     }
@@ -113,6 +114,9 @@ pub(crate) struct PendingProcessReclaim {
     last_pass: u32,
     proof_failures: u8,
     parked: Option<ParkRecord>,
+    /// Room on the queue held for this receipt, spent by its first
+    /// queueing: a fatal exec's (`exit_reclaim_room` on the row).
+    room: Option<ReclaimRoom>,
 }
 
 #[derive(Clone, Copy)]
@@ -683,6 +687,7 @@ pub(crate) fn defer_superseded_roots(
         last_pass: 0,
         proof_failures: 0,
         parked: None,
+        room: None,
     })
 }
 
@@ -741,6 +746,8 @@ pub(crate) fn defer_process_resources(
         last_pass: 0,
         proof_failures: 0,
         parked: None,
+        // A fatal exec left its reclaim room here (`exec::end_exec_past_point_of_no_return`).
+        room: process.exit_reclaim_room.take(),
     }
 }
 
@@ -769,7 +776,76 @@ fn boot_forces_reclaim_reserve_failure() -> bool {
     BOOT_RECLAIM_FORCE_RESERVE_FAILURE.load(Ordering::Acquire) != 0
 }
 
-fn push_pending_or_abandon(reclaim: PendingProcessReclaim) -> bool {
+/// Entries of PENDING_PROCESS_RECLAIMS held for receipts their callers will
+/// queue (`reserve_process_reclaim`). The 2 production queueings
+/// (`push_pending_or_abandon`, the ready batch) keep this many entries of
+/// spare capacity beyond their own, so queueing into a held entry does not
+/// allocate (E1-13). Raised only under the queue's lock.
+static RECLAIM_ROOM_RESERVED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// One entry of reclaim-queue room, counted in `RECLAIM_ROOM_RESERVED` and
+/// given back when dropped unspent.
+pub(crate) struct ReclaimRoom {
+    held: bool,
+}
+
+impl ReclaimRoom {
+    fn spend(mut self) {
+        if core::mem::replace(&mut self.held, false) {
+            RECLAIM_ROOM_RESERVED.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl Drop for ReclaimRoom {
+    fn drop(&mut self) {
+        if self.held {
+            RECLAIM_ROOM_RESERVED.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Hold one entry of room on the reclaim queue for a receipt a commit with
+/// no error return will produce: exec's superseded roots (E1-13). Refused
+/// when the queue cannot grow, and then it holds no room. Takes the queue's lock, so
+/// the caller holds neither PROCESS_MANAGER nor a scheduler lock.
+pub(crate) fn reserve_process_reclaim() -> Result<ReclaimRoom, super::fallible::NoMemory> {
+    crate::arch_without_interrupts(|| {
+        let mut pending = PENDING_PROCESS_RECLAIMS.lock();
+        let held = RECLAIM_ROOM_RESERVED.load(Ordering::Acquire);
+        pending
+            .try_reserve(held.saturating_add(1))
+            .map_err(|_| super::fallible::NoMemory)?;
+        RECLAIM_ROOM_RESERVED.store(held + 1, Ordering::Release);
+        Ok(ReclaimRoom { held: true })
+    })
+}
+
+/// `enqueue_process_reclaim` into the room `room` holds, which does not
+/// allocate. With no room it queues as `enqueue_process_reclaim` does.
+pub(crate) fn enqueue_reserved_process_reclaim(
+    mut reclaim: PendingProcessReclaim,
+    room: Option<ReclaimRoom>,
+) -> bool {
+    if crate::process::process_manager_held_on_current_cpu() {
+        crate::trace_count!(crate::tracing::providers::teardown::RECLAIM_ENQUEUE_UNDER_PM);
+    }
+    let room = room.or_else(|| reclaim.room.take());
+    push_pending_or_abandon(reclaim, room)
+}
+
+/// The room a queueing needs, with PENDING_PROCESS_RECLAIMS held: its own
+/// entry and the entries still held (`RECLAIM_ROOM_RESERVED`). A held `room`
+/// is spent first, under the lock, so the room kept for it covers this entry
+/// and reserving it does not allocate.
+fn room_needed(room: Option<ReclaimRoom>) -> usize {
+    if let Some(room) = room {
+        room.spend();
+    }
+    RECLAIM_ROOM_RESERVED.load(Ordering::Acquire).saturating_add(1)
+}
+
+fn push_pending_or_abandon(reclaim: PendingProcessReclaim, room: Option<ReclaimRoom>) -> bool {
     let mut reclaim = Some(reclaim);
     let queued = crate::arch_without_interrupts(|| {
         #[cfg(feature = "force_reclaim_queue_contention")]
@@ -779,10 +855,10 @@ fn push_pending_or_abandon(reclaim: PendingProcessReclaim) -> bool {
         let reservation = if boot_forces_reclaim_reserve_failure() {
             pending.try_reserve(usize::MAX)
         } else {
-            pending.try_reserve(1)
+            pending.try_reserve(room_needed(room))
         };
         #[cfg(not(feature = "boot_tests"))]
-        let reservation = pending.try_reserve(1);
+        let reservation = pending.try_reserve(room_needed(room));
         if reservation.is_err() {
             false
         } else {
@@ -826,13 +902,15 @@ fn settle_abandoned_retirement(pid: u64) {
 }
 
 /// Returns whether the receipt was queued rather than abandoned.
-pub(crate) fn enqueue_process_reclaim(reclaim: PendingProcessReclaim) -> bool {
+pub(crate) fn enqueue_process_reclaim(mut reclaim: PendingProcessReclaim) -> bool {
     if crate::process::process_manager_held_on_current_cpu() {
         crate::trace_count!(crate::tracing::providers::teardown::RECLAIM_ENQUEUE_UNDER_PM);
     }
     #[cfg(all(target_arch = "aarch64", feature = "force_reclaim_queue_contention"))]
     let forced = force_reclaim_queue_contention(&reclaim).then_some(reclaim.pid);
-    let queued = push_pending_or_abandon(reclaim);
+    // Into the room a fatal exec held for this receipt, when it has one.
+    let room = reclaim.room.take();
+    let queued = push_pending_or_abandon(reclaim, room);
     #[cfg(all(target_arch = "aarch64", feature = "force_reclaim_queue_contention"))]
     if let Some(pid) = forced {
         if FORCED_CONTENTION_PROBE_FAILED.load(Ordering::Acquire) {
@@ -1375,12 +1453,24 @@ pub fn defer_fault_exit(thread_id: u64, exit_code: i32) -> bool {
 
 /// Drain deferred kernel-fault exits from a normal scheduling context.
 pub fn drain_deferred_fault_sigsegv_exits() {
-    let mut tids = alloc::vec::Vec::new();
-    for buf in &DEFERRED_FAULT_EXIT_BUFFERS {
-        buf.drain(&mut tids);
+    // The rings are drained, and the overflow list taken whole, before any
+    // exit is handled, as when they were collected, and without allocating:
+    // a fault exit cannot be refused (E1-13). The overflow's next spill
+    // reserves its room again (`spill_fault_exit`).
+    let mut ring_exits = [[0u64; DEFERRED_FAULT_EXIT_SLOTS]; scheduler::MAX_CPUS];
+    let mut ring_counts = [0usize; scheduler::MAX_CPUS];
+    for (cpu, buf) in DEFERRED_FAULT_EXIT_BUFFERS.iter().enumerate() {
+        buf.drain(|entry| {
+            ring_exits[cpu][ring_counts[cpu]] = entry;
+            ring_counts[cpu] += 1;
+        });
     }
-    crate::arch_without_interrupts(|| tids.append(&mut DEFERRED_FAULT_EXIT_OVERFLOW.lock()));
-    for entry in tids {
+    let overflow = crate::arch_without_interrupts(|| core::mem::take(&mut *DEFERRED_FAULT_EXIT_OVERFLOW.lock()));
+    let rings = ring_exits
+        .iter()
+        .zip(ring_counts.iter())
+        .flat_map(|(exits, &count)| exits[..count].iter().copied());
+    for entry in rings.chain(overflow) {
         let tid = entry & (FAULT_EXIT_NEGATIVE - 1);
         let magnitude = (entry >> FAULT_EXIT_STATUS_SHIFT) as i32;
         let exit_code = if entry & FAULT_EXIT_NEGATIVE != 0 { -magnitude } else { magnitude };
@@ -1747,7 +1837,7 @@ fn park_reclaim(mut reclaim: PendingProcessReclaim) {
     if !parked {
         let mut reclaim = reclaim.take().expect("unparked reclaim retained");
         reclaim.parked = None;
-        push_pending_or_abandon(reclaim);
+        push_pending_or_abandon(reclaim, None);
         return;
     }
     if immediate_unpark {
@@ -1787,7 +1877,9 @@ fn unpark_sweep_with_snapshot(snapshot: scheduler::RetirementSnapshot, row_epoch
         let queued = crate::arch_without_interrupts(|| {
             let mut pending = PENDING_PROCESS_RECLAIMS.lock();
             let ready_len = ready.as_ref().expect("ready reclaims retained").len();
-            if pending.try_reserve(ready_len).is_err() {
+            // Keeping the room held entries need (`RECLAIM_ROOM_RESERVED`).
+            let held = RECLAIM_ROOM_RESERVED.load(Ordering::Acquire);
+            if pending.try_reserve(ready_len.saturating_add(held)).is_err() {
                 false
             } else {
                 pending.extend(ready.take().expect("ready reclaims queued once"));
@@ -1798,7 +1890,7 @@ fn unpark_sweep_with_snapshot(snapshot: scheduler::RetirementSnapshot, row_epoch
             // One at a time: each receipt the queue still cannot take is
             // counted and its row's retirement settled, not left a tombstone.
             for reclaim in ready.take().expect("unqueued ready reclaims retained") {
-                push_pending_or_abandon(reclaim);
+                push_pending_or_abandon(reclaim, None);
             }
         }
     }
@@ -1949,7 +2041,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                     if reclaim.proof_failures == PROOF_FAILURES_BEFORE_PARK {
                         park_reclaim(reclaim);
                     } else {
-                        push_pending_or_abandon(reclaim);
+                        push_pending_or_abandon(reclaim, None);
                     }
                 } else if reclaim.reclaim_bounded(if boot_test_owned {
                     crate::memory::process_memory::RETIRE_FRAME_BUDGET
@@ -1988,7 +2080,7 @@ fn reclaim_deferred_process_resources_for_pass(my_pass: u32, boot_test_owned: bo
                     crate::trace_count!(
                         crate::tracing::providers::teardown::PT_RETIRE_BUDGET_REQUEUED
                     );
-                    push_pending_or_abandon(reclaim);
+                    push_pending_or_abandon(reclaim, None);
                 }
 
                 if !boot_test_owned {
@@ -2144,6 +2236,7 @@ fn boot_test_reclaim(pid: u64) -> PendingProcessReclaim {
         last_pass: 0,
         proof_failures: 0,
         parked: None,
+        room: None,
     }
 }
 
@@ -3912,10 +4005,10 @@ pub fn deferred_fault_ring_overflow_injection() -> bool {
     }
 
     drained.clear();
-    buffer.drain(&mut drained);
+    buffer.drain(|tid| drained.push(tid));
     let quiescent_count = drained.len();
     drained.clear();
-    buffer.drain(&mut drained);
+    buffer.drain(|tid| drained.push(tid));
 
     accepted == DEFERRED_FAULT_EXIT_SLOTS
         && quiescent_count == DEFERRED_FAULT_EXIT_SLOTS

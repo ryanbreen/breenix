@@ -24,17 +24,21 @@ fn item<'a>(source: &'a str, signature: &str) -> &'a str {
     panic!("unclosed {signature}");
 }
 
+/// `Process::new(` and its fallible form `Process::try_new(` (E1-13).
 fn process_new_count(source: &str) -> usize {
-    source.match_indices("Process::new(").filter(|(offset, _)| {
-        !source[..*offset].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_')
-    }).count()
+    ["Process::new(", "Process::try_new("].iter().map(|constructor| {
+        source.match_indices(constructor).filter(|(offset, _)| {
+            !source[..*offset].chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_')
+        }).count()
+    }).sum()
 }
 
 fn run_production(source: String) {
     let dir = std::env::temp_dir().join(format!("breenix-subreaper-{}-{:?}", std::process::id(), std::thread::current().id()));
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("cases.rs");
-    fs::write(&path, source).unwrap();
+    // The production constructors allocate fallibly (E1-13).
+    fs::write(&path, format!("#![feature(allocator_api)]\n{source}")).unwrap();
     let result = Command::new("rustc")
         .args(["--edition=2021", "-Dwarnings", "--test"])
         .arg(&path).arg("-o").arg(dir.join("cases"))
@@ -91,7 +95,7 @@ pub mod syscall {{
 #[test]
 fn requests() {{
     use syscall::{{prctl::sys_prctl, SyscallResult::{{Ok, Err}}}};
-    *process::manager() = Some(process::Manager {{ row: process::Row {{ reaper: ReaperState::new_process() }} }});
+    *process::manager() = Some(process::Manager {{ row: process::Row {{ reaper: ReaperState::try_new_process().unwrap() }} }});
     let mut value = [99i32, 123i32];
     assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64), Ok(0));
     assert_eq!(value, [0, 123]);
@@ -106,8 +110,8 @@ fn requests() {{
     assert_eq!(sys_prctl(0x42520008, value.as_mut_ptr() as u64), Ok(0));
     assert_eq!(value, [0, 123]);
     // Exercise the other state constructors here too, with warnings denied.
-    let state = ReaperState::new_process();
-    assert!(!state.fork_child().is_subreaper());
+    let state = ReaperState::try_new_process().unwrap();
+    assert!(!state.try_fork_child().unwrap().is_subreaper());
     assert!(!state.share_thread().is_subreaper());
     *process::manager() = None;
     assert_eq!(sys_prctl(0x42520007, 1), Err(3));
@@ -124,7 +128,7 @@ fn production_constructors_exec_and_ancestor_selection() {
         item(PROCESS, "pub fn select_child_reaper"),
     ].join("\n");
     let new = item(process_impl, "pub fn new(");
-    let with_fd_table = item(process_impl, "fn with_fd_table(");
+    let with_fd_table = item(process_impl, "fn try_with_fd_table(");
     let allocation = item(with_fd_table, "Process {");
     let fields = allocation.lines().filter(|line| {
         ["reaper:", "forked_without_exec:", "has_exec:"].iter()
@@ -135,7 +139,7 @@ fn production_constructors_exec_and_ancestor_selection() {
     // reaper and image-lifetime initializers, fork constructor and exec method.
     let with_fd_table = with_fd_table.replace(allocation, &format!("Process {{\n{fields}\n}}"))
         .replacen('{', "{ let _ = (id, name, entry_point, fd_table);", 1);
-    let methods = [new, &with_fd_table, item(process_impl, "pub fn fork_child("),
+    let methods = [new, &with_fd_table, item(process_impl, "pub fn try_fork_child("),
         item(process_impl, "pub fn note_exec(")].join("\n");
     run_production(format!(r#"
 extern crate alloc;
@@ -154,7 +158,7 @@ fn lifecycle() {{
     let mut parent = Process::new(10, String::new(), 0);
     assert!(!parent.reaper.is_subreaper());
     parent.reaper.set_subreaper(true);
-    let child = Process::fork_child(11, String::new(), 0, &parent, FdTable);
+    let child = Process::try_fork_child(11, String::new(), 0, &parent, FdTable).unwrap();
     assert!(child.forked_without_exec);
     assert!(!child.reaper.is_subreaper());
     assert!(parent.reaper.is_subreaper());
@@ -199,13 +203,13 @@ fn nearest_live_ancestor_or_init() {{
 fn fork_paths_use_the_child_constructor_and_exec_keeps_state() {
     for name in ["fork_process_with_page_table", "begin_fork", "fork_process_with_context"] {
         let body = item(MANAGER, &format!("fn {name}("));
-        assert!(body.contains("Process::fork_child("), "{name} bypasses fork-child state");
+        assert!(body.contains("Process::try_fork_child("), "{name} bypasses fork-child state");
         assert!(!body.contains("Process::new("), "{name} uses a new-process constructor");
     }
     let arm = item(MANAGER, "fn fork_process_aarch64(");
     assert!(arm.contains("self.begin_fork("));
     assert!(!arm.contains("Process::new("));
-    assert!(CLONE.contains("Process::fork_child("));
+    assert!(CLONE.contains("Process::try_fork_child("));
     assert!(CLONE.contains("child_process.reaper = parent.reaper.share_thread()"));
     // Inventory constructor sites, including future fork/clone functions.
     assert_eq!(process_new_count(MANAGER), 4, "new fork path bypassed the constructor");

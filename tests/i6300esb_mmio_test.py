@@ -26,11 +26,18 @@ class WatchdogMmio(unittest.TestCase):
                             '-p', 'kernel', '--bin', 'kernel-aarch64', '--target-dir', default_target],
                            cwd=ROOT, check=True)
         symbols = subprocess.check_output([nm, '-n', '-C', str(kernel)], text=True).splitlines()
-        paths = [i for i, line in enumerate(symbols)
-                 if 'kernel::drivers::watchdog_round::feed::' in line
-                 or 'kernel::drivers::i6300esb::probe::discover::' in line]
+        # Probe's accesses are in discover, or in Watchdog::new when LLVM does
+        # not inline it there; each family must carry ordered accesses.
+        families = {
+            'feed': ('kernel::drivers::watchdog_round::feed::',),
+            'probe': ('kernel::drivers::i6300esb::probe::discover::',
+                      'kernel::drivers::i6300esb::Watchdog$LT$B$GT$::new::'),
+        }
+        paths = [(i, name) for i, line in enumerate(symbols)
+                 for name, markers in families.items() if any(marker in line for marker in markers)]
         self.assertGreaterEqual(len(paths), 2, 'expected feeding and expiry-readback paths')
-        for index in paths:
+        found = {name: [] for name in families}
+        for index, family in paths:
             start = int(symbols[index].split()[0], 16)
             end = next(int(line.split()[0], 16) for line in symbols[index + 1:]
                        if int(line.split()[0], 16) > start)
@@ -41,10 +48,12 @@ class WatchdogMmio(unittest.TestCase):
             instructions = re.findall(r'^\w+:\s+[0-9a-f]+\s+(.+)$', assembly, re.M)
             accesses = [previous for previous, current in zip(instructions, instructions[1:])
                         if re.fullmatch(r'dsb\s+osh', current.strip())]
-            self.assertTrue(accesses, assembly)
+            found[family].extend(accesses)
             for access in accesses:
                 self.assertRegex(access, r'^(?:ldr|str)(?:b|h)?\s+w\d+,\s*\[x\d+\](?:\s*//.*)?$',
                                  assembly)
+        for family, accesses in found.items():
+            self.assertTrue(accesses, f'no ordered device access in the {family} path')
 
 
 if __name__ == '__main__':

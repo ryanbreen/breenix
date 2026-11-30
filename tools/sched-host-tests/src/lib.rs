@@ -1,4 +1,7 @@
 #[cfg(test)]
+extern crate alloc;
+
+#[cfg(test)]
 mod inline_entry;
 
 #[cfg(test)]
@@ -39,6 +42,11 @@ mod task {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(dead_code)] // The fixture expires deadlines and reserves room only.
+#[path = "../../../kernel/src/task/scheduler/deadline_heap.rs"]
+mod deadline_heap;
 
 #[cfg(test)]
 mod queue;

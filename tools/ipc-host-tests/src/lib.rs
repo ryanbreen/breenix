@@ -330,7 +330,12 @@ pub mod test_control {
         None
     }
 }
+// fd.rs fills exec's reserved descriptor room with the production helper.
+#[allow(dead_code)]
+#[path = "../../../kernel/src/task/fallible.rs"]
+pub mod task_fallible;
 pub mod task {
+    pub use crate::task_fallible as fallible;
     pub mod process_task {
         pub fn close_extracted_fds(entries: Vec<(usize, crate::fd::FileDescriptor)>) {
             assert!(entries.is_empty(), "fixture does not drive deferred close");
@@ -340,6 +345,18 @@ pub mod task {
         #[derive(Clone, Copy, PartialEq, Eq)]
         pub enum ThreadState {
             BlockedOnIO,
+        }
+        std::thread_local! {
+            static EXEC_VICTIM: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+        }
+        /// Whether another thread's exec has marked the calling thread to
+        /// end (the kernel's `ThreadSignals::exec_victim`): a host case
+        /// sets it with `set_exec_victim` to stand for that kill.
+        pub fn current_thread_exec_victim() -> bool {
+            EXEC_VICTIM.with(core::cell::Cell::get)
+        }
+        pub fn set_exec_victim(marked: bool) {
+            EXEC_VICTIM.with(|mark| mark.set(marked));
         }
     }
     pub mod scheduler {
