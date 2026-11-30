@@ -141,7 +141,12 @@ fn exit_probe(thread_id: u64) -> ! {
 }
 
 /// Release the reservation if it still stands, wait for the probe to end,
-/// and remove its row.
+/// remove its row, and wait until its receipt has retired.
+///
+/// The probes run in the serial stage, alone. Leaving their receipt queued
+/// would hand it to a later test: the fork/exit pairing test, for one,
+/// refuses to start on a queue that is not empty and counts each root it
+/// drains.
 fn finish_probe(probe: Probe) -> Result<(), &'static str> {
     release_reservation(&probe.space);
     let tid = probe.tid;
@@ -158,7 +163,18 @@ fn finish_probe(probe: Probe) -> Result<(), &'static str> {
     drop(probe.space);
     // The busy-CPU reclaim oracle's retirement, which the teardown censuses
     // already count, rather than another row destructor of its own.
-    crate::task::reclaim_busy_oracle::retire_through_exit_path(probe.pid)
+    crate::task::reclaim_busy_oracle::retire_through_exit_path(probe.pid)?;
+    // The reclaim daemon drains it once each online CPU has crossed a scheduler
+    // boundary past the receipt's fence; the nudge drives those boundaries.
+    let pid = probe.pid.as_u64();
+    let retired = wait_until(5_000_000_000, || {
+        crate::task::scheduler::nudge_retirement_grace_for_test();
+        crate::task::process_task::boot_reclaim_locations(pid) == (false, false)
+    });
+    if !retired {
+        return Err("the probe's receipt did not retire");
+    }
+    Ok(())
 }
 
 fn now_ns() -> u64 {

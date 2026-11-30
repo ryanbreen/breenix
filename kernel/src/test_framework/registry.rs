@@ -10533,23 +10533,26 @@ static INTERRUPT_TESTS: &[TestDef] = &[
         stage: TestStage::PostScheduler,
     },
     // E2.9: a nofault user copy whose fault would wait takes its fault exit
-    // (arch_impl::aarch64::user_space_probe, #3377 review M8).
+    // (arch_impl::aarch64::user_space_probe, #3377 review M8). SerialBoot:
+    // its process takes frames and queues a receipt, which the parallel
+    // cohort's exact frame and reclaim accounting would count.
     TestDef {
         name: "nofault_copy_that_would_wait_takes_its_fixup",
         func: test_nofault_copy_that_would_wait_takes_its_fixup,
         arch: Arch::Aarch64,
         timeout_ms: 15000,
-        stage: TestStage::PostScheduler,
+        stage: TestStage::SerialBoot,
     },
     // E2.9: a caught signal's frame write faults, parks and completes once,
     // through the kill path and the return-to-user continuation
-    // (arch_impl::aarch64::user_space_probe, #3377 review M7).
+    // (arch_impl::aarch64::user_space_probe, #3377 review M7). SerialBoot,
+    // for the same reason.
     TestDef {
         name: "caught_signal_frame_fault_parks_and_completes_once",
         func: test_caught_signal_frame_fault_parks_and_completes_once,
         arch: Arch::Aarch64,
         timeout_ms: 15000,
-        stage: TestStage::PostScheduler,
+        stage: TestStage::SerialBoot,
     },
 ];
 
