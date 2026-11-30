@@ -23,7 +23,7 @@ NAME_BYTES = 200
 
 def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop):
     out = bytearray(b"BXPROF1\0")
-    out += struct.pack("<II", 1, CPUS)
+    out += struct.pack("<II", 2, CPUS)
     out += struct.pack("<QQQQ", FREQ, 4000, start, stop)
     out += struct.pack("<8I", SLOTS, KINDS, 1 << 16, 32, len(images), len(names), NAME_BYTES, 12)
     out += struct.pack("<QQ", 0, 0)
@@ -38,7 +38,7 @@ def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop
     for kind in range(3):
         out += struct.pack("<QQQ", *block.get(kind, (0, 0, 0)))
     for image in images:
-        out += struct.pack("<QIIQQQQQ", *image)
+        out += struct.pack("<QQIIQQQQQ", *image)
     for mount, ino, path in names:
         out += struct.pack("<QQII", mount, ino, len(path), 0) + path.ljust(NAME_BYTES, b"\0")
     for cpu in range(CPUS):
@@ -46,6 +46,21 @@ def make_dump(samples, images, names, syscalls, faults, block, cpus, start, stop
             if sample[0] == cpu:
                 out += struct.pack("<QQIIII", *sample[1:])
     return bytes(out)
+
+
+ENDED = 1 << 30
+KEPT = 1 << 31
+
+
+def live(ts, pid, start, end, pgoff, mount, ino, prot=5):
+    """An image record: the mapping was in place at `ts`."""
+    return (ts, ts, pid, prot, start, end, pgoff, mount, ino)
+
+
+def ended(begin, ts, pid, start, end, pgoff, mount, ino, prot=5):
+    """An image record of a change: the mapping was in place at `begin` and gone by
+    `ts` (2**64 - 1 when the change had not finished at stop)."""
+    return (ts, begin, pid, prot | ENDED, start, end, pgoff, mount, ino)
 
 
 def make_elf(path, vaddr, offset, functions):
@@ -93,7 +108,7 @@ class ReportTest(unittest.TestCase):
                  [(0x400000, 0x100, "tool_main"), (0x400100, 0x200, "tool_loop")])
         start, stop = 1_000_000, 3_000_000  # two seconds
         # pid 7 maps tool's page 1 (file offset 0x1000) at 0x10000; snapshot at its exit.
-        images = [(2_900_000, 7, 5, 0x10000, 0x12000, 1, 1, 42)]
+        images = [live(2_900_000, 7, 0x10000, 0x12000, 1, 1, 42)]
         names = [(1, 42, b"/usr/bin/tool")]
         ctx_read = (1 << 16) | 63
         ctx_fault = (2 << 16) | 0
@@ -192,8 +207,8 @@ class ReportTest(unittest.TestCase):
         # A library pid 7 unmapped at 2.0 s, and tool, recorded at its exit at 2.9 s.
         # A sample in tool at 1.5 s belongs to tool, though the library's record
         # is the first after it; a sample after the last record has no image.
-        images = [(2_000_000, 7, 5, 0x20000, 0x21000, 0, 1, 50),
-                  (2_900_000, 7, 5, 0x10000, 0x12000, 1, 1, 42)]
+        images = [ended(1_990_000, 2_000_000, 7, 0x20000, 0x21000, 0, 1, 50),
+                  live(2_900_000, 7, 0x10000, 0x12000, 1, 1, 42)]
         names = [(1, 42, b"/usr/bin/tool"), (1, 50, b"/usr/lib/libx.so")]
         samples = [(0, 0x10150, 1_500_000, 7, 9, 0, 0), (0, 0x10010, 2_950_000, 7, 9, 0, 0)]
         cpus = [(0, 0, 0, 2, 0, 0, 0, 0), (0, 0, 0, 0, 0, 0, 0, 0)]
@@ -204,6 +219,43 @@ class ReportTest(unittest.TestCase):
         functions = {(image, name): count for image, name, count in report["user_functions"]}
         self.assertEqual(functions.get(("/usr/bin/tool", "tool_loop")), 1)
         self.assertEqual(functions.get(("[pid 7, no image]", "0x10010")), 1)
+
+    def user_functions(self, images, samples):
+        names = [(1, 42, b"/usr/bin/tool"), (1, 50, b"/usr/lib/libx.so"), (1, 60, b"/usr/lib/liby.so")]
+        cpus = [(0, 0, 0, len(samples), 0, 0, 0, 0), (0, 0, 0, 0, 0, 0, 0, 0)]
+        dump = bprof_report.parse_dump(make_dump(samples, images, names, {}, {}, {}, cpus,
+                                                 1_000_000, 3_000_000))
+        report = bprof_report.analyse(dump, elves=bprof_report.index_elves([self.dir]),
+                                      symbolizer=bprof_report.Symbolizer(tool=None), names=self.names)
+        return {(image, name): count for image, name, count in report["user_functions"]}
+
+    def test_a_sample_while_its_mapping_is_replaced_is_not_guessed(self):
+        # Review of #3397: a munmap or fixed mmap replaced tool's text at 0x10000
+        # with libx between 1.9 s (the read before the change) and 2.1 s (the read
+        # after it). A sample at 2.0 s may be either, and is reported as such; one
+        # at 1.5 s is tool's and one at 2.5 s is libx's, recorded at stop. A change
+        # that left liby in place (KEPT) is no evidence about the address.
+        images = [ended(1_900_000, 2_100_000, 7, 0x10000, 0x12000, 1, 1, 42),
+                  ended(1_550_000, 1_580_000, 7, 0x10000, 0x12000, 0, 1, 60, prot=5 | KEPT),
+                  live(2_900_000, 7, 0x10000, 0x12000, 0, 1, 50)]
+        samples = [(0, 0x10150, 1_500_000, 7, 9, 0, 0), (0, 0x10150, 2_000_000, 7, 9, 0, 0),
+                   (0, 0x10150, 2_500_000, 7, 9, 0, 0)]
+        functions = self.user_functions(images, samples)
+        self.assertEqual(functions.get(("/usr/bin/tool", "tool_loop")), 1)
+        self.assertEqual(functions.get(("[pid 7, mapping changing]", "0x10150")), 1)
+        self.assertEqual(functions.get(("/usr/lib/libx.so", "+0x150")), 1)
+        self.assertEqual(sum(functions.values()), 3)
+
+    def test_the_mapping_in_place_is_the_first_one_seen_after_the_sample(self):
+        # Two threads' changes at one address: tool's removal ran from 2.0 s to
+        # 2.6 s, and libx, mapped there after it, was removed from 2.2 s to 2.4 s.
+        # At 1.5 s tool was in place: tool was seen at 2.0 s, and libx was not
+        # seen before 2.2 s, though libx's record ends first.
+        images = [ended(2_000_000, 2_600_000, 7, 0x10000, 0x12000, 1, 1, 42),
+                  ended(2_200_000, 2_400_000, 7, 0x10000, 0x12000, 0, 1, 50)]
+        samples = [(0, 0x10150, 1_500_000, 7, 9, 0, 0)]
+        functions = self.user_functions(images, samples)
+        self.assertEqual(functions, {("/usr/bin/tool", "tool_loop"): 1})
 
     def test_elves_are_found_by_guest_path(self):
         # Two different host ELFs share the name "tool": a guest "/usr/bin/tool" is
@@ -216,8 +268,8 @@ class ReportTest(unittest.TestCase):
         variant.mkdir()
         make_elf(variant / "bbench", 0x400000, 0x1000, [(0x400100, 0x200, "bench_loop")])
         guest_oz = "/etc/breenix/test-ssh/home/bbench/bin/bbench-oz"
-        images = [(2_900_000, 7, 5, 0x10000, 0x12000, 1, 1, 42),
-                  (2_900_000, 8, 5, 0x30000, 0x32000, 1, 1, 60)]
+        images = [live(2_900_000, 7, 0x10000, 0x12000, 1, 1, 42),
+                  live(2_900_000, 8, 0x30000, 0x32000, 1, 1, 60)]
         names = [(1, 42, b"/usr/bin/tool"), (1, 60, guest_oz.encode())]
         samples = [(0, 0x10150, 1_500_000, 7, 9, 0, 0), (1, 0x30150, 1_500_000, 8, 10, 0, 0)]
         cpus = [(0, 0, 0, 1, 0, 0, 0, 0), (0, 0, 0, 1, 0, 0, 0, 0)]

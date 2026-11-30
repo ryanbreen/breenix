@@ -11,6 +11,8 @@
 #[path = "../kernel/src/profile/gate.rs"]
 mod gate;
 
+use std::cell::RefCell;
+
 use gate::{masked_return, DumpRefusal, Gate};
 
 #[test]
@@ -100,4 +102,33 @@ fn a_dump_reads_one_capture_from_start_to_end() {
     assert!(control.close(|| {}));
     assert_eq!(control.dump(pin), Err(DumpRefusal::Stale), "a new capture kept the pin");
     assert_eq!(control.dump(control.contents()), Ok(()));
+}
+
+#[test]
+fn stop_snapshots_images_after_the_last_sample_with_images_still_open() {
+    // Review of #3397: stop recorded each running process's mappings and only
+    // then closed the capture, so a sample taken between the two had no image
+    // record at or after it. Stop now closes the capture to samples first, then
+    // runs the snapshot while image recording is still open, then closes it.
+    let gate: Gate<1> = Gate::new();
+    let control = gate.control().unwrap();
+    let generation = control.open();
+    assert_eq!(gate.images(), generation, "a live capture records images");
+    let writer = RefCell::new(Some(gate.enter(0, generation).unwrap()));
+    let mut snapshots = 0;
+    assert!(control.stop(
+        || {
+            writer.borrow_mut().take();
+        },
+        |snapshot| {
+            assert_eq!(snapshot, generation);
+            assert!(writer.borrow().is_none(), "the snapshot ran while a sampler was inside");
+            assert!(gate.enter(0, snapshot).is_none(), "a sample could follow the snapshot");
+            assert_eq!(gate.images(), snapshot, "image recording closed before the snapshot");
+            snapshots += 1;
+        },
+    ));
+    assert_eq!(snapshots, 1);
+    assert_eq!(gate.images(), 0, "image recording stayed open after stop");
+    assert!(!control.stop(|| {}, |_| unreachable!("no capture was live")));
 }
