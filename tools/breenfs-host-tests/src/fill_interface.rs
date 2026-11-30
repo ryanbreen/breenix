@@ -788,3 +788,39 @@ fn an_observer_population_after_an_adoption_maps_a_former_holes_new_bytes() {
     let at = first_difference(&mapped, &want);
     assert!(at.is_none(), "the mapping differs at byte {at:?}: {:?}", at.map(|at| mapped[at]));
 }
+
+/// E3-11, review of #3406: a fault on a readable page fills it even when a
+/// later page of its 16-page cluster cannot be read. One extent holds the
+/// 32-page file and the device fails page 20's block, so a fill of the
+/// cluster [16, 32) fails in the device request that covers it. The faults on
+/// pages 16 and 17 map their own bytes; the fault on page 20 is SIGBUS. Red
+/// on the old tree, whose retry kept the later neighbours: page 16's fault
+/// did not retry and page 17's retried [17, 32), both SIGBUS.
+#[test]
+fn a_fault_fills_its_page_when_a_later_neighbour_cannot_be_read() {
+    use crate::memory::file_map::{populate_for_mmap, HostFault, HostTable, Protection, FAULT_VA};
+    let disk = Arc::new(Disk::new());
+    let (ino, extents, bytes) = layout(&disk, 0x41, &[(0, 32)]);
+    assert_eq!(extents.len(), 1, "the fixture needs one extent");
+    let bad = extents[0].1.phys_start + u64::from(extents[0].1.extent_offset) + 20;
+    let fs = observer(&disk, 3_406_001);
+    let node = fs.open(ino).unwrap();
+    let length = bytes.len() as u64;
+    let Ok(population) = populate_for_mmap(&node, 0, 32, None, false) else { panic!("population failed") };
+    let binding = bind_populated(node.clone(), &*population, length);
+    drop(population);
+    disk.fail_at(Some((bad, BlockError::IoError)));
+    let read_only = Protection::from_bits_truncate(1);
+    let mut table = HostTable::default();
+    for page in [16u64, 17] {
+        let offset = page * BLOCK_SIZE as u64;
+        assert!(binding.fault(&mut table, offset, read_only, 32).is_ok(), "page {page} was SIGBUS");
+        let (frame, _) = table.entries[&(FAULT_VA + offset)];
+        // SAFETY: a host frame of the cache, which the binding keeps.
+        let mapped = unsafe { core::slice::from_raw_parts(frame.0 as *const u8, BLOCK_SIZE) };
+        let at = offset as usize;
+        assert!(mapped == &bytes[at..at + BLOCK_SIZE], "page {page} mapped other bytes than the file's");
+    }
+    assert_eq!(binding.fault(&mut table, 20 * BLOCK_SIZE as u64, read_only, 32), Err(HostFault::Sigbus));
+    disk.fail_at(None);
+}

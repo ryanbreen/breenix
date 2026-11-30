@@ -112,3 +112,199 @@ fn interim_realloc_claims_and_releases_adjacent_slots() {
         __breenix_malloc_release_cached();
     }
 }
+#[test]
+fn f9_malloc_and_free_have_local_only_fast_paths() {
+    let malloc = include_str!("../libs/libbreenix-libc/src/stdlib/malloc.rs");
+    let cache = include_str!("../libs/libbreenix-libc/src/stdlib/alloc_cache.rs");
+    let allocate = malloc.split_once("fn allocate(").unwrap().1;
+    let free = malloc.split_once("fn free(").unwrap().1;
+    assert!(allocate
+        .split("\n}")
+        .next()
+        .unwrap()
+        .contains("take_cached("));
+    assert!(free.split("\n}").next().unwrap().contains("put_cached("));
+
+    for (dispatch, local, slow) in [
+        ("take_cached", "pop", "refill"),
+        ("put_cached", "push", "drain_or_put"),
+    ] {
+        let body = cache.split_once(&format!("fn {dispatch}(")).unwrap().1;
+        let fast = body.split_once(&format!("{slow}(")).unwrap().0;
+        assert!(fast.contains(&format!(".{local}(")) && fast.contains("return"));
+        assert!(!fast.contains("Guard::acquire") && !fast.contains("futex("));
+        let body = cache.split_once(&format!("fn {local}(")).unwrap().1;
+        let body = body.split("\n    }").next().unwrap();
+        assert!(!body.contains("Guard::acquire") && !body.contains("futex("));
+    }
+}
+
+#[test]
+fn f9_warm_cache_bypasses_a_held_central_heap() {
+    use stdlib::{alloc_cache, malloc::*};
+    let warm = unsafe { malloc(64) };
+    assert!(!warm.is_null());
+    unsafe { free(warm) };
+
+    let (held, entered) = std::sync::mpsc::sync_channel(0);
+    let (notify, event) = std::sync::mpsc::sync_channel(0);
+    let holder = std::thread::spawn(move || unsafe {
+        let mut waited = false;
+        let (p, tag) = alloc_cache::take(alloc_cache::class(2048).unwrap(), |len| {
+            held.send(()).unwrap();
+            waited = event.recv().unwrap();
+            mmap(std::ptr::null_mut(), len, 0, 0, -1, 0)
+        })
+        .unwrap();
+        (p.addr(), tag, waited)
+    });
+    entered.recv().unwrap();
+    *CONTENDED.lock().unwrap() = Some(notify);
+    let p = unsafe { malloc(64) };
+    unsafe { free(p) };
+    let unused_notifier = CONTENDED.lock().unwrap().take();
+    if let Some(notifier) = unused_notifier {
+        notifier.send(false).unwrap();
+    }
+    let (first, tag, waited) = holder.join().unwrap();
+    unsafe {
+        alloc_cache::put_run(
+            tag,
+            std::ptr::with_exposed_provenance_mut(first),
+            2048,
+            |p, n| munmap(p, n) == 0,
+        );
+        __breenix_malloc_release_cached();
+    }
+    assert_eq!(p, warm);
+    assert!(!waited, "a warm malloc/free pair entered the central futex");
+}
+
+#[test]
+fn f9_thread_exit_returns_cached_blocks_to_the_central_heap() {
+    use stdlib::{alloc_cache, malloc::*};
+    let (cached, received) = std::sync::mpsc::sync_channel(0);
+    let (exit, wait) = std::sync::mpsc::sync_channel(0);
+    let worker = std::thread::spawn(move || unsafe {
+        let p = malloc(8192);
+        assert!(!p.is_null());
+        free(p);
+        cached.send(p.addr()).unwrap();
+        wait.recv().unwrap();
+    });
+    let cached = received.recv().unwrap();
+    let class = alloc_cache::class(8192).unwrap();
+    let no_map = |_| std::ptr::null_mut();
+    unsafe {
+        let mut held = Vec::new();
+        while let Some(block) = alloc_cache::take(class, no_map) {
+            held.push(block);
+        }
+        let exposed_early = held.iter().any(|(p, _)| p.addr() == cached);
+        exit.send(()).unwrap();
+        worker.join().unwrap();
+        let mut returned = false;
+        while let Some(block) = alloc_cache::take(class, no_map) {
+            returned |= block.0.addr() == cached;
+            held.push(block);
+        }
+        for (p, tag) in held {
+            alloc_cache::put_run(tag, p, 8192, |p, n| munmap(p, n) == 0);
+        }
+        __breenix_malloc_release_cached();
+        assert!(
+            !exposed_early,
+            "a live thread's cached block was available centrally"
+        );
+        assert!(returned, "thread exit did not return a cached block");
+    }
+}
+
+#[test]
+fn f9_cross_thread_frees_preserve_contents_and_alignment() {
+    use stdlib::malloc::*;
+    const THREADS: usize = 4;
+    const ROUNDS: usize = 32;
+    const SIZES: [usize; 12] = [
+        1, 16, 17, 64, 129, 511, 1024, 3000, 4096, 8193, 32768, 65537,
+    ];
+    let channels: Vec<_> = (0..THREADS)
+        .map(|_| std::sync::mpsc::channel::<Vec<(usize, usize, usize, u8)>>())
+        .collect();
+    let live = std::sync::Barrier::new(THREADS);
+    std::thread::scope(|scope| {
+        let (senders, receivers): (Vec<_>, Vec<_>) = channels.into_iter().unzip();
+        let mut workers = Vec::new();
+        for (thread, receive) in receivers.into_iter().enumerate() {
+            let send = senders[(thread + 1) % THREADS].clone();
+            let live = &live;
+            workers.push(scope.spawn(move || unsafe {
+                for round in 0..ROUNDS {
+                    let mut blocks = Vec::new();
+                    for i in 0..48 {
+                        let mut size = SIZES[(i + round) % SIZES.len()];
+                        let alignment = match i % 6 {
+                            3 => 256,
+                            4 => 4096,
+                            _ => 16,
+                        };
+                        let mut p = std::ptr::null_mut();
+                        match i % 6 {
+                            0 => p = malloc(size),
+                            1 => {
+                                p = calloc(size, 1);
+                                assert!(!p.is_null());
+                                assert!(std::slice::from_raw_parts(p, size)
+                                    .iter()
+                                    .all(|&b| b == 0));
+                            }
+                            2 => {
+                                p = malloc(size);
+                                assert!(!p.is_null());
+                                p.write_bytes(0xa5, size);
+                                p = realloc(p, size + 137);
+                                assert!(!p.is_null());
+                                assert!(std::slice::from_raw_parts(p, size)
+                                    .iter()
+                                    .all(|&b| b == 0xa5));
+                                size += 137;
+                            }
+                            3 => assert_eq!(posix_memalign(&mut p, alignment, size), 0),
+                            4 => {
+                                size = size.next_multiple_of(alignment);
+                                p = aligned_alloc(alignment, size);
+                            }
+                            _ => p = malloc(size),
+                        }
+                        assert!(!p.is_null());
+                        assert_eq!(p.addr() % alignment, 0);
+                        let pattern = (thread * 48 + i + round) as u8;
+                        p.write_bytes(pattern, size);
+                        blocks.push((p.expose_provenance(), size, alignment, pattern));
+                    }
+                    live.wait();
+                    send.send(blocks).unwrap();
+                    let incoming = receive.recv().unwrap();
+                    for (addr, size, alignment, pattern) in incoming {
+                        let p = std::ptr::with_exposed_provenance_mut::<u8>(addr);
+                        assert_eq!(addr % alignment, 0);
+                        assert!(
+                            std::slice::from_raw_parts(p, size)
+                                .iter()
+                                .all(|&b| b == pattern),
+                            "thread {thread}, round {round}, size {size}"
+                        );
+                        free(p);
+                    }
+                }
+            }));
+        }
+        // Join the OS threads, including their TLS destructors, before
+        // inspecting allocator mappings.
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    });
+    unsafe { __breenix_malloc_release_cached() };
+    assert!(MAPPINGS.lock().unwrap().is_empty());
+}

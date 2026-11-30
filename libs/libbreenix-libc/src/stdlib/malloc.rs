@@ -8,7 +8,8 @@
 
 use super::alloc_cache::{self, ALIGNMENT, HEADER};
 use super::{set_errno, EINVAL, ENOMEM};
-use crate::{mmap, munmap, MAP_ANONYMOUS, MAP_FAILED, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+use crate::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+use libbreenix::{raw, syscall::nr};
 
 /// No object may be larger than PTRDIFF_MAX; refusing larger requests here also keeps
 /// impossible lengths away from the kernel.
@@ -19,18 +20,21 @@ unsafe fn header(ptr: *mut u8) -> *mut usize {
 }
 
 unsafe fn map(len: usize) -> *mut u8 {
-    let p = mmap(
-        core::ptr::null_mut(),
-        len,
-        PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS,
-        -1,
+    // Mapping can run while the central heap is held. Do not enter the
+    // pthread registry to resolve errno, even when a mapping fails.
+    let result = raw::syscall6(
+        nr::MMAP,
+        0,
+        len as u64,
+        (PROT_READ | PROT_WRITE) as u64,
+        (MAP_PRIVATE | MAP_ANONYMOUS) as u64,
+        u64::MAX,
         0,
     );
-    if p == MAP_FAILED {
+    if result as i64 <= -1 && result as i64 >= -4096 {
         core::ptr::null_mut()
     } else {
-        p
+        result as *mut u8
     }
 }
 
@@ -46,12 +50,8 @@ unsafe fn allocate(size: usize, zeroed: bool) -> *mut u8 {
     }
     // malloc(0) returns a unique block that may be passed to free.
     if let Some(class) = alloc_cache::class(size.max(1)) {
-        let map_arena = |len| map(len);
-        let block = if zeroed {
-            alloc_cache::take_zeroed(class, map_arena, size)
-        } else {
-            alloc_cache::take(class, map_arena)
-        };
+        let clear = if zeroed { size } else { 0 };
+        let block = alloc_cache::take_cached(class, |len| map(len), clear);
         if let Some((ptr, tag)) = block {
             let h = header(ptr);
             *h = size;
@@ -87,11 +87,8 @@ pub unsafe extern "C" fn __breenix_malloc_release_cached() -> usize {
     )
 }
 
-unsafe fn unmap(ptr: *mut u8, len: usize) -> bool {
-    let saved = super::errno();
-    let result = munmap(ptr, len);
-    set_errno(saved);
-    result == 0
+pub(crate) unsafe fn unmap(ptr: *mut u8, len: usize) -> bool {
+    raw::syscall2(nr::MUNMAP, ptr as u64, len as u64) == 0
 }
 
 #[no_mangle]
@@ -102,7 +99,7 @@ pub unsafe extern "C" fn free(ptr: *mut u8) {
     let h = header(ptr);
     let tag = *h.add(1);
     if alloc_cache::is_arena_tag(tag) {
-        alloc_cache::put_run(tag, ptr, *h, |base, len| unmap(base, len));
+        alloc_cache::put_cached(tag, ptr, *h, |base, len| unmap(base, len));
     } else if tag != 0 {
         // An over-aligned block: the mapping base stores the full length.
         let base = core::ptr::with_exposed_provenance_mut::<usize>(tag);
@@ -135,7 +132,9 @@ pub unsafe extern "C" fn realloc(ptr: *mut u8, size: usize) -> *mut u8 {
     let h = header(ptr);
     let old = *h;
     let tag = *h.add(1);
-    if alloc_cache::is_arena_tag(tag) && alloc_cache::resize(tag, ptr, h, size) {
+    if alloc_cache::is_arena_tag(tag)
+        && alloc_cache::resize(tag, ptr, h, size, |base, len| unmap(base, len))
+    {
         return ptr;
     }
     let new = malloc(size);

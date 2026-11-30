@@ -5,6 +5,8 @@ pub mod syscall {
     pub mod nr {
         pub const MADVISE: u64 = 0;
         pub const FUTEX: u64 = 1;
+        pub const MMAP: u64 = 2;
+        pub const MUNMAP: u64 = 3;
     }
 }
 
@@ -25,7 +27,30 @@ fn report_contended(waited: bool) {
 pub mod raw {
     use super::*;
 
-    pub unsafe fn syscall6(number: u64, addr: u64, op: u64, val: u64, timeout: u64, _: u64, _: u64) -> u64 {
+    pub unsafe fn syscall6(
+        number: u64,
+        addr: u64,
+        op: u64,
+        val: u64,
+        timeout: u64,
+        a4: u64,
+        a5: u64,
+    ) -> u64 {
+        if number == crate::syscall::nr::MMAP {
+            let mapped = mmap(
+                addr as *mut u8,
+                op as usize,
+                val as i32,
+                timeout as i32,
+                a4 as i32,
+                a5 as i64,
+            );
+            return if mapped == MAP_FAILED {
+                (-12i64) as u64
+            } else {
+                mapped as u64
+            };
+        }
         assert_eq!((number, timeout), (crate::syscall::nr::FUTEX, 0));
         SYSCALLS.fetch_add(1, Relaxed);
         let word = &*(addr as *const AtomicU32);
@@ -46,6 +71,11 @@ pub mod raw {
             _ => panic!("unexpected futex op {op}"),
         }
         0
+    }
+
+    pub unsafe fn syscall2(number: u64, addr: u64, len: u64) -> u64 {
+        assert_eq!(number, crate::syscall::nr::MUNMAP);
+        munmap(addr as *mut u8, len as usize) as u64
     }
 
     pub unsafe fn syscall3(number: u64, addr: u64, len: u64, advice: u64) -> u64 {
@@ -80,7 +110,9 @@ thread_local! {
 }
 fn getpid() -> i32 {
     SYSCALLS.fetch_add(1, Relaxed);
-    OWN_PROCESS.with(|own| own.get()).unwrap_or(std::process::id() as i32)
+    OWN_PROCESS
+        .with(|own| own.get())
+        .unwrap_or(std::process::id() as i32)
 }
 thread_local! {
     // A raw clone without CLONE_SETTLS reads its creator's descriptor, and so
@@ -91,13 +123,36 @@ thread_local! {
 fn malloc_thread_id() -> u32 {
     static NEXT: AtomicU32 = AtomicU32::new(1);
     thread_local! { static ID: u32 = NEXT.fetch_add(1, Relaxed); }
-    ALIAS.with(|alias| alias.get()).unwrap_or_else(|| ID.with(|id| *id))
+    ALIAS
+        .with(|alias| alias.get())
+        .unwrap_or_else(|| ID.with(|id| *id))
 }
 // libc gives a fork child's survivor its new kernel thread ID. Host threads
 // keep their fixture ID across fork, so the survivor's ID is unchanged.
 #[allow(dead_code)]
 fn fork_child_thread_id() -> u32 {
     malloc_thread_id()
+}
+
+struct HostThreadCache(alloc_cache::ThreadCache);
+
+impl Drop for HostThreadCache {
+    fn drop(&mut self) {
+        unsafe {
+            assert!(alloc_cache::close_thread_cache(
+                &self.0,
+                false,
+                |p, n| munmap(p, n) == 0
+            ));
+        }
+    }
+}
+
+fn malloc_thread_cache() -> *const alloc_cache::ThreadCache {
+    thread_local! {
+        static CACHE: HostThreadCache = const { HostThreadCache(alloc_cache::ThreadCache::new()) };
+    }
+    CACHE.with(|cache| &raw const cache.0)
 }
 const MAP_ANONYMOUS: i32 = 1;
 const MAP_PRIVATE: i32 = 2;

@@ -211,3 +211,139 @@ fn a_growth_before_the_binding_is_published_reads_the_grown_bytes() {
     drop(binding);
     drop(population);
 }
+
+// E3-11 (docs/plans/e3-page-cache.md 9.1-9.4): lazy mappings. Each file page
+// below holds its page number plus one in every byte, so a page of 00 bytes,
+// or another page's bytes, is told from the file's own.
+// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
+fn numbered(pages: u64, tail: usize) -> Vec<u8> {
+    let mut bytes: Vec<u8> = (0..pages * PAGE).map(|i| (i / PAGE + 1) as u8).collect();
+    bytes.extend(std::iter::repeat_n(pages as u8 + 1, tail));
+    bytes
+}
+fn read_only() -> crate::memory::file_map::Protection {
+    crate::memory::file_map::Protection::from_bits_truncate(1)
+}
+/// A private mapping of the first `pages` pages as mmap makes one, with no
+/// population of its own (`populate_for_mmap`, not eager).
+fn lazy_binding(node: &Arc<VNode>, pages: u64) -> crate::memory::file_map::HostBinding {
+    use crate::memory::file_map::{bind_populated, populate_for_mmap};
+    let Ok(population) = populate_for_mmap(node, 0, pages, None, false) else { panic!("population failed") };
+    bind_populated(node.clone(), &*population, pages * PAGE)
+}
+fn entry_page(table: &crate::memory::file_map::HostTable) -> Vec<u64> {
+    use crate::memory::file_map::FAULT_VA;
+    table.entries.keys().map(|va| (va - FAULT_VA) / PAGE).collect()
+}
+
+// E3-11 (9.1): mmap of a 64-page file creates the mapping only. Its
+// population reads no page into the cache. Red before E3-11, which populated
+// all 64. A MAP_POPULATE or MAP_LOCKED mapping (`eager`) still populates.
+// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
+#[test]
+fn a_lazy_mmap_populates_no_page() {
+    use crate::memory::file_map::populate_for_mmap;
+    let (_fs, _disk, node) = fixture(&numbered(64, 0));
+    let Ok(population) = populate_for_mmap(&node, 0, 64, None, false) else { panic!("population failed") };
+    assert_eq!(node.map.cache_counts().0, 0, "mmap populated the file's pages");
+    drop(population);
+    let Ok(population) = populate_for_mmap(&node, 0, 64, None, true) else { panic!("population failed") };
+    assert_eq!(node.map.cache_counts().0, 64, "an eager mmap left pages absent");
+    drop(population);
+}
+
+// E3-11 (9.2, 9.4): a fault on an absent page below EOF fills it, with the
+// aligned 16-page cluster around it, and maps the file's bytes. Before E3-11
+// the fault was absent_bound's SIGBUS, which is red.
+#[test]
+fn a_fault_on_an_absent_page_fills_its_cluster_and_maps_the_file_bytes() {
+    use crate::memory::file_map::{FAULT_VA, HostTable};
+    let (_fs, _disk, node) = fixture(&numbered(40, 0));
+    let binding = lazy_binding(&node, 40);
+    let mut table = HostTable::default();
+    assert!(binding.fault(&mut table, 21 * PAGE + 7, read_only(), 40).is_ok(), "the absent page was SIGBUS");
+    let (frame, _) = table.entries[&(FAULT_VA + 21 * PAGE)];
+    // SAFETY: a host frame of the cache, which the binding keeps.
+    let bytes = unsafe { core::slice::from_raw_parts(frame.0 as *const u8, PAGE as usize) };
+    assert!(bytes.iter().all(|byte| *byte == 22), "the fault mapped other bytes than the file's page 21");
+    assert_eq!(node.map.cache_counts().0, 16, "the fill read other than the cluster [16, 32)");
+}
+
+// E3-11 (9.3): one fault maps every resident neighbour in its aligned
+// 16-page window, and nothing past EOF or the VMA's end; a Hole is left to its
+// own fault. Before E3-11 a fault mapped its own page only, which is red.
+// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
+#[test]
+fn one_fault_maps_the_resident_neighbourhood_within_eof_and_the_vma() {
+    use crate::memory::file_map::{bind_host, HostTable};
+    // 20 pages and 100 bytes: EOF is in page 20. The VMA is 32 pages long.
+    let (_fs, _disk, node) = fixture(&numbered(20, 100));
+    let binding = bind_host(node.clone(), 21 * PAGE + 100, false, false, true);
+    let mut table = HostTable::default();
+    assert_eq!(binding.fault(&mut table, 17 * PAGE, read_only(), 32), Ok(4));
+    assert_eq!(entry_page(&table), vec![16, 17, 18, 19, 20], "fault-around crossed EOF or missed a page");
+    // A 6-page VMA ends the window at its end.
+    let (_fs, _disk, node) = fixture(&numbered(16, 0));
+    let binding = bind_host(node.clone(), 16 * PAGE, false, false, true);
+    let mut table = HostTable::default();
+    assert_eq!(binding.fault(&mut table, 3 * PAGE, read_only(), 6), Ok(5));
+    assert_eq!(entry_page(&table), vec![0, 1, 2, 3, 4, 5], "fault-around crossed the VMA's end");
+    // Page 6 is a Hole: no frame of the cache holds it, so it gets none here.
+    // claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
+    let (fs, _disk, node) = fixture(&numbered(6, 0));
+    write(fs.as_ref(), &node, 7 * PAGE, &numbered(16, 0)[7 * PAGE as usize..]);
+    fs.fsync(&node, false).unwrap();
+    let node = fs.open(node.ino).unwrap();
+    drop(fs);
+    let binding = lazy_binding(&node, 16);
+    let mut table = HostTable::default();
+    binding.fault(&mut table, 2 * PAGE, read_only(), 16).unwrap();
+    assert_eq!(entry_page(&table), vec![0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+}
+
+// E3-11 (9.3): fault-around maps a private writable mapping's neighbours
+// read-only and copy-on-write, so the first store to one still faults and
+// copies, and the cache's frame is never writable. A shared writable mapping
+// maps no neighbour: its pages become writable only through a store's fault
+// (9.5). Before E3-11 no neighbour had an entry, which is red.
+// claim-lint:ok: normative E3-11 behaviour (docs/plans/e3-page-cache.md 9.1-9.4), checked by tools/vfs-host-tests/tests/mapped_coherence.rs.
+#[test]
+fn fault_around_keeps_private_writes_copy_on_write() {
+    use crate::memory::file_map::{bind_host, HostTable, PageTableFlags, Protection, COW_FLAG, FAULT_VA};
+    let read_write = Protection::from_bits_truncate(3);
+    let (_fs, _disk, node) = fixture(&numbered(16, 0));
+    let binding = bind_host(node.clone(), 16 * PAGE, false, false, true);
+    let mut table = HostTable::default();
+    assert_eq!(binding.fault(&mut table, 0, read_write, 16), Ok(15));
+    let (_, flags) = table.entries.get(&(FAULT_VA + PAGE)).copied().expect("no entry for the neighbour");
+    assert!(!flags.contains(PageTableFlags::WRITABLE), "a private neighbour was mapped writable");
+    assert!(flags.contains(COW_FLAG), "a private writable neighbour was not copy-on-write");
+    let (_fs, _disk, node) = fixture(&numbered(16, 0));
+    let shared = bind_host(node.clone(), 16 * PAGE, true, true, true);
+    let mut table = HostTable::default();
+    assert_eq!(shared.fault(&mut table, 0, read_write, 16), Ok(0));
+    assert_eq!(entry_page(&table), vec![0]);
+}
+
+// E3-11, review of #3406: under mlockall(MCL_FUTURE) without MCL_ONFAULT a
+// new file mapping is locked, so mmap reads its 64 pages before it
+// publishes the mapping, as for MAP_LOCKED, and a failed read refuses the
+// mmap. Red when the lock state is ignored: mmap then publishes with no page
+// read, and the population after publication cannot refuse it.
+#[test]
+fn a_future_locked_mmap_populates_before_it_publishes() {
+    use crate::memory::file_map::{mmap_populates, populate_for_mmap};
+    const MAP_PRIVATE: u32 = 0x02;
+    let (_fs, _disk, node) = fixture(&numbered(64, 0));
+    let eager = mmap_populates(MAP_PRIVATE, true);
+    let Ok(population) = populate_for_mmap(&node, 0, 64, None, eager) else { panic!("population failed") };
+    assert_eq!(node.map.cache_counts().0, 64, "a future-locked mmap left pages to its faults");
+    drop(population);
+    // MCL_ONFAULT, or no MCL_FUTURE: the pages wait for their faults.
+    let (_fs, _disk, node) = fixture(&numbered(64, 0));
+    let Ok(population) = populate_for_mmap(&node, 0, 64, None, mmap_populates(MAP_PRIVATE, false)) else {
+        panic!("population failed")
+    };
+    assert_eq!(node.map.cache_counts().0, 0, "an unlocked mmap populated its pages");
+    drop(population);
+}
