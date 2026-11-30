@@ -94,6 +94,9 @@ fn with_image<T>(
     })?;
     trace(b'5');
     image_kind(attrs.kind)?;
+    // The profiler names the program and interpreter images exec maps.
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    crate::profile::note_name(node.mount, node.ino, &resolved.path);
     // Retain mutation exclusion, then block new mmap bindings on this VNode.
     // Existing bindings retain their authority, checked before copying below.
     // The page-map lock is not held across I/O.

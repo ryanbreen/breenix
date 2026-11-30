@@ -147,6 +147,65 @@ guest, and its remaining samples are recorded as lost
 its warm-up build succeeded. After a failed warm-up, each sample records the
 warm-up error and runs no build (`test_rig.CargoNoopWarmup`).
 
+## Profiling a row
+
+```sh
+scripts/bench-qemu-arm64.sh profile --run prof-20261130 --cases small-files,getpid \
+    [--out DIR] [--baseline SERIES --linux LINUX_SERIES]
+```
+
+Profile mode attributes where a row's time goes on Breenix (ruling DEV-121(3a)).
+It needs `build-breenix` at HEAD, builds the kernel with the `profile` feature
+(`kernel/src/profile.rs`) into `target/profile` before taking the host's QEMU
+slot, and boots only the Breenix guest, on that kernel, with the stamped image
+and bbench binaries. It uploads `bprof` (`userspace/programs/src/bprof.rs`) and
+runs each case once as `bprof run DUMP -- bbench ...`: bprof starts the
+instrument, runs bbench, stops it and writes the dump. The Cargo no-op warm-up
+runs unprofiled.
+
+For each row of each case, `DIR/<row id>/` (by default
+`~/Library/Caches/breenix-bench/profiles/<run>/`) gets the dump (`profile.bin`),
+bbench's receipt, and `report.md`/`report.json` from
+`scripts/profile/bprof_report.py`, symbolized against the profiled kernel and
+the userland ELFs of the same build (the programs, the loader and libc, and the
+hosted rustc and Cargo named by `BREENIX_RUSTC_PORT_BUILDS` and
+`BREENIX_K7_STAGE`). The binaries the rig uploads under other names (bbench-oz,
+bbench-o3 and the others under `bbench/bin`) are found by their guest path;
+any other image is found by file name, and a name two different ELFs share is
+left unresolved. The kernel names only the files opened or exec'd while a
+capture is started, so for an image the dump leaves unnamed (a worker exec'd
+before the capture) the rig asks the guest's `bprof paths` to find its path by
+mount and inode, and keeps the answers as `guest-names.json`. An EL0 sample
+taken while a munmap, mprotect, fixed mmap or execve was changing the mapping at
+its PC is listed as `[pid N, mapping changing]` instead of being charged to
+either mapping. The run keeps the ELFs it uploaded under other names in
+`DIR/elves` (`DIR/elves.json` maps each guest path to its copy), and each
+`report.json` records the SHA-256 of each ELF it symbolized against, so
+`--summary-only --reanalyse` re-reads those copies and stops when an ELF it
+would use has changed since the run. Rows that share a case share its profile. With
+`--baseline`, `DIR/SUMMARY.md` collects the reports and sets each row's
+profiled value beside that series' unprofiled median, which shows the
+instrument's overhead. Profile runs write no series; they are single samples on
+an instrumented kernel.
+
+The instrument samples each CPU's PC at 4 kHz and accounts syscalls (count and
+time from entry to exit), page faults by kind, idle time, IRQ handler time and
+virtio-blk requests. Its report explains how the CPU time split is made; the
+one bias to keep in mind is that code running with IRQs masked cannot be
+sampled where it runs. When a CPU's sample ring fills (65,536 samples, 16 s of
+one busy CPU), the split is marked partial and the dropped share of that CPU's
+busy time is left unattributed.
+
+Access (ruling DEV-126, review of #3397): on a `profile` kernel, syscall 520
+checks no credentials, so any process can start a capture and read system-wide
+samples, image paths and kernel PCs. The rig drives it as `sshtest` (uid 2000,
+in no privileged group). The ruling keeps that open control to the profile
+kernel: syscall 520 exists only with the `profile` feature, no production,
+release, R240 or suite image is built with it, and the profile kernel boots
+only as the rig's single-account guest on the operator's Mac. If `profile` is
+ever enabled in an image with more than one account, or one that leaves the
+laptop, the access model is decided again first.
+
 ## Rows
 
 The rig runs bbench's default set in each guest.

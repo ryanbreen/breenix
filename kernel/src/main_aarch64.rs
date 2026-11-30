@@ -1100,6 +1100,9 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     kernel::tracing::enable();
     kernel::tracing::providers::enable_all();
     serial_println!("[boot] Tracing subsystem initialized and enabled");
+    // The profiling instrument's rings, reserved before the timer starts.
+    #[cfg(feature = "profile")]
+    kernel::profile::init();
 
     // Pre-load init binary from ext2 BEFORE timer is initialized.
     // AHCI polling uses `wfe` to yield between PORT_CI checks. With the timer

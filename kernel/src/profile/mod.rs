@@ -1,0 +1,1248 @@
+//! The ARM64 profiling instrument (cargo feature `profile`, ruling DEV-121(3a)).
+//!
+//! This module and its call sites are compiled only with the feature
+//! (`cfg(feature = "profile")` on each), so the production kernel and its
+//! timing do not change. With the feature the instrument is idle until
+//! userspace starts it (`SYSCALL`), and while idle a hook costs one relaxed load.
+//!
+//! While started it keeps:
+//!
+//! - **PC samples.** Each CPU's virtual timer is armed at `SAMPLE_HZ` instead of
+//!   the scheduler's 1 kHz (`clamp_interval`). A timer interrupt records the
+//!   interrupted PC, EL0 or EL1, tid and pid, and for an EL1 sample the kernel
+//!   context the thread was in (a syscall number, a fault, or neither), into this
+//!   CPU's ring. The rings are allocated once at boot (`init`); the interrupt only
+//!   stores into them, and a full ring counts the sample as dropped. A sample
+//!   taken while the CPU runs its idle thread is counted as idle and not stored.
+//!   The timer interrupts between two scheduler ticks only sample (`subtick`),
+//!   so the scheduler, quantum and lockup bookkeeping keep their 1 ms rhythm.
+//!   Code that runs with IRQs masked cannot be sampled; its time lands on the
+//!   instruction that unmasks them.
+//! - **Accounting** in CNTVCT ticks: per syscall number its count and its time
+//!   from entry to exit (blocked time included); page faults by kind with count
+//!   and time; time each CPU spent in its idle thread; time in IRQ handlers;
+//!   virtio-blk requests, bytes and time waiting on them. Context switches and
+//!   IRQs are the deltas of the tracing counters over the window.
+//! - **User images.** Which file each EL0 PC belongs to is resolved on the Mac
+//!   from two tables: executable file mappings (`Image`), and the path of each
+//!   file opened or exec'd while started (`note_name`). The two kinds of image
+//!   record are described in `images`: a mapping in place at a time (each
+//!   process's at exit and exit_group, and each running process's at stop, after
+//!   the last sample), and a change's window around each executable mapping a
+//!   munmap, mprotect, mremap, fixed mmap or execve can remove (`MappingChange`).
+//!
+//! Each start opens a new capture (`gate`): it clears the previous one, and
+//! work that began in an earlier capture does not count into it. Stop waits until
+//! no CPU is still writing the capture, then records the images still in place,
+//! and one control operation runs at a time, so a dump reads a quiet capture.
+//!
+//! The control syscall (`sys_profile`) starts, stops, resets and dumps it. This
+//! is a diagnostic kernel: the syscall checks no credentials, so the rig's
+//! unprivileged SSH account can drive it. The dump format is documented on
+//! `dump_into` and parsed by `scripts/profile/bprof_report.py`.
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+use crate::arch_impl::aarch64::constants::MAX_CPUS;
+use crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame;
+use crate::syscall::SyscallResult;
+
+mod gate;
+mod images;
+
+use images::Image;
+
+/// The control syscall's number (Breenix-specific; unused by Linux's table).
+pub const SYSCALL: u64 = 520;
+/// The PC sampling rate.
+pub const SAMPLE_HZ: u64 = 4000;
+/// Non-idle samples each CPU's ring holds: 16 s of one busy CPU at 4 kHz.
+pub const RING_SAMPLES: usize = 1 << 16;
+/// Syscall numbers counted individually; larger numbers share the last slot.
+pub const SYSCALL_SLOTS: usize = 1024;
+/// Per-thread words, indexed by tid modulo this.
+const TID_SLOTS: usize = 4096;
+/// Executable mappings the image table holds.
+const IMAGE_CAPACITY: usize = 16384;
+/// Paths the name table holds, and the bytes kept of each.
+const NAME_CAPACITY: usize = 2048;
+const NAME_BYTES: usize = 200;
+
+/// Fault kinds, in dump order.
+pub const FAULT_ANON: u32 = 0;
+pub const FAULT_FILE_CACHE: u32 = 1;
+pub const FAULT_FILE_IO: u32 = 2;
+pub const FAULT_COW: u32 = 3;
+pub const FAULT_OTHER: u32 = 4;
+const FAULT_KINDS: usize = 5;
+/// A fault's context until its resolution names the kind; a fault that ends
+/// without one is counted as `FAULT_OTHER`.
+const FAULT_PENDING: u32 = 5;
+
+/// Block request kinds, in dump order.
+pub const BLOCK_READ: usize = 0;
+pub const BLOCK_WRITE: usize = 1;
+pub const BLOCK_FLUSH: usize = 2;
+
+/// A sample's kernel context (`Sample::ctx`): 0, or one of these tags with a
+/// syscall number or a fault kind in the low 16 bits.
+const CTX_SYSCALL: u32 = 1 << 16;
+const CTX_FAULT: u32 = 2 << 16;
+/// An IRQ handler that interrupted EL0 (only in `LAST`).
+const CTX_IRQ: u32 = 3 << 16;
+
+/// `Sample::flags`.
+const FLAG_EL1: u32 = 1;
+const FLAG_KTHREAD: u32 = 2;
+/// An EL0 sample at the PC this CPU just returned to, whose timer was pending
+/// at that return (`gate::masked_return`): it fired while the kernel's exit
+/// path ran with IRQs masked and was taken at the first user instruction.
+/// `ctx` is then the kernel work the thread returned from (`LAST`).
+const FLAG_MASKED_RETURN: u32 = 4;
+
+const DUMP_MAGIC: &[u8; 8] = b"BXPROF1\0";
+/// Version 2: 64-byte image records with a change window (`images`).
+const DUMP_VERSION: u32 = 2;
+const CPU_FIELDS: usize = 12;
+
+/// One PC sample: 32 bytes, as dumped.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Sample {
+    pc: u64,
+    ts: u64,
+    pid: u32,
+    tid: u32,
+    ctx: u32,
+    flags: u32,
+}
+const _: () = assert!(core::mem::size_of::<Sample>() == 32);
+
+/// A file's path, by its mount and inode: 224 bytes, as dumped.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Name {
+    mount: u64,
+    ino: u64,
+    len: u32,
+    _pad: u32,
+    path: [u8; NAME_BYTES],
+}
+const _: () = assert!(core::mem::size_of::<Name>() == 224);
+
+struct Cpu {
+    ring: AtomicPtr<Sample>,
+    /// Samples stored; written only by this CPU's timer interrupt.
+    len: AtomicUsize,
+    dropped: AtomicU64,
+    idle_samples: AtomicU64,
+    /// Sampler interrupts taken while started.
+    ticks: AtomicU64,
+    irq_time: AtomicU64,
+    idle_time: AtomicU64,
+    /// CNTVCT at which this CPU's open idle stretch began, or 0.
+    idle_since: AtomicU64,
+    /// CNTVCT of this CPU's last full scheduler tick (`subtick`).
+    last_full: AtomicU64,
+    ctxsw_start: AtomicU64,
+    ctxsw: AtomicU64,
+    irq_start: AtomicU64,
+    irqs: AtomicU64,
+    /// The PC and CNTVCT of this CPU's last return to EL0 (`note_return`).
+    return_pc: AtomicU64,
+    return_at: AtomicU64,
+}
+
+impl Cpu {
+    const fn new() -> Self {
+        Self {
+            ring: AtomicPtr::new(core::ptr::null_mut()),
+            len: AtomicUsize::new(0),
+            dropped: AtomicU64::new(0),
+            idle_samples: AtomicU64::new(0),
+            ticks: AtomicU64::new(0),
+            irq_time: AtomicU64::new(0),
+            idle_time: AtomicU64::new(0),
+            idle_since: AtomicU64::new(0),
+            last_full: AtomicU64::new(0),
+            ctxsw_start: AtomicU64::new(0),
+            ctxsw: AtomicU64::new(0),
+            irq_start: AtomicU64::new(0),
+            irqs: AtomicU64::new(0),
+            return_pc: AtomicU64::new(0),
+            return_at: AtomicU64::new(0),
+        }
+    }
+}
+
+/// Which capture is live, who is writing it, and the one control operation.
+static GATE: gate::Gate<MAX_CPUS> = gate::Gate::new();
+/// The sampling interval in counter ticks, set at start.
+static INTERVAL: AtomicU64 = AtomicU64::new(0);
+static START: AtomicU64 = AtomicU64::new(0);
+static STOP: AtomicU64 = AtomicU64::new(0);
+static CPUS: [Cpu; MAX_CPUS] = [const { Cpu::new() }; MAX_CPUS];
+
+static SYS_COUNT: [AtomicU64; SYSCALL_SLOTS] = [const { AtomicU64::new(0) }; SYSCALL_SLOTS];
+static SYS_DONE: [AtomicU64; SYSCALL_SLOTS] = [const { AtomicU64::new(0) }; SYSCALL_SLOTS];
+static SYS_TIME: [AtomicU64; SYSCALL_SLOTS] = [const { AtomicU64::new(0) }; SYSCALL_SLOTS];
+static SYS_MAX: [AtomicU64; SYSCALL_SLOTS] = [const { AtomicU64::new(0) }; SYSCALL_SLOTS];
+
+static FAULT_COUNT: [AtomicU64; FAULT_KINDS] = [const { AtomicU64::new(0) }; FAULT_KINDS];
+static FAULT_TIME: [AtomicU64; FAULT_KINDS] = [const { AtomicU64::new(0) }; FAULT_KINDS];
+
+static BLOCK_COUNT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static BLOCK_BYTES: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static BLOCK_TIME: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Each thread's kernel context, `(tid << 32) | ctx`, by tid modulo `TID_SLOTS`.
+/// A slot another tid holds reads as no context.
+static CONTEXT: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS];
+/// Block requests each thread issued, by tid modulo `TID_SLOTS`: a fault that
+/// waited on one is a file fault needing I/O.
+static IO_MARKS: [AtomicU32; TID_SLOTS] = [const { AtomicU32::new(0) }; TID_SLOTS];
+/// The kernel work each thread last left, `(tid << 32) | ctx`, by tid modulo
+/// `TID_SLOTS`: its last syscall or fault, or an IRQ that interrupted EL0.
+static LAST: [AtomicU64; TID_SLOTS] = [const { AtomicU64::new(0) }; TID_SLOTS];
+
+#[inline(always)]
+fn note_last(tid: u64, ctx: u32) {
+    LAST[(tid as usize) & (TID_SLOTS - 1)].store(context_word(tid, ctx), Ordering::Relaxed);
+}
+
+#[inline(always)]
+fn last_of(tid: u64) -> u32 {
+    let word = LAST[(tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
+    if word >> 32 == tid & 0xFFFF_FFFF {
+        word as u32
+    } else {
+        0
+    }
+}
+
+struct Tables {
+    images: Vec<Image>,
+    images_dropped: u64,
+    names: Vec<Name>,
+    names_dropped: u64,
+}
+
+static TABLES: spin::Mutex<Tables> = spin::Mutex::new(Tables {
+    images: Vec::new(),
+    images_dropped: 0,
+    names: Vec::new(),
+    names_dropped: 0,
+});
+
+/// Run `f` on the tables with local IRQs masked, so a holder cannot be
+/// preempted while another CPU spins for the lock.
+fn with_tables<R>(f: impl FnOnce(&mut Tables) -> R) -> R {
+    crate::arch_without_interrupts(|| f(&mut TABLES.lock()))
+}
+
+#[inline(always)]
+fn now() -> u64 {
+    let value: u64;
+    // SAFETY: reading the virtual counter has no side effects.
+    unsafe { core::arch::asm!("mrs {}, cntvct_el0", out(reg) value, options(nomem, nostack)) };
+    value
+}
+
+/// The compare value of this CPU's virtual timer. On VMware's dual-timer path
+/// the physical timer can fire first; its deadline is not read, so a sample it
+/// delivers is not flagged as a masked return.
+#[inline(always)]
+fn timer_deadline() -> u64 {
+    let value: u64;
+    // SAFETY: reading the compare value has no side effects.
+    unsafe { core::arch::asm!("mrs {}, cntv_cval_el0", out(reg) value, options(nomem, nostack)) };
+    value
+}
+
+#[inline(always)]
+fn active() -> bool {
+    GATE.active()
+}
+
+fn this_cpu() -> usize {
+    crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as usize
+}
+
+/// Run `f` as a writer of capture `generation` on `cpu`, local IRQs masked so
+/// stop does not wait on a preempted writer. `f` does not run once that capture
+/// has closed.
+#[inline(always)]
+fn write_on(cpu: usize, generation: u64, f: impl FnOnce(&Cpu)) {
+    if generation == 0 {
+        return;
+    }
+    crate::arch_without_interrupts(|| {
+        let Some(state) = CPUS.get(cpu) else {
+            return;
+        };
+        if let Some(_writer) = GATE.enter(cpu, generation) {
+            f(state);
+        }
+    });
+}
+
+/// `write_on` the current CPU. A migration between reading the CPU and
+/// entering is harmless: the writer leaves the count it raised.
+#[inline(always)]
+fn write(generation: u64, f: impl FnOnce(&Cpu)) {
+    if generation == 0 {
+        return;
+    }
+    write_on(this_cpu(), generation, f);
+}
+
+/// The current thread's tid and owning pid (0 for a kernel thread).
+#[inline(always)]
+fn current_ids() -> (u64, u64) {
+    // SAFETY: the installed thread stays live while it runs on this CPU.
+    match unsafe { crate::task::thread::arm_current_thread_ptr().as_ref() } {
+        Some(thread) => (thread.id(), thread.owner_pid.unwrap_or(0)),
+        None => (0, 0),
+    }
+}
+
+#[inline(always)]
+fn context_slot(tid: u64) -> &'static AtomicU64 {
+    &CONTEXT[(tid as usize) & (TID_SLOTS - 1)]
+}
+
+#[inline(always)]
+fn context_word(tid: u64, ctx: u32) -> u64 {
+    (tid << 32) | u64::from(ctx)
+}
+
+/// `tid`'s kernel context, or 0 when its slot holds another thread's.
+#[inline(always)]
+fn context_of(tid: u64) -> u32 {
+    let word = context_slot(tid).load(Ordering::Relaxed);
+    if word >> 32 == tid & 0xFFFF_FFFF {
+        word as u32
+    } else {
+        0
+    }
+}
+
+/// Reserve the sample rings and tables, once at boot, after the heap.
+pub fn init() {
+    for cpu in CPUS.iter() {
+        let mut ring: Vec<Sample> = Vec::new();
+        if ring.try_reserve_exact(RING_SAMPLES).is_err() {
+            crate::serial_println!("[profile] could not reserve a sample ring");
+            continue;
+        }
+        let ring = ring.leak();
+        cpu.ring.store(ring.as_mut_ptr(), Ordering::Release);
+    }
+    let reserved = with_tables(|tables| {
+        tables.images.try_reserve_exact(IMAGE_CAPACITY).is_ok()
+            && tables.names.try_reserve_exact(NAME_CAPACITY).is_ok()
+    });
+    if !reserved {
+        crate::serial_println!("[profile] could not reserve the image tables");
+    }
+    crate::serial_println!(
+        "[profile] instrument ready: {} Hz, {} samples per CPU, syscall {}",
+        SAMPLE_HZ,
+        RING_SAMPLES,
+        SYSCALL
+    );
+}
+
+// ---------------------------------------------------------------- timer
+
+/// The timer interval to arm: at most the sampling interval while started.
+/// VMware's dual-timer path keeps its own interval and samples at 1 kHz.
+#[inline(always)]
+pub fn clamp_interval(ticks: u64) -> u64 {
+    if !active() || crate::platform_config::is_vmware() {
+        return ticks;
+    }
+    match INTERVAL.load(Ordering::Relaxed) {
+        0 => ticks,
+        interval => ticks.min(interval),
+    }
+}
+
+/// Whether this timer interrupt only samples: started, and less than seven
+/// eighths of a scheduler interval since this CPU's last full tick. A full tick
+/// records its time.
+#[inline(always)]
+pub fn subtick(cpu: usize, period: u64) -> bool {
+    let Some(state) = CPUS.get(cpu) else {
+        return false;
+    };
+    let now = now();
+    let last = state.last_full.load(Ordering::Relaxed);
+    if active() && !crate::platform_config::is_vmware() && last != 0
+        && now.wrapping_sub(last) < period - period / 8
+    {
+        return true;
+    }
+    state.last_full.store(now, Ordering::Relaxed);
+    false
+}
+
+/// Record the PC sample of one timer interrupt on `cpu`, before the handler
+/// re-arms the timer. IRQ context: it uses atomics and one store into the ring
+/// reserved at boot; no lock, allocation or output.
+#[inline(always)]
+pub fn sample(frame: &Aarch64ExceptionFrame, cpu: usize) {
+    let generation = GATE.live();
+    if generation == 0 {
+        return;
+    }
+    let Some(state) = CPUS.get(cpu) else {
+        return;
+    };
+    // Stop waits for this writer to leave before anyone reads or resets the ring.
+    let Some(_writer) = GATE.enter(cpu, generation) else {
+        return;
+    };
+    state.ticks.fetch_add(1, Ordering::Relaxed);
+    if crate::task::scheduler::is_cpu_idle(cpu) {
+        state.idle_samples.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let len = state.len.load(Ordering::Relaxed);
+    let ring = state.ring.load(Ordering::Relaxed);
+    if len >= RING_SAMPLES || ring.is_null() {
+        state.dropped.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let el1 = frame.spsr & 0xF != 0;
+    let (tid, pid) = current_ids();
+    let ts = now();
+    let mut flags = if el1 { FLAG_EL1 } else { 0 };
+    if pid == 0 {
+        flags |= FLAG_KTHREAD;
+    }
+    let mut ctx = if el1 { context_of(tid) } else { 0 };
+    if gate::masked_return(
+        el1,
+        frame.elr,
+        state.return_pc.load(Ordering::Relaxed),
+        state.return_at.load(Ordering::Relaxed),
+        timer_deadline(),
+    ) {
+        flags |= FLAG_MASKED_RETURN;
+        ctx = last_of(tid);
+    }
+    let value = Sample { pc: frame.elr, ts, pid: pid as u32, tid: tid as u32, ctx, flags };
+    // SAFETY: `len < RING_SAMPLES` and the ring holds that many. Only this
+    // CPU's timer interrupt writes this CPU's ring, and the timer interrupt
+    // stays active until it ends, so it does not nest. Readers and resets run
+    // only after stop has waited for this writer (`gate`).
+    unsafe { ring.add(len).write(value) };
+    state.len.store(len + 1, Ordering::Release);
+}
+
+// ---------------------------------------------------------------- accounting
+
+/// Credit `cpu`'s idle time when its idle thread starts (`idle`) or stops.
+#[inline]
+pub fn idle_change(cpu: usize, idle: bool) {
+    let generation = GATE.live();
+    if generation == 0 {
+        return;
+    }
+    let now = now();
+    write_on(cpu, generation, |state| {
+        if idle {
+            state.idle_since.store(now, Ordering::Relaxed);
+        } else {
+            let since = state.idle_since.swap(0, Ordering::Relaxed);
+            if since != 0 && now > since {
+                state.idle_time.fetch_add(now - since, Ordering::Relaxed);
+            }
+        }
+    });
+}
+
+/// Record a return to EL0 on this CPU: its PC and time (`FLAG_MASKED_RETURN`).
+/// Called on each ERET path's last kernel work, IRQs masked.
+#[inline(always)]
+pub fn note_return(frame: &Aarch64ExceptionFrame) {
+    if !active() || frame.spsr & 0xF != 0 {
+        return;
+    }
+    if let Some(state) = CPUS.get(this_cpu()) {
+        state.return_pc.store(frame.elr, Ordering::Relaxed);
+        state.return_at.store(now(), Ordering::Relaxed);
+    }
+}
+
+/// An IRQ handler's time, from entry to the end of `handle_irq`. One that
+/// interrupted EL0 becomes its thread's last kernel work when it ends.
+pub struct IrqScope {
+    start: u64,
+    generation: u64,
+    from_el0: bool,
+}
+
+impl IrqScope {
+    #[inline(always)]
+    pub fn enter(frame: *const Aarch64ExceptionFrame) -> Self {
+        let generation = GATE.live();
+        if generation == 0 {
+            return Self { start: 0, generation: 0, from_el0: false };
+        }
+        // SAFETY: the assembly entry passes the frame it just saved.
+        let from_el0 = unsafe { frame.as_ref() }.is_some_and(|frame| frame.spsr & 0xF == 0);
+        Self { start: now(), generation, from_el0 }
+    }
+}
+
+impl Drop for IrqScope {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.generation == 0 {
+            return;
+        }
+        let elapsed = now().wrapping_sub(self.start);
+        write(self.generation, |state| {
+            state.irq_time.fetch_add(elapsed, Ordering::Relaxed);
+        });
+        if self.from_el0 {
+            note_last(current_ids().0, CTX_IRQ);
+        }
+    }
+}
+
+/// One syscall, from `handle_el0_syscall`'s entry to its result (both dispatch
+/// paths): its count at entry, its time when it returns, both in the capture
+/// that was live at entry. The thread's context reads as the syscall meanwhile.
+pub struct SyscallScope {
+    start: u64,
+    generation: u64,
+    slot: usize,
+    tid: u64,
+    previous: u64,
+    ctx: u32,
+}
+
+impl SyscallScope {
+    #[inline(always)]
+    pub fn enter(number: u64) -> Self {
+        let generation = GATE.live();
+        if generation == 0 {
+            return Self { start: 0, generation: 0, slot: 0, tid: 0, previous: 0, ctx: 0 };
+        }
+        let slot = (number as usize).min(SYSCALL_SLOTS - 1);
+        write(generation, |_| {
+            SYS_COUNT[slot].fetch_add(1, Ordering::Relaxed);
+        });
+        let (tid, _) = current_ids();
+        let ctx = CTX_SYSCALL | (number.min(0xFFFF) as u32);
+        let previous = context_slot(tid).swap(context_word(tid, ctx), Ordering::Relaxed);
+        Self { start: now(), generation, slot, tid, previous, ctx }
+    }
+}
+
+impl Drop for SyscallScope {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.generation == 0 {
+            return;
+        }
+        let elapsed = now().wrapping_sub(self.start);
+        let slot = self.slot;
+        write(self.generation, |_| {
+            SYS_DONE[slot].fetch_add(1, Ordering::Relaxed);
+            SYS_TIME[slot].fetch_add(elapsed, Ordering::Relaxed);
+            SYS_MAX[slot].fetch_max(elapsed, Ordering::Relaxed);
+        });
+        context_slot(self.tid).store(self.previous, Ordering::Relaxed);
+        note_last(self.tid, self.ctx);
+    }
+}
+
+/// One data or instruction abort, from its handler's entry to its return. The
+/// resolution names its kind (`fault_kind`); a file fault whose thread issued a
+/// block request meanwhile is `FAULT_FILE_IO`.
+pub struct FaultScope {
+    start: u64,
+    generation: u64,
+    tid: u64,
+    previous: u64,
+    io: u32,
+}
+
+impl FaultScope {
+    #[inline(always)]
+    pub fn enter() -> Self {
+        let generation = GATE.live();
+        if generation == 0 {
+            return Self { start: 0, generation: 0, tid: 0, previous: 0, io: 0 };
+        }
+        let (tid, _) = current_ids();
+        let previous = context_slot(tid).swap(context_word(tid, CTX_FAULT | FAULT_PENDING), Ordering::Relaxed);
+        let io = IO_MARKS[(tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
+        Self { start: now(), generation, tid, previous, io }
+    }
+}
+
+impl Drop for FaultScope {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.generation == 0 {
+            return;
+        }
+        let elapsed = now().wrapping_sub(self.start);
+        let ctx = context_of(self.tid);
+        let mut kind = if ctx & 0xFFFF_0000 == CTX_FAULT { ctx & 0xFFFF } else { FAULT_OTHER };
+        let io = IO_MARKS[(self.tid as usize) & (TID_SLOTS - 1)].load(Ordering::Relaxed);
+        if kind == FAULT_FILE_CACHE && io != self.io {
+            kind = FAULT_FILE_IO;
+        }
+        let kind = (kind as usize).min(FAULT_KINDS - 1);
+        write(self.generation, |_| {
+            FAULT_COUNT[kind].fetch_add(1, Ordering::Relaxed);
+            FAULT_TIME[kind].fetch_add(elapsed, Ordering::Relaxed);
+        });
+        context_slot(self.tid).store(self.previous, Ordering::Relaxed);
+        // A fault inside a syscall returns to it, not to EL0.
+        if self.previous as u32 == 0 || self.previous >> 32 != self.tid & 0xFFFF_FFFF {
+            note_last(self.tid, CTX_FAULT | kind as u32);
+        }
+    }
+}
+
+/// Name the kind of the fault the current thread is resolving.
+#[inline(always)]
+pub fn fault_kind(kind: u32) {
+    if !active() {
+        return;
+    }
+    let (tid, _) = current_ids();
+    let slot = context_slot(tid);
+    let word = slot.load(Ordering::Relaxed);
+    if word >> 32 == tid & 0xFFFF_FFFF && (word as u32) & 0xFFFF_0000 == CTX_FAULT {
+        slot.store(context_word(tid, CTX_FAULT | kind), Ordering::Relaxed);
+    }
+}
+
+/// One block request: count, bytes and the time from issue to completion.
+pub struct BlockScope {
+    start: u64,
+    generation: u64,
+    kind: usize,
+    bytes: u64,
+}
+
+impl BlockScope {
+    #[inline(always)]
+    pub fn enter(kind: usize, bytes: usize) -> Self {
+        let generation = GATE.live();
+        if generation == 0 {
+            return Self { start: 0, generation: 0, kind, bytes: 0 };
+        }
+        let (tid, _) = current_ids();
+        IO_MARKS[(tid as usize) & (TID_SLOTS - 1)].fetch_add(1, Ordering::Relaxed);
+        Self { start: now(), generation, kind: kind.min(2), bytes: bytes as u64 }
+    }
+}
+
+impl Drop for BlockScope {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if self.generation == 0 {
+            return;
+        }
+        let elapsed = now().wrapping_sub(self.start);
+        let (kind, bytes) = (self.kind, self.bytes);
+        write(self.generation, |_| {
+            BLOCK_COUNT[kind].fetch_add(1, Ordering::Relaxed);
+            BLOCK_BYTES[kind].fetch_add(bytes, Ordering::Relaxed);
+            BLOCK_TIME[kind].fetch_add(elapsed, Ordering::Relaxed);
+        });
+    }
+}
+
+// ---------------------------------------------------------------- images
+
+/// The capture whose image records may be added (`gate::Gate::images`): it
+/// stays open after the capture closes to samples, until stop's snapshot.
+#[inline(always)]
+fn image_generation() -> u64 {
+    GATE.images()
+}
+
+/// Record the path a file was opened or exec'd by, while started. Process
+/// context only.
+pub fn note_name(mount: usize, ino: u64, path: &[u8]) {
+    let generation = image_generation();
+    if generation == 0 {
+        return;
+    }
+    let mount = mount as u64;
+    let mut name = Name { mount, ino, len: 0, _pad: 0, path: [0; NAME_BYTES] };
+    // Keep the end of a long path: the file name is what identifies an image.
+    let kept = &path[path.len().saturating_sub(NAME_BYTES)..];
+    name.path[..kept.len()].copy_from_slice(kept);
+    name.len = kept.len() as u32;
+    with_tables(|tables| {
+        // A start since the check cleared the tables for its own capture.
+        if image_generation() != generation
+            || tables.names.iter().any(|seen| seen.mount == mount && seen.ino == ino)
+        {
+            return;
+        }
+        if tables.names.len() >= tables.names.capacity().min(NAME_CAPACITY) {
+            tables.names_dropped += 1;
+            return;
+        }
+        tables.names.push(name);
+    });
+}
+
+/// The whole address space: the range of an exit's, an exec's or stop's records.
+const ALL: (u64, u64) = (0, u64::MAX);
+
+/// The executable file mappings of `space`, process `pid`'s, that cover any
+/// address of `[start, end)`, as in-place records stamped while the mapping
+/// lock is held: each was in place at that time.
+fn images_of(
+    space: &crate::memory::address_space::AddressSpace,
+    pid: u64,
+    (start, end): (u64, u64),
+) -> Option<Vec<Image>> {
+    let mapping = space.read();
+    let ts = now();
+    let wanted = |vma: &crate::memory::vma::Vma| {
+        vma.prot.contains(crate::memory::vma::Protection::EXEC)
+            && vma.backing.is_some()
+            && vma.start.as_u64() < end
+            && start < vma.end.as_u64()
+    };
+    let mut found: Vec<Image> = Vec::new();
+    found.try_reserve_exact(mapping.vmas.iter().filter(|vma| wanted(vma)).count()).ok()?;
+    for vma in mapping.vmas.iter().filter(|vma| wanted(vma)) {
+        let Some(backing) = vma.backing.as_ref() else {
+            continue;
+        };
+        let (mount, ino, pgoff) = backing.profile_identity(vma.start.as_u64());
+        found.push(Image {
+            ts,
+            begin: ts,
+            pid: pid as u32,
+            prot: vma.prot.bits() as u32,
+            start: vma.start.as_u64(),
+            end: vma.end.as_u64(),
+            pgoff,
+            mount: mount as u64,
+            ino,
+        });
+    }
+    Some(found)
+}
+
+/// Add in-place records to capture `generation`. A mapping recorded again
+/// while it is still its process's latest record at that address (each thread
+/// of a process exits, say) keeps one record at its latest time
+/// (`images::merge_slot`).
+fn record_images(generation: u64, found: Vec<Image>) {
+    if found.is_empty() {
+        return;
+    }
+    with_tables(|tables| {
+        if image_generation() != generation {
+            return;
+        }
+        for image in found {
+            let recent = tables.images.len().saturating_sub(256);
+            if let Some(index) = images::merge_slot(&tables.images[recent..], &image) {
+                let seen = &mut tables.images[recent + index];
+                seen.ts = seen.ts.max(image.ts);
+                seen.begin = seen.ts;
+                continue;
+            }
+            if tables.images.len() >= tables.images.capacity().min(IMAGE_CAPACITY) {
+                tables.images_dropped += 1;
+                continue;
+            }
+            tables.images.push(image);
+        }
+    });
+}
+
+/// Record the current process's executable file mappings at an exit or
+/// exit_group, which take them away. Process context only, while started.
+pub fn snapshot_current_images() {
+    let generation = image_generation();
+    if generation == 0 {
+        return;
+    }
+    let (_, pid) = current_ids();
+    let Some(space) = crate::memory::address_space::current() else {
+        return;
+    };
+    if let Some(found) = images_of(&space, pid, ALL) {
+        record_images(generation, found);
+    }
+}
+
+/// Record each running process's executable file mappings: stop's record of
+/// each mapping still in place, after the last sample. Process context only.
+fn snapshot_all_images(generation: u64) {
+    let spaces: Vec<(u64, Arc<crate::memory::address_space::AddressSpace>)> =
+        crate::process::with_process_manager(|manager| {
+            let mut spaces = Vec::new();
+            for (pid, process) in manager.iter_processes() {
+                if let Some(space) = process.address_space.as_ref() {
+                    if spaces.try_reserve(1).is_err() {
+                        break;
+                    }
+                    spaces.push((pid.as_u64(), space.clone()));
+                }
+            }
+            spaces
+        })
+        .unwrap_or_default();
+    for (pid, space) in spaces {
+        if let Some(found) = images_of(&space, pid, ALL) {
+            record_images(generation, found);
+        }
+    }
+}
+
+/// A syscall that can remove the executable mappings in a range (munmap,
+/// mprotect or a fixed mmap: their range; execve: the whole space). Before it
+/// runs, each executable mapping covering the range is recorded as a change:
+/// in place at the read before (`begin`), end unknown (`ts` = `u64::MAX`).
+/// When it returns, the read after closes each change: `ts` is that read's
+/// time for a mapping it removed, and a mapping it left in place is marked
+/// `KEPT`. A change still open when stop closes image recording keeps its
+/// unknown end, and the report calls each sample after its `begin` at its
+/// addresses ambiguous.
+pub struct MappingChange {
+    generation: u64,
+    pid: u64,
+    range: (u64, u64),
+    /// The table index of each change record this syscall opened.
+    slots: Vec<usize>,
+}
+
+impl MappingChange {
+    /// Open the change records of a munmap, mprotect or fixed mmap of `len`
+    /// bytes at `addr` (page-rounded out). Process context, before the syscall.
+    pub fn enter(addr: u64, len: u64) -> Option<Self> {
+        let page = crate::syscall::memory_common::PAGE_SIZE;
+        let end = addr.saturating_add(len).saturating_add(page - 1) & !(page - 1);
+        Self::open((addr & !(page - 1), end))
+    }
+
+    /// Open the change records of an execve: each executable mapping.
+    pub fn exec() -> Option<Self> {
+        Self::open(ALL)
+    }
+
+    fn open(range: (u64, u64)) -> Option<Self> {
+        let generation = image_generation();
+        if generation == 0 {
+            return None;
+        }
+        let (_, pid) = current_ids();
+        let space = crate::memory::address_space::current()?;
+        let before = images_of(&space, pid, range)?;
+        if before.is_empty() {
+            return None;
+        }
+        let mut slots: Vec<usize> = Vec::new();
+        slots.try_reserve_exact(before.len()).ok()?;
+        with_tables(|tables| {
+            if image_generation() != generation {
+                return;
+            }
+            for mut image in before {
+                if tables.images.len() >= tables.images.capacity().min(IMAGE_CAPACITY) {
+                    tables.images_dropped += 1;
+                    continue;
+                }
+                image.ts = u64::MAX;
+                image.prot |= images::ENDED;
+                slots.push(tables.images.len());
+                tables.images.push(image);
+            }
+        });
+        if slots.is_empty() {
+            return None;
+        }
+        Some(Self { generation, pid, range, slots })
+    }
+
+    /// Close this syscall's change records. Process context, after it; after
+    /// an execve that succeeded, in the new image.
+    pub fn finish(self) {
+        let Some(space) = crate::memory::address_space::current() else {
+            return;
+        };
+        let Some(after) = images_of(&space, self.pid, self.range) else {
+            return;
+        };
+        let ts = after.first().map_or_else(now, |image| image.ts);
+        with_tables(|tables| {
+            if image_generation() != self.generation {
+                return;
+            }
+            for &slot in self.slots.iter() {
+                let Some(record) = tables.images.get_mut(slot) else {
+                    continue;
+                };
+                if after.iter().any(|kept| kept.same_mapping(record)) {
+                    record.prot |= images::KEPT;
+                } else {
+                    record.ts = ts;
+                }
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------- control
+
+const OP_START: u64 = 0;
+const OP_STOP: u64 = 1;
+const OP_RESET: u64 = 2;
+const OP_DUMP_SIZE: u64 = 3;
+const OP_DUMP_READ: u64 = 4;
+const OP_STATUS: u64 = 5;
+const OP_DUMP_PIN: u64 = 6;
+/// The most one dump read copies.
+const DUMP_CHUNK: usize = 1 << 20;
+
+const EINVAL: u64 = 22;
+const EBUSY: u64 = 16;
+const ENOMEM: u64 = 12;
+const EFAULT: u64 = 14;
+const ESTALE: u64 = 116;
+
+type Control<'a> = gate::Control<'a, MAX_CPUS>;
+
+/// `profile(op, a1, a2, a3, a4)`: start, stop, reset, the status (1 while
+/// started), and the three steps of a dump: its pin (`OP_DUMP_PIN`), its size
+/// (`a1` the pin) and a read (`a1` offset, `a2` buffer, `a3` length, `a4` the
+/// pin). A dump step is EBUSY while a capture is live and ESTALE once the
+/// contents it pinned have changed, so a dump spanning a reset or a new
+/// capture fails rather than mixing the two.
+/// One operation other than status runs at a time; another gets EBUSY.
+pub fn sys_profile(args: [u64; 6]) -> SyscallResult {
+    if args[0] == OP_STATUS {
+        return SyscallResult::Ok(u64::from(active()));
+    }
+    let Some(control) = GATE.control() else {
+        return SyscallResult::Err(EBUSY);
+    };
+    match args[0] {
+        OP_START => start(&control),
+        OP_STOP => stop(&control),
+        OP_RESET => {
+            if active() {
+                return SyscallResult::Err(EBUSY);
+            }
+            reset_state();
+            control.clear();
+            SyscallResult::Ok(0)
+        }
+        OP_DUMP_PIN => {
+            if active() {
+                return SyscallResult::Err(EBUSY);
+            }
+            SyscallResult::Ok(control.contents())
+        }
+        OP_DUMP_SIZE => match control.dump(args[1]) {
+            Ok(()) => SyscallResult::Ok(dump_size() as u64),
+            Err(refusal) => SyscallResult::Err(refused(refusal)),
+        },
+        OP_DUMP_READ => match control.dump(args[4]) {
+            Ok(()) => dump_read(args[1], args[2], args[3]),
+            Err(refusal) => SyscallResult::Err(refused(refusal)),
+        },
+        _ => SyscallResult::Err(EINVAL),
+    }
+}
+
+fn refused(refusal: gate::DumpRefusal) -> u64 {
+    match refusal {
+        gate::DumpRefusal::Live => EBUSY,
+        gate::DumpRefusal::Stale => ESTALE,
+    }
+}
+
+/// Clear the samples, counters and tables. No capture is live, and the caller
+/// holds the control token, so no writer is inside.
+fn reset_state() {
+    for cpu in CPUS.iter() {
+        for field in [
+            &cpu.dropped, &cpu.idle_samples, &cpu.ticks, &cpu.irq_time, &cpu.idle_time,
+            &cpu.idle_since, &cpu.ctxsw, &cpu.irqs, &cpu.return_pc, &cpu.return_at,
+        ] {
+            field.store(0, Ordering::Relaxed);
+        }
+        cpu.len.store(0, Ordering::Release);
+    }
+    for table in [&SYS_COUNT, &SYS_DONE, &SYS_TIME, &SYS_MAX] {
+        for slot in table.iter() {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+    for table in [&FAULT_COUNT, &FAULT_TIME] {
+        for slot in table.iter() {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+    for table in [&BLOCK_COUNT, &BLOCK_BYTES, &BLOCK_TIME] {
+        for slot in table.iter() {
+            slot.store(0, Ordering::Relaxed);
+        }
+    }
+    with_tables(|tables| {
+        tables.images.clear();
+        tables.names.clear();
+        tables.images_dropped = 0;
+        tables.names_dropped = 0;
+    });
+    START.store(0, Ordering::Relaxed);
+    STOP.store(0, Ordering::Relaxed);
+}
+
+/// Open a new capture: the previous one's samples, counters and tables go.
+fn start(control: &Control<'_>) -> SyscallResult {
+    if active() {
+        return SyscallResult::Err(EBUSY);
+    }
+    if CPUS.iter().any(|cpu| cpu.ring.load(Ordering::Acquire).is_null()) {
+        return SyscallResult::Err(ENOMEM);
+    }
+    let frequency = crate::arch_impl::aarch64::timer::frequency_hz();
+    if frequency == 0 {
+        return SyscallResult::Err(EINVAL);
+    }
+    reset_state();
+    INTERVAL.store((frequency / SAMPLE_HZ).max(1), Ordering::Relaxed);
+    let now = now();
+    for (index, cpu) in CPUS.iter().enumerate() {
+        cpu.ctxsw_start.store(
+            crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(index),
+            Ordering::Relaxed,
+        );
+        cpu.irq_start.store(
+            crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(index),
+            Ordering::Relaxed,
+        );
+        let idle = crate::task::scheduler::is_cpu_idle(index);
+        cpu.idle_since.store(if idle { now } else { 0 }, Ordering::Relaxed);
+    }
+    START.store(now, Ordering::Relaxed);
+    STOP.store(0, Ordering::Relaxed);
+    control.open();
+    SyscallResult::Ok(0)
+}
+
+/// Close the capture and wait until no CPU is writing it, then record each
+/// running process's mappings still in place, then close image recording
+/// (`gate::Control::stop`), so the samples are older than those records
+/// (claim-lint:ok: tests/profile_gate.rs drives the order).
+fn stop(control: &Control<'_>) -> SyscallResult {
+    let stopped = control.stop(core::hint::spin_loop, |generation| {
+        let now = now();
+        STOP.store(now, Ordering::Relaxed);
+        for (index, cpu) in CPUS.iter().enumerate() {
+            let since = cpu.idle_since.swap(0, Ordering::Relaxed);
+            if since != 0 && now > since {
+                cpu.idle_time.fetch_add(now - since, Ordering::Relaxed);
+            }
+            let switches = crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(index);
+            cpu.ctxsw.store(switches.saturating_sub(cpu.ctxsw_start.load(Ordering::Relaxed)), Ordering::Relaxed);
+            let irqs = crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(index);
+            cpu.irqs.store(irqs.saturating_sub(cpu.irq_start.load(Ordering::Relaxed)), Ordering::Relaxed);
+        }
+        snapshot_all_images(generation);
+    });
+    if !stopped {
+        return SyscallResult::Err(EINVAL);
+    }
+    // An image writer checks that recording is open under the table lock, so
+    // once this CPU has held the lock, no writer is still adding a record
+    // (claim-lint:ok: `with_tables` is the only path that adds one).
+    with_tables(|_| ());
+    SyscallResult::Ok(0)
+}
+
+/// Writes the part of a byte stream that falls in `[offset, offset + out.len())`.
+struct Window<'a> {
+    position: u64,
+    offset: u64,
+    out: &'a mut [u8],
+    written: usize,
+}
+
+impl Window<'_> {
+    fn bytes(&mut self, bytes: &[u8]) {
+        let start = self.position;
+        let end = start + bytes.len() as u64;
+        let window_end = self.offset + self.out.len() as u64;
+        if end > self.offset && start < window_end {
+            let from = self.offset.max(start);
+            let to = window_end.min(end);
+            let source = &bytes[(from - start) as usize..(to - start) as usize];
+            let at = (from - self.offset) as usize;
+            self.out[at..at + source.len()].copy_from_slice(source);
+            self.written = self.written.max(at + source.len());
+        }
+        self.position = end;
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn u64(&mut self, value: u64) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    /// A section of `len` bytes at `data`, skipped without reading when it
+    /// does not reach the window.
+    ///
+    /// # Safety
+    /// `data` is readable for `len` bytes, and no writer changes them meanwhile.
+    unsafe fn raw(&mut self, data: *const u8, len: usize) {
+        let window_end = self.offset + self.out.len() as u64;
+        if self.position + len as u64 <= self.offset || self.position >= window_end {
+            self.position += len as u64;
+            return;
+        }
+        // SAFETY: the caller's contract.
+        self.bytes(unsafe { core::slice::from_raw_parts(data, len) });
+    }
+}
+
+/// The dump, in little-endian byte order:
+///
+/// ```text
+/// header   magic "BXPROF1\0", u32 version, u32 cpus,
+///          u64 counter Hz, u64 sample Hz, u64 start, u64 stop (CNTVCT),
+///          u32 syscall slots, u32 fault kinds, u32 ring samples, u32 sample bytes,
+///          u32 images, u32 names, u32 name bytes, u32 cpu fields,
+///          u64 images dropped, u64 names dropped
+/// cpus     per CPU, `CPU_FIELDS` u64: samples, dropped, idle samples, sampler
+///          ticks, irq time, idle time, context switches, IRQs, then zeros
+/// syscalls per slot: u64 count, completed, total time, longest
+/// faults   per kind (anon, file-cache, file-io, cow, other): u64 count, time
+/// block    read, write, flush: u64 requests, bytes, time
+/// images   `Image` records (64 bytes: `images::Image`)
+/// names    `Name` records (224 bytes)
+/// samples  each CPU's `Sample` records (32 bytes), CPU 0 first
+/// ```
+///
+/// The caller holds the control token with no capture live, so the samples
+/// and counters do not change while it runs (`gate`).
+fn dump_into(window: &mut Window<'_>) {
+    with_tables(|tables| {
+        window.bytes(DUMP_MAGIC);
+        window.u32(DUMP_VERSION);
+        window.u32(MAX_CPUS as u32);
+        window.u64(crate::arch_impl::aarch64::timer::frequency_hz());
+        window.u64(SAMPLE_HZ);
+        window.u64(START.load(Ordering::Relaxed));
+        window.u64(STOP.load(Ordering::Relaxed));
+        window.u32(SYSCALL_SLOTS as u32);
+        window.u32(FAULT_KINDS as u32);
+        window.u32(RING_SAMPLES as u32);
+        window.u32(core::mem::size_of::<Sample>() as u32);
+        window.u32(tables.images.len() as u32);
+        window.u32(tables.names.len() as u32);
+        window.u32(NAME_BYTES as u32);
+        window.u32(CPU_FIELDS as u32);
+        window.u64(tables.images_dropped);
+        window.u64(tables.names_dropped);
+        for cpu in CPUS.iter() {
+            let fields = [
+                cpu.len.load(Ordering::Acquire) as u64,
+                cpu.dropped.load(Ordering::Relaxed),
+                cpu.idle_samples.load(Ordering::Relaxed),
+                cpu.ticks.load(Ordering::Relaxed),
+                cpu.irq_time.load(Ordering::Relaxed),
+                cpu.idle_time.load(Ordering::Relaxed),
+                cpu.ctxsw.load(Ordering::Relaxed),
+                cpu.irqs.load(Ordering::Relaxed),
+            ];
+            for field in fields {
+                window.u64(field);
+            }
+            for _ in fields.len()..CPU_FIELDS {
+                window.u64(0);
+            }
+        }
+        for slot in 0..SYSCALL_SLOTS {
+            window.u64(SYS_COUNT[slot].load(Ordering::Relaxed));
+            window.u64(SYS_DONE[slot].load(Ordering::Relaxed));
+            window.u64(SYS_TIME[slot].load(Ordering::Relaxed));
+            window.u64(SYS_MAX[slot].load(Ordering::Relaxed));
+        }
+        for kind in 0..FAULT_KINDS {
+            window.u64(FAULT_COUNT[kind].load(Ordering::Relaxed));
+            window.u64(FAULT_TIME[kind].load(Ordering::Relaxed));
+        }
+        for kind in 0..3 {
+            window.u64(BLOCK_COUNT[kind].load(Ordering::Relaxed));
+            window.u64(BLOCK_BYTES[kind].load(Ordering::Relaxed));
+            window.u64(BLOCK_TIME[kind].load(Ordering::Relaxed));
+        }
+        // SAFETY: each table's initialized elements, viewed as bytes, under
+        // the table lock.
+        unsafe {
+            window.raw(
+                tables.images.as_ptr().cast(),
+                tables.images.len() * core::mem::size_of::<Image>(),
+            );
+            window.raw(
+                tables.names.as_ptr().cast(),
+                tables.names.len() * core::mem::size_of::<Name>(),
+            );
+        }
+    });
+    for cpu in CPUS.iter() {
+        let len = cpu.len.load(Ordering::Acquire);
+        let ring = cpu.ring.load(Ordering::Acquire);
+        if ring.is_null() {
+            continue;
+        }
+        // SAFETY: the first `len` samples are written, and with no capture
+        // live and the control token held, no writer touches the ring.
+        unsafe { window.raw(ring.cast(), len * core::mem::size_of::<Sample>()) };
+    }
+}
+
+fn dump_size() -> usize {
+    let mut empty: [u8; 0] = [];
+    let mut window = Window { position: 0, offset: u64::MAX / 2, out: &mut empty, written: 0 };
+    dump_into(&mut window);
+    window.position as usize
+}
+
+/// The caller holds the control token, and the contents are the ones the
+/// dump pinned (`gate::Control::dump`).
+fn dump_read(offset: u64, buffer: u64, len: u64) -> SyscallResult {
+    let len = (len as usize).min(DUMP_CHUNK);
+    let mut out: Vec<u8> = Vec::new();
+    if out.try_reserve_exact(len).is_err() {
+        return SyscallResult::Err(ENOMEM);
+    }
+    out.resize(len, 0);
+    let mut window = Window { position: 0, offset, out: &mut out, written: 0 };
+    dump_into(&mut window);
+    let written = window.written;
+    if written == 0 {
+        return SyscallResult::Ok(0);
+    }
+    match crate::syscall::userptr::write_user_bytes(buffer, out.as_ptr(), written) {
+        Ok(()) => SyscallResult::Ok(written as u64),
+        Err(_) => SyscallResult::Err(EFAULT),
+    }
+}

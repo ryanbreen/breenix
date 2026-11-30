@@ -1002,6 +1002,10 @@ pub fn dispatch_numbered(number: u64, a: [u64; 6]) -> Option<SyscallResult> {
     if number == crate::gpu_fault_acceptance::SYSCALL {
         return Some(crate::gpu_fault_acceptance::dispatch(a[0]));
     }
+    #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+    if number == crate::profile::SYSCALL {
+        return Some(crate::profile::sys_profile(a));
+    }
     Some(match number {
         436 => close_range::sys_close_range(a[0] as u32, a[1] as u32, a[2] as u32),
         // The older faccessat numbers have no flags argument. Hosted libc's

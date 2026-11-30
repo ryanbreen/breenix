@@ -117,8 +117,21 @@ pub(crate) fn mapping_fault(
             return Lookup::WaitMapping;
         }
         lookup_of(match super::anon_map::handle_fault(space, mapping, address, access) {
-            FaultOutcome::NotFile => super::file_map::handle_fault(space, mapping, address, access),
-            outcome => outcome,
+            FaultOutcome::NotFile => {
+                let outcome = super::file_map::handle_fault(space, mapping, address, access);
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                if outcome == FaultOutcome::Resolved {
+                    crate::profile::fault_kind(crate::profile::FAULT_FILE_CACHE);
+                }
+                outcome
+            }
+            outcome => {
+                #[cfg(all(target_arch = "aarch64", feature = "profile"))]
+                if outcome == FaultOutcome::Resolved {
+                    crate::profile::fault_kind(crate::profile::FAULT_ANON);
+                }
+                outcome
+            }
         })
     })
 }

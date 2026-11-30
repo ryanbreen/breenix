@@ -5228,6 +5228,9 @@ pub extern "C" fn aarch64_resume_user_time(frame: &Aarch64ExceptionFrame) {
     if (frame.spsr & 0xF) == 0 {
         crate::task::thread::resume_user_time();
     }
+    // The profiler's record of this return to EL0 (`profile::note_return`).
+    #[cfg(feature = "profile")]
+    crate::profile::note_return(frame);
     super::irq_mask_account::returning(frame.spsr);
 }
 
