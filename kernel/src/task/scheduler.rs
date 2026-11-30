@@ -6120,8 +6120,14 @@ impl Scheduler {
     /// Block current thread until a timer expires (nanosleep syscall)
     pub fn block_current_for_timer(&mut self, wake_time_ns: u64) {
         if let Some(current_id) = self.cpu_state[Self::current_cpu_id()].current_thread {
+            // The entry an earlier block pushed counts only while this CPU's
+            // heap still holds it, as in `rq::block_current`: a full heap's
+            // compaction drops the entry of a wait a wake ended and leaves
+            // the record armed (#3369).
+            let heap = &self.timer_heap.heaps[Self::current_cpu_id().min(MAX_CPUS - 1)];
             let already_armed = self.get_thread(current_id).and_then(|t| t.timer_pop)
-                .is_some_and(|record| record.deadline_ns == wake_time_ns && record.own_entry == TimerPop::NotPopped);
+                .is_some_and(|record| record.deadline_ns == wake_time_ns && record.own_entry == TimerPop::NotPopped)
+                && heap.holds(Reverse((wake_time_ns, current_id)));
             if let Some(thread) = self.get_thread_mut(current_id) {
                 // A thread a SIGKILL is pending for does not sleep here:
                 // `Thread::must_not_sleep`.

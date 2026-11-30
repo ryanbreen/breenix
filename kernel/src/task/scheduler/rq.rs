@@ -2037,7 +2037,7 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
     };
     let mut deadline_to_push = None;
     let entry_here = match block {
-        Block::Timer { wake_time_ns } => local.heap().iter().any(|&Reverse(entry)| entry == (wake_time_ns, tid)),
+        Block::Timer { wake_time_ns } => local.heap().holds(Reverse((wake_time_ns, tid))),
         _ => false,
     };
     {
