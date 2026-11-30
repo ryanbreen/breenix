@@ -1898,6 +1898,9 @@ The builder resolved these details against the code. Each has one sentence of re
   `finish_probe` returns once `boot_reclaim_locations` finds the probe's pid in neither reclaim queue),
   because each probe's process takes frames and queues a receipt, which the parallel cohort's
   `fork_exit_defer_reclaim_pairing_test` would count in its exact frame and retired-root accounting.
+- **They are registered in the process subsystem, after its five serial gates**, rather than with the
+  sync-return tests in the interrupt subsystem, because `teardown_structure`'s broken-variant ratchet
+  mutates the registry's first `TestStage::SerialBoot` entry, which must stay the frame-custody gate.
 - **E2.8's checks follow the moved names.** `fault_lock_order_structure.rs` checks the handlers reach the
   mapping lock through `memory::fault::resolve` and that only `resolve_fault` sleeps;
   `context_restore_structure.rs`'s timer, dispatch and terminated-delivery checks read the continuation.
