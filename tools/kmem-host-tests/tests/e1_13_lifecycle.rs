@@ -122,8 +122,10 @@ fn lifecycle_paths_allocate_only_before_publication() {
         ("complete_fork", "self.processes.insert(", false),
         ("complete_fork_aarch64", "self.processes.insert(", false),
         ("build_process_with_argv_at", "self.processes.insert(", false),
-        ("exec_process", "self.transfer_address_space(", true),
-        ("exec_process_with_argv", "self.transfer_address_space(", true),
+        // E2.8: the commit builds the new space into its slot where E1-13's
+        // transferred the old one.
+        ("exec_process", ".finish_into(space_slot)", true),
+        ("exec_process_with_argv", ".finish_into(space_slot)", true),
     ] {
         let found = bodies(name);
         assert!(!found.is_empty(), "manager.rs has no fn {name}");
@@ -166,7 +168,9 @@ fn bodies(text: &str, name: &str) -> Vec<String> {
 /// #3371 review, Critical: exec detaches a CLONE_FILES caller's descriptor
 /// table (`unshare`) only as its last refusable step. A refusal after it
 /// would return with the row on a private copy while its lockless lookup
-/// still reads the table the peer keeps.
+/// still reads the table the peer keeps. Since E2.8 the commit's first step
+/// that cannot be refused is building the new space into its slot
+/// (`finish_into`), where E1-13's commit transferred the old one.
 #[test]
 fn exec_detaches_the_descriptor_table_last() {
     let manager = code("kernel/src/process/manager.rs");
@@ -176,7 +180,7 @@ fn exec_detaches_the_descriptor_table_last() {
             let label = format!("{name} #{index}");
             // `unshare` refuses; `unshare_into` fills room prepared before the kill (Major 8).
             let unshare = body.find(".unshare()").or_else(|| body.find(".unshare_into("));
-            let (Some(unshare), Some(transfer)) = (unshare, body.find("self.transfer_address_space(")) else {
+            let (Some(unshare), Some(transfer)) = (unshare, body.find(".finish_into(space_slot)")) else {
                 failures.push(format!("{label}: no unshare or transfer step"));
                 continue;
             };
@@ -411,7 +415,8 @@ fn exec_prepares_its_room_before_ending_other_threads() {
         "reserve_ready_room(",
         "ExecFdRoom::try_prepare(",
         "closes.try_reserve(",
-        "AddressSpaceLifetime::new()",
+        // E2.8's new address space, where E1-13 made its lifetime record.
+        "address_space::reserve(",
     ] {
         if !prepare.contains(step) {
             failures.push(format!("hold_exec_room: no `{step}`"));
@@ -424,13 +429,18 @@ fn exec_prepares_its_room_before_ending_other_threads() {
 /// other threads are ended, makes no allocation and returns no ENOMEM. Its
 /// only refusals are the descriptor room's top-ups (`cover`), for a table a
 /// CLONE_FILES sharer grew after the preparation, and they give
-/// `EXEC_PAST_POINT_OF_NO_RETURN`, which ends the process.
+/// `EXEC_PAST_POINT_OF_NO_RETURN`, which ends the process. E2.8's new
+/// address space is allocated by the preparation too (`hold_exec_room`), in
+/// the place of E1-13's lifetime record.
 #[test]
 fn exec_commit_refuses_only_past_the_point_of_no_return() {
     let manager = code("kernel/src/process/manager.rs");
     let found = bodies(&manager, "exec_process_with_argv");
     assert_eq!(found.len(), 2, "one exec_process_with_argv per architecture");
     let mut failures = Vec::new();
+    if !function(&manager, "hold_exec_room").contains("address_space::reserve(") {
+        failures.push("hold_exec_room does not allocate the new address space".to_string());
+    }
     for (index, body) in found.iter().enumerate() {
         let label = format!("exec_process_with_argv #{index}");
         for step in ALLOCATING_STEPS {
@@ -438,7 +448,7 @@ fn exec_commit_refuses_only_past_the_point_of_no_return() {
                 failures.push(format!("{label}: `{step}`"));
             }
         }
-        for refusal in ["\"exec allocation failed\"", "NullStdio::try_new(", ".unshare()"] {
+        for refusal in ["\"exec allocation failed\"", "NullStdio::try_new(", ".unshare()", "address_space::reserve("] {
             if body.contains(refusal) {
                 failures.push(format!("{label}: `{refusal}`"));
             }
@@ -460,31 +470,75 @@ fn flat(body: &str) -> String {
 }
 
 /// #3371 second review, Major 1: a non-leader exec keeps the old-root room
-/// it prepared. Killing the leader hands its address space to a row still on
-/// it (`transfer_address_space`), which replaced the heir's list of
-/// superseded roots, and the room exec reserved in it, with the leader's;
-/// the commit's `push_reserved` then asserts. The handoff merges the lists
-/// into room one of them already holds (`fallible::merge_reserved`), and
-/// exec's preparation reserves, on its own row, room for the roots the
-/// other rows on its address space still hold as well as its own.
+/// it prepared. E1-13's leader kill handed the address space, with its list
+/// of superseded roots, to a row still on it, and the commit's
+/// `push_reserved` asserted when that replaced the room exec had reserved.
+/// Since E2.8 a row leaves a shared space by dropping its reference
+/// (`hand_off_address_space`) and no row's list moves, so the commit pushes
+/// only the table its own row retires, into the one entry the preparation
+/// reserved on that row, and every exec commit pushes through that room.
 #[test]
 fn exec_old_root_room_survives_the_address_space_handoff() {
     let manager = code("kernel/src/process/manager.rs");
     let mut failures = Vec::new();
-    let transfer = flat(function(&manager, "transfer_address_space"));
-    if transfer.contains("to.pending_old_page_tables=") {
-        failures.push("transfer_address_space replaces the heir's superseded roots and their room".to_string());
-    }
-    if !transfer.contains("merge_reserved(&mutto.pending_old_page_tables,") {
-        failures.push("transfer_address_space does not merge the superseded roots into the heir's room".to_string());
+    let hand_off = flat(function(&manager, "hand_off_address_space"));
+    if hand_off.contains("pending_old_page_tables") {
+        failures.push("hand_off_address_space moves a row's superseded roots".to_string());
     }
     let hold = flat(function(&manager, "hold_exec_room"));
-    if !hold.contains("letothers=self.old_roots_on_address_space(pid);")
-        || !hold.contains(".pending_old_page_tables.try_reserve(others.saturating_add(1))")
-    {
-        failures.push("hold_exec_room reserves no room for the roots the other rows on its address space hold".to_string());
+    if !hold.contains(".pending_old_page_tables.try_reserve(1)") {
+        failures.push("hold_exec_room reserves no room for the row's own old root".to_string());
+    }
+    for name in ["exec_process", "exec_process_with_argv"] {
+        for (index, body) in bodies(&manager, name).into_iter().enumerate() {
+            if flat(&body).contains("pending_old_page_tables.push(") {
+                failures.push(format!("{name} #{index}: pushes a retired table into unreserved room"));
+            }
+        }
     }
     assert!(failures.is_empty(), "exec's old-root room is lost at the handoff:\n{}", failures.join("\n"));
+}
+
+/// E2.8 with E1-13: a fork child's thread finds its address space from its
+/// first fault (`memory::address_space::current`), and the scheduler runs
+/// the copy `fork_scheduler_copy` made before the space was built
+/// (`publish_child_memory`). The copy takes its reference when the space
+/// is published, in `publish_fork_child`, which both fork completions call
+/// with it.
+#[test]
+fn a_fork_childs_scheduler_copy_runs_on_the_child_space() {
+    let manager = code("kernel/src/process/manager.rs");
+    let mut failures = Vec::new();
+    let publish = flat(function(&manager, "publish_fork_child"));
+    match (publish.find("Self::publish_child_memory("), publish.find("thread.address_space=child_process.address_space.clone();")) {
+        (Some(space), Some(copy)) if space < copy => {}
+        _ => failures.push("publish_fork_child does not give the scheduler copy the published space".to_string()),
+    }
+    for name in ["complete_fork", "complete_fork_aarch64"] {
+        let body = flat(function(&manager, name));
+        if !body.contains("self.publish_fork_child(parent_pid,child_pid,&mutchild_process,memory,space_slot,copy.as_mut());") {
+            failures.push(format!("{name}: does not hand its scheduler copy to publish_fork_child"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// E2.8 with E1-13: a CLONE_VM child joins its creator's address space
+/// (`add_row`) only after the clone's last refusal. A refused clone drops
+/// its unpublished row, which never leaves the space, so a row counted
+/// before a refusal keeps the space's count above its rows and its tables
+/// are never retired.
+#[test]
+fn clone_joins_the_space_after_its_last_refusal() {
+    let clone = code("kernel/src/syscall/clone.rs");
+    let body = function(&clone, "sys_clone_thread");
+    let join = body.find(".add_row()").expect("clone joins its creator's address space");
+    let insert = body.find("manager.insert_process(").expect("clone publishes its row");
+    assert!(join < insert, "clone joins the space after the row is published");
+    let after = &body[join..insert];
+    for refusal in ["return enomem()", "return SyscallResult::Err", ")?"] {
+        assert!(!after.contains(refusal), "clone can still be refused (`{refusal}`) after it joins the space");
+    }
 }
 
 /// #3371 second review, Major 6: an exec ended past its point of no return
