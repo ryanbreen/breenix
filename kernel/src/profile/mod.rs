@@ -51,6 +51,9 @@ use crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame;
 use crate::syscall::SyscallResult;
 
 mod gate;
+mod images;
+
+use images::Image;
 
 /// The control syscall's number (Breenix-specific; unused by Linux's table).
 pub const SYSCALL: u64 = 520;
@@ -116,34 +119,6 @@ struct Sample {
     flags: u32,
 }
 const _: () = assert!(core::mem::size_of::<Sample>() == 32);
-
-/// One executable file mapping of a process, as it was at `ts`: 56 bytes, as
-/// dumped.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Image {
-    ts: u64,
-    pid: u32,
-    prot: u32,
-    start: u64,
-    end: u64,
-    /// File page index of `start`, or `u64::MAX` when it could not be read.
-    pgoff: u64,
-    mount: u64,
-    ino: u64,
-}
-const _: () = assert!(core::mem::size_of::<Image>() == 56);
-
-impl Image {
-    fn same_mapping(&self, other: &Image) -> bool {
-        self.pid == other.pid
-            && self.start == other.start
-            && self.end == other.end
-            && self.pgoff == other.pgoff
-            && self.mount == other.mount
-            && self.ino == other.ino
-    }
-}
 
 /// A file's path, by its mount and inode: 224 bytes, as dumped.
 #[repr(C)]
@@ -752,8 +727,10 @@ fn images_of(space: &crate::memory::address_space::AddressSpace, pid: u64, ts: u
     Some(found)
 }
 
-/// Add image records to capture `generation`. A mapping recorded again (each
-/// thread of a process exits, say) keeps one record at its latest time.
+/// Add image records to capture `generation`. A mapping recorded again while
+/// it is still its process's latest record at that address (each thread of a
+/// process exits, say) keeps one record at its latest time
+/// (`images::merge_slot`).
 fn record_images(generation: u64, found: Vec<Image>) {
     if found.is_empty() {
         return;
@@ -764,7 +741,8 @@ fn record_images(generation: u64, found: Vec<Image>) {
         }
         for image in found {
             let recent = tables.images.len().saturating_sub(256);
-            if let Some(seen) = tables.images[recent..].iter_mut().rev().find(|seen| seen.same_mapping(&image)) {
+            if let Some(index) = images::merge_slot(&tables.images[recent..], &image) {
+                let seen = &mut tables.images[recent + index];
                 seen.ts = seen.ts.max(image.ts);
                 continue;
             }
