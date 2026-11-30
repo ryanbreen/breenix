@@ -3166,7 +3166,8 @@ The review found refusals that came after a change was published. Each now comes
   group kill, `groups_orphaned_by_exit`, `reparent_children_to_init` and `exec_take_over_group`
   grow lists sized by the live rows, where no error can be returned. Reserving them needs either a
   cursor walk of the kill path or per-row descendant accounting at fork, which is a structure change
-  (DEV-39(2)). Their row has status `exit-path`, and the guard excepts exactly its `sites` count.
+  (DEV-39(2)). Their row has status `exit-path`, and the guard excepts exactly its `sites` count. E1-13b closes
+  it (section below).
 - The sweep (the brief's "allocation-failure sweeps over fork, clone and exec") has two halves,
   because the kernel paths do not build on the host. `lifecycle_sweep.rs` refuses each allocation of
   a clone's preparation in turn through the production `task::fallible` helpers and the
@@ -3349,6 +3350,103 @@ Details, one sentence of reason each (DEV-39(2)):
   because no host crate compiles `signal/delivery.rs` or the socket calls.
 - The recvmsg fixture had not compiled since 634c1e415 added the TCP byte path; it gains stand-ins
   for that path, which its AF_UNIX socket does not take.
+
+#### E1-13b: the exit path builds no list (DEV-98(3), DEV-106(2)(b); DEV-39(2))
+
+The exit and group-kill bookkeeping DEV-98(3) names no longer allocates, so an exit cannot be refused
+memory. E1's rules hold: a refused allocation still returns ENOMEM before publication (fork, clone
+and spawn reserve a child's list node with the rest of their room), and exit allocates nothing.
+Address spaces and the fault path are not touched (E2.8, E2.9).
+claim-lint:ok: tests/exit_walk_host.py an_exit_with_every_allocation_refused_completes counts 0 refused requests over the exit's children step and a group kill.
+
+- The group kill (`signal::delivery::terminate_thread_group_peers`) marks each peer in place in
+  one PROCESS_MANAGER hold, as before (`ProcessManager::mark_group_peers_for_exit`), so a marked
+  peer's clone is refused. It then kills them with a cursor walk over the process table in PID
+  order, one hold per step (`next_group_peer_to_end`), with no list. PIDs are not reused, so a row
+  created during the walk is met and killed, a row that exited or was reaped before the walk reached
+  it is passed over, and no row is killed twice. The old snapshot killed exited and reaped rows
+  again and missed a row created after it.
+  claim-lint:ok: kernel/src/process/manager.rs allocate_ordinary_pid takes PIDs from a fetch_add counter and no path frees one.
+- `thread_group_peers` is removed. exec's fallible peer list (`try_thread_group_peers`) stays: exec
+  can still return ENOMEM before its point of no return (DEV-98(2)).
+- The orphaned process groups are marked on their members (`JobControl::orphan_hangup`) by
+  `mark_groups_orphaned_by_exit`, and the exit's caller takes them one per hold once
+  PROCESS_MANAGER is released (`take_orphaned_group`, `syscall::signal::signal_orphaned_groups`).
+- `settle_exit_children` is an exit's one step for its children. `reparent_children_to_init` sets
+  each child's parent and returns the adopter. The orphaned groups are marked next, while the
+  former children are still a list of their own. Then the adopter's list takes their nodes.
+- The inventory's `exit-path` row is converted, and the E1-13 guard no longer accepts the
+  `exit-path` status. The re-keying insert in `exec_take_over_group` stays an ordered-map insert
+  for E1-21a, like the process table's other inserts.
+
+Deviations, one sentence of reason each:
+
+- A row's children stay a list on the row, now a list of nodes (`process::child_list::ChildList`),
+  instead of being found by walking the table for each child's `parent`, because procfs (in fs/,
+  which lane A owns) reads `Process::children` for /proc/<pid>/status's Children line, and
+  splicing nodes moves an exiting row's children to their adopter with no allocation.
+- A group is marked on each of its members rather than on one row, because a member can exit, be
+  reaped or change group before the signals are sent, and the mark names the group so that the
+  signals go to that group; a member that leaves hands the mark on (review of 61b2195a6 below).
+- When the last row that carries a group's mark leaves it, the members then in the group are
+  marked (`hand_on_orphan_hangup`, from `take_row_unconditionally`, `reap_row` and
+  `set_process_group`), instead of a fork or setpgid copying the mark to each joining row, because
+  a row leaves a group in three places and joins one in many, and a
+  member forked into the group after the exit would otherwise outlive the marked rows and lose the
+  signals (review of ff66f8a43).
+- A group another exit marked is signalled by whichever exit takes it first, and once, because only
+  one exit newly orphans a group, and the marks record the group rather than the exit.
+- The orphan check runs inside `exit_process_locked`, before its SIGCHLD step, instead of after it
+  in `exit_process_and_retire`, because it must see the former children before the adopter's list
+  takes them, and the SIGCHLD and report steps write no field it reads (pgid, sid, parent, stop).
+- An exit from `handle_thread_exit` whose children no row adopts keeps them on its list, where the
+  old path dropped the list it took, because the list now leaves the row only by `append`.
+
+Check first: `tests/exit_walk_host.py` copies these production functions out of process/manager.rs,
+process/process.rs and signal/delivery.rs and runs them against stand-in rows. It was red on
+3f7f33c6c in both tests. The group kill killed its snapshot [11, 12, 13, 14], so thread 15, created
+during the walk, survived. The exit with every allocation refused aborted on a refused 32-byte
+allocation.
+claim-lint:ok: the red results are tests/exit_walk_host.py's at 61f2a75d8 on 3f7f33c6c's kernel code.
+No boot: the change has no timing, hardware or publication-order effect those tests
+leave open (DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
+
+Review of ff66f8a43 (three Majors):
+
+- An orphaned group's signals were lost when the members the exit found were reaped before
+  delivery while a member forked in between lived on. Closed by the row-removal handoff in the
+  deviations above; `an_orphaned_group_is_signalled_after_its_found_members_are_removed` was red at
+  ff66f8a43 and green on the parent and on the fix.
+- The shared exit hook (`handle_thread_exit`) and ARM64's `sys_exit_aarch64` and
+  `exit_by_signal_aarch64` cloned the process name for their log lines, which panics when refused.
+  They copy it onto the stack instead (`process::LogName`, 64 bytes, cut at a character boundary),
+  because a log line needs no more and the copy cannot fail;
+  `e1_13_lifecycle an_exit_logs_its_process_name_without_allocating` was red at ff66f8a43.
+- Open, for the coordinator: an ordinary exit's reclaim receipt still grows `PENDING_PROCESS_RECLAIMS`
+  after the exit has committed (`push_pending_or_abandon`), and abandons the page tables, a leak,
+  when it cannot. Only a fatal exec carries room for it (`exit_reclaim_room`). Closing it means each
+  row that can produce a receipt holds a `ReclaimRoom` from before its publication, reserved outside
+  PROCESS_MANAGER because the queue's lock is not taken under it. That adds a room to the interface
+  of each creation path (fork and spawn on both architectures, clone, `create_process`), and it
+  changes the queue's capacity contract from one held entry per pending commit to one per live row.
+  That is a subsystem interface beyond the four DEV-98(3) list sites. DEV-108(1) approved that
+  design as its own row, E1-13c, and ended the scope of PR #3382 there.
+
+Review of 61b2195a6 (two Majors):
+
+- A group's signals were lost when the last row carrying its mark joined another group whose own
+  handoff then overwrote that row's mark. A setpgid or setsid now goes through
+  `ProcessManager::set_process_group`, which clears a leaving row's mark and hands it to the rows
+  still in the group, so a row only ever carries its own group's mark;
+  `a_group_keeps_its_signals_when_its_last_carrier_changes_group` was red at 61b2195a6 (only group
+  40 taken).
+- A mark could outlive its group on a tombstone and reach a new group with the same number. The
+  handoff marks no tombstone, and `reap_row` hands on the mark of the row it makes a tombstone, so
+  a group with no member left keeps no mark;
+  `a_new_group_with_an_ended_groups_number_is_not_signalled` was red at 61b2195a6 (group 21 taken).
+- Deviation, one sentence of reason: a row that changes group gives up its mark instead of keeping
+  it, because the signals go to the group's members when they are sent, so a mover would not
+  receive them anyway, and a mark on a non-member is what let another group's handoff erase it.
 
 ### E1-21: the compile-time end state
 

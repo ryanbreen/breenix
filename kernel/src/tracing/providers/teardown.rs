@@ -5467,7 +5467,10 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
             "init_oracle_a8_parent",
             "init_oracle_a8_parent_main",
         );
-        parent.children = alloc::vec![child_pid];
+        if parent.children.try_reserve_one().is_err() {
+            return TestResult::Fail("init designation A8 could not reserve the child's list node");
+        }
+        parent.children.push_reserved(child_pid);
         let mut child = synthetic_row(
             child_pid,
             "init_oracle_a8_child",
@@ -5476,8 +5479,11 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         child.parent = Some(parent_pid);
         manager.insert_process(parent_pid, parent);
         manager.insert_process(child_pid, child);
-        if !manager.reparent_children_to_init(parent_pid, &[child_pid]) && first_failure.is_none() {
-            first_failure = Some("init designation A8 reparent operation reported no change");
+        manager.settle_exit_children(parent_pid, true);
+        if manager.get_process(parent_pid).is_some_and(|row| !row.children.is_empty())
+            && first_failure.is_none()
+        {
+            first_failure = Some("init designation A8 left the child on the exiting row");
         }
         if manager.get_process(child_pid).and_then(|row| row.parent) != Some(reserved)
             && first_failure.is_none()
@@ -5525,11 +5531,15 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         if child2.as_u64() < crate::process::FIRST_ORDINARY_PID && first_failure.is_none() {
             first_failure = Some("init designation A10 child PID used the reserved range");
         }
-        let parent = synthetic_row(
+        let mut parent = synthetic_row(
             parent2,
             "init_oracle_a10_parent",
             "init_oracle_a10_parent_main",
         );
+        if parent.children.try_reserve_one().is_err() {
+            return TestResult::Fail("init designation A10 could not reserve the child's list node");
+        }
+        parent.children.push_reserved(child2);
         let mut child = synthetic_row(
             child2,
             "init_oracle_a10_child",
@@ -5538,8 +5548,11 @@ pub fn init_designation_oracle_test() -> crate::test_framework::registry::TestRe
         child.parent = Some(parent2);
         manager.insert_process(parent2, parent);
         manager.insert_process(child2, child);
-        if manager.reparent_children_to_init(parent2, &[child2]) && first_failure.is_none() {
-            first_failure = Some("init designation A10 reparent operation reported a change");
+        manager.settle_exit_children(parent2, true);
+        if !manager.get_process(parent2).is_some_and(|row| row.children.contains(&child2))
+            && first_failure.is_none()
+        {
+            first_failure = Some("init designation A10 moved the child off its parent's list without init");
         }
         if manager.get_process(child2).and_then(|row| row.parent) != Some(parent2)
             && first_failure.is_none()

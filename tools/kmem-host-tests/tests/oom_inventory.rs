@@ -625,9 +625,8 @@ fn e1_13_file(file: &str) -> bool {
 /// only with a test feature is outside the rule, and so is a site whose only
 /// rows name another conversion PR (DEV-69); a function listed by E1-13 and by
 /// another PR (fork's descriptor preparation is E1-14a's) is E1-13's to clear.
-/// The one exception is an `exit-path` row, the coordinator's open item for
-/// exit and group-kill bookkeeping: it excepts exactly its `sites` count of
-/// sites in its functions, and any other site there is reported.
+/// The exit and group-kill bookkeeping's `exit-path` exception is closed
+/// (E1-13b): those paths build no list, so their row is converted too.
 #[test]
 fn e1_13_has_no_unreserved_lifecycle_allocations() {
     let inventory = inventory();
@@ -659,14 +658,8 @@ fn e1_13_has_no_unreserved_lifecycle_allocations() {
             .collect();
         std::fs::write(dump, list.join("\n")).unwrap();
     }
-    let exit_path: BTreeSet<(String, String)> = rows.iter()
-        .filter(|row| row["owner"] == "E1-13" && row["status"] == "exit-path")
-        .flat_map(sites_of)
-        .collect();
     let mut sites: Vec<String> = scan.unconditional_apis.iter()
-        .filter(|(site @ (file, _), _)| {
-            e1_13_file(file) && !elsewhere.contains(*site) && !exit_path.contains(*site)
-        })
+        .filter(|(site @ (file, _), _)| e1_13_file(file) && !elsewhere.contains(*site))
         .flat_map(|((file, function), apis)| {
             apis.iter().map(move |(line, api)| format!("{file}:{line} {function} ({api})"))
         })
@@ -679,22 +672,8 @@ fn e1_13_has_no_unreserved_lifecycle_allocations() {
         if row["owner"] != "E1-13" {
             continue;
         }
-        match row["status"].as_str() {
-            Some("converted") => {}
-            Some("exit-path") => {
-                let expected = row["sites"].as_u64()
-                    .unwrap_or_else(|| panic!("exit-path row has no `sites` count: {row}"));
-                let found: usize = sites_of(row).iter()
-                    .map(|site| scan.all_apis.get(site).map_or(0, Vec::len))
-                    .sum();
-                if found as u64 != expected {
-                    sites.push(format!(
-                        "exit-path row {} {} has {found} sites; it names {expected}",
-                        row["file"], row["functions"]
-                    ));
-                }
-            }
-            _ => sites.push(format!("row not converted: {} {}", row["file"], row["functions"])),
+        if row["status"] != "converted" {
+            sites.push(format!("row not converted: {} {}", row["file"], row["functions"]));
         }
     }
     assert!(sites.is_empty(), "E1-13 allocation sites ({}):\n{}", sites.len(), sites.join("\n"));

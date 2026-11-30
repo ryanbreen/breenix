@@ -1163,12 +1163,7 @@ impl ProcessScheduler {
                         process.exit_notifications.seed();
                     }
                     let parent_pid = process.parent;
-                    let process_name = process.name.clone();
-                    let children = if designated_init == Some(pid) {
-                        alloc::vec::Vec::new()
-                    } else {
-                        core::mem::take(&mut process.children)
-                    };
+                    let process_name = crate::process::LogName::of(&process.name);
 
                     // Extract FDs without closing them under the PM lock.
                     let fd_entries = process.take_fd_entries();
@@ -1240,13 +1235,14 @@ impl ProcessScheduler {
                         }
                     }
 
-                    manager.reparent_children_to_init(pid, &children);
-
-                    // Groups this exit leaves orphaned with a stopped member;
-                    // they are sent SIGHUP and SIGCONT outside PM. Asked once
-                    // per row: a signal death has already terminated the row
-                    // (`already_terminated`), and this is still its first ask.
-                    let orphaned_groups = manager.groups_orphaned_by_exit(pid, &children);
+                    // The children go to their reaper (init's stay with it),
+                    // and the groups this exit leaves orphaned with a stopped
+                    // member are marked, to be sent SIGHUP and SIGCONT outside
+                    // PM. Asked once per row: a signal death has already
+                    // terminated the row (`already_terminated`), and this is
+                    // still its first ask. These steps make no allocation
+                    // (E1-13b).
+                    let orphaned = manager.settle_exit_children(pid, designated_init != Some(pid));
                     {
                         gpu_owner = crate::gpu::exited_locked(manager, pid);
                     }
@@ -1267,7 +1263,7 @@ impl ProcessScheduler {
                         retirement_receipt,
                         report_claimed,
                         reported_exit_code,
-                        orphaned_groups,
+                        orphaned,
                         auto_reaped,
                         group_exited,
                         terminal_exit,
@@ -1293,7 +1289,7 @@ impl ProcessScheduler {
             retirement_receipt,
             report_claimed,
             reported_exit_code,
-            orphaned_groups,
+            orphaned,
             auto_reaped,
             group_exited,
             terminal_exit,
@@ -1317,8 +1313,8 @@ impl ProcessScheduler {
             }
 
 
-            for pgid in orphaned_groups {
-                crate::syscall::signal::signal_orphaned_group(pgid);
+            if orphaned {
+                crate::syscall::signal::signal_orphaned_groups();
             }
 
             if let Some(tid) = signal_wake {

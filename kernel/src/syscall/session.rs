@@ -98,13 +98,7 @@ pub fn sys_setsid() -> SyscallResult {
     // Create new session: set sid = pgid = pid, for every thread of the
     // process.
     let new_sid = pid;
-    for (_, row) in manager.iter_processes_mut() {
-        if row.thread_group_id.unwrap_or(row.id.as_u64()) == group {
-            row.sid = new_sid;
-            row.pgid = new_sid;
-            row.publish_identity();
-        }
-    }
+    manager.set_process_group(group, new_sid, Some(new_sid));
 
     log::info!(
         "sys_setsid: process {} created new session (sid={}, pgid={})",
@@ -333,12 +327,7 @@ pub fn sys_setpgid(pid: i32, pgid: i32) -> SyscallResult {
     }
 
     // Every thread of the target process joins the group.
-    for (_, row) in manager.iter_processes_mut() {
-        if row.thread_group_id.unwrap_or(row.id.as_u64()) == target_pid.as_u64() {
-            row.pgid = new_pgid;
-            row.publish_identity();
-        }
-    }
+    manager.set_process_group(target_pid.as_u64(), new_pgid, None);
 
     log::debug!(
         "sys_setpgid: set pgid of process {} to {}",
