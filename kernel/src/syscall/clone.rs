@@ -578,12 +578,10 @@ pub fn sys_clone_thread(
     child_process.pgid = parent.pgid;
     crate::tty::ctty::inherit(&mut child_process, parent);
     child_process.parent = Some(parent_pid);
-    // The child runs on the parent's address space (CLONE_VM, E2.8): one more
-    // row on it, under PROCESS_MANAGER, where rows join and leave.
+    // The child runs on the parent's address space (CLONE_VM, E2.8). It joins
+    // the space's rows below, once no refusal follows: a refused clone drops
+    // this row without leaving the space.
     child_process.address_space = parent.address_space.clone();
-    if let Some(space) = child_process.address_space.as_ref() {
-        space.add_row();
-    }
     child_process.thread_group_id = (flags & CLONE_THREAD != 0).then_some(parent_tg_id);
     // A thread shares its process's record locks (POSIX fcntl).
     if flags & CLONE_THREAD != 0 {
@@ -658,6 +656,11 @@ pub fn sys_clone_thread(
     // its lock owner through the terminated-state transition, so it joins now.
     if flags & CLONE_THREAD != 0 {
         child_process.lock_owner.join();
+    }
+    // One more row on the parent's address space, under PROCESS_MANAGER, where
+    // rows join and leave (E2.8); its exit leaves it.
+    if let Some(space) = child_process.address_space.as_ref() {
+        space.add_row();
     }
     manager.insert_process(child_pid, child_process);
 

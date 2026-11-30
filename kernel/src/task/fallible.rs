@@ -66,21 +66,6 @@ pub fn push_reserved<T>(buffer: &mut Vec<T>, value: T) {
     buffer.push(value);
 }
 
-/// Give `held` the items of `moved` without allocating, keeping the spare
-/// room a caller reserved in `held` when it has room for them, or else
-/// `moved`'s, when that has room for `held`'s items. When neither has, `held`
-/// becomes `moved` and its own items are dropped, as an assignment would.
-pub fn merge_reserved<T>(held: &mut Vec<T>, mut moved: Vec<T>) {
-    if held.capacity() - held.len() >= moved.len() {
-        held.append(&mut moved);
-    } else if moved.capacity() - moved.len() >= held.len() {
-        moved.append(held);
-        *held = moved;
-    } else {
-        *held = moved;
-    }
-}
-
 /// `collect` into room reserved for `len` items first; items past `len` are
 /// not taken.
 pub fn try_collect<T>(items: impl Iterator<Item = T>, len: usize) -> Result<Vec<T>, NoMemory> {

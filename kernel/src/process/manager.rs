@@ -365,6 +365,8 @@ impl ExecRoom {
 
 struct HeldExecRoom {
     null_stdio: crate::ipc::fd::NullStdio,
+    /// The new address space's allocation (`memory::address_space::reserve`).
+    space: crate::memory::address_space::SpaceSlot,
     ready: ReadyRoom,
     descriptors: crate::ipc::fd::ExecFdRoom,
     /// The entry the wait for the ended threads registers in.
@@ -401,7 +403,7 @@ impl ProcessManager {
     /// Major 8, DEV-98(2)): the image's `NullStdio`, the old root's entry, a
     /// ready-queue entry, the descriptor-table unshare and the deferred-close
     /// room (in `closes`) sized from the table now, and the new address
-    /// space's lifetime record. The old root's entry stays with the row, which
+    /// space's allocation (E2.8). The old root's entry stays with the row, which
     /// only exec's commit pushes to and which keeps its capacity when
     /// `exec_take_over_group` rekeys it.
     fn hold_exec_room(
@@ -425,9 +427,10 @@ impl ProcessManager {
         row.pending_old_page_tables.try_reserve(1).map_err(|_| NO_MEMORY)?;
         let descriptors = crate::ipc::fd::ExecFdRoom::try_prepare(&row.fd_table).map_err(|_| NO_MEMORY)?;
         closes.try_reserve(row.fd_table.cloexec_fd_count())?;
+        let space = crate::memory::address_space::reserve().map_err(|_| NO_MEMORY)?;
         let ready = self.reserve_ready_room()?;
         let waiter = crate::syscall::exec::reserve_other_threads_wait().map_err(|_| NO_MEMORY)?;
-        Ok(HeldExecRoom { null_stdio, ready, descriptors, waiter })
+        Ok(HeldExecRoom { null_stdio, space, ready, descriptors, waiter })
     }
 
     /// Check `pid`'s exec room again at its point of no return, under the
@@ -3708,14 +3711,14 @@ impl ProcessManager {
 
         super::fork::copy_process_state(parent, &mut child_process)?;
         Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
-        let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
+        let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
         // cannot be refused, so a refusal above does not drop them under PM
         // (#813, E1-13; tools/kmem-host-tests/tests/e1_13_lifecycle.rs).
         if let Some(table) = private_fds {
             child_process.fd_table = table.publish();
         }
-        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot);
+        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
         self.processes.insert(child_pid, child_process);
 
         // Lock-free trace: fork exit with child PID
@@ -3895,14 +3898,14 @@ impl ProcessManager {
         child_process.cmdline_area = parent.cmdline_area;
         super::fork::copy_process_state(parent, &mut child_process)?;
         Self::store_child_set_tid(memory, child_thread_id, child_pid)?;
-        let copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
+        let mut copy = Self::fork_scheduler_copy(&mut child_process, scheduler_copy)?;
         // The descriptor references are taken last: the steps after this
         // cannot be refused, so a refusal above does not drop them under PM
         // (#813, E1-13; tools/kmem-host-tests/tests/e1_13_lifecycle.rs).
         if let Some(table) = private_fds {
             child_process.fd_table = table.publish();
         }
-        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot);
+        self.publish_fork_child(parent_pid, child_pid, &mut child_process, memory, space_slot, copy.as_mut());
         self.processes.insert(child_pid, child_process);
 
         // Lock-free trace: fork exit with child PID
@@ -3931,7 +3934,10 @@ impl ProcessManager {
     /// parent's children list was reserved and whose scheduler copy was made
     /// before (E1-13): these steps cannot be refused. The child's address space
     /// is published in its row only now: a failure before this leaves the
-    /// table in unpublished custody, released after the PM unlock.
+    /// table in unpublished custody, released after the PM unlock. The
+    /// scheduler's copy (`scheduler_copy`) was cloned before the space
+    /// existed, so it takes its reference here too: the thread finds its
+    /// space from its first fault (E2.8).
     fn publish_fork_child(
         &mut self,
         parent_pid: ProcessId,
@@ -3939,11 +3945,15 @@ impl ProcessManager {
         child_process: &mut Process,
         memory: &mut Option<ForkChildMemory>,
         slot: crate::memory::address_space::SpaceSlot,
+        scheduler_copy: Option<&mut Thread>,
     ) {
         if let Some(parent) = self.processes.live_row_mut(&parent_pid) {
             parent.add_child(child_pid);
         }
         Self::publish_child_memory(child_process, memory, slot);
+        if let Some(thread) = scheduler_copy {
+            thread.address_space = child_process.address_space.clone();
+        }
         child_process.publish_identity();
         child_process.publish_fd_table();
         crate::task::exit_tally::record_start();
@@ -4400,7 +4410,7 @@ impl ProcessManager {
         let process = self
             .processes
             .live_row_mut(&pid)
-            .ok_or("Process not found during update")?;
+            .expect("exec process validated before its unshare");
         // The new address space, built here and committed below (E2.8).
         let mut space = crate::memory::address_space::Building::new(
             crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),
@@ -4863,6 +4873,7 @@ impl ProcessManager {
             // A program running with an identity its caller lacks starts
             // with descriptors 0 to 2 open (`NullStdio`).
             null_stdio,
+            space: space_slot,
             ready,
             descriptors,
             waiter,
@@ -4900,7 +4911,6 @@ impl ProcessManager {
         #[cfg(target_arch = "aarch64")]
         let new_entry_point = loaded_elf.entry_point;
 
-        let space_slot = crate::memory::address_space::reserve()?;
 
         // Preparation and reservations succeeded; publication below has no error return.
         let process = self
@@ -4993,7 +5003,7 @@ impl ProcessManager {
             thread.address_space = Some(new_space.clone());
         }
         if let Some(old_pt) = old_page_table {
-            process.pending_old_page_tables.push(old_pt);
+            crate::task::fallible::push_reserved(&mut process.pending_old_page_tables, old_pt);
         }
 
         // Update the main thread context for the new program
@@ -5323,6 +5333,7 @@ impl ProcessManager {
             // A program running with an identity its caller lacks starts
             // with descriptors 0 to 2 open (`NullStdio`).
             null_stdio,
+            space: space_slot,
             ready,
             descriptors,
             waiter,
@@ -5359,7 +5370,6 @@ impl ProcessManager {
         #[cfg(target_arch = "aarch64")]
         let new_entry_point = loaded_elf.entry_point;
 
-        let space_slot = crate::memory::address_space::reserve()?;
 
         // Preparation and reservations succeeded; publication below has no error return.
         let process = self
@@ -5727,7 +5737,7 @@ impl ProcessManager {
         let process = self
             .processes
             .live_row_mut(&pid)
-            .ok_or("Process not found during update")?;
+            .expect("exec process validated before its unshare");
         // The new address space, built here and committed below (E2.8).
         let mut space = crate::memory::address_space::Building::new(
             crate::memory::address_space::Mapping::new(process.limits.clone(), pid.as_u64()),

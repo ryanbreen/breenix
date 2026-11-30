@@ -1710,6 +1710,32 @@ The builder resolved these details against the code. Each has one sentence of re
   lets the fault handler resolve copy-on-write, first touches and stack growth under the address space's
   locks, and takes the fixup only when the mapping lock stays busy past its bounded try, because the table
   copy it replaces (`anon_map::prepare_write`) resolved those pages under PROCESS_MANAGER.
+- **Merged with E1-13 (#3371).** E1-13 made fork, clone, spawn and exec refuse allocations before
+  publication and moved exec's refusals before its point of no return; where its steps meet E2.8's
+  address space, these choices were made:
+  - *exec's new space is allocated by its preparation.* `hold_exec_room` takes the `SpaceSlot` that
+    E1-13's lifetime record held, because E2.8's `reserve()?` in the commit ran after the descriptor
+    table was unshared, a refusal past the point of no return. It reserves one superseded-root entry,
+    since `hand_off_address_space` moves no row's roots (`old_roots_on_address_space` and
+    `fallible::merge_reserved`, whose only caller was the heir merge, went with
+    `transfer_address_space`, and so did `lifecycle_sweep.rs`'s case for the helper).
+  - *A fork child's scheduler copy takes its space at publication.* E1-13 clones the scheduler's copy
+    of the child thread before `publish_child_memory` builds the space, so `publish_fork_child` gives the
+    copy the published `Arc`; without it the child's first fault would find no space.
+  - *clone joins the space's rows after its last refusal.* E1-13's refusal of the scheduler copy came
+    after E2.8's `add_row`, and a refused row never leaves, so the join moved beside the row insert.
+  - *The legacy `exec_process` bodies look the row up with `expect`.* Their `ok_or(...)?`, validated under
+    the same PROCESS_MANAGER hold, sat after E1-13's transfer marker and now sits between the unshare and
+    the commit, where E1-13's check forbids a refusal.
+  - *E1-13's checks follow the moved steps.* `e1_13_lifecycle.rs` names `.finish_into(space_slot)` where
+    it named `self.transfer_address_space(`, and `address_space::reserve(` where it named
+    `AddressSpaceLifetime::new()`; its old-root check reads E2.8's hand-off. Two checks were added for
+    the fork copy and the clone join. Against the merge commit, 7 of the file's 21 tests fail on these
+    properties.
+  - *`tests/fork_shared_address_space_test.py` stays, retargeted.* E2.8 had deleted it with the
+    hand-off it drove; E1-13 had edited it to follow `begin_fork`'s fallible copies, which no other host
+    test calls. It drives `begin_fork` through the shared `Arc` and checks that a refused thread copy
+    takes no PID or claim; the hand-off case stays with the row count.
 
 ### E2.9: restartable sleeping faults
 
