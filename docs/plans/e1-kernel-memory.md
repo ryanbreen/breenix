@@ -2485,6 +2485,30 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   [semget(2)](https://man7.org/linux/man-pages/man2/semget.2.html) and
   [shmget(2)](https://man7.org/linux/man-pages/man2/shmget.2.html).
 
+E1-17 follow-up, review findings 4 and 5 on #3349 (DEV-111(3a), DEV-39(2)):
+
+- Listing /dev/mqueue or /dev/shm stages its records in a 1 KiB stack batch (`ipc/object.rs`
+  `DirentBatch`) instead of a heap buffer of up to 64 KiB, and returns a short batch past it, because
+  [getdents(2)](https://man7.org/linux/man-pages/man2/getdents.2.html) lists no ENOMEM and permits a
+  short batch, so the listing now has no allocation to refuse.
+- A /dev/shm write whose first chunk cannot be backed returns ENOSPC instead of ENOMEM, because
+  [write(2)](https://man7.org/linux/man-pages/man2/write.2.html) gives ENOSPC for no room for the data
+  and lists no ENOMEM. A later chunk's refusal still returns the committed prefix.
+- Five calls keep ENOMEM for a refused allocation although their man pages list no errno for one:
+  `mq_timedsend` (the message copy), `mq_timedreceive` and `msgrcv` (the wait's registration, and
+  MSG_COPY's copy), `semctl` GETALL and SETALL (the value staging) and `shmdt` (its list of the
+  attachment's VMAs). No listed errno describes a refused allocation (EAGAIN would report a full or
+  empty queue), and POSIX (XSH 2.3) lets an implementation report errors beyond those it lists.
+  Removing these allocations means a per-queue message pool sized at `mq_open`, a per-thread wait entry
+  or a VMA walk that drops the address-space lock between unmaps, each a data-structure or lock-order
+  change that DEV-39(2) reserves for the coordinator.
+- `MessageStore::reserve` became `try_reserve_notification` in #3349 so the E1-17 allocation scan no
+  longer matches its `.reserve(` call. It makes 0 allocations, and its 2 doc comment references now
+  name it.
+- The scan reports `DirentBatch::push` by its method name, so the inventory keeps a converted row for each
+  listing (`MqDirectory::batch`, and `dirent` in a row of its own) that says it is a stack append, the
+  scan's documented practice for a same-named method of another type.
+
 #### E1-18 decisions (DEV-39(2), DEV-69)
 
 - E1-15 owns the BreenFS pressure callback at `fs/breenfs/vfs.rs:4323` (at `4bed3f65`) and must
