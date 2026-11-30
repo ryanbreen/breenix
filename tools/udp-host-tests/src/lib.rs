@@ -261,6 +261,37 @@ mod tests {
         assert_eq!(recv(&receiver, 16, 0).1.data, b"late");
     }
 
+    /// A port-unreachable error refused by IP output is counted and sends
+    /// nothing, so it gives its rate-limit allowance back: the next datagram
+    /// to a closed port draws its error, and the one after is still limited.
+    #[test]
+    fn e1_16_refused_icmp_error_returns_its_allowance() {
+        let _serial = serial();
+        // Later than the allowance any earlier check took at tick 0.
+        time::TICKS.store(1_000_000_000, Ordering::Relaxed);
+        let udp = [0x9c, 0x40, 0xb1, 0x57, 0, 8, 0, 0];
+        let packet = net::ipv4::Ipv4Packet::try_build(
+            [10, 0, 2, 7],
+            [10, 0, 2, 15],
+            net::ipv4::PROTOCOL_UDP,
+            64,
+            &udp,
+        )
+        .unwrap();
+        let ip = net::ipv4::Ipv4Packet::parse(&packet).unwrap();
+        let sent = || net::ICMP_OUTPUT.load(Ordering::Relaxed);
+        let (before, drops) = (sent(), net::icmp::rx_reply_drops());
+        let ((), refused) =
+            crate::fail_alloc::fail_nth(0, || net::icmp::send_port_unreachable(&ip, &udp));
+        assert!(refused, "IP output did not allocate");
+        assert_eq!((sent(), net::icmp::rx_reply_drops()), (before, drops + 1));
+        net::icmp::send_port_unreachable(&ip, &udp);
+        assert_eq!(sent(), before + 1, "the refused error kept its allowance");
+        net::icmp::send_port_unreachable(&ip, &udp);
+        assert_eq!(sent(), before + 1, "a second error in the same tick was sent");
+        time::TICKS.store(0, Ordering::Relaxed);
+    }
+
     #[test]
     fn dup_reference_keeps_binding_until_last_detached_release() {
         let _serial = serial();
@@ -776,7 +807,10 @@ pub mod arch_impl {
 }
 
 pub mod time {
+    /// The tick counter ICMP's error rate limit reads, held where a check sets it.
+    pub static TICKS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
     pub fn get_ticks() -> u64 {
-        0
+        TICKS.load(core::sync::atomic::Ordering::Relaxed)
     }
 }
