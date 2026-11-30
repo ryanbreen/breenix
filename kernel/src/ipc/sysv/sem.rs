@@ -210,7 +210,7 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
         if room < sleepers {
             let w = entry.obj.waiters.clone();
             drop(guard);
-            if !w.reserve(sleepers) {
+            if !w.try_reserve(sleepers) {
                 return err(ENOMEM);
             }
             room = sleepers;

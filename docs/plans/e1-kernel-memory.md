@@ -2527,7 +2527,7 @@ E1-17 follow-up, review of #3387 (DEV-39(2)):
 - A SEM_UNDO `semop` drops, in the same SEM table hold, an undo record it made for operations that did
   not apply, because exit applies each record a list holds, setting sem_otime and waking the set.
 - A `semop` that must sleep reserves room on the set's queue for the count it would make before it
-  counts itself (`Waiters::reserve`), with the table unlocked, and then tries the operations again,
+  counts itself (`Waiters::try_reserve`), with the table unlocked, and then tries the operations again,
   because reserving under the table would add a SEM-table-before-queue lock order. `semop_as` joins
   `sem.rs`'s inventory row for that call.
 - The SysV checks compile the production `state.rs`, `shm.rs` and `sem.rs` in shmem-api-host-tests with

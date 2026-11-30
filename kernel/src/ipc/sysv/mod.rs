@@ -148,7 +148,7 @@ impl Waiters {
     /// sleeper the object already counts registers without allocating. Takes
     /// the queue's lock, so it is called with no table locked. False when the
     /// queue cannot grow.
-    pub fn reserve(&self, sleepers: usize) -> bool {
+    pub fn try_reserve(&self, sleepers: usize) -> bool {
         self.queue.try_reserve_waiters(sleepers)
     }
 

@@ -98,7 +98,7 @@ impl Waiters {
     pub fn wake(&self) {}
     /// Room for `sleepers` registrations beyond those registered now, as
     /// `WaitQueueHead::try_reserve_waiters` grows the kernel's list.
-    pub fn reserve(&self, sleepers: usize) -> bool {
+    pub fn try_reserve(&self, sleepers: usize) -> bool {
         watch();
         let wanted = self.registered.load(Ordering::SeqCst) + sleepers;
         if self.room.load(Ordering::SeqCst) >= wanted {

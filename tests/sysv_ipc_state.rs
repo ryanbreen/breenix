@@ -419,6 +419,23 @@ fn undo_lists_belong_to_tasks_and_sets() {
     assert_eq!(u.take(b), None, "IPC_RMID dropped its only set");
 }
 
+/// A record dropped with `discard` is not applied, and the list's records
+/// for other sets stay.
+#[test]
+fn a_discarded_record_is_not_applied() {
+    let mut u = UndoLists::new();
+    let list = u.join(40).unwrap();
+    u.adjustments(list, 1, 1).unwrap()[0] = 2;
+    assert!(!u.holds(list, 3));
+    u.adjustments(list, 3, 2).unwrap();
+    assert!(u.holds(list, 3));
+    u.discard(list, 3);
+    assert!(!u.holds(list, 3));
+    assert_eq!(u.leave(40), Some(list));
+    assert_eq!(u.take(list), Some((1, vec![2])));
+    assert_eq!(u.take(list), None);
+}
+
 #[test]
 fn clone_sysvsem_shares_a_list_until_its_last_task_leaves() {
     let mut u = UndoLists::new();
