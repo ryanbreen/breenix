@@ -21,7 +21,7 @@ use crate::arch_impl::aarch64::gic;
 use crate::arch_impl::traits::{CpuOps, InterruptController};
 use crate::drivers::block_wait::AdmissionWait;
 use crate::task::completion::Completion;
-use crate::block::read_failure::VirtioReadFailure;
+use crate::block::read_failure::{VirtioReadFailure, WAITER_NO_MEMORY};
 use crate::task::waitqueue::WaitQueueHead;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, Ordering};
@@ -187,7 +187,9 @@ impl BlockMmioRequestGate {
                 return Ok((entry, io));
             }
             match ended {
-                Ok(WaitEnd::NoMemory) => return Err(PUBLICATION_REFUSED_ERROR),
+                // A read's waiter could not be allocated: a memory refusal
+                // before issue, which its caller retries once memory frees.
+                Ok(WaitEnd::NoMemory) => return Err(WAITER_NO_MEMORY),
                 Ok(WaitEnd::Killed) => return Err(PUBLICATION_REFUSED_ERROR),
                 Ok(_) => {}
                 Err(_) => return Err(NOT_SLEEPABLE_ERROR),
@@ -1279,7 +1281,9 @@ fn wait_for_slot(device_index: usize, io: IoContext, write: bool, submitted: boo
             // Once a prefix completed, retry the remaining reads if
             // their waiter could not be allocated.
             Ok(WaitEnd::NoMemory) if submitted => park::retry_pause(),
-            Ok(WaitEnd::NoMemory | WaitEnd::Killed) => return Err(PUBLICATION_REFUSED_ERROR),
+            // `submitted` is false, so this read is still pre-issue: a memory refusal.
+            Ok(WaitEnd::NoMemory) => return Err(WAITER_NO_MEMORY),
+            Ok(WaitEnd::Killed) => return Err(PUBLICATION_REFUSED_ERROR),
             Ok(_) => return Ok(()),
             Err(_) => return Err(NOT_SLEEPABLE_ERROR),
         }
@@ -1291,6 +1295,7 @@ fn admission_stage(reason: &'static str) -> &'static str {
         NOT_SLEEPABLE_ERROR => "gate-not-sleepable",
         EARLY_BOOT_BUSY_ERROR => "gate-early-boot-busy",
         PUBLICATION_REFUSED_ERROR => "gate-publish-refused",
+        WAITER_NO_MEMORY => "gate-waiter-no-memory",
         "Block MMIO request gate refused a kill-claimed thread" => "gate-kill-claimed",
         _ => "gate-wedged",
     }

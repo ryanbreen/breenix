@@ -200,14 +200,14 @@ fn staging_refusals_epoch_and_freeze() {
     let returned = std::rc::Rc::new(core::cell::Cell::new(None));
     let (hook_fs, hook_returned) = (fs.clone(), returned.clone());
     measurement::on_write_part(Some(Box::new(move || hook_returned.set(Some(freeze(&hook_fs))))));
-    let bytes = vec![0x5a; WRITE_PART + 4096];
+    let bytes = vec![0x5a; HOST_WRITE_PART + 4096];
     let written = write(&fs, &large, 0, &bytes);
     measurement::on_write_part(None);
     let frozen = returned.get().expect("the freeze ran between the parts").unwrap();
-    assert_eq!(written, Ok(WRITE_PART), "the second part is refused");
+    assert_eq!(written, Ok(HOST_WRITE_PART), "the second part is refused");
     assert!(frozen > before, "the first part is counted in the frozen epoch");
     assert_eq!(epoch(&fs), frozen);
-    assert_eq!(fs.getattr(large.ino).unwrap().size, WRITE_PART as u64);
+    assert_eq!(fs.getattr(large.ino).unwrap().size, HOST_WRITE_PART as u64);
     thaw(&fs);
     fs.shutdown("staging-refusals", u64::MAX).unwrap();
 }

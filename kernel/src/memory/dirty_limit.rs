@@ -11,8 +11,10 @@
 //! part's newly dirtied pages with one compare-and-add that fails if the
 //! global count would pass `limit`, so N concurrent writers cannot pass it by
 //! N writes. The one charge allowed past `limit` is a part admitted alone
-//! while its mount holds no other charge, which keeps BreenFS's progress
-//! rule; a part is at most `limit / 2`. Each mount's charge is a count of its
+//! while its mount holds no other charge and the global count is within
+//! `limit`, which keeps BreenFS's progress rule and lets one part at a time,
+//! across the mounts sharing the count, pass `limit`; a part is at most
+//! `limit / 2`. Each mount's charge is a count of its
 //! own ([`MountCharge`]) that the charge updates, and the lone part claims it
 //! while it reads 0, so two writers overlapping on one mount cannot both take it.
 //!
@@ -107,8 +109,10 @@ impl DirtyCount {
 
     /// Charge `pages` of `mount` before they become dirty. A part that would
     /// pass `limit` is admitted only as the lone part of a mount that holds
-    /// no charge: it claims the mount's count while it reads 0, so of writers that
-    /// overlap on one mount at most one is admitted past `limit`.
+    /// no charge, while the global count is within `limit`: it claims the
+    /// mount's count while it reads 0, so of writers that overlap on one
+    /// mount at most one is admitted past `limit`, and it adds to the global
+    /// count only from a value within `limit`, so one part at a time across the mounts is.
     pub fn try_charge(&self, mount: &MountCharge, pages: u64, limit: u64) -> Result<(), Throttle> {
         // The mount's count first, so a lone part's claim below sees the
         // mount's charges that are in progress.
@@ -128,15 +132,28 @@ impl DirtyCount {
             }
         }
         // Over the limit: withdraw from the mount, then claim the lone part's
-        // exception, which needs the mount's count to read 0.
+        // exception, which needs the mount's count to read 0 and the global
+        // count to be within `limit`, so one part at a time, across the mounts,
+        // passes it (#3384 review).
         mount.charged.fetch_sub(pages, Ordering::AcqRel);
         if mount
             .charged
             .compare_exchange(0, pages, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            self.charged.fetch_add(pages, Ordering::AcqRel);
-            return Ok(());
+            current = self.charged.load(Ordering::Acquire);
+            while current <= limit {
+                match self.charged.compare_exchange_weak(
+                    current,
+                    current.saturating_add(pages),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => return Ok(()),
+                    Err(seen) => current = seen,
+                }
+            }
+            mount.charged.fetch_sub(pages, Ordering::AcqRel);
         }
         Err(Throttle {
             charged: current,
@@ -166,6 +183,123 @@ impl DirtyCount {
     /// mount with dirty pages to freeze.
     pub fn over_background(&self, limits: &Limits) -> bool {
         self.charged() > limits.background
+    }
+
+    /// Move `mount`'s charge to `held`, the frames its dirty data holds now:
+    /// a charge taken for pages that did not become dirty, or pages that
+    /// became clean, are released, and pages that became dirty without a
+    /// charge are charged without the check. Its caller excludes the mount's
+    /// other charges and releases. Returns whether any charge was released.
+    pub fn settle(&self, mount: &MountCharge, held: u64) -> bool {
+        let charged = mount.charged();
+        if held < charged {
+            self.release(mount, charged - held);
+            true
+        } else {
+            if held > charged {
+                self.charge_unchecked(mount, held - charged);
+            }
+            false
+        }
+    }
+}
+
+/// How many throttled writers keep their arrival order. A writer that parks
+/// while this many are queued waits for room in the queue, unordered.
+pub const QUEUE_SLOTS: u64 = 64;
+const NO_TICKET: u64 = u64::MAX;
+
+/// Throttled writers retry in arrival order (11.5), so a light writer is not
+/// starved behind a heavy one: each takes a ticket when its charge fails, and
+/// only the ticket being served may charge. A writer that arrives while
+/// tickets are queued queues behind them instead of charging. The head leaves
+/// the queue when its charge fits, or when it is killed; a killed writer
+/// behind the head marks its ticket, and the head's departure skips it.
+///
+/// Live and marked tickets lie within `QUEUE_SLOTS` of the head, so each has
+/// a mark slot of its own.
+pub struct ArrivalQueue {
+    next: AtomicU64,
+    serving: AtomicU64,
+    left: [AtomicU64; QUEUE_SLOTS as usize],
+}
+
+impl ArrivalQueue {
+    pub const fn new() -> ArrivalQueue {
+        ArrivalQueue {
+            next: AtomicU64::new(0),
+            serving: AtomicU64::new(0),
+            left: [const { AtomicU64::new(NO_TICKET) }; QUEUE_SLOTS as usize],
+        }
+    }
+
+    /// Whether no writer is queued, so an arriving writer may charge.
+    pub fn idle(&self) -> bool {
+        let serving = self.serving.load(Ordering::SeqCst);
+        self.next.load(Ordering::SeqCst) == serving
+    }
+
+    /// Queue behind the writers already waiting. While the queue is full
+    /// there is no ticket: the writer waits for a departure and asks again.
+    pub fn enter(&self) -> Option<u64> {
+        let mut next = self.next.load(Ordering::SeqCst);
+        loop {
+            if next.wrapping_sub(self.serving.load(Ordering::SeqCst)) >= QUEUE_SLOTS {
+                return None;
+            }
+            match self.next.compare_exchange_weak(next, next + 1, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return Some(next),
+                Err(seen) => next = seen,
+            }
+        }
+    }
+
+    /// Whether `ticket` is the head, the one writer that may charge.
+    pub fn turn(&self, ticket: u64) -> bool {
+        self.serving.load(Ordering::SeqCst) == ticket
+    }
+
+    /// The head `ticket` leaves: its charge fit. The next live ticket becomes
+    /// the head.
+    pub fn depart(&self, ticket: u64) {
+        if self.serving.compare_exchange(ticket, ticket + 1, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            self.skip_marked(ticket + 1);
+        }
+    }
+
+    /// `ticket` leaves before its charge fit (its writer was killed). The
+    /// head departs; a ticket behind it is marked, and skipped when it would
+    /// become the head.
+    pub fn leave(&self, ticket: u64) {
+        if self.turn(ticket) {
+            self.depart(ticket);
+            return;
+        }
+        let slot = &self.left[(ticket % QUEUE_SLOTS) as usize];
+        slot.store(ticket, Ordering::SeqCst);
+        // The head can have reached this ticket before the mark landed.
+        if self.turn(ticket) && slot.compare_exchange(ticket, NO_TICKET, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            self.depart(ticket);
+        }
+    }
+
+    fn skip_marked(&self, mut head: u64) {
+        loop {
+            let slot = &self.left[(head % QUEUE_SLOTS) as usize];
+            if slot.compare_exchange(head, NO_TICKET, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                return;
+            }
+            if self.serving.compare_exchange(head, head + 1, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                return;
+            }
+            head += 1;
+        }
+    }
+}
+
+impl Default for ArrivalQueue {
+    fn default() -> Self {
+        ArrivalQueue::new()
     }
 }
 

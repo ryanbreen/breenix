@@ -35,7 +35,7 @@ pub struct WakeSignal {
 }
 
 impl WakeSignal {
-    fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             epoch: AtomicU64::new(0),
             #[cfg(not(test))]
@@ -75,6 +75,17 @@ impl WakeSignal {
             Ok(WaitEnd::Killed) | Err(_) => Err(INTERRUPTED),
         };
         if current_wait_must_unwind() { Err(INTERRUPTED) } else { result }
+    }
+    /// Host checks: a wait yields once, as `CommitSignal::wait` does, and
+    /// ends with EINTR as the thread's interrupted commit waits do.
+    #[cfg(test)]
+    pub fn wait(&self, observed: u64, deadline: Option<u64>) -> Result<(), Errno> {
+        let _ = (observed, deadline);
+        if INTERRUPTS.with(|count| count.replace(count.get().saturating_sub(1)) != 0) {
+            return Err(Errno(crate::syscall::errno::EINTR));
+        }
+        std::thread::yield_now();
+        Ok(())
     }
 }
 
