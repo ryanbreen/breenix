@@ -105,6 +105,13 @@ Each mechanism has an ID that the per-row sections and the fix list refer to.
   - 19% of `recv_from`.
 - **User space is not affected.** `memory.copy-bytes` (libc's user `memcpy`) is at 1.02×.
 - **Closing design.** Hand-written AArch64 routines that align the destination and then move 16 bytes per `ldp`/`stp` pair, unrolled to 64 bytes. They use `DC ZVA` for aligned zeroing when `DCZID_EL0` allows it. Overlap-correct `memmove` runs backwards when it must. Unaligned source loads are handled explicitly, so the routines stay correct under `+strict-align`. The routines are general AArch64 code, and they need no SIMD, so the kernel stays soft-float. Host property tests cover each source and destination alignment (0 to 15) and each length class against a reference copy.
+- **As built (F2), deviations from this design (DEV-39(2)):**
+  - The byte loops in the shipped kernel were the `rlibc` crate's strong `memcpy`, `memmove`, `memset` and `memcmp` (`kernel/Cargo.toml`, an ARM64-only dependency, and `extern crate rlibc` in `main_aarch64.rs`); compiler-builtins' copies are weak and were not linked. F2 removes `rlibc`, because two strong definitions cannot both link. `memcmp` and `bcmp` now come from compiler-builtins-mem, which the ARM64 kernel builds pass (53 of 53 kernel `build-std` sites in `run.sh`, `scripts/`, `docker/`, `xtask/` and `userland/bbench/` pass it).
+  - The destination is aligned to 8 bytes, not 16: an 8-byte-aligned `ldp`/`stp` of two X registers is aligned for `+strict-align`, and the hot callers (page zeroing, B-tree nodes, page-cache copies) are page-aligned anyway.
+  - When the source and destination differ modulo 8, the source is read as aligned words and each stored word is merged with two shifts, so no access is unaligned. A word is read only if it holds a byte of the source.
+  - Lengths under 16 bytes copy one word when both pointers are 8-byte aligned and bytes otherwise.
+  - T4 (§7) times the old byte loops in the same boot, kept as `breenix_kmem_ref_*` for that purpose only, instead of in a separate boot of the old kernel.
+  - The firmware framebuffer keeps byte accesses: `init_gop_framebuffer` registers its window with `mem_routines::register_aperture`, and a `memcpy`, `memmove` or `memset` range that touches it takes the byte loop. The reason: the console, the boot shadow copy and `BufferMut`'s slice operations reach that PCI aperture through these symbols. Parallels maps it partly Device (`parallels-loader/src/page_tables.rs:400-414`), where `DC ZVA` faults (Arm ARM, DC ZVA). The routines' wide paths and `DC ZVA` are for Normal memory only.
 
 ### M2. A stale toolchain `libc.so`: getpid per malloc, and mmap when contended
 

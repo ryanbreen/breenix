@@ -231,6 +231,9 @@ pub fn init_gop_framebuffer() -> Result<(), &'static str> {
     let hhdm_base = crate::arch_impl::aarch64::constants::HHDM_BASE;
     let virt_ptr = hhdm_base + base;
 
+    // Before the first draw: memcpy, memmove and memset keep byte accesses on
+    // this PCI aperture.
+    crate::arch_impl::aarch64::mem_routines::register_aperture(virt_ptr as usize, size as usize);
     GOP_FB_PTR.store(virt_ptr, Ordering::Relaxed);
     GOP_FB_LEN.store(size, Ordering::Relaxed);
     super::firmware_writes::register(virt_ptr as usize, size as usize);

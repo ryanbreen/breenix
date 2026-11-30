@@ -16,8 +16,8 @@
 // On non-aarch64, this binary is a stub. All real code is gated.
 #[cfg(target_arch = "aarch64")]
 extern crate alloc;
-#[cfg(target_arch = "aarch64")]
-extern crate rlibc; // Provides memcpy, memset, etc.
+// memcpy, memmove and memset come from kernel::arch_impl::aarch64::mem_routines;
+// memcmp and bcmp from compiler-builtins (build-std-features=compiler-builtins-mem).
 
 #[cfg(target_arch = "aarch64")]
 use core::panic::PanicInfo;
@@ -466,6 +466,8 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
             options(nostack, nomem, preserves_flags),
         );
     }
+    // memset may use DC ZVA from here: the MMU is on and RAM is mapped Normal.
+    kernel::arch_impl::aarch64::mem_routines::init();
     // The early-boot I/O token (design §6): held from here until the first
     // dispatch, so the storage drivers' early commands poll.
     kernel::task::park::mint_early_boot_io();
@@ -734,6 +736,7 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
     kernel::arch_impl::aarch64::ttbr0::init_asids();
     kernel::memory::kernel_stack::init();
     serial_println!("[boot] Memory management ready");
+    kernel::arch_impl::aarch64::mem_routines::self_measure();
     splash::stage(Stage::MemoryReady);
 
     // Initialize BTRT (requires memory and serial)

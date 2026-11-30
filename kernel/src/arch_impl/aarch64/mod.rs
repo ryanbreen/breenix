@@ -24,6 +24,7 @@ pub mod exception_frame;
 pub mod fpsimd;
 pub mod gic;
 pub mod irq_mask_account;
+pub mod mem_routines;
 pub mod mmu;
 pub mod mmio;
 pub mod paging;
