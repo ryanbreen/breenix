@@ -1015,8 +1015,20 @@ fn install_user_handler_x86_64(
     if let Some(addr) = trampoline_addr {
         target.write(addr, &super::trampoline::SIGNAL_TRAMPOLINE)?;
     }
-    fpu::export_signal(thread_id, |image| target.write(fp_addr, image))
-        .ok_or(PrepareWriteError::Retry)??;
+    // The xstate image is taken with interrupts masked (`export_signal`),
+    // into a buffer reserved before it, and written to the user stack after
+    // it, in the delivery's own interrupt state: in the return-to-user
+    // continuation that write may fault, sleep and restart like the rest of
+    // the frame (E2.9). A buffer that cannot be reserved leaves the signal
+    // pending (`Retry`).
+    let mut image = alloc::vec::Vec::new();
+    image.try_reserve_exact(fpu::frame_size()).map_err(|_| PrepareWriteError::Retry)?;
+    fpu::export_signal(thread_id, |exported| {
+        (exported.len() <= image.capacity()).then(|| image.extend_from_slice(exported))
+    })
+    .flatten()
+    .ok_or(PrepareWriteError::Retry)?;
+    target.write(fp_addr, &image)?;
     // SAFETY: SignalFrame is repr(C) plain data with no padding (types.rs
     // checks each size against its fields), and every field is initialized.
     let bytes = unsafe {
