@@ -89,6 +89,17 @@ mod uart_owner {
     pub static RESUME: StdMutex<Option<Receiver<()>>> = StdMutex::new(None);
     pub static SKIP: AtomicBool = AtomicBool::new(false);
     pub static ORDERED: AtomicUsize = AtomicUsize::new(0);
+    /// Another CPU owns the UART (production: its ticket is being served).
+    /// `acquire` and `acquire_ordered` would wait for it; `try_acquire` refuses.
+    pub static UART_HELD: AtomicBool = AtomicBool::new(false);
+    /// Acquisitions that would have waited for another CPU's ownership.
+    pub static BLOCKED: AtomicUsize = AtomicUsize::new(0);
+    /// Another CPU is inside the log capture rings (production: `State::capturing`
+    /// held by a stalled, skipped owner): capture refuses, as `capturing` does.
+    pub static CAPTURE_BUSY: AtomicBool = AtomicBool::new(false);
+    /// Stall the next census write before its first byte, as a descheduled
+    /// owner would, until resumed.
+    pub static CENSUS_STALL: StdMutex<Option<(Sender<()>, Receiver<()>)>> = StdMutex::new(None);
 
     pub struct Ownership<P>(
         Option<MutexGuard<'static, ()>>,
@@ -96,12 +107,18 @@ mod uart_owner {
     );
     impl<P> Ownership<P> {
         pub fn acquire() -> Self {
+            if UART_HELD.load(Ordering::Relaxed) {
+                BLOCKED.fetch_add(1, Ordering::Relaxed);
+            }
             Self(None, core::marker::PhantomData)
         }
         pub fn try_acquire() -> Option<Self> {
-            unreachable!()
+            (!UART_HELD.load(Ordering::Relaxed)).then(|| Self(None, core::marker::PhantomData))
         }
         pub fn acquire_ordered() -> Self {
+            if UART_HELD.load(Ordering::Relaxed) {
+                BLOCKED.fetch_add(1, Ordering::Relaxed);
+            }
             ORDERED.fetch_add(1, Ordering::Relaxed);
             if let Some(tx) = ATTEMPT.lock().unwrap().take() {
                 tx.send(()).unwrap();
@@ -112,11 +129,25 @@ mod uart_owner {
     }
     /// The kernel log (`/proc/kmsg`): what capture alone put there.
     pub static CAPTURED: StdMutex<String> = StdMutex::new(String::new());
-    pub fn capture_only<P>(args: core::fmt::Arguments) {
+    /// As `uart_owner::capture_only`: own the UART, then capture the whole
+    /// record unless the capture exclusion is busy, which drops it.
+    pub fn capture_only<P>(args: core::fmt::Arguments) -> bool {
         use core::fmt::Write;
+        let _ownership = Ownership::<P>::acquire();
+        if CAPTURE_BUSY.load(Ordering::Relaxed) {
+            return false;
+        }
         CAPTURED.lock().unwrap().write_fmt(args).unwrap();
+        true
     }
     pub fn write<P, const TEE: bool>(_: Writer, bytes: &[u8], _: Kind, _: &mut Ownership<P>) {
+        if bytes.starts_with(b"[TTBR0_ASID_CENSUS") {
+            let stall = CENSUS_STALL.lock().unwrap().take();
+            if let Some((stalled, resume)) = stall {
+                stalled.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        }
         for &byte in bytes {
             WIRE.lock().unwrap().push(byte);
             if bytes == b"\r\n" && byte == b'\r' {

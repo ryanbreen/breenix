@@ -158,37 +158,55 @@ fn serial_tx_drain_inflight_or_stopped() {
     assert_eq!(&*WIRE.lock().unwrap(), b"in flight recovered stopped");
 }
 
+
 // F4: process lifecycle records (`breadcrumb`, `lifecycle_diagnostic`, `census_due`).
 
+use crate::uart_owner::{BLOCKED, CAPTURED, CAPTURE_BUSY, CENSUS_STALL, UART_HELD};
+
+/// Start a case with the UART free, the census written and the exit lines
+/// captured: an ordinary record writes out what an earlier case left.
 fn lifecycle_reset(level: crate::LevelFilter) {
-    WIRE.lock().unwrap().clear();
-    crate::uart_owner::CAPTURED.lock().unwrap().clear();
-    crate::MAX_LEVEL.store(level as usize, Ordering::Relaxed);
+    UART_HELD.store(false, Ordering::Relaxed);
+    CAPTURE_BUSY.store(false, Ordering::Relaxed);
+    SKIP.store(false, Ordering::Relaxed);
+    crate::MAX_LEVEL.store(crate::LevelFilter::Info as usize, Ordering::Relaxed);
     crate::IRQ_ENABLED.store(true, Ordering::Relaxed);
-    CENSUS_DUE.store(false, Ordering::Relaxed);
     TX_TID.store(1, Ordering::Release);
+    emit::<true, false, false>(Writer::Kernel, b"reset\n", log::Level::Info, true);
+    WIRE.lock().unwrap().clear();
+    CAPTURED.lock().unwrap().clear();
+    BLOCKED.store(0, Ordering::Relaxed);
+    crate::MAX_LEVEL.store(level as usize, Ordering::Relaxed);
 }
 
 fn wire() -> String {
     String::from_utf8(WIRE.lock().unwrap().clone()).unwrap()
 }
 
+fn captured() -> String {
+    CAPTURED.lock().unwrap().clone()
+}
+
 fn census(tagged: u64) -> String {
     format!("[TTBR0_ASID_CENSUS:untagged=0:tagged={tagged}:kernel=0:cleared=0]\n")
+}
+
+fn exit_line(pid: u64) {
+    lifecycle_diagnostic(format_args!("[syscall] exit({}) pid={} name={}\n", 0, pid, "/bin/true"));
+}
+
+fn exit_text(pid: u64) -> String {
+    format!("[syscall] exit(0) pid={pid} name=/bin/true\n")
 }
 
 #[test]
 fn serial_lifecycle_records_write_no_uart_byte() {
     lifecycle_reset(crate::LevelFilter::Info);
     breadcrumb(b'F');
-    lifecycle_diagnostic(format_args!("[syscall] exit({}) pid={} name={}\n", 0, 7, "/bin/true"));
+    exit_line(7);
     census_due();
     assert_eq!(wire(), "", "a lifecycle record waited on the UART");
-    assert_eq!(
-        *crate::uart_owner::CAPTURED.lock().unwrap(),
-        "[syscall] exit(0) pid=7 name=/bin/true\n",
-        "the exit line left the kernel log"
-    );
+    assert_eq!(captured(), exit_text(7), "the exit line left the kernel log");
 }
 
 #[test]
@@ -214,22 +232,143 @@ fn serial_lifecycle_census_precedes_the_next_record() {
     assert!(TX.lock().push(b"SUITE x PASS\n"));
     send_queued();
     assert_eq!(wire(), census(6) + "SUITE x PASS\n");
+}
 
-    // Raw records (breadcrumbs, lockup reports) and emergency output leave it due.
-    WIRE.lock().unwrap().clear();
+/// Each of these four writers, reaching the UART after an exit, puts a census at least
+/// as recent as that exit ahead of its record: raw records (breadcrumbs, the
+/// lockup report), emergency output, a record logged with interrupts masked,
+/// and a breadcrumb that does not wait.
+#[test]
+fn serial_lifecycle_census_precedes_every_writer() {
+    lifecycle_reset(crate::LevelFilter::Info);
+    let tagged = &crate::arch_impl::aarch64::ttbr0::TAGGED;
+    tagged.store(7, Ordering::Relaxed);
     census_due();
     Line::new().text("raw\n");
+    tagged.store(8, Ordering::Relaxed);
+    census_due();
     TeeLine::unattributed().text("panic\n");
-    assert_eq!(wire(), "raw\npanic\n");
-    emit::<true, false, false>(Writer::Kernel, b"log\n", log::Level::Info, true);
-    assert_eq!(wire(), "raw\npanic\n".to_string() + &census(6) + "log\n");
+    tagged.store(9, Ordering::Relaxed);
+    census_due();
+    crate::IRQ_ENABLED.store(false, Ordering::Relaxed);
+    TeeLine::with_level(log::Level::Info).text("masked\n");
+    crate::IRQ_ENABLED.store(true, Ordering::Relaxed);
+    tagged.store(10, Ordering::Relaxed);
+    census_due();
+    assert!(try_write(b"crumb\n"));
+    assert_eq!(
+        wire(),
+        census(7) + "raw\n" + &census(8) + "panic\n" + &census(9) + "masked\n" + &census(10) + "crumb\n",
+        "a record reached the UART ahead of the census its exit asked for"
+    );
+}
+
+/// The idle loop writes a due census: the last exit before a gate's cutoff
+/// may be followed by no record at all.
+#[test]
+fn serial_lifecycle_idle_loop_writes_a_due_census() {
+    lifecycle_reset(crate::LevelFilter::Info);
+    crate::arch_impl::aarch64::ttbr0::TAGGED.store(11, Ordering::Relaxed);
+    census_due();
+    write_notices_from_thread();
+    assert_eq!(wire(), census(11), "a due census waited for a record that may never come");
+}
+
+/// An owner stalls before its census reaches the wire, and a waiter skips it
+/// (after 100 ms on the hardware) to write its own record: the census still
+/// comes first.
+#[test]
+fn serial_lifecycle_census_survives_an_owner_takeover() {
+    lifecycle_reset(crate::LevelFilter::Info);
+    crate::arch_impl::aarch64::ttbr0::TAGGED.store(12, Ordering::Relaxed);
+    census_due();
+    let (stalled_tx, stalled_rx) = mpsc::channel();
+    let (resume_tx, resume_rx) = mpsc::channel();
+    *CENSUS_STALL.lock().unwrap() = Some((stalled_tx, resume_rx));
+    let first = std::thread::spawn(|| {
+        emit::<true, false, false>(Writer::Kernel, b"first\n", log::Level::Info, true);
+    });
+    stalled_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    SKIP.store(true, Ordering::Relaxed);
+    emit::<true, false, false>(Writer::Kernel, b"second\n", log::Level::Info, true);
+    resume_tx.send(()).unwrap();
+    first.join().unwrap();
+    SKIP.store(false, Ordering::Relaxed);
+    let wire = wire();
+    assert!(
+        wire.starts_with(&census(12)),
+        "a record overtook the census of the exit before it: {wire:?}"
+    );
+    assert!(wire.ends_with("first\n"), "{wire:?}");
+}
+
+/// A capture refused while another CPU is inside the capture rings keeps the
+/// exit line: a later drain (here the idle loop's) puts it in the kernel log.
+#[test]
+fn serial_lifecycle_exit_line_survives_a_busy_capture() {
+    lifecycle_reset(crate::LevelFilter::Info);
+    CAPTURE_BUSY.store(true, Ordering::Relaxed);
+    exit_line(13);
+    CAPTURE_BUSY.store(false, Ordering::Relaxed);
+    write_notices_from_thread();
+    assert_eq!(captured(), exit_text(13), "the only copy of an exit line was dropped");
+    assert_eq!(wire(), "");
+}
+
+/// An exit does not wait for another CPU's UART ownership; its line reaches
+/// the kernel log with the next record.
+#[test]
+fn serial_lifecycle_exit_waits_on_no_uart_owner() {
+    lifecycle_reset(crate::LevelFilter::Info);
+    UART_HELD.store(true, Ordering::Relaxed);
+    exit_line(14);
+    assert_eq!(BLOCKED.load(Ordering::Relaxed), 0, "an exit waited for another CPU's UART ownership");
+    UART_HELD.store(false, Ordering::Relaxed);
+    emit::<true, false, false>(Writer::Kernel, b"next\n", log::Level::Info, true);
+    assert_eq!(captured(), exit_text(14));
+    assert_eq!(wire(), "next\n");
+}
+
+/// While another CPU owns the UART, exit lines wait in fixed slots (32). Only
+/// the 33rd exit, which finds 32 of 32 slots taken, waits for ownership, and it captures
+/// 33 of 33 lines, oldest first.
+#[test]
+fn serial_lifecycle_full_exit_queue_waits_once() {
+    lifecycle_reset(crate::LevelFilter::Info);
+    UART_HELD.store(true, Ordering::Relaxed);
+    for pid in 100..133 {
+        exit_line(pid);
+    }
+    assert_eq!(
+        BLOCKED.load(Ordering::Relaxed),
+        1,
+        "only the exit that finds every slot taken may wait for the UART"
+    );
+    UART_HELD.store(false, Ordering::Relaxed);
+    let expected: String = (100..133).map(exit_text).collect();
+    assert_eq!(captured(), expected, "an exit line was lost or reordered");
+    assert_eq!(wire(), "");
 }
 
 #[test]
 fn serial_lifecycle_debug_level_restores_serial_copies() {
     lifecycle_reset(crate::LevelFilter::Debug);
     breadcrumb(b'F');
-    lifecycle_diagnostic(format_args!("[syscall] exit({}) pid={} name={}\n", 0, 7, "/bin/true"));
-    assert_eq!(wire(), "F[syscall] exit(0) pid=7 name=/bin/true\n");
+    exit_line(7);
+    assert_eq!(wire(), "F".to_string() + &exit_text(7));
+    lifecycle_reset(crate::LevelFilter::Info);
+}
+
+/// A debug breadcrumb does not wait for another CPU's UART ownership: it is
+/// written only if the UART is free (`try_write`).
+#[test]
+fn serial_lifecycle_debug_breadcrumb_waits_on_no_owner() {
+    lifecycle_reset(crate::LevelFilter::Debug);
+    UART_HELD.store(true, Ordering::Relaxed);
+    breadcrumb(b'6');
+    assert_eq!(BLOCKED.load(Ordering::Relaxed), 0, "a breadcrumb waited for another CPU's UART ownership");
+    UART_HELD.store(false, Ordering::Relaxed);
+    breadcrumb(b'7');
+    assert_eq!(wire(), "7");
     lifecycle_reset(crate::LevelFilter::Info);
 }
