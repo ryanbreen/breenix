@@ -290,6 +290,14 @@ class Symbolizer:
         return self.cache.get((path, address), f"0x{address:x}")
 
 
+def sha256_of(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def _content_key(path):
     data = path.read_bytes()
     return len(data), hashlib.sha256(data).digest()
@@ -467,6 +475,9 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
     user_functions = Counter()
     user_images = Counter()
     ambiguous = set()
+    # The SHA-256 of each host ELF a guest path resolved to, so a later
+    # re-analysis can tell whether it reads the same files.
+    used_elves = {}
     pending = defaultdict(list)
     for sample in samples:
         if sample["flags"] & (FLAG_EL1 | FLAG_MASKED_RETURN):
@@ -484,6 +495,8 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
                                   f"[inode {image['ino']} on mount {image['mount']}]")
         user_images[guest] += 1
         host = elves.find(guest)
+        if host is not None and guest not in used_elves:
+            used_elves[guest] = sha256_of(host)
         if host is None and elves.is_ambiguous(guest):
             ambiguous.add(Path(guest).name)
         if image["pgoff"] == 2**64 - 1 or host is None or symbolizer is None:
@@ -541,6 +554,7 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
                     "mean_us": seconds(row["time"]) / row["count"] * 1e6 if row["count"] else None}
                    for row in dump["faults"]],
         "block": [{**row, "total_s": seconds(row["time"])} for row in dump["block"]],
+        "elves": used_elves,
         "images": len(dump["images"]), "images_dropped": dump["images_dropped"],
         "names_dropped": dump["names_dropped"],
     }

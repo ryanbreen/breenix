@@ -22,6 +22,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import os
+import posixpath
 import re
 from pathlib import Path
 import shutil
@@ -106,6 +107,8 @@ class ProfileRig(rig.Rig):
         self.kernel = kernel
         self.profiling = None
         self.bprof = None
+        # The ELFs uploaded under other names, as kept in OUT (`save_run_elves`).
+        self.run_elves = None
 
     def boot(self):
         disk = self.run_dir / "breenix-disk.raw"
@@ -185,10 +188,12 @@ class ProfileRig(rig.Rig):
             dump = bprof_report.parse_dump(local.read_bytes())
             guest_names = guest_paths(guest, self.bin("breenix", "bprof"), dump)
             dump["names"].update(guest_names)
-            guests = guest_elves(guest.home, self.inputs)
-            guests[f"{guest.home}/bbench/bin/bprof"] = self.bprof
+            if self.run_elves is None:
+                guests = guest_elves(guest.home, self.inputs)
+                guests[f"{guest.home}/bbench/bin/bprof"] = self.bprof
+                self.run_elves = save_run_elves(out, guests)
             report = bprof_report.analyse(dump, self.kernel,
-                                          bprof_report.index_elves(userland_elves(), guests),
+                                          bprof_report.index_elves(userland_elves(), self.run_elves),
                                           bprof_report.Symbolizer(bprof_report.find_symbolizer()))
         for row in rows_of(case):
             directory = out / row.id
@@ -256,12 +261,40 @@ def timed_seconds(directory):
         return None
 
 
+RUN_ELVES = "elves.json"
+
+
+def save_run_elves(out, guests):
+    """Keep the ELFs the run uploaded under other names (its verified clones of the
+    bbench builds, and bprof) in OUT/elves, mapped by guest path in OUT/elves.json,
+    so a later --reanalyse reads these and not a later build's. Returns the map
+    with OUT's copies."""
+    directory = out / "elves"
+    directory.mkdir(parents=True, exist_ok=True)
+    saved = {}
+    for guest, host in sorted(guests.items()):
+        if not Path(host).is_file():
+            continue
+        copy = directory / posixpath.basename(guest)
+        copy.unlink(missing_ok=True)
+        rig.run_command(["cp", "-c", host, copy])
+        saved[guest] = copy
+    (out / RUN_ELVES).write_text(json.dumps(
+        {guest: str(copy.relative_to(out)) for guest, copy in saved.items()}, indent=1) + "\n")
+    return saved
+
+
 def reanalyse(out, rows):
-    """Rewrite each row's report from its saved dump, against OUT's profiled kernel."""
+    """Rewrite each row's report from its saved dump, against OUT's profiled kernel,
+    the ELFs the run kept (OUT/elves.json) and the guest names it saved. An ELF whose
+    SHA-256 is not the one the row's previous report recorded for that guest path
+    stops the re-analysis, so a saved profile is never symbolized against another
+    build (claim-lint:ok: userland/bbench/test_profile_rig.py ReanalyseTest)."""
     kernel = out / "kernel-aarch64-profile"
+    if not (out / RUN_ELVES).is_file():
+        raise ValueError(f"{out} keeps no ELFs ({RUN_ELVES}): profile the rows again")
+    guests = {guest: out / copy for guest, copy in json.loads((out / RUN_ELVES).read_text()).items()}
     symbolizer = bprof_report.Symbolizer(bprof_report.find_symbolizer())
-    guests = guest_elves()
-    guests[f"{rig.BREENIX_HOME}/bbench/bin/bprof"] = BPROF
     elves = bprof_report.index_elves(userland_elves(), guests)
     for row_id in rows:
         directory = out / row_id
@@ -269,8 +302,19 @@ def reanalyse(out, rows):
         if not dump_path.exists():
             continue
         info = json.loads((directory / "row.json").read_text())
-        report = bprof_report.analyse(bprof_report.parse_dump(dump_path.read_bytes()), kernel,
-                                      elves, symbolizer)
+        previous = json.loads((directory / "report.json").read_text()).get("elves")
+        if previous is None:
+            raise ValueError(f"{row_id}: its report records no ELF digests: profile it again")
+        dump = bprof_report.parse_dump(dump_path.read_bytes())
+        names_path = directory / "guest-names.json"
+        if names_path.exists():
+            dump["names"].update({(mount, ino): name
+                                  for mount, ino, name in json.loads(names_path.read_text())})
+        report = bprof_report.analyse(dump, kernel, elves, symbolizer)
+        changed = sorted(guest for guest, digest in report["elves"].items()
+                         if previous.get(guest) != digest)
+        if changed:
+            raise ValueError(f"{row_id}: not the ELF the run used for {', '.join(changed)}")
         (directory / "report.md").write_text(
             bprof_report.render(f"{row_id} (case {info['case']})", report))
         (directory / "report.json").write_text(json.dumps(report, indent=1) + "\n")
