@@ -583,19 +583,20 @@ fn shrink_drops_clean_unpinned_entries_from_the_cold_end() {
     let group = WriteGroup::hold(&*device, Arc::new(|| {}));
     cache.write(&*device, group, 3, &[3; SIZE]).unwrap();
 
-    // One frame is three charged entries: 4, 5 and 6, after skipping 1 and 2.
+    // One frame is `per_frame` charged entries from 4 on, after skipping 1
+    // and 2 (3 is dirty, so not on the LRU).
+    let per_frame = 4096usize.div_ceil(CHARGED_SIZE) as u64;
+    assert!((2..=6).contains(&per_frame), "the fixture needs several sector entries per frame");
     let before = shrink_visits();
     assert_eq!(cache.shrink(1), 1);
-    assert_eq!(shrink_visits() - before, 5);
-    for (block, status) in [
-        (1, Some(BufferStatus::Clean)),
-        (2, Some(BufferStatus::Clean)),
-        (3, Some(BufferStatus::Dirty)),
-        (4, None),
-        (5, None),
-        (6, None),
-        (7, Some(BufferStatus::Clean)),
-    ] {
+    assert_eq!(shrink_visits() - before, 2 + per_frame);
+    let freed = 4..4 + per_frame;
+    for block in 1..=4 + per_frame {
+        let status = match block {
+            3 => Some(BufferStatus::Dirty),
+            _ if freed.contains(&block) => None,
+            _ => Some(BufferStatus::Clean),
+        };
         assert_eq!(cache.status(&*device, block), status, "block {block}");
     }
     drop(pins);
@@ -604,7 +605,7 @@ fn shrink_drops_clean_unpinned_entries_from_the_cold_end() {
     let held = cache.hold_state();
     assert_eq!(cache.shrink(4), 0);
     drop(held);
-    assert_eq!(cache.status(&*device, 7), Some(BufferStatus::Clean));
+    assert_eq!(cache.status(&*device, freed.end), Some(BufferStatus::Clean));
 
     // Pinned entries at the cold end end the scan at its visit bound.
     let cache = BufferCache::with_capacity(HostWait::new(device.clone()), 64 * CHARGED_SIZE);

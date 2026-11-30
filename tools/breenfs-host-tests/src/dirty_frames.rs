@@ -540,7 +540,7 @@ fn random_step(seed: &mut u64) -> Step {
 fn extent_page(fs: &Fs, ino: u64, index: u64) -> Vec<u8> {
     let mut page = vec![0u8; BS];
     let state = fs.inner.state.lock();
-    let result = state.files.read_runs(&fs.data_reader(), ino, index * BS as u64, &mut page, &mut |_, _| {}, None);
+    let result = state.files.read_runs(fs.inner.data.as_ref(), ino, index * BS as u64, &mut page, &mut |_, _| {}, None);
     assert!(result.is_ok(), "the open view failed to read page {index}");
     page
 }

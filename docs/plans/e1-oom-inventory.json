@@ -107,14 +107,14 @@
    "file": "kernel/src/block/cache.rs",
    "owner": "E1-18",
    "error": "OutOfMemory for dirty staging; clean retention can run uncached",
-   "rollback": "dirty staging preserves prior bytes; refused clean snapshots release their charge and publish no entry",
+   "rollback": "dirty staging preserves prior bytes; refused clean snapshots (frames, or a slab copy below a frame) release their charge and publish no entry",
    "functions": [
-    "Buffer::try_snapshot",
     "BufferCache::begin",
     "BufferCache::stage",
     "BufferIndex::merge_leaves",
     "BufferIndex::try_insert",
-    "Index::insert_reserved"
+    "Index::insert_reserved",
+    "Storage::try_copy"
    ],
    "status": "converted"
   },

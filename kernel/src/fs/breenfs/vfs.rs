@@ -2801,13 +2801,6 @@ impl Fills {
         true
     }
 
-    fn keep_resident(&mut self, run: DeferredRun) {
-        // Reusing resident runs is optional when memory is tight.
-        if self.done.try_reserve(1).is_ok() {
-            self.done.push((run, true));
-        }
-    }
-
     fn want(&mut self, run: DeferredRun) -> Result<(), ReadError> {
         self.wanted.try_reserve(1).map_err(|_| ReadError::Device(BlockError::OutOfMemory))?;
         self.wanted.push(run);
@@ -2817,10 +2810,9 @@ impl Fills {
     /// Read the runs the pass recorded, with the lock released, straight
     /// into `buf`, which holds the file's bytes from `off`.
     fn fetch<W: Wait + 'static>(&mut self, fs: &BreenFs<W>, buf: &mut [u8], off: u64) -> Result<(), Errno> {
-        let reader = fs.data_reader();
         for run in self.wanted.drain(..) {
             preemption_point();
-            let blocks = read_run(&reader, &run)?;
+            let blocks = read_run(fs.inner.data.as_ref(), &run)?;
             let skip = (run.lo - run.first) as usize;
             let take = (run.hi - run.lo) as usize;
             let at = (run.lo - off) as usize;
@@ -2831,20 +2823,12 @@ impl Fills {
         Ok(())
     }
 }
-struct PassFills<'f, W: Wait> {
+struct PassFills<'f> {
     fills: &'f mut Fills,
-    cache: &'f BufferCache<W>,
-    data: &'f DataBlocks,
 }
-impl<W: Wait> ops::Deferral for PassFills<'_, W> {
+impl ops::Deferral for PassFills<'_> {
     fn filled(&mut self, run: &DeferredRun, _: &mut [u8]) -> bool {
         self.fills.filled(run)
-    }
-    fn keep_resident(&mut self, run: DeferredRun) {
-        self.fills.keep_resident(run);
-    }
-    fn resident(&mut self, phys: u64, blocks: usize, bytes: &mut [u8]) -> bool {
-        self.cache.read_resident(self.data, phys, blocks, bytes)
     }
     fn want(&mut self, run: DeferredRun) -> Result<(), ReadError> {
         self.fills.want(run)
@@ -2868,21 +2852,16 @@ impl Staged {
         !self.wanted.is_empty() || !self.nodes.is_empty()
     }
 }
-struct StagedFills<'f, W: Wait> {
+struct StagedFills<'f> {
     staged: &'f mut Staged,
-    cache: &'f BufferCache<W>,
-    data: &'f DataBlocks,
 }
-impl<W: Wait> ops::Deferral for StagedFills<'_, W> {
+impl ops::Deferral for StagedFills<'_> {
     fn filled(&mut self, run: &DeferredRun, out: &mut [u8]) -> bool {
         let Some((_, bytes)) = self.staged.pages.iter().find(|(staged, _)| staged == run) else {
             return false;
         };
         out.copy_from_slice(bytes);
         true
-    }
-    fn resident(&mut self, phys: u64, blocks: usize, bytes: &mut [u8]) -> bool {
-        self.cache.read_resident(self.data, phys, blocks, bytes)
     }
     fn want(&mut self, run: DeferredRun) -> Result<(), ReadError> {
         self.staged.wanted.try_reserve(1).map_err(|_| ReadError::Device(BlockError::OutOfMemory))?;
@@ -2971,11 +2950,9 @@ impl<W: Wait + 'static> PassOp<W> for ReadOp<'_> {
                 }
                 let mut deferral = PassFills {
                     fills: &mut self.fills,
-                    cache: fs.inner.cache.buffers(),
-                    data: &fs.inner.data,
                 };
                 let result = state.files.read_runs(
-                    &fs.data_reader(), ino, pos, &mut self.buf[done..end], &mut |_, _| {},
+                    fs.inner.data.as_ref(), ino, pos, &mut self.buf[done..end], &mut |_, _| {},
                     Some(&mut deferral),
                 );
                 state.read_result(result)?;
@@ -3013,11 +2990,9 @@ impl<W: Wait + 'static> PassOp<W> for ViewRead<'_> {
         let buf = &mut *self.buf;
         let mut deferral = PassFills {
             fills: &mut self.fills,
-            cache: fs.inner.cache.buffers(),
-            data: &fs.inner.data,
         };
         let result = state.files.files.with_read_root(self.id, &self.closed, |files| {
-            files.read_runs(&fs.data_reader(), ino, off, buf, &mut |_, _| {}, Some(&mut deferral))
+            files.read_runs(fs.inner.data.as_ref(), ino, off, buf, &mut |_, _| {}, Some(&mut deferral))
         });
         let result = state.observed(result)?;
         let read = state.read_result(result)?;
@@ -3084,20 +3059,12 @@ impl FrameFills {
         Ok(())
     }
 }
-struct FrameDeferral<'f, W: Wait> {
+struct FrameDeferral<'f> {
     fills: &'f mut FrameFills,
-    cache: &'f BufferCache<W>,
-    data: &'f DataBlocks,
 }
-impl<W: Wait> ops::Deferral for FrameDeferral<'_, W> {
+impl ops::Deferral for FrameDeferral<'_> {
     fn filled(&mut self, run: &DeferredRun, _: &mut [u8]) -> bool {
         self.fills.runs.filled(run)
-    }
-    fn keep_resident(&mut self, run: DeferredRun) {
-        self.fills.runs.keep_resident(run);
-    }
-    fn resident(&mut self, phys: u64, blocks: usize, bytes: &mut [u8]) -> bool {
-        self.cache.read_resident(self.data, phys, blocks, bytes)
     }
     fn want(&mut self, run: DeferredRun) -> Result<(), ReadError> {
         if let Some((_, cause)) = self.fills.failed.iter().find(|(failed, _)| *failed == run) {
@@ -3128,7 +3095,7 @@ impl<W: Wait + 'static> PassOp<W> for FillOp<'_> {
         fills.runs.restart();
         pages.forget_outcomes();
         let data = &*fs.inner.data;
-        let mut deferral = FrameDeferral { fills, cache: fs.inner.cache.buffers(), data };
+        let mut deferral = FrameDeferral { fills };
         if let Some((id, closed)) = view {
             let offset = pages.first().saturating_mul(BLOCK_SIZE as u64);
             let len = pages.len() * BLOCK_SIZE;
@@ -5296,18 +5263,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             None => false,
         };
         {
-            // Retire stale clean data-cache entries for the blocks N allocated,
-            // still before any view can name them (no view does until install).
-            // Afterwards a reader of N would fail N's CRC on such stale bytes.
+            // The block cache holds no file data (docs/plans/e3-page-cache.md
+            // 14), so N's data blocks have no stale copy to retire there.
             let _cleanup = self.inner.costs.span(CostOp::Commit, CostPhase::Cleanup);
             // G+2 reuse cannot overlap a node reachable by the live N-1 view.
             // Retire older decodings that these writes can overwrite, including
             // nodes whose four-block range is only partially reused for data.
             self.inner.decoded.retire_overwritten(&prepared);
-            for (start, count) in prepared.data_ranges() {
-                preemption_point();
-                self.inner.cache.buffers().discard_clean_range(self.inner.data.as_ref(), start, count);
-            }
         }
         preemption_point();
         let publication = {
@@ -5478,7 +5440,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         frozen.dirty_nodes.reserve_inserts(touched.len()).map_err(|_| ("apply-touches", Errno(ENOMEM)))?;
         {
             let _drain = self.inner.costs.span(CostOp::Commit, CostPhase::DrainDirty);
-            frozen.drain_dirty(&mut files, &self.data_reader()).map_err(|error| ("drain-dirty", error))?;
+            frozen.drain_dirty(&mut files, self.inner.data.as_ref()).map_err(|error| ("drain-dirty", error))?;
         }
         // ROOT removal is its own durable operation. The next policy-due
         // generation starts reaping, with at most REAP_PER_COMMIT nodes.
@@ -5978,12 +5940,6 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         report(self.sync_generation(None, false))
     }
-    fn data_reader(&self) -> DataReader<'_, W> {
-        DataReader {
-            cache: self.inner.cache.buffers(),
-            blocks: &self.inner.data,
-        }
-    }
     /// Change the open generation's pages of `ino` (E24 coordinator 601(2)).
     /// A page the change only partly covers starts from the frozen
     /// generation's copy when one is visible, else from the open generation's
@@ -6026,10 +5982,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 decoded.begin_pass(core::mem::take(&mut staged.held));
                 let mut deferral = StagedFills {
                     staged: &mut *staged,
-                    cache: self.inner.cache.buffers(),
-                    data: &self.inner.data,
                 };
-                let result = files.read_runs(&self.data_reader(), ino, off, page, &mut |_, _| {},
+                let result = files.read_runs(self.inner.data.as_ref(), ino, off, page, &mut |_, _| {},
                     Some(&mut deferral));
                 let (wanted, held) = decoded.end_pass();
                 staged.held = held;
@@ -6100,10 +6054,9 @@ impl<W: Wait + 'static> BreenFs<W> {
         let fetcher = state.files.files.store().fetcher(nodes.ceiling());
         drop(state);
         self.fetch_nodes(&fetcher, &nodes, &mut staged.held)?;
-        let reader = self.data_reader();
         for run in core::mem::take(&mut staged.wanted) {
             preemption_point();
-            let blocks = read_run(&reader, &run)?;
+            let blocks = read_run(self.inner.data.as_ref(), &run)?;
             let skip = (run.lo - run.first) as usize;
             let take = (run.hi - run.lo) as usize;
             let mut bytes = Vec::new();
@@ -7857,8 +7810,9 @@ fn time(t: Timestamp) -> Time {
     }
 }
 
-// Stable mount-private cache identity in filesystem block units. Commit writes
-// use the raw device; discard changed data ranges before reusing this view.
+// The mount's file data in filesystem block units, read straight from the
+// device, since the block cache keeps metadata only (docs/plans/e3-page-cache.md
+// 14). Commit writes use the raw device.
 struct DataBlocks {
     device: Arc<dyn BlockDevice>,
     blocks: u64,
@@ -8014,41 +7968,9 @@ impl ops::ReadTarget for Frames<'_> {
     }
 }
 
-// Foreground views do not name a frozen generation's private data: N+1's
-// scratch view predates N's drain, and N's view is installed only after N's
-// data is on the device (E24 coordinator 597).
-struct DataReader<'a, W: Wait> {
-    cache: &'a BufferCache<W>,
-    blocks: &'a DataBlocks,
-}
-impl<W: Wait> BlockDevice for DataReader<'_, W> {
-    fn read_block(&self, block: u64, bytes: &mut [u8]) -> Result<(), BlockError> {
-        // Files verifies the returned block against its extent REF before use.
-        self.cache
-            .read_verified(self.blocks, block, bytes, |_| true)
-    }
-    /// A clean run of file blocks: resident copies come from memory, and each
-    /// LBA-contiguous run of misses is one device request (audit R7).
-    fn read_blocks(&self, block: u64, count: usize, bytes: &mut [u8]) -> Result<(), BlockError> {
-        self.cache.read_blocks(self.blocks, block, count, bytes)
-    }
-    fn write_block(&self, _: u64, _: &[u8]) -> Result<(), BlockError> {
-        Err(BlockError::IoError)
-    }
-    fn block_size(&self) -> usize {
-        BLOCK_SIZE
-    }
-    fn num_blocks(&self) -> u64 {
-        self.blocks.blocks
-    }
-    fn flush(&self) -> Result<(), BlockError> {
-        Err(BlockError::IoError)
-    }
-}
 impl<W: Wait> Drop for Mount<W> {
     fn drop(&mut self) {
         self.signal.wake_all();
-        self.cache.buffers().discard_clean(self.data.as_ref());
         drop(self.owner.take());
     }
 }

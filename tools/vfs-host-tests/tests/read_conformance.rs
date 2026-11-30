@@ -737,6 +737,7 @@ fn data_block_miss_on_sector_device_is_one_request() {
     let (requests, misses) = (disk.requests(), cache.counters().misses.count);
     assert_eq!(fs.read(&node, BLOCK_SIZE as u64, &mut block), Ok(BLOCK_SIZE));
     assert!(block.iter().all(|&b| b == 0x22));
-    assert_eq!(cache.counters().misses.count - misses, 1);
+    // File data bypasses the block cache (docs/plans/e3-page-cache.md 14).
+    assert_eq!(cache.counters().misses.count - misses, 0, "file data went through the block cache");
     assert_eq!(disk.requests() - requests, 1, "data block miss");
 }
