@@ -978,3 +978,13 @@ heads. The baseline's commands and logs live in `target/host-checks/results` in 
   and the pipe observer's lock boundary.
 - The inventory lists the remaining storage, GPU, suite, toolchain and kernel-profile failures.
   Keep the open representation and custody decisions on #3314 and the ledger.
+
+### Scoped verification
+
+The guarded runner selected nine commands from the affected clusters. Seven passed
+outright. The console cases passed in all three importers of the shared census.
+`teardown_structure` passed 113 cases, including the futex case, with one lane A case
+remaining. `pipe_fifo_blocking_structure` passed 16 cases and retained its five
+independent baseline failures. The full baseline was run once, and only the fixture
+commands whose inputs changed during repair were retried. The selected logs are in
+`target/host-checks/dev115/final/`. Both runs logged zero guard refusals.
