@@ -8,8 +8,11 @@ class ArmGetpid(unittest.TestCase):
     def test_threads_read_the_shared_immutable_group_without_manager_lookup(self):
         arm=item((ROOT/'kernel/src/arch_impl/aarch64/syscall_entry.rs').read_text(),'fn sys_getpid(')
         gpu=item((ROOT/'kernel/src/gpu/mod.rs').read_text(),'pub(crate) fn caller(').replace('pub(crate)', 'pub')
-        shared=item((ROOT/'kernel/src/syscall/handlers.rs').read_text(),'pub fn sys_getpid(')
-        shared=shared[:shared.index('    // Disable interrupts when accessing process manager')]+'''    panic!("caller has no immutable group");
+        # Class a's getpid lives in syscall/leaf.rs since E2.10a: the entry
+        # point, then the lookup it calls.
+        leaf=(ROOT/'kernel/src/syscall/leaf.rs').read_text()
+        lookup=item(leaf,'fn current_pid(')
+        shared=item(leaf,'pub fn sys_getpid(')+'\n'+lookup[:lookup.index('    // Disable interrupts when accessing process manager')]+'''    panic!("caller has no immutable group");
 }'''
         run_rust(self,r'''
 use std::sync::atomic::{AtomicU64,Ordering};
@@ -40,7 +43,7 @@ mod gpu {
 }
 pub mod syscall {
  #[derive(Debug)]pub enum SyscallResult{Ok(u64),Err(u64)}
- pub mod handlers{use super::SyscallResult;@SHARED@}
+ pub mod leaf{use super::SyscallResult;@SHARED@}
 }
 fn result_to_u64(result:syscall::SyscallResult)->u64{match result{syscall::SyscallResult::Ok(n)=>n,syscall::SyscallResult::Err(e)=> (-(e as i64))as u64}}
 @ARM@
