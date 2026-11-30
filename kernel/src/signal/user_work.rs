@@ -248,6 +248,10 @@ extern "C" fn x86_user_work_continue() -> ! {
         // Still owed: an interrupt as soon as Ring 3 unmasks takes it.
         crate::task::scheduler::retry_after_interrupts_x86();
     }
+    // Ring 3 is user time again, as at the end of the interrupt return this
+    // replaces (`ReturnUserTime`), which saw the redirected Ring 0 frame and
+    // left the thread in system time.
+    crate::task::thread::resume_user_time();
     // SAFETY: `user` is this thread's Ring 3 context, as delivery left it.
     unsafe { x86_user_work_exit(&user) }
 }
