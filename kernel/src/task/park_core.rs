@@ -772,6 +772,44 @@ impl<H: ParkHooks> Drop for Braked<'_, H> {
     }
 }
 
+// ------------------------------------------------ syscall entry's custody
+
+/// The running thread's kill custody at syscall entry (design §4.4 "Shared
+/// entry"), as `task::thread::KillCustody` keeps it. The kernel binds it to
+/// the thread read at entry, while the entry's level pins that read.
+pub trait CustodyHooks {
+    /// Open the syscall's custody section. False while a kill claims the
+    /// thread: it owns nothing yet, and its termination is imminent.
+    fn try_open(&self) -> bool;
+    /// Whether a kill still claims the thread.
+    fn claimed(&self) -> bool;
+    /// The queue the withdrawal of a claim wakes.
+    fn withdrawals(&self) -> &EventQueue;
+    /// The entry's call site, for a receipt.
+    fn site(&self) -> u64;
+    /// Record `levels` as the thread's park baseline for the syscall.
+    fn record_baseline(&self, levels: u32);
+    /// Halt until the next interrupt, interrupts enabled.
+    fn halt(&self);
+}
+
+/// Open the syscall's custody section for the running thread, recording
+/// `baseline`, the preemption levels the syscall holds while it runs (design
+/// §3.2). Called with the entry's level held. A thread a kill claimed while
+/// it was in user mode waits, preemptible, for its termination or for the
+/// claim's withdrawal, then opens the section.
+pub fn enter_syscall<P: ParkHooks, C: CustodyHooks>(park: &P, custody: &C, baseline: u32) {
+    loop {
+        if custody.try_open() {
+            custody.record_baseline(baseline);
+            return;
+        }
+        park.lower();
+        custody.halt();
+        park.raise();
+    }
+}
+
 // ---------------------------------------------------- lock-skipping wakers
 
 /// The waiter's half of a lock-skipping wake (design §3.4): count itself in

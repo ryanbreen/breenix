@@ -1298,25 +1298,65 @@ impl KillCustody {
     /// stack has been unwound. A thread a kill claimed while it was in user
     /// mode has not started the syscall and owns nothing yet. It waits,
     /// preemptible, for the termination to switch it away, or for the claim to
-    /// be withdrawn. Called with the syscall's preempt_disable() in force.
+    /// be withdrawn (`park_core::enter_syscall`). Called with the syscall's
+    /// preempt_disable() in force.
+    #[track_caller]
     pub fn enter_syscall() -> Self {
-        loop {
-            if let Some(custody) = Self::try_enter() {
-                if let Some(thread) = current_cpu_thread() {
-                    thread.switch_timer_mode(false);
-                }
-                // The syscall brake taken before this call is the thread's
-                // park baseline until the return to user mode
-                // (`resume_user_time`).
-                super::park::enter_syscall();
-                return custody;
-            }
-            crate::per_cpu::preempt_enable();
-            crate::arch_halt_with_interrupts();
-            crate::per_cpu::preempt_disable();
-        }
+        // The entry's level pins this read: the hooks below reach the thread
+        // through it, not through this CPU's data.
+        let Some(thread) = current_cpu_thread() else {
+            return KillCustody(None);
+        };
+        let site = core::panic::Location::caller() as *const core::panic::Location<'static> as u64;
+        // The syscall brake taken before this call is the thread's park
+        // baseline until the return to user mode (`resume_user_time`).
+        super::park::enter_syscall_custody(&EntryCustody { thread, site }, 1);
+        thread.switch_timer_mode(false);
+        KillCustody(Some(&thread.kill_custody))
     }
 }
+
+/// The running thread's custody at syscall entry, for
+/// `park_core::enter_syscall`.
+struct EntryCustody {
+    thread: &'static Thread,
+    site: u64,
+}
+
+impl super::park_core::CustodyHooks for EntryCustody {
+    fn try_open(&self) -> bool {
+        self.thread
+            .kill_custody
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count & KILL_CLAIMED == 0).then_some(count + 1)
+            })
+            .is_ok()
+    }
+
+    fn claimed(&self) -> bool {
+        self.thread.kill_custody.load(Ordering::Acquire) & KILL_CLAIMED != 0
+    }
+
+    fn withdrawals(&self) -> &super::event_queue::EventQueue {
+        KILL_CLAIM_WITHDRAWN.event_queue()
+    }
+
+    fn site(&self) -> u64 {
+        self.site
+    }
+
+    fn record_baseline(&self, levels: u32) {
+        super::park::enter_syscall(self.thread, levels);
+    }
+
+    fn halt(&self) {
+        crate::arch_halt_with_interrupts();
+    }
+}
+
+/// Threads a kill claimed at syscall entry, waiting for the claim's
+/// withdrawal (`park_core::enter_syscall`).
+static KILL_CLAIM_WITHDRAWN: super::waitqueue::WaitQueueHead = super::waitqueue::WaitQueueHead::new();
 
 /// Charge the calling thread's CPU time to user mode from here on, if it was
 /// being charged to system mode. The return to user mode calls this last,

@@ -330,14 +330,19 @@ pub fn receipt_count(cpu: usize) -> u64 {
 
 // ----------------------------------------------------------------- baselines
 
-/// Syscall entry: the syscall brake is the thread's baseline. Syscalls run
-/// with interrupts enabled on both architectures (x86 since design §4.3), so
-/// a park with them masked inside a syscall is `IrqsMasked`.
-pub(crate) fn enter_syscall() {
-    if let Some(thread) = current_thread() {
-        thread.park.baseline.store(1, Ordering::Relaxed);
-        thread.park.baseline_irqs_masked.store(false, Ordering::Relaxed);
-    }
+/// Syscall entry: the levels the syscall holds while it runs are `thread`'s
+/// baseline. Syscalls run with interrupts enabled on both architectures (x86
+/// since design §4.3), so a park with them masked inside a syscall is
+/// `IrqsMasked`.
+pub(crate) fn enter_syscall(thread: &super::thread::Thread, levels: u32) {
+    thread.park.baseline.store(levels, Ordering::Relaxed);
+    thread.park.baseline_irqs_masked.store(false, Ordering::Relaxed);
+}
+
+/// Syscall entry's kill custody (`park_core::enter_syscall`), on this
+/// kernel's hooks.
+pub(crate) fn enter_syscall_custody(custody: &impl park_core::CustodyHooks, baseline: u32) {
+    park_core::enter_syscall(&HOOKS, custody, baseline);
 }
 
 /// The return to user mode: no syscall brake from here on.

@@ -119,6 +119,14 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
         emit_el0_syscall_marker();
     }
 
+    handle_el0_syscall(frame);
+}
+
+/// The syscall in `frame`, from kill custody through the return path, with
+/// the entry's level held; it releases that level last. The E2.10a kernel
+/// test (`user_space_probe`) runs a syscall through here.
+#[inline]
+pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     let syscall_num = frame.syscall_number();
     trace_entry(syscall_num);
 
