@@ -248,22 +248,20 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
         return;
     }
     // Bound error output globally to ten packets per second. Linux exempts loopback.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut allowance = None;
     if ip.src_ip[0] != 127 {
-        static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
         let now = crate::time::get_ticks();
-        let next = NEXT.load(core::sync::atomic::Ordering::Relaxed);
+        let next = NEXT.load(Ordering::Relaxed);
+        let taken = now.saturating_add(100);
         if now < next
             || NEXT
-                .compare_exchange(
-                    next,
-                    now.saturating_add(100),
-                    core::sync::atomic::Ordering::Relaxed,
-                    core::sync::atomic::Ordering::Relaxed,
-                )
+                .compare_exchange(next, taken, Ordering::Relaxed, Ordering::Relaxed)
                 .is_err()
         {
             return;
         }
+        allowance = Some((next, taken));
     }
     // IHL is at most 60, so this error packet has a fixed stack bound.
     let mut packet = [0u8; ICMP_HEADER_SIZE + 60 + 8];
@@ -282,6 +280,11 @@ pub fn send_port_unreachable(ip: &Ipv4Packet, l4: &[u8]) {
         &packet[..len],
     ) {
         RX_REPLY_DROPS.fetch_add(1, Ordering::Relaxed);
+        // The error did not go out, so the next one may use this allowance, unless
+        // another error has taken a later one meanwhile.
+        if let Some((next, taken)) = allowance {
+            let _ = NEXT.compare_exchange(taken, next, Ordering::Relaxed, Ordering::Relaxed);
+        }
     }
 }
 
