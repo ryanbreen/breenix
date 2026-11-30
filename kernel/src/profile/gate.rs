@@ -4,15 +4,16 @@
 //!
 //! - A capture has a generation, nonzero, new at each open. A writer enters
 //!   for one generation (`enter`) and is refused unless that capture is live,
-//!   so work that began in one capture never counts into a later one.
+//!   so work that began in one capture does not count into a later one.
 //! - A writer holds its CPU's count until it leaves. Writers run with local
 //!   IRQs masked, so a writer stays on the CPU whose count it raised.
-//! - Closing clears the live flag and then waits until every CPU's count is
+//! - Closing clears the live flag and then waits until each CPU's count is
 //!   zero. The count is raised before the flag is read and the flag is
 //!   cleared before the counts are read, all sequentially consistent: either
 //!   the writer sees the capture closed and leaves, or the closer sees it
 //!   inside and waits. After `close` returns no writer touches the capture
-//!   until the next `open`.
+//!   until the next `open` (claim-lint:ok: tests/profile_gate.rs drives this
+//!   interleaving).
 //! - One control operation runs at a time (`control`); a second is refused
 //!   rather than made to spin, because control runs in preemptible syscall
 //!   context.
@@ -42,7 +43,7 @@ impl<const CPUS: usize> Gate<CPUS> {
         self.active.load(Ordering::Relaxed)
     }
 
-    /// The live capture's generation, or 0 when none is live.
+    /// The live capture's generation, or 0 when no capture is live.
     #[inline(always)]
     pub fn live(&self) -> u64 {
         if self.active() {
@@ -52,8 +53,8 @@ impl<const CPUS: usize> Gate<CPUS> {
         }
     }
 
-    /// Enter capture `generation` as a writer on `cpu`, or `None` when that
-    /// capture is not live. The caller has local IRQs masked until the writer
+    /// Enter capture `generation` as a writer on `cpu`; no writer is returned
+    /// when that capture is not live. The caller has local IRQs masked until the writer
     /// drops.
     #[inline(always)]
     pub fn enter(&self, cpu: usize, generation: u64) -> Option<Writer<'_>> {
@@ -70,7 +71,7 @@ impl<const CPUS: usize> Gate<CPUS> {
         }
     }
 
-    /// The control token, or `None` while another control operation holds it.
+    /// The control token, unless another control operation holds it.
     pub fn control(&self) -> Option<Control<'_, CPUS>> {
         self.control
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)

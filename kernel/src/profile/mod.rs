@@ -29,12 +29,12 @@
 //!   mapping existed at its time: one is written for each mapping a munmap,
 //!   mprotect, mremap or fixed mmap removes (`MappingChange`), for each mapping
 //!   a process holds when it calls exit, exit_group or execve, and at stop for
-//!   every process still running. A mapping's last record is at or after its
+//!   each process still running. A mapping's last record is at or after its
 //!   end, so an EL0 sample belongs to the first record at or after it that
 //!   covers its PC.
 //!
 //! Each start opens a new capture (`gate`): it clears the previous one, and
-//! work that began in an earlier capture never counts into it. Stop waits until
+//! work that began in an earlier capture does not count into it. Stop waits until
 //! no CPU is still writing the capture, and one control operation runs at a
 //! time, so a dump reads a quiet capture.
 //!
@@ -261,7 +261,7 @@ static TABLES: spin::Mutex<Tables> = spin::Mutex::new(Tables {
     names_dropped: 0,
 });
 
-/// Run `f` on the tables with local IRQs masked, so a holder is never
+/// Run `f` on the tables with local IRQs masked, so a holder cannot be
 /// preempted while another CPU spins for the lock.
 fn with_tables<R>(f: impl FnOnce(&mut Tables) -> R) -> R {
     crate::arch_without_interrupts(|| f(&mut TABLES.lock()))
@@ -277,7 +277,7 @@ fn now() -> u64 {
 
 /// The compare value of this CPU's virtual timer. On VMware's dual-timer path
 /// the physical timer can fire first; its deadline is not read, so a sample it
-/// delivers is never flagged as a masked return.
+/// delivers is not flagged as a masked return.
 #[inline(always)]
 fn timer_deadline() -> u64 {
     let value: u64;
@@ -296,8 +296,8 @@ fn this_cpu() -> usize {
 }
 
 /// Run `f` as a writer of capture `generation` on `cpu`, local IRQs masked so
-/// stop never waits on a preempted writer; nothing when that capture is no
-/// longer live.
+/// stop does not wait on a preempted writer. `f` does not run once that capture
+/// has closed.
 #[inline(always)]
 fn write_on(cpu: usize, generation: u64, f: impl FnOnce(&Cpu)) {
     if generation == 0 {
@@ -793,7 +793,7 @@ pub fn snapshot_current_images() {
     }
 }
 
-/// Record every running process's executable file mappings: the stop-time
+/// Record each running process's executable file mappings: the stop-time
 /// record of each mapping that has not ended. Process context only.
 fn snapshot_all_images(generation: u64) {
     let spaces: Vec<(u64, Arc<crate::memory::address_space::AddressSpace>)> =
@@ -908,7 +908,7 @@ pub fn sys_profile(args: [u64; 6]) -> SyscallResult {
     }
 }
 
-/// Clear every sample, counter and table. No capture is live, and the caller
+/// Clear the samples, counters and tables. No capture is live, and the caller
 /// holds the control token, so no writer is inside.
 fn reset_state() {
     for cpu in CPUS.iter() {
@@ -984,7 +984,7 @@ fn stop(control: &Control<'_>) -> SyscallResult {
     if generation == 0 {
         return SyscallResult::Err(EINVAL);
     }
-    // Every process still running: the mappings that have not ended.
+    // Each process still running: the mappings that have not ended.
     snapshot_all_images(generation);
     if !control.close(core::hint::spin_loop) {
         return SyscallResult::Err(EINVAL);
@@ -1040,7 +1040,7 @@ impl Window<'_> {
     /// does not reach the window.
     ///
     /// # Safety
-    /// `data` is readable for `len` bytes, and nothing writes them meanwhile.
+    /// `data` is readable for `len` bytes, and no writer changes them meanwhile.
     unsafe fn raw(&mut self, data: *const u8, len: usize) {
         let window_end = self.offset + self.out.len() as u64;
         if self.position + len as u64 <= self.offset || self.position >= window_end {
