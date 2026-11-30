@@ -2987,7 +2987,9 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   writes that buffer with `BufferCache::write_uncached` in runs of `RUN_BYTES` under the cache's
   admission instead of staging it a sector at a time, because the admission keeps the device order
   with the staged nodes and retires any stale copy of the blocks; the bounce from frames and
-  scatter-gather stay with E4 as 11.3 says.
+  scatter-gather stay with E4 as 11.3 says. Runs shorter than `RUN_BYTES` that are adjacent on the
+  device are joined into one request first, because the staged submit joined them and the rig's
+  `disk.create` row (thousands of one-block files) rose 13.3% with disjoint ranges without it.
 - **E3-10, data reads (6.2).** `DataReader` goes: a read-only mount's reads, a view's reads, an edit's
   cold-page staging and the drain read `DataBlocks` directly, as fills have since E3-7. With no data
   entries, a no-wait pass has no resident run to take, so `Deferral::resident`, `keep_resident` and

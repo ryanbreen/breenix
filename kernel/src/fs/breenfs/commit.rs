@@ -575,7 +575,10 @@ impl PreparedCommit {
         // 11.3, 14). Each run of it goes to the device under the cache's
         // admission, which orders it with the staged nodes and retires any
         // stale copy of its blocks; the group's submit and the data flush
-        // below still precede the superblock writes.
+        // below still precede the superblock writes. Short runs that are
+        // adjacent on the device are joined in `joined`, up to RUN_BYTES, so
+        // a commit of many small files writes as few requests as the staged
+        // submit did; if that buffer is refused, each run goes on its own.
         let write_data = |start: u64, bytes: &[u8]| {
             let mut block = start;
             for run in bytes.chunks(RUN_BYTES) {
@@ -585,6 +588,9 @@ impl PreparedCommit {
             }
             Ok::<(), PublicationError>(())
         };
+        let mut joined = Vec::new();
+        let join = joined.try_reserve_exact(RUN_BYTES).is_ok();
+        let mut joined_start = 0;
         for (&addr, bytes) in self.data.iter() {
             preemption_point();
             let start = addr * (BLOCK_SIZE / sector) as u64;
@@ -598,7 +604,22 @@ impl PreparedCommit {
                 })?;
                 continue;
             }
-            write_data(start, bytes)?;
+            let follows = joined_start + (joined.len() / sector) as u64 == start;
+            if !joined.is_empty() && !(follows && joined.len() + bytes.len() <= RUN_BYTES) {
+                write_data(joined_start, &joined)?;
+                joined.clear();
+            }
+            if !join || bytes.len() >= RUN_BYTES {
+                write_data(start, bytes)?;
+                continue;
+            }
+            if joined.is_empty() {
+                joined_start = start;
+            }
+            joined.extend_from_slice(bytes);
+        }
+        if !joined.is_empty() {
+            write_data(joined_start, &joined)?;
         }
         cache.submit(device, group).wait().map_err(at(DataWrite))?;
         #[cfg(feature = "breenfs_commit_window")]

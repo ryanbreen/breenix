@@ -731,6 +731,17 @@
    "reason": "E1-15b: the fill maps, the node map and the encoded node map are reservable ordered maps, each reserved before it is filled."
   },
   {
+   "file": "kernel/src/fs/breenfs/commit.rs",
+   "owner": "E1-15",
+   "error": "none: a refused join buffer writes each data run on its own",
+   "rollback": "nothing to roll back: the join buffer is reserved before the first data run, and the appends stay within that reservation",
+   "functions": [
+    "PreparedCommit::write_cached"
+   ],
+   "status": "converted",
+   "reason": "E3-10: extend_from_slice appends to a buffer of RUN_BYTES reserved with try_reserve_exact, and only while the joined bytes stay within RUN_BYTES."
+  },
+  {
    "file": "kernel/src/fs/breenfs/dirty.rs",
    "owner": "E1-15",
    "error": "ENOMEM: ops::Error::ENOMEM, or a btree/txn/commit read failure with cause Allocation, which maps to ENOMEM and is not a metadata failure",
