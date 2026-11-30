@@ -133,6 +133,9 @@ name = "bfontpicker_save"
 name = "biconkit_input"
 
 [[test]]
+name = "boot_test_selection"
+
+[[test]]
 name = "blauncher_catalog"
 
 [[test]]
