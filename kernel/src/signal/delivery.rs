@@ -57,6 +57,106 @@ pub enum SignalDeliveryResult {
     FrameFault,
     /// A fatal default action deferred its exit; the thread must not resume.
     DeferredExit,
+    /// A caught signal was chosen under PROCESS_MANAGER. Its frame is written
+    /// after the lock is released (`install_planned_frame`) and committed
+    /// under it again (`commit_planned_frame`), E2.8.
+    Handler(FramePlan),
+}
+
+/// A caught signal chosen under PROCESS_MANAGER, with what writing its frame
+/// needs from the process row (E2.8, docs/plans/e2-sleepable-contexts.md
+/// §5.1): the signal, its action and siginfo, the alternate stack and the
+/// mask the frame records. The frame is written with no process-manager
+/// lock held, through the nofault user copy, in the context the return path
+/// runs in. The row is left as it is until the frame is committed.
+#[derive(Clone, Copy)]
+pub struct FramePlan {
+    sig: u32,
+    action: SignalAction,
+    info: SigInfo,
+    alt: AltStack,
+    frame_mask: u64,
+    thread_id: u64,
+}
+
+impl FramePlan {
+    /// The thread the frame is for.
+    pub fn thread_id(&self) -> u64 {
+        self.thread_id
+    }
+}
+
+/// The plan for delivering caught `sig` with `action`, read from the row.
+/// PROCESS_MANAGER held. No plan for a row with no thread.
+fn plan_frame(process: &Process, sig: u32, action: &SignalAction) -> Option<FramePlan> {
+    Some(FramePlan {
+        sig,
+        action: *action,
+        info: process.signals.next_info(sig),
+        alt: *process.signals.alt_stack(),
+        frame_mask: process
+            .signals
+            .thread
+            .wait_mask()
+            .unwrap_or_else(|| process.signals.blocked()),
+        thread_id: process.main_thread.as_ref()?.id,
+    })
+}
+
+/// Commit a frame written for `plan`: when the row still delivers the same
+/// signal with the same action, take it and enter its handler
+/// (`enter_handler`), and return true; the caller then points the return
+/// context at the handler. Otherwise the row changed while the frame was
+/// written (a signal arrived first, or the action changed): the frame, below
+/// the interrupted stack pointer, is left unused, and the signal stays
+/// pending for the next return to user mode. PROCESS_MANAGER held.
+pub fn commit_planned_frame(process: &mut Process, plan: &FramePlan) -> bool {
+    let action = *process.signals.get_handler(plan.sig);
+    let same = process.signals.next_deliverable_signal() == Some(plan.sig)
+        && action.handler == plan.action.handler
+        && action.flags == plan.action.flags
+        && action.mask == plan.action.mask
+        && action.restorer == plan.action.restorer;
+    if same {
+        enter_handler(process, plan.sig, &plan.action);
+    }
+    same
+}
+
+/// `commit_planned_frame` for the current thread, taking PROCESS_MANAGER
+/// for the commit: a bounded poll on x86, a try on ARM64, whose return paths
+/// run with interrupts masked. A busy lock leaves the signal pending.
+pub fn commit_planned_frame_for_thread(plan: &FramePlan) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    let guard = crate::process::poll_manager();
+    #[cfg(target_arch = "aarch64")]
+    let guard = crate::process::try_manager();
+    let Some(mut guard) = guard else {
+        return false;
+    };
+    guard
+        .as_mut()
+        .and_then(|manager| manager.find_process_by_thread_mut(plan.thread_id))
+        .is_some_and(|(_, process)| commit_planned_frame(process, plan))
+}
+
+/// `commit_planned_frame` for the current thread from task context (a
+/// syscall return), waiting for PROCESS_MANAGER.
+pub fn commit_planned_frame_waiting(plan: &FramePlan) -> bool {
+    let mut guard = crate::process::manager();
+    guard
+        .as_mut()
+        .and_then(|manager| manager.find_process_by_thread_mut(plan.thread_id))
+        .is_some_and(|(_, process)| commit_planned_frame(process, plan))
+}
+
+/// A caught signal's frame could not be written: the stack cannot hold it,
+/// so the process dies as a bad user-stack access, through the deferred
+/// SIGSEGV exit a kernel-mode user fault takes. No PROCESS_MANAGER needed.
+pub fn planned_frame_fault(plan: &FramePlan) -> SignalDeliveryResult {
+    let _ = crate::task::process_task::defer_fault_sigsegv_exit(plan.thread_id);
+    crate::task::scheduler::terminate_thread(plan.thread_id);
+    SignalDeliveryResult::FrameFault
 }
 
 // =============================================================================
@@ -69,9 +169,6 @@ pub enum SignalDeliveryResult {
 ///
 /// # Arguments
 /// * `process` - The process to deliver signals to
-/// * `shared_table` - The address-space owner when `process` is a CLONE_VM thread
-/// * `interrupt_frame` - The interrupt frame that will be used to return to userspace
-/// * `saved_regs` - The saved general-purpose registers
 ///
 /// # Returns
 /// * `SignalDeliveryResult` indicating what action was taken
@@ -79,12 +176,7 @@ pub enum SignalDeliveryResult {
 /// IMPORTANT: If `Terminated` is returned, the caller MUST call
 /// `notify_parent_of_termination_deferred` AFTER releasing the process manager lock!
 #[cfg(target_arch = "x86_64")]
-pub fn deliver_pending_signals(
-    process: &mut Process,
-    mut shared_table: Option<&mut Process>,
-    interrupt_frame: &mut x86_64::structures::idt::InterruptStackFrame,
-    saved_regs: &mut crate::task::process_context::SavedRegisters,
-) -> SignalDeliveryResult {
+pub fn deliver_pending_signals(process: &mut Process) -> SignalDeliveryResult {
     // A stopped process runs no handler, and a stop is taken where its thread
     // can be held off user mode (`take_stop_locked`), not here: the next
     // scheduling point does that.
@@ -137,22 +229,12 @@ pub fn deliver_pending_signals(
                 log::debug!("Signal {} ignored by process {}", sig, process.id.as_u64());
                 // Signal ignored - continue loop to check for more signals
             }
-            handler_addr => {
-                // User-defined handler - set up signal frame and return
-                // Only one user handler can be delivered at a time
-                return match deliver_to_user_handler_x86_64(
-                    process,
-                    &mut shared_table,
-                    interrupt_frame,
-                    saved_regs,
-                    sig,
-                    handler_addr,
-                    &action,
-                ) {
-                    Ok(()) => SignalDeliveryResult::Delivered,
-                    Err(PrepareWriteError::Retry) => SignalDeliveryResult::NoAction,
-                    Err(PrepareWriteError::Fault) => defer_frame_fault_exit(process),
-                };
+            _handler_addr => {
+                // A user-defined handler: its frame is written once
+                // PROCESS_MANAGER is released (`install_planned_frame`).
+                // Only one user handler can be delivered at a time.
+                return plan_frame(process, sig, &action)
+                    .map_or(SignalDeliveryResult::NoAction, SignalDeliveryResult::Handler);
             }
         }
     }
@@ -168,9 +250,6 @@ pub fn deliver_pending_signals(
 ///
 /// # Arguments
 /// * `process` - The process to deliver signals to
-/// * `shared_table` - The address-space owner when `process` is a CLONE_VM thread
-/// * `exception_frame` - The exception frame that will be used to return to userspace
-/// * `saved_regs` - The saved general-purpose registers
 ///
 /// # Returns
 /// * `SignalDeliveryResult` indicating what action was taken
@@ -178,12 +257,7 @@ pub fn deliver_pending_signals(
 /// IMPORTANT: If `Terminated` is returned, the caller MUST call
 /// `notify_parent_of_termination_deferred` AFTER releasing the process manager lock!
 #[cfg(target_arch = "aarch64")]
-pub fn deliver_pending_signals(
-    process: &mut Process,
-    mut shared_table: Option<&mut Process>,
-    exception_frame: &mut crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame,
-    saved_regs: &mut crate::task::process_context::SavedRegisters,
-) -> SignalDeliveryResult {
+pub fn deliver_pending_signals(process: &mut Process) -> SignalDeliveryResult {
     // A stopped process runs no handler, and a stop is taken where its thread
     // can be held off user mode (`take_stop_locked`), not here: the next
     // scheduling point does that.
@@ -236,22 +310,12 @@ pub fn deliver_pending_signals(
                 log::debug!("Signal {} ignored by process {}", sig, process.id.as_u64());
                 // Signal ignored - continue loop to check for more signals
             }
-            handler_addr => {
-                // User-defined handler - set up signal frame and return
-                // Only one user handler can be delivered at a time
-                return match deliver_to_user_handler_aarch64(
-                    process,
-                    &mut shared_table,
-                    exception_frame,
-                    saved_regs,
-                    sig,
-                    handler_addr,
-                    &action,
-                ) {
-                    Ok(()) => SignalDeliveryResult::Delivered,
-                    Err(PrepareWriteError::Retry) => SignalDeliveryResult::NoAction,
-                    Err(PrepareWriteError::Fault) => defer_frame_fault_exit(process),
-                };
+            _handler_addr => {
+                // A user-defined handler: its frame is written once
+                // PROCESS_MANAGER is released (`install_planned_frame`).
+                // Only one user handler can be delivered at a time.
+                return plan_frame(process, sig, &action)
+                    .map_or(SignalDeliveryResult::NoAction, SignalDeliveryResult::Handler);
             }
         }
     }
@@ -304,59 +368,6 @@ pub fn stop_pending_or_in_force(process: &Process) -> bool {
 pub fn raise_fault_signal(process: &mut Process, sig: u32, info: SigInfo) -> bool {
     process.signals.force_signal(sig, info);
     process.signals.get_handler(sig).is_handler()
-}
-
-/// An unusable signal stack cannot silently discard a caught signal: the
-/// process dies as a bad user-stack access, through the deferred SIGSEGV exit a
-/// kernel-mode user fault takes. Nothing is torn down under PROCESS_MANAGER
-/// here. The drain runs `handle_thread_exit`, which closes descriptors, tells
-/// and reparents, and retires the row; the scheduler never dispatches the
-/// thread again.
-fn defer_frame_fault_exit(process: &Process) -> SignalDeliveryResult {
-    if let Some(thread_id) = process.main_thread.as_ref().map(|thread| thread.id) {
-        let _ = crate::task::process_task::defer_fault_sigsegv_exit(thread_id);
-        crate::task::scheduler::terminate_thread(thread_id);
-    }
-    SignalDeliveryResult::FrameFault
-}
-
-/// Copy `bytes` onto the user stack through the table of the address space the
-/// thread runs in: its own, or for a CLONE_VM thread the owner's. A frame
-/// below the main stack's bottom grows the stack, as a user access there
-/// would.
-fn write_signal_stack(
-    process: &mut Process,
-    shared_table: &mut Option<&mut Process>,
-    addr: u64,
-    bytes: &[u8],
-) -> Result<(), PrepareWriteError> {
-    let pid = process.id.as_u64();
-    let owner = if process.page_table.is_some() {
-        process
-    } else {
-        shared_table
-            .as_deref_mut()
-            .ok_or(PrepareWriteError::Fault)?
-    };
-    // A fork copying this address space keeps it unchanged until it is done
-    // (`memory::fork_copy`). The signal stays pending for the next return to
-    // user mode, as for a mapping still being populated.
-    if owner
-        .cr3_value()
-        .is_some_and(crate::memory::fork_copy::copying)
-    {
-        return Err(PrepareWriteError::Retry);
-    }
-    crate::memory::anon_map::prepare_write(owner, addr, bytes.len())?;
-    let table = owner
-        .page_table
-        .as_deref_mut()
-        .ok_or(PrepareWriteError::Fault)?;
-    if table.write_user_memory(addr, bytes, pid) {
-        Ok(())
-    } else {
-        Err(PrepareWriteError::Fault)
-    }
 }
 
 /// Deliver a signal's default action
@@ -420,50 +431,11 @@ fn deliver_default_action(process: &mut Process, sig: u32) -> DeliverResult {
 /// The user-mode return context an x86-64 signal handler is installed into:
 /// an interrupt frame's, or the syscall return frame's.
 #[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
 pub struct X86UserReturn {
     pub rip: u64,
     pub rsp: u64,
     pub rflags: u64,
-}
-
-/// Set up user stack and registers to call a user-defined signal handler (x86_64)
-///
-/// This modifies the interrupt frame so that when we return to userspace,
-/// we jump to the signal handler instead of the interrupted code.
-#[cfg(target_arch = "x86_64")]
-fn deliver_to_user_handler_x86_64(
-    process: &mut Process,
-    shared_table: &mut Option<&mut Process>,
-    interrupt_frame: &mut x86_64::structures::idt::InterruptStackFrame,
-    saved_regs: &mut crate::task::process_context::SavedRegisters,
-    sig: u32,
-    handler_addr: u64,
-    action: &SignalAction,
-) -> Result<(), PrepareWriteError> {
-    let mut user_return = X86UserReturn {
-        rip: interrupt_frame.instruction_pointer.as_u64(),
-        rsp: interrupt_frame.stack_pointer.as_u64(),
-        rflags: interrupt_frame.cpu_flags.bits(),
-    };
-    install_user_handler_x86_64(
-        &mut RowTarget { process, shared_table },
-        &mut user_return,
-        saved_regs,
-        sig,
-        handler_addr,
-        action,
-    )?;
-    // The installer accepted both addresses as canonical.
-    unsafe {
-        interrupt_frame.as_mut().update(|frame| {
-            frame.instruction_pointer = x86_64::VirtAddr::new(user_return.rip);
-            frame.stack_pointer = x86_64::VirtAddr::new(user_return.rsp);
-            frame.cpu_flags =
-                x86_64::registers::rflags::RFlags::from_bits_truncate(user_return.rflags);
-            // Keep same code segment and stack segment
-        });
-    }
-    Ok(())
 }
 
 /// x86-64 syscall return: deliver the next caught signal. A default
@@ -471,12 +443,7 @@ fn deliver_to_user_handler_x86_64(
 /// already taken by `take_fatal_default_signal`, and the caller has already
 /// held the thread for a stop (`stop_pending_or_in_force`).
 #[cfg(target_arch = "x86_64")]
-pub fn deliver_caught_signal_on_syscall_return(
-    process: &mut Process,
-    mut shared_table: Option<&mut Process>,
-    user_return: &mut X86UserReturn,
-    saved_regs: &mut crate::task::process_context::SavedRegisters,
-) -> SignalDeliveryResult {
+pub fn plan_caught_signal_on_syscall_return(process: &mut Process) -> SignalDeliveryResult {
     loop {
         let Some(sig) = process.signals.next_deliverable_signal() else {
             return SignalDeliveryResult::NoAction;
@@ -495,19 +462,10 @@ pub fn deliver_caught_signal_on_syscall_return(
             SIG_IGN => {
                 process.signals.take(sig);
             }
-            handler_addr => {
-                return match install_user_handler_x86_64(
-                    &mut RowTarget { process, shared_table: &mut shared_table },
-                    user_return,
-                    saved_regs,
-                    sig,
-                    handler_addr,
-                    &action,
-                ) {
-                    Ok(()) => SignalDeliveryResult::Delivered,
-                    Err(PrepareWriteError::Retry) => SignalDeliveryResult::NoAction,
-                    Err(PrepareWriteError::Fault) => SignalDeliveryResult::FrameFault,
-                };
+            _handler_addr => {
+                // Written once PROCESS_MANAGER is released (E2.8).
+                return plan_frame(process, sig, &action)
+                    .map_or(SignalDeliveryResult::NoAction, SignalDeliveryResult::Handler);
             }
         }
     }
@@ -569,47 +527,97 @@ trait HandlerTarget {
     fn thread_id(&self) -> Option<u64>;
     /// Write `bytes` to the user stack at `addr`.
     fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError>;
-    /// Take the signal and set the handler's mask, once the frame is written.
-    fn enter_handler(&mut self, sig: u32, action: &SignalAction);
+    /// The frame is written: take the signal and set the handler's mask. A
+    /// planned frame does this at its commit instead (`commit_planned_frame`).
+    fn frame_installed(&mut self, sig: u32, action: &SignalAction);
 }
 
-/// The process row, with the address space's owner row for a CLONE_VM
-/// thread. PROCESS_MANAGER held.
+/// A plan made under PROCESS_MANAGER (`FramePlan`), for a frame written after
+/// the lock is released, with the nofault copy through this CPU's page
+/// tables, which are the thread's. Entering the handler waits for the commit
+/// (`commit_planned_frame`).
 #[cfg(target_arch = "x86_64")]
-struct RowTarget<'a, 'b> {
-    process: &'a mut Process,
-    shared_table: &'a mut Option<&'b mut Process>,
+struct PlanTarget<'a> {
+    plan: &'a FramePlan,
 }
 
 #[cfg(target_arch = "x86_64")]
-impl HandlerTarget for RowTarget<'_, '_> {
+impl HandlerTarget for PlanTarget<'_> {
     fn alt_stack(&self) -> AltStack {
-        *self.process.signals.alt_stack()
+        self.plan.alt
     }
 
-    fn info(&self, sig: u32) -> SigInfo {
-        self.process.signals.next_info(sig)
+    fn info(&self, _sig: u32) -> SigInfo {
+        self.plan.info
     }
 
     fn frame_mask(&self) -> u64 {
-        self.process
-            .signals
-            .thread
-            .wait_mask()
-            .unwrap_or_else(|| self.process.signals.blocked())
+        self.plan.frame_mask
     }
 
     fn thread_id(&self) -> Option<u64> {
-        self.process.main_thread.as_ref().map(|thread| thread.id)
+        Some(self.plan.thread_id)
     }
 
     fn write(&mut self, addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError> {
-        write_signal_stack(self.process, self.shared_table, addr, bytes)
+        write_frame_bytes(addr, bytes)
     }
 
-    fn enter_handler(&mut self, sig: u32, action: &SignalAction) {
-        enter_handler(self.process, sig, action);
+    fn frame_installed(&mut self, _sig: u32, _action: &SignalAction) {}
+}
+
+/// Write `bytes` of a signal frame at user address `addr` with the nofault
+/// copy (E2.8). A fault the address space resolves without waiting -- the
+/// stack's copy-on-write, a first touch -- goes ahead inside the copy. When
+/// the copy stops, each page of the range is classified under the mapping
+/// lock, tried and not waited for: a page in no writable mapping, or a
+/// stack page the stack cannot grow to, is a frame the stack cannot hold
+/// (`Fault`, the process dies of SIGSEGV); a page the stack can grow to is
+/// grown here, under the page-table lock; another page could not be reached
+/// without waiting, and the copy is tried once more, the signal staying
+/// pending if it stops again (`Retry`). This is the failure handling of the
+/// table copy it replaces (`anon_map::prepare_write`, before E2.8).
+fn write_frame_bytes(addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError> {
+    if !crate::memory::layout::is_valid_user_range(addr, bytes.len()) {
+        return Err(PrepareWriteError::Fault);
     }
+    if crate::syscall::userptr::write_user_bytes_nofault(addr, bytes.as_ptr(), bytes.len()).is_ok() {
+        return Ok(());
+    }
+    let Some(space) = crate::memory::address_space::current_for_fault() else {
+        return Err(PrepareWriteError::Fault);
+    };
+    {
+        let Some(mapping) = space.fault_mapping() else {
+            return Err(PrepareWriteError::Retry);
+        };
+        let end = addr.saturating_add(bytes.len() as u64);
+        let mut at = addr & !4095;
+        while at < end {
+            let vma = mapping
+                .vmas
+                .iter()
+                .find(|vma| vma.start.as_u64() <= at && at < vma.end.as_u64());
+            match vma {
+                Some(vma) if !vma.prot.contains(crate::memory::vma::Protection::WRITE) => {
+                    return Err(PrepareWriteError::Fault);
+                }
+                Some(_) => {}
+                // Only grow below the recorded bottom; an absent page above
+                // it may have been unmapped and is not brought back.
+                None if crate::memory::layout::is_user_stack_address(at) => {
+                    let mut tables = space.tables();
+                    if !crate::process::limits::grow_user_stack(&mapping, &mut tables, at, false) {
+                        return Err(PrepareWriteError::Fault);
+                    }
+                }
+                None => return Err(PrepareWriteError::Fault),
+            }
+            at += 4096;
+        }
+    }
+    crate::syscall::userptr::write_user_bytes_nofault(addr, bytes.as_ptr(), bytes.len())
+        .map_err(|_| PrepareWriteError::Retry)
 }
 
 /// The current thread's own signal state (`ThreadSignals::mirror`), for a
@@ -650,7 +658,7 @@ impl HandlerTarget for LocklessTarget<'_> {
             .map_err(|_| PrepareWriteError::Retry)
     }
 
-    fn enter_handler(&mut self, sig: u32, action: &SignalAction) {
+    fn frame_installed(&mut self, sig: u32, action: &SignalAction) {
         use core::sync::atomic::Ordering;
         self.signals.take_wait_mask();
         let mut mask = action.mask;
@@ -714,6 +722,9 @@ fn deliver_timer_signal_lockless(
         let mut target = LocklessTarget { signals, thread_id, info, alt };
         let installed =
             install_user_handler_x86_64(&mut target, user_return, saved_regs, sig, action.handler, &action);
+        if installed.is_ok() {
+            crate::arch_impl::x86_64::fpu::reset_current();
+        }
         if installed.is_err() {
             signals.restore_sent(sig, &info, process);
             return false;
@@ -728,6 +739,9 @@ fn deliver_timer_signal_lockless(
         let mut target = LocklessTarget { signals, thread_id, info: SigInfo::kernel(), alt };
         let installed =
             install_user_handler_x86_64(&mut target, user_return, saved_regs, sig, action.handler, &action);
+        if installed.is_ok() {
+            crate::arch_impl::x86_64::fpu::reset_current();
+        }
         if installed.is_err() {
             signals.timer_pending.fetch_or(bit, Ordering::AcqRel);
             return false;
@@ -748,6 +762,9 @@ fn deliver_timer_signal_lockless(
     let mut target = LocklessTarget { signals, thread_id, info: claim.info(), alt };
     let installed =
         install_user_handler_x86_64(&mut target, user_return, saved_regs, sig, action.handler, &action);
+    if installed.is_ok() {
+        crate::arch_impl::x86_64::fpu::reset_current();
+    }
     if installed.is_err() {
         return false;
     }
@@ -872,6 +889,29 @@ pub fn deliver_timer_signal_on_syscall_return(
     true
 }
 
+/// Write the frame for `plan`, chosen under PROCESS_MANAGER, on the user
+/// stack, and point `user_return` and `saved_regs` at the handler. No
+/// process-manager lock is held (E2.8): the frame goes through the nofault
+/// copy (`write_frame_bytes`). The caller passes copies of its return context
+/// and applies them, and resets the FP state for the handler
+/// (`fpu::reset_current`), only once the frame is committed
+/// (`commit_planned_frame`).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn install_planned_frame(
+    plan: &FramePlan,
+    user_return: &mut X86UserReturn,
+    saved_regs: &mut crate::task::process_context::SavedRegisters,
+) -> Result<(), PrepareWriteError> {
+    install_user_handler_x86_64(
+        &mut PlanTarget { plan },
+        user_return,
+        saved_regs,
+        plan.sig,
+        plan.action.handler,
+        &plan.action,
+    )
+}
+
 #[cfg(target_arch = "x86_64")]
 fn install_user_handler_x86_64(
     target: &mut impl HandlerTarget,
@@ -975,8 +1015,7 @@ fn install_user_handler_x86_64(
         )
     };
     target.write(frame_rsp, bytes)?;
-    target.enter_handler(sig, action);
-    fpu::reset_current();
+    target.frame_installed(sig, action);
 
     // The complete frame is installed before changing the return context.
     user_return.rip = handler_addr;
@@ -1023,16 +1062,18 @@ fn install_user_handler_x86_64(
 /// record holding the interrupted X29 and X30. The context saves the
 /// FP/SIMD registers, v0-v31 with FPSR and FPCR, which the handler starts
 /// with, as on Linux.
+///
+/// The frame is written from `plan`, chosen under PROCESS_MANAGER, with no
+/// process-manager lock held (E2.8), through the nofault copy
+/// (`write_frame_bytes`). The return context's changes come back as an
+/// `ArmHandlerEntry`, which the caller applies (`apply_planned_frame`) only
+/// once the frame is committed (`commit_planned_frame`).
 #[cfg(target_arch = "aarch64")]
-fn deliver_to_user_handler_aarch64(
-    process: &mut Process,
-    shared_table: &mut Option<&mut Process>,
-    exception_frame: &mut crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame,
-    saved_regs: &mut crate::task::process_context::SavedRegisters,
-    sig: u32,
-    handler_addr: u64,
-    action: &SignalAction,
-) -> Result<(), PrepareWriteError> {
+pub(crate) fn install_planned_frame(
+    plan: &FramePlan,
+    saved_regs: &crate::task::process_context::SavedRegisters,
+) -> Result<ArmHandlerEntry, PrepareWriteError> {
+    let (sig, action, handler_addr) = (plan.sig, &plan.action, plan.action.handler);
     // On ARM64, user SP is in SP_EL0, which we save in saved_regs.sp
     let original_sp = saved_regs.sp;
 
@@ -1041,18 +1082,13 @@ fn deliver_to_user_handler_aarch64(
     // A handler interrupting code already on the alternate stack nests below
     // it there, as one without SA_ONSTACK does on any stack.
     let use_alt_stack = (action.flags & SA_ONSTACK) != 0
-        && (process.signals.alt_stack().flags & super::constants::SS_DISABLE as u32) == 0
-        && process.signals.alt_stack().size > 0
-        && !process.signals.alt_stack().on_stack(original_sp);
+        && (plan.alt.flags & super::constants::SS_DISABLE as u32) == 0
+        && plan.alt.size > 0
+        && !plan.alt.on_stack(original_sp);
 
     let top = if use_alt_stack {
         // Use alternate stack - stack grows down, so start at top (base + size)
-        match process
-            .signals
-            .alt_stack()
-            .base
-            .checked_add(process.signals.alt_stack().size as u64)
-        {
+        match plan.alt.base.checked_add(plan.alt.size as u64) {
             Some(alt_top) => alt_top,
             None => return Err(PrepareWriteError::Fault),
         }
@@ -1081,7 +1117,7 @@ fn deliver_to_user_handler_aarch64(
         return Err(PrepareWriteError::Fault);
     };
     // A frame on the alternate stack, first or nested, must fit on it.
-    let alt = process.signals.alt_stack();
+    let alt = &plan.alt;
     if (use_alt_stack || alt.on_stack(original_sp))
         && (!alt.on_stack(frame_sp)
             || alt.base.checked_add(alt.size as u64).is_none_or(|end| top > end))
@@ -1090,12 +1126,8 @@ fn deliver_to_user_handler_aarch64(
     }
     let return_addr = trampoline_addr.unwrap_or(action.restorer);
 
-    let info = process.signals.next_info(sig);
-    let blocked = process
-        .signals
-        .thread
-        .wait_mask()
-        .unwrap_or_else(|| process.signals.blocked());
+    let info = plan.info;
+    let blocked = plan.frame_mask;
     let regs = [
         saved_regs.x0,
         saved_regs.x1,
@@ -1135,7 +1167,7 @@ fn deliver_to_user_handler_aarch64(
         uc: UContext {
             uc_flags: 0,
             uc_link: 0,
-            uc_stack: process.signals.alt_stack().stack_t(original_sp),
+            uc_stack: plan.alt.stack_t(original_sp),
             uc_sigmask: blocked,
             unused: [0; 120],
             _pad: 0,
@@ -1180,55 +1212,21 @@ fn deliver_to_user_handler_aarch64(
     }
 
     if let Some(addr) = trampoline_addr {
-        // PM is held by the delivery caller. Copy through the owned table:
-        // a raw user-VA write here can fault on fork's CoW stack and deadlock
-        // trying to reacquire PM before child exit can complete its wake.
-        write_signal_stack(
-            process,
-            shared_table,
-            addr,
-            &super::trampoline::SIGNAL_TRAMPOLINE,
-        )?;
+        write_frame_bytes(addr, &super::trampoline::SIGNAL_TRAMPOLINE)?;
     }
     // SignalFrame is repr(C) plain data with no padding (types.rs checks each
-    // size against its fields), and every field is initialized. Read its
-    // bytes from the kernel buffer rather than faulting through a user VA
-    // while PM is held. The table copy validates permissions and resolves
-    // CoW first.
+    // size against its fields), and each field is initialized.
     let bytes = unsafe {
         core::slice::from_raw_parts(
             core::ptr::addr_of!(signal_frame) as *const u8,
             SignalFrame::SIZE,
         )
     };
-    write_signal_stack(process, shared_table, frame_sp, bytes)?;
-
-    enter_handler(process, sig, action);
+    write_frame_bytes(frame_sp, bytes)?;
 
     let info_addr = frame_sp + core::mem::offset_of!(SignalFrame, info) as u64;
     let uc_addr = frame_sp + core::mem::offset_of!(SignalFrame, uc) as u64;
     let record_addr = frame_sp + core::mem::offset_of!(SignalFrame, frame_record) as u64;
-
-    // Modify exception frame to jump to signal handler
-    exception_frame.elr = handler_addr;
-    saved_regs.elr = handler_addr;
-
-    // When the handler returns (via RET instruction), it jumps to x30
-    exception_frame.x30 = return_addr;
-    saved_regs.x30 = return_addr;
-    exception_frame.x29 = record_addr;
-    saved_regs.x29 = record_addr;
-
-    // The actual SP_EL0 update happens on exception return
-    saved_regs.sp = frame_sp;
-
-    // void handler(int signum, siginfo_t *info, void *ucontext)
-    exception_frame.x0 = sig as u64;
-    exception_frame.x1 = info_addr;
-    exception_frame.x2 = uc_addr;
-    saved_regs.x0 = sig as u64;
-    saved_regs.x1 = info_addr;
-    saved_regs.x2 = uc_addr;
 
     log::debug!(
         "Signal {} delivered to handler at {:#x}{}, SP={:#x}->{:#x}, return={:#x}",
@@ -1240,7 +1238,48 @@ fn deliver_to_user_handler_aarch64(
         return_addr
     );
 
-    Ok(())
+    // When the handler returns (via RET instruction), it jumps to x30; the
+    // actual SP_EL0 update happens on exception return.
+    // void handler(int signum, siginfo_t *info, void *ucontext)
+    Ok(ArmHandlerEntry {
+        elr: handler_addr,
+        x30: return_addr,
+        x29: record_addr,
+        sp: frame_sp,
+        args: [sig as u64, info_addr, uc_addr],
+    })
+}
+
+/// The return context a committed ARM64 signal frame enters its handler with.
+#[cfg(target_arch = "aarch64")]
+pub struct ArmHandlerEntry {
+    elr: u64,
+    x30: u64,
+    x29: u64,
+    sp: u64,
+    args: [u64; 3],
+}
+
+/// Point the exception return at the handler of a committed frame.
+#[cfg(target_arch = "aarch64")]
+pub fn apply_planned_frame(
+    entry: &ArmHandlerEntry,
+    exception_frame: &mut crate::arch_impl::aarch64::exception_frame::Aarch64ExceptionFrame,
+    saved_regs: &mut crate::task::process_context::SavedRegisters,
+) {
+    exception_frame.elr = entry.elr;
+    saved_regs.elr = entry.elr;
+    exception_frame.x30 = entry.x30;
+    saved_regs.x30 = entry.x30;
+    exception_frame.x29 = entry.x29;
+    saved_regs.x29 = entry.x29;
+    saved_regs.sp = entry.sp;
+    exception_frame.x0 = entry.args[0];
+    exception_frame.x1 = entry.args[1];
+    exception_frame.x2 = entry.args[2];
+    saved_regs.x0 = entry.args[0];
+    saved_regs.x1 = entry.args[1];
+    saved_regs.x2 = entry.args[2];
 }
 
 // =============================================================================

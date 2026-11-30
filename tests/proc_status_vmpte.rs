@@ -14,6 +14,12 @@ fn status_uses_the_process_page_table_count() {
     let source = include_str!("../kernel/src/fs/procfs/mod.rs");
     let status = source.split("fn generate_pid_status(").nth(1).unwrap()
         .split("fn generate_pid_stat(").next().unwrap();
-    assert!(status.contains("table.table_frames()"));
+    // The count is read from the address space the process runs on, under its
+    // page-table lock, before PROCESS_MANAGER is taken (E2.8).
+    assert!(status.contains("memory.table_frames"));
     assert!(status.contains("status_memory::vm_pte("));
+    let space = include_str!("../kernel/src/memory/address_space.rs");
+    let snapshot = space.split("impl MemorySnapshot {").nth(1).unwrap()
+        .split("fn of_process(").next().unwrap();
+    assert!(snapshot.contains("table.table_frames()"));
 }

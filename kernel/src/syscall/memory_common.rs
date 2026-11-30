@@ -127,25 +127,26 @@ pub fn cleanup_mapped_pages(
 /// VMA overlaps, as Linux's top-down allocator places mappings. A range munmap
 /// freed is used again, so a process that maps and unmaps over and over neither
 /// runs down through its address space nor grows its page tables, which
-/// unmapping does not free. The hint records the placement. None when no gap
+/// unmapping does not free. The hint records the placement. No range when no gap
 /// above `MMAP_REGION_START` is large enough, the floor `is_valid_user_range`'s
-/// mmap arm polices (#742). PROCESS_MANAGER held.
+/// mmap arm polices (#742). The mapping lock held exclusive.
 ///
-/// A caller may release PROCESS_MANAGER between placing a range and publishing
+/// A caller may release the mapping lock between placing a range and publishing
 /// its VMA (to allocate frames). The range stays in `mmap_pending` until
 /// `clear_for_mapping` publishes it or `release_placement` gives it back, and
 /// no other placement takes it meanwhile, so two threads mapping at once never
 /// pick the same gap. Every caller does one or the other on every path, so the
 /// list holds only placements in flight, and none is ever dropped to make room:
 /// a dropped placement still being mapped could be handed out again.
-pub fn place_below_hint(process: &mut crate::process::Process, length: u64) -> Option<u64> {
+/// claim-lint:ok: the placement protocol of `place_below_hint`, `clear_for_mapping` and `release_placement` in kernel/src/syscall/mmap.rs and this file, pinned by tests/mmap_floor_structure.rs.
+pub fn place_below_hint(space: &mut crate::memory::address_space::SpaceMut<'_>, length: u64) -> Option<u64> {
     use crate::memory::vma::{MMAP_REGION_END, MMAP_REGION_START};
-    if process.mmap_pending.try_reserve(1).is_err() {
-        return place_below(process, process.mmap_hint, length);
+    if space.mapping.mmap_pending.try_reserve(1).is_err() {
+        return place_below(space, space.mapping.mmap_hint, length);
     }
-    if let Some(gaps) = &process.mmap_gaps {
+    if let Some(gaps) = &space.mapping.mmap_gaps {
         let candidate = gaps.highest_fit(length)?;
-        reserve_placement(process, candidate, length);
+        reserve_placement(space, candidate, length);
         return Some(candidate);
     }
 
@@ -153,24 +154,23 @@ pub fn place_below_hint(process: &mut crate::process::Process, length: u64) -> O
     // index cannot be allocated, this sorted snapshot can still place a range.
     let mut taken: alloc::vec::Vec<(u64, u64)> = alloc::vec::Vec::new();
     if taken
-        .try_reserve_exact(process.vmas.len() + process.mmap_pending.len())
+        .try_reserve_exact(space.mapping.vmas.len() + space.mapping.mmap_pending.len())
         .is_err()
     {
         // No room to sort the VMAs: place below the lowest placement instead,
         // which no pending placement lies under.
-        return place_below(process, process.mmap_hint, length);
+        return place_below(space, space.mapping.mmap_hint, length);
     }
     taken.extend(
-        process
-            .vmas
+        space.mapping.vmas
             .iter()
             .map(|vma| (vma.start.as_u64(), vma.end.as_u64()))
-            .chain(process.mmap_pending.iter().copied())
+            .chain(space.mapping.mmap_pending.iter().copied())
             .filter(|&(start, end)| end > MMAP_REGION_START && start < MMAP_REGION_END),
     );
     // Highest first: the gaps are [end, top) between neighbours, from the top down.
     taken.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-    process.mmap_gaps = MmapGaps::from_occupied(&taken);
+    space.mapping.mmap_gaps = MmapGaps::from_occupied(&taken);
     let mut top = MMAP_REGION_END;
     for &(start, end) in taken
         .iter()
@@ -178,7 +178,7 @@ pub fn place_below_hint(process: &mut crate::process::Process, length: u64) -> O
     {
         if let Some(candidate) = top.checked_sub(length).map(round_down_to_page) {
             if candidate >= end.max(MMAP_REGION_START) {
-                reserve_placement(process, candidate, length);
+                reserve_placement(space, candidate, length);
                 return Some(candidate);
             }
         }
@@ -190,19 +190,20 @@ pub fn place_below_hint(process: &mut crate::process::Process, length: u64) -> O
     None
 }
 
-fn reserve_placement(process: &mut crate::process::Process, start: u64, length: u64) {
-    process.mmap_hint = process.mmap_hint.min(start);
+fn reserve_placement(space: &mut crate::memory::address_space::SpaceMut<'_>, start: u64, length: u64) {
+    space.mapping.mmap_hint = space.mapping.mmap_hint.min(start);
     let end = start + length;
     // Room was reserved above.
-    process.mmap_pending.push((start, end));
-    MmapGaps::cover(&mut process.mmap_gaps, start, end);
+    space.mapping.mmap_pending.push((start, end));
+    MmapGaps::cover(&mut space.mapping.mmap_gaps, start, end);
 }
 
 /// Forget the pending placements overlapping `[start, end)`: the range is being
-/// published, or the mapping it was placed for failed. PROCESS_MANAGER held.
-pub fn release_placement(process: &mut crate::process::Process, start: u64, end: u64) {
-    let gaps = &mut process.mmap_gaps;
-    process.mmap_pending.retain(|&(s, e)| {
+/// published, or the mapping it was placed for failed. The mapping lock held exclusive.
+pub fn release_placement(space: &mut crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) {
+    let mapping = &mut *space.mapping;
+    let gaps = &mut mapping.mmap_gaps;
+    mapping.mmap_pending.retain(|&(s, e)| {
         if s < end && start < e {
             MmapGaps::uncover(gaps, s, e);
             false
@@ -212,23 +213,22 @@ pub fn release_placement(process: &mut crate::process::Process, start: u64, end:
     });
 }
 
-/// Whether a pending placement overlaps `[start, end)`. PROCESS_MANAGER held.
-pub fn placement_pending(process: &crate::process::Process, start: u64, end: u64) -> bool {
-    process.mmap_pending.iter().any(|&(s, e)| s < end && start < e)
+/// Whether a pending placement overlaps `[start, end)`. The mapping lock held.
+pub fn placement_pending(space: &crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) -> bool {
+    space.mapping.mmap_pending.iter().any(|&(s, e)| s < end && start < e)
 }
 
 /// The highest page-aligned range of `length` bytes below `top` that no VMA
 /// overlaps, which the hint then moves down to; the descent steps under each
-/// VMA it meets. None below `MMAP_REGION_START`. PROCESS_MANAGER held.
-fn place_below(process: &mut crate::process::Process, mut top: u64, length: u64) -> Option<u64> {
+/// VMA it meets. No range below `MMAP_REGION_START`. The mapping lock held exclusive.
+fn place_below(space: &mut crate::memory::address_space::SpaceMut<'_>, mut top: u64, length: u64) -> Option<u64> {
     loop {
         let start = round_down_to_page(top.checked_sub(length)?);
         if start < crate::memory::vma::MMAP_REGION_START {
             return None;
         }
         let end = start + length;
-        match process
-            .vmas
+        match space.mapping.vmas
             .iter()
             .filter(|vma| vma.start.as_u64() < end && start < vma.end.as_u64())
             .map(|vma| vma.start.as_u64())
@@ -237,7 +237,7 @@ fn place_below(process: &mut crate::process::Process, mut top: u64, length: u64)
             // Strictly below `top`, since the overlap starts before `end`.
             Some(lowest) => top = lowest,
             None => {
-                process.mmap_hint = start;
+                space.mapping.mmap_hint = start;
                 return Some(start);
             }
         }
@@ -246,7 +246,7 @@ fn place_below(process: &mut crate::process::Process, mut top: u64, length: u64)
 
 /// Free ranges in the mmap window, excluding both live VMAs and pending
 /// placements. This is a cache of their union's complement. Callers update it
-/// under PROCESS_MANAGER, or discard it if its bookkeeping runs out of memory.
+/// under the mapping lock, or discard it if its bookkeeping runs out of memory.
 /// Splitting a VMA without changing what it covers needs no update.
 pub(crate) struct MmapGaps {
     root: Option<usize>,
@@ -555,7 +555,7 @@ impl MmapGaps {
     }
 }
 
-/// Pages mapped per PROCESS_MANAGER section by `map_prepared_frames`.
+/// Pages mapped per mapping-lock section by `map_prepared_frames`.
 const MAP_CHUNK_PAGES: usize = 64;
 
 /// Allocate and zero `count` frames with no lock held, for
@@ -604,7 +604,7 @@ pub struct PreparedMapping {
 static NEXT_RESERVATION: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
 /// Map `frames` at consecutive pages from `start` into the page table of the
-/// process whose main thread is `thread_id`, holding PROCESS_MANAGER for each
+/// address space `address_space`, holding its mapping lock exclusive for each
 /// `MAP_CHUNK_PAGES` pages. The leaf frames are allocated and zeroed before
 /// this call, with no lock held; under the lock `map_page()` still reserves
 /// leaf-record storage and allocates any missing intermediate table frames.
@@ -629,7 +629,7 @@ static NEXT_RESERVATION: core::sync::atomic::AtomicU64 = core::sync::atomic::Ato
 /// process's keeps the pages it got in its own leaf custody, which its
 /// retirement releases.
 pub fn map_prepared_frames(
-    thread_id: u64,
+    address_space: &crate::memory::address_space::AddressSpace,
     root: u64,
     start: u64,
     frames: alloc::vec::Vec<PhysFrame<Size4KiB>>,
@@ -652,17 +652,11 @@ pub fn map_prepared_frames(
     let mut complete = true;
     let mut next = 0usize;
     loop {
-        let mut manager_guard = crate::process::manager_for_address_space(thread_id);
-        let Some(process) = manager_guard
-            .as_mut()
-            .and_then(|manager| manager.find_address_space_by_thread_mut(thread_id))
-            .map(|(_, process)| process)
-        else {
-            free_from(next);
-            return Err(ErrorCode::NoSuchProcess as u64);
-        };
+        let mut manager_guard = address_space.change_current();
+        let process = &mut manager_guard;
         if process
-            .page_table
+            .tables
+            .table
             .as_ref()
             .map(|page_table| page_table.level_4_frame().start_address().as_u64())
             != Some(root)
@@ -676,7 +670,8 @@ pub fn map_prepared_frames(
             // so no step after the clear can be refused for want of memory
             // and a refused MAP_FIXED leaves the mapping it would replace.
             let prepared = process
-                .page_table
+                .tables
+                .table
                 .as_deref_mut()
                 .map(|page_table| page_table.prepare_user_range(start, end));
             if !matches!(prepared, Some(Ok(()))) {
@@ -696,13 +691,12 @@ pub fn map_prepared_frames(
             }
             // clear_for_mapping reserved room for the push and the lock.
             process.push_vma(vma);
-            crate::syscall::memory_advice::record_future(process, start, end);
-            populate = process.memory_locks.future && !process.memory_locks.onfault;
+            crate::syscall::memory_advice::record_future(&mut process.tables, start, end);
+            populate = process.tables.memory_locks.future && !process.tables.memory_locks.onfault;
         }
-        let crate::process::Process {
-            vmas, page_table, ..
-        } = process;
-        let Some(page_table) = page_table.as_mut() else {
+        let crate::memory::address_space::SpaceMut { mapping, tables, .. } = process;
+        let vmas = &mut mapping.vmas;
+        let Some(page_table) = tables.table.as_mut() else {
             free_from(next);
             return Err(ErrorCode::OutOfMemory as u64);
         };
@@ -740,7 +734,7 @@ pub fn map_prepared_frames(
         if failed {
             drop(manager_guard);
             free_from(next);
-            unmap_reservation(thread_id, root, token, start, next);
+            unmap_reservation(address_space, root, token, start, next);
             return Err(ErrorCode::OutOfMemory as u64);
         }
         if next == frames.len() {
@@ -754,28 +748,23 @@ pub fn map_prepared_frames(
 
 /// Undo a failed `map_prepared_frames`: unmap the pages among the first
 /// `count` from `start` that a VMA carrying `token` still covers, holding
-/// PROCESS_MANAGER for each `MAP_CHUNK_PAGES` pages, then remove those VMAs
+/// the mapping lock for each `MAP_CHUNK_PAGES` pages, then remove those VMAs
 /// and their locks. No page outside those VMAs is touched. Each page is flushed before its frame is released.
 /// Stops once the process no longer owns the table whose root is `root`; that
 /// table's retirement releases the rest.
-fn unmap_reservation(thread_id: u64, root: u64, token: u64, start: u64, count: usize) {
+fn unmap_reservation(
+    address_space: &crate::memory::address_space::AddressSpace,
+    root: u64,
+    token: u64,
+    start: u64,
+    count: usize,
+) {
     let mut unmapped = 0usize;
     loop {
-        let mut manager_guard = crate::process::manager_for_address_space(thread_id);
-        let Some(process) = manager_guard
-            .as_mut()
-            .and_then(|manager| manager.find_address_space_by_thread_mut(thread_id))
-            .map(|(_, process)| process)
-        else {
-            return;
-        };
-        let crate::process::Process {
-            vmas,
-            page_table,
-            memory_locks,
-            mmap_gaps,
-            ..
-        } = process;
+        let mut guard = address_space.change_current();
+        let crate::memory::address_space::SpaceMut { mapping, tables, .. } = &mut guard;
+        let crate::memory::address_space::Mapping { vmas, mmap_gaps, .. } = &mut **mapping;
+        let crate::memory::address_space::Tables { table: page_table, memory_locks, .. } = &mut **tables;
         let Some(page_table) = page_table
             .as_mut()
             .filter(|page_table| page_table.level_4_frame().start_address().as_u64() == root)

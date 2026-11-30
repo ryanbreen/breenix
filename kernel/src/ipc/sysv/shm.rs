@@ -18,7 +18,7 @@ use crate::ipc::shmem::{self, ShmObject};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::memory::vma::Protection;
 use crate::syscall::errno::{EACCES, EEXIST, EFAULT, EINVAL, ENOMEM, EPERM};
-use crate::syscall::memory_common::{self, PAGE_SIZE};
+use crate::syscall::memory_common::PAGE_SIZE;
 use crate::syscall::userptr::{read_user_bytes, write_user_bytes};
 use crate::syscall::SyscallResult;
 use alloc::sync::{Arc, Weak};
@@ -232,9 +232,8 @@ pub fn sys_shmat(id: i32, addr: u64, flags: u32) -> SyscallResult {
 /// segment's ones, placed the same way, that end within its size of `addr`.
 /// Anything else mapped in that range stays.
 fn attachment_at(addr: u64) -> Result<(Arc<ShmObject>, Vec<(u64, u64)>), i32> {
-    let tid = memory_common::get_current_thread_id().ok_or(EINVAL)?;
-    let mut guard = crate::process::manager_for_address_space(tid);
-    let (_, process) = guard.as_mut().and_then(|m| m.find_address_space_by_thread_mut(tid)).ok_or(EINVAL)?;
+    let space = crate::memory::address_space::current().ok_or(EINVAL)?;
+    let process = space.read();
     let placed = |v: &crate::memory::vma::Vma| {
         v.shm.as_ref().is_some_and(|m| m.matches_attachment(v.start.as_u64(), v.shm_offset, addr))
     };

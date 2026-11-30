@@ -9334,9 +9334,12 @@ pub struct ExecSchedCommit {
     new_page_table_root: u64,
     cpu_account: Option<alloc::sync::Arc<super::thread::CpuAccount>>,
     signal_timers: Option<alloc::sync::Arc<crate::signal::IntervalTimers>>,
+    /// The exec's new address space, which replaces the thread's (E2.8).
+    address_space: Option<alloc::sync::Arc<crate::memory::address_space::AddressSpace>>,
 }
 
 impl ExecSchedCommit {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         thread_id: u64,
         context: CpuContext,
@@ -9347,6 +9350,7 @@ impl ExecSchedCommit {
         new_page_table_root: u64,
         cpu_account: Option<alloc::sync::Arc<super::thread::CpuAccount>>,
         signal_timers: Option<alloc::sync::Arc<crate::signal::IntervalTimers>>,
+        address_space: Option<alloc::sync::Arc<crate::memory::address_space::AddressSpace>>,
     ) -> Self {
         Self {
             thread_id,
@@ -9358,6 +9362,7 @@ impl ExecSchedCommit {
             new_page_table_root,
             cpu_account,
             signal_timers,
+            address_space,
         }
     }
 
@@ -9378,6 +9383,7 @@ impl ExecSchedCommit {
         (
             Option<alloc::sync::Arc<super::thread::CpuAccount>>,
             Option<alloc::sync::Arc<crate::signal::IntervalTimers>>,
+            Option<alloc::sync::Arc<crate::memory::address_space::AddressSpace>>,
         ),
         Self,
     > {
@@ -9401,13 +9407,14 @@ impl ExecSchedCommit {
         t.charge_cpu(crate::time::get_cpu_ticks());
         let account = core::mem::replace(&mut t.cpu_account, self.cpu_account.clone());
         let timers = core::mem::replace(&mut t.signal_timers, self.signal_timers.clone());
+        let space = core::mem::replace(&mut t.address_space, self.address_space.clone());
         t.state = crate::task::thread::ThreadState::Ready;
         rq::publish_group(t);
         drop(local);
         if let (Some(timers), Some(cpu)) = (&self.signal_timers, &self.cpu_account) {
             register_signal_timers(timers, cpu);
         }
-        Ok((account, timers))
+        Ok((account, timers, space))
     }
 
     pub fn apply(self) {
@@ -9422,14 +9429,17 @@ impl ExecSchedCommit {
             // The account the thread charged before, dropped once SCHEDULER is released.
             let mut replaced_account = None;
             let mut replaced_timers = None;
+            // The superseded address space, dropped after the locks as well.
+            let mut replaced_space = None;
             // x86_64: the exec'd thread is this CPU's current thread, which
             // this CPU's run-queue lock covers (#1649).
             #[cfg(target_arch = "x86_64")]
             let pending = match self.commit_on_this_cpu() {
-                Ok((account, timers)) => {
+                Ok((account, timers, space)) => {
                     applied = true;
                     replaced_account = account;
                     replaced_timers = timers;
+                    replaced_space = space;
                     None
                 }
                 Err(this) => Some(this),
@@ -9480,6 +9490,7 @@ impl ExecSchedCommit {
                         t.charge_cpu(crate::time::get_cpu_ticks());
                         replaced_account = core::mem::replace(&mut t.cpu_account, this.cpu_account);
                         replaced_timers = core::mem::replace(&mut t.signal_timers, this.signal_timers);
+                        replaced_space = core::mem::replace(&mut t.address_space, this.address_space);
                         #[cfg(target_arch = "x86_64")]
                         rq::publish_group(t);
                         #[cfg(target_arch = "aarch64")]
@@ -9495,6 +9506,7 @@ impl ExecSchedCommit {
             }
             drop(replaced_account);
             drop(replaced_timers);
+            drop(replaced_space);
 
             // Gate-pinned lines must take the serial lock so a concurrent writer cannot
             // tear their bytes. The scheduler guard above is already out of scope.

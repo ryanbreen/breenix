@@ -137,18 +137,15 @@ pub fn unmapped_len(mem: &Mem, start: u64, vmas: &[crate::memory::vma::Vma]) -> 
 /// Remove what is left of the calling process's mapping of `mem` at `start`: every piece of
 /// it. A range the process unmapped itself, or reused for another mapping, is left alone.
 pub fn unmap(mem: &Mem, start: u64) {
-    let Ok(tid) = current_thread() else {
+    if current_thread().is_err() {
+        return;
+    }
+    // The calling thread's address space, under its mapping lock (E2.8).
+    let Some(space) = crate::memory::address_space::current() else {
         return;
     };
-    let mut guard = crate::process::manager_for_address_space(tid);
-    let Some((_, process)) = guard
-        .as_mut()
-        .and_then(|m| m.find_address_space_by_thread_mut(tid))
-    else {
-        return;
-    };
-    while let Some((from, to)) = process
-        .vmas
+    let process = &mut space.change_current();
+    while let Some((from, to)) = process.mapping.vmas
         .iter()
         .find(|v| is_piece_of(v, mem, start))
         .map(|v| (v.start.as_u64(), v.end.as_u64()))
@@ -177,46 +174,43 @@ pub fn protect(mem: &Mem, start: u64, writable: bool) -> Result<(), i32> {
 /// later faults install them with it. ENOMEM, with nothing changed, when the split cannot be
 /// recorded.
 pub fn protect_range(mem: &Mem, start: u64, offset: u64, len: u64, writable: bool) -> Result<(), i32> {
-    let tid = current_thread()?;
+    current_thread()?;
     let prot = if writable {
         Protection::from_bits_truncate(Protection::READ.bits() | Protection::WRITE.bits())
     } else {
         Protection::READ
     };
     let (lo, hi) = (start + offset, start + offset + len);
-    let mut guard = crate::process::manager_for_address_space(tid);
-    let (_, process) = guard
-        .as_mut()
-        .and_then(|m| m.find_address_space_by_thread_mut(tid))
-        .ok_or(ESRCH)?;
+    let space = crate::memory::address_space::current().ok_or(ESRCH)?;
+    let process = &mut space.change_current();
     let in_range = |v: &crate::memory::vma::Vma| {
         is_piece_of(v, mem, start) && v.start.as_u64() < hi && lo < v.end.as_u64() && v.prot != prot
     };
     // Each piece changed may leave a prefix and a suffix.
-    let splits = process.vmas.iter().filter(|v| in_range(v)).map(|v| {
+    let splits = process.mapping.vmas.iter().filter(|v| in_range(v)).map(|v| {
         usize::from(v.start.as_u64() < lo) + usize::from(hi < v.end.as_u64())
     }).sum();
-    process.vmas.try_reserve(splits).map_err(|_| ENOMEM)?;
+    process.mapping.vmas.try_reserve(splits).map_err(|_| ENOMEM)?;
     let flags = crate::memory::anon_map::page_flags(prot);
-    while let Some(index) = process.vmas.iter().position(|v| in_range(v)) {
-        let (vstart, vend) = (process.vmas[index].start.as_u64(), process.vmas[index].end.as_u64());
+    while let Some(index) = process.mapping.vmas.iter().position(|v| in_range(v)) {
+        let (vstart, vend) = (process.mapping.vmas[index].start.as_u64(), process.mapping.vmas[index].end.as_u64());
         let (from, to) = (vstart.max(lo), vend.min(hi));
-        let page_table = process.page_table.as_deref_mut().ok_or(ENOMEM)?;
+        let page_table = process.tables.table.as_deref_mut().ok_or(ENOMEM)?;
         let mut at = from;
         while let Some(page) = page_table.next_mapped_page(at, to) {
             at = page.start_address().as_u64() + PAGE_SIZE;
             page_table.update_page_flags(page, flags).map_err(|_| ENOMEM)?;
             crate::syscall::memory_common::flush_tlb(page.start_address());
         }
-        let prefix = (vstart < from).then(|| process.vmas[index].piece(VirtAddr::new(vstart), VirtAddr::new(from)));
-        let suffix = (to < vend).then(|| process.vmas[index].piece(VirtAddr::new(to), VirtAddr::new(vend)));
-        process.vmas[index] = process.vmas[index].replacement_piece(VirtAddr::new(from), VirtAddr::new(to));
-        process.vmas[index].prot = prot;
+        let prefix = (vstart < from).then(|| process.mapping.vmas[index].piece(VirtAddr::new(vstart), VirtAddr::new(from)));
+        let suffix = (to < vend).then(|| process.mapping.vmas[index].piece(VirtAddr::new(to), VirtAddr::new(vend)));
+        process.mapping.vmas[index] = process.mapping.vmas[index].replacement_piece(VirtAddr::new(from), VirtAddr::new(to));
+        process.mapping.vmas[index].prot = prot;
         if let Some(prefix) = prefix {
-            process.vmas.insert(index + 1, prefix);
+            process.mapping.vmas.insert(index + 1, prefix);
         }
         if let Some(suffix) = suffix {
-            process.vmas.insert(index, suffix);
+            process.mapping.vmas.insert(index, suffix);
         }
     }
     Ok(())

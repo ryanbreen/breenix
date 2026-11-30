@@ -25,7 +25,7 @@ class RetiredFramebuffer(unittest.TestCase):
         draw = item(graphics, 'pub fn sys_fbdraw(')
         # Stop before process/display access: the assertions exercise only the
         # copied command and unsupported-op decisions above that boundary.
-        draw = draw.split('    let (fb_mmap, caller_owns_display, is_root)', 1)[0]
+        draw = draw.split('    let (caller_owns_display, is_root)', 1)[0]
         draw += '    get_current_thread_id(); SyscallResult::Ok(99)\n}\n'
         fixture = r'''
 pub mod syscall {

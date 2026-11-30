@@ -387,8 +387,8 @@ fn shared_descent_refuses_below_floor(source: &str) -> bool {
         && top_down.ends_with("None}")
         && descent.contains("letstart=round_down_to_page(top.checked_sub(length)?);")
         && descent.contains("ifstart<crate::memory::vma::MMAP_REGION_START{returnNone;}")
-        && descent.find("returnNone;") < descent.find("process.mmap_hint=start;")
-        && descent.contains("process.mmap_hint=start;returnSome(start);")
+        && descent.find("returnNone;") < descent.find("space.mapping.mmap_hint=start;")
+        && descent.contains("space.mapping.mmap_hint=start;returnSome(start);")
 }
 
 /// The five `mmap_hint` seed sites: the struct-literal init in
@@ -398,7 +398,7 @@ fn shared_descent_refuses_below_floor(source: &str) -> bool {
 /// `manager.rs`, each of which is itself arch-split into two bodies (one
 /// seed site per body).
 const SEED_ANCHORS: &[(&str, &str, usize)] = &[
-    ("kernel/src/process/process.rs", "new", 1),
+    ("kernel/src/memory/address_space.rs", "new", 1),
     ("kernel/src/process/manager.rs", "exec_process", 2),
     ("kernel/src/process/manager.rs", "exec_process_with_argv", 2),
 ];
@@ -414,7 +414,7 @@ fn floor_census() -> Census {
 
 fn seed_census() -> Census {
     let needles = [SEED_COLON_NEEDLE, SEED_ASSIGN_NEEDLE];
-    let mut census = file_census("kernel/src/process/process.rs", &needles);
+    let mut census = file_census("kernel/src/memory/address_space.rs", &needles);
     census.extend(file_census("kernel/src/process/manager.rs", &needles));
     census
 }
@@ -433,7 +433,7 @@ fn mmap_floor_producers_match_the_pinned_census() {
     let hint = normalized_code(bodies["free_hint"][0]).replace(' ', "");
     assert!(hint.contains("start>=crate::memory::vma::MMAP_REGION_START"));
     assert!(hint.contains("end<=crate::memory::vma::MMAP_REGION_END"));
-    assert!(hint.contains("!range_is_mapped(process,start,end)") && hint.contains(".then_some(start)"));
+    assert!(hint.contains("!range_is_mapped(space,start,end)") && hint.contains(".then_some(start)"));
     let diff = census_diff(&floor_census(), FLOOR_ANCHORS);
     assert!(
         diff.is_empty(),

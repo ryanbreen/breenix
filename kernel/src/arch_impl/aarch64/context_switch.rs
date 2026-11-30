@@ -7183,11 +7183,7 @@ fn set_next_ttbr0_for_thread(thread_id: u64) -> TtbrResult {
                 drop(manager_guard);
                 return TtbrResult::RowUnpublished;
             }
-            process
-                .page_table
-                .as_ref()
-                .map(|pt| pt.level_4_frame().start_address().as_u64())
-                .or(process.inherited_cr3)
+            process.cr3_value()
         } else {
             let mut line = crate::serial_line::Line::new();
             // Thread's process not found — orphaned thread.
@@ -7223,12 +7219,11 @@ fn set_next_ttbr0_for_thread(thread_id: u64) -> TtbrResult {
         // published into this CPU's `next_cr3` and installed by this CPU's
         // `switch_ttbr0_if_needed` or return corridor. The ASID field is the
         // allocator's choice: `bind_process_root` ignores the operand's.
-        // Both operands this site can be handed -- the row's own
-        // `level_4_frame().start_address()` and `process.inherited_cr3`, which
-        // `sys_clone` copies from the parent's frame address -- name the same
-        // root for every thread of one address space, so CLONE_VM threads
-        // share its ASID.
-        // claim-lint:ok: 2 of 2 operands reachable here are traced above; the
+        // The operand this site is handed -- the root of the address space
+        // the row runs on (`Process::cr3_value`, E2.8), which CLONE_VM rows
+        // share -- names the same root for every thread of one address
+        // space, so CLONE_VM threads share its ASID.
+        // claim-lint:ok: 1 of 1 operand reachable here is traced above; the
         // ASID tag is constructed only by `bind_process_root`, censused by
         // `the_asid_tag_is_constructed_in_one_place` in
         // `tests/ttbr0_shadow_reconciliation_structure.rs`
@@ -7456,53 +7451,24 @@ pub(crate) fn check_and_deliver_signals_for_current_thread_arm64(frame: &mut Aar
 
     // Track if signal termination happened (for parent notification after borrow ends)
     let mut signal_termination_info: Option<crate::signal::delivery::ParentNotification> = None;
+    // A caught signal chosen under the lock, whose frame is written after it.
+    let mut planned = None;
 
     if let Some(ref mut manager) = *manager_guard {
         // Find the process for this thread
-        if let Some((_pid, process, shared_table)) =
-            manager.find_process_and_shared_table_by_thread_mut(current_thread_id)
-        {
+        if let Some((_pid, process)) = manager.find_process_by_thread_mut(current_thread_id) {
             // Check for expired timers
             crate::signal::delivery::check_and_fire_alarm(process);
             crate::signal::delivery::collect_itimer_signals(process);
 
             if crate::signal::delivery::needs_action_on_return_to_user(process) {
-                // Read current SP_EL0 (user stack pointer)
-                let sp_el0: u64;
-                unsafe {
-                    core::arch::asm!("mrs {}, sp_el0", out(reg) sp_el0, options(nomem, nostack));
-                }
-
                 // Switch to process's page table for signal delivery
-                if let Some(ref page_table) = process.page_table {
-                    let raw_ttbr0 = page_table.level_4_frame().start_address().as_u64();
+                if let Some(raw_ttbr0) = process.cr3_value() {
                     crate::arch_impl::aarch64::ttbr0::adopt_process_ttbr0(raw_ttbr0);
                 }
 
-                // Create SavedRegisters from exception frame for signal delivery
-                let mut saved_regs = create_saved_regs_from_frame(frame, sp_el0);
-
                 // Deliver signals
-                let signal_result = crate::signal::delivery::deliver_pending_signals(
-                    process,
-                    shared_table,
-                    frame,
-                    &mut saved_regs,
-                );
-
-                // If signals were delivered, update SP_EL0 with new stack pointer
-                if !matches!(
-                    signal_result,
-                    crate::signal::delivery::SignalDeliveryResult::NoAction
-                ) {
-                    unsafe {
-                        core::arch::asm!(
-                            "msr sp_el0, {}",
-                            in(reg) saved_regs.sp,
-                            options(nomem, nostack)
-                        );
-                    }
-                }
+                let signal_result = crate::signal::delivery::deliver_pending_signals(process);
 
                 match signal_result {
                     crate::signal::delivery::SignalDeliveryResult::Terminated(notification) => {
@@ -7526,6 +7492,9 @@ pub(crate) fn check_and_deliver_signals_for_current_thread_arm64(frame: &mut Aar
                             crate::task::scheduler::switch_to_idle();
                         }
                     }
+                    crate::signal::delivery::SignalDeliveryResult::Handler(plan) => {
+                        planned = Some(plan);
+                    }
                     crate::signal::delivery::SignalDeliveryResult::NoAction => {}
                 }
             }
@@ -7537,6 +7506,39 @@ pub(crate) fn check_and_deliver_signals_for_current_thread_arm64(frame: &mut Aar
         // Notify parent if signal terminated a child
         if let Some(notification) = signal_termination_info {
             crate::signal::delivery::notify_parent_of_termination_deferred(&notification);
+        }
+
+        // A caught signal's frame, written with PROCESS_MANAGER released and
+        // committed under it (E2.8), in this return's context: the nofault
+        // copy, with IRQs masked. A copy that would wait, or a commit that
+        // finds the lock busy, leaves the signal pending, and a wake SGI to
+        // this CPU repeats the check as soon as EL0 unmasks IRQs.
+        if let Some(plan) = planned {
+            let sp_el0: u64;
+            unsafe {
+                core::arch::asm!("mrs {}, sp_el0", out(reg) sp_el0, options(nomem, nostack));
+            }
+            let mut saved_regs = create_saved_regs_from_frame(frame, sp_el0);
+            match crate::signal::delivery::install_planned_frame(&plan, &saved_regs) {
+                Ok(entry) if crate::signal::delivery::commit_planned_frame_for_thread(&plan) => {
+                    crate::signal::delivery::apply_planned_frame(&entry, frame, &mut saved_regs);
+                    unsafe {
+                        core::arch::asm!("msr sp_el0, {}", in(reg) saved_regs.sp, options(nomem, nostack));
+                    }
+                }
+                Err(crate::memory::anon_map::PrepareWriteError::Fault) => {
+                    // The scheduler thread has stopped. The exit drain still
+                    // needs the process row to release its resources.
+                    let _ = crate::signal::delivery::planned_frame_fault(&plan);
+                    crate::task::scheduler::set_need_resched();
+                    setup_idle_return_arm64(frame);
+                    crate::task::scheduler::switch_to_idle();
+                }
+                _ => crate::arch_impl::aarch64::gic::send_sgi(
+                    crate::arch_impl::aarch64::constants::SGI_WAKE as u8,
+                    Aarch64PerCpu::cpu_id() as u8,
+                ),
+            }
         }
     }
 }

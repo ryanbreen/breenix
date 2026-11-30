@@ -66,24 +66,25 @@ pub mod window {{
     pub fn destroy() {{ REGISTRY.lock().windows.clear(); }}
     {accounting}
 }}
-struct Id(u64);
-impl Id {{ fn as_u64(&self) -> u64 {{ self.0 }} }}
-struct Limits {{ gpu_bytes: AtomicU64 }}
-struct Process {{ image_size: u64, heap_end: u64, heap_start: u64, user_stack_top: u64,
-    user_stack_bottom: u64, vmas: Vec<memory::vma::Vma>, thread_group_id: Option<u64>, id: Id, limits: Limits }}
-impl Process {{ {mapped} }}
+pub struct Limits {{ gpu_bytes: AtomicU64 }}
+// The address space's halves (E2.8): its mapping metadata and its tables.
+pub struct Mapping {{ image_size: u64, heap_end: u64, heap_start: u64,
+    vmas: Vec<memory::vma::Vma>, group: u64, limits: Limits }}
+pub struct Tables {{ stack_top: u64, stack_bottom: u64 }}
+{mapped}
 fn main() {{
     window::create();
-    let mut p = Process {{ image_size: 0, heap_end: 0, heap_start: 0, user_stack_top: 0,
-        user_stack_bottom: 0, vmas: vec![memory::vma::Vma(196608)], thread_group_id: Some(7),
-        id: Id(7), limits: Limits {{ gpu_bytes: AtomicU64::new(98304) }} }};
-    assert_eq!(p.mapped_bytes(), 294912, "B12 raw CREATE includes trees and GPU backing, not kernel bookkeeping");
+    let mut p = Mapping {{ image_size: 0, heap_end: 0, heap_start: 0,
+        vmas: vec![memory::vma::Vma(196608)], group: 7,
+        limits: Limits {{ gpu_bytes: AtomicU64::new(98304) }} }};
+    let t = Tables {{ stack_top: 0, stack_bottom: 0 }};
+    assert_eq!(mapped_bytes(&p, &t), 294912, "B12 raw CREATE includes trees and GPU backing, not kernel bookkeeping");
     p.vmas.push(memory::vma::Vma(4096));
-    assert_eq!(p.mapped_bytes(), 299008, "the requested read-only status projection is charged as a VMA");
+    assert_eq!(mapped_bytes(&p, &t), 299008, "the requested read-only status projection is charged as a VMA");
     p.vmas.pop();
-    assert_eq!(p.mapped_bytes(), 294912);
+    assert_eq!(mapped_bytes(&p, &t), 294912);
     window::destroy(); p.vmas.clear(); p.limits.gpu_bytes.store(0, Ordering::Release);
-    assert_eq!(p.mapped_bytes(), 0);
+    assert_eq!(mapped_bytes(&p, &t), 0);
     struct Args {{ width: u32, height: u32 }}
     let a = Args {{ width: 128, height: 64 }}; let count = 3; let tree_len = 196608;
     assert_eq!({reservation}, 294912, "CREATE preflight reserves the B12 backing charge");

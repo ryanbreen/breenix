@@ -1,17 +1,22 @@
-//! Memory residency, locking and advice for the CLONE_VM address-space owner.
+//! Memory residency, locking and advice for the calling thread's address
+//! space, under its mapping lock (E2.8), not PROCESS_MANAGER.
 use super::errno::{EAGAIN, EINVAL, ENOMEM, EPERM};
-use super::memory_common::{get_current_thread_id, PAGE_SIZE};
+use super::memory_common::PAGE_SIZE;
 use super::SyscallResult;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::arch_stub::{Page, PageTableFlags, Size4KiB, VirtAddr};
 use crate::memory::locked::MemoryLocks;
 use crate::memory::vma::MmapFlags;
-use crate::process::Process;
 #[cfg(target_arch = "x86_64")]
 use x86_64::{
     structures::paging::{Page, PageTableFlags, Size4KiB},
     VirtAddr,
 };
+
+/// The address space the calling thread runs on (E2.8): no PROCESS_MANAGER.
+fn current_space() -> Result<alloc::sync::Arc<crate::memory::address_space::AddressSpace>, u64> {
+    crate::memory::address_space::current().ok_or(ENOMEM as u64)
+}
 
 fn result(value: Result<(), u64>) -> SyscallResult {
     match value {
@@ -38,19 +43,17 @@ fn range(addr: u64, length: u64, aligned: bool) -> Result<(u64, u64), u64> {
 
 /// VMA reservations count as mapped even before their first touch; elsewhere
 /// only present user leaves count. Do not resurrect holes in an ELF or heap.
-fn covered(process: &Process, start: u64, end: u64) -> bool {
+fn covered(space_mut: &crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) -> bool {
     let mut cursor = start;
     while cursor < end {
-        if let Some(vma) = process
-            .vmas
+        if let Some(vma) = space_mut.mapping.vmas
             .iter()
             .find(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
         {
             cursor = end.min(vma.end.as_u64());
         } else {
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(cursor));
-            if !process
-                .page_table
+            if !space_mut.tables.table
                 .as_ref()
                 .and_then(|t| t.get_page_info(page))
                 .is_some_and(|(_, flags)| flags.contains(PageTableFlags::USER_ACCESSIBLE))
@@ -63,47 +66,65 @@ fn covered(process: &Process, start: u64, end: u64) -> bool {
     true
 }
 
-pub(crate) fn check_limit(process: &Process, additional: u64) -> Result<(), u64> {
-    // Root has the kernel's CAP_IPC_LOCK equivalent. Locks are independent
-    // of RLIMIT_AS and RLIMIT_DATA and charged in whole pages, once per VA.
-    if process.cred.euid == 0 {
+/// RLIMIT_MEMLOCK for `additional` locked bytes. `privileged` is the
+/// effective-root exemption (the kernel's CAP_IPC_LOCK equivalent). Locks are
+/// independent of RLIMIT_AS and RLIMIT_DATA and charged in whole pages, once
+/// per VA. Page-table lock held (the lock records live under it).
+pub(crate) fn check_limit(
+    privileged: bool,
+    limits: &crate::process::limits::Limits,
+    locks: &crate::memory::locked::MemoryLocks,
+    additional: u64,
+) -> Result<(), u64> {
+    if privileged {
         return Ok(());
     }
-    let raw_limit = process.limits.get(crate::process::limits::MEMLOCK).soft;
+    let raw_limit = limits.get(crate::process::limits::MEMLOCK).soft;
     if raw_limit == 0 {
         return Err(EPERM as u64);
     }
-    if process.memory_locks.bytes().saturating_add(additional) > (raw_limit & !(PAGE_SIZE - 1)) {
+    if locks.bytes().saturating_add(additional) > (raw_limit & !(PAGE_SIZE - 1)) {
         return Err(ENOMEM as u64);
     }
     Ok(())
 }
 
-/// Prepare bookkeeping before mapping new pages. Caller holds PM; the
-/// resident frames themselves are unswappable. Called by mmap, brk and stack growth.
-pub(crate) fn prepare_future(process: &mut Process, bytes: u64) -> Result<(), u64> {
-    if process.memory_locks.future {
-        check_limit(process, bytes)?;
-        process.memory_locks.reserve_split()?;
+/// Prepare bookkeeping before mapping new pages, with the mapping lock and the
+/// page-table lock held; the resident frames themselves are unswappable.
+/// Called by mmap, brk and stack growth.
+pub(crate) fn prepare_future(
+    privileged: bool,
+    mapping: &crate::memory::address_space::Mapping,
+    tables: &mut crate::memory::address_space::Tables,
+    bytes: u64,
+) -> Result<(), u64> {
+    if tables.memory_locks.future {
+        check_limit(privileged, &mapping.limits, &tables.memory_locks, bytes)?;
+        tables.memory_locks.reserve_split()?;
     }
     Ok(())
 }
 
 /// `prepare_future` for a new mapping: locking more than RLIMIT_MEMLOCK
 /// allows is EAGAIN, as mmap(2) gives it, and no room to record the lock is
-/// ENOMEM. PM held.
-pub(crate) fn prepare_future_mapping(process: &mut Process, bytes: u64) -> Result<(), u64> {
-    if process.memory_locks.future {
-        check_limit(process, bytes).map_err(|_| EAGAIN as u64)?;
-        process.memory_locks.reserve_split()?;
+/// ENOMEM.
+pub(crate) fn prepare_future_mapping(
+    privileged: bool,
+    mapping: &crate::memory::address_space::Mapping,
+    tables: &mut crate::memory::address_space::Tables,
+    bytes: u64,
+) -> Result<(), u64> {
+    if tables.memory_locks.future {
+        check_limit(privileged, &mapping.limits, &tables.memory_locks, bytes).map_err(|_| EAGAIN as u64)?;
+        tables.memory_locks.reserve_split()?;
     }
     Ok(())
 }
 
-pub(crate) fn record_future(process: &mut Process, start: u64, end: u64) {
-    if process.memory_locks.future && start < end {
-        // prepare_future reserved the single insertion, under the same PM lock.
-        process
+pub(crate) fn record_future(tables: &mut crate::memory::address_space::Tables, start: u64, end: u64) {
+    if tables.memory_locks.future && start < end {
+        // prepare_future reserved the single insertion, under the same lock.
+        tables
             .memory_locks
             .insert_reserved(start, end)
             .expect("reserved memory lock interval");
@@ -152,19 +173,18 @@ enum Population {
     Anonymous,
 }
 
-// The anonymous leaf frame is prepared outside PM and revalidated on publication.
+// The anonymous leaf frame is prepared outside the locks and revalidated on publication.
 fn populate_page(
-    process: &mut Process,
+    space_mut: &mut crate::memory::address_space::SpaceMut<'_>,
     address: u64,
     prepared: &mut Option<OwnedPopulationFrame>,
 ) -> Result<Population, u64> {
-    if let Some(result) = crate::ipc::shmem::populate_page(process, address) {
+    if let Some(result) = crate::ipc::shmem::populate_page(space_mut, address) {
         return result.map(|resident| if resident { Population::Resident } else { Population::Retry });
     }
-    let table = process.page_table.as_deref_mut().ok_or(ENOMEM as u64)?;
+    let table = space_mut.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
-    let vma = process
-        .vmas
+    let vma = space_mut.mapping.vmas
         .iter()
         .find(|v| v.contains(page.start_address()));
     let private_write = vma.is_some_and(|v| {
@@ -176,14 +196,14 @@ fn populate_page(
             && table
                 .get_page_info(page)
                 .is_some_and(|(_, f)| crate::memory::process_memory::is_cow_page(f))
-            && !table.resolve_cow_write(address, process.id.as_u64())
+            && !table.resolve_cow_write(address, crate::memory::address_space::current_pid())
         {
             return Err(ENOMEM as u64);
         }
         return Ok(Population::Resident);
     }
     // A page mmap is still installing is left to it.
-    if crate::memory::anon_map::reserved_and_absent(table, &process.vmas, address) {
+    if crate::memory::anon_map::reserved_and_absent(table, &space_mut.mapping.vmas, address) {
         return Ok(Population::Retry);
     }
     let vma = vma.ok_or(ENOMEM as u64)?;
@@ -197,7 +217,7 @@ fn populate_page(
             Access::Execute
         };
         if !matches!(
-            crate::memory::file_map::resolve_page(table, &process.vmas, address, access),
+            crate::memory::file_map::resolve_page(table, &space_mut.mapping.vmas, address, access),
             FaultOutcome::Resolved
         ) {
             return Err(ENOMEM as u64);
@@ -209,7 +229,7 @@ fn populate_page(
             && table
                 .get_page_info(page)
                 .is_some_and(|(_, f)| crate::memory::process_memory::is_cow_page(f))
-            && !table.resolve_cow_write(address, process.id.as_u64())
+            && !table.resolve_cow_write(address, crate::memory::address_space::current_pid())
         {
             return Err(ENOMEM as u64);
         }
@@ -230,22 +250,19 @@ fn populate_page(
     Ok(Population::Resident)
 }
 
-pub(crate) fn populate(thread: u64, start: u64, end: u64) -> Result<(), u64> {
+pub(crate) fn populate(start: u64, end: u64) -> Result<(), u64> {
     let mut address = start;
     while address < end {
         let mut prepared = None;
         loop {
-            crate::ipc::shmem::prepare_population(thread, address)?;
+            crate::ipc::shmem::prepare_population(address)?;
             let outcome = {
-                let mut guard = crate::process::manager_for_address_space(thread);
-                let (_, process) = guard
-                    .as_mut()
-                    .and_then(|m| m.find_address_space_by_thread_mut(thread))
-                    .ok_or(ENOMEM as u64)?;
-                if !covered(process, address, address + PAGE_SIZE) {
+                let space = current_space()?;
+                let space_mut = &mut space.change_current();
+                if !covered(space_mut, address, address + PAGE_SIZE) {
                     return Err(ENOMEM as u64);
                 }
-                populate_page(process, address, &mut prepared)?
+                populate_page(space_mut, address, &mut prepared)?
             };
             match outcome {
                 Population::Resident => break,
@@ -265,39 +282,31 @@ pub(crate) fn populate(thread: u64, start: u64, end: u64) -> Result<(), u64> {
 pub fn sys_mlock(addr: u64, length: u64) -> SyscallResult {
     result((|| {
         let (start, end) = range(addr, length, false)?;
-        let thread = get_current_thread_id().ok_or(ENOMEM as u64)?;
         {
-            let mut guard = crate::process::manager_for_address_space(thread);
-            let (_, p) = guard
-                .as_mut()
-                .and_then(|m| m.find_address_space_by_thread_mut(thread))
-                .ok_or(ENOMEM as u64)?;
-            check_limit(p, p.memory_locks.additional(start, end))?;
+            let space = current_space()?;
+            let p = &mut space.change_current();
+            check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, p.tables.memory_locks.additional(start, end))?;
             if !covered(p, start, end) {
                 return Err(ENOMEM as u64);
             }
-            p.memory_locks.insert(start, end)?;
+            p.tables.memory_locks.insert(start, end)?;
         }
         // On OOM Linux may have locked only part of the range; keep the
         // reservation until munlock rather than exposing resident pages to discard.
-        populate(thread, start, end)
+        populate(start, end)
     })())
 }
 
 pub fn sys_munlock(addr: u64, length: u64) -> SyscallResult {
     result((|| {
         let (start, end) = range(addr, length, false)?;
-        let thread = get_current_thread_id().ok_or(ENOMEM as u64)?;
-        let mut guard = crate::process::manager_for_address_space(thread);
-        let (_, p) = guard
-            .as_mut()
-            .and_then(|m| m.find_address_space_by_thread_mut(thread))
-            .ok_or(ENOMEM as u64)?;
+        let space = current_space()?;
+        let p = &mut space.change_current();
         if !covered(p, start, end) {
             return Err(ENOMEM as u64);
         }
-        p.memory_locks.reserve_split()?;
-        p.memory_locks.remove(start, end);
+        p.tables.memory_locks.reserve_split()?;
+        p.tables.memory_locks.remove(start, end);
         Ok(())
     })())
 }
@@ -310,23 +319,19 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
         return SyscallResult::Err(EINVAL as u64);
     }
     result((|| {
-        let thread = get_current_thread_id().ok_or(ENOMEM as u64)?;
         let ranges = {
-            let mut guard = crate::process::manager_for_address_space(thread);
-            let (_, p) = guard
-                .as_mut()
-                .and_then(|m| m.find_address_space_by_thread_mut(thread))
-                .ok_or(ENOMEM as u64)?;
+            let space = current_space()?;
+            let p = &mut space.change_current();
             let mut locks = MemoryLocks::default();
             if flags & CURRENT != 0 {
-                for &(start, end) in &p.memory_locks.ranges {
+                for &(start, end) in &p.tables.memory_locks.ranges {
                     locks.insert(start, end)?;
                 }
-                for vma in &p.vmas {
+                for vma in &p.mapping.vmas {
                     locks.insert(vma.start.as_u64(), vma.end.as_u64())?;
                 }
                 let mut failure = None;
-                p.page_table
+                p.tables.table
                     .as_deref()
                     .ok_or(ENOMEM as u64)?
                     .walk_mapped_pages(|address, _, f| {
@@ -339,10 +344,10 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
                 if let Some(errno) = failure {
                     return Err(errno);
                 }
-                check_limit(p, locks.bytes().saturating_sub(p.memory_locks.bytes()))?;
+                check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, locks.bytes().saturating_sub(p.tables.memory_locks.bytes()))?;
             } else {
-                check_limit(p, 0)?;
-                for &(start, end) in &p.memory_locks.ranges {
+                check_limit(p.privileged, &p.mapping.limits, &p.tables.memory_locks, 0)?;
+                for &(start, end) in &p.tables.memory_locks.ranges {
                     locks.insert(start, end)?;
                 }
             }
@@ -356,12 +361,12 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
             locks.reserve_split()?;
             locks.future = flags & FUTURE != 0;
             locks.onfault = flags & ONFAULT != 0;
-            p.memory_locks = locks;
+            p.tables.memory_locks = locks;
             ranges
         };
         for (start, end) in ranges {
             // mlockall installs policy even when a mapping cannot be populated.
-            let _ = populate(thread, start, end);
+            let _ = populate(start, end);
         }
         Ok(())
     })())
@@ -369,13 +374,9 @@ pub fn sys_mlockall(flags: u64) -> SyscallResult {
 
 pub fn sys_munlockall() -> SyscallResult {
     result((|| {
-        let thread = get_current_thread_id().ok_or(ENOMEM as u64)?;
-        let mut guard = crate::process::manager_for_address_space(thread);
-        let (_, p) = guard
-            .as_mut()
-            .and_then(|m| m.find_address_space_by_thread_mut(thread))
-            .ok_or(ENOMEM as u64)?;
-        p.memory_locks.clear();
+        let space = current_space()?;
+        let p = &mut space.change_current();
+        p.tables.memory_locks.clear();
         Ok(())
     })())
 }
@@ -391,7 +392,7 @@ enum Pass {
     Discard,
 }
 
-/// One pass of MADV_DONTNEED over `[start, end)`, holding PM for a batch of
+/// One pass of MADV_DONTNEED over `[start, end)`, holding the mapping lock for a batch of
 /// 64 pages at a time. The check pass changes no contents, so a refusal there
 /// leaves the range as it was. Between the passes another thread may change
 /// the range; the discard pass then treats a page no longer mapped as unmapped
@@ -399,14 +400,11 @@ enum Pass {
 /// after. A page outside any VMA that a fork shared again since the check is
 /// copied once more, and only that copy's refusal can return ENOMEM after an
 /// earlier batch was discarded.
-fn dontneed_pass(thread: u64, start: u64, end: u64, pass: Pass) -> Result<(), u64> {
+fn dontneed_pass(start: u64, end: u64, pass: Pass) -> Result<(), u64> {
     let mut cursor = start;
     while cursor < end {
-        let mut guard = crate::process::manager_for_address_space(thread);
-        let (_, p) = guard
-            .as_mut()
-            .and_then(|m| m.find_address_space_by_thread_mut(thread))
-            .ok_or(ENOMEM as u64)?;
+        let space = current_space()?;
+        let p = &mut space.change_current();
         let stop = end.min(cursor.saturating_add(64 * PAGE_SIZE));
         let mut leaves = crate::memory::process_memory::LeafBatch::new();
         while cursor < stop {
@@ -418,16 +416,16 @@ fn dontneed_pass(thread: u64, start: u64, end: u64, pass: Pass) -> Result<(), u6
                 }
                 continue;
             }
-            if pass == Pass::Check && p.memory_locks.overlaps(page_start, page_start + PAGE_SIZE) {
+            if pass == Pass::Check && p.tables.memory_locks.overlaps(page_start, page_start + PAGE_SIZE) {
                 return Err(EINVAL as u64);
             }
             let page = Page::<Size4KiB>::containing_address(VirtAddr::new(page_start));
-            let vma = p.vmas.iter().find(|v| v.contains(page.start_address()));
+            let vma = p.mapping.vmas.iter().find(|v| v.contains(page.start_address()));
             let anonymous = vma.is_some_and(|v| {
                 v.flags.contains(MmapFlags::ANONYMOUS) && v.flags.contains(MmapFlags::PRIVATE)
             });
             let non_vma = vma.is_none();
-            let table = p.page_table.as_deref_mut().ok_or(ENOMEM as u64)?;
+            let table = p.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
             if anonymous {
                 if pass == Pass::Discard && table.get_page_info(page).is_some() {
                     leaves.push(table.unmap_page_deferred(page).map_err(|_| ENOMEM as u64)?);
@@ -446,13 +444,13 @@ fn dontneed_pass(thread: u64, start: u64, end: u64, pass: Pass) -> Result<(), u6
             if !flags.contains(PageTableFlags::WRITABLE) && !cow {
                 continue;
             }
-            if cow && !table.resolve_cow_write(page_start, p.id.as_u64()) {
+            if cow && !table.resolve_cow_write(page_start, crate::memory::address_space::current_pid()) {
                 return Err(ENOMEM as u64);
             }
             if pass == Pass::Discard {
                 let (frame, _) = table.get_page_info(page).ok_or(ENOMEM as u64)?;
                 let offset = crate::memory::physical_memory_offset().as_u64();
-                // SAFETY: the leaf has exclusive writable custody under PM.
+                // SAFETY: the leaf has exclusive writable custody under the page-table lock.
                 unsafe {
                     core::ptr::write_bytes(
                         (offset + frame.start_address().as_u64()) as *mut u8,
@@ -473,16 +471,12 @@ pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
     }
     result((|| {
         let (start, end) = range(addr, length, true)?;
-        let thread = get_current_thread_id().ok_or(ENOMEM as u64)?;
         if advice != 4 {
             // Advice that changes no memory only checks the range is mapped.
             let mut cursor = start;
             while cursor < end {
-                let mut guard = crate::process::manager_for_address_space(thread);
-                let (_, p) = guard
-                    .as_mut()
-                    .and_then(|m| m.find_address_space_by_thread_mut(thread))
-                    .ok_or(ENOMEM as u64)?;
+                let space = current_space()?;
+                let p = &mut space.change_current();
                 let stop = end.min(cursor.saturating_add(64 * PAGE_SIZE));
                 if !covered(p, cursor, stop) {
                     return Err(ENOMEM as u64);
@@ -492,33 +486,29 @@ pub fn sys_madvise(addr: u64, length: u64, advice: u64) -> SyscallResult {
             return Ok(());
         }
         // MADV_DONTNEED refuses before it discards anything.
-        dontneed_pass(thread, start, end, Pass::Check)?;
-        dontneed_pass(thread, start, end, Pass::Discard)
+        dontneed_pass(start, end, Pass::Check)?;
+        dontneed_pass(start, end, Pass::Discard)
     })())
 }
 
 pub fn sys_mincore(addr: u64, length: u64, vector: u64) -> SyscallResult {
     result((|| {
         let (start, end) = range(addr, length, true)?;
-        let thread = get_current_thread_id().ok_or(ENOMEM as u64)?;
-        // One output page on the stack; each query holds PM for one input page.
+        // One output page on the stack; each query holds the mapping lock for one input page.
         let mut bytes = [0u8; PAGE_SIZE as usize];
         let mut cursor = start;
         let mut written = 0u64;
         while cursor < end {
             let count = ((end - cursor) / PAGE_SIZE).min(PAGE_SIZE) as usize;
             for byte in &mut bytes[..count] {
-                let mut guard = crate::process::manager_for_address_space(thread);
-                let (_, p) = guard
-                    .as_mut()
-                    .and_then(|m| m.find_address_space_by_thread_mut(thread))
-                    .ok_or(ENOMEM as u64)?;
+                let space = current_space()?;
+                let p = &mut space.change_current();
                 if !covered(p, cursor, cursor + PAGE_SIZE) {
                     return Err(ENOMEM as u64);
                 }
-                let table = p.page_table.as_deref().ok_or(ENOMEM as u64)?;
+                let table = p.tables.table.as_deref().ok_or(ENOMEM as u64)?;
                 let resident = table.translate(VirtAddr::new(cursor)).is_some()
-                    || p.vmas
+                    || p.mapping.vmas
                         .iter()
                         .find(|v| v.contains(VirtAddr::new(cursor)))
                         .and_then(|v| v.backing.as_ref())

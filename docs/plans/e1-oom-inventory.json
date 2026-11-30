@@ -3261,6 +3261,16 @@
    ]
   },
   {
+   "file": "kernel/src/ipc/shmem.rs",
+   "owner": "E1-17",
+   "error": "ENOMEM",
+   "rollback": "before any page of the object is invalidated in this pass",
+   "status": "converted",
+   "functions": [
+    "invalidate_object"
+   ]
+  },
+  {
    "file": "kernel/src/ipc/shmem/namespace.rs",
    "owner": "E1-17",
    "error": "ENOMEM",
@@ -3416,6 +3426,17 @@
     "load_test_binaries_from_ext2",
     "start_init_from_elf"
    ]
+  },
+  {
+   "file": "kernel/src/memory/address_space.rs",
+   "owner": "E1-13",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
+   "functions": [
+    "Mapping::push_vma"
+   ],
+   "status": "converted",
+   "reason": "Process::push_vma, moved with E2.8: its 5 callers reserve the VMA list before it changes (clear_for_mapping's try_reserve(3) for shmem, memory_common and file mmap; mmap's own try_reserve(3); graphics' try_reserve(1)) (E1-12)."
   },
   {
    "file": "kernel/src/memory/anon_map.rs",
@@ -3986,11 +4007,10 @@
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
    "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
-    "Process::push_vma",
     "cmdline_of"
    ],
    "status": "converted",
-   "reason": "try_new and try_fork_child build every shared field fallibly; add_child and cmdline_of push into room reserved first; push_vma's callers reserve the VMA list before it changes (E1-12)."
+   "reason": "try_new and try_fork_child build every shared field fallibly; add_child and cmdline_of push into room reserved first. push_vma moved to memory/address_space.rs with E2.8 (Mapping::push_vma)."
   },
   {
    "file": "kernel/src/proof/quiesce.rs",
@@ -5158,14 +5178,13 @@
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
    "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
-    "merge_reserved",
     "push_reserved",
     "try_collect",
     "try_format::Reserved::write_str",
     "try_string",
     "try_to_vec"
    ],
-   "reason": "The fallible helpers: each push follows a try_reserve of its full length, and push_reserved asserts the room its caller reserved. merge_reserved appends only into a list whose spare capacity holds the other's items, and otherwise moves the list, so it does not allocate (#3371 second review Major 1)."
+   "reason": "The fallible helpers: each push follows a try_reserve of its full length, and push_reserved asserts the room its caller reserved. merge_reserved left with E2.8's merge, whose hand-off moves no row's superseded roots."
   },
   {
    "file": "kernel/src/task/scheduler/deadline_heap.rs",

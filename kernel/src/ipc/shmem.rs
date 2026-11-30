@@ -110,16 +110,13 @@ fn map_range_with_reader(
         .checked_add(len)
         .filter(|end| *end <= i64::MAX as u64)
         .ok_or(EOVERFLOW as u64)?;
-    let tid = memory_common::get_current_thread_id().ok_or(ESRCH as u64)?;
-    // Select and publish the sparse VMA in the SAME PM section. No page
-    // allocation separates placement from reservation; a racing mmap cannot
-    // claim the chosen range. clear_for_mapping owns fixed-map/limit checks.
+    // Select and publish the sparse VMA in the SAME mapping-lock section. No
+    // page allocation separates placement from reservation; a racing mmap
+    // cannot claim the chosen range. clear_for_mapping owns fixed-map/limit
+    // checks.
+    let address_space = crate::memory::address_space::current().ok_or(ESRCH as u64)?;
     let (start, populate) = {
-        let mut guard = crate::process::manager_for_address_space(tid);
-        let (_, process) = guard
-            .as_mut()
-            .and_then(|m| m.find_address_space_by_thread_mut(tid))
-            .ok_or(ESRCH as u64)?;
+        let process = &mut address_space.change_current();
         let fixed = flags.contains(MmapFlags::FIXED) || flags.contains(MmapFlags::FIXED_NOREPLACE);
         #[cfg(target_arch = "x86_64")]
         let low = flags.bits() & 0x40 != 0 && !fixed;
@@ -142,10 +139,10 @@ fn map_range_with_reader(
                     .checked_add(len)
                     .is_some_and(|end| end <= crate::memory::vma::MMAP_REGION_END)
         };
-        if process.page_table.is_none() {
+        if process.tables.table.is_none() {
             return Err(ENOMEM as u64);
         }
-        let hint = process.mmap_hint;
+        let hint = process.mapping.mmap_hint;
         let start = if fixed {
             if !in_range(addr) {
                 return Err(EINVAL as u64);
@@ -154,8 +151,7 @@ fn map_range_with_reader(
         } else {
             let requested = memory_common::round_down_to_page(addr);
             if in_range(requested)
-                && !process
-                    .vmas
+                && !process.mapping.vmas
                     .iter()
                     .any(|v| v.start.as_u64() < requested + len && requested < v.end.as_u64())
             {
@@ -168,8 +164,7 @@ fn map_range_with_reader(
                             .checked_sub(len)
                             .filter(|a| *a >= floor)
                             .ok_or(ENOMEM as u64)?;
-                        if let Some(vma) = process
-                            .vmas
+                        if let Some(vma) = process.mapping.vmas
                             .iter()
                             .find(|v| v.start.as_u64() < end && start < v.end.as_u64())
                         {
@@ -190,14 +185,16 @@ fn map_range_with_reader(
         let locked = flags.bits() & 0x2000 != 0;
         if locked {
             let refused = crate::syscall::memory_advice::check_limit(
-                process,
-                process.memory_locks.additional(start, start + len),
+                process.privileged,
+                &process.mapping.limits,
+                &process.tables.memory_locks,
+                process.tables.memory_locks.additional(start, start + len),
             )
             .map_err(|_| EAGAIN as u64)
-            .and_then(|()| process.memory_locks.reserve_split());
+            .and_then(|()| process.tables.memory_locks.reserve_split());
             if let Err(e) = refused {
                 memory_common::release_placement(process, start, start + len);
-                process.mmap_hint = hint;
+                process.mapping.mmap_hint = hint;
                 return Err(e);
             }
         }
@@ -209,7 +206,7 @@ fn map_range_with_reader(
             flags,
             crate::syscall::mmap::EmptyTables::Reclaim,
         ) {
-            process.mmap_hint = hint;
+            process.mapping.mmap_hint = hint;
             return Err(e);
         }
         let mut vma = Vma::new(
@@ -223,50 +220,46 @@ fn map_range_with_reader(
         vma.shm = Some(mapping);
         vma.shm_offset = offset;
         process.push_vma(vma);
-        crate::syscall::memory_advice::record_future(process, start, start + len);
+        crate::syscall::memory_advice::record_future(&mut process.tables, start, start + len);
         if locked {
             // The room reserved above holds: the clear's removal reserved its
             // own split, and an MCL_FUTURE record of this range merges.
-            process
-                .memory_locks
+            process.tables.memory_locks
                 .insert_reserved(start, start + len)
                 .expect("reserved MAP_LOCKED interval");
         }
         (
             start,
-            locked || (process.memory_locks.future && !process.memory_locks.onfault),
+            locked || (process.tables.memory_locks.future && !process.tables.memory_locks.onfault),
         )
     };
     if populate || (flags.contains(MmapFlags::POPULATE) && flags.bits() & 0x10000 == 0) {
         // MAP_POPULATE and MAP_LOCKED populate as far as they can: neither
         // fails the mapping when population runs out of memory (mmap(2)).
         // A lock is kept even if part of the mapping hits EOF/OOM.
-        let _ = crate::syscall::memory_advice::populate(tid, start, start + len);
+        let _ = crate::syscall::memory_advice::populate(start, start + len);
     }
     Ok(start)
 }
 
 pub fn object_at(addr: u64) -> Option<Arc<ShmObject>> {
-    let tid = memory_common::get_current_thread_id()?;
-    let mut guard = crate::process::manager_for_address_space(tid);
-    let (_, process) = guard.as_mut()?.find_address_space_by_thread_mut(tid)?;
-    process.vmas.iter().find_map(|v| {
+    let space = crate::memory::address_space::current()?;
+    let mapping = space.read();
+    mapping.vmas.iter().find_map(|v| {
         let m = v.shm.as_ref()?;
         m.matches_attachment(v.start.as_u64(), v.shm_offset, addr)
             .then(|| m.object().clone())
     })
 }
 
-/// Allocate backing outside PM, then callers revalidate their VMA under PM.
-/// ENOMEM is allocation failure; EAGAIN means a concurrent size transition.
-pub fn prepare_population(thread: u64, address: u64) -> Result<(), u64> {
+/// Allocate backing outside the mapping lock, then callers revalidate their
+/// VMA under it. ENOMEM is allocation failure; EAGAIN means a concurrent size
+/// transition.
+pub fn prepare_population(address: u64) -> Result<(), u64> {
     let snapshot = {
-        let mut guard = crate::process::manager_for_address_space(thread);
-        let (_, process) = guard
-            .as_mut()
-            .and_then(|m| m.find_address_space_by_thread_mut(thread))
-            .ok_or(ESRCH as u64)?;
-        population_snapshot(&process.vmas, address)
+        let space = crate::memory::address_space::current().ok_or(ESRCH as u64)?;
+        let mapping = space.read();
+        population_snapshot(&mapping.vmas, address)
     };
     if let Some((object, offset, _)) = snapshot {
         match object.ensure_page(offset) {
@@ -297,21 +290,39 @@ pub(crate) fn population_snapshot(
 fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
     let first = len.div_ceil(PAGE_SIZE) * PAGE_SIZE;
     loop {
-        let mut guard = crate::process::manager();
-        if crate::memory::fork_copy::any_forming() {
-            drop(guard);
-            crate::task::scheduler::yield_current();
-            continue;
+        // The address spaces of the live rows, taken under PROCESS_MANAGER
+        // and walked after it is released, each under its own locks (E2.8).
+        let mut spaces: alloc::vec::Vec<Arc<crate::memory::address_space::AddressSpace>> =
+            alloc::vec::Vec::new();
+        {
+            let guard = crate::process::manager();
+            if crate::memory::fork_copy::any_forming() {
+                drop(guard);
+                crate::task::scheduler::yield_current();
+                continue;
+            }
+            let Some(manager) = guard.as_ref() else {
+                return Ok(());
+            };
+            for (_, process) in manager.iter_processes() {
+                let Some(space) = process.address_space.as_ref() else {
+                    continue;
+                };
+                if spaces.iter().any(|seen| Arc::ptr_eq(seen, space)) {
+                    continue;
+                }
+                spaces.try_reserve(1).map_err(|_| ENOMEM as u64)?;
+                spaces.push(space.clone());
+            }
         }
-        let Some(manager) = guard.as_mut() else {
-            return Ok(());
-        };
         let mut removed = 0;
-        'processes: for (_, process) in manager.iter_processes_mut() {
-            let Some(table) = process.page_table.as_deref_mut() else {
+        'spaces: for space in &spaces {
+            let mapping = space.read();
+            let mut tables = space.tables();
+            let Some(table) = tables.table.as_deref_mut() else {
                 continue;
             };
-            for vma in &process.vmas {
+            for vma in &mapping.vmas {
                 if !vma
                     .shm
                     .as_ref()
@@ -332,7 +343,7 @@ fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
                         .release();
                     removed += 1;
                     if removed == 64 {
-                        break 'processes;
+                        break 'spaces;
                     }
                 }
             }
@@ -340,9 +351,9 @@ fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
         if removed < 64 {
             return Ok(());
         }
-        // First-touch publication is blocked by object.resizing. Rescan live
-        // VMAs after releasing PM so a newly published fork is included.
-        drop(guard);
+        // First-touch publication is blocked by object.resizing. Rescan the
+        // live spaces so a newly published fork is included.
+        drop(spaces);
         crate::task::scheduler::yield_current();
     }
 }
@@ -356,13 +367,13 @@ pub fn mprotect_allowed(vma: &Vma, prot: Protection) -> bool {
     }
     !prot.contains(Protection::WRITE) || vma.shm.as_ref().is_none_or(|m| m.may_write())
 }
-/// Population runs under PM, after prepare_population allocated outside PM.
+/// Population runs under the mapping lock, after prepare_population
+/// allocated outside it.
 pub fn populate_page(
-    process: &mut crate::process::Process,
+    process: &mut crate::memory::address_space::SpaceMut<'_>,
     address: u64,
 ) -> Option<Result<bool, u64>> {
-    if !process
-        .vmas
+    if !process.mapping.vmas
         .iter()
         .any(|v| v.shm.is_some() && v.contains(VirtAddr::new(address)))
     {
@@ -370,9 +381,8 @@ pub fn populate_page(
     }
     Some((|| {
         use crate::memory::file_map::{Access, FaultOutcome};
-        let table = process.page_table.as_deref_mut().ok_or(ENOMEM as u64)?;
-        let vma = process
-            .vmas
+        let table = process.tables.table.as_deref_mut().ok_or(ENOMEM as u64)?;
+        let vma = process.mapping.vmas
             .iter()
             .find(|v| v.contains(VirtAddr::new(address)))
             .ok_or(ENOMEM as u64)?;
@@ -386,7 +396,7 @@ pub fn populate_page(
         } else {
             Access::Execute
         };
-        match resolve_page(table, &process.vmas, address, access) {
+        match resolve_page(table, &process.mapping.vmas, address, access) {
             FaultOutcome::Resolved | FaultOutcome::NotFile => {
                 Ok(table.translate(VirtAddr::new(address)).is_some())
             }
@@ -423,79 +433,4 @@ pub fn protect_page(
         .update_page_flags(page, flags)
         .map_err(|_| ENOMEM as u64)?;
     Ok(true)
-}
-
-// Signal delivery holds PM. Publish a bounded, allocation-free request there;
-// the existing task-context deferred drain prepares backing after PM drops.
-struct SignalPage {
-    object: Arc<ShmObject>,
-    offset: u64,
-    pid: crate::process::ProcessId,
-}
-static SIGNAL_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-static SIGNAL_PAGES: crate::irq_safe_mutex::IrqSafeMutex<[Option<SignalPage>; 64]> =
-    crate::irq_safe_mutex::IrqSafeMutex::new([const { None }; 64]);
-pub(crate) fn request_signal_page(
-    owner: &crate::process::Process,
-    address: u64,
-) -> Result<(), u64> {
-    let Some((object, offset, _)) = population_snapshot(&owner.vmas, address) else {
-        return Ok(());
-    };
-    let mut pages = SIGNAL_PAGES.lock();
-    if pages
-        .iter()
-        .flatten()
-        .any(|p| p.pid == owner.id && p.offset == offset && Arc::ptr_eq(&p.object, &object))
-    {
-        return Ok(());
-    }
-    let slot = pages
-        .iter_mut()
-        .find(|p| p.is_none())
-        .ok_or(EAGAIN as u64)?;
-    *slot = Some(SignalPage {
-        object,
-        offset,
-        pid: owner.id,
-    });
-    SIGNAL_PENDING.store(true, core::sync::atomic::Ordering::Release);
-    // Lock-free hint only: never wake a scheduler queue under PM.
-    crate::task::scheduler::set_need_resched();
-    Ok(())
-}
-pub(crate) fn drain_signal_pages() {
-    if crate::process::process_manager_held_on_current_cpu() {
-        return;
-    }
-    if !SIGNAL_PENDING.swap(false, core::sync::atomic::Ordering::AcqRel) {
-        return;
-    }
-    let mut batch = [const { None }; 64];
-    core::mem::swap(&mut batch, &mut *SIGNAL_PAGES.lock());
-    // Take one batch. EAGAIN remains pending for the next task-context pass.
-    for request in batch {
-        let Some(request) = request else {
-            continue;
-        };
-        match request.object.ensure_page(request.offset) {
-            Err(e) if e == EAGAIN as u64 => {
-                let mut pages = SIGNAL_PAGES.lock();
-                if let Some(slot) = pages.iter_mut().find(|p| p.is_none()) {
-                    *slot = Some(request);
-                    SIGNAL_PENDING.store(true, core::sync::atomic::Ordering::Release);
-                }
-            }
-            Err(_) => {
-                let mut guard = crate::process::manager();
-                if let Some(process) = guard.as_mut().and_then(|m| m.get_process_mut(request.pid)) {
-                    process.signals.force_signal(
-                        crate::signal::constants::SIGKILL,
-                        crate::signal::types::SigInfo::kernel(),
-                    );
-                }
-            }
-            Ok(()) => {}
-        }
-    }
 }

@@ -242,8 +242,7 @@ pub fn test_all_processes() -> (usize, usize) {
                 let pid = proc.pid();
 
                 // Get process page table frame
-                if let Some(page_table) = proc.page_table() {
-                    let proc_pml4_frame = page_table.level_4_frame();
+                if let Some(proc_pml4_frame) = proc.with_page_table(|page_table| page_table.level_4_frame()) {
                     let proc_pml4_virt = phys_offset + proc_pml4_frame.start_address().as_u64();
                     let proc_pml4 = unsafe { &*(proc_pml4_virt.as_ptr() as *const PageTable) };
 

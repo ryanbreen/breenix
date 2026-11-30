@@ -1,4 +1,12 @@
-"""Drive fork preparation and address-space handoff with modeled process rows."""
+"""Drive fork preparation (`begin_fork`) with modeled process rows.
+
+E2.8 moved the address space into a shared `AddressSpace` that each CLONE_VM
+row holds; its row count, not an owner-row hand-off, keeps the space alive
+(`tools/pagetable-host-tests`). This fixture keeps driving `begin_fork`
+itself: a worker forks through its own reference to the shared space, with
+its own thread and process state, and E1-13's fallible copies refuse the fork
+before anything is claimed.
+"""
 import json
 from pathlib import Path
 import subprocess
@@ -16,7 +24,6 @@ def method(source, first, following):
 
 
 HARNESS = r'''
-#![feature(allocator_api)]
 extern crate alloc;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,11 +36,8 @@ impl ProcessId {
 
 #[derive(Default)]
 struct Process {
-    main_thread: Option<String>,
-    page_table: Option<Box<ProcessPageTable>>,
-    inherited_cr3: Option<u64>,
-    address_space_lifetime: Option<Arc<()>>,
-    vmas: Vec<u64>,
+    main_thread: Option<Thread>,
+    address_space: Option<Arc<memory::address_space::AddressSpace>>,
     name: String,
     entry_point: u64,
     exe_path: Option<String>,
@@ -44,25 +48,8 @@ struct Process {
     cwd: Cwd,
     fd_table: Fds,
     clear_child_tid: Option<u64>,
-    heap_start: u64,
-    heap_end: u64,
-    mmap_hint: u64,
-    memory_usage: MemoryUsage,
-    image_size: u64,
-    image_data_size: u64,
-    user_stack_top: u64,
-    user_stack_bottom: u64,
-    terminated: bool,
-    memory_locks: Vec<u64>,
-    pending_old_page_tables: Vec<Box<ProcessPageTable>>,
-    fb_mmap: Option<u64>,
-    mmap_pending: Vec<u64>,
-    mmap_gaps: Option<u64>,
-    address_space_release_deferred: bool,
 }
 impl Process {
-    fn is_tombstone(&self) -> bool { false }
-    fn is_terminated(&self) -> bool { self.terminated }
     // The production constructor is fallible (E1-13); the stand-in is not.
     fn try_fork_child(_: ProcessId, name: String, entry_point: u64, _: &Self, fd_table: Fds) -> Result<Self, ()> {
         Ok(Self { name, entry_point, fd_table, ..Self::default() })
@@ -71,9 +58,8 @@ impl Process {
 #[derive(Default)]
 struct Cwd(u64);
 impl Cwd {
-    fn share(&self) -> Self { self.copy() }
-    fn copy(&self) -> Self { Self(self.0) }
-    fn try_copy(&self) -> Result<Self, ()> { Ok(self.copy()) }
+    fn share(&self) -> Self { Self(self.0) }
+    fn try_copy(&self) -> Result<Self, ()> { Ok(Self(self.0)) }
 }
 #[derive(Default)]
 struct Fds(u64);
@@ -81,49 +67,49 @@ impl Fds {
     fn share(&self) -> Self { Self(self.0) }
     fn try_empty() -> Result<Self, i32> { Ok(Self::default()) }
 }
-#[derive(Default)]
-struct MemoryUsage { code_size: u64, heap_size: u64, stack_size: u64 }
+
+// The stand-in thread is its name. Production copies it fallibly (E1-13);
+// a thread named "refused" models a refused copy.
+#[derive(Debug, PartialEq)]
+struct Thread(String);
+impl Thread {
+    fn try_clone(&self) -> Result<Self, ()> {
+        if self.0 == "refused" { Err(()) } else { Ok(Thread(self.0.clone())) }
+    }
+}
 
 struct ProcessPageTable(u64);
 impl ProcessPageTable {
-    fn level_4_frame(&self) -> &Self { self }
-    fn start_address(&self) -> &Self { self }
-    fn as_u64(&self) -> u64 { self.0 }
     fn address_space(&self) -> u64 { self.0 }
 }
-struct ProcessManager { processes: BTreeMap<ProcessId, Process> }
+struct ProcessManager { processes: BTreeMap<ProcessId, Process>, allocated: u64 }
 trait LiveRow {
     fn live_row(&self, pid: &ProcessId) -> Option<&Process>;
-    fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Process>;
 }
 impl LiveRow for BTreeMap<ProcessId, Process> {
     fn live_row(&self, pid: &ProcessId) -> Option<&Process> { self.get(pid) }
-    fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Process> { self.get_mut(pid) }
 }
 
-// The stand-in thread is its name; production copies it fallibly (E1-13).
-trait TryClone: Sized { fn try_clone(&self) -> Result<Self, ()>; }
-impl TryClone for String {
-    fn try_clone(&self) -> Result<Self, ()> { Ok(self.clone()) }
-}
 struct SharedUndo(Option<ProcessId>);
+// The fields end_fork_copy and the copy read, which this fixture does not
+// compile, are checked through the value begin_fork returns.
+#[allow(dead_code)]
 struct ForkCopy {
-    parent_pid: ProcessId, child_pid: ProcessId, parent_thread: String,
-    child_process: Process, vmas: Vec<u64>, skip: Vec<(u64, u64)>,
-    child_page_table: Box<ProcessPageTable>, parent_page_table: *const ProcessPageTable,
+    parent_pid: ProcessId, child_pid: ProcessId, parent_thread: Thread,
+    child_process: Process,
+    child_mapping: Option<memory::address_space::Mapping>, child_stack: (u64, u64),
+    child_page_table: Box<ProcessPageTable>,
+    parent_space: Arc<memory::address_space::AddressSpace>,
     claim: memory::fork_copy::CopyClaim, undo: SharedUndo,
-    // Read by end_fork_copy, which this fixture does not compile.
-    #[allow(dead_code)]
     child_set_tid: Option<u64>,
 }
 mod memory {
     pub mod process_memory { pub type UnpublishedPageTable = Box<crate::ProcessPageTable>; }
-    pub mod file_map {
-        pub fn fork_vmas(
-            vmas: &[u64], _: crate::ProcessId, _: &crate::ProcessPageTable,
-        ) -> Result<Vec<u64>, &'static str> { Ok(vmas.to_vec()) }
-        pub fn dontcopy_ranges(vmas: &[u64]) -> Result<Vec<(u64, u64)>, &'static str> {
-            Ok(vmas.iter().map(|start| (*start, start + 4096)).collect())
+    pub mod address_space {
+        pub struct Mapping;
+        pub struct AddressSpace(pub u64);
+        impl AddressSpace {
+            pub fn root(&self) -> u64 { self.0 }
         }
     }
     // Compile the real claim module. This fixture drives its fork path.
@@ -134,12 +120,7 @@ mod memory {
 mod task { pub mod scheduler {
     pub const MAX_CPUS: usize = 1;
     pub fn current_cpu() -> usize { 0 }
-}
-    // The handoff merges superseded roots with the production helper.
-    #[allow(dead_code)]
-    #[path = FALLIBLE_PATH]
-    pub mod fallible;
-}
+} }
 mod syscall {
     pub mod clone {
         #[derive(Default)]
@@ -166,97 +147,50 @@ mod tracing { pub mod providers { pub mod process {
     pub fn trace_fork_entry(_: u32) {}
 } } }
 
+fn shared(root: u64) -> Arc<memory::address_space::AddressSpace> {
+    Arc::new(memory::address_space::AddressSpace(root))
+}
+
 #[test]
-fn worker_forks_with_its_shared_address_space_and_own_context() {
+fn worker_forks_through_its_shared_address_space_with_its_own_context() {
     let root = 0x1000;
     let owner = ProcessId(11);
     let worker = ProcessId(12);
-    let lifetime = Arc::new(());
-    let mut manager = ProcessManager { processes: BTreeMap::from([
+    let space = shared(root);
+    let mut manager = ProcessManager { allocated: 0, processes: BTreeMap::from([
         (owner, Process {
-            page_table: Some(Box::new(ProcessPageTable(root))),
-            address_space_lifetime: Some(lifetime.clone()),
-            vmas: vec![0x3000],
-            heap_end: 0x4000,
-            image_size: 0x5000,
-            image_data_size: 0x1000,
-            user_stack_top: 0x8000,
+            main_thread: Some(Thread("owner context".to_owned())),
+            address_space: Some(space.clone()),
             ..Process::default()
         }),
         (worker, Process {
-            main_thread: Some("worker context".to_owned()),
-            inherited_cr3: Some(root),
-            address_space_lifetime: Some(lifetime),
+            main_thread: Some(Thread("worker context".to_owned())),
+            address_space: Some(space.clone()),
             cwd: Cwd(6),
             fd_table: Fds(7),
+            name: "worker".to_owned(),
             ..Process::default()
         }),
     ]) };
-    assert_eq!(manager.find_process_by_cr3(root).unwrap().0, owner);
-    let caller = &manager.processes[&worker];
-    assert_eq!(caller.inherited_cr3, Some(root));
-    assert!(Arc::ptr_eq(
-        caller.address_space_lifetime.as_ref().unwrap(),
-        manager.processes[&owner].address_space_lifetime.as_ref().unwrap(),
-    ));
-    let flags = syscall::clone::ForkClone { share_files: true, ..Default::default() };
+    let flags = syscall::clone::ForkClone {
+        share_files: true, child_set_tid: Some(0x7000), ..Default::default()
+    };
     let fork = manager.begin_fork(worker, Box::new(ProcessPageTable(0x2000)), &flags)
-        .expect("fork must resolve the worker's inherited address space");
+        .expect("fork must reach the worker's shared address space");
     assert_eq!(fork.parent_pid, worker);
-    assert_eq!(fork.parent_thread, "worker context");
+    assert_eq!(fork.parent_thread, Thread("worker context".to_owned()));
     assert_eq!(fork.child_process.parent, Some(worker));
+    assert_eq!(fork.child_process.name, "worker");
     assert_eq!(fork.child_process.cwd.0, 6);
     assert_eq!(fork.child_process.fd_table.0, 7);
-    assert_eq!(fork.child_process.heap_end, 0x4000);
-    assert_eq!(fork.child_process.image_size, 0x5000);
-    assert_eq!(fork.child_process.image_data_size, 0x1000);
-    assert_eq!(fork.child_process.user_stack_top, 0x8000);
-    assert_eq!(fork.vmas, [0x3000]);
-    assert_eq!(fork.skip, [(0x3000, 0x4000)]);
-    assert_eq!(fork.parent_page_table, manager.processes[&owner].page_table.as_deref().unwrap()
-        as *const ProcessPageTable);
+    assert!(Arc::ptr_eq(&fork.parent_space, &space));
+    assert!(fork.child_mapping.is_none());
+    assert_eq!(fork.child_set_tid, Some(0x7000));
     assert!(memory::fork_copy::copying(root));
     assert!(memory::fork_copy::forming(fork.child_page_table.0));
     assert_eq!(fork.child_pid, ProcessId(20));
     assert!(fork.undo.0.is_none());
     drop(fork.claim);
-}
-
-#[test]
-fn owner_exit_hands_off_the_table_during_this_cpus_fork_copy() {
-    let root = 0x1000;
-    let child_root = 0x2000;
-    let owner = ProcessId(11);
-    let worker = ProcessId(12);
-    let lifetime = Arc::new(());
-    let table = Box::new(ProcessPageTable(root));
-    let parent_table = std::ptr::from_ref(table.as_ref());
-    let mut manager = ProcessManager { processes: BTreeMap::from([
-        (owner, Process {
-            page_table: Some(table),
-            address_space_lifetime: Some(lifetime.clone()),
-            ..Process::default()
-        }),
-        (worker, Process {
-            main_thread: Some("worker context".to_owned()),
-            inherited_cr3: Some(root),
-            address_space_lifetime: Some(lifetime),
-            ..Process::default()
-        }),
-    ]) };
-    let mut fork = manager.begin_fork(
-        worker, Box::new(ProcessPageTable(child_root)), &Default::default(),
-    ).expect("worker must claim its shared root");
-    assert!(memory::fork_copy::copying(root));
-
-    assert!(manager.transfer_address_space(owner));
-    assert!(manager.processes[&owner].page_table.is_none());
-    let (heir, row) = manager.find_process_by_cr3(root).expect("root must still have an owner");
-    assert_eq!(heir, worker);
-    assert_eq!(std::ptr::from_ref(row.page_table.as_deref().unwrap()), parent_table);
-    assert!(memory::fork_copy::copying(root));
-    assert!(memory::fork_copy::forming(child_root));
-    fork.claim.end_copy();
     assert!(!memory::fork_copy::copying(root));
 }
 
@@ -264,11 +198,13 @@ fn owner_exit_hands_off_the_table_during_this_cpus_fork_copy() {
 fn single_owner_forks_its_own_address_space() {
     let root = 0x1000;
     let owner = ProcessId(11);
-    let mut manager = ProcessManager { processes: BTreeMap::from([
+    let space = shared(root);
+    let mut manager = ProcessManager { allocated: 0, processes: BTreeMap::from([
         (owner, Process {
-            main_thread: Some("owner context".to_owned()),
-            page_table: Some(Box::new(ProcessPageTable(root))),
-            vmas: vec![0x3000],
+            main_thread: Some(Thread("owner context".to_owned())),
+            address_space: Some(space.clone()),
+            cwd: Cwd(3),
+            fd_table: Fds(4),
             ..Process::default()
         }),
     ]) };
@@ -276,36 +212,51 @@ fn single_owner_forks_its_own_address_space() {
         owner, Box::new(ProcessPageTable(0x2000)), &Default::default(),
     ).expect("a single owner can fork");
     assert_eq!(fork.parent_pid, owner);
-    assert_eq!(fork.parent_thread, "owner context");
+    assert_eq!(fork.parent_thread, Thread("owner context".to_owned()));
     assert_eq!(fork.child_process.parent, Some(owner));
-    assert_eq!(fork.vmas, [0x3000]);
+    assert_eq!(fork.child_process.cwd.0, 3);
+    // Without CLONE_FILES the child starts with its own empty table.
+    assert_eq!(fork.child_process.fd_table.0, 0);
+    assert!(Arc::ptr_eq(&fork.parent_space, &space));
+    assert_eq!(fork.child_set_tid, None);
     assert!(memory::fork_copy::copying(root));
 }
 
 #[test]
-fn inherited_root_from_a_different_lifetime_is_refused() {
-    let root = 0x1000;
+fn a_row_without_an_address_space_is_refused_before_a_claim() {
     let child_root = 0x2000;
-    let owner = ProcessId(11);
     let worker = ProcessId(12);
-    let mut manager = ProcessManager { processes: BTreeMap::from([
-        (owner, Process {
-            page_table: Some(Box::new(ProcessPageTable(root))),
-            address_space_lifetime: Some(Arc::new(())),
-            ..Process::default()
-        }),
+    let mut manager = ProcessManager { allocated: 0, processes: BTreeMap::from([
         (worker, Process {
-            main_thread: Some("worker context".to_owned()),
-            inherited_cr3: Some(root),
-            address_space_lifetime: Some(Arc::new(())),
+            main_thread: Some(Thread("worker context".to_owned())),
             ..Process::default()
         }),
     ]) };
-    assert_eq!(manager.find_process_by_cr3(root).unwrap().0, owner);
     let result = manager.begin_fork(
         worker, Box::new(ProcessPageTable(child_root)), &Default::default(),
     );
     assert_eq!(result.err(), Some("Parent process has no page table"));
+    assert_eq!(manager.allocated, 0);
+    assert!(!memory::fork_copy::forming(child_root));
+}
+
+#[test]
+fn a_refused_thread_copy_fails_the_fork_before_a_pid_or_claim() {
+    let root = 0x1000;
+    let child_root = 0x2000;
+    let worker = ProcessId(12);
+    let mut manager = ProcessManager { allocated: 0, processes: BTreeMap::from([
+        (worker, Process {
+            main_thread: Some(Thread("refused".to_owned())),
+            address_space: Some(shared(root)),
+            ..Process::default()
+        }),
+    ]) };
+    let result = manager.begin_fork(
+        worker, Box::new(ProcessPageTable(child_root)), &Default::default(),
+    );
+    assert_eq!(result.err(), Some("fork allocation failed"));
+    assert_eq!(manager.allocated, 0);
     assert!(!memory::fork_copy::copying(root));
     assert!(!memory::fork_copy::forming(child_root));
 }
@@ -313,21 +264,16 @@ fn inherited_root_from_a_different_lifetime_is_refused() {
 
 
 class SharedAddressSpaceFork(unittest.TestCase):
-    def test_fork_and_address_space_handoff(self):
+    def test_begin_fork(self):
         source = (ROOT / "kernel/src/process/manager.rs").read_text()
-        owner_lookup = method(source, "find_process_by_cr3", "find_process_by_cr3_mut")
         begin_fork = method(source, "begin_fork", "end_fork_copy")
-        transfer = method(source, "transfer_address_space", "remove_from_ready_queue")
         fork_copy = ROOT / "kernel/src/memory/fork_copy.rs"
-        fallible = ROOT / "kernel/src/task/fallible.rs"
         with tempfile.TemporaryDirectory(prefix="breenix-fork-host-") as temp:
             path = Path(temp) / "fork.rs"
-            path.write_text(HARNESS.replace("FORK_COPY_PATH", json.dumps(str(fork_copy))).replace("FALLIBLE_PATH", json.dumps(str(fallible))) + f"""
+            path.write_text(HARNESS.replace("FORK_COPY_PATH", json.dumps(str(fork_copy))) + f"""
 impl ProcessManager {{
-    fn allocate_ordinary_pid(&mut self) -> ProcessId {{ ProcessId(20) }}
-    {owner_lookup}
+    fn allocate_ordinary_pid(&mut self) -> ProcessId {{ self.allocated += 1; ProcessId(20) }}
     {begin_fork}
-    {transfer}
 }}
 """)
             binary = path.with_suffix("")

@@ -117,42 +117,20 @@ pub fn sys_mmap(
         return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
     }
 
-    // Get current thread and process
-    let current_thread_id = match get_current_thread_id() {
-        Some(id) => id,
-        None => {
-            log::error!("sys_mmap: No current thread in per-CPU data!");
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        }
+
+    // The address space this thread runs on, without PROCESS_MANAGER (E2.8).
+    let Some(address_space) = crate::memory::address_space::current() else {
+        return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
     };
 
-    // Choose the region under PROCESS_MANAGER, then release it: the frames are
-    // allocated and zeroed with no lock held, and map_prepared_frames maps them
-    // under the lock a chunk at a time, re-checking the region and the page
-    // table in each section. Holding the lock (IRQs off on ARM64) across
-    // hundreds of allocations starved every other CPU spinning in manager().
-    // The hint before this call chose an address below it; a mapping that
-    // then fails gives the address back.
+    // Choose the region under the mapping lock, then release it: the frames
+    // are allocated and zeroed with no lock held, and map_prepared_frames maps
+    // them under the lock a chunk at a time, re-checking the region and the
+    // page table in each section. The hint before this call chose an address
+    // below it; a mapping that then fails gives the address back.
     let mut previous_hint = None;
     let (start_addr, end_addr, root) = {
-        let mut manager_guard = crate::process::manager_for_address_space(current_thread_id);
-        let manager = match *manager_guard {
-            Some(ref mut m) => m,
-            None => {
-                return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-            }
-        };
-
-        let (_pid, process) = match manager.find_address_space_by_thread_mut(current_thread_id) {
-            Some(p) => p,
-            None => {
-                log::error!(
-                    "sys_mmap: No process found for thread_id={}",
-                    current_thread_id
-                );
-                return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-            }
-        };
+        let space = &mut address_space.change_current();
 
         // A fixed mapping (MAP_FIXED, or MAP_FIXED_NOREPLACE, which refuses to
         // replace anything) is placed at `addr` exactly. It bypasses the
@@ -187,28 +165,32 @@ pub fn sys_mmap(
                 );
                 return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
             }
-            if noreplace && range_is_mapped(process, addr, end) {
+            if noreplace && range_is_mapped(space, addr, end) {
                 return SyscallResult::Err(crate::syscall::errno::EEXIST as u64);
             }
             // What the mapping replaces is not charged again.
-            covered_bytes(process, addr, end)
+            covered_bytes(space, addr, end)
         } else {
             (0, 0)
         };
 
         // Checked again against the live mappings where the VMA is installed.
-        if !within_limits(process, length, (covered, covered_data), prot, flags) {
+        if !within_limits(space, length, (covered, covered_data), prot, flags) {
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         }
 
         // Under mlockall(MCL_FUTURE) the mapping is locked, beside what is
         // locked already.
         let lock_bytes = if fixed {
-            process.memory_locks.additional(addr, addr + length)
+            space.tables.memory_locks.additional(addr, addr + length)
         } else {
             length
         };
-        if let Err(errno) = super::memory_advice::prepare_future_mapping(process, lock_bytes) {
+        let privileged = space.privileged;
+        let crate::memory::address_space::SpaceMut { mapping, tables, .. } = &mut *space;
+        if let Err(errno) =
+            super::memory_advice::prepare_future_mapping(privileged, mapping, tables, lock_bytes)
+        {
             return SyscallResult::Err(errno);
         }
 
@@ -218,11 +200,11 @@ pub fn sys_mmap(
         // constant `is_valid_user_range`'s mmap arm polices (#742).
         let start_addr = if fixed {
             addr
-        } else if let Some(start) = free_hint(process, addr, length) {
+        } else if let Some(start) = free_hint(space, addr, length) {
             start
         } else {
-            previous_hint = Some(process.mmap_hint);
-            match place_below_hint(process, length) {
+            previous_hint = Some(space.mapping.mmap_hint);
+            match place_below_hint(space, length) {
                 Some(start) => start,
                 None => {
                     log::error!("sys_mmap: out of mmap space");
@@ -238,19 +220,19 @@ pub fn sys_mmap(
             end_addr
         );
 
-        if process.page_table.is_none() {
+        if space.tables.table.is_none() {
             log::error!("sys_mmap: No page table for process!");
-            super::memory_common::release_placement(process, start_addr, end_addr);
+            super::memory_common::release_placement(space, start_addr, end_addr);
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         }
         // Room for the VMA and the pieces a replacement leaves, made before a
         // file mapping clears set-ID bits; clear_for_mapping reserves again,
         // which allocates only if another mapping used this room meanwhile.
-        if process.vmas.try_reserve(3).is_err() {
-            super::memory_common::release_placement(process, start_addr, end_addr);
+        if space.mapping.vmas.try_reserve(3).is_err() {
+            super::memory_common::release_placement(space, start_addr, end_addr);
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         }
-        let Some(page_table) = process.page_table.as_mut() else {
+        let Some(page_table) = space.tables.table.as_mut() else {
             return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
         };
 
@@ -260,7 +242,7 @@ pub fn sys_mmap(
 
     let give_back = |errno: u64| {
         if let Some(hint) = previous_hint {
-            restore_mmap_hint(current_thread_id, start_addr, hint);
+            restore_mmap_hint(&address_space, start_addr, hint);
         }
         SyscallResult::Err(errno)
     };
@@ -269,7 +251,7 @@ pub fn sys_mmap(
         return match map_file(
             description,
             handle,
-            current_thread_id,
+            &address_space,
             root,
             Vma::new(
                 VirtAddr::new(start_addr),
@@ -282,7 +264,7 @@ pub fn sys_mmap(
         ) {
             Ok((start, eager)) => {
                 if eager {
-                    let _ = super::memory_advice::populate(current_thread_id, start, end_addr);
+                    let _ = super::memory_advice::populate(start, end_addr);
                 }
                 SyscallResult::Ok(start)
             }
@@ -291,14 +273,7 @@ pub fn sys_mmap(
     }
 
     if is_private && !flags.contains(MmapFlags::POPULATE) {
-        let mut guard = crate::process::manager_for_address_space(current_thread_id);
-        let Some((_, process)) = guard
-            .as_mut()
-            .and_then(|m| m.find_address_space_by_thread_mut(current_thread_id))
-        else {
-            drop(guard);
-            return give_back(ErrorCode::NoSuchProcess as u64);
-        };
+        let mut guard = address_space.change_current();
         let vma = Vma::new(
             VirtAddr::new(start_addr),
             VirtAddr::new(end_addr),
@@ -306,17 +281,17 @@ pub fn sys_mmap(
             flags,
         );
         if let Err(errno) =
-            clear_for_mapping(process, start_addr, end_addr, prot, flags, EmptyTables::Reclaim)
+            clear_for_mapping(&mut guard, start_addr, end_addr, prot, flags, EmptyTables::Reclaim)
         {
             drop(guard);
             return give_back(errno);
         }
-        process.push_vma(vma);
-        super::memory_advice::record_future(process, start_addr, end_addr);
-        let eager = process.memory_locks.future && !process.memory_locks.onfault;
+        guard.push_vma(vma);
+        super::memory_advice::record_future(&mut guard.tables, start_addr, end_addr);
+        let eager = guard.tables.memory_locks.future && !guard.tables.memory_locks.onfault;
         drop(guard);
         if eager {
-            let _ = super::memory_advice::populate(current_thread_id, start_addr, end_addr);
+            let _ = super::memory_advice::populate(start_addr, end_addr);
         }
         return SyscallResult::Ok(start_addr);
     }
@@ -335,7 +310,7 @@ pub fn sys_mmap(
     // Pages another thread unmapped while they were installed stay unmapped,
     // as if it had unmapped them after this call returned.
     let populate = match map_prepared_frames(
-        current_thread_id,
+        &address_space,
         root,
         start_addr,
         frames,
@@ -346,7 +321,7 @@ pub fn sys_mmap(
         Err(errno) => return give_back(errno),
     };
     if populate {
-        let _ = super::memory_advice::populate(current_thread_id, start_addr, end_addr);
+        let _ = super::memory_advice::populate(start_addr, end_addr);
     }
 
     SyscallResult::Ok(start_addr)
@@ -354,32 +329,30 @@ pub fn sys_mmap(
 
 /// A failed mmap that took the address below `hint` gives it back, unless a
 /// later mmap has already moved the hint on, and gives back its placement.
-fn restore_mmap_hint(thread_id: u64, start: u64, hint: u64) {
-    let mut manager_guard = crate::process::manager_for_address_space(thread_id);
-    if let Some((_, process)) = manager_guard
-        .as_mut()
-        .and_then(|manager| manager.find_address_space_by_thread_mut(thread_id))
-    {
-        super::memory_common::release_placement(process, start, start + PAGE_SIZE);
-        if process.mmap_hint == start {
-            process.mmap_hint = hint;
-        }
+fn restore_mmap_hint(
+    address_space: &crate::memory::address_space::AddressSpace,
+    start: u64,
+    hint: u64,
+) {
+    let space = &mut address_space.change_current();
+    super::memory_common::release_placement(space, start, start + PAGE_SIZE);
+    if space.mapping.mmap_hint == start {
+        space.mapping.mmap_hint = hint;
     }
 }
 
 /// Whether any VMA of `process` overlaps `[start, end)`.
-fn range_is_mapped(process: &crate::process::Process, start: u64, end: u64) -> bool {
-    process
-        .vmas
+fn range_is_mapped(space: &crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) -> bool {
+    space.mapping.vmas
         .iter()
         .any(|vma| vma.start.as_u64() < end && start < vma.end.as_u64())
 }
 
 /// The bytes of `[start, end)` that VMAs of `process` already cover, and how
 /// many of those are private and writable (charged to RLIMIT_DATA).
-fn covered_bytes(process: &crate::process::Process, start: u64, end: u64) -> (u64, u64) {
+fn covered_bytes(space: &crate::memory::address_space::SpaceMut<'_>, start: u64, end: u64) -> (u64, u64) {
     let mut covered = (0, 0);
-    for vma in &process.vmas {
+    for vma in &space.mapping.vmas {
         let bytes = end
             .min(vma.end.as_u64())
             .saturating_sub(start.max(vma.start.as_u64()));
@@ -396,30 +369,30 @@ fn covered_bytes(process: &crate::process::Process, start: u64, end: u64) -> (u6
 /// it replaces and how many of those are private and writable (`covered`),
 /// which are not charged again.
 fn within_limits(
-    process: &crate::process::Process,
+    space: &crate::memory::address_space::SpaceMut<'_>,
     length: u64,
     covered: (u64, u64),
     prot: Protection,
     flags: MmapFlags,
 ) -> bool {
-    process
+    space
         .mapped_bytes()
         .saturating_sub(covered.0)
         .saturating_add(length)
-        <= process.limits.get(crate::process::limits::AS).soft
+        <= space.mapping.limits.get(crate::process::limits::AS).soft
         && !(flags.contains(MmapFlags::PRIVATE)
             && prot.contains(Protection::WRITE)
-            && process
+            && space
                 .data_bytes()
                 .saturating_sub(covered.1)
                 .saturating_add(length)
-                > process.limits.get(crate::process::limits::DATA).soft)
+                > space.mapping.limits.get(crate::process::limits::DATA).soft)
 }
 
 /// The hint `addr`, rounded down to a page as Linux rounds it, if `length`
 /// bytes there lie inside the mmap region with nothing mapped: a mapping made
 /// without MAP_FIXED is placed exactly there, as Linux places it.
-fn free_hint(process: &crate::process::Process, addr: u64, length: u64) -> Option<u64> {
+fn free_hint(space: &crate::memory::address_space::SpaceMut<'_>, addr: u64, length: u64) -> Option<u64> {
     let start = addr & !(PAGE_SIZE - 1);
     if start == 0 {
         return None;
@@ -427,8 +400,8 @@ fn free_hint(process: &crate::process::Process, addr: u64, length: u64) -> Optio
     let end = start.checked_add(length)?;
     (start >= crate::memory::vma::MMAP_REGION_START
         && end <= crate::memory::vma::MMAP_REGION_END
-        && !range_is_mapped(process, start, end)
-        && !super::memory_common::placement_pending(process, start, end))
+        && !range_is_mapped(space, start, end)
+        && !super::memory_common::placement_pending(space, start, end))
     .then_some(start)
 }
 
@@ -456,7 +429,7 @@ pub(crate) enum EmptyTables {
 /// MAP_FIXED leaves it, and its data, as they were. `tables` says what the
 /// removal does with the tables it empties.
 pub(crate) fn clear_for_mapping(
-    process: &mut crate::process::Process,
+    space: &mut crate::memory::address_space::SpaceMut<'_>,
     start: u64,
     end: u64,
     prot: Protection,
@@ -465,12 +438,12 @@ pub(crate) fn clear_for_mapping(
 ) -> Result<(), u64> {
     // The range is published now, or refused: either way it is no longer a
     // placement waiting to be published.
-    super::memory_common::release_placement(process, start, end);
+    super::memory_common::release_placement(space, start, end);
     // A replacement removes VMAs and pushes up to two pieces of them.
-    if process.vmas.try_reserve(3).is_err() {
+    if space.mapping.vmas.try_reserve(3).is_err() {
         return Err(ErrorCode::OutOfMemory as u64);
     }
-    let mapped = range_is_mapped(process, start, end);
+    let mapped = range_is_mapped(space, start, end);
     if mapped && flags.contains(MmapFlags::FIXED_NOREPLACE) {
         return Err(crate::syscall::errno::EEXIST as u64);
     }
@@ -478,9 +451,9 @@ pub(crate) fn clear_for_mapping(
         return Err(ErrorCode::OutOfMemory as u64);
     }
     if !within_limits(
-        process,
+        space,
         end - start,
-        covered_bytes(process, start, end),
+        covered_bytes(space, start, end),
         prot,
         flags,
     ) {
@@ -488,14 +461,16 @@ pub(crate) fn clear_for_mapping(
     }
     // Under mlockall(MCL_FUTURE), room to record the new VMA's lock, which
     // the caller records once it has pushed the VMA.
-    super::memory_advice::prepare_future_mapping(
-        process,
-        process.memory_locks.additional(start, end),
-    )?;
+    let additional = space.tables.memory_locks.additional(start, end);
+    let privileged = space.privileged;
+    {
+        let crate::memory::address_space::SpaceMut { mapping, tables: locked, .. } = &mut *space;
+        super::memory_advice::prepare_future_mapping(privileged, mapping, locked, additional)?;
+    }
     if !mapped {
         return Ok(());
     }
-    unmap_range(process, start, end, tables)
+    unmap_range(space, start, end, tables)
 }
 
 /// The descriptor, file handle and write access for a file-backed mmap
@@ -563,7 +538,7 @@ fn file_mapping(
 fn map_file(
     _description: crate::ipc::fd::FileDescriptor,
     handle: Arc<VNode>,
-    thread_id: u64,
+    address_space: &Arc<crate::memory::address_space::AddressSpace>,
     root: u64,
     vma: Vma,
     pgoff: u64,
@@ -607,15 +582,11 @@ fn map_file(
                 {
                     return Err(abandon(crate::syscall::errno::EACCES as u64));
                 }
-                let mut manager_guard = crate::process::manager_for_address_space(thread_id);
-                let Some((pid, process)) = manager_guard
-                    .as_mut()
-                    .and_then(|manager| manager.find_address_space_by_thread_mut(thread_id))
-                else {
-                    return Err(abandon(ErrorCode::NoSuchProcess as u64));
-                };
+                // The filesystem lock is held: the mapping lock comes after it.
+                let process = &mut address_space.change_current();
                 if process
-                    .page_table
+                    .tables
+                    .table
                     .as_deref()
                     .map(|pt| pt.level_4_frame().start_address().as_u64())
                     != Some(root)
@@ -651,12 +622,12 @@ fn map_file(
                 // covering no page until the clear has succeeded, so a refusal
                 // of either leaves the mapping a MAP_FIXED request would
                 // replace.
-                let Some(page_table) = process.page_table.as_deref() else {
+                let Some(page_table) = process.tables.table.as_deref() else {
                     return Err(abandon(ErrorCode::OutOfMemory as u64));
                 };
                 let binding = match file_map::bind_pending(
                     handle.clone(),
-                    pid,
+                    crate::process::ProcessId::new(crate::memory::address_space::current_pid()),
                     page_table,
                     &vma,
                     pgoff,
@@ -676,10 +647,10 @@ fn map_file(
                 binding.cover(&vma);
                 vma.backing = Some(binding);
                 process.push_vma(vma);
-                super::memory_advice::record_future(process, start, end);
+                super::memory_advice::record_future(&mut process.tables, start, end);
                 Ok((
                     start,
-                    process.memory_locks.future && !process.memory_locks.onfault,
+                    process.tables.memory_locks.future && !process.tables.memory_locks.onfault,
                 ))
             })();
             result
@@ -727,7 +698,7 @@ fn file_vma_errno(error: &'static str) -> u64 {
 /// private pages it makes writable (ENOMEM), and room for the two VMA splits
 /// (ENOMEM). Returns how many file VMA parts the range has. PM held.
 fn mprotect_check(
-    process: &mut crate::process::Process,
+    space: &mut crate::memory::address_space::SpaceMut<'_>,
     addr: u64,
     end_addr: u64,
     new_prot: Protection,
@@ -736,8 +707,7 @@ fn mprotect_check(
     let mut added_data = 0u64;
     let mut file_parts = 0usize;
     while cursor < end_addr {
-        let Some(vma) = process
-            .vmas
+        let Some(vma) = space.mapping.vmas
             .iter()
             .find(|v| v.start.as_u64() <= cursor && cursor < v.end.as_u64())
         else {
@@ -759,13 +729,12 @@ fn mprotect_check(
         cursor = next;
     }
     if added_data != 0
-        && process.data_bytes().saturating_add(added_data)
-            > process.limits.get(crate::process::limits::DATA).soft
+        && space.data_bytes().saturating_add(added_data)
+            > space.mapping.limits.get(crate::process::limits::DATA).soft
     {
         return Err(super::errno::ENOMEM as u64);
     }
-    process
-        .vmas
+    space.mapping.vmas
         .try_reserve(2)
         .map_err(|_| super::errno::ENOMEM as u64)?;
     Ok(file_parts)
@@ -814,14 +783,6 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         return SyscallResult::Err(super::errno::ENOMEM as u64);
     };
 
-    // Get current thread and process
-    let current_thread_id = match get_current_thread_id() {
-        Some(id) => id,
-        None => {
-            log::error!("sys_mprotect: No current thread in per-CPU data!");
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        }
-    };
 
     // Shared file mappings that may become writable clear their files' set-ID
     // bits under the filesystem lock, which PROCESS_MANAGER may not hold, and
@@ -830,15 +791,12 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
     // and room for the VMA splits and the file parts. The section that
     // changes the range checks them again, since another thread may have
     // changed it meanwhile.
+    let Some(address_space) = crate::memory::address_space::current() else {
+        return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
+    };
     let mut plans = alloc::vec::Vec::new();
     let writers = {
-        let mut manager_guard = crate::process::manager_for_address_space(current_thread_id);
-        let Some((_, process)) = manager_guard
-            .as_mut()
-            .and_then(|manager| manager.find_address_space_by_thread_mut(current_thread_id))
-        else {
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        };
+        let process = &mut address_space.change_current();
         let file_parts = match mprotect_check(process, addr, end_addr, new_prot) {
             Ok(file_parts) => file_parts,
             Err(errno) => return SyscallResult::Err(errno),
@@ -848,7 +806,7 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         }
         let mut writers = alloc::vec::Vec::new();
         if new_prot.contains(Protection::WRITE) {
-            for vma in process.vmas.iter().filter(|v| v.start.as_u64() < end_addr && addr < v.end.as_u64()) {
+            for vma in process.mapping.vmas.iter().filter(|v| v.start.as_u64() < end_addr && addr < v.end.as_u64()) {
                 if vma.prot.contains(Protection::WRITE) {
                     continue;
                 }
@@ -868,36 +826,17 @@ pub fn sys_mprotect(addr: u64, length: u64, prot: u32) -> SyscallResult {
         }
     }
 
-    let mut manager_guard = crate::process::manager_for_address_space(current_thread_id);
-    let manager = match *manager_guard {
-        Some(ref mut m) => m,
-        None => {
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        }
-    };
-
-    let (_pid, process) = match manager.find_address_space_by_thread_mut(current_thread_id) {
-        Some(p) => p,
-        None => {
-            log::error!(
-                "sys_mprotect: No process found for thread_id={}",
-                current_thread_id
-            );
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        }
-    };
-
+    let process = &mut address_space.change_current();
     let file_parts = match mprotect_check(process, addr, end_addr, new_prot) {
         Ok(file_parts) => file_parts,
         Err(errno) => return SyscallResult::Err(errno),
     };
-    let crate::process::Process {
-        vmas, page_table, id, ..
-    } = process;
-    let Some(page_table) = page_table.as_deref_mut() else {
+    let crate::memory::address_space::SpaceMut { mapping, tables, .. } = process;
+    let vmas = &mut mapping.vmas;
+    let Some(page_table) = tables.table.as_deref_mut() else {
         return SyscallResult::Err(ErrorCode::OutOfMemory as u64);
     };
-    let pid = id.as_u64();
+    let pid = crate::memory::address_space::current_pid();
 
     // Prepare: everything that can be refused runs before any protection
     // changes. Each file part is split out with its copies referenced and its
@@ -1062,35 +1001,12 @@ pub fn sys_munmap(addr: u64, length: u64) -> SyscallResult {
         return SyscallResult::Err(ErrorCode::InvalidArgument as u64);
     };
 
-    // Get current thread and process
-    let current_thread_id = match get_current_thread_id() {
-        Some(id) => id,
-        None => {
-            log::error!("sys_munmap: No current thread in per-CPU data!");
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        }
-    };
 
-    let mut manager_guard = crate::process::manager_for_address_space(current_thread_id);
-    let manager = match *manager_guard {
-        Some(ref mut m) => m,
-        None => {
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        }
+    let Some(address_space) = crate::memory::address_space::current() else {
+        return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
     };
-
-    let (_pid, process) = match manager.find_address_space_by_thread_mut(current_thread_id) {
-        Some(p) => p,
-        None => {
-            log::error!(
-                "sys_munmap: No process found for thread_id={}",
-                current_thread_id
-            );
-            return SyscallResult::Err(ErrorCode::NoSuchProcess as u64);
-        }
-    };
-
-    match unmap_range(process, addr, end_addr, EmptyTables::Reclaim) {
+    let space = &mut address_space.change_current();
+    match unmap_range(space, addr, end_addr, EmptyTables::Reclaim) {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno),
     }
@@ -1104,7 +1020,7 @@ pub fn sys_munmap(addr: u64, length: u64) -> SyscallResult {
 /// The refusals come before the first page or VMA is removed. PROCESS_MANAGER
 /// held.
 pub(crate) fn unmap_range(
-    process: &mut crate::process::Process,
+    space: &mut crate::memory::address_space::SpaceMut<'_>,
     addr: u64,
     end_addr: u64,
     tables: EmptyTables,
@@ -1112,12 +1028,11 @@ pub(crate) fn unmap_range(
     use crate::memory::file_map;
 
     // Reserve anonymous VMA splits before removing any pages.
-    process
-        .vmas
+    space.mapping.vmas
         .try_reserve(2)
         .map_err(|_| ErrorCode::OutOfMemory as u64)?;
     // Removing the locks on a middle range can split one interval.
-    process.memory_locks.reserve_split()?;
+    space.tables.memory_locks.reserve_split()?;
 
     // Split the file VMAs that extend past either end of the range first:
     // those are the only splits, and so the only steps that allocate.
@@ -1127,38 +1042,38 @@ pub(crate) fn unmap_range(
             .map(|v| (v.start.as_u64(), v.end.as_u64()))
     };
     let mut split_at_start = false;
-    if let Some((_, end)) = straddling(&process.vmas, addr) {
-        file_map::isolate(&mut process.vmas, addr, end.min(end_addr), 0)
+    if let Some((_, end)) = straddling(&space.mapping.vmas, addr) {
+        file_map::isolate(&mut space.mapping.vmas, addr, end.min(end_addr), 0)
             .map_err(file_vma_errno)?;
         split_at_start = true;
     }
-    if let Some((start, _)) = straddling(&process.vmas, end_addr) {
+    if let Some((start, _)) = straddling(&space.mapping.vmas, end_addr) {
         // A second VMA: the first split, if any, is joined back on refusal,
         // so a refused munmap leaves the VMAs and bindings as they were.
-        if let Err(error) = file_map::isolate(&mut process.vmas, start.max(addr), end_addr, 0) {
+        if let Err(error) = file_map::isolate(&mut space.mapping.vmas, start.max(addr), end_addr, 0) {
             if split_at_start {
-                let _ = file_map::rejoin(&mut process.vmas, addr);
+                let _ = file_map::rejoin(&mut space.mapping.vmas, addr);
             }
             return Err(file_vma_errno(error));
         }
     }
-    let Some(page_table) = process.page_table.as_deref_mut() else {
+    let Some(page_table) = space.tables.table.as_deref_mut() else {
         return Err(ErrorCode::OutOfMemory as u64);
     };
-    // Refuse missing custody before any descriptor is removed. PM keeps the
+    // Refuse missing custody before any descriptor is removed. The locks keep the
     // table stable through the subsequent removal.
     if !page_table.can_unmap_range(addr, end_addr) {
         return Err(ErrorCode::OutOfMemory as u64);
     }
     // Every file VMA the range touches now lies inside it.
     let mut leaves = crate::memory::process_memory::LeafBatch::new();
-    for index in 0..process.vmas.len() {
-        let vma = &process.vmas[index];
+    for index in 0..space.mapping.vmas.len() {
+        let vma = &space.mapping.vmas[index];
         if vma.backing.is_some()
             && vma.start.as_u64() < end_addr
             && addr < vma.end.as_u64()
         {
-            file_map::unmap(&process.vmas, index, page_table, &mut leaves)
+            file_map::unmap(&space.mapping.vmas, index, page_table, &mut leaves)
                 .map_err(file_vma_errno)?;
         }
     }
@@ -1173,8 +1088,8 @@ pub(crate) fn unmap_range(
     }
     leaves.finish();
     let mut index = 0;
-    while index < process.vmas.len() {
-        let vma = &process.vmas[index];
+    while index < space.mapping.vmas.len() {
+        let vma = &space.mapping.vmas[index];
         let (start, end) = (vma.start.as_u64(), vma.end.as_u64());
         if start >= end_addr || end <= addr {
             index += 1;
@@ -1182,30 +1097,28 @@ pub(crate) fn unmap_range(
         }
         let prefix = (start < addr).then(|| vma.piece(vma.start, VirtAddr::new(addr)));
         let suffix = (end_addr < end).then(|| vma.piece(VirtAddr::new(end_addr), vma.end));
-        process.vmas.remove(index);
+        space.mapping.vmas.remove(index);
         for piece in suffix.into_iter().chain(prefix) {
-            process.vmas.insert(index, piece);
+            space.mapping.vmas.insert(index, piece);
             index += 1;
         }
         super::memory_common::MmapGaps::uncover(
-            &mut process.mmap_gaps,
+            &mut space.mapping.mmap_gaps,
             start.max(addr),
             end.min(end_addr),
         );
     }
 
     // Leaf invalidation is finished, and the surviving VMAs now define the
-    // floor/ceiling for empty table windows. The process manager keeps this
+    // floor/ceiling for empty table windows. The locks held keep this
     // tree stable through unlink, walk-cache invalidation and allocator return.
-    let floor = process
-        .vmas
+    let floor = space.mapping.vmas
         .iter()
         .map(|vma| vma.end.as_u64())
         .filter(|end| *end <= addr)
         .max()
         .unwrap_or(0);
-    let ceiling = process
-        .vmas
+    let ceiling = space.mapping.vmas
         .iter()
         .map(|vma| vma.start.as_u64())
         .filter(|start| *start >= end_addr)
@@ -1215,24 +1128,24 @@ pub(crate) fn unmap_range(
         page_table.reclaim_empty_tables(addr..end_addr, floor..ceiling);
     }
 
-    process.memory_locks.remove(addr, end_addr);
+    space.tables.memory_locks.remove(addr, end_addr);
     // A later mapping can use the range again. Placement searches down from the
     // mmap hint (`place_below_hint`), so a range freed above it brings the hint
     // back up to its end. The PID-1 suite runner's malloc maps each block; a
     // hint that only moved down visited fresh 2 MiB windows (#2729). Unmap used
-    // to retain those windows' empty table frames until process exit. The
+    // to retain those windows' empty table frames until space exit. The
     // reclaim above now returns tables no surviving mapping uses on both
     // architectures; restoring the hint also permits reuse of the freed range.
     let region = crate::memory::vma::MMAP_REGION_START..=crate::memory::vma::MMAP_REGION_END;
-    if region.contains(&addr) && region.contains(&end_addr) && end_addr > process.mmap_hint {
-        process.mmap_hint = end_addr;
+    if region.contains(&addr) && region.contains(&end_addr) && end_addr > space.mapping.mmap_hint {
+        space.mapping.mmap_hint = end_addr;
     }
     Ok(())
 }
 
 /// msync validates the complete virtual range before doing any filesystem
 /// work. Only covered shared file ranges enter the snapshot; no mount guard
-/// is acquired while PROCESS_MANAGER is held.
+/// is acquired while the mapping lock is held.
 pub fn sys_msync(addr: u64, length: u64, flags: u32) -> SyscallResult {
     use super::errno::{EBUSY, EINVAL, EIO, ENOMEM};
     const MS_ASYNC: u32 = 1;
@@ -1258,23 +1171,16 @@ pub fn sys_msync(addr: u64, length: u64, flags: u32) -> SyscallResult {
     }
     let mut ranges = alloc::vec::Vec::new();
     {
-        let thread = match get_current_thread_id() {
-            Some(thread) => thread,
-            None => return SyscallResult::Err(ENOMEM as u64),
-        };
-        let guard = crate::process::manager();
-        let Some((_, process)) = guard
-            .as_ref()
-            .and_then(|pm| pm.find_process_by_thread(thread))
-        else {
+        let Some(address_space) = crate::memory::address_space::current() else {
             return SyscallResult::Err(ENOMEM as u64);
         };
-        if flags & MS_INVALIDATE != 0 && process.memory_locks.overlaps(addr, end) {
+        let mapping = address_space.read();
+        if flags & MS_INVALIDATE != 0 && address_space.tables().memory_locks.overlaps(addr, end) {
             return SyscallResult::Err(EBUSY as u64);
         }
         let mut cursor = addr;
         while cursor < end {
-            let Some(vma) = process
+            let Some(vma) = mapping
                 .vmas
                 .iter()
                 .find(|vma| vma.start.as_u64() <= cursor && cursor < vma.end.as_u64())

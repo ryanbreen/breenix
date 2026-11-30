@@ -8022,7 +8022,7 @@ fn test_current_thread_exists() -> TestResult {
             Some(process) => process,
             None => return TestResult::Fail("created process is not registered in ProcessContext"),
         };
-        if process.page_table.is_none() {
+        if process.cr3_value().is_none() {
             return TestResult::Fail("created process has no address space in ProcessContext");
         }
         match process.main_thread.as_ref() {

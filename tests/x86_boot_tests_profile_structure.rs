@@ -17,13 +17,24 @@ fn validate_fork(source: &str) -> Result<(), &'static str> {
     if body.contains("Cannot implement fork without testing feature") {
         return Err("non-testing fork refusal restored");
     }
-    for required in ["super::fork::setup_cow_pages_with_vmas(",
-                     "child_process.page_table = Some(child_page_table);", "self.complete_fork("] {
+    for required in ["self.fixture_fork_memory(", "self.complete_fork("] {
         if !body.contains(required) { return Err("fork work missing"); }
     }
-    let restore = body.find("parent.page_table = Some(parent_page_table);").ok_or("parent restore missing")?;
-    let propagate = body.find("let pages_shared = cow_result?;").ok_or("CoW result missing")?;
-    if restore > propagate { return Err("CoW error would remove the parent's page table"); }
+    validate_fixture_copy(source)
+}
+/// The fixture forks' copy (`fixture_fork_memory`, E2.8): the CoW copy runs
+/// with the parent's table left in its address space, so a CoW error cannot
+/// remove it, which is what the parent-restore order used to guard.
+fn fixture_copy_body(source: &str) -> Result<&str, &'static str> {
+    let start = source.find("    fn fixture_fork_memory(").ok_or("fixture copy missing")?;
+    let end = source[start..].find("    /// Fork a process with a pre-allocated page table").ok_or("next helper missing")?;
+    Ok(&source[start..start + end])
+}
+fn validate_fixture_copy(source: &str) -> Result<(), &'static str> {
+    let body = fixture_copy_body(source)?;
+    if !body.contains("super::fork::setup_cow_pages_with_vmas(") { return Err("fork work missing"); }
+    if body.contains(".take()") { return Err("CoW error would remove the parent's page table"); }
+    if !body.contains("let table = tables.table.as_deref_mut()") { return Err("parent table not borrowed in place"); }
     Ok(())
 }
 #[test]
@@ -64,10 +75,10 @@ fn gate_builds_only_boot_tests_and_reuses_cohort_pins() {
 }
 
 #[test]
-fn mutation_cow_error_before_parent_restore_is_rejected() {
+fn mutation_parent_table_taken_for_the_copy_is_rejected() {
     let source = fs::read_to_string(root().join("kernel/src/process/manager.rs")).unwrap();
-    let mutated = source.replacen("parent.page_table = Some(parent_page_table);\n            let pages_shared = cow_result?;",
-        "let pages_shared = cow_result?;\n            parent.page_table = Some(parent_page_table);", 1);
+    let mutated = source.replacen("let table = tables.table.as_deref_mut()",
+        "let table = tables.table.take()", 1);
     assert_ne!(source, mutated);
     assert!(validate_fork(&mutated).is_err());
 }
@@ -108,15 +119,11 @@ fn validate_context_fork(source: &str) -> Result<(), &'static str> {
         body.replace(&format!("#[cfg(target_arch = \"{arch}\")]\n                {field}"), "")
     });
     if profile_body.contains("#[cfg") || profile_body.contains("cfg!(") { return Err("context fork is feature gated"); }
-    for required in ["super::fork::setup_cow_pages_with_vmas(",
-        "child_process.page_table = Some(child_page_table);",
+    for required in ["self.fixture_fork_memory(", "Self::publish_child_memory(",
         "child_process.set_main_thread(child_thread);", "self.processes.insert(child_pid, child_process);"] {
         if !body.contains(required) { return Err("context fork work missing"); }
     }
-    let restore = body.find("parent_mut.page_table = Some(parent_page_table);").ok_or("parent restore missing")?;
-    let propagate = body.find("let pages_shared = cow_result?;").ok_or("CoW result missing")?;
-    if restore > propagate { return Err("CoW error precedes parent restoration"); }
-    Ok(())
+    validate_fixture_copy(source)
 }
 #[test]
 fn context_fork_is_profile_independent() {
@@ -134,10 +141,11 @@ fn mutation_testing_only_context_fork_is_rejected() {
     assert!(validate_context_fork(&mutated).is_err());
 }
 #[test]
-fn mutation_context_cow_error_before_restore_is_rejected() {
+fn mutation_context_fork_without_its_copy_is_rejected() {
     let source = fs::read_to_string(root().join("kernel/src/process/manager.rs")).unwrap();
-    let mutated = source.replacen("parent_mut.page_table = Some(parent_page_table);\n            let pages_shared = cow_result?;",
-        "let pages_shared = cow_result?;\n            parent_mut.page_table = Some(parent_page_table);", 1);
+    let start = source.find("pub fn fork_process_with_context(").unwrap();
+    let mut mutated = source[..start].to_string();
+    mutated.push_str(&source[start..].replacen("self.fixture_fork_memory(", "removed_copy(", 1));
     assert_ne!(source, mutated);
     assert!(validate_context_fork(&mutated).is_err());
 }

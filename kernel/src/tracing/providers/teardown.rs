@@ -2057,7 +2057,9 @@ pub fn fork_exit_defer_reclaim_pairing_test() -> crate::test_framework::registry
     parent_thread.owner_pid = Some(parent_pid.as_u64());
     #[cfg(target_arch = "aarch64")]
     let parent_context = parent_thread.context.clone();
-    parent_process.page_table = Some(parent_page_table);
+    if !install_fixture_space(&mut parent_process, parent_page_table) {
+        return TestResult::Fail("no memory for the parent's address space");
+    }
     parent_process.set_main_thread(parent_thread);
     {
         let mut manager_guard = crate::process::manager();
@@ -2894,7 +2896,9 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
     );
     let mut parent_thread = parent_thread.expect("boot-test fixture thread");
     parent_thread.owner_pid = Some(parent_pid.as_u64());
-    parent_process.page_table = Some(parent_page_table);
+    if !install_fixture_space(&mut parent_process, parent_page_table) {
+        return TestResult::Fail("no memory for the exec cohort parent's address space");
+    }
     parent_process.set_main_thread(parent_thread);
     {
         let mut manager_guard = crate::process::manager();
@@ -2929,7 +2933,7 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
         let plain = manager.exec_process(parent_pid, &corrupt, Some("corrupt_exec"), &mut closes);
         let plain_kept = manager
             .get_process(parent_pid)
-            .map(|process| process.page_table.is_some())
+            .map(|process| process.cr3_value().is_some())
             .unwrap_or(false);
         let argv: [&[u8]; 1] = [b"corrupt_exec\0"];
         let with_argv = manager
@@ -2956,7 +2960,7 @@ pub fn exec_supersede_cohort_test() -> crate::test_framework::registry::TestResu
             });
         let argv_kept = manager
             .get_process(parent_pid)
-            .map(|process| process.page_table.is_some())
+            .map(|process| process.cr3_value().is_some())
             .unwrap_or(false);
         let name_kept = manager
             .get_process(parent_pid)
@@ -3514,47 +3518,41 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
     }
 
     /// A thread of `leader_pid`'s process, as `clone(CLONE_VM | CLONE_THREAD)`
-    /// makes one: on the leader's root, holding a share of its lifetime.
+    /// makes one: one more row on the leader's address space (E2.8).
     fn mark_thread_member(
         process: &mut crate::process::Process,
         leader_root: u64,
         leader_pid: crate::process::ProcessId,
-        lifetime: &alloc::sync::Arc<crate::process::process::AddressSpaceLifetime>,
+        space: &alloc::sync::Arc<crate::memory::address_space::AddressSpace>,
     ) {
-        assert!(process.inherited_cr3.replace(leader_root).is_none());
+        assert!(process.address_space.is_none());
+        assert_eq!(space.root(), leader_root);
         assert!(process
             .thread_group_id
             .replace(leader_pid.as_u64())
             .is_none());
-        process.address_space_lifetime = Some(lifetime.clone());
+        join_fixture_space(process, space);
     }
 
-    /// The root `pid`'s row owns and the lifetime of that address space.
+    /// The root of the address space `pid`'s row runs on, and that space.
     fn address_space_of(
         pid: crate::process::ProcessId,
     ) -> Option<(
         u64,
-        alloc::sync::Arc<crate::process::process::AddressSpaceLifetime>,
+        alloc::sync::Arc<crate::memory::address_space::AddressSpace>,
     )> {
         let manager_guard = crate::process::manager();
         let row = manager_guard.as_ref()?.get_process(pid)?;
-        Some((
-            row.page_table
-                .as_ref()?
-                .level_4_frame()
-                .start_address()
-                .as_u64(),
-            row.address_space_lifetime.clone()?,
-        ))
+        Some((row.cr3_value()?, row.address_space.clone()?))
     }
 
-    /// `pid`'s `inherited_cr3` and `thread_group_id`, two empty values for a missing row.
+    /// The root `pid` runs on and its `thread_group_id`, two empty values for a missing row.
     fn member_fields(pid: crate::process::ProcessId) -> (Option<u64>, Option<u64>) {
         let manager_guard = crate::process::manager();
         manager_guard
             .as_ref()
             .and_then(|manager| manager.get_process(pid))
-            .map_or((None, None), |row| (row.inherited_cr3, row.thread_group_id))
+            .map_or((None, None), |row| (row.cr3_value(), row.thread_group_id))
     }
 
     fn invoke_exec(
@@ -3977,12 +3975,14 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
                 row.is_some_and(|row| {
                     row.main_thread.as_ref().map(|thread| thread.id) == member_thread
                         && row.thread_group_id.is_none()
-                        && row.inherited_cr3.is_none()
+                        && row
+                            .address_space
+                            .as_ref()
+                            .is_some_and(|space| space.rows() == 1)
                 }),
                 manager.get_process(member_pid).is_none(),
                 manager.get_process(sibling_pid).is_none(),
-                row.and_then(|row| row.page_table.as_ref())
-                    .map(|page_table| page_table.level_4_frame().start_address().as_u64()),
+                row.and_then(|row| row.cr3_value()),
             )
         };
         if successful_exec.is_err() && first_failure.is_none() {
@@ -4044,8 +4044,9 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
             manager.allocate_pid()
         };
         let mut sharer = process_row(sharer_pid, "exec_detach_sharer");
-        assert!(sharer.inherited_cr3.replace(shared_root).is_none());
-        sharer.address_space_lifetime = Some(shared_lifetime);
+        assert!(sharer.address_space.is_none());
+        assert_eq!(shared_lifetime.root(), shared_root);
+        join_fixture_space(&mut sharer, &shared_lifetime);
         {
             let mut manager_guard = crate::process::manager();
             let Some(manager) = manager_guard.as_mut() else {
@@ -4068,7 +4069,7 @@ pub fn exec_detach_oracle_test() -> crate::test_framework::registry::TestResult 
         }
         let process_root_fresh = address_space_of(leader_pid).is_some_and(|(root, lifetime)| {
             root != shared_root
-                && address_space_of(sharer_pid).is_some_and(|(_, old)| lifetime.id != old.id)
+                && address_space_of(sharer_pid).is_some_and(|(_, old)| lifetime.id() != old.id())
         });
         let sharer_owns_old_root =
             address_space_of(sharer_pid).is_some_and(|(root, _)| root == shared_root);
@@ -4443,11 +4444,7 @@ pub fn creating_dispatch_refusal_test() -> crate::test_framework::registry::Test
         let Some(process) = manager.get_process_mut(pid) else {
             return TestResult::Fail("creating-dispatch row disappeared before probe attach");
         };
-        let Some(root) = process
-            .page_table
-            .as_ref()
-            .map(|page_table| page_table.level_4_frame().start_address().as_u64())
-        else {
+        let Some(root) = process.cr3_value() else {
             return TestResult::Fail("creating-dispatch probe row had no page-table root");
         };
         let Some(process_thread) = process.main_thread.as_mut() else {
@@ -6372,8 +6369,16 @@ pub fn kernel_stack_ownership_oracle_test() -> crate::test_framework::registry::
                             parent_thread.owner_pid = Some(parent_pid.as_u64());
                             #[cfg(target_arch = "aarch64")]
                             let parent_context = parent_thread.context.clone();
-                            parent_process.page_table =
-                                Some(alloc::boxed::Box::new(parent_page_table));
+                            if !install_fixture_space(
+                                &mut parent_process,
+                                alloc::boxed::Box::new(parent_page_table),
+                            ) {
+                                note_failure(
+                                    &mut first_failure,
+                                    &mut violations,
+                                    "no memory for the ownership parent's address space",
+                                );
+                            }
                             parent_process.set_main_thread(parent_thread);
                             {
                                 let mut manager_guard = crate::process::manager();
@@ -9863,4 +9868,36 @@ pub fn exit_kick_budget_anchor_isolation_test() -> crate::test_framework::regist
         ),
     );
     verdict
+}
+
+/// Give a fixture row its own address space on `table` (E2.8), as process
+/// creation does. False when the space cannot be allocated.
+#[cfg(feature = "boot_tests")]
+fn install_fixture_space(
+    process: &mut crate::process::Process,
+    table: alloc::boxed::Box<crate::memory::process_memory::ProcessPageTable>,
+) -> bool {
+    let pid = process.id.as_u64();
+    let mapping = crate::memory::address_space::Mapping::new(process.limits.clone(), pid);
+    match crate::memory::address_space::Building::new(mapping, Some(table), pid).finish() {
+        Ok(space) => {
+            process.address_space = Some(space);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// Put a fixture row on `space`, one more row on it, as clone(CLONE_VM)
+/// does (E2.8), with its thread on it too.
+#[cfg(feature = "boot_tests")]
+fn join_fixture_space(
+    process: &mut crate::process::Process,
+    space: &alloc::sync::Arc<crate::memory::address_space::AddressSpace>,
+) {
+    space.add_row();
+    process.address_space = Some(space.clone());
+    if let Some(thread) = process.main_thread.as_mut() {
+        thread.address_space = Some(space.clone());
+    }
 }

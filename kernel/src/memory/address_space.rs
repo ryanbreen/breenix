@@ -1,0 +1,389 @@
+//! The kernel's address-space object (E2.8, docs/plans/e2-sleepable-contexts.md
+//! §5.1): `address_space_core` bound to the process page table, the VMA set
+//! and the kernel's CPU.
+//!
+//! Each row and each thread that runs on an address space holds an `Arc` to
+//! it. A thread's reference is set before it first runs (fork, clone, spawn)
+//! and replaced only by its own exec commit, so the thread reads it without a
+//! lock (`current`). Faults, mmap, munmap, mprotect, brk, madvise, mlock and
+//! the fork copy reach the space through it, without PROCESS_MANAGER.
+//!
+//! What each lock covers:
+//! * the mapping lock (`Mapping`): the VMAs, the program break, mmap
+//!   placement, the image sizes and the framebuffer mapping;
+//! * the page-table lock (`Tables`): the table, the user stack bounds and the
+//!   memory-lock records, which a stack-growth fault changes while it holds
+//!   the mapping lock only shared.
+
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+
+pub use super::address_space_core::{install_absent, Installed, PageInstall, FAULT_LOCK_TRIES};
+use super::process_memory::ProcessPageTable;
+use super::vma::Vma;
+
+/// The mapping metadata under the mapping lock.
+pub struct Mapping {
+    /// Disjoint virtual memory areas in descending start-address order.
+    pub vmas: Vec<Vma>,
+    /// Heap start address (page-aligned, set from the ELF segments' end).
+    pub heap_start: u64,
+    /// Current heap end (program break).
+    pub heap_end: u64,
+    /// Next hint address for mmap allocation (grows downward).
+    pub mmap_hint: u64,
+    /// Ranges mmap placement handed out whose VMAs are not published yet
+    /// (`memory_common::place_below_hint`).
+    pub mmap_pending: Vec<(u64, u64)>,
+    /// Free space in the mmap window derived from `vmas` and `mmap_pending`.
+    pub(crate) mmap_gaps: Option<crate::syscall::memory_common::MmapGaps>,
+    pub image_size: u64,
+    pub image_data_size: u64,
+    pub memory_usage: crate::process::process::MemoryUsage,
+    /// Framebuffer mmap info, if the space has an mmap'd framebuffer.
+    pub fb_mmap: Option<crate::process::process::FbMmapInfo>,
+    /// The resource limits of the rows on this space, which CLONE_VM shares.
+    pub limits: Arc<crate::process::limits::Limits>,
+    /// The thread group whose window memory counts against the space's limit.
+    pub group: u64,
+}
+
+impl Mapping {
+    pub fn new(limits: Arc<crate::process::limits::Limits>, group: u64) -> Self {
+        Self {
+            vmas: Vec::new(),
+            heap_start: 0,
+            heap_end: 0,
+            mmap_hint: crate::memory::vma::MMAP_REGION_END,
+            mmap_pending: Vec::new(),
+            mmap_gaps: None,
+            image_size: 0,
+            image_data_size: 0,
+            memory_usage: Default::default(),
+            fb_mmap: None,
+            limits,
+            group,
+        }
+    }
+
+    /// The VMA list, for a change that the gap index must be rebuilt after.
+    pub fn vma_list_mut(&mut self) -> &mut Vec<Vma> {
+        self.mmap_gaps = None;
+        &mut self.vmas
+    }
+
+    /// Publish a VMA after taking any pending placement out of the list.
+    pub(crate) fn push_vma(&mut self, vma: Vma) {
+        crate::syscall::memory_common::MmapGaps::cover(
+            &mut self.mmap_gaps,
+            vma.start.as_u64(),
+            vma.end.as_u64(),
+        );
+        let index = self.vmas.partition_point(|existing| existing.start > vma.start);
+        self.vmas.insert(index, vma);
+    }
+}
+
+/// The page tables and what a fault changes with them, under the page-table
+/// lock.
+pub struct Tables {
+    pub table: Option<Box<ProcessPageTable>>,
+    /// Bottom of the user stack (lowest mapped address; grows down on demand).
+    pub stack_bottom: u64,
+    /// Top of the user stack, fixed when it is allocated.
+    pub stack_top: u64,
+    pub memory_locks: super::locked::MemoryLocks,
+}
+
+impl Tables {
+    pub fn new(table: Option<Box<ProcessPageTable>>) -> Self {
+        Self { table, stack_bottom: 0, stack_top: 0, memory_locks: Default::default() }
+    }
+}
+
+pub type AddressSpace = super::address_space_core::AddressSpaceCore<Mapping, Tables, crate::sync::KernelCpu>;
+pub type MappingRead<'a> = super::address_space_core::MappingRead<'a, Mapping, crate::sync::KernelCpu>;
+pub type MappingWrite<'a> = super::address_space_core::MappingWrite<'a, Mapping, crate::sync::KernelCpu>;
+pub type TablesGuard<'a> = crate::sync::SpinLockGuard<'a, Tables>;
+
+/// A new address space for `tables`, identified by its table's
+/// `address_space` (not reused), or a fresh identity when it has no table,
+/// with its root recorded.
+fn new_space(mapping: Mapping, tables: Tables) -> AddressSpace {
+    static NEXT_EMPTY_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1 << 63);
+    let id = tables.table.as_ref().map(|t| t.address_space()).unwrap_or_else(|| {
+        NEXT_EMPTY_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+    });
+    let root = tables.table.as_ref().map_or(0, |t| t.level_4_frame().start_address().as_u64());
+    let space = AddressSpace::new(id, mapping, tables);
+    space.set_root(root);
+    space
+}
+
+/// An address space being built for a process no thread runs yet (spawn,
+/// exec, a fork's child): its metadata and tables, owned outright, so no lock
+/// is taken. Dropped unfinished, it releases its table as an unpublished one
+/// (`UnpublishedPageTable`), the never-installed path (issue 588).
+pub struct Building {
+    pub mapping: Mapping,
+    pub tables: Tables,
+    pid: u64,
+}
+
+impl Building {
+    pub fn new(mapping: Mapping, table: Option<Box<ProcessPageTable>>, pid: u64) -> Self {
+        Self { mapping, tables: Tables::new(table), pid }
+    }
+
+    pub fn mapped_bytes(&self) -> u64 {
+        crate::process::limits::mapped_bytes(&self.mapping, &self.tables)
+    }
+
+    /// The address space, with one row. The allocation comes first, so a
+    /// refusal (E1's out-of-memory rule) leaves the table to this builder's
+    /// release.
+    pub fn finish(self) -> Result<Arc<AddressSpace>, &'static str> {
+        Ok(self.finish_into(reserve()?))
+    }
+
+    /// `finish` into an allocation `reserve` made earlier, for a commit that
+    /// may not fail (exec's).
+    pub fn finish_into(mut self, mut slot: SpaceSlot) -> Arc<AddressSpace> {
+        let limits = self.mapping.limits.clone();
+        let mapping = core::mem::replace(&mut self.mapping, Mapping::new(limits, 0));
+        let tables = core::mem::replace(&mut self.tables, Tables::new(None));
+        Arc::get_mut(&mut slot)
+            .expect("a new allocation has one owner")
+            .write(new_space(mapping, tables));
+        // SAFETY: written just above.
+        unsafe { slot.assume_init() }
+    }
+}
+
+impl AddressSpace {
+    /// The last row left this space (exit or exec, under PROCESS_MANAGER):
+    /// take its table out for retirement, with its VMAs moved into the table
+    /// (`ProcessPageTable::retain_file_vmas`), so the file bindings keep their
+    /// custody until the root retires and the System V attachments end now,
+    /// as before E2.8. The memory-lock records and the gap index go.
+    ///
+    /// The mapping lock is taken with a spinning try, not a sleeping
+    /// acquisition, because PROCESS_MANAGER is held. That ends: no thread
+    /// runs on the space any more, and each other holder (a /proc reader, a
+    /// revocation, a GPU reservation) holds it briefly, at a raised depth, and
+    /// takes no PROCESS_MANAGER while it does. The try's guard releases with
+    /// a deferred wake, so a parked contender (a /proc reader, a shm
+    /// invalidation) is not woken through the scheduler lock under
+    /// PROCESS_MANAGER.
+    pub fn retire_tables(&self) -> Option<Box<ProcessPageTable>> {
+        let mut mapping = loop {
+            if let Some(mapping) = self.try_write() {
+                break mapping;
+            }
+            core::hint::spin_loop();
+        };
+        let mut tables = self.tables();
+        mapping.mmap_gaps = None;
+        tables.memory_locks.clear();
+        let Some(mut table) = tables.table.take() else {
+            mapping.vmas.clear();
+            return None;
+        };
+        table.retain_file_vmas(&mut mapping.vmas);
+        Some(table)
+    }
+}
+
+/// An allocation for an address space, taken before a commit that may not fail.
+pub type SpaceSlot = Arc<core::mem::MaybeUninit<AddressSpace>>;
+
+/// Allocate room for an address space (`Building::finish_into`).
+pub fn reserve() -> Result<SpaceSlot, &'static str> {
+    Arc::<AddressSpace>::try_new_uninit().map_err(|_| "address space allocation failed")
+}
+
+impl Drop for Building {
+    fn drop(&mut self) {
+        if let Some(table) = self.tables.table.take() {
+            drop(crate::memory::process_memory::UnpublishedPageTable::from_box(table, self.pid));
+        }
+    }
+}
+
+/// The address space the current thread runs on, read from the thread
+/// without a lock: only the thread's own exec replaces it.
+pub fn current() -> Option<Arc<AddressSpace>> {
+    #[cfg(target_arch = "x86_64")]
+    let thread = crate::per_cpu::current_thread();
+    #[cfg(target_arch = "aarch64")]
+    let thread = crate::per_cpu_aarch64::current_thread();
+    thread.and_then(|thread| thread.address_space.clone())
+}
+
+/// The address space the current thread runs on, borrowed for the length of
+/// a fault: the thread cannot exec while it is inside its own fault, so the
+/// reference outlives the borrow without a count.
+pub fn current_for_fault() -> Option<&'static AddressSpace> {
+    #[cfg(target_arch = "x86_64")]
+    let thread = crate::per_cpu::current_thread();
+    #[cfg(target_arch = "aarch64")]
+    let thread = crate::per_cpu_aarch64::current_thread();
+    thread.and_then(|thread| thread.address_space.as_deref())
+}
+
+/// The address space process `pid` runs on, found under PROCESS_MANAGER and
+/// returned after it is released, so the caller may take its locks.
+pub fn space_of(pid: u64) -> Option<Arc<AddressSpace>> {
+    crate::process::with_process_manager(|manager| {
+        manager
+            .get_process(crate::process::ProcessId::new(pid))
+            .and_then(|process| process.address_space.clone())
+    })
+    .flatten()
+}
+
+/// RLIMIT_AS room the space has left, with `bytes` more mapped: whether
+/// they fit. Mapping lock shared and the page-table lock, briefly.
+pub fn fits_address_limit(space: &AddressSpace, bytes: u64) -> bool {
+    let mapping = space.read();
+    let tables = space.tables();
+    crate::process::limits::mapped_bytes(&mapping, &tables).saturating_add(bytes)
+        <= mapping.limits.get(crate::process::limits::AS).soft
+}
+
+/// Reserve `bytes` of GPU backing against the space's RLIMIT_AS, under the
+/// mapping lock that mmap and brk hold. Returns the limits the reservation is
+/// charged to, or no limits when it does not fit.
+pub fn reserve_gpu_bytes(space: &AddressSpace, bytes: u64) -> Option<Arc<crate::process::limits::Limits>> {
+    let mapping = space.write();
+    let tables = space.tables();
+    crate::process::limits::reserve_gpu_bytes(&mapping, &tables, bytes).then(|| mapping.limits.clone())
+}
+
+/// What /proc reports of an address space, read under its mapping lock
+/// shared and its page-table lock, with no PROCESS_MANAGER held (E2.8).
+#[derive(Clone, Copy, Default)]
+pub struct MemorySnapshot {
+    /// Bytes RLIMIT_AS counts (`limits::mapped_bytes`).
+    pub mapped: u64,
+    pub code: usize,
+    pub heap: usize,
+    pub stack: usize,
+    /// The image, heap, stack and VMA bytes, as /proc/[pid]/stat's vsize.
+    pub virtual_size: u64,
+    /// User pages present in the table.
+    pub resident_pages: u64,
+    pub table_frames: usize,
+    pub locked: u64,
+}
+
+impl MemorySnapshot {
+    pub fn of(space: &AddressSpace) -> Self {
+        #[cfg(not(target_arch = "x86_64"))]
+        use super::arch_stub::PageTableFlags;
+        #[cfg(target_arch = "x86_64")]
+        use x86_64::structures::paging::PageTableFlags;
+        let mapping = space.read();
+        let tables = space.tables();
+        let usage = &mapping.memory_usage;
+        let virtual_size = mapping
+            .vmas
+            .iter()
+            .map(|vma| vma.end.as_u64().saturating_sub(vma.start.as_u64()))
+            .fold(mapping.image_size.saturating_add((usage.heap_size + usage.stack_size) as u64), u64::saturating_add);
+        let mut resident_pages = 0u64;
+        if let Some(table) = tables.table.as_ref() {
+            let _ = table.walk_mapped_pages(|_, _, flags| {
+                if flags.contains(PageTableFlags::USER_ACCESSIBLE) {
+                    resident_pages += 1;
+                }
+            });
+        }
+        Self {
+            mapped: crate::process::limits::mapped_bytes(&mapping, &tables),
+            code: usage.code_size,
+            heap: usage.heap_size,
+            stack: usage.stack_size,
+            virtual_size,
+            resident_pages,
+            table_frames: tables.table.as_ref().map_or(0, |table| table.table_frames()),
+            locked: tables.memory_locks.bytes(),
+        }
+    }
+
+    /// The snapshot of process `pid`'s address space, or an empty one.
+    pub fn of_process(pid: u64) -> Self {
+        space_of(pid).map_or(Self::default(), |space| Self::of(&space))
+    }
+}
+
+/// The PID of the current thread's process (0 for a kernel thread), for the
+/// teardown and fault tracing that names a process.
+pub fn current_pid() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    let thread = crate::per_cpu::current_thread();
+    #[cfg(target_arch = "aarch64")]
+    let thread = crate::per_cpu_aarch64::current_thread();
+    thread.and_then(|thread| thread.owner_pid).unwrap_or(0)
+}
+
+/// Whether the current thread's process runs as effective root, read from
+/// the identity its row published to the thread (`Process::publish_identity`)
+/// without PROCESS_MANAGER. The RLIMIT_MEMLOCK exemption.
+pub fn current_privileged() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    let thread = crate::per_cpu::current_thread();
+    #[cfg(target_arch = "aarch64")]
+    let thread = crate::per_cpu_aarch64::current_thread();
+    thread
+        .and_then(|thread| thread.signals.mirror.identity())
+        .is_some_and(|identity| identity.euid == 0)
+}
+
+/// An address space held for a mapping change: the page-table lock and the
+/// mapping lock exclusive, taken in that order's reverse (mapping, then
+/// tables) and released tables first. The fields' names follow the process
+/// row fields they replace. No section holding one sleeps or touches user
+/// memory through the hardware: a fault there would refault forever.
+pub struct SpaceMut<'a> {
+    pub tables: TablesGuard<'a>,
+    pub mapping: MappingWrite<'a>,
+    /// The RLIMIT_MEMLOCK exemption of the process making the change.
+    pub privileged: bool,
+}
+
+impl SpaceMut<'_> {
+    pub fn mapped_bytes(&self) -> u64 {
+        crate::process::limits::mapped_bytes(&self.mapping, &self.tables)
+    }
+
+    pub fn data_bytes(&self) -> u64 {
+        crate::process::limits::data_bytes(&self.mapping)
+    }
+
+    pub(crate) fn push_vma(&mut self, vma: Vma) {
+        self.mapping.push_vma(vma);
+    }
+
+    pub fn vma_list_mut(&mut self) -> &mut Vec<Vma> {
+        self.mapping.vma_list_mut()
+    }
+}
+
+impl AddressSpace {
+    /// Take the mapping lock exclusive (may park), then the page-table lock.
+    /// PROCESS_MANAGER must not be held.
+    #[track_caller]
+    pub fn change(&self, privileged: bool) -> SpaceMut<'_> {
+        let mapping = self.write();
+        let tables = self.tables();
+        SpaceMut { tables, mapping, privileged }
+    }
+
+    /// `change` for the current thread's own mapping syscall.
+    #[track_caller]
+    pub fn change_current(&self) -> SpaceMut<'_> {
+        self.change(current_privileged())
+    }
+}

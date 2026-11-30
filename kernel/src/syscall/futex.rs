@@ -687,17 +687,12 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
             return Some((cached - 1, uaddr));
         }
     }
-    let thread_id = crate::task::scheduler::current_thread_id()?;
-    // A shared word's key translates through the caller's tables: a fork
-    // copying them is waited for with the lock released (`memory::fork_copy`).
-    let mut manager_guard = crate::process::manager_for_address_space(thread_id);
-    let manager = manager_guard.as_mut()?;
-    let group = {
-        let (pid, process) = manager.find_process_by_thread(thread_id)?;
-        process.address_space_lifetime.as_ref().map_or(pid.as_u64(), |owners| owners.id)
-    };
+    // The key group is the caller's address space, shared by its CLONE_VM
+    // rows (E2.8): no PROCESS_MANAGER.
+    let space = crate::memory::address_space::current()?;
+    let group = space.id();
     #[cfg(target_arch = "x86_64")]
-    if let Some(thread) = crate::per_cpu::current_thread().filter(|thread| thread.id == thread_id) {
+    if let Some(thread) = crate::per_cpu::current_thread() {
         thread
             .futex_group
             .store(group.wrapping_add(1), core::sync::atomic::Ordering::Release);
@@ -705,18 +700,20 @@ fn futex_key(uaddr: u64, private: bool) -> Option<FutexKey> {
     if private {
         return Some((group, uaddr));
     }
-    let physical = manager
-        .find_address_space_by_thread_mut(thread_id)
-        .and_then(|(_, owner)| {
-            let addr = VirtAddr::new(uaddr);
-            let shared = owner.vmas.iter().any(|vma| {
-                vma.contains(addr) && vma.flags.contains(crate::memory::vma::MmapFlags::SHARED)
-            });
-            if !shared {
-                return None;
-            }
-            owner.page_table.as_ref()?.translate(addr).map(|phys| phys.as_u64())
+    // A shared word's key translates through the caller's tables, under its
+    // mapping lock, which a fork copying them holds.
+    let physical = {
+        let mapping = space.read();
+        let addr = VirtAddr::new(uaddr);
+        let shared = mapping.vmas.iter().any(|vma| {
+            vma.contains(addr) && vma.flags.contains(crate::memory::vma::MmapFlags::SHARED)
         });
+        if shared {
+            space.tables().table.as_ref().and_then(|table| table.translate(addr)).map(|phys| phys.as_u64())
+        } else {
+            None
+        }
+    };
     Some(physical.map_or((group, uaddr), |phys| (SHARED_FUTEX, phys)))
 }
 

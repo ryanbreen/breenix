@@ -261,9 +261,6 @@ pub fn copy_process_memory(
     let pages_copied = copy_user_pages(parent_page_table, child_page_table)?;
     log::info!("copy_process_memory: copied {} user pages", pages_copied);
 
-    // Copy heap metadata
-    child_process.heap_start = child_process.heap_start; // Already set, but be explicit
-    child_process.heap_end = child_process.heap_end;
 
     // Adjust child's stack pointer relative to parent's
     copy_stack_state(parent_thread, child_thread)?;
@@ -449,10 +446,9 @@ pub fn copy_stack_contents(
 pub fn copy_process_state(parent_process: &Process, child_process: &mut Process) -> Result<(), &'static str> {
     // NOTE: No logging — called from fork under PM lock (interrupts disabled on ARM64).
 
-    child_process.limits = parent_process.limits.try_inherit().map_err(|_| "fork allocation failed")?;
-    if let Some(thread) = child_process.main_thread.as_mut() {
-        thread.resource_limits = Some(child_process.limits.clone());
-    }
+    // The limits came with the row (`Process::try_fork_child`): the child's
+    // address space was built with them, and replacing them here would leave
+    // it enforcing other limits than the row reports (#3375 review).
     // Copy signal state (handlers and mask, NOT pending signals).
     child_process.signals = parent_process.signals.try_fork().map_err(|_| "fork allocation failed")?;
     if let Some(thread) = child_process.main_thread.as_mut() {
