@@ -3603,6 +3603,17 @@ Deviations, one sentence of reason each:
   the check that is red on the parent is the re-arm defect above.
 - The inventory rows for `push_deadline` in `scheduler.rs` and `rq.rs`, and for `DeadlineHeap::push`,
   were already converted by E1-13. They stay converted, and `DeadlineHeap::holds` does not allocate.
+- The review of PR #3386 found a hole in E1-13's x86_64 mechanism, also present on the parent. It is
+  closed here in the existing structure because it needs only a different order, not a new lock or
+  interface. The boot form `scheduler::spawn` published into `SPAWNED` with no reserved room (init
+  takes this form from console start). `rq::reclaim`, the idle loop's pass, then spliced the thread
+  holding the scheduler-wide lock alone, and `reserve_admission_capacity` grew the MAX_CPUS ready
+  queues and timer heaps without those CPUs' run-queue locks, while another CPU could be pushing a
+  block wait's deadline into its own heap. A refusal there also stopped the kernel. Now the boot form
+  reserves its room under the whole scheduler before it publishes (`reserve_room`, which
+  `reserve_admission` also uses). The splice admits only counted room (`Scheduler::admit_reserved`),
+  so the inventory's `converted` status for `push_deadline` holds on x86_64 as well. The boot form
+  still stops the kernel on a refusal, now under the whole scheduler before publication (plan 7.4).
 
 Checks:
 
@@ -3621,6 +3632,10 @@ Checks:
   `DeadlineHeap::holds`. The model test stops a sleep and lets another thread's push compact the full
   heap, which drops the sleep's entry. The re-armed sleep then pushes again, and the expiry ends it at
   its deadline.
+- Red on 158e10458: `e1_13_lifecycle x86_spawned_threads_are_published_with_reserved_room`. It fails
+  on the boot form's `spawn_x86(thread, AdmissionRoom::unreserved(), ...)`. It also requires that the
+  boot form reserve before it publishes, and that `splice_spawned` admit only through
+  `admit_reserved`, which refuses uncounted room and does not reserve.
 
 No boot (DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
 

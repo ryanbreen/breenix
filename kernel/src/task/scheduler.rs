@@ -3328,6 +3328,17 @@ impl Scheduler {
         }
     }
 
+    /// x86_64: admit a thread published into `SPAWNED` (`rq::splice_spawned`).
+    /// `rq::reclaim` splices holding the scheduler-wide lock alone, and each
+    /// CPU's ready queue and timer heap change only under that CPU's lock, so
+    /// the thread must bring room reserved under the whole scheduler before it
+    /// was published (`reserve_room`); admitting it then grows no list.
+    #[cfg(target_arch = "x86_64")]
+    fn admit_reserved(&mut self, thread: Box<Thread>, room: AdmissionRoom) {
+        assert!(room.is_counted(), "x86_64: a thread was published without reserved room");
+        self.admit_thread(thread, room);
+    }
+
     fn admit_thread_unindexed(&mut self, thread: Box<Thread>, room: AdmissionRoom) {
         if !room.spend() {
             self.reserve_admission_capacity()
@@ -8233,6 +8244,26 @@ impl AdmissionRoom {
         }
         counted
     }
+
+    /// The room is counted in `ADMISSION_RESERVED`.
+    #[cfg(target_arch = "x86_64")]
+    fn is_counted(&self) -> bool {
+        self.counted
+    }
+}
+
+/// Reserve one thread's room under the whole scheduler (`lock_scheduler`
+/// takes the MAX_CPUS run-queue locks), so the thread list and each CPU's
+/// ready queue and timer heap grow under their locks
+/// (`reserve_admission_capacity`). Unreserved before the scheduler
+/// exists: that thread is admitted under the whole scheduler, which reserves.
+fn reserve_room() -> Result<AdmissionRoom, super::fallible::NoMemory> {
+    with_scheduler(|scheduler| -> Result<AdmissionRoom, super::fallible::NoMemory> {
+        scheduler.reserve_admission_capacity()?;
+        ADMISSION_RESERVED.fetch_add(1, Ordering::AcqRel);
+        Ok(AdmissionRoom { counted: true })
+    })
+    .unwrap_or(Ok(AdmissionRoom::unreserved()))
 }
 
 impl Drop for AdmissionRoom {
@@ -8318,12 +8349,7 @@ pub fn reserve_admission(privilege: super::thread::ThreadPrivilege) -> Result<Ad
     let wake = alloc::sync::Arc::try_new_uninit().map_err(|_| AdmissionRefused::NoMemory)?;
     #[cfg(target_arch = "x86_64")]
     let node = Box::try_new_uninit().map_err(|_| AdmissionRefused::NoMemory)?;
-    let room = with_scheduler(|scheduler| -> Result<AdmissionRoom, AdmissionRefused> {
-        scheduler.reserve_admission_capacity()?;
-        ADMISSION_RESERVED.fetch_add(1, Ordering::AcqRel);
-        Ok(AdmissionRoom { counted: true })
-    })
-    .unwrap_or(Ok(AdmissionRoom::unreserved()))?;
+    let room = reserve_room()?;
     Ok(Admission {
         thread,
         wake,
@@ -8472,16 +8498,21 @@ pub fn spawn_front_admitted(thread: Thread, admission: Admission) {
 }
 
 /// Add a thread to the scheduler: the boot and test form. It reserves the
-/// thread's room as it admits it and stops the kernel if that is refused
-/// (plan 7.4). Runtime callers reserve first (`reserve_admission`) and
+/// thread's room (on x86_64 before it publishes, elsewhere as it admits) and
+/// stops the kernel if that is refused (plan 7.4). Runtime callers reserve first (`reserve_admission`) and
 /// publish with `spawn_admitted`.
 pub fn spawn(mut thread: Box<Thread>) {
     note_scheduler_publication();
     give_boot_wake(&mut thread);
+    // x86_64: the room is reserved before the thread is published, because
+    // the idle loop's reclamation admits a published thread holding the
+    // scheduler-wide lock alone, which may not grow another CPU's queue or
+    // heap (`Scheduler::admit_reserved`; PR #3386 review).
     #[cfg(target_arch = "x86_64")]
     {
+        let room = reserve_room().expect("boot: scheduler admission room");
         let node = Box::try_new_uninit().expect("boot: scheduler publication node");
-        if let Err((thread, room)) = spawn_x86(thread, AdmissionRoom::unreserved(), node, false) {
+        if let Err((thread, room)) = spawn_x86(thread, room, node, false) {
             publish_locked(thread, room, Placement::Back);
         }
     }
