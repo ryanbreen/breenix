@@ -147,7 +147,8 @@ fn spinner_body(cpu: usize) {
 }
 
 /// Retire `pid`'s row the way an exit's defer arm does and queue its receipt.
-fn retire_through_exit_path(pid: crate::process::ProcessId) -> Result<(), &'static str> {
+/// Also E2.9's user-space probes' (`arch_impl::aarch64::user_space_probe`).
+pub(crate) fn retire_through_exit_path(pid: crate::process::ProcessId) -> Result<(), &'static str> {
     // Removed rows are dropped after the process-manager guard.
     let mut removed = Vec::new();
     let reclaim = {

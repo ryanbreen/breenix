@@ -156,21 +156,9 @@ fn finish_probe(probe: Probe) -> Result<(), &'static str> {
     }
     crate::task::scheduler::clear_cpu_affinity_for_test(tid);
     drop(probe.space);
-    let mut retired = alloc::vec::Vec::new();
-    let reclaim = {
-        let mut guard = crate::process::manager();
-        let manager = guard.as_mut().ok_or("no process manager")?;
-        let process = manager.get_process_mut(probe.pid).ok_or("the probe's process is gone")?;
-        let reclaim = crate::task::process_task::defer_process_resources(process);
-        crate::task::process_task::release_process_resources(process);
-        manager.remove_from_ready_queue(probe.pid);
-        retired.push(manager.remove_process(probe.pid));
-        reclaim
-    };
-    // The removed row is dropped with no process-manager lock held.
-    drop(retired);
-    crate::task::process_task::enqueue_process_reclaim(reclaim);
-    Ok(())
+    // The busy-CPU reclaim oracle's retirement, which the teardown censuses
+    // already count, rather than another row destructor of its own.
+    crate::task::reclaim_busy_oracle::retire_through_exit_path(probe.pid)
 }
 
 fn now_ns() -> u64 {
