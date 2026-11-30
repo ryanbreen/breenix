@@ -5802,7 +5802,7 @@ impl ProcessManager {
         process.publish_identity();
         let new_ttbr0 = space.tables.table
             .as_ref()
-            .ok_or("exec [ARM64]: published page table missing")?
+            .expect("exec [ARM64]: the table was published just above")
             .level_4_frame()
             .start_address()
             .as_u64();
