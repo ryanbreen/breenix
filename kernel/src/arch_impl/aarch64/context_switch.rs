@@ -5419,7 +5419,7 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
             // fix_eret_cpu_state_locked is skipped; any stale cpu_state
             // will be corrected on the next tick that does acquire the lock.
             if from_el0 {
-                check_and_deliver_signals_for_current_thread_arm64(frame);
+                crate::signal::user_work::rearm_arm64();
                 ensure_user_rsp_scratch_for_el0(frame);
             }
             #[cfg(all(
@@ -5535,7 +5535,7 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
         fix_eret_cpu_state_locked(sched, frame);
         drop(guard);
         if from_el0 {
-            check_and_deliver_signals_for_current_thread_arm64(frame);
+            crate::signal::user_work::rearm_arm64();
             ensure_user_rsp_scratch_for_el0(frame);
         }
         #[cfg(all(
@@ -5571,7 +5571,7 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
         fix_eret_cpu_state_locked(sched, frame);
         drop(guard);
         if from_el0 {
-            check_and_deliver_signals_for_current_thread_arm64(frame);
+            crate::signal::user_work::rearm_arm64();
             ensure_user_rsp_scratch_for_el0(frame);
         }
         #[cfg(all(
@@ -5603,7 +5603,7 @@ pub extern "C" fn check_need_resched_and_switch_arm64(
         fix_eret_cpu_state_locked(sched, frame);
         drop(guard);
         if from_el0 {
-            check_and_deliver_signals_for_current_thread_arm64(frame);
+            crate::signal::user_work::rearm_arm64();
             ensure_user_rsp_scratch_for_el0(frame);
         }
         #[cfg(all(
@@ -7409,139 +7409,10 @@ fn emit_el0_entry_marker() {
 // ARM64 Signal Delivery
 // =============================================================================
 
-/// Check and deliver pending signals for the current thread (ARM64)
-///
-/// Called when returning to userspace (EL0) without a context switch.
-/// This ensures signals are delivered promptly even when the same thread keeps running.
-///
-/// NOTE: This function acquires its own locks (SCHEDULER for current_thread_id,
-/// PROCESS_MANAGER for signal delivery). It is called AFTER the consolidated
-/// context switch lock is released.
-pub(crate) fn check_and_deliver_signals_for_current_thread_arm64(frame: &mut Aarch64ExceptionFrame) {
-    // Get current thread ID
-    let current_thread_id = match crate::task::scheduler::current_thread_id() {
-        Some(id) => id,
-        None => return,
-    };
-
-    // 0 is the no-thread sentinel, not a live thread id, so there is no
-    // process to deliver signals to.
-    if current_thread_id == 0 {
-        return;
-    }
-
-    // This returns to EL0 with IRQs masked, so a busy process manager is not
-    // waited for. When the thread has signal work pending, a wake SGI to this
-    // CPU is taken as soon as EL0 unmasks IRQs and repeats this check, rather
-    // than leaving delivery to the next tick or syscall.
-    let mut manager_guard = match crate::process::try_manager() {
-        Some(guard) => guard,
-        None => {
-            if crate::per_cpu_aarch64::current_thread()
-                .is_some_and(|thread| thread.needs_user_return_check())
-            {
-                crate::arch_impl::aarch64::gic::send_sgi(
-                    crate::arch_impl::aarch64::constants::SGI_WAKE as u8,
-                    Aarch64PerCpu::cpu_id() as u8,
-                );
-            }
-            return;
-        }
-    };
-
-    // Track if signal termination happened (for parent notification after borrow ends)
-    let mut signal_termination_info: Option<crate::signal::delivery::ParentNotification> = None;
-    // A caught signal chosen under the lock, whose frame is written after it.
-    let mut planned = None;
-
-    if let Some(ref mut manager) = *manager_guard {
-        // Find the process for this thread
-        if let Some((_pid, process)) = manager.find_process_by_thread_mut(current_thread_id) {
-            // Check for expired timers
-            crate::signal::delivery::check_and_fire_alarm(process);
-            crate::signal::delivery::collect_itimer_signals(process);
-
-            if crate::signal::delivery::needs_action_on_return_to_user(process) {
-                // Switch to process's page table for signal delivery
-                if let Some(raw_ttbr0) = process.cr3_value() {
-                    crate::arch_impl::aarch64::ttbr0::adopt_process_ttbr0(raw_ttbr0);
-                }
-
-                // Deliver signals
-                let signal_result = crate::signal::delivery::deliver_pending_signals(process);
-
-                match signal_result {
-                    crate::signal::delivery::SignalDeliveryResult::Terminated(notification) => {
-                        crate::task::scheduler::set_need_resched();
-                        signal_termination_info = Some(notification);
-                        setup_idle_return_arm64(frame);
-                        crate::task::scheduler::switch_to_idle();
-                    }
-                    crate::signal::delivery::SignalDeliveryResult::FrameFault
-                    | crate::signal::delivery::SignalDeliveryResult::DeferredExit => {
-                        // The scheduler thread has stopped. The exit drain
-                        // still needs the process row to release its resources.
-                        crate::task::scheduler::set_need_resched();
-                        setup_idle_return_arm64(frame);
-                        crate::task::scheduler::switch_to_idle();
-                    }
-                    crate::signal::delivery::SignalDeliveryResult::Delivered => {
-                        if process.is_terminated() {
-                            crate::task::scheduler::set_need_resched();
-                            setup_idle_return_arm64(frame);
-                            crate::task::scheduler::switch_to_idle();
-                        }
-                    }
-                    crate::signal::delivery::SignalDeliveryResult::Handler(plan) => {
-                        planned = Some(plan);
-                    }
-                    crate::signal::delivery::SignalDeliveryResult::NoAction => {}
-                }
-            }
-        }
-
-        // Drop manager guard first to avoid deadlock when notifying parent
-        drop(manager_guard);
-
-        // Notify parent if signal terminated a child
-        if let Some(notification) = signal_termination_info {
-            crate::signal::delivery::notify_parent_of_termination_deferred(&notification);
-        }
-
-        // A caught signal's frame, written with PROCESS_MANAGER released and
-        // committed under it (E2.8), in this return's context: the nofault
-        // copy, with IRQs masked. A copy that would wait, or a commit that
-        // finds the lock busy, leaves the signal pending, and a wake SGI to
-        // this CPU repeats the check as soon as EL0 unmasks IRQs.
-        if let Some(plan) = planned {
-            let sp_el0: u64;
-            unsafe {
-                core::arch::asm!("mrs {}, sp_el0", out(reg) sp_el0, options(nomem, nostack));
-            }
-            let mut saved_regs = create_saved_regs_from_frame(frame, sp_el0);
-            match crate::signal::delivery::install_planned_frame(&plan, &saved_regs) {
-                Ok(entry) if crate::signal::delivery::commit_planned_frame_for_thread(&plan) => {
-                    crate::signal::delivery::apply_planned_frame(&entry, frame, &mut saved_regs);
-                    unsafe {
-                        core::arch::asm!("msr sp_el0, {}", in(reg) saved_regs.sp, options(nomem, nostack));
-                    }
-                }
-                Err(crate::memory::anon_map::PrepareWriteError::Fault) => {
-                    // The scheduler thread has stopped. The exit drain still
-                    // needs the process row to release its resources.
-                    let _ = crate::signal::delivery::planned_frame_fault(&plan);
-                    crate::task::scheduler::set_need_resched();
-                    setup_idle_return_arm64(frame);
-                    crate::task::scheduler::switch_to_idle();
-                }
-                _ => crate::arch_impl::aarch64::gic::send_sgi(
-                    crate::arch_impl::aarch64::constants::SGI_WAKE as u8,
-                    Aarch64PerCpu::cpu_id() as u8,
-                ),
-            }
-        }
-    }
-}
+// An interrupt return to EL0 writes no signal frame (E2.9): the IRQ return
+// runs the return-to-user continuation (`signal::user_work`) after
+// `handle_irq` and before the switch decision, and this exit only re-arms an
+// interrupt for work still owed (`user_work::rearm_arm64`).
 
 /// Create SavedRegisters from an Aarch64ExceptionFrame and SP_EL0
 pub fn create_saved_regs_from_frame(

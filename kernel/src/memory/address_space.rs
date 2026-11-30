@@ -19,7 +19,10 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-pub use super::address_space_core::{install_absent, Installed, PageInstall, FAULT_LOCK_TRIES};
+pub use super::address_space_core::{
+    install_absent, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, NoTarget, PageInstall, Resolution,
+    FAULT_LOCK_TRIES,
+};
 use super::process_memory::ProcessPageTable;
 use super::vma::Vma;
 
@@ -315,6 +318,57 @@ impl MemorySnapshot {
     /// The snapshot of process `pid`'s address space, or an empty one.
     pub fn of_process(pid: u64) -> Self {
         space_of(pid).map_or(Self::default(), |space| Self::of(&space))
+    }
+}
+
+/// The kernel's side of `resolve_fault` (E2.9, docs/plans/e2-sleepable-contexts.md
+/// §5.2): a fault parks through `task::park` on the progress sequence it
+/// read. Reclaim has no progress sequence to wait on (E1 frees no memory on
+/// demand yet), so a fault that finds no frame does not wait: it fails as out
+/// of memory, E1's rule.
+pub struct KernelFaultEnv;
+
+static FAULT_RESTARTS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static FAULT_RESTARTS_MOST: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+impl FaultEnv for KernelFaultEnv {
+    #[track_caller]
+    fn park(&self, progress: &crate::sync::Progress, seen: u64) -> crate::sync::ProgressEnd {
+        progress.wait_past(seen)
+    }
+
+    fn reclaim(&self) -> Option<(&crate::sync::Progress, u64)> {
+        None
+    }
+
+    fn restarted(&self, restarts: u32) {
+        FAULT_RESTARTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        FAULT_RESTARTS_MOST.fetch_max(restarts as u64, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn kill_pending(&self) -> bool {
+        crate::task::park::kill_pending()
+    }
+}
+
+/// Faults restarted after a wait, and the most restarts one fault took: a
+/// livelock shows here by count (`/proc/breenix/kmem`).
+pub fn fault_restarts() -> (u64, u64) {
+    (
+        FAULT_RESTARTS.load(core::sync::atomic::Ordering::Relaxed),
+        FAULT_RESTARTS_MOST.load(core::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+/// Whether a fault may park (`FaultMode`): the interrupted context had
+/// interrupts enabled (`irqs_enabled`), the access is not a nofault copy,
+/// and the context may park once the handler restores those interrupts
+/// (`task::park::fault_may_park`).
+pub fn fault_mode(irqs_enabled: bool) -> FaultMode {
+    if irqs_enabled && !crate::syscall::userptr::uaccess_nofault() && crate::task::park::fault_may_park() {
+        FaultMode::Sleepable
+    } else {
+        FaultMode::Atomic
     }
 }
 

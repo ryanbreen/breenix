@@ -27,6 +27,7 @@ pub mod memory {
 }
 
 mod address_space_checks;
+mod fault_restart_checks;
 mod kernel_walk_checks;
 mod table_prepare_checks;
 

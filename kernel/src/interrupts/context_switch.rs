@@ -1292,12 +1292,7 @@ fn restore_userspace_thread_context(
             // return-work hint is clear has nothing to deliver, and its
             // dispatch does not wait for PROCESS_MANAGER.
             if return_work {
-                deliver_signals_on_user_return(
-                    thread_id,
-                    saved_regs,
-                    interrupt_frame,
-                    UserReturn::Dispatch,
-                );
+                deliver_signals_on_user_return(saved_regs, interrupt_frame, UserReturn::Dispatch);
             }
         }
         Some(Err(error)) => {
@@ -1472,209 +1467,31 @@ fn check_and_deliver_signals_for_current_thread(
         return;
     }
 
-    deliver_signals_on_user_return(
-        current_thread_id,
-        saved_regs,
-        interrupt_frame,
-        UserReturn::NoSwitch,
-    );
+    deliver_signals_on_user_return(saved_regs, interrupt_frame, UserReturn::NoSwitch);
 }
 
-/// Deliver what is pending for user thread `thread_id`, the current thread,
-/// before its interrupt return to Ring 3, rewriting the return frame for a
-/// handler. A delivery that ends the thread sends this CPU to idle.
+/// The interrupt return to Ring 3 of the current thread, with work owed
+/// before user mode. It writes no signal frame (E2.9, design §5.1): a return
+/// with no switch hands the work to the return-to-user continuation, which
+/// runs it in task context on this thread's kernel stack after this return's
+/// EOI (`signal::user_work::redirect_x86`). A thread a switch just dispatched
+/// is on this CPU's frame but not on its own stack yet, so its return re-arms
+/// an interrupt instead, taken as soon as Ring 3 unmasks, whose return with
+/// no switch hands the work over. The re-arm requests no reschedule
+/// (`arm_user_work_x86`), so that return does not switch again.
 fn deliver_signals_on_user_return(
-    thread_id: u64,
     saved_regs: &mut SavedRegisters,
     interrupt_frame: &mut InterruptStackFrame,
     at: UserReturn,
 ) {
-    // A timer's signal for a user handler needs no process manager.
-    if deliver_timer_signal_lockless(thread_id, saved_regs, interrupt_frame) {
-        return;
-    }
-
-    // This returns to Ring 3, so a busy process manager is held on another
-    // CPU. Waiting for it with interrupts masked could deadlock against a
-    // holder waiting for an interrupt routed here, so it is polled for a
-    // bounded time and the delivery is otherwise retried as soon as interrupts
-    // are enabled again, instead of at the next tick.
-    let mut manager_guard = match crate::process::poll_manager() {
-        Some(guard) => guard,
-        None => {
-            scheduler::retry_after_interrupts_x86();
-            return;
-        }
-    };
-
-    // Track if signal termination happened (for parent notification after borrow ends)
-    let mut signal_termination_info: Option<crate::signal::delivery::ParentNotification> = None;
-    // A caught signal chosen under the lock, whose frame is written after it.
-    let mut planned = None;
-    let (terminated_site, process_terminated_site) = match at {
-        UserReturn::Dispatch => (
-            DispatchAbandonSite::IdleSignalTerminatedUser,
-            DispatchAbandonSite::IdleProcessTerminatedUser,
-        ),
-        UserReturn::NoSwitch => (
-            DispatchAbandonSite::IdleSignalTerminatedOnReturn,
-            DispatchAbandonSite::IdleProcessTerminatedOnReturn,
-        ),
-    };
-
-    if let Some(ref mut manager) = *manager_guard {
-        // Find the process for this thread
-        if let Some((_pid, process)) = manager.find_process_by_thread_mut(thread_id) {
-            // Note: Debug logging removed from hot path - use GDB if debugging is needed
-            crate::signal::delivery::check_and_fire_alarm(process);
-            crate::signal::delivery::collect_itimer_signals(process);
-
-            // A stop in force or pending is deliverable work too: delivery
-            // declines it and arms the next scheduling point, which holds the
-            // thread.
-            if crate::signal::delivery::needs_action_on_return_to_user(process) {
-                if at == UserReturn::Dispatch {
-                    note_fact(DispatchLogFact::SignalDeliverableUser);
-                }
-
-                // CRITICAL: Switch to process CR3 BEFORE delivering signal
-                // Signal delivery writes to user stack memory, which requires
-                // the process's page table to be active (not the kernel CR3).
-                // Without this, we get a page fault when trying to write the
-                // signal frame to user memory.
-                if let Some(cr3_val) = process.cr3_value() {
-                    unsafe {
-                        use x86_64::registers::control::{Cr3, Cr3Flags};
-                        use x86_64::structures::paging::PhysFrame;
-                        use x86_64::PhysAddr;
-                        crate::memory::tlb::note_root_load(cr3_val);
-                        Cr3::write(
-                            PhysFrame::containing_address(PhysAddr::new(cr3_val)),
-                            Cr3Flags::empty(),
-                        );
-                    }
-                }
-
-                // Deliver signals
-                let signal_result = crate::signal::delivery::deliver_pending_signals(process);
-
-                match signal_result {
-                    crate::signal::delivery::SignalDeliveryResult::Terminated(notification) => {
-                        // Signal terminated the process
-                        crate::task::scheduler::set_need_resched();
-                        signal_termination_info = Some(notification);
-                        setup_idle_return(interrupt_frame);
-                        crate::task::scheduler::switch_to_idle();
-                        trace_dispatch_abandon(terminated_site);
-                        // Don't return here - fall through to handle notification
-                    }
-                    crate::signal::delivery::SignalDeliveryResult::FrameFault
-                    | crate::signal::delivery::SignalDeliveryResult::DeferredExit => {
-                        // The thread is no longer runnable; the exit worker drains its exit.
-                        crate::task::scheduler::set_need_resched();
-                        setup_idle_return(interrupt_frame);
-                        crate::task::scheduler::switch_to_idle();
-                        trace_dispatch_abandon(terminated_site);
-                    }
-                    crate::signal::delivery::SignalDeliveryResult::Delivered => {
-                        if process.is_terminated() {
-                            crate::task::scheduler::set_need_resched();
-                            setup_idle_return(interrupt_frame);
-                            crate::task::scheduler::switch_to_idle();
-                            trace_dispatch_abandon(process_terminated_site);
-                        }
-                    }
-                    crate::signal::delivery::SignalDeliveryResult::Handler(plan) => {
-                        planned = Some(plan);
-                    }
-                    crate::signal::delivery::SignalDeliveryResult::NoAction => {}
-                }
-            }
-        }
-        // process borrow has ended here
-
-        // Drop manager guard first to avoid deadlock when notifying parent
-        drop(manager_guard);
-
-        // Notify parent if signal terminated a child
-        if let Some(notification) = signal_termination_info {
-            crate::signal::delivery::notify_parent_of_termination_deferred(&notification);
-        }
-
-        // A caught signal's frame, written with PROCESS_MANAGER released and
-        // committed under it (E2.8), in this return's context: the nofault
-        // copy, with interrupts masked. A copy that would wait, or a commit
-        // that finds the lock busy, leaves the signal pending, retried as
-        // soon as interrupts are enabled again.
-        if let Some(plan) = planned {
-            let mut user_return = crate::signal::delivery::X86UserReturn {
-                rip: interrupt_frame.instruction_pointer.as_u64(),
-                rsp: interrupt_frame.stack_pointer.as_u64(),
-                rflags: interrupt_frame.cpu_flags.bits(),
-            };
-            let mut regs = saved_regs.clone();
-            match crate::signal::delivery::install_planned_frame(&plan, &mut user_return, &mut regs) {
-                Ok(()) if crate::signal::delivery::commit_planned_frame_for_thread(&plan) => {
-                    *saved_regs = regs;
-                    crate::arch_impl::x86_64::fpu::reset_current();
-                    // The installer accepted both addresses as canonical.
-                    unsafe {
-                        interrupt_frame.as_mut().update(|frame| {
-                            frame.instruction_pointer = x86_64::VirtAddr::new(user_return.rip);
-                            frame.stack_pointer = x86_64::VirtAddr::new(user_return.rsp);
-                            frame.cpu_flags =
-                                x86_64::registers::rflags::RFlags::from_bits_truncate(user_return.rflags);
-                        });
-                    }
-                }
-                Err(crate::memory::anon_map::PrepareWriteError::Fault) => {
-                    // The thread is no longer runnable; the exit worker drains its exit.
-                    let _ = crate::signal::delivery::planned_frame_fault(&plan);
-                    crate::task::scheduler::set_need_resched();
-                    setup_idle_return(interrupt_frame);
-                    crate::task::scheduler::switch_to_idle();
-                    trace_dispatch_abandon(terminated_site);
-                }
-                _ => scheduler::retry_after_interrupts_x86(),
-            }
+    match at {
+        UserReturn::NoSwitch => crate::signal::user_work::redirect_x86(saved_regs, interrupt_frame),
+        UserReturn::Dispatch => {
+            note_fact(DispatchLogFact::SignalDeliverableUser);
+            scheduler::arm_user_work_x86();
         }
     }
 }
-
-/// Deliver a due timer signal to its user handler without PROCESS_MANAGER
-/// (`signal::delivery::deliver_current_timer_signal_lockless`), for current
-/// thread `thread_id`, rewriting the interrupt return for the handler.
-/// Returns whether it did; otherwise the caller takes the process-manager
-/// path.
-fn deliver_timer_signal_lockless(
-    thread_id: u64,
-    saved_regs: &mut SavedRegisters,
-    interrupt_frame: &mut InterruptStackFrame,
-) -> bool {
-    let mut user_return = crate::signal::delivery::X86UserReturn {
-        rip: interrupt_frame.instruction_pointer.as_u64(),
-        rsp: interrupt_frame.stack_pointer.as_u64(),
-        rflags: interrupt_frame.cpu_flags.bits(),
-    };
-    if !crate::signal::delivery::deliver_current_timer_signal_lockless(
-        thread_id,
-        &mut user_return,
-        saved_regs,
-    ) {
-        return false;
-    }
-    // The installer accepted both addresses as canonical.
-    unsafe {
-        interrupt_frame.as_mut().update(|frame| {
-            frame.instruction_pointer = x86_64::VirtAddr::new(user_return.rip);
-            frame.stack_pointer = x86_64::VirtAddr::new(user_return.rsp);
-            frame.cpu_flags =
-                x86_64::registers::rflags::RFlags::from_bits_truncate(user_return.rflags);
-        });
-    }
-    true
-}
-
 /// Simple idle loop - made pub for exception handlers that need to jump to idle
 pub fn idle_loop() -> ! {
     loop {

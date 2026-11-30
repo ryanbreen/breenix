@@ -6,9 +6,11 @@
 //!   functions they call, name neither PROCESS_MANAGER nor its acquisitions
 //!   (`manager()`, `try_manager`, `poll_manager`, `with_process_manager`)
 //!   nor `find_process_by_cr3*`.
-//! - No E2.8 fault path sleeps: no path calls `park::wait` or takes the mapping
-//!   lock with a sleeping acquisition, and each architecture's fault paths
-//!   take it through the bounded `fault_mapping` try, with no loop around it.
+//! - The fault paths sleep only in `AddressSpaceCore::resolve_fault` (E2.9):
+//!   no handler or lookup calls `park::wait` or takes the mapping lock with a
+//!   sleeping acquisition, and each architecture's fault paths reach the lock
+//!   through `memory::fault::resolve`. (E2.8's version pinned the bounded
+//!   `fault_mapping` try, which E2.9 keeps for atomic faults only.)
 //! - A signal frame is written only after PROCESS_MANAGER is released: the
 //!   frame writers (found by the user-memory write they reach, not by name)
 //!   take no `Process`, reach no PROCESS_MANAGER acquisition, and no caller
@@ -18,7 +20,7 @@
 //! the property: the PROCESS_MANAGER names, the bounded try, and both frame
 //! checks, which name the parent's own writers (`deliver_pending_signals`,
 //! `deliver_caught_signal_on_syscall_return`) called with `manager_guard`
-//! held. `fault_paths_do_not_sleep` passes on the parent, whose fault paths
+//! held. `fault_paths_sleep_only_through_resolve_fault` passes on the parent, whose fault paths
 //! did not sleep either: it is a guard. `the_fault_try_never_parks` reads a
 //! file the parent does not have: it is a guard of the core's try, whose
 //! behaviour `tools/pagetable-host-tests` drives.
@@ -288,41 +290,35 @@ fn fault_paths_do_not_name_the_process_manager() {
 }
 
 #[test]
-fn fault_paths_do_not_sleep() {
+fn fault_paths_sleep_only_through_resolve_fault() {
+    // E2.9 lets a fault park, in `AddressSpaceCore::resolve_fault` alone: the
+    // handlers and the lookups they run under the mapping lock do not.
     let found: Vec<String> = FAULT_PATHS.iter().flat_map(|p| violations(p, SLEEPING_NAMES)).collect();
-    assert!(found.is_empty(), "fault paths may sleep:\n{}", found.join("\n"));
+    assert!(found.is_empty(), "fault paths may sleep outside resolve_fault:\n{}", found.join("\n"));
 }
 
 #[test]
-fn each_architecture_takes_the_mapping_lock_with_the_bounded_try() {
+fn each_architecture_takes_the_mapping_lock_through_resolve_fault() {
     for path in FAULT_PATHS.iter().filter(|p| p.takes_mapping_lock) {
         let code = code_only(&repo_text(path.file));
-        let bodies = closure(&code, path.roots);
         for root in path.roots {
-            let reaches = bodies.iter().any(|(function, body)| {
-                (function == root || closure(&code, &[root]).iter().any(|(f, _)| f == function))
-                    && body.contains("fault_mapping(")
-            });
-            assert!(reaches, "{}: `{root}` does not take the mapping lock through `fault_mapping`", path.file);
-        }
-        // The bounded try is the whole wait: a lock that stays busy refaults
-        // (the plan's bounded retry, then a refault), so the architecture's
-        // wrapper around the core's try does not loop on it.
-        let wrappers = fn_bodies(&code, "fault_mapping");
-        assert!(!wrappers.is_empty(), "{}: no `fault_mapping` wrapper", path.file);
-        for wrapper in wrappers {
-            for word in ["loop", "while", "for"] {
-                let looping = wrapper
-                    .match_indices(word)
-                    .any(|(at, _)| {
-                        let bytes = wrapper.as_bytes();
-                        (at == 0 || !is_ident(bytes[at - 1]))
-                            && bytes.get(at + word.len()).is_some_and(|&b| !is_ident(b))
-                    });
-                assert!(!looping, "{}: `fault_mapping` loops (`{word}`) around the bounded try", path.file);
-            }
+            let reaches = closure(&code, &[root])
+                .iter()
+                .any(|(_, body)| body.contains("memory::fault::resolve(") || body.contains("memory::fault::mapping_fault("));
+            assert!(reaches, "{}: `{root}` does not resolve through `memory::fault`", path.file);
+            assert!(
+                !closure(&code, &[root]).iter().any(|(_, body)| body.contains("fault_mapping(")),
+                "{}: `{root}` takes the mapping lock itself",
+                path.file
+            );
         }
     }
+    let binding = code_only(&repo_text("kernel/src/memory/fault.rs"));
+    let resolve = fn_bodies(&binding, "resolve");
+    assert_eq!(resolve.len(), 1, "one memory::fault::resolve");
+    assert!(resolve[0].contains(".resolve_fault("), "memory::fault::resolve goes through resolve_fault");
+    let mapping = fn_bodies(&binding, "mapping_fault");
+    assert!(mapping.iter().all(|body| body.contains("resolve(")), "mapping_fault goes through resolve");
 }
 
 #[test]
@@ -378,8 +374,10 @@ const USER_WRITES: &[&str] = &["write_user_bytes_nofault(", "write_user_memory("
 /// The return paths that deliver a caught signal, and so write frames.
 const FRAME_CALLERS: &[(&str, &str)] = &[
     ("kernel/src/syscall/handler.rs", "deliver_signals_on_syscall_return"),
-    ("kernel/src/interrupts/context_switch.rs", "deliver_signals_on_user_return"),
-    ("kernel/src/arch_impl/aarch64/context_switch.rs", "check_and_deliver_signals_for_current_thread_arm64"),
+    // E2.9: the interrupt returns write no frame; the return-to-user
+    // continuation does (`signal::user_work`), and on ARM64 it runs the
+    // syscall return's writer below.
+    ("kernel/src/signal/user_work.rs", "deliver_x86"),
     ("kernel/src/arch_impl/aarch64/syscall_entry.rs", "deliver_signals_aarch64"),
 ];
 

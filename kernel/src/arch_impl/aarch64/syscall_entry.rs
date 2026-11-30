@@ -259,22 +259,36 @@ pub extern "C" fn trace_eret_to_el0(_elr: u64, _spsr: u64) {
 // Signal delivery on syscall return (ARM64)
 // =============================================================================
 
-/// Check for and deliver pending signals before returning from a syscall (ARM64)
+/// Check for and deliver pending signals before returning to EL0 (ARM64)
 ///
 /// This function checks if the current process has any deliverable signals.
 /// If so, it modifies the exception frame to jump to the signal handler
-/// instead of returning to the original code.
-fn check_and_deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) {
+/// instead of returning to the original code. It is the one ARM64 writer of
+/// signal frames: the syscall return calls it, and so does the
+/// return-to-user continuation of the IRQ and EL0 exception returns
+/// (`signal::user_work`, E2.9). Task context: it may wait for
+/// PROCESS_MANAGER, and the frame write may fault and sleep.
+///
+/// `Abandon` when the thread must not run EL0 code again; a reschedule is
+/// then pending.
+pub(crate) fn check_and_deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> crate::signal::user_work::WorkEnd {
     // A stop holds the thread, outside PM, until SIGCONT; what is pending then
     // is checked again, in this loop rather than by recursion.
-    while deliver_signals_aarch64(frame) {
+    let mut abandon = false;
+    while deliver_signals_aarch64(frame, &mut abandon) {
         crate::signal::delivery::hold_stopped_thread_on_syscall_return();
+    }
+    if abandon {
+        crate::signal::user_work::WorkEnd::Abandon
+    } else {
+        crate::signal::user_work::WorkEnd::Return
     }
 }
 
 /// One pass of `check_and_deliver_signals_aarch64`: true when the process is
-/// stopped, or has a stop to take, and nothing was delivered.
-fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> bool {
+/// stopped, or has a stop to take, and no signal was delivered. Sets `abandon`
+/// when the thread must not return to EL0.
+fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame, abandon: &mut bool) -> bool {
     if crate::per_cpu_aarch64::current_thread().is_some_and(|thread| !thread.needs_user_return_check()) {
         return false;
     }
@@ -352,6 +366,7 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> bool {
                     // Switch away at the assembly reschedule check before ERET.
                     // The exit drain handles the row and its thread group.
                     crate::task::scheduler::set_need_resched();
+                    *abandon = true;
                 }
                 SignalDeliveryResult::FrameFault => {
                     crate::task::scheduler::set_need_resched();
@@ -370,8 +385,9 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> bool {
 
     // A caught signal's frame, written with PROCESS_MANAGER released and
     // committed under it (E2.8). This is task context, so the commit waits
-    // for the lock; a frame that could not be written or committed leaves the
-    // signal pending, and the reschedule check before ERET delivers it.
+    // for the lock and the write may fault and sleep (E2.9); a frame that
+    // could not be written or committed leaves the signal pending, and the
+    // exit's recheck re-arms an interrupt for it (`user_work::rearm_arm64`).
     if let Some((plan, pid)) = planned {
         let user_sp = super::context::read_sp_el0();
         let mut saved_regs =
@@ -398,9 +414,11 @@ fn deliver_signals_aarch64(frame: &mut Aarch64ExceptionFrame) -> bool {
     // Notify parent if signal terminated a child - this unblocks waitpid()
     if let Some(notification) = signal_termination_info {
         crate::signal::delivery::notify_parent_of_termination_deferred(&notification);
+        *abandon = true;
     }
     if let Some((pid, exit_code)) = group_death {
         crate::signal::delivery::terminate_thread_group_peers(pid, exit_code);
+        *abandon = true;
     }
     false
 }

@@ -325,6 +325,103 @@ impl<T> Drop for SleepGuard<'_, T> {
     }
 }
 
+// ------------------------------------------------------------------ Progress
+
+/// How a wait for a [`Progress`] sequence to move ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgressEnd {
+    /// The sequence had moved when the wait registered: it did not sleep.
+    Advanced,
+    /// Woken after it slept; the caller looks again.
+    Woken,
+    /// A kill ended the wait.
+    Killed,
+    /// No memory for the wait's queue entry; it did not publish.
+    NoMemory,
+    /// The context may not park (a receipt is written); it did not publish.
+    NotSleepable,
+}
+
+/// A progress sequence a sleeper waits on (E2.9, docs/plans/e2-sleepable-contexts.md
+/// §5.2, "Owned wait target"): a counter that moves each time the object it
+/// names changes in a way a waiter should look at again, and the queue its
+/// waiters park on. A waiter reads the sequence while it still holds what
+/// told it to wait, drops that, then parks until the sequence differs from
+/// what it read; the queue checks that atomically with publishing the wait,
+/// so a change in between ends the wait at once (`Advanced`).
+///
+/// The advance's store-then-load and the waiter's announce-then-check are
+/// the store-buffering shape, as for a sleeping lock's release (§3.4).
+pub struct Progress {
+    seq: core::sync::atomic::AtomicU64,
+    parker: Parker,
+}
+
+impl Progress {
+    pub fn new() -> Self {
+        Self { seq: core::sync::atomic::AtomicU64::new(0), parker: Parker::new() }
+    }
+
+    /// The current sequence number.
+    pub fn seq(&self) -> u64 {
+        self.seq.load(Ordering::SeqCst)
+    }
+
+    /// The object changed: move the sequence, then wake announced waiters.
+    pub fn advance(&self) {
+        self.seq.fetch_add(1, Ordering::SeqCst);
+        self.parker.released();
+    }
+
+    /// `advance` from under a lock the scheduler path takes (PROCESS_MANAGER):
+    /// the waiters are woken through the lock-free wake inbox.
+    pub fn advance_deferred(&self) {
+        self.seq.fetch_add(1, Ordering::SeqCst);
+        self.parker.released_deferred();
+    }
+
+    /// Park until the sequence differs from `seen`. Killable, with no
+    /// deadline: the object's next change wakes it.
+    #[cfg(not(test))]
+    #[track_caller]
+    pub fn wait_past(&self, seen: u64) -> ProgressEnd {
+        use crate::task::park::{self, WaitEnd, WaitMode};
+        park::announce(&self.parker.waiters);
+        let end = park::wait(&self.parker.queue, || self.seq() != seen, None, WaitMode::Killable);
+        park::withdraw(&self.parker.waiters);
+        match end {
+            Err(_) => ProgressEnd::NotSleepable,
+            Ok(WaitEnd::Condition) => ProgressEnd::Advanced,
+            Ok(WaitEnd::Killed) => ProgressEnd::Killed,
+            Ok(WaitEnd::NoMemory) => ProgressEnd::NoMemory,
+            // A killable wait with no deadline ends otherwise only by a wake.
+            Ok(WaitEnd::Woken | WaitEnd::Timeout | WaitEnd::Interrupted(_)) => ProgressEnd::Woken,
+        }
+    }
+
+    /// Host builds: park on the condition variable until the sequence moves.
+    #[cfg(test)]
+    pub fn wait_past(&self, seen: u64) -> ProgressEnd {
+        if self.seq() != seen {
+            return ProgressEnd::Advanced;
+        }
+        self.parker.park(|| self.seq() != seen, false);
+        ProgressEnd::Woken
+    }
+
+    /// Host checks: waits that parked.
+    #[cfg(test)]
+    pub fn parks(&self) -> u64 {
+        self.parker.host.parks.load(Ordering::SeqCst)
+    }
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 // --------------------------------------------------------------- SleepRwLock
 
 /// The writer bit of [`SleepRwLock`]'s state; the low bits count readers.
