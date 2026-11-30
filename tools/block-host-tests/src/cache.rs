@@ -583,15 +583,17 @@ fn shrink_drops_clean_unpinned_entries_from_the_cold_end() {
     let group = WriteGroup::hold(&*device, Arc::new(|| {}));
     cache.write(&*device, group, 3, &[3; SIZE]).unwrap();
 
-    // One frame is `per_frame` charged entries from 4 on, after skipping 1
-    // and 2 (3 is dirty, so not on the LRU).
-    let per_frame = 4096usize.div_ceil(CHARGED_SIZE) as u64;
-    assert!((2..=6).contains(&per_frame), "the fixture needs several sector entries per frame");
+    // A sector entry is a slab object and holds no frame (#3392 review), so
+    // a shrink of one frame returns 0 frames and visits its whole bound: 1
+    // and 2 (pinned, kept), then 4 on (3 is dirty, so not on the LRU), dropped.
+    use crate::fail_alloc::page_aligned_bytes;
+    let frames = page_aligned_bytes();
     let before = shrink_visits();
-    assert_eq!(cache.shrink(1), 1);
-    assert_eq!(shrink_visits() - before, 2 + per_frame);
-    let freed = 4..4 + per_frame;
-    for block in 1..=4 + per_frame {
+    assert_eq!(cache.shrink(1), 0, "the shrink counted slab bytes as frames");
+    assert_eq!(page_aligned_bytes(), frames);
+    assert_eq!(shrink_visits() - before, (1 + SHRINK_BATCH) as u64);
+    let freed = 4..4 + SHRINK_BATCH as u64 - 1;
+    for block in 1..=freed.end {
         let status = match block {
             3 => Some(BufferStatus::Dirty),
             _ if freed.contains(&block) => None,
@@ -678,4 +680,29 @@ fn the_shrinker_returns_the_frames_of_clean_nodes() {
     drop(pin);
     drop(cache);
     assert_eq!(page_aligned_bytes(), before, "a dropped cache kept frames");
+}
+
+/// The shrinker counts only the frames it gives back (#3392 review). The
+/// cold sector entries are slab objects whose charges pass two frames'
+/// bytes, so a shrink of two frames must go past them to the node behind
+/// them, within its visit bound. Red on 15cfa3fde, which counted each
+/// entry's charge as frames and stopped at the sectors with 0 frames returned.
+#[test]
+fn the_shrinker_counts_only_the_frames_it_returns() {
+    use crate::buffer_cache::SHRINK_BATCH;
+    use crate::fail_alloc::page_aligned_bytes;
+    const FRAME: isize = 4096;
+    let device = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::with_capacity(HostWait::new(device.clone()), 64 * NODE);
+    let sectors = (2 * FRAME as usize).div_ceil(CHARGED_SIZE) as u64;
+    assert!((sectors as usize) < 2 + SHRINK_BATCH, "the node must be within the visit bound");
+    let mut sector = [0; SIZE];
+    for block in 1..=sectors {
+        cache.read(&*device, block, &mut sector).unwrap();
+    }
+    cache.read(&Nodes, 1, &mut vec![0; NODE]).unwrap();
+    let before = page_aligned_bytes();
+    assert_eq!(cache.shrink(2), 4);
+    assert_eq!(before - page_aligned_bytes(), 4 * FRAME, "the shrink returned the frames it reported");
+    assert_eq!(cache.status(&Nodes, 1), None, "the node behind the sectors stayed");
 }
