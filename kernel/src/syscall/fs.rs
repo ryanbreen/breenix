@@ -340,7 +340,7 @@ fn sys_open_create(
         let mode = super::fifo_policy::creation_mode(mode, cred, gid, false);
         Ok(InodeAttrs::new(mode.into(), cred.euid, gid))
     }, &mut |node| {
-        entry = Some(prepare_open_descriptor(OpenFile { fs: fs.clone(), node }, false, flags, mount_flags)?);
+        entry = Some(prepare_open_descriptor(OpenFile::new(fs.clone(), node), false, flags, mount_flags)?);
         Ok(())
     })?;
     // create_open's successful contract calls prepare exactly once.
@@ -603,7 +603,7 @@ fn sys_open_from(dirfd: i32, pathname: u64, flags: u32, mode: u32) -> SyscallRes
                 None => SyscallResult::Err(6),
             };
         }
-        let entry = match prepare_open_descriptor(OpenFile { fs: fs.clone(), node: node.clone() }, is_dir, flags, mount_flags) {
+        let entry = match prepare_open_descriptor(OpenFile::new(fs.clone(), node.clone()), is_dir, flags, mount_flags) {
             Ok(entry) => entry,
             Err(error) => return SyscallResult::Err(error.into()),
         };
@@ -811,19 +811,16 @@ pub fn sys_fstat(fd: i32, statbuf: u64) -> SyscallResult {
                 FdKind::PipeRead(pipe) | FdKind::PipeWrite(pipe) => FstatKind::Pipe(pipe.clone()),
                 FdKind::Socket(socket) => FstatKind::Socket(socket.common.ino()),
                 FdKind::RegularFile(file) => FstatKind::File {
-                    open: crate::fs::vfs::file::OpenFile {
-                        fs: file.open.fs.clone(),
-                        node: file.open.node.clone(),
-                    },
+                    open: crate::fs::vfs::file::OpenFile::new(file.open.fs.clone(), file.open.node.clone()),
                     mount_id: file.mount_id,
                 },
                 FdKind::Directory(dir) => {
                     let dir_guard = dir.lock();
                     FstatKind::File {
-                        open: crate::fs::vfs::file::OpenFile {
-                            fs: dir_guard.open.fs.clone(),
-                            node: dir_guard.open.node.clone(),
-                        },
+                        open: crate::fs::vfs::file::OpenFile::new(
+                            dir_guard.open.fs.clone(),
+                            dir_guard.open.node.clone(),
+                        ),
                         mount_id: dir_guard.mount_id,
                     }
                 }
@@ -1175,10 +1172,7 @@ pub fn sys_getdents64(fd: i32, dirp: u64, count: u64) -> SyscallResult {
     let (open, start_position) = {
         let dir = dir_file.lock();
         (
-            crate::fs::vfs::file::OpenFile {
-                fs: dir.open.fs.clone(),
-                node: dir.open.node.clone(),
-            },
+            crate::fs::vfs::file::OpenFile::new(dir.open.fs.clone(), dir.open.node.clone()),
             dir.position,
         )
     };
@@ -4057,15 +4051,20 @@ pub fn sys_fsync(fd: i32) -> SyscallResult {
             };
         }
     }
-    let (fs, node) = match &entry.kind {
-        FdKind::RegularFile(file) => (file.open.fs.clone(), file.open.node.clone()),
+    // Through the description, which reports a failed writeback of the
+    // file once (docs/plans/e3-page-cache.md 11.6).
+    let result = match &entry.kind {
+        FdKind::RegularFile(file) => file.open.fsync(false),
         FdKind::Directory(dir) => {
-            let dir = dir.lock();
-            (dir.open.fs.clone(), dir.open.node.clone())
+            let (fs, node) = {
+                let dir = dir.lock();
+                (dir.open.fs.clone(), dir.open.node.clone())
+            };
+            fs.fsync(&node, false)
         }
         _ => return SyscallResult::Err(super::errno::EINVAL as u64),
     };
-    match fs.fsync(&node, false) {
+    match result {
         Ok(()) => SyscallResult::Ok(0),
         Err(errno) => SyscallResult::Err(errno.into()),
     }

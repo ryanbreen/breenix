@@ -18,6 +18,8 @@ pub mod syscall {
 }
 #[path = "../../../kernel/src/fs/breenfs/dirty.rs"]
 pub mod dirty;
+#[path = "support/gen_frame.rs"]
+pub mod memory;
 #[path = "../../../kernel/src/fs/breenfs/ordered.rs"]
 pub mod ordered;
 pub mod format {

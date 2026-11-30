@@ -395,6 +395,14 @@ impl<F: FileSystem + ?Sized> FileSystem for FaultFs<F> {
     fn fsync(&self, node: &VNode, data_only: bool) -> Result<(), Errno> {
         self.inner.fsync(node, data_only)
     }
+    fn fsync_description(
+        &self,
+        node: &VNode,
+        data_only: bool,
+        seen: &core::sync::atomic::AtomicU64,
+    ) -> Result<(), Errno> {
+        self.inner.fsync_description(node, data_only, seen)
+    }
     fn writeback_pages(
         &self,
         node: &VNode,

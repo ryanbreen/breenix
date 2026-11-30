@@ -7,7 +7,7 @@ use super::*;
 use super::fill_interface::{data_blocks, layout, map_bytes, observer, superblock, Disk, YieldWait};
 use super::super::commit::DeviceStore;
 use crate::memory::file_map::{
-    bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, page_daemon_pass, populate,
+    advise_dontneed, bind_host, bind_populated, fill_window, hold_lru_lock, lru_waits, own_lru_pool, page_daemon_pass, populate,
     quarantine_frames, reclaim, PageDaemon, EVICT_BUDGET, FREED_BYTE, RECLAIM_BATCH,
 };
 
@@ -119,6 +119,9 @@ fn files(id: usize, names: &[&[u8]], pages: &[usize]) -> (Arc<BreenFs<YieldWait>
         let bytes: Vec<u8> = (0..count * BLOCK_SIZE).map(|i| (n * 37 + i / BLOCK_SIZE + 1) as u8).collect();
         write_at(&fs, &node, 0, &bytes);
         fs.fsync(&node, false).unwrap();
+        // The pages a write cached stay after it (E3-8): drop them, so each
+        // check's first access to the file is the cold one it names.
+        advise_dontneed(&node, 0, *count as u64);
         made.push((ino, bytes));
     }
     (fs, made)

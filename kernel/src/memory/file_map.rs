@@ -305,6 +305,14 @@ struct MapShared {
     disk_epoch: AtomicU64,
     disk_write_seq: AtomicU64,
     syncers: AtomicUsize,
+    /// The filesystem generation that last changed a page or the inode
+    /// (docs/plans/e3-page-cache.md 11.6, `last_dirty_gen`): an fsync of a
+    /// file whose last change is durable joins no generation.
+    last_change: AtomicU64,
+    /// The writeback error sequence (11.6, `wb_err`): advanced when a
+    /// generation that held the file's changes fails. Each open file
+    /// description records the sequence it has seen.
+    wb_err: AtomicU64,
 }
 
 impl MapShared {
@@ -680,6 +688,228 @@ impl Drop for CachePage {
     }
 }
 
+/// One filesystem generation's reference to the frame that holds its bytes
+/// for one file page (docs/plans/e3-page-cache.md 11.1, E3-8). A write
+/// through the cache (`CacheWrite`) gives the open generation the cache's own
+/// frame; a mapped admission, or a write while a shared writable binding can
+/// store into the cache's frame, gives it a frame of its own.
+///
+/// The slot lock orders a frozen generation's drain (`copy_to`) against the
+/// write that gives that generation a copy before changing the cache's frame
+/// in place (`CacheWrite::give_copy`), so the drain reads the generation's
+/// bytes whole. Every other access runs under the filesystem exclusion,
+/// which orders every change of a generation's frame and of the bytes of the
+/// cache frames it shares.
+/// claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs a_write_during_the_drain_leaves_every_crash_image_g_or_g_minus_one.
+pub struct GenFrame {
+    page: Mutex<CachePage>,
+}
+
+impl GenFrame {
+    fn of(page: CachePage) -> Self {
+        Self { page: Mutex::new(page) }
+    }
+
+    /// A zeroed frame of the generation's own.
+    pub(crate) fn zeroed() -> Result<Self, Errno> {
+        CachePage::allocate().map(Self::of).map_err(|_| Errno(crate::syscall::errno::ENOMEM))
+    }
+
+    fn frame(&self) -> PhysFrame {
+        self.page.lock().frame
+    }
+
+    /// The page's bytes.
+    ///
+    /// The caller holds the filesystem exclusion: a frame this slot shares is
+    /// changed, and the slot's frame replaced, only under it.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        let ptr = self.page.lock().ptr();
+        // SAFETY: the slot keeps a reference to the frame until a
+        // `give_copy` under the caller's exclusion replaces it; a page.
+        unsafe { core::slice::from_raw_parts(ptr, PAGE_SIZE as usize) }
+    }
+
+    /// The page's bytes, to change a frame of the generation's own before
+    /// any other holder can see it.
+    pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        let ptr = self.page.get_mut().ptr();
+        // SAFETY: `&mut self` excludes every other access to this slot, and a
+        // frame of the generation's own is reached only through it; a page.
+        // claim-lint:ok: kernel/src/memory/file_map.rs GenFrame::zeroed and CacheWrite::publish, the holders of a frame of the generation's own.
+        unsafe { core::slice::from_raw_parts_mut(ptr, PAGE_SIZE as usize) }
+    }
+
+    /// Copy the page's first `out.len()` bytes into `out` under the slot
+    /// lock: a frozen generation's drain, which holds no filesystem lock.
+    pub(crate) fn copy_to(&self, out: &mut [u8]) {
+        let page = self.page.lock();
+        let length = out.len().min(PAGE_SIZE as usize);
+        // SAFETY: the slot lock keeps this reference to the frame; `length`
+        // is at most a page.
+        unsafe { core::ptr::copy_nonoverlapping(page.ptr(), out.as_mut_ptr(), length) };
+    }
+
+    /// Whether this slot holds the cache frame `CacheWrite::frame_of` named.
+    pub(crate) fn is(&self, frame: u64) -> bool {
+        frame_pfn(self.frame()) == frame
+    }
+}
+
+/// A write of pages `[first, first + pages.len())` through a `Native`
+/// cache, prepared before anything changes (docs/plans/e3-page-cache.md 7.2,
+/// step 2; E3-8): the frame each page's bytes go to, the generation's
+/// reference to it, the tree nodes the absent pages take, and the copies a
+/// frozen generation that shares one of these frames is given. Preparation
+/// may fail and changes nothing; `publish` changes the cache and cannot fail.
+/// claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs a_write_refused_a_frame_keeps_the_earlier_write.
+pub(crate) struct CacheWrite {
+    first: u64,
+    pages: Vec<WritePage>,
+    nodes: NodeList<CacheNodes>,
+    /// No binding could store into the cache's frames at preparation, so
+    /// the generation shares them; else it keeps frames of its own.
+    shared: bool,
+}
+
+/// One page of a `CacheWrite`.
+struct WritePage {
+    /// The frame the bytes go to: a reference to the tree's frame, which
+    /// keeps reclaim off it until the write ends, or a new frame.
+    frame: CachePage,
+    /// For a page absent at preparation, the reference to `frame` the tree
+    /// takes when the page enters it.
+    insert: Option<CachePage>,
+    /// The generation's reference: to `frame` when it is shared, else to a
+    /// frame of its own.
+    generation: GenFrame,
+    /// A frame for the frozen generation that shares `frame`
+    /// (`reserve_copy`), which `give_copy` hands it.
+    copy: Option<CachePage>,
+}
+
+impl CacheWrite {
+    /// The cache frame the write changes for page `index`, as `GenFrame::is`
+    /// names frames.
+    pub(crate) fn frame_at(&self, index: u64) -> Option<u64> {
+        let page = self.pages.get(index.checked_sub(self.first)? as usize)?;
+        Some(frame_pfn(page.frame.frame))
+    }
+
+    /// The number of pages the write publishes.
+    pub(crate) fn len(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Take a frame now for the frozen generation that shares page
+    /// `index`'s frame, so the write can give it a copy (`give_copy`).
+    pub(crate) fn reserve_copy(&mut self, index: u64) -> Result<(), Errno> {
+        let Some(page) = index.checked_sub(self.first).and_then(|n| self.pages.get_mut(n as usize)) else {
+            return Ok(());
+        };
+        if page.copy.is_none() {
+            page.copy = Some(CachePage::allocate().map_err(|_| Errno(crate::syscall::errno::ENOMEM))?);
+        }
+        Ok(())
+    }
+
+    /// Give `frozen`, a frozen generation's slot that shares page `index`'s
+    /// frame, the frame `reserve_copy` took, holding that frame's bytes, so
+    /// the write can change the cache's frame in place while the frozen
+    /// generation keeps its stable copy (11.2; the cache's frame is not
+    /// replaced, so no mapping of it needs revoking, 5.4). Allocates nothing.
+    /// claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs a_mapping_of_a_writeback_page_sees_the_later_write and a_shrink_during_the_drain_keeps_the_frozen_page_whole.
+    pub(crate) fn give_copy(&mut self, index: u64, frozen: &GenFrame) {
+        let Some(page) = index.checked_sub(self.first).and_then(|n| self.pages.get_mut(n as usize)) else {
+            return;
+        };
+        let Some(copy) = page.copy.take() else { return };
+        let mut slot = frozen.page.lock();
+        if slot.frame != page.frame.frame {
+            return;
+        }
+        // SAFETY: both are page frames; the slot lock keeps the drain off
+        // the frozen generation's frame while it is replaced.
+        unsafe { core::ptr::copy_nonoverlapping(slot.ptr(), copy.ptr(), PAGE_SIZE as usize) };
+        let old = core::mem::replace(&mut *slot, copy);
+        drop(slot);
+        drop(old);
+    }
+
+    /// Change the cache's pages: each page takes its bytes from `apply`,
+    /// a page absent at preparation enters the tree, and each page the
+    /// generation shares is marked as generation `generation`'s (`PG_GEN`).
+    /// Returns each page's reference for the generation's dirty map. Marks
+    /// the population claims on the range and drops its Holes, as
+    /// `commit_write` does. Allocates nothing.
+    /// claim-lint:ok: kernel/src/memory/file_map.rs CacheWrite::publish, which stores with the nodes prepare_cache_write reserved.
+    pub(crate) fn publish(
+        mut self,
+        map: &MapState,
+        generation: u64,
+        mut apply: impl FnMut(u64, &mut [u8]),
+    ) -> impl Iterator<Item = (u64, GenFrame)> {
+        let first = self.first;
+        let last = first + self.pages.len() as u64;
+        let mut nodes = core::mem::take(&mut self.nodes);
+        let mut pages = core::mem::take(&mut self.pages);
+        #[cfg(test)]
+        fill_window::committing(first);
+        {
+            let mut inner = map.state.inner.lock();
+            inner.mark_populating(first, last);
+            inner.drop_holes(first, last);
+            for (n, page) in pages.iter_mut().enumerate() {
+                let index = first + n as u64;
+                let ours = page.frame.frame;
+                if let Some(insert) = page.insert.take() {
+                    // A refused store keeps the page out of the tree, and the
+                    // generation then keeps the bytes in `frame` (below).
+                    if let Err(refused) = inner.pages.insert_from(index, insert, &mut nodes) {
+                        drop(refused);
+                    }
+                }
+                let Some(current) = inner.pages.get(index).map(|cached| cached.frame) else {
+                    // SAFETY: the write references `ours`; a page.
+                    let bytes = unsafe { core::slice::from_raw_parts_mut(frame_ptr(ours), PAGE_SIZE as usize) };
+                    apply(index, bytes);
+                    if !self.shared {
+                        page.generation.bytes_mut().copy_from_slice(bytes);
+                    }
+                    continue;
+                };
+                // SAFETY: the tree references `current`, a page; the map lock
+                // orders this change with faults and population merges.
+                let bytes = unsafe { core::slice::from_raw_parts_mut(frame_ptr(current), PAGE_SIZE as usize) };
+                apply(index, bytes);
+                if let Some(cached) = inner.pages.get(index) {
+                    cached.set(PG_ICACHE_CLEAN, false);
+                }
+                inner.sync_if_executable(index);
+                if self.shared && current == ours {
+                    inner.pages.set_gen(index, generation);
+                    continue;
+                }
+                // The generation keeps a frame of its own with the page's
+                // final bytes: a shared writable binding can store into the
+                // cache's frame, or the tree took another frame meanwhile.
+                page.generation.bytes_mut().copy_from_slice(bytes);
+                inner.pages.clear_gen(index);
+            }
+            map.state.resident.store(!inner.pages.is_empty() || !inner.poisoned.is_empty(), Ordering::Release);
+        }
+        nodes.release(&mut CacheNodes);
+        map.note_change(generation);
+        pages.into_iter().enumerate().map(move |(n, page)| (first + n as u64, page.generation))
+    }
+}
+
+impl Drop for CacheWrite {
+    fn drop(&mut self) {
+        self.nodes.release(&mut CacheNodes);
+    }
+}
+
 /// A cache frame's descriptor: its frame metadata entry, whose page-cache
 /// fields (docs/plans/e3-page-cache.md 4.4) name its owner and index and hold
 /// its page flags and LRU links.
@@ -761,6 +991,12 @@ const PG_RECEIPT: u32 = 1 << 11;
 /// The receipt names the generation that holds the staged bytes
 /// (`dirty_gen`).
 const PG_RECEIPT_GEN: u32 = 1 << 12;
+/// GEN (docs/plans/e3-page-cache.md 5.1, 11.1, E3-8): the page holds the
+/// bytes a `write()` gave filesystem generation `dirty_gen`, whose dirty map
+/// shares this frame: Dirty while that generation is open, Writeback once it
+/// froze, until the open view adopts it (`adopt_generation`). The tree's
+/// WRITEBACK tag mirrors it. Reclaim and the clean-page drops keep the page.
+const PG_GEN: u32 = 1 << 13;
 
 /// Pages the caches hold (`resident_pages` in `/proc/breenix/pagecache`).
 static RESIDENT_PAGES: AtomicU64 = AtomicU64::new(0);
@@ -878,8 +1114,10 @@ impl PageRef {
         frame_ptr(self.frame)
     }
 
+    /// Newer than the disk: mapped stores not yet written back, or a
+    /// generation's write() bytes not yet adopted (`PG_GEN`).
     fn dirty(self) -> bool {
-        self.desc().pflags() & PG_DIRTY != 0
+        self.desc().pflags() & (PG_DIRTY | PG_GEN) != 0
     }
 
     fn has(self, flag: u32) -> bool {
@@ -1031,6 +1269,62 @@ impl PageMap {
             page.set(PG_DIRTY | PG_RECEIPT | PG_RECEIPT_GEN, false);
             self.tree.clear_tag(index, Tag::Dirty);
         }
+    }
+
+    /// Mark the page at `index` as generation `generation`'s write() bytes
+    /// (`PG_GEN`), with the WRITEBACK tag. Does not allocate.
+    fn set_gen(&mut self, index: u64, generation: u64) {
+        let Some(page) = self.get(index) else { return };
+        page.desc().set_dirty_gen(generation);
+        page.set(PG_GEN, true);
+        let _ = self.tree.set_tag(index, Tag::Writeback);
+    }
+
+    /// The page at `index` no longer holds a generation's write() bytes.
+    fn clear_gen(&mut self, index: u64) {
+        let Some(page) = self.get(index) else { return };
+        if page.has(PG_GEN) {
+            page.set(PG_GEN, false);
+            page.desc().set_dirty_gen(0);
+            self.tree.clear_tag(index, Tag::Writeback);
+        }
+    }
+
+    /// Whether any page holds a generation's write() bytes.
+    fn any_gen(&self) -> bool {
+        self.tree.any_tagged(Tag::Writeback)
+    }
+
+    /// The pages with index in `[first, last)` that hold a generation's
+    /// write() bytes, through the WRITEBACK tag.
+    fn gen_pages(&self, first: u64, last: u64) -> PageIter<'_> {
+        PageIter { map: self, next: first, last, tag: Some(Tag::Writeback) }
+    }
+
+    /// `insert_reserved`, with the nodes from `nodes` rather than the
+    /// map's spare list.
+    fn insert_from(
+        &mut self,
+        index: u64,
+        page: CachePage,
+        nodes: &mut NodeList<CacheNodes>,
+    ) -> Result<(), CachePage> {
+        if self.contains(index) {
+            return Err(page);
+        }
+        let Some(entry) = Entry::page(frame_pfn(page.frame)) else { return Err(page) };
+        desc(page.frame).set_cache(self.owner, index);
+        if self.tree.store(index, entry, nodes).is_err() {
+            desc(page.frame).set_cache(0, 0);
+            return Err(page);
+        }
+        let frame = page.frame;
+        // The tree holds the page's reference now (`CachePage::adopt`).
+        core::mem::forget(page);
+        self.count += 1;
+        RESIDENT_PAGES.fetch_add(1, Ordering::Relaxed);
+        lru_insert(frame);
+        Ok(())
     }
 
     /// Reserve the nodes that storing a page at each index of `[first,
@@ -1885,6 +2179,11 @@ impl MapWeak {
     pub(crate) fn alive_dirty(&self) -> bool {
         self.0.upgrade().is_some_and(|state| state.dirty.load(Ordering::Acquire))
     }
+
+    /// The cache, while it is alive.
+    pub(crate) fn upgrade(&self) -> Option<MapState> {
+        self.0.upgrade().map(|state| MapState { state })
+    }
 }
 
 impl MapState {
@@ -1928,6 +2227,8 @@ impl MapState {
                 disk_epoch: AtomicU64::new(durable_epoch),
                 disk_write_seq: AtomicU64::new(0),
                 syncers: AtomicUsize::new(0),
+                last_change: AtomicU64::new(0),
+                wb_err: AtomicU64::new(0),
             })
             .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?,
         };
@@ -2497,6 +2798,7 @@ impl MapState {
                 || !inner.bindings.is_empty()
                 || !inner.populating.is_empty()
                 || inner.pages.any_dirty()
+                || inner.pages.any_gen()
             {
                 return;
             }
@@ -2685,6 +2987,142 @@ impl MapState {
                 prepared.push((0, CachePage::allocate()?));
             }
         }
+    }
+
+    /// Prepare a write of pages `[first, last)` through this `Native` cache
+    /// (docs/plans/e3-page-cache.md 7.2, step 2; E3-8). A resident page is
+    /// changed in place; an absent one gets a new frame, which `fill` gives
+    /// the page's current bytes when `partial(index)` says the write leaves
+    /// some of them (read-modify-write); a Hole's are zero. When a shared
+    /// writable binding could store into the cache's frames, the generation
+    /// gets frames of its own. Reserves the tree nodes the absent pages take.
+    /// Fails with ENOMEM, or `fill`'s error, having changed nothing.
+    /// claim-lint:ok: kernel/src/memory/file_map.rs CacheWrite::publish, the only step that changes the cache.
+    pub(crate) fn prepare_cache_write(
+        &self,
+        first: u64,
+        last: u64,
+        partial: impl Fn(u64) -> bool,
+        mut fill: impl FnMut(u64, &mut [u8]) -> Result<(), Errno>,
+    ) -> Result<CacheWrite, Errno> {
+        let enomem = || Errno(crate::syscall::errno::ENOMEM);
+        let count = last.saturating_sub(first) as usize;
+        // What the tree holds now, and the nodes the absent pages take.
+        let mut resident: Vec<Option<CachePage>> = Vec::new();
+        resident.try_reserve_exact(count).map_err(|_| enomem())?;
+        let mut holes: Vec<bool> = Vec::new();
+        holes.try_reserve_exact(count).map_err(|_| enomem())?;
+        let (shared, need) = {
+            let inner = self.state.inner.lock();
+            for index in first..last {
+                let page = match inner.pages.get(index) {
+                    Some(page) => Some(CachePage::retain(page.frame).map_err(|_| enomem())?),
+                    None => None,
+                };
+                resident.push(page);
+                holes.push(inner.holes.contains(index));
+            }
+            (inner.writable_shared == 0, inner.pages.tree.run_nodes(first, last))
+        };
+        let mut write = CacheWrite { first, pages: Vec::new(), nodes: NodeList::new(), shared };
+        write.pages.try_reserve_exact(count).map_err(|_| enomem())?;
+        write.nodes.fill_from(&mut CacheNodes, need).map_err(|_| enomem())?;
+        for (n, cached) in resident.into_iter().enumerate() {
+            let index = first + n as u64;
+            let (frame, insert) = match cached {
+                Some(frame) => (frame, None),
+                None => {
+                    let frame = CachePage::allocate().map_err(|_| enomem())?;
+                    if partial(index) && !holes[n] {
+                        // SAFETY: a new frame only this write references; a page.
+                        fill(index, unsafe { core::slice::from_raw_parts_mut(frame.ptr(), PAGE_SIZE as usize) })?;
+                    }
+                    let insert = CachePage::retain(frame.frame).map_err(|_| enomem())?;
+                    (frame, Some(insert))
+                }
+            };
+            let generation = if shared {
+                GenFrame::of(CachePage::retain(frame.frame).map_err(|_| enomem())?)
+            } else {
+                GenFrame::zeroed()?
+            };
+            write.pages.push(WritePage { frame, insert, generation, copy: None });
+        }
+        Ok(write)
+    }
+
+    /// The pages of `[first, last)` no longer hold a generation's write()
+    /// bytes: the open generation took frames of its own for them (a mapped
+    /// admission), and their stores are the mapped writeback's to admit.
+    /// Allocates nothing.
+    /// claim-lint:ok: kernel/src/memory/file_map.rs PageMap::clear_gen.
+    pub(crate) fn disown(&self, first: u64, last: u64) {
+        let mut inner = self.state.inner.lock();
+        let mut cursor = first;
+        while let Some((index, _)) = inner.pages.gen_pages(cursor, last).next() {
+            inner.pages.clear_gen(index);
+            cursor = index + 1;
+        }
+    }
+
+    /// Generation `generation` is durable and the open view has adopted it
+    /// (docs/plans/e3-page-cache.md 11.2): each of `written`, the pages its
+    /// dirty map shares, that the tree still holds and that no later write
+    /// took becomes clean, so it stays cached and reclaim may take it.
+    /// Allocates nothing.
+    /// claim-lint:ok: kernel/src/fs/breenfs/vfs.rs FrozenPages::adopt, its caller after install and after the replay.
+    pub(crate) fn adopt_generation<'a>(&self, generation: u64, written: impl Iterator<Item = (u64, &'a GenFrame)>) {
+        let mut inner = self.state.inner.lock();
+        for (index, frame) in written {
+            let Some(page) = inner.pages.get(index) else { continue };
+            if page.has(PG_GEN) && page.desc().dirty_gen() == generation && frame.is(frame_pfn(page.frame)) {
+                inner.pages.clear_gen(index);
+            }
+        }
+    }
+
+    /// The frame the cache holds for page `index`, as `GenFrame::is` names
+    /// frames.
+    pub(crate) fn cached_frame(&self, index: u64) -> Option<u64> {
+        self.state.inner.lock().pages.get(index).map(|page| frame_pfn(page.frame))
+    }
+
+    /// Record that generation `generation` changed the file (11.6).
+    pub(crate) fn note_change(&self, generation: u64) {
+        self.state.last_change.fetch_max(generation, Ordering::AcqRel);
+    }
+
+    /// The generation that last changed the file (11.6).
+    pub(crate) fn last_change(&self) -> u64 {
+        self.state.last_change.load(Ordering::Acquire)
+    }
+
+    /// The file's writeback error sequence (11.6).
+    pub(crate) fn wb_err_seq(&self) -> u64 {
+        self.state.wb_err.load(Ordering::Acquire)
+    }
+
+    /// A generation that held the file's changes failed (11.6).
+    pub(crate) fn note_wb_err(&self) {
+        self.state.wb_err.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// The generation whose write() bytes page `index` holds, while it holds
+    /// them (`PG_GEN`): Dirty while that generation is open, Writeback
+    /// once it froze.
+    #[cfg(test)]
+    pub(crate) fn page_generation(&self, index: u64) -> Option<u64> {
+        let inner = self.state.inner.lock();
+        inner.pages.get(index).filter(|page| page.has(PG_GEN)).map(|page| page.desc().dirty_gen())
+    }
+
+    /// A copy of the bytes the cache holds for page `index`.
+    #[cfg(test)]
+    pub(crate) fn cached_page(&self, index: u64) -> Option<Vec<u8>> {
+        let inner = self.state.inner.lock();
+        let page = inner.pages.get(index)?;
+        // SAFETY: the map lock keeps the tree's reference to the frame; a page.
+        Some(unsafe { core::slice::from_raw_parts(page.ptr(), PAGE_SIZE as usize) }.to_vec())
     }
 
     /// The file's bytes may have changed anywhere without a mutation of this

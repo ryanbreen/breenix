@@ -280,7 +280,9 @@ fn refused_reap_reservation_preserves_acknowledged_writes() {
     assert_eq!(fs.read_only(), Ok(false));
     assert_eq!(fs.inner.state.lock().dead_remaining, dead);
     // The next commit can resume reaping after the held grants are released.
-    fs.fsync(&file, false).unwrap();
+    // The file's last change is durable, so its fsync would join no
+    // generation (docs/plans/e3-page-cache.md 11.6): publish the mount's.
+    fs.sync_generation(None, false).unwrap();
     assert_eq!(fs.inner.state.lock().dead_remaining, 0);
     let disk = fs.inner.device.clone();
     fs.shutdown("refused-reap", u64::MAX).unwrap();
@@ -355,7 +357,7 @@ fn failure_latch_error_arms_are_named() {
     for branch in ["observed-metadata", "edited", "service-mappings", "publish", "shutdown-sync"] {
         assert!(source.contains(&alloc::format!(".fail(\"{branch}\",")), "unnamed {branch}");
     }
-    let edit_pages = source.split_once("fn edit_pages(").unwrap().1
+    let edit_pages = source.split_once("fn edit_pages<T>(").unwrap().1
         .split_once("fn snapshot_request(").unwrap().0;
     assert!(edit_pages.contains("state.fail(branch, Errno(EIO))"));
     for branch in ["write-read-metadata", "resize-read-metadata", "writeback-read-metadata"] {
