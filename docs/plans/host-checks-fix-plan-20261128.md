@@ -956,7 +956,7 @@ heads. The baseline's commands and logs live in `target/host-checks/results` in 
 
 | Cluster | Resolution |
 | --- | --- |
-| Process lifecycle | `process_group_host.py` uses the production child list and row-map predicates, because #3382 moved adoption into `settle_exit_children` and added a separate predicate for retained ancestors. |
+| Process lifecycle | `process_group_host.py` uses the production child list and row-map predicates, because #3382 moved adoption into `settle_exit_children` and DEV-60(3) distinguishes retained ancestry from adoption eligibility. |
 | Compositor spawn | The bwm fixture runs both fallible spawn paths and the signal initializer in `try_with_fd_table`, because #3371 and #3385 changed the loader boundary and #3382 reserves a child node before publishing the row. |
 | Memory advice | The MADV_DONTNEED check follows the two passes and their failure propagation with the new signature, because #3375 resolves the current address space inside `dontneed_pass`. |
 | Blocking descriptors | The shared census reads the fallible scratch allocator's actual error path, because #3346 moved device staging into `regular_read::zeroed`. The console open census checks reservation errors, the slave-open ordering and slot rollback, because #3346 made slot reservation fallible. |

@@ -82,7 +82,7 @@ mod signal {
     #[path = "@ROOT@/kernel/src/signal/types.rs"] pub mod types;
 }
 use signal::{constants::*, types::{SignalState, SignalAction, SignalDefaultAction, default_action}};
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)] struct ProcessId(u64);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)] pub struct ProcessId(u64);
 impl ProcessId {
     fn new(value: u64) -> Self { Self(value) }
     fn as_u64(self) -> u64 { self.0 }
