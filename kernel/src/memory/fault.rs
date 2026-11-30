@@ -22,6 +22,7 @@ pub(crate) struct Regime {
     level: Option<crate::task::park::Braked>,
     unmasked: bool,
     atomic_level: bool,
+    from_user: bool,
     steps: FaultSteps,
 }
 
@@ -42,11 +43,17 @@ impl Regime {
         } else if atomic_level {
             crate::per_cpu::preempt_disable();
         }
-        Self { mode, level, unmasked, atomic_level: !unmasked && atomic_level, steps: FaultSteps::new() }
+        Self { mode, level, unmasked, atomic_level: !unmasked && atomic_level, from_user, steps: FaultSteps::new() }
     }
 }
 
 impl Drop for Regime {
+    /// Release the regime. A user-mode fault a kill ended (`FaultSteps`)
+    /// arms an interrupt on this CPU last, with interrupts masked from here
+    /// to the exception return: it is taken at the first instruction in user
+    /// mode, whose return runs the continuation that carries out the kill
+    /// (`signal::user_work`). Armed while the fault still had interrupts
+    /// enabled, it could be taken in kernel mode, where no continuation runs.
     fn drop(&mut self) {
         if self.unmasked {
             // SAFETY: back to the exception's masked state for its return.
@@ -56,6 +63,15 @@ impl Drop for Regime {
             crate::per_cpu::preempt_enable();
         }
         drop(self.level.take());
+        if self.from_user && self.steps.killed() {
+            #[cfg(target_arch = "x86_64")]
+            crate::task::scheduler::arm_user_work_x86();
+            #[cfg(target_arch = "aarch64")]
+            crate::arch_impl::aarch64::gic::send_sgi(
+                crate::arch_impl::aarch64::constants::SGI_WAKE as u8,
+                crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as u8,
+            );
+        }
     }
 }
 
@@ -114,32 +130,16 @@ pub(crate) fn busy_refaults() -> bool {
     !crate::syscall::userptr::uaccess_nofault()
 }
 
-/// A kill ended the fault's wait, and no entry is installed. A user-mode
-/// access returns to user mode and is taken at once by an interrupt, whose
-/// return runs the continuation that carries out the kill
-/// (`signal::user_work`); true. A kernel copy takes its fixup, so its syscall
-/// unwinds with EFAULT; false.
-fn killed(from_user: bool) -> bool {
-    if from_user {
-        #[cfg(target_arch = "x86_64")]
-        crate::task::scheduler::retry_after_interrupts_x86();
-        #[cfg(target_arch = "aarch64")]
-        crate::arch_impl::aarch64::gic::send_sgi(
-            crate::arch_impl::aarch64::constants::SGI_WAKE as u8,
-            crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as u8,
-        );
-    }
-    from_user
-}
-
 /// Whether a fault's resolution leaves the access to run again: resolved;
 /// a fault that would have had to wait and may not (`busy_refaults`); or a
-/// user-mode access whose wait a kill ended (`killed`).
+/// user-mode access a kill ended, which returns to user mode and is taken at
+/// once by the interrupt its `Regime` arms on release. A kernel copy a kill
+/// ended takes its fixup, so its syscall unwinds with EFAULT.
 pub(crate) fn retried(from_user: bool, resolution: Resolution) -> bool {
     match resolution {
         Resolution::Resolved => true,
         Resolution::Busy => busy_refaults(),
-        Resolution::Killed => killed(from_user),
+        Resolution::Killed => from_user,
         Resolution::Unhandled | Resolution::Signal(_) | Resolution::OutOfMemory => false,
     }
 }
