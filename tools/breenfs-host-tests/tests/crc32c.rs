@@ -1,7 +1,10 @@
 //! Gap plan F5 (M5): BreenFS's CRC-32C routines compute one function.
 //!
 //! The slicing-by-8 table and the CPU's CRC-32C instruction must agree with
-//! a bit-at-a-time reference for lengths 0 to 4096 at 16 offsets.
+//! a bit-at-a-time reference for lengths 0 to 4096 at 16 offsets, and
+//! `checksum` must pick the routine `crc32c.rs` documents for this build.
+//! The table cases need no instruction; only the hardware case needs the
+//! instruction.
 use breenfs_host_tests::crc32c::{checksum, hardware_available, update_hardware, update_table, Crc32c};
 
 /// The reference, from the definition: shift each message bit through the
@@ -21,6 +24,7 @@ const BLOCK: usize = 4096;
 // Twice the widest word the routines read, so each offset mod 8 is reached.
 const ALIGNMENTS: usize = 16;
 
+/// Whether this CPU implements the instruction, asked of the host OS.
 fn hardware_present() -> bool {
     #[cfg(target_arch = "aarch64")]
     {
@@ -29,6 +33,21 @@ fn hardware_present() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
         std::arch::is_x86_feature_detected!("sse4.2")
+    }
+}
+
+/// The routine `crc32c::hardware_available` selects in this build. x86-64
+/// reads CPUID. ARM64 outside the Breenix kernel runs at EL0, so it follows
+/// the compilation target's `crc` feature and not the CPU: a generic
+/// aarch64 Linux build selects the table even on a CPU with the instruction.
+fn dispatch_selects_hardware() -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        cfg!(target_feature = "crc")
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        hardware_present()
     }
 }
 
@@ -45,35 +64,58 @@ fn random_bytes(seed: u64, len: usize) -> Vec<u8> {
         .collect()
 }
 
-#[test]
-fn reference_matches_rfc3720_vectors() {
-    let finish = |bytes: &[u8]| update_bytewise(!0, bytes) ^ !0;
-    assert_eq!(finish(b"123456789"), 0xe306_9283);
-    assert_eq!(finish(&[0; 32]), 0x8a91_36aa);
-    assert_eq!(finish(&[0xff; 32]), 0x62a8_ab43);
-    assert_eq!(finish(&(0..32).collect::<Vec<u8>>()), 0x46dd_794e);
-    assert_eq!(finish(&(0..32).rev().collect::<Vec<u8>>()), 0x113f_db5c);
-}
-
-#[test]
-fn table_and_hardware_agree_with_the_reference_at_every_length_and_alignment() {
-    assert!(
-        hardware_present(),
-        "this host reports no CRC-32C instruction, so the hardware routine would go unchecked"
-    );
+/// Each routine against `update_bytewise` at each length 0..=4096 and
+/// each of 16 offsets, from a nonzero running value as mid-stream.
+fn agrees_everywhere(name: &str, routine: impl Fn(u32, &[u8]) -> u32) {
     let buffer = random_bytes(0x5eed_f5c3, BLOCK + ALIGNMENTS);
     for align in 0..ALIGNMENTS {
         for len in 0..=BLOCK {
             let bytes = &buffer[align..align + len];
-            // A nonzero running value, as in the middle of a stream.
             let start = 0x1234_5678 ^ len as u32;
-            let expected = update_bytewise(start, bytes);
-            assert_eq!(update_table(start, bytes), expected, "table, align {align}, len {len}");
-            // SAFETY: hardware_present() reported the instruction.
-            let hardware = unsafe { update_hardware(start, bytes) };
-            assert_eq!(hardware, expected, "hardware, align {align}, len {len}");
+            assert_eq!(routine(start, bytes), update_bytewise(start, bytes), "{name}, align {align}, len {len}");
         }
     }
+}
+
+/// RFC 3720 appendix B.4's vectors: the reference, then each routine under test.
+#[test]
+fn every_routine_matches_the_rfc3720_vectors() {
+    let vectors: [(Vec<u8>, u32); 5] = [
+        (b"123456789".to_vec(), 0xe306_9283),
+        (vec![0; 32], 0x8a91_36aa),
+        (vec![0xff; 32], 0x62a8_ab43),
+        ((0..32).collect(), 0x46dd_794e),
+        ((0..32).rev().collect(), 0x113f_db5c),
+    ];
+    for (bytes, want) in &vectors {
+        assert_eq!(update_bytewise(!0, bytes) ^ !0, *want, "reference");
+        assert_eq!(update_table(!0, bytes) ^ !0, *want, "table");
+        assert_eq!(checksum(bytes), *want, "checksum");
+        let mut crc = Crc32c::new();
+        let (head, tail) = bytes.split_at(bytes.len() / 3);
+        crc.update(head);
+        crc.update(tail);
+        assert_eq!(crc.finish(), *want, "Crc32c in two pieces");
+        if hardware_present() {
+            // SAFETY: the host reports the instruction.
+            assert_eq!(unsafe { update_hardware(!0, bytes) } ^ !0, *want, "hardware");
+        }
+    }
+}
+
+#[test]
+fn table_agrees_with_the_reference_at_every_length_and_alignment() {
+    agrees_everywhere("table", update_table);
+}
+
+#[test]
+fn hardware_agrees_with_the_reference_at_every_length_and_alignment() {
+    assert!(
+        hardware_present(),
+        "this host reports no CRC-32C instruction, so the hardware routine goes unchecked here"
+    );
+    // SAFETY: hardware_present() reported the instruction.
+    agrees_everywhere("hardware", |crc, bytes| unsafe { update_hardware(crc, bytes) });
 }
 
 #[test]
@@ -96,10 +138,12 @@ fn random_buffers_agree_streamed_in_random_pieces() {
 }
 
 #[test]
-fn dispatch_finds_the_hosts_instruction() {
-    assert!(hardware_present(), "no CRC-32C instruction on this host");
-    assert!(hardware_available(), "the dispatch did not find the host's CRC-32C instruction");
+fn dispatch_selects_the_builds_routine() {
+    assert_eq!(
+        hardware_available(),
+        dispatch_selects_hardware(),
+        "the dispatch chose a routine other than crc32c.rs documents for this build"
+    );
     let bytes = random_bytes(0xd15b, 3 * BLOCK + 5);
-    let expected = update_bytewise(!0, &bytes) ^ !0;
-    assert_eq!(checksum(&bytes), expected);
+    assert_eq!(checksum(&bytes), update_bytewise(!0, &bytes) ^ !0);
 }
