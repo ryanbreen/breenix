@@ -55,6 +55,8 @@ pub mod measurement {
         static MATERIALIZED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
         static WRITE_PART: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
             const { core::cell::RefCell::new(None) };
+        static PART_COPY: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnMut()>>> =
+            const { core::cell::RefCell::new(None) };
         static REFUSED_RECEIPT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
         static SYNC_TIMEOUT: core::cell::RefCell<Option<alloc::boxed::Box<dyn FnOnce()>>> =
             const { core::cell::RefCell::new(None) };
@@ -169,6 +171,34 @@ pub mod measurement {
         super::dirty_heap_bound::fail_allocation(size, nth, run)
     }
     pub fn take_work() -> [u64; 3] { COMMITS.with(|n| n.replace([0; 3])) }
+    // E3-9's check seams (docs/plans/e3-page-cache.md 11.4, 11.5): on this
+    // tree the dirty budget is fixed, admission does not throttle, and each
+    // mount charges its own budget.
+    pub fn fix_dirtyable<W: crate::block::cache::Wait + 'static>(_: &super::BreenFs<W>, _: u64) {}
+    pub fn host_worker<W: crate::block::cache::Wait + 'static>(_: &super::BreenFs<W>, _: bool) {}
+    pub fn share_dirty_pool<W: crate::block::cache::Wait + 'static>(_: &super::BreenFs<W>, _: &super::BreenFs<W>) {}
+    pub fn throttle_waits<W: crate::block::cache::Wait + 'static>(_: &super::BreenFs<W>) -> u64 { 0 }
+    pub fn dirty_charged<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
+        fs.inner.state.lock().charged() / super::BLOCK_SIZE as u64
+    }
+    pub fn dirty_peak<W: crate::block::cache::Wait + 'static>(fs: &super::BreenFs<W>) -> u64 {
+        dirty_charged(fs)
+    }
+    /// Run `hook` on this thread as each write part copies its bytes into its
+    /// pages, under the part's mount exclusion.
+    pub fn on_part_copy(hook: Option<alloc::boxed::Box<dyn FnMut()>>) {
+        PART_COPY.with(|slot| *slot.borrow_mut() = hook);
+    }
+    pub(super) fn part_copied() {
+        let hook = PART_COPY.with(|slot| slot.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook();
+            PART_COPY.with(|slot| {
+                let mut slot = slot.borrow_mut();
+                if slot.is_none() { *slot = Some(hook); }
+            });
+        }
+    }
     pub fn scrub_step<W: crate::block::cache::Wait + 'static>(
         fs: &super::BreenFs<W>, budget: usize,
     ) -> Result<bool, crate::fs::errno::Errno> {
@@ -410,6 +440,9 @@ mod clone_reservation;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/lock_order.rs"]
 mod lock_order;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/dirty_limit_checks.rs"]
+mod dirty_limit_checks;
 
 // Extended attributes use ABI errno 61 for an absent attribute.
 const ENODATA: i32 = 61;
@@ -4639,6 +4672,8 @@ impl<W: Wait + 'static> BreenFs<W> {
             page[(start - index * block) as usize..(stop - index * block) as usize]
                 .copy_from_slice(&bytes[(start - offset) as usize..(stop - offset) as usize]);
         });
+        #[cfg(test)]
+        measurement::part_copied();
         state.share_pages(node.ino, written);
         self.inner.costs.record_write(length);
         return Ok(WriteResult {
