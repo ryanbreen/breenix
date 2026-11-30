@@ -6127,12 +6127,18 @@ fn validate_futex_queue_value_type(sources: &[(String, String)]) -> Result<(), V
     check(
         &mut failures,
         "FutexTable must hold the queues by key and the queue each waiter is on",
-        table.starts_with("struct FutexTable { queues: BTreeMap<FutexKey, VecDeque<Waiter>>, queued_on: BTreeMap<u64, FutexKey>, pi: BTreeMap<FutexKey, PiState>, pi_waiting: BTreeMap<u64, FutexKey>, pi_owned: BTreeMap<u64, alloc::vec::Vec<FutexKey>>, pi_granted: BTreeSet<u64>, }"),
+        table.starts_with(concat!(
+            "struct FutexTable { queues: OrderedIndex<FutexKey, VecDeque<Waiter>>, ",
+            "queued_on: OrderedIndex<u64, FutexKey>, pi: OrderedIndex<FutexKey, PiState>, ",
+            "pi_waiting: OrderedIndex<u64, FutexKey>, pi_owned: OrderedIndex<(u64, FutexKey), ()>, ",
+            "pi_granted: OrderedIndex<u64, ()>, }",
+        )),
     );
     check(
         &mut failures,
         "FUTEX_QUEUES must not use a bare waiter list",
-        !declaration.contains("static FUTEX_QUEUES: Mutex<BTreeMap<FutexKey, Vec"),
+        !declaration.contains("static FUTEX_QUEUES: Mutex<BTreeMap<FutexKey, Vec")
+            && !declaration.contains("static FUTEX_QUEUES: Mutex<OrderedIndex<FutexKey, Vec"),
     );
     failures.is_empty().then_some(()).ok_or(failures)
 }
@@ -6628,30 +6634,6 @@ fn validate_exit_sgi_is_teardown_only(sources: &[(String, String)]) -> Result<()
         && !function_body(scheduler, "send_resched_ipi_to_cpu").contains("EXIT_SGI_SENT"))
     .then_some(())
     .ok_or(())
-}
-
-fn validate_alias_methods(
-    body: &str,
-    allowed: &[&str],
-    allowed_exports: &[&str],
-) -> Result<(), ()> {
-    for target in alias_write_targets(body) {
-        eprintln!("free-list alias write target: {target}");
-        return Err(());
-    }
-    for method in alias_method_calls(body) {
-        if !allowed.contains(&method.as_str()) {
-            eprintln!("unexpected free-list alias method: {method}");
-            return Err(());
-        }
-    }
-    for callee in alias_argument_exports(body) {
-        if !allowed_exports.contains(&callee.as_str()) {
-            eprintln!("unexpected free-list alias export to: {callee}");
-            return Err(());
-        }
-    }
-    Ok(())
 }
 
 /// Each use of the static `name` in `module` lies in one of
@@ -11907,7 +11889,6 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         with_replaced_source(&sources, "kernel/src/task/scheduler.rs", broken_scheduler);
     assert!(validate_exit_sgi_is_teardown_only(&broken_sgi).is_err());
 
-    let allocator = source(&sources, "kernel/src/memory/frame_allocator.rs");
     let fixture = source(&sources, "kernel/src/memory/frame_allocator_tests.rs");
     let process_memory = source(&sources, "kernel/src/memory/process_memory.rs");
 
