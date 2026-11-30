@@ -38,6 +38,16 @@
    "reason": "The fine-deadline table is a fixed per-CPU array: insert reports a full table and does not use the heap."
   },
   {
+   "file": "kernel/src/arch_impl/aarch64/user_space_probe.rs",
+   "owner": "test",
+   "error": "panic: built only with the boot_tests feature",
+   "rollback": "none: test fixture",
+   "functions": [
+    "start_probe"
+   ],
+   "reason": "E2.9's M7 and M8 kernel tests: kernel/src/arch_impl/aarch64/mod.rs declares this module only with the boot_tests feature, which no production kernel enables."
+  },
+  {
    "file": "kernel/src/arch_impl/x86_64/acpi.rs",
    "owner": "E1-13",
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
