@@ -51,15 +51,31 @@ fn ordinary_poll_reblocks_term_without_releasing_custody() {
     assert_eq!(fake.events, ["unblock", "wait", "block"]);
 }
 
+fn item(source: &str, marker: &str) -> String {
+    let start = source.find(marker).unwrap();
+    let open = start + source[start..].find('{').unwrap();
+    let mut depth = 0;
+    for (offset, byte) in source[open..].bytes().enumerate() {
+        match byte { b'{' => depth += 1, b'}' => depth -= 1, _ => {} }
+        if depth == 0 { return source[start..=open + offset].to_string(); }
+    }
+    panic!("unterminated production item: {marker}");
+}
+
 #[test]
 fn direct_spawn_starts_with_fresh_signal_state() {
-    // The shared direct-spawn implementation creates a new Process, whose
-    // default SignalState supplies both an empty mask and default handlers.
+    // Both runtime row builders use the fallible constructor, which creates
+    // an empty signal mask and default handlers.
     let manager = include_str!("../kernel/src/process/manager.rs");
     let process = include_str!("../kernel/src/process/process.rs");
     let signals = include_str!("../kernel/src/signal/types.rs");
-    assert!(manager.contains("let mut process = Process::new(pid, name.clone(), loaded_elf.entry_point)"));
-    assert!(manager.contains("let mut process = Process::new(pid, name.clone(), entry_point)"));
+    let builders: Vec<_> = manager.match_indices("fn build_process_with_argv_at(").collect();
+    assert_eq!(builders.len(), 2, "x86-64 and ARM64 row builders");
+    for (start, _) in builders {
+        let body = item(&manager[start..], "fn build_process_with_argv_at(");
+        assert!(body.contains("let mut process = Process::try_new("));
+    }
+    assert!(process.contains("Self::try_with_fd_table(id, name, entry_point, fd_table)"));
     assert!(process.contains("signals: SignalState::try_new()?"));
     assert!(signals.contains("thread: Arc::try_new(ThreadSignals::with_mask(0))?"));
     assert!(signals.contains("SignalTable::new()"));
@@ -73,28 +89,21 @@ fn hotkey_spawn_delivers_term_with_default_action_on_both_spawn_paths() {
     use std::{fs, process::Command};
     let root = std::path::Path::new(file!()).canonicalize().unwrap()
         .parent().unwrap().parent().unwrap().to_path_buf();
-    fn item(source: &str, marker: &str) -> String {
-        let start = source.find(marker).unwrap();
-        let open = start + source[start..].find('{').unwrap();
-        let mut depth = 0;
-        for (offset, byte) in source[open..].bytes().enumerate() {
-            match byte { b'{' => depth += 1, b'}' => depth -= 1, _ => {} }
-            if depth == 0 { return source[start..=open + offset].to_string(); }
-        }
-        panic!("unterminated production item: {marker}");
-    }
     let manager = fs::read_to_string(root.join("kernel/src/process/manager.rs")).unwrap();
     let spawn_method = "pub fn spawn_process<'a>(";
     let first = manager.find(spawn_method).unwrap();
     let second = first + 1 + manager[first + 1..].find(spawn_method).unwrap();
     let process = fs::read_to_string(root.join("kernel/src/process/process.rs")).unwrap();
-    let constructor = item(&process, "pub fn new(id: ProcessId,");
+    let constructor = item(&process, "fn try_with_fd_table(");
     let initializer = constructor.split("signals:").nth(1).unwrap().split(',').next().unwrap();
     let wrapper = fs::read_to_string(root.join("libs/libbreenix/src/process.rs")).unwrap();
     let launch = fs::read_to_string(root.join("userspace/programs/src/bwm/launch.rs")).unwrap();
     let fixture = include_str!("fixtures/bwm_spawn.rs")
         .replace("@ROOT@", root.to_str().unwrap())
         .replace("@SIGNALS@", initializer)
+        .replace("@SPAWN_INHERIT@", &item(&manager, "struct SpawnInherit {"))
+        .replace("@ADD_CHILD@", &item(&process, "pub fn add_child("))
+        .replace("@RESERVE_CHILD@", &item(&process, "pub fn reserve_child("))
         .replace("@SPAWN_X86@", &item(&manager[first..], spawn_method))
         .replace("@SPAWN_ARM@", &item(&manager[second..], spawn_method).replace("fn spawn_process<", "fn spawn_arm<"))
         .replace("@WRAPPER@", &item(&wrapper, "pub fn spawn(path:"))

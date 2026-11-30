@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Run production group-child and credential logic against explicit process-row shims."""
 from pathlib import Path
-import os
 import subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
-def function(source, name):
-    start = source.index("fn " + name + "(")
+def item(source, signature):
+    start = source.index(signature)
     brace = source.index("{", start)
     depth = 1
     pos = brace + 1
@@ -18,15 +17,28 @@ manager = (ROOT / "kernel/src/process/manager.rs").read_text()
 process = (ROOT / "kernel/src/process/process.rs").read_text()
 reaper = process[process.index("pub struct ReaperState"):process.index("/// Process state")]
 handlers = (ROOT / "kernel/src/syscall/handlers.rs").read_text()
-methods = "\n".join(function(manager, n) for n in ["wait_children", "thread_group_peers", "reparent_children_to_init"])
-change = function(handlers, "change_credentials")
+methods = "\n".join(item(manager, "fn " + name + "(") for name in (
+    "wait_children", "thread_group_peer_ids", "reparent_children_to_init",
+    "settle_exit_children", "iter_processes_mut",
+))
+row_map = "\n".join(item(manager, signature) for signature in (
+    "trait ProcessRowMap", "impl ProcessRowMap for",
+))
+change = item(handlers, "fn change_credentials(")
 harness = r'''
+#![feature(allocator_api)]
 extern crate alloc;
 use alloc::vec::Vec;
 use std::collections::BTreeMap;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct ProcessId(u64);
-impl ProcessId { pub fn as_u64(self) -> u64 { self.0 } }
+impl ProcessId {
+    pub fn new(id: u64) -> Self { Self(id) }
+    pub fn as_u64(self) -> u64 { self.0 }
+}
+#[path = "CHILD_LIST_PATH"]
+mod child_list;
+use child_list::ChildList;
 REAPER_STATE
 pub mod fs {
     #[path = "ATTRS_PATH"]
@@ -34,43 +46,55 @@ pub mod fs {
 }
 #[path = "CREDENTIALS_PATH"]
 pub mod credentials;
-pub struct Row {
+pub struct Process {
     pub reaper: ReaperState,
     pub thread_group_id: Option<u64>,
-    pub children: Vec<ProcessId>,
+    pub children: ChildList,
     pub parent: Option<ProcessId>,
     pub exit_started: bool,
+    pub group_exit_code: Option<i32>,
+    pub tombstone: bool,
     pub terminated: bool,
     pub cred: credentials::ProcessCredentials,
     pub published_identity: std::cell::Cell<(u32, u32, u32)>,
 }
-impl Row {
-    fn is_terminated(&self) -> bool { self.terminated }
+impl Process {
+    fn is_terminated(&self) -> bool { self.terminated || self.tombstone }
+    fn is_tombstone(&self) -> bool { self.tombstone }
     // This harness has no signal mirror; retain the published credential identity.
     fn publish_identity(&self) {
         self.published_identity.set((self.cred.uid, self.cred.euid, self.cred.suid));
     }
 }
-pub struct Rows(BTreeMap<ProcessId, Row>);
-impl Rows {
-    fn get(&self, pid: &ProcessId) -> Option<&Row> { self.0.get(pid) }
-    fn len(&self) -> usize { self.0.len() }
-    fn live_row(&self, pid: &ProcessId) -> Option<&Row> { self.0.get(pid) }
-    fn live_row_mut(&mut self, pid: &ProcessId) -> Option<&mut Row> { self.0.get_mut(pid) }
-    fn iter(&self) -> std::collections::btree_map::Iter<'_, ProcessId, Row> { self.0.iter() }
-}
-pub struct Manager { processes: Rows, designated_init: Option<ProcessId> }
+ROW_MAP
+pub struct Manager { processes: BTreeMap<ProcessId, Process>, designated_init: Option<ProcessId> }
 impl Manager {
-    fn find_process_by_thread(&self, _: u64) -> Option<(ProcessId, &Row)> {
+    fn find_process_by_thread(&self, tid: u64) -> Option<(ProcessId, &Process)> {
+        assert_eq!(tid, 7);
         self.processes.live_row(&ProcessId(10)).map(|r| (ProcessId(10), r))
     }
-    fn get_process_mut(&mut self, pid: ProcessId) -> Option<&mut Row> { self.processes.live_row_mut(&pid) }
+    // Job-control signaling is outside this fixture's child-list and identity cases.
+    fn mark_groups_orphaned_by_exit(&mut self, _: ProcessId, _: &ChildList) -> bool { false }
 METHODS
 }
-fn row(group: u64, children: &[u64]) -> Row {
-    Row { reaper: ReaperState::new_process(), thread_group_id: Some(group), children: children.iter().map(|&p| ProcessId(p)).collect(),
-          parent: Some(ProcessId(1)), exit_started: false, terminated: false, cred: credentials::ProcessCredentials::root(),
-          published_identity: std::cell::Cell::new((0, 0, 0)) }
+fn row(group: u64, child_ids: &[u64]) -> Process {
+    let mut children = ChildList::new();
+    for &pid in child_ids {
+        children.try_reserve_one().unwrap();
+        children.push_reserved(ProcessId(pid));
+    }
+    Process {
+        reaper: ReaperState::try_new_process().unwrap(),
+        thread_group_id: Some(group),
+        children,
+        parent: Some(ProcessId(1)),
+        exit_started: false,
+        group_exit_code: None,
+        tombstone: false,
+        terminated: false,
+        cred: credentials::ProcessCredentials::root(),
+        published_identity: std::cell::Cell::new((0, 0, 0)),
+    }
 }
 fn manager() -> Manager {
     let mut rows = BTreeMap::new();
@@ -80,7 +104,7 @@ fn manager() -> Manager {
     rows.insert(ProcessId(20), row(20, &[]));
     rows.insert(ProcessId(21), row(21, &[]));
     rows.insert(ProcessId(30), row(30, &[31]));
-    Manager { processes: Rows(rows), designated_init: Some(ProcessId(1)) }
+    Manager { processes: rows, designated_init: Some(ProcessId(1)) }
 }
 pub mod tracing { pub mod providers { pub mod teardown {
     pub fn record_init_reparent(_: usize, _: bool) {}
@@ -95,7 +119,7 @@ pub mod process {
     }
 }
 pub mod syscall {
-    pub mod errno { pub const EINVAL: i32 = 22; pub const EPERM: i32 = 1; pub const ESRCH: i32 = 3; pub const ECHILD: i32 = 10; pub const ENOMEM: i32 = 12; }
+    pub mod errno { pub const EINTR: i32 = 4; pub const EINVAL: i32 = 22; pub const EPERM: i32 = 1; pub const ESRCH: i32 = 3; pub const ECHILD: i32 = 10; pub const ENOMEM: i32 = 12; }
     #[derive(Debug, PartialEq)]
     pub enum SyscallResult { Ok(u64), Err(u64) }
     pub mod handlers {
@@ -130,38 +154,47 @@ fn waits_include_sibling_children_and_respect_wnothread() {
 fn children_remain_in_group_when_spawning_thread_exits() {
     let mut m = manager();
     m.processes.live_row_mut(&ProcessId(10)).unwrap().terminated = true;
-    assert!(m.reparent_children_to_init(ProcessId(10), &[ProcessId(11), ProcessId(20)]));
+    m.settle_exit_children(ProcessId(10), true);
     assert_eq!(m.processes.live_row(&ProcessId(20)).unwrap().parent, Some(ProcessId(11)));
     assert_ne!(m.processes.live_row(&ProcessId(11)).unwrap().parent, Some(ProcessId(11)));
     assert!(m.wait_children(ProcessId(11), true).unwrap().contains(&ProcessId(20)));
     m.processes.live_row_mut(&ProcessId(11)).unwrap().terminated = true;
-    assert!(m.reparent_children_to_init(ProcessId(11), &[ProcessId(20), ProcessId(21)]));
+    m.settle_exit_children(ProcessId(11), true);
     assert_eq!(m.processes.live_row(&ProcessId(20)).unwrap().parent, Some(ProcessId(1)));
 }
 #[test]
 fn orphans_go_to_nearest_live_subreaper_and_then_init() {
-    for nearest_alive in [true, false] {
+    for (nearest_exiting, nearest_tombstone) in [(false, false), (true, false), (false, true)] {
         let mut m = manager();
         m.processes.live_row_mut(&ProcessId(30)).unwrap().parent = Some(ProcessId(20));
         m.processes.live_row_mut(&ProcessId(20)).unwrap().parent = Some(ProcessId(10));
         m.processes.live_row_mut(&ProcessId(20)).unwrap().reaper.set_subreaper(true);
         m.processes.live_row_mut(&ProcessId(10)).unwrap().reaper.set_subreaper(true);
-        m.processes.live_row_mut(&ProcessId(20)).unwrap().exit_started = !nearest_alive;
-        m.processes.0.insert(ProcessId(31), row(31, &[]));
-        assert!(m.reparent_children_to_init(ProcessId(30), &[ProcessId(31)]));
-        let target = ProcessId(if nearest_alive { 20 } else { 10 });
+        let nearest = m.processes.row_including_tombstones_mut(&ProcessId(20)).unwrap();
+        nearest.exit_started = nearest_exiting;
+        nearest.tombstone = nearest_tombstone;
+        m.processes.insert(ProcessId(31), row(31, &[]));
+        m.settle_exit_children(ProcessId(30), true);
+        let target = ProcessId(if nearest_exiting || nearest_tombstone { 10 } else { 20 });
         assert_eq!(m.processes.live_row(&ProcessId(31)).unwrap().parent, Some(target));
         assert!(m.processes.live_row(&target).unwrap().children.contains(&ProcessId(31)));
         assert!(!m.processes.live_row(&ProcessId(1)).unwrap().children.contains(&ProcessId(31)));
     }
 }
 '''
-harness = harness.replace("CREDENTIALS_PATH", str(ROOT / "kernel/src/process/credentials.rs"))
-harness = harness.replace("ATTRS_PATH", str(ROOT / "kernel/src/fs/attrs.rs")).replace("METHODS", methods).replace("CHANGE", change).replace("REAPER_STATE", reaper)
+for key, text in {
+    "CHILD_LIST_PATH": str(ROOT / "kernel/src/process/child_list.rs"),
+    "CREDENTIALS_PATH": str(ROOT / "kernel/src/process/credentials.rs"),
+    "ATTRS_PATH": str(ROOT / "kernel/src/fs/attrs.rs"),
+    "METHODS": methods,
+    "ROW_MAP": row_map,
+    "CHANGE": change,
+    "REAPER_STATE": reaper,
+}.items():
+    harness = harness.replace(key, text)
 with tempfile.TemporaryDirectory(prefix="breenix-process-group-") as tmp:
     test = Path(tmp) / "tests.rs"
     test.write_text(harness)
     binary = Path(tmp) / "tests"
-    env = dict(os.environ, CARGO_BUILD_JOBS="4")
-    subprocess.run(["rustc", "--edition=2021", "--test", str(test), "-o", str(binary)], cwd=ROOT, env=env, check=True)
+    subprocess.run(["rustc", "--edition=2021", "--test", "-Dwarnings", str(test), "-o", str(binary)], cwd=ROOT, check=True)
     subprocess.run([str(binary), "--test-threads=1"], check=True)
