@@ -3859,16 +3859,26 @@
   {
    "file": "kernel/src/net/mod.rs",
    "owner": "E1-16",
-   "error": "ENOBUFS on send and counted receive requeue or packet linearization drops",
+   "error": "ENOBUFS on send and counted packet linearization drops",
    "rollback": "Reserve the queue slot or stage the complete frame before publishing or dispatching the packet",
    "functions": [
-    "enqueue_arp_pending_packet",
     "enqueue_local_packet",
-    "flush_arp_pending_packets",
     "process_packet_frames"
    ],
    "status": "converted",
-   "reason": "The ARP pending and loopback queues reserve one slot before each push and return ENOBUFS without queueing. A requeue reserves each slot and counts the rest in ARP_RX_REQUEUE_ALLOC_DROPS. process_packet_frames has no site of its own: it stages through packet::try_packet_buffer and counts a refusal before dispatch."
+   "reason": "The loopback queue reserves one slot before each push and returns ENOBUFS without queueing. process_packet_frames has no site of its own: it stages through packet::try_packet_buffer and counts a refusal before dispatch."
+  },
+  {
+   "file": "kernel/src/net/arp_pending.rs",
+   "owner": "E1-16",
+   "error": "ENOBUFS on send and counted receive requeue drops",
+   "rollback": "Reserve the queue slot before publishing the packet",
+   "functions": [
+    "enqueue_arp_pending_packet",
+    "flush_arp_pending_packets"
+   ],
+   "status": "converted",
+   "reason": "The ARP pending queue reserves one slot before each push and returns ENOBUFS without queueing. A requeue reserves each slot and counts the rest in ARP_RX_REQUEUE_ALLOC_DROPS."
   },
   {
    "file": "kernel/src/net/packet.rs",
