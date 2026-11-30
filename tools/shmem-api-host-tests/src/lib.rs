@@ -1118,7 +1118,7 @@ fn shrink_crosses_the_invalidation_chunk_boundary() {
 /// A shrink that reports ENOMEM leaves the file as it was, so it must not
 /// have discarded a private copy past the new EOF: the next fault would read
 /// the shared page again and lose the private write. With each allocation
-/// refused in turn, a refused shrink keeps all 70 private copies, and one
+/// refused in turn, a refused shrink keeps 70 of 70 private copies, and one
 /// that succeeds keeps none. 70 pages cross the 64-page invalidation chunk.
 #[test]
 fn a_refused_shrink_discards_no_private_copy() {
@@ -1785,8 +1785,8 @@ fn private_semaphore() -> i32 {
 }
 
 /// A SEM_UNDO operation that does not apply leaves no undo record. Exit
-/// applies every record a list holds, which sets sem_otime and wakes the
-/// set's sleepers, though the call changed nothing.
+/// applies each record a list holds, which sets sem_otime and wakes the
+/// set's sleepers, though the call changed no semaphore value.
 #[test]
 fn a_sem_undo_operation_that_does_not_apply_leaves_no_undo_record() {
     use syscall::SyscallResult::{Err as Failed, Ok as Success};

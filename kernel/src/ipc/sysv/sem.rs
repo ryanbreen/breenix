@@ -172,7 +172,7 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
                 Err(e) => return err(e),
             };
             // A record made for operations that do not apply is dropped in
-            // this hold, before anyone sees it: exit applies every record a
+            // this hold, before anyone sees it: exit applies each record a
             // list holds, setting sem_otime and waking the set's sleepers.
             let made = !undo.holds(list, id);
             let attempt = match undo.adjustments(list, id, nsems) {
@@ -202,7 +202,7 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
         entry.obj.set.waiters.retain(|w| w.tid != tid);
         // A sleeper is counted in the set's waiters (GETNCNT, GETZCNT) from
         // before it registers on the queue until after it leaves it, so room
-        // on the queue for every counted waiter lets this one register
+        // on the queue for each counted waiter lets this one register
         // without allocating. The room is reserved with the table unlocked
         // and the operations tried again, so a refusal comes before this
         // call is counted.
@@ -229,7 +229,7 @@ fn semop_as(me: &Caller, id: i32, ops: &[SemOp], undoes: bool, wanted: u32, dead
         match end {
             // The wait could not take its place on the queue (the room
             // reserved above makes that unexpected), or a signal ended it:
-            // semop is never restarted.
+            // semop is not restarted.
             WaitEnd::Interrupted(e) if e == ENOMEM as u64 => return err(ENOMEM),
             WaitEnd::Interrupted(_) => return err(EINTR),
             WaitEnd::TimedOut => timed_out = true,

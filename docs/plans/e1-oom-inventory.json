@@ -3269,16 +3269,6 @@
    ]
   },
   {
-   "file": "kernel/src/ipc/shmem.rs",
-   "owner": "E1-17",
-   "error": "ENOMEM",
-   "rollback": "before any page of the object is invalidated in this pass",
-   "status": "converted",
-   "functions": [
-    "invalidate_object"
-   ]
-  },
-  {
    "file": "kernel/src/ipc/shmem/namespace.rs",
    "owner": "E1-17",
    "error": "no allocation: DirentBatch::push appends to a stack batch (`ipc/object.rs`)",
@@ -3330,6 +3320,7 @@
    "rollback": "before the identifier, operation or waiter is published",
    "status": "converted",
    "functions": [
+    "semop_as",
     "sys_semget",
     "sys_semtimedop"
    ]

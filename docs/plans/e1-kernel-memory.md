@@ -2493,7 +2493,9 @@ E1-17 follow-up, review findings 4 and 5 on #3349 (DEV-111(3a), DEV-39(2)):
   short batch, so the listing now has no allocation to refuse.
 - A /dev/shm write whose first chunk cannot be backed returns ENOSPC instead of ENOMEM, because
   [write(2)](https://man7.org/linux/man-pages/man2/write.2.html) gives ENOSPC for no room for the data
-  and lists no ENOMEM. A later chunk's refusal still returns the committed prefix.
+  and lists no ENOMEM. A later chunk's refusal still returns the committed prefix. The copy-in before it,
+  `copy_from_user` in `syscall/handlers.rs`, is E1-11's row and still returns ENOMEM before any
+  user-visible effect, because removing that copy is E3's design (the staging-copies row of section 8).
 - Five calls keep ENOMEM for a refused allocation although their man pages list no errno for one:
   `mq_timedsend` (the message copy), `mq_timedreceive` and `msgrcv` (the wait's registration, and
   MSG_COPY's copy), `semctl` GETALL and SETALL (the value staging) and `shmdt` (its list of the
@@ -2508,6 +2510,29 @@ E1-17 follow-up, review findings 4 and 5 on #3349 (DEV-111(3a), DEV-39(2)):
 - The scan reports `DirentBatch::push` by its method name, so the inventory keeps a converted row for each
   listing (`MqDirectory::batch`, and `dirent` in a row of its own) that says it is a stack append, the
   scan's documented practice for a same-named method of another type.
+- The creation-sweep check that the next open takes fd 1 (#3349 review finding 5) is a guard that passes
+  on the parent, because the parent's `Slot` drop (`ipc/shmem/namespace.rs`) already releases a slot it
+  did not install, so there is no kernel change for it to fail against.
+
+E1-17 follow-up, review of #3387 (DEV-39(2)):
+
+- A /dev/shm shrink walks the rows' address spaces in PID order, 16 per PROCESS_MANAGER hold in a batch
+  on the stack, instead of building a heap list for each 64-page chunk, because a refusal after a chunk
+  had discarded private copies returned ENOMEM with the old size kept and those writes lost. PID
+  allocation has no reuse, so a row a fork publishes during the walk is reached in a later batch. The
+  `invalidate_object` inventory row is removed: the function makes 0 allocations.
+- `shmdt` returns the first refusal of `munmap` for one of the attachment's VMAs, which leaves that VMA
+  and the later ones attached for a retry at the same address. This ENOMEM joins `shmdt`'s deviation
+  above.
+- A SEM_UNDO `semop` drops, in the same SEM table hold, an undo record it made for operations that did
+  not apply, because exit applies each record a list holds, setting sem_otime and waking the set.
+- A `semop` that must sleep reserves room on the set's queue for the count it would make before it
+  counts itself (`Waiters::reserve`), with the table unlocked, and then tries the operations again,
+  because reserving under the table would add a SEM-table-before-queue lock order. `semop_as` joins
+  `sem.rs`'s inventory row for that call.
+- The SysV checks compile the production `state.rs`, `shm.rs` and `sem.rs` in shmem-api-host-tests with
+  stand-ins for `sysv/mod.rs` (the caller, the clock, and a model of a queue's room), because the real
+  `Waiters` sits on the kernel wait queue, which no host crate builds.
 
 #### E1-18 decisions (DEV-39(2), DEV-69)
 

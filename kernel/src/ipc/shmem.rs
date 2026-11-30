@@ -288,7 +288,7 @@ pub(crate) fn population_snapshot(
 /// including MAP_PRIVATE copies. VMAs retain their offsets and size so later
 /// touches get SIGBUS and regrowth faults onto the new canonical object page.
 ///
-/// Nothing here allocates. A shrink that fails keeps the old size, so it may
+/// This walk makes 0 heap allocations. A shrink that fails keeps the old size, so it may
 /// not fail once a private copy is gone: that copy's writes would be lost and
 /// the next fault would read the shared page again. The one refusal left is a
 /// mapped page without a custody record, which is an integrity fault.
@@ -297,9 +297,9 @@ fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
     /// Address spaces taken in one PROCESS_MANAGER hold, kept on the stack.
     const BATCH: usize = 16;
     let first = len.div_ceil(PAGE_SIZE) * PAGE_SIZE;
-    // The rows are walked in PID order, a batch at a time. PIDs are never
-    // reused (`ProcessManager::allocate_ordinary_pid`), so a row that a fork
-    // publishes during the walk has a PID above every row walked so far and is
+    // The rows are walked in PID order, a batch at a time. PID allocation
+    // has no reuse (`ProcessManager::allocate_ordinary_pid`), so a row that a
+    // fork publishes during the walk has a PID above each row walked so far and is
     // reached in a later batch. `walked` is the PID of the last row whose
     // space was walked to its end.
     let mut walked = 0u64;
@@ -374,7 +374,7 @@ fn invalidate_object(object: &ShmObject, len: u64) -> Result<(), u64> {
         }
         drop(batch);
         // First-touch publication is blocked by object.resizing, so a walked
-        // space gains no page past `first`; a fork of one copies none.
+        // space gains no page past `first`, and a fork of one copies 0 such pages.
         if removed == 64 {
             crate::task::scheduler::yield_current();
         }
