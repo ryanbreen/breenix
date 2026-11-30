@@ -427,6 +427,9 @@ mod metadata_cache;
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/metadata_failure.rs"]
 mod metadata_failure;
+#[cfg(test)]
+#[path = "../../../../tools/breenfs-host-tests/src/waiter_memory.rs"]
+mod waiter_memory;
 
 #[cfg(test)]
 #[path = "../../../../tools/breenfs-host-tests/src/frozen_generation.rs"]
