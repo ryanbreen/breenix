@@ -17,6 +17,10 @@
 //!   no raw spin lock (`sync_lock_types_structure`'s allowlist) and read
 //!   per-CPU state only inside an interrupt-masked section; the per-CPU
 //!   census over the §4.5 directories is an allowlist that only shrinks.
+//! * REACH: the functions class a's arms reach with interrupts enabled, in
+//!   any directory and at any call depth, read per-CPU state only inside a
+//!   masked section. Red with `task::thread::current_thread_cpu_split_ns`'s
+//!   mask removed, as it was before E2.10a.
 //!
 //! TABLE, ARMS and MODULES guard the table this PR adds; they are red before
 //! it because `syscall/class.rs` does not exist there.
@@ -536,6 +540,360 @@ fn converted_arm64_wrappers_have_no_unpinned_per_cpu_read() {
             }
         }
     }
+}
+
+// -------------------------------------------------- the preemptible reach
+
+/// Calls whose argument runs with interrupts masked, besides
+/// `without_interrupts`: `with_scheduler_lock` runs its closure inside
+/// `without_interrupts` on both architectures (`task/scheduler.rs`), and
+/// `with_scheduler` runs its closure under it.
+const SCHEDULER_MASKING_CALLS: &[&str] = &["with_scheduler_lock(", "with_scheduler("];
+
+/// `masked_spans` plus the argument spans of `SCHEDULER_MASKING_CALLS`.
+fn reach_masked_spans(code: &str) -> Vec<(usize, usize)> {
+    let mut spans = masked_spans(code);
+    for needle in SCHEDULER_MASKING_CALLS {
+        let mut from = 0;
+        while let Some(off) = code[from..].find(needle) {
+            let at = from + off;
+            let open = at + needle.len() - 1;
+            from = open + 1;
+            if code[..at].ends_with(is_ident) || code[..at].trim_end().ends_with("fn") {
+                continue;
+            }
+            spans.push((open, matching(code, open)));
+        }
+    }
+    spans
+}
+
+/// Offsets in `code[from..to]` of per-CPU accessors (`PER_CPU_READS` and
+/// `task::thread`'s `current_cpu_thread()`) outside the spans in `spans`.
+fn unpinned_in(code: &str, from: usize, to: usize, spans: &[(usize, usize)]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for accessor in PER_CPU_READS.iter().chain(["current_cpu_thread()"].iter()) {
+        let mut at_from = from;
+        while let Some(off) = code[at_from..to].find(accessor) {
+            let at = at_from + off;
+            at_from = at + accessor.len();
+            if code[..at].ends_with(is_ident) || code[..at].trim_end().ends_with("fn") {
+                continue;
+            }
+            if !spans.iter().any(|&(open, close)| open < at && at < close) {
+                out.push(at);
+            }
+        }
+    }
+    out
+}
+
+/// A call in source: its path segments, its name, and whether it is a method
+/// call (`.name(`).
+struct Call {
+    at: usize,
+    path: Vec<String>,
+    name: String,
+    method: bool,
+}
+
+const NOT_CALLS: &[&str] = &["if", "while", "match", "for", "return", "loop", "in", "as", "let", "move", "unsafe"];
+
+/// The calls in `code[from..to]`: `name(`, `a::b::name(` and `.name(`.
+fn calls_in(code: &str, from: usize, to: usize) -> Vec<Call> {
+    let mut out = Vec::new();
+    for (i, b) in code.as_bytes()[from..to].iter().enumerate() {
+        if *b != b'(' {
+            continue;
+        }
+        let paren = from + i;
+        let start = code[..paren].rfind(|c: char| !is_ident(c)).map_or(0, |n| n + 1);
+        let name = &code[start..paren];
+        if name.is_empty()
+            || name.starts_with(|c: char| c.is_ascii_uppercase() || c.is_ascii_digit())
+            || NOT_CALLS.contains(&name)
+            || code[..start].trim_end().ends_with("fn")
+        {
+            continue;
+        }
+        let method = code[..start].ends_with('.');
+        let mut path = Vec::new();
+        let mut cursor = start;
+        while code[..cursor].ends_with("::") {
+            let seg_end = cursor - 2;
+            let seg_start = code[..seg_end].rfind(|c: char| !is_ident(c)).map_or(0, |n| n + 1);
+            if seg_start == seg_end {
+                break;
+            }
+            path.insert(0, code[seg_start..seg_end].to_string());
+            cursor = seg_start;
+        }
+        out.push(Call { at: paren, path, name: name.to_string(), method });
+    }
+    out
+}
+
+/// The module path (from the crate root) of `file`, relative to `kernel/src`.
+fn module_of(file: &str) -> Vec<String> {
+    let stem = file.trim_end_matches(".rs");
+    let mut segs: Vec<String> = stem.split('/').map(str::to_string).collect();
+    if matches!(segs.last().map(String::as_str), Some("mod" | "lib")) {
+        segs.pop();
+    }
+    segs
+}
+
+/// The file (relative to `kernel/src`) that holds module `module`.
+fn module_file(module: &[String]) -> Option<String> {
+    let src = repo_root().join("kernel/src");
+    if module.is_empty() {
+        return Some("lib.rs".to_string());
+    }
+    let joined = module.join("/");
+    [format!("{joined}.rs"), format!("{joined}/mod.rs")].into_iter().find(|f| src.join(f).is_file())
+}
+
+/// The file a call made in `file` names, before the function is looked up in
+/// it. Type segments (`Scheduler::current_cpu_id`) stay in the module found so
+/// far; a module imported with `use` is looked up as a child, a sibling, then
+/// a crate-root module.
+fn resolve_call(file: &str, call: &Call) -> Option<String> {
+    if call.method || call.path.is_empty() {
+        return Some(file.to_string());
+    }
+    let current = module_of(file);
+    let mut segs = call.path.iter().peekable();
+    let mut module = match segs.peek().map(|s| s.as_str()) {
+        Some("crate") => {
+            segs.next();
+            Vec::new()
+        }
+        Some("self") => {
+            segs.next();
+            current.clone()
+        }
+        Some("super") => {
+            let mut module = current.clone();
+            while segs.peek().is_some_and(|s| *s == "super") {
+                segs.next();
+                module.pop();
+            }
+            module
+        }
+        Some(seg) if seg.starts_with(|c: char| c.is_ascii_lowercase()) => {
+            let seg = seg.to_string();
+            segs.next();
+            let parent = current[..current.len().saturating_sub(1)].to_vec();
+            let candidates = [[current.clone(), vec![seg.clone()]].concat(), [parent, vec![seg.clone()]].concat(), vec![seg]];
+            candidates.into_iter().find(|m| module_file(m).is_some())?
+        }
+        _ => current.clone(),
+    };
+    for seg in segs {
+        if !seg.starts_with(|c: char| c.is_ascii_lowercase()) {
+            break;
+        }
+        let next = [module.clone(), vec![seg.clone()]].concat();
+        if module_file(&next).is_none() {
+            break;
+        }
+        module = next;
+    }
+    module_file(&module)
+}
+
+/// The bodies of `fn name` in `code` (one per cfg variant), as offset ranges.
+fn fn_bodies(code: &str, name: &str) -> Vec<(usize, usize)> {
+    let needle = format!("fn {name}");
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(off) = code[from..].find(&needle) {
+        let at = from + off;
+        from = at + needle.len();
+        if code[from..].starts_with(is_ident) || code[..at].ends_with(is_ident) {
+            continue;
+        }
+        let Some(open) = code[at..].find(['{', ';']).map(|n| at + n) else { continue };
+        if code.as_bytes()[open] == b'{' {
+            out.push((open, matching(code, open)));
+        }
+    }
+    out
+}
+
+/// The body ranges of `impl` blocks for `ty` in `code` (`impl Ty`,
+/// `impl<..> Ty<..>`, `impl Trait for Ty`).
+fn impl_blocks(code: &str, ty: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(off) = code[from..].find("impl") {
+        let at = from + off;
+        from = at + 4;
+        if code[..at].ends_with(is_ident) || code[from..].starts_with(is_ident) {
+            continue;
+        }
+        let Some(open) = code[from..].find(['{', ';']).map(|n| from + n) else { continue };
+        if code.as_bytes()[open] != b'{' {
+            continue;
+        }
+        let header = &code[from..open];
+        let target = header.rsplit(" for ").next().unwrap_or(header).trim_start();
+        let target = target.trim_start_matches(|c: char| c == '<' || c == '>').trim_start();
+        let target = if header.trim_start().starts_with('<') {
+            // Skip the impl's own generics: `impl<T> Ty<T>`.
+            let close = header.find('>').map_or(0, |n| n + 1);
+            header[close..].rsplit(" for ").next().unwrap_or("").trim_start()
+        } else {
+            target
+        };
+        if target.starts_with(ty) && !target[ty.len()..].starts_with(is_ident) {
+            out.push((open, matching(code, open)));
+        }
+    }
+    out
+}
+
+/// A function reached from class a's arms: its file, name, the type whose
+/// `impl` holds it (for `Type::name(`), and who called it.
+struct Reached {
+    file: String,
+    name: String,
+    ty: Option<String>,
+    caller: String,
+}
+
+impl Reached {
+    fn key(&self) -> String {
+        match &self.ty {
+            Some(ty) => format!("{}::{ty}::{}", self.file, self.name),
+            None => format!("{}::{}", self.file, self.name),
+        }
+    }
+}
+
+/// Functions a converted syscall reaches with interrupts enabled (each with
+/// its first caller), and the unmasked per-CPU reads in each: from each
+/// class-a arm of both dispatchers, the calls at unmasked sites, followed
+/// into the files under `kernel/src` they name. A call inside a masked span
+/// is not followed, because what it reaches runs pinned to this CPU.
+fn preemptible_reach() -> (BTreeMap<String, String>, BTreeMap<String, usize>) {
+    let mut codes: BTreeMap<String, String> = BTreeMap::new();
+    let mut code_of = |file: &str| -> String {
+        codes.entry(file.to_string()).or_insert_with(|| code_only(&source(&format!("kernel/src/{file}")))).clone()
+    };
+    let target_of = |file: &str, call: Call, caller: String| -> Option<Reached> {
+        let ty = call.path.last().filter(|s| s.starts_with(|c: char| c.is_ascii_uppercase())).cloned();
+        let ty = ty.filter(|t| t != "Self");
+        Some(Reached { file: resolve_call(file, &call)?, name: call.name, ty, caller })
+    };
+    let mut queue: Vec<Reached> = Vec::new();
+    for (file, dispatcher) in
+        [("syscall/handler.rs", "rust_syscall_handler"), ("arch_impl/aarch64/syscall_entry.rs", "dispatch_syscall_enum")]
+    {
+        let code = code_of(file);
+        let body = fn_body(&code, dispatcher);
+        let base = body.as_ptr() as usize - code.as_ptr() as usize;
+        for variant in CLASS_A {
+            for expr in arm_texts(body, variant) {
+                let from = base + (expr.as_ptr() as usize - body.as_ptr() as usize);
+                for call in calls_in(&code, from, from + expr.len()) {
+                    queue.extend(target_of(file, call, format!("{file}::{dispatcher} {variant}")));
+                }
+            }
+        }
+    }
+    let mut reached = BTreeMap::new();
+    let mut reads = BTreeMap::new();
+    while let Some(next) = queue.pop() {
+        let key = next.key();
+        if reached.contains_key(&key) {
+            continue;
+        }
+        reached.insert(key.clone(), next.caller.clone());
+        if next.name.ends_with("without_interrupts")
+            || SCHEDULER_MASKING_CALLS.contains(&format!("{}(", next.name).as_str())
+            || NOT_FOLLOWED.iter().any(|(entry, _)| *entry == key)
+        {
+            continue;
+        }
+        let code = code_of(&next.file);
+        let spans = reach_masked_spans(&code);
+        let bodies = match &next.ty {
+            Some(ty) => impl_blocks(&code, ty)
+                .into_iter()
+                .flat_map(|(o, c)| fn_bodies(&code[..c], &next.name).into_iter().filter(move |&(b, _)| b > o))
+                .collect(),
+            None => fn_bodies(&code, &next.name),
+        };
+        for (open, close) in bodies {
+            let unpinned = unpinned_in(&code, open, close, &spans).len();
+            if unpinned > 0 {
+                *reads.entry(key.clone()).or_insert(0) += unpinned;
+            }
+            for call in calls_in(&code, open + 1, close) {
+                if spans.iter().any(|&(o, c)| o < call.at && call.at < c) {
+                    continue;
+                }
+                queue.extend(target_of(&next.file, call, key.clone()));
+            }
+        }
+    }
+    (reached, reads)
+}
+
+/// The call chain from a class-a arm to `key`.
+fn chain(reached: &BTreeMap<String, String>, key: &str) -> String {
+    let mut out = vec![key.to_string()];
+    let mut at = key;
+    while let Some(caller) = reached.get(at) {
+        out.push(caller.clone());
+        at = caller;
+    }
+    out.join(" <- ")
+}
+
+/// Functions the scan reaches but does not enter, and why. The masking
+/// primitives (`*without_interrupts`, `SCHEDULER_MASKING_CALLS`) are not
+/// entered either: each masks before it reads anything, in `asm!` the scan
+/// cannot see.
+const NOT_FOLLOWED: &[(&str, &str)] = &[
+    (
+        "process/mod.rs::manager",
+        "masks DAIF with msr daifset (ARM64) or takes preempt_disable (x86) before its first per-CPU read",
+    ),
+    (
+        "arch_impl/aarch64/user_space_probe.rs::syscall_point",
+        "the kernel test's probe, compiled only with feature boot_tests; a stale read there can fail only that test",
+    ),
+];
+
+/// Functions on class a's preemptible path that read per-CPU state with
+/// interrupts enabled, and why each read is safe there. 0 entries at this
+/// head.
+const PREEMPTIBLE_PER_CPU_READS: &[(&str, &str)] = &[];
+
+/// The preemptible path of a converted syscall reads per-CPU state only
+/// inside a masked section (§4.5), however many calls deep and in whatever
+/// directory. Red when `task::thread::current_thread_cpu_split_ns` reads
+/// `current_cpu_thread()` unmasked, as before E2.10a: a preemptible
+/// `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` could migrate between the
+/// per-CPU read and its use and charge another thread's CPU time.
+#[test]
+fn class_a_preemptible_path_reads_per_cpu_state_only_masked() {
+    let (reached, reads) = preemptible_reach();
+    assert!(
+        reached.contains_key("task/thread.rs::current_thread_cpu_split_ns"),
+        "the scan did not reach the thread CPU-time clock; it is broken:\n  {:?}",
+        reached.keys()
+    );
+    let allowed: BTreeMap<&str, &str> = PREEMPTIBLE_PER_CPU_READS.iter().copied().collect();
+    let new: Vec<_> =
+        reads.keys().filter(|f| !allowed.contains_key(f.as_str())).map(|f| chain(&reached, f)).collect();
+    let unreached: Vec<_> = NOT_FOLLOWED.iter().filter(|(f, _)| !reached.contains_key(*f)).collect();
+    assert!(unreached.is_empty(), "boundaries class a no longer reaches (remove them):\n  {unreached:?}");
+    let stale: Vec<_> = allowed.keys().filter(|f| !reads.contains_key(**f)).collect();
+    assert!(new.is_empty(), "class a reads per-CPU state with interrupts enabled in:\n  {}", new.join("\n  "));
+    assert!(stale.is_empty(), "allowlisted functions with no unmasked per-CPU read (remove them):\n  {stale:?}");
 }
 
 // -------------------------------------------------------------- TSS.RSP0
