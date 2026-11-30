@@ -722,7 +722,7 @@ fn count_arch_filtered_tests(subsystem: &Subsystem) -> u32 {
 /// set to a comma-separated list of registry test names counts and runs only
 /// those tests, and says so at the start (`[BOOT_TESTS:SELECTION:...]`), for a
 /// run that may boot only the cases one change reaches (ruling DEV-102). A
-/// kernel built without it runs every test, as before.
+/// kernel built without it runs the registry as before.
 const SELECTION: Option<&str> = option_env!("BREENIX_BOOT_TESTS_ONLY");
 
 /// Whether registry test `name` is in this kernel's selection.

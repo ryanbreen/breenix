@@ -253,8 +253,8 @@ pub fn nofault_copy_that_would_wait_takes_its_fixup() -> TestResult {
 // ===================================================== M7: a signal frame
 
 /// The interrupted user context the probe's return carries, and the caught
-/// action it delivers SIGUSR1 to: with SA_RESTORER, so the frame is all the
-/// delivery writes. The addresses are only recorded, never executed.
+/// action it delivers SIGUSR1 to: with SA_RESTORER, so the delivery writes
+/// the frame and no trampoline. The addresses are recorded, not executed.
 const USER_PC: u64 = 0x0040_0000;
 const USER_SP: u64 = VMA_END - 0x40;
 const HANDLER: u64 = 0x0040_1000;
@@ -308,8 +308,8 @@ extern "C" fn frame_probe_entry(thread_id: u64, pid: u64) -> ! {
         crate::per_cpu_aarch64::current_thread().is_some_and(|thread| thread.needs_user_return_check()),
         Ordering::SeqCst,
     );
-    // SAFETY: an all-zero exception frame is a valid value of its plain u64
-    // fields; the fields that matter are set below.
+    // SAFETY: the frame's fields are plain u64s, for which zeroed bytes are
+    // a valid value; the fields that matter are set below.
     let mut frame: super::exception_frame::Aarch64ExceptionFrame = unsafe { core::mem::zeroed() };
     frame.elr = USER_PC;
     frame.spsr = 0; // EL0t, interrupts enabled
@@ -353,7 +353,7 @@ extern "C" fn frame_probe_entry(thread_id: u64, pid: u64) -> ! {
 /// parks until the mmap's exclusive section ends, then restarts and
 /// completes, and the handler is entered exactly once -- SP_EL0 one frame
 /// down, the frame recording the interrupted PC and SP, the signal no longer
-/// pending, and a second return delivering nothing. With the frame written
+/// pending, a second return leaving ELR and SP_EL0 alone. With the frame written
 /// through the nofault copy, as before E2.9, the write takes its fault exit
 /// instead of parking and the signal stays pending.
 pub fn caught_signal_frame_fault_parks_and_completes_once() -> TestResult {

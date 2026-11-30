@@ -55,7 +55,7 @@ KERNEL_PATH="target/aarch64-breenix-kernel/release/kernel-aarch64"
 SERIAL_OUTPUT="$BREENIX_GATE_TMP/arm64_boot_test_output.txt"
 # A targeted BOOT_TESTS run (ruling DEV-102) may set the CPU count and the
 # wait: the registry's tests run on secondary CPUs, and a one-CPU ARM64 boot
-# wedges before they start (#617). Unset, the boot is the one it always was.
+# wedges before they start (#617). Unset, the boot is unchanged.
 TIMEOUT_SECS="${BREENIX_ARM64_BOOT_TEST_TIMEOUT:-30}"
 SMP_OPTS=""
 if [ -n "${BREENIX_ARM64_BOOT_TEST_SMP:-}" ]; then
