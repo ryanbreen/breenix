@@ -2342,12 +2342,29 @@ impl<W: Wait> MountState<W> {
     /// with `in_flight`, the pages its holder's admission charged that its
     /// write has not dirtied yet. A latched mount holds 0 frames (11.5): its
     /// pages cannot be cleaned before unmount, so they leave the global count.
+    /// Whether the worker should admit and publish this mount's mapped
+    /// stores now: the cache frames that hold them passed the mount's share
+    /// of `background`, or a throttled writer asked the mount to freeze
+    /// (docs/plans/e3-page-cache.md 11.2a, 11.4; E3-8b).
+    fn mapped_due(&self) -> bool {
+        let mapped = self.dirty_charge.mapped();
+        if mapped == 0 || self.failed {
+            return false;
+        }
+        let pool = self.dirty_charge.pool();
+        self.dirty_charge.asked() || mapped >= pool.limits().mount_background(pool.writers())
+    }
+    /// The frames include the cache frames that hold stores through shared
+    /// writable mappings, which each store fault charged (E3-8b).
     fn settle_dirty(&mut self, in_flight: bool) {
         if !in_flight || self.failed {
             self.dirty_in_flight = 0;
         }
+        if self.failed {
+            self.dirty_charge.latch();
+        }
         let held = if self.failed { 0 } else {
-            self.charged().div_ceil(BLOCK_SIZE as u64) + self.dirty_in_flight
+            self.charged().div_ceil(BLOCK_SIZE as u64) + self.dirty_in_flight + self.dirty_charge.mapped()
         };
         self.dirty_charge.settle(held);
     }
@@ -4174,11 +4191,15 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     /// A VNode for `ino`, sharing `cached`, the cache its index kept, when
     /// there is one (docs/plans/e3-page-cache.md 4.2).
-    fn new_node(&self, ino: u64, inode: Inode, epoch: u64, cached: Option<MapState>) -> Result<Arc<VNode>, Errno> {
+    /// A new cache charges its mapped stores to `stores`, the mount's share
+    /// of the dirty limit (docs/plans/e3-page-cache.md 11.5, E3-8b).
+    fn new_node(
+        &self, ino: u64, inode: Inode, epoch: u64, cached: Option<MapState>, stores: &Arc<DirtyMount>,
+    ) -> Result<Arc<VNode>, Errno> {
         let fs = Arc::try_new(self.clone()).map_err(|_| Errno(ENOMEM))?;
         let map = match cached {
             Some(map) => map,
-            None => MapState::new(inode.size, epoch, fs.clone())?,
+            None => MapState::new(inode.size, epoch, fs.clone(), Some(stores.clone()))?,
         };
         let pin = Arc::try_new(NodePin {
             mount: self.inner.clone(),
@@ -4215,7 +4236,7 @@ impl<W: Wait + 'static> BreenFs<W> {
             None => None,
         };
         let fresh = cached.is_none();
-        let node = self.new_node(ino, inode, state.durable.generation, cached)?;
+        let node = self.new_node(ino, inode, state.durable.generation, cached, &state.dirty_charge)?;
         if fresh {
             // The inode may have changed in a generation not yet durable
             // before this cache existed (docs/plans/e3-page-cache.md 11.6).
@@ -4288,6 +4309,20 @@ impl<W: Wait + 'static> BreenFs<W> {
             let worker = self.is_worker();
             let may_charge = worker || ticket.as_ref().map_or_else(|| pool.queue.idle(), QueueTicket::turn);
             if may_charge && pool.try_charge(&dirty, pages, limits.limit) {
+                state.dirty_in_flight = pages;
+                if let Some(ticket) = ticket.take() {
+                    ticket.depart();
+                }
+                return Ok(state);
+            }
+            // A mapped admission stages pages whose cache frames the store
+            // faults already charged, and only its progress releases those
+            // charges. Once its mount holds no generation bytes a publication
+            // could release, what passes `limit` is those frames, so it
+            // charges its bounce frames without the check: waiting for
+            // a release only this admission makes would not end (E3-8b, 11.5).
+            if matches!(cost, CostOp::Writeback) && state.charged() == 0 {
+                pool.charge_unchecked(&dirty, pages);
                 state.dirty_in_flight = pages;
                 if let Some(ticket) = ticket.take() {
                     ticket.depart();
@@ -4866,15 +4901,18 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
             }
         }
-        let (retry_ns, reservation_pressure) = {
+        let (retry_ns, reservation_pressure, mapped_due) = {
             let mut state = self.inner.state.lock();
             // A charge a refused write took and did not publish ends here
             // (docs/plans/e3-page-cache.md 11.5).
             state.settle_dirty(false);
-            (state.mapping_retry_ns, state.reservation_pressure && !state.publication_blocked())
+            (state.mapping_retry_ns, state.reservation_pressure && !state.publication_blocked(), state.mapped_due())
         };
         if reservation_pressure && self.commit_generation(now_ns)? {
             return Ok(true);
+        }
+        if mapped_due && now_ns >= retry_ns {
+            self.request_mapped_admission();
         }
         if now_ns >= retry_ns && self.inner.signal.mappings.swap(false, Ordering::AcqRel) {
             match self.service_mappings(now_ns) {
@@ -4902,6 +4940,24 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
         }
         self.commit_generation(now_ns)
+    }
+    /// The mount's mapped stores passed its share of `background`, or a
+    /// throttled writer asked it to freeze (`MountState::mapped_due`): ask
+    /// the mapped writeback service to admit each dirty cache's pages, in
+    /// this pass and the ones after it, within the service's page budget.
+    /// The service write-protects each run before it copies it, asks for the
+    /// generation it staged into, and completes the pages once that
+    /// generation installs, so their charge goes at the completion's settle
+    /// (docs/plans/e3-page-cache.md 11.2a, 11.4 and 11.5; E3-8b). A refused
+    /// snapshot of the caches leaves the request for the next pass.
+    fn request_mapped_admission(&self) {
+        let Ok(nodes) = self.mapped_nodes(core::convert::identity) else { return };
+        for node in &nodes {
+            if node.map.has_dirty() && !node.map.writeback_pending() {
+                node.map.request_writeback();
+            }
+        }
+        self.inner.signal.mappings.store(true, Ordering::Release);
     }
     fn service_mappings(&self, now_ns: u64) -> Result<bool, Errno> {
         self.inner.mapping_passes.fetch_add(1, Ordering::Relaxed);
@@ -5073,8 +5129,15 @@ impl<W: Wait + 'static> BreenFs<W> {
         Ok(())
     }
     fn complete_mapping(&self, node: &VNode, first: u64, last: u64) -> bool {
-        let state = self.inner.state.lock();
-        if state.failed || !node.map.complete_writeback_through(first, last, state.durable.generation) {
+        let mut state = self.inner.state.lock();
+        if state.failed {
+            return false;
+        }
+        let deferred = node.map.complete_writeback_through(first, last, state.durable.generation);
+        // The pages the completion cleaned give back the charge their stores
+        // took (docs/plans/e3-page-cache.md 11.5, E3-8b).
+        state.settle_dirty(false);
+        if !deferred {
             return false;
         }
         self.inner.signal.mappings.store(true, Ordering::Release);
@@ -6961,6 +7024,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         let mut prepared = None;
         let mut preparation_error = None;
         let epoch = state.durable.generation;
+        let stores = state.dirty_charge.clone();
         let _edit = self.inner.costs.span(CostOp::Create, CostPhase::Edit);
         let result = state.files.create_node_prepared(
             dir,
@@ -6974,7 +7038,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             None,
             now(),
             |ino, inode| {
-                let result = self.new_node(ino, inode, epoch, None).and_then(|node| {
+                let result = self.new_node(ino, inode, epoch, None, &stores).and_then(|node| {
                     prepare(node.clone())?;
                     prepared = Some((node, inode.nlink));
                     Ok(())

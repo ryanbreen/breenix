@@ -71,6 +71,9 @@ fn main() {
         "impl PageDaemon",
         "pub(crate) fn cache_counts(",
         "impl MapShared",
+        "impl Drop for MapShared",
+        // The mapped admission's write-protect (E3-8b) names the entries it revokes.
+        "#[derive(Clone, Copy, PartialEq, Eq)]\nenum Revoke",
         "fn bound_runs(",
         "fn held_runs(",
         // Population is production code; MappingIo is the host BreenFS transfer.
@@ -181,7 +184,7 @@ fn main() {
     out.push_str(&item(&source, "pub(crate) fn absent_bound("));
     out.push('\n');
     out.push_str("impl MapInner {\n");
-    for marker in ["    fn bound(", "    fn deny_write(", "    fn writers(", "    fn refuse_text_busy(", "    fn make_executable(", "    fn gain_writable_shared(", "    fn mark_populating(", "    fn unbacked(", "    fn new_holes(", "    fn reserve_holes(", "    fn add_holes(", "    fn drop_unbound_holes(", "    fn drop_stale_view(","    fn drop_holes(", "    fn reserve_poison(", "    fn poison(", "    fn fault_frame("] {
+    for marker in ["    fn bound(", "    fn deny_write(", "    fn writers(", "    fn refuse_text_busy(", "    fn make_executable(", "    fn gain_writable_shared(", "    fn mark_populating(", "    fn unbacked(", "    fn new_holes(", "    fn reserve_holes(", "    fn add_holes(", "    fn drop_unbound_holes(", "    fn drop_stale_view(","    fn drop_holes(", "    fn reserve_poison(", "    fn poison(", "    fn fault_frame(", "    fn shared_fault("] {
         out.push_str(&item(&source, marker));
         out.push('\n');
     }
@@ -242,6 +245,7 @@ fn main() {
         "    pub(crate) fn request_writeback(",
         "    fn requeue_writeback(",
         "    pub(crate) fn writeback_pending(",
+        "    pub(crate) fn write_protect(",
         "    pub(crate) fn writeback(",
         "    fn writeback_snapshot(",
         "    pub(crate) fn refresh_writeback(",

@@ -2,6 +2,7 @@
 use crate::{
     errno::Errno,
     memory::{
+        dirty_limit::StoreCharge,
         lru::{self, PageLinks},
         page_tree::{Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag},
         readahead::{self, Cost, Readahead},
@@ -40,6 +41,9 @@ struct MapShared {
     /// The production fsync and writeback-error state (E3-8, 11.6).
     last_change: AtomicU64,
     wb_err: AtomicU64,
+    /// The production mapped-store charge (E3-8b, 11.5).
+    stores: Option<Arc<dyn StoreCharge>>,
+    charged: AtomicU64,
 }
 struct MapInner {
     mapped_size: u64,
@@ -357,7 +361,9 @@ impl Drop for CachePage {
     }
 }
 impl MapState {
-    pub fn new(size: u64, _epoch: u64, filesystem: Arc<dyn FileSystem>) -> Result<Self, Errno> {
+    pub fn new(
+        size: u64, _epoch: u64, filesystem: Arc<dyn FileSystem>, stores: Option<Arc<dyn StoreCharge>>,
+    ) -> Result<Self, Errno> {
         // Fallible, as production `MapState::new` is, so an allocation sweep
         // can refuse it.
         let state = Arc::try_new(MapShared {
@@ -391,6 +397,8 @@ impl MapState {
                 syncers: AtomicUsize::new(0),
                 last_change: AtomicU64::new(0),
                 wb_err: AtomicU64::new(0),
+                stores,
+                charged: AtomicU64::new(0),
             }).map_err(|_| Errno(crate::syscall_errno::ENOMEM))?;
         // As production `MapState::new` does: the pages' descriptors name the
         // cache through this weak reference (docs/plans/e3-page-cache.md 12.3).
@@ -453,13 +461,20 @@ include!(concat!(env!("OUT_DIR"), "/mapping_entries.rs"));
 // Only page-table publication/revocation and user accesses are modeled here.
 // Overlay, prepare/commit, EOF transition and writeback above are production.
 impl MapState {
-    fn revoke(&self, first: u64, last: u64, aliases: bool) {
+    fn revoke(&self, first: u64, last: u64, mode: Revoke) {
         let mut inner = self.state.inner.lock();
         let MapInner { pages, bindings, .. } = &mut *inner;
         for rec in bindings {
-            rec.leaves.retain(|(index, frame, _)| {
+            let writable_shared = rec.writable_shared();
+            rec.leaves.retain(|(index, frame, writable)| {
                 if *index < first || *index >= last { return true; }
-                aliases && pages.get(*index).is_some_and(|p| p.dirty() || p.frame != *frame)
+                match mode {
+                    Revoke::All => false,
+                    Revoke::Aliases => pages.get(*index).is_some_and(|p| p.dirty() || p.frame != *frame),
+                    Revoke::Writes => {
+                        !(writable_shared && *writable && pages.get(*index).is_some_and(|p| p.frame == *frame))
+                    }
+                }
             });
         }
     }
@@ -754,15 +769,10 @@ impl HostBinding {
         // The page a fault maps is production's choice (`fault_frame`, which
         // `resolve_page` calls); only the page-table install is modeled.
         let frame = inner.fault_frame(index).map_err(|_| HostFault::Sigbus)?;
-        let cache = inner.pages.get(index).unwrap();
-        // As `resolve_page` marks a store fault on a shared page: the entry
-        // it installs is writable. A load maps the page read-only.
-        let writable = store.is_some() && shared;
-        if writable {
-            cache.desc().bump_version();
-            cache.set(PG_ICACHE_CLEAN | PG_RECEIPT | PG_RECEIPT_GEN, false);
-            inner.pages.set_dirty(index, true);
-        }
+        // The shared page's entry and its marking are production's choice
+        // (`MapInner::shared_fault`, which `resolve_page` calls).
+        let writable_binding = inner.bindings[slot].writable;
+        let writable = shared && inner.shared_fault(index, writable_binding, store.is_some());
         let rec = &mut inner.bindings[slot];
         let frame = if shared || store.is_none() && !rec.parked.iter().any(|(i, _)| *i == index) {
             frame

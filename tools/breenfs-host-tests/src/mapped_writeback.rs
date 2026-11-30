@@ -437,6 +437,13 @@ fn mapped_batch_fixture() -> (Arc<BreenFs<NoWait>>, Arc<Disk>, Vec<Arc<VNode>>) 
     files.fsync(disk.as_ref(), &mut Committer::format(sb)).unwrap();
     drop(files);
     let fs = BreenFs::mount_writable(disk.clone(), Arc::new(BufferCache::new(NoWait)), 84, 1).unwrap();
+    // Since E3-8b each mapped store charges its page to the dirty limit
+    // (docs/plans/e3-page-cache.md 11.5). These checks store 4004 pages and
+    // are about the mapped writeback's page budget, not the limit, so the
+    // limit is set above them and their share of `background`: 81,920
+    // dirtyable frames give a 16,384-frame `limit` and an 8,192-frame
+    // `background`, where the default fixture's 8 MiB `limit` is 2,048.
+    measurement::fix_dirtyable(&fs, 81_920);
     fs.init_service().unwrap();
     let mut nodes = Vec::new();
     for (index, pages) in MAPPED_SHAPE.into_iter().enumerate() {

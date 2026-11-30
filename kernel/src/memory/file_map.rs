@@ -64,6 +64,7 @@ use crate::fs::errno::Errno;
 use crate::fs::vfs::{CachePolicy, FileSystem, MappingIo, MappingRead, VNode};
 use alloc::{boxed::Box, collections::VecDeque, sync::{Arc, Weak}};
 use crate::memory::{
+    dirty_limit::StoreCharge,
     lru::{self, PageLinks},
     page_tree::{Entry, Node, NodeList, NodeSource, PageTree, Slot, Tag},
     process_memory::{ProcessPageTable, Revoked, COW_FLAG},
@@ -313,6 +314,22 @@ struct MapShared {
     /// generation that held the file's changes fails. Each open file
     /// description records the sequence it has seen.
     wb_err: AtomicU64,
+    /// The mount's account of the frames mapped stores dirty (11.5, E3-8b):
+    /// told of each change in `PageMap::mapped` by `MapState::refresh`.
+    stores: Option<Arc<dyn StoreCharge>>,
+    /// The frames `stores` has been told this cache's mapped stores hold.
+    charged: AtomicU64,
+}
+
+impl Drop for MapShared {
+    /// A cache that goes takes its mapped stores' frames out of its mount's
+    /// account.
+    fn drop(&mut self) {
+        let charged = *self.charged.get_mut();
+        if let (Some(stores), true) = (self.stores.as_ref(), charged != 0) {
+            stores.cleaned(charged);
+        }
+    }
 }
 
 impl MapShared {
@@ -1164,6 +1181,9 @@ struct PageMap {
     tree: PageTree<CacheNodes>,
     spare: NodeList<CacheNodes>,
     count: usize,
+    /// The pages marked dirty by stores through shared mappings (`PG_DIRTY`,
+    /// `MAPPED_DIRTY`): the frames the cache's mount is charged for (11.5).
+    mapped: usize,
     /// A weak reference to the owning `MapShared`, as `Weak::into_raw` made
     /// it (0 until `MapState::new` sets it): each page's descriptor records
     /// it so a reclaim scan can reach the cache (12.3).
@@ -1218,7 +1238,7 @@ impl Iterator for PageIter<'_> {
 
 impl PageMap {
     const fn new() -> Self {
-        Self { tree: PageTree::new(), spare: NodeList::new(), count: 0, owner: 0 }
+        Self { tree: PageTree::new(), spare: NodeList::new(), count: 0, mapped: 0, owner: 0 }
     }
 
     fn len(&self) -> usize {
@@ -1259,15 +1279,19 @@ impl PageMap {
     }
 
     /// Mark the page at `index` dirty or clean, and its DIRTY tag with it.
-    /// A clean page's writeback receipt goes too. Does not allocate.
+    /// A clean page's writeback receipt goes too. Counts the mapped-dirty
+    /// pages (`mapped`). Does not allocate.
     fn set_dirty(&mut self, index: u64, dirty: bool) {
         let Some(page) = self.get(index) else { return };
+        let was = page.has(PG_DIRTY);
         if dirty {
             page.set(PG_DIRTY, true);
             let _ = self.tree.set_tag(index, Tag::Dirty);
+            self.mapped += usize::from(!was);
         } else {
             page.set(PG_DIRTY | PG_RECEIPT | PG_RECEIPT_GEN, false);
             self.tree.clear_tag(index, Tag::Dirty);
+            self.mapped -= usize::from(was);
         }
     }
 
@@ -1392,6 +1416,11 @@ impl PageMap {
             self.spare.release(&mut CacheNodes);
         }
         let frame = frame_of(pfn);
+        if desc(frame).pflags() & PG_DIRTY != 0 {
+            // A truncation or a discard takes a page mapped stores dirtied.
+            desc(frame).pflags_clear(PG_DIRTY | PG_RECEIPT | PG_RECEIPT_GEN);
+            self.mapped -= 1;
+        }
         if listed {
             lru_remove(frame);
         } else {
@@ -2166,6 +2195,26 @@ impl MapInner {
         Ok(frame)
     }
 
+    /// A fault through a shared binding maps resident page `index`: whether
+    /// the entry it installs is writable. Only a store through a writable
+    /// binding gets a writable entry, and it marks the page dirty first
+    /// (`MAPPED_DIRTY`, docs/plans/e3-page-cache.md 9.5 and 11.2a): a new
+    /// version, so a writeback receipt for the old one no longer holds. Any
+    /// other fault maps the page read-only, so the next store faults again,
+    /// including the first store after a mapped admission write-protected
+    /// the page (11.2). Does not allocate.
+    fn shared_fault(&mut self, index: u64, writable_binding: bool, store: bool) -> bool {
+        if !(writable_binding && store) {
+            return false;
+        }
+        let cached = self.pages.get(index).expect("resident file page");
+        cached.desc().bump_version();
+        // Stores through the entry change the bytes without a fault.
+        cached.set(PG_ICACHE_CLEAN | PG_RECEIPT | PG_RECEIPT_GEN, false);
+        self.pages.set_dirty(index, true);
+        true
+    }
+
     fn rec_mut(&mut self, id: u64) -> Option<&mut BindingRec> {
         self.bindings.iter_mut().find(|rec| rec.id == id)
     }
@@ -2192,10 +2241,13 @@ impl MapState {
         MapWeak(Arc::downgrade(&self.state))
     }
 
+    /// A cache for a file of `size` bytes. `stores` is its mount's account
+    /// of the frames mapped stores dirty (11.5): BreenFS's mount gives one.
     pub fn new(
         size: u64,
         durable_epoch: u64,
         filesystem: Arc<dyn FileSystem>,
+        stores: Option<Arc<dyn StoreCharge>>,
     ) -> Result<Self, Errno> {
         let map = Self {
             state: Arc::try_new(MapShared {
@@ -2229,6 +2281,8 @@ impl MapState {
                 syncers: AtomicUsize::new(0),
                 last_change: AtomicU64::new(0),
                 wb_err: AtomicU64::new(0),
+                stores,
+                charged: AtomicU64::new(0),
             })
             .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?,
         };
@@ -2276,12 +2330,25 @@ impl MapState {
         }
     }
 
+    /// Publish the cache's state after a change under the map lock: whether
+    /// it is resident or dirty, and to the mount, the change in the frames
+    /// its mapped stores hold (docs/plans/e3-page-cache.md 11.5, E3-8b).
     fn refresh(&self, inner: &MapInner) {
         self.state.resident.store(
             !inner.pages.is_empty() || !inner.poisoned.is_empty(),
             Ordering::Release,
         );
         self.state.dirty.store(inner.pages.any_dirty(), Ordering::Release);
+        let held = inner.pages.mapped as u64;
+        // The map lock, held here and by each other caller, orders the changes of `charged`.
+        let told = self.state.charged.swap(held, Ordering::AcqRel);
+        if let Some(stores) = self.state.stores.as_ref() {
+            if held > told {
+                stores.stored(held - told);
+            } else if held < told {
+                stores.cleaned(told - held);
+            }
+        }
     }
 
     pub(crate) fn nonempty(&self) -> bool {
@@ -2531,7 +2598,8 @@ impl MapState {
     }
 
     /// Write one bounded snapshot. The caller flushes the completed traversal
-    /// before clearing dirty custody. No PTEs are changed here.
+    /// before clearing dirty custody. The only entries changed are the
+    /// writable shared ones the snapshot write-protects (`write_protect`).
     pub(crate) fn writeback(
         &self,
         handle: &VNode,
@@ -2559,9 +2627,8 @@ impl MapState {
         bytes: &mut [u8],
     ) -> Result<(Option<u64>, Option<u64>), Errno> {
         let file = handle.filesystem.mapping_io(handle)?;
-        let (snapshot, writable) = {
+        let snapshot = {
             let inner = self.state.inner.lock();
-            let writable = inner.writable_shared;
             let count = inner.pages.dirty(first, last).take(limit).count();
             let mut snapshot = Vec::new();
             snapshot
@@ -2569,16 +2636,18 @@ impl MapState {
                 .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?;
             for (index, page) in inner.pages.dirty(first, last).take(limit) {
                 // A receipt holds for the page's current version: a store
-                // fault since it was taken cleared it.
+                // fault since it was taken cleared it. A store needs a fault
+                // once the receipt's admission write-protected the page, so
+                // this holds with writable shared bindings too (E3-8b).
                 let flags = page.desc().pflags();
-                let staged = (writable == 0 && flags & PG_RECEIPT != 0 && flags & PG_RECEIPT_GEN != 0)
+                let staged = (flags & PG_RECEIPT != 0 && flags & PG_RECEIPT_GEN != 0)
                     .then(|| page.desc().dirty_gen());
                 if staged.is_none() {
                     page.set(PG_RECEIPT | PG_RECEIPT_GEN, false);
                 }
                 snapshot.push(WritebackPage { index, frame: page.frame, version: page.desc().version(), staged });
             }
-            (snapshot, writable)
+            snapshot
         };
         let size = file.size();
         let mut latest = None;
@@ -2606,6 +2675,10 @@ impl MapState {
             } else {
                 #[cfg(test)]
                 fill_window::snapshot(run[0].index);
+                // 11.2's order: the run's writable entries go before the copy,
+                // so a store either lands in the copy or faults after it and
+                // changes the page's version, which withholds the receipt.
+                self.write_protect(run[0].index, run[run.len() - 1].index + 1);
                 let inner = self.state.inner.lock();
                 // The snapshot holds no reference to its frames. A page whose
                 // tree entry is no longer the snapshot's frame left the cache
@@ -2649,16 +2722,14 @@ impl MapState {
             };
             latest = latest.max(generation);
             let inner = self.state.inner.lock();
-            if writable == 0 && inner.writable_shared == 0 {
-                for snapshot in run {
-                    if let Some(page) = inner.pages.get(snapshot.index) {
-                        if page.frame == snapshot.frame && page.desc().version() == snapshot.version {
-                            // The receipt: this version's bytes are staged,
-                            // in `generation` when the backend names one.
-                            page.desc().set_dirty_gen(generation.unwrap_or(0));
-                            page.set(PG_RECEIPT_GEN, generation.is_some());
-                            page.set(PG_RECEIPT, true);
-                        }
+            for snapshot in run {
+                if let Some(page) = inner.pages.get(snapshot.index) {
+                    if page.frame == snapshot.frame && page.desc().version() == snapshot.version {
+                        // The receipt: this version's bytes are staged,
+                        // in `generation` when the backend names one.
+                        page.desc().set_dirty_gen(generation.unwrap_or(0));
+                        page.set(PG_RECEIPT_GEN, generation.is_some());
+                        page.set(PG_RECEIPT, true);
                     }
                 }
             }
@@ -2687,8 +2758,10 @@ impl MapState {
 
     /// Called under the mount guard after a successful barrier or an epoch
     /// check establishing that this snapshot already matches durable bytes.
-    /// A new write fault changes gen. Shared writable mappings retain dirty
-    /// custody because stores can continue without another fault.
+    /// A store fault since the snapshot changed the page's version and
+    /// cleared its receipt, so the page stays dirty. With writable shared
+    /// bindings too: the snapshot write-protected its pages, so a later
+    /// store faults (E3-8b).
     pub(crate) fn complete_writeback(&self, first: u64, last: u64) {
         self.complete_writeback_through(first, last, u64::MAX);
     }
@@ -2697,19 +2770,17 @@ impl MapState {
     pub(crate) fn complete_writeback_through(&self, first: u64, last: u64, installed: u64) -> bool {
         let mut inner = self.state.inner.lock();
         let mut deferred = false;
-        if inner.writable_shared == 0 {
-            let mut cursor = first;
-            while let Some((index, page)) = inner.pages.dirty(cursor, last).next() {
-                let flags = page.desc().pflags();
-                if flags & PG_RECEIPT != 0 {
-                    if flags & PG_RECEIPT_GEN != 0 && page.desc().dirty_gen() > installed {
-                        deferred = true;
-                    } else {
-                        inner.pages.set_dirty(index, false);
-                    }
+        let mut cursor = first;
+        while let Some((index, page)) = inner.pages.dirty(cursor, last).next() {
+            let flags = page.desc().pflags();
+            if flags & PG_RECEIPT != 0 {
+                if flags & PG_RECEIPT_GEN != 0 && page.desc().dirty_gen() > installed {
+                    deferred = true;
+                } else {
+                    inner.pages.set_dirty(index, false);
                 }
-                cursor = index + 1;
             }
+            cursor = index + 1;
         }
         if deferred {
             inner.writeback_cursor = inner.writeback_cursor.min(first);
@@ -3212,7 +3283,7 @@ impl MapState {
             inner.pages.range(first, last).next().is_some()
         };
         if cached {
-            self.revoke(first, last, true);
+            self.revoke(first, last, Revoke::Aliases);
             let mut inner = self.state.inner.lock();
             inner
                 .pages
@@ -3264,7 +3335,7 @@ impl MapState {
             self.refresh(&inner);
             old
         };
-        self.revoke(pages(size), pages(old), false);
+        self.revoke(pages(size), pages(old), Revoke::All);
     }
 
     /// Re-read poisoned pages that a binding covers and that lie within EOF.
@@ -3320,14 +3391,28 @@ impl MapState {
         }
     }
 
-    /// Remove the entries for file pages `[first, last)` in every binding
-    /// whose address space is live. With `aliases`, only entries that map
-    /// the cache page at their index. Bindings are visited in id order, one
+    /// Write-protect pages `[first, last)` before a mapped admission copies
+    /// them into a generation (docs/plans/e3-page-cache.md 11.2, E3-8b):
+    /// remove the writable entries of shared bindings that map the cache's
+    /// page, and wait for the TLB flush, so a store after this returns faults
+    /// and re-dirties the page (`MapInner::shared_fault`) instead of changing
+    /// bytes the copy has taken. A store before it is in the copy. Takes no heap
+    /// allocation: its leaf batch is a fixed array (`LeafBatch`).
+    pub(crate) fn write_protect(&self, first: u64, last: u64) {
+        if self.state.inner.lock().writable_shared != 0 {
+            self.revoke(first, last, Revoke::Writes);
+        }
+    }
+
+    /// Remove the entries for file pages `[first, last)` in each binding
+    /// whose address space is live, as `mode` selects them. Bindings are
+    /// visited in id order, one
     /// at a time: a PROCESS_MANAGER section revokes at most `REVOKE_WINDOW`
     /// pages of one binding and passes over at most `REVOKE_WINDOW` bindings
     /// that miss the range. A binding created between sections has a larger
-    /// id than the cursor, so a later section covers it. Allocates nothing.
-    fn revoke(&self, first: u64, last: u64, aliases: bool) {
+    /// id than the cursor, so a later section covers it. Takes no heap
+    /// allocation: its leaf batch is a fixed array (`LeafBatch`).
+    fn revoke(&self, first: u64, last: u64, mode: Revoke) {
         // The next section resumes at binding `id`, file page `resume`.
         let (mut id, mut resume) = (0u64, first);
         loop {
@@ -3343,7 +3428,8 @@ impl MapState {
                     };
                     let from = if rec.id == id { resume } else { first };
                     let (low, high) = (from.max(rec.pgoff), last.min(rec.pgoff + rec.pages));
-                    if low < high {
+                    // Only a shared writable binding can hold a writable entry.
+                    if low < high && (mode != Revoke::Writes || rec.writable_shared()) {
                         break (rec, low, high);
                     }
                     slot += 1;
@@ -3389,18 +3475,20 @@ impl MapState {
                                 let mut leaves = super::process_memory::LeafBatch::new();
                                 while let Some(page) = pt.next_mapped_page(from, end) {
                                     from = page.start_address().as_u64() + PAGE_SIZE;
-                                    if aliases {
-                                        let index = rec.index(page.start_address().as_u64());
-                                        if inner.pages.get(index).is_some_and(|page| page.dirty()) {
-                                            continue;
+                                    let index = rec.index(page.start_address().as_u64());
+                                    let cached = inner.pages.get(index);
+                                    let entry = pt.get_page_info(page);
+                                    let maps_cache = entry.is_some_and(|(frame, _)| cached.is_some_and(|page| page.frame == frame));
+                                    let keep = match mode {
+                                        Revoke::All => false,
+                                        Revoke::Aliases => cached.is_some_and(|page| page.dirty()) || !maps_cache,
+                                        Revoke::Writes => {
+                                            !maps_cache || !entry.is_some_and(|(_, flags)| flags.contains(PageTableFlags::WRITABLE))
                                         }
-                                        let mapped = pt.get_page_info(page).map(|(frame, _)| frame);
-                                        let cached = inner.pages.get(index).map(|page| page.frame);
-                                        if mapped.is_none() || cached != mapped {
-                                            continue;
-                                        }
+                                    };
+                                    if !keep {
+                                        revoke_entry(pt, page, &mut leaves);
                                     }
-                                    revoke_entry(pt, page, &mut leaves);
                                 }
                             }
                         }
@@ -3432,6 +3520,19 @@ fn live_space(pid: ProcessId, space: u64) -> Option<Arc<crate::memory::address_s
         })
     })
     .flatten()
+}
+
+/// The entries `MapState::revoke` removes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Revoke {
+    /// Each entry in the range: a shrink's pages past the new EOF.
+    All,
+    /// The entries that map a clean cache page at their index: aliases of a
+    /// page a mutation changed (5.4).
+    Aliases,
+    /// The writable entries of shared writable bindings that map the cache's
+    /// page: the write-protect before a mapped admission copies it (11.2).
+    Writes,
 }
 
 /// Remove one entry. Returns false when its descriptor and custody record
@@ -5723,7 +5824,11 @@ pub(crate) fn resolve_page(
         return FaultOutcome::Signal(SIGSEGV);
     }
     let page = Page::<Size4KiB>::containing_address(VirtAddr::new(address));
-    if let Some((_, flags)) = pt.get_page_info(page) {
+    // A store through a shared writable mapping's read-only entry: a load
+    // mapped the page, or a mapped admission write-protected it (11.2). The
+    // store re-dirties the page and makes the entry writable below.
+    let mut read_only = None;
+    if let Some((mapped, flags)) = pt.get_page_info(page) {
         if entry_permits(flags, access) {
             // Installed by a racing fault after this one was taken.
             crate::memory::tlb::flush_user_page(
@@ -5732,7 +5837,13 @@ pub(crate) fn resolve_page(
             );
             return FaultOutcome::Resolved;
         }
-        return FaultOutcome::NotFile;
+        if !matches!(access, Access::Write)
+            || !vma.flags.contains(MmapFlags::SHARED)
+            || super::process_memory::is_cow_page(flags)
+        {
+            return FaultOutcome::NotFile;
+        }
+        read_only = Some(mapped);
     }
     let object = &binding.handle;
     let Some(mut inner) = object.map.state.inner.try_lock() else {
@@ -5765,6 +5876,20 @@ pub(crate) fn resolve_page(
     }
     let prot = rec.prot;
     let shared = rec.shared;
+    if let Some(mapped) = read_only {
+        // The entry must map the cache's page; `permits` above found the
+        // binding writable.
+        if !shared || inner.pages.get(index).map(|page| page.frame) != Some(mapped) {
+            return FaultOutcome::NotFile;
+        }
+        inner.shared_fault(index, true, true);
+        object.map.refresh(&inner);
+        if pt.update_page_flags(page, entry_flags(prot, true)).is_err() {
+            return FaultOutcome::Signal(SIGBUS);
+        }
+        crate::memory::tlb::flush_user_page(pt.level_4_frame().start_address().as_u64(), page.start_address());
+        return FaultOutcome::Resolved;
+    }
     if let Ok(slot) = rec.parked.binary_search_by_key(&index, |(index, _)| *index) {
         let frame = rec.parked[slot].1.frame;
         let exclusive = !super::frame_metadata::frame_is_shared(frame);
@@ -5786,20 +5911,18 @@ pub(crate) fn resolve_page(
     let Ok(frame) = inner.fault_frame(index) else {
         return FaultOutcome::Signal(SIGBUS);
     };
-    object.map.state.resident.store(true, Ordering::Release);
     if prot.contains(Protection::EXEC) {
         inner.make_executable(index);
     }
-    if shared && prot.contains(Protection::WRITE) {
-        let cached = inner.pages.get(index).expect("resident file page");
-        // A new version: a writeback receipt for the old one no longer holds.
-        cached.desc().bump_version();
-        // Stores through this entry change the bytes without a fault.
-        cached.set(PG_ICACHE_CLEAN | PG_RECEIPT | PG_RECEIPT_GEN, false);
-        inner.pages.set_dirty(index, true);
-        object.map.state.dirty.store(true, Ordering::Release);
+    // A shared page is writable only for a store, which marks it dirty
+    // (9.5); a private one is copy-on-write.
+    let writable = shared && inner.shared_fault(index, prot.contains(Protection::WRITE), matches!(access, Access::Write));
+    object.map.refresh(&inner);
+    let mut flags = entry_flags(prot, shared);
+    if shared && !writable {
+        flags.remove(PageTableFlags::WRITABLE);
     }
-    if pt.map_page(page, frame, entry_flags(prot, shared)).is_err() {
+    if pt.map_page(page, frame, flags).is_err() {
         return FaultOutcome::Signal(SIGBUS);
     }
     FaultOutcome::Resolved

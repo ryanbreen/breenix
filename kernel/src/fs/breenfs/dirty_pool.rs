@@ -8,7 +8,7 @@
 //! frozen or installed pages settles the charge to the frames they hold.
 use super::super::commit_signal::{CommitSignal, WakeSignal};
 use crate::fs::errno::Errno;
-use crate::memory::dirty_limit::{ArrivalQueue, DirtyCount, Limits, MountCharge};
+use crate::memory::dirty_limit::{ArrivalQueue, DirtyCount, Limits, MountCharge, StoreCharge};
 use crate::syscall::errno::ENOMEM;
 use alloc::{
     sync::{Arc, Weak},
@@ -133,6 +133,14 @@ impl DirtyPool {
         charged
     }
 
+    /// Charge `pages` of `mount` without the check: a mapped admission, whose
+    /// progress is what releases the charges of the pages it stages (E3-8b).
+    pub(super) fn charge_unchecked(&self, mount: &DirtyMount, pages: u64) {
+        self.count.charge_unchecked(&mount.charge, pages);
+        #[cfg(test)]
+        self.peak.fetch_max(self.count.charged(), Ordering::AcqRel);
+    }
+
     #[cfg(test)]
     pub(super) fn peak(&self) -> u64 {
         self.peak.load(Ordering::Acquire)
@@ -205,6 +213,12 @@ pub(super) struct DirtyMount {
     signal: Arc<CommitSignal>,
     /// A throttled writer asked this mount to freeze; its worker takes it.
     asked: AtomicBool,
+    /// The mount's cache frames that hold stores through shared writable
+    /// mappings (`StoreCharge`, docs/plans/e3-page-cache.md 11.5, E3-8b).
+    mapped: AtomicU64,
+    /// The mount latched read-only: its pages leave the count (11.5), so a
+    /// store fault no longer charges.
+    latched: AtomicBool,
 }
 
 impl DirtyMount {
@@ -214,6 +228,8 @@ impl DirtyMount {
             pool,
             signal,
             asked: AtomicBool::new(false),
+            mapped: AtomicU64::new(0),
+            latched: AtomicBool::new(false),
         })
         .map_err(|_| Errno(ENOMEM))?;
         let mut mounts = pool.mounts.lock();
@@ -242,9 +258,46 @@ impl DirtyMount {
         self.asked.swap(false, Ordering::AcqRel)
     }
 
+    /// Whether a throttled writer asked this mount to freeze, leaving the
+    /// ask for the freeze to take.
+    pub(super) fn asked(&self) -> bool {
+        self.asked.load(Ordering::Acquire)
+    }
+
+    /// The mount's cache frames that hold mapped stores (E3-8b).
+    pub(super) fn mapped(&self) -> u64 {
+        self.mapped.load(Ordering::Acquire)
+    }
+
+    /// The mount latched read-only: store faults stop charging (11.5).
+    pub(super) fn latch(&self) {
+        self.latched.store(true, Ordering::Release);
+    }
+
     /// Keep an ask a refused pass took, for the pass that retries it.
     pub(super) fn ask(&self) {
         self.asked.store(true, Ordering::Release);
+    }
+}
+
+/// A store fault charges its frame at once, without the check, and the
+/// mount's settle keeps that charge while the frame holds the store
+/// (docs/plans/e3-page-cache.md 11.5, E3-8b). A cleaned frame's charge goes
+/// at the next settle, which runs under the mount's exclusion: releasing it
+/// here could race that settle under its count. A latched mount's frames are not
+/// charged.
+impl StoreCharge for DirtyMount {
+    fn stored(&self, pages: u64) {
+        self.mapped.fetch_add(pages, Ordering::AcqRel);
+        if !self.latched.load(Ordering::Acquire) {
+            self.pool.count.charge_unchecked(&self.charge, pages);
+            #[cfg(test)]
+            self.pool.peak.fetch_max(self.pool.count.charged(), Ordering::AcqRel);
+        }
+    }
+
+    fn cleaned(&self, pages: u64) {
+        let _ = self.mapped.fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| Some(held.saturating_sub(pages)));
     }
 }
 

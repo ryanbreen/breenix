@@ -87,7 +87,7 @@ impl VNode {
             incarnation,
             size: Arc::try_new(AtomicU64::new(size))
                 .map_err(|_| Errno(crate::syscall::errno::ENOMEM))?,
-            map: MapState::new(size, durable_epoch, filesystem.clone())?,
+            map: MapState::new(size, durable_epoch, filesystem.clone(), None)?,
             filesystem,
             times: Mutex::new(times),
             backend_pin: pin,
