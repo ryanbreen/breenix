@@ -8,10 +8,12 @@
 //!
 //! # Baselines (§3.2)
 //!
-//! A syscall holds one preemption level, the syscall brake, for its whole
-//! length. Syscall entry records that as the thread's baseline
-//! ([`enter_syscall`]); the return to user mode clears it
-//! ([`leave_syscall`]). Kernel threads run at baseline 0. A kernel thread
+//! A braked syscall holds one preemption level, the syscall brake, for its
+//! whole length; a preemptible one (`syscall::class`, E2.10) holds 0 levels
+//! between its entry and its return path, which runs braked. Syscall entry
+//! records the class's levels as the thread's baseline ([`enter_syscall`]),
+//! the return path records the brake ([`return_braked`]), and the return to
+//! user mode clears it ([`leave_syscall`]). Kernel threads run at baseline 0. A kernel thread
 //! that must keep its CPU except while it sleeps, as a syscall does, holds a
 //! [`Braked`] guard, which raises the depth and the baseline together.
 //!
@@ -330,14 +332,28 @@ pub fn receipt_count(cpu: usize) -> u64 {
 
 // ----------------------------------------------------------------- baselines
 
-/// Syscall entry: the syscall brake is the thread's baseline. Syscalls run
-/// with interrupts enabled on both architectures (x86 since design §4.3), so
-/// a park with them masked inside a syscall is `IrqsMasked`.
-pub(crate) fn enter_syscall() {
-    if let Some(thread) = current_thread() {
-        thread.park.baseline.store(1, Ordering::Relaxed);
-        thread.park.baseline_irqs_masked.store(false, Ordering::Relaxed);
-    }
+/// Syscall entry: the levels the syscall holds while it runs are `thread`'s
+/// baseline. Syscalls run with interrupts enabled on both architectures (x86
+/// since design §4.3), so a park with them masked inside a syscall is
+/// `IrqsMasked`.
+pub(crate) fn enter_syscall(thread: &super::thread::Thread, levels: u32) {
+    thread.park.baseline.store(levels, Ordering::Relaxed);
+    thread.park.baseline_irqs_masked.store(false, Ordering::Relaxed);
+}
+
+/// Syscall entry's kill custody (`park_core::enter_syscall`), on this
+/// kernel's hooks.
+pub(crate) fn enter_syscall_custody(custody: &impl park_core::CustodyHooks, baseline: u32) {
+    park_core::enter_syscall(&HOOKS, custody, baseline);
+}
+
+/// The start of a syscall's return path (`park_core::return_braked`): a
+/// syscall that ran at `baseline` takes the syscall brake back, and the
+/// thread's baseline is the brake's until the return to user mode. The
+/// level is raised before the baseline's per-CPU read of the thread.
+#[inline]
+pub(crate) fn return_braked(baseline: u32) {
+    park_core::return_braked(&HOOKS, baseline);
 }
 
 /// The return to user mode: no syscall brake from here on.

@@ -1941,6 +1941,40 @@ The builder resolved these details against the code. Each has one sentence of re
     the rig, and on the R240 after the batched flash.
 - **Boot.** One ARM64 QEMU boot per class, of the cases that class reaches: preemption in the middle of a
   syscall is a timing effect. x86 gets its evidence at the flash.
+- **E2.10a's deviations (DEV-39(2)).** Nine details the code decided. 0 of the 9 changes a data
+  structure, an interface, a lock order or a phase boundary.
+  - *The entry's level is a pin.* Entry still takes its one level for both classes; custody releases it
+    for a preemptible class once the thread's baseline is recorded (`park_core::enter_syscall`), and the
+    return path takes it back for both classes (`park_core::return_braked`). Reason: the shared entry and
+    return code's per-CPU reads (§4.5's audit of `handler.rs` and `syscall_entry.rs`, including
+    `irq_log::flush_local_try`) then stay pinned, and only the handler runs at depth 0.
+  - *The custody wait's waker.* The withdrawal's wake is issued by `scheduler::claim_process_threads_for_kill`
+    after it releases the claims, outside the scheduler lock, not inside `release_kill_claim`. Reason: a
+    waiter publishes under the custody queue's lock and then takes the scheduler's, so a wake under the
+    scheduler lock would invert that order on ARM64.
+  - *The nofault flag stays per CPU in 10a.* Reason: its only setter, `write_user_bytes_nofault`, runs
+    with interrupts masked, so no thread is preempted while it is set, and class a's copies do not use it.
+    The class that converts the signal-frame writers moves it to the thread.
+  - *No `CpuPin` guard type in 10a.* Reason: class a's per-CPU reads are all inside interrupt-masked
+    sections (`arch_without_interrupts`, the scheduler lock), which pin more strongly, and
+    `task::thread::CpuPin` already names a thread's placement; a class that needs the guard gives it
+    another name. <!-- claim-lint:ok: tests/syscall_class_structure.rs checks it, in per_cpu_reads_stay_on_the_shrinking_allowlist and converted_arm64_wrappers_have_no_unpinned_per_cpu_read. -->
+  - *PROCESS_MANAGER in class a.* getppid and getpid's fallback take it, and it is a raw spin lock until
+    E2.6b reaches `process/`. Reason: its guard masks interrupts on ARM64 and raises the depth on x86, so
+    its holder cannot be preempted, which is what condition 1 protects.
+  - *Class a's handlers move.* getpid, gettid, getppid and uname move from `syscall/handlers.rs`, which is
+    on the raw-lock allowlist, to `syscall/leaf.rs`. Reason: the allowlist test checks converted modules
+    by file.
+  - *Groups b-f.* Arms the design does not name are in f. Reason: the table must class each arm now;
+    each later PR reads its group's handlers before it converts it.
+  - *The kernel test.* It is a `boot_tests` registry test, as E2.3's and E2.9's fixed-point tests are, and
+    it runs getpid through `handle_el0_syscall` from a process's thread in kernel mode
+    (`arch_impl/aarch64/user_space_probe.rs`) rather than from an `svc` at EL0. Reason: the serial
+    boot-test stage runs before user space, and the full handler's first-syscall marker would report EL0
+    falsely.
+  - *RSP0.* The code reading found no path where only the syscall return sets RSP0: each write of the
+    per-CPU kernel stack top writes TSS.RSP0 with it (`per_cpu::update_tss_rsp0`; boot and AP start-up
+    set both), so the two removed writes stored the value RSP0 already held.
 
 ### E2.11: retire the brake
 

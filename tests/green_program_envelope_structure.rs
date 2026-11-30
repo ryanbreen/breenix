@@ -559,11 +559,12 @@ const AARCH64_SYSCALL_ENTRY_RS: &str = "kernel/src/arch_impl/aarch64/syscall_ent
 /// Returns `(variant_name, is_enosys_stub)` for every named `SyscallNumber`
 /// variant in the table.
 fn x86_syscall_census(source: &str) -> Vec<(String, bool)> {
-    let anchor = "match SyscallNumber::from_u64(syscall_num) {";
+    // E2.10a decodes the number once, before custody, as `number`.
+    let anchor = "let result = match number {";
     let start = source
         .find(anchor)
         .unwrap_or_else(|| {
-            panic!("{SYSCALL_HANDLER_RS} dispatches on SyscallNumber::from_u64(syscall_num)")
+            panic!("{SYSCALL_HANDLER_RS} dispatches on the decoded `number`")
         })
         + anchor.len();
     let block = brace_match_from(source, start);

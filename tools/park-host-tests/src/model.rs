@@ -10,6 +10,7 @@
 
 use crate::event_queue::{EventQueue, Hooks};
 use crate::park_core::{
+    CustodyHooks,
     classify, exit_switch, Arrival, ContextInputs, ExitSwitch, ExitThread, ParkContext, ParkHooks, Phase, Point, SignalEnd,
     WaitMode, WaitWord,
 };
@@ -43,6 +44,9 @@ pub enum Action {
     /// An interrupt exit with a reschedule pending: it samples the depth and,
     /// at depth 0, makes the production exit decision (`exit_switch`).
     InterruptExit,
+    /// The kill that claimed the thread at syscall entry is withdrawn, and
+    /// the withdrawal wakes the custody queue (queue 0) through the inbox.
+    Withdraw,
 }
 
 /// Where an action happens.
@@ -65,6 +69,11 @@ pub enum Event {
     Requeued,
     Sleep { depth: u32, irqs: bool },
     Receipt(ParkContext),
+    /// A halt as the current thread, not a park: at this depth, with this
+    /// many custody sections open.
+    Halt { depth: u32, custody: u64 },
+    /// A park's switch, with this many custody sections open.
+    SleptInCustody(u64),
 }
 
 pub struct Model {
@@ -87,6 +96,9 @@ pub struct Model {
     /// Transitions from blocked to runnable.
     pub becomes_runnable: Cell<u32>,
     pub inputs: Cell<Option<ContextInputs>>,
+    /// Kill custody: sections open, and whether a kill claims the thread.
+    custody: Cell<u64>,
+    claimed: Cell<bool>,
 }
 
 impl Model {
@@ -111,7 +123,32 @@ impl Model {
             sleeps: Cell::new(0),
             becomes_runnable: Cell::new(0),
             inputs: Cell::new(None),
+            custody: Cell::new(0),
+            claimed: Cell::new(false),
         }
+    }
+
+    /// A thread entering a syscall from user mode: baseline 0, the entry's
+    /// one level held, interrupts as the architecture's entry leaves them
+    /// (enabled on ARM64, masked on x86). Queue 0 is the custody queue.
+    pub fn syscall_entry(irqs: bool) -> Self {
+        let model = Self::new(1, 0);
+        model.depth.set(1);
+        model.irqs.set(irqs);
+        model
+    }
+
+    /// A kill claims the thread while it is in user mode.
+    pub fn claim(&self) {
+        self.claimed.set(true);
+    }
+
+    pub fn custody(&self) -> u64 {
+        self.custody.get()
+    }
+
+    pub fn baseline(&self) -> u32 {
+        self.baseline.get()
     }
 
     /// An x86 syscall: baseline 1, entered with interrupts masked.
@@ -212,6 +249,10 @@ impl Model {
                 if depth == 0 {
                     self.involuntary_switch();
                 }
+            }
+            Action::Withdraw => {
+                self.claimed.set(false);
+                self.queues[0].wake_all_deferred(self);
             }
         }
     }
@@ -368,6 +409,7 @@ impl ParkHooks for Model {
     /// thread runs again once it is runnable.
     fn sleep(&self) {
         self.events.borrow_mut().push(Event::Sleep { depth: self.depth.get(), irqs: self.irqs.get() });
+        self.events.borrow_mut().push(Event::SleptInCustody(self.custody.get()));
         self.irqs.set(true);
         self.sleeps.set(self.sleeps.get() + 1);
         assert!(self.sleeps.get() < 16, "the wait slept with nothing left to end it");
@@ -390,5 +432,44 @@ impl ParkHooks for Model {
     fn point(&self, point: Point) {
         self.events.borrow_mut().push(Event::Point(point, self.depth.get()));
         self.run_script(At::Point(point));
+    }
+}
+
+/// The thread's kill custody at syscall entry, as `KillCustody` keeps it: a
+/// count of open sections and the claim.
+impl CustodyHooks for Model {
+    fn try_open(&self) -> bool {
+        if self.claimed.get() {
+            return false;
+        }
+        self.custody.set(self.custody.get() + 1);
+        true
+    }
+
+    fn claimed(&self) -> bool {
+        self.claimed.get()
+    }
+
+    fn withdrawals(&self) -> &EventQueue {
+        &self.queues[0]
+    }
+
+    fn site(&self) -> u64 {
+        0
+    }
+
+    fn record_baseline(&self, levels: u32) {
+        self.baseline.set(levels);
+    }
+
+    /// A halt as the current thread: interrupts on for it, the script's
+    /// sleeping arrivals happen, then the thread runs on.
+    fn halt(&self) {
+        self.events.borrow_mut().push(Event::Halt { depth: self.depth.get(), custody: self.custody.get() });
+        self.irqs.set(true);
+        self.sleeps.set(self.sleeps.get() + 1);
+        assert!(self.sleeps.get() < 16, "the halt loop never ended");
+        self.run_script(At::Asleep(self.sleeps.get()));
+        self.drain_inbox();
     }
 }

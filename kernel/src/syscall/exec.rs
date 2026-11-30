@@ -355,8 +355,8 @@ pub(crate) fn try_box<T>(value: T) -> Result<Box<T>, &'static str> {
 
 /// Whether a SIGKILL is pending for the calling thread's process. An exec or
 /// spawn reading a program image for it can stop: the process dies at this
-/// syscall's return whatever the call does (`KillCustody::enter_syscall`).
-/// Never waits for the process manager, so it may be asked with a filesystem
+/// syscall's return whatever the call does (`KillCustody::enter_syscall_as`).
+/// It does not wait for the process manager, so it may be asked with a filesystem
 /// lock held; while the manager is busy the answer is no.
 pub(crate) fn caller_killed() -> bool {
     let Some(thread_id) = crate::task::scheduler::current_thread_id() else {

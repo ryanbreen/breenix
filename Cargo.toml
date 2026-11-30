@@ -961,6 +961,9 @@ name = "sync_lock_types_structure"
 name = "syscall_entry_order_structure"
 
 [[test]]
+name = "syscall_class_structure"
+
+[[test]]
 name = "syscall_return_register_structure"
 
 [[test]]

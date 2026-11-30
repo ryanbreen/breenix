@@ -10551,6 +10551,19 @@ fn test_caught_signal_frame_fault_parks_and_completes_once() -> TestResult {
     }
 }
 
+/// E2.10a's fixed-point preemption kernel test
+/// (`arch_impl::aarch64::user_space_probe`).
+fn test_converted_syscall_is_preempted_and_resumes_intact() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch_impl::aarch64::user_space_probe::converted_syscall_is_preempted_and_resumes_intact()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Pass
+    }
+}
+
 /// E2.9's nofault-copy kernel test (`arch_impl::aarch64::user_space_probe`).
 fn test_nofault_copy_that_would_wait_takes_its_fixup() -> TestResult {
     #[cfg(target_arch = "aarch64")]
@@ -10656,6 +10669,17 @@ static PROCESS_TESTS: &[TestDef] = &[
     TestDef {
         name: "caught_signal_frame_fault_parks_and_completes_once",
         func: test_caught_signal_frame_fault_parks_and_completes_once,
+        arch: Arch::Aarch64,
+        timeout_ms: 15000,
+        stage: TestStage::SerialBoot,
+    },
+    // E2.10a: a converted syscall is preempted at a named point inside its
+    // handler and resumes with its result intact
+    // (arch_impl::aarch64::user_space_probe). SerialBoot, as the probes
+    // above, for its process's frames and receipt.
+    TestDef {
+        name: "converted_syscall_is_preempted_and_resumes_intact",
+        func: test_converted_syscall_is_preempted_and_resumes_intact,
         arch: Arch::Aarch64,
         timeout_ms: 15000,
         stage: TestStage::SerialBoot,
