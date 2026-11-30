@@ -699,7 +699,7 @@ pub fn dump_loopback_state() {
         crate::task::scheduler::enqueue_stalled_reclaimed(),
     );
     crate::serial_println!(
-        "net: udp_rx_alloc_drops={} icmp_rx_reply_drops={} arp_rx_requeue_alloc_drops={}",
+        "net: udp_rx_alloc_drops={} icmp_rx_reply_drops={} arp_pending_drops={}",
         crate::socket::udp::rx_alloc_drops(),
         icmp::rx_reply_drops(),
         arp_pending::counted_drops(),

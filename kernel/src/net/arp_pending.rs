@@ -32,7 +32,7 @@ struct PendingArpPacket {
     ip_packet: Vec<u8>,
 }
 
-static ARP_RX_REQUEUE_ALLOC_DROPS: AtomicU64 = AtomicU64::new(0);
+static ARP_PENDING_DROPS: AtomicU64 = AtomicU64::new(0);
 static ARP_PENDING_QUEUE: Mutex<Vec<PendingArpPacket>> = Mutex::new(Vec::new());
 
 pub(super) fn enqueue_arp_pending_packet(
@@ -70,7 +70,6 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
         let _guard = super::net_lock_guard();
         let mut queue = ARP_PENDING_QUEUE.lock();
         let packets = core::mem::take(&mut *queue);
-        super::LOOPBACK_QUEUE_BYTES.store(0, Ordering::Relaxed);
         drop(queue);
         packets
     };
@@ -86,11 +85,15 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
         if packet.queued_at_ms < cutoff_ms {
             return false;
         }
-        if packet.next_hop == *next_hop {
-            super::send_ethernet(mac, ethernet::ETHERTYPE_IPV4, &packet.ip_packet).is_err()
-        } else {
-            true
+        if packet.next_hop != *next_hop {
+            return true;
         }
+        // The cache now holds this hop's address, so later sends bypass the
+        // queue and no later reply is due to replay a packet put back.
+        if super::send_ethernet(mac, ethernet::ETHERTYPE_IPV4, &packet.ip_packet).is_err() {
+            ARP_PENDING_DROPS.fetch_add(1, Ordering::Relaxed);
+        }
+        false
     });
 
     if remaining.is_empty() {
@@ -101,11 +104,9 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
     let mut queue = ARP_PENDING_QUEUE.lock();
     let mut remaining = remaining.into_iter();
     while let Some(packet) = remaining.next() {
-        if queue.len() >= MAX_ARP_PENDING_QUEUE_SIZE {
-            break;
-        }
-        if queue.try_reserve(1).is_err() {
-            ARP_RX_REQUEUE_ALLOC_DROPS.fetch_add(1 + remaining.len() as u64, Ordering::Relaxed);
+        // Other contexts may have refilled the queue since it was taken.
+        if queue.len() >= MAX_ARP_PENDING_QUEUE_SIZE || queue.try_reserve(1).is_err() {
+            ARP_PENDING_DROPS.fetch_add(1 + remaining.len() as u64, Ordering::Relaxed);
             break;
         }
         queue.push(packet);
@@ -113,7 +114,8 @@ pub(crate) fn flush_arp_pending_packets(next_hop: &[u8; 4], mac: &[u8; 6]) {
     drop(queue);
 }
 
-/// Queued packets dropped and counted.
+/// Accepted packets dropped before the device took them, other than by
+/// expiry: a refused replay, or a requeue with no slot.
 pub(super) fn counted_drops() -> u64 {
-    ARP_RX_REQUEUE_ALLOC_DROPS.load(Ordering::Relaxed)
+    ARP_PENDING_DROPS.load(Ordering::Relaxed)
 }

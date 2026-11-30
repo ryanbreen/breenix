@@ -3878,7 +3878,7 @@
     "flush_arp_pending_packets"
    ],
    "status": "converted",
-   "reason": "The ARP pending queue reserves one slot before each push and returns ENOBUFS without queueing. A requeue reserves each slot and counts the rest in ARP_RX_REQUEUE_ALLOC_DROPS."
+   "reason": "The ARP pending queue reserves one slot before each push and returns ENOBUFS without queueing. A replay send_ethernet refuses, and a requeue with no free or reservable slot, count each packet dropped in ARP_PENDING_DROPS."
   },
   {
    "file": "kernel/src/net/packet.rs",
