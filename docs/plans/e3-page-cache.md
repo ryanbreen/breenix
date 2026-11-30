@@ -2976,7 +2976,9 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
 - **E3-10, buffers below a frame (14).** A buffer of a frame or more is a block of frames (a 16 KiB node
   is order 2, a 4 KiB ext2 block order 0); a smaller one, such as the 512-byte sectors a commit stages for
   its nodes and the superblock rings, stays a slab object, because a frame for each sector would charge
-  eight times its bytes. The shrinker frees whole frames only from the frame-backed buffers.
+  eight times its bytes. The shrinker frees whole frames only from the frame-backed buffers, and it
+  counts and stops on those frames alone, because a slab entry's bytes and each entry's index overhead
+  return no frame when it drops (#3392 review).
 - **E3-10, the charge (14).** `BUFFER_OVERHEAD` is computed from the types: a whole leaf of index slots,
   the leaf's directory record and the `Arc`'d `Buffer`, because a lone entry can keep a leaf to itself
   between merges; a buffer's own bytes are charged as the frames (or slab bytes) it holds.

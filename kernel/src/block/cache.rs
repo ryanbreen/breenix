@@ -196,6 +196,11 @@ mod frames {
             let at = crate::memory::physical_memory_offset().as_u64() + lease.pfn() * FRAME as u64;
             Some(Self { lease: Some(lease), bytes: at as *mut u8, len: 0 })
         }
+
+        /// The frames the block holds, which its drop returns.
+        pub fn frames(&self) -> usize {
+            1 << self.lease.as_ref().map_or(0, |lease| lease.order())
+        }
     }
 
     #[cfg(any(target_os = "none", target_os = "breenix"))]
@@ -222,6 +227,11 @@ mod frames {
             // SAFETY: the layout has a nonzero size.
             let bytes = unsafe { alloc::alloc::alloc(layout) };
             (!bytes.is_null()).then_some(Self { layout, bytes, len: 0 })
+        }
+
+        /// The frames the block stands in for, which its drop returns.
+        pub fn frames(&self) -> usize {
+            self.layout.size() / FRAME
         }
     }
 
@@ -292,6 +302,15 @@ impl Storage {
         }
     }
 
+    /// The frames dropping this storage returns: a slab object's bytes go
+    /// back to the slab, which gives whole frames back on its own (E1 7.2).
+    fn frames(&self) -> usize {
+        match self {
+            Self::Frames(block) => block.frames(),
+            Self::Heap(_) => 0,
+        }
+    }
+
     fn as_slice(&self) -> &[u8] {
         match self {
             Self::Frames(block) => block.as_slice(),
@@ -340,7 +359,9 @@ impl Drop for Charge {
 pub struct Buffer {
     bytes: Storage,
     len: usize,
-    charge: Charge,
+    // Held, not read: its drop returns the buffer's charge, also after a
+    // write has detached the snapshot from its key.
+    _charge: Charge,
 }
 
 impl Deref for Buffer {
@@ -354,7 +375,7 @@ impl Deref for Buffer {
 impl Buffer {
     fn try_snapshot(bytes: &[u8], charge: Charge) -> Result<Arc<Self>, BlockError> {
         let copy = Storage::try_copy(bytes)?;
-        Arc::try_new(Self { bytes: copy, len: bytes.len(), charge }).map_err(|_| BlockError::OutOfMemory)
+        Arc::try_new(Self { bytes: copy, len: bytes.len(), _charge: charge }).map_err(|_| BlockError::OutOfMemory)
     }
 }
 
@@ -633,15 +654,17 @@ impl State {
         self.link_newest(key);
     }
 
+    /// The next newer key, and for an unpinned entry with no waiter, the
+    /// frames its removal returns.
     fn reclaimable(&self, key: Key) -> (Option<Key>, Option<usize>) {
         let Entry { status: BufferState::Clean { buffer, newer, .. }, waiters, .. } =
             self.buffers.get(&key).expect("LRU key")
         else {
             unreachable!("LRU links only clean entries");
         };
-        let size = (*waiters == 0 && Arc::strong_count(buffer) == 1)
-            .then_some(buffer.charge.size);
-        (*newer, size)
+        let frames = (*waiters == 0 && Arc::strong_count(buffer) == 1)
+            .then(|| buffer.bytes.frames());
+        (*newer, frames)
     }
 
     fn reserve_charge(
@@ -657,8 +680,8 @@ impl State {
         while resident.load(Ordering::Relaxed) > bound - size {
             let mut victim = self.oldest?;
             loop {
-                let (newer, size) = self.reclaimable(victim);
-                if size.is_some() {
+                let (newer, frames) = self.reclaimable(victim);
+                if frames.is_some() {
                     break;
                 }
                 victim = newer?;
@@ -672,27 +695,28 @@ impl State {
         })
     }
 
-    /// Drop clean, unpinned entries from the LRU's cold end until their
-    /// charged bytes reach `target_frames` frames, visiting at most
-    /// `target_frames + SHRINK_BATCH` entries. Returns the whole frames given back.
+    /// Drop clean, unpinned entries from the LRU's cold end until the frames
+    /// their storage holds reach `target_frames`, visiting at most
+    /// `target_frames + SHRINK_BATCH` entries. Returns those frames: a
+    /// slab-backed entry and each entry's index overhead return 0 frames
+    /// here (#3392 review).
     fn shrink(&mut self, target_frames: usize) -> usize {
-        let goal = target_frames.saturating_mul(FRAME_BYTES);
         let budget = target_frames.saturating_add(SHRINK_BATCH);
         let (mut freed, mut visits, mut next) = (0, 0, self.oldest);
-        while freed < goal && visits < budget {
+        while freed < target_frames && visits < budget {
             let Some(key) = next else {
                 break;
             };
-            let (newer, size) = self.reclaimable(key);
+            let (newer, frames) = self.reclaimable(key);
             next = newer;
             visits += 1;
             #[cfg(test)] measurement::shrink_visit();
-            if let Some(size) = size {
-                freed += size;
+            if let Some(frames) = frames {
+                freed += frames;
                 self.remove(key);
             }
         }
-        freed / FRAME_BYTES
+        freed
     }
 }
 
