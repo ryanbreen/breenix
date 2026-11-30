@@ -31,7 +31,7 @@ use crate::{
         BlockDevice, BlockError,
     },
     fs::{attrs::InodeAttrs, errno::Errno, vfs::*},
-    memory::file_map::{FillBatch, FillPage, MapState, MapWeak},
+    memory::file_map::{FillBatch, FillPage, GenFrame, MapState, MapWeak},
     syscall::errno::*,
 };
 use alloc::{
@@ -932,6 +932,9 @@ struct NodeState {
 #[derive(Default)]
 struct GenPages {
     pages: DirtyPages,
+    // The file's page cache, whose frames `pages` shares (E3-8): adoption
+    // cleans them there once the generation is durable and adopted.
+    cache: Option<MapWeak>,
     reserved_metadata: u64,
     // This generation truncated the file while an older generation was
     // frozen: that generation's pages from this index on are not its bytes.
@@ -981,6 +984,21 @@ impl AdmissionError {
 struct FrozenPages {
     nodes: OrderedMap<u64, GenPages>,
     bytes: u64,
+    // The generation these pages are (docs/plans/e3-page-cache.md 11.1).
+    generation: u64,
+}
+impl FrozenPages {
+    /// The generation is durable and the open view has adopted it (11.2):
+    /// the cache pages its maps share become clean, so they stay cached and
+    /// reclaim may take them. Runs with no mount lock held.
+    fn adopt(&self) {
+        for (_, node) in &self.nodes {
+            preemption_point();
+            if let Some(cache) = node.cache.as_ref().and_then(MapWeak::upgrade) {
+                cache.adopt_generation(self.generation, node.pages.frames());
+            }
+        }
+    }
 }
 /// The reservation ledger, shared by foreground admission and the frozen
 /// generation's publication (design 2.8: admission counts both generations'
@@ -2035,6 +2053,17 @@ impl<W: Wait> MountState<W> {
         };
         self.failure = Some((branch, error.0));
         self.failed = true;
+        // The open generation, and the frozen one if any, will not be
+        // published: each file whose changes they hold sees EIO once from an
+        // fsync through each description that predates this (docs/plans/
+        // e3-page-cache.md 11.6). Allocates nothing.
+        // claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs each_description_sees_a_failed_generation_once.
+        let frozen = self.pending.as_ref().map(|pages| pages.nodes.keys());
+        for ino in self.dirty.keys().chain(self.dirty_nodes.iter()).chain(frozen.into_iter().flatten()) {
+            if let Some(kept) = self.caches.get(ino) {
+                kept.map.note_wb_err();
+            }
+        }
         if let Some(failure) = publication {
             log::error!("[breenfs] failure branch={} errno={} generation={} mount={} substep={:?} block_error={:?}; latched read-only",
                 branch, error.0, self.durable.generation, self.mount, failure.step, failure.block_error);
@@ -2157,6 +2186,14 @@ impl<W: Wait> MountState<W> {
             }
         }
         if result.is_ok() {
+            // The generation that last changed each object's file (docs/plans/
+            // e3-page-cache.md 11.6), for fsync's shortcut.
+            let generation = self.open_generation();
+            for ino in objects {
+                if let Some(kept) = self.caches.get(ino) {
+                    kept.map.note_change(generation);
+                }
+            }
             self.signal.worker.wake();
         }
         result.map_err(|error| if partial { Errno(EIO) } else { errno(error) })
@@ -2329,6 +2366,23 @@ impl<W: Wait> MountState<W> {
     fn reserve_dirty(&mut self, ino: u64) -> Result<(), Errno> {
         self.dirty.try_get_or_insert_with(ino, GenPages::default).map_err(|_| Errno(ENOMEM))?;
         self.dirty_nodes.reserve_inserts(1).map_err(|_| Errno(ENOMEM))
+    }
+    /// Record the frames a write through the page cache published as the
+    /// open generation's pages of `ino` (E3-8), in the room the write's
+    /// preparation reserved (`reserve_dirty`, `DirtyPages::reserve_shares`).
+    /// Allocates nothing; the entry the preparation made is still there,
+    /// since the exclusion has been held since.
+    /// claim-lint:ok: kernel/src/fs/breenfs/vfs.rs write_part and resize, which reserve the entry and its room before publishing.
+    fn share_pages(&mut self, ino: u64, written: impl Iterator<Item = (u64, GenFrame)>) {
+        let Some(open) = self.dirty.get_mut(&ino) else {
+            self.fail("write-pages", Errno(EIO));
+            return;
+        };
+        let before = open.pages.bytes();
+        for (index, frame) in written {
+            open.pages.insert_shared(index, frame);
+        }
+        self.dirty_bytes = self.dirty_bytes - before + open.pages.bytes();
     }
     fn finish_data(&mut self, ino: u64, reservation: DataGrant, result: Result<(), Errno>) -> Result<(), Errno> {
         let DataGrant { grant, metadata, first_write_space, funded_debt, replay_space, drain_growth } = reservation;
@@ -4038,7 +4092,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             }
             None => None,
         };
+        let fresh = cached.is_none();
         let node = self.new_node(ino, inode, state.durable.generation, cached)?;
+        if fresh {
+            // The inode may have changed in a generation not yet durable
+            // before this cache existed (docs/plans/e3-page-cache.md 11.6).
+            node.map.note_change(state.open_generation());
+        }
         // Every write and resize since the cache was kept went through a
         // VNode sharing it, so its size is the inode's; a cache that saw
         // another size drops its unbound pages.
@@ -4403,17 +4463,18 @@ impl<W: Wait + 'static> BreenFs<W> {
                 admitted = self.finish_trim(cost, admitted, node.ino, end, split)?;
             }
         }
-        let (mut state, (inode, offset, length, grant, before, prepared)) = self.reserve_with_pressure(
+        let (mut state, ((inode, old_size), offset, length, grant, before, prepared)) = self.reserve_with_pressure(
             cost, admitted,
             || self.admit_data(node.ino, touched_bytes(bytes.len()), split, cost),
             |state| {
                 let mut inode = state.regular(node.ino)?;
+                let old_size = inode.size;
                 let offset = match req.at {
                     WriteAt::Offset(offset) => offset,
                     WriteAt::Append => inode.size,
                 };
                 if bytes.is_empty() || (req.limit != u64::MAX && offset >= req.limit) {
-                    return Ok((inode, offset, 0, None, None, None));
+                    return Ok(((inode, old_size), offset, 0, None, None, None));
                 }
                 let length = (req.limit - offset).min(bytes.len() as u64) as usize;
                 let end = offset.checked_add(length as u64)
@@ -4437,7 +4498,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                     (Some(state.reserve_data(node.ino, offset, length, Operation::Allocate, first_data)?),
                         before, Some(prepared))
                 };
-                Ok((inode, offset, length, grant, before, prepared))
+                Ok(((inode, old_size), offset, length, grant, before, prepared))
             },
         )?;
         let _edit = self.inner.costs.span(cost, CostPhase::Edit);
@@ -4452,16 +4513,61 @@ impl<W: Wait + 'static> BreenFs<W> {
             state.reservations.release(grant.grant);
             return Err(Errno(ENOMEM).into());
         }
-        let result = self.edit_pages(&mut state, node.ino, "write-read-metadata", &mut staged,
-            |open, read| open.pages.write(offset, &bytes[..length], read));
+        // The write goes through the page cache (docs/plans/e3-page-cache.md
+        // 7.2, 11.1; E3-8): every page, frame, tree node and dirty-map entry
+        // its publication takes is prepared here, and the frozen generation's
+        // copies of frames it shares, before any page changes. A page the
+        // write only partly covers below the old EOF starts from its current
+        // bytes: this generation's, the frozen one's, else the open view's.
+        // claim-lint:ok: tools/breenfs-host-tests/src/dirty_frames.rs a_write_refused_a_frame_keeps_the_earlier_write.
+        let block = BLOCK_SIZE as u64;
+        let (first, last) = (offset / block, (offset + length as u64).div_ceil(block));
+        let end = offset + length as u64;
+        let partial = |index: u64| {
+            let (start, stop) = (index * block, (index + 1) * block);
+            start < old_size && (offset > start || end < stop)
+        };
+        let result = self.edit_pages(&mut state, node.ino, "write-read-metadata", &mut staged, |open, read| {
+            open.cache.get_or_insert_with(|| node.map.downgrade());
+            let pages = &open.pages;
+            let write = node.map.prepare_cache_write(first, last, partial, |index, page| match pages.get(index) {
+                Some(old) => {
+                    page.copy_from_slice(old);
+                    Ok(())
+                }
+                None => read(index * block, page),
+            })?;
+            open.pages.reserve_shares(write.len())?;
+            Ok(write)
+        });
+        let result = result.and_then(|mut write| {
+            if let Some(frozen) = state.pending.as_ref().and_then(|pages| pages.nodes.get(&node.ino)) {
+                for index in first..last {
+                    let shares = frozen.pages.frame(index)
+                        .is_some_and(|slot| write.frame_at(index).is_some_and(|frame| slot.is(frame)));
+                    if shares {
+                        write.reserve_copy(index)?;
+                    }
+                }
+            }
+            Ok(write)
+        });
         if staged.needs_io() {
             // No page changed; the grant goes back with the refusal.
-            let _ = state.finish_data(node.ino, grant, result);
+            let _ = state.finish_data(node.ino, grant, result.map(|_| ()));
             self.stage(state, &mut staged)?;
             admitted = self.admit_data(node.ino, touched_bytes(bytes.len()), split, cost)?;
             continue;
         }
-        state.finish_data(node.ino, grant, result)?;
+        let mut write = match result {
+            Ok(write) => write,
+            Err(error) => {
+                state.finish_data(node.ino, grant, Err(error))?;
+                return Err(Errno(EIO).into());
+            }
+        };
+        state.finish_data(node.ino, grant, Ok(()))?;
+        let open_generation = state.open_generation();
         let prepared = prepared.ok_or(Errno(EIO))?;
         match state.files.put_prepared_inode(node.ino, before, inode, prepared) {
             Err(error) => {
@@ -4485,9 +4591,24 @@ impl<W: Wait + 'static> BreenFs<W> {
                 state.signal.worker.wake();
             }
         }
+        // The frozen generation keeps its bytes for the frames this write
+        // shares with it (11.2), before the EOF transition or the write
+        // changes them.
+        if let Some(frozen) = state.pending.as_ref().and_then(|pages| pages.nodes.get(&node.ino)) {
+            for index in first..last {
+                if let Some(slot) = frozen.pages.frame(index) {
+                    write.give_copy(index, slot);
+                }
+            }
+        }
         // Growth clears the old EOF tail before the new bytes are copied.
         node.map.transition(inode.size);
-        node.map.commit_write(offset, &bytes[..length]);
+        let written = write.publish(&node.map, open_generation, |index, page| {
+            let (start, stop) = ((index * block).max(offset), ((index + 1) * block).min(end));
+            page[(start - index * block) as usize..(stop - index * block) as usize]
+                .copy_from_slice(&bytes[(start - offset) as usize..(stop - offset) as usize]);
+        });
+        state.share_pages(node.ino, written);
         self.inner.costs.record_write(length);
         return Ok(WriteResult {
             offset,
@@ -4842,9 +4963,14 @@ impl<W: Wait + 'static> BreenFs<W> {
             let _excluded = self.inner.costs.span(CostOp::Commit, CostPhase::MountExcluded);
             if let Some(stale) = guard.stale_views.take() {
                 // The views a completed replay replaced: drop them outside the
-                // exclusion and before this publication starts.
+                // exclusion and before this publication starts. The open view
+                // has adopted installed N, so N's cache pages become clean
+                // (docs/plans/e3-page-cache.md 11.2).
                 drop(_excluded);
                 drop(guard);
+                if let Some(installed) = stale.1.as_ref() {
+                    installed.adopt();
+                }
                 drop(stale);
                 continue;
             }
@@ -4981,7 +5107,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         for ino in touched { refresh.insert_reserved(ino); }
         // INSTALL (601(4)): the second exclusion section. Swap the published
         // view to N and drop the frozen layer's reference: constant work.
-        let (retired, abandoned_replay) = {
+        let (retired, abandoned_replay, adopted) = {
             let mut guard = self.mutation_lock(CostOp::Commit);
             // 583(x10): start after acquisition; stop before releasing this
             // guard. Excludes acquisition and everything after the guard.
@@ -5037,7 +5163,8 @@ impl<W: Wait + 'static> BreenFs<W> {
                 if trimmed && trims_remaining && !state.closed {
                     self.inner.signal.requested.store(true, Ordering::Release);
                 }
-                (retired, None)
+                // With no replay pending the open view is N's view now.
+                (retired, None, !replay)
             } else {
                 state.fail("publish", result.unwrap_err());
                 if let Some(committer) = state.committer.as_mut() {
@@ -5045,7 +5172,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 }
                 // N is not installed, so N+1's record has no view to replay
                 // into (764 k2). The scratch view still serves reads.
-                (Some((next, replay_copy)), state.files.detach_replay())
+                (Some((next, replay_copy)), state.files.detach_replay(), false)
             }
         };
         drop(publication);
@@ -5063,6 +5190,12 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         drop(retired);
         drop(abandoned_replay);
+        // N is durable and the open view adopted it at install: its cache
+        // pages become clean (docs/plans/e3-page-cache.md 11.2). With a replay
+        // pending they wait for it (the stale views' drop above).
+        if adopted {
+            frozen.pages.adopt();
+        }
         drop(frozen);
         preemption_point();
         self.inner.signal.wake_all();
@@ -5225,7 +5358,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         // publication and a possible park, off the worker's kernel stack.
         let generation = Box::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
         let recorded = Arc::try_new(AtomicBool::new(false)).map_err(|_| Errno(ENOMEM))?;
-        let mut pages = Arc::try_new(FrozenPages { nodes: OrderedMap::new(), bytes: 0 })
+        let mut pages = Arc::try_new(FrozenPages { nodes: OrderedMap::new(), bytes: 0, generation: 0 })
             .map_err(|_| Errno(ENOMEM))?;
         // 601(1): N's transaction moves out whole; N+1 gets a scratch fork,
         // and N's preparation a copy of N's unfrozen state (DEV-88(3)).
@@ -5240,6 +5373,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let frozen = Arc::get_mut(&mut pages).ok_or(Errno(EIO))?;
         frozen.nodes = core::mem::take(&mut state.dirty);
         frozen.bytes = core::mem::take(&mut state.dirty_bytes);
+        frozen.generation = commit.generation();
         let dirty_blocks = frozen.bytes / BLOCK_SIZE as u64;
         state.pending = Some(pages.clone());
         let reap = !core::mem::take(&mut state.skip_reap)
@@ -5562,6 +5696,41 @@ impl<W: Wait + 'static> BreenFs<W> {
         }
         status
     }
+    /// fsync (docs/plans/e3-page-cache.md 11.6). A file with no mapped
+    /// stores whose last change is durable returns at once and joins no
+    /// generation. Through a description (`seen`, the writeback error
+    /// sequence it last saw), a failed generation that held the file's
+    /// changes is reported once, and a description opened after the
+    /// failure is not blamed for it.
+    fn fsync_seen(&self, node: &VNode, seen: Option<&AtomicU64>) -> Result<(), Errno> {
+        let _operation = self.inner.costs.span(CostOp::Fsync, CostPhase::Operation);
+        self.check_node(node)?;
+        let report = |result: Result<(), Errno>| {
+            let Some(seen) = seen else { return result };
+            let now = node.map.wb_err_seq();
+            if seen.swap(now, Ordering::AcqRel) != now {
+                return Err(Errno(EIO));
+            }
+            result
+        };
+        let clean = {
+            let state = self.mutation_admission_lock(CostOp::Fsync)?;
+            if state.failed {
+                return report(if seen.is_some() { Ok(()) } else { Err(Errno(EIO)) });
+            }
+            let touched = state.nodes.get(&node.ino)
+                .and_then(|entry| entry.touched.as_ref())
+                .is_some_and(|times| times.pending());
+            !touched && !node.map.has_dirty() && node.map.last_change() <= state.durable.generation
+        };
+        if clean {
+            return report(Ok(()));
+        }
+        if node.map.has_dirty() {
+            return report(crate::memory::file_map::sync_range(node, 0, u64::MAX));
+        }
+        report(self.sync_generation(None, false))
+    }
     fn data_reader(&self) -> DataReader<'_, W> {
         DataReader {
             cache: self.inner.cache.buffers(),
@@ -5578,14 +5747,14 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// fails with EAGAIN before it changes the dirty map (DirtyPages
     /// prepares its pages first). The caller then stages it (`stage`) and repeats
     /// its admission.
-    fn edit_pages(
+    fn edit_pages<T>(
         &self,
         state: &mut MountState<W>,
         ino: u64,
         branch: &'static str,
         staged: &mut Staged,
-        edit: impl FnOnce(&mut GenPages, &mut dyn FnMut(u64, &mut [u8]) -> Result<(), Errno>) -> Result<(), Errno>,
-    ) -> Result<(), Errno> {
+        edit: impl FnOnce(&mut GenPages, &mut dyn FnMut(u64, &mut [u8]) -> Result<(), Errno>) -> Result<T, Errno>,
+    ) -> Result<T, Errno> {
         // These reads stay outside the I7 exceptions, inside a mutation's.
         let _strict = i7::strict();
         state.nodes.try_get_or_insert_with(ino, NodeState::default).map_err(|_| Errno(ENOMEM))?;
@@ -6434,15 +6603,10 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         }))
     }
     fn fsync(&self, node: &VNode, _: bool) -> Result<(), Errno> {
-        let _operation = self.inner.costs.span(CostOp::Fsync, CostPhase::Operation);
-        self.check_node(node)?;
-        if self.mutation_admission_lock(CostOp::Fsync)?.failed {
-            return Err(Errno(EIO));
-        }
-        if node.map.has_dirty() {
-            return crate::memory::file_map::sync_range(node, 0, u64::MAX);
-        }
-        self.sync_generation(None, false)
+        self.fsync_seen(node, None)
+    }
+    fn fsync_description(&self, node: &VNode, _: bool, seen: &AtomicU64) -> Result<(), Errno> {
+        self.fsync_seen(node, Some(seen))
     }
     fn request_eviction(&self) {
         self.inner.signal.mappings.store(true, Ordering::Release);
@@ -6856,25 +7020,71 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             return Err(Errno(ENOMEM));
         }
         let shrinking = size < inode.size;
+        let block = BLOCK_SIZE as u64;
+        let (tail, within) = (size / block, (size % block) as usize);
+        let mut tail_write = None;
         if shrinking {
+            // The frozen generation shares the cache's frame of the new last
+            // page: the shrink gives it a copy before it zeroes that frame's
+            // tail (11.2, 7.5).
+            let frozen_tail = within != 0 && node.map.cached_frame(tail).is_some_and(|frame| {
+                state.pending.as_ref().and_then(|pages| pages.nodes.get(&node.ino))
+                    .and_then(|frozen| frozen.pages.frame(tail))
+                    .is_some_and(|slot| slot.is(frame))
+            });
             let result = self.edit_pages(&mut state, node.ino, "resize-read-metadata", &mut staged, |open, read| {
-                open.pages.shrink(size, mapped_tail, read)?;
+                // The kept part of a mapped or dirty partial last page is this
+                // generation's, zeroed past the new EOF; it goes through the
+                // page cache (E3-8), prepared before anything changes.
+                let write = if within != 0 && (mapped_tail || frozen_tail || open.pages.get(tail).is_some()) {
+                    open.cache.get_or_insert_with(|| node.map.downgrade());
+                    let pages = &open.pages;
+                    let write = node.map.prepare_cache_write(tail, tail + 1, |_| true, |index, page| {
+                        match pages.get(index) {
+                            Some(old) => {
+                                page.copy_from_slice(old);
+                                Ok(())
+                            }
+                            None => read(index * block, page),
+                        }
+                    })?;
+                    open.pages.reserve_shares(1)?;
+                    Some(write)
+                } else {
+                    None
+                };
+                open.pages.truncate(size);
                 // A frozen generation's pages past the new EOF are not this
                 // generation's bytes, even if the file grows again (601(2)).
                 // Hide them only once the shrink succeeded: a failed one
                 // changes no visible page (x11c C1).
                 let end = size.div_ceil(BLOCK_SIZE as u64);
                 open.hide_frozen_from = Some(open.hide_frozen_from.map_or(end, |from| from.min(end)));
-                Ok(())
+                Ok(write)
+            });
+            let result = result.and_then(|mut write| {
+                if let (true, Some(write)) = (frozen_tail, write.as_mut()) {
+                    write.reserve_copy(tail)?;
+                }
+                Ok(write)
             });
             if staged.needs_io() {
                 // No page changed; the grant goes back with the refusal.
-                let _ = state.finish_data(node.ino, grant, result);
+                let _ = state.finish_data(node.ino, grant, result.map(|_| ()));
                 self.stage(state, &mut staged)?;
                 admitted = self.admit_data(node.ino, BLOCK_SIZE as u64, Split::No, CostOp::Resize)?;
                 continue;
             }
-            state.finish_data(node.ino, grant, result)?;
+            match result {
+                Ok(write) => {
+                    tail_write = write;
+                    state.finish_data(node.ino, grant, Ok(()))?;
+                }
+                Err(error) => {
+                    state.finish_data(node.ino, grant, Err(error))?;
+                    return Err(Errno(EIO));
+                }
+            }
         } else {
             if let Err(error) = state.reserve_dirty(node.ino) {
                 state.reservations.release(grant.grant);
@@ -6899,7 +7109,20 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             node.size.store(inode.size, Ordering::Release);
             *node.times.lock() = attributes(node.ino, inode)?.times;
         }
+        let open_generation = state.open_generation();
+        if let (Some(write), Some(frozen)) = (tail_write.as_mut(), state.pending.as_ref().and_then(|pages| pages.nodes.get(&node.ino))) {
+            if let Some(slot) = frozen.pages.frame(tail) {
+                write.give_copy(tail, slot);
+            }
+        }
         node.map.transition(node.size.load(Ordering::Acquire));
+        match tail_write {
+            Some(write) if result.is_ok() => {
+                let written = write.publish(&node.map, open_generation, |_, page| page[within..].fill(0));
+                state.share_pages(node.ino, written);
+            }
+            _ => node.map.note_change(open_generation),
+        }
         return result;
         }
     }
@@ -6961,8 +7184,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         // copied its bytes into the mapped pages under this lock, so take
         // those pages' bytes now (review C1 on #3310).
         node.map.refresh_writeback(page, &mut bounce[..length]);
-        let result = self.edit_pages(&mut state, node.ino, "writeback-read-metadata", &mut staged,
-            |open, read| open.pages.write(offset, &bounce[..length], read));
+        let result = self.edit_pages(&mut state, node.ino, "writeback-read-metadata", &mut staged, |open, read| {
+            open.cache.get_or_insert_with(|| node.map.downgrade());
+            open.pages.write(offset, &bounce[..length], read)
+        });
+        if result.is_ok() {
+            node.map.disown(page, page + (length as u64).div_ceil(BLOCK_SIZE as u64));
+            node.map.note_change(state.open_generation());
+        }
         if staged.needs_io() {
             // No page changed; the grant goes back with the refusal.
             let _ = state.finish_data(node.ino, grant, result);

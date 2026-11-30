@@ -1,13 +1,17 @@
-//! BreenFS-only dirty pages; the mount serializes this per-VNode state.
-//! Clean pages belong to the buffer cache (E24 coordinator ledger line 2).
+//! One generation's dirty pages for one file: a map from page index to the
+//! frame that holds the generation's bytes (docs/plans/e3-page-cache.md
+//! 11.1, E3-8). A write through the page cache shares the cache's frame
+//! (`insert_shared`); a mapped admission copies into frames of the map's own
+//! (`write`). The mount serializes this per-VNode state.
 use super::preempt::preemption_point;
 use super::format::BLOCK_SIZE;
 use crate::{
     fs::errno::Errno,
+    memory::file_map::GenFrame,
     syscall::errno::{EIO, ENOMEM},
 };
 use super::ordered::OrderedMap;
-use alloc::{sync::Arc, vec::Vec};
+use alloc::vec::Vec;
 
 #[cfg(test)]
 pub mod measurement {
@@ -30,20 +34,36 @@ pub mod measurement {
     }
 }
 
-// Pages are shared, never changed in place: a frozen generation's map stays
-// readable while its preparation drains it in place (E24 coordinator 597/601(2)).
-type Page = Arc<Vec<u8>>;
-
+// A frozen generation's frames do not change while its preparation drains
+// them (E24 coordinator 597/601(2)): a write in a later generation gives the
+// frozen one a copy before it changes a frame they share (11.2).
 #[derive(Default)]
 pub struct DirtyPages {
-    pages: OrderedMap<u64, Page>,
+    pages: OrderedMap<u64, GenFrame>,
 }
 impl DirtyPages {
     pub fn bytes(&self) -> u64 {
         self.pages.len() as u64 * BLOCK_SIZE as u64
     }
     pub fn get(&self, page: u64) -> Option<&[u8]> {
-        self.pages.get(&page).map(|page| page.as_slice())
+        self.pages.get(&page).map(GenFrame::bytes)
+    }
+    /// The generation's frame for `page`.
+    pub(crate) fn frame(&self, page: u64) -> Option<&GenFrame> {
+        self.pages.get(&page)
+    }
+    /// Each page and the frame that holds its bytes, in page order.
+    pub(crate) fn frames(&self) -> impl Iterator<Item = (u64, &GenFrame)> + '_ {
+        self.pages.iter().map(|(&index, frame)| (index, frame))
+    }
+    /// Room for `count` more pages, so `insert_shared` cannot fail.
+    pub fn reserve_shares(&mut self, count: usize) -> Result<(), Errno> {
+        self.pages.reserve_inserts(count).map_err(|_| Errno(ENOMEM))
+    }
+    /// Record `frame` as page `index`'s, in room `reserve_shares` made.
+    /// Returns whether the page is new to the map.
+    pub(crate) fn insert_shared(&mut self, index: u64, frame: GenFrame) -> bool {
+        self.pages.insert_reserved(index, frame).is_none()
     }
     pub fn indexes(&self) -> impl Iterator<Item = u64> + '_ {
         #[cfg(test)]
@@ -129,16 +149,17 @@ impl DirtyPages {
             let index = pos / BLOCK_SIZE as u64;
             let within = (pos % BLOCK_SIZE as u64) as usize;
             let take = (bytes.len() - done).min(BLOCK_SIZE - within);
-            let mut page = zero_page()?;
+            let mut frame = GenFrame::zeroed()?;
+            let page = frame.bytes_mut();
             if within != 0 || take != BLOCK_SIZE {
                 if let Some(old) = self.get(index) {
                     page.copy_from_slice(old);
                 } else {
-                    read(index * BLOCK_SIZE as u64, &mut page)?;
+                    read(index * BLOCK_SIZE as u64, page)?;
                 }
             }
             page[within..within + take].copy_from_slice(&bytes[done..done + take]);
-            prepared.push((index, Arc::try_new(page).map_err(|_| Errno(ENOMEM))?));
+            prepared.push((index, frame));
             done += take;
         }
         // Bulk append rebuilds the existing index even for a one-page write
@@ -149,36 +170,12 @@ impl DirtyPages {
         }
         Ok(())
     }
-    // Only a mapped/dirty partial tail needs a page. Growing a hole does not.
-    pub fn shrink(
-        &mut self,
-        size: u64,
-        mapped_tail: bool,
-        mut read: impl FnMut(u64, &mut [u8]) -> Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        let index = size / BLOCK_SIZE as u64;
-        let within = (size % BLOCK_SIZE as u64) as usize;
-        let tail = if within != 0 && (mapped_tail || self.get(index).is_some()) {
-            let mut page = zero_page()?;
-            if let Some(old) = self.get(index) {
-                page.copy_from_slice(old);
-            } else {
-                read(index * BLOCK_SIZE as u64, &mut page)?;
-            }
-            page[within..].fill(0);
-            Some(Arc::try_new(page).map_err(|_| Errno(ENOMEM))?)
-        } else {
-            None
-        };
-        if tail.is_some() {
-            self.pages.reserve_inserts(1).map_err(|_| Errno(ENOMEM))?;
-        }
+    /// Drop the pages at and past the page that holds byte `size`'s page
+    /// end: a shrink to `size`. The new last page, when the shrink keeps part
+    /// of it, is the caller's to record (through the page cache).
+    pub fn truncate(&mut self, size: u64) {
         let kept = size.div_ceil(BLOCK_SIZE as u64);
         self.pages.retain(|&page, _| page < kept);
-        if let Some(page) = tail {
-            self.pages.insert_reserved(index, page);
-        }
-        Ok(())
     }
     // Move source pages into the transaction's private extents, then drop
     // them, so the dirty map and the transaction do not both hold the
@@ -196,13 +193,17 @@ impl DirtyPages {
     // EOF or 256 blocks (the data REF limit in design section 2.4). Pages past
     // EOF are not written. A frozen generation's preparation drains its pages
     // this way: readers keep them until install, and a refused preparation
-    // drains the same pages again (DEV-88(3)).
+    // drains the same pages again (DEV-88(3)). Each run is copied out of its
+    // frames under their slot locks first, so its device writes and CRCs come
+    // from one copy of the generation's bytes (docs/plans/e3-page-cache.md
+    // 6.3, 11.3).
     pub fn write_runs_shared(
         &self,
         size: u64,
         mut write: impl FnMut(u64, &[u8]) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         let mut pages = self.pages.iter();
+        let mut single = Vec::new();
         while let Some((&first, page)) = pages.next() {
             preemption_point();
             #[cfg(test)]
@@ -222,31 +223,30 @@ impl DirtyPages {
             // the bytes they copy, so a short writeback needs no vmap buffer.
             if following == 0 {
                 let length = remaining.min(BLOCK_SIZE as u64) as usize;
-                write(offset, &page[..length])?;
+                if single.is_empty() {
+                    single.try_reserve_exact(BLOCK_SIZE).map_err(|_| Errno(ENOMEM))?;
+                    single.resize(BLOCK_SIZE, 0);
+                }
+                page.copy_to(&mut single[..length]);
+                write(offset, &single[..length])?;
                 continue;
             }
             let mut run = Vec::new();
             run.try_reserve_exact((following + 1) * BLOCK_SIZE)
                 .map_err(|_| Errno(ENOMEM))?;
-            run.extend_from_slice(page);
-            for _ in 0..following {
+            run.resize((following + 1) * BLOCK_SIZE, 0);
+            page.copy_to(&mut run[..BLOCK_SIZE]);
+            for n in 1..=following {
                 let Some((_, page)) = pages.next() else {
                     return Err(Errno(EIO));
                 };
                 #[cfg(test)]
                 measurement::drained();
-                run.extend_from_slice(page);
+                page.copy_to(&mut run[n * BLOCK_SIZE..(n + 1) * BLOCK_SIZE]);
             }
             let length = remaining.min(run.len() as u64) as usize;
             write(offset, &run[..length])?;
         }
         Ok(())
     }
-}
-fn zero_page() -> Result<Vec<u8>, Errno> {
-    let mut page = Vec::new();
-    page.try_reserve_exact(BLOCK_SIZE)
-        .map_err(|_| Errno(ENOMEM))?;
-    page.resize(BLOCK_SIZE, 0);
-    Ok(page)
 }

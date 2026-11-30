@@ -228,7 +228,9 @@ fn last_close_releases_identified_extents_and_removes_inode() {
     }).unwrap();
     drop(file);
     drop(second);
-    fs.fsync(&marker, false).unwrap();
+    // The publication of the unlink: the marker's last change is durable, so
+    // its fsync would join no generation since E3-8 (11.6).
+    fs.sync().unwrap();
     let publication = stopped(&disk.bytes.lock().unwrap(), ino, false);
     assert_eq!(publication.status, 0, "{:?}", publication.findings);
     assert!(released(&publication, &physical, Some(publication.generation)), "{publication:?} blocks={physical:?}");

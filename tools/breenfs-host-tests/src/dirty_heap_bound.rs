@@ -4,8 +4,11 @@
 //!
 //! The commit path runs on the test thread here (the worker pass and the
 //! cfg(test) sync path are driven inline), so a per-thread counting allocator
-//! measures the heap it holds: dirty pages, transaction copies, node buffers,
-//! the published generation and the buffer cache's own resident charge.
+//! measures the heap it holds: transaction copies, node buffers, the
+//! published generation and the buffer cache's own resident charge. Since
+//! E3-8 dirty pages are page-cache frames, which the kernel takes from the
+//! frame allocator: the allocator can refuse a host frame, but does not
+//! charge it to the heap.
 use super::*;
 use alloc::vec;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -149,6 +152,15 @@ struct Counting;
 // layout; the accounting touches only const-initialized thread-locals.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        use crate::memory::file_map::{frame_scope, HostFrameScope};
+        match frame_scope() {
+            HostFrameScope::Metadata => return unsafe { System.alloc(layout) },
+            HostFrameScope::Frame => {
+                if reject(layout.size()) { return core::ptr::null_mut(); }
+                return unsafe { System.alloc(layout) };
+            }
+            HostFrameScope::Heap => {}
+        }
         note_size(layout.size());
         if reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc(layout) };
@@ -158,6 +170,15 @@ unsafe impl GlobalAlloc for Counting {
         ptr
     }
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        use crate::memory::file_map::{frame_scope, HostFrameScope};
+        match frame_scope() {
+            HostFrameScope::Metadata => return unsafe { System.alloc_zeroed(layout) },
+            HostFrameScope::Frame => {
+                if reject(layout.size()) { return core::ptr::null_mut(); }
+                return unsafe { System.alloc_zeroed(layout) };
+            }
+            HostFrameScope::Heap => {}
+        }
         note_size(layout.size());
         if reject(layout.size()) || reject_nth() || over_cap(layout.size()) { return core::ptr::null_mut(); }
         let ptr = unsafe { System.alloc_zeroed(layout) };
@@ -168,7 +189,9 @@ unsafe impl GlobalAlloc for Counting {
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) };
-        charge(-(layout.size() as isize));
+        if crate::memory::file_map::frame_scope() == crate::memory::file_map::HostFrameScope::Heap {
+            charge(-(layout.size() as isize));
+        }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         note_size(size);

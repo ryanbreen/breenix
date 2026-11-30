@@ -17,6 +17,8 @@ pub mod syscall {
 }
 #[path = "../../../kernel/src/fs/breenfs/dirty.rs"]
 pub mod dirty;
+#[path = "support/gen_frame.rs"]
+pub mod memory;
 
 use breenfs_host_tests::{format as disk, recording::RecordingDevice, *};
 use std::{collections::BTreeMap, sync::Arc};

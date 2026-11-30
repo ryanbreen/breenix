@@ -3,13 +3,28 @@
 use super::{DirEnt, FileSystem, NodeKind, VNode};
 use crate::fs::errno::Errno;
 use alloc::sync::Arc;
+use core::sync::atomic::AtomicU64;
 
 pub struct OpenFile {
     pub fs: Arc<dyn FileSystem>,
     pub node: Arc<VNode>,
+    /// The node's writeback error sequence this description last saw: at
+    /// open, then after each fsync (docs/plans/e3-page-cache.md 11.6).
+    pub wb_seen: AtomicU64,
 }
 
 impl OpenFile {
+    /// A description of `node`, which has seen the writeback errors so far.
+    pub fn new(fs: Arc<dyn FileSystem>, node: Arc<VNode>) -> Self {
+        let wb_seen = AtomicU64::new(node.map.wb_err_seq());
+        Self { fs, node, wb_seen }
+    }
+
+    /// fsync through this description (11.6).
+    pub fn fsync(&self, data_only: bool) -> Result<(), Errno> {
+        self.fs.fsync_description(&self.node, data_only, &self.wb_seen)
+    }
+
     /// Return the position after the last entry the sink accepted. Positions 0
     /// and 1 name the VFS dots; backend cookies start at 2 (breenfs DIR_INDEX).
     pub fn dirents(

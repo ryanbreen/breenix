@@ -804,6 +804,9 @@ fn gui_reset_retires_exited_child_cache_during_pressure_freeze() {
         at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false,
     }, &vec![0x61; image_pages as usize * BLOCK_SIZE]).ok().unwrap();
     fs.fsync(&image, false).unwrap();
+    // The pages the write cached stay after it (E3-8): drop them, so the
+    // baseline is an uncached image, as the child maps it at its first exec.
+    crate::memory::file_map::advise_dontneed(&image, 0, image_pages);
 
     let weak = [Arc::downgrade(&arena), Arc::downgrade(&image)];
     let arena_ino = arena.ino;
