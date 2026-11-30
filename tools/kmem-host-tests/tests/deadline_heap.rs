@@ -19,12 +19,12 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 thread_local! {
-    /// On the testing thread: refuse every allocation, and count the refusals.
+    /// On the testing thread: whether allocations are refused, and how many were.
     static REFUSING: Cell<bool> = const { Cell::new(false) };
     static REFUSED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// The heap a timed wait publishes into after memory has run out: every
+/// The heap a timed wait publishes into after memory has run out: an
 /// allocation on the refusing thread returns null, which an infallible
 /// allocation turns into an abort of the test process (a red result).
 struct Refusing;
@@ -46,7 +46,7 @@ unsafe impl GlobalAlloc for Refusing {
 #[global_allocator]
 static ALLOCATOR: Refusing = Refusing;
 
-/// Run `f` with every allocation on this thread refused, and return how many
+/// Run `f` with this thread's allocations refused, and return how many
 /// were attempted.
 fn refusing(f: impl FnOnce()) -> usize {
     REFUSED.with(|n| n.set(0));
@@ -146,7 +146,7 @@ fn expire(heap: &mut DeadlineHeap, waits: &mut Waits, now: u64, out: &mut [u64; 
 /// #3369's check (DEV-110(2)): with memory exhausted and the timer heap's
 /// storage full of the entries of ended waits, so that a push would have to
 /// grow it, a block waiter publishes its deadline with its command in flight.
-/// The publication allocates nothing, and the command then either retires or
+/// The publication makes 0 allocation attempts, and the command either retires or
 /// times out through the expiry pass at its deadline, with other threads'
 /// waits compacting the heap around it the whole time.
 #[test]
@@ -160,7 +160,7 @@ fn a_command_in_flight_publishes_its_deadline_with_memory_refused() {
         let capacity = heap.capacity();
         let buffer = heap.buffer();
         let mut waits = Waits { current: vec![None; THREADS] };
-        // Every slot holds the entry of a wait a wake ended early.
+        // Each of the `capacity` slots holds the entry of a wait a wake ended early.
         for slot in 0..capacity as u64 {
             let tid = 2 + slot % (THREADS as u64 - 2);
             waits.current[tid as usize] = Some(1_000 + slot);

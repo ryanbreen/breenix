@@ -71,7 +71,7 @@ fn the_scheduler_pushes_deadlines_only_into_reserved_heaps() {
 /// wake ended and leaves the thread's `timer_pop` record armed. A timed wait
 /// re-armed at the same deadline therefore counts its earlier entry only if
 /// the heap still holds it (`DeadlineHeap::holds`); trusting the record alone
-/// sleeps with no entry, and the deadline never expires. Each function that
+/// sleeps with no entry, and the deadline does not expire. Each function that
 /// skips the push for an armed wait checks the heap, on both paths.
 #[test]
 fn a_rearmed_timed_wait_counts_its_entry_only_while_the_heap_holds_it() {
