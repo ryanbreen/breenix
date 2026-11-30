@@ -84,6 +84,9 @@ pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 pub mod time {
+    pub fn get_monotonic_time_ns() -> (u64, u64) {
+        (0, 0)
+    }
     pub fn current_unix_time_coarse() -> i64 {
         crate::ACTIVITY_TIME.with(|t| t.get())
     }
@@ -128,6 +131,9 @@ pub mod task {
     pub mod scheduler {
         pub const MAX_CPUS: usize = 4;
         pub fn set_need_resched() {}
+        pub fn current_thread_id() -> Option<u64> {
+            Some(crate::CURRENT.with(|c| c.get()))
+        }
         pub fn current_cpu() -> usize {
             0
         }
@@ -162,6 +168,10 @@ pub mod syscall {
         pub const ENAMETOOLONG: i32 = 36;
         pub const EOPNOTSUPP: i32 = 95;
         pub const ENODEV: i32 = 19;
+        pub const EINTR: i32 = 4;
+        pub const E2BIG: i32 = 7;
+        pub const ERANGE: i32 = 34;
+        pub const EIDRM: i32 = 43;
     }
     #[derive(Debug, PartialEq, Eq)]
     pub enum SyscallResult {
@@ -183,6 +193,15 @@ pub mod syscall {
             }
             unsafe {
                 ptr.write(*value);
+            }
+            Ok(())
+        }
+        pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
+            if src == 0 {
+                return Err(14);
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(src as *const u8, dst, len);
             }
             Ok(())
         }
@@ -220,7 +239,28 @@ pub mod syscall {
         }
     }
     pub mod mmap {
-        pub fn sys_munmap(_a: u64, _l: u64) -> super::SyscallResult {
+        /// Remove the current space's VMAs in `[a, a + l)`, or refuse with
+        /// ENOMEM, before removing any, the call `REFUSE_MUNMAP` names.
+        pub fn sys_munmap(a: u64, l: u64) -> super::SyscallResult {
+            let refused = crate::REFUSE_MUNMAP.with(|r| match r.get() {
+                Some(0) => {
+                    r.set(None);
+                    true
+                }
+                Some(n) => {
+                    r.set(Some(n - 1));
+                    false
+                }
+                None => false,
+            });
+            if refused {
+                return super::SyscallResult::Err(12);
+            }
+            let space = crate::memory::address_space::current().unwrap();
+            space
+                .write()
+                .vmas
+                .retain(|v| v.end.as_u64() <= a || v.start.as_u64() >= a + l);
             super::SyscallResult::Ok(0)
         }
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -583,9 +623,23 @@ pub mod ipc {
     pub use crate::ipc_object as object;
     pub use crate::kernel_support::fd;
     pub use crate::shm_kernel as shmem;
+    pub mod wait {
+        pub enum IpcDeadline {
+            Never,
+            Monotonic(u64),
+        }
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum WaitEnd {
+            Woken,
+            TimedOut,
+            Interrupted(u64),
+        }
+    }
 }
 pub use ipc::shmem as object;
 thread_local! { static CURRENT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) }; }
+thread_local! { static REFUSE_MUNMAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; }
+pub mod sysv;
 static KERNEL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
@@ -1683,4 +1737,102 @@ fn shared_object_creation_reports_enomem_before_acquiring_backing() {
     assert!(injected);
     assert_eq!(obj.err(), Some(12));
     assert_eq!(object::ShmObject::new(4096, 0o600, 0, 0).unwrap().size(), 4096);
+}
+
+/// shmdt(2) detaches the whole segment or reports the failure: when one of
+/// the attachment's VMAs cannot be unmapped, the call fails with what munmap
+/// gave, and a retry detaches what is left.
+#[test]
+fn shmdt_reports_a_refused_unmap_and_a_retry_detaches_the_rest() {
+    use memory::{vma::Protection, Addr};
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    let _fixture = kernel_fixture();
+    let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    let base = object::map_object(&obj, 0, 8192, Protection::READ, false).unwrap();
+    {
+        // Two VMAs, as an mprotect of its second page leaves the attachment.
+        let space = row_space(1);
+        let mut p = space.write();
+        let prefix = p.vmas[0].piece(Addr::new(base), Addr::new(base + 4096));
+        let suffix = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
+        p.vmas[0] = prefix;
+        p.vmas.push(suffix);
+    }
+    assert_eq!(obj.attachments(), 2);
+    REFUSE_MUNMAP.set(Some(1));
+    assert_eq!(sysv::shm::sys_shmdt(base), Failed(12));
+    assert_eq!(obj.attachments(), 1);
+    assert_eq!(sysv::shm::sys_shmdt(base), Success(0));
+    assert_eq!(obj.attachments(), 0);
+}
+
+/// One semop operation as struct sembuf: sem_num 0, `op`, `flg`.
+fn sembuf(op: i16, flg: i16) -> [u8; 6] {
+    let mut b = [0u8; 6];
+    b[2..4].copy_from_slice(&op.to_ne_bytes());
+    b[4..6].copy_from_slice(&flg.to_ne_bytes());
+    b
+}
+const SEM_UNDO: i16 = 0x1000;
+const IPC_NOWAIT: i16 = 0o4000;
+
+/// A private set of one semaphore, made by row 1.
+fn private_semaphore() -> i32 {
+    match sysv::sem::sys_semget(0, 1, 0o1600) {
+        syscall::SyscallResult::Ok(id) => id as i32,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A SEM_UNDO operation that does not apply leaves no undo record. Exit
+/// applies every record a list holds, which sets sem_otime and wakes the
+/// set's sleepers, though the call changed nothing.
+#[test]
+fn a_sem_undo_operation_that_does_not_apply_leaves_no_undo_record() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    let _fixture = kernel_fixture();
+    let id = private_semaphore();
+    let record = || {
+        let mut table = sysv::sem::SYSV_SEM.lock();
+        let list = table.undo.join(1).unwrap();
+        let held = table.undo.take(list);
+        held
+    };
+    // Taking from 0 would wait: EAGAIN with IPC_NOWAIT, and without it a
+    // sleep that a signal ends.
+    let take = sembuf(-1, SEM_UNDO | IPC_NOWAIT);
+    assert_eq!(sysv::sem::sys_semtimedop(id, take.as_ptr() as u64, 1, 0), Failed(11));
+    assert_eq!(record(), None);
+    let take = sembuf(-1, SEM_UNDO);
+    assert_eq!(sysv::sem::sys_semtimedop(id, take.as_ptr() as u64, 1, 0), Failed(4));
+    assert_eq!(record(), None);
+    // One that applies keeps its record.
+    let give = sembuf(1, SEM_UNDO);
+    assert_eq!(sysv::sem::sys_semtimedop(id, give.as_ptr() as u64, 1, 0), Success(0));
+    assert_eq!(record(), Some((id, vec![-1])));
+    let _ = sysv::sem::SYSV_SEM.lock().undo.leave(1);
+    assert_eq!(sysv::sem::sys_semctl(id, 0, 0, 0), Success(0));
+}
+
+/// A semop that must sleep is counted in GETNCNT only once its place on the
+/// set's queue is assured. When the queue cannot grow the call fails with
+/// ENOMEM, and no reader saw it counted on the way.
+#[test]
+fn a_semop_refused_its_place_on_the_queue_is_never_counted() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    let _fixture = kernel_fixture();
+    let id = private_semaphore();
+    let take = sembuf(-1, 0);
+    sysv::WATCHED.set(Some((id, 0)));
+    sysv::REFUSE_SLEEPER_ROOM.set(true);
+    assert_eq!(sysv::sem::sys_semtimedop(id, take.as_ptr() as u64, 1, 0), Failed(12));
+    let seen = sysv::SEEN_NCNT.take();
+    assert!(!seen.is_empty());
+    assert_eq!(seen.iter().max(), Some(&0), "GETNCNT read on the way: {seen:?}");
+    // With room, the call sleeps counted until a signal ends the sleep.
+    sysv::REFUSE_SLEEPER_ROOM.set(false);
+    assert_eq!(sysv::sem::sys_semtimedop(id, take.as_ptr() as u64, 1, 0), Failed(4));
+    assert_eq!(sysv::SEEN_NCNT.take().last(), Some(&1));
+    assert_eq!(sysv::sem::SYSV_SEM.lock().ids.get(id).unwrap().obj.set.counts(0), (0, 0));
+    assert_eq!(sysv::sem::sys_semctl(id, 0, 0, 0), Success(0));
 }

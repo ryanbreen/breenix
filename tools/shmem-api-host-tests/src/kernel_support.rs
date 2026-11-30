@@ -38,6 +38,16 @@ pub mod process {
     pub mod limits {
         /// The fixture sets no resource limits; `check_limit` is stubbed.
         pub struct Limits;
+        pub const MEMLOCK: usize = 8;
+        pub const INFINITY: u64 = u64::MAX;
+        pub struct Rlimit {
+            pub soft: u64,
+        }
+        impl Limits {
+            pub fn get(&self, _resource: usize) -> Rlimit {
+                Rlimit { soft: INFINITY }
+            }
+        }
     }
     pub struct Signals;
     impl Signals {
@@ -48,6 +58,7 @@ pub mod process {
         pub signals: Signals,
         pub address_space: Option<std::sync::Arc<super::address_space::AddressSpace>>,
         pub fd_table: crate::ipc::fd::FdTable,
+        pub limits: limits::Limits,
     }
     impl Process {
         pub fn new(id: u64) -> Self {
@@ -56,6 +67,7 @@ pub mod process {
                 signals: Signals,
                 address_space: Some(std::sync::Arc::new(super::address_space::AddressSpace::new())),
                 fd_table: crate::ipc::fd::FdTable::default(),
+                limits: limits::Limits,
             }
         }
 
@@ -97,6 +109,9 @@ pub mod process {
     static MANAGER: Mutex<Option<ProcessManager>> = Mutex::new(None);
     pub fn manager() -> MutexGuard<'static, Option<ProcessManager>> {
         MANAGER.lock().unwrap()
+    }
+    pub fn with_process_manager<R>(f: impl FnOnce(&mut ProcessManager) -> R) -> Option<R> {
+        manager().as_mut().map(f)
     }
     pub fn process_manager_held_on_current_cpu() -> bool {
         false
