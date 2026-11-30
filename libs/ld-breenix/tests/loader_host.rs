@@ -127,10 +127,10 @@ impl Fixture {
 
 fn fixtures() -> &'static [Fixture; 4] {
     static FIXTURES: OnceLock<[Fixture; 4]> = OnceLock::new();
-    FIXTURES.get_or_init(|| build_fixtures("x86_64", [FILES[0], FILES[1], FILES[2], "libtls.so"]))
+    FIXTURES.get_or_init(|| build_fixtures("x86_64", "sysv", [FILES[0], FILES[1], FILES[2], "libtls.so"]))
 }
 
-fn build_fixtures<const N: usize>(arch: &str, names: [&str; N]) -> [Fixture; N] {
+fn build_fixtures<const N: usize>(arch: &str, hash_style: &str, names: [&str; N]) -> [Fixture; N] {
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/dynamic/build.sh");
     let temp = Command::new("mktemp").arg("-d").output().unwrap();
@@ -147,6 +147,7 @@ fn build_fixtures<const N: usize>(arch: &str, names: [&str; N]) -> [Fixture; N] 
     let result = Command::new(script)
         .arg(&temp.0)
         .arg(arch)
+        .arg(hash_style)
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
@@ -163,6 +164,127 @@ fn build_fixtures<const N: usize>(arch: &str, names: [&str; N]) -> [Fixture; N] 
             })
             .collect(),
     })
+}
+
+const DT_HASH: u64 = 4;
+const DT_GNU_HASH: u64 = 0x6fff_fef5;
+
+fn hash_fixtures() -> &'static [Fixture; 2] {
+    static FIXTURES: OnceLock<[Fixture; 2]> = OnceLock::new();
+    FIXTURES.get_or_init(|| build_fixtures("aarch64", "both", [FILES[1], FILES[2]]))
+}
+
+fn word<const N: usize>(file: &[u8], offset: usize) -> [u8; N] {
+    file[offset..offset + N].try_into().unwrap()
+}
+
+fn hash_tag(fixture: &Fixture, tag: u64) -> usize {
+    let start = fixture.file_offset("DYNAMIC ");
+    (start..fixture.file.len())
+        .step_by(16)
+        .take_while(|&offset| u64::from_le_bytes(word(&fixture.file, offset)) != 0)
+        .find(|&offset| u64::from_le_bytes(word(&fixture.file, offset)) == tag)
+        .unwrap()
+}
+
+#[test]
+fn f8_gnu_and_sysv_agree_on_every_library_export() {
+    let [outer, inner] = hash_fixtures();
+    for (fixture, name, bias, exports) in [
+        (
+            outer,
+            NAMES[1],
+            BIASES[1],
+            &[
+                "choice",
+                "dso_choice",
+                "outer_data",
+                "outer_function",
+                "weak_slot",
+            ][..],
+        ),
+        (
+            inner,
+            NAMES[2],
+            BIASES[2],
+            &[
+                "choice_slot",
+                "dso_choice",
+                "dso_slot",
+                "inner_data",
+                "inner_function",
+            ][..],
+        ),
+    ] {
+        let mut sysv = fixture.file.clone();
+        let mut gnu = fixture.file.clone();
+        for (file, tag) in [(&mut sysv, DT_GNU_HASH), (&mut gnu, DT_HASH)] {
+            let pos = hash_tag(fixture, tag);
+            // Use the ignored DT_DEBUG tag to hide one table without changing symbol indexes.
+            file[pos..pos + 8].copy_from_slice(&21u64.to_le_bytes());
+        }
+        for file in [&fixture.file, &sysv, &gnu] {
+            let object = Object::parse(name, file, bias).unwrap();
+            for &symbol in exports {
+                assert_eq!(
+                    object.lookup(symbol.as_bytes()).unwrap(),
+                    Some(bias + fixture.symbols[symbol]),
+                    "{symbol}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn f8_absent_name_is_rejected_before_reading_any_bucket() {
+    let missing = b"absent_from_every_fixture";
+    let hash = missing.iter().fold(5381u32, |hash, &byte| {
+        hash.wrapping_mul(33).wrapping_add(u32::from(byte))
+    });
+    let files = hash_fixtures().each_ref().map(|fixture| {
+        let mut file = fixture.file.clone();
+        let tag = hash_tag(fixture, DT_GNU_HASH);
+        let address = u64::from_le_bytes(word(&file, tag + 8)) as usize;
+        // Both fixture libraries place read-only metadata in the first PT_LOAD,
+        // with equal virtual address and file offset.
+        let u32_at = |pos| u32::from_le_bytes(word(&file, pos)) as usize;
+        let buckets = u32_at(address);
+        let bloom_words = u32_at(address + 8);
+        let shift = u32_at(address + 12);
+        let bloom_index = (hash as usize / 64) % bloom_words;
+        let bloom = u64::from_le_bytes(word(&file, address + 16 + 8 * bloom_index));
+        let bits = (1u64 << (hash % 64)) | (1u64 << ((hash >> shift) % 64));
+        assert_ne!(
+            bloom & bits,
+            bits,
+            "the name must miss the actual Bloom filter"
+        );
+
+        let bucket = address + 16 + 8 * bloom_words + 4 * (hash as usize % buckets);
+        // If the loader touches this bucket it must return InvalidHash.
+        file[bucket..bucket + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        file
+    });
+    let [outer, inner] = &files;
+    let scope = [
+        Object::parse(NAMES[1], outer, BIASES[1]).unwrap(),
+        Object::parse(NAMES[2], inner, BIASES[2]).unwrap(),
+    ];
+    assert_eq!(Object::lookup_scope(scope, missing).unwrap(), None);
+
+    // The same lookup must report the bad bucket if its Bloom word admits the name.
+    let mut file = outer.clone();
+    let tag = hash_tag(&hash_fixtures()[0], DT_GNU_HASH);
+    let address = u64::from_le_bytes(word(&file, tag + 8)) as usize;
+    let bloom_words = u32::from_le_bytes(word(&file, address + 8)) as usize;
+    let bloom_word = address + 16 + 8 * ((hash as usize / 64) % bloom_words);
+    file[bloom_word..bloom_word + 8].fill(0xff);
+    let object = Object::parse(NAMES[1], &file, BIASES[1]).unwrap();
+    assert_eq!(
+        object.lookup(missing).unwrap_err().kind,
+        ErrorKind::InvalidHash
+    );
 }
 
 #[test]
@@ -469,12 +591,12 @@ mod aarch64 {
 
     fn fixtures() -> &'static [Fixture; 3] {
         static FIXTURES: OnceLock<[Fixture; 3]> = OnceLock::new();
-        FIXTURES.get_or_init(|| build_fixtures("aarch64", FILES))
+        FIXTURES.get_or_init(|| build_fixtures("aarch64", "sysv", FILES))
     }
 
     #[test]
     fn tls_kinds_resolve_aarch64() {
-        let [fixture] = build_fixtures("aarch64", ["libtls.so"]);
+        let [fixture] = build_fixtures("aarch64", "sysv", ["libtls.so"]);
         let first = Object::parse(b"/first.so", &fixture.file, BIASES[0]).unwrap();
         let second = Object::parse(b"/second.so", &fixture.file, BIASES[1]).unwrap();
         let template = second.tls_module().unwrap();

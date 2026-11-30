@@ -2,13 +2,18 @@
 set -eu
 export LC_ALL=C
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
-    echo "usage: $0 OUTPUT_DIRECTORY [x86_64|aarch64]" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 3 ]; then
+    echo "usage: $0 OUTPUT_DIRECTORY [x86_64|aarch64] [sysv|both]" >&2
     exit 2
 fi
 arch=${2:-x86_64}
+hash_style=${3:-sysv}
 case "$arch" in
     x86_64|aarch64) ;;
+    *) exit 2 ;;
+esac
+case "$hash_style" in
+    sysv|both) ;;
     *) exit 2 ;;
 esac
 
@@ -27,12 +32,12 @@ for name in main outer inner; do
         -c "$src/$name.c" -o "$name.o"
 done
 
-"$lld" -shared --hash-style=sysv -z relro -z now --soname=libinner.so \
+"$lld" -shared --hash-style="$hash_style" -z relro -z now --soname=libinner.so \
     -o lib/private/libinner.so inner.o
-"$lld" -shared --hash-style=sysv -z relro -z now --soname=libouter.so \
+"$lld" -shared --hash-style="$hash_style" -z relro -z now --soname=libouter.so \
     --enable-new-dtags -rpath '${ORIGIN}/private' -o lib/libouter.so \
     outer.o lib/private/libinner.so
-"$lld" -pie --hash-style=sysv -z relro -z now --export-dynamic \
+"$lld" -pie --hash-style="$hash_style" -z relro -z now --export-dynamic \
     --dynamic-linker=/lib/ld-breenix.so --enable-new-dtags \
     -rpath '$ORIGIN/missing:$ORIGIN/lib' -o fixture main.o lib/libouter.so
 
@@ -44,7 +49,7 @@ esac
 "$clang" --target="$arch-unknown-none-elf" -std=c17 -ffreestanding \
     -nostdinc -fno-stack-protector -fPIC -ftls-model="$model" \
     -Wall -Wextra -Werror -c "$src/$tls_source.c" -o tls.o
-"$lld" -shared --hash-style=sysv -z relro -z now -o libtls.so tls.o
+"$lld" -shared --hash-style="$hash_style" -z relro -z now -o libtls.so tls.o
 set -- "$@" libtls.so
 
 for file do
