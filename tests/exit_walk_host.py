@@ -10,7 +10,9 @@ allocator that refuses every allocation while an exit runs. An allocation left
 on the exit path aborts the test binary, which is a red result. The group kill
 is also driven while rows of the group are created, exit and are reaped
 between its kills: each row live when the walk reaches it is killed once, and
-a row created during the walk is killed too.
+a row created during the walk is killed too. An orphaned group's signals are
+still owed after the members the exit found are removed (the row removal is
+copied too), when a member forked into the group in between.
 
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
@@ -50,13 +52,14 @@ child_list = ROOT / "kernel/src/process/child_list.rs"
 
 MANAGER_FNS = [
     "get_process", "get_process_mut", "thread_group_peer_ids", "reparent_children_to_init",
-    "pgrp_is_orphaned", "pgrp_has_stopped_member",
+    "pgrp_is_orphaned", "pgrp_has_stopped_member", "take_row_unconditionally",
 ]
 # The exit path's own functions, which E1-13b replaced: the parent tree has the
 # list-building forms, this tree the walks (GLUE below calls whichever exists).
 for name in ["thread_group_peers", "groups_orphaned_by_exit", "settle_exit_children",
              "mark_groups_orphaned_by_exit", "take_orphaned_group", "group_rows", "group_rows_mut",
-             "mark_orphaned_group", "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end"]:
+             "mark_orphaned_group", "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
+             "hand_on_orphan_hangup"]:
     if "fn " + name + "(" in manager:
         MANAGER_FNS.append(name)
 DELIVERY_FNS = ["terminate_thread_group_peers"]
@@ -135,6 +138,12 @@ pub mod task {
     pub mod scheduler {
         pub fn current_thread_id() -> Option<u64> { Some(crate::CURRENT_THREAD) }
     }
+    pub mod exit_tally {
+        pub fn withdraw_start() {}
+    }
+    pub mod process_task {
+        pub fn note_process_row_removed() {}
+    }
 }
 
 @@CHILDREN_MOD@@
@@ -190,6 +199,7 @@ impl Manager {
 
 pub mod tracing { pub mod providers { pub mod teardown {
     pub fn record_init_reparent(_: usize, _: bool) {}
+    pub fn record_init_designation_retired() {}
 } } }
 
 thread_local! {
@@ -322,6 +332,37 @@ fn an_exit_with_every_allocation_refused_completes() {
     killed.sort();
     assert_eq!(killed, [31, 32], "the group kill's kills");
 }
+
+/// An orphaned group's SIGHUP and SIGCONT are still owed when every member
+/// the exit found has gone before they are sent: after PROCESS_MANAGER is
+/// released, a member forks a child into the group, then the members the exit
+/// found exit and their rows are removed. The group is still taken, once.
+#[test]
+fn an_orphaned_group_is_signalled_after_its_found_members_are_removed() {
+    // As above: 20 exits, leaving group 21 (members 21, stopped, and 22)
+    // orphaned in session 5.
+    let mut rows = vec![row(1, 1, 0, 1, 1), row(5, 5, 1, 5, 5), row(20, 20, 5, 20, 5)];
+    rows.push(row(21, 21, 20, 21, 5));
+    rows.push(row(22, 22, 20, 21, 5));
+    rows[3].job.stopped = Some(19);
+    install(rows, 1);
+    with_rows(|rows| {
+        add_children(rows, 20, &[21, 22]);
+        rows.get_mut(&ProcessId(20)).unwrap().terminated = true;
+    });
+    assert!(exit_finds_orphaned_groups(ProcessId(20)), "the exit found no orphaned group");
+    // 22 forks 23 into group 21 (a fork publishes the row as built), then 21
+    // and 22 exit and are reaped.
+    with_rows(|rows| { rows.insert(ProcessId(23), row(23, 23, 22, 21, 5)); });
+    process::with_process_manager(|m| {
+        for pid in [21, 22] {
+            m.processes.get_mut(&ProcessId(pid)).unwrap().terminated = true;
+            drop(m.take_row_unconditionally(ProcessId(pid)));
+        }
+    });
+    assert_eq!(next_orphaned_group(), Some(ProcessId(21)), "group 21's signals were lost");
+    assert_eq!(next_orphaned_group(), None, "a group was taken twice");
+}
 '''
 
 # How each tree runs an exit's children step and adds a child (the parent
@@ -344,6 +385,12 @@ fn add_children(rows: &mut BTreeMap<ProcessId, Row>, parent: u64, children: &[u6
         list.push_reserved(ProcessId(child));
     }
 }
+fn exit_finds_orphaned_groups(pid: ProcessId) -> bool {
+    process::with_process_manager(|m| m.settle_exit_children(pid, true)).unwrap()
+}
+fn next_orphaned_group() -> Option<ProcessId> {
+    process::with_process_manager(|m| m.take_orphaned_group()).flatten()
+}
 '''
 else:
     glue = r'''
@@ -361,6 +408,21 @@ fn add_children(rows: &mut BTreeMap<ProcessId, Row>, parent: u64, children: &[u6
     let list = &mut rows.get_mut(&ProcessId(parent)).unwrap().children;
     list.extend(children.iter().map(|&child| ProcessId(child)));
     list.shrink_to_fit();
+}
+thread_local! {
+    /// The groups the exit found, sent after PROCESS_MANAGER is released.
+    static FOUND: RefCell<Vec<ProcessId>> = const { RefCell::new(Vec::new()) };
+}
+fn exit_finds_orphaned_groups(pid: ProcessId) -> bool {
+    let mut found = Vec::with_capacity(4);
+    exit_children(pid, &mut found);
+    found.reverse();
+    let any = !found.is_empty();
+    FOUND.with(|groups| *groups.borrow_mut() = found);
+    any
+}
+fn next_orphaned_group() -> Option<ProcessId> {
+    FOUND.with(|groups| groups.borrow_mut().pop())
 }
 '''
 
