@@ -566,9 +566,11 @@ impl HandlerTarget for PlanTarget<'_> {
     fn frame_installed(&mut self, _sig: u32, _action: &SignalAction) {}
 }
 
-/// Write `bytes` of a signal frame at user address `addr` with the nofault
-/// copy (E2.8). A fault the address space resolves without waiting -- the
-/// stack's copy-on-write, a first touch -- goes ahead inside the copy. When
+/// Write `bytes` of a signal frame at user address `addr`: with the user
+/// copy, whose faults may sleep, in a context that may park (E2.9), and with
+/// the nofault copy otherwise (E2.8). A fault the address space resolves
+/// without waiting -- the stack's copy-on-write, a first touch -- goes ahead
+/// inside either copy. When
 /// the copy stops, each page of the range is classified under the mapping
 /// lock, tried and not waited for: a page in no writable mapping, or a
 /// stack page the stack cannot grow to, is a frame the stack cannot hold
@@ -581,7 +583,16 @@ fn write_frame_bytes(addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError> {
     if !crate::memory::layout::is_valid_user_range(addr, bytes.len()) {
         return Err(PrepareWriteError::Fault);
     }
-    if crate::syscall::userptr::write_user_bytes_nofault(addr, bytes.as_ptr(), bytes.len()).is_ok() {
+    // In task context (the return-to-user continuation, a syscall return) the
+    // copy's faults may sleep and restart (E2.9): an absent stack page, a
+    // mapping lock held by a munmap. A copy that stops anyway is classified
+    // below, as a nofault copy's is.
+    let copied = if crate::task::park::context() == crate::task::park::ParkContext::Sleepable {
+        crate::syscall::userptr::write_user_bytes(addr, bytes.as_ptr(), bytes.len())
+    } else {
+        crate::syscall::userptr::write_user_bytes_nofault(addr, bytes.as_ptr(), bytes.len())
+    };
+    if copied.is_ok() {
         return Ok(());
     }
     let Some(space) = crate::memory::address_space::current_for_fault() else {

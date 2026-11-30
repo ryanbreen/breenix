@@ -385,9 +385,21 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     /// writer; `mode` says whether the fault may park. This is the step both
     /// architectures' fault handlers call.
     ///
-    /// Today's body: the bounded try, and every wait answered `Busy`, a
-    /// refault or a nofault copy's fixup; it neither parks nor consults
-    /// `env` or `mode` (E2.8).
+    /// * `Atomic`: the bounded try (E2.8); a busy lock or a wait is `Busy`,
+    ///   a refault or a nofault copy's fixup. It never parks.
+    /// * `Sleepable`: one try, standing aside for a waiting writer. A busy
+    ///   lock, or a lookup that must wait, parks on the progress sequence it
+    ///   read while it still held what told it to wait (the space's change
+    ///   sequence, read before the try or under the lock; a wait target's,
+    ///   read by the lookup under the lock), with the mapping lock dropped.
+    ///   A wait that ends by the target moving, or by a wake, restarts the
+    ///   fault from the top: nothing from the earlier lookup is kept, so the
+    ///   VMA, its protection, its identity and the entry are all looked up
+    ///   again. A kill ends it with nothing installed; a park that could not
+    ///   reserve its queue entry fails as out of memory; a refused park is
+    ///   `Busy`. A lookup that finds no memory waits on reclaim's progress
+    ///   at most `FAULT_MEMORY_WAITS` times, and not at all when reclaim
+    ///   reports it cannot make progress.
     pub fn resolve_fault<E: FaultEnv, W: AsRef<Progress>>(
         &self,
         env: &E,
@@ -395,16 +407,75 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
         mode: FaultMode,
         mut lookup: impl FnMut(&M) -> Lookup<W>,
     ) -> Resolution {
-        let _ = (env, mode);
-        let Some(mapping) = self.fault_try(!from_user) else {
-            return Resolution::Busy;
-        };
-        match lookup(&mapping) {
-            Lookup::Unhandled => Resolution::Unhandled,
-            Lookup::Resolved => Resolution::Resolved,
-            Lookup::Signal(signal) => Resolution::Signal(signal),
-            Lookup::NoMemory => Resolution::OutOfMemory,
-            Lookup::Wait(..) | Lookup::WaitMapping => Resolution::Busy,
+        let mut restarts = 0u32;
+        let mut memory_waits = 0u32;
+        loop {
+            // Read before the try: a writer that releases after a failed try
+            // moves it past this value.
+            let seen = self.changes.seq();
+            let mapping = match mode {
+                FaultMode::Atomic => self.fault_try(!from_user),
+                FaultMode::Sleepable => self.fault_try_once(),
+            };
+            let end = match mapping {
+                None if mode == FaultMode::Atomic => return Resolution::Busy,
+                None => env.park(&self.changes, seen),
+                Some(mapping) => match lookup(&mapping) {
+                    Lookup::Unhandled => return Resolution::Unhandled,
+                    Lookup::Resolved => return Resolution::Resolved,
+                    Lookup::Signal(signal) => return Resolution::Signal(signal),
+                    Lookup::NoMemory => {
+                        drop(mapping);
+                        if mode == FaultMode::Atomic || memory_waits == FAULT_MEMORY_WAITS {
+                            return Resolution::OutOfMemory;
+                        }
+                        let Some((reclaim, seen)) = env.reclaim() else {
+                            return Resolution::OutOfMemory;
+                        };
+                        memory_waits += 1;
+                        env.park(reclaim, seen)
+                    }
+                    Lookup::Wait(..) | Lookup::WaitMapping if mode == FaultMode::Atomic => {
+                        return Resolution::Busy;
+                    }
+                    Lookup::Wait(target, seen) => {
+                        // The target's reference outlives the lock.
+                        drop(mapping);
+                        env.park(target.as_ref(), seen)
+                    }
+                    Lookup::WaitMapping => {
+                        // Under the lock shared, no writer holds it: the next
+                        // exclusive release moves the sequence past this.
+                        let seen = self.changes.seq();
+                        drop(mapping);
+                        env.park(&self.changes, seen)
+                    }
+                },
+            };
+            match end {
+                ProgressEnd::Advanced | ProgressEnd::Woken => {
+                    restarts += 1;
+                    env.restarted(restarts);
+                }
+                ProgressEnd::Killed => return Resolution::Killed,
+                ProgressEnd::NoMemory => return Resolution::OutOfMemory,
+                ProgressEnd::NotSleepable => return Resolution::Busy,
+            }
+        }
+    }
+
+    /// One try of the mapping lock shared, standing aside for a waiting
+    /// writer, for a fault that parks when it fails.
+    fn fault_try_once(&self) -> Option<MappingRead<'_, M, C>> {
+        let raised = raise::<C>();
+        match self.mapping.try_read() {
+            Some(guard) => Some(MappingRead { guard: Some(guard), raised, cpu: PhantomData }),
+            None => {
+                if raised {
+                    C::lower();
+                }
+                None
+            }
         }
     }
 }

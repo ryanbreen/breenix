@@ -2,8 +2,64 @@
 //! §5.2), shared by both architectures' fault handlers: each resolves through
 //! `AddressSpace::resolve_fault` with a lookup run under the mapping lock
 //! shared, and acts on the `Resolution`.
+//!
+//! A fault may park when it is a user-mode access, or a kernel access by the
+//! user-copy routine (which has a fixup to unwind through), taken where
+//! interrupts were enabled, and its context may park (`fault_mode`). The
+//! handler holds a [`Regime`] while it resolves: for a user-mode fault one
+//! `park::Braked` level, so the fault runs in a syscall's regime and an
+//! interrupt taken meanwhile does not preempt the thread in kernel mode, and
+//! the interrupted context's interrupt state restored. Any other kernel
+//! access to user memory resolves as before E2.9, without parking.
 use super::address_space::{AddressSpace, FaultMode, KernelFaultEnv, Lookup, NoTarget, Resolution};
 use super::file_map::{Access, FaultOutcome};
+
+/// The context a fault resolves in, from the handler's entry to its
+/// release, which comes before the handler raises a signal or returns.
+pub(crate) struct Regime {
+    mode: FaultMode,
+    level: Option<crate::task::park::Braked>,
+    unmasked: bool,
+    atomic_level: bool,
+}
+
+impl Regime {
+    /// Enter for a fault: `from_user` for a user-mode access; `may_sleep`
+    /// when it is a user-mode access or a user-copy routine's, and the
+    /// interrupted context had interrupts enabled. `atomic_level` keeps the
+    /// one preemption level x86's handler has always held around an atomic
+    /// resolution.
+    pub(crate) fn enter(from_user: bool, may_sleep: bool, atomic_level: bool) -> Self {
+        let level = (from_user && may_sleep).then(crate::task::park::Braked::new);
+        let mode = if may_sleep { super::address_space::fault_mode(true) } else { FaultMode::Atomic };
+        let unmasked = mode == FaultMode::Sleepable;
+        if unmasked {
+            // SAFETY: the interrupted context had interrupts enabled, and the
+            // fault runs on the faulting thread's own kernel stack.
+            unsafe { crate::arch_enable_interrupts() };
+        } else if atomic_level {
+            crate::per_cpu::preempt_disable();
+        }
+        Self { mode, level, unmasked, atomic_level: !unmasked && atomic_level }
+    }
+
+    pub(crate) fn mode(&self) -> FaultMode {
+        self.mode
+    }
+}
+
+impl Drop for Regime {
+    fn drop(&mut self) {
+        if self.unmasked {
+            // SAFETY: back to the exception's masked state for its return.
+            unsafe { crate::arch_disable_interrupts() };
+        }
+        if self.atomic_level {
+            crate::per_cpu::preempt_enable();
+        }
+        drop(self.level.take());
+    }
+}
 
 /// Resolve a fault on `space` with `lookup` (`AddressSpace::resolve_fault`).
 pub(crate) fn resolve(
@@ -26,7 +82,9 @@ pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
 }
 
 /// A fault in a private anonymous, shared-memory or file mapping of
-/// `space` (`memory::anon_map`, then `memory::file_map`).
+/// `space` (`memory::anon_map`, then `memory::file_map`). A page of a VMA
+/// an mmap is still installing (`Vma::reservation`) waits for the mmap's
+/// next exclusive section, which installs pages, instead of refaulting.
 pub(crate) fn mapping_fault(
     space: &AddressSpace,
     address: u64,
@@ -35,6 +93,14 @@ pub(crate) fn mapping_fault(
     mode: FaultMode,
 ) -> Resolution {
     resolve(space, from_user, mode, |mapping| {
+        let reserved = space
+            .tables()
+            .table
+            .as_deref()
+            .is_some_and(|table| super::anon_map::reserved_and_absent(table, &mapping.vmas, address));
+        if reserved {
+            return Lookup::WaitMapping;
+        }
         lookup_of(match super::anon_map::handle_fault(space, mapping, address, access) {
             FaultOutcome::NotFile => super::file_map::handle_fault(space, mapping, address, access),
             outcome => outcome,
@@ -49,21 +115,45 @@ pub(crate) fn busy_refaults() -> bool {
     !crate::syscall::userptr::uaccess_nofault()
 }
 
-/// The `FaultOutcome` a mapping fault's resolution reports to its handler.
-/// A fault that would have waited refaults (`Resolved`) or, for a nofault
-/// copy, reports no mapping so the copy takes its fixup.
-pub(crate) fn outcome_of(resolution: Resolution) -> FaultOutcome {
+/// A kill ended the fault's wait, and nothing is installed. A user-mode
+/// access returns to user mode and is taken at once by an interrupt, whose
+/// return runs the continuation that carries out the kill
+/// (`signal::user_work`); true. A kernel copy takes its fixup, so its syscall
+/// unwinds with EFAULT; false.
+fn killed(from_user: bool) -> bool {
+    if from_user {
+        #[cfg(target_arch = "x86_64")]
+        crate::task::scheduler::retry_after_interrupts_x86();
+        #[cfg(target_arch = "aarch64")]
+        crate::arch_impl::aarch64::gic::send_sgi(
+            crate::arch_impl::aarch64::constants::SGI_WAKE as u8,
+            crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as u8,
+        );
+    }
+    from_user
+}
+
+/// Whether a fault's resolution leaves the access to run again: resolved;
+/// a fault that would have had to wait and may not (`busy_refaults`); or a
+/// user-mode access whose wait a kill ended (`killed`).
+pub(crate) fn retried(from_user: bool, resolution: Resolution) -> bool {
+    match resolution {
+        Resolution::Resolved => true,
+        Resolution::Busy => busy_refaults(),
+        Resolution::Killed => killed(from_user),
+        Resolution::Unhandled | Resolution::Signal(_) | Resolution::OutOfMemory => false,
+    }
+}
+
+/// The `FaultOutcome` a mapping fault's resolution reports to its handler:
+/// `Resolved` when the access runs again (`retried`), and otherwise no
+/// mapping, so a kernel copy takes its fixup.
+pub(crate) fn outcome_of(from_user: bool, resolution: Resolution) -> FaultOutcome {
     match resolution {
         Resolution::Unhandled => FaultOutcome::NotFile,
-        Resolution::Resolved => FaultOutcome::Resolved,
         Resolution::Signal(signal) => FaultOutcome::Signal(signal),
         Resolution::OutOfMemory => FaultOutcome::OutOfMemory,
-        Resolution::Busy | Resolution::Killed => {
-            if busy_refaults() {
-                FaultOutcome::Resolved
-            } else {
-                FaultOutcome::NotFile
-            }
-        }
+        other if retried(from_user, other) => FaultOutcome::Resolved,
+        _ => FaultOutcome::NotFile,
     }
 }
