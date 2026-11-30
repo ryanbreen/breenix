@@ -3430,11 +3430,13 @@
   {
    "file": "kernel/src/memory/address_space.rs",
    "owner": "E1-13",
-   "error": "EAGAIN for fork, clone and thread creation; ENOMEM for exec and the rest; EAGAIN for sigqueue",
-   "rollback": "before the process, thread or signal is published",
+   "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
+   "rollback": "before the process, thread or signal is published or the TID is written",
    "functions": [
     "Mapping::push_vma"
-   ]
+   ],
+   "status": "converted",
+   "reason": "Process::push_vma, moved with E2.8: its 5 callers reserve the VMA list before it changes (clear_for_mapping's try_reserve(3) for shmem, memory_common and file mmap; mmap's own try_reserve(3); graphics' try_reserve(1)) (E1-12)."
   },
   {
    "file": "kernel/src/memory/anon_map.rs",
