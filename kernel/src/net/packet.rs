@@ -14,76 +14,81 @@ pub const FRAME_SIZE: usize = 4096;
 const RUN: usize = 16;
 
 struct Slot {
-    virt: AtomicU64,
-    bus: AtomicU64,
+    virt: u64,
+    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+    bus: u64,
     refs: AtomicUsize,
 }
 
-impl Slot {
-    const fn new() -> Self {
-        Self {
-            virt: AtomicU64::new(0),
-            bus: AtomicU64::new(0),
-            refs: AtomicUsize::new(0),
-        }
-    }
+/// Init owns this builder exclusively. Frames cannot escape while it grows.
+pub struct FramePoolBuilder<const N: usize> {
+    slots: Vec<Slot>,
 }
 
-pub struct FramePool<const N: usize, const PROGRESS: usize = 0> {
-    slots: [Slot; N],
-    progress_owners: [AtomicU64; PROGRESS],
-    count: AtomicUsize,
-    cursor: AtomicUsize,
-    provision_lock: spin::Mutex<()>,
-}
-
-impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
+impl<const N: usize> FramePoolBuilder<N> {
     pub const fn new() -> Self {
-        Self {
-            slots: [const { Slot::new() }; N],
-            progress_owners: [const { AtomicU64::new(0) }; PROGRESS],
-            count: AtomicUsize::new(0),
-            cursor: AtomicUsize::new(0),
-            provision_lock: spin::Mutex::new(()),
-        }
+        Self { slots: Vec::new() }
     }
 
-    /// Grow during single-threaded initialization, before enabling traffic.
-    /// Previously published slots keep their backing for the lifetime of the
-    /// pool. Only whole runs successfully allocated are published.
-    pub fn provision(&'static self, wanted: usize) -> usize {
-        let _guard = self.provision_lock.lock();
-        let mut current = self.count.load(Ordering::Relaxed);
+    /// Keep the runs already reserved if the next run cannot be allocated.
+    pub fn provision(&mut self, wanted: usize) -> usize {
         let target = wanted.min(N);
-        while current < target {
-            let run = (target - current).min(RUN);
+        while self.slots.len() < target {
+            let run = (target - self.slots.len()).min(RUN);
+            if self.slots.try_reserve(run).is_err() {
+                break;
+            }
             let Some(buffer) =
                 crate::memory::dma::alloc(run * FRAME_SIZE, crate::memory::dma::Limit::Any)
             else {
                 break;
             };
-            let (ptr, bus) = buffer.leak();
-            for (i, slot) in self.slots[current..current + run].iter().enumerate() {
+            let backing = buffer.leak();
+            for i in 0..run {
                 let offset = (i * FRAME_SIZE) as u64;
-                slot.virt.store(ptr as u64 + offset, Ordering::Relaxed);
-                slot.bus.store(bus + offset, Ordering::Relaxed);
+                self.slots.push(Slot {
+                    virt: backing.0 as u64 + offset,
+                    #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
+                    bus: backing.1 + offset,
+                    refs: AtomicUsize::new(0),
+                });
             }
-            current += run;
-            self.count.store(current, Ordering::Release);
         }
-        current
+        self.slots.len()
     }
 
-    pub fn take(&'static self) -> Option<Frame> {
+    pub fn finish<const PROGRESS: usize>(self) -> FramePool<PROGRESS> {
+        // Slots stay at stable addresses for the boot, just like their DMA
+        // backing. Frame references travel independently through TCP and DMA.
+        FramePool { slots: self.slots.leak(), ..FramePool::empty() }
+    }
+}
+
+pub struct FramePool<const PROGRESS: usize = 0> {
+    slots: &'static [Slot],
+    progress_owners: [AtomicU64; PROGRESS],
+    cursor: AtomicUsize,
+}
+
+impl<const PROGRESS: usize> FramePool<PROGRESS> {
+    pub const fn empty() -> Self {
+        Self {
+            slots: &[],
+            progress_owners: [const { AtomicU64::new(0) }; PROGRESS],
+            cursor: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn take(&self) -> Option<Frame> {
         self.take_from(self.shared_slots())
     }
 
     #[cfg(not(any(target_os = "breenix", target_os = "none")))]
-    pub fn take_any(&'static self) -> Option<Frame> {
-        self.take_from(&self.slots[..self.capacity()])
+    pub fn take_any(&self) -> Option<Frame> {
+        self.take_from(self.slots)
     }
 
-    fn take_from(&'static self, slots: &'static [Slot]) -> Option<Frame> {
+    fn take_from(&self, slots: &'static [Slot]) -> Option<Frame> {
         let count = slots.len();
         if count == 0 {
             return None;
@@ -107,7 +112,7 @@ impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
     }
 
     pub fn capacity(&self) -> usize {
-        self.count.load(Ordering::Acquire)
+        self.slots.len()
     }
 
     pub fn has_free(&self) -> bool {
@@ -116,7 +121,7 @@ impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
             .any(|slot| slot.refs.load(Ordering::Acquire) == 0)
     }
 
-    fn shared_slots(&self) -> &[Slot] {
+    fn shared_slots(&self) -> &'static [Slot] {
         &self.slots[..self.progress_start(self.capacity())]
     }
 
@@ -127,7 +132,7 @@ impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
     // TCP serializes progress admissions and readiness checks with its
     // connection lock. Releases only decrement refs, so an owner's charge
     // survives until the last stream, copy or device reference drops.
-    fn progress_slot(&self, owner: u64, limit: usize) -> Option<(&Slot, &AtomicU64)> {
+    fn progress_slot(&self, owner: u64, limit: usize) -> Option<(&'static Slot, &AtomicU64)> {
         let capacity = self.capacity();
         let slots = &self.slots[self.progress_start(capacity)..capacity];
         let mut free = None;
@@ -151,7 +156,7 @@ impl<const N: usize, const PROGRESS: usize> FramePool<N, PROGRESS> {
         self.progress_slot(owner, limit).is_some()
     }
 
-    pub fn take_progress(&'static self, owner: u64, limit: usize) -> Option<Frame> {
+    pub fn take_progress(&self, owner: u64, limit: usize) -> Option<Frame> {
         let (slot, slot_owner) = self.progress_slot(owner, limit)?;
         slot.refs.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).ok()?;
         slot_owner.store(owner, Ordering::Relaxed);
@@ -166,11 +171,11 @@ pub struct Frame(&'static Slot);
 impl Frame {
     #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
     pub fn bus(&self) -> u64 {
-        self.0.bus.load(Ordering::Relaxed)
+        self.0.bus
     }
 
     fn address(&self) -> *mut u8 {
-        self.0.virt.load(Ordering::Relaxed) as *mut u8
+        self.0.virt as *mut u8
     }
 
     pub fn bytes(&self) -> &[u8] {

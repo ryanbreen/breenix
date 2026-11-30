@@ -60,13 +60,27 @@ use buckets::Buckets;
 
 use super::icmp::TcpMtuQuote;
 use super::ipv4::{Ipv4Packet, PROTOCOL_TCP};
-use super::packet::{Fragments, Frame, FramePool, Head, FRAME_SIZE, MAX_FRAGMENTS};
+use super::packet::{Fragments, Frame, FramePool, FramePoolBuilder, Head, FRAME_SIZE, MAX_FRAGMENTS};
 use stream::Stream;
 
 // Bulk queues share the main pools. Keep a slice for independent progress
 // when the bulk pools are full. TX grants one frame; RX covers one segment.
-static SEND_FRAMES: FramePool<1024, 64> = FramePool::new();
-static COPY_RX_FRAMES: FramePool<256, 32> = FramePool::new();
+struct PacketFrames {
+    send: FramePool<64>,
+    copy_rx: FramePool<32>,
+}
+
+static PACKET_FRAMES: spin::Once<PacketFrames> = spin::Once::new();
+
+fn send_frames() -> &'static FramePool<64> {
+    static EMPTY: FramePool<64> = FramePool::empty();
+    PACKET_FRAMES.get().map_or(&EMPTY, |frames| &frames.send)
+}
+
+fn copy_rx_frames() -> &'static FramePool<32> {
+    static EMPTY: FramePool<32> = FramePool::empty();
+    PACKET_FRAMES.get().map_or(&EMPTY, |frames| &frames.copy_rx)
+}
 // Charge retained fragment entries as well as bytes. The normal Ethernet
 // receive window fits in this budget, with room to bring a gap back in order.
 const RX_FRAGMENTS_PER_CONNECTION: usize = 96;
@@ -75,8 +89,15 @@ const TX_FRAGMENTS_PER_CONNECTION: usize = 64;
 const TX_POOL_RETRY_MS: u64 = 1;
 
 pub(crate) fn provision_packet_frames() {
-    SEND_FRAMES.provision(1024);
-    COPY_RX_FRAMES.provision(256);
+    if PACKET_FRAMES.get().is_some() {
+        return;
+    }
+    let mut send = FramePoolBuilder::<1024>::new();
+    let mut copy_rx = FramePoolBuilder::<256>::new();
+    send.provision(1024);
+    copy_rx.provision(256);
+    let frames = PacketFrames { send: send.finish(), copy_rx: copy_rx.finish() };
+    PACKET_FRAMES.call_once(|| frames);
 }
 use crate::socket::object::Socket;
 use crate::syscall::errno::{
@@ -332,7 +353,7 @@ pub(crate) fn run_timers() -> Option<u64> {
                     conn.keepalive_timeout();
                 }
                 if conn.tx_pool_retry_ms.is_some_and(|deadline| now >= deadline) {
-                    let shared_free = *tx_available.get_or_insert_with(|| SEND_FRAMES.has_free());
+                    let shared_free = *tx_available.get_or_insert_with(|| send_frames().has_free());
                     if conn.has_tx_backing(shared_free) {
                         conn.tx_pool_retry_ms = None;
                         wake_connection_writers(conn);
@@ -1167,16 +1188,16 @@ impl TcpConnection {
 
     fn tx_fragment_space(&self) -> usize {
         TX_FRAGMENTS_PER_CONNECTION
-            .min(SEND_FRAMES.capacity() / 2)
+            .min(send_frames().capacity() / 2)
             .saturating_sub(self.tx_buffer.fragment_count())
     }
 
     fn has_tx_backing(&self, shared_free: bool) -> bool {
-        shared_free || (self.tx_buffer.is_empty() && SEND_FRAMES.has_progress(self.incarnation, 1))
+        shared_free || (self.tx_buffer.is_empty() && send_frames().has_progress(self.incarnation, 1))
     }
 
     fn wait_for_tx_pool(&mut self) {
-        if self.tx_pool_retry_ms.is_none() && SEND_FRAMES.capacity() != 0 {
+        if self.tx_pool_retry_ms.is_none() && send_frames().capacity() != 0 {
             let deadline = now_ms() + TX_POOL_RETRY_MS;
             self.tx_pool_retry_ms = Some(deadline);
             // The last reference may be released by the DMA completion path.
@@ -2197,7 +2218,7 @@ impl TcpConnection {
                 seq,
                 payload,
                 room.saturating_sub(1).min(RX_GAP_FRAGMENTS),
-                COPY_RX_FRAMES.capacity() / 4,
+                copy_rx_frames().capacity() / 4,
                 others.map(|conn| &mut conn.pending_rx),
             )?;
             return Ok(0);
@@ -2963,7 +2984,7 @@ pub fn tcp_poll_events(conn_id: &ConnectionId) -> Option<u16> {
             } else if space > 0 && space >= conn.tx_buffer.len() / 2 {
                 if let Some(waiting) = &mut conn.tx_preparing {
                     *waiting = true;
-                } else if conn.has_tx_backing(SEND_FRAMES.has_free()) {
+                } else if conn.has_tx_backing(send_frames().has_free()) {
                     bits |= POLLOUT;
                 } else {
                     conn.wait_for_tx_pool();
@@ -3154,12 +3175,12 @@ impl Inbound<'_> {
 
     fn retention_limit(&self) -> usize {
         match self {
-            Self::Borrowed(_) => RX_FRAGMENTS_PER_CONNECTION.min(COPY_RX_FRAMES.capacity() / 2),
+            Self::Borrowed(_) => RX_FRAGMENTS_PER_CONNECTION.min(copy_rx_frames().capacity() / 2),
             #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
             Self::Owned { replenished: true, .. } => RX_FRAGMENTS_PER_CONNECTION,
             #[cfg(any(target_arch = "aarch64", not(target_os = "none")))]
             Self::Owned { replenished: false, .. } => {
-                RX_FRAGMENTS_PER_CONNECTION.min(COPY_RX_FRAMES.capacity() / 2)
+                RX_FRAGMENTS_PER_CONNECTION.min(copy_rx_frames().capacity() / 2)
             }
         }
     }
@@ -3207,9 +3228,9 @@ fn copy_rx_fragments(
     let mut fragments = Fragments::new();
     for offset in (0..len).step_by(FRAME_SIZE) {
         let size = (len - offset).min(FRAME_SIZE);
-        let mut frame = COPY_RX_FRAMES
+        let mut frame = copy_rx_frames()
             .take()
-            .or_else(|| progress.and_then(|(owner, limit)| COPY_RX_FRAMES.take_progress(owner, limit)))
+            .or_else(|| progress.and_then(|(owner, limit)| copy_rx_frames().take_progress(owner, limit)))
             .ok_or(())?;
         copy(offset, &mut frame.writable()[..size]);
         fragments.try_push(frame.into_fragment(0..size))?;
@@ -3983,7 +4004,7 @@ impl SendPermit {
             if frames.len() == self.len {
                 break;
             }
-            next = SEND_FRAMES.take();
+            next = send_frames().take();
         }
         (frames, None)
     }
@@ -4009,7 +4030,7 @@ pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<Send
         if !conn.may_send_data() {
             return Err(ENOTCONN);
         }
-        if len != 0 && SEND_FRAMES.capacity() == 0 {
+        if len != 0 && send_frames().capacity() == 0 {
             return Err(ENOBUFS);
         }
         let take = len.min(conn.tx_space()).min(FRAME_SIZE * MAX_FRAGMENTS);
@@ -4021,9 +4042,9 @@ pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<Send
                 *waiting = true;
                 return Err(EAGAIN);
             }
-            let frame = SEND_FRAMES.take().or_else(|| {
+            let frame = send_frames().take().or_else(|| {
                 if conn.tx_buffer.is_empty() {
-                    SEND_FRAMES.take_progress(conn.incarnation, 1)
+                    send_frames().take_progress(conn.incarnation, 1)
                 } else {
                     None
                 }
@@ -4044,7 +4065,7 @@ pub(crate) fn tcp_send_permit(conn_id: &ConnectionId, len: usize) -> Result<Send
 
 #[cfg(all(test, not(target_os = "none")))]
 pub(crate) fn tcp_send_frame() -> Result<Frame, i32> {
-    SEND_FRAMES.take_any().ok_or(ENOBUFS)
+    send_frames().take_any().ok_or(ENOBUFS)
 }
 
 pub(crate) fn tcp_send_user_frames(

@@ -35,7 +35,7 @@ use super::net_tx_queue::{
     need_event, split_queue_size, TxError, TxQueue, TxRing, MAX_CHAIN, USED_F_NO_NOTIFY,
 };
 use crate::irq_safe_mutex::IrqSafeMutex;
-use crate::net::packet::{Fragments, Frame, FramePool};
+use crate::net::packet::{Fragments, Frame, FramePool, FramePoolBuilder};
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -83,7 +83,6 @@ const BUF: usize = 2048;
 const PAGE: usize = 4096;
 /// Spare RX frames keep the ring posted as the application drains TCP.
 const RX_RESERVE: usize = 192;
-static RX_FRAMES: FramePool<DMA_BUDGET_PAGES> = FramePool::new();
 /// Copy buffers come in runs of this many contiguous pages.
 const CHUNK_PAGES: usize = 16;
 const BUFS_PER_CHUNK: usize = CHUNK_PAGES * PAGE / BUF;
@@ -334,6 +333,7 @@ struct DeviceInfo {
     rx_pairs: usize,
     /// The pairs transmitted on: those the device confirmed, or the first.
     tx_pairs: usize,
+    rx_frames: FramePool,
 }
 
 static DEVICE: spin::Once<DeviceInfo> = spin::Once::new();
@@ -526,7 +526,7 @@ impl RxState {
     /// Take the device-owned references back and replace the buffers before
     /// offering their descriptors again. When refill cannot replace a packet's
     /// buffers, they stay off the ring only during synchronous processing.
-    fn next_frame(&mut self) -> Option<RxFrame> {
+    fn next_frame(&mut self, rx_frames: &FramePool) -> Option<RxFrame> {
         if self.buffers == 0 {
             return None;
         }
@@ -595,7 +595,7 @@ impl RxState {
 
             let mut replacement = [const { None }; 16];
             for slot in &mut replacement[..count] {
-                *slot = RX_FRAMES.take();
+                *slot = rx_frames.take();
             }
             let replenished = replacement[..count].iter().all(Option::is_some);
             let mut frames = Fragments::new();
@@ -661,6 +661,9 @@ fn notify(base_virt: u64, queue: u32) {
 
 /// Initialize the VirtIO network device
 pub fn init() -> Result<(), &'static str> {
+    if DEVICE.get().is_some() {
+        return Ok(());
+    }
     crate::serial_println!("[virtio-net] Searching for network device...");
 
     for i in 0..VIRTIO_MMIO_COUNT {
@@ -668,7 +671,7 @@ pub fn init() -> Result<(), &'static str> {
         if let Some(mut device) = VirtioMmioDevice::probe(base) {
             if device.device_id() == device_id::NETWORK {
                 crate::serial_println!("[virtio-net] Found network device at {:#x} (slot {})", base, i);
-                let (mac, neg, rx_pairs, tx_pairs) = init_device(&mut device)?;
+                let (mac, neg, rx_pairs, tx_pairs, rx_frames) = init_device(&mut device)?;
                 let irq = VIRTIO_IRQ_BASE + i as u32;
                 crate::serial_println!("[virtio-net] Network device IRQ {} (will enable after net init)", irq);
                 DEVICE.call_once(|| DeviceInfo {
@@ -679,6 +682,7 @@ pub fn init() -> Result<(), &'static str> {
                     neg,
                     rx_pairs,
                     tx_pairs,
+                    rx_frames,
                 });
                 return Ok(());
             }
@@ -735,7 +739,8 @@ fn place_queue(device: &VirtioMmioDevice, version: u32, queue: u32, ring: &Ring,
     }
 }
 
-/// Allocate and place queue pair `k` at `depth`. False when memory ran out.
+/// Prepare queue pair `k` at `depth`. Return its legacy ring page numbers
+/// for publication after the receive pool has finished growing.
 fn setup_pair(
     device: &VirtioMmioDevice,
     version: u32,
@@ -743,30 +748,29 @@ fn setup_pair(
     depth: u16,
     neg: &Negotiated,
     assigned: &mut usize,
-) -> bool {
+    rx_frames: &mut FramePoolBuilder<DMA_BUDGET_PAGES>,
+) -> Option<(u32, u32)> {
     let rx_index = 2 * k as u32;
     let rx_depth = depth.min(queue_depth(device, rx_index));
     let tx_depth = depth.min(queue_depth(device, rx_index + 1));
     if rx_depth < MIN_DEPTH || tx_depth < MIN_DEPTH {
-        return false;
+        return None;
     }
     let dpb = if neg.separate_header { 2 } else { 1 };
     let (Some(rx_ring), Some(tx_ring)) = (
         alloc_pages(Ring::pages(rx_depth)),
         alloc_pages(Ring::pages(tx_depth)),
     ) else {
-        return false;
+        return None;
     };
     let (Ok(rx_page), Ok(tx_page)) = (legacy_page(version, rx_ring), legacy_page(version, tx_ring)) else {
-        return false;
+        return None;
     };
-    let Some(tx_pool) = Pool::alloc(tx_depth) else {
-        return false;
-    };
+    let tx_pool = Pool::alloc(tx_depth)?;
     let buffers = rx_depth / dpb;
     let required = *assigned + usize::from(buffers);
-    if RX_FRAMES.provision(required) < required {
-        return false;
+    if rx_frames.provision(required) < required {
+        return None;
     }
 
     let rx_ring = Ring::at(rx_ring, rx_depth);
@@ -776,13 +780,8 @@ fn setup_pair(
         rx.descs_per_buf = dpb;
         rx.buffers = buffers;
         rx.neg = *neg;
-        for slot in &mut rx.frames[..usize::from(buffers)] {
-            *slot = RX_FRAMES.take();
-            assert!(slot.is_some(), "reserved receive frame");
-        }
     }
     *assigned = required;
-    place_queue(device, version, rx_index, &rx_ring, rx_page);
 
     let tx_ring = Ring::at(tx_ring, tx_depth);
     {
@@ -792,14 +791,14 @@ fn setup_pair(
         tx.queue.start(neg.has(features::EVENT_IDX));
         tx.pool = tx_pool;
     }
-    place_queue(device, version, rx_index + 1, &tx_ring, tx_page);
-    true
+    Some((rx_page, tx_page))
 }
 
 /// Offer the `buffers` receive buffers of pair `k`. Returns whether to notify.
-fn fill_rx(k: usize) -> bool {
+fn fill_rx(k: usize, frames: &FramePool) -> bool {
     let mut rx = RXQ[k].lock();
     for b in 0..rx.buffers {
+        rx.frames[usize::from(b)] = Some(frames.take().expect("reserved receive frame"));
         rx.write_buffer_descs(b);
         rx.offer(b);
     }
@@ -845,7 +844,7 @@ fn control(device: &VirtioMmioDevice, queue: u32, ctrl: &mut CtrlState, class: u
 /// queue pairs set up, and the pairs the device confirmed for transmission.
 fn init_device(
     device: &mut VirtioMmioDevice,
-) -> Result<([u8; 6], Negotiated, usize, usize), &'static str> {
+) -> Result<([u8; 6], Negotiated, usize, usize, FramePool), &'static str> {
     use super::mmio::status;
     let version = device.version();
     crate::serial_println!("[virtio-net] Device version: {}", version);
@@ -920,25 +919,38 @@ fn init_device(
     // per CPU comes before deeper queues on fewer of them.
     let budget = DMA_BUDGET_PAGES - RX_RESERVE;
     let mut assigned = 0;
+    let mut rx_frames = FramePoolBuilder::new();
+    let mut queue_pages = [(0, 0); MAX_PAIRS];
     let mut depth = queue_depth(device, 0).max(queue_depth(device, 1));
     while depth > MIN_DEPTH && want * pair_pages(depth, neg.separate_header) > budget {
         depth /= 2;
     }
     let mut pairs = want.min((budget / pair_pages(depth, neg.separate_header).max(1)).max(1));
-    while !setup_pair(device, version, 0, depth, &neg, &mut assigned) {
+    queue_pages[0] = loop {
+        if let Some(pages) = setup_pair(device, version, 0, depth, &neg, &mut assigned, &mut rx_frames) {
+            break pages;
+        }
         if depth <= MIN_DEPTH {
             device.write_status(status::FAILED);
             return Err("No memory for the virtio-net queues");
         }
         depth /= 2;
-    }
-    for k in 1..pairs {
-        if !setup_pair(device, version, k, depth, &neg, &mut assigned) {
+    };
+    for (k, pages) in queue_pages.iter_mut().enumerate().take(pairs).skip(1) {
+        let Some(prepared) = setup_pair(device, version, k, depth, &neg, &mut assigned, &mut rx_frames) else {
             pairs = k;
             break;
-        }
+        };
+        *pages = prepared;
     }
-    RX_FRAMES.provision(assigned + RX_RESERVE);
+    rx_frames.provision(assigned + RX_RESERVE);
+    let rx_frames = rx_frames.finish();
+    for (k, &(rx_page, tx_page)) in queue_pages.iter().enumerate().take(pairs) {
+        let rx_ring = RXQ[k].lock().ring;
+        let tx_ring = TXQ[k].lock().queue.ring_mut().ring;
+        place_queue(device, version, 2 * k as u32, &rx_ring, rx_page);
+        place_queue(device, version, 2 * k as u32 + 1, &tx_ring, tx_page);
+    }
     // The control queue follows the device's queue pairs (section 5.1.2); it
     // is needed only to ask for more than one.
     let mut ctrl = None;
@@ -960,7 +972,7 @@ fn init_device(
     // and the device is told of them after it.
     let mut kick = [false; MAX_PAIRS];
     for (k, kick) in kick.iter_mut().enumerate().take(pairs) {
-        *kick = fill_rx(k);
+        *kick = fill_rx(k, &rx_frames);
     }
     device.driver_ok();
     for (k, &kick) in kick.iter().enumerate().take(pairs) {
@@ -989,7 +1001,7 @@ fn init_device(
         active, pairs, device_pairs, want, rx_depth, tx_depth
     );
     crate::serial_println!("[virtio-net] Network device initialized successfully");
-    Ok((mac, neg, pairs, active))
+    Ok((mac, neg, pairs, active, rx_frames))
 }
 
 /// The transmit queue for `frame`: its IPv4 flow's hash over the queue pairs,
@@ -1274,7 +1286,7 @@ pub fn receive() -> Option<RxFrame> {
     for i in 0..info.rx_pairs {
         let k = (start + i) % info.rx_pairs;
         let mut rx = RXQ[k].lock();
-        if let Some(frame) = rx.next_frame() {
+        if let Some(frame) = rx.next_frame(&info.rx_frames) {
             RX_NEXT.store((k + 1) % info.rx_pairs, Ordering::Relaxed);
             return Some(frame);
         }

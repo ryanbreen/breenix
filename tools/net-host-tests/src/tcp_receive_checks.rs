@@ -1,4 +1,4 @@
-use super::packet::{FramePool, Fragments};
+use super::packet::{FramePool, FramePoolBuilder, Fragments};
 
 // The owning TCP stream calls the remaining drain methods.
 #[allow(dead_code)]
@@ -9,10 +9,8 @@ fn seq_lt(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) < 0
 }
 
-static POOL: FramePool<8> = FramePool::new();
-
-fn payload(bytes: &[u8]) -> Fragments {
-    let mut frame = POOL.take().unwrap();
+fn payload(pool: &FramePool, bytes: &[u8]) -> Fragments {
+    let mut frame = pool.take().unwrap();
     frame.writable()[..bytes.len()].copy_from_slice(bytes);
     let mut fragments = Fragments::new();
     fragments.try_push(frame.into_fragment(0..bytes.len())).unwrap();
@@ -21,17 +19,19 @@ fn payload(bytes: &[u8]) -> Fragments {
 
 #[test]
 fn e1_16_receive_allocation_sweep() {
-    assert_eq!(POOL.provision(8), 8);
+    let mut builder = FramePoolBuilder::<8>::new();
+    assert_eq!(builder.provision(8), 8);
+    let pool = builder.finish();
     let rows: [(u32, &[u8]); 3] = [(110, b"keep"), (120, b"a"), (130, b"b")];
     let insert = |pending: &mut receive::Pending, seq, fragments: &Fragments| {
         pending.insert(seq, fragments, 16, 16, core::iter::empty())
     };
-    let around_keep = payload(b"new!xxxxnew?");
+    let around_keep = payload(&pool, b"new!xxxxnew?");
     let mut saw_refusal = false;
     for nth in 0..=3 {
         let mut pending = receive::Pending::default();
         for (seq, bytes) in rows {
-            insert(&mut pending, seq, &payload(bytes)).unwrap();
+            insert(&mut pending, seq, &payload(&pool, bytes)).unwrap();
         }
         let mut before = [0; 36];
         let before = pending.sack_option(&mut before);
