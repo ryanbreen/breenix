@@ -250,8 +250,13 @@ fn a_two_part_append_is_whole_at_the_crash_boundary() {
     let freeze = Arc::new(HostMutex::new(None));
     let second = Arc::new(HostMutex::new(None));
     let (live, file, worker, appender) = (fs.clone(), node.clone(), freeze.clone(), second.clone());
+    let mut fired = false;
     measurement::on_part_copy(Some(Box::new(move || {
-        if worker.lock().unwrap().is_some() {
+        // The hook runs at both parts' copies. The first part's requests the
+        // freeze and starts the second appender; a pass requested at the
+        // second part's copy would publish a later generation, racing the
+        // check below, unjoined.
+        if core::mem::replace(&mut fired, true) {
             return;
         }
         // During the first part's copy, under its exclusion: request a
