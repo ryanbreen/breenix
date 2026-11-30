@@ -240,6 +240,12 @@ pub(crate) fn fault_may_park() -> bool {
         && depth() == baseline()
 }
 
+/// Whether the current thread has a kill pending, as a Killable wait checks
+/// it: a pending SIGKILL, or a wait that must unwind.
+pub(crate) fn kill_pending() -> bool {
+    crate::syscall::fatal_signal_pending() || super::thread::current_wait_must_unwind()
+}
+
 /// Sleepable, at a baseline of exactly one braked level (a syscall, or a
 /// [`Braked`] kernel thread). The sleep paths that release the syscall brake
 /// by hand release exactly one level, so they serve exactly these contexts:
@@ -715,7 +721,7 @@ impl ParkHooks for KernelHooks {
     }
 
     fn pending_signal(&self, mode: WaitMode) -> Option<SignalEnd> {
-        let killed = || crate::syscall::fatal_signal_pending() || super::thread::current_wait_must_unwind();
+        let killed = kill_pending;
         match mode {
             WaitMode::Uninterruptible => None,
             WaitMode::Killable => killed().then_some(SignalEnd::Killed),

@@ -7,7 +7,6 @@ use spin::Once;
 use x86_64::structures::idt::{InterruptDescriptorTable, InterruptStackFrame, PageFaultErrorCode};
 use x86_64::VirtAddr;
 
-use crate::memory::address_space::FaultMode;
 
 // Import HAL for architecture-specific operations
 use crate::arch_impl::current::paging::X86PageTableOps;
@@ -897,7 +896,7 @@ fn handle_cow_fault(
     error_code: PageFaultErrorCode,
     cr3: u64,
     from_user: bool,
-    mode: FaultMode,
+    regime: &crate::memory::fault::Regime,
 ) -> bool {
     // CoW faults are a protection violation caused by a write.
     if !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
@@ -911,7 +910,7 @@ fn handle_cow_fault(
     let Some(space) = fault_space(cr3) else {
         return false;
     };
-    crate::memory::fault::retried(from_user, crate::memory::fault::resolve(space, from_user, mode, |_mapping| {
+    crate::memory::fault::retried(from_user, crate::memory::fault::resolve(regime, space, from_user, |_mapping| {
         cow_stats::MANAGER_PATH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         let mut tables = space.tables();
         let Some(page_table) = tables.table.as_deref_mut() else {
@@ -935,7 +934,7 @@ fn file_mapping_fault(
     error_code: PageFaultErrorCode,
     cr3: u64,
     from_user: bool,
-    mode: FaultMode,
+    regime: &crate::memory::fault::Regime,
 ) -> crate::memory::file_map::FaultOutcome {
     use crate::memory::file_map::{Access, FaultOutcome};
     if error_code.contains(PageFaultErrorCode::MALFORMED_TABLE) {
@@ -951,7 +950,7 @@ fn file_mapping_fault(
     let Some(space) = fault_space(cr3) else {
         return FaultOutcome::NotFile;
     };
-    crate::memory::fault::outcome_of(from_user, crate::memory::fault::mapping_fault(space, address, access, from_user, mode))
+    crate::memory::fault::outcome_of(from_user, crate::memory::fault::mapping_fault(regime, space, address, access, from_user))
 }
 
 /// A write protection fault on a user page that every level of `cr3`'s
@@ -1108,7 +1107,7 @@ fn handle_stack_growth(
     faulting_addr: VirtAddr,
     cr3: u64,
     from_user: bool,
-    mode: FaultMode,
+    regime: &crate::memory::fault::Regime,
 ) -> bool {
     use crate::memory::address_space::Lookup;
     let fault_addr = faulting_addr.as_u64();
@@ -1119,7 +1118,7 @@ fn handle_stack_growth(
     let Some(space) = fault_space(cr3) else {
         return false;
     };
-    crate::memory::fault::retried(from_user, crate::memory::fault::resolve(space, from_user, mode, |mapping| {
+    crate::memory::fault::retried(from_user, crate::memory::fault::resolve(regime, space, from_user, |mapping| {
         let mut tables = space.tables();
         // The fault must be below the current stack bottom (stack grows
         // down). Any access between the current bottom and the stack's
@@ -1175,14 +1174,13 @@ extern "x86-interrupt" fn page_fault_handler(
         let rip = stack_frame.instruction_pointer.as_u64();
         if let Some(fixup) = crate::syscall::userptr::uaccess_fixup(rip, cr2) {
             let regime = crate::memory::fault::Regime::enter(false, may_retry, true);
-            let mode = regime.mode();
             let addr = x86_64::VirtAddr::new(cr2);
             let resolved = if is_potential_cow {
-                handle_cow_fault(addr, error_code, cr3, false, mode)
+                handle_cow_fault(addr, error_code, cr3, false, &regime)
             } else {
                 (!error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
-                    && handle_stack_growth(addr, cr3, false, mode))
-                    || file_mapping_fault(cr2, error_code, cr3, false, mode)
+                    && handle_stack_growth(addr, cr3, false, &regime))
+                    || file_mapping_fault(cr2, error_code, cr3, false, &regime)
                         == crate::memory::file_map::FaultOutcome::Resolved
             };
             drop(regime);
@@ -1210,7 +1208,7 @@ extern "x86-interrupt" fn page_fault_handler(
         // A user-mode fault may sleep and restart (E2.9); a raw kernel
         // access resolves without waiting, as before.
         let regime = crate::memory::fault::Regime::enter(from_user, from_user && may_retry, true);
-        let outcome = file_mapping_fault(cr2, error_code, cr3, from_user, regime.mode());
+        let outcome = file_mapping_fault(cr2, error_code, cr3, from_user, &regime);
         drop(regime);
         match outcome.delivered() {
             crate::memory::file_map::FaultOutcome::NotFile => {}
@@ -1267,11 +1265,11 @@ extern "x86-interrupt" fn page_fault_handler(
     let is_user_address = accessed_addr.as_u64() < crate::memory::layout::USER_STACK_REGION_END;
     if is_user_address {
         let regime = crate::memory::fault::Regime::enter(from_userspace, from_userspace && may_retry, true);
-        let handled = handle_cow_fault(accessed_addr, error_code, cr3, from_userspace, regime.mode())
+        let handled = handle_cow_fault(accessed_addr, error_code, cr3, from_userspace, &regime)
             || (from_userspace
                 && !error_code.contains(PageFaultErrorCode::PROTECTION_VIOLATION)
                 && !error_code.contains(PageFaultErrorCode::INSTRUCTION_FETCH)
-                && handle_stack_growth(accessed_addr, cr3, from_userspace, regime.mode()));
+                && handle_stack_growth(accessed_addr, cr3, from_userspace, &regime));
         drop(regime);
         if handled {
             return;

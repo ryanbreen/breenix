@@ -17,7 +17,7 @@ use crate::arch_impl::aarch64::gic;
 use crate::arch_impl::aarch64::syscall_entry::rust_syscall_handler_aarch64;
 use crate::arch_impl::traits::PerCpuOps;
 use crate::arch_impl::traits::SyscallFrame;
-use crate::memory::address_space::{FaultMode, Lookup};
+use crate::memory::address_space::Lookup;
 
 /// Per-CPU sync exception counter: detects if a CPU is stuck in an infinite fault loop.
 pub static SYNC_EXCEPTION_COUNT: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
@@ -995,10 +995,9 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 let unmasked = saved.spsr & (1 << 7) == 0;
                 crate::memory::fault::Regime::enter(el0, (el0 || uaccess) && unmasked, false)
             };
-            let mode = regime.mode();
 
             // Try to handle as CoW fault first
-            if handle_cow_fault_arm64(far, iss, ec == exception_class::DATA_ABORT_LOWER, mode) {
+            if handle_cow_fault_arm64(far, iss, ec == exception_class::DATA_ABORT_LOWER, &regime) {
                 // CoW fault handled successfully, return to userspace
                 #[cfg(all(
                     target_arch = "aarch64",
@@ -1030,7 +1029,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
             // An access below the user stack, from EL0 or from the user-copy
             // routine on a syscall's buffer, grows the stack and is retried.
             if (from_el0 || crate::syscall::userptr::uaccess_fixup(frame_ref.elr, far).is_some())
-                && handle_stack_growth_arm64(far, iss, from_el0, mode)
+                && handle_stack_growth_arm64(far, iss, from_el0, &regime)
             {
                 return;
             }
@@ -1046,7 +1045,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 } else {
                     crate::memory::file_map::Access::Read
                 };
-                match file_mapping_fault(far, iss, access, from_el0, mode).delivered() {
+                match file_mapping_fault(far, iss, access, from_el0, &regime).delivered() {
                     crate::memory::file_map::FaultOutcome::NotFile => {}
                     crate::memory::file_map::FaultOutcome::Signal(sig) => {
                         // Raised for the thread: its handler runs on this
@@ -1063,7 +1062,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
 
             // A page another CPU was remapping under the process manager when
             // this EL0 access found it: retried once the change is complete.
-            if from_el0 && el0_fault_raced_mapping(far, iss, mode) {
+            if from_el0 && el0_fault_raced_mapping(far, iss, &regime) {
                 return;
             }
             drop(regime);
@@ -1388,7 +1387,7 @@ pub extern "C" fn handle_sync_exception(frame: *mut Aarch64ExceptionFrame, esr: 
                 // before the signal.
                 let outcome = {
                     let regime = crate::memory::fault::Regime::enter(true, true, false);
-                    file_mapping_fault(far, iss, crate::memory::file_map::Access::Execute, from_el0, regime.mode())
+                    file_mapping_fault(far, iss, crate::memory::file_map::Access::Execute, from_el0, &regime)
                 };
                 match outcome.delivered() {
                     crate::memory::file_map::FaultOutcome::NotFile => {}
@@ -2845,7 +2844,7 @@ fn file_mapping_fault(
     iss: u32,
     access: crate::memory::file_map::Access,
     from_el0: bool,
-    mode: FaultMode,
+    regime: &crate::memory::fault::Regime,
 ) -> crate::memory::file_map::FaultOutcome {
     use crate::memory::file_map::FaultOutcome;
     if !(0x04..=0x0F).contains(&(iss & 0x3F)) {
@@ -2854,7 +2853,7 @@ fn file_mapping_fault(
     let Some(space) = fault_space() else {
         return FaultOutcome::NotFile;
     };
-    crate::memory::fault::outcome_of(from_el0, crate::memory::fault::mapping_fault(space, far, access, from_el0, mode))
+    crate::memory::fault::outcome_of(from_el0, crate::memory::fault::mapping_fault(regime, space, far, access, from_el0))
 }
 
 /// Grow the faulting process's user stack down to `far`.
@@ -2866,7 +2865,7 @@ fn file_mapping_fault(
 /// resource limits and VMA overlap check as on x86_64, under the page-table
 /// lock with the mapping lock shared. Returns true if the page is now mapped
 /// (or the access is to be retried).
-fn handle_stack_growth_arm64(far: u64, iss: u32, from_el0: bool, mode: FaultMode) -> bool {
+fn handle_stack_growth_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate::memory::fault::Regime) -> bool {
     // Translation fault, level 0 to 3: nothing is mapped at `far`.
     if !(0x04..=0x07).contains(&(iss & 0x3F))
         || !crate::memory::layout::is_user_stack_address(far)
@@ -2876,7 +2875,7 @@ fn handle_stack_growth_arm64(far: u64, iss: u32, from_el0: bool, mode: FaultMode
     let Some(space) = fault_space() else {
         return false;
     };
-    crate::memory::fault::retried(from_el0, crate::memory::fault::resolve(space, from_el0, mode, |mapping| {
+    crate::memory::fault::retried(from_el0, crate::memory::fault::resolve(regime, space, from_el0, |mapping| {
         let mut tables = space.tables();
         // A fault at or above the bottom: another thread sharing this
         // address space faulted below the same bottom and grew the stack
@@ -2903,7 +2902,7 @@ fn handle_stack_growth_arm64(far: u64, iss: u32, from_el0: bool, mode: FaultMode
 /// access, the fault was spurious:
 /// this CPU's entry for the page is dropped and the access is retried, as
 /// Linux does when the entry is valid by the time it looks.
-fn el0_fault_raced_mapping(far: u64, iss: u32, mode: FaultMode) -> bool {
+fn el0_fault_raced_mapping(far: u64, iss: u32, regime: &crate::memory::fault::Regime) -> bool {
     let dfsc = iss & 0x3F;
     if !(0x04..=0x07).contains(&dfsc) && !(0x0D..=0x0F).contains(&dfsc) {
         return false;
@@ -2913,7 +2912,7 @@ fn el0_fault_raced_mapping(far: u64, iss: u32, mode: FaultMode) -> bool {
         return false;
     };
     // A busy lock is retried: the refault returns to EL0.
-    crate::memory::fault::retried(true, crate::memory::fault::resolve(space, true, mode, |_mapping| {
+    crate::memory::fault::retried(true, crate::memory::fault::resolve(regime, space, true, |_mapping| {
         let _tables = space.tables();
         if el0_entry_allows(far, write) {
             Lookup::Resolved
@@ -2971,7 +2970,7 @@ fn el0_entry_allows(far: u64, write: bool) -> bool {
     false
 }
 
-fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool, mode: FaultMode) -> bool {
+fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool, regime: &crate::memory::fault::Regime) -> bool {
     use crate::memory::cow_stats;
 
     // Check if this is a CoW fault:
@@ -2996,7 +2995,7 @@ fn handle_cow_fault_arm64(far: u64, iss: u32, from_el0: bool, mode: FaultMode) -
     let Some(space) = fault_space() else {
         return false;
     };
-    crate::memory::fault::retried(from_el0, crate::memory::fault::resolve(space, from_el0, mode, |_mapping| {
+    crate::memory::fault::retried(from_el0, crate::memory::fault::resolve(regime, space, from_el0, |_mapping| {
         cow_stats::MANAGER_PATH.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         let mut tables = space.tables();
         let Some(page_table) = tables.table.as_deref_mut() else {

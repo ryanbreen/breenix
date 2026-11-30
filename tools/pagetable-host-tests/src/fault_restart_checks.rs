@@ -159,6 +159,8 @@ struct Script<'a> {
     slept: Cell<u32>,
     restarts: Cell<u32>,
     reclaim: Option<Arc<Progress>>,
+    /// The faulting thread's pending kill, as the case sets it.
+    kill: Option<&'a Cell<bool>>,
 }
 
 impl<'a> Script<'a> {
@@ -197,6 +199,10 @@ impl FaultEnv for Script<'_> {
     fn restarted(&self, restarts: u32) {
         assert_eq!(restarts, self.restarts.get() + 1, "restarts are counted one by one");
         self.restarts.set(restarts);
+    }
+
+    fn kill_pending(&self) -> bool {
+        self.kill.is_some_and(Cell::get)
     }
 }
 
@@ -412,6 +418,9 @@ impl FaultEnv for Parking {
         None
     }
     fn restarted(&self, _restarts: u32) {}
+    fn kill_pending(&self) -> bool {
+        false
+    }
 }
 
 #[test]

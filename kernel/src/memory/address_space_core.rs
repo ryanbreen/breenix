@@ -373,10 +373,32 @@ pub trait FaultEnv {
     fn reclaim(&self) -> Option<(&Progress, u64)>;
     /// The fault restarts after a wait, for the `restarts`th time.
     fn restarted(&self, restarts: u32);
+    /// Whether a kill is pending for the faulting thread, as a Killable wait
+    /// checks it.
+    fn kill_pending(&self) -> bool;
 }
 
 /// How many times a fault waits for reclaim before it fails as out of memory.
 pub const FAULT_MEMORY_WAITS: u32 = 4;
+
+/// The resolution steps of one fault's handler, in its order (copy-on-write,
+/// stack growth, the mapping), each a `resolve_fault` with a lookup of its
+/// own. Each step goes through [`FaultSteps::step`].
+#[derive(Default)]
+pub struct FaultSteps {
+    _steps: (),
+}
+
+impl FaultSteps {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Run one step.
+    pub fn step(&self, resolve: impl FnOnce() -> Resolution) -> Resolution {
+        resolve()
+    }
+}
 
 impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     /// Resolve a fault on this space (design §5.2): take the mapping lock

@@ -11,16 +11,18 @@
 //! interrupt taken meanwhile does not preempt the thread in kernel mode, and
 //! the interrupted context's interrupt state restored. Any other kernel
 //! access to user memory resolves as before E2.9, without parking.
-use super::address_space::{AddressSpace, FaultMode, KernelFaultEnv, Lookup, NoTarget, Resolution};
+use super::address_space::{AddressSpace, FaultMode, FaultSteps, KernelFaultEnv, Lookup, NoTarget, Resolution};
 use super::file_map::{Access, FaultOutcome};
 
 /// The context a fault resolves in, from the handler's entry to its
-/// release, which comes before the handler raises a signal or returns.
+/// release, which comes before the handler raises a signal or returns. Each
+/// of the handler's resolution steps runs through it (`resolve`).
 pub(crate) struct Regime {
     mode: FaultMode,
     level: Option<crate::task::park::Braked>,
     unmasked: bool,
     atomic_level: bool,
+    steps: FaultSteps,
 }
 
 impl Regime {
@@ -40,11 +42,7 @@ impl Regime {
         } else if atomic_level {
             crate::per_cpu::preempt_disable();
         }
-        Self { mode, level, unmasked, atomic_level: !unmasked && atomic_level }
-    }
-
-    pub(crate) fn mode(&self) -> FaultMode {
-        self.mode
+        Self { mode, level, unmasked, atomic_level: !unmasked && atomic_level, steps: FaultSteps::new() }
     }
 }
 
@@ -61,14 +59,15 @@ impl Drop for Regime {
     }
 }
 
-/// Resolve a fault on `space` with `lookup` (`AddressSpace::resolve_fault`).
+/// Resolve one step of a fault on `space` with `lookup`
+/// (`AddressSpace::resolve_fault`), in the handler's `regime`.
 pub(crate) fn resolve(
+    regime: &Regime,
     space: &AddressSpace,
     from_user: bool,
-    mode: FaultMode,
     lookup: impl FnMut(&super::address_space::Mapping) -> Lookup<NoTarget>,
 ) -> Resolution {
-    space.resolve_fault(&KernelFaultEnv, from_user, mode, lookup)
+    regime.steps.step(|| space.resolve_fault(&KernelFaultEnv, from_user, regime.mode, lookup))
 }
 
 /// A resolution step's `FaultOutcome` as a lookup result.
@@ -86,13 +85,13 @@ pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
 /// an mmap is still installing (`Vma::reservation`) waits for the mmap's
 /// next exclusive section, which installs pages, instead of refaulting.
 pub(crate) fn mapping_fault(
+    regime: &Regime,
     space: &AddressSpace,
     address: u64,
     access: Access,
     from_user: bool,
-    mode: FaultMode,
 ) -> Resolution {
-    resolve(space, from_user, mode, |mapping| {
+    resolve(regime, space, from_user, |mapping| {
         let reserved = space
             .tables()
             .table

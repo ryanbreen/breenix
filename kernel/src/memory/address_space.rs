@@ -20,7 +20,8 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 pub use super::address_space_core::{
-    install_absent, FaultEnv, FaultMode, Installed, Lookup, NoTarget, PageInstall, Resolution, FAULT_LOCK_TRIES,
+    install_absent, FaultEnv, FaultMode, FaultSteps, Installed, Lookup, NoTarget, PageInstall, Resolution,
+    FAULT_LOCK_TRIES,
 };
 use super::process_memory::ProcessPageTable;
 use super::vma::Vma;
@@ -343,6 +344,10 @@ impl FaultEnv for KernelFaultEnv {
     fn restarted(&self, restarts: u32) {
         FAULT_RESTARTS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         FAULT_RESTARTS_MOST.fetch_max(restarts as u64, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn kill_pending(&self) -> bool {
+        crate::task::park::kill_pending()
     }
 }
 
