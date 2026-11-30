@@ -2507,9 +2507,6 @@ pub fn sys_spawn(path_ptr: u64, argv_ptr: u64) -> SyscallResult {
     SyscallResult::Ok(child_pid.as_u64())
 }
 
-// getpid, gettid, getppid and uname, class a (E2.10a), live in `syscall::leaf`.
-pub use super::leaf::{sys_getpid, sys_getppid, sys_gettid, sys_uname};
-
 /// sys_exit_group - end every thread of the calling process with `exit_code`
 /// (#1033). The other threads of the group are killed first, each with the
 /// group's status, then the calling thread exits.

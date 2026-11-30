@@ -8,10 +8,12 @@
 //!
 //! # Baselines (§3.2)
 //!
-//! A syscall holds one preemption level, the syscall brake, for its whole
-//! length. Syscall entry records that as the thread's baseline
-//! ([`enter_syscall`]); the return to user mode clears it
-//! ([`leave_syscall`]). Kernel threads run at baseline 0. A kernel thread
+//! A braked syscall holds one preemption level, the syscall brake, for its
+//! whole length; a preemptible one (`syscall::class`, E2.10) holds 0 levels
+//! between its entry and its return path, which runs braked. Syscall entry
+//! records the class's levels as the thread's baseline ([`enter_syscall`]),
+//! the return path records the brake ([`return_braked`]), and the return to
+//! user mode clears it ([`leave_syscall`]). Kernel threads run at baseline 0. A kernel thread
 //! that must keep its CPU except while it sleeps, as a syscall does, holds a
 //! [`Braked`] guard, which raises the depth and the baseline together.
 //!

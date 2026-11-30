@@ -1320,12 +1320,6 @@ impl KillCustody {
         super::park::enter_syscall_custody(&EntryCustody { thread, site }, class.baseline());
         KillCustody(Some(&thread.kill_custody))
     }
-
-    /// `enter_syscall_as` for a braked syscall.
-    #[track_caller]
-    pub fn enter_syscall() -> Self {
-        Self::enter_syscall_as(crate::syscall::class::SyscallClass::Braked)
-    }
 }
 
 /// The start of a syscall's return path, after its dispatch, for `class`:
@@ -1393,12 +1387,12 @@ pub(crate) fn wake_kill_claim_waiters() {
 /// Charge the calling thread's CPU time to user mode from here on, if it was
 /// being charged to system mode. The return to user mode calls this last,
 /// after the signal check and delivery, so the work of returning is system
-/// time; `KillCustody::enter_syscall` started charging system time.
+/// time; `KillCustody::enter_syscall_as` started charging system time.
 /// A thread that has exited is left alone: its clock was stopped when it was
 /// terminated, and a fault that killed it may still return through here.
 pub fn resume_user_time() {
     // User mode holds no syscall brake: clear the park baseline that
-    // `KillCustody::enter_syscall` recorded.
+    // `KillCustody::enter_syscall_as` recorded.
     super::park::leave_syscall();
     if let Some(thread) = current_cpu_thread() {
         if thread.state != ThreadState::Terminated && !thread.signals.in_user.load(Ordering::Relaxed) {
