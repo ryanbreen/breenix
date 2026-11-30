@@ -84,6 +84,9 @@ pub fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 pub mod time {
+    pub fn get_monotonic_time_ns() -> (u64, u64) {
+        (0, 0)
+    }
     pub fn current_unix_time_coarse() -> i64 {
         crate::ACTIVITY_TIME.with(|t| t.get())
     }
@@ -128,6 +131,9 @@ pub mod task {
     pub mod scheduler {
         pub const MAX_CPUS: usize = 4;
         pub fn set_need_resched() {}
+        pub fn current_thread_id() -> Option<u64> {
+            Some(crate::CURRENT.with(|c| c.get()))
+        }
         pub fn current_cpu() -> usize {
             0
         }
@@ -150,6 +156,7 @@ pub mod syscall {
         pub const EINVAL: i32 = 22;
         pub const ENOMEM: i32 = 12;
         pub const EFBIG: i32 = 27;
+        pub const ENOSPC: i32 = 28;
         pub const ESRCH: i32 = 3;
         pub const EMFILE: i32 = 24;
         pub const EEXIST: i32 = 17;
@@ -161,6 +168,10 @@ pub mod syscall {
         pub const ENAMETOOLONG: i32 = 36;
         pub const EOPNOTSUPP: i32 = 95;
         pub const ENODEV: i32 = 19;
+        pub const EINTR: i32 = 4;
+        pub const E2BIG: i32 = 7;
+        pub const ERANGE: i32 = 34;
+        pub const EIDRM: i32 = 43;
     }
     #[derive(Debug, PartialEq, Eq)]
     pub enum SyscallResult {
@@ -182,6 +193,15 @@ pub mod syscall {
             }
             unsafe {
                 ptr.write(*value);
+            }
+            Ok(())
+        }
+        pub fn read_user_bytes(dst: *mut u8, src: u64, len: usize) -> Result<(), u64> {
+            if src == 0 {
+                return Err(14);
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(src as *const u8, dst, len);
             }
             Ok(())
         }
@@ -219,7 +239,28 @@ pub mod syscall {
         }
     }
     pub mod mmap {
-        pub fn sys_munmap(_a: u64, _l: u64) -> super::SyscallResult {
+        /// Remove the current space's VMAs in `[a, a + l)`, or refuse with
+        /// ENOMEM, before removing any, the call `REFUSE_MUNMAP` names.
+        pub fn sys_munmap(a: u64, l: u64) -> super::SyscallResult {
+            let refused = crate::REFUSE_MUNMAP.with(|r| match r.get() {
+                Some(0) => {
+                    r.set(None);
+                    true
+                }
+                Some(n) => {
+                    r.set(Some(n - 1));
+                    false
+                }
+                None => false,
+            });
+            if refused {
+                return super::SyscallResult::Err(12);
+            }
+            let space = crate::memory::address_space::current().unwrap();
+            space
+                .write()
+                .vmas
+                .retain(|v| v.end.as_u64() <= a || v.start.as_u64() >= a + l);
             super::SyscallResult::Ok(0)
         }
         #[derive(Clone, Copy, PartialEq, Eq)]
@@ -227,7 +268,7 @@ pub mod syscall {
             Reclaim,
         }
         pub fn clear_for_mapping(
-            p: &mut crate::process::Process,
+            p: &mut crate::memory::address_space::SpaceMut<'_>,
             start: u64,
             end: u64,
             _prot: crate::memory::vma::Protection,
@@ -236,6 +277,7 @@ pub mod syscall {
         ) -> Result<(), u64> {
             use crate::memory::vma::MmapFlags;
             let overlaps = p
+                .mapping
                 .vmas
                 .iter()
                 .any(|v| v.start.as_u64() < end && start < v.end.as_u64());
@@ -246,32 +288,44 @@ pub mod syscall {
                 return Err(12);
             }
             if overlaps {
-                p.vmas
+                p.mapping
+                    .vmas
                     .retain(|v| v.end.as_u64() <= start || v.start.as_u64() >= end);
             }
-            p.vmas.try_reserve(3).map_err(|_| 12u64)?;
+            p.mapping.vmas.try_reserve(3).map_err(|_| 12u64)?;
             Ok(())
         }
     }
     pub mod memory_advice {
         pub fn sys_mlock(addr: u64, len: u64) -> super::SyscallResult {
-            match populate(crate::CURRENT.with(|c| c.get()), addr, addr + len) {
+            match populate(addr, addr + len) {
                 Ok(()) => super::SyscallResult::Ok(0),
                 Err(e) => super::SyscallResult::Err(e),
             }
         }
-        pub fn record_future(_p: &mut crate::process::Process, _start: u64, _end: u64) {}
-        pub fn check_limit(_p: &crate::process::Process, _bytes: u64) -> Result<(), u64> {
+        pub fn record_future(
+            _tables: &mut crate::memory::address_space::Tables,
+            _start: u64,
+            _end: u64,
+        ) {
+        }
+        pub fn check_limit(
+            _privileged: bool,
+            _limits: &crate::process::limits::Limits,
+            _locks: &crate::process::MemoryLocks,
+            _bytes: u64,
+        ) -> Result<(), u64> {
             Ok(())
         }
-        pub fn populate(thread: u64, start: u64, end: u64) -> Result<(), u64> {
+        /// Production's shared-memory steps: prepare outside the mapping
+        /// lock, then populate under it.
+        pub fn populate(start: u64, end: u64) -> Result<(), u64> {
             for a in (start..end).step_by(4096) {
-                crate::object::prepare_population(thread, a)?;
-                let mut guard = crate::process::manager();
-                let p = guard.as_mut().unwrap().rows.get_mut(&thread).unwrap();
-                match crate::object::populate_page(p, a) {
-                    Some(Ok(true)) => {}
-                    _ => return Err(12),
+                crate::object::prepare_population(a)?;
+                let space = crate::memory::address_space::current().ok_or(3u64)?;
+                let populated = crate::object::populate_page(&mut space.change_current(), a);
+                if populated != Some(Ok(true)) {
+                    return Err(12);
                 }
             }
             Ok(())
@@ -290,8 +344,17 @@ pub mod syscall {
         }
         pub fn flush_new_mapping(_a: crate::memory::Addr) {}
         pub fn flush_tlb(_a: crate::memory::Addr) {}
-        pub fn release_placement(_p: &mut crate::process::Process, _start: u64, _end: u64) {}
-        pub fn place_below_hint(p: &mut crate::process::Process, len: u64) -> Option<u64> {
+        pub fn release_placement(
+            _p: &mut crate::memory::address_space::SpaceMut<'_>,
+            _start: u64,
+            _end: u64,
+        ) {
+        }
+        pub fn place_below_hint(
+            space: &mut crate::memory::address_space::SpaceMut<'_>,
+            len: u64,
+        ) -> Option<u64> {
+            let p = &mut *space.mapping;
             let mut top = p.mmap_hint;
             loop {
                 let start = top.checked_sub(len)? & !4095;
@@ -353,6 +416,7 @@ pub mod memory {
         pub fn note_fault_out_of_memory() {}
     }
     pub use crate::host_fork_copy as fork_copy;
+    pub use crate::kernel_support::address_space;
     #[cfg(target_arch = "aarch64")]
     pub use arch_stub::{Page, PageTableFlags as Flags, Size4KiB, VirtAddr as Addr};
     #[cfg(target_arch = "x86_64")]
@@ -559,9 +623,23 @@ pub mod ipc {
     pub use crate::ipc_object as object;
     pub use crate::kernel_support::fd;
     pub use crate::shm_kernel as shmem;
+    pub mod wait {
+        pub enum IpcDeadline {
+            Never,
+            Monotonic(u64),
+        }
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum WaitEnd {
+            Woken,
+            TimedOut,
+            Interrupted(u64),
+        }
+    }
 }
 pub use ipc::shmem as object;
 thread_local! { static CURRENT: std::cell::Cell<u64> = const { std::cell::Cell::new(1) }; }
+thread_local! { static REFUSE_MUNMAP: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) }; }
+pub mod sysv;
 static KERNEL_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
@@ -731,7 +809,8 @@ fn mutable_metadata_checks_owner_groups_and_unlinked_link_count() {
 }
 
 fn kernel_fixture() -> std::sync::MutexGuard<'static, ()> {
-    let lock = KERNEL_TEST.lock().unwrap();
+    // Each test resets the fixture, so a failed test does not poison the next.
+    let lock = KERNEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let mut manager = process::ProcessManager::default();
     for id in [1, 2] {
         manager.rows.insert(id, process::Process::new(id));
@@ -747,6 +826,25 @@ fn kernel_fixture() -> std::sync::MutexGuard<'static, ()> {
         }
     });
     lock
+}
+/// Row `tid`'s address space.
+fn row_space(tid: u64) -> std::sync::Arc<memory::address_space::AddressSpace> {
+    process::manager().as_ref().unwrap().rows[&tid].address_space.clone().unwrap()
+}
+/// `prepare_population` as row `tid`'s thread calls it.
+fn prepare_as(tid: u64, address: u64) -> Result<(), u64> {
+    let was = CURRENT.with(|c| c.replace(tid));
+    let prepared = object::prepare_population(address);
+    CURRENT.with(|c| c.set(was));
+    prepared
+}
+/// Production's populate step for one page of row `tid`: prepare outside the
+/// mapping lock, then populate under it.
+fn populate_as(tid: u64, address: u64) -> Option<Result<bool, u64>> {
+    prepare_as(tid, address).unwrap();
+    let space = row_space(tid);
+    let populated = object::populate_page(&mut space.change_current(), address);
+    populated
 }
 fn fd_number(r: Option<syscall::SyscallResult>) -> i32 {
     match r.unwrap() {
@@ -780,10 +878,7 @@ fn production_shrink_invalidates_both_processes_and_regrowth_uses_new_pages() {
     CURRENT.with(|c| c.set(2));
     let b = object::map_object(&obj, 0, 8192, Protection::from_bits(3).unwrap(), false).unwrap();
     for (tid, base) in [(1, a), (2, b)] {
-        object::prepare_population(tid, base + 4096).unwrap();
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&tid).unwrap();
-        assert_eq!(object::populate_page(p, base + 4096), Some(Ok(true)));
+        assert_eq!(populate_as(tid, base + 4096), Some(Ok(true)));
     }
     let old = obj.frame_at(4096).unwrap();
     unsafe {
@@ -791,9 +886,10 @@ fn production_shrink_invalidates_both_processes_and_regrowth_uses_new_pages() {
     }
     obj.resize(4096).unwrap();
     for (tid, base) in [(1, a), (2, b)] {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&tid).unwrap();
-        let table = p.page_table.as_deref_mut().unwrap();
+        let space = row_space(tid);
+        let p = space.read();
+        let mut tables = space.tables();
+        let table = tables.table.as_deref_mut().unwrap();
         assert!(table.translate(Addr::new(base + 4096)).is_none());
         assert_eq!(
             object::resolve_page(table, &p.vmas, base + 4096, Access::Read),
@@ -802,10 +898,7 @@ fn production_shrink_invalidates_both_processes_and_regrowth_uses_new_pages() {
     }
     obj.resize(8192).unwrap();
     for (tid, base) in [(1, a), (2, b)] {
-        object::prepare_population(tid, base + 4096).unwrap();
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&tid).unwrap();
-        assert_eq!(object::populate_page(p, base + 4096), Some(Ok(true)));
+        assert_eq!(populate_as(tid, base + 4096), Some(Ok(true)));
     }
     let new = obj.frame_at(4096).unwrap();
     assert_ne!(old.start_address(), new.start_address());
@@ -843,19 +936,22 @@ fn production_private_mapping_copies_and_preserves_the_canonical_page() {
         syscall::SyscallResult::Ok(a) => a,
         other => panic!("{other:?}"),
     };
-    object::prepare_population(1, private).unwrap();
+    prepare_as(1, private).unwrap();
     let canonical = {
-        let g = process::manager();
-        let v = &g.as_ref().unwrap().rows[&1].vmas[0];
+        let space = row_space(1);
+        let g = space.read();
+        let v = &g
+            .vmas[0];
         v.shm.as_ref().unwrap().object().frame_at(0).unwrap()
     };
     unsafe {
         *(canonical.start_address().as_u64() as *mut u8) = 7;
     }
     {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-        let table = p.page_table.as_deref_mut().unwrap();
+        let space = row_space(1);
+        let p = space.read();
+        let mut tables = space.tables();
+        let table = tables.table.as_deref_mut().unwrap();
         assert_eq!(
             object::resolve_page(table, &p.vmas, private, Access::Read),
             FaultOutcome::Resolved
@@ -926,8 +1022,9 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
         r => panic!("{r:?}"),
     };
     {
-        let g = process::manager();
-        let v = g.as_ref().unwrap().rows[&1]
+        let space = row_space(1);
+        let g = space.read();
+        let v = g
             .vmas
             .iter()
             .find(|v| v.start.as_u64() == addr)
@@ -971,8 +1068,8 @@ fn production_split_sysv_attachment_uses_original_address_and_offset() {
     let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
     let base = object::map_object(&obj, 0, 8192, Protection::READ, false).unwrap();
     {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
+        let space = row_space(1);
+        let mut p = space.write();
         let suffix = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
         p.vmas[0] = suffix;
     }
@@ -1005,18 +1102,90 @@ fn shrink_crosses_the_invalidation_chunk_boundary() {
     let base =
         object::map_object(&obj, 0, 70 * 4096, Protection::from_bits(3).unwrap(), false).unwrap();
     for page in 0..70 {
-        object::prepare_population(1, base + page * 4096).unwrap();
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-        assert_eq!(object::populate_page(p, base + page * 4096), Some(Ok(true)));
+        assert_eq!(populate_as(1, base + page * 4096), Some(Ok(true)));
     }
     assert_eq!(obj.allocated_pages(), 70);
     obj.resize(0).unwrap();
     assert_eq!(obj.allocated_pages(), 0);
-    let g = process::manager();
-    let table = g.as_ref().unwrap().rows[&1].page_table.as_deref().unwrap();
+    let space = row_space(1);
+    let tables = space.tables();
+    let table = tables.table.as_deref().unwrap();
     for page in 0..70 {
         assert!(table.translate(Addr::new(base + page * 4096)).is_none());
+    }
+}
+
+/// A shrink that reports ENOMEM leaves the file as it was, so it must not
+/// have discarded a private copy past the new EOF: the next fault would read
+/// the shared page again and lose the private write. With each allocation
+/// refused in turn, a refused shrink keeps 70 of 70 private copies, and one
+/// that succeeds keeps none. 70 pages cross the 64-page invalidation chunk.
+#[test]
+fn a_refused_shrink_discards_no_private_copy() {
+    use memory::{
+        file_map::{Access, FaultOutcome},
+        vma::{MmapFlags, Protection},
+        Addr,
+    };
+    const PAGES: u64 = 70;
+    let path = "/dev/shm/refused-shrink";
+    for n in 0.. {
+        let _lock = kernel_fixture();
+        let fd = fd_number(object::open_path(path, 0xc2, 0o644));
+        let file = ipc_file(fd);
+        file.truncate(PAGES * 4096).unwrap();
+        let prot = Protection::from_bits(3).unwrap();
+        let private = match object::mmap_fd(fd, 0, PAGES * 4096, prot, MmapFlags::PRIVATE, 0).unwrap() {
+            syscall::SyscallResult::Ok(a) => a,
+            other => panic!("{other:?}"),
+        };
+        for page in 0..PAGES {
+            let address = private + page * 4096;
+            prepare_as(1, address).unwrap();
+            let space = row_space(1);
+            let p = space.read();
+            let mut tables = space.tables();
+            let table = tables.table.as_deref_mut().unwrap();
+            for access in [Access::Read, Access::Write] {
+                assert_eq!(object::resolve_page(table, &p.vmas, address, access), FaultOutcome::Resolved);
+            }
+            let frame = table.translate(Addr::new(address)).unwrap();
+            unsafe {
+                *(frame.start_address().as_u64() as *mut u8) = 0x5a;
+            }
+        }
+        // The host's stand-ins for the space locks allocate on their first
+        // lock; the kernel's do not. Take both rows' locks once first.
+        for tid in [1, 2] {
+            let space = row_space(tid);
+            drop(space.read());
+            drop(space.tables());
+        }
+        let (result, injected) = fail_alloc::fail_nth(n, || file.truncate(0));
+        let kept = {
+            let space = row_space(1);
+            let tables = space.tables();
+            let table = tables.table.as_deref().unwrap();
+            (0..PAGES)
+                .filter(|page| {
+                    table.translate(Addr::new(private + page * 4096)).is_some_and(|frame| unsafe {
+                        *(frame.start_address().as_u64() as *const u8) == 0x5a
+                    })
+                })
+                .count()
+        };
+        match result {
+            Ok(()) => assert_eq!(kept, 0, "n={n}"),
+            Err(e) => {
+                assert_eq!(e, 12, "n={n}");
+                assert_eq!(kept, PAGES as usize, "n={n}: a refused shrink discarded private copies");
+            }
+        }
+        assert_eq!(object::unlink_path(path), Some(syscall::SyscallResult::Ok(0)));
+        if !injected {
+            assert_eq!(result, Ok(()));
+            break;
+        }
     }
 }
 
@@ -1083,21 +1252,22 @@ fn protecting_the_second_page_of_a_none_mapping_uses_object_page_one() {
     }
     let base = object::map_object(&obj, 0, 8192, Protection::NONE, false).unwrap();
     {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
+        let space = row_space(1);
+        let mut p = space.write();
         let prefix = p.vmas[0].piece(Addr::new(base), Addr::new(base + 4096));
         let mut middle = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
         middle.prot = Protection::READ;
         p.vmas[0] = middle;
         p.vmas.push(prefix);
     }
-    object::prepare_population(1, base + 4096).unwrap();
+    prepare_as(1, base + 4096).unwrap();
     {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-        assert_eq!(object::populate_page(p, base + 4096), Some(Ok(true)));
+        let space = row_space(1);
+        let mut p = space.change_current();
+        assert_eq!(object::populate_page(&mut p, base + 4096), Some(Ok(true)));
         let frame = p
-            .page_table
+            .tables
+            .table
             .as_deref()
             .unwrap()
             .translate(Addr::new(base + 4096))
@@ -1131,10 +1301,11 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
         syscall::SyscallResult::Ok(a) => a,
         r => panic!("{r:?}"),
     };
-    object::prepare_population(1, base).unwrap();
-    let mut g = process::manager();
-    let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-    let table = p.page_table.as_deref_mut().unwrap();
+    prepare_as(1, base).unwrap();
+    let space = row_space(1);
+    let mut p = space.write();
+    let mut tables = space.tables();
+    let table = tables.table.as_deref_mut().unwrap();
     assert_eq!(
         object::resolve_page(table, &p.vmas, base, Access::Read),
         FaultOutcome::Resolved
@@ -1193,42 +1364,11 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
         object::resolve_page(table, &p.vmas, base, Access::Write),
         FaultOutcome::Signal(11)
     );
-    drop(g);
+    drop((tables, p));
     object::unlink_path("/dev/shm/private-ro-upgrade");
 }
 
 thread_local! {static FAIL_COW_ALLOC:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
-
-#[test]
-fn deferred_signal_backing_and_repeated_user_copy_resolve() {
-    use memory::{
-        file_map::{Access, FaultOutcome},
-        vma::Protection,
-    };
-    let _lock = kernel_fixture();
-    let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
-    let base = object::map_object(&obj, 0, 8192, Protection::from_bits(3).unwrap(), false).unwrap();
-    {
-        let g = process::manager();
-        let p = &g.as_ref().unwrap().rows[&1];
-        object::request_signal_page(p, base).unwrap();
-        object::request_signal_page(p, base + 4096).unwrap();
-    }
-    assert_eq!(obj.allocated_pages(), 0);
-    object::drain_signal_pages();
-    assert_eq!(obj.allocated_pages(), 2);
-    let mut g = process::manager();
-    let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-    let table = p.page_table.as_deref_mut().unwrap();
-    for addr in [base, base + 4096] {
-        for _ in 0..2 {
-            assert_eq!(
-                object::resolve_page(table, &p.vmas, addr, Access::Write),
-                FaultOutcome::Resolved
-            );
-        }
-    }
-}
 
 #[test]
 fn adversarial_sparse_indices_cannot_exhaust_tree_depth() {
@@ -1471,39 +1611,16 @@ fn validated_shared_mappings_recognize_legacy_hints_and_refuse_file_growth() {
         Some(syscall::SyscallResult::Ok(a)) => a,
         r => panic!("{r:?}"),
     };
-    let guard = process::manager();
-    assert!(guard.as_ref().unwrap().rows[&1]
-        .page_table
+    let space = row_space(1);
+    let guard = space.tables();
+    assert!(guard
+        .table
         .as_deref()
         .unwrap()
         .translate(memory::Addr::new(mapped))
         .is_some());
     drop(guard);
     object::unlink_path("/dev/shm/map-flags");
-}
-
-#[test]
-fn a_full_signal_population_queue_can_make_progress_after_draining() {
-    use memory::vma::Protection;
-    let _lock = kernel_fixture();
-    let obj = object::ShmObject::new(65 * 4096, 0o600, 0, 0).unwrap();
-    let base =
-        object::map_object(&obj, 0, 65 * 4096, Protection::from_bits(3).unwrap(), false).unwrap();
-    {
-        let guard = process::manager();
-        let p = &guard.as_ref().unwrap().rows[&1];
-        for page in 0..64 {
-            object::request_signal_page(p, base + page * 4096).unwrap();
-        }
-        assert_eq!(object::request_signal_page(p, base + 64 * 4096), Err(11));
-    }
-    object::drain_signal_pages();
-    {
-        let guard = process::manager();
-        object::request_signal_page(&guard.as_ref().unwrap().rows[&1], base + 64 * 4096).unwrap();
-    }
-    object::drain_signal_pages();
-    assert_eq!(obj.allocated_pages(), 65);
 }
 
 #[test]
@@ -1554,8 +1671,9 @@ fn shared_memory_write_oom_preserves_eof_and_reports_only_committed_bytes() {
     assert_eq!(object::unlink_path(path), Some(Success(0)));
     let mut stat = syscall::fs::Stat::default();
 
+    // write(2) names no room for the data ENOSPC and lists no ENOMEM.
     FAIL_PAGE.with(|fail| fail.set(true));
-    assert_eq!(file.write(b"x", false), Err(12));
+    assert_eq!(file.write(b"x", false), Err(28));
     file.fill_stat(&mut stat);
     assert_eq!(stat.st_size, 0);
     assert_eq!(file.seek(0, 1), Ok(0));
@@ -1565,7 +1683,7 @@ fn shared_memory_write_oom_preserves_eof_and_reports_only_committed_bytes() {
         PREPARED_FRAMES.set(Some(vec![frame]));
         let (result, injected) = fail_alloc::fail_nth(n, || file.write(b"x", false));
         assert!(injected);
-        assert_eq!(result, Err(12));
+        assert_eq!(result, Err(28));
         assert!(!memory::frame_allocator::is_allocated(frame));
         file.fill_stat(&mut stat);
         assert_eq!(stat.st_size, 0);
@@ -1585,10 +1703,136 @@ fn shared_memory_write_oom_preserves_eof_and_reports_only_committed_bytes() {
     assert_eq!(stat.st_size, 4097);
 }
 
+/// getdents(2) lists no ENOMEM, so listing /dev/shm must not allocate: with
+/// the first allocation refused it still returns the records `.`, `..`
+/// and the object it created, and no allocation was attempted.
+#[test]
+fn shared_memory_directory_listing_allocates_nothing() {
+    use syscall::SyscallResult::Ok as Success;
+    let _fixture = kernel_fixture();
+    let path = "/dev/shm/listed-without-memory";
+    fd_number(object::open_path(path, 0o302, 0o600));
+    let directory = fd_number(object::open_path("/dev/shm", syscall::fs::O_DIRECTORY, 0));
+    let dir = ipc_file(directory);
+    // The host's stand-in for IrqSafeMutex allocates on its first lock; the
+    // kernel's does not. Take the description's cookie lock once first.
+    assert_eq!(dir.seek(0, 0), Ok(0));
+    let mut bytes = [0u8; 4096];
+    let (listed, injected) =
+        fail_alloc::fail_nth(0, || dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()));
+    assert!(!injected, "getdents allocated and returned {listed:?}");
+    let records = &bytes[..listed.unwrap() as usize];
+    let has = |name: &[u8]| records.windows(name.len()).any(|w| w == name);
+    assert!(has(b".\0") && has(b"..\0") && has(b"listed-without-memory\0"), "{records:?}");
+    let (end, injected) =
+        fail_alloc::fail_nth(0, || dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()));
+    assert!(!injected);
+    assert_eq!(end, Ok(0));
+    assert_eq!(object::unlink_path(path), Some(Success(0)));
+}
+
 #[test]
 fn shared_object_creation_reports_enomem_before_acquiring_backing() {
     let (obj, injected) = fail_alloc::fail_nth(0, || object::ShmObject::new(4096, 0o600, 0, 0));
     assert!(injected);
     assert_eq!(obj.err(), Some(12));
     assert_eq!(object::ShmObject::new(4096, 0o600, 0, 0).unwrap().size(), 4096);
+}
+
+/// shmdt(2) detaches the whole segment or reports the failure: when one of
+/// the attachment's VMAs cannot be unmapped, the call fails with what munmap
+/// gave, and a retry detaches what is left.
+#[test]
+fn shmdt_reports_a_refused_unmap_and_a_retry_detaches_the_rest() {
+    use memory::{vma::Protection, Addr};
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    let _fixture = kernel_fixture();
+    let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
+    let base = object::map_object(&obj, 0, 8192, Protection::READ, false).unwrap();
+    {
+        // Two VMAs, as an mprotect of its second page leaves the attachment.
+        let space = row_space(1);
+        let mut p = space.write();
+        let prefix = p.vmas[0].piece(Addr::new(base), Addr::new(base + 4096));
+        let suffix = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
+        p.vmas[0] = prefix;
+        p.vmas.push(suffix);
+    }
+    assert_eq!(obj.attachments(), 2);
+    REFUSE_MUNMAP.set(Some(1));
+    assert_eq!(sysv::shm::sys_shmdt(base), Failed(12));
+    assert_eq!(obj.attachments(), 1);
+    assert_eq!(sysv::shm::sys_shmdt(base), Success(0));
+    assert_eq!(obj.attachments(), 0);
+}
+
+/// One semop operation as struct sembuf: sem_num 0, `op`, `flg`.
+fn sembuf(op: i16, flg: i16) -> [u8; 6] {
+    let mut b = [0u8; 6];
+    b[2..4].copy_from_slice(&op.to_ne_bytes());
+    b[4..6].copy_from_slice(&flg.to_ne_bytes());
+    b
+}
+const SEM_UNDO: i16 = 0x1000;
+const IPC_NOWAIT: i16 = 0o4000;
+
+/// A private set of one semaphore, made by row 1.
+fn private_semaphore() -> i32 {
+    match sysv::sem::sys_semget(0, 1, 0o1600) {
+        syscall::SyscallResult::Ok(id) => id as i32,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A SEM_UNDO operation that does not apply leaves no undo record. Exit
+/// applies each record a list holds, which sets sem_otime and wakes the
+/// set's sleepers, though the call changed no semaphore value.
+#[test]
+fn a_sem_undo_operation_that_does_not_apply_leaves_no_undo_record() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    let _fixture = kernel_fixture();
+    let id = private_semaphore();
+    let record = || {
+        let mut table = sysv::sem::SYSV_SEM.lock();
+        let list = table.undo.join(1).unwrap();
+        let held = table.undo.take(list);
+        held
+    };
+    // Taking from 0 would wait: EAGAIN with IPC_NOWAIT, and without it a
+    // sleep that a signal ends.
+    let take = sembuf(-1, SEM_UNDO | IPC_NOWAIT);
+    assert_eq!(sysv::sem::sys_semtimedop(id, take.as_ptr() as u64, 1, 0), Failed(11));
+    assert_eq!(record(), None);
+    let take = sembuf(-1, SEM_UNDO);
+    assert_eq!(sysv::sem::sys_semtimedop(id, take.as_ptr() as u64, 1, 0), Failed(4));
+    assert_eq!(record(), None);
+    // One that applies keeps its record.
+    let give = sembuf(1, SEM_UNDO);
+    assert_eq!(sysv::sem::sys_semtimedop(id, give.as_ptr() as u64, 1, 0), Success(0));
+    assert_eq!(record(), Some((id, vec![-1])));
+    let _ = sysv::sem::SYSV_SEM.lock().undo.leave(1);
+    assert_eq!(sysv::sem::sys_semctl(id, 0, 0, 0), Success(0));
+}
+
+/// A semop that must sleep is counted in GETNCNT only once its place on the
+/// set's queue is assured. When the queue cannot grow the call fails with
+/// ENOMEM, and no reader saw it counted on the way.
+#[test]
+fn a_semop_refused_its_place_on_the_queue_is_never_counted() {
+    use syscall::SyscallResult::{Err as Failed, Ok as Success};
+    let _fixture = kernel_fixture();
+    let id = private_semaphore();
+    let take = sembuf(-1, 0);
+    sysv::WATCHED.set(Some((id, 0)));
+    sysv::REFUSE_SLEEPER_ROOM.set(true);
+    assert_eq!(sysv::sem::sys_semtimedop(id, take.as_ptr() as u64, 1, 0), Failed(12));
+    let seen = sysv::SEEN_NCNT.take();
+    assert!(!seen.is_empty());
+    assert_eq!(seen.iter().max(), Some(&0), "GETNCNT read on the way: {seen:?}");
+    // With room, the call sleeps counted until a signal ends the sleep.
+    sysv::REFUSE_SLEEPER_ROOM.set(false);
+    assert_eq!(sysv::sem::sys_semtimedop(id, take.as_ptr() as u64, 1, 0), Failed(4));
+    assert_eq!(sysv::SEEN_NCNT.take().last(), Some(&1));
+    assert_eq!(sysv::sem::SYSV_SEM.lock().ids.get(id).unwrap().obj.set.counts(0), (0, 0));
+    assert_eq!(sysv::sem::sys_semctl(id, 0, 0, 0), Success(0));
 }

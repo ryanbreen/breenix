@@ -40,27 +40,70 @@ mod admission {
         }
     }
 
+    /// MQ_NAMES and MQ_USAGE are shared by the tests of this module.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn caller_process() -> Process {
+        Process {
+            cred: Ids {
+                uid: 42,
+                gid: 42,
+                euid: 0,
+                egid: 0,
+                groups: Arc::new(Vec::new()),
+            },
+            cwd: Dirs { umask: 0 },
+            limits: process::limits::Limits,
+            fd_table: crate::fd::FdTable::empty(),
+        }
+    }
+
+    // The /dev/mqueue listing, compiled from its production body.
+    mod directory {
+        use super::*;
+        use crate::devfs_entries::MQUEUE_DIRECTORY_INO;
+        use crate::ipc::object::DirentBatch;
+        use crate::syscall::fs::Stat;
+
+        fn fill_directory(_: &mut Stat) {}
+
+        include!(concat!(env!("OUT_DIR"), "/mq_directory.rs"));
+
+        /// getdents(2) lists no ENOMEM, so listing /dev/mqueue must not
+        /// allocate: with a budget of 0 allocations it still returns the 3
+        /// records `.`, `..` and the one queue, then 0 at the end.
+        #[test]
+        fn listing_the_queues_allocates_nothing() {
+            let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            *MQ_NAMES.lock() = NameTable::new();
+            *MQ_USAGE.lock() = Usage::new();
+            process::MANAGER.set(Some(Manager(caller_process())));
+            let name = b"listed-without-memory";
+            calls::open_descriptor(name, O_CREAT | O_EXCL | O_RDWR, 0o600, None, O_RDWR).unwrap();
+            let dir = MqDirectory { position: AtomicU64::new(0) };
+            let mut bytes = [0u8; 4096];
+            let listed = with_budget(0, || dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()));
+            let n = listed.expect("getdents with no memory") as usize;
+            let records = &bytes[..n];
+            let has = |name: &[u8]| records.windows(name.len()).any(|w| w == name);
+            assert!(has(b".\0") && has(b"..\0") && has(b"listed-without-memory\0"), "{records:?}");
+            let end = with_budget(0, || dir.getdents(bytes.as_mut_ptr() as u64, bytes.len()));
+            assert_eq!(end, Ok(0));
+            unlink(name, &Credentials::current(false).unwrap()).unwrap();
+            process::MANAGER.set(None);
+        }
+    }
+
     #[test]
     fn failed_mq_open_never_links_a_queue_or_consumes_a_descriptor() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let name = b"alloc-sweep";
         let mut failures = 0;
         let mut violations = Vec::new();
         for n in 0..16 {
             *MQ_NAMES.lock() = NameTable::new();
             *MQ_USAGE.lock() = Usage::new();
-            let p = Process {
-                cred: Ids {
-                    uid: 42,
-                    gid: 42,
-                    euid: 0,
-                    egid: 0,
-                    groups: Arc::new(Vec::new()),
-                },
-                cwd: Dirs { umask: 0 },
-                limits: process::limits::Limits,
-                fd_table: crate::fd::FdTable::empty(),
-            };
-            process::MANAGER.set(Some(Manager(p)));
+            process::MANAGER.set(Some(Manager(caller_process())));
             let opened = with_budget(n, || {
                 calls::open_descriptor(name, O_CREAT | O_EXCL | O_RDWR, 0o600, None, O_RDWR)
             });

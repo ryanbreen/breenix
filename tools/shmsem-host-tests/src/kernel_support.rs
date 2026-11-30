@@ -35,6 +35,10 @@ pub mod process {
             Ok(())
         }
     }
+    pub mod limits {
+        /// The fixture sets no resource limits; `check_limit` is stubbed.
+        pub struct Limits;
+    }
     pub struct Signals;
     impl Signals {
         pub fn force_signal(&mut self, _s: u32, _i: crate::signal::types::SigInfo) {}
@@ -42,27 +46,22 @@ pub mod process {
     pub struct Process {
         pub id: ProcessId,
         pub signals: Signals,
-        pub vmas: Vec<crate::memory::vma::Vma>,
-        pub mmap_hint: u64,
-        pub page_table: Option<Box<super::ProcessPageTable>>,
-        pub memory_locks: MemoryLocks,
+        pub address_space: Option<std::sync::Arc<super::address_space::AddressSpace>>,
         pub fd_table: crate::ipc::fd::FdTable,
     }
     impl Process {
-        pub fn push_vma(&mut self, vma: crate::memory::vma::Vma) {
-            self.vmas.push(vma);
-        }
-
         pub fn new(id: u64) -> Self {
             Self {
                 id: ProcessId(id),
                 signals: Signals,
-                vmas: Vec::new(),
-                mmap_hint: crate::memory::layout::MMAP_REGION_END,
-                page_table: Some(Box::default()),
-                memory_locks: MemoryLocks::default(),
+                address_space: Some(std::sync::Arc::new(super::address_space::AddressSpace::new())),
                 fd_table: crate::ipc::fd::FdTable::default(),
             }
+        }
+
+        /// The row's address space, as the tests read it.
+        pub fn space(&self) -> &super::address_space::AddressSpace {
+            self.address_space.as_deref().expect("row has an address space")
         }
     }
     #[derive(Default)]
@@ -91,6 +90,9 @@ pub mod process {
         pub fn iter_processes_mut(&mut self) -> impl Iterator<Item = (ProcessId, &mut Process)> {
             self.rows.values_mut().map(|p| (p.id, p))
         }
+        pub fn iter_processes(&self) -> impl Iterator<Item = (ProcessId, &Process)> {
+            self.rows.values().map(|p| (p.id, p))
+        }
     }
     static MANAGER: Mutex<Option<ProcessManager>> = Mutex::new(None);
     pub fn manager() -> MutexGuard<'static, Option<ProcessManager>> {
@@ -101,6 +103,81 @@ pub mod process {
     }
     pub fn manager_for_address_space(_tid: u64) -> MutexGuard<'static, Option<ProcessManager>> {
         manager()
+    }
+}
+
+/// The address space a row runs on (`memory/address_space.rs`, E2.8): the
+/// mapping lock over the VMAs and placement state, and the page-table lock
+/// over the table and memory locks, with the production field names.
+pub mod address_space {
+    use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+    pub struct Mapping {
+        pub vmas: Vec<crate::memory::vma::Vma>,
+        pub mmap_hint: u64,
+        pub limits: Arc<crate::process::limits::Limits>,
+    }
+    impl Mapping {
+        pub(crate) fn push_vma(&mut self, vma: crate::memory::vma::Vma) {
+            self.vmas.push(vma);
+        }
+    }
+    pub struct Tables {
+        pub table: Option<Box<super::ProcessPageTable>>,
+        pub memory_locks: crate::process::MemoryLocks,
+    }
+    pub struct AddressSpace {
+        mapping: RwLock<Mapping>,
+        tables: Mutex<Tables>,
+    }
+    pub type MappingRead<'a> = RwLockReadGuard<'a, Mapping>;
+    pub type MappingWrite<'a> = RwLockWriteGuard<'a, Mapping>;
+    pub type TablesGuard<'a> = MutexGuard<'a, Tables>;
+    impl AddressSpace {
+        pub fn new() -> Self {
+            Self {
+                mapping: RwLock::new(Mapping {
+                    vmas: Vec::new(),
+                    mmap_hint: crate::memory::layout::MMAP_REGION_END,
+                    limits: Arc::new(crate::process::limits::Limits),
+                }),
+                tables: Mutex::new(Tables {
+                    table: Some(Box::default()),
+                    memory_locks: crate::process::MemoryLocks::default(),
+                }),
+            }
+        }
+        pub fn read(&self) -> MappingRead<'_> {
+            self.mapping.read().unwrap()
+        }
+        pub fn write(&self) -> MappingWrite<'_> {
+            self.mapping.write().unwrap()
+        }
+        pub fn tables(&self) -> TablesGuard<'_> {
+            self.tables.lock().unwrap()
+        }
+        /// The mapping lock exclusive, then the page-table lock.
+        pub fn change_current(&self) -> SpaceMut<'_> {
+            let mapping = self.write();
+            let tables = self.tables();
+            SpaceMut { tables, mapping, privileged: false }
+        }
+    }
+    pub struct SpaceMut<'a> {
+        pub tables: TablesGuard<'a>,
+        pub mapping: MappingWrite<'a>,
+        pub privileged: bool,
+    }
+    impl SpaceMut<'_> {
+        pub(crate) fn push_vma(&mut self, vma: crate::memory::vma::Vma) {
+            self.mapping.push_vma(vma);
+        }
+    }
+    /// The space of the current thread's row, read with PROCESS_MANAGER
+    /// released again before the caller locks the space.
+    pub fn current() -> Option<Arc<AddressSpace>> {
+        let row = crate::CURRENT.with(|c| c.get());
+        crate::process::manager().as_ref()?.rows.get(&row)?.address_space.clone()
     }
 }
 

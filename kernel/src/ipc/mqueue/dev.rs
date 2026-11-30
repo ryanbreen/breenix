@@ -9,12 +9,11 @@ use super::{MqFile, MQ_NAMES};
 use crate::fs::devfs::entries::MQUEUE_DIRECTORY_INO;
 use crate::fs::permissions::Credentials;
 use crate::ipc::fd::{FdKind, FileDescriptor};
-use crate::ipc::object::IpcFile;
+use crate::ipc::object::{DirentBatch, IpcFile};
 use crate::syscall::errno::{EACCES, EFAULT, EINVAL, EISDIR, ENOENT, ENOMEM, ENOTDIR, ESRCH};
 use crate::syscall::fs::{Stat, O_DIRECTORY, O_TRUNC};
 use crate::syscall::SyscallResult;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 /// The directory's mode: sticky and writable by all, as Linux mounts it.
@@ -161,38 +160,21 @@ impl core::fmt::Debug for MqDirectory {
     }
 }
 
-/// Append one linux_dirent64 record for the entry at position `at` to `out`
-/// if it fits in `count` bytes and in `out`'s capacity, which is reserved
-/// beforehand so this allocates nothing.
-fn push_dirent(out: &mut Vec<u8>, count: usize, ino: u64, at: u64, kind: u8, name: &[u8]) -> bool {
-    let len = (19 + name.len() + 1 + 7) & !7;
-    if out.len() + len > count.min(out.capacity()) {
-        return false;
-    }
-    out.extend_from_slice(&ino.to_ne_bytes());
-    out.extend_from_slice(&(at + 1).to_ne_bytes());
-    out.extend_from_slice(&(len as u16).to_ne_bytes());
-    out.push(kind);
-    out.extend_from_slice(name);
-    out.resize(out.len() + len - 19 - name.len(), 0);
-    true
-}
-
 /// What fstat reports as /dev's inode number, for `..`.
 const DEV_DIRECTORY_INO: u64 = 1;
 
 impl MqDirectory {
-    /// The records from position `from` that fit in `count` bytes, the
-    /// position after the last, and whether an entry was left out. Built
-    /// under MQ_NAMES, with no user memory touched.
-    fn batch(from: u64, count: usize) -> Result<(Vec<u8>, u64, bool), u64> {
-        let mut out = Vec::new();
-        out.try_reserve_exact(count.min(64 * 1024)).map_err(|_| ENOMEM as u64)?;
+    /// The records from position `from` that fit in `count` bytes and in one
+    /// stack batch, the position after the last, and whether an entry was
+    /// left out. Built under MQ_NAMES, with no user memory touched and no
+    /// allocation. A record's d_off is the position after it.
+    fn batch(from: u64, count: usize) -> (DirentBatch, u64, bool) {
+        let mut out = DirentBatch::new();
         let mut at = from;
         for (position, ino, name) in [(0, MQUEUE_DIRECTORY_INO, &b"."[..]), (1, DEV_DIRECTORY_INO, &b".."[..])] {
             if at == position {
-                if !push_dirent(&mut out, count, ino, position, DT_DIR, name) {
-                    return Ok((out, at, true));
+                if !out.push(count, ino, position + 1, DT_DIR, name) {
+                    return (out, at, true);
                 }
                 at = position + 1;
             }
@@ -201,11 +183,11 @@ impl MqDirectory {
         loop {
             let next = names.iter().filter(|(_, q)| q.ino() + 2 >= at).min_by_key(|(_, q)| q.ino());
             let Some((name, queue)) = next else {
-                return Ok((out, at, false));
+                return (out, at, false);
             };
             let position = queue.ino() + 2;
-            if !push_dirent(&mut out, count, queue.ino(), position, DT_REG, name) {
-                return Ok((out, at, true));
+            if !out.push(count, queue.ino(), position + 1, DT_REG, name) {
+                return (out, at, true);
             }
             at = position + 1;
         }
@@ -232,7 +214,8 @@ impl IpcFile for MqDirectory {
     fn getdents(&self, dirp: u64, count: usize) -> Result<u64, u64> {
         loop {
             let from = self.position.load(Ordering::Acquire);
-            let (records, next, more) = Self::batch(from, count)?;
+            let (batch, next, more) = Self::batch(from, count);
+            let records = batch.as_bytes();
             if records.is_empty() {
                 return if more { Err(EINVAL as u64) } else { Ok(0) };
             }
