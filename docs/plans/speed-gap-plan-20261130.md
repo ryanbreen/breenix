@@ -111,6 +111,7 @@ Each mechanism has an ID that the per-row sections and the fix list refer to.
   - When the source and destination differ modulo 8, the source is read as aligned words and each stored word is merged with two shifts, so no access is unaligned. A word is read only if it holds a byte of the source.
   - Lengths under 16 bytes copy one word when both pointers are 8-byte aligned and bytes otherwise.
   - T4 (§7) times the old byte loops in the same boot, kept as `breenix_kmem_ref_*` for that purpose only, instead of in a separate boot of the old kernel.
+  - The firmware framebuffer keeps byte accesses: `init_gop_framebuffer` registers its window with `mem_routines::register_aperture`, and a `memcpy`, `memmove` or `memset` range that touches it takes the byte loop. The reason: the console, the boot shadow copy and `BufferMut`'s slice operations reach that PCI aperture through these symbols. Parallels maps it partly Device (`parallels-loader/src/page_tables.rs:400-414`), where `DC ZVA` faults (Arm ARM, DC ZVA). The routines' wide paths and `DC ZVA` are for Normal memory only.
 
 ### M2. A stale toolchain `libc.so`: getpid per malloc, and mmap when contended
 

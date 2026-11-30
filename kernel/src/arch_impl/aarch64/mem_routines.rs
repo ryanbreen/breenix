@@ -7,6 +7,9 @@
 //! strong definitions here are the ones linked. The routines move 8-byte
 //! words and 16-byte pairs with each access aligned to its size, and clear
 //! whole blocks with `DC ZVA` when DCZID_EL0 allows it (`mem_routines.S`).
+//! They are for Normal memory. The firmware framebuffer, which the console
+//! and the boot graphics reach through these symbols, is registered with
+//! `register_aperture`, and ranges that touch it keep byte accesses.
 //! `tools/kmem-host-tests/tests/mem_routines.rs` runs the same assembly on an
 //! AArch64 host against a byte reference.
 //!
@@ -37,6 +40,12 @@ core::arch::global_asm!(concat!(
     .macro KMEM_LOAD_ZVA reg
     adrp \reg, breenix_kmem_zva_bytes
     ldr \reg, [\reg, :lo12:breenix_kmem_zva_bytes]
+    .endm
+    .macro KMEM_LOAD_APERTURE lo, hi
+    adrp \lo, breenix_kmem_aperture
+    add \lo, \lo, :lo12:breenix_kmem_aperture
+    ldr \hi, [\lo, #8]
+    ldr \lo, [\lo]
     .endm
 "#,
     include_str!("mem_routines.S"),
@@ -75,6 +84,26 @@ breenix_kmem_ref_set_bytes:
 #[used]
 #[allow(non_upper_case_globals)]
 static breenix_kmem_zva_bytes: AtomicU64 = AtomicU64::new(0);
+
+/// The firmware framebuffer's kernel address window `[lo, hi)`, or empty
+/// (both 0). A `memcpy`, `memmove` or `memset` range that touches it is
+/// copied or set one byte at a time (`mem_routines.S`).
+#[no_mangle]
+#[used]
+#[allow(non_upper_case_globals)]
+static breenix_kmem_aperture: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Register the firmware framebuffer, a PCI aperture, before the kernel
+/// first draws to it. From then on the routines reach it only with the byte
+/// accesses the kernel used there before F2: no wider loads or stores, and no
+/// `DC ZVA`, which faults on Device memory (Arm ARM, DC ZVA). Parallels maps
+/// GOP BAR0's first 16 MiB Normal Non-cacheable and the rest of the PCI
+/// window Device (`parallels-loader/src/page_tables.rs`).
+pub fn register_aperture(base: usize, len: usize) {
+    // `lo` first: until `hi` is stored the window `[base, 0)` is empty.
+    breenix_kmem_aperture[0].store(base as u64, Ordering::Release);
+    breenix_kmem_aperture[1].store(base.saturating_add(len) as u64, Ordering::Release);
+}
 
 extern "C" {
     fn memcpy(dst: *mut u8, src: *const u8, n: usize) -> *mut u8;

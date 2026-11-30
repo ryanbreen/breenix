@@ -6,12 +6,22 @@
 //
 // Every load and store is aligned to its own size: bytes, 8-byte words, and
 // 16-byte pairs at 8-byte-aligned addresses. The kernel builds with
-// +strict-align, and these routines stay correct with SCTLR_EL1.A set, with
-// the MMU off and on Device memory. When the source and destination differ
-// in alignment modulo 8, the source is read as aligned words, and each stored
-// word is merged from two of them with shifts. A word is loaded only if it
-// holds at least one byte of the source, so no load touches a page that the
-// source does not.
+// +strict-align, and these routines stay correct with SCTLR_EL1.A set. When
+// the source and destination differ in alignment modulo 8, the source is read
+// as aligned words, and each stored word is merged from two of them with
+// shifts. A word is loaded only if it holds at least one byte of the source,
+// so no load touches a page that the source does not.
+//
+// The routines are for Normal memory. memset clears whole blocks of zeroes
+// with DC ZVA, which generates an alignment fault on any type of Device
+// memory (Arm ARM, DC ZVA). The one device memory the kernel reaches through
+// these symbols is the firmware framebuffer, a PCI aperture: slice copies and
+// fills, and the console and boot-graphics copies. Its address window is
+// registered in breenix_kmem_aperture, and a range that touches the window
+// (either range of a copy) is copied or set one byte at a time, the accesses
+// the kernel made there before F2: no wider access and no DC ZVA reaches
+// it. MMIO registers are read and written with volatile accessors and must
+// not be passed to these routines.
 //
 // The includer defines these assembler macros:
 //   KMEM_FUNC name     start a global function called name
@@ -20,6 +30,9 @@
 //   KMEM_B name        branch to the function called name
 //   KMEM_LOAD_ZVA reg  load breenix_kmem_zva_bytes into reg: the DC ZVA block
 //                      size in bytes, or 0 when DC ZVA must not be used
+//   KMEM_LOAD_APERTURE lo, hi
+//                      load breenix_kmem_aperture: the window [lo, hi) that
+//                      keeps byte accesses, empty when both are 0
 //
 // Registers: x0-x2 are the arguments, x3 the destination cursor, x4-x14
 // scratch. Nothing else is touched, and none of the routines uses the stack.
@@ -33,6 +46,19 @@
 KMEM_FUNC breenix_kmem_memcpy
 KMEM_ALIAS memcpy
     mov     x3, x0
+    cmp     x2, #8
+    b.lo    19f
+    // Either range touching the aperture [x9, x10): byte loop. Each test is
+    // start < hi and start + n > lo; CCMP clears C when start >= hi.
+    KMEM_LOAD_APERTURE x9, x10
+    cmp     x3, x10
+    add     x11, x3, x2
+    ccmp    x11, x9, #0, lo
+    b.hi    19f
+    cmp     x1, x10
+    add     x11, x1, x2
+    ccmp    x11, x9, #0, lo
+    b.hi    19f
     cmp     x2, #16
     b.lo    18f
     // Align the destination to 8 bytes (at most 7 byte copies).
@@ -156,8 +182,16 @@ KMEM_ALIAS memmove
     KMEM_B  breenix_kmem_memcpy
 30: // 0 <= dst - src < n.
     cbz     x4, 59f
+    // The two ranges together are [src, dst + n). Touching the aperture
+    // [x9, x10): byte loop.
+    KMEM_LOAD_APERTURE x9, x10
+    cmp     x1, x10
+    add     x11, x0, x2
+    ccmp    x11, x9, #0, lo
+    cset    x12, hi
     add     x1, x1, x2
     add     x3, x0, x2
+    cbnz    x12, 58f
     cmp     x2, #16
     b.lo    57f
     // Align the destination end down to 8 bytes.
@@ -277,6 +311,14 @@ KMEM_FUNC breenix_kmem_memset_zva
     and     x1, x1, #0xff
     mov     x5, #0x0101010101010101
     mul     x5, x5, x1
+    cmp     x2, #8
+    b.lo    89f
+    // Touching the aperture [x9, x10): byte stores, never DC ZVA.
+    KMEM_LOAD_APERTURE x9, x10
+    cmp     x3, x10
+    add     x11, x3, x2
+    ccmp    x11, x9, #0, lo
+    b.hi    89f
     cmp     x2, #16
     b.lo    88f
     // Align the destination to 8 bytes (at most 7 byte stores).
