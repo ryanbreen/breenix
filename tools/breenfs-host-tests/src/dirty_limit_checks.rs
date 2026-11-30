@@ -202,8 +202,9 @@ fn four_writers_never_charge_past_the_limit_with_frozen_pages() {
         let first = measurement::dirty_charged(&live);
         for n in 1..4 {
             let writer = spawn(n);
-            // The throttle count is the rendezvous where the tree keeps one.
-            until(1, || measurement::throttle_waits(&live) >= n as u64);
+            // The throttle count is the rendezvous: writer n parked (#3384 review).
+            assert!(until(30, || measurement::throttle_waits(&live) >= n as u64),
+                "writer {n} was not throttled while G is frozen");
             assert!(!writer.is_finished(), "writer {n} passed the limit while G is frozen");
             assert!(measurement::dirty_charged(&live) <= LIMIT, "writer {n} passed the limit");
             spawned.lock().unwrap().push(writer);
@@ -297,7 +298,10 @@ fn a_two_part_append_is_whole_at_the_crash_boundary() {
 /// share one dirty limit of 100 pages; A holds 60 dirty pages and B 30, A's
 /// mount latches read-only, and B's next 30 pages are admitted with no wait,
 /// as A's pages left the count. A's pages keep their bytes. On the old tree
-/// each mount had its own fixed budget, so this is not red there.
+/// each mount had its own fixed budget, so no mount could throttle another
+/// and this is not red there. It guards the latch's release of the charge
+/// (`MountState::fail` settles it to 0): with that settle removed, it is red
+/// at B's write (#3384 review).
 /// claim-lint:ok: tools/breenfs-host-tests/src/dirty_limit_checks.rs a_latched_mount_does_not_throttle_another_mount, this check's assertions.
 #[test]
 fn a_latched_mount_does_not_throttle_another_mount() {
