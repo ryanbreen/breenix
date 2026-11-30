@@ -391,6 +391,26 @@ fn a_shrink_refused_the_frozen_copy_keeps_the_later_write() {
     assert!(read_at(&cold, &cold_node, 0, 4 * BS) == expected, "the file on disk");
 }
 
+/// fsync of a file `create_open` made publishes it: a cold mount finds its
+/// name. Red on the old code, whose new cache's last change was generation
+/// 0, so the fsync took the durable-file shortcut and published nothing.
+#[test]
+fn fsync_of_a_created_file_publishes_it() {
+    let (disk, fs, _) = formatted(0x8a, 3_408_014, 16_384);
+    let mut made = None;
+    fs.create_open(ROOT_DIR, b"new", NodeKind::Regular, &|_| Ok(InodeAttrs::new(0o600, 0, 0)), &mut |node| {
+        made = Some(node);
+        Ok(())
+    })
+    .unwrap();
+    let node = made.expect("the created VNode");
+    let before = durable(&fs);
+    fs.fsync(&node, false).unwrap();
+    assert!(durable(&fs) > before, "the created file's fsync published nothing");
+    let cold = observer(&disk, 3_408_015);
+    assert_eq!(cold.lookup(ROOT_DIR, b"new"), Ok(node.ino), "the created file on a cold mount");
+}
+
 /// One step of the cache invariant's model sequences.
 #[derive(Clone, Copy, Debug)]
 enum Step {
