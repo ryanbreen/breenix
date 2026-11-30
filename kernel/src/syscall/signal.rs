@@ -245,6 +245,18 @@ pub(crate) fn signal_orphaned_group(pgid: ProcessId) {
     let _ = send_signal_to_process_group(pgid, SIGCONT, Sender::Kernel, SigInfo::kernel());
 }
 
+/// Send SIGHUP and SIGCONT to each process group an exit marked as orphaned
+/// (`ProcessManager::mark_groups_orphaned_by_exit`), one group per
+/// PROCESS_MANAGER hold, with no list built (E1-13b). A group another exit
+/// marked meanwhile is signalled here too, and that exit's own pass finds it
+/// taken; each marked group is signalled once. Must be called with no
+/// process-manager lock held.
+pub(crate) fn signal_orphaned_groups() {
+    while let Some(pgid) = crate::process::with_process_manager(|manager| manager.take_orphaned_group()).flatten() {
+        signal_orphaned_group(pgid);
+    }
+}
+
 /// Send `sig` from the kernel to every member of process group `pgid`, as a
 /// terminal does for its job-control and hangup signals: no permission check,
 /// and SI_KERNEL in the siginfo. A stop signal is discarded for an orphaned

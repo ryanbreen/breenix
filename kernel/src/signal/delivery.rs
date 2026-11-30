@@ -1774,11 +1774,11 @@ pub fn signal_death_exit_code(process: &Process, sig: u32) -> i32 {
 /// return to user mode acts on.
 pub fn terminate_thread_group_peers(pid: crate::process::ProcessId, exit_code: i32) {
     let current = crate::task::scheduler::current_thread_id();
-    let peers = crate::process::with_process_manager(|manager| {
+    let group = crate::process::with_process_manager(|manager| {
         // A row an exec killed dies alone: the thread that exec'd goes on as
         // the process (`Process::killed_by_exec`).
         if manager.get_process(pid).is_some_and(|row| row.killed_by_exec) {
-            return alloc::vec::Vec::new();
+            return None;
         }
         // A leader that already ended with its own exit, while the rest of
         // its group ran on, reports the status the process dies with now,
@@ -1791,11 +1791,28 @@ pub fn terminate_thread_group_peers(pid: crate::process::ProcessId, exit_code: i
                 leader.restate_exit_status(exit_code);
             }
         }
-        let peers = manager.thread_group_peers(pid);
-        mark_thread_group_peers(manager, peers, exit_code, current, false)
+        // The peers are marked in this one acquisition, before any is
+        // killed: a peer's clone refuses from here on, so the group gains no
+        // thread the kills below would miss.
+        manager.mark_group_peers_for_exit(pid, |row| {
+            mark_group_peer(row, exit_code, current, false);
+        })
     })
-    .unwrap_or_default();
-    for peer in peers {
+    .flatten();
+    let Some(group) = group else {
+        return;
+    };
+    // The kills walk the process table in PID order, a step per
+    // PROCESS_MANAGER hold, and build no list, so the exit cannot be refused
+    // memory (E1-13b). A row created during the walk is met and marked too,
+    // and no row is killed twice (`ProcessManager::next_group_peer_to_end`).
+    let mut after = None;
+    while let Some(peer) = crate::process::with_process_manager(|manager| {
+        manager.next_group_peer_to_end(pid, group, after, |row| mark_group_peer(row, exit_code, current, false))
+    })
+    .flatten()
+    {
+        after = Some(peer);
         crate::syscall::signal::kill_process_now(peer, exit_code, None);
     }
 }
@@ -1883,7 +1900,9 @@ pub fn terminate_peers_for_exec(
 
 /// Mark `peers`, the other live rows of a thread group, as dying with
 /// `exit_code`, and as killed by an exec when `by_exec`, under
-/// PROCESS_MANAGER, and return the ones to kill, filtered in place.
+/// PROCESS_MANAGER, and return the ones to kill, filtered in place. The
+/// peers are marked in this one acquisition, before any is killed: a peer's
+/// clone refuses from here on, so the group gains no thread the kills miss.
 fn mark_thread_group_peers(
     manager: &mut crate::process::ProcessManager,
     mut peers: alloc::vec::Vec<crate::process::ProcessId>,
@@ -1892,25 +1911,27 @@ fn mark_thread_group_peers(
     by_exec: bool,
 ) -> alloc::vec::Vec<crate::process::ProcessId> {
     peers.retain(|&peer| {
-        let Some(row) = manager.get_process_mut(peer) else {
-            return false;
-        };
-        // The peers are marked in this one acquisition, before any is
-        // killed: a peer's clone refuses from here on, so the group gains
-        // no thread the kills below would miss.
-        row.group_exit_code.get_or_insert(exit_code);
-        row.killed_by_exec |= by_exec;
-        let runs_this = current.is_some()
-            && row.main_thread.as_ref().map(|thread| thread.id) == current;
-        // Only the peer running this is told here. The others are killed
-        // below, and `kill_process_now` leaves SIGKILL pending on a peer
-        // only when it cannot claim it (#1413).
-        if runs_this {
-            row.signals.set_pending(SIGKILL);
-        }
-        !runs_this
+        manager
+            .get_process_mut(peer)
+            .is_some_and(|row| mark_group_peer(row, exit_code, current, by_exec))
     });
     peers
+}
+
+/// Mark `row`, a peer in a thread group that is ending, as dying with
+/// `exit_code`, and as killed by an exec when `by_exec`. Returns whether the
+/// caller is to kill it: not when it runs this thread, which is told by a
+/// pending SIGKILL instead. The others are killed after the marking hold,
+/// and `kill_process_now` leaves SIGKILL pending on a peer only when it
+/// cannot claim it (#1413).
+fn mark_group_peer(row: &mut Process, exit_code: i32, current: Option<u64>, by_exec: bool) -> bool {
+    row.group_exit_code.get_or_insert(exit_code);
+    row.killed_by_exec |= by_exec;
+    let runs_this = current.is_some() && row.main_thread.as_ref().map(|thread| thread.id) == current;
+    if runs_this {
+        row.signals.set_pending(SIGKILL);
+    }
+    !runs_this
 }
 
 /// Take the calling process's next deliverable signal off its pending set

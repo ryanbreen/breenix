@@ -1,5 +1,6 @@
 //! Process structure and lifecycle
 
+use super::child_list::ChildList;
 use crate::ipc::FdTable;
 #[cfg(not(target_arch = "x86_64"))]
 use crate::memory::arch_stub::VirtAddr;
@@ -143,6 +144,16 @@ pub struct JobControl {
     pub parked: bool,
     /// The row's exit has looked for process groups it left orphaned.
     pub orphan_check_done: bool,
+    /// An exit left this row's process group, the one named, orphaned with a
+    /// stopped member, and the group has not yet been sent SIGHUP and
+    /// SIGCONT. Each member of the group carries the mark, so a member that
+    /// exits or changes group before the signals are sent leaves it on the
+    /// others (`ProcessManager::take_orphaned_group`, E1-13b). Only a member
+    /// carries it: a row removed, reaped into a tombstone or moved to another
+    /// group gives up its mark, and when it was the last to carry it the
+    /// members then in the group are marked
+    /// (`ProcessManager::hand_on_orphan_hangup`).
+    pub orphan_hangup: Option<ProcessId>,
 }
 
 /// Where the row sits in the reap/tombstone lifetime.
@@ -260,6 +271,36 @@ impl ExitNotificationObligations {
     }
 }
 
+/// A process's name copied onto the stack for a log line, for paths that
+/// cannot be refused memory (an exit, E1-13b): cloning the row's `String`
+/// allocates. A name longer than `LogName::CAPACITY` bytes is cut at the last
+/// character boundary that fits.
+#[derive(Clone, Copy)]
+pub struct LogName {
+    bytes: [u8; LogName::CAPACITY],
+    len: usize,
+}
+
+impl LogName {
+    pub const CAPACITY: usize = 64;
+
+    pub fn of(name: &str) -> Self {
+        let mut len = name.len().min(Self::CAPACITY);
+        while !name.is_char_boundary(len) {
+            len -= 1;
+        }
+        let mut bytes = [0; Self::CAPACITY];
+        bytes[..len].copy_from_slice(&name.as_bytes()[..len]);
+        Self { bytes, len }
+    }
+}
+
+impl core::fmt::Display for LogName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(core::str::from_utf8(&self.bytes[..self.len]).unwrap_or(""))
+    }
+}
+
 /// A process represents a running program and an address-space owner.
 pub struct Process {
     pub reaper: ReaperState,
@@ -333,7 +374,7 @@ pub struct Process {
     pub parent: Option<ProcessId>,
 
     /// Child processes
-    pub children: Vec<ProcessId>,
+    pub children: ChildList,
 
     /// Exit code (if terminated)
     pub exit_code: Option<i32>,
@@ -545,7 +586,7 @@ impl Process {
             main_thread: None,
             threads: Vec::new(),
             parent: None,
-            children: Vec::new(),
+            children: ChildList::new(),
             exit_code: None,
             reaped: None,
             retired: false,
@@ -1171,13 +1212,13 @@ impl Process {
     /// Add a child process
     #[allow(dead_code)]
     pub fn add_child(&mut self, child_id: ProcessId) {
-        crate::task::fallible::push_reserved(&mut self.children, child_id);
+        self.children.push_reserved(child_id);
     }
 
-    /// Room for one more child, taken before the child is published so that
-    /// `add_child` does not allocate (E1-13).
+    /// Room for one more child, its list node, taken before the child is
+    /// published so that `add_child` does not allocate (E1-13, E1-13b).
     pub fn reserve_child(&mut self) -> Result<(), &'static str> {
-        self.children.try_reserve(1).map_err(|_| "out of memory")
+        self.children.try_reserve_one().map_err(|_| "out of memory")
     }
 
     /// Remove a child process

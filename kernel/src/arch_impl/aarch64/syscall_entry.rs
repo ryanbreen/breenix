@@ -469,7 +469,9 @@ fn sys_exit_aarch64(
                     process.exit_started = true;
                     let pid_val = _pid.as_u64();
                     let thread_row = process.is_non_leader_thread();
-                    let name_val = (!thread_row).then(|| process.name.clone());
+                    // A copy on the stack: a clone of the name could be
+                    // refused, and an exit cannot be (E1-13b).
+                    let name_val = (!thread_row).then(|| crate::process::LogName::of(&process.name));
                     let clear_child_tid = process.clear_child_tid.map(|tid_addr| {
                         let address_space_id = process.address_space.as_ref()
                             .map_or(pid_val, |space| space.id());
@@ -498,9 +500,6 @@ fn sys_exit_aarch64(
                 crate::diag_println!("[syscall] exit({}) thread={}", exit_code, thread_id);
             }
         }
-        // This function never returns, so nothing on its stack is dropped
-        // unless it is dropped here.
-        drop(name_for_log);
 
         // Leave the retiring userspace address space before process teardown
         // drops its page-table root. Clear both assembly return shadows so no
@@ -581,7 +580,7 @@ fn exit_by_signal_aarch64(sig: u32) -> ! {
         manager.find_process_by_thread(thread_id).map(|(pid, process)| {
             (
                 pid,
-                process.name.clone(),
+                crate::process::LogName::of(&process.name),
                 crate::signal::delivery::signal_death_exit_code(process, sig),
             )
         })
@@ -599,7 +598,6 @@ fn exit_by_signal_aarch64(sig: u32) -> ! {
             sig,
             crate::signal::constants::signal_name(sig)
         );
-        drop(name);
         crate::signal::delivery::terminate_thread_group_peers(pid, exit_code);
     }
     sys_exit_aarch64(exit_code, None, false)
