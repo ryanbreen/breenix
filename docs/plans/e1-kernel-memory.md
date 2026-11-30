@@ -3386,11 +3386,12 @@ Deviations, one sentence of reason each:
   which lane A owns) reads `Process::children` for /proc/<pid>/status's Children line, and
   splicing nodes moves an exiting row's children to their adopter with no allocation.
 - A group is marked on each of its members rather than on one row, because a member can exit, be
-  reaped or change group before the signals are sent, and the mark names the group so that a member
-  that changes group does not redirect them.
-- Removing the last row that carries a group's mark marks the rows then in the group
-  (`hand_on_orphan_hangup`, from `take_row_unconditionally`), instead of a fork or setpgid copying
-  the mark to each joining row, because the row removal is one place and the joins are many, and a
+  reaped or change group before the signals are sent, and the mark names the group so that the
+  signals go to that group; a member that leaves hands the mark on (review of 61b2195a6 below).
+- When the last row that carries a group's mark leaves it, the members then in the group are
+  marked (`hand_on_orphan_hangup`, from `take_row_unconditionally`, `reap_row` and
+  `set_process_group`), instead of a fork or setpgid copying the mark to each joining row, because
+  a row leaves a group in three places and joins one in many, and a
   member forked into the group after the exit would otherwise outlive the marked rows and lose the
   signals (review of ff66f8a43).
 - A group another exit marked is signalled by whichever exit takes it first, and once, because only
@@ -3428,8 +3429,24 @@ Review of ff66f8a43 (three Majors):
   PROCESS_MANAGER because the queue's lock is not taken under it. That adds a room to the interface
   of each creation path (fork and spawn on both architectures, clone, `create_process`), and it
   changes the queue's capacity contract from one held entry per pending commit to one per live row.
-  That is a subsystem interface beyond the four DEV-98(3) list sites, so it waits for a ruling
-  (DEV-39(2)), and the PR stays a draft until then.
+  That is a subsystem interface beyond the four DEV-98(3) list sites. DEV-108(1) approved that
+  design as its own row, E1-13c, and ended the scope of PR #3382 there.
+
+Review of 61b2195a6 (two Majors):
+
+- A group's signals were lost when the last row carrying its mark joined another group whose own
+  handoff then overwrote that row's mark. A setpgid or setsid now goes through
+  `ProcessManager::set_process_group`, which clears a leaving row's mark and hands it to the rows
+  still in the group, so a row only ever carries its own group's mark;
+  `a_group_keeps_its_signals_when_its_last_carrier_changes_group` was red at 61b2195a6 (only group
+  40 taken).
+- A mark could outlive its group on a tombstone and reach a new group with the same number. The
+  handoff marks no tombstone, and `reap_row` hands on the mark of the row it makes a tombstone, so
+  a group with no member left keeps no mark;
+  `a_new_group_with_an_ended_groups_number_is_not_signalled` was red at 61b2195a6 (group 21 taken).
+- Deviation, one sentence of reason: a row that changes group gives up its mark instead of keeping
+  it, because the signals go to the group's members when they are sent, so a mover would not
+  receive them anyway, and a mark on a non-member is what let another group's handoff erase it.
 
 ### E1-21: the compile-time end state
 

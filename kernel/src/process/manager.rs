@@ -2221,6 +2221,9 @@ impl ProcessManager {
         if !row.claim_reap(reaper, status) {
             return ReapOutcome::Refused;
         }
+        // A tombstone is no member of its process group: an orphan mark the
+        // row carried is handed on below.
+        let left_group = row.job.orphan_hangup.take();
         // The reaped child's CPU time, and that of the children it reaped, is
         // now the reaper's children's time. A thread's row shares its group's
         // account, so only a group leader's reap carries the account.
@@ -2235,6 +2238,9 @@ impl ProcessManager {
         if let Some(reaper_row) = self.processes.live_row(&reaper) {
             reaper_row.cpu.add_children(child_ticks);
             reaper_row.cpu.add_children_ns(child_user, child_system);
+        }
+        if let Some(pgid) = left_group {
+            self.hand_on_orphan_hangup(pgid);
         }
         crate::trace_count!(crate::tracing::providers::teardown::TOMBSTONE_RESIDENT);
         let evicted = self.remove_row_joined(pid);
@@ -2670,17 +2676,47 @@ impl ProcessManager {
     }
 
     /// Keep group `pgid`'s pending SIGHUP and SIGCONT when a row carrying its
-    /// mark has been removed: if no row still carries it, mark the rows now
-    /// in the group. Rows join a marked group unmarked (a fork publishes the
-    /// child as built), so without this the members the exit found could each
-    /// be reaped before `take_orphaned_group` while a later member lives on.
-    /// A scan with no allocation, run only when a marked row goes.
+    /// mark has stopped being a member (its row was removed, reaped into a
+    /// tombstone, or moved to another group): if no row still carries it, mark
+    /// the members now in the group. Rows join a marked group unmarked (a fork
+    /// publishes the child as built), so without this the members the exit
+    /// found could each go before `take_orphaned_group` while a later member
+    /// lives on. A tombstone is no member, so a group whose last member has
+    /// gone keeps no mark, and a new group that later takes its number is not
+    /// sent its signals. Only members carry a mark, and only their own group's,
+    /// so marking a group leaves another group's mark in place.
+    /// A scan with no allocation, run only when a marked row leaves.
     fn hand_on_orphan_hangup(&mut self, pgid: ProcessId) {
         if self.processes.values().any(|row| row.job.orphan_hangup == Some(pgid)) {
             return;
         }
-        for row in self.processes.values_mut().filter(|row| row.pgid == pgid) {
+        for row in self.processes.values_mut().filter(|row| row.pgid == pgid && !row.is_tombstone()) {
             row.job.orphan_hangup = Some(pgid);
+        }
+    }
+
+    /// Move the rows of process `group` (its thread group) into process group
+    /// `pgid`, and into session `sid` when one is given: setpgid and setsid.
+    /// A row leaving a group leaves an orphan mark it carried with the rows
+    /// still in that group (`hand_on_orphan_hangup`), so the mark keeps naming
+    /// its carrier's own group.
+    pub fn set_process_group(&mut self, group: u64, pgid: ProcessId, sid: Option<ProcessId>) {
+        let mut left = None;
+        for (_, row) in self.iter_processes_mut() {
+            if row.thread_group_id.unwrap_or(row.id.as_u64()) != group {
+                continue;
+            }
+            if let Some(mark) = row.job.orphan_hangup.take() {
+                left = Some(mark);
+            }
+            row.pgid = pgid;
+            if let Some(sid) = sid {
+                row.sid = sid;
+            }
+            row.publish_identity();
+        }
+        if let Some(mark) = left {
+            self.hand_on_orphan_hangup(mark);
         }
     }
 
