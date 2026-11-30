@@ -284,17 +284,21 @@ fn discarding_sparse_sectors_bounds_leaf_directory_churn() {
     assert_eq!(cache.resident_bytes(), 16 * CHARGED_SIZE);
 }
 
+/// E3-10 (docs/plans/e3-page-cache.md 14): the bound is RAM/32 with the
+/// 4 MiB floor and no maximum. On a 4 GiB model it is 128 MiB; the old bound,
+/// capped at one eighth of the retired 64 MiB heap, was 8 MiB there.
 #[test]
-fn review_bound_preserves_kernel_heap_headroom() {
+fn the_bound_is_a_thirty_second_of_ram_with_a_four_mib_floor() {
     use crate::buffer_cache::bound_for_memory;
     const MIB: usize = 1024 * 1024;
     for (memory, expected) in [
         (0, 4 * MIB),
-        (32 * MIB - 1, 4 * MIB),
-        (32 * MIB, 4 * MIB),
-        (64 * MIB, 8 * MIB),
-        (8 * 1024 * MIB, 8 * MIB),
-        (usize::MAX, 8 * MIB),
+        (128 * MIB, 4 * MIB),
+        (256 * MIB, 8 * MIB),
+        (2048 * MIB, 64 * MIB),
+        (4096 * MIB, 128 * MIB),
+        (16384 * MIB, 512 * MIB),
+        (usize::MAX, usize::MAX / 32),
     ] {
         assert_eq!(bound_for_memory(memory), expected, "memory={memory}");
     }
@@ -616,4 +620,61 @@ fn shrink_drops_clean_unpinned_entries_from_the_cold_end() {
     assert_eq!(cache.shrink(1), 0);
     assert_eq!(shrink_visits() - before, (1 + SHRINK_BATCH) as u64);
     assert_eq!(cache.status(&*device, 13), Some(BufferStatus::Clean));
+}
+
+/// A device of 16 KiB blocks, as BreenFS's node view is: block n holds n.
+struct Nodes;
+const NODE: usize = 16 * 1024;
+impl BlockDevice for Nodes {
+    fn read_block(&self, block: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+        buf[..NODE].fill(block as u8);
+        Ok(())
+    }
+    fn write_block(&self, _: u64, _: &[u8]) -> Result<(), BlockError> {
+        Ok(())
+    }
+    fn block_size(&self) -> usize {
+        NODE
+    }
+    fn num_blocks(&self) -> u64 {
+        16
+    }
+    fn flush(&self) -> Result<(), BlockError> {
+        Ok(())
+    }
+}
+
+/// E3-10 (docs/plans/e3-page-cache.md 14): a cached 16 KiB node is an order-2
+/// block of frames, and the shrinker gives clean nodes' frames back, under
+/// `try_lock`: 0 frames while the state lock is held. The host stands frames
+/// in with page-aligned allocations. Red on the old tree, whose buffers were
+/// heap vectors: three cached nodes held 0 frames.
+#[test]
+fn the_shrinker_returns_the_frames_of_clean_nodes() {
+    use crate::fail_alloc::page_aligned_bytes;
+    const FRAME: isize = 4096;
+    let trace = Arc::new(RecordingDevice::default());
+    let cache = BufferCache::with_capacity(HostWait::new(trace), 64 * NODE);
+    let before = page_aligned_bytes();
+    let mut bytes = vec![0; NODE];
+    for node in 1..=3 {
+        cache.read(&Nodes, node, &mut bytes).unwrap();
+        assert!(bytes.iter().all(|&byte| byte == node as u8), "node {node}");
+    }
+    assert_eq!(page_aligned_bytes() - before, 12 * FRAME, "three cached nodes are not twelve frames");
+    // Node 1 is the coldest, and pinned: the shrinker passes it and takes node 2.
+    let pin = cache.pin(&Nodes, 1).unwrap();
+    let held = cache.hold_state();
+    assert_eq!(cache.shrink(4), 0, "the shrinker waited for the state lock");
+    drop(held);
+    assert_eq!(page_aligned_bytes() - before, 12 * FRAME);
+    assert_eq!(cache.shrink(4), 4);
+    assert_eq!(page_aligned_bytes() - before, 8 * FRAME, "the shrink returned no frame");
+    for (node, status) in [(1, Some(BufferStatus::Clean)), (2, None), (3, Some(BufferStatus::Clean))] {
+        assert_eq!(cache.status(&Nodes, node), status, "node {node}");
+    }
+    assert!(pin.iter().all(|&byte| byte == 1));
+    drop(pin);
+    drop(cache);
+    assert_eq!(page_aligned_bytes(), before, "a dropped cache kept frames");
 }

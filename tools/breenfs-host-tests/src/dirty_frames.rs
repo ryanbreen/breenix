@@ -75,6 +75,47 @@ fn a_written_file_reads_back_after_fsync_with_no_device_read() {
     assert_eq!(disk.take_reads().len(), 0, "device reads of the read back");
 }
 
+/// E3-10 (docs/plans/e3-page-cache.md 14): write 64 MiB, fsync, drop the
+/// clean pages and read the file back through this mount, then read it
+/// through a read-only mount of the same disk. Neither cache holds an entry
+/// for any of the file's blocks, under the device (the commit's writes) or a
+/// mount's data view (reads); the file's bytes are right both times. Red on
+/// the old tree: the commit staged its data through the block cache and left
+/// the last blocks it wrote there clean, and the read-only mount's reads kept
+/// their blocks.
+#[test]
+fn reading_and_writing_64_mib_leaves_no_data_in_the_block_cache() {
+    const MIB: usize = 1024 * 1024;
+    own_lru_pool();
+    let (disk, fs, node) = formatted(0x83, 3_410_001, 32_768);
+    let bytes: Vec<u8> = (0..64 * MIB).map(|i| (i / BS * 11 + i % 241) as u8).collect();
+    for (n, chunk) in bytes.chunks(MIB).enumerate() {
+        assert_eq!(write(&fs, &node, (n * MIB) as u64, chunk).ok(), Some(MIB), "write {n}");
+    }
+    fs.fsync(&node, false).unwrap();
+    page_daemon_pass(100_000);
+    assert!(read_at(&fs, &node, 0, bytes.len()) == bytes, "the read back differs from the write");
+    let observer = super::fill_interface::observer(&disk, 3_410_002);
+    let seen = observer.open(node.ino).unwrap();
+    let mut read = vec![0u8; bytes.len()];
+    let mut done = 0;
+    while done < read.len() {
+        let end = (done + MIB).min(read.len());
+        done += observer.read(&seen, done as u64, &mut read[done..end]).unwrap();
+    }
+    assert!(read == bytes, "the read-only mount's read differs from the write");
+    let extents = fs.inner.state.lock().files.extents(node.ino).unwrap();
+    let blocks = super::fill_interface::data_blocks(&extents);
+    assert_eq!(blocks.len(), 64 * MIB / BS, "the file's extents do not cover it");
+    for (name, mount) in [("writable", &fs), ("read-only", &observer)] {
+        let cache = mount.inner.cache.buffers();
+        let entries = blocks.iter()
+            .filter(|&&block| cache.status(&*disk, block).is_some() || cache.status(&*mount.inner.data, block).is_some())
+            .count();
+        assert_eq!(entries, 0, "the {name} mount's block cache holds {entries} data entries");
+    }
+}
+
 /// Page 5 is written in G, G freezes, another file is written in G+1 so a
 /// replay is pending, and G installs; the production reclaim pass runs before
 /// `materialize` completes, then page 5 is read. The read returns G's bytes
