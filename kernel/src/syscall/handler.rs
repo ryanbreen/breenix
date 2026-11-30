@@ -27,7 +27,6 @@
 
 use super::{SyscallNumber, SyscallResult};
 use core::sync::atomic::{AtomicBool, Ordering};
-use x86_64::VirtAddr;
 
 // Import tracing - these are inlined to ~5 instructions when disabled
 use crate::tracing::providers::syscall::{trace_entry, trace_exit};
@@ -315,11 +314,6 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
             drop(custody);
             check_and_deliver_signals_on_syscall_return(frame);
             crate::task::thread::resume_user_time();
-            // Perform cleanup that normally happens after result handling
-            let kernel_stack_top = crate::per_cpu::kernel_stack_top();
-            if kernel_stack_top != 0 {
-                crate::gdt::set_tss_rsp0(VirtAddr::new(kernel_stack_top));
-            }
             crate::irq_log::flush_local_try();
             crate::per_cpu::preempt_enable();
             return;
@@ -621,15 +615,10 @@ pub extern "C" fn rust_syscall_handler(frame: &mut SyscallFrame) {
     check_and_deliver_signals_on_syscall_return(frame);
     crate::task::thread::resume_user_time();
 
-    // CRITICAL FIX: Update TSS.RSP0 before returning to userspace
-    // When userspace triggers an interrupt (like int3), the CPU switches to kernel
-    // mode and uses TSS.RSP0 as the kernel stack. This must be set correctly!
-    let kernel_stack_top = crate::per_cpu::kernel_stack_top();
-    if kernel_stack_top != 0 {
-        crate::gdt::set_tss_rsp0(VirtAddr::new(kernel_stack_top));
-    } else {
-        log::error!("CRITICAL: Cannot set TSS.RSP0 - kernel_stack_top is 0!");
-    }
+    // TSS.RSP0 is not written here (design §4.5): dispatch sets it, with
+    // this CPU's kernel stack top, for each thread it switches in
+    // (`per_cpu::update_tss_rsp0`), and a syscall that may migrate must not
+    // write it through a TSS pointer it read on another CPU.
 
     // Flush any pending IRQ logs before returning to userspace
     crate::irq_log::flush_local_try();
