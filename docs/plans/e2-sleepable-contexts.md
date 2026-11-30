@@ -1877,10 +1877,23 @@ The builder resolved these details against the code. Each has one sentence of re
 - **One host case is a guard.** `an_atomic_fault_that_would_wait_does_not_park` passes on the seam,
   whose atomic answer was already `Busy`; the other 10 fail on it. The continuation's own checks are the
   structure test's, since it is a mechanism the PR adds.
-- **Open after the #3377 review: two behavioural checks.** No check yet sends a caught signal whose
-  frame write faults, parks and completes once, through real signal publication and the continuation, and
-  no architecture-level check takes a nofault copy's EFAULT fixup; each needs an in-kernel test with a user
-  address space and a boot, which this lane does not run (DEV-30), so the PR stays a draft until they land.
+- **The #3377 review's two behavioural checks are ARM64 kernel tests with a user address space
+  (ruling DEV-102).** `caught_signal_frame_fault_parks_and_completes_once` (M7) and
+  `nofault_copy_that_would_wait_takes_its_fixup` (M8), in `arch_impl/aarch64/user_space_probe.rs`, each
+  create a process and run a probe as its main thread in kernel mode on its page tables, as the
+  creating-dispatch probe does, because a kernel test thread has no user address space of its own.
+- **Their wait is an mmap still installing its pages**, a private anonymous VMA with `Vma::reservation`
+  set, which the test clears under the mapping lock exclusive, rather than a munmap holding that lock,
+  because the exclusive guard raises preemption and its holder could only spin while the probe parks.
+- **M7 enters the continuation at `aarch64_user_work`**, the function `boot.S` calls after `handle_irq`,
+  with interrupts masked and an EL0 frame, rather than through an interrupt taken in user mode, because the
+  probe runs at EL1; the signal is published by the kill path (`signal_process_from_kernel`).
+- **M8 runs the nofault copy with interrupts masked**, as its callers do, so the decision under test is
+  `memory::fault::busy_refaults`; the copy's per-CPU flag is not meant to hold across a preemption.
+- **One boot-test run selects these cases.** A kernel built with `BREENIX_BOOT_TESTS_ONLY` runs only the
+  named registry tests, and `scripts/run-arm64-boot-test.sh` takes `BREENIX_ARM64_BOOT_TEST_SMP` and
+  `BREENIX_ARM64_BOOT_TEST_TIMEOUT`, because its default boot has one CPU and a one-CPU ARM64 boot wedges
+  before the registry's tests start (#617); unset, both behave as before.
 - **E2.8's checks follow the moved names.** `fault_lock_order_structure.rs` checks the handlers reach the
   mapping lock through `memory::fault::resolve` and that only `resolve_fault` sleeps;
   `context_restore_structure.rs`'s timer, dispatch and terminated-delivery checks read the continuation.
