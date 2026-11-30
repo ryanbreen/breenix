@@ -12,7 +12,9 @@ is also driven while rows of the group are created, exit and are reaped
 between its kills: each row live when the walk reaches it is killed once, and
 a row created during the walk is killed too. An orphaned group's signals are
 still owed after the members the exit found are removed (the row removal is
-copied too), when a member forked into the group in between.
+copied too), when a member forked into the group in between, and when the last
+row carrying them changes group. A group that has ended is not signalled when
+its number is used again (the reap is copied too).
 
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
@@ -53,13 +55,14 @@ child_list = ROOT / "kernel/src/process/child_list.rs"
 MANAGER_FNS = [
     "get_process", "get_process_mut", "thread_group_peer_ids", "reparent_children_to_init",
     "pgrp_is_orphaned", "pgrp_has_stopped_member", "take_row_unconditionally",
+    "reap_row", "remove_row_joined", "iter_processes_mut",
 ]
 # The exit path's own functions, which E1-13b replaced: the parent tree has the
 # list-building forms, this tree the walks (GLUE below calls whichever exists).
 for name in ["thread_group_peers", "groups_orphaned_by_exit", "settle_exit_children",
              "mark_groups_orphaned_by_exit", "take_orphaned_group", "group_rows", "group_rows_mut",
              "mark_orphaned_group", "thread_group_of", "mark_group_peers_for_exit", "next_group_peer_to_end",
-             "hand_on_orphan_hangup"]:
+             "hand_on_orphan_hangup", "set_process_group"]:
     if "fn " + name + "(" in manager:
         MANAGER_FNS.append(name)
 DELIVERY_FNS = ["terminate_thread_group_peers"]
@@ -68,7 +71,8 @@ for name in ["mark_thread_group_peers", "mark_group_peer"]:
         DELIVERY_FNS.append(name)
 
 row_map = block(manager, "trait ProcessRowMap {") + "\n" + block(
-    manager, "impl ProcessRowMap for BTreeMap<ProcessId, Process> {")
+    manager, "impl ProcessRowMap for BTreeMap<ProcessId, Process> {") + "\n" + block(
+    manager, "pub(crate) enum ReapOutcome {")
 methods = "\n".join(function(manager, name) for name in MANAGER_FNS)
 signals = "\n".join(function(delivery, name) for name in DELIVERY_FNS)
 reaper = between(process, "pub struct ReaperState", "/// Process state")
@@ -180,10 +184,37 @@ pub struct Row {
     pub exit_code: Option<i32>,
     pub main_thread: Option<Thread>,
     pub signals: Signals,
+    pub cpu: CpuAccount,
 }
+/// A CPU account with nothing on it (the reap's credit is not what is tested).
+pub struct CpuAccount;
+impl CpuAccount {
+    pub fn ticks(&self) -> u64 { 0 }
+    pub fn children_ticks(&self) -> u64 { 0 }
+    pub fn split_ns(&self) -> (u64, u64) { (0, 0) }
+    pub fn children_split_ns(&self) -> (u64, u64) { (0, 0) }
+    pub fn add_children(&self, _ticks: u64) {}
+    pub fn add_children_ns(&self, _user: u64, _system: u64) {}
+}
+#[macro_export]
+macro_rules! trace_count { ($($t:tt)*) => {}; }
+#[macro_export]
+macro_rules! trace_count_add { ($($t:tt)*) => {}; }
 impl Row {
     fn is_terminated(&self) -> bool { self.terminated || self.tombstone }
     fn is_tombstone(&self) -> bool { self.tombstone }
+    /// As `Process::claim_reap`: a terminated row not yet reaped becomes a
+    /// tombstone. The resources of the rows here never retire, so a reaped row
+    /// stays in the table as a tombstone.
+    fn claim_reap(&mut self, _reaper: ProcessId, _status: i32) -> bool {
+        if self.tombstone || !self.is_terminated() { return false; }
+        self.tombstone = true;
+        true
+    }
+    fn is_reaped(&self) -> bool { self.tombstone }
+    fn is_retired(&self) -> bool { false }
+    fn ledger_settled(&self) -> bool { true }
+    fn publish_identity(&self) {}
     fn restate_exit_status(&mut self, exit_code: i32) {
         if self.terminated { self.exit_code = Some(exit_code); }
     }
@@ -241,7 +272,7 @@ fn row(id: u64, group: u64, parent: u64, pgid: u64, sid: u64) -> Row {
         thread_group_id: Some(group), pgid: ProcessId(pgid), sid: ProcessId(sid), job: JobControl::default(),
         reaper: ReaperState::try_new_process().unwrap(), exit_started: false, terminated: false, tombstone: false,
         killed_by_exec: false, group_exit_code: None, group_exit_reported: false, exit_code: None,
-        main_thread: Some(Thread { id }), signals: Signals::default(),
+        main_thread: Some(Thread { id }), signals: Signals::default(), cpu: CpuAccount,
     }
 }
 
@@ -363,6 +394,76 @@ fn an_orphaned_group_is_signalled_after_its_found_members_are_removed() {
     assert_eq!(next_orphaned_group(), Some(ProcessId(21)), "group 21's signals were lost");
     assert_eq!(next_orphaned_group(), None, "a group was taken twice");
 }
+
+/// End `pid` and remove its row, as the join does once it is reaped and retired.
+fn end_and_remove(pid: u64) {
+    process::with_process_manager(|m| {
+        m.processes.get_mut(&ProcessId(pid)).unwrap().terminated = true;
+        drop(m.take_row_unconditionally(ProcessId(pid)));
+    });
+}
+
+/// Both of an exit's orphaned groups keep their signals when the last row
+/// carrying one group's mark joins the other group and the other group's last
+/// marked row is then removed (review of 61b2195a6).
+#[test]
+fn a_group_keeps_its_signals_when_its_last_carrier_changes_group() {
+    // 20 exits, leaving groups 21 (21, stopped, and 22) and 40 (40, stopped)
+    // orphaned in session 5.
+    let mut rows = vec![row(1, 1, 0, 1, 1), row(5, 5, 1, 5, 5), row(20, 20, 5, 20, 5)];
+    rows.push(row(21, 21, 20, 21, 5));
+    rows.push(row(22, 22, 20, 21, 5));
+    rows.push(row(40, 40, 20, 40, 5));
+    rows[3].job.stopped = Some(19);
+    rows[5].job.stopped = Some(19);
+    install(rows, 1);
+    with_rows(|rows| {
+        add_children(rows, 20, &[21, 22, 40]);
+        rows.get_mut(&ProcessId(20)).unwrap().terminated = true;
+    });
+    assert!(exit_finds_orphaned_groups(ProcessId(20)), "the exit found no orphaned group");
+    // 22 forks 23 into group 21 and 21 is removed, so 22 is the last row
+    // carrying group 21's mark. 22 joins group 40 (setpgid), and 40 is removed.
+    with_rows(|rows| { rows.insert(ProcessId(23), row(23, 23, 22, 21, 5)); });
+    end_and_remove(21);
+    process::with_process_manager(|m| join_group(m, 22, 40));
+    end_and_remove(40);
+    let mut taken = Vec::with_capacity(4);
+    while let Some(pgid) = next_orphaned_group() {
+        task::fallible::push_reserved(&mut taken, pgid.0);
+    }
+    taken.sort();
+    assert_eq!(taken, [21, 40], "the groups signalled");
+}
+
+/// A group that has ended is not sent the signals an exit owed it when a new
+/// group takes its number: the member the exit marked is reaped, the group's
+/// other row is a tombstone, and the former leader then makes group 21 again
+/// (review of 61b2195a6).
+#[test]
+fn a_new_group_with_an_ended_groups_number_is_not_signalled() {
+    // 20 exits. Its child 21 has left group 21 for group 5; group 21 holds 22,
+    // stopped, and the tombstone 24. Group 21 is left orphaned.
+    let mut rows = vec![row(1, 1, 0, 1, 1), row(5, 5, 1, 5, 5), row(20, 20, 5, 20, 5)];
+    rows.push(row(21, 21, 20, 5, 5));
+    rows.push(row(22, 22, 20, 21, 5));
+    rows.push(row(24, 24, 1, 21, 5));
+    rows[4].job.stopped = Some(19);
+    rows[5].tombstone = true;
+    install(rows, 1);
+    with_rows(|rows| {
+        add_children(rows, 20, &[21, 22]);
+        rows.get_mut(&ProcessId(20)).unwrap().terminated = true;
+    });
+    assert!(exit_finds_orphaned_groups(ProcessId(20)), "the exit found no orphaned group");
+    // 22 is killed and reaped, which ends group 21; then 21 calls setpgid(0, 0).
+    process::with_process_manager(|m| {
+        m.processes.get_mut(&ProcessId(22)).unwrap().terminated = true;
+        assert!(matches!(m.reap_row(ProcessId(22), ProcessId(1), 9), ReapOutcome::Claimed(None)));
+        join_group(m, 21, 21);
+    });
+    assert_eq!(next_orphaned_group(), None, "the new group 21 was sent the ended group's signals");
+}
 '''
 
 # How each tree runs an exit's children step and adds a child (the parent
@@ -423,6 +524,32 @@ fn exit_finds_orphaned_groups(pid: ProcessId) -> bool {
 }
 fn next_orphaned_group() -> Option<ProcessId> {
     FOUND.with(|groups| groups.borrow_mut().pop())
+}
+'''
+
+# How each tree moves a process into a process group (setpgid, setsid): this
+# tree's manager method, or the parent tree's loop in syscall/session.rs, which
+# sets each row's pgid.
+if "fn set_process_group(" in manager:
+    session = (ROOT / "kernel/src/syscall/session.rs").read_text()
+    for name in ["sys_setpgid", "sys_setsid"]:
+        body = function(session, name)
+        assert "set_process_group(" in body and "row.pgid =" not in body, \
+            name + " does not move its rows through ProcessManager::set_process_group"
+    glue += r'''
+fn join_group(m: &mut Manager, group: u64, pgid: u64) {
+    m.set_process_group(group, ProcessId(pgid), None);
+}
+'''
+else:
+    glue += r'''
+fn join_group(m: &mut Manager, group: u64, pgid: u64) {
+    for (_, row) in m.iter_processes_mut() {
+        if row.thread_group_id.unwrap_or(row.id.as_u64()) == group {
+            row.pgid = ProcessId(pgid);
+            row.publish_identity();
+        }
+    }
 }
 '''
 
