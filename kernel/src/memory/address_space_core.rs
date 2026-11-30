@@ -355,11 +355,13 @@ pub enum Resolution {
     Signal(u32),
     /// No frame, and reclaim cannot make progress for it (E1's rule applies).
     OutOfMemory,
-    /// The fault would have had to wait and may not: a user access refaults,
-    /// a nofault copy takes its fixup.
+    /// The fault would have had to wait and may not, or could not reserve
+    /// the queue entry for a wait on the space or a target: a user access
+    /// refaults, a nofault copy takes its fixup.
     Busy,
-    /// A kill ended the fault's wait. No entry is installed: a user access
-    /// returns to the kill at the exit, a kernel copy takes its fixup.
+    /// A kill ended the fault's wait, or was pending when the wait ended. No
+    /// entry is installed: a user access returns to the kill at the exit, a
+    /// kernel copy takes its fixup.
     Killed,
 }
 
@@ -374,7 +376,8 @@ pub trait FaultEnv {
     /// The fault restarts after a wait, for the `restarts`th time.
     fn restarted(&self, restarts: u32);
     /// Whether a kill is pending for the faulting thread, as a Killable wait
-    /// checks it.
+    /// checks it: read after a wait that ended by a wake or an advance, which
+    /// can win the park word ahead of the kill.
     fn kill_pending(&self) -> bool;
 }
 
@@ -383,10 +386,13 @@ pub const FAULT_MEMORY_WAITS: u32 = 4;
 
 /// The resolution steps of one fault's handler, in its order (copy-on-write,
 /// stack growth, the mapping), each a `resolve_fault` with a lookup of its
-/// own. Each step goes through [`FaultSteps::step`].
+/// own. Each step goes through [`FaultSteps::step`]. A kill ends the fault:
+/// once a step ends `Killed`, each later step ends `Killed` without running,
+/// so a killed kernel copy takes its fixup instead of a later step backing
+/// the page and retrying the copy.
 #[derive(Default)]
 pub struct FaultSteps {
-    _steps: (),
+    killed: core::cell::Cell<bool>,
 }
 
 impl FaultSteps {
@@ -394,9 +400,19 @@ impl FaultSteps {
         Self::default()
     }
 
-    /// Run one step.
+    /// Run one step, unless an earlier step ended `Killed`.
     pub fn step(&self, resolve: impl FnOnce() -> Resolution) -> Resolution {
-        resolve()
+        if self.killed.get() {
+            return Resolution::Killed;
+        }
+        let end = resolve();
+        self.killed.set(end == Resolution::Killed);
+        end
+    }
+
+    /// Whether a step ended `Killed`.
+    pub fn killed(&self) -> bool {
+        self.killed.get()
     }
 }
 
@@ -418,11 +434,14 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
     ///   A wait that ends by the target moving, or by a wake, restarts the
     ///   fault from the top: no result of the earlier lookup is kept, so the
     ///   VMA, its protection, its identity and the entry are looked up
-    ///   again. A kill ends it before it installs an entry; a park that could not
-    ///   reserve its queue entry fails as out of memory; a refused park is
-    ///   `Busy`. A lookup that finds no memory waits on reclaim's progress
-    ///   at most `FAULT_MEMORY_WAITS` times, and returns at once when
-    ///   reclaim reports it cannot make progress.
+    ///   again, unless a kill is pending by then (`FaultEnv::kill_pending`).
+    ///   A kill ends it before it installs an entry. A park that could not
+    ///   reserve its queue entry is `Busy`, a refault, when it waited on the
+    ///   space or a target, which make progress without a frame; on reclaim
+    ///   it fails as out of memory. A refused park is `Busy`. A lookup that
+    ///   finds no memory waits on reclaim's progress at most
+    ///   `FAULT_MEMORY_WAITS` times, and returns at once when reclaim reports
+    ///   it cannot make progress.
     pub fn resolve_fault<E: FaultEnv, W: AsRef<Progress>>(
         &self,
         env: &E,
@@ -440,6 +459,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
                 FaultMode::Atomic => self.fault_try(!from_user),
                 FaultMode::Sleepable => self.fault_try_once(),
             };
+            let mut on_reclaim = false;
             let end = match mapping {
                 None if mode == FaultMode::Atomic => return Resolution::Busy,
                 None => env.park(&self.changes, seen),
@@ -456,6 +476,7 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
                             return Resolution::OutOfMemory;
                         };
                         memory_waits += 1;
+                        on_reclaim = true;
                         env.park(reclaim, seen)
                     }
                     Lookup::Wait(..) | Lookup::WaitMapping if mode == FaultMode::Atomic => {
@@ -476,12 +497,19 @@ impl<M, T, C: LockCpu> AddressSpaceCore<M, T, C> {
                 },
             };
             match end {
+                // A wake can win the park word ahead of a kill; the kill
+                // still ends the fault before it looks again.
+                ProgressEnd::Advanced | ProgressEnd::Woken if env.kill_pending() => return Resolution::Killed,
                 ProgressEnd::Advanced | ProgressEnd::Woken => {
                     restarts += 1;
                     env.restarted(restarts);
                 }
                 ProgressEnd::Killed => return Resolution::Killed,
-                ProgressEnd::NoMemory => return Resolution::OutOfMemory,
+                ProgressEnd::NoMemory if on_reclaim => return Resolution::OutOfMemory,
+                // The space, or the target, makes its progress without a
+                // frame: refault, as before E2.9, rather than kill a process
+                // for the wait's queue entry.
+                ProgressEnd::NoMemory => return Resolution::Busy,
                 ProgressEnd::NotSleepable => return Resolution::Busy,
             }
         }
