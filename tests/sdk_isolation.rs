@@ -173,7 +173,7 @@ fn only_the_sdk_suite_reaches_the_sdk() {
     let root = repo_root();
     let inputs = markdown_inputs(&root);
     let mut offenders = Vec::new();
-    // Every prohibited script or path contains "sdk".
+    // Prefilter by the shared part of the prohibited script and path names.
     for path in tracked_files_mentioning("sdk") {
         if is_sdk_or_suite(&path) {
             continue;

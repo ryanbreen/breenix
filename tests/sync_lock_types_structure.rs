@@ -320,9 +320,9 @@ fn packet_pool_provisioning_requires_an_unpublished_owner() {
     let (published, _) = code.split_once("pub struct FramePool<").expect("published pool").1
         .split_once("pub struct Frame(").expect("end of published pool");
     assert!(!published.contains("fn provision("), "the published pool must have no provisioning path");
-    // RX and TCP callers already hold queue or connection locks. Keep every
-    // published operation restricted to atomics, slice iteration and local
-    // helpers checked here, including methods added under a new name.
+    // RX and TCP callers already hold queue or connection locks. Limit
+    // published operations to atomics, slice iteration and local helpers
+    // checked here, including methods added under a new name.
     const CALLS: &[&str] = &[
         "AtomicU64::new", "AtomicUsize::new", "Frame", "Some",
         "self.capacity", "self.progress_slot", "self.progress_start",
