@@ -52,10 +52,14 @@ fn start_probe(
         return Err("the probe needs a third CPU");
     }
     let elf = crate::memory::process_memory::valid_executable_fixture();
+    // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+    let reclaim_room = crate::task::process_task::reserve_process_reclaim();
     let pid = {
         let mut guard = crate::process::manager();
         let manager = guard.as_mut().ok_or("no process manager")?;
-        manager.create_process(String::from(name), &elf).map_err(|_| "could not create the probe's process")?
+        reclaim_room.map_err(|_| "reclaim room refused")
+            .and_then(|room| manager.create_process(String::from(name), &elf, room))
+            .map_err(|_| "could not create the probe's process")?
     };
     let (tid, space, thread) = {
         let mut guard = crate::process::manager();

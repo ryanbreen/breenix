@@ -48,6 +48,7 @@ struct Process {
     cwd: Cwd,
     fd_table: Fds,
     clear_child_tid: Option<u64>,
+    exit_reclaim_room: Option<task::process_task::ReclaimRoom>,
 }
 impl Process {
     // The production constructor is fallible (E1-13); the stand-in is not.
@@ -120,7 +121,10 @@ mod memory {
 mod task { pub mod scheduler {
     pub const MAX_CPUS: usize = 1;
     pub fn current_cpu() -> usize { 0 }
-} }
+}
+    // The room on the reclaim queue a fork's child row carries (E1-13c).
+    pub mod process_task { pub struct ReclaimRoom; }
+}
 mod syscall {
     pub mod clone {
         #[derive(Default)]
@@ -175,8 +179,10 @@ fn worker_forks_through_its_shared_address_space_with_its_own_context() {
     let flags = syscall::clone::ForkClone {
         share_files: true, child_set_tid: Some(0x7000), ..Default::default()
     };
-    let fork = manager.begin_fork(worker, Box::new(ProcessPageTable(0x2000)), &flags)
+    let room = Some(task::process_task::ReclaimRoom);
+    let fork = manager.begin_fork(worker, Box::new(ProcessPageTable(0x2000)), &flags, room)
         .expect("fork must reach the worker's shared address space");
+    assert!(fork.child_process.exit_reclaim_room.is_some(), "the child row lost its reclaim room");
     assert_eq!(fork.parent_pid, worker);
     assert_eq!(fork.parent_thread, Thread("worker context".to_owned()));
     assert_eq!(fork.child_process.parent, Some(worker));
@@ -209,7 +215,7 @@ fn single_owner_forks_its_own_address_space() {
         }),
     ]) };
     let fork = manager.begin_fork(
-        owner, Box::new(ProcessPageTable(0x2000)), &Default::default(),
+        owner, Box::new(ProcessPageTable(0x2000)), &Default::default(), None,
     ).expect("a single owner can fork");
     assert_eq!(fork.parent_pid, owner);
     assert_eq!(fork.parent_thread, Thread("owner context".to_owned()));
@@ -233,7 +239,7 @@ fn a_row_without_an_address_space_is_refused_before_a_claim() {
         }),
     ]) };
     let result = manager.begin_fork(
-        worker, Box::new(ProcessPageTable(child_root)), &Default::default(),
+        worker, Box::new(ProcessPageTable(child_root)), &Default::default(), None,
     );
     assert_eq!(result.err(), Some("Parent process has no page table"));
     assert_eq!(manager.allocated, 0);
@@ -253,7 +259,7 @@ fn a_refused_thread_copy_fails_the_fork_before_a_pid_or_claim() {
         }),
     ]) };
     let result = manager.begin_fork(
-        worker, Box::new(ProcessPageTable(child_root)), &Default::default(),
+        worker, Box::new(ProcessPageTable(child_root)), &Default::default(), None,
     );
     assert_eq!(result.err(), Some("fork allocation failed"));
     assert_eq!(manager.allocated, 0);

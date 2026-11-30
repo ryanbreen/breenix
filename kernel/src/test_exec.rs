@@ -274,8 +274,12 @@ pub fn test_exec_real_userspace() {
         log::info!("hello_time.elf size: {} bytes", hello_time_elf.len());
 
         // Create a process with fork_test.elf
+        // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+        let reclaim_room = crate::task::process_task::reserve_process_reclaim();
         match crate::process::with_process_manager(|manager| {
-            manager.create_process(String::from("fork_test_proc"), fork_test_elf)
+            reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| {
+                manager.create_process(String::from("fork_test_proc"), fork_test_elf, room)
+            })
         }) {
             Some(Ok(pid)) => {
                 log::info!("Created fork_test process with PID {}", pid.as_u64());
@@ -570,9 +574,11 @@ pub fn test_exec_without_scheduling() {
     let initial_elf = &create_minimal_elf_no_bss();
 
     // Use with_process_manager to prevent deadlock during ELF loading
+    // The row's exit's room, reserved outside PROCESS_MANAGER (E1-13c).
+    let reclaim_room = crate::task::process_task::reserve_process_reclaim();
     let pid = crate::process::with_process_manager(|manager| {
         log::info!("Creating process with interrupts disabled...");
-        match manager.create_process(String::from("exec_test"), initial_elf) {
+        match reclaim_room.map_err(|_| "reclaim room refused").and_then(|room| manager.create_process(String::from("exec_test"), initial_elf, room)) {
             Ok(pid) => {
                 log::info!("Created process {} without scheduling", pid.as_u64());
 

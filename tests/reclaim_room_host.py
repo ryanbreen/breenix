@@ -5,8 +5,9 @@ An exit cannot be refused once it has committed, so its reclaim receipt must
 reach PENDING_PROCESS_RECLAIMS without growing it: a queue that cannot grow
 abandons the receipt, and its page tables leak (E1 plan, E1-13c). The queue's
 room (`ReclaimRoom`, `RECLAIM_ROOM_RESERVED`, `reserve_process_reclaim`) and its
-queueing (`push_pending_or_abandon`, `enqueue_process_reclaim`, and the
-drain's take, `take_queued`, where it exists) are copied out of
+queueing (`push_pending_or_abandon`, `enqueue_process_reclaim`, and what
+the drain does with a receipt it takes, `taken_from_queue`, where it exists)
+are copied out of
 kernel/src/task/process_task.rs as they are and compiled against a stand-in
 receipt, with an allocator that refuses every allocation while an exit runs.
 
@@ -47,19 +48,19 @@ def function(source, name):
 source = (ROOT / "kernel/src/task/process_task.rs").read_text()
 
 reserved = re.search(r"static RECLAIM_ROOM_RESERVED:[^;]*;", source).group(0)
-items = [reserved, block(source, "pub(crate) struct ReclaimRoom {"), block(source, "impl ReclaimRoom {"),
+items = [reserved, "pub(crate) " + block(source, "struct ReclaimRoom {"), block(source, "impl ReclaimRoom {"),
          block(source, "impl Drop for ReclaimRoom {")]
 FNS = ["reserve_process_reclaim", "enqueue_reserved_process_reclaim", "push_pending_or_abandon",
        "enqueue_process_reclaim"]
-# The parent tree spends a room through `room_needed`; this tree's drain takes
-# a receipt out of the queue through `take_queued`.
-for name in ["room_needed", "take_queued"]:
+# Both trees size a queueing with `room_needed`; this tree's drain holds a
+# taken receipt's room again (`taken_from_queue`).
+for name in ["room_needed", "taken_from_queue"]:
     if "fn " + name + "(" in source:
         FNS.append(name)
 items += ["pub(crate) " + function(source, name) for name in FNS]
 
-if "fn take_queued(" in source:
-    take = "process_task::take_queued(&mut pending, 0)"
+if "fn taken_from_queue(" in source:
+    take = "process_task::taken_from_queue(pending.swap_remove(0))"
 else:
     take = "pending.swap_remove(0)"
 
