@@ -4279,7 +4279,8 @@ impl<W: Wait + 'static> BreenFs<W> {
     /// mount lock, on the dirty limit's progress channel in arrival order,
     /// after asking each mount that holds dirty pages to freeze: a writer
     /// does not commit (11.4). A part past the limit is admitted alone, once its
-    /// mount holds no other charge; write splits its calls at `limit / 2`.
+    /// mount holds no other charge and the global count is within the limit;
+    /// write splits its calls at `limit / 2`.
     fn admit(&self, incoming: u64, cost: CostOp) -> Result<MountGuard<'_, MountState<W>>, Errno> {
         let pages = incoming.div_ceil(BLOCK_SIZE as u64);
         let mut ticket: Option<QueueTicket> = None;

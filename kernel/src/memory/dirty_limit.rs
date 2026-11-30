@@ -11,8 +11,10 @@
 //! part's newly dirtied pages with one compare-and-add that fails if the
 //! global count would pass `limit`, so N concurrent writers cannot pass it by
 //! N writes. The one charge allowed past `limit` is a part admitted alone
-//! while its mount holds no other charge, which keeps BreenFS's progress
-//! rule; a part is at most `limit / 2`. Each mount's charge is a count of its
+//! while its mount holds no other charge and the global count is within
+//! `limit`, which keeps BreenFS's progress rule and lets one part at a time,
+//! across the mounts sharing the count, pass `limit`; a part is at most
+//! `limit / 2`. Each mount's charge is a count of its
 //! own ([`MountCharge`]) that the charge updates, and the lone part claims it
 //! while it reads 0, so two writers overlapping on one mount cannot both take it.
 //!
@@ -107,8 +109,10 @@ impl DirtyCount {
 
     /// Charge `pages` of `mount` before they become dirty. A part that would
     /// pass `limit` is admitted only as the lone part of a mount that holds
-    /// no charge: it claims the mount's count while it reads 0, so of writers that
-    /// overlap on one mount at most one is admitted past `limit`.
+    /// no charge, while the global count is within `limit`: it claims the
+    /// mount's count while it reads 0, so of writers that overlap on one
+    /// mount at most one is admitted past `limit`, and it adds to the global
+    /// count only from a value within `limit`, so one part at a time across the mounts is.
     pub fn try_charge(&self, mount: &MountCharge, pages: u64, limit: u64) -> Result<(), Throttle> {
         // The mount's count first, so a lone part's claim below sees the
         // mount's charges that are in progress.
@@ -128,15 +132,28 @@ impl DirtyCount {
             }
         }
         // Over the limit: withdraw from the mount, then claim the lone part's
-        // exception, which needs the mount's count to read 0.
+        // exception, which needs the mount's count to read 0 and the global
+        // count to be within `limit`, so one part at a time, across the mounts,
+        // passes it (#3384 review).
         mount.charged.fetch_sub(pages, Ordering::AcqRel);
         if mount
             .charged
             .compare_exchange(0, pages, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
         {
-            self.charged.fetch_add(pages, Ordering::AcqRel);
-            return Ok(());
+            current = self.charged.load(Ordering::Acquire);
+            while current <= limit {
+                match self.charged.compare_exchange_weak(
+                    current,
+                    current.saturating_add(pages),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => return Ok(()),
+                    Err(seen) => current = seen,
+                }
+            }
+            mount.charged.fetch_sub(pages, Ordering::AcqRel);
         }
         Err(Throttle {
             charged: current,

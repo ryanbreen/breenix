@@ -2962,6 +2962,12 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   (`tests/breenfs_admission_test.py`) now models the dirty limit's pool, and its writer with no worker
   waits instead of publishing. Two sites E2.9 added without inventory rows (`start_probe`,
   `install_user_handler_x86_64`) got rows, so the inventory guard is green at this head.
+- **E3-9 review, the lone part's exception (11.5).** A part of a mount whose own charge is 0 passes
+  `limit` only while the global count is within `limit` (`DirtyCount::try_charge`), rather than whenever
+  its mount is clean, because per mount two clean mounts could pass `limit` together with ordinary
+  parts (90 of 100 pages charged, then two 40-page parts); the exception is now one part at a time
+  across the mounts sharing the pool, and a clean mount still progresses once the count is back within
+  `limit`.
 
 ## 23. Rustc launch regression (DEV-99(2), November 29)
 
