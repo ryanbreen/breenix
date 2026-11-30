@@ -209,3 +209,47 @@ fn a_command_in_flight_publishes_its_deadline_with_memory_refused() {
         }
     }
 }
+
+/// #3369: a full heap's compaction drops the entry of a wait a wake ended,
+/// and the thread's `timer_pop` record still calls that entry armed (a sleep
+/// stopped and continued keeps its deadline). When the sleep re-arms at the
+/// same deadline, the entry counts only if the heap still holds it; the
+/// re-arm pushes it again otherwise, and expiry ends the sleep at its
+/// deadline. `e1_13_lifecycle.rs` holds both block paths to that check.
+#[test]
+fn a_rearmed_sleep_keeps_its_deadline_after_a_compaction() {
+    const SLEEPER: u64 = 0;
+    const DEADLINE: u64 = 50_000;
+    let mut heap = DeadlineHeap::new();
+    heap.reserve_total(4).unwrap();
+    let capacity = heap.capacity();
+    // As many threads as the heap has room for: the sleeper and the others.
+    let mut waits = Waits { current: vec![None; capacity] };
+    let entry = Reverse((DEADLINE, SLEEPER));
+    // The sleep blocks with its deadline; its record says the entry is armed.
+    waits.current[SLEEPER as usize] = Some(DEADLINE);
+    heap.push(entry, |d, t| waits.live(d, t));
+    let record_armed = true;
+    // A stop ends the wait early, before the deadline.
+    waits.current[SLEEPER as usize] = None;
+    // The other threads sleep and fill the heap.
+    for tid in 1..capacity as u64 {
+        waits.current[tid as usize] = Some(100_000 + tid);
+        heap.push(Reverse((100_000 + tid, tid)), |d, t| waits.live(d, t));
+    }
+    assert_eq!(heap.len(), capacity);
+    // One of them is woken and sleeps again: its push compacts the full heap.
+    waits.current[1] = Some(200_000);
+    heap.push(Reverse((200_000, 1)), |d, t| waits.live(d, t));
+    assert!(!heap.holds(entry), "the compaction kept the entry of an ended wait");
+    // The continued sleep re-arms at the same deadline. Trusting the record
+    // alone would skip the push and leave it with no entry.
+    let already_armed = record_armed && heap.holds(entry);
+    waits.current[SLEEPER as usize] = Some(DEADLINE);
+    if !already_armed {
+        heap.push(entry, |d, t| waits.live(d, t));
+    }
+    let mut timed_out = [0u64; 8];
+    let n = expire(&mut heap, &mut waits, DEADLINE, &mut timed_out);
+    assert_eq!(&timed_out[..n], &[SLEEPER], "the re-armed sleep lost its deadline");
+}

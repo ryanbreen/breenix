@@ -67,6 +67,46 @@ fn the_scheduler_pushes_deadlines_only_into_reserved_heaps() {
     assert!(reserve.contains("timer_heap"), "admission does not reserve timer-heap room:\n{reserve}");
 }
 
+/// #3369 (DEV-110(2)): a full heap's compaction drops the entry of a wait a
+/// wake ended and leaves the thread's `timer_pop` record armed. A timed wait
+/// re-armed at the same deadline therefore counts its earlier entry only if
+/// the heap still holds it (`DeadlineHeap::holds`); trusting the record alone
+/// sleeps with no entry, and the deadline never expires. Each function that
+/// skips the push for an armed wait checks the heap, on both paths.
+#[test]
+fn a_rearmed_timed_wait_counts_its_entry_only_while_the_heap_holds_it() {
+    let scheduler = code("kernel/src/task/scheduler.rs");
+    let rq = code("kernel/src/task/scheduler/rq.rs");
+    // The deciders: `Scheduler::block_current_for_timer` (the whole-scheduler
+    // path) and `rq::block_current` (a CPU's run-queue lock). Each name has
+    // other functions before it in its file; the decider is the one that
+    // holds `already_armed`.
+    let mut deciders = 0;
+    for (file, text, name) in [
+        ("scheduler.rs", &scheduler, "block_current_for_timer"),
+        ("rq.rs", &rq, "block_current"),
+    ] {
+        let pattern = format!("fn {name}(");
+        for (at, _) in text.match_indices(&pattern) {
+            // From the start of its line, so `function` reads its indentation.
+            let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            let body = function(&text[line_start..], name);
+            if !body.contains("already_armed") {
+                continue;
+            }
+            deciders += 1;
+            assert!(
+                body.contains(".holds("),
+                "{file}: {name} skips the deadline push on its timer_pop record alone; \
+                 a compaction may have dropped that entry:\n{body}"
+            );
+        }
+    }
+    let armed = scheduler.matches("let already_armed").count() + rq.matches("let already_armed").count();
+    assert_eq!(deciders, 2, "expected one re-arm decision in each file");
+    assert_eq!(armed, 2, "a re-arm decision outside the two deciders");
+}
+
 /// The allocating and refusable steps a lifecycle path must take before it
 /// publishes the child or the new image: the infallible allocators the scan
 /// knows, the scheduler copy, and the fallible forms E1-13 added.
