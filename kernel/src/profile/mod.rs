@@ -25,18 +25,16 @@
 //!   IRQs are the deltas of the tracing counters over the window.
 //! - **User images.** Which file each EL0 PC belongs to is resolved on the Mac
 //!   from two tables: executable file mappings (`Image`), and the path of each
-//!   file opened or exec'd while started (`note_name`). An image record says the
-//!   mapping existed at its time: one is written for each mapping a munmap,
-//!   mprotect, mremap or fixed mmap removes (`MappingChange`), for each mapping
-//!   a process holds when it calls exit, exit_group or execve, and at stop for
-//!   each process still running. A mapping's last record is at or after its
-//!   end, so an EL0 sample belongs to the first record at or after it that
-//!   covers its PC.
+//!   file opened or exec'd while started (`note_name`). The two kinds of image
+//!   record are described in `images`: a mapping in place at a time (each
+//!   process's at exit and exit_group, and each running process's at stop, after
+//!   the last sample), and a change's window around each executable mapping a
+//!   munmap, mprotect, mremap, fixed mmap or execve can remove (`MappingChange`).
 //!
 //! Each start opens a new capture (`gate`): it clears the previous one, and
 //! work that began in an earlier capture does not count into it. Stop waits until
-//! no CPU is still writing the capture, and one control operation runs at a
-//! time, so a dump reads a quiet capture.
+//! no CPU is still writing the capture, then records the images still in place,
+//! and one control operation runs at a time, so a dump reads a quiet capture.
 //!
 //! The control syscall (`sys_profile`) starts, stops, resets and dumps it. This
 //! is a diagnostic kernel: the syscall checks no credentials, so the rig's
@@ -104,7 +102,8 @@ const FLAG_KTHREAD: u32 = 2;
 const FLAG_MASKED_RETURN: u32 = 4;
 
 const DUMP_MAGIC: &[u8; 8] = b"BXPROF1\0";
-const DUMP_VERSION: u32 = 1;
+/// Version 2: 64-byte image records with a change window (`images`).
+const DUMP_VERSION: u32 = 2;
 const CPU_FIELDS: usize = 12;
 
 /// One PC sample: 32 bytes, as dumped.
@@ -667,10 +666,17 @@ impl Drop for BlockScope {
 
 // ---------------------------------------------------------------- images
 
+/// The capture whose image records may be added (`gate::Gate::images`): it
+/// stays open after the capture closes to samples, until stop's snapshot.
+#[inline(always)]
+fn image_generation() -> u64 {
+    GATE.images()
+}
+
 /// Record the path a file was opened or exec'd by, while started. Process
 /// context only.
 pub fn note_name(mount: usize, ino: u64, path: &[u8]) {
-    let generation = GATE.live();
+    let generation = image_generation();
     if generation == 0 {
         return;
     }
@@ -682,7 +688,7 @@ pub fn note_name(mount: usize, ino: u64, path: &[u8]) {
     name.len = kept.len() as u32;
     with_tables(|tables| {
         // A start since the check cleared the tables for its own capture.
-        if GATE.live() != generation
+        if image_generation() != generation
             || tables.names.iter().any(|seen| seen.mount == mount && seen.ino == ino)
         {
             return;
@@ -695,26 +701,35 @@ pub fn note_name(mount: usize, ino: u64, path: &[u8]) {
     });
 }
 
-/// The executable file mappings of `space`, process `pid`'s, at `ts`.
-fn images_of(space: &crate::memory::address_space::AddressSpace, pid: u64, ts: u64) -> Option<Vec<Image>> {
+/// The whole address space: the range of an exit's, an exec's or stop's records.
+const ALL: (u64, u64) = (0, u64::MAX);
+
+/// The executable file mappings of `space`, process `pid`'s, that cover any
+/// address of `[start, end)`, as in-place records stamped while the mapping
+/// lock is held: each was in place at that time.
+fn images_of(
+    space: &crate::memory::address_space::AddressSpace,
+    pid: u64,
+    (start, end): (u64, u64),
+) -> Option<Vec<Image>> {
     let mapping = space.read();
+    let ts = now();
+    let wanted = |vma: &crate::memory::vma::Vma| {
+        vma.prot.contains(crate::memory::vma::Protection::EXEC)
+            && vma.backing.is_some()
+            && vma.start.as_u64() < end
+            && start < vma.end.as_u64()
+    };
     let mut found: Vec<Image> = Vec::new();
-    let executable = mapping
-        .vmas
-        .iter()
-        .filter(|vma| vma.prot.contains(crate::memory::vma::Protection::EXEC) && vma.backing.is_some())
-        .count();
-    found.try_reserve_exact(executable).ok()?;
-    for vma in mapping.vmas.iter() {
-        if !vma.prot.contains(crate::memory::vma::Protection::EXEC) {
-            continue;
-        }
+    found.try_reserve_exact(mapping.vmas.iter().filter(|vma| wanted(vma)).count()).ok()?;
+    for vma in mapping.vmas.iter().filter(|vma| wanted(vma)) {
         let Some(backing) = vma.backing.as_ref() else {
             continue;
         };
         let (mount, ino, pgoff) = backing.profile_identity(vma.start.as_u64());
         found.push(Image {
             ts,
+            begin: ts,
             pid: pid as u32,
             prot: vma.prot.bits() as u32,
             start: vma.start.as_u64(),
@@ -727,16 +742,16 @@ fn images_of(space: &crate::memory::address_space::AddressSpace, pid: u64, ts: u
     Some(found)
 }
 
-/// Add image records to capture `generation`. A mapping recorded again while
-/// it is still its process's latest record at that address (each thread of a
-/// process exits, say) keeps one record at its latest time
+/// Add in-place records to capture `generation`. A mapping recorded again
+/// while it is still its process's latest record at that address (each thread
+/// of a process exits, say) keeps one record at its latest time
 /// (`images::merge_slot`).
 fn record_images(generation: u64, found: Vec<Image>) {
     if found.is_empty() {
         return;
     }
     with_tables(|tables| {
-        if GATE.live() != generation {
+        if image_generation() != generation {
             return;
         }
         for image in found {
@@ -744,6 +759,7 @@ fn record_images(generation: u64, found: Vec<Image>) {
             if let Some(index) = images::merge_slot(&tables.images[recent..], &image) {
                 let seen = &mut tables.images[recent + index];
                 seen.ts = seen.ts.max(image.ts);
+                seen.begin = seen.ts;
                 continue;
             }
             if tables.images.len() >= tables.images.capacity().min(IMAGE_CAPACITY) {
@@ -755,10 +771,10 @@ fn record_images(generation: u64, found: Vec<Image>) {
     });
 }
 
-/// Record the current process's executable file mappings, before an exit or
-/// an exec takes them away. Process context only, while started.
+/// Record the current process's executable file mappings at an exit or
+/// exit_group, which take them away. Process context only, while started.
 pub fn snapshot_current_images() {
-    let generation = GATE.live();
+    let generation = image_generation();
     if generation == 0 {
         return;
     }
@@ -766,13 +782,13 @@ pub fn snapshot_current_images() {
     let Some(space) = crate::memory::address_space::current() else {
         return;
     };
-    if let Some(found) = images_of(&space, pid, now()) {
+    if let Some(found) = images_of(&space, pid, ALL) {
         record_images(generation, found);
     }
 }
 
-/// Record each running process's executable file mappings: the stop-time
-/// record of each mapping that has not ended. Process context only.
+/// Record each running process's executable file mappings: stop's record of
+/// each mapping still in place, after the last sample. Process context only.
 fn snapshot_all_images(generation: u64) {
     let spaces: Vec<(u64, Arc<crate::memory::address_space::AddressSpace>)> =
         crate::process::with_process_manager(|manager| {
@@ -788,52 +804,103 @@ fn snapshot_all_images(generation: u64) {
             spaces
         })
         .unwrap_or_default();
-    let ts = now();
     for (pid, space) in spaces {
-        if let Some(found) = images_of(&space, pid, ts) {
+        if let Some(found) = images_of(&space, pid, ALL) {
             record_images(generation, found);
         }
     }
 }
 
-/// A syscall that can remove mappings (munmap, mprotect, mremap, a fixed
-/// mmap): the executable mappings it removed are recorded when it returns,
-/// at their end.
+/// A syscall that can remove the executable mappings in a range (munmap,
+/// mprotect or a fixed mmap: their range; execve: the whole space). Before it
+/// runs, each executable mapping covering the range is recorded as a change:
+/// in place at the read before (`begin`), end unknown (`ts` = `u64::MAX`).
+/// When it returns, the read after closes each change: `ts` is that read's
+/// time for a mapping it removed, and a mapping it left in place is marked
+/// `KEPT`. A change still open when stop closes image recording keeps its
+/// unknown end, and the report calls each sample after its `begin` at its
+/// addresses ambiguous.
 pub struct MappingChange {
     generation: u64,
     pid: u64,
-    before: Vec<Image>,
+    range: (u64, u64),
+    /// The table index of each change record this syscall opened.
+    slots: Vec<usize>,
 }
 
 impl MappingChange {
-    pub fn enter() -> Option<Self> {
-        let generation = GATE.live();
+    /// Open the change records of a munmap, mprotect or fixed mmap of `len`
+    /// bytes at `addr` (page-rounded out). Process context, before the syscall.
+    pub fn enter(addr: u64, len: u64) -> Option<Self> {
+        let page = crate::syscall::memory_common::PAGE_SIZE;
+        let end = addr.saturating_add(len).saturating_add(page - 1) & !(page - 1);
+        Self::open((addr & !(page - 1), end))
+    }
+
+    /// Open the change records of an execve: each executable mapping.
+    pub fn exec() -> Option<Self> {
+        Self::open(ALL)
+    }
+
+    fn open(range: (u64, u64)) -> Option<Self> {
+        let generation = image_generation();
         if generation == 0 {
             return None;
         }
         let (_, pid) = current_ids();
         let space = crate::memory::address_space::current()?;
-        let before = images_of(&space, pid, 0)?;
+        let before = images_of(&space, pid, range)?;
         if before.is_empty() {
             return None;
         }
-        Some(Self { generation, pid, before })
+        let mut slots: Vec<usize> = Vec::new();
+        slots.try_reserve_exact(before.len()).ok()?;
+        with_tables(|tables| {
+            if image_generation() != generation {
+                return;
+            }
+            for mut image in before {
+                if tables.images.len() >= tables.images.capacity().min(IMAGE_CAPACITY) {
+                    tables.images_dropped += 1;
+                    continue;
+                }
+                image.ts = u64::MAX;
+                image.prot |= images::ENDED;
+                slots.push(tables.images.len());
+                tables.images.push(image);
+            }
+        });
+        if slots.is_empty() {
+            return None;
+        }
+        Some(Self { generation, pid, range, slots })
     }
 
+    /// Close this syscall's change records. Process context, after it; after
+    /// an execve that succeeded, in the new image.
     pub fn finish(self) {
         let Some(space) = crate::memory::address_space::current() else {
             return;
         };
-        let ts = now();
-        let Some(after) = images_of(&space, self.pid, ts) else {
+        let Some(after) = images_of(&space, self.pid, self.range) else {
             return;
         };
-        let mut ended = self.before;
-        ended.retain(|image| !after.iter().any(|kept| kept.same_mapping(image)));
-        for image in ended.iter_mut() {
-            image.ts = ts;
-        }
-        record_images(self.generation, ended);
+        let ts = after.first().map_or_else(now, |image| image.ts);
+        with_tables(|tables| {
+            if image_generation() != self.generation {
+                return;
+            }
+            for &slot in self.slots.iter() {
+                let Some(record) = tables.images.get_mut(slot) else {
+                    continue;
+                };
+                if after.iter().any(|kept| kept.same_mapping(record)) {
+                    record.prot |= images::KEPT;
+                } else {
+                    record.ts = ts;
+                }
+            }
+        });
     }
 }
 
@@ -977,29 +1044,33 @@ fn start(control: &Control<'_>) -> SyscallResult {
     SyscallResult::Ok(0)
 }
 
-/// Close the capture and wait until no CPU is writing it.
+/// Close the capture and wait until no CPU is writing it, then record each
+/// running process's mappings still in place, then close image recording
+/// (`gate::Control::stop`), so the samples are older than those records
+/// (claim-lint:ok: tests/profile_gate.rs drives the order).
 fn stop(control: &Control<'_>) -> SyscallResult {
-    let generation = GATE.live();
-    if generation == 0 {
-        return SyscallResult::Err(EINVAL);
-    }
-    // Each process still running: the mappings that have not ended.
-    snapshot_all_images(generation);
-    if !control.close(core::hint::spin_loop) {
-        return SyscallResult::Err(EINVAL);
-    }
-    let now = now();
-    STOP.store(now, Ordering::Relaxed);
-    for (index, cpu) in CPUS.iter().enumerate() {
-        let since = cpu.idle_since.swap(0, Ordering::Relaxed);
-        if since != 0 && now > since {
-            cpu.idle_time.fetch_add(now - since, Ordering::Relaxed);
+    let stopped = control.stop(core::hint::spin_loop, |generation| {
+        let now = now();
+        STOP.store(now, Ordering::Relaxed);
+        for (index, cpu) in CPUS.iter().enumerate() {
+            let since = cpu.idle_since.swap(0, Ordering::Relaxed);
+            if since != 0 && now > since {
+                cpu.idle_time.fetch_add(now - since, Ordering::Relaxed);
+            }
+            let switches = crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(index);
+            cpu.ctxsw.store(switches.saturating_sub(cpu.ctxsw_start.load(Ordering::Relaxed)), Ordering::Relaxed);
+            let irqs = crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(index);
+            cpu.irqs.store(irqs.saturating_sub(cpu.irq_start.load(Ordering::Relaxed)), Ordering::Relaxed);
         }
-        let switches = crate::tracing::providers::counters::CTX_SWITCH_TOTAL.get_cpu(index);
-        cpu.ctxsw.store(switches.saturating_sub(cpu.ctxsw_start.load(Ordering::Relaxed)), Ordering::Relaxed);
-        let irqs = crate::tracing::providers::counters::IRQ_TOTAL.get_cpu(index);
-        cpu.irqs.store(irqs.saturating_sub(cpu.irq_start.load(Ordering::Relaxed)), Ordering::Relaxed);
+        snapshot_all_images(generation);
+    });
+    if !stopped {
+        return SyscallResult::Err(EINVAL);
     }
+    // An image writer checks that recording is open under the table lock, so
+    // once this CPU has held the lock, no writer is still adding a record
+    // (claim-lint:ok: `with_tables` is the only path that adds one).
+    with_tables(|_| ());
     SyscallResult::Ok(0)
 }
 
@@ -1064,7 +1135,7 @@ impl Window<'_> {
 /// syscalls per slot: u64 count, completed, total time, longest
 /// faults   per kind (anon, file-cache, file-io, cow, other): u64 count, time
 /// block    read, write, flush: u64 requests, bytes, time
-/// images   `Image` records (56 bytes)
+/// images   `Image` records (64 bytes: `images::Image`)
 /// names    `Name` records (224 bytes)
 /// samples  each CPU's `Sample` records (32 bytes), CPU 0 first
 /// ```

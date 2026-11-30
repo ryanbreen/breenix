@@ -22,6 +22,12 @@
 //!   and a read of other contents is refused (`Control::dump`): a dump that
 //!   spans a reset or a new capture fails instead of mixing the two
 //!   (claim-lint:ok: tests/profile_gate.rs drives that interleaving).
+//! - Image records (which file each process had mapped where) stay open
+//!   longer than samples. Stop closes the capture to samples and counters and
+//!   waits for their writers, then takes the image snapshot of the processes
+//!   still running, and only then closes image recording (`Control::stop`).
+//!   Each sample is then older than the snapshot, and a mapping removed
+//!   before the snapshot was read is recorded by its own change.
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 pub struct Gate<const CPUS: usize> {
@@ -30,6 +36,9 @@ pub struct Gate<const CPUS: usize> {
     control: AtomicBool,
     /// The contents' number; only the control token's holder changes it.
     contents: AtomicU64,
+    /// The generation whose image records may still be added, or 0. It
+    /// outlives the capture's close until stop's image snapshot is taken.
+    images: AtomicU64,
     writers: [AtomicU32; CPUS],
 }
 
@@ -49,7 +58,8 @@ impl<const CPUS: usize> Gate<CPUS> {
             generation: AtomicU64::new(0),
             control: AtomicBool::new(false),
             contents: AtomicU64::new(0),
-            writers:[const { AtomicU32::new(0) }; CPUS],
+            images: AtomicU64::new(0),
+            writers: [const { AtomicU32::new(0) }; CPUS],
         }
     }
 
@@ -68,6 +78,13 @@ impl<const CPUS: usize> Gate<CPUS> {
         } else {
             0
         }
+    }
+
+    /// The generation whose image records may be added, or 0. Image writers
+    /// check it under the image table's lock.
+    #[inline(always)]
+    pub fn images(&self) -> u64 {
+        self.images.load(Ordering::Acquire)
     }
 
     /// Enter capture `generation` as a writer on `cpu`; no writer is returned
@@ -128,8 +145,24 @@ impl<const CPUS: usize> Control<'_, CPUS> {
         let generation = self.gate.generation.load(Ordering::Relaxed).wrapping_add(1).max(1);
         self.gate.generation.store(generation, Ordering::SeqCst);
         self.changed();
+        self.gate.images.store(generation, Ordering::Release);
         self.gate.active.store(true, Ordering::SeqCst);
         generation
+    }
+
+    /// Stop the live capture: close it to samples and counters and wait for
+    /// their writers (`close`), run `snapshot` with the stopped generation
+    /// while image recording is still open, then close image recording.
+    /// False when no capture was live. The caller then excludes image writers
+    /// that saw recording open (the table lock they check it under).
+    pub fn stop(&self, spin: impl FnMut(), snapshot: impl FnOnce(u64)) -> bool {
+        let generation = self.gate.generation.load(Ordering::Relaxed);
+        if !self.close(spin) {
+            return false;
+        }
+        snapshot(generation);
+        self.gate.images.store(0, Ordering::Release);
+        true
     }
 
     /// Close the live capture and wait until no writer is inside it, calling

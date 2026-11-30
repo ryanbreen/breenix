@@ -154,27 +154,26 @@ pub(crate) fn handle_el0_syscall(frame: &mut Aarch64ExceptionFrame) {
     let custody = crate::task::thread::KillCustody::enter_syscall_as(class);
 
     // The profiler resolves EL0 PCs through each process's executable
-    // mappings, recorded before an exit or an exec removes them.
+    // mappings, recorded before an exit takes them away.
     #[cfg(feature = "profile")]
-    if matches!(
-        resolved_num,
-        Some(SyscallNumber::Exit | SyscallNumber::ExitGroup | SyscallNumber::Exec)
-    ) {
+    if matches!(resolved_num, Some(SyscallNumber::Exit | SyscallNumber::ExitGroup)) {
         crate::profile::snapshot_current_images();
     }
-    // And the executable mappings a munmap, mprotect, mremap or fixed mmap
-    // removes, at their end.
+    // And the executable mappings a munmap, mprotect, fixed mmap or execve can
+    // remove, from the read before it to the read after it (mremap is left
+    // out: it fails with ENOMEM).
     #[cfg(feature = "profile")]
     let profile_mapping_change = match resolved_num {
-        Some(SyscallNumber::Munmap | SyscallNumber::Mprotect | SyscallNumber::Mremap) => {
-            crate::profile::MappingChange::enter()
+        Some(SyscallNumber::Munmap | SyscallNumber::Mprotect) => {
+            crate::profile::MappingChange::enter(arg1, arg2)
         }
         Some(SyscallNumber::Mmap)
             if crate::memory::vma::MmapFlags::from_bits_truncate(arg4 as u32)
                 .contains(crate::memory::vma::MmapFlags::FIXED) =>
         {
-            crate::profile::MappingChange::enter()
+            crate::profile::MappingChange::enter(arg1, arg2)
         }
+        Some(SyscallNumber::Exec) => crate::profile::MappingChange::exec(),
         _ => None,
     };
 

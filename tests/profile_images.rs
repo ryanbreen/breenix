@@ -8,14 +8,16 @@
 //!
 //! Run: scripts/run-structure-tests.sh profile_images
 #[path = "../kernel/src/profile/images.rs"]
+// The kernel uses the rest of the module (`KEPT`).
+#[allow(dead_code)]
 mod images;
 
-use images::{merge_slot, Image};
+use images::{merge_slot, Image, ENDED};
 
 const TEXT: (u64, u64) = (0x10000, 0x12000);
 
 fn image(ts: u64, pid: u32, (start, end): (u64, u64), ino: u64) -> Image {
-    Image { ts, pid, prot: 5, start, end, pgoff: 0, mount: 1, ino }
+    Image { ts, begin: ts, pid, prot: 5, start, end, pgoff: 0, mount: 1, ino }
 }
 
 #[test]
@@ -38,4 +40,14 @@ fn a_mapping_back_at_a_reused_address_is_a_new_record() {
     // B covering only part of A's range still separates A's two lifetimes.
     let records = [image(1, 7, TEXT, 42), image(2, 7, (0x11000, 0x13000), 50)];
     assert_eq!(merge_slot(&records, &image(3, 7, TEXT, 42)), None);
+}
+
+#[test]
+fn an_in_place_record_never_merges_into_a_change() {
+    // A change's record says the mapping was gone by its end; the mapping in
+    // place again afterwards is a new record, not the change's.
+    let mut changed = image(2, 7, TEXT, 42);
+    changed.begin = 1;
+    changed.prot |= ENDED;
+    assert_eq!(merge_slot(&[changed], &image(3, 7, TEXT, 42)), None);
 }

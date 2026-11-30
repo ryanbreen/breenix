@@ -6,7 +6,9 @@
 DUMP is what `bprof dump` or `bprof run` wrote in the guest. KERNEL_ELF is the
 profiled kernel the dump came from, and each --elf is a userland ELF, or a
 directory searched for ELFs, from the same build. An EL0 sample's image is the
-mapping its process had at its PC at the sample's time; its host ELF is found by
+mapping its process had at its PC at the sample's time (`image_of`); a sample
+taken while a munmap, mprotect, fixed mmap or execve was changing the mapping at
+its PC is reported as "mapping changing" rather than guessed. Its host ELF is found by
 the guest path (--guest GUEST=HOST, for files uploaded under another name), else
 by the guest path's file name when one host ELF has that name. The report gives:
 
@@ -63,6 +65,12 @@ FLAG_KTHREAD = 2
 # kernel's IRQ-masked entry or exit path; `ctx` is the work it returned from.
 FLAG_MASKED_RETURN = 4
 MASKED = "[entry/exit path, IRQs masked]"
+DUMP_VERSION = 2
+# Image record flags above the protection bits (kernel/src/profile/images.rs).
+IMAGE_ENDED = 1 << 30
+IMAGE_KEPT = 1 << 31
+# `image_of` for a sample inside a change's window at its PC.
+CHANGING = "changing"
 PAGE = 4096
 
 
@@ -86,8 +94,8 @@ def parse_dump(data):
         return values
 
     version, cpus = take("<II")
-    if version != 1:
-        raise DumpError(f"dump version {version} is not 1")
+    if version != DUMP_VERSION:
+        raise DumpError(f"dump version {version} is not {DUMP_VERSION}")
     frequency, sample_hz, start, stop = take("<QQQQ")
     (syscall_slots, fault_kinds, ring_samples, sample_bytes, n_images, n_names, name_bytes,
      cpu_fields) = take("<8I")
@@ -114,9 +122,9 @@ def parse_dump(data):
         block.append({"kind": kind, "count": count, "bytes": size, "time": time})
     images = []
     for _ in range(n_images):
-        ts, pid, prot, begin, end, pgoff, mount, ino = take("<QIIQQQQQ")
-        images.append({"ts": ts, "pid": pid, "prot": prot, "start": begin, "end": end,
-                       "pgoff": pgoff, "mount": mount, "ino": ino})
+        ts, begin, pid, prot, start_va, end_va, pgoff, mount, ino = take("<QQIIQQQQQ")
+        images.append({"ts": ts, "begin": begin, "pid": pid, "prot": prot, "start": start_va,
+                       "end": end_va, "pgoff": pgoff, "mount": mount, "ino": ino})
     names = {}
     for _ in range(n_names):
         mount, ino, length, _pad = take("<QQII")
@@ -342,16 +350,33 @@ def index_elves(paths, guests=None):
 # ---------------------------------------------------------------- analysis
 
 def image_of(sample, by_pid):
-    """The mapping an EL0 sample's PC was in. An image record says the mapping
-    existed at its time, and the kernel records each mapping at or after its end
-    (the munmap, mprotect or fixed mmap that removed it, an exit, an exec, or stop),
-    so of the pid's records at or after the sample that cover its PC, the earliest
-    is the mapping live at the sample. None when no such record exists."""
-    best = None
+    """The mapping an EL0 sample's PC was in (kernel/src/profile/images.rs).
+
+    A record either says the mapping was in place at `ts` (exit, exit_group and
+    stop, which comes after the last sample), or is a change's window: in place at
+    `begin`, read before a munmap, mprotect, fixed mmap or execve, and gone by
+    `ts`, read after it (unknown when the change had not finished at stop). A
+    record the change left in place (KEPT) is ignored.
+
+    A sample inside a change's window at its PC is CHANGING: the old mapping or
+    its replacement may have run. Otherwise the mapping in place at the sample is
+    the first one seen in place at or after it (`begin` of a change, `ts` of an
+    in-place record): a mapping in place at the sample stays until a change
+    removes it, and that change's window begins after the sample. None when no
+    record covers the PC after the sample."""
+    best, best_seen = None, None
+    t, pc = sample["ts"], sample["pc"]
     for image in by_pid.get(sample["pid"], ()):
-        if image["ts"] >= sample["ts"] and image["start"] <= sample["pc"] < image["end"]:
-            if best is None or image["ts"] < best["ts"]:
-                best = image
+        if image["prot"] & IMAGE_KEPT or not image["start"] <= pc < image["end"]:
+            continue
+        if image["prot"] & IMAGE_ENDED:
+            if image["begin"] <= t <= image["ts"]:
+                return CHANGING
+            seen = image["begin"]
+        else:
+            seen = image["ts"]
+        if seen >= t and (best is None or seen < best_seen):
+            best, best_seen = image, seen
     return best
 
 
@@ -447,6 +472,10 @@ def analyse(dump, kernel=None, elves=None, symbolizer=None, names=None):
         if sample["flags"] & (FLAG_EL1 | FLAG_MASKED_RETURN):
             continue
         image = image_of(sample, by_pid)
+        if image is CHANGING:
+            user_functions[(f"[pid {sample['pid']}, mapping changing]", f"0x{sample['pc']:x}")] += 1
+            user_images[f"[pid {sample['pid']}, mapping changing]"] += 1
+            continue
         if image is None:
             user_functions[(f"[pid {sample['pid']}, no image]", f"0x{sample['pc']:x}")] += 1
             user_images[f"[pid {sample['pid']}, no image]"] += 1
