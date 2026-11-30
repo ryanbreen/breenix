@@ -352,12 +352,25 @@ pub fn minimum_stack() -> usize {
         .max(SignalFrame::SIZE + frame_size() + 63 + SIGNAL_TRAMPOLINE_SIZE + 15 + 15 + 8 + 128)
 }
 
+/// Export current thread `tid`'s signal image into its own scratch
+/// (`standard`, allocated with the thread), with interrupts masked, and pass
+/// it to `write` once they are restored: a user-stack copy in `write` may
+/// fault and sleep (E2.9), and the export allocates no memory. When `tid` is
+/// not the current thread, `write` is not called and the result is empty.
 pub fn export_signal<T>(tid: u64, write: impl FnOnce(&[u8]) -> T) -> Option<T> {
-    crate::arch_without_interrupts(|| {
+    let (bytes, length) = crate::arch_without_interrupts(|| {
         let current = crate::per_cpu::current_thread().filter(|thread| thread.id == tid)?;
         let live = is_live(tid);
-        Some(write(current.fpu_mut().export(live)))
-    })
+        let image = current.fpu_mut().export(live);
+        Some((image.as_ptr(), image.len()))
+    })?;
+    // SAFETY: the image is the current thread's own `standard` area. Only
+    // that thread's export and import write it, and it is freed only with the
+    // thread. Dispatch saves into and restores from `saved` and `replacement`
+    // only (`save`, `restore`, `reset`, `replace_live`), so a sleep inside
+    // `write` leaves the image as it was
+    // exported, and this thread runs no export or import until `write` returns.
+    Some(write(unsafe { core::slice::from_raw_parts(bytes, length) }))
 }
 
 pub fn import_signal(tid: u64, addr: u64, extended: bool) -> bool {

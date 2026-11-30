@@ -1012,23 +1012,19 @@ fn install_user_handler_x86_64(
         info: info.to_linux(sig),
     };
 
+    // The xstate image is taken with interrupts masked into the thread's own
+    // signal scratch, allocated with the thread, and written to the user
+    // stack from there in the delivery's own interrupt state
+    // (`export_signal`): in the return-to-user continuation that write may
+    // fault, sleep and restart like the rest of the frame (E2.9). Delivery
+    // has no allocation to refuse, and the image goes first: the only step
+    // here that can refuse without a write failing (a thread that is not the
+    // current one) comes before the first user byte is written.
+    fpu::export_signal(thread_id, |image| target.write(fp_addr, image))
+        .ok_or(PrepareWriteError::Retry)??;
     if let Some(addr) = trampoline_addr {
         target.write(addr, &super::trampoline::SIGNAL_TRAMPOLINE)?;
     }
-    // The xstate image is taken with interrupts masked (`export_signal`),
-    // into a buffer reserved before it, and written to the user stack after
-    // it, in the delivery's own interrupt state: in the return-to-user
-    // continuation that write may fault, sleep and restart like the rest of
-    // the frame (E2.9). A buffer that cannot be reserved leaves the signal
-    // pending (`Retry`).
-    let mut image = alloc::vec::Vec::new();
-    image.try_reserve_exact(fpu::frame_size()).map_err(|_| PrepareWriteError::Retry)?;
-    fpu::export_signal(thread_id, |exported| {
-        (exported.len() <= image.capacity()).then(|| image.extend_from_slice(exported))
-    })
-    .flatten()
-    .ok_or(PrepareWriteError::Retry)?;
-    target.write(fp_addr, &image)?;
     // SAFETY: SignalFrame is repr(C) plain data with no padding (types.rs
     // checks each size against its fields), and every field is initialized.
     let bytes = unsafe {

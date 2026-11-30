@@ -3448,6 +3448,27 @@ Review of 61b2195a6 (two Majors):
   it, because the signals go to the group's members when they are sent, so a mover would not
   receive them anyway, and a mark on a non-member is what let another group's handoff erase it.
 
+#### E1 owner guard: two sites from E2.9 without rows (DEV-108(2))
+
+`every_runtime_allocation_site_has_an_owner` failed on origin/main 29119c157 on two sites added by
+E2.9 without inventory rows.
+
+- `arch_impl/aarch64/user_space_probe.rs` `start_probe` (E2.9's M7 and M8 kernel tests) is owned by
+  `test`: `arch_impl/aarch64/mod.rs` declares the module only with the `boot_tests` feature, which no
+  production kernel enables.
+- `signal/delivery.rs` `install_user_handler_x86_64` no longer allocates, so it needs no row. It
+  reserved a heap buffer for the xstate image after writing the fallback trampoline to the user stack,
+  and a refused reservation kept the signal pending, to be retried at the next return (#3383 review).
+  Each user thread already owns a signal-image scratch, `FpuState::standard`, allocated fallibly when
+  the thread is created, and `export` fills it in place. `fpu::export_signal` now hands that scratch to
+  its writer after interrupts are restored, and the installer writes the image to the user stack from
+  it, before the trampoline. `x86_signal_frame_install_allocates_nothing` checks that the installer has
+  no allocation site.
+- Deviation (DEV-39(2)), one sentence of reason: DEV-108(2) asks for a conversion that returns ENOMEM
+  before publication, and signal delivery has no caller to return ENOMEM to, so the buffer's
+  allocation stays where the thread is created, which already refuses a failed one before the thread
+  is published, and delivery takes no allocation at all.
+
 ### E1-21: the compile-time end state
 
 - Change:

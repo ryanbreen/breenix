@@ -2960,8 +2960,8 @@ boundary) are not recorded here: the builder stops and asks the coordinator.
   on the old tree is 248 publications (4.13 MiB each on average), not the 256 of the plan's arithmetic,
   so its bound reads "at most 8" against a measured 248. The admission harness
   (`tests/breenfs_admission_test.py`) now models the dirty limit's pool, and its writer with no worker
-  waits instead of publishing. Two sites E2.9 added without inventory rows (`start_probe`,
-  `install_user_handler_x86_64`) got rows, so the inventory guard is green at this head.
+  waits instead of publishing. The inventory gains `DirtyMount::new`'s row; E2.9's two unowned sites
+  got rows on main in #3383 (DEV-108(2)), which also removed `install_user_handler_x86_64`'s allocation.
 - **E3-9 review, the lone part's exception (11.5).** A part of a mount whose own charge is 0 passes
   `limit` only while the global count is within `limit` (`DirtyCount::try_charge`), rather than whenever
   its mount is clean, because per mount two clean mounts could pass `limit` together with ordinary

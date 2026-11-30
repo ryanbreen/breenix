@@ -40,12 +40,12 @@
   {
    "file": "kernel/src/arch_impl/aarch64/user_space_probe.rs",
    "owner": "test",
-   "error": "outside the runtime rule: built only with a test feature",
-   "rollback": "none: converted when a test feature builds alloc with no_global_oom_handling",
+   "error": "panic: built only with the boot_tests feature",
+   "rollback": "none: test fixture",
    "functions": [
     "start_probe"
    ],
-   "reason": "The module is built only with boot_tests (E2.9's user-space probes); the row was added by E3-9, whose inventory scan found the site unowned."
+   "reason": "E2.9's M7 and M8 kernel tests: kernel/src/arch_impl/aarch64/mod.rs declares this module only with the boot_tests feature, which no production kernel enables."
   },
   {
    "file": "kernel/src/arch_impl/x86_64/acpi.rs",
@@ -4120,17 +4120,6 @@
     "terminal"
    ],
    "status": "converted"
-  },
-  {
-   "file": "kernel/src/signal/delivery.rs",
-   "owner": "E1-13",
-   "error": "none: the signal stays pending (PrepareWriteError::Retry) when the xstate buffer cannot be reserved",
-   "rollback": "before the signal frame is written to the user stack",
-   "functions": [
-    "install_user_handler_x86_64"
-   ],
-   "status": "converted",
-   "reason": "E2.9's xstate image is a try_reserve_exact before export_signal; the row was added by E3-9, whose inventory scan found the site unowned."
   },
   {
    "file": "kernel/src/signal/timers.rs",
