@@ -557,6 +557,12 @@ sync_exception_handler:
     mrs x1, spsr_el1
     stp x30, x0, [sp, #240]
     str x1, [sp, #256]
+    // The return SP, kept in the frame's padding slot on this thread's own
+    // stack (E2.9): an EL1 return reloads it from here, so an IRQ nested
+    // after the handler unmasks, or a resume on another CPU after a sleep,
+    // cannot hand the return another stack through the per-CPU slot.
+    add x3, sp, #272
+    str x3, [sp, #264]
 
     // Pre-set user_rsp_scratch = sp + 272 (the return SP if no redirect).
     // If handle_sync_exception redirects to idle, Rust will overwrite this
@@ -623,8 +629,27 @@ sync_exception_handler:
     str x2, [sp, #256]       // frame.spsr = 0x5
 10:
     msr elr_el1, x1
+    // An EL1 return goes back to the frame's own stack, recorded at entry,
+    // unless it was redirected to idle: the redirect chose the idle stack
+    // and wrote it into user_rsp_scratch, the one use of that slot here.
+    adrp x3, idle_loop_arm64
+    add x3, x3, :lo12:idle_loop_arm64
+    cmp x1, x3
+    b.ne .Lsync_frame_sp
+.Lsync_el1_idle_sp:
+    mrs x3, tpidr_el1
+    ldr x3, [x3, #40]         // x3 = user_rsp_scratch (the idle stack)
+    str x3, [sp, #264]
+.Lsync_frame_sp:
+    // DAIF as saved on an EL1 return, so an exception taken in a masked
+    // section returns masked. An EL0 return runs user mode unmasked. The
+    // redirects above write SPSR 0x5 (EL1h, unmasked) on purpose.
     ldr x1, [sp, #256]       // x1 = frame.spsr
-    bic x1, x1, #0xC0        // Clear DAIF.I+F bits — prevent IRQ/FIQ death
+    tst x1, #0xF
+    b.ne .Lsync_spsr_ready
+.Lsync_el0_daif:
+    bic x1, x1, #0xC0        // EL0: clear DAIF.I+F
+.Lsync_spsr_ready:
     msr spsr_el1, x1
     ldp x0, x1, [sp, #0]
     ldp x2, x3, [sp, #16]
@@ -652,21 +677,20 @@ sync_exception_handler:
     // Re-restore x17 from frame (was used as temp above)
     ldr x17, [sp, #136]      // x17 = frame.x17 (final value)
 
-    // Set SP based on ERET destination (same logic as IRQ handler):
+    // Set SP based on ERET destination:
     // - EL0 return: use kernel_stack_top (offset 16) — always correct
-    // - EL1 return: use user_rsp_scratch (offset 40) — kernel resume SP
+    // - EL1 return: the return SP in the frame (offset 264), set above
     // CRITICAL: Use x16 (scratch, saved in eret_scratch) for SPSR check.
     // Do NOT use x17 — it holds the restored frame value needed after ERET.
     mrs x16, spsr_el1        // x16 = SPSR (x16 is scratch)
     and x16, x16, #0xF       // x16 = M[3:0]
-    cbnz x16, 70f            // If M != 0 (EL1), use user_rsp_scratch
+    cbnz x16, 70f            // If M != 0 (EL1), use the frame's return SP
     // EL0 return: use kernel_stack_top (offset 16)
     mrs x16, tpidr_el1
     ldr x16, [x16, #16]      // x16 = kernel_stack_top
     b 71f
-70: // EL1 return: use user_rsp_scratch (offset 40)
-    mrs x16, tpidr_el1
-    ldr x16, [x16, #40]      // x16 = user_rsp_scratch
+70: // EL1 return: the frame's return SP
+    ldr x16, [sp, #264]
 71: mov sp, x16               // SP = correct stack
 
     // Restore x16 from per-CPU ERET scratch
@@ -704,6 +728,13 @@ irq_handler:
     // Call Rust IRQ handler with x0 = exception-frame base.
     mov x0, sp
     bl handle_irq
+
+    // The return-to-user continuation (E2.9): for an IRQ taken from EL0,
+    // after handle_irq's EOI and before the switch decision, on this
+    // thread's own stack. It writes any owed signal frame in task context,
+    // with interrupts enabled, and returns with them masked.
+    mov x0, sp
+    bl aarch64_user_work
 
     // Check if we need to reschedule before returning from IRQ
     // from_el0 = 1 if SPSR_EL1.M[3:2] indicates EL0 (bit 2 == 0)

@@ -15,6 +15,7 @@ pub mod timers;
 mod timer_signal;
 pub mod trampoline;
 pub mod types;
+pub mod user_work;
 
 pub use types::*;
 

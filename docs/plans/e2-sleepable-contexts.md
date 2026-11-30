@@ -1794,6 +1794,122 @@ The builder resolved these details against the code. Each has one sentence of re
 - **Boot.** One ARM64 QEMU boot of the cases that fault: restart depends on the hardware's exception
   return.
 
+#### E2.9 as built: deviations (ruling DEV-39(2))
+
+The builder resolved these details against the code. Each has one sentence of reason.
+
+- **The seam's shape.** It is `AddressSpaceCore::resolve_fault(env, from_user, mode, lookup) -> Resolution`,
+  with the lookup a closure run under the mapping lock shared and a `FaultEnv` for the park, and
+  `memory::fault` maps `Resolution` to the handlers' `FaultOutcome`, because the address, the access and
+  what to look up (copy-on-write, stack growth, anonymous, shared-memory and file pages) are each
+  architecture handler's, while the protocol is common and compiles on the host unchanged.
+- **The restart runs inside `resolve_fault`.** After a wait the fault takes the lock again and repeats the
+  whole lookup from the start, instead of returning for the access to re-execute,
+  so the retry count and the memory-wait bound survive the restart.
+- **One wait target for the mapping lock and the mmap still installing.** A busy lock and a page of a VMA
+  whose population is in flight (`Vma::reservation`, #3232's window between population and bind) both
+  park, Killable, on the space's change sequence (`sync::Progress`, moved after each exclusive release),
+  because the mmap installs each batch in an exclusive section, so one sequence covers both without a
+  per-lock kill path.
+- **Atomic faults keep E2.8's bounded try** rather than one try, because that is the behaviour E2.8
+  recorded and its host checks pin.
+- **A user-mode fault takes one `park::Braked` level before it unmasks**, so it runs in a syscall's regime
+  (depth and baseline 1) and parks the way a syscall does, because an interrupt return could otherwise
+  preempt a user thread in kernel mode at depth 0, a state the dispatch paths do not restore for user
+  threads (`memory::fault::Regime`). The continuation does the same.
+- **Only user-mode faults and the user-copy routine's faults sleep.** Other kernel accesses to user memory
+  stay atomic, because they have no fixup to unwind through when a kill ends the wait.
+- **Memory waits fail at once in the kernel.** E1 publishes no reclaim progress sequence, so the kernel's
+  `KernelFaultEnv::reclaim` answers `None` and a fault with no frame ends as `OutOfMemory`, which E1's rule delivers as
+  SIGKILL (not the plan's SIGBUS); a reclaim wait that cannot reserve its queue entry also ends as
+  `OutOfMemory`. The host check drives the bounded waits (`FAULT_MEMORY_WAITS`) with a model reclaimer. <!-- claim-lint:ok: `None` is the return value of KernelFaultEnv::reclaim in kernel/src/memory/address_space.rs, not a count. -->
+- **A kill ends a user-mode fault by refaulting with an interrupt armed** (x86's retry vector with no
+  reschedule request, ARM64's wake SGI), whose return runs the continuation that takes the kill, because
+  the ARM64 sync epilogue's return to EL0 makes no return-to-user check of its own. The `Regime`'s release
+  arms it last, after it masks interrupts, because armed while the fault still had them enabled it could be
+  taken in kernel mode, where no continuation runs (#3377 review).
+- **A failed park on the space or a target refaults (#3377 review).** The plan's case says a park whose
+  waiter reservation fails is a permanent failure; a wait on the mapping lock, on an mmap still installing,
+  or on a target is `Busy` instead (E2.8's refault), and only a reclaim wait that cannot register is
+  `OutOfMemory`, because the first three make their progress without a frame, and SIGKILL for a wait's
+  queue entry would kill a process whose mmap already holds the frame the access needs.
+- **A kill that loses the park word to a wake still ends the fault (#3377 review).** `FaultEnv` gains
+  `kill_pending`, read when a wait ends `Woken` or `Advanced`, because a wake can win the park word ahead
+  of a pending kill and the restart would then install an entry after the kill.
+- **A kill in one of a handler's steps ends its later steps (#3377 review).** The steps (copy-on-write,
+  stack growth, the mapping) run through one `FaultSteps` owned by the `Regime`, which answers `Killed`
+  for each step after one ends `Killed`, because a killed kernel copy otherwise fell through to the next
+  step, which could back the page and retry the copy instead of taking its fixup.
+- **The file mapping's own retries keep their refault.** `file_map::resolve_page`'s busy `MapState` try
+  and its pending size transition have no progress sequence yet; E3-11's page states give them one, and
+  the page cache is lane A's.
+- **The x86 continuation runs behind a Ring 0 redirect.** The timer's EOI and the user CR3 restore are the
+  Tier-1 entry stub's last steps before IRETQ, so `user_work::redirect_x86` stashes the user context per
+  CPU and points the IRETQ at `x86_user_work_entry` on the thread's kernel stack top, interrupts masked;
+  the continuation returns to Ring 3 with its own IRETQ, because that runs it after the EOI without a
+  Tier-1 edit. A thread a switch just dispatched re-arms the retry vector instead, because its
+  return runs on another thread's stack, and that re-arm requests no reschedule
+  (`scheduler::arm_user_work_x86`), because a request would let two threads that owe work pass the CPU
+  between them with neither reaching its continuation (#3377 review). The continuation resumes user time
+  before its IRETQ, because the interrupt return's `ReturnUserTime` saw the Ring 0 redirect and left the
+  thread in system time (#3377 review).
+- **x86 stages the signal frame's xstate image (#3377 review).** `fpu::export_signal` masks interrupts
+  for its callback, so the image is copied there into a buffer reserved before it and written to the user
+  stack after it, because a write inside the mask takes the nofault copy and cannot park.
+- **The ARM64 continuation is called from `boot.S`'s `irq_handler`**, after `handle_irq` and before
+  `check_need_resched_and_switch_arm64`, because inside the switch path the per-CPU switch state is in
+  flight.
+- **`user_work` is the existing return-work hint** (`Thread::needs_user_return_check`), and the masked
+  exit's recheck re-arms an interrupt rather than looping, because a frame that could not be written
+  leaves the hint set and a loop would spin with interrupts masked.
+- **x86's syscall return keeps its own frame write** in `syscall/handler.rs`, a Tier-1 file, which already
+  runs in task context and now writes through the faulting copy; ARM64's syscall return and its
+  continuation share one writer, and the structure test pins that no interrupt or exception return
+  writes a frame.
+- **The signal raise keeps `fault_manager`'s bounded poll.** The `Busy`-returns-`Resolved` the plan lists
+  is the resolution path's (`interrupts.rs:980` at f52fd83c), which E2.8 removed; raising the signal is a
+  separate PROCESS_MANAGER section that a later class conversion can move.
+- **The kernel tests are in the `boot_tests` registry**, which hosts the in-kernel tests, and are driven
+  by an EL1 `brk` the probe handles (`arch_impl/aarch64/sync_return_probe.rs`), because a kernel test
+  thread has no user address space to take a user-copy fault in; the epilogue under test is the same.
+  The probe overwrites this CPU's `user_rsp_scratch` after it unmasks and parks, which is the stale-slot
+  return without depending on a migration that cannot be forced for a parked thread.
+- **One host case is a guard.** `an_atomic_fault_that_would_wait_does_not_park` passes on the seam,
+  whose atomic answer was already `Busy`; the other 10 fail on it. The continuation's own checks are the
+  structure test's, since it is a mechanism the PR adds.
+- **The #3377 review's two behavioural checks are ARM64 kernel tests with a user address space
+  (ruling DEV-102).** `caught_signal_frame_fault_parks_and_completes_once` (M7) and
+  `nofault_copy_that_would_wait_takes_its_fixup` (M8), in `arch_impl/aarch64/user_space_probe.rs`, each
+  create a process and run a probe as its main thread in kernel mode on its page tables, as the
+  creating-dispatch probe does, because a kernel test thread has no user address space of its own.
+- **Their wait is an mmap still installing its pages**, a private anonymous VMA with `Vma::reservation`
+  set, which the test clears under the mapping lock exclusive, rather than a munmap holding that lock,
+  because the exclusive guard raises preemption and its holder could only spin while the probe parks.
+- **M7 enters the continuation at `aarch64_user_work`**, the function `boot.S` calls after `handle_irq`,
+  with interrupts masked and an EL0 frame, rather than through an interrupt taken in user mode, because the
+  probe runs at EL1; the signal is published by the kill path (`signal_process_from_kernel`).
+- **M8 runs the nofault copy with interrupts masked**, as its callers do, so the decision under test is
+  `memory::fault::busy_refaults`; the copy's per-CPU flag is not meant to hold across a preemption.
+- **One boot-test run selects these cases.** A kernel built with `BREENIX_BOOT_TESTS_ONLY` runs only the
+  named registry tests, and `scripts/run-arm64-boot-test.sh` takes `BREENIX_ARM64_BOOT_TEST_SMP` and
+  `BREENIX_ARM64_BOOT_TEST_TIMEOUT`, because its default boot has one CPU and a one-CPU ARM64 boot wedges
+  before the registry's tests start (#617); unset, both behave as before.
+- **A `BOOT_TESTS=1` run of that script exits 0 only on the kernel's `[BOOT_TESTS:PASS]`,** whatever its
+  mode, and its wait covers the verdict, because `quick` exited 0 on the boot greeting beside a
+  `[BOOT_TESTS:FAIL...]` line (`tests/arm64_boot_test_verdict_test.py`). The selection gate in
+  `run_all_tests` is checked from its own text by `tests/boot_test_selection_gate_test.py`, since
+  `tests/boot_test_selection.rs` reaches only the name matching.
+- **The M7 and M8 probes run in the serial stage and wait for their receipt** (`TestStage::SerialBoot`;
+  `finish_probe` returns once `boot_reclaim_locations` finds the probe's pid in neither reclaim queue),
+  because each probe's process takes frames and queues a receipt, which the parallel cohort's
+  `fork_exit_defer_reclaim_pairing_test` would count in its exact frame and retired-root accounting.
+- **They are registered in the process subsystem, after its five serial gates**, rather than with the
+  sync-return tests in the interrupt subsystem, because `teardown_structure`'s broken-variant ratchet
+  mutates the registry's first `TestStage::SerialBoot` entry, which must stay the frame-custody gate.
+- **E2.8's checks follow the moved names.** `fault_lock_order_structure.rs` checks the handlers reach the
+  mapping lock through `memory::fault::resolve` and that only `resolve_fault` sleeps;
+  `context_restore_structure.rs`'s timer, dispatch and terminated-delivery checks read the continuation.
+
 ### E2.10a-f: preemptible syscalls by class
 
 - **Scope.** §4.4-§4.5, one PR per class. 10a carries this group's Tier-1 commit: the class table, the

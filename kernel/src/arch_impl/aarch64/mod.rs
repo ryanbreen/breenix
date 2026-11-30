@@ -33,7 +33,11 @@ pub mod privilege;
 pub mod psci;
 pub mod smp;
 pub mod sp_frame_slot;
+#[cfg(feature = "boot_tests")]
+pub mod sync_return_probe;
 pub mod switch_save;
+#[cfg(feature = "boot_tests")]
+pub mod user_space_probe;
 pub mod syscall_entry;
 pub mod timer;
 pub mod timer_interrupt;

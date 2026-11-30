@@ -22,7 +22,7 @@ pub mod sleep_lock;
 pub mod validator;
 
 pub use lock_core::Class;
-pub use sleep_lock::{Interrupted, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
+pub use sleep_lock::{Interrupted, Progress, ProgressEnd, SleepGuard, SleepLock, SleepReadGuard, SleepRwLock, SleepWriteGuard};
 pub use validator::{Kind, ValidatorReceipt, Violation};
 
 use core::panic::Location;

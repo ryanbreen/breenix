@@ -133,6 +133,9 @@ name = "bfontpicker_save"
 name = "biconkit_input"
 
 [[test]]
+name = "boot_test_selection"
+
+[[test]]
 name = "blauncher_catalog"
 
 [[test]]
@@ -857,6 +860,9 @@ name = "qemu_kill_by_name_structure"
 
 [[test]]
 name = "repo_symlink_hygiene"
+
+[[test]]
+name = "restartable_fault_structure"
 
 [[test]]
 name = "ring_span_report_site_structure"

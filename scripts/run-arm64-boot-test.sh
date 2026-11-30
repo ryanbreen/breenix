@@ -53,7 +53,20 @@ esac
 # Configuration
 KERNEL_PATH="target/aarch64-breenix-kernel/release/kernel-aarch64"
 SERIAL_OUTPUT="$BREENIX_GATE_TMP/arm64_boot_test_output.txt"
-TIMEOUT_SECS=30
+# A targeted BOOT_TESTS run (ruling DEV-102) may set the CPU count and the
+# wait: the registry's tests run on secondary CPUs, and a one-CPU ARM64 boot
+# wedges before they start (#617). Unset, the boot is unchanged.
+TIMEOUT_SECS="${BREENIX_ARM64_BOOT_TEST_TIMEOUT:-30}"
+SMP_OPTS=""
+if [ -n "${BREENIX_ARM64_BOOT_TEST_SMP:-}" ]; then
+    case "$BREENIX_ARM64_BOOT_TEST_SMP" in
+        *[!0-9]*) echo "FAIL: BREENIX_ARM64_BOOT_TEST_SMP must be a CPU count, got: $BREENIX_ARM64_BOOT_TEST_SMP"; exit 1 ;;
+    esac
+    SMP_OPTS="-smp $BREENIX_ARM64_BOOT_TEST_SMP"
+fi
+case "$TIMEOUT_SECS" in
+    ''|*[!0-9]*) echo "FAIL: BREENIX_ARM64_BOOT_TEST_TIMEOUT must be seconds, got: $TIMEOUT_SECS"; exit 1 ;;
+esac
 TEST_MODE="${1:-full}"
 
 echo "========================================"
@@ -151,6 +164,7 @@ fi
 python3 "$BREENIX_ROOT/scripts/qemu-arm64.py" qemu-system-aarch64 \
     -M virt \
     -cpu cortex-a72 \
+    $SMP_OPTS \
     -m 512M \
     -nographic \
     -no-reboot \
@@ -184,6 +198,20 @@ else
     WAIT_MARKER="Hello from ARM64"
 fi
 
+# A kernel built with BOOT_TESTS=1 prints its own verdict: [BOOT_TESTS:PASS],
+# or a [BOOT_TESTS:FAIL...] line (a failed test, a vacuous run, or a selection
+# naming no test). That verdict is the run's result whatever the mode, so
+# the wait also covers it and stops early on a failure (#3377 review).
+boot_test_verdict() {
+    if grep -qF '[BOOT_TESTS:FAIL' "$SERIAL_OUTPUT" 2>/dev/null; then
+        echo fail
+    elif grep -qF '[BOOT_TESTS:PASS]' "$SERIAL_OUTPUT" 2>/dev/null; then
+        echo pass
+    else
+        echo pending
+    fi
+}
+
 while true; do
     CURRENT_TIME=$(date +%s)
     ELAPSED=$((CURRENT_TIME - START_TIME))
@@ -195,6 +223,12 @@ while true; do
     if [ -f "$SERIAL_OUTPUT" ] && [ -s "$SERIAL_OUTPUT" ]; then
         if grep -qE "$WAIT_MARKER" "$SERIAL_OUTPUT" 2>/dev/null; then
             FOUND=true
+        fi
+        VERDICT=pass
+        if [ "${BOOT_TESTS:-0}" = "1" ]; then
+            VERDICT="$(boot_test_verdict)"
+        fi
+        if [ "$VERDICT" = fail ] || { $FOUND && [ "$VERDICT" = pass ]; }; then
             # Give kernel a moment to finish writing
             sleep 2
             break
@@ -208,6 +242,17 @@ done
 kill $QEMU_PID 2>/dev/null || true
 wait $QEMU_PID 2>/dev/null || true
 rm -f "$QEMU_PID_FILE"
+
+if [ "${BOOT_TESTS:-0}" = "1" ]; then
+    VERDICT="$(boot_test_verdict)"
+    if [ "$VERDICT" != pass ]; then
+        echo "FAIL: boot-test verdict is $VERDICT, not [BOOT_TESTS:PASS], within ${TIMEOUT_SECS}s"
+        grep -F '[BOOT_TESTS:' "$SERIAL_OUTPUT" 2>/dev/null || echo "(no [BOOT_TESTS:...] line)"
+        grep -F '[TESTS_COMPLETE:' "$SERIAL_OUTPUT" 2>/dev/null || true
+        exit 1
+    fi
+    echo "Boot-test verdict: [BOOT_TESTS:PASS]"
+fi
 
 echo ""
 

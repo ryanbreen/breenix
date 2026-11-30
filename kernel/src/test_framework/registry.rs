@@ -10516,7 +10516,71 @@ static INTERRUPT_TESTS: &[TestDef] = &[
         timeout_ms: 2000,
         stage: TestStage::EarlyBoot,
     },
+    // E2.9: the sync epilogue resumes an exception that slept, and restores
+    // a masked context's DAIF (docs/plans/e2-sleepable-contexts.md).
+    TestDef {
+        name: "slept_el1_exception_resumes_on_its_own_stack",
+        func: test_slept_el1_exception_resumes_on_its_own_stack,
+        arch: Arch::Aarch64,
+        timeout_ms: 10000,
+        stage: TestStage::PostScheduler,
+    },
+    TestDef {
+        name: "masked_el1_exception_returns_masked",
+        func: test_masked_el1_exception_returns_masked,
+        arch: Arch::Aarch64,
+        timeout_ms: 2000,
+        stage: TestStage::PostScheduler,
+    },
 ];
+
+/// E2.9's signal-frame kernel test (`arch_impl::aarch64::user_space_probe`).
+fn test_caught_signal_frame_fault_parks_and_completes_once() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch_impl::aarch64::user_space_probe::caught_signal_frame_fault_parks_and_completes_once()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Pass
+    }
+}
+
+/// E2.9's nofault-copy kernel test (`arch_impl::aarch64::user_space_probe`).
+fn test_nofault_copy_that_would_wait_takes_its_fixup() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch_impl::aarch64::user_space_probe::nofault_copy_that_would_wait_takes_its_fixup()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Pass
+    }
+}
+
+/// E2.9's sync-return kernel test (`arch_impl::aarch64::sync_return_probe`).
+fn test_slept_el1_exception_resumes_on_its_own_stack() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch_impl::aarch64::sync_return_probe::slept_el1_exception_resumes_on_its_own_stack()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Pass
+    }
+}
+
+/// E2.9's masked sync-return kernel test (`arch_impl::aarch64::sync_return_probe`).
+fn test_masked_el1_exception_returns_masked() -> TestResult {
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch_impl::aarch64::sync_return_probe::masked_el1_exception_returns_masked()
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        TestResult::Pass
+    }
+}
 
 /// Process subsystem tests (Phase 4j)
 ///
@@ -10567,6 +10631,28 @@ static PROCESS_TESTS: &[TestDef] = &[
         func: crate::task::scheduler::switched_out_owner_gate_test,
         arch: Arch::Aarch64,
         timeout_ms: 5000,
+        stage: TestStage::SerialBoot,
+    },
+    // E2.9: a nofault user copy whose fault would wait takes its fault exit
+    // (arch_impl::aarch64::user_space_probe, #3377 review M8). SerialBoot:
+    // its process takes frames and queues a receipt, which the parallel
+    // cohort's exact frame and reclaim accounting would count.
+    TestDef {
+        name: "nofault_copy_that_would_wait_takes_its_fixup",
+        func: test_nofault_copy_that_would_wait_takes_its_fixup,
+        arch: Arch::Aarch64,
+        timeout_ms: 15000,
+        stage: TestStage::SerialBoot,
+    },
+    // E2.9: a caught signal's frame write faults, parks and completes once,
+    // through the kill path and the return-to-user continuation
+    // (arch_impl::aarch64::user_space_probe, #3377 review M7). SerialBoot,
+    // for the same reason.
+    TestDef {
+        name: "caught_signal_frame_fault_parks_and_completes_once",
+        func: test_caught_signal_frame_fault_parks_and_completes_once,
+        arch: Arch::Aarch64,
+        timeout_ms: 15000,
         stage: TestStage::SerialBoot,
     },
     TestDef {

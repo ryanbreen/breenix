@@ -566,9 +566,11 @@ impl HandlerTarget for PlanTarget<'_> {
     fn frame_installed(&mut self, _sig: u32, _action: &SignalAction) {}
 }
 
-/// Write `bytes` of a signal frame at user address `addr` with the nofault
-/// copy (E2.8). A fault the address space resolves without waiting -- the
-/// stack's copy-on-write, a first touch -- goes ahead inside the copy. When
+/// Write `bytes` of a signal frame at user address `addr`: with the user
+/// copy, whose faults may sleep, in a context that may park (E2.9), and with
+/// the nofault copy otherwise (E2.8). A fault the address space resolves
+/// without waiting -- the stack's copy-on-write, a first touch -- goes ahead
+/// inside either copy. When
 /// the copy stops, each page of the range is classified under the mapping
 /// lock, tried and not waited for: a page in no writable mapping, or a
 /// stack page the stack cannot grow to, is a frame the stack cannot hold
@@ -581,7 +583,16 @@ fn write_frame_bytes(addr: u64, bytes: &[u8]) -> Result<(), PrepareWriteError> {
     if !crate::memory::layout::is_valid_user_range(addr, bytes.len()) {
         return Err(PrepareWriteError::Fault);
     }
-    if crate::syscall::userptr::write_user_bytes_nofault(addr, bytes.as_ptr(), bytes.len()).is_ok() {
+    // In task context (the return-to-user continuation, a syscall return) the
+    // copy's faults may sleep and restart (E2.9): an absent stack page, a
+    // mapping lock held by a munmap. A copy that stops anyway is classified
+    // below, as a nofault copy's is.
+    let copied = if crate::task::park::context() == crate::task::park::ParkContext::Sleepable {
+        crate::syscall::userptr::write_user_bytes(addr, bytes.as_ptr(), bytes.len())
+    } else {
+        crate::syscall::userptr::write_user_bytes_nofault(addr, bytes.as_ptr(), bytes.len())
+    };
+    if copied.is_ok() {
         return Ok(());
     }
     let Some(space) = crate::memory::address_space::current_for_fault() else {
@@ -1004,8 +1015,20 @@ fn install_user_handler_x86_64(
     if let Some(addr) = trampoline_addr {
         target.write(addr, &super::trampoline::SIGNAL_TRAMPOLINE)?;
     }
-    fpu::export_signal(thread_id, |image| target.write(fp_addr, image))
-        .ok_or(PrepareWriteError::Retry)??;
+    // The xstate image is taken with interrupts masked (`export_signal`),
+    // into a buffer reserved before it, and written to the user stack after
+    // it, in the delivery's own interrupt state: in the return-to-user
+    // continuation that write may fault, sleep and restart like the rest of
+    // the frame (E2.9). A buffer that cannot be reserved leaves the signal
+    // pending (`Retry`).
+    let mut image = alloc::vec::Vec::new();
+    image.try_reserve_exact(fpu::frame_size()).map_err(|_| PrepareWriteError::Retry)?;
+    fpu::export_signal(thread_id, |exported| {
+        (exported.len() <= image.capacity()).then(|| image.extend_from_slice(exported))
+    })
+    .flatten()
+    .ok_or(PrepareWriteError::Retry)?;
+    target.write(fp_addr, &image)?;
     // SAFETY: SignalFrame is repr(C) plain data with no padding (types.rs
     // checks each size against its fields), and every field is initialized.
     let bytes = unsafe {
@@ -1701,7 +1724,7 @@ pub fn hold_stopped_thread_on_syscall_return() {
 /// End a syscall return whose thread must never run user code again: it was
 /// terminated, or its process's row is gone. The thread is marked terminated
 /// and waits, preemptible, for the scheduler to switch away for good.
-fn abandon_syscall_return() -> ! {
+pub(crate) fn abandon_syscall_return() -> ! {
     crate::task::scheduler::with_current(|scheduler| {
         if let Some(thread) = scheduler.current_thread_mut() {
             thread.set_terminated();

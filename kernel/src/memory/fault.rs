@@ -1,0 +1,158 @@
+//! The kernel's page-fault resolution step (E2.9, docs/plans/e2-sleepable-contexts.md
+//! §5.2), shared by both architectures' fault handlers: each resolves through
+//! `AddressSpace::resolve_fault` with a lookup run under the mapping lock
+//! shared, and acts on the `Resolution`.
+//!
+//! A fault may park when it is a user-mode access, or a kernel access by the
+//! user-copy routine (which has a fixup to unwind through), taken where
+//! interrupts were enabled, and its context may park (`fault_mode`). The
+//! handler holds a [`Regime`] while it resolves: for a user-mode fault one
+//! `park::Braked` level, so the fault runs in a syscall's regime and an
+//! interrupt taken meanwhile does not preempt the thread in kernel mode, and
+//! the interrupted context's interrupt state restored. Any other kernel
+//! access to user memory resolves as before E2.9, without parking.
+use super::address_space::{AddressSpace, FaultMode, FaultSteps, KernelFaultEnv, Lookup, NoTarget, Resolution};
+use super::file_map::{Access, FaultOutcome};
+
+/// The context a fault resolves in, from the handler's entry to its
+/// release, which comes before the handler raises a signal or returns. Each
+/// of the handler's resolution steps runs through it (`resolve`).
+pub(crate) struct Regime {
+    mode: FaultMode,
+    level: Option<crate::task::park::Braked>,
+    unmasked: bool,
+    atomic_level: bool,
+    from_user: bool,
+    steps: FaultSteps,
+}
+
+impl Regime {
+    /// Enter for a fault: `from_user` for a user-mode access; `may_sleep`
+    /// when it is a user-mode access or a user-copy routine's, and the
+    /// interrupted context had interrupts enabled. `atomic_level` keeps the
+    /// one preemption level x86's handler held before E2.9 around an atomic
+    /// resolution.
+    pub(crate) fn enter(from_user: bool, may_sleep: bool, atomic_level: bool) -> Self {
+        let level = (from_user && may_sleep).then(crate::task::park::Braked::new);
+        let mode = if may_sleep { super::address_space::fault_mode(true) } else { FaultMode::Atomic };
+        let unmasked = mode == FaultMode::Sleepable;
+        if unmasked {
+            // SAFETY: the interrupted context had interrupts enabled, and the
+            // fault runs on the faulting thread's own kernel stack.
+            unsafe { crate::arch_enable_interrupts() };
+        } else if atomic_level {
+            crate::per_cpu::preempt_disable();
+        }
+        Self { mode, level, unmasked, atomic_level: !unmasked && atomic_level, from_user, steps: FaultSteps::new() }
+    }
+}
+
+impl Drop for Regime {
+    /// Release the regime. A user-mode fault a kill ended (`FaultSteps`)
+    /// arms an interrupt on this CPU last, with interrupts masked from here
+    /// to the exception return: it is taken at the first instruction in user
+    /// mode, whose return runs the continuation that carries out the kill
+    /// (`signal::user_work`). Armed while the fault still had interrupts
+    /// enabled, it could be taken in kernel mode, where no continuation runs.
+    fn drop(&mut self) {
+        if self.unmasked {
+            // SAFETY: back to the exception's masked state for its return.
+            unsafe { crate::arch_disable_interrupts() };
+        }
+        if self.atomic_level {
+            crate::per_cpu::preempt_enable();
+        }
+        drop(self.level.take());
+        if self.from_user && self.steps.killed() {
+            #[cfg(target_arch = "x86_64")]
+            crate::task::scheduler::arm_user_work_x86();
+            #[cfg(target_arch = "aarch64")]
+            crate::arch_impl::aarch64::gic::send_sgi(
+                crate::arch_impl::aarch64::constants::SGI_WAKE as u8,
+                crate::arch_impl::aarch64::percpu::Aarch64PerCpu::cpu_id() as u8,
+            );
+        }
+    }
+}
+
+/// Resolve one step of a fault on `space` with `lookup`
+/// (`AddressSpace::resolve_fault`), in the handler's `regime`.
+pub(crate) fn resolve(
+    regime: &Regime,
+    space: &AddressSpace,
+    from_user: bool,
+    lookup: impl FnMut(&super::address_space::Mapping) -> Lookup<NoTarget>,
+) -> Resolution {
+    regime.steps.step(|| space.resolve_fault(&KernelFaultEnv, from_user, regime.mode, lookup))
+}
+
+/// A resolution step's `FaultOutcome` as a lookup result.
+pub(crate) fn lookup_of(outcome: FaultOutcome) -> Lookup<NoTarget> {
+    match outcome {
+        FaultOutcome::NotFile => Lookup::Unhandled,
+        FaultOutcome::Resolved => Lookup::Resolved,
+        FaultOutcome::Signal(signal) => Lookup::Signal(signal),
+        FaultOutcome::OutOfMemory => Lookup::NoMemory,
+    }
+}
+
+/// A fault in a private anonymous, shared-memory or file mapping of
+/// `space` (`memory::anon_map`, then `memory::file_map`). A page of a VMA
+/// an mmap is still installing (`Vma::reservation`) waits for the mmap's
+/// next exclusive section, which installs pages, instead of refaulting.
+pub(crate) fn mapping_fault(
+    regime: &Regime,
+    space: &AddressSpace,
+    address: u64,
+    access: Access,
+    from_user: bool,
+) -> Resolution {
+    resolve(regime, space, from_user, |mapping| {
+        let reserved = space
+            .tables()
+            .table
+            .as_deref()
+            .is_some_and(|table| super::anon_map::reserved_and_absent(table, &mapping.vmas, address));
+        if reserved {
+            return Lookup::WaitMapping;
+        }
+        lookup_of(match super::anon_map::handle_fault(space, mapping, address, access) {
+            FaultOutcome::NotFile => super::file_map::handle_fault(space, mapping, address, access),
+            outcome => outcome,
+        })
+    })
+}
+
+/// What a fault that would have had to wait and may not does: a user access
+/// or a kernel access refaults; a copy that may not wait
+/// (`write_user_bytes_nofault`) takes its fixup.
+pub(crate) fn busy_refaults() -> bool {
+    !crate::syscall::userptr::uaccess_nofault()
+}
+
+/// Whether a fault's resolution leaves the access to run again: resolved;
+/// a fault that would have had to wait and may not (`busy_refaults`); or a
+/// user-mode access a kill ended, which returns to user mode and is taken at
+/// once by the interrupt its `Regime` arms on release. A kernel copy a kill
+/// ended takes its fixup, so its syscall unwinds with EFAULT.
+pub(crate) fn retried(from_user: bool, resolution: Resolution) -> bool {
+    match resolution {
+        Resolution::Resolved => true,
+        Resolution::Busy => busy_refaults(),
+        Resolution::Killed => from_user,
+        Resolution::Unhandled | Resolution::Signal(_) | Resolution::OutOfMemory => false,
+    }
+}
+
+/// The `FaultOutcome` a mapping fault's resolution reports to its handler:
+/// `Resolved` when the access runs again (`retried`), and otherwise no
+/// mapping, so a kernel copy takes its fixup.
+pub(crate) fn outcome_of(from_user: bool, resolution: Resolution) -> FaultOutcome {
+    match resolution {
+        Resolution::Unhandled => FaultOutcome::NotFile,
+        Resolution::Signal(signal) => FaultOutcome::Signal(signal),
+        Resolution::OutOfMemory => FaultOutcome::OutOfMemory,
+        other if retried(from_user, other) => FaultOutcome::Resolved,
+        _ => FaultOutcome::NotFile,
+    }
+}
