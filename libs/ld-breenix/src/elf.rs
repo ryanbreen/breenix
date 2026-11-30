@@ -260,6 +260,39 @@ impl<'a> Image<'a> {
         }
     }
 
+    /// Inspect an un-sized table through the end of its readable file segment.
+    /// The view stays local to parsing; only file_at may retain mapped bytes.
+    pub fn inspect_file_tail<T>(
+        self,
+        address: u64,
+        source: u64,
+        inspect: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, Error<'a>> {
+        for segment in self.segments() {
+            let segment = segment?;
+            if segment.kind != PT_LOAD || segment.flags & PF_R == 0 {
+                continue;
+            }
+            if let Some(delta) = segment.contains(address, 1, segment.file_size) {
+                let size = segment.file_size - delta;
+                let offset = segment.offset + delta;
+                let data = if self.mapped.is_some() {
+                    let size = usize::try_from(size)
+                        .ok()
+                        .filter(|&len| len <= isize::MAX as usize)
+                        .ok_or_else(|| self.at(source, ErrorKind::Bounds))?;
+                    // SAFETY: from_mapped supplies readable PT_LOADs during
+                    // parsing. The callback borrows the view for this call.
+                    unsafe { core::slice::from_raw_parts((self.bias + address) as *const u8, size) }
+                } else {
+                    self.file.slice(offset, size)?.data
+                };
+                return Ok(inspect(data));
+            }
+        }
+        Err(self.at(source, ErrorKind::Bounds))
+    }
+
     pub fn file_offset(self, address: u64, size: u64, source: u64) -> Result<u64, Error<'a>> {
         for segment in self.segments() {
             let segment = segment?;

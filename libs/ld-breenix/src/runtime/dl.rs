@@ -6,6 +6,8 @@ use super::{
 };
 use crate::dl_abi::{DlInfo, DlRuntime, ObjectInfo};
 use crate::elf::{Bytes, PT_LOAD};
+use crate::object::{ResolutionCache, Resolver};
+use crate::symbol_hash::SymbolName;
 use crate::InitState;
 use core::cell::{OnceCell, UnsafeCell};
 use core::ffi::{c_char, c_int, CStr};
@@ -32,6 +34,7 @@ struct Registry {
     interpreter_info: ObjectInfo,
     page: u64,
     modules: usize,
+    symbol_cache: ResolutionCache<'static, u64>,
 }
 
 impl Registry {
@@ -68,6 +71,8 @@ impl Registry {
         let entry = &mut self.entries[index];
         entry.references = entry.references.checked_add(1)?;
         if global {
+            // Promotion can insert an earlier definition in the global scope.
+            self.symbol_cache = ResolutionCache::new();
             for slot in self.group(index) {
                 self.entries[slot].global = true;
             }
@@ -75,24 +80,36 @@ impl Registry {
         Some(index + 1)
     }
 
-    fn symbol(&self, handle: usize, name: &[u8]) -> Option<u64> {
-        if handle == 0 || (handle == GLOBAL_HANDLE && self.global_references != 0) {
-            Object::lookup_scope(
+    fn symbol(&mut self, handle: usize, name: &[u8]) -> Option<u64> {
+        let query = SymbolName::new(name);
+        let global = handle == 0 || (handle == GLOBAL_HANDLE && self.global_references != 0);
+        let scope = if global {
+            0
+        } else {
+            self.object_handle(handle)? + 1
+        };
+        if let Some(address) = self.symbol_cache.get(scope, &query) {
+            return Some(address);
+        }
+        let (canonical_name, address) = if global {
+            Object::lookup_named_scope(
                 self.entries()
                     .iter()
                     .filter(|entry| entry.global)
                     .map(|entry| entry.object),
-                name,
+                &query,
             )
         } else {
-            Object::lookup_scope(
-                self.group(self.object_handle(handle)?)
-                    .map(|index| self.entries[index].object),
-                name,
+            Object::lookup_named_scope(
+                self.group(scope - 1).map(|index| self.entries[index].object),
+                &query,
             )
         }
-        .ok()
-        .flatten()
+        .ok()??;
+        // Caller-owned dlsym strings need not outlive this call. The symbol
+        // table name is resident alongside its definition.
+        self.symbol_cache.insert(scope, canonical_name, query.gnu(), address);
+        Some(address)
     }
 
     fn object_handle(&self, handle: usize) -> Option<usize> {
@@ -221,6 +238,7 @@ impl Registry {
             }
         }
 
+        let mut resolver = Resolver::new(&symbols[..symbol_count]);
         let mut pending = [None; OBJECTS];
         let mut modules = [TlsModule::default(); OBJECTS];
         let mut module_count = 0;
@@ -239,7 +257,7 @@ impl Registry {
             let identity = files.identity(object)?;
             let (dependencies, dependency_count) = dependencies(&scope, i, &slots);
             object
-                .relocate_with_module(&symbols[..symbol_count], module, |patch| {
+                .relocate_with_module(&mut resolver, module, |patch| {
                     // SAFETY: relocation bounds this store to a writable pending load.
                     unsafe { (patch.address as *mut u64).write_unaligned(patch.value.to_le()) };
                 })
@@ -494,6 +512,7 @@ pub(super) unsafe fn publish_initial(
         interpreter_info,
         modules,
         page,
+        symbol_cache: ResolutionCache::new(),
     };
     // SAFETY: this is the initial thread before the ABI table is published.
     unsafe { STATE.registry.get().write(Some(registry)) };

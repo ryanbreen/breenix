@@ -484,9 +484,10 @@ fn relocate_and_initialize(stack: *const usize, auxv: &Auxv) {
         files.open(path, &[])
     })
     .unwrap_or_else(|error| fail(error));
+    let mut resolver = crate::object::Resolver::new(scope.objects());
     for object in scope.objects() {
         object
-            .relocate(scope.objects(), |patch| {
+            .relocate_initial(&mut resolver, |patch| {
                 // SAFETY: the relocation core bounds this store to the object's writable PT_LOAD.
                 unsafe { (patch.address as *mut u64).write_unaligned(patch.value.to_le()) };
             })

@@ -8,6 +8,7 @@ mod object;
 #[cfg(feature = "interpreter")]
 pub mod runtime;
 mod scope;
+mod symbol_hash;
 #[path = "../../libbreenix-libc/src/tls_module.rs"]
 pub mod tls_module;
 #[path = "../../libbreenix-libc/src/tls_variant_i.rs"]

@@ -20,7 +20,11 @@ syscall and startup code through the interpreter feature.
   The scope coalesces dependencies with the same canonical pathname.
   Additional search policy, including privileged-exec rules, belongs to the
   interpreter.
-- SysV `DT_HASH` lookups select the first eligible definition in scope.
+- Name lookups select the first eligible definition in scope. An object with
+  `DT_GNU_HASH` first checks the Bloom filter, then the chain hash, then the
+  name. Objects with only `DT_HASH` use SysV buckets and chains. Each
+  relocation batch caches scope lookups by complete name.
+  [GNU Hash ELF Sections](https://blogs.oracle.com/solaris/gnu-hash-elf-sections).
   Local and non-preemptible references bind within their defining object.
   For eager relocation, `R_X86_64_RELATIVE` computes `B + A`,
   `R_X86_64_GLOB_DAT` and `R_X86_64_JUMP_SLOT` store `S`, and
@@ -44,7 +48,7 @@ syscall and startup code through the interpreter feature.
   byte range from `PT_GNU_RELRO`. The interpreter applies page protections
   after relocation and before running constructors.
 
-The input profile uses RELA and SysV hash tables. Other relocation types,
+The input profile uses RELA and GNU or SysV hash tables. Other relocation types,
 symbol versioning, `DT_INIT`, text relocations, symbolic lookup, and legacy
 RPATH without RUNPATH are outside this unit. Shared loads occupy distinct
 virtual pages and GNU_RELRO ends on a page boundary. Secure exec needs a
@@ -84,7 +88,9 @@ interpreter. Opening a known name or file identity shares its handle.
 New groups use the same dependency search, relocation, RELRO and initializer
 paths as the startup group. Both `RTLD_NOW` and `RTLD_LAZY` relocate
 eagerly. Global lookup follows load order. Lookup through an object handle
-starts with that object and walks its dependencies breadth-first.
+starts with that object and walks its dependencies breadth-first. The process
+caches successful `dlsym` lookups by scope and name. An `RTLD_GLOBAL` promotion
+invalidates cached results so lookup observes the new load order.
 `dlclose` releases a handle reference, and the handle becomes invalid
 after the final reference is released. The loader retains successful mappings until
 process exit, including relocated TLS templates and unwind metadata.
