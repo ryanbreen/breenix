@@ -2037,7 +2037,7 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
     };
     let mut deadline_to_push = None;
     let entry_here = match block {
-        Block::Timer { wake_time_ns } => local.heap().iter().any(|&Reverse(entry)| entry == (wake_time_ns, tid)),
+        Block::Timer { wake_time_ns } => local.heap().holds(Reverse((wake_time_ns, tid))),
         _ => false,
     };
     {
@@ -2293,7 +2293,9 @@ pub(super) struct Spawned {
 static SPAWNED: AtomicPtr<Spawned> = AtomicPtr::new(core::ptr::null_mut());
 
 /// Move the boxes of the threads published since into `scheduler`'s thread
-/// list, oldest first. The scheduler-wide lock is held.
+/// list, oldest first. The scheduler-wide lock is held, and perhaps no
+/// run-queue lock (`reclaim`), so each thread brings the room it reserved
+/// before it was published (`Scheduler::admit_reserved`).
 #[cfg(target_arch = "x86_64")]
 pub(super) fn splice_spawned(scheduler: &mut Scheduler) {
     let mut node = SPAWNED.swap(core::ptr::null_mut(), Ordering::AcqRel);
@@ -2303,7 +2305,7 @@ pub(super) fn splice_spawned(scheduler: &mut Scheduler) {
         // once, here, by the swap above.
         let Spawned { thread, room, next } = *unsafe { Box::from_raw(node) };
         node = next;
-        scheduler.admit_thread(thread, room);
+        scheduler.admit_reserved(thread, room);
     }
     scheduler.threads[start..].reverse();
 }

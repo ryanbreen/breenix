@@ -3558,6 +3558,87 @@ Check first, two checks, red on e79b2f6e7:
 No boot: the change has no timing, hardware or publication-order effect those checks leave open
 (DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
 
+#### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
+
+Issue #3369 was filed at 8faaf018e. There, `Completion::sleep` published `BlockedOnIO` with a
+deadline, and both block paths pushed it into a growable `BinaryHeap` with an infallible push. E1-13
+(#3371, DEV-94(2)) has since put the deadline's storage in room reserved before the command exists:
+
+- `Scheduler::reserve_admission_capacity` reserves one entry per listed or reserved thread in each
+  of the MAX_CPUS `DeadlineHeap`s, under the whole scheduler. `reserve_admission` returns its refusal
+  as `ENOMEM` or `EAGAIN` at fork, clone and spawn, before the thread is published.
+- A thread has at most one live deadline. A push into a full heap first drops, in place, the entries
+  that no longer time out a wait, and any repeats (`DeadlineHeap::compact`). Room for the new entry is
+  then left, so a push into a full heap does not allocate.
+
+The 5 producers that push into these heaps, each through `push_deadline` on its path:
+
+- the whole-scheduler path (`scheduler.rs`): `block_current_for_timer`, `block_current_for_io_publish`
+  (ARM64's waitqueue waits, and through `block_current_for_io_with_timeout` an I/O wait taken when
+  `with_current` has no run-queue lock) and `block_current_for_compositor`;
+- a CPU's run-queue lock (`rq::block_current`): `Block::Timer` and `Block::Io`, which take the
+  `with_current` waits once the run-queue locks are live. That covers `Completion::sleep` for AHCI,
+  VirtIO block and NVMe, nanosleep, sigtimedwait and the kernel threads' timed sleeps.
+
+Interval and POSIX timers keep their own reserved list and fixed table. The fine-deadline tables
+(`request_wakeup`, `ClockEvent::request`) are fixed arrays that report a full table.
+
+Reading those producers found one defect in E1-13's mechanism. A compaction drops the entry of a wait
+a wake ended, and the thread's `timer_pop` record still says that entry is armed. A sleep stopped and
+continued at the same deadline skips its push when the record says armed.
+`rq::block_current` also checks that this CPU's heap holds the entry, but
+`Scheduler::block_current_for_timer` did not, so after a compaction its sleep had no entry and its
+deadline did not expire. The fix adds `DeadlineHeap::holds`, which both deciders and
+`DeadlineHeap::push` use, and the whole-scheduler path checks this CPU's heap as the run-queue path
+does. That path takes timed sleeps before the run-queue locks are live, and from callers that hold the
+whole scheduler (the `boot_tests` and `coreproof` drivers), so the defect was latent. Timeout, wake and
+DMA custody are unchanged, and no lock is added.
+
+Deviations, one sentence of reason each:
+
+- The mechanism is E1-13's admission reservation, DEV-110(2)'s first option, and no new structure is
+  added, because that reservation is made before the thread exists, which is before any of its
+  commands are submitted, and it covers the 5 producers above, not only block completion.
+- The check for growth under refusal is green on the parent, because E1-13 already closed that path;
+  the check that is red on the parent is the re-arm defect above.
+- The inventory rows for `push_deadline` in `scheduler.rs` and `rq.rs`, and for `DeadlineHeap::push`,
+  were already converted by E1-13. They stay converted, and `DeadlineHeap::holds` does not allocate.
+- The review of PR #3386 found a hole in E1-13's x86_64 mechanism, also present on the parent. It is
+  closed here in the existing structure because it needs only a different order, not a new lock or
+  interface. The boot form `scheduler::spawn` published into `SPAWNED` with no reserved room (init
+  takes this form from console start). `rq::reclaim`, the idle loop's pass, then spliced the thread
+  holding the scheduler-wide lock alone, and `reserve_admission_capacity` grew the MAX_CPUS ready
+  queues and timer heaps without those CPUs' run-queue locks, while another CPU could be pushing a
+  block wait's deadline into its own heap. A refusal there also stopped the kernel. Now the boot form
+  reserves its room under the whole scheduler before it publishes (`reserve_room`, which
+  `reserve_admission` also uses). The splice admits only counted room (`Scheduler::admit_reserved`),
+  so the inventory's `converted` status for `push_deadline` holds on x86_64 as well. The boot form
+  still stops the kernel on a refusal, now under the whole scheduler before publication (plan 7.4).
+
+Checks:
+
+- `kmem-host-tests deadline_heap a_command_in_flight_publishes_its_deadline_with_memory_refused` is
+  #3369's acceptance check. It drives the production `DeadlineHeap` with the test thread's allocator
+  returning null. It fills a heap reserved for 8 threads with entries of ended waits, so that a push
+  would have to grow it. A block waiter then publishes its deadline with its command in flight, while
+  64 other waits compact the heap around it. With the completion arriving, the command retires and is
+  not timed out. With no completion, the expiry pass at its deadline times it out. In both cases the
+  allocator counts 0 attempts, and the heap's capacity and buffer do not change. It passes on the
+  parent. Made to allocate in its compaction, it aborts.
+  claim-lint:ok: the abort is a scratch edit of deadline_heap.rs's compact run once and reverted, recorded in this PR's body.
+- Red on the parent: `e1_13_lifecycle a_rearmed_timed_wait_counts_its_entry_only_while_the_heap_holds_it`
+  (fails on `scheduler.rs`'s `block_current_for_timer`), and `deadline_heap
+  a_rearmed_sleep_keeps_its_deadline_after_a_compaction`, which does not compile without
+  `DeadlineHeap::holds`. The model test stops a sleep and lets another thread's push compact the full
+  heap, which drops the sleep's entry. The re-armed sleep then pushes again, and the expiry ends it at
+  its deadline.
+- Red on 158e10458: `e1_13_lifecycle x86_spawned_threads_are_published_with_reserved_room`. It fails
+  on the boot form's `spawn_x86(thread, AdmissionRoom::unreserved(), ...)`. It also requires that the
+  boot form reserve before it publishes, and that `splice_spawned` admit only through
+  `admit_reserved`, which refuses uncounted room and does not reserve.
+
+No boot (DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
+
 ### E1-21: the compile-time end state
 
 - Change:
