@@ -261,8 +261,8 @@ mod tests {
         assert_eq!(recv(&receiver, 16, 0).1.data, b"late");
     }
 
-    /// A port-unreachable error refused by IP output is counted and sends
-    /// nothing, so it gives its rate-limit allowance back: the next datagram
+    /// A port-unreachable error refused by IP output is counted, does not go
+    /// out, and gives its rate-limit allowance back: the next datagram
     /// to a closed port draws its error, and the one after is still limited.
     #[test]
     fn e1_16_refused_icmp_error_returns_its_allowance() {

@@ -2485,6 +2485,23 @@ E1-16 follow-up, the #3348 review and DEV-111(3b) (DEV-39(2)):
 - The two TCP rows (`net/tcp/buckets.rs`, `net/tcp/receive.rs`) change only their status, because
   E10 PR 6 (#3365) restructures those files and their sites already reserve before publishing.
 
+From #3388's review:
+
+- The pending-ARP queue moves unchanged out of `net/mod.rs` into `net/arp_pending.rs`, with its own
+  inventory row, because net-host-tests can compile that file and no host harness compiles `net/mod.rs`.
+- Its flush no longer zeroes `LOOPBACK_QUEUE_BYTES`, a line copied from the loopback queue's take that let
+  sends past the 1 MiB loopback bound while loopback packets were still queued.
+- A replayed packet whose send fails is dropped and counted instead of requeued, because the ARP cache
+  now holds its hop's address, so later sends bypass the queue and the packet waited uncounted for another
+  ARP packet from that hop or its expiry. A requeue into a queue other contexts refilled counts the rest,
+  as a refused slot already did. The counter becomes `ARP_PENDING_DROPS` (`arp_pending_drops`): accepted
+  packets dropped before the device took them, other than by expiry.
+- TCP's `send_user` (write, send, sendto) maps the wait's refused registration to ENOBUFS, as TCP's
+  `sendmsg` already did. tcp-host-tests' wait shim can refuse a registration as the kernel's does.
+- A port-unreachable error that IP output refuses gives back the rate-limit allowance it took, unless
+  another error moved the limit since, because the error did not go out and the next one would otherwise
+  be limited for up to 100 ticks.
+
 Left for E10 PR 6 (#3365), whose files hold the code, from the #3348 review:
 
 - A segment that would exceed the span cap (`MAX_SPANS`) is refused whole and counted in
@@ -2495,7 +2512,7 @@ Left for E10 PR 6 (#3365), whose files hold the code, from the #3348 review:
   urgent-pointer and OOB rollback have no check. The send check covers only the first allocation, not a
   segment build or batch output refusal after admission, where the call must return the accepted count
   with the bytes queued and the timer armed.
-- The UDP, ICMP and ARP requeue drop counters are printed only by `dump_loopback_state`. A proc file for
+- The UDP, ICMP and ARP pending drop counters are printed only by `dump_loopback_state`. A proc file for
   them is a `fs/procfs` change (lane A's tree), and the existing `/proc/net/tcp_stats` text is the file
   E10 PR 6 extends.
 
@@ -2504,6 +2521,12 @@ Left elsewhere:
 - `send_all`'s staging buffer (`syscall/socket.rs`, E1-11's row) still reports ENOMEM before a UDP or Unix
   send reaches its protocol. [send(2)](https://man7.org/linux/man-pages/man2/send.2.html) lists ENOMEM, so
   the errno is the man page's, and removing that copy is E3's design (the staging-copies row of section 8).
+- A refused copy of a Unix destination name (`socket/addr.rs` `owned_name`, read by `sys_sendto` and
+  `sys_sendmsg` before the protocol) reports ENOMEM, which send(2) lists. It is one of the syscall layer's
+  argument copies, beside `read_iovecs` and `read_rights` (E1-11's row) and `clone_send_rights` (E1-14a's)
+  in `sys_sendmsg`, each ENOMEM, and the inventory's `socket/addr.rs` row names ENOMEM. Mapping only this
+  copy to ENOBUFS would give one `sendmsg` call two errnos for the same refusal depending on which copy
+  met it, so E1-16's ENOBUFS rule stays with the protocols' own buffers.
 - A device refusal of the wire copy of an IPv4 broadcast (`net/mod.rs` `ip_output`) is still not counted
   after loopback accepted the datagram. It is a device refusal, not an allocation, so E1-16 leaves it.
 

@@ -23,7 +23,7 @@ fn queue(hop: [u8; 4]) {
 }
 
 /// Start each check at its own time with an empty queue, and leave it empty:
-/// every packet still queued expires at the next flush.
+/// a packet still queued expires at the next flush, a million ms on.
 struct Fresh;
 
 impl Fresh {
