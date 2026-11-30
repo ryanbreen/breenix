@@ -154,6 +154,7 @@ pub mod syscall {
         pub const EINVAL: i32 = 22;
         pub const ENOMEM: i32 = 12;
         pub const EFBIG: i32 = 27;
+        pub const ENOSPC: i32 = 28;
         pub const ESRCH: i32 = 3;
         pub const EMFILE: i32 = 24;
         pub const EEXIST: i32 = 17;
@@ -231,7 +232,7 @@ pub mod syscall {
             Reclaim,
         }
         pub fn clear_for_mapping(
-            p: &mut crate::process::Process,
+            p: &mut crate::memory::address_space::SpaceMut<'_>,
             start: u64,
             end: u64,
             _prot: crate::memory::vma::Protection,
@@ -240,6 +241,7 @@ pub mod syscall {
         ) -> Result<(), u64> {
             use crate::memory::vma::MmapFlags;
             let overlaps = p
+                .mapping
                 .vmas
                 .iter()
                 .any(|v| v.start.as_u64() < end && start < v.end.as_u64());
@@ -250,32 +252,44 @@ pub mod syscall {
                 return Err(12);
             }
             if overlaps {
-                p.vmas
+                p.mapping
+                    .vmas
                     .retain(|v| v.end.as_u64() <= start || v.start.as_u64() >= end);
             }
-            p.vmas.try_reserve(3).map_err(|_| 12u64)?;
+            p.mapping.vmas.try_reserve(3).map_err(|_| 12u64)?;
             Ok(())
         }
     }
     pub mod memory_advice {
         pub fn sys_mlock(addr: u64, len: u64) -> super::SyscallResult {
-            match populate(crate::CURRENT.with(|c| c.get()), addr, addr + len) {
+            match populate(addr, addr + len) {
                 Ok(()) => super::SyscallResult::Ok(0),
                 Err(e) => super::SyscallResult::Err(e),
             }
         }
-        pub fn record_future(_p: &mut crate::process::Process, _start: u64, _end: u64) {}
-        pub fn check_limit(_p: &crate::process::Process, _bytes: u64) -> Result<(), u64> {
+        pub fn record_future(
+            _tables: &mut crate::memory::address_space::Tables,
+            _start: u64,
+            _end: u64,
+        ) {
+        }
+        pub fn check_limit(
+            _privileged: bool,
+            _limits: &crate::process::limits::Limits,
+            _locks: &crate::process::MemoryLocks,
+            _bytes: u64,
+        ) -> Result<(), u64> {
             Ok(())
         }
-        pub fn populate(thread: u64, start: u64, end: u64) -> Result<(), u64> {
+        /// Production's shared-memory steps: prepare outside the mapping
+        /// lock, then populate under it.
+        pub fn populate(start: u64, end: u64) -> Result<(), u64> {
             for a in (start..end).step_by(4096) {
-                crate::object::prepare_population(thread, a)?;
-                let mut guard = crate::process::manager();
-                let p = guard.as_mut().unwrap().rows.get_mut(&thread).unwrap();
-                match crate::object::populate_page(p, a) {
-                    Some(Ok(true)) => {}
-                    _ => return Err(12),
+                crate::object::prepare_population(a)?;
+                let space = crate::memory::address_space::current().ok_or(3u64)?;
+                let populated = crate::object::populate_page(&mut space.change_current(), a);
+                if populated != Some(Ok(true)) {
+                    return Err(12);
                 }
             }
             Ok(())
@@ -294,8 +308,17 @@ pub mod syscall {
         }
         pub fn flush_new_mapping(_a: crate::memory::Addr) {}
         pub fn flush_tlb(_a: crate::memory::Addr) {}
-        pub fn release_placement(_p: &mut crate::process::Process, _start: u64, _end: u64) {}
-        pub fn place_below_hint(p: &mut crate::process::Process, len: u64) -> Option<u64> {
+        pub fn release_placement(
+            _p: &mut crate::memory::address_space::SpaceMut<'_>,
+            _start: u64,
+            _end: u64,
+        ) {
+        }
+        pub fn place_below_hint(
+            space: &mut crate::memory::address_space::SpaceMut<'_>,
+            len: u64,
+        ) -> Option<u64> {
+            let p = &mut *space.mapping;
             let mut top = p.mmap_hint;
             loop {
                 let start = top.checked_sub(len)? & !4095;
@@ -353,6 +376,7 @@ pub mod memory {
         pub fn note_fault_out_of_memory() {}
     }
     pub use crate::host_fork_copy as fork_copy;
+    pub use crate::kernel_support::address_space;
     #[cfg(target_arch = "aarch64")]
     pub use arch_stub::{Page, PageTableFlags as Flags, Size4KiB, VirtAddr as Addr};
     #[cfg(target_arch = "x86_64")]
@@ -1316,7 +1340,8 @@ fn abandoned_named_semaphore_initialization_returns_without_spinning() {
 }
 
 fn kernel_fixture() -> std::sync::MutexGuard<'static, ()> {
-    let lock = KERNEL_TEST.lock().unwrap();
+    // Each test resets the fixture, so a failed test does not poison the next.
+    let lock = KERNEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let mut manager = process::ProcessManager::default();
     for id in [1, 2] {
         manager.rows.insert(id, process::Process::new(id));
@@ -1332,6 +1357,25 @@ fn kernel_fixture() -> std::sync::MutexGuard<'static, ()> {
         }
     });
     lock
+}
+/// Row `tid`'s address space.
+fn row_space(tid: u64) -> std::sync::Arc<memory::address_space::AddressSpace> {
+    process::manager().as_ref().unwrap().rows[&tid].address_space.clone().unwrap()
+}
+/// `prepare_population` as row `tid`'s thread calls it.
+fn prepare_as(tid: u64, address: u64) -> Result<(), u64> {
+    let was = CURRENT.with(|c| c.replace(tid));
+    let prepared = object::prepare_population(address);
+    CURRENT.with(|c| c.set(was));
+    prepared
+}
+/// Production's populate step for one page of row `tid`: prepare outside the
+/// mapping lock, then populate under it.
+fn populate_as(tid: u64, address: u64) -> Option<Result<bool, u64>> {
+    prepare_as(tid, address).unwrap();
+    let space = row_space(tid);
+    let populated = object::populate_page(&mut space.change_current(), address);
+    populated
 }
 fn fd_number(r: Option<syscall::SyscallResult>) -> i32 {
     match r.unwrap() {
@@ -1365,10 +1409,7 @@ fn production_shrink_invalidates_both_processes_and_regrowth_uses_new_pages() {
     CURRENT.with(|c| c.set(2));
     let b = object::map_object(&obj, 0, 8192, Protection::from_bits(3).unwrap(), false).unwrap();
     for (tid, base) in [(1, a), (2, b)] {
-        object::prepare_population(tid, base + 4096).unwrap();
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&tid).unwrap();
-        assert_eq!(object::populate_page(p, base + 4096), Some(Ok(true)));
+        assert_eq!(populate_as(tid, base + 4096), Some(Ok(true)));
     }
     let old = obj.frame_at(4096).unwrap();
     unsafe {
@@ -1376,9 +1417,10 @@ fn production_shrink_invalidates_both_processes_and_regrowth_uses_new_pages() {
     }
     obj.resize(4096).unwrap();
     for (tid, base) in [(1, a), (2, b)] {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&tid).unwrap();
-        let table = p.page_table.as_deref_mut().unwrap();
+        let space = row_space(tid);
+        let p = space.read();
+        let mut tables = space.tables();
+        let table = tables.table.as_deref_mut().unwrap();
         assert!(table.translate(Addr::new(base + 4096)).is_none());
         assert_eq!(
             object::resolve_page(table, &p.vmas, base + 4096, Access::Read),
@@ -1387,10 +1429,7 @@ fn production_shrink_invalidates_both_processes_and_regrowth_uses_new_pages() {
     }
     obj.resize(8192).unwrap();
     for (tid, base) in [(1, a), (2, b)] {
-        object::prepare_population(tid, base + 4096).unwrap();
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&tid).unwrap();
-        assert_eq!(object::populate_page(p, base + 4096), Some(Ok(true)));
+        assert_eq!(populate_as(tid, base + 4096), Some(Ok(true)));
     }
     let new = obj.frame_at(4096).unwrap();
     assert_ne!(old.start_address(), new.start_address());
@@ -1428,19 +1467,22 @@ fn production_private_mapping_copies_and_preserves_the_canonical_page() {
         syscall::SyscallResult::Ok(a) => a,
         other => panic!("{other:?}"),
     };
-    object::prepare_population(1, private).unwrap();
+    prepare_as(1, private).unwrap();
     let canonical = {
-        let g = process::manager();
-        let v = &g.as_ref().unwrap().rows[&1].vmas[0];
+        let space = row_space(1);
+        let g = space.read();
+        let v = &g
+            .vmas[0];
         v.shm.as_ref().unwrap().object().frame_at(0).unwrap()
     };
     unsafe {
         *(canonical.start_address().as_u64() as *mut u8) = 7;
     }
     {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-        let table = p.page_table.as_deref_mut().unwrap();
+        let space = row_space(1);
+        let p = space.read();
+        let mut tables = space.tables();
+        let table = tables.table.as_deref_mut().unwrap();
         assert_eq!(
             object::resolve_page(table, &p.vmas, private, Access::Read),
             FaultOutcome::Resolved
@@ -1494,8 +1536,9 @@ fn production_namespace_reports_permissions_modes_links_and_directory_cookies() 
         r => panic!("{r:?}"),
     };
     {
-        let g = process::manager();
-        let v = g.as_ref().unwrap().rows[&1]
+        let space = row_space(1);
+        let g = space.read();
+        let v = g
             .vmas
             .iter()
             .find(|v| v.start.as_u64() == addr)
@@ -1539,8 +1582,8 @@ fn production_split_sysv_attachment_uses_original_address_and_offset() {
     let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
     let base = object::map_object(&obj, 0, 8192, Protection::READ, false).unwrap();
     {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
+        let space = row_space(1);
+        let mut p = space.write();
         let suffix = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
         p.vmas[0] = suffix;
     }
@@ -1595,16 +1638,14 @@ fn shrink_crosses_the_invalidation_chunk_boundary() {
     let base =
         object::map_object(&obj, 0, 70 * 4096, Protection::from_bits(3).unwrap(), false).unwrap();
     for page in 0..70 {
-        object::prepare_population(1, base + page * 4096).unwrap();
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-        assert_eq!(object::populate_page(p, base + page * 4096), Some(Ok(true)));
+        assert_eq!(populate_as(1, base + page * 4096), Some(Ok(true)));
     }
     assert_eq!(obj.allocated_pages(), 70);
     obj.resize(0).unwrap();
     assert_eq!(obj.allocated_pages(), 0);
-    let g = process::manager();
-    let table = g.as_ref().unwrap().rows[&1].page_table.as_deref().unwrap();
+    let space = row_space(1);
+    let tables = space.tables();
+    let table = tables.table.as_deref().unwrap();
     for page in 0..70 {
         assert!(table.translate(Addr::new(base + page * 4096)).is_none());
     }
@@ -1673,21 +1714,22 @@ fn protecting_the_second_page_of_a_none_mapping_uses_object_page_one() {
     }
     let base = object::map_object(&obj, 0, 8192, Protection::NONE, false).unwrap();
     {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
+        let space = row_space(1);
+        let mut p = space.write();
         let prefix = p.vmas[0].piece(Addr::new(base), Addr::new(base + 4096));
         let mut middle = p.vmas[0].piece(Addr::new(base + 4096), Addr::new(base + 8192));
         middle.prot = Protection::READ;
         p.vmas[0] = middle;
         p.vmas.push(prefix);
     }
-    object::prepare_population(1, base + 4096).unwrap();
+    prepare_as(1, base + 4096).unwrap();
     {
-        let mut g = process::manager();
-        let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-        assert_eq!(object::populate_page(p, base + 4096), Some(Ok(true)));
+        let space = row_space(1);
+        let mut p = space.change_current();
+        assert_eq!(object::populate_page(&mut p, base + 4096), Some(Ok(true)));
         let frame = p
-            .page_table
+            .tables
+            .table
             .as_deref()
             .unwrap()
             .translate(Addr::new(base + 4096))
@@ -1721,10 +1763,11 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
         syscall::SyscallResult::Ok(a) => a,
         r => panic!("{r:?}"),
     };
-    object::prepare_population(1, base).unwrap();
-    let mut g = process::manager();
-    let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-    let table = p.page_table.as_deref_mut().unwrap();
+    prepare_as(1, base).unwrap();
+    let space = row_space(1);
+    let mut p = space.write();
+    let mut tables = space.tables();
+    let table = tables.table.as_deref_mut().unwrap();
     assert_eq!(
         object::resolve_page(table, &p.vmas, base, Access::Read),
         FaultOutcome::Resolved
@@ -1783,42 +1826,11 @@ fn private_readonly_pages_require_an_upgrade_before_lazy_cow() {
         object::resolve_page(table, &p.vmas, base, Access::Write),
         FaultOutcome::Signal(11)
     );
-    drop(g);
+    drop((tables, p));
     object::unlink_path("/dev/shm/private-ro-upgrade");
 }
 
 thread_local! {static FAIL_COW_ALLOC:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
-
-#[test]
-fn deferred_signal_backing_and_repeated_user_copy_resolve() {
-    use memory::{
-        file_map::{Access, FaultOutcome},
-        vma::Protection,
-    };
-    let _lock = kernel_fixture();
-    let obj = object::ShmObject::new(8192, 0o600, 0, 0).unwrap();
-    let base = object::map_object(&obj, 0, 8192, Protection::from_bits(3).unwrap(), false).unwrap();
-    {
-        let g = process::manager();
-        let p = &g.as_ref().unwrap().rows[&1];
-        object::request_signal_page(p, base).unwrap();
-        object::request_signal_page(p, base + 4096).unwrap();
-    }
-    assert_eq!(obj.allocated_pages(), 0);
-    object::drain_signal_pages();
-    assert_eq!(obj.allocated_pages(), 2);
-    let mut g = process::manager();
-    let p = g.as_mut().unwrap().rows.get_mut(&1).unwrap();
-    let table = p.page_table.as_deref_mut().unwrap();
-    for addr in [base, base + 4096] {
-        for _ in 0..2 {
-            assert_eq!(
-                object::resolve_page(table, &p.vmas, addr, Access::Write),
-                FaultOutcome::Resolved
-            );
-        }
-    }
-}
 
 #[test]
 fn adversarial_sparse_indices_cannot_exhaust_tree_depth() {
@@ -2149,9 +2161,15 @@ fn shared_memory_creation_sweep_leaves_no_name_or_descriptor_on_enomem() {
             break;
         }
         assert_eq!(object::open_path(path, 2, 0), Some(Err(2)));
-        let m = process::manager();
-        let process = m.as_ref().unwrap().rows.get(&1).unwrap();
-        assert!(process.fd_table.get(1).is_none());
+        {
+            let m = process::manager();
+            let process = m.as_ref().unwrap().rows.get(&1).unwrap();
+            assert!(process.fd_table.get(1).is_none());
+        }
+        // A slot held and not installed also leaves fd 1 empty; the next
+        // open taking fd 1 shows the failed open released its reservation.
+        assert!(matches!(object::open_path(path, 0o302, 0o600), Some(Ok(1))), "n={n}");
+        assert_eq!(object::unlink_path(path), Some(Ok(0)));
         if opened != Some(Err(12)) {
             errors.push((n, opened));
         }

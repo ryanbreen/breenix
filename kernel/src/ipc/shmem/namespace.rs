@@ -1,7 +1,7 @@
 //! /dev/shm hooks and descriptor methods shared by both syscall dispatchers.
 use super::{map_range, MappingOrigin, ShmObject};
 use crate::ipc::fd::{FdKind, FileDescriptor};
-use crate::ipc::object::IpcFile;
+use crate::ipc::object::{DirentBatch, IpcFile};
 use crate::irq_safe_mutex::IrqSafeMutex;
 use crate::memory::vma::{MmapFlags, Protection};
 use crate::syscall::{errno, fs::Stat, SyscallResult};
@@ -85,7 +85,8 @@ impl IpcFile for ShmDirectory {
             crate::task::scheduler::yield_current();
         };
         let batch = directory_entries(offset, count);
-        let result = batch.and_then(|bytes| {
+        let result = batch.and_then(|batch| {
+            let bytes = batch.as_bytes();
             crate::syscall::userptr::write_user_bytes(dirp, bytes.as_ptr(), bytes.len())
                 .map_err(|_| errno::EFAULT as u64)?;
             let next = if bytes.is_empty() {
@@ -216,7 +217,10 @@ impl IpcFile for ShmFile {
                 let offset = start + done as u64;
                 let part = (bytes.len() - done)
                     .min((super::PAGE_SIZE - offset % super::PAGE_SIZE) as usize);
+                // A page that cannot be backed is no room for the data:
+                // write(2) gives ENOSPC there and lists no ENOMEM.
                 if let Err(e) = self.object.write_page_locked(offset, &bytes[done..done + part]) {
+                    let e = if e == errno::ENOMEM as u64 { errno::ENOSPC as u64 } else { e };
                     return if done == 0 { Err(e) } else { Ok(done as u64) };
                 }
                 done += part;
@@ -580,58 +584,45 @@ pub fn access_path(
 
 // Linux dirent64: ino@0, next-cookie@8, reclen@16, type@18, name@19.
 // Monotonic inode cookies survive deletion/insertion without skipping a later
-// surviving entry. Dot entries use cookies 1 and 2.
+// surviving entry. Dot entries use cookies 1 and 2. A record that does not fit
+// ends the batch, or is EINVAL when the batch is still empty: a record is at
+// most 280 bytes, so only a `count` too small for it leaves the batch empty.
 fn dirent(
-    out: &mut Vec<u8>,
+    out: &mut DirentBatch,
     count: usize,
     ino: u64,
     cookie: u64,
     kind: u8,
     name: &str,
 ) -> Result<bool, u64> {
-    let len = (19 + name.len() + 1 + 7) & !7;
-    if len > count.saturating_sub(out.len()) {
-        return if out.is_empty() {
-            Err(errno::EINVAL as u64)
-        } else {
-            Ok(false)
-        };
+    if out.push(count, ino, cookie, kind, name.as_bytes()) {
+        Ok(true)
+    } else if out.is_empty() {
+        Err(errno::EINVAL as u64)
+    } else {
+        Ok(false)
     }
-    out.try_reserve(len).map_err(|_| errno::ENOMEM as u64)?;
-    let start = out.len();
-    out.resize(start + len, 0);
-    out[start..start + 8].copy_from_slice(&ino.to_ne_bytes());
-    out[start + 8..start + 16].copy_from_slice(&cookie.to_ne_bytes());
-    out[start + 16..start + 18].copy_from_slice(&(len as u16).to_ne_bytes());
-    out[start + 18] = kind;
-    out[start + 19..start + 19 + name.len()].copy_from_slice(name.as_bytes());
-    Ok(true)
 }
-fn directory_entries(offset: u64, count: usize) -> Result<Vec<u8>, u64> {
-    (|| {
-        let mut out = Vec::new();
-        // getdents may return a short batch. Reserve before the table lock;
-        // appending the bounded batch below cannot allocate with IRQs masked.
-        let count = count.min(64 * 1024);
-        out.try_reserve_exact(count)
-            .map_err(|_| errno::ENOMEM as u64)?;
-        if offset < 1 && !dirent(&mut out, count, 0x1000, 1, 4, ".")? {
-            return Ok(out);
+/// One getdents batch, staged on the stack under the table lock (IRQs
+/// masked), so the listing has no allocation to refuse.
+fn directory_entries(offset: u64, count: usize) -> Result<DirentBatch, u64> {
+    let mut out = DirentBatch::new();
+    if offset < 1 && !dirent(&mut out, count, 0x1000, 1, 4, ".")? {
+        return Ok(out);
+    }
+    if offset < 2 && !dirent(&mut out, count, 1, 2, 4, "..")? {
+        return Ok(out);
+    }
+    let names = SHM_NAMES.lock();
+    // Entries are kept in inode order even when creators prepare their
+    // candidates concurrently; cookies remain stable across unlink.
+    for entry in names.iter().filter(|e| e.cookie > offset.max(2)) {
+        let ino = entry.object.ino();
+        if !dirent(&mut out, count, ino, entry.cookie, 8, &entry.name)? {
+            break;
         }
-        if offset < 2 && !dirent(&mut out, count, 1, 2, 4, "..")? {
-            return Ok(out);
-        }
-        let names = SHM_NAMES.lock();
-        // Entries are kept in inode order even when creators prepare their
-        // candidates concurrently; cookies remain stable across unlink.
-        for entry in names.iter().filter(|e| e.cookie > offset.max(2)) {
-            let ino = entry.object.ino();
-            if !dirent(&mut out, count, ino, entry.cookie, 8, &entry.name)? {
-                break;
-            }
-        }
-        Ok(out)
-    })()
+    }
+    Ok(out)
 }
 
 /// Atomic hard-link publication lets libc initialize a private temporary
