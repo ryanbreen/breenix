@@ -2463,6 +2463,50 @@ The caller inventory comes first, in E1-4, so no runtime caller is left without 
   covers the socket-visible errno and receive FIN behavior because that harness already runs the
   production TCP connection and both send and receive entry points.
 
+E1-16 follow-up, the #3348 review and DEV-111(3b) (DEV-39(2)):
+
+- ARP builds its request and reply in a 60-byte stack frame (`net/arp.rs` `arp_frame`) instead of a
+  heap Ethernet frame, because a 28-byte ARP packet fits the 60-byte minimum frame. A refused allocation
+  can no longer drop the reply to a received request (an uncounted drop before) or the request an
+  unresolved send waits on, so ARP needs no drop counter.
+- Unix `getsockname` and `getpeername` report a refused name copy as ENOBUFS instead of ENOMEM, because
+  [getsockname(2)](https://man7.org/linux/man-pages/man2/getsockname.2.html) and
+  [getpeername(2)](https://man7.org/linux/man-pages/man2/getpeername.2.html) list ENOBUFS and no ENOMEM.
+  The helper send used for the same mapping is renamed `buffer_errno` because it now serves both.
+- A UDP send that waits for another send's cork flush reports ENOBUFS when registering its waiter is
+  refused, because the plan's send rule is ENOBUFS and the TCP and Unix sends already map the shared
+  wait's ENOMEM that way. The udp-host-tests wait models that registration and its IP output runs a
+  second send during a flush, since the host cannot block a thread on the kernel's wait.
+- The E1-16 guard now has the E1-17 shape: each allocation site in `net/` and `socket/` must lie in a
+  converted row and each E1-16 row must be converted, because the unconditional-only check passed a
+  `push`, `insert` or `extend` with no reservation. The 14 rows without a status are marked converted;
+  each reason names the reservation that backs its sites. A same-function `push` added later without a
+  reservation still passes, the scan's function granularity shared with the E1-17 guard.
+- The two TCP rows (`net/tcp/buckets.rs`, `net/tcp/receive.rs`) change only their status, because
+  E10 PR 6 (#3365) restructures those files and their sites already reserve before publishing.
+
+Left for E10 PR 6 (#3365), whose files hold the code, from the #3348 review:
+
+- A segment that would exceed the span cap (`MAX_SPANS`) is refused whole and counted in
+  `rx_admission_drops` with allocation refusals (`net/tcp/receive.rs`), where the uncovered pieces that
+  fit were saved before #3348. Separating the two counts and keeping the pieces that fit is a receive-state
+  change.
+- The tcp-host-tests receive check is red on the parent only for its missing counter; the FIN half and the
+  urgent-pointer and OOB rollback have no check. The send check covers only the first allocation, not a
+  segment build or batch output refusal after admission, where the call must return the accepted count
+  with the bytes queued and the timer armed.
+- The UDP, ICMP and ARP requeue drop counters are printed only by `dump_loopback_state`. A proc file for
+  them is a `fs/procfs` change (lane A's tree), and the existing `/proc/net/tcp_stats` text is the file
+  E10 PR 6 extends.
+
+Left elsewhere:
+
+- `send_all`'s staging buffer (`syscall/socket.rs`, E1-11's row) still reports ENOMEM before a UDP or Unix
+  send reaches its protocol. [send(2)](https://man7.org/linux/man-pages/man2/send.2.html) lists ENOMEM, so
+  the errno is the man page's, and removing that copy is E3's design (the staging-copies row of section 8).
+- A device refusal of the wire copy of an IPv4 broadcast (`net/mod.rs` `ip_output`) is still not counted
+  after loopback accepted the datagram. It is a device refusal, not an allocation, so E1-16 leaves it.
+
 #### E1-17 decisions (DEV-39(2), DEV-68)
 
 - The remaining scalar pipe read caller uses the existing fallible waiter API before blocking because
