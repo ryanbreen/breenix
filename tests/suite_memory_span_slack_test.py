@@ -42,7 +42,8 @@ mod time {
 /// A kernel whose memory is `OTHER` pages outside the span arenas plus each
 /// arena's spans, 512 frames apiece. A release gives back no empty span (each
 /// scenario sets the state op 6 leaves), and stamps each arena's shape with
-/// the release's epoch, as the kernel's complete release does.
+/// the release's epoch, as the kernel's complete release does: kmem prints
+/// the stamp, not the arenas' live shape.
 mod fixture {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,22 +52,44 @@ mod fixture {
     pub static OTHER: AtomicU64 = AtomicU64::new(0);
     /// Arenas 0, 1, 2 and the shared one: (spans, used bytes).
     pub static ARENAS: Mutex<[(u64, u64); 4]> = Mutex::new([(0, 0); 4]);
+    /// The arenas as the last release stamped them.
+    static STAMP: Mutex<[(u64, u64); 4]> = Mutex::new([(0, 0); 4]);
+    /// Another thread's step, run as the given free-count read (counting
+    /// from 1) starts, after the release before it has stamped the arenas.
+    static AT_FREE_READ: Mutex<Option<(u32, fn())>> = Mutex::new(None);
     const TOTAL: u64 = 100_000;
     pub fn now() -> u64 { NOW.load(Ordering::Relaxed) }
     pub fn advance(ms: u64) { NOW.fetch_add(ms, Ordering::Relaxed); }
     pub fn set(arena: usize, spans: u64, used: u64) { ARENAS.lock().unwrap()[arena] = (spans, used); }
+    pub fn at_free_read(read: u32, step: fn()) { *AT_FREE_READ.lock().unwrap() = Some((read, step)); }
     pub fn reset() {
         OTHER.store(0, Ordering::Relaxed);
         *ARENAS.lock().unwrap() = [(0, 0); 4];
+        *AT_FREE_READ.lock().unwrap() = None;
     }
     pub fn release_caches() -> Result<u64, String> {
         EPOCH.fetch_add(1, Ordering::Relaxed);
+        *STAMP.lock().unwrap() = *ARENAS.lock().unwrap();
         Ok(0)
     }
     pub fn read_to_string(path: &str) -> std::io::Result<String> {
-        let arenas = *ARENAS.lock().unwrap();
+        if path == "/proc/meminfo" {
+            let mut hook = AT_FREE_READ.lock().unwrap();
+            let fire = match hook.as_mut() {
+                Some((1, step)) => Some(*step),
+                Some((read, _)) => { *read -= 1; None }
+                None => None,
+            };
+            if let Some(step) = fire {
+                *hook = None;
+                drop(hook);
+                step();
+            }
+        }
+        let live = *ARENAS.lock().unwrap();
+        let arenas = *STAMP.lock().unwrap();
         let other = OTHER.load(Ordering::Relaxed);
-        let spans: u64 = arenas.iter().map(|(spans, _)| spans).sum();
+        let spans: u64 = live.iter().map(|(spans, _)| spans).sum();
         let epoch = EPOCH.load(Ordering::Relaxed);
         match path {
             "/proc/meminfo" => Ok(format!("MemFree: {} kB\nKernelHeapFree: 1024 kB\n",
@@ -98,11 +121,12 @@ const PAGE: u64 = 4096;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 4] = [
+    let scenarios: [(&str, fn()); 5] = [
         ("49-page live leak", a_live_leak_one_page_over_fails),
         ("6 KiB in a fresh span", six_kib_in_a_span_mapped_after_the_before_reading_passes),
         ("510 pages in a kept span", the_reviews_leak_in_a_kept_span_fails),
         ("two spans of slack", slack_growth_above_one_span_in_one_arena_fails),
+        ("49 pages between the stamp and the free count", an_allocation_between_the_stamp_and_the_free_count_counts),
     ];
     for (name, scenario) in scenarios {
         println!("scenario: {name}");
@@ -168,6 +192,21 @@ fn slack_growth_above_one_span_in_one_arena_fails() {
     let after = reading();
     let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
     assert!(!reclaimed, "an arena's slack grew by two spans and the reading passed: {line}");
+}
+
+/// The review of e2542277f: a fresh span holds 6 KiB at both of the after
+/// reading's stamps, and a worker allocates 49 more pages from it after the
+/// second stamp and before that reading's free count. The free count cannot
+/// see it (the span is mapped) and the stamps are equal, so a reading that
+/// pairs that free count with those stamps reads 2 short. Coherent, it is 51.
+fn an_allocation_between_the_stamp_and_the_free_count_counts() {
+    let before = reading();
+    fixture::set(2, 1, 6 << 10);
+    fixture::at_free_read(2, || fixture::set(2, 1, (6 << 10) + 49 * PAGE));
+    let after = reading();
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "49 pages allocated between a stamp and its free count passed: {line}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 51, "{line}");
 }
 '''.replace('@SOURCE@', source))
 
