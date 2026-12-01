@@ -1072,3 +1072,8 @@ The fixes follow the current production code through its original assertions.
   and `547f6c9d3` moved CE pause's guard there. The harness compiles those
   helpers against its counted preemption model because both entry depths must
   still publish at depth one and return to their original depth.
+- `gt710_icons_admission`. `f87aa4b48` moved the admitted-ID copy ahead of
+  admission, and `fa79a8745` and `3375e9e74` made writer and fence allocation
+  fallible. Extract through the start of setup and use the production fence
+  reservation and rows because the replay still measures successful admissions
+  and receipt handoffs. The wait bindings match `547f6c9d3` and `28fb2b4a2`.
