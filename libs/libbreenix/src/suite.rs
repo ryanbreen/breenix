@@ -1776,13 +1776,82 @@ fn emit_to(fd: Fd, line: &str) {
     bytes.push(b'\n');
     bytes.extend_from_slice(line.as_bytes());
     bytes.push(b'\n');
-    let mut rest = &bytes[..];
-    while !rest.is_empty() {
-        match io::write(fd, rest) {
-            Ok(n) if n > 0 => rest = &rest[n..],
-            _ => return,
+    write_record(fd, &bytes);
+}
+
+/// Write one whole record to `fd`, or stop this process saying why
+/// (`record_write_failed`): a record lost on the way to the host must not look like
+/// a run that went quiet (DEV-138).
+pub(super) fn write_record(fd: Fd, bytes: &[u8]) {
+    if let Err(error) = write_record_with(|rest| io::write(fd, rest), bytes) {
+        record_write_failed(fd, error);
+    }
+}
+
+/// Write `bytes` whole with `write`, going on after a short write and
+/// retrying an interrupted one. A refused write, or one that takes 0 bytes,
+/// is the error.
+fn write_record_with(mut write: impl FnMut(&[u8]) -> Result<usize, Error>, mut bytes: &[u8]) -> Result<(), Error> {
+    while !bytes.is_empty() {
+        match write(bytes) {
+            Ok(0) => return Err(Error::Os(crate::errno::Errno::EIO)),
+            Ok(n) => bytes = &bytes[n.min(bytes.len())..],
+            Err(Error::Os(crate::errno::Errno::EINTR)) => {}
+            Err(error) => return Err(error),
         }
     }
+    Ok(())
+}
+
+/// A record could not be written. Say so on the console device, or on
+/// stderr when the console cannot be opened or written, and exit with
+/// status 1. As PID 1 that ends the run where the failure happened. It does
+/// not allocate, since the sequence's records are written without
+/// allocating.
+fn record_write_failed(fd: Fd, error: Error) -> ! {
+    // `O_NOCTTY`, as `console_takes_screen` opens the console.
+    const O_NOCTTY: u32 = 0o400;
+    let Error::Os(errno) = error;
+    let mut buf = [0u8; 128];
+    let line = record_failure_line(&mut buf, fd.raw(), errno as i64);
+    let on_console = fs::open("/dev/console", fs::O_WRONLY | O_NOCTTY).is_ok_and(|console| {
+        let written = write_record_with(|rest| io::write(console, rest), line).is_ok();
+        let _ = io::close(console);
+        written
+    });
+    if !on_console {
+        let _ = write_record_with(|rest| io::write(Fd::STDERR, rest), line);
+    }
+    process::exit(1)
+}
+
+/// The line `record_write_failed` prints, built in `buf` without allocating.
+fn record_failure_line(buf: &mut [u8; 128], fd: u64, errno: i64) -> &[u8] {
+    fn put(buf: &mut [u8], at: &mut usize, bytes: &[u8]) {
+        let take = bytes.len().min(buf.len() - *at);
+        buf[*at..*at + take].copy_from_slice(&bytes[..take]);
+        *at += take;
+    }
+    fn number(buf: &mut [u8], at: &mut usize, mut value: u64) {
+        let mut digits = [0u8; 20];
+        let mut start = digits.len();
+        loop {
+            start -= 1;
+            digits[start] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        put(buf, at, &digits[start..]);
+    }
+    let mut at = 0;
+    put(buf, &mut at, b"\nSUITE_RECORD_WRITE_FAILED fd=");
+    number(buf, &mut at, fd);
+    put(buf, &mut at, b" errno=");
+    number(buf, &mut at, errno.unsigned_abs());
+    put(buf, &mut at, b": the suite runner stops\n");
+    &buf[..at]
 }
 
 /// The longest message a serial line carries.
