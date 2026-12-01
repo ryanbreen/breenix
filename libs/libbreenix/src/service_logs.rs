@@ -134,6 +134,50 @@ impl Lines {
     }
 }
 
+/// The kernel log ring's payload: kernel/src/log_buffer.rs's `LOG_BUFFER_SIZE` less the
+/// slot that tells a full ring from an empty one.
+pub const KMSG_RING_BYTES: usize = 32 * 1024 - 1;
+
+/// Reads `/proc/kmsg-sequence` snapshots for a follower.
+pub struct KmsgSnapshot;
+
+impl KmsgSnapshot {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Read the snapshot at `source` and hand `apply` its start and end offsets and bytes.
+    pub fn read(&mut self, source: &Path, apply: impl FnOnce(u64, u64, &[u8]) -> io::Result<()>) -> io::Result<()> {
+        let text = fs::read_to_string(source)?;
+        let (start, end, data) = decode_snapshot(&text)?;
+        apply(start, end, &data)
+    }
+}
+
+impl Default for KmsgSnapshot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A snapshot's start and end offsets and its bytes, from `BREENIX-KMSG 1 start=S end=E`
+/// and two hex digits per byte.
+fn decode_snapshot(snapshot: &str) -> io::Result<(u64, u64, Vec<u8>)> {
+    let (header, hex) = snapshot.split_once('\n').ok_or_else(invalid_cursor)?;
+    let fields: Vec<_> = header.split_whitespace().collect();
+    if fields.len() != 4 || fields[..2] != ["BREENIX-KMSG", "1"] { return Err(invalid_cursor()); }
+    let start = fields[2].strip_prefix("start=").and_then(|s| s.parse::<u64>().ok()).ok_or_else(invalid_cursor)?;
+    let end = fields[3].strip_prefix("end=").and_then(|s| s.parse::<u64>().ok()).ok_or_else(invalid_cursor)?;
+    let hex = hex.trim().as_bytes();
+    if hex.len() % 2 != 0 || end < start || (hex.len() / 2) as u64 != end - start {
+        return Err(invalid_cursor());
+    }
+    let data: Vec<u8> = hex.chunks_exact(2).map(|pair| {
+        std::str::from_utf8(pair).ok().and_then(|s| u8::from_str_radix(s, 16).ok()).ok_or_else(invalid_cursor)
+    }).collect::<io::Result<_>>()?;
+    Ok((start, end, data))
+}
+
 /// One snapshot consumer. The cursor commits the input offset, partial line and
 /// output identity/length together. Restore before retrying any failed apply:
 /// an append may have reached disk without its cursor.
@@ -311,24 +355,21 @@ impl KmsgFollower {
 
     pub fn apply(&mut self, snapshot: &str) -> io::Result<()> {
         if self.failed { return Err(io::Error::other("restore kernel log follower after an error")); }
-        let result = self.apply_snapshot(snapshot);
+        let result = decode_snapshot(snapshot).and_then(|(start, end, data)| self.apply_data(start, end, &data));
         self.failed = result.is_err();
         result
     }
 
-    fn apply_snapshot(&mut self, snapshot: &str) -> io::Result<()> {
-        let (header, hex) = snapshot.split_once('\n').ok_or_else(invalid_cursor)?;
-        let fields: Vec<_> = header.split_whitespace().collect();
-        if fields.len() != 4 || fields[..2] != ["BREENIX-KMSG", "1"] { return Err(invalid_cursor()); }
-        let start = fields[2].strip_prefix("start=").and_then(|s| s.parse::<u64>().ok()).ok_or_else(invalid_cursor)?;
-        let end = fields[3].strip_prefix("end=").and_then(|s| s.parse::<u64>().ok()).ok_or_else(invalid_cursor)?;
-        let hex = hex.trim().as_bytes();
-        if hex.len() % 2 != 0 || end < start || (hex.len() / 2) as u64 != end - start {
-            return Err(invalid_cursor());
-        }
-        let data: Vec<u8> = hex.chunks_exact(2).map(|pair| {
-            std::str::from_utf8(pair).ok().and_then(|s| u8::from_str_radix(s, 16).ok()).ok_or_else(invalid_cursor)
-        }).collect::<io::Result<_>>()?;
+    /// Read the kernel's snapshot at `source` (`/proc/kmsg-sequence`) through `snapshot`
+    /// and apply it.
+    pub fn follow(&mut self, snapshot: &mut KmsgSnapshot, source: &Path) -> io::Result<()> {
+        if self.failed { return Err(io::Error::other("restore kernel log follower after an error")); }
+        let result = snapshot.read(source, |start, end, data| self.apply_data(start, end, data));
+        self.failed = result.is_err();
+        result
+    }
+
+    fn apply_data(&mut self, start: u64, end: u64, data: &[u8]) -> io::Result<()> {
         if self.next < start {
             self.lines.finish("kernel", &mut self.log);
             if self.log.lost != 0 { return Err(io::Error::other("kernel log append failed")); }
