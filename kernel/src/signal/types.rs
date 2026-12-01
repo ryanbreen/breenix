@@ -307,6 +307,9 @@ impl SignalTable {
     }
 }
 
+/// `ThreadSignals::kernel_mark`'s flag: a kernel-mode stretch is open.
+const KERNEL_OPEN: u64 = 1 << 63;
+
 /// State owned by one thread, shared by its scheduler and process-table copies.
 /// Dispositions remain under the process manager; these words never take its lock.
 #[derive(Default)]
@@ -323,9 +326,24 @@ pub struct ThreadSignals {
     saved_mask_valid: AtomicBool,
     pub wait_set: AtomicU64,
     pub timer_pending: AtomicU64,
-    /// Packed monotonic microseconds and user-mode bit; zero while not dispatched.
+    /// Counter value (`time::tsc::read_tsc`) at the start of the uncharged
+    /// run interval, shifted left with the low bit set, or 0 while the thread
+    /// is not dispatched. Written under `charging`.
     pub cpu_clock: AtomicU64,
     pub in_user: AtomicBool,
+    /// This thread's kernel-mode counter ticks, as one word written by the
+    /// CPU running the thread, with plain stores, at its user/kernel
+    /// transitions. With `KERNEL_OPEN` set, a kernel-mode stretch is open and
+    /// the rest is its start less the ticks of the stretches before it, so
+    /// the total at counter value `t` is `t` less the rest; clear, it is the
+    /// total. One load reads a whole total (`kernel_ticks_at`).
+    kernel_mark: AtomicU64,
+    /// `kernel_ticks_at` the start of the uncharged run interval: set when
+    /// the interval opens and advanced by each charge, under `charging`.
+    kernel_charged: AtomicU64,
+    /// Held by the one charger of this thread's run interval
+    /// (`charge_run`, `start_run`), with interrupts masked.
+    charging: AtomicBool,
     /// ARM64 syscall lifetime, distinct from IRQ and EL0 fault accounting.
     pub in_syscall: AtomicBool,
     /// This thread's CPU time in user and in system mode, in nanoseconds:
@@ -683,6 +701,134 @@ impl ThreadSignals {
             in_user: AtomicBool::new(true),
             ..Self::default()
         }
+    }
+
+    /// The running thread's entry to kernel mode from user mode: a load, one
+    /// counter read and one store to its own word (gap plan M3).
+    #[inline]
+    pub(crate) fn enter_kernel_mode(&self) {
+        let mark = self.kernel_mark.load(Ordering::Relaxed);
+        if mark & KERNEL_OPEN == 0 {
+            self.open_kernel_stretch(mark, crate::time::tsc::read_tsc());
+        }
+    }
+
+    /// Open a kernel-mode stretch at counter value `now` over the closed
+    /// total `mark`.
+    #[inline]
+    fn open_kernel_stretch(&self, mark: u64, now: u64) {
+        self.kernel_mark.store(now.saturating_sub(mark) | KERNEL_OPEN, Ordering::Release);
+    }
+
+    /// The running thread's return to user mode: the open kernel-mode
+    /// stretch joins the total, by one store.
+    #[inline]
+    pub(crate) fn leave_kernel_mode(&self) {
+        let mark = self.kernel_mark.load(Ordering::Relaxed);
+        if mark & KERNEL_OPEN != 0 {
+            let now = crate::time::tsc::read_tsc();
+            self.kernel_mark.store(now.saturating_sub(mark & !KERNEL_OPEN), Ordering::Release);
+        }
+    }
+
+    /// The thread's kernel-mode ticks by counter value `now`, from one load.
+    /// A stretch stays open while its thread is off the CPU; that time is in
+    /// no run interval, since each interval starts from this total at its
+    /// own start (`start_run`).
+    #[inline]
+    fn kernel_ticks_at(&self, now: u64) -> u64 {
+        let mark = self.kernel_mark.load(Ordering::Acquire);
+        if mark & KERNEL_OPEN != 0 {
+            now.saturating_sub(mark & !KERNEL_OPEN)
+        } else {
+            mark
+        }
+    }
+
+    /// Become the one charger of this thread's run interval. The caller
+    /// masks interrupts, so an interrupt on the holder's CPU waits until the
+    /// holder lets go; it holds for the few loads and stores of
+    /// `charge_run` or `start_run` and takes no other lock. A charge that finds another charger
+    /// at work returns false (`wait` false): that charger covers the interval
+    /// up to about now. Ending or starting the interval (`wait` true) waits
+    /// for it.
+    fn begin_charge(&self, wait: bool) -> bool {
+        loop {
+            if !self.charging.swap(true, Ordering::Acquire) {
+                return true;
+            }
+            if !wait {
+                return false;
+            }
+            while self.charging.load(Ordering::Relaxed) {
+                core::hint::spin_loop();
+            }
+        }
+    }
+
+    fn end_charge(&self) {
+        self.charging.store(false, Ordering::Release);
+    }
+
+    /// Open the run interval: at the thread's dispatch, or (`only_if_stopped`)
+    /// at the first transition of a thread made current without one. A
+    /// thread dispatched inside the kernel with no kernel-mode stretch open (a
+    /// new thread) opens one here. Interrupts masked by the caller.
+    pub(crate) fn start_run(&self, only_if_stopped: bool) {
+        self.begin_charge(true);
+        if !only_if_stopped || self.cpu_clock.load(Ordering::Relaxed) == 0 {
+            let now = crate::time::tsc::read_tsc();
+            let mark = self.kernel_mark.load(Ordering::Relaxed);
+            if !self.in_user.load(Ordering::Relaxed) && mark & KERNEL_OPEN == 0 {
+                self.open_kernel_stretch(mark, now);
+            }
+            self.kernel_charged.store(self.kernel_ticks_at(now), Ordering::Relaxed);
+            self.cpu_clock.store((now << 1) | 1, Ordering::Release);
+        }
+        self.end_charge();
+    }
+
+    /// Charge the run interval up to now and end it (`stop`) or start the
+    /// next one there, returning its user and system nanoseconds if this
+    /// call charged an open interval. One counter value ends the interval
+    /// and reads the kernel-mode ticks, both in counter ticks, so the system
+    /// part is the kernel-mode ticks inside the interval and at most its
+    /// length. Interrupts masked by the caller.
+    pub(crate) fn charge_run(&self, stop: bool) -> Option<(u64, u64)> {
+        if !self.begin_charge(stop) {
+            return None;
+        }
+        let stamp = self.cpu_clock.load(Ordering::Acquire);
+        let split = if stamp == 0 {
+            None
+        } else {
+            let start = stamp >> 1;
+            let now = crate::time::tsc::read_tsc().max(start);
+            let charged = self.kernel_charged.load(Ordering::Relaxed);
+            let ran = now - start;
+            let kernel = self.kernel_ticks_at(now).saturating_sub(charged).min(ran);
+            self.kernel_charged.store(charged + kernel, Ordering::Relaxed);
+            self.cpu_clock.store(if stop { 0 } else { (now << 1) | 1 }, Ordering::Release);
+            let hz = crate::time::tsc::frequency_hz();
+            // Nanoseconds as differences of whole-count conversions, so
+            // rounding is not lost charge by charge.
+            let ran_ns = Self::ticks_ns(now, hz) - Self::ticks_ns(start, hz);
+            let system_ns = if kernel == ran {
+                ran_ns
+            } else {
+                (Self::ticks_ns(charged + kernel, hz) - Self::ticks_ns(charged, hz)).min(ran_ns)
+            };
+            Some((ran_ns - system_ns, system_ns))
+        };
+        self.end_charge();
+        split
+    }
+
+    fn ticks_ns(ticks: u64, hz: u64) -> u64 {
+        if hz == 0 {
+            return 0;
+        }
+        (u128::from(ticks) * 1_000_000_000 / u128::from(hz)) as u64
     }
 
     /// User and system nanoseconds charged to this thread so far.

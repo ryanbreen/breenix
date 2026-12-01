@@ -1931,7 +1931,28 @@ const CPU_STALL_TICKS: u64 = 2;
 /// in flight on the retiring stack. Requiring a second bump proves that CPU
 /// entered the scheduler through a later exception, which can only happen
 /// after the in-flight exception return and its old-stack restore completed.
-static SCHEDULING_EPOCHS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+///
+/// Each CPU's epoch has a cache line of its own and is written only by that
+/// CPU, with interrupts masked (`note_scheduling_epoch`), so the bump on
+/// each exception return is a load and a Release store to a line no other
+/// CPU writes (gap plan M3). Boot tests that advance other CPUs' epochs add
+/// to `FORCED_EPOCHS` instead, which `capture` sums in.
+#[repr(C, align(64))]
+struct EpochSlot(AtomicU64);
+
+static SCHEDULING_EPOCHS: [EpochSlot; MAX_CPUS] = [const { EpochSlot(AtomicU64::new(0)) }; MAX_CPUS];
+
+#[cfg(feature = "boot_tests")]
+static FORCED_EPOCHS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+
+/// CPU `cpu_id`'s epoch: its own bumps, plus any a boot test forced.
+#[inline(always)]
+fn scheduling_epoch(cpu_id: usize) -> u64 {
+    let own = SCHEDULING_EPOCHS[cpu_id].0.load(Ordering::Acquire);
+    #[cfg(feature = "boot_tests")]
+    let own = own.wrapping_add(FORCED_EPOCHS[cpu_id].load(Ordering::Acquire));
+    own
+}
 
 #[derive(Clone, Copy)]
 struct RetirementGrace {
@@ -1956,7 +1977,7 @@ impl RetirementSnapshot {
         let mut epochs = [0; MAX_CPUS];
         let mut online_mask = 0;
         for cpu_id in 0..MAX_CPUS {
-            epochs[cpu_id] = SCHEDULING_EPOCHS[cpu_id].load(Ordering::Acquire);
+            epochs[cpu_id] = scheduling_epoch(cpu_id);
             #[cfg(target_arch = "aarch64")]
             if crate::arch_impl::aarch64::smp::is_cpu_online(cpu_id) {
                 online_mask |= 1 << cpu_id;
@@ -2042,9 +2063,24 @@ pub(crate) fn retirement_grace_elapsed(target: &RetirementFence) -> bool {
 ///
 /// A single entry does not prove the handoff active at that entry has finished;
 /// reclamation targets require a second, subsequent entry on every online CPU.
+///
+/// `cpu_id` is the calling CPU, which runs this with interrupts masked: the
+/// slot's only writer, so a load and a Release store bump it, and the store
+/// orders the entry's earlier work before the new epoch as the read-modify-
+/// write did.
 pub fn note_scheduling_epoch(cpu_id: usize) {
-    if cpu_id < MAX_CPUS {
-        SCHEDULING_EPOCHS[cpu_id].fetch_add(1, Ordering::Release);
+    if let Some(slot) = SCHEDULING_EPOCHS.get(cpu_id) {
+        let epoch = slot.0.load(Ordering::Relaxed);
+        slot.0.store(epoch.wrapping_add(1), Ordering::Release);
+    }
+}
+
+/// Boot tests: advance CPU `cpu_id`'s epoch from another CPU, as if it had
+/// entered the scheduler.
+#[cfg(feature = "boot_tests")]
+pub fn force_scheduling_epoch(cpu_id: usize) {
+    if let Some(forced) = FORCED_EPOCHS.get(cpu_id) {
+        forced.fetch_add(1, Ordering::Release);
     }
 }
 
