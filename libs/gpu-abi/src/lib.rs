@@ -945,8 +945,12 @@ pub mod test_control {
     /// cached objects and each span arena's kept empty span back; returns
     /// how many entries were dropped. EAGAIN when the release was incomplete.
     pub const RELEASE_CACHES: u32 = 6;
+    /// Root only, `arg` a `TcStallExec` of its own size: hold one process
+    /// inside its next exec's image population until a kill or a release,
+    /// and report how the hold ended (`stall_exec`).
+    pub const STALL_EXEC: u32 = 7;
     /// The highest defined op; an op above it is EINVAL.
-    pub const LAST: u32 = RELEASE_CACHES;
+    pub const LAST: u32 = STALL_EXEC;
 
     pub mod resident_census {
         pub const BEFORE: u64 = 0;
@@ -954,6 +958,42 @@ pub mod test_control {
         pub const REPORT: u64 = 2;
         pub const DISCARD: u64 = 3;
     }
+}
+
+/// `test_control` `STALL_EXEC`'s actions (`TcStallExec::action`) and the
+/// states its `STATE` action reports (`TcStallExec::state`). One process is
+/// armed at a time. Outside `test_control`, whose `u32` constants are ops.
+pub mod stall_exec {
+    /// Arm for `pid`, replacing an armed process that has not stalled;
+    /// EBUSY while a process is held.
+    pub const ARM: u32 = 0;
+    /// Report `pid`'s state.
+    pub const STATE: u32 = 1;
+    /// Let a held process continue its exec, or disarm an armed one.
+    pub const RELEASE: u32 = 2;
+
+    /// Not the armed process, or no process is armed.
+    pub const IDLE: u32 = 0;
+    /// Armed: the process's next exec population will stall.
+    pub const ARMED: u32 = 1;
+    /// Held inside its exec's image population now.
+    pub const STALLED: u32 = 2;
+    /// A kill ended the hold, and the exec failed with EINTR.
+    pub const KILLED: u32 = 3;
+    /// A release ended the hold, and the exec went on.
+    pub const RELEASED: u32 = 4;
+    /// The point fired where the process could not park, and the exec went on.
+    pub const UNHELD: u32 = 5;
+}
+
+/// `test_control` `STALL_EXEC` (16 bytes). `state` is 0 on entry and is
+/// written back by the `STATE` action.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TcStallExec {
+    pub action: u32,
+    pub state: u32,
+    pub pid: u64,
 }
 
 /// `test_control` `ARM` (24 bytes).
@@ -987,7 +1027,7 @@ macro_rules! plain {
     };
 }
 
-plain!(Mode, Modes, SetMode, ModeReport, Caps, ContextCreate, Handle, ResourceCreate, Upload, Submit, Wait, Readback, Present, Counters, TcArm, TcFired);
+plain!(Mode, Modes, SetMode, ModeReport, Caps, ContextCreate, Handle, ResourceCreate, Upload, Submit, Wait, Readback, Present, Counters, TcArm, TcFired, TcStallExec);
 
 const _: () = {
     assert!(core::mem::size_of::<FormatCaps>() == 8);
@@ -1022,6 +1062,8 @@ const _: () = {
     assert!(core::mem::size_of::<Counters>() == 256);
     assert!(core::mem::size_of::<TcArm>() == 24);
     assert!(core::mem::size_of::<TcFired>() == 16);
+    assert!(core::mem::size_of::<TcStallExec>() == 16);
+    assert!(core::mem::offset_of!(TcStallExec, pid) == 8);
 };
 
 /// Fixed parameterized drawing catalogue.

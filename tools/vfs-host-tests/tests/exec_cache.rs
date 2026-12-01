@@ -72,14 +72,14 @@ fn image(loads: &[(u64, u64, u64, u64, u32)], length: usize) -> Vec<u8> {
 
 /// Text and rodata in two whole pages, then data whose last file page is
 /// partial, followed by 1 MiB of BSS.
-fn program() -> Vec<u8> {
+pub(super) fn program() -> Vec<u8> {
     image(&[
         (0, TEXT, 2 * PAGE, 2 * PAGE, PF_R | PF_X),
         (DATA_FILE, DATA, DATA_BYTES, DATA_BYTES + BSS, PF_R | PF_W),
     ], (DATA_FILE + DATA_BYTES) as usize)
 }
 
-fn fixture(bytes: &[u8]) -> (Arc<BreenFs<NoWait>>, Arc<VNode>) {
+pub(super) fn fixture(bytes: &[u8]) -> (Arc<BreenFs<NoWait>>, Arc<VNode>) {
     fixture_ranges(bytes, &[0..bytes.len()])
 }
 
@@ -263,7 +263,7 @@ fn exec<'a>(
     image
 }
 
-fn transfer(node: &VNode) -> Box<dyn MappingIo> {
+pub(super) fn transfer(node: &VNode) -> Box<dyn MappingIo> {
     node.filesystem.mapping_io(node).unwrap()
 }
 

@@ -21,9 +21,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use gpu_abi::{test_control as tc_op, test_point, Plain, TcArm, TcFired};
 
-use crate::syscall::errno::{EAGAIN, EFAULT, EINVAL, ENOSYS, EPERM};
+use crate::syscall::errno::{EAGAIN, EBUSY, EFAULT, EINVAL, ENOSYS, EPERM};
 use crate::syscall::SyscallResult;
 
+mod exec_stall;
 mod resident_census;
 
 /// Whether test controls are enabled for this boot. Written once, by `latch_init_program`.
@@ -250,9 +251,82 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
             }
             SyscallResult::Ok(block.released as u64)
         }
+        tc_op::STALL_EXEC => stall_exec_control(arg, len),
         // Op 4 is reserved. There is no operation that changes the latch.
         _ => err(EINVAL),
     }
+}
+
+/// Op 7's slot: the one process held inside its next exec's image population.
+static EXEC_STALL: exec_stall::ExecStall = exec_stall::ExecStall::new();
+/// Where a held exec parks; a release wakes it.
+static EXEC_STALL_WAKE: crate::task::waitqueue::WaitQueueHead = crate::task::waitqueue::WaitQueueHead::new();
+
+const _: () = {
+    use gpu_abi::stall_exec as abi;
+    assert!(exec_stall::IDLE == abi::IDLE && exec_stall::ARMED == abi::ARMED);
+    assert!(exec_stall::STALLED == abi::STALLED && exec_stall::KILLED == abi::KILLED);
+    assert!(exec_stall::RELEASED == abi::RELEASED && exec_stall::UNHELD == abi::UNHELD);
+};
+
+/// `STALL_EXEC` (root, `arg` a `TcStallExec`): arm a process, report its
+/// state, or release it. One process is armed at a time.
+fn stall_exec_control(arg: u64, len: u64) -> SyscallResult {
+    use gpu_abi::stall_exec as action;
+    let mut s: gpu_abi::TcStallExec = match read_arg(arg, len) {
+        Ok(s) => s,
+        Err(e) => return err(e),
+    };
+    if s.state != 0 {
+        return err(EINVAL);
+    }
+    match s.action {
+        action::ARM => {
+            if s.pid == 0 || s.pid > exec_stall::MAX_PID {
+                return err(EINVAL);
+            }
+            match EXEC_STALL.arm(s.pid) {
+                Ok(()) => SyscallResult::Ok(0),
+                Err(exec_stall::Busy) => err(EBUSY),
+            }
+        }
+        action::STATE => {
+            s.state = EXEC_STALL.state(s.pid);
+            match crate::syscall::userptr::copy_to_user(arg as *mut gpu_abi::TcStallExec, &s) {
+                Ok(()) => SyscallResult::Ok(0),
+                Err(_) => err(EFAULT),
+            }
+        }
+        action::RELEASE => {
+            if EXEC_STALL.release() {
+                EXEC_STALL_WAKE.wake_up();
+            }
+            SyscallResult::Ok(0)
+        }
+        _ => err(EINVAL),
+    }
+}
+
+/// Op 7's point, in `file_map::ExecImage::populate`: the process op 7 armed
+/// waits here, with the population it has made held, until a release or a
+/// kill; a kill is `Killed`, and the exec fails with EINTR. Any other process,
+/// and each process outside a suite boot, passes at once.
+pub(crate) fn exec_stall() -> Result<(), exec_stall::Killed> {
+    if !enabled() {
+        return Ok(());
+    }
+    let pid = crate::memory::address_space::current_pid();
+    EXEC_STALL.hold(pid, |held| {
+        use crate::task::park::{wait, WaitEnd, WaitMode};
+        loop {
+            match wait(&EXEC_STALL_WAKE, || !held(), None, WaitMode::Killable) {
+                Ok(WaitEnd::Killed) => return exec_stall::Wait::Killed,
+                Ok(WaitEnd::NoMemory) | Err(_) => return exec_stall::Wait::Unheld,
+                Ok(_) if !held() => return exec_stall::Wait::Released,
+                Ok(_) => {}
+            }
+        }
+    })
 }
 
 mod input_replay;

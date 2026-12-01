@@ -44,6 +44,19 @@ pub fn release_caches() -> Result<u64, Error> {
     Error::from_syscall(unsafe { raw_call(RELEASE_CACHES, core::ptr::null_mut(), 0) })
 }
 
+/// `STALL_EXEC` `action` (`gpu::abi::stall_exec`) for process `pid`: arm it
+/// so that its next exec is held in its image population, report its state,
+/// or release it. `STATE` returns the state; the others return 0.
+pub fn stall_exec(action: u32, pid: u64) -> Result<u32, Error> {
+    use crate::gpu::abi::{test_control::STALL_EXEC, TcStallExec};
+    let mut s = TcStallExec { action, state: 0, pid };
+    // SAFETY: `s` is a live TcStallExec of its own size.
+    Error::from_syscall(unsafe {
+        raw_call(STALL_EXEC, &mut s as *mut TcStallExec as *mut u8, core::mem::size_of::<TcStallExec>())
+    })?;
+    Ok(s.state)
+}
+
 /// `FIRED`: how many times `point` has fired this boot.
 pub fn fired(point: u32) -> Result<u64, Error> {
     let mut f = TcFired::ZERO;
