@@ -1559,8 +1559,8 @@ fn kill_inside_exec(path: &CString, what: &str) -> Result<bool, CaseError> {
 /// byte before execve. Since E3-3 an exec of a resident image maps its file
 /// cache's frames, ends before that mark, and no kill landed inside it.
 ///
-/// Not run on x86-64, as before this rewrite: x86 is proven on the R240, and
-/// this half has no evidence there yet.
+/// Not run on x86-64, as before this rewrite: x86 evidence comes from the
+/// R240, where this half has not run yet.
 #[cfg(not(target_arch = "x86_64"))]
 fn kill_execs() -> CaseResult {
     const EXECS: usize = 16;

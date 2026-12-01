@@ -39,7 +39,7 @@ pub struct Killed;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Busy;
 
-/// The process ID the slot names and its state, in one word so that every
+/// The process ID the slot names and its state, in one word so that each
 /// change is a single compare-and-swap.
 pub struct ExecStall(AtomicU64);
 

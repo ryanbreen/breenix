@@ -41,8 +41,8 @@ pub mod test_control {
     std::thread_local! {
         /// The process ID of this thread's exec (0: a kernel thread).
         pub static PID: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
-        /// What happens while this thread's exec is held; none is a context
-        /// that cannot park.
+        /// What happens while this thread's exec is held. An empty slot
+        /// stands for a context that cannot park.
         pub static WAIT: core::cell::RefCell<Option<HostWait>> = const { core::cell::RefCell::new(None) };
     }
     /// The kernel's op 7 point (`test_control::exec_stall`), with this

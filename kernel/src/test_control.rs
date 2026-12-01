@@ -305,7 +305,7 @@ fn stall_exec_control(arg: u64, len: u64) -> SyscallResult {
 /// Op 7's point, in `file_map::ExecImage::populate`: the process op 7 armed
 /// waits here, with the population it has made held, until a release or a
 /// kill; a kill is `Killed`, and the exec fails with EINTR. Any other process,
-/// and every process outside a suite boot, passes at once.
+/// and each process outside a suite boot, passes at once.
 pub(crate) fn exec_stall() -> Result<(), exec_stall::Killed> {
     if !enabled() {
         return Ok(());

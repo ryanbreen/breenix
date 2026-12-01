@@ -971,7 +971,7 @@ pub mod stall_exec {
     /// Let a held process continue its exec, or disarm an armed one.
     pub const RELEASE: u32 = 2;
 
-    /// Not the armed process, or nothing is armed.
+    /// Not the armed process, or no process is armed.
     pub const IDLE: u32 = 0;
     /// Armed: the process's next exec population will stall.
     pub const ARMED: u32 = 1;
