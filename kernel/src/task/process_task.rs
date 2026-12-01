@@ -1651,6 +1651,110 @@ pub fn reclaim_queue_lengths() -> (usize, usize) {
     )
 }
 
+/// One queued or parked receipt, as the census copies it under its queue's
+/// lock: what the rows of `/proc/breenix/frames` are made from.
+struct ReceiptSnapshot {
+    pid: u64,
+    queue: super::receipt_census::Queue,
+    failures: u8,
+    lock_free: super::receipt_census::LockFree,
+    roots: alloc::vec::Vec<u64>,
+}
+
+impl PendingProcessReclaim {
+    /// The receipt's lock-free legs as the drain's scan takes them, with the
+    /// first CPU short of the fence when that is what holds it. Atomics only,
+    /// so it is taken under the queue's lock.
+    fn census_lock_free(&self, snapshot: &scheduler::RetirementSnapshot) -> super::receipt_census::LockFree {
+        use super::receipt_census::LockFree;
+        match self.lock_free_root_proof(snapshot, false).blocker() {
+            Some(RootBlocker::Epoch) => LockFree::Epoch(snapshot.first_cpu_short_of(&self.after_epoch)),
+            Some(RootBlocker::Hardware) => LockFree::Hardware,
+            Some(RootBlocker::Shadow) => LockFree::Shadow,
+            Some(RootBlocker::Cached | RootBlocker::LiveRow) | None => LockFree::Clear,
+        }
+    }
+
+    fn census_snapshot(
+        &self,
+        queue: super::receipt_census::Queue,
+        snapshot: &scheduler::RetirementSnapshot,
+    ) -> Result<ReceiptSnapshot, super::fallible::NoMemory> {
+        let mut roots = alloc::vec::Vec::new();
+        let count = self.page_table.iter().count() + self.old_page_tables.len();
+        roots.try_reserve_exact(count).map_err(|_| super::fallible::NoMemory)?;
+        roots.extend(
+            self.page_table
+                .iter()
+                .chain(self.old_page_tables.iter())
+                .map(|page_table| page_table.level_4_frame().start_address().as_u64()),
+        );
+        Ok(ReceiptSnapshot {
+            pid: self.pid,
+            queue,
+            failures: self.proof_failures,
+            lock_free: self.census_lock_free(snapshot),
+            roots,
+        })
+    }
+}
+
+/// Copy each receipt of `queue` out under its lock, appending to `out`.
+fn census_queue(
+    queue: super::receipt_census::Queue,
+    out: &mut alloc::vec::Vec<ReceiptSnapshot>,
+) -> Result<(), super::fallible::NoMemory> {
+    let lock = match queue {
+        super::receipt_census::Queue::Pending => &PENDING_PROCESS_RECLAIMS,
+        super::receipt_census::Queue::Parked => &PARKED_PROCESS_RECLAIMS,
+    };
+    crate::arch_without_interrupts(|| {
+        let receipts = lock.lock();
+        let snapshot = scheduler::RetirementSnapshot::capture();
+        out.try_reserve(receipts.len()).map_err(|_| super::fallible::NoMemory)?;
+        for receipt in receipts.iter() {
+            out.push(receipt.census_snapshot(queue, &snapshot)?);
+        }
+        Ok(())
+    })
+}
+
+/// Each queued and parked receipt with the first retirement leg that holds
+/// it, for `/proc/breenix/frames` (DEV-141(2)(4)). Each queue is copied under
+/// its own lock, as their lock order requires; the legs that take the
+/// scheduler's and the process manager's locks are asked after both are
+/// released, as the drain asks them after its scan. A receipt the drain has
+/// taken out of the queue at that moment is in neither copy.
+pub fn reclaim_receipt_census(
+) -> Result<alloc::vec::Vec<super::receipt_census::Row<crate::task::thread::ThreadState>>, super::fallible::NoMemory> {
+    use super::receipt_census::{classify, Queue, Row};
+
+    let mut snapshots = alloc::vec::Vec::new();
+    census_queue(Queue::Pending, &mut snapshots)?;
+    census_queue(Queue::Parked, &mut snapshots)?;
+    let mut rows = alloc::vec::Vec::new();
+    rows.try_reserve_exact(snapshots.len()).map_err(|_| super::fallible::NoMemory)?;
+    for receipt in snapshots {
+        let names_root = |candidate: u64| receipt.roots.iter().any(|&root| roots_match(candidate, root));
+        let wait = classify(
+            receipt.lock_free,
+            || scheduler::cached_root_holder(names_root),
+            || {
+                crate::process::manager()
+                    .as_ref()
+                    .and_then(|manager| manager.live_row_naming_root(names_root))
+            },
+        );
+        rows.push(Row {
+            pid: receipt.pid,
+            queue: receipt.queue,
+            failures: receipt.failures,
+            wait,
+        });
+    }
+    Ok(rows)
+}
+
 fn reclaim_work_queued() -> bool {
     crate::arch_without_interrupts(|| !PENDING_PROCESS_RECLAIMS.lock().is_empty())
         || crate::arch_without_interrupts(|| !PARKED_PROCESS_RECLAIMS.lock().is_empty())
