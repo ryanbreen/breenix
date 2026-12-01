@@ -324,9 +324,14 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   spans count page for page; blocks freed inside a span that stays mapped give back no frame,
   so they earn no credit against a leak elsewhere. It fails the reading, naming the arena, when
   one arena's slack grew by more than one span (`SPAN_SLACK_GROWTH_LIMIT_PAGES`, 512).
-  The runner takes a reading only when a further complete release records the same free count
-  and stamps the arenas the same way: a block allocated from a mapped span after the reading's
-  release would otherwise be missed.
+  The runner takes a reading only when two complete releases in a row and a further one record
+  the same free count and the same spans in each arena, and the reading takes that further
+  release's stamps: a block allocated from a mapped span after the reading's release would
+  otherwise be missed. Block bytes inside a mapped span are not compared, because they move no
+  frame and kernel threads that run through a suite (the console's render thread among them)
+  move them between releases; compared, neither of the console suite's 2 readings held still
+  (DEV-149(2)). When the wait ends, the error names what moved: the free count, an arena's
+  spans, or the closing release that was not complete.
   `scripts/suite-verdict.py` recomputes each row, each side's total, the arena set, the credit,
   the bound and the verdict. A record whose MEMORY lines carry `span_slack` fails a scorer
   given no slack rows (`memory_details` gives a caller them), so the GT710 tools pass theirs.

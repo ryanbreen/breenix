@@ -109,7 +109,7 @@ pub struct Sample {
 
 /// One span arena's spans, block bytes and slack pages, as the kernel
 /// recorded them at a complete reading release (DEV-144(2)).
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 struct ArenaSlack {
     name: String,
     spans: u64,
@@ -227,20 +227,42 @@ fn release_caches() -> Result<(), String> {
     crate::test_control::release_caches().map(|_| ()).map_err(|error| std::format!("{error}"))
 }
 
-/// Whether a further complete release records the free count and stamps
-/// the span arenas as `sample` holds them. An arena that changed after
-/// `sample`'s release (a block allocated from a mapped span's slack moves
-/// no free page) would pair its stamp with a state it no longer describes
-/// (the review of e2542277f). Both releases recording the same free count
-/// and stamps make the reading one state the kernel was in twice.
-fn stamp_holds(sample: &Sample) -> bool {
-    if release_caches().is_err() {
-        return false;
+/// Why two stamps differ in what the free count sees, if they do: the span
+/// arenas and each one's spans. Block bytes inside a mapped span are not
+/// compared. They move no frame, and kernel threads that run through a
+/// suite (the console's render thread among them) allocate and free inside
+/// mapped spans between releases, so a reading that waited for them
+/// to hold still did not settle in the console suite (DEV-149(2): 0 of 2).
+fn mapping_moved(held: &[ArenaSlack], now: &[ArenaSlack]) -> Option<String> {
+    if held.iter().map(|arena| &arena.name).ne(now.iter().map(|arena| &arena.name)) {
+        return Some(String::from("the span arenas differ"));
     }
-    let closing = std::fs::read_to_string("/proc/breenix/kmem").ok().and_then(|kmem| release_stamp(&kmem).ok().flatten());
-    match (closing, &sample.arenas) {
-        (Some((free, arenas)), Some(held)) => free == sample.free && arenas == *held,
-        _ => false,
+    held.iter().zip(now).find(|(held, now)| held.spans != now.spans)
+        .map(|(held, now)| std::format!("span arena {}'s spans moved from {} to {}", now.name, held.spans, now.spans))
+}
+
+/// A further complete release after `sample`'s, which must record the same
+/// free count and the same spans in each arena; the reading then takes this
+/// release's arena stamps. Returns why not otherwise.
+///
+/// Each complete release records its free count and stamps as one state
+/// (`release_kept_spans`). Equal free counts and spans mean no frame moved
+/// between the two, so the later stamps describe the reading's free count
+/// too, and they include a block allocated from a mapped span's slack after
+/// `sample`'s release, which that release's stamps miss (the review of
+/// e2542277f: 2 short where the coherent reading is 51).
+fn closing_stamp(sample: &Sample) -> Result<Vec<ArenaSlack>, String> {
+    release_caches().map_err(|error| std::format!("the closing release was not complete: {error}"))?;
+    let kmem = std::fs::read_to_string("/proc/breenix/kmem")
+        .map_err(|error| std::format!("reading /proc/breenix/kmem failed: {error}"))?;
+    let (free, arenas) = release_stamp(&kmem)?.ok_or("the closing release's stamp was not from one complete release")?;
+    let held = sample.arenas.as_deref().ok_or("the reading's span arenas were not from one complete release")?;
+    if free != sample.free {
+        return Err(std::format!("the free count moved from {} to {}", sample.free, free));
+    }
+    match mapping_moved(held, &arenas) {
+        Some(moved) => Err(moved),
+        None => Ok(arenas),
     }
 }
 
@@ -250,9 +272,10 @@ fn stamp_holds(sample: &Sample) -> bool {
 /// allocation cache and the kernel's caches, and takes the free count that
 /// release recorded with its span stamps. The reading holds still only when
 /// both of its last two releases were complete and recorded the same free
-/// count and stamps, and a further complete release records them again
-/// ([`stamp_holds`]). A release still refused or incomplete when the wait
-/// ends, or a free count or arenas that changed after the reading's
+/// count and the same spans in each arena, and a further complete release
+/// records them again; the reading takes that release's stamps
+/// ([`closing_stamp`]). A release still refused or incomplete when the wait
+/// ends, or a free count or spans that changed after the reading's
 /// release, is an error, so neither side of the verdict is read from it.
 pub fn settled() -> Result<Sample, String> {
     let begun = monotonic_ms();
@@ -269,9 +292,9 @@ pub fn settled() -> Result<Sample, String> {
             if last.arenas.is_none() {
                 return Err(std::format!("the span arenas' slack was not from one complete release after {waited} ms"));
             }
-            if !stamp_holds(&last) {
-                return Err(std::format!("the free count or the span arenas changed after the reading's release after {waited} ms"));
-            }
+            let arenas = closing_stamp(&last).map_err(|why| std::format!(
+                "the free count or the span arenas' spans changed after the reading's release after {waited} ms: {why}"))?;
+            last.arenas = Some(arenas);
             last.settle_ms = monotonic_ms().saturating_sub(begun);
             return Ok(last);
         }
@@ -282,12 +305,18 @@ pub fn settled() -> Result<Sample, String> {
             && now.receipts == 0 && last.receipts == 0
             && now.reclaim_outstanding == 0 && last.reclaim_outstanding == 0
             && now.free == last.free
-            && now.arenas.is_some() && now.arenas == last.arenas;
+            && match (&now.arenas, &last.arenas) {
+                (Some(now), Some(last)) => mapping_moved(last, now).is_none(),
+                _ => false,
+            };
         last = now;
         released = now_released;
-        if still && stamp_holds(&last) {
-            last.settle_ms = monotonic_ms().saturating_sub(begun);
-            return Ok(last);
+        if still {
+            if let Ok(arenas) = closing_stamp(&last) {
+                last.arenas = Some(arenas);
+                last.settle_ms = monotonic_ms().saturating_sub(begun);
+                return Ok(last);
+            }
         }
     }
 }
