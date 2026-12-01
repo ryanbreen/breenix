@@ -109,6 +109,9 @@ def watch(process, serial, mode, suite, idle_exit, gate_timeout, suite_hold, clo
                     if result[1].startswith("fatal kernel output:"):
                         print(f"FAIL: {result[1]}", flush=True)
                         return "fatal"
+                    if result[1].startswith("suite runner failed:"):
+                        print(f"FAIL: {result[1]}", flush=True)
+                        return "runner-failed"
                     if not result[0] and DONE["setup_failure"]((result[1],), suites):
                         print(f"FAIL: {result[1]}", flush=True)
                         return "setup-failed"
@@ -145,6 +148,9 @@ def watch(process, serial, mode, suite, idle_exit, gate_timeout, suite_hold, clo
         return "setup-failed"
     if process.returncode >= 0 and result and result[1].startswith("fatal kernel output:"):
         return "fatal"
+    if process.returncode >= 0 and result and result[1].startswith("suite runner failed:"):
+        print(f"FAIL: {result[1]}", flush=True)
+        return "runner-failed"
     if process.returncode == 0 and mode == "suite":
         # Standalone init powers off after its final READY, following DONE and
         # MEMORY. A sequence ends with its own DONE instead.
@@ -273,7 +279,7 @@ def main():
         return 0 if ok and clock_ok and reason == "done" else 1
     if reason == "stalled":
         return 124
-    if reason in ("fatal", "setup-failed"):
+    if reason in ("fatal", "setup-failed", "runner-failed"):
         return 1
     if args.mode in ("probe", "tests", "program"):
         serial = args.serial.read_bytes().decode("utf-8", errors="replace") if args.serial.exists() else ""

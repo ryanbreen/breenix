@@ -75,6 +75,32 @@ class SuiteWatcherTest(unittest.TestCase):
             output.assert_called_once_with(f"FAIL: {record}", flush=True)
             fake_time.sleep.assert_not_called()
 
+    def test_runner_record_write_failure_stops_as_a_runner_failure(self):
+        # #3420 review: the runner's SUITE_RECORD_WRITE_FAILED line ends the run, so the parser returns a
+        # failing verdict naming it and the watcher stops on it, before or after START and in a sequence.
+        marker = "SUITE_RECORD_WRITE_FAILED fd=1 errno=9: the suite runner stops"
+        completion = runpy.run_path(str(ROOT / "scripts/wait-boot-done.py"))["completion"]
+        watch = runpy.run_path(str(ROOT / "scripts/watch-qemu.py"))["watch"]
+        serials = {
+            "before START": ("console", f"{marker}\n"),
+            "after START": ("console", f"SUITE console START cases=88\n{marker}\n"),
+            "in a sequence": ("smoke,console", "SUITE_SEQUENCE BEGIN suites=smoke,console baseline=1 memfree=1 "
+                              f"heapfree=1\nSUITE_SEQUENCE READY smoke\nSUITE smoke START cases=3\n{marker}\n"),
+        }
+        for where, (suite, text) in serials.items():
+            with self.subTest(where=where):
+                self.assertEqual(completion(text, "suite", suite), (False, f"suite runner failed: {marker}"))
+                with tempfile.TemporaryDirectory() as directory:
+                    serial = Path(directory) / "serial"
+                    serial.write_text(text)
+                    fake_time = Mock(monotonic=iter((0, 0, 2)).__next__)
+                    output = Mock()
+                    with patch.dict(watch.__globals__, {"time": fake_time, "print": output}):
+                        self.assertEqual(watch(Mock(poll=lambda: None), serial, "suite", suite,
+                                               0, 1, 0, Mock()), "runner-failed")
+                    output.assert_called_once_with(f"FAIL: suite runner failed: {marker}", flush=True)
+                    fake_time.sleep.assert_not_called()
+
     def test_arm_busybox_sequence_gate_covers_case_allowances(self):
         runner = (ROOT / "libs/libbreenix/src/suite.rs").read_text()
         default = int(re.search(r"DEFAULT_CASE_LIMIT_MS: u64 = ([\d_]+);", runner)[1].replace("_", ""))

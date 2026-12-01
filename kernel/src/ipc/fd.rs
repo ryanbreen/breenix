@@ -772,9 +772,15 @@ impl FdTable {
     /// Prepare the destination and inherited entries before adding references.
     /// The caller keeps its source borrow through installation.
     pub(crate) fn prepare_copy(&self, for_fork: bool) -> Result<PreparedFdTable<'_>, i32> {
+        self.prepare_copy_where(|_, flags| !for_fork || super::fd_flags::inherited_on_fork(flags))
+    }
+
+    /// `prepare_copy` of the entries `keep` accepts, by number and
+    /// descriptor flags.
+    fn prepare_copy_where(&self, keep: impl Fn(usize, u32) -> bool) -> Result<PreparedFdTable<'_>, i32> {
         let inherited = || self.fds.iter().enumerate().filter_map(|(index, slot)| {
             slot.as_ref()
-                .filter(|entry| !for_fork || super::fd_flags::inherited_on_fork(entry.flags))
+                .filter(|entry| keep(index, entry.flags))
                 .map(|entry| (index, entry))
         });
 
@@ -806,6 +812,28 @@ impl FdTable {
     /// Allocate the initial empty table of an unpublished fork child.
     pub(crate) fn try_empty() -> Result<Self, i32> {
         Self::try_from_inner(FdTableInner::try_empty()?)
+    }
+
+    /// The table a new program starts with, or ENOMEM before anything is
+    /// published (DEV-138). Init, with no parent table, gets descriptors 0,
+    /// 1 and 2 on the console. A spawned child gets only its parent's
+    /// descriptors 0, 1 and 2 that a fork and an exec would both keep
+    /// (neither `FD_CLOFORK` nor `FD_CLOEXEC`), sharing their open file
+    /// descriptions, so spawn grants no access its caller does not hold
+    /// (#3420 review).
+    pub(crate) fn try_for_new_program(parent: Option<&FdTable>) -> Result<Self, i32> {
+        use super::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
+        match parent {
+            None => Self::try_with_console(),
+            Some(parent) => parent
+                .prepare_copy_where(|fd, flags| fd <= STDERR as usize && flags & (FD_CLOEXEC | FD_CLOFORK) == 0)
+                .map(PreparedFdTable::publish),
+        }
+    }
+
+    /// Descriptors 0, 1 and 2 on the console, as `new` gives.
+    fn try_with_console() -> Result<Self, i32> {
+        Self::try_from_inner(FdTableInner::try_with_console()?)
     }
 
     fn from_inner(inner: FdTableInner) -> Self {
@@ -1097,6 +1125,16 @@ impl FdTableInner {
         table.fds[STDOUT as usize] = Some(FileDescriptor::new(FdKind::StdIo(STDOUT)));
         table.fds[STDERR as usize] = Some(FileDescriptor::new(FdKind::StdIo(STDERR)));
         table
+    }
+
+    /// `new`, giving ENOMEM rather than a panic when the slots or an open
+    /// file description cannot be allocated.
+    fn try_with_console() -> Result<Self, i32> {
+        let mut table = Self::try_empty()?;
+        table.fds[STDIN as usize] = Some(FileDescriptor::try_with_flags(FdKind::StdIo(STDIN), 0, 0)?);
+        table.fds[STDOUT as usize] = Some(FileDescriptor::try_with_flags(FdKind::StdIo(STDOUT), 0, 0)?);
+        table.fds[STDERR as usize] = Some(FileDescriptor::try_with_flags(FdKind::StdIo(STDERR), 0, 0)?);
+        Ok(table)
     }
 
     /// A table with no descriptors.

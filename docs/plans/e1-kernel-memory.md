@@ -3674,6 +3674,57 @@ Check first, two checks, red on e79b2f6e7:
 No boot: the change has no timing, hardware or publication-order effect those checks leave open
 (DEV-30). The workflow's boot gate boots the head before merge (DEV-101(3)).
 
+#### E1-13, DEV-138: init starts on the console descriptors, a spawned child on its parent's
+
+#3371 made `build_process_with_argv_at` fallible on both architectures by building the row with
+`FdTable::try_empty`. `Process::new`'s table had held descriptors 0, 1 and 2 on the console, so PID 1 lost
+its stdout and the suite runner's records failed with EBADF. The runner dropped the error, and a boot of 18
+suites reached serial with 0 SUITE lines (phase 2's first pass). Both bodies now take their table from
+`FdTable::try_for_new_program`, which refuses with `ENOMEM` before publication. Init, with no parent table,
+gets the console's StdIo 0, 1 and 2, the fallible form of `FdTable::new`. A spawned child gets only its
+parent's descriptors 0, 1 and 2 that neither `FD_CLOEXEC` nor `FD_CLOFORK` would close, through
+`prepare_copy`'s path, on the parent's open file descriptions. Fork and clone keep `try_empty`, since they
+copy the parent's descriptors into it.
+
+The suite runner's record writes (`write_record`) stop the process when a record cannot be written whole.
+The `SUITE_RECORD_WRITE_FAILED` line goes to the first sink that takes it: the console device, the
+controlling terminal, then stderr unless stderr is the failed descriptor or the null device. The process
+exits with status 117, and the runner names that status when a case exits with it. `wait-boot-done.py` gives
+the line as the run's failing verdict, and `watch-qemu.py` stops on it as `runner-failed`.
+
+Deviations (DEV-39(2)):
+- The constructor is in `kernel/src/ipc/fd.rs`, beside `FdTable::new` and `try_empty`, and its host tests
+  are in `tools/ipc-host-tests`, outside the lane's `kernel/src/process`: the table's private `FdTableInner`
+  can only be built there, and ipc-host-tests already compiles that file.
+- DEV-138(3a) says spawned children get descriptors 0, 1 and 2 on the console. They get their parent's 0, 1
+  and 2 instead, because a fresh console grant let a non-root child in any session read tty1's input, which
+  `/dev/console`'s root-only open refuses (#3420 review). Children of init still get the console this way.
+- The runner reports a lost record on the console, the controlling terminal or stderr, and exits
+  with its own status, because a non-root runner cannot open `/dev/console` or `/dev/kmsg` (both root's in
+  devfs), and a case process's stderr is `/dev/null`.
+- The record path goes through a `RecordIo` seam (`SystemIo` in production), so a host test can fail the
+  record descriptor. The seam commit is behaviour-preserving and its build has 2 dead-code warnings,
+  which the fix removes. The test commit after it also leaves one unread test field until the fix.
+
+Checks:
+- `e1_13_lifecycle init_starts_on_the_console_and_spawn_on_its_parents_descriptors`: init and spawn on both
+  architectures build through `build_process_with_argv_at`, whose only table constructor is
+  `FdTable::try_for_new_program`, given the spawn parent's table and no table for init; with no parent, that
+  constructor installs StdIo 0, 1 and 2; neither the build nor `finish_build` replaces the table. Red at
+  45ce76097 with 6 findings.
+- `ipc-host-tests a_spawned_table_holds_only_the_parents_kept_stdio` (with the fix, since the constructor
+  is new): a parent with a FIFO at fd 0, fd 1 close-on-exec, fd 2 close-on-fork and fd 3 open gives a child
+  holding only the FIFO at fd 0, on the parent's description and counted once more; each refused
+  allocation gives `ENOMEM` and leaves no count. `a_table_with_no_parent_starts_with_the_console_descriptors`
+  checks init's table under each allocation budget.
+- `suite_watcher_test test_runner_record_write_failure_stops_as_a_runner_failure`: the line before START,
+  after START and in a sequence gives a failing verdict naming it and a `runner-failed` stop. Red at
+  18ceea12f in 3 of 3 subtests.
+- `breenix-suite record_write_tests`: `emit_through` and `write_record_through` with a fake whose record
+  descriptor fails: status 117, not 1, named by the runner; the line on the console, else the terminal; a
+  null stderr is not the report. Red at cece3fcc9 in 3 of 7 tests; a mutant that drops the error also
+  fails 3 of 7.
+
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 
 Issue #3369 was filed at 8faaf018e. There, `Completion::sleep` published `BlockedOnIO` with a

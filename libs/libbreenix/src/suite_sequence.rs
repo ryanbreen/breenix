@@ -503,13 +503,7 @@ impl Line {
 
     fn emit(&mut self) {
         self.bytes[self.len] = b'\n';
-        let mut rest = &self.bytes[..self.len + 1];
-        while !rest.is_empty() {
-            match io::write(Fd::STDOUT, rest) {
-                Ok(n) if n > 0 => rest = &rest[n..],
-                _ => return,
-            }
-        }
+        super::write_record(Fd::STDOUT, &self.bytes[..self.len + 1]);
     }
 }
 

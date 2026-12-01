@@ -69,6 +69,8 @@ mod time {
 }
 mod harness {
     pub fn hostkey_method() -> Option<&'static str> { if std::env::var_os("TEST_HOSTKEYS").is_some() { Some("fixture") } else { None } }
+    // The runner's record write (`suite::write_record`), into the captured output.
+    pub fn write_record(fd: crate::types::Fd, b: &[u8]) { let _ = crate::io::write(fd, b); }
     pub mod descendants {
         pub fn sweep_descendants() -> Option<&'static str> {
             crate::SWEEPS.fetch_add(1, crate::Ordering::Relaxed); None

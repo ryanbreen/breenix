@@ -1194,7 +1194,13 @@ impl ProcessManager {
         }
 
         let row_name = crate::task::fallible::try_string(&name).map_err(|_| "process allocation failed")?;
-        let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
+        // A spawned child starts on its parent's descriptors 0, 1 and 2, and
+        // init, with no parent, on the console's (DEV-138, #3420 review).
+        let parent_fds = match inherit.as_ref() {
+            Some(inherit) => Some(&self.processes.live_row(&inherit.parent).ok_or("Parent process not found")?.fd_table),
+            None => None,
+        };
+        let fds = crate::ipc::fd::FdTable::try_for_new_program(parent_fds).map_err(|_| "process allocation failed")?;
         let mut process = Process::try_new(pid, row_name, loaded_elf.entry_point, fds)
             .map_err(|_| "process allocation failed")?;
         // The exit's room on the reclaim queue, held from before publication (E1-13c).
@@ -1692,7 +1698,13 @@ impl ProcessManager {
         // The runtime constructor and name copy, refused before the row is
         // published (E1-13), as x86-64's build does.
         let row_name = crate::task::fallible::try_string(&name).map_err(|_| "process allocation failed")?;
-        let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
+        // A spawned child starts on its parent's descriptors 0, 1 and 2, and
+        // init, with no parent, on the console's (DEV-138, #3420 review).
+        let parent_fds = match inherit.as_ref() {
+            Some(inherit) => Some(&self.processes.live_row(&inherit.parent).ok_or("Parent process not found")?.fd_table),
+            None => None,
+        };
+        let fds = crate::ipc::fd::FdTable::try_for_new_program(parent_fds).map_err(|_| "process allocation failed")?;
         let mut process = Process::try_new(pid, row_name, entry_point, fds)
             .map_err(|_| "process allocation failed")?;
         // The exit's room on the reclaim queue, held from before publication (E1-13c).

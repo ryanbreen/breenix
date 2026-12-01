@@ -471,3 +471,102 @@ fn a_marked_thread_cannot_grow_the_table_past_execs_room() {
     }
     assert!(failures.is_empty(), "past exec's kill:\n{}", failures.join("\n"));
 }
+
+/// DEV-138: the table init starts with (`FdTable::try_for_new_program`
+/// with no parent table) holds descriptors 0, 1 and 2 on the console, the
+/// same entries `FdTable::new` makes, and no other. Short of memory at any
+/// of its allocations, it refuses with ENOMEM instead of stopping the
+/// kernel.
+#[test]
+fn a_table_with_no_parent_starts_with_the_console_descriptors() {
+    use crate::fd::{FdKind, FdTable};
+    use crate::syscall_errno::ENOMEM;
+    let mut refusals = 0;
+    let table = loop {
+        match with_budget(refusals, || FdTable::try_for_new_program(None)) {
+            Ok(table) => break table,
+            Err(error) => {
+                assert_eq!(error, ENOMEM, "refusal {refusals} gave {error}, not ENOMEM");
+                refusals += 1;
+                assert!(refusals < 32, "the constructor never completed");
+            }
+        }
+    };
+    // Three open file descriptions and the shared table, at least.
+    assert!(refusals >= 4, "only {refusals} allocations were refused before the table was built");
+    let boot = FdTable::new();
+    assert_eq!(table.open_fd_count(), 3, "the table holds {} descriptors, not 3", table.open_fd_count());
+    for fd in 0..3 {
+        let (made, expected) = (table.get(fd).expect("a console descriptor"), boot.get(fd).unwrap());
+        assert!(matches!(made.kind, FdKind::StdIo(n) if n == fd), "fd {fd} is {:?}, not StdIo({fd})", made.kind);
+        assert_eq!(
+            (made.flags, made.status_flags(), made.readable(), made.writable()),
+            (expected.flags, expected.status_flags(), expected.readable(), expected.writable()),
+            "fd {fd}'s flags or access differ from FdTable::new's"
+        );
+    }
+    assert!(table.get(3).is_none(), "the table holds a descriptor past stderr");
+}
+
+/// #3420 review, Critical: a spawned child's table (`FdTable::try_for_new_program`
+/// given the parent's table) holds only the parent's descriptors 0, 1 and 2
+/// that neither `FD_CLOEXEC` nor `FD_CLOFORK` closes, on the parent's own open
+/// file descriptions, and not a console descriptor of its own. A parent
+/// whose fd 0 is a FIFO, fd 1 close-on-exec, fd 2 close-on-fork and fd 3 open
+/// gives a child with only that FIFO, at fd 0, counted as one more reader and
+/// writer. Short of memory, the copy refuses with ENOMEM and adds no count.
+#[test]
+fn a_spawned_table_holds_only_the_parents_kept_stdio() {
+    use crate::fd::{FdKind, FdTable};
+    use crate::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
+    use crate::fifo::{open_fifo_readwrite, FifoEntry, FifoOpenResult};
+    use crate::syscall_errno::ENOMEM;
+    use std::sync::Arc;
+
+    let fifo = Arc::new(spin::Mutex::new(FifoEntry::new()));
+    let FifoOpenResult::Ready(pipe) = open_fifo_readwrite(&fifo) else {
+        panic!("could not open FIFO");
+    };
+    let mut parent = FdTable::empty();
+    let fds = [
+        parent.alloc(FdKind::FifoReadWrite("/tmp/spawn-stdio".into(), pipe, fifo.clone())).unwrap(),
+        parent.alloc(FdKind::StdIo(1)).unwrap(),
+        parent.alloc(FdKind::StdIo(2)).unwrap(),
+        parent.alloc(FdKind::StdIo(1)).unwrap(),
+    ];
+    assert_eq!(fds, [0, 1, 2, 3]);
+    parent.get_mut(1).unwrap().flags = FD_CLOEXEC;
+    parent.get_mut(2).unwrap().flags = FD_CLOFORK;
+    let counts = || {
+        let state = fifo.lock();
+        (state.readers, state.writers)
+    };
+    let before = counts();
+
+    let mut refusals = 0;
+    let child = loop {
+        match with_budget(refusals, || FdTable::try_for_new_program(Some(&parent))) {
+            Ok(table) => break table,
+            Err(error) => {
+                assert_eq!(error, ENOMEM, "refusal {refusals} gave {error}, not ENOMEM");
+                assert_eq!(counts(), before, "refusal {refusals} left a FIFO count behind");
+                refusals += 1;
+                assert!(refusals < 32, "the copy never completed");
+            }
+        }
+    };
+    assert!(refusals >= 1, "the copy made no allocation that could be refused");
+    assert_eq!(child.open_fd_count(), 1, "the child holds {} descriptors, not 1", child.open_fd_count());
+    let inherited = child.get(0).expect("the parent's fd 0");
+    assert!(
+        inherited.refers_to(&parent.get(0).unwrap().description_ref()),
+        "the child's fd 0 is {:?}, not the parent's open file description",
+        inherited.kind
+    );
+    assert_eq!(counts(), (before.0 + 1, before.1 + 1), "the child's FIFO entry is not counted");
+    for fd in 1..4 {
+        assert!(child.get(fd).is_none(), "the child holds fd {fd}: {:?}", child.get(fd).map(|e| &e.kind));
+    }
+    drop(child);
+    assert_eq!(counts(), before, "dropping the child's table left a FIFO count behind");
+}
