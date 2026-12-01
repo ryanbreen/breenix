@@ -41,9 +41,11 @@ class VirtioReadContext(unittest.TestCase):
         self.assertIsNotNone(waiter, 'WAITER_NO_MEMORY moved')
         errors += '\n' + waiter.group(0)
         # The model's refusal is the production scheduler's actual predicate,
-        # reached from park's publication.
+        # reached from park's publication: `refuses_block`, which applies
+        # `must_not_sleep` to a thread that is not terminated (DEV-141(2)(4)).
         scheduler = (ROOT / 'kernel/src/task/scheduler.rs').read_text()
-        self.assertIn('if thread.must_not_sleep()', function(scheduler, 'block_current_for_io_publish'))
+        self.assertIn('if thread.refuses_block()', function(scheduler, 'block_current_for_io_publish'))
+        self.assertIn('self.must_not_sleep()', function(thread, 'refuses_block'))
         waitqueue = (ROOT / 'kernel/src/task/waitqueue.rs').read_text()
         self.assertIn('block_current_for_io_publish', function(waitqueue, 'publish_blocked'))
         harness = r'''
