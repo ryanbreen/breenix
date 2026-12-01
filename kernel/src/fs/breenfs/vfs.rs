@@ -2335,8 +2335,9 @@ impl<W: Wait> MountState<W> {
             // reservation trigger in finish_metadata). An edit makes no other
             // freeze condition true: the interval, the `background` share
             // (admission), fsync and pressure each wake it where raised. A
-            // wake with nothing due switches a sleeping worker in beside the
-            // editor for one empty pass (DEV-130(2)).
+            // wake when no freeze condition holds switches a sleeping worker
+            // in beside the editor for a pass that freezes no generation
+            // (DEV-130(2)).
             if self.signal.requested.load(Ordering::Acquire) {
                 self.signal.worker.wake();
             }
