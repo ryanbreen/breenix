@@ -47,9 +47,6 @@ struct Resource{lost:bool,invalid:bool,window_sealed:bool,reading:bool,cpu_readi
     backing:Arc<Pages>,pitch:u32,image:Vec<u8>}
 #[derive(Default)] struct SyncReq{reading:Vec<u32>,holds:Vec<u32>,ctx:u32,warm:Option<u64>,upload:Option<(u32,u64)>,abandoned:bool,created:Option<u32>}
 mod completion {pub fn finish_write(_: &mut bool,_: &mut u64,_:u64,_:bool,_:bool){panic!("fixture does not submit uploads");}}
-/// Rows::release_spare, on the fixture's map tables: their capacity is not measured here.
-trait ReleaseSpare { fn release_spare(&mut self) {} }
-impl<K, V> ReleaseSpare for BTreeMap<K, V> {}
 #[derive(Default)] struct Core{canvas:Vec<(u32,())>,procs:BTreeMap<u64,Proc>,done:BTreeMap<u64,Option<Done>>,syncs:BTreeMap<u64,SyncReq>,resources:BTreeMap<u32,Resource>,contexts:BTreeMap<u32,Ctx>,sequence:u64,epoch:u64}
 impl Core{fn serial(&mut self)->u64{self.sequence+=1;self.sequence} fn device_fence(&mut self)->u64{self.sequence+100}
     fn free_if_unused(&mut self,_:u32){} // Static fixture targets remain installed for assertions.

@@ -274,7 +274,6 @@ pub fn destroy(caller: &Caller, id: u64) -> Result<u64, i32> {
         let mut reg = REGISTRY.lock();
         reg.window(id, caller, who::owner)?;
         let w = reg.windows.remove(&id).ok_or(ENOENT)?;
-        reg.windows.release_spare();
         super::pipeline::record(17, w.id, w.owner, 0);
         if w.registered { reg.geometry_changed(); }
         reg.present.uncover(w.present.shown);
@@ -1604,7 +1603,6 @@ pub fn group_gone(tgid: u64, at_exit: bool) {
                 *slots.next().expect("per-owner window limit") = Some(w);
             }
         }
-        reg.windows.release_spare();
         if reg.claim.is_some_and(|c| c.holder == tgid) {
             readers = Some(end_claim(&mut reg));
         }
