@@ -3951,13 +3951,17 @@ How it is measured:
   The reader takes these rather than the live `span_arena_<arena>` rows because its own kmem buffer
   (more than a page) is a span block: read live, it would sit in some arena's bytes, or map a span
   the free count read before it had not seen.
-- The runner reads them with the free count. A reading holds still only when two in a row have the
-  same free count and the same arena slack, from complete releases, and a further complete release
-  after the second free count stamps the arenas as that reading's own release did. The stamp is
-  taken before the free count, so without the closing stamp a block allocated from a mapped span in
-  between would pair a free count with a stamp from before it (the review of e2542277f: 2 short,
-  where the coherent reading is 51). When the settle wait ends, a reading whose arenas changed across
-  its free count is an error. Its MEMORY line carries the total
+- The same release records MemFree's figure (`MemoryStats::free_kb`, which `/proc/meminfo` prints)
+  after its flush, as `span_release ... free_pages=`, and that is the reading's free count. It
+  compares the span window's map and unmap counts at its start and end: a span anyone else mapped or
+  unmapped during the pass could have moved the free count after an arena's stamp, so the release is
+  then not complete.
+- A reading holds still only when two in a row have the same free count and the same arena slack,
+  from complete releases, and a further complete release records the same free count and stamps the
+  arenas as that reading's own release did. Without the closing release, a block allocated from a
+  mapped span after the stamp would pair it with a stamp from before it (the review of e2542277f:
+  2 short, where the coherent reading is 51). When the settle wait ends, a reading whose free count
+  or arenas changed after its release is an error. Its MEMORY line carries the total
   as `span_slack=`, and a `SUITE_MEMORY_DETAIL <id> <when> slack arena=...` line per arena; before
   its verdict it prints `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before=
   span_slack_after= counted_short=`, with the arena problem if any.
@@ -4012,6 +4016,15 @@ Checks added for the review of e2542277f, each committed before its fix:
   pages inside a span mapped on both sides fail while 48 pass (b7e985f76; test-only, red against
   24e5d8b17's scorer).
 
+Checks added for the review of 03982e437, each committed before its fix:
+- A worker's span mapped after each of the before reading's releases and given back by the next one
+  hides no 49-page leak: the reading counts 49 and fails (03047ae9b; red at 03982e437, PASS with
+  `free_before` 512 pages low).
+- GT710's BreenGL exception takes its residual from the counted shortfall: with arena 0's live bytes
+  grown 2 pages inside its mapped span (span credit -2), a 49-page loss less 2 reason pages is 49
+  residual and raises (ab4c5041f; test-only, red with the residual's old `loss - pages`, which accepts
+  it as 47).
+
 Acceptance boot (DEV-144(2)(b)), one ARM64 QEMU boot of processes, breengel and gui-apps at
 fd30936b3, 9:01-9:07 AM ET, Dec 1. The 9737460cb figures are recounted the same way from its
 `span_arena_<arena>` detail rows (spans and used bytes, the live rows):
@@ -4059,6 +4072,12 @@ Deviations (DEV-39(2)):
   growth in total slack DEV-144(2)(a) wrote, because a free inside a span that stays mapped gives back
   no frame and the total let it offset a 49-page leak elsewhere (the review of e2542277f), against the
   same ruling's requirement that a real leak of the same size still fails.
+- The reading's free count is MemFree's figure as op 6's release recorded it with the stamps, not
+  `/proc/meminfo` read after the release, because a span mapped after one release and given back by
+  the next moved MemFree without moving either stamp and hid a 49-page leak (the review of
+  03982e437). The figure is the same (`MemoryStats::free_kb` serves both), op 6's interface is
+  unchanged, and the frame owners are still read from `/proc/breenix/frames` after the release, as
+  they were read after MemFree before.
 
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 

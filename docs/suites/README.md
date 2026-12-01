@@ -269,7 +269,8 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
 - What the runner keeps for its final panel exists before `MEMORY before`, so both samples
   count it: a framebuffer suite's mapping of the display, and the GPU suite's view, a GPU
   context and its 2560x1600 scanout target (4013 pages).
-- `free` is `/proc/meminfo`'s MemFree in 4 KiB pages and `heap_free_kb` its KernelHeapFree.
+- `free` is MemFree in 4 KiB pages as the reading's op 6 release recorded it (below), and
+  `heap_free_kb` is `/proc/meminfo`'s KernelHeapFree.
   The owners are the `owner` rows of `/proc/breenix/frames`: allocated frames by what holds
   them, from the source of the code that allocated them. `user_stacks` are the stack pages
   exec and process creation map, `user_pages` the other pages mapped into processes (program,
@@ -308,8 +309,12 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   arena held at the before reading would read 512 pages short (527 for 6 KiB live in one boot),
   and a leak that fills a span already mapped would move no free page. So the complete release
   has each arena record its slack, its spans' pages less `ceil(used_bytes / 4096)`, in the same
-  lock hold, and `/proc/breenix/kmem` prints it (`span_release last= complete=` and a
-  `span_slack_<arena> epoch= spans= used_bytes= slack=` row per arena). The MEMORY lines carry the
+  lock hold, then records MemFree's figure after its flush, and `/proc/breenix/kmem` prints
+  them (`span_release last= complete= free_pages=` and a
+  `span_slack_<arena> epoch= spans= used_bytes= slack=` row per arena). That free count is the
+  reading's `free`: read later from `/proc/meminfo`, it could hold a span mapped after the
+  release and given back by the next one, which moves neither release's stamps. A release
+  during which anyone else mapped or unmapped a span is not complete. The MEMORY lines carry the
   total as `span_slack=`, each side prints `SUITE_MEMORY_DETAIL <id> <when> slack arena=<name>
   spans=<n> used_bytes=<bytes> slack=<pages>` per arena, and before its verdict the runner prints
   `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before= span_slack_after=
@@ -319,9 +324,9 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   spans count page for page; blocks freed inside a span that stays mapped give back no frame,
   so they earn no credit against a leak elsewhere. It fails the reading, naming the arena, when
   one arena's slack grew by more than one span (`SPAN_SLACK_GROWTH_LIMIT_PAGES`, 512).
-  The stamp comes from the release before the free count, so the runner takes a reading only
-  when a further complete release after its free count stamps the arenas the same way: a block
-  allocated from a mapped span between the stamp and the free count would otherwise be missed.
+  The runner takes a reading only when a further complete release records the same free count
+  and stamps the arenas the same way: a block allocated from a mapped span after the reading's
+  release would otherwise be missed.
   `scripts/suite-verdict.py` recomputes each row, each side's total, the arena set, the credit,
   the bound and the verdict. A record whose MEMORY lines carry `span_slack` fails a scorer
   given no slack rows (`memory_details` gives a caller them), so the GT710 tools pass theirs.
