@@ -7,6 +7,9 @@ type Iter<'a, K, V> = Map<slice::Iter<'a, (K, V)>, fn(&(K, V)) -> (&K, &V)>;
 
 pub struct Rows<K, V>(Vec<(K, V)>);
 
+/// The capacity `Rows::release_spare` keeps however few rows a table holds.
+const SPARE_FLOOR: usize = 8;
+
 impl<K: Ord, V> Rows<K, V> {
     pub const fn new() -> Self {
         Self(Vec::new())
@@ -64,6 +67,31 @@ impl<K: Ord, V> Rows<K, V> {
 
     pub fn len(&self) -> usize {
         self.0.len()
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
+    /// Give back capacity a peak left behind: once the rows fill a quarter of it or less,
+    /// keep twice what they hold (at least `SPARE_FLOOR` rows), so the table's memory follows
+    /// what it holds rather than its high-water mark (DEV-144(2)(b)). The quarter keeps a
+    /// table that grows and shrinks around one size from reallocating each time. A table
+    /// that cannot get the smaller allocation keeps the larger one.
+    ///
+    /// Call it only where no reservation of this table is outstanding, that is where each
+    /// `try_reserve` already had its insert: a shrink can take a reserved slot back.
+    pub fn release_spare(&mut self) {
+        let (len, capacity) = (self.0.len(), self.0.capacity());
+        if capacity <= SPARE_FLOOR || len > capacity / 4 {
+            return;
+        }
+        let mut smaller = Vec::new();
+        if smaller.try_reserve_exact((len * 2).max(SPARE_FLOOR)).is_err() {
+            return;
+        }
+        smaller.append(&mut self.0);
+        self.0 = smaller;
     }
 
     pub fn is_empty(&self) -> bool {

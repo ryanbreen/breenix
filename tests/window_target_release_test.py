@@ -141,6 +141,7 @@ impl<K: Ord, V> Rows<K, V> {
     fn remove(&mut self, k: &K) -> Option<V> { self.0.remove(k) }
     fn contains_key(&self, k: &K) -> bool { self.0.contains_key(k) }
     fn insert_reserved(&mut self, k: K, v: V) -> Option<V> { self.0.insert(k, v) }
+    fn release_spare(&mut self) {}
 }
 
 pub struct Res {

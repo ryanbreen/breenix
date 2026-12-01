@@ -1470,11 +1470,14 @@ impl Core {
     /// The waiter of `serial` left: drop its answer if it came, or when it comes.
     fn abandon(&mut self, serial: u64) {
         self.done.remove(&serial);
+        self.done.release_spare();
     }
 
     fn take_done(&mut self, serial: &u64) -> Option<Done> {
         self.done.get(serial)?.as_ref()?;
-        self.done.remove(serial).flatten()
+        let answer = self.done.remove(serial).flatten();
+        self.done.release_spare();
+        answer
     }
 
     /// A request of the warm-up step came back: `ok` is whether the device accepted it, absent
@@ -1672,6 +1675,7 @@ impl Core {
     /// after a confirmed reset.
     fn sync_ended(&mut self, serial: u64, d: Option<Done>) {
         let Some(s) = self.syncs.remove(&serial) else { return };
+        self.syncs.release_spare();
         if let Some(id) = s.created {
             if d.as_ref().is_some_and(|d| dev::ok(d.answer)) {
                 if let Some(r) = self.resources.get_mut(&id).filter(|r| r.epoch == self.epoch) {
@@ -1934,6 +1938,7 @@ impl Core {
             return None;
         }
         let r = self.resources.remove(&id)?;
+        self.resources.release_spare();
         gauge(&GPU_RESOURCES, -1);
         if let Some((serial, req)) = r.unref {
             if r.lost {
