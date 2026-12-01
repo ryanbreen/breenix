@@ -137,7 +137,8 @@ echo "build-sdk: breenix-sdk $VERSION $COMMIT, toolchain $SDK_TOOLCHAIN, Rust li
 SOURCES=""
 for path in libs userspace/programs/linker.ld aarch64-breenix.json x86_64-breenix.json \
             x86_64-breenix-c.json rust-fork.toml rust-toolchain.toml sdk docs/sdk \
-            scripts/libc-clean-archive.py scripts/libc-symbol-audit.py scripts/breenix-cc; do
+            scripts/libc-clean-archive.py scripts/libc-symbol-audit.py \
+            scripts/libm_archive_guard.py scripts/breenix-cc; do
     if git -C "$CHECKOUT" cat-file -e "HEAD:$path" 2>/dev/null; then
         SOURCES="$SOURCES $path"
     fi
