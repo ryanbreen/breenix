@@ -579,6 +579,7 @@ Each item names its rows and their predicted ratios from section 6. Each gets it
 ## DEV-144(3): Host test repairs
 
 - The BreenFS replay fixture invalidates the pathname attribute slot before the clean backend lookup and after the synthetic touch because `8719c40ec` lets a valid slot answer without entering the replay path.
+- The GT710 output perturbation fixture doubles both dimensions of its EDID timing because `f0385e26f` requires an exact 2:1 scale-2 viewport relative to that raster.
 
 ## Appendix: artifacts
 
