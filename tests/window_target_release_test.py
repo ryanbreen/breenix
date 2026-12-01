@@ -81,7 +81,8 @@ has_release = "pub fn release(" in targets_rs
 target_items = [block(targets_rs, "pub struct Target {"), block(targets_rs, "impl Drop for Target {"),
                 block(targets_rs, "struct Context {")]
 if "struct Retire {" in targets_rs:
-    target_items.append(block(targets_rs, "struct Retire {"))
+    derive = re.search(r"(#\[derive\([^)]*\)\]\s*)struct Retire \{", targets_rs)
+    target_items.append((derive.group(1) if derive else "") + block(targets_rs, "struct Retire {"))
     target_items += re.findall(r"^const (?:NOT_ENDED|NO_RECEIPT): u64 = [^;]+;", targets_rs, re.M)
 methods = [function(targets_rs, name) for name in ["end", "let_go"] if "fn " + name + "(" in targets_rs]
 if methods:
