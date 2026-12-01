@@ -3956,12 +3956,12 @@ How it is measured:
   compares the span window's map and unmap counts at its start and end: a span anyone else mapped or
   unmapped during the pass could have moved the free count after an arena's stamp, so the release is
   then not complete.
-- A reading holds still only when two in a row have the same free count and the same arena slack,
-  from complete releases, and a further complete release records the same free count and stamps the
-  arenas as that reading's own release did. Without the closing release, a block allocated from a
-  mapped span after the stamp would pair it with a stamp from before it (the review of e2542277f:
-  2 short, where the coherent reading is 51). When the settle wait ends, a reading whose free count
-  or arenas changed after its release is an error. Its MEMORY line carries the total
+- A reading holds still only when two in a row have the same free count and the same spans in each
+  arena, from complete releases, and a further complete release records them again; the reading
+  takes that closing release's stamps (DEV-149(2), below). Without the closing release, a block
+  allocated from a mapped span after the stamp would pair it with a stamp from before it (the
+  review of e2542277f: 2 short, where the coherent reading is 51). When the settle wait ends, a
+  reading whose free count or spans changed after its release is an error naming what moved. Its MEMORY line carries the total
   as `span_slack=`, and a `SUITE_MEMORY_DETAIL <id> <when> slack arena=...` line per arena; before
   its verdict it prints `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before=
   span_slack_after= counted_short=`, with the arena problem if any.
@@ -4046,6 +4046,51 @@ unmap, and around `try_unmap_kept`. A release is complete only when the begun an
 equal at its start and the begun count grew by its own unmaps alone before its free count. A
 `ReleaseTurn` lets one release run at a time.
 
+The boot gate at ef485d47d (DEV-149(2)): the ARM64 console suite ran 88 of 88 cases, and both
+readings scored ERROR, "the free count or the span arenas changed after the reading's release
+after 5038 ms".
+- Cause, from the code: `settled` held a reading still only when three complete releases in a row
+  stamped each of its 5 arenas alike, `used_bytes` and slack included (`now.arenas == last.arenas`, then
+  `stamp_holds`). Bytes inside a mapped span move no frame, and kernel threads that run through a
+  suite allocate and free there between releases: the console's render thread sleeps 20 ms
+  between drawing passes and rebuilds its panel model up to four times a second (`refresh_panel`,
+  `kernel/src/console/mod.rs`). So on a live system the stamps rarely match three times running.
+  In DEV-147(2)'s boot of processes, breengel and gui-apps at 0a18839c5 they did, each reading
+  within 102 to 403 ms.
+- The serial's after detail does not show which field moved. Its live `span_arena_1` row reads
+  38,216 bytes against the stamp's 29,856. The difference, 8,360 bytes, is the detail reader's own
+  `/proc/breenix/kmem` buffer: (3 + `STATS_LINES` 84) × 96 bytes plus an 8-byte block header, live
+  while that row is written. The runner's error now names what moved: the free count, an arena's
+  spans, or a closing release that was not complete.
+- Check 0b5f81c56, `tests/suite_memory_live_settle_test.py`: the production reader, settle loop and
+  verdict against a fixture kernel whose live allocator holds an 8,360-byte block in arena 1's
+  mapped span at alternate releases. Both readings must settle before the wait ends, a suite that
+  left no memory passes, and 49 frames outside the spans or 49 live pages in arena 0's mapped span
+  fail beside it. Two controls still end the wait in an error: a span mapped at alternate releases
+  with the free count held still, and a free count one page apart at alternate releases. Red at
+  b81b0c844 (the runner as at ef485d47d), with the gate's own message.
+- The fix (526d85dbc: `libs/libbreenix/src/suite_memory.rs`, and the rule in
+  `docs/suites/README.md`): the settle compares, between its two releases and against the closing
+  one, the free count and each arena's spans, which is what the free count can see. It no longer compares bytes inside a mapped span. The reading takes the
+  closing release's stamps. Each complete release records its free count and stamps as one state.
+  Equal free counts and spans mean no frame moved between the two releases. So the closing stamps
+  describe the reading's free count, and they include a block allocated from a mapped span after
+  the reading's own release; the review of e2542277f's 51-page case still counts 51.
+- Mutation check: with the spans comparison removed, the flapping-span control is red; with the
+  reading keeping its own release's stamps, `suite_memory_span_slack_test`'s "49 pages between
+  the stamp and the free count" is red at 2 short.
+- What it keeps. The verdict, op 6 and the kernel's release are unchanged, so a span map or unmap
+  straddling a release still makes it incomplete (EAGAIN). Overlapping releases still cannot pair
+  one's free count with another's epoch. The verdict's leak cases still fail, and the wait still
+  ends at `SETTLE_MS`.
+- The limit it accepts (the same as DEV-146(2)(b)'s). A live block present at the before reading
+  and gone at the after offsets live bytes in the same arena, as a transient frame offsets the free
+  count. A free inside a mapped span earns no credit against other arenas or frames outside the
+  spans, so 49 frames or another arena's 49 pages still fail beside it. An allocation still
+  growing inside a mapped span when the free count and spans have held still is counted as far as
+  the closing release saw it, as the free count reads a frame allocation that pauses for one
+  100 ms step.
+
 Acceptance boot (DEV-144(2)(b)), one ARM64 QEMU boot of processes, breengel and gui-apps at
 fd30936b3, 9:01-9:07 AM ET, Dec 1. The 9737460cb figures are recounted the same way from its
 `span_arena_<arena>` detail rows (spans and used bytes, the live rows):
@@ -4107,6 +4152,11 @@ Deviations (DEV-39(2)):
   compare-exchange and no wait, so it adds no lock-order edge), because two releases interleaving
   their stores could publish one's free count under the other's epoch (the review of f498c4d71); op
   6's interface is unchanged and the runner already retries EAGAIN.
+- The settle's stillness compares the free count and each arena's spans, not its bytes or slack,
+  and the reading takes the closing release's stamps rather than its own release's (DEV-149(2)),
+  because bytes inside a mapped span move no frame, and live kernel allocators kept the console
+  suite's readings from ever holding still; the kernel, op 6, the record format and the verdict are
+  unchanged.
 
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 
