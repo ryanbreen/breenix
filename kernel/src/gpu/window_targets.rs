@@ -165,8 +165,8 @@ const NO_RECEIPT: u64 = u64::MAX;
 /// the device has answered the buffer's unref, so its backing frames are free when this
 /// returns: a destroyed or resized window's buffers are freed by DESTROY or RESIZE, or when the
 /// capture still copying one ends (section 17.3). A buffer that device work still holds is
-/// freed when that work ends, and the wait covers it too. Every buffer is ended whatever a
-/// wait returns; the first error is returned (see [`wait_freed`]).
+/// freed when that work ends, and the wait covers it too. A wait's error does not stop the
+/// loop from ending the rest; the first error is returned (see [`wait_freed`]).
 pub fn release(targets: impl IntoIterator<Item = Arc<Target>>) -> Result<(), i32> {
     let mut receipts = [0u64; 4];
     let mut n = 0;
@@ -218,7 +218,7 @@ fn wait_receipts(receipts: &[u64]) -> Result<(), i32> {
 /// Ok. The operation has already let go of the buffer, so a caught signal does not end the
 /// wait: returning then would report the operation with the frames still held. The watchdog
 /// bounds it: an unref left unanswered is marked hung and the device quarantined for reset; a
-/// reset that completes ends every request from before it. A reset that failed keeps the
+/// reset that completes ends the requests from before it (`finish_reset`). A failed one keeps the
 /// receipts, since the device may still use the frames: the wait ends with EIO. A kill ends it
 /// with EINTR, which no caller sees.
 fn wait_freed(mut freed: impl FnMut(&Core) -> bool) -> Result<(), i32> {
@@ -268,7 +268,7 @@ impl Target {
     }
 
     fn make(owner: u64, width: u32, height: u32) -> Result<Arc<Self>, i64> {
-        // Before the resource exists, so a failure here leaves nothing to undo.
+        // Allocated before the resource exists, so a failure here has no resource to undo.
         let retire = Arc::try_new(Retire::default()).map_err(|_| ENOMEM)?;
         let context = Context::get(owner)?;
         let _creation = CreationGuard::acquire(owner)?;

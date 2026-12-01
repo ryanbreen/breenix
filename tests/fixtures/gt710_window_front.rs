@@ -193,8 +193,8 @@ mod gpu {pub mod window_targets {
     pub struct Context{pub owner:u64,pub id:u32}
     impl Context{fn get(owner:u64)->Result<Arc<Self>,i64>{Ok(Arc::new(Self{owner,id:1}))}}
     pub struct Target{pub context:Arc<Context>,pub id:u32,pub handle:u64,pub width:u32,pub height:u32}
-    /// The fixture's targets have no device retirement to wait for: release drops them.
-    pub fn release(targets: impl IntoIterator<Item = Arc<Target>>) { targets.into_iter().for_each(drop); }
+    /// The fixture's targets have no device retirement to wait for: a capture's pin drops its reference.
+    pub fn finish_read(target: Arc<Target>) -> Result<(), i32> { drop(target); Ok(()) }
     impl Target{
         // TARGET_METHODS
     }
