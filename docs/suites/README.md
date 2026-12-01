@@ -297,11 +297,13 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   objects within its RAM/32 bound, so they count in `other`: the console suite's getty and chvt
   cases left 610 to 635 pages of them. Released, their slab pages stay in the CPUs' magazines and
   the depot until those go back to the slabs (79 pages short with the release alone). Last, the
-  op gives back each span arena's kept empty 2 MiB span (DEV-141(3)): an arena keeps one by
-  design, so a suite whose peak needed one more span on a CPU left it kept, 512 pages, with
-  about 100 KiB more live (processes and gui-apps). A span holding a live block stays and
-  counts. The page caches are not touched, so both readings hold them alike. Live kernel
-  objects still count.
+  op gives back each span arena's kept empty 2 MiB span when the arena holds another span
+  (DEV-141(3)): an arena keeps one by design, so a suite whose peak needed one more span on a
+  CPU left it kept, 512 pages, with about 100 KiB more live (processes and gui-apps). An
+  arena's only span stays, empty or not, since both readings hold it alike; released, the
+  suite's first long-lived block on that CPU maps a new span (527 short for 6 KiB live). A
+  span holding a live block stays and counts. The page caches are not touched, so both
+  readings hold them alike. Live kernel objects still count.
 - Both readings print the heap's shape as `SUITE_MEMORY_DETAIL <id> before|after kmem` lines:
   `heap_live_bytes`, `heap_frames`, the spans mapped and unmapped, the vmap blocks, and a
   `span_arena_<cpu>` or `span_arena_shared` row per arena with its spans, `kept` (whether one of

@@ -3811,7 +3811,7 @@ Checks:
   magazines stay with it and the release reports itself incomplete; with the lock free, the release is
   complete, the class holds 0 slabs and `Kmem::reclaimable` reads 0. It does not build at bcd52f619.
 
-#### DEV-141(3): kept spans, slab placement and smbfsd's I/O pages
+#### DEV-141(3): kept spans, the console's suite model and smbfsd's I/O pages
 
 On main at cf1496f15 the phase 2 boot's processes, breengel and gui-apps memory cases read 510, 57 and
 583 pages short against the 48-page allowance, most of it in `other`. Only a failing after-reading
@@ -3819,32 +3819,46 @@ printed the heap's counts, so the first change makes both readings print `/proc/
 span and vmap lines, and `/proc/breenix/kmem` gains a row per span arena (its spans, whether one is its
 kept empty span, its blocks' bytes).
 
-One local census boot (not pushed; Vigil 20261201T104740Z-qemu-23154) ran processes, breengel and
-gui-apps on main plus those rows and a table of the live heap blocks above 512 bytes with their
-frame-pointer call chain, printed at both readings:
+Two local census boots (not pushed) ran processes, breengel and gui-apps with a table of live heap
+blocks and their frame-pointer call chains, printed at both readings. The first (Vigil
+20261201T104740Z-qemu-23154, on main plus the rows) tracked blocks above 512 bytes:
 - processes, 569 short: arena 0 went from `spans=1 kept=0` to `spans=2 kept=1`, 512 pages, while
   `heap_live_bytes` rose 101 KB. The suite's peak needed a second span on CPU 0, and the arena kept it
   empty afterwards, as an arena does by design (6.4). The rest: 32 kernel-stack pages (below) and
   about 25 pages of slab frames, page tables and buffers.
-- gui-apps, 582 short: arena 1 the same, 512 pages, with the live heap up 197 KB (the GPU core's
-  resource and submission tables and 7 accepted sockets). The read-write SMB mount's smbfsd went from 15
-  to 48 user pages, as in the phase 2 boot, and slab frames rose about 33.
+- gui-apps, 582 short: arena 1 the same, 512 pages, with the live heap up 197 KB. The read-write SMB
+  mount's smbfsd went from 15 to 48 user pages, as in the phase 2 boot, and slab frames rose about 33.
 - breengel, 29 short, but the 32-page kernel stack processes left was freed during it, so its own
-  shortfall was about 61, as in phase 2 (57). Its heap frames rose 54 for almost the same live objects:
-  the 816-byte class went from 10 slabs for 44 objects to 23 for 43, the 2048-byte class from 20 for 36
-  to 26 for 37, and the overhead pages (descriptors and magazines) by 9.
+  shortfall was about 61, as in phase 2 (57). Its heap frames rose 54 with the live blocks above
+  512 bytes steady in count.
+
+The second census, at this branch's head before the console change, also tracked the 32-byte class:
+across breengel it went from 153 to 796 objects, 329 of them the console's suite model
+(`console::status::SuiteStatus`, a string per case name, freed at the next suite's START) and 245 the
+render thread's copy of that model, which it takes on each panel update and keeps in its panel.
 
 Fixes:
-- Test control op 6 gives back each arena's kept empty span last, through
-  `Arena::release_retained` (which the reclaim drain now uses too), and flushes the span window so the
-  frames are free before the reading. A busy arena or window lock leaves the span kept and the op
-  returns EAGAIN, so no reading is taken from it (DEV-139's rule). A span holding a live block stays.
-- A slab cache's partial list keeps nearly full slabs first: a slab leaving the full list is linked at
-  the head, and a partial slab that loses another object moves to the tail. Refills take the head, so
-  they fill nearly full slabs and a burst's slabs can drain to empty.
+- Test control op 6 gives back, last, each arena's kept empty span when the arena holds another span
+  (`Arena::release_retained`), and flushes the span window so the frames are free before the reading.
+  An arena's only span stays, empty or not: both readings hold it alike. A busy arena or window lock
+  leaves the span kept and the op returns EAGAIN, so no reading is taken from it (DEV-139's rule). A
+  span holding a live block stays.
+- The console's suite model keeps its case names end to end in one string, with a vector of where each
+  ends and a vector of outcomes, so the render thread's copy is 4 blocks whatever the case count.
 - smbfsd discards the whole pages of its two 64 KiB I/O buffers that the last request and reply used
   before each blocking read. Growth in a daemon that lives through both readings is the suite's memory
   (DEV-141(3)); gui-apps' large saves and reads had left up to 16 more pages of each buffer resident.
+
+Tried and taken out, each on one boot's evidence:
+- Releasing an arena's only span (f071b36f4): the before reading left arena 2 with no span, and the
+  suite's first long-lived blocks on CPU 2 mapped a new one, which held 6 KiB at the after reading:
+  processes read 527 short.
+- Serving slab refills from the fullest partial slab (bf62de1ec): breengel read 76 short with 70 more
+  heap frames, against 54 in the first census boot without it.
+- Releasing blogd's freed allocator pages before each sleep (7d93092b2): blogd read 11 user pages at
+  gui-apps' before reading and 37 at its after reading, since each 250 ms pass rebuilds the whole log
+  snapshot and a reading lands anywhere in that cycle. Without the release blogd sits at a steady
+  high-water mark that both readings see.
 
 Class T (DEV-124(2)), for the span release, which DEV-140(3a)'s reading of #3421 may not need:
 1. The commit that changed the observation: 4f91621ad (E1-9) routes the heap to span arenas backed by
@@ -3856,37 +3870,38 @@ Class T (DEV-124(2)), for the span release, which DEV-140(3a)'s reading of #3421
 3. Why the old reading no longer measures what it meant to: the free count falls by 512 pages when a
    suite's peak needs one more span on a CPU whose arena kept no span, however little the suite retains. The
    census boot read 569 short with 101 KB more live. A leak inside a span still counts, since the
-   release gives back only the kept empty span and keeps a span with a live block
+   release gives back only a kept empty span beside another and keeps a span with a live block
    (`a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one`).
 
 Deviations (DEV-39(2)):
 - DEV-141(3) allows releasing a by-design cache or giving it a bounded owner. The kept span is released,
   as #3421 released the block cache, because it holds 0 objects and an owner credit would trust the
   arena's own count, which a release does not.
-- Exact fullest-first ordering would sort the partial list by objects in use. The move-to-tail rule keeps
-  each step O(1) with one more list pointer and no new structure, and is enough for the check below.
 - The smbfsd check is `tests/smbfsd_idle_io_pages_test.py`, which builds the production request loop
   alone, because `tools/ui-host-tests` does not build on main since 238ccd93c (its harness lacks
   `malloc_thread_cache`). The existing `smbfsd_idle_memory.rs` there gains the loop's new argument.
 
 Left for other items, and reported:
-- The 32 kernel-stack pages in the census boot's processes reading: on ARM64 a switch to an idle thread
-  with no kernel stack of its own leaves the CPU's `kernel_stack_top` naming the last thread's stack
-  (`arch_impl/aarch64/context_switch.rs`, `set_kernel_stack_top` only on `Some`), and
+- The 32 kernel-stack pages in the first census boot's processes reading: on ARM64 a switch to an idle
+  thread with no kernel stack of its own leaves the CPU's `kernel_stack_top` naming the last thread's
+  stack (`arch_impl/aarch64/context_switch.rs`, `set_kernel_stack_top` only on `Some`), and
   `is_kernel_stack_slot_live` then keeps that exited thread's stack until another thread runs on the
   CPU. Its receipts and `reclaim outstanding` read 0, so the settle loop does not wait for it. This is
   scheduler code, beside item A2 (threads' reclaim).
-- blogd went from 37 to 45 user pages over gui-apps in phase 2, and held 42 in the census boot; no
-  owner is named.
+- blogd's high-water mark grows as the kernel log ring fills (37 to 45 over gui-apps in phase 2).
+- Breengel's remaining slab growth outside the 32-byte class: in the census boots the 816-byte class went
+  from 10 to 23 slabs and the 2048-byte class from 20 to 26 with the live blocks above 512 bytes steady
+  in count, most of them the console render thread's per-update buffers.
 
 Checks:
 - `kmem-host-tests a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one`: a busy window keeps
   the span and reports the release incomplete; a free one gives back exactly the kept span, whose 512
-  frames come back after the flush; a span holding a live block is not offered (its unmap would panic). It does not build at
-  7f893514a.
-- `kmem-host-tests refills_come_from_the_fullest_partial_slab_so_a_burst_drains`: after a burst of 10
-  slabs is freed to one survivor each, 3 new long-lived objects land in the long-lived slab and the burst
-  slabs empty. Red at 7f893514a: "a new long-lived object went to a burst slab, not the fullest".
+  frames come back after the flush; a span holding a live block is not offered (its unmap would panic),
+  and an arena's only span stays though it is empty. It does not build at 7f893514a; its only-span
+  step is red at 7cf4877e2 ("the arena's only span was released").
+- `tests/console_status_test.rs a_copy_of_a_large_suite_takes_a_few_blocks`: a copy of a 401-case model
+  takes at most 4 allocations and gives the same counts, current case and outcomes. Red at b18985501:
+  "a copy of a 401-case suite took 403 allocations".
 - `tests/smbfsd_idle_io_pages_test.py`: after a 60,000-byte request and reply, each whole page either
   used is discarded before the next read, and no discard leaves the buffers. It does not build at
   7f893514a; with the output buffer's discard removed it fails ("reply buffer: page ... is still
