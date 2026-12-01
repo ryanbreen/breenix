@@ -1476,6 +1476,9 @@ impl Suite {
                 }
             };
             if self.gui { crate::suite_stage::memory_owners("after"); }
+            if let (Some(before), Some(after)) = (before.as_ref(), after.as_ref()) {
+                emit(&memory_record::verdict_detail(self.id, before, after));
+            }
             let (line, reclaimed) = memory_record::verdict(self.id, before.as_ref(), after.as_ref());
             emit(&line);
             if self.id == "gui-apps" {
@@ -1725,6 +1728,9 @@ fn memory_sample(id: &str, when: &str, census_status: &mut Option<i64>) -> Optio
                 *census_status = Some(gui_memory_census(action));
             }
             emit(&sample.record(id, when));
+            for line in sample.slack_records(id, when) {
+                emit(&line);
+            }
             memory_heap_detail(id, when);
             Some(sample)
         }

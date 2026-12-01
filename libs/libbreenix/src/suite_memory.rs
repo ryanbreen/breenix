@@ -31,8 +31,19 @@
 //!   and `top_pte` (the largest min(3, processes) pid:name:KiB owners). Failed reads
 //!   produce `unavailable`; the GT 710 scorer and ownership-report parser reject
 //!   incomplete censuses (G35b). See the memory-record documentation for the format.
-//! - The suite's memory is reclaimed when `free_after` is at most
-//!   [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`. `reclaimed=FAIL`
+//! - Kernel heap blocks above a page live in 2 MiB spans, each mapped whole,
+//!   so the free count sees them a span at a time. Each reading's complete
+//!   release has each span arena record its slack, mapped span pages less
+//!   `ceil(used_bytes / 4096)`, read from `/proc/breenix/kmem`'s
+//!   `span_slack_<arena>` rows; the record carries the total as `span_slack`,
+//!   and a `SUITE_MEMORY_DETAIL <id> <when> slack arena=...` line per arena
+//!   (DEV-144(2)).
+//! - The suite's memory is reclaimed when `free_after`, plus the growth in
+//!   total span slack between the readings, is at most
+//!   [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`, and no arena's
+//!   slack grew by more than [`SPAN_SLACK_GROWTH_LIMIT_PAGES`]. So live span
+//!   bytes count page for page, a span mapped for a few live bytes does not,
+//!   and slack spread over spans is bounded per arena. `reclaimed=FAIL`
 //!   fails the suite like a failing case (`scripts/suite-verdict.py`), which also
 //!   refuses a record whose allowance differs from this constant (G35(3)).
 //! - A record that cannot be read is a `SUITE <id> ERROR memory ...` line, and
@@ -52,6 +63,15 @@ use crate::time;
 /// (#2729). These fixes return owners' pages rather than enlarge this allowance.
 /// Only the operator loosens it; host scorers read this definition (G35(3)).
 pub const MEMORY_RECLAIM_ALLOWANCE_PAGES: u64 = 48;
+
+/// The most one span arena's slack may grow between a suite's readings: one
+/// span's pages (DEV-144(2)). More fails the reading, naming the arena.
+/// Host scorers read this definition.
+pub const SPAN_SLACK_GROWTH_LIMIT_PAGES: u64 = 512;
+
+/// Pages per span, and the page size slack is counted in.
+const SPAN_PAGES: u64 = 512;
+const PAGE_BYTES: u64 = 4096;
 
 /// The longest a sample waits for reclamation to finish.
 pub const SETTLE_MS: u64 = 5000;
@@ -77,6 +97,51 @@ pub struct Sample {
     receipts: u64,
     reclaim_outstanding: u64,
     settle_ms: u64,
+    /// Each span arena's shape at the last complete reading release;
+    /// absent when the last release was not complete.
+    arenas: Option<Vec<ArenaSlack>>,
+}
+
+/// One span arena's spans, block bytes and slack pages, as the kernel
+/// recorded them at a complete reading release (DEV-144(2)).
+#[derive(Clone, PartialEq, Eq)]
+struct ArenaSlack {
+    name: String,
+    spans: u64,
+    used: u64,
+    slack: u64,
+}
+
+/// The span arenas' slack rows of `/proc/breenix/kmem`: absent unless the
+/// last reading release was complete and each row carries its epoch. A row whose slack
+/// is not its spans' pages less its used pages is an error.
+fn span_slack(kmem: &str) -> Result<Option<Vec<ArenaSlack>>, String> {
+    let field = |words: &[&str], key: &str| words.iter()
+        .find_map(|word| word.strip_prefix(key)?.strip_prefix('=')?.parse::<u64>().ok());
+    let mut release = None;
+    let mut arenas = Vec::new();
+    for line in kmem.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.split_first() {
+            Some((&"span_release", rest)) => release = field(rest, "last").zip(field(rest, "complete")),
+            Some((row, rest)) if row.starts_with("span_slack_") => {
+                let bad = || std::format!("bad span slack row {line:?}");
+                let name = String::from(&row["span_slack_".len()..]);
+                let [epoch, spans, used, slack] = ["epoch", "spans", "used_bytes", "slack"].map(|key| field(rest, key));
+                let (Some(epoch), Some(spans), Some(used), Some(slack)) = (epoch, spans, used, slack) else { return Err(bad()) };
+                if Some(slack) != (spans * SPAN_PAGES).checked_sub(used.div_ceil(PAGE_BYTES)) {
+                    return Err(std::format!("span arena {name}'s slack {slack} is not its spans' pages less its used pages: {line:?}"));
+                }
+                arenas.push((epoch, ArenaSlack { name, spans, used, slack }));
+            }
+            _ => {}
+        }
+    }
+    let (last, complete) = release.ok_or("/proc/breenix/kmem has no span_release row")?;
+    if last != complete || complete == 0 || arenas.iter().any(|(epoch, _)| *epoch != complete) {
+        return Ok(None);
+    }
+    Ok(Some(arenas.into_iter().map(|(_, arena)| arena).collect()))
 }
 
 /// MemFree in pages and KernelHeapFree in kB from `/proc/meminfo`, and the owner
@@ -113,7 +178,10 @@ fn read() -> Result<Sample, String> {
     }
     let receipts = receipts.ok_or("/proc/breenix/frames has no receipts row")?;
     let reclaim_outstanding = reclaim_outstanding.ok_or("/proc/breenix/frames has no reclaim outstanding row")?;
-    Ok(Sample { free, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0 })
+    let kmem = std::fs::read_to_string("/proc/breenix/kmem")
+        .map_err(|error| std::format!("reading /proc/breenix/kmem failed: {error}"))?;
+    let arenas = span_slack(&kmem)?;
+    Ok(Sample { free, heap_free_kb, owners, receipts, reclaim_outstanding, settle_ms: 0, arenas })
 }
 
 /// Return unused arena pages before counting the runner's resident memory.
@@ -164,6 +232,9 @@ pub fn settled() -> Result<Sample, String> {
         let waited = monotonic_ms().saturating_sub(start);
         if waited >= SETTLE_MS {
             released.map_err(|error| std::format!("the kernel's cache release before the reading was not complete after {waited} ms: {error}"))?;
+            if last.arenas.is_none() {
+                return Err(std::format!("the span arenas' slack was not from one complete release after {waited} ms"));
+            }
             last.settle_ms = monotonic_ms().saturating_sub(begun);
             return Ok(last);
         }
@@ -173,7 +244,8 @@ pub fn settled() -> Result<Sample, String> {
         let still = now_released.is_ok() && released.is_ok()
             && now.receipts == 0 && last.receipts == 0
             && now.reclaim_outstanding == 0 && last.reclaim_outstanding == 0
-            && now.free == last.free;
+            && now.free == last.free
+            && now.arenas.is_some() && now.arenas == last.arenas;
         last = now;
         released = now_released;
         if still {
@@ -190,16 +262,70 @@ impl Sample {
         for (owner, count) in &self.owners {
             line.push_str(&std::format!(" {owner}={count}"));
         }
-        line.push_str(&std::format!(" receipts={} settle_ms={}", self.receipts, self.settle_ms));
+        line.push_str(&std::format!(" span_slack={} receipts={} settle_ms={}", self.span_slack(), self.receipts, self.settle_ms));
         line
     }
+
+    /// `SUITE_MEMORY_DETAIL <id> <when> slack arena=<name> spans=<n>
+    /// used_bytes=<bytes> slack=<pages>`, one per span arena, from the
+    /// release this reading counted (DEV-144(2)).
+    pub fn slack_records(&self, id: &str, when: &str) -> Vec<String> {
+        self.arenas.iter().flatten().map(|arena| std::format!(
+            "SUITE_MEMORY_DETAIL {id} {when} slack arena={} spans={} used_bytes={} slack={}",
+            arena.name, arena.spans, arena.used, arena.slack,
+        )).collect()
+    }
+
+    /// The span arenas' total slack in pages.
+    fn span_slack(&self) -> u64 {
+        self.arenas.iter().flatten().map(|arena| arena.slack).sum()
+    }
+}
+
+/// Why the span arenas' slack fails a reading pair, naming each arena whose
+/// slack grew by more than [`SPAN_SLACK_GROWTH_LIMIT_PAGES`], if any.
+pub fn span_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
+    let (Some(old), Some(new)) = (&before.arenas, &after.arenas) else {
+        return Some(String::from("a reading has no span arena slack from a complete release"));
+    };
+    if old.iter().map(|arena| &arena.name).ne(new.iter().map(|arena| &arena.name)) {
+        return Some(String::from("the span arenas differ between the readings"));
+    }
+    let grown: Vec<String> = old.iter().zip(new)
+        .filter(|(old, new)| new.slack > old.slack + SPAN_SLACK_GROWTH_LIMIT_PAGES)
+        .map(|(old, new)| std::format!("span arena {} slack grew {} pages ({} to {}), more than one span ({})",
+            new.name, new.slack - old.slack, old.slack, new.slack, SPAN_SLACK_GROWTH_LIMIT_PAGES))
+        .collect();
+    (!grown.is_empty()).then(|| grown.join("; "))
+}
+
+/// The pages a suite left behind as the verdict counts them: the fall in
+/// free pages less the growth in total span slack, so span blocks count by
+/// their bytes (DEV-144(2)). Negative when the suite gave memory back.
+pub fn counted_shortfall(before: &Sample, after: &Sample) -> i64 {
+    (before.free as i64 - after.free as i64) - (after.span_slack() as i64 - before.span_slack() as i64)
+}
+
+/// `SUITE_MEMORY_DETAIL <id> verdict ...`: the verdict's figures, and the
+/// span slack problem if there is one.
+pub fn verdict_detail(id: &str, before: &Sample, after: &Sample) -> String {
+    let mut line = std::format!(
+        "SUITE_MEMORY_DETAIL {id} verdict free_short={} span_slack_before={} span_slack_after={} counted_short={}",
+        before.free as i64 - after.free as i64, before.span_slack(), after.span_slack(), counted_shortfall(before, after),
+    );
+    if let Some(problem) = span_slack_problem(before, after) {
+        line.push_str(" problem: ");
+        line.push_str(&problem);
+    }
+    line
 }
 
 /// The verdict line, and whether the memory was reclaimed. A side that could not
 /// be read counts as 0 free pages and the verdict is FAIL.
 pub fn verdict(id: &str, before: Option<&Sample>, after: Option<&Sample>) -> (String, bool) {
     let reclaimed = match (before, after) {
-        (Some(before), Some(after)) => after.free + MEMORY_RECLAIM_ALLOWANCE_PAGES >= before.free,
+        (Some(before), Some(after)) => span_slack_problem(before, after).is_none()
+            && counted_shortfall(before, after) <= MEMORY_RECLAIM_ALLOWANCE_PAGES as i64,
         _ => false,
     };
     let line = std::format!(

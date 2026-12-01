@@ -3832,10 +3832,11 @@ blocks and their frame-pointer call chains, printed at both readings. The first 
   shortfall was about 61, as in phase 2 (57). Its heap frames rose 54 with the live blocks above
   512 bytes steady in count.
 
-The second census, at this branch's head before the console change, also tracked the 32-byte class:
-across breengel it went from 153 to 796 objects, 329 of them the console's suite model
-(`console::status::SuiteStatus`, a string per case name, freed at the next suite's START) and 245 the
-render thread's copy of that model, which it takes on each panel update and keeps in its panel.
+Both census boots tracked the 32-byte class across breengel: the first went from 153 to 796 objects,
+the second, at this branch's head before the console change, from 151 to 795. The second's symbolized
+chains name the owners: +329 objects in the console's suite model (`console::status::SuiteStatus::observe`,
+a string per case name, freed at the next suite's START) and +245 in the render thread's copy of that
+model, which it takes on each panel update and keeps in its panel.
 
 Fixes:
 - Test control op 6 gives back, last, each arena's kept empty span, the arena's only span included
@@ -3895,7 +3896,7 @@ Deviations (DEV-39(2)):
   This undoes the f071b36f4 lesson below on purpose: the count is again span-granular for span
   blocks, and a suite whose long-lived blocks land in a span no arena held at the before reading reads
   512 pages short. Counting span blocks by their bytes instead would change how the check counts
-  memory, which DEV-139(3) puts under its owner rule; that is left for the coordinator.
+  memory, which DEV-139(3) puts under its owner rule; DEV-144(2) approved it (below).
 
 Left for other items, and reported:
 - The 32 kernel-stack pages in the first census boot's processes reading: on ARM64 a switch to an idle
@@ -3928,6 +3929,65 @@ Checks:
   reports 5 of 5 host pages of each resident. Red at 9737460cb, with the old fixture
   discard a no-op: "at the first wait: 0 of an I/O buffer's 5 pages are resident". A `make_resident`
   that writes nothing fails the same way.
+
+#### DEV-144(2): span blocks counted by their bytes
+
+DEV-144(2)(a) approved the count left open above, under DEV-139(3)'s owner rule, as a class-T change.
+At each reading, after op 6's complete release (no empty span left mapped, or EAGAIN fails the
+reading), each span arena reports its slack: its spans' mapped pages less `ceil(used_bytes / 4096)`.
+The verdict takes the growth in total slack between the readings off the free count's shortfall, and
+fails the reading, naming the arena, when one arena's slack grows by more than one span (512 pages).
+The allowance stays 48.
+
+How it is measured:
+- `Arena::slack_pages` is `spans * 512 - ceil(used / 4096)`. `map_span` maps a span whole
+  (512 order-0 frames, counted in MemFree), and `used` is the live blocks' bytes with `heap_index`'s
+  header and rounding, kept by `alloc` and `free` under the arena's lock. So slack is exactly the
+  mapped span pages no block's bytes need, and the rest of the shortfall is live bytes page for page.
+- The arena records its spans, bytes and slack in the same lock hold as op 6's release
+  (`release_kept_spans`), stamped with the release's epoch; a complete release publishes its epoch.
+  `/proc/breenix/kmem` prints `span_release last= complete=` and a `span_slack_<arena>` row per arena.
+  The reader takes these rather than the live `span_arena_<arena>` rows because its own kmem buffer
+  (more than a page) is a span block: read live, it would sit in some arena's bytes, or map a span
+  the free count read before it had not seen.
+- The runner reads them with the free count. A reading holds still only when two in a row have the
+  same free count and the same arena slack, from complete releases. Its MEMORY line carries the total
+  as `span_slack=`, and a `SUITE_MEMORY_DETAIL <id> <when> slack arena=...` line per arena; before
+  its verdict it prints `SUITE_MEMORY_DETAIL <id> verdict free_short= span_slack_before=
+  span_slack_after= counted_short=`, with the arena problem if any.
+- `scripts/suite-verdict.py` recomputes it: each row's slack from its spans and bytes, each side's
+  rows against its `span_slack`, the same arenas on both sides, the per-arena bound read from
+  `SPAN_SLACK_GROWTH_LIMIT_PAGES`, and the verdict from the counted shortfall. Callers that pass only
+  records (the GT710 tools) check the totals. `scripts/screen-proof-acceptance.py`'s R240 memory check
+  counts the same way.
+
+Class T (DEV-124(2)):
+1. The commit that changed the observation: 4f91621ad (E1-9) put kernel heap blocks above a page in
+   2 MiB span arenas, each span mapped whole from frames MemFree counts. Before it the heap was a fixed
+   carve-out (at b31413d1c `other` held 130 pages before and after each suite).
+2. The new count is exact: slack is computed from the arena's own span count and block bytes under its
+   lock, at the release the reading counts, and the scorer recomputes it from the printed spans and
+   bytes. A live block counts `ceil` of its bytes, header included, so the count takes off at most
+   the mapped pages no block holds.
+3. Why counting mapped spans no longer measures leaks: a span is 512 pages whatever it holds. A suite
+   whose long-lived blocks land on a CPU whose arena held no span at the before reading maps one, so
+   processes read 527 short at f071b36f4 for 6 KiB live; and a leak that fills a span already mapped
+   moves no free page at all (the review's 510 pages in a kept span). Counting bytes fails the second
+   and passes the first.
+
+Checks (`tests/suite_memory_span_slack_test.py`, the production runner against fixture proc files and
+the production scorer against the runner's records): a 49-page live leak fails; 6 KiB live in a span
+mapped after the before reading passes; the review's 510-page live leak in a kept span fails, both
+with the span kept through the before reading and with op 6 having given it back; one arena's slack
+growing by two spans fails, and the scorer names the arena. Red at 24e5d8b17: the runner read "6 KiB
+live in a new span failed the reading" and the scorer failed four cases.
+
+Deviations (DEV-39(2)):
+- The slack is taken at op 6's release, not when `/proc/breenix/kmem` is read, because the reader's
+  buffer is itself a span block (above); op 6's interface is unchanged and no op is added.
+- The MEMORY verdict line keeps its format, because a dozen scorers anchor on it; the slack travels on
+  the MEMORY before and after lines (`span_slack=`, which their field pattern already admits) and in
+  the detail lines.
 
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 

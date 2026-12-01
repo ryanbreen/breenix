@@ -137,7 +137,9 @@ impl SuiteStatus {
     }
     /// CASE lines report results; this is the latest observed case, not a prediction.
     pub fn current_case(&self) -> Option<&str> {
-        self.case_names().last()
+        let end = *self.ends.last()? as usize;
+        let start = self.ends.len().checked_sub(2).map_or(0, |index| self.ends[index] as usize);
+        Some(&self.names[start..end])
     }
     pub fn elapsed(&self, now_ms: u64) -> (u64, u64) {
         let seconds = if self.suite.is_empty() {
