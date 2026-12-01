@@ -27,7 +27,12 @@ Cases:
 - the transition writes only the thread's own words (no read-modify-write, no
   clock conversion, no shared counter), and the charge splits user and system
   time from them: a charge on another CPU in the middle of a syscall and time
-  blocked inside the kernel are each counted once and in the right mode.
+  blocked inside the kernel are each counted once and in the right mode;
+- the #3412 review's interleavings, forced by hooks in the fake counter and
+  the kernel-mode words: charges closer together than a microsecond, two
+  charges whose interval and kernel-tick claims cross, a charge on another
+  CPU in the middle of the return to user mode, and a stop whose tail would
+  fall to the next run.
 """
 from pathlib import Path
 import re
@@ -254,27 +259,73 @@ fn a_fault_exit_is_drained_by_any_cpus_next_return() {
 
 ACCOUNTING_MODEL = r'''
 #![allow(dead_code)]
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-thread_local! { static NOW_NS: Cell<u64> = Cell::new(1_000_000); }
+thread_local! {
+    static NOW_NS: Cell<u64> = Cell::new(1_000_000);
+    static READS: Cell<u32> = Cell::new(0);
+    static READ_HOOK: RefCell<Option<(u32, Box<dyn FnOnce()>)>> = RefCell::new(None);
+    static STORE_HOOK: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+}
 
-fn at(us: u64) { NOW_NS.with(|now| now.set(1_000_000 + us * 1000)); }
+fn at(us: u64) { at_ns(us * 1000); }
+
+fn at_ns(ns: u64) { NOW_NS.with(|now| now.set(1_000_000 + ns)); }
+
+/// Run `hook` inside the `nth` counter read from now, before it returns:
+/// another CPU acting while this one is at that point of its code.
+fn on_read(nth: u32, hook: impl FnOnce() + 'static) {
+    READS.with(|reads| reads.set(0));
+    READ_HOOK.with(|slot| *slot.borrow_mut() = Some((nth, Box::new(hook))));
+}
+
+/// Run `hook` right after the next store to a kernel-mode word.
+fn on_store(hook: impl FnOnce() + 'static) {
+    STORE_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+fn disarm() {
+    READ_HOOK.with(|slot| slot.borrow_mut().take());
+    STORE_HOOK.with(|slot| slot.borrow_mut().take());
+}
 
 mod tsc {
-    pub fn read_tsc() -> u64 { crate::NOW_NS.with(|now| now.get()) }
+    pub fn read_tsc() -> u64 {
+        let nth = crate::READS.with(|reads| { reads.set(reads.get() + 1); reads.get() });
+        let due = crate::READ_HOOK.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.as_ref().is_some_and(|(at, _)| *at == nth) { slot.take().map(|(_, hook)| hook) } else { None }
+        });
+        if let Some(hook) = due { hook(); }
+        crate::NOW_NS.with(|now| now.get())
+    }
     pub fn frequency_hz() -> u64 { 1_000_000_000 }
 }
 
 fn monotonic_micros() -> u64 { NOW_NS.with(|now| now.get()) / 1000 }
 
+fn arch_without_interrupts<R>(f: impl FnOnce() -> R) -> R { f() }
+
+/// `AtomicU64` for the kernel-mode words, running the store hook.
+#[derive(Default)]
+pub struct Word(AtomicU64);
+impl Word {
+    pub fn load(&self, order: Ordering) -> u64 { self.0.load(order) }
+    pub fn store(&self, value: u64, order: Ordering) {
+        self.0.store(value, order);
+        if let Some(hook) = STORE_HOOK.with(|slot| slot.borrow_mut().take()) { hook(); }
+    }
+    pub fn fetch_max(&self, value: u64, order: Ordering) -> u64 { self.0.fetch_max(value, order) }
+}
+
 #[derive(Default)]
 pub struct ThreadSignals {
     pub cpu_clock: AtomicU64,
     pub in_user: AtomicBool,
-    kernel_since: AtomicU64,
-    kernel_ticks: AtomicU64,
-    kernel_charged: AtomicU64,
+    kernel_since: Word,
+    kernel_ticks: Word,
+    kernel_charged: Word,
     pub user_ns: AtomicU64,
     pub system_ns: AtomicU64,
 }
@@ -352,6 +403,74 @@ fn a_stopped_clock_charges_nothing() {
     at(5); thread.stop_timer_cpu();
     at(9); thread.charge_timer_cpu();
     assert_eq!(thread.split(), (5_000, 0));
+}
+
+fn remote(thread: &Thread) -> &'static Thread {
+    // The thread outlives each case's hooks, which `disarm` drops.
+    unsafe { &*(thread as *const Thread) }
+}
+
+#[test]
+fn charges_closer_than_a_microsecond_keep_kernel_time_system_time() {
+    // Review of #3412: a charge shorter than the elapsed clock's step took
+    // kernel ticks against a zero interval, and a later charge reported user
+    // time while the thread stayed in the kernel.
+    let thread = running_in_user();
+    at(10); thread.switch_timer_mode(false);
+    at(10); thread.charge_timer_cpu();
+    assert_eq!(thread.split(), (10_000, 0));
+    for ns in [10_400, 10_800, 11_200, 11_600, 12_000] {
+        at_ns(ns); thread.charge_timer_cpu();
+    }
+    assert_eq!(thread.split(), (10_000, 2_000), "the thread was in the kernel from 10 us");
+}
+
+#[test]
+fn two_charges_racing_split_each_interval_once() {
+    // Review of #3412: one CPU claims the interval to 20 us, a second claims
+    // 20 to 22 us and its kernel ticks first; the first then found no kernel
+    // ticks left and charged its whole interval as user time.
+    let thread = running_in_user();
+    at(10); thread.switch_timer_mode(false);
+    let other = remote(&thread);
+    on_read(1, move || { at(22); other.charge_timer_cpu(); });
+    at(20); thread.charge_timer_cpu();
+    disarm();
+    at(30); thread.charge_timer_cpu();
+    assert_eq!(thread.split(), (10_000, 20_000), "user 0-10 us, system 10-30 us");
+    let account = thread.cpu_account.as_ref().unwrap();
+    assert_eq!((account.user_ns.load(Ordering::Relaxed), account.system_ns.load(Ordering::Relaxed)), (10_000, 20_000));
+}
+
+#[test]
+fn a_charge_during_the_return_to_user_mode_reads_the_kernel_stretch_whole() {
+    // Review of #3412: a charge on another CPU between the two stores that
+    // close a kernel stretch saw neither the open stretch nor its closed ticks.
+    let thread = running_in_user();
+    at(10); thread.switch_timer_mode(false);
+    let other = remote(&thread);
+    on_store(move || other.charge_timer_cpu());
+    at(20); thread.switch_timer_mode(true);
+    disarm();
+    assert_eq!(thread.split(), (10_000, 10_000));
+    at(30); thread.charge_timer_cpu();
+    assert_eq!(thread.split(), (20_000, 10_000));
+}
+
+#[test]
+fn a_stop_inside_the_kernel_leaves_no_kernel_time_to_the_next_run() {
+    // Review of #3412: the stop's tail, after its charge read the counter,
+    // was closed into the kernel total and charged to the next run.
+    let thread = running_in_user();
+    at(10); thread.switch_timer_mode(false);
+    on_read(2, || at(21));
+    at(20); thread.stop_timer_cpu();
+    disarm();
+    assert_eq!(thread.split(), (10_000, 10_000));
+    at(50); thread.dispatch();
+    at(53); thread.switch_timer_mode(true);
+    at(60); thread.charge_timer_cpu();
+    assert_eq!(thread.split(), (17_000, 13_000), "this run: system 50-53 us, user 53-60 us");
 }
 '''
 
@@ -471,6 +590,7 @@ class Arm64LeanReturn(unittest.TestCase):
                 .replace('@SET_RUNNING_CLOCK@', clock)
                 .replace('crate::time::tsc::', 'tsc::')
                 .replace('crate::signal::monotonic_micros', 'monotonic_micros')
+                .replace('crate::arch_without_interrupts', 'arch_without_interrupts')
                 .replace('#[cold]', '').replace('#[inline]', ''))
         run_rust(self, code)
 
