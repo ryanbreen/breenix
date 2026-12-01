@@ -1092,3 +1092,8 @@ The fixes follow the current production code through its original assertions.
   supplies the mode table and canvas boundary, compiles the production
   formatting, and ends the CE slice at case reservation because the outcome
   being checked is the ownership refusal before probe work.
+- `gt710_allocation_failure`. `addb3858e` moved backlog reservation behind
+  a helper, `fa79a8745` moved the count above the old slice, and
+  `3375e9e74` added submission-row reservation. The slice includes the
+  count, helper, and real row type because both large allocations must still
+  return ENOMEM before any request enters the backlog.

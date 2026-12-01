@@ -99,21 +99,29 @@ impl Checked for Result<(),&'static str>{fn checked(self)->Result<(),&'static st
         run(fixture,'large_allocation_is_a_refusal',range(18))
 
     def test_request_and_backlog_storage_are_reserved_before_admission(self):
-        source=(ROOT/'kernel/src/gpu/mod.rs').read_text();start=source.index('        let mut reqs: Vec<Request> = Vec::new();',source.index('let chunks = chunks.ok_or(ENOMEM)?;'))
+        source=(ROOT/'kernel/src/gpu/mod.rs').read_text()
+        start=source.index('        let chunks_len =',source.index('let chunks = chunks.ok_or(ENOMEM)?;'))
         code=x86(source[start:source.index('        // Test point 27,',start)])
+        reserve_backlog=item(source,'    fn reserve_backlog(')
         fixture=ALLOC+r'''
 use std::collections::VecDeque;
+#[path="ROWS"] pub mod rows;
 const ENOMEM:i64=12;type Request=[u8;704];
-enum Chunks{Gk208(Vec<()>),Other}
-struct Core{backlog:VecDeque<(u64,Request)>}
+enum Chunks{Gk208(Vec<()>),Virgl(Vec<()>),Svga(Vec<()>)}
+struct Core{backlog:VecDeque<(u64,Request)>,retirement_slots:usize,subs:rows::Rows<u64,()>}
+impl Core {
+ BACKLOG_RESERVATION
+}
 fn prepare(c:&mut Core,chunks:Chunks)->Result<usize,i64>{CODE
  let _=c.backlog.len();Ok(reqs.capacity())}
 #[test]fn native_queue_allocation_is_a_refusal(){
- let mut c=Core{backlog:VecDeque::new()};let _=Chunks::Other;
+ let mut c=Core{backlog:VecDeque::new(),retirement_slots:0,subs:rows::Rows::new()};
+ let _=(Chunks::Virgl(Vec::new()),Chunks::Svga(Vec::new()));
  arm();let result=prepare(&mut c,Chunks::Gk208(vec![();10000]));ARMED.store(false,Ordering::Relaxed);
  assert!(matches!(result,Err(ENOMEM)),"request/backlog allocation was not refused: {result:?}");assert!(c.backlog.is_empty());
 }
-'''.replace('CODE',code)
+'''.replace('CODE',code).replace('BACKLOG_RESERVATION',reserve_backlog).replace(
+            'ROWS', str(ROOT/'kernel/src/gpu/rows.rs'))
         run(fixture,'native_queue_allocation_is_a_refusal',range(2))
 
     def test_cpu_shadow_is_independent_of_dma_translation(self):
