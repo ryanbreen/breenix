@@ -25,6 +25,8 @@ setup_failure = runpy.run_path(str(ROOT / "scripts/suite-verdict.py"))["setup_fa
 # Failed checks are scored after collection. Only these indicate a dead kernel in suite mode.
 SUITE_DEATH = re.compile(r"panicked at kernel/src/|KERNEL PANIC[:!]|!!! SOFT LOCKUP DETECTED !!!|"
                          r"\[(?:DATA|INSTRUCTION)_ABORT\].*from_el0=0|memory allocation of \d+ bytes failed|allocation error:")
+# The suite runner's line when it cannot write a record (DEV-138).
+RUNNER_STOPPED = "SUITE_RECORD_WRITE_FAILED "
 
 
 def completion(serial, mode, suite, only=None, *, allow_failed_cases=False):
@@ -46,6 +48,10 @@ def completion(serial, mode, suite, only=None, *, allow_failed_cases=False):
     if mode == "suite":
         if failure := setup_failure(lines, suite.split(",")):
             return False, failure
+        # The runner could not write a record and stopped (libs/libbreenix/src/suite.rs, write_record):
+        # no DONE follows, so this is the run's verdict.
+        if stopped := next((line for line in lines if line.startswith(RUNNER_STOPPED)), None):
+            return False, f"suite runner failed: {stopped}"
         if "," in suite:
             # Several suites: the boot is done once the last has handed off (docs/suites/README.md).
             done = [line for line in lines if re.fullmatch(r"SUITE_SEQUENCE DONE suites=\d+", line)]
@@ -122,7 +128,8 @@ def main():
             return 0 if ok and clock_ok else 1
         if result is not None:
             ok, reason = result
-            if (args.mode == "suite" and args.only and not reason.startswith("fatal kernel output:")
+            if (args.mode == "suite" and args.only
+                    and not reason.startswith(("fatal kernel output:", "suite runner failed:"))
                     and not setup_failure((reason,), (args.suite,))):
                 if done_at is None:
                     done_at = time.monotonic()
