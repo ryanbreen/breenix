@@ -121,12 +121,13 @@ const PAGE: u64 = 4096;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 5] = [
+    let scenarios: [(&str, fn()); 6] = [
         ("49-page live leak", a_live_leak_one_page_over_fails),
         ("6 KiB in a fresh span", six_kib_in_a_span_mapped_after_the_before_reading_passes),
         ("510 pages in a kept span", the_reviews_leak_in_a_kept_span_fails),
         ("two spans of slack", slack_growth_above_one_span_in_one_arena_fails),
         ("49 pages between the stamp and the free count", an_allocation_between_the_stamp_and_the_free_count_counts),
+        ("a free inside a mapped span", a_free_inside_a_mapped_span_offsets_no_leak_elsewhere),
     ];
     for (name, scenario) in scenarios {
         println!("scenario: {name}");
@@ -208,6 +209,22 @@ fn an_allocation_between_the_stamp_and_the_free_count_counts() {
     assert!(!reclaimed, "49 pages allocated between a stamp and its free count passed: {line}");
     assert_eq!(memory::counted_shortfall(&before, &after), 51, "{line}");
 }
+
+/// The review of e2542277f: a span stays mapped on both sides, the suite
+/// frees one page of its pre-existing blocks, and 49 frames leak outside
+/// the spans. The free inside the span gives no frame back, so it offsets
+/// nothing the free count saw: the reading is 49 short and fails, as the
+/// free count alone failed it.
+fn a_free_inside_a_mapped_span_offsets_no_leak_elsewhere() {
+    fixture::set(0, 1, 3 * PAGE);
+    let before = reading();
+    fixture::set(0, 1, 2 * PAGE);
+    fixture::OTHER.fetch_add(memory::MEMORY_RECLAIM_ALLOWANCE_PAGES + 1, Ordering::Relaxed);
+    let after = reading();
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "a page freed inside a mapped span offset a 49-page leak: {line}");
+    assert_eq!(memory::counted_shortfall(&before, &after), 49, "{line}");
+}
 '''.replace('@SOURCE@', source))
 
 
@@ -275,6 +292,16 @@ class ScorerVerdict(unittest.TestCase):
                 ok, why = score(serial(ARENAS, after, runner))
                 self.assertFalse(ok, why)
                 self.assertIn('span arena 0', why)
+
+    def test_a_free_inside_a_mapped_span_offsets_no_leak_elsewhere(self):
+        # One page of arena 0's blocks freed, its span still mapped; 49 frames leak outside the spans.
+        after = {**ARENAS, '0': (1, 0)}
+        ok, why = score(serial(ARENAS, after, 'FAIL', other=(10, 59)))
+        self.assertFalse(ok, why)
+        self.assertIn('memory not reclaimed', why)
+        self.assertIn('49 counted', why)
+        ok, why = score(serial(ARENAS, after, 'PASS', other=(10, 59)))
+        self.assertFalse(ok, why)
 
     def test_slack_rows_must_match_the_reading(self):
         text = serial(ARENAS, {**ARENAS, '2': (1, 6 << 10)}, 'PASS')
