@@ -44,6 +44,10 @@ The review of 9593f4c20 added:
     still copying the same buffer and not ending: the first capture waits for
     DESTROY to let go, not for the second capture, whose copy to user memory no
     GPU watchdog bounds. The second, the last holder, frees the frames itself.
+  - a faithful stand-in for a failed reset: it refuses to queue a request while
+    the device is wedged, as `Core::can_queue` does, and compiles production's
+    `Core::unsendable`, which keeps the request and its backing. The two
+    wedged-device cases then reach the retirement production takes there.
 
 A source check requires DESTROY, CAPTURE, RESIZE and RELEASE_REMNANT
 (kernel/src/window/ops.rs) to let go through that path, and DESTROY, RESIZE
@@ -102,7 +106,8 @@ if has_release:
 has_finish_read = "fn finish_read(" in targets_rs
 # Whether the release path reports how its wait ended.
 release_reports = has_release and "-> Result<" in function(targets_rs, "release").split("{", 1)[0]
-core_fns = [function(gpu_rs, name) for name in ["unhold", "free_if_unused", "retire_if_unused", "queue_retirement"]]
+core_fns = [function(gpu_rs, name) for name in
+            ["unhold", "free_if_unused", "retire_if_unused", "queue_retirement", "unsendable"]]
 destroy = function(gpu_rs, "destroy_resource")
 
 # The 4 operations that let go of a window buffer they owned must use the path.
@@ -204,8 +209,8 @@ pub struct Core {
     slow: u32,
 }
 impl Core {
-    fn can_queue(&self, _req: &Request) -> bool { true }
-    fn unsendable(&mut self, _req: Request) { panic!("the stand-in device takes every request") }
+    /// As production: no device to queue for while a reset that failed keeps it out (`wedged`).
+    fn can_queue(&self, _req: &Request) -> bool { self.wedged.is_none() }
     fn flush(&mut self) {}
     fn background_in(&mut self, epoch: u64, mut req: Request) -> Option<u64> {
         self.next_serial += 1;
