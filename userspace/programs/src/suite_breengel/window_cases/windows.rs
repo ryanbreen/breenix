@@ -1243,6 +1243,10 @@ fn windows_churn() -> CaseResult {
     // fresh pages arrive on first write (e31394b91), so these are filled with a nonzero byte.
     let mut sites = [vec![0xA5u8; 1 << 16], vec![0xA5u8; 1 << 16]];
     frames_into(&mut sites[1]).cite("17.2")?;
+    // The slab layer's rows from the source the suite memory record reads, beside the
+    // frames report and read after it, for the failure report's per-class comparison.
+    let mut slabs = [vec![0xA5u8; 1 << 14], vec![0xA5u8; 1 << 14]];
+    kmem_into(&mut slabs[1]).cite("17.2")?;
     let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
     // The warm-up's release is held to the readings' rule: EAGAIN fails the case.
     settled_free_kb().cite("17.2")?;
@@ -1251,12 +1255,14 @@ fn windows_churn() -> CaseResult {
     let vm_before = vm_size().cite("17.2")?;
     let free_before = settled_free_kb().cite("17.2")?;
     let read_before = frames_into(&mut sites[0]).cite("17.2")?;
+    let slabs_before = kmem_into(&mut slabs[0]).cite("17.2")?;
     for _ in 0..100 {
         cycle()?;
     }
     drain()?;
     let free_after = settled_free_kb().cite("17.2")?;
     let read_after = frames_into(&mut sites[1]).cite("17.2")?;
+    let slabs_after = kmem_into(&mut slabs[1]).cite("17.2")?;
     let vm_after = vm_size().cite("17.2")?;
     let moved = moved_sites(&frame_sites(&sites[0][..read_before]), &frame_sites(&sites[1][..read_after]));
     let allocs = counter("window_buffer_allocs").cite("18")? - allocs_before;
@@ -1269,9 +1275,48 @@ fn windows_churn() -> CaseResult {
     // With the caches given back on both sides, a single retained frame fails. MemFree is
     // system-wide, so a page another owner frees can offset a retained frame there; the
     // frames report names the retained frame at its allocation site whatever else is freed.
-    ensure(free_after >= free_before && held.is_empty(), "17.2", format!(
-        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}",
+    let retained = free_after >= free_before && held.is_empty();
+    // Diagnostic only, on a failure: which slab classes moved, so a slab page names its class.
+    let classes = if retained { String::new() } else {
+        let changed = moved_slabs(&slab_rows(&slabs[0][..slabs_before]), &slab_rows(&slabs[1][..slabs_after]));
+        format!("; slab classes changed (slabs/live objects/empty slabs, before->after): {}",
+            if changed.is_empty() { String::from("none") } else { changed.join(", ") })
+    };
+    ensure(retained, "17.2", format!(
+        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}{classes}",
         free_after as i64 - free_before as i64, if held.is_empty() { String::from("none") } else { held.join(", ") }))
+}
+
+/// `/proc/breenix/kmem`'s slab layer per size class, as the suite memory record's source
+/// writes it: the class (`slab_<size>`, and `slab_overhead` for the descriptor and magazine
+/// pages), its slabs, its live objects (objects less the rounds in magazines) and its empty
+/// slabs. A row that does not parse is left out.
+fn slab_rows(report: &[u8]) -> Vec<(String, [i64; 3])> {
+    let text = String::from_utf8_lossy(report);
+    text.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        let name = words.next()?.strip_prefix("slab_")?;
+        let rest: Vec<&str> = words.collect();
+        if name == "overhead_pages" {
+            return Some((String::from("slab_overhead"), [rest.first()?.parse().ok()?, 0, 0]));
+        }
+        let field = |key: &str| rest.iter().find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse::<i64>().ok());
+        let live = field("objects")? - field("cpu_rounds")? - field("depot_rounds")?;
+        Some((format!("slab_{name}"), [field("slabs")?, live, field("empty")?]))
+    }).collect()
+}
+
+/// Each class whose slabs, live objects or empty slabs differ from `before` to `after`, as
+/// `slab_<size> <slabs>/<live>/<empty> -> <slabs>/<live>/<empty>`.
+fn moved_slabs(before: &[(String, [i64; 3])], after: &[(String, [i64; 3])]) -> Vec<String> {
+    let row = |rows: &[(String, [i64; 3])], class: &str| rows.iter().find(|(c, _)| c == class).map_or([0; 3], |(_, r)| *r);
+    let mut classes: Vec<&String> = before.iter().chain(after).map(|(c, _)| c).collect();
+    classes.sort();
+    classes.dedup();
+    classes.into_iter().filter_map(|c| {
+        let (b, a) = (row(before, c), row(after, c));
+        (b != a).then(|| format!("{c} {}/{}/{} -> {}/{}/{}", b[0], b[1], b[2], a[0], a[1], a[2]))
+    }).collect()
 }
 
 /// MemFree, in kB, as the highest of three samples, each taken after a complete
@@ -1295,17 +1340,27 @@ fn settled_free_kb() -> Result<u64, String> {
 
 /// `/proc/breenix/frames` read into `buf`, which is not grown: the bytes read.
 fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
+    proc_into("/proc/breenix/frames", buf)
+}
+
+/// `/proc/breenix/kmem` read into `buf`, which is not grown: the bytes read.
+fn kmem_into(buf: &mut [u8]) -> Result<usize, String> {
+    proc_into("/proc/breenix/kmem", buf)
+}
+
+/// The proc file at `path` read into `buf`, which is not grown: the bytes read.
+fn proc_into(path: &str, buf: &mut [u8]) -> Result<usize, String> {
     use std::io::Read;
-    let mut file = std::fs::File::open("/proc/breenix/frames").map_err(|e| format!("open /proc/breenix/frames: {e}"))?;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("open {path}: {e}"))?;
     let mut n = 0;
     loop {
         if n == buf.len() {
-            return Err(String::from("/proc/breenix/frames is larger than its buffer"));
+            return Err(format!("{path} is larger than its buffer"));
         }
         match file.read(&mut buf[n..]) {
             Ok(0) => return Ok(n),
             Ok(k) => n += k,
-            Err(e) => return Err(format!("read /proc/breenix/frames: {e}")),
+            Err(e) => return Err(format!("read {path}: {e}")),
         }
     }
 }
