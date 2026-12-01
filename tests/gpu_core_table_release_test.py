@@ -193,6 +193,10 @@ fn retirement_slots_survive_the_release() {
     let mut c = after_peak(128, 2, 1, 6);
     assert!(c.release_spare());
     let room = c.backlog.capacity();
+    // The 128-request peak's capacity holds six more without a release, so the slots are
+    // tested only once the release has given that peak back: room for the queued request
+    // and the six promised slots, and no more.
+    assert_eq!(room, 1 + 6, "the release kept the backlog's peak capacity, or less than its promised slots");
     FAIL.store(true, SeqCst);
     // A retirement queues without reserving: it must fit in what is left.
     for n in 0..6 { c.backlog.push_back((0, Request(1000 + n))); }
