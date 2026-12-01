@@ -161,12 +161,15 @@ impl Suite {
     def test_gpu_companion_authenticates_and_retains_startup_bulk(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
+            # Synthetic parser inputs, using the successful companion shape.
+            resources = runpy.run_path(str(ROOT / 'tests/gt710_resources_report_test.py'))
             row = b'GT710_CORE_STARTUP {"schema":1,"irq_masked_max_us":37,"ready":true}\n'
             anchor = f'{len(row)} {hashlib.sha256(row).hexdigest()}\n'
-            serial = 'GT710_CORE_STARTUP_BULK ' + anchor + 'GT710_BULK ' + anchor + CORE['gpu_serial']()
+            serial = ('GT710_CORE_STARTUP_BULK ' + anchor + 'GT710_BULK ' + anchor
+                      + resources['transcript'](all_pass=True))
             files = {'run.json': json.dumps(CORE['gpu_boot']()), 'serial.txt': serial,
                      'events.jsonl': '{"event":"final-marker"}\n', 'ended': '1',
-                     'exit-status': '1', 'dirty': '0', 'commit': CORE['SHA']}
+                     'exit-status': '0', 'dirty': '0', 'commit': CORE['SHA']}
             for name, text in files.items():
                 (path / name).write_text(text)
             (path / 'gt710-pixels.rle').write_bytes(row)

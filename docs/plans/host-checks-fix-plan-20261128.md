@@ -1038,3 +1038,5 @@ Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
   exercises the same completion and refusal controls without presenting or injecting PRI errors.
 - The upload-order fixture follows `1e648f575` through setup and the registered
   finalizer because the suite entry points now leave those steps to the runner.
+- The startup-bulk fixture uses the successful synthetic GPU transcript and
+  exit status `0` because `a31101134` requires a passing production companion.
