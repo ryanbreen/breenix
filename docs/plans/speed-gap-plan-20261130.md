@@ -581,6 +581,7 @@ Each item names its rows and their predicted ratios from section 6. Each gets it
 - The BreenFS replay fixture invalidates the pathname attribute slot before the clean backend lookup and after the synthetic touch because `8719c40ec` lets a valid slot answer without entering the replay path.
 - The GT710 output perturbation fixture doubles both dimensions of its EDID timing because `f0385e26f` requires an exact 2:1 scale-2 viewport relative to that raster.
 - The E1-12 set-ID ordering check follows `populate_for_mmap` because E3-11 (`22f92eea6`) moved eager population under that helper while keeping any population refusal before the inode update.
+- The allocation inventory follows the moved descriptor and boot-probe sites and records the added packet, profiler and boot-measurement sites because their reservations or test-only build scopes already govern those calls.
 
 ## Appendix: artifacts
 
