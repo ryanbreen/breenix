@@ -234,9 +234,10 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
         // dirty, or a busy slab lock), a later one could give back and so
         // offset a leak between two readings, so an incomplete release is
         // EAGAIN and the runner takes no reading until one is complete.
-        // Last, each span arena's kept empty span (DEV-141(3)): a suite whose
-        // peak needed one more span on a CPU leaves one kept, 512 pages, by
-        // design. Spans holding a live block stay and count.
+        // Last, each span arena's kept empty span beside another span
+        // (DEV-141(3)): a suite whose peak needed one more span on a CPU
+        // leaves one kept, 512 pages, by design. An arena's only span and
+        // spans holding a live block stay and count.
         tc_op::RELEASE_CACHES => {
             if arg != 0 || len != 0 {
                 return err(EINVAL);

@@ -266,9 +266,18 @@ fn unmap_span(span: Unmapped<Allocation>, ctx: Ctx) {
 fn drain_retained() -> usize {
     let mut freed = 0;
     for id in arena_ids() {
-        with_arena(id, false, |arena| {
-            arena.release_retained(|span| try_unmap_kept(span).map(|frames| freed += frames))
-        });
+        freed += with_arena(id, false, |arena| {
+            let Some(span) = arena.take_retained() else { return 0 };
+            match try_unmap_kept(span) {
+                Ok(frames) => frames,
+                Err(span) => {
+                    // SAFETY: the span is still mapped and its record intact.
+                    unsafe { arena.restore(span) };
+                    0
+                }
+            }
+        })
+        .unwrap_or(0);
     }
     freed
 }
@@ -287,11 +296,13 @@ fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocati
     }
 }
 
-/// Each arena's kept empty span back to the span window, and the window's
-/// pending frames back to the frame allocator, for a suite's memory reading
-/// (DEV-141(3)). An arena keeps one empty span by design (6.4), so a suite
-/// whose peak needed one more span on a CPU leaves it kept: 512 pages short
-/// with no retained object. Spans holding a live block stay and count.
+/// Each arena's kept empty span back to the span window when the arena
+/// holds another span, and the window's pending frames back to the frame
+/// allocator, for a suite's memory reading (DEV-141(3)). An arena keeps one
+/// empty span by design (6.4), so a suite whose peak needed one more span
+/// on a CPU leaves it kept: 512 pages short with no retained object. An
+/// arena's only span stays, as both readings hold it (`release_retained`).
+/// Spans holding a live block stay and count.
 ///
 /// The arenas' locks and the window's are taken with `try_lock`, as the
 /// drain takes them. Returns whether the release was complete: false when
