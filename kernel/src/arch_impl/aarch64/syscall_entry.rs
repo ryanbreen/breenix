@@ -114,7 +114,8 @@ pub extern "C" fn rust_syscall_handler_aarch64(frame: &mut Aarch64ExceptionFrame
 
     // One-time marker for first syscall from EL0 (userspace confirmed)
     // This is the ARM64 equivalent of x86_64's RING3_CONFIRMED marker
-    if !EL0_CONFIRMED.swap(true, Ordering::Relaxed) {
+    // A load first: after the first syscall this shared line is only read.
+    if !EL0_CONFIRMED.load(Ordering::Relaxed) && !EL0_CONFIRMED.swap(true, Ordering::Relaxed) {
         // First syscall from userspace! Print marker via raw UART (no locks)
         emit_el0_syscall_marker();
     }

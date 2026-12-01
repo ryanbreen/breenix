@@ -323,9 +323,22 @@ pub struct ThreadSignals {
     saved_mask_valid: AtomicBool,
     pub wait_set: AtomicU64,
     pub timer_pending: AtomicU64,
-    /// Packed monotonic microseconds and user-mode bit; zero while not dispatched.
+    /// Monotonic microseconds at the start of the uncharged run interval,
+    /// shifted left with the low bit set, or 0 while the thread is not
+    /// dispatched.
     pub cpu_clock: AtomicU64,
     pub in_user: AtomicBool,
+    /// Counter value (`time::tsc::read_tsc`) at the start of this thread's
+    /// open kernel-mode stretch, one entered from user mode while the thread
+    /// is dispatched, or 0 with no stretch open. Written by the CPU running
+    /// the thread, with plain stores.
+    kernel_since: AtomicU64,
+    /// Counter ticks of this thread's closed kernel-mode stretches. Written
+    /// by the CPU running the thread, with plain stores.
+    kernel_ticks: AtomicU64,
+    /// How many of those ticks, the open stretch's included, have been
+    /// charged as system time (`claim_kernel_ns`).
+    kernel_charged: AtomicU64,
     /// ARM64 syscall lifetime, distinct from IRQ and EL0 fault accounting.
     pub in_syscall: AtomicBool,
     /// This thread's CPU time in user and in system mode, in nanoseconds:
@@ -683,6 +696,69 @@ impl ThreadSignals {
             in_user: AtomicBool::new(true),
             ..Self::default()
         }
+    }
+
+    /// The running thread's entry to kernel mode from user mode: one counter
+    /// read and one store (gap plan M3).
+    #[inline]
+    pub(crate) fn enter_kernel_mode(&self) {
+        self.kernel_since.store(crate::time::tsc::read_tsc().max(1), Ordering::Release);
+    }
+
+    /// The running thread's return to user mode, or the end of its dispatch
+    /// (`close_kernel_stretch`): the open kernel-mode stretch is added to the
+    /// closed ones. The stretch is closed before the total grows, so a
+    /// `claim_kernel_ns` that reads the new total reads no open stretch.
+    #[inline]
+    pub(crate) fn leave_kernel_mode(&self) {
+        let since = self.kernel_since.load(Ordering::Relaxed);
+        if since == 0 {
+            return;
+        }
+        let now = crate::time::tsc::read_tsc();
+        self.kernel_since.store(0, Ordering::Release);
+        let closed = self.kernel_ticks.load(Ordering::Relaxed);
+        self.kernel_ticks.store(closed.wrapping_add(now.saturating_sub(since)), Ordering::Release);
+    }
+
+    /// The thread stops running inside the kernel: time off the CPU is not
+    /// system time. A kill that stops another CPU's thread races that
+    /// thread's own return here; the error is at most one stretch of a thread
+    /// that is ending.
+    pub(crate) fn close_kernel_stretch(&self) {
+        self.leave_kernel_mode();
+    }
+
+    /// The thread is dispatched: a thread that stopped running inside the
+    /// kernel reopens its kernel-mode stretch.
+    pub(crate) fn resume_kernel_stretch(&self) {
+        if !self.in_user.load(Ordering::Relaxed) && self.kernel_since.load(Ordering::Relaxed) == 0 {
+            self.enter_kernel_mode();
+        }
+    }
+
+    /// The system-mode part, in nanoseconds, of a run interval of `ran_ns`
+    /// being charged: the kernel-mode ticks not charged before, at most
+    /// `ran_ns`. Chargers claim ticks with a fetch_max on `kernel_charged`,
+    /// so two charges do not claim the same tick. The closed total is read
+    /// before the open stretch, and `leave_kernel_mode` closes the stretch
+    /// before it grows the total, so a read does not count a stretch twice.
+    pub(crate) fn claim_kernel_ns(&self, ran_ns: u64) -> u64 {
+        let closed = self.kernel_ticks.load(Ordering::Acquire);
+        let since = self.kernel_since.load(Ordering::Acquire);
+        let open = if since != 0 {
+            crate::time::tsc::read_tsc().saturating_sub(since)
+        } else {
+            0
+        };
+        let seen = closed.wrapping_add(open);
+        let charged = self.kernel_charged.fetch_max(seen, Ordering::AcqRel);
+        let hz = crate::time::tsc::frequency_hz();
+        if hz == 0 {
+            return 0;
+        }
+        let ns = (u128::from(seen.saturating_sub(charged)) * 1_000_000_000 / u128::from(hz)) as u64;
+        ns.min(ran_ns)
     }
 
     /// User and system nanoseconds charged to this thread so far.

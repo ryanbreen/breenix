@@ -511,7 +511,8 @@ pub enum TimerPop {
 ///
 /// Two clocks are kept. Timer ticks (`own`, `children`) feed /proc and the CPU
 /// resource limit. Nanoseconds split between user and system mode, stamped at
-/// kernel entry and exit (`Thread::switch_timer_mode`), feed getrusage, times,
+/// kernel entry and exit (`Thread::switch_timer_mode`) and charged at ticks,
+/// switches and exits (`Thread::update_timer_cpu`), feed getrusage, times,
 /// the CPU-time clocks and timers, and ITIMER_VIRTUAL and ITIMER_PROF.
 #[derive(Default)]
 pub struct CpuAccount {
@@ -1164,39 +1165,69 @@ impl Thread {
     }
 
     /// Atomically account each dispatched interval once, including a remote
-    /// scheduler read racing a syscall boundary. The timestamp's low bit is
-    /// its mode, so a boundary charges the mode that preceded it.
-    fn update_timer_cpu(&self, mode: Option<bool>, stop: bool) {
+    /// scheduler read racing a local tick.
+    ///
+    /// The interval's split between user and system mode is taken here, from
+    /// the kernel-mode counter ticks the running CPU recorded at its
+    /// user/kernel transitions (`switch_timer_mode`): the transitions write
+    /// only this thread's own words, and the shared counters are charged
+    /// here, at a tick, a switch, a CPU-time read or the exit.
+    fn update_timer_cpu(&self, stop: bool) {
         let now = crate::signal::monotonic_micros();
         let stamp = &self.signals.cpu_clock;
         let mut old = stamp.load(Ordering::Acquire);
         loop {
-            if old == 0 && mode.is_none() { return; }
-            let user = mode.unwrap_or(old & 1 != 0);
-            let next = if stop { 0 } else { (now.max(old >> 1) << 1) | u64::from(user) };
+            if old == 0 { return; }
+            let next = if stop { 0 } else { (now.max(old >> 1) << 1) | 1 };
             match stamp.compare_exchange_weak(old, next, Ordering::AcqRel, Ordering::Acquire) {
                 Ok(_) => break,
                 Err(value) => old = value,
             }
         }
-        if old != 0 {
-            let ran = now.saturating_sub(old >> 1).saturating_mul(1000);
-            let user = old & 1 != 0;
-            let own = if user { &self.signals.user_ns } else { &self.signals.system_ns };
-            own.fetch_add(ran, Ordering::Relaxed);
-            if let Some(account) = &self.cpu_account {
-                let counter = if user { &account.user_ns } else { &account.system_ns };
-                counter.fetch_add(ran, Ordering::Relaxed);
-            }
+        let ran = now.saturating_sub(old >> 1).saturating_mul(1000);
+        let system = self.signals.claim_kernel_ns(ran);
+        if stop {
+            // Not running from here: an open kernel stretch ends now and
+            // resumes at the next dispatch (`set_running`).
+            self.signals.close_kernel_stretch();
+        }
+        let user = ran - system;
+        self.signals.user_ns.fetch_add(user, Ordering::Relaxed);
+        self.signals.system_ns.fetch_add(system, Ordering::Relaxed);
+        if let Some(account) = &self.cpu_account {
+            account.user_ns.fetch_add(user, Ordering::Relaxed);
+            account.system_ns.fetch_add(system, Ordering::Relaxed);
         }
     }
 
-    pub fn charge_timer_cpu(&self) { self.update_timer_cpu(None, false); }
+    /// A thread made current without a dispatch (`add_thread_as_current`)
+    /// starts its run interval at its first transition.
+    #[cold]
+    fn start_undispatched_clock(&self) {
+        let _ = self.signals.cpu_clock.compare_exchange(
+            0,
+            (crate::signal::monotonic_micros() << 1) | 1,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        );
+    }
 
-    pub fn stop_timer_cpu(&self) { self.update_timer_cpu(None, true); }
+    pub fn charge_timer_cpu(&self) { self.update_timer_cpu(false); }
 
+    pub fn stop_timer_cpu(&self) { self.update_timer_cpu(true); }
+
+    /// The running thread's own transition between user and system mode: a
+    /// counter read and plain stores to this thread's words, no read-modify-
+    /// write and no shared counter (gap plan M3).
     fn switch_timer_mode(&self, user: bool) {
-        self.update_timer_cpu(Some(user), false);
+        if self.signals.cpu_clock.load(Ordering::Relaxed) == 0 {
+            self.start_undispatched_clock();
+        }
+        if user {
+            self.signals.leave_kernel_mode();
+        } else if self.signals.in_user.load(Ordering::Relaxed) {
+            self.signals.enter_kernel_mode();
+        }
         self.signals.in_user.store(user, Ordering::Relaxed);
     }
 
@@ -2138,10 +2169,12 @@ impl Thread {
         #[cfg(target_arch = "aarch64")]
         self.wait_site.clear();
         self.state = ThreadState::Running;
-        self.signals.cpu_clock.store(
-            (crate::signal::monotonic_micros() << 1) | u64::from(self.signals.in_user.load(Ordering::Relaxed)),
-            Ordering::Release,
-        );
+        // The low bit marks a running interval (the stamp is nonzero); the
+        // split between user and system mode comes from the kernel-mode
+        // stretches (`ThreadSignals::claim_kernel_ns`), one of which resumes
+        // here for a thread dispatched inside the kernel.
+        self.signals.resume_kernel_stretch();
+        self.signals.cpu_clock.store((crate::signal::monotonic_micros() << 1) | 1, Ordering::Release);
     }
 
     /// Mark thread as ready

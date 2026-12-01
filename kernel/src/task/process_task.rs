@@ -99,6 +99,10 @@ static UNQUEUED_FATAL_EXITS: core::sync::atomic::AtomicBool =
 /// for it. Takes no lock and allocates nothing.
 pub fn note_unqueued_fatal_exit() {
     UNQUEUED_FATAL_EXITS.store(true, Ordering::Release);
+    // Published above; any CPU's next return drains it
+    // (`return_work::FAULT_EXITS`).
+    #[cfg(target_arch = "aarch64")]
+    crate::arch_impl::aarch64::return_work::post_all(crate::arch_impl::aarch64::return_work::FAULT_EXITS);
     #[cfg(target_arch = "x86_64")]
     if let Some(daemon) = FAULT_EXIT_DAEMON.get() {
         crate::task::kthread::kthread_unpark(daemon);
@@ -1483,6 +1487,12 @@ pub fn defer_fault_exit(thread_id: u64, exit_code: i32) -> bool {
 
     let idx = cpu.min(DEFERRED_FAULT_EXIT_BUFFERS.len().saturating_sub(1));
     let queued = DEFERRED_FAULT_EXIT_BUFFERS[idx].push(thread_id) || spill_fault_exit(thread_id);
+    // Published above; any CPU's next return drains it
+    // (`return_work::FAULT_EXITS`).
+    #[cfg(target_arch = "aarch64")]
+    if queued {
+        crate::arch_impl::aarch64::return_work::post_all(crate::arch_impl::aarch64::return_work::FAULT_EXITS);
+    }
     #[cfg(target_arch = "x86_64")]
     if let Some(daemon) = FAULT_EXIT_DAEMON.get() {
         crate::task::kthread::kthread_unpark(daemon);
@@ -1952,7 +1962,7 @@ fn boot_after_step_two(fence: &scheduler::RetirementFence) {
     if BOOT_RECLAIM_ADVANCE_AFTER_STEP_TWO.swap(0, Ordering::AcqRel) != 0 {
         for cpu_id in 0..scheduler::MAX_CPUS {
             if fence.online_mask & (1 << cpu_id) != 0 {
-                scheduler::note_scheduling_epoch(cpu_id);
+                scheduler::force_scheduling_epoch(cpu_id);
             }
         }
     }

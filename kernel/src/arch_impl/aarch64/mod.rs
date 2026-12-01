@@ -32,6 +32,7 @@ pub mod percpu;
 pub mod percpu_custody;
 pub mod privilege;
 pub mod psci;
+pub mod return_work;
 pub mod smp;
 pub mod sp_frame_slot;
 #[cfg(feature = "boot_tests")]
