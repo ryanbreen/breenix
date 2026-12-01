@@ -36,7 +36,8 @@ class CoreOwnership(unittest.TestCase):
             return function[function.index('{') + 1:function.index(boundary)]
 
         recovery_guard = preflight(recovery, 'pub(super) fn probe(', '    let mut regs =')
-        ce_guard = preflight(ce, 'pub fn probe(', '    let probe_start=')
+        ce_boundary = '    let mut cases=' if '    let mut cases=' in item(ce, 'pub fn probe(') else '    let probe_start='
+        ce_guard = preflight(ce, 'pub fn probe(', ce_boundary)
         gr_guard = preflight(gr, 'pub(super) fn probe(', '    probe_static_inputs()?;')
         methods = '\n'.join(
             f'fn {name}(&mut self)->Result<(), &\'static str>{{' +
@@ -44,7 +45,14 @@ class CoreOwnership(unittest.TestCase):
             for name, boundary in [('begin', '        let mut regs='),
                                    ('status', '        let Some(w)='),
                                    ('drain', '        let w=')])
+        initialize = item(process, 'pub(in crate::gk208) fn initialize_core(')
+        has_modes = 'install_native(native, modes)' in initialize
+        recovery_read = item(process, 'fn recovery_read(')
+        reports = item(process, 'fn proc_text(') if 'fn proc_text(' in process else ''
+        if reports:
+            reports += '\n' + source('kernel/src/gpu/text.rs').split('pub(crate) struct Hex', 1)[0].replace('//!', '//')
         fixture = r'''
+extern crate alloc;
 use std::sync::atomic::{AtomicBool,AtomicUsize,Ordering};
 static HARDWARE:AtomicUsize=AtomicUsize::new(0);
 static FAIL_START:AtomicBool=AtomicBool::new(false);
@@ -72,9 +80,11 @@ mod syscall {pub mod blocking_io {
  pub fn wait_prepared(_:&crate::task::waitqueue::WaitQueueHead,_:())->Result<(),i32>{panic!("worker did not publish refusal")}
 }}
 mod drivers {pub mod pci {pub fn find_device(_:u16,_:u16)->Option<()>{Some(())}}}
+CANVAS
 mod gpu {
  pub mod dev { pub fn select_gk208(){ crate::gk208::ce::process::assert_probe_session(); } }
- pub fn install_native(_:crate::gk208::gr::Owner)->Result<(),&'static str>{
+ pub fn install_native(_:crate::gk208::gr::Owner MODE_ARG)->Result<(),&'static str>{
+  CHECK_MODES
   crate::gk208::ce::process::assert_probe_session();
   crate::INSTALLED.fetch_add(1,crate::Ordering::Relaxed); Ok(())
  }
@@ -110,10 +120,11 @@ mod gk208 {
    static RECOVERY_READY:AtomicBool=AtomicBool::new(false);
    static RECOVERY_RESULT:spin::Mutex<Option<Result<String,&'static str>>>=spin::Mutex::new(None);
    static RECOVERY_WAITERS:WaitQueueHead=WaitQueueHead::new();
-   pub(super) struct Session{registers:usize,layout:[u64;4],console:u64,CORE_FIELD work:Option<()>}
+   pub(super) struct Session{registers:usize,layout:[u64;4],console:u64,MODE_FIELD CORE_FIELD work:Option<()>}
    HELPER
    INITIALIZE
    impl Session { METHODS }
+   REPORTS
    RECOVERY_READ
    pub(crate) fn assert_probe_session(){
     assert!(CORE_STARTED.load(Ordering::Acquire));
@@ -125,7 +136,7 @@ mod gk208 {
      CORE_STARTED.store(false,Ordering::Release);
      RECOVERY_STARTED.store(false,Ordering::Release);RECOVERY_READY.store(false,Ordering::Release);
      *RECOVERY_RESULT.lock()=None;
-     *SESSION.lock()=Some(Session{registers:0x1234,layout:[11,22,33,44],console:55,CORE_INIT work:None});
+     *SESSION.lock()=Some(Session{registers:0x1234,layout:[11,22,33,44],console:55,MODE_INIT CORE_INIT work:None});
      crate::FAIL_START.store(fail,Ordering::Release);
      crate::FAIL_PROBE.store(fail_probe,Ordering::Release);
      crate::INSTALLED.store(0,Ordering::Relaxed);crate::DROPPED.store(0,Ordering::Relaxed);
@@ -160,8 +171,15 @@ mod gk208 {
 #[test]fn native_test_paths_preserve_core_ownership(){gk208::ce::process::run();}
 '''
         replacements = {
-            'HELPER': helper, 'INITIALIZE': item(process, 'pub(in crate::gk208) fn initialize_core('),
-            'RECOVERY_READ': item(process, 'fn recovery_read('), 'METHODS': methods,
+            'HELPER': helper, 'INITIALIZE': initialize,
+            'RECOVERY_READ': recovery_read, 'REPORTS': reports, 'METHODS': methods,
+            'MODE_ARG': ', modes: Vec<u32>' if has_modes else '',
+            'MODE_FIELD': 'modes: Vec<u32>,' if has_modes else '',
+            'MODE_INIT': 'modes: vec![1, 2],' if has_modes else '',
+            'CHECK_MODES': 'assert_eq!(modes, [1, 2]);' if has_modes else '',
+            'CANVAS': ('mod console { pub fn hold_canvas() -> impl Drop {'
+                       ' struct Hold; impl Drop for Hold {fn drop(&mut self){}} Hold }}')
+                      if 'crate::console::hold_canvas()' in recovery_read else '',
             'RECOVERY_GUARD': recovery_guard, 'CE_GUARD': ce_guard, 'GR_GUARD': gr_guard,
             'CORE_FIELD': 'core_started:bool,' if 'core_started:bool' in process else '',
             'CORE_INIT': 'core_started:false,' if 'core_started:bool' in process else '',

@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 
+from gt710_gr_live_unwind_test import item
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -14,6 +16,9 @@ class PausePreemption(unittest.TestCase):
         pause = recovery[recovery.index("fn pause()"):recovery.index("pub(super) fn probe(")]
         blocking = (ROOT / "kernel/src/syscall/blocking_io.rs").read_text()
         wait = blocking[blocking.index("pub(crate) fn wait_prepared("):blocking.index("/// PM-free adapter")]
+        release = (ROOT / "kernel/src/task/park_sleep_release.rs").read_text()
+        park = (ROOT / "kernel/src/task/park.rs").read_text()
+        brake = item(park, "pub fn braked_for_prepared_wait(")
         harness = r'''
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 static COUNT: AtomicU32 = AtomicU32::new(0);
@@ -35,6 +40,25 @@ mod per_cpu {
 mod arch_impl { pub mod current { pub mod constants { pub const PREEMPT_MASK: u32 = 0xff; } } }
 mod time { pub mod timer { pub fn get_monotonic_time_ns() -> (u64, u64) { (1, 0) } } }
 mod task {
+    pub mod park {
+        fn depth() -> u32 {
+            crate::per_cpu::preempt_count() & crate::arch_impl::current::constants::PREEMPT_MASK
+        }
+        fn baseline() -> u32 { depth() }
+        #[derive(PartialEq)]
+        enum ParkContext { Sleepable }
+        fn context() -> ParkContext { ParkContext::Sleepable }
+        pub struct Braked;
+        impl Braked {
+            fn new() -> Self { crate::per_cpu::preempt_disable(); Self }
+        }
+        impl Drop for Braked {
+            fn drop(&mut self) { crate::per_cpu::preempt_enable(); }
+        }
+        BRAKE_FOR_WAIT
+        mod sleep_release { SLEEP_RELEASE }
+        pub(crate) use sleep_release::{release_for_sleep, retake_after_sleep};
+    }
     pub mod thread {
         #[derive(Clone, Copy, PartialEq)]
         pub enum ThreadState { BlockedOnIO, Ready }
@@ -95,7 +119,7 @@ mod syscall {
     pub mod blocking_io {
         use super::errno;
         use crate::task::{thread::ThreadState, waitqueue::{PrepareOutcome, WaitQueueHead}};
-        WAIT
+        // WAIT_PREPARED
     }
 }
 fn arch_halt_while_blocked() {
@@ -123,7 +147,8 @@ fn main() {
         }
     }
 }
-'''.replace("WAIT", wait).replace("PAUSE", pause)
+'''.replace("// WAIT_PREPARED", wait).replace("BRAKE_FOR_WAIT", brake).replace(
+    "SLEEP_RELEASE", release.replace("//!", "//")).replace("PAUSE", pause)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
             (path / "pause.rs").write_text(harness)

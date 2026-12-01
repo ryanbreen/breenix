@@ -26,8 +26,10 @@ def block(pattern):
 class WindowContext(unittest.TestCase):
     def test_private_context_cache_and_failed_adoption(self):
         harness = r'''
+#![feature(allocator_api)]
 use std::{cell::{Cell, RefCell}, collections::BTreeMap, sync::{Arc, Mutex, MutexGuard}};
 const EIO: i64 = 5;
+const ENOMEM: i64 = 12;
 #[derive(PartialEq)] enum CtxState { Live, Reset }
 struct Ctx { owner: u64, state: CtxState, dropped: bool, device_alive: bool }
 #[derive(Default)]
@@ -46,10 +48,15 @@ thread_local! {
 fn with_core<R>(f: impl FnOnce(&mut Core)->R) -> Option<R> {
     Some(CORE.with(|c| f(&mut c.borrow_mut())))
 }
-struct Cache(Mutex<BTreeMap<u64, Arc<Context>>>);
-impl Cache { fn lock(&self)->MutexGuard<'_,BTreeMap<u64,Arc<Context>>> { self.0.lock().unwrap() } }
-static CONTEXTS: Cache = Cache(Mutex::new(BTreeMap::new()));
-struct Context { owner: u64, handle: u64, id: u32 }
+mod irq_safe_mutex {
+    use super::{Mutex, MutexGuard};
+    pub struct IrqSafeMutex<T>(Mutex<T>);
+    impl<T> IrqSafeMutex<T> {
+        pub const fn new(value: T) -> Self { Self(Mutex::new(value)) }
+        pub fn lock(&self) -> MutexGuard<'_, T> { self.0.lock().unwrap() }
+    }
+}
+// PRODUCTION_CACHE
 // PRODUCTION_CONTEXT
 fn target_context(owner: u64)->Result<Arc<Context>,i64> {
     // PRODUCTION_TARGET_SETUP
@@ -104,10 +111,15 @@ fn failed_adoption_destroys_the_unpublished_handle() {
     with_core(|c| { assert_eq!(c.destroyed,1); assert!(c.handles.is_empty()); });
 }
 '''
-        production = block(r"^impl Context \{") + "\n" + block(r"^impl Drop for Context \{")
+        cache = SOURCE[SOURCE.index("static CONTEXTS:"):SOURCE.index("fn remove_cached_context(")]
+        harness = harness.replace("// PRODUCTION_CACHE", cache)
+        production = "\n".join(block(pattern) for pattern in (
+            r"^fn remove_cached_context\(", r"^struct Context \{",
+            r"^impl Context \{", r"^impl Drop for Context \{",
+        ))
         harness = harness.replace("// PRODUCTION_CONTEXT", production)
-        setup = re.search(r"fn make\(owner: u64, width: u32, height: u32\).*?\{\s*(let context = [^;]+;)",
-                          SOURCE, re.S)
+        make = block(r"^    fn make\(owner: u64, width: u32, height: u32\)")
+        setup = re.search(r"^\s*(let context = [^;]+;)", make, re.M)
         self.assertIsNotNone(setup, "missing production target setup")
         harness = harness.replace("// PRODUCTION_TARGET_SETUP", setup.group(1))
         with tempfile.TemporaryDirectory(prefix="gpu-window-context-") as directory:

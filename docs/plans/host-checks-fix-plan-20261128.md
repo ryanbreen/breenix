@@ -1062,3 +1062,53 @@ Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
   check verifies that releasing an unused arm returns the PID to `IDLE` and
   its next exec passes the hold point. A released hold keeps its `RELEASED`
   receipt after the waiter can proceed.
+
+## DEV-151(5) GPU host fixtures, 2026-12-01
+
+The eight host modules reproduced on clean main at `2d61f2299`.
+The fixes follow the current production code through its original assertions.
+
+- `gt710_ce_pause`. `6627ebd24` moved prepared wait release to `task::park`,
+  and `547f6c9d3` moved CE pause's guard there. The harness compiles those
+  helpers against its counted preemption model because both entry depths must
+  still publish at depth one and return to their original depth.
+- `gt710_icons_admission`. `f87aa4b48` moved the admitted-ID copy ahead of
+  admission, and `fa79a8745` and `3375e9e74` made writer and fence allocation
+  fallible. Extract through the start of setup and use the production fence
+  reservation and rows because the replay still measures successful admissions
+  and receipt handoffs. The wait bindings match `547f6c9d3` and `28fb2b4a2`.
+- `gt710_readback_fence_wait`. `547f6c9d3` moved the native poll's preemption
+  release to `task::park`, `28fb2b4a2` split the prepared wait by signal
+  policy, and `f87aa4b48` replaced the replay send closure with a prepared
+  request loop. The fixture runs the park release and reads the wait policy
+  from that loop because receipt progress still uses the native polling path.
+- `gt710_worker_fence_wait`. `c48b19b96` made warm-up deadlines depend on
+  each context's `warm_required`, and `547f6c9d3` added the prepared-wait
+  guard. The fixture supplies the field and models an already braked caller
+  because its clock measures fence completion and presentation deadlines.
+- `gt710_core_ownership`. `f0385e26f` added the mode table to native install,
+  `ae9b3e5db` guarded recovery with a canvas hold, and `843fe1705` moved CE
+  case reservation and proc formatting to fallible helpers. The fixture
+  supplies the mode table and canvas boundary, compiles the production
+  formatting, and ends the CE slice at case reservation because the outcome
+  being checked is the ownership refusal before probe work.
+- `gt710_allocation_failure`. `addb3858e` moved backlog reservation behind
+  a helper, `fa79a8745` moved the count above the old slice, and
+  `3375e9e74` added submission-row reservation. The slice includes the
+  count, helper, and real row type because both large allocations must still
+  return ENOMEM before any request enters the backlog.
+- `gpu_window_context`. `e11473390` switched the cache to a reserved
+  vector and added a conditional remove helper, and `e9fd5e742` inserted
+  retirement setup at the top of `Target::make`. Extract the production
+  cache and find its call within `make` because reuse, reset replacement
+  and failed adoption exercise that cache.
+- `gt710_window_lifetime`. `24b659f45` moved `mapped_bytes` from the
+  process row to the address space, `3375e9e74` changed GPU and remnant
+  reservations, and `7ab7ee218` made the native census fallible.
+  `480a96d84` and `e9fd5e742` connected explicit buffer release to receipt
+  waits. The fixture uses the production limits functions on a modeled
+  address space because exec replaces the mapping while old device receipts
+  still own its charges. The churn case holds additional buffer references
+  through DESTROY and drops them afterwards because the current call waits
+  for buffers whose last reference it owns, and the B12 drain needs actual
+  delayed unrefs to exercise the existing timing and accounting checks.
