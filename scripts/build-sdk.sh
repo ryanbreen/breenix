@@ -109,9 +109,11 @@ SDK_LLVM_TOOLS="$RUST_SYSROOT/lib/rustlib/$HOST/bin"
     die "$SDK_TOOLCHAIN has no rust-src (rustup component add rust-src --toolchain $SDK_TOOLCHAIN)"
 
 # The pinned Rust library.
-FORK_COMMIT="$(sed -n 's/^commit = "\([0-9a-f]\{40\}\)"$/\1/p' "$CHECKOUT/rust-fork.toml")"
+# The ordinary targets use the top-level pin, before [hosted] or any other table.
+FORK_PIN="$(sed -n -e '/^[[:space:]]*\[/q' -e p "$CHECKOUT/rust-fork.toml")"
+FORK_COMMIT="$(printf '%s\n' "$FORK_PIN" | sed -n 's/^commit = "\([0-9a-f]\{40\}\)"$/\1/p')"
 [ -n "$FORK_COMMIT" ] || die "rust-fork.toml pins no full commit"
-FORK_REPO="$(sed -n 's/^repo = "\(.*\)"$/\1/p' "$CHECKOUT/rust-fork.toml")"
+FORK_REPO="$(printf '%s\n' "$FORK_PIN" | sed -n 's/^repo = "\(.*\)"$/\1/p')"
 # E6 std is the pin plus the repository's overlay (toolchain/targets/e6). The library is
 # copied into the build root below and carries the overlay there; it may sit beside another
 # checkout (sdk-suite builds a clean clone with the checkout's library).
