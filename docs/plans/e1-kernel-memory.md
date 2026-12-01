@@ -3883,7 +3883,7 @@ Deviations (DEV-39(2)):
   as #3421 released the block cache, because it holds 0 objects and an owner credit would trust the
   arena's own count, which a release does not.
 - The smbfsd check is `tests/smbfsd_idle_io_pages_test.py`, which builds the production request loop
-  alone, because `tools/ui-host-tests` does not build on main since 238ccd93c (its harness lacks
+  alone, because `tools/ui-host-tests` did not build on main from 238ccd93c until #3428 (its harness lacked
   `malloc_thread_cache`). It reads page residency from the host kernel (`mincore`) under an allocator
   that maps each block of 32 KiB or more on its own, because the loop's effect is which pages are
   resident and no fixture callback can show that.
