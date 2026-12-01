@@ -1,6 +1,6 @@
 //! Persistent, bounded kernel logs from non-destructive sequenced proc snapshots.
-use libbreenix::service_logs::KmsgFollower;
-use std::path::PathBuf;
+use libbreenix::service_logs::{KmsgFollower, KmsgSnapshot};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -20,6 +20,7 @@ fn main() {
         *target = args.next().expect("blogd option requires a path").into();
     }
     let mut follower = None;
+    let mut snapshot = KmsgSnapshot::new();
     let mut failures = 0u64;
     println!("[blogd] logging kernel snapshots boot={}", boot.trim());
     while !STOP.load(Ordering::Relaxed) {
@@ -27,8 +28,7 @@ fn main() {
             if follower.is_none() {
                 follower = Some(KmsgFollower::restore(&directory, &state, boot.trim())?);
             }
-            let snapshot = std::fs::read_to_string("/proc/kmsg-sequence")?;
-            follower.as_mut().unwrap().apply(&snapshot)
+            follower.as_mut().unwrap().follow(&mut snapshot, Path::new("/proc/kmsg-sequence"))
         })();
         if let Err(error) = result {
             // An append may have reached disk without its cursor. Restore the

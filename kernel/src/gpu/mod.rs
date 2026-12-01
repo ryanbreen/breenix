@@ -229,6 +229,12 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
     r
 }
 
+/// Op 6's release of the GPU core's spare table capacity (`Core::release_spare`), under the
+/// core lock. True with no core: it holds nothing to give back.
+pub fn release_table_spare() -> bool {
+    with_core(|c| c.release_spare()).unwrap_or(true)
+}
+
 /// Cold ownership metadata, without pumping requests or retiring sampling pins.
 pub(crate) fn try_ownership_census() -> Result<alloc::string::String, i64> {
     use core::fmt::Write;
@@ -1257,6 +1263,40 @@ impl Core {
     fn reserve_backlog(&mut self, count: usize) -> Result<(), i64> {
         let extra = self.retirement_slots.checked_add(count).ok_or(ENOMEM)?;
         self.backlog.try_reserve(extra).map_err(|_| ENOMEM)
+    }
+
+    /// Op 6 (RELEASE_CACHES): give back the capacity a peak left in the core's tables, so a
+    /// suite's memory readings count the rows the core holds, not its busiest moment between
+    /// them (DEV-144(2)(b)). Each table keeps room for its rows, and the backlog for its rows
+    /// and the retirement slots it promised, which a retirement queues without reserving.
+    ///
+    /// Only these tables: each reservation of one is used in the core-lock hold that made it
+    /// (`insert_resources`, `queue_sync`, the context and submission paths, `background`), so
+    /// with the lock held none is outstanding. A process's handle tables and a context's
+    /// fence tables are reserved in one hold and filled in a later one, and keep theirs.
+    ///
+    /// False when a smaller allocation fails: what moved stays moved, the rest keeps its
+    /// memory, every row stays, and the release is incomplete.
+    fn release_spare(&mut self) -> bool {
+        let tables = [
+            self.procs.release_spare(),
+            self.contexts.release_spare(),
+            self.resources.release_spare(),
+            self.subs.release_spare(),
+            self.syncs.release_spare(),
+            self.done.release_spare(),
+        ];
+        let keep = self.backlog.len() + self.retirement_slots;
+        let backlog = self.backlog.capacity() <= keep || {
+            let mut exact = VecDeque::new();
+            let reserved = exact.try_reserve_exact(keep).is_ok();
+            if reserved {
+                exact.extend(self.backlog.drain(..));
+                self.backlog = exact;
+            }
+            reserved
+        };
+        tables.iter().all(|&released| released) && backlog
     }
 
     /// Whether a request can be queued: a device is up or coming back from a reset, and

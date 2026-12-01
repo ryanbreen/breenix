@@ -134,6 +134,116 @@ impl Lines {
     }
 }
 
+/// The kernel log ring's payload: kernel/src/log_buffer.rs's `LOG_BUFFER_SIZE` less the
+/// slot that tells a full ring from an empty one.
+pub const KMSG_RING_BYTES: usize = 32 * 1024 - 1;
+
+/// The longest `/proc/kmsg-sequence` snapshot: its header (at most 80 bytes, with both
+/// offsets at 20 digits), two hex digits for each byte of a full ring, and the newline.
+const KMSG_SNAPSHOT_LIMIT: usize = 80 + 2 * KMSG_RING_BYTES + 1;
+const PAGE: usize = 4096;
+
+/// Reads `/proc/kmsg-sequence` snapshots for a follower, into one buffer that holds the
+/// longest snapshot and is made resident when it is made. The ring is bounded, so blogd
+/// makes this once, at start: each pass reads into the same pages and decodes there, and
+/// blogd's resident memory follows neither how full the ring is nor where in a pass a
+/// suite's memory reading lands (DEV-144(2)(b)).
+pub struct KmsgSnapshot {
+    buffer: Vec<u8>,
+}
+
+impl KmsgSnapshot {
+    pub fn new() -> Self {
+        let mut buffer = vec![0; KMSG_SNAPSHOT_LIMIT];
+        make_resident(&mut buffer);
+        Self { buffer }
+    }
+
+    /// Read the snapshot at `source` and hand `apply` its start and end offsets and bytes.
+    /// A snapshot longer than the ring's is invalid: the buffer holds the longest one.
+    pub fn read(&mut self, source: &Path, apply: impl FnOnce(u64, u64, &[u8]) -> io::Result<()>) -> io::Result<()> {
+        let mut file = fs::File::open(source)?;
+        let mut filled = 0;
+        while filled < self.buffer.len() {
+            match file.read(&mut self.buffer[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if filled == self.buffer.len() && file.read(&mut [0; 1])? != 0 {
+            return Err(longer_than_ring());
+        }
+        let (start, end, len) = decode_in_place(&mut self.buffer[..filled])?;
+        if len > KMSG_RING_BYTES {
+            return Err(longer_than_ring());
+        }
+        apply(start, end, &self.buffer[..len])
+    }
+}
+
+fn longer_than_ring() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "kernel log snapshot longer than the ring")
+}
+
+/// Write one byte in each page of `buffer`, so each of its pages is resident from now on.
+/// A zero-filled block this large is its own mapping, whose pages become resident only
+/// when written.
+fn make_resident(buffer: &mut [u8]) {
+    let base = buffer.as_mut_ptr();
+    // Each PAGE-th byte, then the last: one byte in each page the buffer spans.
+    for offset in (0..buffer.len()).step_by(PAGE).chain(buffer.len().checked_sub(1)) {
+        // SAFETY: `offset` is below `buffer.len()`. A volatile write, which the
+        // compiler keeps though the byte already reads 0.
+        unsafe { base.add(offset).write_volatile(0) };
+    }
+}
+
+fn hex_digit(digit: u8) -> io::Result<u8> {
+    match digit {
+        b'0'..=b'9' => Ok(digit - b'0'),
+        b'a'..=b'f' => Ok(digit - b'a' + 10),
+        b'A'..=b'F' => Ok(digit - b'A' + 10),
+        _ => Err(invalid_cursor()),
+    }
+}
+
+/// Decode a snapshot, `BREENIX-KMSG 1 start=S end=E`, a newline and two hex digits per
+/// byte, where it lies: its offsets, and how many bytes now open `buffer`. Byte `i` is
+/// written at `i`, before its digits at `first + 2i` and after every digit before them,
+/// so no digit is overwritten before it is read.
+fn decode_in_place(buffer: &mut [u8]) -> io::Result<(u64, u64, usize)> {
+    let newline = buffer.iter().position(|&b| b == b'\n').ok_or_else(invalid_cursor)?;
+    let header = std::str::from_utf8(&buffer[..newline]).map_err(|_| invalid_cursor())?;
+    let mut fields = header.split_whitespace();
+    let (Some("BREENIX-KMSG"), Some("1"), Some(start), Some(end), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err(invalid_cursor());
+    };
+    let start = start.strip_prefix("start=").and_then(|s| s.parse::<u64>().ok()).ok_or_else(invalid_cursor)?;
+    let end = end.strip_prefix("end=").and_then(|s| s.parse::<u64>().ok()).ok_or_else(invalid_cursor)?;
+    let rest = &buffer[newline + 1..];
+    let first = newline + 1 + (rest.len() - rest.trim_ascii_start().len());
+    let count = rest.trim_ascii().len();
+    if count % 2 != 0 || end < start || (count / 2) as u64 != end - start {
+        return Err(invalid_cursor());
+    }
+    for i in 0..count / 2 {
+        let high = hex_digit(buffer[first + 2 * i])?;
+        let low = hex_digit(buffer[first + 2 * i + 1])?;
+        buffer[i] = high << 4 | low;
+    }
+    Ok((start, end, count / 2))
+}
+
+impl Default for KmsgSnapshot {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// One snapshot consumer. The cursor commits the input offset, partial line and
 /// output identity/length together. Restore before retrying any failed apply:
 /// an append may have reached disk without its cursor.
@@ -311,24 +421,22 @@ impl KmsgFollower {
 
     pub fn apply(&mut self, snapshot: &str) -> io::Result<()> {
         if self.failed { return Err(io::Error::other("restore kernel log follower after an error")); }
-        let result = self.apply_snapshot(snapshot);
+        let mut bytes = snapshot.as_bytes().to_vec();
+        let result = decode_in_place(&mut bytes).and_then(|(start, end, len)| self.apply_data(start, end, &bytes[..len]));
         self.failed = result.is_err();
         result
     }
 
-    fn apply_snapshot(&mut self, snapshot: &str) -> io::Result<()> {
-        let (header, hex) = snapshot.split_once('\n').ok_or_else(invalid_cursor)?;
-        let fields: Vec<_> = header.split_whitespace().collect();
-        if fields.len() != 4 || fields[..2] != ["BREENIX-KMSG", "1"] { return Err(invalid_cursor()); }
-        let start = fields[2].strip_prefix("start=").and_then(|s| s.parse::<u64>().ok()).ok_or_else(invalid_cursor)?;
-        let end = fields[3].strip_prefix("end=").and_then(|s| s.parse::<u64>().ok()).ok_or_else(invalid_cursor)?;
-        let hex = hex.trim().as_bytes();
-        if hex.len() % 2 != 0 || end < start || (hex.len() / 2) as u64 != end - start {
-            return Err(invalid_cursor());
-        }
-        let data: Vec<u8> = hex.chunks_exact(2).map(|pair| {
-            std::str::from_utf8(pair).ok().and_then(|s| u8::from_str_radix(s, 16).ok()).ok_or_else(invalid_cursor)
-        }).collect::<io::Result<_>>()?;
+    /// Read the kernel's snapshot at `source` (`/proc/kmsg-sequence`) through `snapshot`
+    /// and apply it.
+    pub fn follow(&mut self, snapshot: &mut KmsgSnapshot, source: &Path) -> io::Result<()> {
+        if self.failed { return Err(io::Error::other("restore kernel log follower after an error")); }
+        let result = snapshot.read(source, |start, end, data| self.apply_data(start, end, data));
+        self.failed = result.is_err();
+        result
+    }
+
+    fn apply_data(&mut self, start: u64, end: u64, data: &[u8]) -> io::Result<()> {
         if self.next < start {
             self.lines.finish("kernel", &mut self.log);
             if self.log.lost != 0 { return Err(io::Error::other("kernel log append failed")); }

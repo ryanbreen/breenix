@@ -27,12 +27,12 @@ mod syscall {
 }
 fn arch_without_interrupts<T>(f:impl FnOnce()->T)->T { f() }
 mod block { pub mod cache_kernel { pub struct Release { pub released:usize, pub kept:usize } pub fn release_clean()->Release { Release { released:0, kept:0 } } } }
-mod memory { pub mod kmem { pub fn release_slab_caches()->bool { true } } }
+mod memory { pub mod kmem { pub fn release_slab_caches()->bool { true } } pub mod large { pub fn release_kept_spans()->bool { true } } }
 mod tracing { pub mod providers {
     pub mod gpu { pub fn reset_irq_masked(){} }
     pub mod window { pub fn reset_irq_masked(){} }
 } }
-mod gpu { pub mod dev {
+mod gpu { pub fn release_table_spare()->bool { true } pub mod dev {
     use std::sync::atomic::{AtomicU32,Ordering};
     static BACKEND:AtomicU32=AtomicU32::new(6);
     pub fn backend()->u32 { BACKEND.load(Ordering::Relaxed) }
