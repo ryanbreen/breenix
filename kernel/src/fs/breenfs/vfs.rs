@@ -4288,8 +4288,9 @@ impl<W: Wait + 'static> BreenFs<W> {
             // A charge an earlier holder took and did not publish ends here.
             state.settle_dirty(false);
             let limits = pool.limits();
-            if (state.dirty_bytes + incoming).div_ceil(BLOCK_SIZE as u64) > limits.mount_background(pool.writers()) {
-                // edited() also wakes the worker under the mount lock.
+            // The worker's own threshold, so the write that makes its pass
+            // due wakes it (#3408 review).
+            if reaches_background(state.dirty_bytes + incoming, limits.mount_background(pool.writers())) {
                 self.inner.signal.pressure.store(true, Ordering::Release);
                 self.inner.signal.worker.wake();
             }
@@ -4778,7 +4779,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 node.size.store(inode.size, Ordering::Release);
                 *node.times.lock() = attributes(node.ino, inode)?.times;
                 // No worker wake: admission already woke it if this write
-                // took the generation past its `background` share, and a
+                // brought the generation to its `background` share, and a
                 // write makes no other freeze condition true (DEV-130(2)).
             }
         }
@@ -5207,14 +5208,13 @@ impl<W: Wait + 'static> BreenFs<W> {
             let pressure = self.inner.signal.pressure.swap(false, Ordering::AcqRel);
             let reservation_pressure = core::mem::take(&mut state.reservation_pressure);
             // The background threshold (docs/plans/e3-page-cache.md 11.4): the
-            // open generation passed this mount's share of `background`, or a
+            // open generation reached this mount's share of `background`, or a
             // throttled writer asked each mount holding dirty pages to freeze.
             let asked = state.dirty_charge.take_ask();
             let background = {
                 let pool = state.dirty_charge.pool();
                 let share = pool.limits().mount_background(pool.writers());
-                state.dirty_bytes != 0
-                    && (asked || state.dirty_bytes.div_ceil(BLOCK_SIZE as u64) >= share)
+                state.dirty_bytes != 0 && (asked || reaches_background(state.dirty_bytes, share))
             };
             if !state.policy.due(now_ns, background, fsync || force || reservation_pressure, pressure) {
                 return Ok(false);
@@ -8061,6 +8061,12 @@ enum Split {
     No,
     Take,
     Held,
+}
+// Whether an open generation of `dirty_bytes` has reached a mount's `share`
+// of `background` pages (docs/plans/e3-page-cache.md 11.4). The worker
+// freezes at this threshold and admission wakes it at the same one.
+fn reaches_background(dirty_bytes: u64, share: u64) -> bool {
+    dirty_bytes != 0 && dirty_bytes.div_ceil(BLOCK_SIZE as u64) >= share
 }
 // The most dirty bytes a call over `len` bytes can add: the pages it spans at
 // its worst alignment.
