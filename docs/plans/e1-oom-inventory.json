@@ -27,6 +27,17 @@
    "reason": "Only procfs used the old CPU feature string; its Display implementation writes directly into the fallible procfs buffer."
   },
   {
+   "file": "kernel/src/arch_impl/aarch64/mem_routines.rs",
+   "owner": "E1-4",
+   "error": "skip the boot self-measurement and report refusal",
+   "rollback": "before any timing measurement, with both scratch buffers dropped",
+   "functions": [
+    "self_measure"
+   ],
+   "status": "converted",
+   "reason": "Both buffers reserve exact capacity before the fill. The source extends by COPY bytes and the destination resizes to COPY + PAGE."
+  },
+  {
    "file": "kernel/src/arch_impl/aarch64/timer_interrupt.rs",
    "owner": "E1-13",
    "error": "ENOMEM, or EAGAIN for a full thread index (fork, clone and thread creation); EAGAIN for sigqueue",
@@ -43,7 +54,7 @@
    "error": "panic: built only with the boot_tests feature",
    "rollback": "none: test fixture",
    "functions": [
-    "start_probe"
+    "start_probe_on"
    ],
    "reason": "E2.9's M7 and M8 kernel tests: kernel/src/arch_impl/aarch64/mod.rs declares this module only with the boot_tests feature, which no production kernel enables."
   },
@@ -3186,7 +3197,7 @@
     "FdKind::prepare_path",
     "FdKind::try_snapshot",
     "FdSlots::try_empty_initial",
-    "FdTable::prepare_copy",
+    "FdTable::prepare_copy_where",
     "FdTable::try_empty",
     "FdTable::try_from_inner",
     "FdTable::unshare",
@@ -3915,6 +3926,17 @@
    "reason": "Fragment views use a fixed array. The zero-fill of a contiguous fallback uses the full capacity secured by try_reserve_exact."
   },
   {
+   "file": "kernel/src/net/packet.rs",
+   "owner": "E1-16",
+   "error": "return zero on slot reservation refusal or the provisioned count on DMA refusal",
+   "rollback": "reserve the entire slot array before any DMA allocation and publish only complete runs",
+   "functions": [
+    "FramePoolBuilder::provision"
+   ],
+   "status": "converted",
+   "reason": "The first call that adds slots reserves the full N entries. Each later push is bounded by the target, which never exceeds N."
+  },
+  {
    "file": "kernel/src/net/tcp.rs",
    "owner": "E1-16",
    "error": "ENOBUFS on send, a counted receive admission drop, or ENOMEM for setup and proc reads",
@@ -4082,6 +4104,42 @@
    "functions": [
     "Controller::begin"
    ]
+  },
+  {
+   "file": "kernel/src/profile/mod.rs",
+   "owner": "E1-20",
+   "error": "count an image or name dropped when its capture table is full; decline the mapping observation if its scratch allocation is refused",
+   "rollback": "before insertion into the capture tables or publication of a mapping change",
+   "functions": [
+    "MappingChange::open",
+    "note_name",
+    "record_images"
+   ],
+   "status": "converted",
+   "reason": "Table inserts check actual capacity as well as the capture limit. MappingChange::open reserves a slot index for every possible record before adding any of them."
+  },
+  {
+   "file": "kernel/src/profile/mod.rs",
+   "owner": "E1-20",
+   "error": "decline the address-space observation or stop collecting further spaces on reservation refusal",
+   "rollback": "reserve scratch entries before recording them; existing capture records are preserved",
+   "functions": [
+    "images_of",
+    "snapshot_all_images"
+   ],
+   "status": "converted",
+   "reason": "The VMA read lock holds the counted set stable for images_of. snapshot_all_images reserves one entry before each push."
+  },
+  {
+   "file": "kernel/src/profile/mod.rs",
+   "owner": "E1-20",
+   "error": "ENOMEM",
+   "rollback": "before writing any dump bytes to userspace",
+   "functions": [
+    "dump_read"
+   ],
+   "status": "converted",
+   "reason": "The bounded read buffer reserves its exact length before it is resized."
   },
   {
    "file": "kernel/src/random/jitter.rs",

@@ -241,7 +241,7 @@ fn mprotect_prepares_every_vma_before_changing_one() {
 fn set_id_bits_are_cleared_after_the_refusals_that_can_come_first() {
     let mm = "kernel/src/syscall/mmap.rs";
     let file = only(mm, "map_file");
-    before(&file, "file_map::populate_stream(", "drop_writer_privilege(", "map_file");
+    before(&file, "file_map::populate_for_mmap(", "drop_writer_privilege(", "map_file");
     before(&file, "reserve_binding(", "drop_writer_privilege(", "map_file");
     at(&only(mm, "sys_mmap"), "vmas.try_reserve(3)", "sys_mmap");
     let protect = only(mm, "sys_mprotect");

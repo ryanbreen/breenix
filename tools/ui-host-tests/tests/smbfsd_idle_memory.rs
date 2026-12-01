@@ -2,38 +2,20 @@
 #[path = "../../../userspace/programs/src/smbfsd/request_loop.rs"]
 mod request_loop;
 
-use std::{
-    alloc::{alloc_zeroed, dealloc, Layout},
-    cell::Cell,
-    io::{self, Read, Write},
-};
+use std::io::{self, Read, Write};
 use ufs_abi::{Op, Reply, Request};
 use ui_host_tests::alloc_cache;
+use ui_host_tests::host_arenas::{live_mappings, map, unmap};
 
-thread_local! {
-    static MAPPINGS: Cell<usize> = const { Cell::new(0) };
-}
-
-fn layout(len: usize) -> Layout {
-    Layout::from_size_align(len.next_multiple_of(4096), 4096).unwrap()
-}
-fn map(len: usize) -> *mut u8 {
-    let ptr = unsafe { alloc_zeroed(layout(len)) };
-    assert!(!ptr.is_null());
-    MAPPINGS.set(MAPPINGS.get() + 1);
-    ptr
-}
-fn unmap(ptr: *mut u8, len: usize) -> bool {
-    unsafe { dealloc(ptr, layout(len)) };
-    MAPPINGS.set(MAPPINGS.get() - 1);
-    true
-}
 fn release_cache() -> usize {
     unsafe {
-        alloc_cache::drain(unmap, |ptr, len| {
-            ptr.write_bytes(0, len);
-            true
-        })
+        alloc_cache::drain(
+            |ptr, len| unmap(ptr, len),
+            |ptr, len| {
+                ptr.write_bytes(0, len);
+                true
+            },
+        )
     }
 }
 
@@ -49,7 +31,7 @@ impl Read for Device {
             assert!(self.replied);
             // This is the next blocking read in the real daemon.
             assert_eq!(
-                MAPPINGS.get(),
+                live_mappings(),
                 1,
                 "idle daemon retained freed request arenas"
             );
@@ -85,7 +67,7 @@ impl Write for Device {
 #[test]
 fn idle_returns_freed_pages_and_keeps_live_data() {
     let (live, live_tag) =
-        unsafe { alloc_cache::take(alloc_cache::class(256).unwrap(), map).unwrap() };
+        unsafe { alloc_cache::take_cached(alloc_cache::class(256).unwrap(), map, 0).unwrap() };
     unsafe { live.write_bytes(0xa5, 256) };
     request_loop::serve_requests(
         &mut Device::default(),
@@ -93,13 +75,15 @@ fn idle_returns_freed_pages_and_keeps_live_data() {
             for size in [16, 32, 64] {
                 let class = alloc_cache::class(size).unwrap();
                 let blocks: Vec<_> = (0..16)
-                    .map(|_| unsafe { alloc_cache::take(class, map).unwrap() })
+                    .map(|_| unsafe { alloc_cache::take_cached(class, map, 0).unwrap() })
                     .collect();
                 for (block, tag) in blocks {
-                    unsafe { alloc_cache::put_run(tag, block, size, unmap) };
+                    unsafe {
+                        alloc_cache::put_cached(tag, block, size, |ptr, len| unmap(ptr, len))
+                    };
                 }
             }
-            assert!(MAPPINGS.get() > 1, "request did not seed the cache");
+            assert!(live_mappings() > 1, "request did not seed the cache");
             (Ok(request.payload.to_vec()), 0)
         },
         || {
@@ -110,7 +94,7 @@ fn idle_returns_freed_pages_and_keeps_live_data() {
     assert!(unsafe { std::slice::from_raw_parts(live, 256) }
         .iter()
         .all(|&byte| byte == 0xa5));
-    unsafe { alloc_cache::put_run(live_tag, live, 256, unmap) };
+    unsafe { alloc_cache::put_cached(live_tag, live, 256, |ptr, len| unmap(ptr, len)) };
     assert_eq!(release_cache(), 1);
-    assert_eq!(MAPPINGS.get(), 0);
+    assert_eq!(live_mappings(), 0);
 }
