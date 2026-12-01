@@ -178,7 +178,7 @@ impl PathCache {
 
     /// After registry removal, stop old walks from repopulating this cache
     /// and release its handles while the removed backend is still alive.
-    pub(crate) fn detach(&self, id: usize) {
+    pub fn detach(&self, id: usize) {
         if self.mount != id {
             return;
         }
@@ -246,7 +246,8 @@ impl PathCache {
     }
 }
 
-pub(crate) fn topology_changed() {
+/// Retire cached observations when the registry publishes a namespace change.
+pub fn topology_changed() {
     TOPOLOGY.fetch_add(1, Ordering::Release);
 }
 
@@ -262,7 +263,8 @@ fn uncached(parent: &VNode, name: &[u8]) -> Result<Option<(Arc<VNode>, NodeAttrs
     }
 }
 
-pub(crate) fn lookup_open(
+/// Resolve a positive component and retain the selected child for the walk.
+pub fn lookup_open(
     parent: &VNode,
     name: &[u8],
 ) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {

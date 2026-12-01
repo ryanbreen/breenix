@@ -2,7 +2,7 @@
 //! Attribute policy tests pass explicit credentials instead of using current().
 pub mod process {
     pub use crate::credentials;
-    pub use crate::fs::native_namei::SharedWorkingDir as Cwd;
+    pub use super::super::HostCwd as Cwd;
     pub struct Process {
         pub cred: credentials::ProcessCredentials,
         pub cwd: Cwd,
