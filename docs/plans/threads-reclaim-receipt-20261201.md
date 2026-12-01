@@ -100,3 +100,21 @@ One ARM64 QEMU boot running `processes,threads` in one sequence, scored with
   are expected to pass as at cf1496f15. claim-lint:ok: 153 of 154 processes cases passed in
   phase2-report-2.md's boot 1.
 - If threads still fails, its detail rows name each receipt and its leg.
+
+## Results
+
+One ARM64 QEMU boot at 68cdaec7b, Vigil 20261201T152830Z-qemu-13205, 10:28:28 to 10:28:58 AM ET,
+`processes,threads` in one sequence (`~/Library/Caches/fastr-rollout/2026-12-01/threadreap/accept-boot/`),
+scored with `scripts/suite-sequence.py score processes,threads <serial> --arch aarch64`:
+
+- threads PASS, 143 of 143 cases, memory/reclaimed PASS: 91476 to 91477, `receipts=0`,
+  `kernel_stacks` 512 to 512, settled in 302 ms. No `[TTBR_GONE_K]` follows its DONE. The suite
+  prints 7 `[TTBR_GONE_K]` lines before DONE, inside the cases that start detached threads
+  (detach-many, rows-released, many-threads); phase 2's boot shows the same in-case lines.
+  claim-lint:ok: 7 of 7 lines at serial lines 1705 to 1772, before DONE at line 2415.
+- processes FAIL on memory/reclaimed only, 546 pages short, with 154 of 154 cases passing. #3427's
+  acceptance boot (aa8c1ac4e, the same processes case) read 548 short with 154 of 154; cf1496f15
+  read 510 short before #3427 rewrote fork/kill-heap. The shortfall is the span growth #3426 (A1)
+  owns. claim-lint:ok: killheap/boot1/serial.txt and phase2b/boot1/serial.txt readings.
+- Both after-readings had `receipts=0` (2 of 2), so the boot printed 0 receipt rows in
+  this boot; `tests/reclaim_receipt_detail_test.py` checks their text.
