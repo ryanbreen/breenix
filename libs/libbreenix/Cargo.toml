@@ -77,6 +77,11 @@ path = "../../tests/service_logs_recovery.rs"
 required-features = ["std"]
 
 [[test]]
+name = "blogd_snapshot_memory"
+path = "../../tests/blogd_snapshot_memory.rs"
+required-features = ["std"]
+
+[[test]]
 name = "atomic_file"
 path = "../../tests/atomic_file.rs"
 required-features = ["std"]
