@@ -1036,3 +1036,5 @@ Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
 - The core adapter fixture follows the PRI sampling API from `9267f979b` and the
   asynchronous presentation API from `c125f5bc0` because the producer still
   exercises the same completion and refusal controls without presenting or injecting PRI errors.
+- The upload-order fixture follows `1e648f575` through setup and the registered
+  finalizer because the suite entry points now leave those steps to the runner.
