@@ -74,6 +74,15 @@ pub(crate) fn seed_wildcard(
     id
 }
 
+/// The entries a connection's send and receive buffers hold memory for.
+pub(crate) fn stream_capacity(id: &ConnectionId) -> Option<(usize, usize)> {
+    with_tcp_connections(|conns| {
+        conns
+            .get(id)
+            .map(|conn| (conn.tx_buffer.capacity(), conn.rx_buffer.capacity()))
+    })
+}
+
 pub(crate) fn parent(id: &ConnectionId) -> Option<ListenerId> {
     with_tcp_connections(|conns| conns.get(id).and_then(|conn| conn.parent))
 }

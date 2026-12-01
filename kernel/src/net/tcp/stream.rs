@@ -18,6 +18,12 @@ impl Stream {
         self.fragments.len()
     }
 
+    /// The entries the buffer holds memory for, used or not.
+    #[cfg(test)]
+    pub fn capacity(&self) -> usize {
+        self.fragments.capacity()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
