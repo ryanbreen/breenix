@@ -359,6 +359,73 @@ from each suite's first before and after record (`churnslab/r3/slablive.py`):
   tell them apart, and a fix chosen without the class would be a guess. The class report from
   67b74ee80 names the class the next time a run holds the page.
 
+## DEV-158(2): slab objects count by live bytes (class T)
+
+The coordinator's call on both Majors above: the reading's unit changes, not the allocator.
+Checks first (5b2d7ea7f, red at 15a715ef8), then the kernel stamp (2509e8c33), the reading
+and scorers (53d4b6294) and the churn case (ae1f30a82).
+
+### Why whole slab pages no longer measure leaks (DEV-124(2))
+
+- **What changed the observation.** The E1 slab layer keeps objects up to a page in
+  one-page slabs, one size class per slab, and per-CPU magazines and depots hand objects out and
+  take them back in free order, whatever their page (c89b1dfee, b75200e4c). A retained
+  object therefore stays on whichever page its transient neighbours left, and op 6's second
+  slab release cannot give that page back. #3440's table release (op 6's GPU table copy)
+  removed the one retained table that had a fixed home, which left only that placement
+  effect in the breengel readings.
+- **Why the old count measures placement.** breengel retained +21,344 slab live bytes in
+  boot1 and in r2, and the same bytes held 30 slab pages in one boot and 40 in the other
+  (table above). A count by whole slab pages moves with the free order, not with the bytes
+  retained.
+- **Why the new count is exact for live objects.** A class's live objects are the objects its
+  slabs have handed out less the rounds in each CPU's loaded and previous magazines and in
+  its depot (`Magazines::class_live`). It reads them with the depot lock, the class's list
+  lock and each CPU's magazine lock held (each by `try_lock`; a busy one leaves the release
+  incomplete), so no round moves between the two counts. `retire()` moves detached magazines'
+  rounds back into the slabs after they leave the depot's count and outside the depot
+  lock; it counts itself in `Depot::retiring` meanwhile, and a stamp taken while it runs is
+  refused. The stamp is taken inside
+  `release_kept_spans`, just before the free count, and a slab page taken or given back
+  between them (`SLAB_PAGE_OPS`) leaves the release incomplete, so the stamp and the free
+  count describe one state. The host check `a_reading_stamp_counts_a_class_by_its_live_objects`
+  (tools/kmem-host-tests/tests/slab_magazine.rs) holds the count against rounds left in two
+  magazines and the depot.
+
+### Decisions
+
+- **The reading (DEV-158(2)(a), (b)).** A class's slack is its slabs less
+  `ceil(live * size / 4096)`. Its credit is `min(slack growth, max(0, slab growth))`: a
+  fragmented class's extra pages come off, live objects that fill slabs already held lower
+  the slack and so count page for page, and objects freed inside slabs that stay earn
+  no credit. Both records print a row per class, and the scorer recomputes rows, totals,
+  class set, credit and bound.
+- **The before floor.** The before side takes the closing release's slabs and the fewest
+  live objects any held release stamped. Both choices are as strict as either stamp alone or
+  stricter: a live allocator's objects at one release offset no leak (fixture scenario
+  `toggle`).
+- **Churn (DEV-158(2)(c)).** The class check applies to the 25 size classes (`CLASSES` in
+  kernel/src/memory/slab_cache.rs), a superset of the window path's classes. The slab page
+  source's frames may grow only by the size classes' new slabs, so a page from a named cache, a slab descriptor or a magazine (no class
+  row) still fails. MemFree may fall by those slab pages alone; the anonymous, span and
+  page-table sites stay exact. The before stamp is the warm-up release's, and the frames and
+  kmem reports are read after it and after the closing release, outside the measured
+  interval (the Minor from the review of 291c8bdff).
+
+### The third pass under the new count (DEV-158(2)(f))
+
+The new scorer reads the third pass's serial (`phase2c/boot1/serial.txt`, kernel 65d531d4a)
+the same as the old: 18 of 19 suites, with 19 of 19 memory readings PASS and breengel failing
+on churn only (`churnslab/r4/third-pass-newscorer.txt`, identical to `phase2c/score.txt`).
+None of the 19 suites has per-class rows, since that kernel stamps no class, so the scorer
+credits them nothing and the per-class count cannot be recomputed for any of them. The
+records' aggregate slab live bytes give a lower bound on the new count (`r4/aggregate-estimate.py`:
+one aggregate class's credit is at least the sum of per-class credits). The lower bounds are
+console 13, directories 9, processes 29, signals 7, time 8, memory 10, threads 12, ipc 10,
+terminals 8, networking 21, libc 13, rust-std 8, utilities 10, sdk 11, gpu 14, breengel 28,
+ui-testing 12, gui-apps 13, files-io 8. None reaches 48, but a lower bound cannot show
+that a suite passes.
+
 ## Acceptance result of 788d634cb (an earlier round)
 
 The kernel and userspace trees at 788d634cb, the first acceptance boot's head
@@ -396,4 +463,13 @@ memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15
 - The churn case's frames report is one read on each side, not three samples like MemFree: a page
   another process gains at its own site during that read fails the case. That is the stricter
   error, and the suite is quiet then.
+- DEV-158(2)(a) asks for a per-class slack bound derived from the class's slab size. Slabs are
+  one page in each of the 25 classes, so that gives a bound of one page, while the earlier census boots' class rows
+  (`heapmem/census-boot`, each suite's first before and after row) show the 64-byte class's
+  slack growing by 17 pages across gui-apps with no leak named there. The bound is 30 pages, the rounds
+  one CPU's loaded and previous magazines hold at the starting magazine size (2 x 15), which is
+  how many objects the magazines can scatter across fresh pages without a leak.
+- DEV-158(2)(c) names the window-path classes; churn checks the 25 size classes against the
+  live-object bound (50, one object per two cycles), because the classes a window path
+  touches are not listed in the code and a superset is at least as strict.
 
