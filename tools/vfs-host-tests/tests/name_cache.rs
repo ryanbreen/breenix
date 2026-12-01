@@ -153,14 +153,20 @@ fn next_walk_sees_rename_overwrite_and_move() {
     let to = root.file(b, b"to");
     let cred = Credentials::kernel();
     assert_eq!(stat(b"/a/from", &cred).unwrap().ino, from);
-    assert_eq!(stat(b"/b/to", &cred).unwrap().ino, to);
+    // Keep the target's cached weak handle upgradeable across the rename.
+    let target = walk(b"/b/to", &cred).unwrap();
+    let held = target.handle().unwrap();
+    assert_eq!(held.ino, to);
     root.fs
         .rename(a, b"from", b, b"to", RenameMode::Replace, &|_, _, _, _| {
             Ok(())
         })
         .unwrap();
     assert_eq!(stat(b"/a/from", &cred), Err(ENOENT as u64));
-    assert_eq!(stat(b"/b/to", &cred).unwrap().ino, from);
+    let replacement = stat(b"/b/to", &cred).unwrap();
+    assert_eq!((replacement.ino, replacement.nlink), (from, 1));
+    assert_eq!(held.filesystem.getattr(held.ino).unwrap().nlink, 0);
+    drop(target);
 
     // The renamed directory's retained descendants still resolve by identity.
     assert!(
@@ -179,6 +185,29 @@ fn next_walk_sees_rename_overwrite_and_move() {
         .unwrap();
     assert_eq!(stat(b"/b/to", &cred), Err(ENOENT as u64));
     assert_eq!(stat(b"/a/moved/to", &cred).unwrap().ino, from);
+}
+
+#[test]
+fn next_walk_sees_directory_overwrite() {
+    let (_registry, root) = fixture();
+    let a = root.dir(root.root, b"a");
+    let b = root.dir(root.root, b"b");
+    let from = root.dir(a, b"from");
+    let to = root.dir(b, b"to");
+    let leaf = root.file(from, b"leaf");
+    let cred = Credentials::kernel();
+    assert_eq!(stat(b"/a/from", &cred).unwrap().ino, from);
+    assert_eq!(stat(b"/b/to", &cred).unwrap().ino, to);
+
+    root.fs
+        .rename(a, b"from", b, b"to", RenameMode::Replace, &|_, _, _, _| {
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(stat(b"/b/to", &cred).unwrap().ino, from);
+    assert_eq!(stat(b"/b/to/leaf", &cred).unwrap().ino, leaf);
+    assert_eq!(stat(b"/a/from", &cred), Err(ENOENT as u64));
 }
 
 #[test]
