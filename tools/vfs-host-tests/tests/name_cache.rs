@@ -4,7 +4,7 @@ use crate::{
     block::cache::BufferCache,
     breenfs::vfs::BreenFs,
     errno::Errno,
-    fs::native_namei::{resolve_create_from, resolve_entry_from, resolve_from, resolve_rename_from, Resolved, Target, WorkingDir},
+    fs::native_namei::{resolve_attrs_from, resolve_create_from, resolve_entry_from, resolve_from, resolve_rename_from, Resolved, Target, WorkingDir},
     model::image,
     permissions::Credentials,
     read_conformance::{Disk, NoWait},
@@ -144,9 +144,8 @@ fn terminal_attrs(parent: &crate::vfs::VNode, name: &[u8]) -> Result<Option<Node
 }
 
 fn caller_attrs(path: &[u8], follow: bool, start: Option<WorkingDir>, cred: &Credentials) -> Result<NodeAttrs, u64> {
-    let resolved = resolve_from(path, follow, start, cred)?;
-    let node = resolved.handle().ok_or(ENOENT as u64)?;
-    Ok(node.filesystem.getattr(node.ino)?)
+    let resolved = resolve_attrs_from(path, follow, start, cred)?;
+    resolved.terminal_attrs.map(|(_, attrs)| attrs).ok_or(ENOENT as u64)
 }
 
 fn assert_callers(root: &Mount, name: &[u8], expected: Option<NodeAttrs>, check_passes: bool) {
@@ -167,6 +166,7 @@ fn assert_callers(root: &Mount, name: &[u8], expected: Option<NodeAttrs>, check_
         ("stat", true, None),
         ("lstat", false, None),
         ("fstatat", true, Some(dir)),
+        ("exclusive create", false, None),
     ] {
         let input = if start.is_some() { &path[1..] } else { &path };
         let before = root.passes();
@@ -201,8 +201,10 @@ fn assert_callers(root: &Mount, name: &[u8], expected: Option<NodeAttrs>, check_
 fn pathname_callers_keep_metadata_hits_across_commit_install() {
     let (_registry, root) = fixture();
     let dir = root.dir(root.root, b"d");
-    drop(walk(b"/d", &Credentials::kernel()).unwrap());
     let ino = root.file(dir, b"file");
+    // Creating the child updates d's own metadata. Warm its search attrs
+    // after that edit so this measures an unchanged path through install.
+    drop(walk(b"/d", &Credentials::kernel()).unwrap());
     assert_eq!(root.assert_entry(dir, b"file").unwrap().ino, ino);
     root.file(root.root, b"unrelated");
     root.fs.sync().unwrap();
@@ -233,6 +235,13 @@ fn pathname_callers_match_full_walk_after_edits_and_recovery() {
     let changed = root.fs.read_attrs(from).unwrap();
     assert_callers(&root, b"to", Some(changed), false);
     assert_callers(&root, b"from", None, false);
+    let link = root.fs.create(dir, b"link", NewNode::Symlink {
+        attrs: InodeAttrs::new(0o777, 0, 0),
+        target: b"to",
+    }).unwrap();
+    let cred = Credentials::kernel();
+    assert_eq!(caller_attrs(b"/d/link", false, None, &cred), Ok(root.fs.read_attrs(link).unwrap()));
+    assert_eq!(caller_attrs(b"/d/link", true, None, &cred), stat(b"/d/link", &cred));
     root.fs.sync().unwrap();
     let installed = root.disk.bytes.lock().unwrap().clone();
     root.remove(dir, b"to", from, false);

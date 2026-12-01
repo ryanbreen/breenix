@@ -296,6 +296,9 @@ Each table lists Breenix's top non-sleep syscalls by sampled CPU, with Linux's c
    - Writers keep invalidating by name and inode (`invalidate_name`, `invalidate_attrs`).
    - A writable mount's install moves no name: replay re-applies edits already reflected in the cache. So the install need not bump the revision. A read-only observer's view change and a failed replay still invalidate the whole cache.
    - D1 uses an install-time list of deferred timestamp and trim changes because the foreground view already counts dirty pages in `st_blocks` and the install must stay constant-time under mount exclusion. A moved directory's descendants remain keyed by their immediate parents, so invalidating the old and new bindings cuts off the old path without traversing the subtree.
+   - DEV-155 and DEV-157 extend D1 through the pathname syscalls. Stat, lstat and fstatat use the same native attribute snapshot and stat encoder, and access applies its chosen credentials to that snapshot. The snapshot preserves the backend device ID across bind aliases.
+   - Entry and create probes need only the terminal metadata and retained parent. Open with exclusive creation can use the same attribute walk to return EEXIST, and a subsequent create checks the absent name under the backend lock. Non-exclusive opens and symlink expansion retain the node they use. Unlink's retry checks the current name and owner again via terminal lookup before the backend revalidates them under mutation exclusion.
+   - A terminal binding is checked again after reading the inode's versioned attributes. A stale binding or attribute generation takes the backend lookup and pins the selected incarnation. Mount crossings still come from the live mount table.
    - Prediction: a hit costs entry, 2-3 hashed component lookups, an attribute copy and the 128-byte copy-out, about 0.6–0.7 µs. **12.64x → 1.24x.**
 
 ### disk.unlink, 9.96x (273 ms vs 27.5 ms) and disk.create, 8.15x (350 ms vs 43.0 ms)

@@ -170,12 +170,19 @@ class ProfileRig(rig.Rig):
             self.sample(case, 1, "breenix")
             number = 2
         name = f"{self.args.run}-{case}-{number}"
+        guest = self.guests["breenix"]
+        if any(row.id.startswith("disk.") for row in rows_of(case)):
+            counters = ["/bin/cat", "/proc/breenix/fs-mutation-costs"]
+            (out / f"{case}.fs-before.txt").write_bytes(guest.ssh(counters).stdout)
+        else:
+            counters = None
         self.profiling = name
         try:
             self.sample(case, number, "breenix")
         finally:
             self.profiling = None
-        guest = self.guests["breenix"]
+        if counters is not None and guest.alive():
+            (out / f"{case}.fs-after.txt").write_bytes(guest.ssh(counters).stdout)
         receipt_path = self.out["breenix"] / f"{name}.json"
         receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else None
         local = self.run_dir / f"{name}.bin"
@@ -407,7 +414,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--run", required=True, help="run ID (letters, digits, hyphens)")
-    parser.add_argument("--cases", required=True, help="comma-separated rig cases")
+    parser.add_argument("--cases", required=True, help="comma-separated rig cases or row IDs")
     parser.add_argument("--out", type=Path, help="where the rows' dumps and reports go "
                         "(default: ~/Library/Caches/breenix-bench/profiles/RUN)")
     parser.add_argument("--baseline", type=Path, help="a Breenix series file for SUMMARY.md")
@@ -428,7 +435,8 @@ def main(argv=None):
     args.count = 1
     if not args.run.replace("-", "").isalnum():
         parser.error("--run must contain only letters, digits or hyphens")
-    cases = args.cases.split(",")
+    case_by_row = {row.id: row.case for row in tables.ROWS}
+    cases = list(dict.fromkeys(case_by_row.get(name, name) for name in args.cases.split(",")))
     unknown = set(cases) - set(PROFILE_CASES)
     if unknown:
         parser.error(f"unknown cases: {', '.join(sorted(unknown))}")

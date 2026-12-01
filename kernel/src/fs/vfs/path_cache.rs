@@ -601,9 +601,6 @@ fn uncached(parent: &VNode, name: &[u8]) -> Result<Option<(Arc<VNode>, NodeAttrs
     }
 }
 
-/// Resolve a terminal name whose caller only needs its attributes. Validate
-/// the binding again after copying the attributes so a concurrent rename
-/// cannot combine the old name with metadata from after it stopped naming it.
 #[cfg(test)]
 pub mod terminal_test {
     use alloc::boxed::Box;
@@ -623,49 +620,57 @@ pub mod terminal_test {
 }
 
 pub fn lookup_attrs(parent: &VNode, name: &[u8]) -> Result<Option<NodeAttrs>, Errno> {
+    lookup_terminal(parent, name, false).map(|found| found.map(|(_, attrs)| attrs))
+}
+
+/// A terminal hit needs no child handle. Misses and symlinks the walk must
+/// follow use the backend lookup, which pins the inode before exclusion ends.
+pub fn lookup_terminal(
+    parent: &VNode,
+    name: &[u8],
+    follow: bool,
+) -> Result<Option<(Option<Arc<VNode>>, NodeAttrs)>, Errno> {
     let Some(cache) = parent
         .filesystem
         .pathname_cache(parent.ino)
         .filter(|_| name.len() <= MAX_NAME)
     else {
-        return uncached(parent, name).map(|found| found.map(|(_, attrs)| attrs));
+        return uncached(parent, name).map(|found| found.map(|(node, attrs)| (Some(node), attrs)));
     };
-    if let Some(view) = cache.view() {
-        let key = cache.key(parent.ino);
-        let slot = key.name(name);
-        let candidate = {
-            let mut slot = slot.lock();
-            let revision = slot.revision;
-            slot.find(key, parent.incarnation, name, view)
-                .map(|entry| (entry.ino, revision))
-        };
-        if let Some((ino, revision)) = candidate {
-            #[cfg(test)]
-            if let Some(interleave) = terminal_test::take() {
-                interleave();
-            }
-            if let Some(attrs) = cache.cached_attrs(cache.key(ino), view) {
-                if slot.lock().revision == revision && cache.view() == Some(view) {
-                    HITS.fetch_add(1, Ordering::Relaxed);
-                    return Ok(Some(attrs));
-                }
+    let Some(view) = cache.view() else {
+        return uncached(parent, name).map(|found| found.map(|(node, attrs)| (Some(node), attrs)));
+    };
+    let key = cache.key(parent.ino);
+    let slot = key.name(name);
+    let (revision, candidate) = {
+        let mut slot = slot.lock();
+        let candidate = slot.find(key, parent.incarnation, name, view).map(|entry| entry.ino);
+        (slot.revision, candidate)
+    };
+    if let Some(ino) = candidate {
+        #[cfg(test)]
+        if let Some(interleave) = terminal_test::take() {
+            interleave();
+        }
+        if let Some(attrs) = cache.cached_attrs(cache.key(ino), view) {
+            // Validate the binding again so an old name cannot be paired
+            // with attributes from after it stopped naming this inode.
+            if !(follow && attrs.kind == NodeKind::Symlink)
+                && slot.lock().revision == revision
+                && cache.view() == Some(view)
+            {
+                HITS.fetch_add(1, Ordering::Relaxed);
+                return Ok(Some((None, attrs)));
             }
         }
     }
     MISSES.fetch_add(1, Ordering::Relaxed);
-    lookup_entry(parent, name, false).map(|found| found.map(|(_, attrs)| attrs))
+    fill_on_miss(parent, name, cache, view, revision)
+        .map(|found| found.map(|(node, attrs)| (Some(node), attrs)))
 }
 
 /// Resolve a positive component and retain the selected child for the walk.
 pub fn lookup_open(parent: &VNode, name: &[u8]) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
-    lookup_entry(parent, name, true)
-}
-
-fn lookup_entry(
-    parent: &VNode,
-    name: &[u8],
-    count: bool,
-) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
     let fs = &parent.filesystem;
     let Some(cache) = fs
         .pathname_cache(parent.ino)
@@ -686,22 +691,27 @@ fn lookup_entry(
         (slot.revision, node)
     };
     if let Some(node) = node {
-        if count {
-            HITS.fetch_add(1, Ordering::Relaxed);
-        }
+        HITS.fetch_add(1, Ordering::Relaxed);
         let attrs = fs.getattr(node.ino)?;
         return Ok(Some((node, attrs)));
     }
-    if count {
-        MISSES.fetch_add(1, Ordering::Relaxed);
-    }
+    MISSES.fetch_add(1, Ordering::Relaxed);
+    fill_on_miss(parent, name, cache, view, revision)
+}
 
+fn fill_on_miss(
+    parent: &VNode,
+    name: &[u8],
+    cache: &PathCache,
+    view: View,
+    revision: u64,
+) -> Result<Option<(Arc<VNode>, NodeAttrs)>, Errno> {
     let Some((node, attrs)) = uncached(parent, name)? else {
         return Ok(None);
     };
     fill_name(
         cache,
-        key,
+        cache.key(parent.ino),
         parent.incarnation,
         name,
         view,

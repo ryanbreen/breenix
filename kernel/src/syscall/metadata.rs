@@ -58,6 +58,16 @@ pub(crate) fn resolve_at(
     namei::resolve_from(path, follow, start, cred)
 }
 
+pub(crate) fn resolve_attrs_at(
+    fd: i32,
+    path: &[u8],
+    follow: bool,
+    cred: &Credentials,
+) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
+    let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
+    namei::resolve_attrs_from(path, follow, start, cred)
+}
+
 pub(crate) fn resolve_create_at(fd: i32, path: &[u8], cred: &Credentials) -> Result<namei::Resolved<alloc::vec::Vec<u8>>, u64> {
     let start = super::at_path::directory_start(fd, path.starts_with(b"/"), directory)?;
     namei::resolve_create_from(path, start, cred)

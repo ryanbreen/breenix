@@ -8,8 +8,9 @@
 //! with no symlink, `.` or `..` component.
 //!
 //! A walk pins each inode through the filesystem interface before releasing
-//! lookup exclusion. Frames retain those pins while the walk uses them. The
-//! result retains the target or entry parent for the calling operation.
+//! lookup exclusion. Frames retain those pins while the walk uses them. A
+//! terminal attribute lookup can copy a validated snapshot without a pin.
+//! Namespace edits retain the entry's parent for the calling operation.
 //!
 //! The working directory is a directory, not a string: a filesystem directory is
 //! held by a VNode, and its pathname is derived from the directory
@@ -113,6 +114,8 @@ pub struct Resolved<P = String> {
     pub trailing_slash: bool,
     /// The final virtual component was absent during the namespace walk.
     pub virtual_absent: bool,
+    /// The native inode's device identity and metadata snapshot.
+    pub terminal_attrs: Option<(usize, NodeAttrs)>,
     /// For a lookup, the target inode, or for an absent target the directory
     /// it would be created in: held from the walk step that found it, so its
     /// inode is not reclaimed and its number reused while this lives.
@@ -257,6 +260,8 @@ enum Mode {
     /// Look the target up: a final symlink is followed when `follow` is set
     /// or the pathname ends in `/`. The result holds the target.
     Lookup { follow: bool },
+    /// As Lookup, returning the terminal metadata snapshot instead of a pin.
+    Attributes { follow: bool },
     /// Act on the directory entry itself (unlink, rmdir): a final symlink
     /// is never followed, and a trailing `/` requires the entry itself to be
     /// a directory.
@@ -267,6 +272,12 @@ enum Mode {
     /// Create the final name (mkdir, symlink, link, mknod): a final symlink,
     /// dangling or not, is an existing name, whatever follows it.
     Create,
+}
+
+impl Mode {
+    fn uses_terminal_attrs(self) -> bool {
+        matches!(self, Self::Attributes { .. } | Self::Entry | Self::Create)
+    }
 }
 
 /// Resolve `path` from the calling process's working directory (or `/` when
@@ -305,6 +316,15 @@ pub(crate) fn resolve_from(
     cred: &super::permissions::Credentials,
 ) -> Result<Resolved<Vec<u8>>, u64> {
     walk_bytes(path, Mode::Lookup { follow }, start, cred)
+}
+
+pub(crate) fn resolve_attrs_from(
+    path: &[u8],
+    follow: bool,
+    start: Option<WorkingDir>,
+    cred: &super::permissions::Credentials,
+) -> Result<Resolved<Vec<u8>>, u64> {
+    walk_bytes(path, Mode::Attributes { follow }, start, cred)
 }
 
 pub(crate) fn resolve_create_from(
@@ -355,7 +375,8 @@ fn walk_with(path: &str, mode: Mode, start: Option<WorkingDir>, cred: &super::pe
     let by_name = raw.last == Last::Name
         && (!matches!(mode, Mode::Lookup { .. }) || matches!(raw.target, Target::Absent { .. }));
     Ok(Resolved { path: text_path(raw.path, by_name)?, target: raw.target, last: raw.last,
-        trailing_slash: raw.trailing_slash, virtual_absent: raw.virtual_absent, pin: raw.pin, entry_dir: raw.entry_dir })
+        trailing_slash: raw.trailing_slash, virtual_absent: raw.virtual_absent,
+        terminal_attrs: raw.terminal_attrs, pin: raw.pin, entry_dir: raw.entry_dir })
 }
 /// Byte-preserving path resolution for AF_UNIX, including non-UTF-8 components.
 /// Creation holds the parent, lookup holds the target, exactly as the text API.
@@ -386,7 +407,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
     };
     let mut trailing_slash = path.ends_with(b"/");
     let follow_final = match mode {
-        Mode::Lookup { follow } => follow || trailing_slash,
+        Mode::Lookup { follow } | Mode::Attributes { follow } => follow || trailing_slash,
         Mode::Entry | Mode::Rename | Mode::Create => false,
     };
     let mut pending = Vec::new();
@@ -402,6 +423,8 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
     let mut top_is_dir = true;
     // The final component names nothing below `/dev` or `/proc`.
     let mut virtual_absent = false;
+    let mut terminal_attrs = None;
+    let mut terminal_parent = None;
 
     while let Some(name) = pending.pop() {
         let is_final = pending.is_empty();
@@ -477,7 +500,8 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                         path.extend_from_slice(&name);
                         if path.len() >= PATH_MAX { return Err(ENAMETOOLONG as u64); }
                         return Ok(Resolved { path, target: Target::User { mount, node: 0, parent: Some(dir) },
-                            last, trailing_slash, virtual_absent: false, pin: None, entry_dir: None });
+                            last, trailing_slash, virtual_absent: false, terminal_attrs: None,
+                            pin: None, entry_dir: None });
                     }
                     Err(errno) => return Err(errno),
                 }
@@ -533,13 +557,19 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                 }
                 let (parent_node, dir_inode) = searched_inode.ok_or(ENOTDIR as u64)?;
                 let fs = &parent_node.filesystem;
-                let found = path_cache::lookup_open(&parent_node, &name)?;
+                let terminal = is_final && mode.uses_terminal_attrs();
+                let found = if terminal {
+                    path_cache::lookup_terminal(&parent_node, &name, follow_final)?
+                } else {
+                    path_cache::lookup_open(&parent_node, &name)?
+                        .map(|(node, attrs)| (Some(node), attrs))
+                };
                 let Some((node, inode)) = found else {
                     if !is_final {
                         return Err(ENOENT as u64);
                     }
                     let (pin, entry_dir) = match mode {
-                        Mode::Lookup { .. } => (Some(parent_node.clone()), None),
+                        Mode::Lookup { .. } | Mode::Attributes { .. } => (Some(parent_node.clone()), None),
                         Mode::Rename => (None, Some(parent_node.clone())),
                         Mode::Create => (None, Some(parent_node.clone())),
                         Mode::Entry => (None, Some(parent_node.clone())),
@@ -556,11 +586,12 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                         last,
                         trailing_slash,
                         virtual_absent,
+                        terminal_attrs: None,
                         pin,
                         entry_dir,
                     });
                 };
-                let ino = node.ino;
+                let ino = inode.ino;
                 if inode.kind == NodeKind::Directory {
                     if let Some(entered) = mounts::enter((mount.0, ino)) {
                         stack.try_reserve(1).map_err(|_| 12u64)?;
@@ -598,11 +629,18 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                     continue;
                 }
                 top_is_dir = inode.kind == NodeKind::Directory;
+                if terminal {
+                    let device = node.as_ref().map_or(parent_node.mount, |node| node.mount);
+                    terminal_attrs = Some((device, inode));
+                    if mode == Mode::Entry {
+                        terminal_parent = Some(parent_node);
+                    }
+                }
                 stack.try_reserve(1).map_err(|_| 12u64)?;
                 stack.push(Frame {
                     name,
                     node: Node::Fs(mount, ino),
-                    pin: Some(node),
+                    pin: node,
                 });
             }
         }
@@ -613,17 +651,20 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
     }
     let (target, pin, entry_dir) = match top(&stack) {
         Node::Fs(mount, ino) => {
-            let node = match stack.last().and_then(|f| f.pin.clone()) {
-                Some(node) => node,
-                None => mounts::filesystem(mount.0)?.open(ino)?,
-            };
-            let fs = node.filesystem.clone();
-            let inode = fs.getattr(ino)?;
-            let pin = match mode {
-                Mode::Lookup { .. } => {
-                    Some(node.clone())
+            let (inode, pin) = match terminal_attrs {
+                Some((_, attrs)) => (attrs, None),
+                None => {
+                    let node = match stack.last().and_then(|f| f.pin.clone()) {
+                        Some(node) => node,
+                        None => mounts::filesystem(mount.0)?.open(ino)?,
+                    };
+                    let inode = node.filesystem.getattr(ino)?;
+                    if mode.uses_terminal_attrs() {
+                        terminal_attrs = Some((node.mount, inode));
+                    }
+                    let pin = matches!(mode, Mode::Lookup { .. }).then_some(node);
+                    (inode, pin)
                 }
-                Mode::Entry | Mode::Rename | Mode::Create => None,
             };
             // The final name's directory is the frame below it, on the same
             // filesystem unless the name is a filesystem root.
@@ -632,9 +673,9 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
                 (Mode::Rename | Mode::Entry, Last::Name, Node::Fs(dir_mount, dir))
                     if dir_mount == mount =>
                 {
-                    Some(match stack.len().checked_sub(2).and_then(|i| stack[i].pin.clone()) {
+                    Some(match terminal_parent.or_else(|| stack.len().checked_sub(2).and_then(|i| stack[i].pin.clone())) {
                         Some(parent) => parent,
-                        None => fs.open(dir)?,
+                        None => mounts::filesystem(mount.0)?.open(dir)?,
                     })
                 }
                 _ => None,
@@ -661,6 +702,7 @@ fn walk_bytes(path: &[u8], mode: Mode, start: Option<WorkingDir>, cred: &super::
         last,
         trailing_slash,
         virtual_absent,
+        terminal_attrs,
         pin,
         entry_dir,
     })
