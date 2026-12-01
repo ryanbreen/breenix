@@ -22,6 +22,7 @@ class RestartTest(unittest.TestCase):
         self.metal_state.mkdir()
         self.qemu_state = self.path / 'qemu'
         self.qemu_state.mkdir()
+        (self.qemu_state / 'ready').touch()
         self.serial = self.path / 'serial'
         self.serial.touch()
         self.log = self.path / 'ssh.log'
@@ -109,7 +110,8 @@ with open(os.environ['SSH_LOG'], 'a') as log:
     def test_boot_holds_qemu_admission_through_smb_cleanup(self):
         marker, release = self.path / 'running', self.path / 'release'
         child = self.path / 'guest.py'
-        child.write_text("from pathlib import Path\nimport time\n"
+        child.write_text("from pathlib import Path\nimport os, time\n"
+                         "assert os.environ['BREENIX_QEMU_SMB_GUARDED'] == '1'\n"
                          f"Path({str(marker)!r}).touch()\n"
                          f"while not Path({str(release)!r}).exists(): time.sleep(.02)\n")
         proc = subprocess.Popen(['python3', str(HELPER), 'run', '--serial', str(self.serial),

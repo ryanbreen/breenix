@@ -9,7 +9,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'metal'))
 from metal_root import require_e2fsprogs, smb_gui_selection
-from vm_site import load_site
+from vm_site import load_site, qemu_smb_credentials
 
 
 def stage(image, suite, case, forward_port):
@@ -18,15 +18,7 @@ def stage(image, suite, case, forward_port):
     if not gui and not network:
         return
     site = load_site()
-    keys = ('SMB_TEST_USER', 'SMB_TEST_PASSWORD', 'SMB_TEST_HOST', 'SMB_TEST_PORT', 'SMB_TEST_INSTANCE')
-    if any(not site.get(key) for key in keys):
-        raise ValueError('GUI SMB staging needs SMB_TEST_USER, SMB_TEST_PASSWORD, SMB_TEST_HOST, SMB_TEST_PORT and SMB_TEST_INSTANCE in the VM site')
-    user, password, host, port, instance = (site[key] for key in keys)
-    if (any(c in user + password for c in '\r\n\x00')
-            or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]{0,252}', host)
-            or not port.isdecimal() or not 1 <= int(port) <= 65535
-            or any(c in instance for c in '\r\n\x00')):
-        raise ValueError('invalid private GUI SMB configuration')
+    user, password = qemu_smb_credentials(site)
     if not forward_port or not forward_port.isdecimal() or not 1 <= int(forward_port) <= 65535:
         raise ValueError('SMB forwarding port required')
     host, port = '10.0.2.2', forward_port
