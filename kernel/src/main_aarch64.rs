@@ -866,6 +866,11 @@ pub extern "C" fn kernel_main(hw_config_ptr: u64) -> ! {
         false
     };
 
+    serial_println!(
+        "[boot] BreenFS CRC-32C: {}",
+        if kernel::fs::breenfs::crc32c::hardware_available() { "CRC32C instructions" } else { "table" }
+    );
+
     // Probe and mount the root filesystem (if block device present)
     let explicit_mounts = kernel::boot::intent::explicit_mounts_requested();
     match kernel::fs::vfs::mount_root() {
