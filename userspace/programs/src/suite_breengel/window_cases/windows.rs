@@ -1237,25 +1237,27 @@ fn windows_churn() -> CaseResult {
         }
     };
     drain()?;
-    // The frames by allocation site beside each free-memory sample, as its owners: read
-    // into buffers made and written through before the baseline, so the reads neither
-    // allocate nor take a page between the samples. A zeroed vector is a calloc, whose
-    // fresh pages arrive on first write (e31394b91), so these are filled with a nonzero byte.
+    // The frames by allocation site and the slab classes' reading stamp beside each
+    // free-memory sample: read into buffers made and written through before the baseline,
+    // so the reads neither allocate nor take a page between the samples. A zeroed vector is
+    // a calloc, whose fresh pages arrive on first write (e31394b91), so these are filled
+    // with a nonzero byte.
     let mut sites = [vec![0xA5u8; 1 << 16], vec![0xA5u8; 1 << 16]];
     frames_into(&mut sites[1]).cite("17.2")?;
-    // The slab layer's rows from the source the suite memory record reads, beside the
-    // frames report and read after it, for the failure report's per-class comparison.
     let mut slabs = [vec![0xA5u8; 1 << 14], vec![0xA5u8; 1 << 14]];
     kmem_into(&mut slabs[1]).cite("17.2")?;
     let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
-    // The warm-up's release is held to the readings' rule: EAGAIN fails the case.
-    settled_free_kb().cite("17.2")?;
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
     let vm_before = vm_size().cite("17.2")?;
-    let free_before = settled_free_kb().cite("17.2")?;
+    // The warm-up's release is held to the readings' rule: EAGAIN fails the case. Its stamp
+    // is the slab classes' baseline. The reports are read after it and before
+    // `free_before`'s releases, and after `free_after`'s: outside the measured interval
+    // (DEV-158(2)(c)).
+    settled_free_kb().cite("17.2")?;
     let read_before = frames_into(&mut sites[0]).cite("17.2")?;
     let slabs_before = kmem_into(&mut slabs[0]).cite("17.2")?;
+    let free_before = settled_free_kb().cite("17.2")?;
     for _ in 0..100 {
         cycle()?;
     }
@@ -1271,52 +1273,79 @@ fn windows_churn() -> CaseResult {
     ensure(list().cite("17.2")?.len() == listed_before, "17.2", "after 100 create and destroy cycles the registry lists a different number of windows")?;
     ensure(vm_after == vm_before, "17.2", "after 100 create and destroy cycles VmSize differs from its baseline")?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
-    let held: Vec<String> = moved.iter().filter(|(_, pages)| *pages > 0).map(|(site, pages)| format!("{pages} at {site}")).collect();
-    // With the caches given back on both sides, a single retained frame fails. MemFree is
-    // system-wide, so a page another owner frees can offset a retained frame there; the
-    // frames report names the retained frame at its allocation site whatever else is freed.
-    let retained = free_after >= free_before && held.is_empty();
-    // Diagnostic only, on a failure: which slab classes moved, so a slab page names its class.
-    let classes = if retained { String::new() } else {
-        let changed = moved_slabs(&slab_rows(&slabs[0][..slabs_before]), &slab_rows(&slabs[1][..slabs_after]));
-        format!("; slab classes changed (slabs/live objects/empty slabs, before->after): {}",
-            if changed.is_empty() { String::from("none") } else { changed.join(", ") })
-    };
+    let changes = class_changes(&slab_stamps(&slabs[0][..slabs_before]).cite("17.2")?, &slab_stamps(&slabs[1][..slabs_after]).cite("17.2")?);
+    // With the caches given back on both sides, a single retained frame fails at every
+    // allocation site but the slab page source. MemFree is system-wide, so a page another
+    // owner frees can offset a retained frame there; the frames report names the retained
+    // frame at its allocation site whatever else is freed.
+    let gained: Vec<&(String, i64)> = moved.iter().filter(|(_, pages)| *pages > 0).collect();
+    let held = gained.iter().any(|(site, _)| !slab_site(site));
+    // Which slab page a live object lands on follows the magazines' free order
+    // (c89b1dfee, b75200e4c), so the slab page source is judged by the size classes' live
+    // objects at op 6's stamps (DEV-158(2)(c)): no class may gain `SLAB_LIVE_LIMIT` live
+    // objects, which one object every second cycle reaches, and each slab page gained must
+    // be a size class's new slab. The named caches', descriptors' and magazines' pages
+    // have no class row, so a page of theirs fails. MemFree may fall by those pages alone.
+    const SLAB_LIVE_LIMIT: i64 = 50;
+    let slab_pages: i64 = moved.iter().filter(|(site, _)| slab_site(site)).map(|(_, pages)| *pages).sum::<i64>().max(0);
+    let class_slabs: i64 = changes.iter().map(|(_, before, after)| (after[0] - before[0]).max(0)).sum();
+    let grown: Vec<String> = changes.iter().filter(|(_, before, after)| after[1] - before[1] >= SLAB_LIVE_LIMIT)
+        .map(|(size, before, after)| format!("slab_{size} +{}", after[1] - before[1])).collect();
+    let retained = free_after + 4 * slab_pages as u64 >= free_before && !held && grown.is_empty() && slab_pages <= class_slabs;
+    let classes: Vec<String> = changes.iter().map(|(size, b, a)| format!("slab_{size} {}/{}/{} -> {}/{}/{}", b[0], b[1], b[2], a[0], a[1], a[2])).collect();
     ensure(retained, "17.2", format!(
-        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}{classes}",
-        free_after as i64 - free_before as i64, if held.is_empty() { String::from("none") } else { held.join(", ") }))
+        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}; slab classes changed \
+         (slabs/live objects/empty slabs, before->after): {}; classes past {SLAB_LIVE_LIMIT} live objects: {}; \
+         slab pages gained {slab_pages}, size classes' new slabs {class_slabs}",
+        free_after as i64 - free_before as i64,
+        if gained.is_empty() { String::from("none") } else { gained.iter().map(|(site, pages)| format!("{pages} at {site}")).collect::<Vec<_>>().join(", ") },
+        if classes.is_empty() { String::from("none") } else { classes.join(", ") },
+        if grown.is_empty() { String::from("none") } else { grown.join(", ") }))
 }
 
-/// `/proc/breenix/kmem`'s slab layer per size class, as the suite memory record's source
-/// writes it: the class (`slab_<size>`, and `slab_overhead` for the descriptor and magazine
-/// pages), its slabs, its live objects (objects less the rounds in magazines) and its empty
-/// slabs. A row that does not parse is left out.
-fn slab_rows(report: &[u8]) -> Vec<(String, [i64; 3])> {
+/// Whether a frames report site is the slab page source, `KernelPages::take_page` in
+/// kernel/src/memory/kmem.rs, the only frame site in that file.
+fn slab_site(site: &str) -> bool {
+    site.rsplit_once(':').is_some_and(|(file, _)| file.ends_with("memory/kmem.rs"))
+}
+
+/// Each slab size class's slabs, live objects and empty slabs as the last complete op 6
+/// stamped them (`slab_stamp_<size>` rows of `/proc/breenix/kmem`, DEV-158(2)(a)), whose
+/// epoch must be the `span_release` row's `complete`. A stamp row from another release, or
+/// none at all, is an error: the case cannot judge the slab pages without one.
+fn slab_stamps(report: &[u8]) -> Result<Vec<(u64, [i64; 3])>, String> {
     let text = String::from_utf8_lossy(report);
-    text.lines().filter_map(|line| {
-        let mut words = line.split_whitespace();
-        let name = words.next()?.strip_prefix("slab_")?;
-        let rest: Vec<&str> = words.collect();
-        if name == "overhead_pages" {
-            return Some((String::from("slab_overhead"), [rest.first()?.parse().ok()?, 0, 0]));
+    let field = |words: &[&str], key: &str| words.iter().find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse::<i64>().ok());
+    let mut complete = None;
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.split_first() {
+            Some((&"span_release", rest)) => complete = field(rest, "complete"),
+            Some((row, rest)) if row.starts_with("slab_stamp_") => {
+                let bad = || format!("bad slab stamp row {line:?}");
+                let size = row["slab_stamp_".len()..].parse::<u64>().map_err(|_| bad())?;
+                let [epoch, slabs, live, empty] = ["epoch", "slabs", "live", "empty"].map(|key| field(rest, key));
+                let (Some(epoch), Some(slabs), Some(live), Some(empty)) = (epoch, slabs, live, empty) else { return Err(bad()) };
+                rows.push((epoch, size, [slabs, live, empty]));
+            }
+            _ => {}
         }
-        let field = |key: &str| rest.iter().find_map(|w| w.strip_prefix(key)?.strip_prefix('=')?.parse::<i64>().ok());
-        let live = field("objects")? - field("cpu_rounds")? - field("depot_rounds")?;
-        Some((format!("slab_{name}"), [field("slabs")?, live, field("empty")?]))
-    }).collect()
+    }
+    let complete = complete.ok_or("/proc/breenix/kmem has no span_release row")?;
+    if rows.is_empty() || rows.iter().any(|(epoch, _, _)| *epoch != complete) {
+        return Err(format!("/proc/breenix/kmem has no slab class stamp from the last complete release ({complete})"));
+    }
+    Ok(rows.into_iter().map(|(_, size, row)| (size, row)).collect())
 }
 
-/// Each class whose slabs, live objects or empty slabs differ from `before` to `after`, as
-/// `slab_<size> <slabs>/<live>/<empty> -> <slabs>/<live>/<empty>`.
-fn moved_slabs(before: &[(String, [i64; 3])], after: &[(String, [i64; 3])]) -> Vec<String> {
-    let row = |rows: &[(String, [i64; 3])], class: &str| rows.iter().find(|(c, _)| c == class).map_or([0; 3], |(_, r)| *r);
-    let mut classes: Vec<&String> = before.iter().chain(after).map(|(c, _)| c).collect();
-    classes.sort();
-    classes.dedup();
-    classes.into_iter().filter_map(|c| {
-        let (b, a) = (row(before, c), row(after, c));
-        (b != a).then(|| format!("{c} {}/{}/{} -> {}/{}/{}", b[0], b[1], b[2], a[0], a[1], a[2]))
-    }).collect()
+/// Each class whose slabs, live objects or empty slabs differ from `before` to `after`.
+fn class_changes(before: &[(u64, [i64; 3])], after: &[(u64, [i64; 3])]) -> Vec<(u64, [i64; 3], [i64; 3])> {
+    let row = |rows: &[(u64, [i64; 3])], size: u64| rows.iter().find(|(s, _)| *s == size).map_or([0; 3], |(_, r)| *r);
+    let mut sizes: Vec<u64> = before.iter().chain(after).map(|(size, _)| *size).collect();
+    sizes.sort_unstable();
+    sizes.dedup();
+    sizes.into_iter().map(|size| (size, row(before, size), row(after, size))).filter(|(_, b, a)| b != a).collect()
 }
 
 /// MemFree, in kB, as the highest of three samples, each taken after a complete
