@@ -271,9 +271,57 @@ Three Majors.
   heads span 42 to 93 counted (ledger lines 548, 556, 579 and 582). DEV-152(2) already sends a
   gui-apps failure in the phase 2 order to a census boot whose owner fix is its own item.
 
-## Acceptance result
+### DEV-156: churn's slab-class report and the diagnostic boot
 
-The kernel and userspace trees at this branch's head match 788d634cb, the first acceptance boot's head
+The churn case's failure report now names slab classes (check 22134c71d, red on the old case: 6
+of 7 scenarios pass, the new one's message carries the site only; case 67b74ee80). Beside each
+frames report the case reads `/proc/breenix/kmem`, the source the suite memory record reads, into a
+buffer written before the baseline. On a failure the message adds each size class (and the
+descriptor and magazine overhead pages) whose slabs, live objects (objects less magazine rounds)
+or empty slabs moved across the 100 cycles. The pass condition and the per-site check are
+unchanged.
+
+One ARM64 QEMU boot at 67b74ee80, processes, breengel and gui-apps in the phase 2 order, 5:57 to
+6:03 PM ET, evidence in `~/Library/Caches/fastr-rollout/2026-12-01/churnslab/r2/` (prediction.md
+written before it). Scored with `scripts/suite-sequence.py score processes,breengel,gui-apps`:
+2 of 3 suites passed.
+
+- processes: 154 of 154, memory/reclaimed PASS (counted 27).
+- breengel: 401 of 401. windows/churn PASSED (MemFree change 0 kB, no site gained a frame), so
+  the boot did not name a class. memory/reclaimed FAILED, counted 63 against 48 (boot1 47).
+- gui-apps: 74 of 74, memory/reclaimed PASS (counted 39).
+
+The prediction failed on churn: the page held in the third pass and at 89b20c961 was not held here,
+with no fix for it in between (3e0f205bb changes op 6 only when its first slab release is
+incomplete, and an incomplete op 6 fails churn with its own message). Churn held the page in 2 of
+the 3 boots with this tree's op 6 or the one before it (the third pass and boot1 held it; r2 did
+not). The next failing run names its class.
+
+The readings, component by component (`r2/compare.py` over the third pass, boot1 and this boot):
+
+| suite | boot | counted | span live bytes | non-span heap frames | user_pages |
+|---|---|---|---|---|---|
+| breengel | third pass (65d531d4a) | 44 | +61,688 | +19 | +8 |
+| breengel | boot1 (89b20c961) | 47 | +61,680 | +30 | +7 |
+| breengel | r2 (67b74ee80) | 63 | +61,688 | +40 | +6 |
+| gui-apps | third pass | 42 | +784 | +35 | +5 |
+| gui-apps | boot1 | 55 | +12,952 | +43 | +8 |
+| gui-apps | r2 | 39 | +12,952 | +30 | +5 |
+
+(Non-span heap frames: heap_frames' change plus 512 per span net unmapped.) gui-apps' code is
+the same in boot1 and r2, and so is the kernel except op 6's incomplete-release branch (3e0f205bb): the span arenas'
+live bytes and slack moved identically, and the reading still differs by 16 counted pages, 13 of
+them heap frames outside the spans (slab pages) and 3 user pages. That is within the allowance
+(48), but it means one reading cannot attribute a change of that size to a commit: boot1's 55
+was not the reorder's growth, since this boot has the reorder and reads 39, under the third
+pass's 42. breengel's span live bytes are identical in 3 of 3 boots; its readings differ in
+slab pages (+19, +30, +40) and in slack that grew inside spans that stayed mapped (uncredited:
+5, 0, 6 pages). The records hold no per-class slab count at either reading, so which classes
+hold breengel's extra pages is not in them.
+
+## Acceptance result of 788d634cb (an earlier round)
+
+The kernel and userspace trees at 788d634cb, the first acceptance boot's head
 (Vigil 20261201T172631Z-qemu-93118). Scored with `scripts/suite-sequence.py score breengel <serial>
 --arch aarch64`: FAIL. 401 of 401 cases pass (capture-across-destroy -4 kB, churn +4 kB), and
 memory/reclaimed reads 52 pages short against an allowance of 48 (main cf1496f15 read 57 in phase 2).
