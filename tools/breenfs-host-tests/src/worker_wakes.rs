@@ -53,3 +53,38 @@ fn small_file_creates_wake_no_commit_worker() {
     assert!(!fs.inner.signal.released.load(Ordering::Acquire),
         "a linked file's close asked the worker to drain node notifications");
 }
+
+/// #3408 review (Major): a write that brings the open generation exactly to
+/// this mount's share of `background` makes a publication due (the worker's
+/// check is `>= share`), so admission must wake the worker for it. Red
+/// before the fix: admission woke only past the share (`> share`), and the
+/// data write no longer wakes the worker, so it slept until the interval.
+///
+/// Admission charges a write's length in pages plus one, for an unaligned
+/// head (`touched_bytes`). A write of 9 pages from half a page in touches 10
+/// pages, so admission's estimate and the generation both land on 10.
+#[test]
+fn a_write_reaching_the_background_share_wakes_the_commit_worker() {
+    let fs = mount(3_408_102);
+    // 100 dirtyable frames: `background` 10 pages and `limit` 20, so one
+    // part (`limit / 2`) carries the whole write.
+    measurement::fix_dirtyable(&fs, 100);
+    let ino = fs.create(ROOT_DIR, b"share", regular()).unwrap();
+    let node = fs.open(ino).unwrap();
+    fs.commit_due(0).unwrap();
+    let share = {
+        let state = fs.inner.state.lock();
+        let pool = state.dirty_charge.pool();
+        assert_eq!(state.dirty_bytes, 0, "the mount holds dirty data before the write");
+        pool.limits().mount_background(pool.writers().max(1))
+    };
+    assert_eq!(share, 10);
+    let observed = fs.inner.signal.worker.epoch();
+    write_at(&fs, &node, BLOCK_SIZE as u64 / 2, &[0x3c; 9 * BLOCK_SIZE]);
+    assert_eq!(fs.inner.state.lock().dirty_bytes.div_ceil(BLOCK_SIZE as u64), share,
+        "the write did not bring the generation exactly to the share");
+    assert_ne!(fs.inner.signal.worker.epoch(), observed,
+        "a write that reached the background share left the commit worker asleep");
+    // The wake is for a pass that is due: the worker freezes before the interval.
+    assert_eq!(measurement::as_worker(&fs, || fs.commit_due(0)), Ok(true));
+}
