@@ -28,6 +28,13 @@ libc's calloc does. Then, by scenario:
   - one frame retained with magazine pages present: FAIL;
   - op 6 answering EAGAIN: FAIL.
 
+The review of 450cfad8f added two:
+  - one frame retained while another owner frees a page between the readings
+    (the recorded run's MemFree rose 4 kB), so MemFree's change is zero: FAIL.
+    The frames report names the retained frame at its allocation site, and a
+    free elsewhere does not offset it;
+  - op 6 answering EAGAIN to the warm-up's release only: FAIL.
+
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
 from pathlib import Path
@@ -75,12 +82,18 @@ thread_local! {
     /// Zeroed blocks of at least a page, by address: their pages not yet touched.
     static LAZY: RefCell<BTreeMap<usize, Vec<bool>>> = const { RefCell::new(BTreeMap::new()) };
     static TRACKING: Cell<bool> = const { Cell::new(false) };
+    /// Frames the cycles retained, and pages another owner freed, as the frames report
+    /// counts them at their allocation sites.
+    static RETAINED: Cell<i64> = const { Cell::new(0) };
+    static FREED_ELSEWHERE: Cell<i64> = const { Cell::new(0) };
+    /// Op 6 calls so far.
+    static RELEASES: Cell<u32> = const { Cell::new(0) };
 }
 
 #[derive(Clone, Copy)]
-struct Scenario { magazines: bool, retained_frames: i64, report_bytes: usize, eagain: bool }
+struct Scenario { magazines: bool, retained_frames: i64, report_bytes: usize, eagain_calls: u32, freed_elsewhere: i64 }
 impl Scenario {
-    const CLEAN: Scenario = Scenario { magazines: false, retained_frames: 0, report_bytes: 100, eagain: false };
+    const CLEAN: Scenario = Scenario { magazines: false, retained_frames: 0, report_bytes: 100, eagain_calls: 0, freed_elsewhere: 0 };
 }
 
 /// A fresh anonymous mapping: a zeroed allocation's pages arrive on first write (calloc
@@ -150,9 +163,10 @@ mod gpu_checks {
 }
 mod libbreenix {
     pub mod test_control {
-        /// Op 6: the magazines' pages go back; EAGAIN when the scenario keeps some.
+        /// Op 6: the magazines' pages go back; EAGAIN for the scenario's first calls.
         pub fn release_caches() -> Result<u64, String> {
-            if super::super::SCENARIO.with(|s| s.get()).eagain {
+            let call = super::super::RELEASES.with(|c| { let n = c.get(); c.set(n + 1); n });
+            if call < super::super::SCENARIO.with(|s| s.get()).eagain_calls {
                 return Err(String::from("EAGAIN"));
             }
             let kept = super::super::MAGAZINES.with(|m| m.replace(0));
@@ -172,7 +186,9 @@ fn mem_free_kb() -> Result<u64, String> { Ok(FREE.with(|f| f.get()) as u64) }
 /// The frames report, `report_bytes` long, written into `buf` as the read would.
 fn frames_into(buf: &mut [u8]) -> Result<usize, String> {
     let s = SCENARIO.with(|s| s.get());
-    let mut text = format!("site {} 0 0 memory/kmem.rs:164\n", 10 + MAGAZINES.with(|m| m.get()) / 4).into_bytes();
+    let kmem = 10 + MAGAZINES.with(|m| m.get()) / 4 + RETAINED.with(|r| r.get());
+    let anon = 20 - FREED_ELSEWHERE.with(|f| f.get());
+    let mut text = format!("site {kmem} 0 0 memory/kmem.rs:164\nsite {anon} {anon} 0 memory/anon_map.rs:165\n").into_bytes();
     text.resize(s.report_bytes.max(text.len()), b' ');
     if text.len() > buf.len() { return Err(String::from("report larger than its buffer")); }
     buf[..text.len()].copy_from_slice(&text);
@@ -194,7 +210,9 @@ impl W {
             FREE.with(|f| f.set(f.get() - 4));
         }
         if n == 60 {
-            FREE.with(|f| f.set(f.get() - 4 * s.retained_frames));
+            FREE.with(|f| f.set(f.get() - 4 * s.retained_frames + 4 * s.freed_elsewhere));
+            RETAINED.with(|r| r.set(s.retained_frames));
+            FREED_ELSEWHERE.with(|f| f.set(s.freed_elsewhere));
         }
         Ok(W { live: true })
     }
@@ -210,6 +228,9 @@ fn run(s: Scenario) -> CaseResult {
     MAGAZINES.with(|m| m.set(0));
     CYCLES.with(|c| c.set(0));
     BUFFER_ALLOCS.with(|c| c.set(0));
+    RETAINED.with(|r| r.set(0));
+    FREED_ELSEWHERE.with(|f| f.set(0));
+    RELEASES.with(|c| c.set(0));
     LAZY.with(|z| z.borrow_mut().clear());
     TRACKING.with(|t| t.set(true));
     let result = windows_churn();
@@ -219,7 +240,7 @@ fn run(s: Scenario) -> CaseResult {
 
 #[test]
 fn magazine_pages_and_the_report_buffer_are_not_retained_memory() {
-    let s = Scenario { magazines: true, retained_frames: 0, report_bytes: 14_000, eagain: false };
+    let s = Scenario { magazines: true, retained_frames: 0, report_bytes: 14_000, eagain_calls: 0, freed_elsewhere: 1 };
     if let Err(e) = run(s) {
         panic!("100 cycles that retain nothing failed: {e:?}");
     }
@@ -227,21 +248,33 @@ fn magazine_pages_and_the_report_buffer_are_not_retained_memory() {
 
 #[test]
 fn one_retained_frame_fails_the_case() {
-    let s = Scenario { magazines: false, retained_frames: 1, report_bytes: 100, eagain: false };
+    let s = Scenario { magazines: false, retained_frames: 1, report_bytes: 100, eagain_calls: 0, freed_elsewhere: 0 };
     assert!(run(s).is_err(), "100 cycles that retained one 4 KiB frame passed the case");
 }
 
 #[test]
 fn one_retained_frame_fails_beside_magazine_pages() {
-    let s = Scenario { magazines: true, retained_frames: 1, report_bytes: 14_000, eagain: false };
+    let s = Scenario { magazines: true, retained_frames: 1, report_bytes: 14_000, eagain_calls: 0, freed_elsewhere: 0 };
     assert!(run(s).is_err(), "100 cycles that retained one 4 KiB frame passed beside magazine pages");
 }
 
 #[test]
 fn an_incomplete_cache_release_fails_the_case() {
-    let s = Scenario { magazines: false, retained_frames: 0, report_bytes: 100, eagain: true };
+    let s = Scenario { magazines: false, retained_frames: 0, report_bytes: 100, eagain_calls: u32::MAX, freed_elsewhere: 0 };
     let result = run(s);
     assert!(result.is_err(), "the case passed though RELEASE_CACHES answered EAGAIN");
+}
+
+#[test]
+fn one_retained_frame_fails_though_another_owner_frees_a_page() {
+    let s = Scenario { magazines: false, retained_frames: 1, report_bytes: 100, eagain_calls: 0, freed_elsewhere: 1 };
+    assert!(run(s).is_err(), "100 cycles that retained one 4 KiB frame passed because another owner freed a page");
+}
+
+#[test]
+fn an_incomplete_warm_up_release_fails_the_case() {
+    let s = Scenario { magazines: false, retained_frames: 0, report_bytes: 100, eagain_calls: 1, freed_elsewhere: 0 };
+    assert!(run(s).is_err(), "the case passed though the warm-up's RELEASE_CACHES answered EAGAIN");
 }
 '''
 
