@@ -38,6 +38,30 @@ def serial(lines, record):
     return '\n'.join(lines + ['GT710_BREENGL_ALLOCATIONS '+json.dumps(record,separators=(',',':'))])+'\n'
 
 
+def with_slack(lines, before, after, free_loss=None):
+    """The runner's span slack records (DEV-144(2)) on a fixture: `span_slack=` on each
+    MEMORY line and a detail row per arena; `before` and `after` map an arena to
+    (spans, used bytes). `free_loss` sets the free counts to that raw loss from 5000 and
+    the producer's verdict to PASS."""
+    out = []
+    for line in lines:
+        side = next((w for w in ('before', 'after') if line.startswith(f'SUITE breengel MEMORY {w} ')), None)
+        if side:
+            arenas = before if side == 'before' else after
+            slack = {name: spans*512 - -(-used//4096) for name, (spans, used) in arenas.items()}
+            line = line.replace(' receipts=', f' span_slack={sum(slack.values())} receipts=')
+            if free_loss is not None:
+                line = re.sub(r' free=\d+ ', f' free={5000 - (free_loss if side == "after" else 0)} ', line)
+            out.append(line)
+            out += [f'SUITE_MEMORY_DETAIL breengel {side} slack arena={name} spans={spans} used_bytes={used} slack={slack[name]}'
+                    for name, (spans, used) in arenas.items()]
+            continue
+        if free_loss is not None and line.startswith('SUITE breengel MEMORY reclaimed='):
+            line = f'SUITE breengel MEMORY reclaimed=PASS free_before=5000 free_after={5000-free_loss} allowance=48'
+        out.append(line)
+    return out
+
+
 class ReasonAccounting(unittest.TestCase):
     def test_live_tracker_retirement_reallocation_and_capture(self):
         path=ROOT/'userspace/programs/src/gt710_allocs.rs'
@@ -105,6 +129,27 @@ fn main(){census::capacity_probe();census::prepare().unwrap();
         # A 401/401 passing run must reclaim memory without the intermediate exception.
         all_pass=[re.sub(r'FAIL ms=1 msg=.*','PASS ms=1',l).replace('passed=399 failed=2','passed=401 failed=0') for l in lines]
         with self.assertRaises(ValueError):check(serial(all_pass,dict(row,count=0,entries=[])))
+
+    def test_span_slack_records_keep_the_exception(self):
+        # The review of e2542277f: valid, unchanged slack rows and span_slack=510 on both
+        # samples are metadata, not a frame owner; the measured exception still holds.
+        check=API['breengel_memory_accounting']
+        lines,row=fixture()
+        arenas={'0':(1,2*4096),'shared':(0,0)}
+        result=check(serial(with_slack(lines,arenas,arenas),row))
+        self.assertEqual((result['status'],result['reason_pages'],result['residual_pages']),
+                         ('ACCOUNTED_FAILURE_REASONS',2,47))
+
+    def test_span_slack_bound_applies_to_gt710_records(self):
+        # The review of e2542277f: a producer PASS whose arena 0 slack grew 1,019 pages
+        # (two nearly empty spans mapped) must fail on the per-arena bound, naming the arena.
+        check=API['breengel_memory_accounting']
+        lines,row=fixture()
+        before={'0':(1,4096),'shared':(0,0)}
+        after={'0':(3,6*4096),'shared':(0,0)}
+        all_pass=[re.sub(r'FAIL ms=1 msg=.*','PASS ms=1',l).replace('passed=399 failed=2','passed=401 failed=0') for l in lines]
+        text=serial(with_slack(all_pass,before,after,free_loss=1024),dict(row,count=0,entries=[]))
+        with self.assertRaisesRegex(ValueError,'span arena 0'):check(text)
 
 
 if __name__=='__main__':unittest.main()
