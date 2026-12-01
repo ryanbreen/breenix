@@ -34,6 +34,12 @@ class VirtioReadContext(unittest.TestCase):
         errors = '\n'.join(re.findall(
             r'const (?:NOT_SLEEPABLE_ERROR|EARLY_BOOT_BUSY_ERROR|PUBLICATION_REFUSED_ERROR): &str = [^;]+;', source))
         self.assertEqual(errors.count('const '), 3, 'the gate error constants moved')
+        # The gate reports a refused waiter with the read-failure module's
+        # reason (94d7d2bfa, #3384 review).
+        failure = (ROOT / 'kernel/src/block/read_failure.rs').read_text()
+        waiter = re.search(r'pub const WAITER_NO_MEMORY: &str = [^;]+;', failure)
+        self.assertIsNotNone(waiter, 'WAITER_NO_MEMORY moved')
+        errors += '\n' + waiter.group(0)
         # The model's refusal is the production scheduler's actual predicate,
         # reached from park's publication.
         scheduler = (ROOT / 'kernel/src/task/scheduler.rs').read_text()
