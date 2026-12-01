@@ -398,6 +398,14 @@ fn a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one() {
     assert_eq!(arena.spans(), 1);
     assert!(unsafe { arena.free(first[0], block.size()) }.unwrap().is_none());
     assert!(arena.has_retained(), "the emptied span is the arena's kept span again");
+
+    // The arena's only span stays, empty or not: both readings hold it
+    // alike. Released before a reading, the suite's first long-lived block
+    // on this CPU maps a new span, and 6 KiB live read 512 pages short in
+    // the acceptance boot at f071b36f4 (arena 2: spans=0, then spans=1
+    // used_bytes=6248).
+    assert!(arena.release_retained(|_| panic!("the arena's only span was released")));
+    assert_eq!((arena.spans(), arena.has_retained()), (1, true));
 }
 
 /// A span block with a free block after it grows and shrinks in place
