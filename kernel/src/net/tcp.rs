@@ -1870,6 +1870,20 @@ impl TcpConnection {
         self.timer_since_ms = now_ms();
         self.rtx_deadline_ms = 0;
         note_timer_deadline(self.timer_since_ms + TIME_WAIT_MS);
+        self.release_finished_stream();
+    }
+
+    /// An orphan whose FIN the peer has acknowledged (FIN_WAIT2, TIME_WAIT)
+    /// gives up its stream buffers: every byte it sent is acknowledged, and
+    /// its owner, the only reader, has closed. The row stays for its state's
+    /// timer, TIME_WAIT's for the 2 MSL of RFC 9293 3.6.1; the memory accept
+    /// or connect reserved for the owner's data goes now. A segment that
+    /// still brings data reserves its own room, as every receive does.
+    fn release_finished_stream(&mut self) {
+        if self.orphaned && matches!(self.state, TcpState::FinWait2 | TcpState::TimeWait) {
+            self.tx_buffer = Stream::default();
+            self.rx_buffer = Stream::default();
+        }
     }
 
     /// The handshake finished: an acceptable ACK of our SYN came in SYN_RECEIVED.
@@ -2149,6 +2163,7 @@ impl TcpConnection {
                     if self.orphaned {
                         note_timer_deadline(self.timer_since_ms + ORPHAN_FIN_WAIT2_MS);
                     }
+                    self.release_finished_stream();
                     // A close lingering on the FIN's acknowledgement may end.
                     wake_connection_waiters(self);
                 }
@@ -4507,6 +4522,7 @@ pub fn tcp_close_connection(
             TcpState::SynSent | TcpState::Listen => conn.close_now(),
             TcpState::FinWait1 | TcpState::Closing | TcpState::LastAck | TcpState::Closed => {}
         }
+        conn.release_finished_stream();
         if conn.expired(now_ms()) {
             connections.remove(conn_id);
         }
