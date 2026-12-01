@@ -546,7 +546,8 @@ Each suite starts from the state its own boot gives it:
   <!-- claim-lint:ok: `reset()` in `libs/libbreenix/src/suite_sequence.rs` records `Comparison::Appended` without writing the file; `libs/libbreenix/src/layout.tsv` declares the empty auth.log fixture. -->
   The reset also leaves regular files at
   `/var/uitest/<suite>/<category>/<case>/retention.bundle` and the directories needed to
-  reach them. The stopped-image scorer reads these bundles for disk-only evidence.
+  reach them. The stopped-image scorer reads only bundles named by
+  `EVIDENCE bundle` records with a `result=disk-only:...` status.
   RESET reports their count as `retained` when positive and follows it with one
   RESET_KEEP line per bundle. Other new files and directories under `/var/uitest`,
   including the individual artifacts used to build each bundle, follow ordinary cleanup.
