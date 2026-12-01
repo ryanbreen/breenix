@@ -95,6 +95,7 @@ impl Core {
 fn now_ns()->u64{CLOCK.with(Cell::get)}
 fn with_core<T>(f:impl FnOnce(&mut Core)->T)->Option<T>{Some(CORE.with(|c|f(&mut c.borrow_mut())))}
 fn wait_event(_:u64,wake:Option<u64>)->Result<(),i32>{SLEEPS.with(|v|v.set(v.get()+1));CLOCK.with(|c|c.set(wake.unwrap()));Ok(())}
+fn wait_event_killable(seen:u64,wake:Option<u64>)->Result<(),i32>{wait_event(seen,wake)}
 // WAIT
 fn main(){
  for backend in [5,6,4] {

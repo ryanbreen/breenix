@@ -58,6 +58,26 @@ in e9fd5e742):
   receipts (`Core::reset_failed`), since the device may still use the frames, so the wait ends
   there with EIO instead of waiting with no end.
 
+### The review of 9593f4c20: another reader, the sleep, a receipt removed on a wedged device
+
+Three Majors, each closed check-first:
+
+- **A capture waiting for another reader.** A capture that was not the last holder waited for
+  whichever holder was last, which could be a second capture whose copy to user memory does not
+  end, with no unref queued for the watchdog to bound. `Retire` now also records that the
+  operation that let go has released its reference (`window_targets::release` sets it after
+  `end` has published any receipt). A capture that is not the last holder waits for that, then
+  for a receipt published by then; with none published, the remaining holder is another reader,
+  which as the last holder frees the frames itself. Check `tests/window_target_release_test.py`.
+- **The sleep under a caught signal.** `wait_for` with `interruptible` false slept through
+  `wait_event`, whose prepared sleep returns at once, before releasing the system call's
+  preemption level, while a caught signal is pending; the loop then spun with the level held,
+  so on one CPU `kgpu` never ran. A non-interruptible `wait_for` now sleeps through
+  `wait_event_killable`, which uses the existing `blocking_io::wait_prepared_killable`: it
+  releases the level with the signal pending, and only a kill ends it. That also covers the
+  other non-interruptible GPU waits (the display's acquire wait, and the wait after an
+  interrupted composite). Check `tests/gpu_uninterrupted_wait_test.py`.
+
 The check's new cases: a second thread plays DESTROY and lets go of buffer a only once the
 capture has returned or is waiting; a caught signal pending before the device answers; a kill; a
 wedged device.
