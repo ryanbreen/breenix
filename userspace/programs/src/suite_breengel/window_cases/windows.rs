@@ -1243,7 +1243,9 @@ fn windows_churn() -> CaseResult {
     // fresh pages arrive on first write (e31394b91), so these are filled with a nonzero byte.
     let mut sites = [vec![0xA5u8; 1 << 16], vec![0xA5u8; 1 << 16]];
     frames_into(&mut sites[1]).cite("17.2")?;
-    let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb(), settled_free_kb());
+    let _ = (list(), counter("window_buffer_allocs"), vm_size(), mem_free_kb());
+    // The warm-up's release is held to the readings' rule: EAGAIN fails the case.
+    settled_free_kb().cite("17.2")?;
     let listed_before = list().cite("17.2")?.len();
     let allocs_before = counter("window_buffer_allocs").cite("18")?;
     let vm_before = vm_size().cite("17.2")?;
@@ -1264,9 +1266,12 @@ fn windows_churn() -> CaseResult {
     ensure(vm_after == vm_before, "17.2", "after 100 create and destroy cycles VmSize differs from its baseline")?;
     value("mem-free-change", free_after as i64 - free_before as i64, "kb", None);
     let held: Vec<String> = moved.iter().filter(|(_, pages)| *pages > 0).map(|(site, pages)| format!("{pages} at {site}")).collect();
-    // With the caches given back on both sides, a single retained frame fails.
-    ensure(free_after >= free_before, "17.2", format!("after 100 cycles {} kB fewer are free; frames gained by allocation site: {}",
-        free_before.saturating_sub(free_after), if held.is_empty() { String::from("none") } else { held.join(", ") }))
+    // With the caches given back on both sides, a single retained frame fails. MemFree is
+    // system-wide, so a page another owner frees can offset a retained frame there; the
+    // frames report names the retained frame at its allocation site whatever else is freed.
+    ensure(free_after >= free_before && held.is_empty(), "17.2", format!(
+        "after 100 cycles MemFree changed by {} kB; frames gained by allocation site: {}",
+        free_after as i64 - free_before as i64, if held.is_empty() { String::from("none") } else { held.join(", ") }))
 }
 
 /// MemFree, in kB, as the highest of three samples, each taken after a complete
