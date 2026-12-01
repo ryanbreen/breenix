@@ -107,6 +107,30 @@ class BreenixCompileRows(unittest.TestCase):
                                                for system in rig.SYSTEMS))
         self.assertFalse(set(rig.COMPILE) & set(rig.DEFERRED["breenix"]))
 
+    def test_selfhost_rows_take_cold_build_samples_on_both_guests(self):
+        packages = ("bobj", "bld", "bmake", "bcc")
+        order = rig.schedule(rig.CASES, 5, rig.SYSTEMS, rig.SKIP)
+        for system in ("linux", "breenix"):
+            self.assertEqual([(case, n) for case, n, guest in order
+                              if guest == system and case in packages],
+                             [(case, n) for case in packages
+                              for n in range(1, 2 if case == "bcc" else 6)])
+            self.assertFalse(set(packages) & rig.DEFERRED[system].keys())
+            home = rig.LINUX_HOME if system == "linux" else rig.BREENIX_HOME
+            fixture = rig.LINUX_TOOLCHAIN if system == "linux" else f"{self.FIXTURE}/bin"
+            for case in packages:
+                argv = sampled_argv(self, system, case)
+                command = argv[argv.index("command"):]
+                self.assertEqual(command[:12], [
+                    "command", f"{home}/src/toolchain", f"{fixture}/cargo", "build",
+                    "--offline", "--frozen", "--profile", "selfhost", "-p", case,
+                    "--target-dir", f"{home}/bbench/data/qemu-vol/qemu-vol-{case}-1-artifacts",
+                ])
+                self.assertIn("CARGO_BUILD_JOBS=4", argv)
+                self.assertEqual(command[12:], [] if system == "linux" else [
+                    "--target", f"{self.FIXTURE}/targets/aarch64-breenix.json",
+                ])
+
     def test_breenix_compiles_with_the_staged_fork_not_the_linux_toolchain(self):
         target = f"{self.FIXTURE}/targets/aarch64-breenix.json"
         for case, program in (("rustc-version", "rustc"), ("hello-object", "rustc"),
