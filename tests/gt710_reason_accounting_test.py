@@ -140,6 +140,18 @@ fn main(){census::capacity_probe();census::prepare().unwrap();
         self.assertEqual((result['status'],result['reason_pages'],result['residual_pages']),
                          ('ACCOUNTED_FAILURE_REASONS',2,47))
 
+    def test_residual_is_the_counted_shortfall(self):
+        # The review of 03982e437: the residual must take the span credit. Arena 0's live
+        # bytes grow 2 pages inside its mapped span (slack 510 to 508, credit -2), so the
+        # 49-page loss less 2 reason pages leaves 49 residual pages, over the allowance;
+        # a residual of loss less reason pages reads 47 and accepts it.
+        check=API['breengel_memory_accounting']
+        lines,row=fixture()
+        before={'0':(1,2*4096),'shared':(0,0)}
+        after={'0':(1,4*4096),'shared':(0,0)}
+        with self.assertRaisesRegex(ValueError,'unreclaimed memory remains beyond measured reasons'):
+            check(serial(with_slack(lines,before,after),row))
+
     def test_span_slack_bound_applies_to_gt710_records(self):
         # The review of e2542277f: a producer PASS whose arena 0 slack grew 1,019 pages
         # (two nearly empty spans mapped) must fail on the per-arena bound, naming the arena.
