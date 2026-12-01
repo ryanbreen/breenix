@@ -1097,3 +1097,8 @@ The fixes follow the current production code through its original assertions.
   `3375e9e74` added submission-row reservation. The slice includes the
   count, helper, and real row type because both large allocations must still
   return ENOMEM before any request enters the backlog.
+- `gpu_window_context`. `e11473390` switched the cache to a reserved
+  vector and added a conditional remove helper, and `e9fd5e742` inserted
+  retirement setup at the top of `Target::make`. Extract the production
+  cache and find its call within `make` because reuse, reset replacement
+  and failed adoption all exercise that cache.
