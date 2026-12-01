@@ -15,6 +15,7 @@ import time
 
 from series import write_series
 from tables import DEFERRED_DISK, collect_receipts
+from workloads import SELFHOST, cargo_build, samples_for, selfhost_build
 
 RUNS = 5
 SYSTEMS = ("breenix", "linux", "mac")
@@ -137,16 +138,14 @@ def run_workloads(args, source, data, remote, requested, bsync_host, metadata):
         for key in ("RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"):
             env.pop(key, None)
 
-    def cargo(workspace, package, profile, output):
-        recipe = [args.bcargo] if remote else [fixture / "bin/cargo"]
-        command = [*recipe, "build", "--offline", "--frozen", "--profile", profile,
-                   "-p", package, "--target-dir", output]
-        if not remote:
-            command += ["--target", target]
-        return ["command", source / workspace, *command]
+    recipe = [args.bcargo] if remote else [fixture / "bin/cargo"]
+    cargo_target = () if remote else ("--target", target)
+
+    def cargo(profile, output):
+        return cargo_build(source / "userland", recipe, "yes", profile, output, cargo_target)
 
     noop_target = Path(args.noop_target) if args.noop_target else data / "noop-artifacts"
-    noop = cargo("userland", "yes", "dev-box", noop_target)
+    noop = cargo("dev-box", noop_target)
     cases = {
         "rustc-version": lambda _: ["command", data, rustc, "-vV"],
         "hello-object": lambda sample: [
@@ -155,11 +154,11 @@ def run_workloads(args, source, data, remote, requested, bsync_host, metadata):
             "--target", target, "--crate-type=lib", "hello.rs", "-o", data / f"{sample}.o",
         ],
         "cargo-noop": lambda _: noop,
-        "yes-dev-box": lambda sample: cargo("userland", "yes", "dev-box", data / sample),
-        "yes-release": lambda sample: cargo("userland", "yes", "release", data / sample),
-        **{name: lambda sample, package=name: cargo(
-            "toolchain", package, "selfhost", data / sample
-        ) for name in ("bobj", "bld", "bmake", "bcc")},
+        "yes-dev-box": lambda sample: cargo("dev-box", data / sample),
+        "yes-release": lambda sample: cargo("release", data / sample),
+        **{name: lambda sample, package=name: selfhost_build(
+            source, recipe, package, data / sample, cargo_target
+        ) for name in SELFHOST},
         "fork-exec": lambda _: ["fork-exec", Path(args.probe).with_name("bbench-exit"), 100],
         "anonymous": lambda _: ["anonymous"],
         "file-map": lambda _: ["file-map", driver],
@@ -231,10 +230,10 @@ def run_workloads(args, source, data, remote, requested, bsync_host, metadata):
                 probe(seed, noop)
                 if json.loads((args.out / f"{seed}.json").read_bytes())["error"]:
                     continue
-        for number in range(1, (1 if case == "bcc" else args.count) + 1):
+        for number in range(1, samples_for(case, args.count) + 1):
             sample = f"{args.run}-{case}-{number}"
             # Cargo's target directory must differ from the probe's scratch directory.
-            cold = case in ("yes-dev-box", "yes-release", "bobj", "bld", "bmake", "bcc")
+            cold = case in ("yes-dev-box", "yes-release", *SELFHOST)
             output = f"{sample}-artifacts" if cold else sample
             probe(sample, cases[case](output), cold_target=data / output if cold else None)
     return int(failures != 0)

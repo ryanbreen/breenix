@@ -37,13 +37,15 @@ import threading
 import time
 import tomllib
 import urllib.request
+from zoneinfo import ZoneInfo
 
 from series import atomic_write, series_id_problems, write_series
 from tables import collect_receipts
+from workloads import SELFHOST, cargo_build, samples_for, selfhost_build
 import vigil_rules
 
-ROOT = Path(__file__).resolve().parents[2]
 BENCH = Path(__file__).resolve().parent
+ROOT = Path(os.environ.get("BREENIX_BENCH_SOURCE_TREE", BENCH.parents[1])).resolve()
 CACHE = Path.home() / "Library/Caches/breenix-bench"
 LINUX_CACHE = CACHE / "linux-arm64"
 SERIES_DIR = Path.home() / "Library/Caches/breenix-devbox/bench-series"
@@ -144,18 +146,12 @@ BREENIX_BUILD = (
 LINUX_KEY = CACHE / "rig-ssh/id_ed25519"
 
 COMPILE = ("rustc-version", "hello-object", "cargo-noop", "yes-dev-box", "yes-release")
-SELFHOST = ("bobj", "bld", "bmake", "bcc")
 # Riskiest last: a guest that falls over in the disk rows has run everything else.
-CASES = (*COMPILE, "fork-exec", "getpid", "malloc-1t", "malloc-4t", "anonymous", "file-map",
+CASES = (*COMPILE, *SELFHOST, "fork-exec", "getpid", "malloc-1t", "malloc-4t", "anonymous", "file-map",
          "copy-bytes", "aes-gcm-oz", "aes-gcm-o3", "hmac-sha256-oz", "hmac-sha256-o3", "network",
          "tcp-send", "tcp-recv", "fsync", "small-files", "walk", "sequential")
 SKIP = {"breenix": set(), "linux": set()}
-DEFERRED = {
-    "breenix": {**{case: "The QEMU rig does not build the toolchain workspace" for case in SELFHOST},
-                "bsync-upload": "bsync is measured on the R240 only"},
-    "linux": {**{case: "The QEMU rig does not build the toolchain workspace" for case in SELFHOST},
-              "bsync-upload": "bsync is measured on the R240 only"},
-}
+DEFERRED = {system: {"bsync-upload": "bsync is measured on the R240 only"} for system in SYSTEMS}
 NETWORK = ("network", "tcp-send", "tcp-recv")
 # The rows the composite network case writes, one receipt each per sample.
 NETWORK_PARTS = ("scp-upload", "download", "ssh")
@@ -178,7 +174,7 @@ def schedule(cases, count, systems, skip):
     order = []
     for case in cases:
         runs_on = [system for system in systems if case not in skip.get(system, ())]
-        samples = 1 if case == "bcc" else count
+        samples = samples_for(case, count)
         order += [(case, number, system) for number in range(1, samples + 1) for system in runs_on]
     return order
 
@@ -220,6 +216,25 @@ def fetch_image(pin, cache, fetch=download):
 
 def run_command(words, **kwargs):
     return subprocess.run([str(word) for word in words], check=True, **kwargs)
+
+
+def wait_for_bench_host(system):
+    """Wait for the same host conditions before each timed guest starts."""
+    eastern = ZoneInfo("America/New_York")
+    while True:
+        load = float(run_command(["sysctl", "-n", "vm.loadavg"], capture_output=True,
+                                 text=True).stdout.split()[1])
+        backup = subprocess.run(["pgrep", "-x", "restic"], stdout=subprocess.DEVNULL)
+        if backup.returncode not in (0, 1):
+            backup.check_returncode()
+        now = datetime.now(eastern)
+        if load < 4 and backup.returncode == 1 and not (now.hour == 2 and now.minute < 20):
+            print(f"{system}: start {now.isoformat(timespec='seconds')}, "
+                  f"1-minute load {load:.2f}, no restic", flush=True)
+            return
+        print(f"{system}: waiting at {now.isoformat(timespec='seconds')}, "
+              f"1-minute load {load:.2f}, restic running: {backup.returncode == 0}", flush=True)
+        time.sleep(30)
 
 
 def git(*args):
@@ -609,6 +624,7 @@ class Rig:
         run_command(["cp", "-c", provision_linux(), linux_disk])
         self.guests["linux"] = Guest("linux", self.run_dir, linux_disk, self.args.headed)
         for system in SYSTEMS:
+            wait_for_bench_host(system)
             self.guests[system].start()
             self.setup(system)
         profiles = {system: self.guests[system].profiles[-1] for system in SYSTEMS}
@@ -648,10 +664,8 @@ class Rig:
             guest.ssh(["/bin/chmod", "755", *(f"{home}/bbench/bin/{name}"
                                               for name in ("bbench", "bbench-exit", "bbench-oz",
                                                            "bbench-o3"))])
-            # The compile rows build userland's yes from the same source as Linux.
-            self.sync_source(guest)
-        else:
-            self.sync_source(guest)
+        self.sync_source(guest)
+        if system == "linux":
             cargo = (f"cd {home}/src/userland && PATH={LINUX_TOOLCHAIN}:/usr/bin:/bin "
                      f"{LINUX_TOOLCHAIN}/cargo build -q --offline --frozen -p bbench")
             guest.ssh(f"{cargo} --profile release --target-dir {home}/bbench/target", timeout=1800)
@@ -674,7 +688,7 @@ class Rig:
                    for kind in ("test", "bin", "example", "bench") for entry in manifest.get(kind, [])
                    if "path" in entry]
         paths = ["userland", "libs/libbreenix", "libs/input-abi", "libs/breengel-abi",
-                 "libs/gpu-abi", "toolchain/rust-host/k5/corpus",
+                 "libs/gpu-abi", "toolchain",
                  *sorted({str(path.resolve().relative_to(ROOT)) for path in targets})]
         archive = self.run_dir / "source.tar"
         if not archive.exists():
@@ -695,7 +709,7 @@ class Rig:
             # Cargo finds rustc on PATH; name the toolchain's own binaries, not rustup's proxies.
             return ["/usr/bin/env", f"PATH={LINUX_TOOLCHAIN}:/usr/bin:/bin",
                     f"CARGO_BUILD_JOBS={CPUS}"]
-        if case not in COMPILE:
+        if case not in (*COMPILE, *SELFHOST):
             return []
         fixture = BREENIX_TOOLCHAIN
         flags = "\x1f".join([
@@ -712,6 +726,8 @@ class Rig:
         argv = [*self.compile_env(system, case),
                 self.bin(system, binary), data, reports, sample, *words]
         result = guest.ssh(argv, timeout=timeout, check=False)
+        if case in SELFHOST:
+            (self.out[system] / f"{sample}.log").write_bytes(result.stderr)
         payload = result.stdout
         if result.returncode == 255 and not payload and guest.alive():
             payload = guest.ssh(["/bin/cat", f"{reports}/{sample}.json"], check=False).stdout
@@ -746,9 +762,10 @@ class Rig:
             target = sysroot = []
 
         def build(profile, output):
-            return ["command", f"{home}/src/userland", cargo, "build",
-                    "--offline", "--frozen", "--profile", profile, "-p", "yes",
-                    "--target-dir", output, *target]
+            return cargo_build(f"{home}/src/userland", [cargo], "yes", profile, output, target)
+
+        if case in SELFHOST:
+            return selfhost_build(f"{home}/src", [cargo], case, f"{data}/{sample}-artifacts", target)
 
         return {
             "rustc-version": lambda: ["command", data, rustc, "-vV"],
@@ -814,8 +831,13 @@ class Rig:
             # Without a built target the next build does the real work, so it is not timed.
             receipt = failure_receipt(name, [case], warmup)
         else:
-            receipt = self.bbench(system, name, self.workload(system, case, name),
-                                  binary=probe_binary(case), case=case)
+            words = self.workload(system, case, name)
+            # As on the R240, each self-host build starts with an absent target directory.
+            if case in SELFHOST:
+                target_dir = words[words.index("--target-dir") + 1]
+                if guest.ssh(["/bin/test", "-e", target_dir], timeout=30, check=False).returncode != 1:
+                    raise RuntimeError(f"{system}: {name} needs a fresh target directory: {target_dir}")
+            receipt = self.bbench(system, name, words, binary=probe_binary(case), case=case)
         self.save(system, name, receipt)
         if receipt["error"]:
             print(f"{system} {name} failed: {receipt['error']}", flush=True)
@@ -843,6 +865,7 @@ class Rig:
         print(f"{system}: VM down; serial tail:\n{tail}", flush=True)
         guest.stop()
         try:
+            wait_for_bench_host(system)
             guest.start()
             self.setup(system)
         except (RuntimeError, subprocess.TimeoutExpired) as error:

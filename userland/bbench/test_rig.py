@@ -76,6 +76,8 @@ class RecordingGuest:
     def ssh(self, words, **kwargs):
         words = list(map(str, words))
         self.argvs.append(words)
+        if words[:2] == ["/bin/test", "-e"]:
+            return rig.subprocess.CompletedProcess(words, 1, b"", b"")
         sample = next(word for word in words if word.startswith("qemu-vol-"))
         receipt = {"sample": sample, "argv": [], "wall_ns": 1, "metrics": {}, "error": None}
         return rig.subprocess.CompletedProcess(words, 0, json.dumps(receipt).encode(), b"")
@@ -347,7 +349,7 @@ class RestartThatFailsSetup(unittest.TestCase):
         bench.setup = setup
         bench.endpoint = type("Endpoint", (), {"server_address": ("127.0.0.1", 9)})()
         bench.bbench = mock.Mock(side_effect=AssertionError("sampled a guest that failed setup"))
-        with mock.patch("sys.stdout"):
+        with mock.patch("sys.stdout"), mock.patch.object(rig, "wait_for_bench_host"):
             bench.sample("getpid", 2, "breenix")
         self.assertFalse(guest.alive())
         [receipt] = rig.collect_receipts(out, ["rig"], "scp-upload")["getpid"]
