@@ -1,4 +1,5 @@
 """Exercise the production sequence's per-path reset comparison."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,7 +9,7 @@ from suite_sequence_roles_test import ROOT, STUBS
 
 CHECKS = r'''
         #[test] fn records_appends_and_changes_separately() {
-            let mut reset = Reset { removed: 0, changed: Vec::new(), appended: Vec::new() };
+            let mut reset = Reset { removed: 0, changed: Vec::new(), appended: Vec::new(), retained: Vec::new() };
             assert_eq!(reset.record("time"), "SUITE_SEQUENCE RESET time removed=0 changed=0 appended=0");
             reset.appended.push(String::from("/var/log/auth.log"));
             assert_eq!(reset.record("time"), "SUITE_SEQUENCE RESET time removed=0 changed=0 appended=1 logs=/var/log/auth.log");
@@ -106,6 +107,80 @@ fn fixture_path(path: &str) -> std::path::PathBuf {
 
 
 class SequenceReset(unittest.TestCase):
+    def test_reset_keeps_only_marked_ui_retention_bundles(self):
+        source = (ROOT / 'libs/libbreenix/src/suite_sequence.rs').read_text()
+        source = '\n'.join(line for line in source.splitlines() if not line.startswith('//!'))
+        checks = r"""
+        #[test] fn keeps_only_marked_ui_retention_bundles() {
+            use std::fs;
+            use std::os::unix::fs::symlink;
+            let root = Path::new(env!("SEQUENCE_ROOT"));
+            let root_path = root.to_str().unwrap();
+            fs::create_dir_all(root.join("var")).unwrap();
+            assert_eq!(record_baseline(root_path), 1);
+
+            let case = "var/uitest/ui-testing/diagnosis/artifacts-on-mismatch";
+            let bundle = root.join(case).join("retention.bundle");
+            let marker = root.join(case).join("retention.disk-only");
+            fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+            fs::write(&bundle, b"frozen diagnostic bytes").unwrap();
+            fs::write(&marker, b"").unwrap();
+
+            let unmarked = root.join("var/uitest/ui-testing/diagnosis/other-case");
+            fs::create_dir(&unmarked).unwrap();
+            fs::write(unmarked.join("retention.bundle"), b"a second frozen bundle").unwrap();
+            let removed = [
+                root.join(case).join("checks.json"),
+                root.join(case).join("retention.bundle.tmp"),
+                root.join("var/uitest/ui-testing/diagnosis/scratch"),
+                root.join("var/uitest/ui-testing/diagnosis/directory"),
+                root.join("var/uitest/ui-testing/diagnosis/symlink"),
+                root.join("var/uitest-other"),
+                root.join("tmp"),
+            ];
+            fs::write(&removed[0], b"checks").unwrap();
+            fs::write(&removed[1], b"incomplete").unwrap();
+            fs::create_dir(&removed[2]).unwrap();
+            fs::write(removed[2].join("screen.png"), b"screen").unwrap();
+            fs::create_dir_all(removed[3].join("retention.bundle")).unwrap();
+            fs::write(removed[3].join("retention.disk-only"), b"").unwrap();
+            fs::create_dir(&removed[4]).unwrap();
+            symlink(&bundle, removed[4].join("retention.bundle")).unwrap();
+            fs::write(removed[4].join("retention.disk-only"), b"").unwrap();
+            for dir in &removed[5..] {
+                let case_dir = dir.join("ui-testing/diagnosis/artifacts-on-mismatch");
+                fs::create_dir_all(&case_dir).unwrap();
+                fs::write(case_dir.join("retention.bundle"), b"unrelated").unwrap();
+                fs::write(case_dir.join("retention.disk-only"), b"").unwrap();
+            }
+
+            let result = reset(root_path).unwrap();
+            assert!(!unmarked.exists(), "reset kept the unmarked case directory");
+            assert_eq!(fs::read(&bundle).unwrap(), b"frozen diagnostic bytes");
+            assert_eq!(fs::read(&marker).unwrap(), b"");
+            for path in &removed {
+                assert!(path.symlink_metadata().is_err(), "reset left {}", path.display());
+            }
+            assert!(result.changed.is_empty(), "{:?}", result.changed);
+            assert_eq!(result.retained, [bundle.to_str().unwrap()]);
+            assert!(result.record("files-io").ends_with(" retained=1"));
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            source_path, binary = scratch / 'test.rs', scratch / 'test'
+            source_path.write_text(STUBS + source + checks)
+            env = dict(os.environ, BREENIX_SUITE_SEQUENCE_DIR=str(scratch),
+                       SEQUENCE_ROOT=str(scratch / 'root'))
+            compiled = subprocess.run(
+                ['rustc', '--edition=2021', '-Dwarnings', '--test', str(source_path), '-o', str(binary)],
+                env=env, capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            result = subprocess.run([str(binary)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_reset_stops_at_mount_boundary(self):
         source = (ROOT / 'libs/libbreenix/src/suite_sequence.rs').read_text()
         source = '\n'.join(line for line in source.splitlines() if not line.startswith('//!'))
@@ -160,7 +235,6 @@ class SequenceReset(unittest.TestCase):
                 source_path.write_text(STUBS + source + checks)
                 compiled = subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test', str(source_path), '-o', str(binary)], capture_output=True, text=True)
                 self.assertEqual(compiled.returncode, 0, compiled.stderr)
-                import os
                 env = dict(os.environ, BREENIX_SUITE_SEQUENCE_DIR=str(baseline_dir), SEQUENCE_ROOT=str(root),
                            SEQUENCE_BASELINE=str(baseline_dir / 'suite-baseline'), SEQUENCE_RECORDED=recorded)
                 result = subprocess.run([str(binary), '--exact', 'harness::sequence::mount_is_never_reset'], env=env, capture_output=True, text=True)

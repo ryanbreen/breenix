@@ -7,7 +7,8 @@
 //!
 //! ```text
 //! SUITE_SEQUENCE BEGIN suites=<id>,<id>,... baseline=<entries> memfree=<kB> heapfree=<kB>
-//! SUITE_SEQUENCE RESET <id> removed=<n> changed=<n>[ paths=<path>,...] appended=<n>[ logs=<path>,...] tcp=<n> tcpwait=<ms> memfree=<kB> heapfree=<kB>
+//! SUITE_SEQUENCE RESET <id> removed=<n> changed=<n>[ paths=<path>,...] appended=<n>[ logs=<path>,...][ retained=<n>] tcp=<n> tcpwait=<ms> memfree=<kB> heapfree=<kB>
+//! SUITE_SEQUENCE RESET_KEEP <id> <bundle-path>
 //! SUITE_SEQUENCE RESET <id> FAIL <why>
 //! SUITE_SEQUENCE FRAMES <id> <a line of /proc/breenix/frames>
 //! SUITE_SEQUENCE READY <id>
@@ -25,8 +26,9 @@
 //!   is removed, and a recorded path that is missing or differs is named in RESET (the
 //!   runner kept no copy to restore it from). Verified appends to pre-existing regular
 //!   files under `/var/log` are running state: RESET reports them separately and leaves
-//!   them intact. Other differences remain changes. A RESET with `changed` above 0, or a
-//!   RESET FAIL, means the suite did not start from the state its own boot gives it.
+//!   them intact. Disk-only UI bundles, their markers and their ancestor directories stay
+//!   for raw-disk scoring. Other differences remain changes. A RESET with `changed` above 0, or a RESET
+//!   FAIL, means the suite did not start from the state its own boot gives it.
 //! - Before each later suite's START it also waits, up to [`TCP_DRAIN_MS`], until
 //!   `/proc/net/tcp` lists no listener or connection: an earlier suite's connections stay
 //!   in TIME_WAIT for 60 seconds and keep their ports. RESET says how many were left
@@ -46,7 +48,7 @@
 //!   cannot be moved past; the launcher's own stall watchdog ends that boot.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::string::String;
@@ -62,6 +64,8 @@ use crate::types::Fd;
 pub const LIST: &str = "/etc/breenix/suite-sequence";
 /// The root filesystem as the first suite found it.
 pub const BASELINE: &str = "/etc/breenix/suite-baseline";
+pub(super) const DISK_ONLY_MARKER: &str = "retention.disk-only";
+const RETENTION_BUNDLE: &str = "retention.bundle";
 // Resolved once per process. PID 1 neither reads the private environment nor
 // changes its installed paths. A scoped sequence also owns its executable links.
 struct SequencePaths {
@@ -205,14 +209,18 @@ pub fn prepare_owner(ids: &[String], index: usize) {
         emit(&std::format!("SUITE_SEQUENCE BEGIN suites={} baseline={}{}", ids.join(","), entries, memory()));
         frames(&ids[index]);
     } else {
-        emit(&match reset("/") {
+        match reset("/") {
             Ok(reset) => {
                 // The wait is bounded below the watchdog's period, which restarts first.
                 progress();
-                reset.record(&ids[index]) + &drain_tcp() + &memory()
+                let id = &ids[index];
+                emit(&(reset.record(id) + &drain_tcp() + &memory()));
+                for path in &reset.retained {
+                    emit(&std::format!("SUITE_SEQUENCE RESET_KEEP {id} {}", path.escape_debug()));
+                }
             }
-            Err(why) => std::format!("SUITE_SEQUENCE RESET {} FAIL {why}", ids[index]),
-        });
+            Err(why) => emit(&std::format!("SUITE_SEQUENCE RESET {} FAIL {why}", ids[index])),
+        }
         frames(&ids[index]);
         if failed_memory { mapping_cache(&ids[index]); }
     }
@@ -654,11 +662,12 @@ fn load_baseline() -> Result<BTreeMap<String, Entry>, String> {
     Ok(entries)
 }
 
-/// What a reset did: paths removed, and recorded paths it could not put back.
+/// What a reset removed, kept, or could not put back.
 struct Reset {
     removed: usize,
     changed: Vec<String>,
     appended: Vec<String>,
+    retained: Vec<String>,
 }
 
 impl Reset {
@@ -673,6 +682,9 @@ impl Reset {
             let shown: Vec<&str> = self.appended.iter().take(PATHS_SHOWN).map(String::as_str).collect();
             line.push_str(&std::format!(" logs={}", shown.join(",")));
         }
+        if !self.retained.is_empty() {
+            line.push_str(&std::format!(" retained={}", self.retained.len()));
+        }
         line
     }
 }
@@ -680,8 +692,9 @@ impl Reset {
 /// Remove what earlier suites created; name recorded paths that are missing or differ.
 fn reset(root: &str) -> Result<Reset, String> {
     let baseline = load_baseline()?;
-    let mut seen = std::collections::BTreeSet::new();
-    let mut result = Reset { removed: 0, changed: Vec::new(), appended: Vec::new() };
+    let mut seen = BTreeSet::new();
+    let mut result = Reset { removed: 0, changed: Vec::new(), appended: Vec::new(), retained: Vec::new() };
+    let ui_artifacts = Path::new(root).join("var/uitest");
     let mut new_dirs = Vec::new();
     walk(root, &mut |path, meta, mounted| {
         if mounted {
@@ -697,6 +710,25 @@ fn reset(root: &str) -> Result<Reset, String> {
                 new_dirs.push(String::from(path));
                 return true;
             }
+            let file = Path::new(path);
+            if let Some(meta) = meta.filter(|meta| {
+                meta.is_file() && file.strip_prefix(&ui_artifacts)
+                    .is_ok_and(|relative| relative.components().count() == 4)
+            }) {
+                if file.ends_with(RETENTION_BUNDLE)
+                    && std::fs::symlink_metadata(file.with_file_name(DISK_ONLY_MARKER))
+                        .is_ok_and(|marker| marker.is_file() && marker.len() == 0)
+                {
+                    result.retained.push(String::from(path));
+                    return false;
+                }
+                if file.ends_with(DISK_ONLY_MARKER) && meta.len() == 0
+                    && std::fs::symlink_metadata(file.with_file_name(RETENTION_BUNDLE))
+                        .is_ok_and(|bundle| bundle.is_file())
+                {
+                    return false;
+                }
+            }
             match std::fs::remove_file(path) {
                 Ok(()) => result.removed += 1,
                 Err(_) => result.changed.push(std::format!("{path}(left)")),
@@ -711,7 +743,10 @@ fn reset(root: &str) -> Result<Reset, String> {
         }
         true
     });
-    for path in new_dirs.iter().rev() {
+    let bundle_dirs: BTreeSet<&Path> = result.retained.iter()
+        .flat_map(|path| Path::new(path).ancestors().skip(1))
+        .collect();
+    for path in new_dirs.iter().rev().filter(|path| !bundle_dirs.contains(Path::new(path))) {
         match std::fs::remove_dir(path) {
             Ok(()) => result.removed += 1,
             Err(_) => result.changed.push(std::format!("{path}(left)")),

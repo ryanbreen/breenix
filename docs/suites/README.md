@@ -503,8 +503,9 @@ they read a single-suite boot. The runner (`breenix_suite::suite::sequence`) add
 
 ```text
 SUITE_SEQUENCE BEGIN suites=<id>,<id>,... baseline=<entries> memfree=<kB> heapfree=<kB>
-SUITE_SEQUENCE RESET <id> removed=<n> changed=<n>[ paths=<path>,...] appended=<n>[ logs=<path>,...] tcp=<n> tcpwait=<ms> memfree=<kB> heapfree=<kB>
+SUITE_SEQUENCE RESET <id> removed=<n> changed=<n>[ paths=<path>,...] appended=<n>[ logs=<path>,...][ retained=<n>] tcp=<n> tcpwait=<ms> memfree=<kB> heapfree=<kB>
 SUITE_SEQUENCE RESET <id> FAIL <why>
+SUITE_SEQUENCE RESET_KEEP <id> <bundle-path>
 SUITE_SEQUENCE FRAMES <id> <a line of /proc/breenix/frames>
 SUITE_SEQUENCE READY <id>
 SUITE_SEQUENCE STALLED <id> cases=<reported>/<total>
@@ -559,6 +560,13 @@ Each suite starts from the state its own boot gives it:
   RESET reports these files as appended, with their count and up to eight paths separately,
   and leaves them in place. Other differences remain changes.
   <!-- claim-lint:ok: `reset()` in `libs/libbreenix/src/suite_sequence.rs` records `Comparison::Appended` without writing the file; `libs/libbreenix/src/layout.tsv` declares the empty auth.log fixture. -->
+  When publishing a `result=disk-only:...` evidence record for a completed UI bundle,
+  the publisher creates an empty `retention.disk-only` file beside the synced bundle.
+  The reset keeps a regular `/var/uitest/<suite>/<category>/<case>/retention.bundle` with
+  its marker and the directories needed to reach them. RESET reports the kept bundle
+  count as `retained` when positive, with one RESET_KEEP line per kept bundle.
+  Unmarked case directories and other new paths under `/var/uitest` follow ordinary
+  cleanup. The stopped-image scorer selects bundles from the disk-only serial records.
   Fixtures the launcher stages (the SDK suite's host results) are on the disk before the
   baseline, so they stay.
 - **Network.** An earlier suite's TCP connections outlive its processes: TIME_WAIT keeps a
