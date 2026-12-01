@@ -18266,7 +18266,8 @@ fn console_cursor_state_is_not_scheduler_thread_state() {
         "struct State { row: usize } struct Grid { state: State, main: State } \
          impl Grid { fn alternate_screen(&mut self) { self.state = self.main; } \
          fn reset(&mut self) { self.state = State { row: 0 }; } }");
-    assert!(validate_opaque_thread_state_stores(&fixture).is_ok());
+    validate_opaque_thread_state_stores(&fixture)
+        .expect("the console cursor fixture must preserve the opaque thread-state census");
 }
 
 #[test]
