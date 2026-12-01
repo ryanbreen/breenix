@@ -19,6 +19,8 @@ memory, then drives three interleavings in a fixed order:
 - stop_wakes_writers, broken_ring_wakes_writers: a queue stop, from an
   abandoned wait or a broken used ring, wakes a writer waiting for a range
   and one waiting for a chain.
+- notify_batches: publishing a batch writes QueueNotify once without reading
+  the device identity registers.
 
 Write admission runs the production drivers/block_wait.rs over
 tests/fixtures/block_wait_host.rs, whose sleep fails unless a wake arrived.
@@ -83,6 +85,8 @@ use std::sync::{Condvar, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 use core::ptr::{read_volatile, write_volatile};
 #[path = "@BLK_QUEUE@"] mod blk_queue;
+#[path = "@MMIO@"] mod mmio;
+use mmio::VirtioMmioDevice;
 @BLK_WAIT@
 #[path = "@ADMISSION_HOST@"] mod block_wait_host;
 #[path = "@ADMISSION_SOURCE@"] mod block_wait;
@@ -146,8 +150,31 @@ impl Aarch64Cpu { fn interrupts_enabled() -> bool { true } }
 mod arch_impl { pub mod aarch64 {
     pub mod timer_interrupt { pub fn is_initialized() -> bool { true } }
     pub mod mmio {
-        pub unsafe fn read32(_: *const u32) -> u32 { 1 }
-        pub unsafe fn write32(_: *mut u32, _: u32) {}
+        use super::super::super::{device_take, IDENTITY_READS, MMIO_BASE, NOTIFIED_INDICES, Ordering};
+
+        pub unsafe fn read8(_: *const u8) -> u8 { unreachable!() }
+        pub unsafe fn read16(_: *const u16) -> u16 { unreachable!() }
+        pub unsafe fn read32(address: *const u32) -> u32 {
+            let value = match address as usize - MMIO_BASE {
+                0x00 => 0x74726976,
+                0x04 => 2,
+                0x08 => 2,
+                0x60 | 0x70 => return 1,
+                offset => panic!("unexpected MMIO read at {offset:#x}"),
+            };
+            IDENTITY_READS.fetch_add(1, Ordering::Relaxed);
+            value
+        }
+        pub unsafe fn write32(address: *mut u32, value: u32) {
+            match address as usize - MMIO_BASE {
+                0x50 => {
+                    assert_eq!(value, 0, "block request queue");
+                    NOTIFIED_INDICES.lock().unwrap().push(device_take());
+                }
+                0x64 => {}
+                offset => panic!("unexpected MMIO write at {offset:#x}"),
+            }
+        }
     }
 } }
 mod task {
@@ -318,15 +345,13 @@ fn monotonic_now_ns() -> u64 { CLOCK.fetch_add(1, Ordering::SeqCst) }
 fn report_slow_request(_: u32, _: u64) {}
 fn device_count() -> usize { 1 }
 fn irq_completion_available() -> bool { true }
-fn block_mmio_virt_base(_: &BlockDeviceState) -> u64 { 0x1000 }
+const MMIO_BASE: usize = 0x1000;
+fn block_mmio_virt_base(_: &BlockDeviceState) -> u64 { MMIO_BASE as u64 }
 static STATE: OnceLock<BlockDeviceState> = OnceLock::new();
 fn block_device_state(_: usize) -> Result<&'static BlockDeviceState, &'static str> { STATE.get().ok_or("no device") }
 
-struct VirtioMmioDevice;
-impl VirtioMmioDevice {
-    fn probe(_: u64) -> Option<Self> { Some(Self) }
-    fn notify_queue(&self, _: u32) { device_take() }
-}
+static IDENTITY_READS: AtomicUsize = AtomicUsize::new(0);
+static NOTIFIED_INDICES: StdMutex<Vec<u16>> = StdMutex::new(Vec::new());
 
 /// The device: it reads the ring the engine wrote, through host memory.
 struct Device { base: usize, size: u16, avail: usize, used: usize, seen: u16, taken: Vec<u16>, used_idx: u16, disk: Vec<u8>, log: Vec<(u32, u64)> }
@@ -335,7 +360,7 @@ static DEVICE: StdMutex<Option<Device>> = StdMutex::new(None);
 fn rd<T: Copy>(addr: usize) -> T { unsafe { read_volatile(addr as *const T) } }
 fn wr<T: Copy>(addr: usize, value: T) { unsafe { write_volatile(addr as *mut T, value) } }
 
-fn device_take() {
+fn device_take() -> u16 {
     let mut guard = DEVICE.lock().unwrap();
     let dev = guard.as_mut().unwrap();
     let idx: u16 = rd(dev.base + dev.avail + 2);
@@ -344,6 +369,7 @@ fn device_take() {
         dev.taken.push(head);
         dev.seen = dev.seen.wrapping_add(1);
     }
+    idx
 }
 
 fn device_complete(head: u16) {
@@ -413,8 +439,22 @@ fn setup(device_features: u64) {
     let engine = BlkQueue::new(ring, SIZE, limits, &storage).expect("engine");
     let chain_bytes = engine.chain_bytes();
     *QUEUES[0].engine.lock() = Some(engine);
-    let _ = STATE.set(BlockDeviceState { base: 0x1000, capacity: 4096, device_features, slot: 0, chain_bytes });
+    let _ = STATE.set(BlockDeviceState { base: MMIO_BASE as u64, capacity: 4096, device_features, slot: 0, chain_bytes });
     *DEVICE.lock().unwrap() = Some(Device { base: base as usize, size: SIZE, avail: layout.avail, used: layout.used, seen: 0, taken: Vec::new(), used_idx: 0, disk: vec![0; 4096 * 512], log: Vec::new() });
+}
+
+fn notify_batches() {
+    setup(features::FLUSH);
+    IDENTITY_READS.store(0, Ordering::Relaxed);
+    AUTO_DEVICE.store(true, Ordering::SeqCst);
+    let chunk = block_device_state(0).unwrap().chain_bytes;
+
+    assert_eq!(write_sectors(0, 0, &vec![0xa5; 3 * chunk]), Ok(()));
+    assert_eq!(device_log().len(), 3, "all three chains completed");
+    assert_eq!(*NOTIFIED_INDICES.lock().unwrap(), [2, 3],
+        "one QueueNotify write for each published index");
+    assert_eq!(IDENTITY_READS.load(Ordering::Relaxed), 0,
+        "the publish path read device identity registers");
 }
 
 fn report() {
@@ -624,6 +664,7 @@ fn main() {
         Some("write_under_refusal") => write_under_refusal(),
         Some("stop_wakes_writers") => stop_wakes_writers(false),
         Some("broken_ring_wakes_writers") => stop_wakes_writers(true),
+        Some("notify_batches") => notify_batches(),
         other => panic!("unknown scenario {other:?}"),
     }
 }
@@ -641,6 +682,8 @@ class VirtioBlkMmioDriver(unittest.TestCase):
             assert match, name
             parts.append(match.group(0))
         constants = '\n'.join(re.findall(CONSTANTS, source, re.M))
+        read_failure = (ROOT / 'kernel/src/block/read_failure.rs').read_text()
+        parts += re.findall(r'^pub const WAITER_NO_MEMORY:[^;]+;', read_failure, re.M)
         engine = (ROOT / 'kernel/src/drivers/virtio/blk_queue.rs').read_text()
         # Heads before the slot tag reserve without one.
         reserve = 'reserve(token)' if 'pub fn reserve(&mut self, tag: u32)' in engine else 'reserve()'
@@ -648,6 +691,7 @@ class VirtioBlkMmioDriver(unittest.TestCase):
         wait = driver / 'blk_wait.rs'
         wait_module = f'#[path = "{wait}"] mod blk_wait;' if 'blk_wait::' in source else ''
         harness = (HARNESS.replace('@BLK_QUEUE@', str(driver / 'blk_queue.rs'))
+                   .replace('@MMIO@', str(driver / 'mmio.rs'))
                    .replace('@BLK_WAIT@', wait_module)
                    .replace('@ADMISSION_HOST@', str(Path(__file__).resolve().parent / 'fixtures/block_wait_host.rs'))
                    .replace('@ADMISSION_SOURCE@', str(driver.parent / 'block_wait.rs'))
@@ -684,6 +728,9 @@ class VirtioBlkMmioDriver(unittest.TestCase):
 
     def test_a_broken_used_ring_wakes_range_and_chain_writers(self):
         self.run_case('broken_ring_wakes_writers')
+
+    def test_each_published_batch_notifies_once_without_probing(self):
+        self.run_case('notify_batches')
 
 
 if __name__ == '__main__':
