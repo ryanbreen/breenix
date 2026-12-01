@@ -107,11 +107,11 @@ fn fixture_path(path: &str) -> std::path::PathBuf {
 
 
 class SequenceReset(unittest.TestCase):
-    def test_reset_keeps_only_ui_retention_bundles(self):
+    def test_reset_keeps_only_marked_ui_retention_bundles(self):
         source = (ROOT / 'libs/libbreenix/src/suite_sequence.rs').read_text()
         source = '\n'.join(line for line in source.splitlines() if not line.startswith('//!'))
         checks = r"""
-        #[test] fn keeps_ui_retention_bundles() {
+        #[test] fn keeps_only_marked_ui_retention_bundles() {
             use std::fs;
             use std::os::unix::fs::symlink;
             let root = Path::new(env!("SEQUENCE_ROOT"));
@@ -120,15 +120,15 @@ class SequenceReset(unittest.TestCase):
             assert_eq!(record_baseline(root_path), 1);
 
             let case = "var/uitest/ui-testing/diagnosis/artifacts-on-mismatch";
-            let bundles: [(_, &[u8]); 2] = [
-                (root.join(case).join("retention.bundle"), b"frozen diagnostic bytes"),
-                (root.join("var/uitest/ui-testing/diagnosis/other-case/retention.bundle"),
-                 b"a second frozen bundle"),
-            ];
-            for (path, bytes) in &bundles {
-                fs::create_dir_all(path.parent().unwrap()).unwrap();
-                fs::write(path, bytes).unwrap();
-            }
+            let bundle = root.join(case).join("retention.bundle");
+            let marker = root.join(case).join("retention.disk-only");
+            fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+            fs::write(&bundle, b"frozen diagnostic bytes").unwrap();
+            fs::write(&marker, b"").unwrap();
+
+            let unmarked = root.join("var/uitest/ui-testing/diagnosis/other-case");
+            fs::create_dir(&unmarked).unwrap();
+            fs::write(unmarked.join("retention.bundle"), b"a second frozen bundle").unwrap();
             let removed = [
                 root.join(case).join("checks.json"),
                 root.join(case).join("retention.bundle.tmp"),
@@ -144,7 +144,7 @@ class SequenceReset(unittest.TestCase):
             fs::write(removed[2].join("screen.png"), b"screen").unwrap();
             fs::create_dir_all(removed[3].join("retention.bundle")).unwrap();
             fs::create_dir(&removed[4]).unwrap();
-            symlink(&bundles[0].0, removed[4].join("retention.bundle")).unwrap();
+            symlink(&bundle, removed[4].join("retention.bundle")).unwrap();
             for dir in &removed[5..] {
                 let case_dir = dir.join("ui-testing/diagnosis/artifacts-on-mismatch");
                 fs::create_dir_all(&case_dir).unwrap();
@@ -152,15 +152,15 @@ class SequenceReset(unittest.TestCase):
             }
 
             let result = reset(root_path).unwrap();
-            for (path, bytes) in &bundles {
-                assert_eq!(fs::read(path).ok().as_deref(), Some(*bytes),
-                           "reset must keep {} byte-for-byte", path.display());
-            }
+            assert!(!unmarked.exists(), "reset kept the unmarked case directory");
+            assert_eq!(fs::read(&bundle).unwrap(), b"frozen diagnostic bytes");
+            assert_eq!(fs::read(&marker).unwrap(), b"");
             for path in &removed {
                 assert!(path.symlink_metadata().is_err(), "reset left {}", path.display());
             }
             assert!(result.changed.is_empty(), "{:?}", result.changed);
-            assert!(result.record("files-io").contains(" retained=2"));
+            assert_eq!(result.retained, [bundle.to_str().unwrap()]);
+            assert!(result.record("files-io").ends_with(" retained=1"));
         }
     }
 }
