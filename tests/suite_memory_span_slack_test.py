@@ -303,16 +303,33 @@ class ScorerVerdict(unittest.TestCase):
         ok, why = score(serial(ARENAS, after, 'PASS', other=(10, 59)))
         self.assertFalse(ok, why)
 
+    def test_live_bytes_inside_a_mapped_span_count_at_the_allowance(self):
+        # The allowance's edge inside a span: arena 0's mapped span gains 49 pages of live
+        # blocks (no free page moves), which fails; 48 passes.
+        for pages, runner, ok_expected in ((49, 'FAIL', False), (49, 'PASS', False), (48, 'PASS', True)):
+            with self.subTest(pages=pages, runner=runner):
+                ok, why = score(serial(ARENAS, {**ARENAS, '0': (1, (1 + pages) * 4096)}, runner))
+                self.assertEqual(ok, ok_expected, why)
+                if runner == 'FAIL':
+                    self.assertIn('memory not reclaimed', why)
+                    self.assertIn('49 counted', why)
+
     def test_slack_rows_must_match_the_reading(self):
-        text = serial(ARENAS, {**ARENAS, '2': (1, 6 << 10)}, 'PASS')
+        # A raw-pass control: nothing moves, so the free counts alone pass the reading and
+        # only the rows can fail it (the review of e2542277f).
+        text = serial(ARENAS, ARENAS, 'PASS')
+        ok, why = score(text)
+        self.assertTrue(ok, why)
         # An arena row whose slack is not its spans' pages less its used pages.
-        ok, why = score(text.replace('after slack arena=2 spans=1 used_bytes=6144 slack=510',
-                                     'after slack arena=2 spans=1 used_bytes=6144 slack=511'))
+        ok, why = score(text.replace('after slack arena=0 spans=1 used_bytes=4096 slack=511',
+                                     'after slack arena=0 spans=1 used_bytes=4096 slack=510'))
         self.assertFalse(ok, why)
+        self.assertIn("span arena 0's after slack 510 is not its spans' pages less its used pages", why)
         # A side without its arena rows.
         ok, why = score('\n'.join(line for line in text.splitlines()
                                   if not line.startswith('SUITE_MEMORY_DETAIL fixture after ')) + '\n')
         self.assertFalse(ok, why)
+        self.assertIn('the after reading has no span slack rows', why)
 
 
 if __name__ == '__main__':
