@@ -362,13 +362,13 @@ def r240_health(suite, serial):
     allowance = scorer['memory_reclaim_allowance_pages']()
     if len(before) != 1 or len(after) != 1 or len(reclaimed) != 1:
         raise ValueError('R240 requires memory PASS with matching counts and allowance')
-    # Span blocks count by their bytes: the growth in the span arenas' slack
-    # comes off the shortfall, and no arena's slack may grow by more than a
-    # span (DEV-144(2)).
+    # Span blocks count by their bytes: each arena's slack growth, up to the
+    # span pages it newly mapped, comes off the shortfall, and no arena's
+    # slack may grow by more than a span (DEV-144(2)).
     details = re.findall(rf'^SUITE_MEMORY_DETAIL {re.escape(suite)} .*$', serial, re.M)
-    growth, problem = scorer['span_slack_check'](suite, ' ' + before[0][0], ' ' + after[0][0], details)
+    credit, problem = scorer['span_slack_check'](suite, ' ' + before[0][0], ' ' + after[0][0], details)
     if (tuple(map(int, reclaimed[0])) != (int(before[0][1]), int(after[0][1]), allowance) or problem
-            or int(before[0][1]) - int(after[0][1]) - growth > allowance):
+            or int(before[0][1]) - int(after[0][1]) - credit > allowance):
         raise ValueError('R240 requires memory PASS with matching counts and allowance')
 
 

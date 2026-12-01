@@ -38,12 +38,13 @@
 //!   `span_slack_<arena>` rows; the record carries the total as `span_slack`,
 //!   and a `SUITE_MEMORY_DETAIL <id> <when> slack arena=...` line per arena
 //!   (DEV-144(2)).
-//! - The suite's memory is reclaimed when `free_after`, plus the growth in
-//!   total span slack between the readings, is at most
-//!   [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`, and no arena's
-//!   slack grew by more than [`SPAN_SLACK_GROWTH_LIMIT_PAGES`]. So live span
-//!   bytes count page for page, a span mapped for a few live bytes does not,
-//!   and slack spread over spans is bounded per arena. `reclaimed=FAIL`
+//! - The suite's memory is reclaimed when `free_after`, plus the span credit
+//!   (each arena's slack growth, at most the span pages it newly mapped), is
+//!   at most [`MEMORY_RECLAIM_ALLOWANCE_PAGES`] below `free_before`, and no
+//!   arena's slack grew by more than [`SPAN_SLACK_GROWTH_LIMIT_PAGES`]. So
+//!   live span bytes count page for page, a span mapped for a few live bytes
+//!   does not, a free inside a span that stays mapped offsets nothing, and
+//!   slack spread over spans is bounded per arena. `reclaimed=FAIL`
 //!   fails the suite like a failing case (`scripts/suite-verdict.py`), which also
 //!   refuses a record whose allowance differs from this constant (G35(3)).
 //! - A record that cannot be read is a `SUITE <id> ERROR memory ...` line, and
@@ -318,11 +319,31 @@ pub fn span_slack_problem(before: &Sample, after: &Sample) -> Option<String> {
     (!grown.is_empty()).then(|| grown.join("; "))
 }
 
+/// The pages the span arenas' slack takes off the free count's shortfall:
+/// per arena, its slack growth, but no more than the span pages it newly
+/// mapped. A fresh span's unused pages are what the free count lost to
+/// mapping it whole, so they come off; blocks freed inside a span that
+/// stays mapped give back no frame, so they offset nothing the free count
+/// saw (the review of e2542277f). A fall in slack, live bytes filling
+/// mapped spans, always counts. 0 when the arenas differ between the
+/// readings, which fails the verdict anyway.
+fn span_credit(before: &Sample, after: &Sample) -> i64 {
+    let (Some(old), Some(new)) = (&before.arenas, &after.arenas) else { return 0 };
+    if old.iter().map(|arena| &arena.name).ne(new.iter().map(|arena| &arena.name)) {
+        return 0;
+    }
+    old.iter().zip(new).map(|(old, new)| {
+        let grown = new.slack as i64 - old.slack as i64;
+        let mapped = (new.spans as i64 - old.spans as i64) * SPAN_PAGES as i64;
+        grown.min(mapped.max(0))
+    }).sum()
+}
+
 /// The pages a suite left behind as the verdict counts them: the fall in
-/// free pages less the growth in total span slack, so span blocks count by
-/// their bytes (DEV-144(2)). Negative when the suite gave memory back.
+/// free pages less the span credit ([`span_credit`]), so span blocks count
+/// by their bytes (DEV-144(2)). Negative when the suite gave memory back.
 pub fn counted_shortfall(before: &Sample, after: &Sample) -> i64 {
-    (before.free as i64 - after.free as i64) - (after.span_slack() as i64 - before.span_slack() as i64)
+    (before.free as i64 - after.free as i64) - span_credit(before, after)
 }
 
 /// `SUITE_MEMORY_DETAIL <id> verdict ...`: the verdict's figures, and the

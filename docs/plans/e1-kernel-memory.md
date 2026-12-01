@@ -4013,6 +4013,10 @@ Deviations (DEV-39(2)):
 - The MEMORY verdict line keeps its format, because a dozen scorers anchor on it; the slack travels on
   the MEMORY before and after lines (`span_slack=`, which their field pattern already admits) and in
   the detail lines.
+- The credit is per arena, its slack growth but no more than the span pages it newly mapped, not the
+  growth in total slack DEV-144(2)(a) wrote, because a free inside a span that stays mapped gives back
+  no frame and the total let it offset a 49-page leak elsewhere (the review of e2542277f), against the
+  same ruling's requirement that a real leak of the same size still fails.
 
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 
