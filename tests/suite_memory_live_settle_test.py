@@ -14,8 +14,10 @@ A fixture kernel here has such an allocator: a block of 8360 bytes in arena 1's
 mapped span, held at every other release. The production reader, settle loop
 and verdict run against fixture proc files on a virtual clock. The readings
 must settle, and the leaks the verdict exists for must still fail beside the
-live allocator: 49 frames outside the spans, and 49 pages of live blocks inside
-another arena's mapped span. Two controls keep what the frame count can move in
+live allocator: 49 frames outside the spans, 49 pages of live blocks inside
+another arena's mapped span, and 49 pages inside the live allocator's own arena
+when its block is held at the before reading's closing release and not at the
+after reading's (the review of dbb163603: counted 46 and passed). Two controls keep what the frame count can move in
 the comparison: a span mapped at every other release with the free count held
 still (512 frames outside the spans go back with it), and a free count one page
 apart at every other release, still end the wait with an error.
@@ -137,10 +139,11 @@ const PAGE: u64 = 4096;
 /// The scenarios share the fixture kernel, so they run in order on one thread.
 #[test]
 fn readings() {
-    let scenarios: [(&str, fn()); 5] = [
+    let scenarios: [(&str, fn()); 6] = [
         ("a live allocator alone", a_live_allocator_alone_settles_and_passes),
         ("49 frames beside it", a_leak_outside_the_spans_fails_beside_it),
         ("49 span pages beside it", a_leak_inside_another_mapped_span_fails_beside_it),
+        ("49 span pages in its own arena", a_leak_inside_its_own_arena_fails_beside_it),
         ("a span mapped at every other release", a_flapping_span_still_ends_in_an_error),
         ("a frame taken at every other release", a_flapping_free_count_still_ends_in_an_error),
     ];
@@ -185,6 +188,23 @@ fn a_leak_inside_another_mapped_span_fails_beside_it() {
     assert_eq!(before.free, after.free, "the leak fills a mapped span without a frame mapped");
     let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
     assert!(!reclaimed, "49 live pages in a mapped span passed beside a live allocator: {line}");
+    assert!(memory::counted_shortfall(&before, &after) >= 49, "{line}");
+}
+
+/// The review of dbb163603: 49 pages of live blocks land in arena 1, the
+/// live allocator's own arena. The allocator holds its block at the before
+/// reading's closing release (releases 1 and 3 of 3) and not at the after
+/// reading's (releases 4 and 6 of 6), so a verdict that compares those two
+/// stamps counts 46 of the 49 pages and passes. A block present at some of a
+/// reading's releases and absent at others is transient; the leak is not.
+fn a_leak_inside_its_own_arena_fails_beside_it() {
+    fixture::LIVE_BLOCK.store(true, Ordering::Relaxed);
+    let before = reading();
+    fixture::set(1, 1, 3 * PAGE + 49 * PAGE);
+    let after = reading();
+    assert_eq!(before.free, after.free, "the leak fills a mapped span without a frame mapped");
+    let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&after));
+    assert!(!reclaimed, "49 live pages in the live allocator's arena passed beside it: {line}");
     assert!(memory::counted_shortfall(&before, &after) >= 49, "{line}");
 }
 
