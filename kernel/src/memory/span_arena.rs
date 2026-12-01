@@ -355,6 +355,23 @@ impl<T: Copy> Arena<T> {
         }
     }
 
+    /// Give the kept empty span to `unmap` (7.2 step 2, and a suite's memory
+    /// reading, DEV-141(3)). An `unmap` that cannot run now (its window's
+    /// lock busy) returns the span, which the arena keeps again. Returns
+    /// whether the arena keeps no empty span afterwards. Spans holding a
+    /// block stay.
+    pub fn release_retained(&mut self, unmap: impl FnOnce(Unmapped<T>) -> Result<(), Unmapped<T>>) -> bool {
+        let Some(span) = self.take_retained() else { return true };
+        match unmap(span) {
+            Ok(()) => true,
+            Err(span) => {
+                // SAFETY: the span came from `take_retained` and is still mapped.
+                unsafe { self.restore(span) };
+                false
+            }
+        }
+    }
+
     /// Give up the kept empty span (7.2 step 2), to unmap.
     pub fn take_retained(&mut self) -> Option<Unmapped<T>> {
         let span = core::mem::replace(&mut self.retained, null_mut());

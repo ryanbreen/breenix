@@ -266,25 +266,47 @@ fn unmap_span(span: Unmapped<Allocation>, ctx: Ctx) {
 fn drain_retained() -> usize {
     let mut freed = 0;
     for id in arena_ids() {
-        freed += with_arena(id, false, |arena| {
-            let Some(span) = arena.take_retained() else { return 0 };
-            let base = span.base;
-            match kva::try_release(WindowId::Span, span.token) {
-                Ok(frames) => {
-                    SPANS_UNMAPPED.fetch_add(1, Ordering::Relaxed);
-                    kmem::note_heap_frames(-SPAN_FRAMES);
-                    frames
-                }
-                Err(token) => {
-                    // SAFETY: the span is still mapped and its record intact.
-                    unsafe { arena.restore(Unmapped { base, token }) };
-                    0
-                }
-            }
-        })
-        .unwrap_or(0);
+        with_arena(id, false, |arena| {
+            arena.release_retained(|span| try_unmap_kept(span).map(|frames| freed += frames))
+        });
     }
     freed
+}
+
+/// Give a kept empty span back to the span window with `try_lock`.
+/// Returns the frames free now; a busy window returns the span.
+fn try_unmap_kept(span: Unmapped<Allocation>) -> Result<usize, Unmapped<Allocation>> {
+    let base = span.base;
+    match kva::try_release(WindowId::Span, span.token) {
+        Ok(frames) => {
+            SPANS_UNMAPPED.fetch_add(1, Ordering::Relaxed);
+            kmem::note_heap_frames(-SPAN_FRAMES);
+            Ok(frames)
+        }
+        Err(token) => Err(Unmapped { base, token }),
+    }
+}
+
+/// Each arena's kept empty span back to the span window, and the window's
+/// pending frames back to the frame allocator, for a suite's memory reading
+/// (DEV-141(3)). An arena keeps one empty span by design (6.4), so a suite
+/// whose peak needed one more span on a CPU leaves it kept: 512 pages short
+/// with no retained object. Spans holding a live block stay and count.
+///
+/// The arenas' locks and the window's are taken with `try_lock`, as the
+/// drain takes them. Returns whether the release was complete: false when
+/// a busy lock left a kept span a later release could give back, which
+/// would offset a leak between two readings (#3421's rule).
+pub fn release_kept_spans() -> bool {
+    let mut complete = true;
+    for id in arena_ids() {
+        complete &= with_arena(id, false, |arena| arena.release_retained(|span| try_unmap_kept(span).map(drop)))
+            .unwrap_or(false);
+    }
+    // x86 gives an unmapped span's frames back only at the window's flush,
+    // and ARM64's flush in `try_release` is skipped when the lock is busy.
+    kva::flush(WindowId::Span);
+    complete
 }
 
 /// The vmap window's size, the alignment bound of 6.1 row 3.
