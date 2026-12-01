@@ -2025,6 +2025,17 @@ impl RetirementSnapshot {
         })
     }
 
+    /// The first CPU `fence_elapsed` finds short of `fence`, for a receipt's
+    /// row in `/proc/breenix/frames`; `None` for a fence with an empty online
+    /// mask, which `fence_elapsed` also refuses.
+    /// claim-lint:ok: `None` is the Option variant returned (kernel/src/task/receipt_census.rs Wait::Epoch).
+    pub(crate) fn first_cpu_short_of(&self, fence: &RetirementFence) -> Option<usize> {
+        (0..MAX_CPUS).find(|&cpu_id| {
+            fence.online_mask & (1 << cpu_id) != 0
+                && !epoch_reached(self.epochs[cpu_id], fence.epochs[cpu_id])
+        })
+    }
+
     pub(crate) fn all_advanced_since(&self, fence: &RetirementFence) -> bool {
         fence.online_mask != 0
             && (0..MAX_CPUS).all(|cpu_id| {
@@ -2154,6 +2165,26 @@ pub(crate) fn any_cached_root_matches(matches: impl FnMut(u64) -> bool) -> bool 
         matches
     };
     with_scheduler(|scheduler| scheduler.any_cached_ttbr0_matches(matches)).unwrap_or(false)
+}
+
+/// The first thread that has not terminated and caches a page-table root
+/// `matches` accepts, with its state: what holds a reclaim receipt on its
+/// cached-root leg, for that receipt's row in `/proc/breenix/frames`. Takes
+/// the scheduler lock on both architectures; the drain's own check
+/// (`any_cached_root_matches`) is the one kept off it on x86_64.
+pub(crate) fn cached_root_holder(mut matches: impl FnMut(u64) -> bool) -> Option<(u64, ThreadState)> {
+    with_scheduler(|scheduler| {
+        scheduler
+            .threads
+            .iter()
+            .find(|thread| {
+                thread.state != ThreadState::Terminated
+                    && thread.cached_ttbr0 != 0
+                    && matches(thread.cached_ttbr0)
+            })
+            .map(|thread| (thread.id(), thread.state))
+    })
+    .flatten()
 }
 
 /// x86_64: publish the page-table root `thread` caches for the lock-free
