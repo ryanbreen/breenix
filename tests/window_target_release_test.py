@@ -39,6 +39,12 @@ The review of 450cfad8f added three cases:
   - a device whose reset failed, which keeps every receipt for DMA safety: the
     wait ends with EIO instead of never ending.
 
+The review of 9593f4c20 added:
+  - a capture whose copy ends while DESTROY unmaps, with a second capture
+    still copying the same buffer and not ending: the first capture waits for
+    DESTROY to let go, not for the second capture, whose copy to user memory no
+    GPU watchdog bounds. The second, the last holder, frees the frames itself.
+
 A source check requires DESTROY, CAPTURE, RESIZE and RELEASE_REMNANT
 (kernel/src/window/ops.rs) to let go through that path, and DESTROY, RESIZE
 and RELEASE_REMNANT to mark the buffers let go while they hold the registry.
@@ -375,6 +381,33 @@ fn a_capture_finishing_while_destroy_still_unmaps_waits_for_the_frames() {
         DESTROY's still", held);
     let_go(b);
     assert_eq!(frames() - before, 0, "DESTROY returned with buffer b's frames held");
+}
+
+#[test]
+fn a_capture_does_not_wait_for_another_reader_still_copying() {
+    let (before, [a, b]) = window();
+    let first = a.clone();
+    // A second capture still copies buffer a, and does not end during this test: its copy to
+    // user memory has no device bound for the GPU watchdog to end.
+    let second = a.clone();
+    mark_let_go(&a);
+    mark_let_go(&b);
+    let polls = POLLS.load(Ordering::SeqCst);
+    // The first capture's copy ends while DESTROY still unmaps the buffers.
+    let capture = std::thread::spawn(move || finish(first));
+    while !capture.is_finished() && POLLS.load(Ordering::SeqCst) == polls {
+        std::thread::yield_now();
+    }
+    // DESTROY lets go: the second capture is now the last holder of buffer a.
+    let_go(a);
+    let_go(b);
+    let ended = capture.join();
+    assert!(ended.is_ok(), "the first capture waited, with no bound, for a second capture that had not ended");
+    assert_eq!(frames() - before, 256, "only buffer a's frames stay, with the capture still copying it");
+    // The second capture ends: it is the last holder, and frees the frames before it returns.
+    finish(second);
+    let held = frames() - before;
+    assert_eq!(held, 0, "the last capture returned with {held} frames held");
 }
 
 #[test]
