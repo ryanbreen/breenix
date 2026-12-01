@@ -859,3 +859,53 @@ fn a_release_that_meets_a_busy_depot_lock_is_incomplete() {
     assert_eq!((stats.cpu_rounds, stats.depot_rounds, stats.slabs.slabs), (0, 0, 0));
     assert_eq!(world.kmem.reclaimable(), 0, "the release left pages the shrinker could give back");
 }
+
+/// DEV-158(2)(a): a suite memory reading counts the slab layer by each class's live
+/// objects, so the stamp a reading release takes must be exact for them. CPU 1 holds 40
+/// of 100 64-byte objects; the other 60 are rounds in its magazines and the depot,
+/// handed out by the slabs but free. The stamp counts 40 live, whatever the rounds, and
+/// the slabs and empty slabs the class's own counts give, before and after a release.
+/// A busy depot lock, a busy CPU lock, or rounds a retire has taken off the depot's
+/// count but not yet put back into the slabs, leave no stamp: read then, the live
+/// count would be wrong by those rounds.
+#[test]
+fn a_reading_stamp_counts_a_class_by_its_live_objects() {
+    let world = World::registered(2);
+    let layout = bytes(64);
+    let class = class_of(64, 8).unwrap();
+    world.on(1);
+    let objects: Vec<_> = (0..100).map(|_| world.alloc(layout)).collect();
+    let (kept, freed) = objects.split_at(40);
+    for &object in freed {
+        world.free(object, layout);
+    }
+    let stats = world.kmem.class_stats(class);
+    assert!(stats.cpu_rounds + stats.depot_rounds > 0, "the fixture left no rounds in the magazines");
+    let stamp = world.kmem.class_live(class).expect("a stamp with every lock free");
+    assert_eq!(
+        (stamp.slabs, stamp.live, stamp.empty),
+        (stats.slabs.slabs, kept.len(), stats.slabs.empty),
+        "the stamp is not the class's slabs, live objects and empty slabs"
+    );
+    let (_, complete) = world.kmem.release_cached();
+    assert!(complete);
+    let stats = world.kmem.class_stats(class);
+    let stamp = world.kmem.class_live(class).expect("a stamp with every lock free");
+    assert_eq!((stamp.slabs, stamp.live, stamp.empty), (stats.slabs.slabs, kept.len(), stats.slabs.empty));
+    {
+        let _busy = world.kmem.hold_depot(class);
+        assert!(world.kmem.class_live(class).is_none(), "a stamp read past a busy depot lock");
+    }
+    {
+        let _busy = world.kmem.hold_cpu(1);
+        assert!(world.kmem.class_live(class).is_none(), "a stamp read past a busy CPU lock");
+    }
+    {
+        let _retiring = world.kmem.hold_retire(class);
+        assert!(world.kmem.class_live(class).is_none(), "a stamp read while a retire held rounds outside both counts");
+    }
+    assert!(world.kmem.class_live(class).is_some());
+    for &object in kept {
+        world.free(object, layout);
+    }
+}
