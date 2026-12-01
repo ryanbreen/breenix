@@ -1,4 +1,5 @@
 """Exercise the production sequence's per-path reset comparison."""
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -106,6 +107,77 @@ fn fixture_path(path: &str) -> std::path::PathBuf {
 
 
 class SequenceReset(unittest.TestCase):
+    def test_reset_keeps_only_ui_retention_bundles(self):
+        source = (ROOT / 'libs/libbreenix/src/suite_sequence.rs').read_text()
+        source = '\n'.join(line for line in source.splitlines() if not line.startswith('//!'))
+        checks = r"""
+        #[test] fn keeps_ui_retention_bundles() {
+            use std::fs;
+            use std::os::unix::fs::symlink;
+            let root = Path::new(env!("SEQUENCE_ROOT"));
+            let root_path = root.to_str().unwrap();
+            fs::create_dir_all(root.join("var")).unwrap();
+            assert_eq!(record_baseline(root_path), 1);
+
+            let case = "var/uitest/ui-testing/diagnosis/artifacts-on-mismatch";
+            let bundles: [(_, &[u8]); 2] = [
+                (root.join(case).join("retention.bundle"), b"frozen diagnostic bytes"),
+                (root.join("var/uitest/ui-testing/diagnosis/other-case/retention.bundle"),
+                 b"a second frozen bundle"),
+            ];
+            for (path, bytes) in &bundles {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, bytes).unwrap();
+            }
+            let removed = [
+                root.join(case).join("checks.json"),
+                root.join(case).join("retention.bundle.tmp"),
+                root.join("var/uitest/ui-testing/diagnosis/scratch"),
+                root.join("var/uitest/ui-testing/diagnosis/directory"),
+                root.join("var/uitest/ui-testing/diagnosis/symlink"),
+                root.join("var/uitest-other"),
+                root.join("tmp"),
+            ];
+            fs::write(&removed[0], b"checks").unwrap();
+            fs::write(&removed[1], b"incomplete").unwrap();
+            fs::create_dir(&removed[2]).unwrap();
+            fs::write(removed[2].join("screen.png"), b"screen").unwrap();
+            fs::create_dir_all(removed[3].join("retention.bundle")).unwrap();
+            fs::create_dir(&removed[4]).unwrap();
+            symlink(&bundles[0].0, removed[4].join("retention.bundle")).unwrap();
+            for dir in &removed[5..] {
+                let case_dir = dir.join("ui-testing/diagnosis/artifacts-on-mismatch");
+                fs::create_dir_all(&case_dir).unwrap();
+                fs::write(case_dir.join("retention.bundle"), b"unrelated").unwrap();
+            }
+
+            let result = reset(root_path).unwrap();
+            for (path, bytes) in &bundles {
+                assert_eq!(fs::read(path).ok().as_deref(), Some(*bytes),
+                           "reset must keep {} byte-for-byte", path.display());
+            }
+            for path in &removed {
+                assert!(path.symlink_metadata().is_err(), "reset left {}", path.display());
+            }
+            assert!(result.changed.is_empty(), "{:?}", result.changed);
+            assert!(result.record("files-io").contains(" retained=2"));
+        }
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            scratch = Path(scratch)
+            source_path, binary = scratch / 'test.rs', scratch / 'test'
+            source_path.write_text(STUBS + source + checks)
+            env = dict(os.environ, BREENIX_SUITE_SEQUENCE_DIR=str(scratch),
+                       SEQUENCE_ROOT=str(scratch / 'root'))
+            compiled = subprocess.run(
+                ['rustc', '--edition=2021', '-Dwarnings', '--test', str(source_path), '-o', str(binary)],
+                env=env, capture_output=True, text=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stderr)
+            result = subprocess.run([str(binary)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_reset_stops_at_mount_boundary(self):
         source = (ROOT / 'libs/libbreenix/src/suite_sequence.rs').read_text()
         source = '\n'.join(line for line in source.splitlines() if not line.startswith('//!'))
@@ -160,7 +232,6 @@ class SequenceReset(unittest.TestCase):
                 source_path.write_text(STUBS + source + checks)
                 compiled = subprocess.run(['rustc', '--edition=2021', '-Dwarnings', '--test', str(source_path), '-o', str(binary)], capture_output=True, text=True)
                 self.assertEqual(compiled.returncode, 0, compiled.stderr)
-                import os
                 env = dict(os.environ, BREENIX_SUITE_SEQUENCE_DIR=str(baseline_dir), SEQUENCE_ROOT=str(root),
                            SEQUENCE_BASELINE=str(baseline_dir / 'suite-baseline'), SEQUENCE_RECORDED=recorded)
                 result = subprocess.run([str(binary), '--exact', 'harness::sequence::mount_is_never_reset'], env=env, capture_output=True, text=True)
