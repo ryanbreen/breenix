@@ -58,6 +58,11 @@ pub(super) struct DirtyPool {
 #[cfg(not(test))]
 static POOL: DirtyPool = DirtyPool::new();
 
+#[cfg(not(test))]
+type DirtyPoolRef = &'static DirtyPool;
+#[cfg(test)]
+type DirtyPoolRef = Arc<DirtyPool>;
+
 /// Host checks: 40 MiB of dirtyable frames, so `limit` is 8 MiB and
 /// `background` 4 MiB, the fixed budget these checks were written against.
 #[cfg(test)]
@@ -82,7 +87,7 @@ impl DirtyPool {
 
     /// The pool a new mount charges.
     #[cfg(not(test))]
-    pub(super) fn for_mount() -> Result<&'static DirtyPool, Errno> {
+    pub(super) fn for_mount() -> Result<DirtyPoolRef, Errno> {
         Ok(&POOL)
     }
 
@@ -95,9 +100,8 @@ impl DirtyPool {
     /// Host checks: each mount has a pool of its own unless a check shares
     /// one between mounts (`measurement::share_dirty_pool`).
     #[cfg(test)]
-    pub(super) fn for_mount() -> Result<&'static DirtyPool, Errno> {
-        let pool = alloc::boxed::Box::try_new(DirtyPool::new()).map_err(|_| Errno(ENOMEM))?;
-        Ok(alloc::boxed::Box::leak(pool))
+    pub(super) fn for_mount() -> Result<DirtyPoolRef, Errno> {
+        Arc::try_new(DirtyPool::new()).map_err(|_| Errno(ENOMEM))
     }
 
     /// `limit` and `background` for the frames that could hold dirty data now.
@@ -168,47 +172,54 @@ impl DirtyPool {
 /// fit (the writer was killed, or its mount refused it), it leaves the queue,
 /// so the writers behind it are not held.
 pub(super) struct QueueTicket {
-    pool: &'static DirtyPool,
+    pool: Option<DirtyPoolRef>,
     ticket: u64,
 }
 
 impl QueueTicket {
     /// Queue behind the writers already waiting; no ticket while the queue is full.
-    pub(super) fn enter(pool: &'static DirtyPool) -> Option<QueueTicket> {
-        pool.queue.enter().map(|ticket| QueueTicket { pool, ticket })
+    pub(super) fn enter(pool: &DirtyPoolRef) -> Option<QueueTicket> {
+        let ticket = pool.queue.enter()?;
+        #[cfg(not(test))]
+        let pool = *pool;
+        #[cfg(test)]
+        let pool = Arc::clone(pool);
+        Some(QueueTicket { pool: Some(pool), ticket })
     }
 
     /// Whether this writer is the head, the one that may charge.
     pub(super) fn turn(&self) -> bool {
-        self.pool.queue.turn(self.ticket)
+        self.pool.as_ref().is_some_and(|pool| pool.queue.turn(self.ticket))
     }
 
     /// The head's charge fit: the next writer becomes the head.
-    pub(super) fn depart(self) {
-        self.pool.queue.depart(self.ticket);
-        self.pool.progress.wake();
-        core::mem::forget(self);
+    pub(super) fn depart(mut self) {
+        let pool = self.pool.take().expect("live ticket");
+        pool.queue.depart(self.ticket);
+        pool.progress.wake();
     }
 }
 
 impl Drop for QueueTicket {
     fn drop(&mut self) {
-        self.pool.queue.leave(self.ticket);
-        self.pool.progress.wake();
+        if let Some(pool) = &self.pool {
+            pool.queue.leave(self.ticket);
+            pool.progress.wake();
+        }
     }
 }
 
 /// One mount's share of the pool.
 pub(super) struct DirtyMount {
     pub(super) charge: MountCharge,
-    pool: &'static DirtyPool,
+    pool: DirtyPoolRef,
     signal: Arc<CommitSignal>,
     /// A throttled writer asked this mount to freeze; its worker takes it.
     asked: AtomicBool,
 }
 
 impl DirtyMount {
-    pub(super) fn new(pool: &'static DirtyPool, signal: Arc<CommitSignal>) -> Result<Arc<DirtyMount>, Errno> {
+    pub(super) fn new(pool: DirtyPoolRef, signal: Arc<CommitSignal>) -> Result<Arc<DirtyMount>, Errno> {
         let mount = Arc::try_new(DirtyMount {
             charge: MountCharge::new(),
             pool,
@@ -216,15 +227,16 @@ impl DirtyMount {
             asked: AtomicBool::new(false),
         })
         .map_err(|_| Errno(ENOMEM))?;
-        let mut mounts = pool.mounts.lock();
+        let mut mounts = mount.pool.mounts.lock();
         mounts.retain(|entry| entry.strong_count() != 0);
         mounts.try_reserve(1).map_err(|_| Errno(ENOMEM))?;
         mounts.push(Arc::downgrade(&mount));
+        drop(mounts);
         Ok(mount)
     }
 
-    pub(super) fn pool(&self) -> &'static DirtyPool {
-        self.pool
+    pub(super) fn pool(&self) -> &DirtyPoolRef {
+        &self.pool
     }
 
     /// Move this mount's charge to `held` frames. The caller holds the

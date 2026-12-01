@@ -1040,3 +1040,25 @@ Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
   finalizer because the suite entry points now leave those steps to the runner.
 - The startup-bulk fixture uses the successful synthetic GPU transcript and
   exit status `0` because `a31101134` requires a passing production companion.
+
+## DEV-147(3) teardown structure, 2026-12-01
+
+- `2942f8a0e` made each host test thread leak its decoded-node budget, and
+  `fc632d224` made each host mount leak its dirty pool. The existing companion
+  `Box::leak` census rejected both sites on main.
+- DEV-39(2) detail for decoded nodes. Each host budget is owned by its thread
+  and the charges that debit it because a cache can outlive the inserting
+  thread and must still return those bytes when it drops.
+- DEV-39(2) detail for dirty mounts. Host mounts and queued tickets share
+  ownership of the pool because each can still release a charge or queue slot
+  after another owner drops, while kernel mounts use their static pool.
+- `91f486cc1` (#3427) added the opaque `s.state` field assignment in
+  `stall_exec_control`, breaking the V3 census and both of its console and
+  scheduler-mutation controls. The console control prints the unexpected rows
+  and the scheduler mutation must find exactly its injected row.
+- DEV-39(2) detail for `STALL_EXEC`. `STATE` constructs a reply from the
+  immutable request and the slot snapshot because reply construction exposes
+  the only field being returned without an opaque state assignment. The host
+  check verifies that releasing an unused arm returns the PID to `IDLE` and
+  its next exec passes the hold point. A released hold keeps its `RELEASED`
+  receipt after the waiter can proceed.

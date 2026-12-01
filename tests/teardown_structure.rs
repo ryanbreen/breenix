@@ -11669,7 +11669,12 @@ fn deliberately_broken_variants_fail_the_ratchet() {
         "pub fn launder(thread: &mut Thread, state: ThreadState) { thread.state = state; }",
     );
     assert!(validate_blocked_state_publications(&broken_opaque_store).is_ok());
-    assert!(validate_opaque_thread_state_stores(&broken_opaque_store).is_err());
+    assert_eq!(
+        validate_opaque_thread_state_stores(&broken_opaque_store).unwrap_err(),
+        ["+ kernel/src/task/synthetic_state_laundering.rs :: fn launder  \
+         (1 occurrences, expected none)"],
+        "the injected store must be the only mismatch"
+    );
 
     // #650 shape 1: a thread *constructed* already blocked is a publication that
     // neither census A nor census B can see — the byte before the path is `:`,
@@ -18266,7 +18271,8 @@ fn console_cursor_state_is_not_scheduler_thread_state() {
         "struct State { row: usize } struct Grid { state: State, main: State } \
          impl Grid { fn alternate_screen(&mut self) { self.state = self.main; } \
          fn reset(&mut self) { self.state = State { row: 0 }; } }");
-    assert!(validate_opaque_thread_state_stores(&fixture).is_ok());
+    validate_opaque_thread_state_stores(&fixture)
+        .expect("the console cursor fixture must preserve the opaque thread-state census");
 }
 
 #[test]

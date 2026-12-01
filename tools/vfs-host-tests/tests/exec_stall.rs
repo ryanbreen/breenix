@@ -201,5 +201,13 @@ fn only_the_armed_process_is_held_and_a_release_lets_its_exec_go_on() {
     })), false);
     assert_eq!(released, Ok(()));
     assert_eq!(EXEC_STALL.state(43), exec_stall::RELEASED);
+
+    EXEC_STALL.arm(43).unwrap();
+    assert!(!EXEC_STALL.release(), "disarming an unheld process must not wake a waiter");
+    assert_eq!(EXEC_STALL.state(43), exec_stall::IDLE, "release must clear the unused arm");
+    assert_eq!(
+        EXEC_STALL.hold(43, |_| panic!("a disarmed process was held")),
+        Ok(())
+    );
 }
 
