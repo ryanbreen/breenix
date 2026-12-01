@@ -1040,3 +1040,15 @@ Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
   finalizer because the suite entry points now leave those steps to the runner.
 - The startup-bulk fixture uses the successful synthetic GPU transcript and
   exit status `0` because `a31101134` requires a passing production companion.
+
+## DEV-147(3) teardown structure, 2026-12-01
+
+- `2942f8a0e` made each host test thread leak its decoded-node budget, and
+  `fc632d224` made each host mount leak its dirty pool. The existing companion
+  `Box::leak` census rejected both sites on main.
+- DEV-39(2) detail for decoded nodes. Each host budget is owned by its thread
+  and the charges that debit it because a cache can outlive the inserting
+  thread and must still return those bytes when it drops.
+- DEV-39(2) detail for dirty mounts. Host mounts and queued tickets share
+  ownership of the pool because each can still release a charge or queue slot
+  after another owner drops, while kernel mounts use their static pool.

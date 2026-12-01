@@ -231,7 +231,7 @@ pub mod measurement {
     pub fn share_dirty_pool<W: crate::block::cache::Wait + 'static>(
         from: &super::BreenFs<W>, to: &super::BreenFs<W>,
     ) {
-        let pool = from.inner.state.lock().dirty_charge.pool();
+        let pool = Arc::clone(from.inner.state.lock().dirty_charge.pool());
         let mut state = to.inner.state.lock();
         assert_eq!(state.dirty_charge.charge.charged(), 0, "the mount already holds a charge");
         state.dirty_charge = super::DirtyMount::new(pool, to.inner.signal.clone()).unwrap();
