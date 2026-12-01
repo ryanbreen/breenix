@@ -1052,3 +1052,13 @@ Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
 - DEV-39(2) detail for dirty mounts. Host mounts and queued tickets share
   ownership of the pool because each can still release a charge or queue slot
   after another owner drops, while kernel mounts use their static pool.
+- `91f486cc1` (#3427) added the opaque `s.state` field assignment in
+  `stall_exec_control`, breaking the V3 census and both of its console and
+  scheduler-mutation controls. The console control prints the unexpected rows
+  and the scheduler mutation must find exactly its injected row.
+- DEV-39(2) detail for `STALL_EXEC`. `STATE` constructs a reply from the
+  immutable request and the slot snapshot because reply construction exposes
+  the only field being returned without an opaque state assignment. The host
+  check verifies that releasing an unused arm returns the PID to `IDLE` and
+  its next exec passes the hold point. A released hold keeps its `RELEASED`
+  receipt after the waiter can proceed.
