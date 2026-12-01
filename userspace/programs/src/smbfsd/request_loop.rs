@@ -8,7 +8,7 @@ use ufs_abi::{Reply, Request, MAX_MESSAGE};
 const PAGE: usize = 4096;
 
 /// Give the whole pages of `buffer`'s first `used` bytes to `discard`, and
-/// reset `used`. Only pages wholly inside the buffer are given, since the
+/// reset `used`. Only pages inside the buffer's bounds are given, since the
 /// allocator may place other data beside it.
 fn discard_used(buffer: &mut [u8], used: &mut usize, discard: &mut impl FnMut(*mut u8, usize)) {
     let start = buffer.as_mut_ptr() as usize;

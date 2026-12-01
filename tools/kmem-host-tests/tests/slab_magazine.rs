@@ -909,7 +909,7 @@ fn refills_come_from_the_fullest_partial_slab_so_a_burst_drains() {
     for &object in &new {
         assert_eq!(page_of(object), page_of(long_lived[3]), "a new long-lived object went to a burst slab, not the fullest");
     }
-    // The survivors go: every burst slab empties.
+    // The survivors go, and the 10 burst slabs empty.
     cache.put(&survivors, &pages, &descriptors);
     let stats = cache.stats();
     assert_eq!((stats.slabs - stats.empty, stats.empty), (1, 1), "long-lived objects hold {} slabs", stats.slabs - stats.empty);

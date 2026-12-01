@@ -296,13 +296,24 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   (DEV-139). ext2 reads go through that cache as 512-byte device sectors, which it keeps as slab
   objects within its RAM/32 bound, so they count in `other`: the console suite's getty and chvt
   cases left 610 to 635 pages of them. Released, their slab pages stay in the CPUs' magazines and
-  the depot until those go back to the slabs (79 pages short with the release alone). The span
-  arenas' kept spans and the page caches are not touched, so both readings hold them alike; the
-  kernel's full reclaim path also gives back a kept 2 MiB span, which made one reading 546 pages
-  short. Live kernel objects still count.
+  the depot until those go back to the slabs (79 pages short with the release alone). Last, the
+  op gives back each span arena's kept empty 2 MiB span (DEV-141(3)): an arena keeps one by
+  design, so a suite whose peak needed one more span on a CPU left it kept, 512 pages, with
+  about 100 KiB more live (processes and gui-apps). A span holding a live block stays and
+  counts. The page caches are not touched, so both readings hold them alike. Live kernel
+  objects still count.
+- Both readings print the heap's shape as `SUITE_MEMORY_DETAIL <id> before|after kmem` lines:
+  `heap_live_bytes`, `heap_frames`, the spans mapped and unmapped, the vmap blocks, and a
+  `span_arena_<cpu>` or `span_arena_shared` row per arena with its spans, `kept` (whether one of
+  them is its kept empty span) and `used_bytes`.
+- A daemon that lives through both readings is the suite's memory, so a daemon gives back
+  what a suite's requests left it holding: smbfsd discards the pages of its two 64 KiB I/O
+  buffers that the last request and reply used before it waits (gui-apps' SMB cases took the
+  read-write mount's smbfsd from 15 to 48 user pages).
 - A reading is taken only after a complete release. The op returns EAGAIN when the block
-  cache kept an entry (in use, in flight or dirty; it asks a dirty entry's holder for a commit)
-  or a busy slab lock left rounds or an empty slab behind. A later release could give those
+  cache kept an entry (in use, in flight or dirty; it asks a dirty entry's holder for a commit),
+  a busy slab lock left rounds or an empty slab behind, or a busy arena or span-window lock
+  left a kept span. A later release could give those
   back and offset a leak: 20 pages kept at the before reading would let a 49-page leak read
   29 short and pass. The settle loop releases at each step and holds still only after two
   complete releases in a row. A release still refused or incomplete when the 5-second wait

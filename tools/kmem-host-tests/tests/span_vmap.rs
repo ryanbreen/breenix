@@ -389,8 +389,8 @@ fn a_reading_release_gives_back_the_kept_span_and_keeps_a_live_one() {
     assert_eq!(world.flush(), 512, "the kept span's frames did not come back");
     assert!(unsafe { std::slice::from_raw_parts(first[0].as_ptr(), block.size()) }.iter().all(|&byte| byte == 0x5a));
 
-    // Nothing kept: complete, with no unmap. A span holding one live block
-    // is never given back, so live growth in it still counts.
+    // With no kept span the release is complete and calls no unmap. A span
+    // holding one live block is not given back, so live growth in it counts.
     for &ptr in &first[1..] {
         assert!(unsafe { arena.free(ptr, block.size()) }.unwrap().is_none());
     }

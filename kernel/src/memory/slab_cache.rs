@@ -239,7 +239,7 @@ impl List {
         self.len += 1;
     }
 
-    /// Link `slab` last, behind every other slab on the list.
+    /// Link `slab` at the list's tail.
     unsafe fn link_tail(&mut self, slab: *mut Slab, on: u32) {
         unsafe {
             (*slab).prev = self.tail;
