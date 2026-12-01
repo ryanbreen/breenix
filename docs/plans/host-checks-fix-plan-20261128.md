@@ -1062,3 +1062,13 @@ Kernel boot evidence comes from the workflow's pre-merge gate under DEV-101(3).
   check verifies that releasing an unused arm returns the PID to `IDLE` and
   its next exec passes the hold point. A released hold keeps its `RELEASED`
   receipt after the waiter can proceed.
+
+## DEV-151(5) GPU host fixtures, 2026-12-01
+
+The eight host modules reproduced on clean main at `2d61f2299`.
+The fixes follow the current production code through its original assertions.
+
+- `gt710_ce_pause`. `6627ebd24` moved prepared wait release to `task::park`,
+  and `547f6c9d3` moved CE pause's guard there. The harness compiles those
+  helpers against its counted preemption model because both entry depths must
+  still publish at depth one and return to their original depth.
