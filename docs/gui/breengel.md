@@ -1514,8 +1514,17 @@ negative control: the device reports no resource identity and it is observed as 
   layer), and returns how many entries it dropped. It returns EAGAIN instead when the release was
   incomplete: the block cache kept an entry (in use, in flight or dirty, whose holder it asks for a
   commit), or a busy slab lock left rounds or an empty slab. A suite's
-  memory reading calls it first (`docs/suites/README.md`, "Memory record"; DEV-139). Op 6 is
-  `test_control::LAST`, the highest defined op; an op above it returns EINVAL.
+  memory reading calls it first (`docs/suites/README.md`, "Memory record"; DEV-139).
+- Op 7 `STALL_EXEC` (root) takes a 16-byte `TcStallExec { action, state, pid }` with `state=0`, else
+  EINVAL. One process is armed at a time. Action `ARM` (0) arms `pid` (nonzero), replacing an armed
+  process that has not stalled; it is EBUSY while a process is held. That process's next exec stalls
+  in its image population (`ExecImage::populate`), with the file pages it has populated held, until a
+  kill or a `RELEASE`. A kill fails the exec with EINTR. No other process stalls, and the point is
+  one-shot. Action `STATE` (1) writes `pid`'s state into `state`: 0 not armed, 1 armed, 2 held now,
+  3 the hold ended by a kill, 4 ended by a release, 5 the point could not park the process and the
+  exec went on. Action `RELEASE` (2) releases a held process or disarms an armed one. The processes
+  suite's `fork/kill-heap` case uses it (DEV-141). Op 7 is `test_control::LAST`, the highest defined
+  op; an op above it returns EINVAL.
 - Points: 1 `ignore-damage` (the next composite processes the whole window), 2 `irq-hold` (the next GPU <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
   SUBMIT validation holds IRQs masked for 2 ms), 3 `emit-diagnostic` (param: the writer path, section 22), 4
   `acquire-stall` (target: a window; the next `ACQUIRE` pauses after copying half its replay rows until
@@ -1529,7 +1538,7 @@ negative control: the device reports no resource identity and it is observed as 
   real code paths, disarmed at case end by the suite. Point 34 `launch-fork-fail` refuses the next fork admission for its target process (or any caller when target is zero), once. GPU points 19–31 have the exact
   definitions in `gpu-abi.md`, including point 31's pending-fence depth mode used by the
   render-handoff check. All watchdog and kill bounds remain unchanged.
-- Outside `init suite` launches, `init`, running as PID 1, checks that ops 0 through 6 (`test_control::LAST`) return ENOSYS and prints
+- Outside `init suite` launches, `init`, running as PID 1, checks that ops 0 through 7 (`test_control::LAST`) return ENOSYS and prints
   `[init] test controls absent`; run as a child it prints `[init] not PID 1: test-control check skipped`
   and makes no absence claim. `init suite` skips the absence check because suite launches intentionally
   enable test controls.

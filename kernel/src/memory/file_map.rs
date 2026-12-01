@@ -5027,10 +5027,13 @@ impl<'a> ExecImage<'a> {
     /// Read file pages `[first, first + count)` into the cache and hold them,
     /// with the runs populated before, until this load ends. A second exec
     /// of a resident image finds its pages resident and does not read them.
+    /// In a suite boot, test control op 7 can hold the exec here, with this
+    /// run held, until a release or a kill; a kill fails the exec with EINTR.
     pub(crate) fn populate(&mut self, first: u64, count: u64) -> Result<(), MapError> {
         self.population.try_reserve(1).map_err(|_| MapError::NoMemory)?;
         self.population.push(populate_through(self.node, self.file, first, count)?);
-        Ok(())
+        crate::test_control::exec_stall()
+            .map_err(|_| MapError::Io(Errno(crate::syscall::errno::EINTR)))
     }
 
     /// The cache frame exec maps for file page `index`, made coherent for

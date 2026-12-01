@@ -31,4 +31,27 @@ pub mod task {
 pub mod test_control {
     pub const CRED_ORPHAN: u32 = 32;
     pub fn take(_point: u32, _tid: u64) -> Option<u64> { None }
+
+    /// Op 7's slot, compiled unchanged from the kernel.
+    pub mod exec_stall { include!("../../../kernel/src/test_control/exec_stall.rs"); }
+    pub static EXEC_STALL: exec_stall::ExecStall = exec_stall::ExecStall::new();
+    /// The host's park for a held exec, run on the held thread: it reads
+    /// `held()` and returns how the hold ended.
+    pub type HostWait = Box<dyn FnOnce(&dyn Fn() -> bool) -> exec_stall::Wait>;
+    std::thread_local! {
+        /// The process ID of this thread's exec (0: a kernel thread).
+        pub static PID: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+        /// What happens while this thread's exec is held. An empty slot
+        /// stands for a context that cannot park.
+        pub static WAIT: core::cell::RefCell<Option<HostWait>> = const { core::cell::RefCell::new(None) };
+    }
+    /// The kernel's op 7 point (`test_control::exec_stall`), with this
+    /// thread's process ID and wait in place of the scheduler's.
+    pub fn exec_stall() -> Result<(), exec_stall::Killed> {
+        let pid = PID.with(core::cell::Cell::get);
+        EXEC_STALL.hold(pid, |held| match WAIT.with(|wait| wait.borrow_mut().take()) {
+            Some(wait) => wait(held),
+            None => exec_stall::Wait::Unheld,
+        })
+    }
 }
