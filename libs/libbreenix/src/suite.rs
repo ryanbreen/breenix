@@ -1758,7 +1758,7 @@ fn gui_memory_census(action: u64) -> i64 {
 /// Capture ownership only after the settled reclamation verdict fails.
 fn memory_failure_detail(id: &str) {
     if let Some(error) = memory_record::cache_release_failure() {
-        emit(&std::format!("SUITE_MEMORY_DETAIL {id} after block_cache_release_refused={}", plain(&error)));
+        emit(&std::format!("SUITE_MEMORY_DETAIL {id} after cache_release_refused={}", plain(&error)));
     }
     match std::fs::read_to_string("/proc/breenix/frames") {
         Ok(frames) => {
@@ -1767,6 +1767,16 @@ fn memory_failure_detail(id: &str) {
             }
         }
         Err(error) => emit(&std::format!("SUITE_MEMORY_DETAIL {id} after unavailable={error}")),
+    }
+    // The heap's slab classes, magazines and depot: frames the heap holds
+    // with no live object show here and not in the frame owners (DEV-139).
+    match std::fs::read_to_string("/proc/breenix/kmem") {
+        Ok(kmem) => {
+            for line in kmem.lines() {
+                emit(&std::format!("SUITE_MEMORY_DETAIL {id} after kmem {line}"));
+            }
+        }
+        Err(error) => emit(&std::format!("SUITE_MEMORY_DETAIL {id} after kmem unavailable={error}")),
     }
 }
 

@@ -27,6 +27,7 @@ mod syscall {
 }
 fn arch_without_interrupts<T>(f:impl FnOnce()->T)->T { f() }
 mod block { pub mod cache_kernel { pub fn release_clean()->usize { 0 } } }
+mod memory { pub mod kmem { pub fn reclaim_reclaimable()->usize { 0 } } }
 mod tracing { pub mod providers {
     pub mod gpu { pub fn reset_irq_masked(){} }
     pub mod window { pub fn reset_irq_masked(){} }
@@ -49,7 +50,7 @@ mod test_control {
     use super::syscall::errno::{EINVAL,EFAULT,ENOSYS,EPERM};
     use crate::test_control as tc_op;
     pub const STATE:u32=0; pub const ARM:u32=1; pub const DISARM_ALL:u32=2; pub const FIRED:u32=3;
-    pub const RESIDENT_CENSUS:u32=5; pub const RELEASE_BLOCK_CACHE:u32=6;
+    pub const RESIDENT_CENSUS:u32=5; pub const RELEASE_CACHES:u32=6;
     // The dispatch's other ops; this fixture measures only point arming.
     mod resident_census { pub fn control(_:u64,_:u64)->super::SyscallResult { super::SyscallResult::Ok(0) } }
     #[path="POINT"] mod point;

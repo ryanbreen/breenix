@@ -1508,8 +1508,9 @@ negative control: the device reports no resource identity and it is observed as 
   `BEFORE` (0) and `AFTER` (1) to save its before and after samples, `REPORT` (2) to print and clear
   its saved samples, and `DISCARD` (3) to clear them. A nonzero `len` or an unknown action returns EINVAL.
   Sampling can return EAGAIN if the process manager or census is busy. Successful actions return 0.
-- Op 6 `RELEASE_BLOCK_CACHE` (root) requires `arg=0` and `len=0`, else EINVAL. It drops the system
-  block cache's clean, unpinned entries with no waiter and returns how many it dropped. A suite's
+- Op 6 `RELEASE_CACHES` (root) requires `arg=0` and `len=0`, else EINVAL. It drops the system
+  block cache's clean, unpinned entries with no waiter, then runs the kernel's reclaim path (each
+  CPU's magazines drained, then the shrinkers), and returns how many entries it dropped. A suite's
   memory reading calls it first (`docs/suites/README.md`, "Memory record"; DEV-139). Op 6 is
   `test_control::LAST`, the highest defined op; an op above it returns EINVAL.
 - Points: 1 `ignore-damage` (the next composite processes the whole window), 2 `irq-hold` (the next GPU <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->

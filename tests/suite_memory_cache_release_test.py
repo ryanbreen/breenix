@@ -23,8 +23,8 @@ class CacheRelease(unittest.TestCase):
     def test_reading_releases_clean_cache_and_still_counts_a_leak(self):
         source = (ROOT / 'libs/libbreenix/src/suite_memory.rs').read_text()
         source = source.replace('std::fs::read_to_string', 'crate::fixture::read_to_string')
-        source = source.replace('crate::test_control::release_block_cache',
-                                'crate::fixture::release_block_cache')
+        source = source.replace('crate::test_control::release_caches',
+                                'crate::fixture::release_caches')
         run_rust(self, r'''
 mod time {
     pub struct Stamp(u64);
@@ -44,7 +44,7 @@ mod fixture {
     pub fn advance(ms: u64) { NOW.fetch_add(ms, Ordering::Relaxed); }
     /// The kernel refuses the release, as a boot without test controls does.
     pub static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    pub fn release_block_cache() -> Result<u64, String> {
+    pub fn release_caches() -> Result<u64, String> {
         RELEASES.fetch_add(1, Ordering::Relaxed);
         if REFUSE.load(Ordering::Relaxed) {
             return Err(String::from("ENOSYS"));
@@ -70,7 +70,7 @@ use std::sync::atomic::Ordering;
 fn clean_cache_is_released_and_a_leak_still_fails() {
     // Referenced here so the fixture also builds against a runner that never
     // calls it, which is how this check fails on the old code.
-    let _: fn() -> Result<u64, String> = fixture::release_block_cache;
+    let _: fn() -> Result<u64, String> = fixture::release_caches;
 
     // Boot left 20 pages of clean sectors in the cache.
     fixture::CACHED.store(20, Ordering::Relaxed);

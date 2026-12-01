@@ -940,11 +940,12 @@ pub mod test_control {
     pub const DISARM_ALL: u32 = 2;
     pub const FIRED: u32 = 3;
     pub const RESIDENT_CENSUS: u32 = 5;
-    /// Root only, `arg` and `len` 0: drop the block cache's clean, unpinned
-    /// entries before a suite's memory reading, and return how many.
-    pub const RELEASE_BLOCK_CACHE: u32 = 6;
+    /// Root only, `arg` and `len` 0: before a suite's memory reading, drop
+    /// the block cache's clean, unpinned entries, then run the kernel's
+    /// reclaim path; returns how many entries were dropped.
+    pub const RELEASE_CACHES: u32 = 6;
     /// The highest defined op; an op above it is EINVAL.
-    pub const LAST: u32 = RELEASE_BLOCK_CACHE;
+    pub const LAST: u32 = RELEASE_CACHES;
 
     pub mod resident_census {
         pub const BEFORE: u64 = 0;

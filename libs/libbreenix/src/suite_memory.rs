@@ -131,24 +131,25 @@ fn release_allocation_cache() {
 /// The last refused block-cache release, for the failure detail.
 static CACHE_RELEASE_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Have the kernel give back its block cache's clean, unpinned entries, so a
-/// reading counts what the suite retained and not the sectors the cache keeps
-/// by design within its bound (DEV-139). Pinned, dirty and leaked memory
-/// stays counted. A refused release leaves the cache counted, which can only
-/// fail a suite, and [`cache_release_failure`] names it.
+/// Have the kernel give back its block cache's clean, unpinned entries and
+/// then run its reclaim path, so a reading counts what the suite retained
+/// and not the sectors the cache keeps by design within its bound, nor the
+/// slab pages their release leaves in magazines (DEV-139). Pinned, dirty and
+/// leaked memory stays counted. A refused release leaves the caches counted,
+/// which can only fail a suite, and [`cache_release_failure`] names it.
 fn release_kernel_cache() {
-    let failure = crate::test_control::release_block_cache().err().map(|error| std::format!("{error}"));
+    let failure = crate::test_control::release_caches().err().map(|error| std::format!("{error}"));
     if let Ok(mut last) = CACHE_RELEASE_FAILURE.lock() {
         *last = failure;
     }
 }
 
-/// Why the last block-cache release was refused, if it was.
+/// Why the last kernel cache release was refused, if it was.
 pub fn cache_release_failure() -> Option<String> {
     CACHE_RELEASE_FAILURE.lock().ok().and_then(|last| last.clone())
 }
 
-/// Release the runner's allocation cache and the kernel's clean block cache.
+/// Release the runner's allocation cache and the kernel's caches.
 fn release_caches() {
     release_allocation_cache();
     release_kernel_cache();
@@ -157,7 +158,7 @@ fn release_caches() {
 /// A reading once boot's own work is over (or after [`BOOT_SETTLE_MS`]) and
 /// reclamation has settled (or after a further [`SETTLE_MS`] of waiting).
 /// `settle_ms` counts both waits. Each reading first releases the runner's
-/// allocation cache and the kernel's clean block cache.
+/// allocation cache and the kernel's caches.
 pub fn settled() -> Result<Sample, String> {
     let begun = monotonic_ms();
     while !boot_settled() && monotonic_ms().saturating_sub(begun) < BOOT_SETTLE_MS {
