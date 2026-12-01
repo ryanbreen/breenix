@@ -731,11 +731,33 @@ impl State {
         }
         freed
     }
+
+    /// Drop up to `limit` clean, unpinned entries with no waiter, by the
+    /// shrinker's rule, walking the LRU from its cold end. Returns how many
+    /// it dropped and whether it stopped at `limit` with entries left.
+    fn release_clean(&mut self, limit: usize) -> (usize, bool) {
+        let (mut released, mut next) = (0, self.oldest);
+        while let Some(key) = next {
+            if released == limit {
+                return (released, true);
+            }
+            let (newer, frames) = self.reclaimable(key);
+            next = newer;
+            if frames.is_some() {
+                self.remove(key);
+                released += 1;
+            }
+        }
+        (released, false)
+    }
 }
 
 /// Entries a shrink may visit beyond its target, so a few pinned entries at
 /// the cold end do not end it before it frees anything.
 pub const SHRINK_BATCH: usize = 8;
+/// Entries `release_clean` drops per hold of the state lock, so a release
+/// of a full cache does not keep interrupts masked for its whole walk.
+const RELEASE_BATCH: usize = 64;
 /// The unit a shrinker counts in (E1 plan, 7.3).
 const FRAME_BYTES: usize = 4096;
 
@@ -1678,6 +1700,23 @@ impl<W: Wait> BufferCache<W> {
         crate::arch_without_interrupts(|| {
             self.state.try_lock().map_or(0, |mut state| state.shrink(target_frames))
         })
+    }
+
+    /// Give back the cache's clean, unpinned entries with no waiter, by the
+    /// shrinker's rule but over the whole LRU, and return how many were
+    /// dropped. A suite's memory reading calls this first (DEV-139), so the
+    /// reading counts memory the cache cannot give back (pinned, dirty or
+    /// in-flight entries) and not entries it keeps by design. It waits for
+    /// the state lock, and takes it once per `RELEASE_BATCH` entries.
+    pub fn release_clean(&self) -> usize {
+        let mut total = 0;
+        loop {
+            let (released, more) = self.with(|state| state.release_clean(RELEASE_BATCH));
+            total += released;
+            if !more {
+                return total;
+            }
+        }
     }
 
     /// Frames of clean bytes the cache could give back, at most: its charged

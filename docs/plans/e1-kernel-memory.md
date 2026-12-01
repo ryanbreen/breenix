@@ -3725,6 +3725,48 @@ Checks:
   null stderr is not the report. Red at cece3fcc9 in 3 of 7 tests; a mutant that drops the error also
   fails 3 of 7.
 
+#### DEV-139: a suite's memory reading releases the clean block cache first
+
+After #3420 the console suite ran 88 of 88 cases, and its memory case failed 610 to 635 pages short, in
+`other`, with the kernel heap's live bytes up about 2.1 MB. One local census boot (main plus a runner that
+printed `/proc/breenix/kmem` and `/proc/breenix/frames` around the cases and the heap's live bytes after
+each case) put the growth in the chvt and getty cases, the first to run new binaries from the ext2 root,
+and in 3 slab classes: 512 bytes (+2,625 objects), 96 (+2,581) and 816 (+662). The slab frames rose from
+818 to 1,438; `buffers` and `page_cache` did not move. That is the system block cache: ext2's
+`MountDevice` reads through it keyed by the device's 512-byte sectors, and an entry under a frame keeps its
+bytes as a slab object (`Storage::Heap`), with an `Arc<Buffer>` and a share of an 8-entry index leaf, by
+design and within `bound_for_memory` (RAM/32). Neither named candidate applied: the path cache serves only
+BreenFS (`pathname_cache`) and this boot mounts only the ext2 root, and #3420 adds three descriptions per
+init or spawned table, freed at exit.
+
+The fixed 64 MiB heap hid this before E1-9: on Nov 27, suites' `heap_free_kb` fell by up to 3 MB while
+`free` held. Two commits changed the observation: 4f91621ad (E1-9, the heap grows from frames, so retained
+heap lowers MemFree) and daa37b47f (E3-10, the cache at RAM/32 with sub-frame entries as slab objects).
+
+The fix gives back what the cache keeps by design before counting. `BufferCache::release_clean` drops the
+clean, unpinned entries with no waiter, by the shrinker's rule over the whole LRU, in batches of 64 per
+hold of the state lock. Test control op 6 `RELEASE_BLOCK_CACHE` (suite boots, root, `arg` and `len` 0)
+calls it, and `suite_memory::settled` calls the op beside the runner's own allocation-cache release before
+each reading. The count and the allowance do not change. Pinned, dirty and in-flight entries, and any
+other retention, still count. A refused release leaves the cache counted, and the failure detail names it.
+
+Deviations (DEV-39(2)):
+- DEV-139(3) names an owner the check verifies is bounded. The reading releases the cache instead,
+  because a slab object has no frame owner, and crediting the cache's charge would credit about 3.6 MB for
+  2.1 MB live (each entry is charged a whole index leaf), hiding a real leak of up to about 1.5 MB.
+- Op 6 is the first op past `RESIDENT_CENSUS`. The breengel isolation case's undefined-op probe moves
+  from `RESIDENT_CENSUS + 1` to `test_control::LAST + 1`, and init's absence sweep covers op 6, since a
+  defined op must not be probed as undefined.
+
+Checks:
+- `tests/suite_memory_cache_release_test.py`: the production reader and settle loop with fixture proc
+  files. 600 pages of clean cache do not count, and a 49-page leak beside them fails the 48-page
+  allowance; a refused release leaves the cache counted and is named. Red at 56ac0dc52: "the reading did
+  not ask the kernel to release its cache".
+- `block-host-tests release_clean_drops_every_clean_unpinned_entry`: of 150 cached sectors, the 147 clean
+  and unpinned ones go across 3 batches, 2 pinned and 1 dirty stay with their charge, and the resident
+  charge falls only as each released buffer drops. It does not build at 56ac0dc52.
+
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 
 Issue #3369 was filed at 8faaf018e. There, `Completion::sleep` published `BlockedOnIO` with a

@@ -1508,6 +1508,10 @@ negative control: the device reports no resource identity and it is observed as 
   `BEFORE` (0) and `AFTER` (1) to save its before and after samples, `REPORT` (2) to print and clear
   its saved samples, and `DISCARD` (3) to clear them. A nonzero `len` or an unknown action returns EINVAL.
   Sampling can return EAGAIN if the process manager or census is busy. Successful actions return 0.
+- Op 6 `RELEASE_BLOCK_CACHE` (root) requires `arg=0` and `len=0`, else EINVAL. It drops the system
+  block cache's clean, unpinned entries with no waiter and returns how many it dropped. A suite's
+  memory reading calls it first (`docs/suites/README.md`, "Memory record"; DEV-139). Op 6 is
+  `test_control::LAST`, the highest defined op; an op above it returns EINVAL.
 - Points: 1 `ignore-damage` (the next composite processes the whole window), 2 `irq-hold` (the next GPU <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
   SUBMIT validation holds IRQs masked for 2 ms), 3 `emit-diagnostic` (param: the writer path, section 22), 4
   `acquire-stall` (target: a window; the next `ACQUIRE` pauses after copying half its replay rows until
@@ -1521,7 +1525,7 @@ negative control: the device reports no resource identity and it is observed as 
   real code paths, disarmed at case end by the suite. Point 34 `launch-fork-fail` refuses the next fork admission for its target process (or any caller when target is zero), once. GPU points 19–31 have the exact
   definitions in `gpu-abi.md`, including point 31's pending-fence depth mode used by the
   render-handoff check. All watchdog and kill bounds remain unchanged.
-- Outside `init suite` launches, `init`, running as PID 1, checks that ops 0 through 5 return ENOSYS and prints
+- Outside `init suite` launches, `init`, running as PID 1, checks that ops 0 through 6 (`test_control::LAST`) return ENOSYS and prints
   `[init] test controls absent`; run as a child it prints `[init] not PID 1: test-control check skipped`
   and makes no absence claim. `init suite` skips the absence check because suite launches intentionally
   enable test controls.

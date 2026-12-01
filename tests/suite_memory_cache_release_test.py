@@ -42,8 +42,13 @@ mod fixture {
     pub static RELEASES: AtomicU64 = AtomicU64::new(0);
     pub fn now() -> u64 { NOW.load(Ordering::Relaxed) }
     pub fn advance(ms: u64) { NOW.fetch_add(ms, Ordering::Relaxed); }
+    /// The kernel refuses the release, as a boot without test controls does.
+    pub static REFUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     pub fn release_block_cache() -> Result<u64, String> {
         RELEASES.fetch_add(1, Ordering::Relaxed);
+        if REFUSE.load(Ordering::Relaxed) {
+            return Err(String::from("ENOSYS"));
+        }
         Ok(CACHED.swap(0, Ordering::Relaxed))
     }
     pub fn read_to_string(path: &str) -> std::io::Result<String> {
@@ -89,6 +94,17 @@ fn clean_cache_is_released_and_a_leak_still_fails() {
     assert_eq!(leaked.free, 1000 - memory::MEMORY_RECLAIM_ALLOWANCE_PAGES - 1);
     let (line, reclaimed) = memory::verdict("fixture", Some(&before), Some(&leaked));
     assert!(!reclaimed, "a leak one page above the allowance passed: {line}");
+    assert_eq!(memory::cache_release_failure(), None);
+
+    // A refused release leaves the cache counted, which can only fail the
+    // suite, and the failure detail names the refusal.
+    fixture::HELD.store(0, Ordering::Relaxed);
+    fixture::CACHED.store(600, Ordering::Relaxed);
+    fixture::REFUSE.store(true, Ordering::Relaxed);
+    let refused = memory::settled().unwrap();
+    assert_eq!(refused.free, 400, "a refused release must leave the cache counted");
+    assert!(!memory::verdict("fixture", Some(&before), Some(&refused)).1);
+    assert_eq!(memory::cache_release_failure().as_deref(), Some("ENOSYS"));
 }
 '''.replace('@SOURCE@', source))
 

@@ -88,6 +88,12 @@ fn shrinker_scan(target: usize, _ctx: crate::memory::kmem::ReclaimCtx) -> usize 
     CACHE.get().map_or(0, |cache| cache.shrink(target))
 }
 
+/// Give back the system cache's clean, unpinned entries (`release_clean`),
+/// and return how many were dropped: 0 before the cache exists.
+pub fn release_clean() -> usize {
+    CACHE.get().map_or(0, SystemCache::release_clean)
+}
+
 /// The block cache's reclaim hook, after the slab and span shrinkers E1-6 and
 /// E1-7 add (E1 plan, 7.3).
 static SHRINKER: crate::memory::kmem::Shrinker =

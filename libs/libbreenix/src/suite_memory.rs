@@ -128,17 +128,43 @@ fn release_allocation_cache() {
     }
 }
 
+/// The last refused block-cache release, for the failure detail.
+static CACHE_RELEASE_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Have the kernel give back its block cache's clean, unpinned entries, so a
+/// reading counts what the suite retained and not the sectors the cache keeps
+/// by design within its bound (DEV-139). Pinned, dirty and leaked memory
+/// stays counted. A refused release leaves the cache counted, which can only
+/// fail a suite, and [`cache_release_failure`] names it.
+fn release_kernel_cache() {
+    let failure = crate::test_control::release_block_cache().err().map(|error| std::format!("{error}"));
+    if let Ok(mut last) = CACHE_RELEASE_FAILURE.lock() {
+        *last = failure;
+    }
+}
+
+/// Why the last block-cache release was refused, if it was.
+pub fn cache_release_failure() -> Option<String> {
+    CACHE_RELEASE_FAILURE.lock().ok().and_then(|last| last.clone())
+}
+
+/// Release the runner's allocation cache and the kernel's clean block cache.
+fn release_caches() {
+    release_allocation_cache();
+    release_kernel_cache();
+}
+
 /// A reading once boot's own work is over (or after [`BOOT_SETTLE_MS`]) and
 /// reclamation has settled (or after a further [`SETTLE_MS`] of waiting).
 /// `settle_ms` counts both waits. Each reading first releases the runner's
-/// allocation cache.
+/// allocation cache and the kernel's clean block cache.
 pub fn settled() -> Result<Sample, String> {
     let begun = monotonic_ms();
     while !boot_settled() && monotonic_ms().saturating_sub(begun) < BOOT_SETTLE_MS {
         let _ = time::sleep_ms(SETTLE_STEP_MS);
     }
     let start = monotonic_ms();
-    release_allocation_cache();
+    release_caches();
     let mut last = read()?;
     loop {
         let waited = monotonic_ms().saturating_sub(start);
@@ -147,7 +173,7 @@ pub fn settled() -> Result<Sample, String> {
             return Ok(last);
         }
         let _ = time::sleep_ms(SETTLE_STEP_MS);
-        release_allocation_cache();
+        release_caches();
         let now = read()?;
         let still = now.receipts == 0 && last.receipts == 0
             && now.reclaim_outstanding == 0 && last.reclaim_outstanding == 0

@@ -26,6 +26,8 @@ class ReclaimSettle(unittest.TestCase):
         # 600 ms. No wall-clock scheduling or guest is involved.
         source = (ROOT / 'libs/libbreenix/src/suite_memory.rs').read_text()
         source = source.replace('std::fs::read_to_string', 'crate::fixture::read_to_string')
+        source = source.replace('crate::test_control::release_block_cache',
+                                'crate::fixture::release_block_cache')
         process = (ROOT / 'kernel/src/process/process.rs').read_text()
         manager = (ROOT / 'kernel/src/process/manager.rs').read_text()
         methods = '\n'.join(method(process, name) for name in (
@@ -67,6 +69,9 @@ mod fixture {
             assert!(MANAGER.lock().unwrap().processes.get_mut(&17).unwrap().settle_retirement_receipt());
         }
     }
+    // This fixture's kernel caches nothing (tests/suite_memory_cache_release_test.py
+    // measures the release).
+    pub fn release_block_cache() -> Result<u64, String> { Ok(0) }
     pub fn read_to_string(path: &str) -> std::io::Result<String> {
         let retained = if now() < 600 { 56 } else { 0 };
         match path {
@@ -93,6 +98,7 @@ fn exited_root_cannot_disappear_from_settling_while_a_drain_owns_it() {
         "settle sampled 44 user + 12 table pages still owned by the exited process's in-flight receipt");
     assert!(fixture::now() >= 700, "completion must precede the stable interval");
     assert!(memory::verdict("fixture", Some(&sample), Some(&sample)).1);
+    assert_eq!(memory::cache_release_failure(), None);
 }
 '''.replace('@SOURCE@', source).replace('@METHODS@', methods).replace('@CENSUS@', census))
 

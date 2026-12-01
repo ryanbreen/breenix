@@ -227,6 +227,14 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
                 Err(_) => err(EFAULT),
             }
         }
+        // A suite's memory reading counts what the suite retained, not the
+        // clean entries the block cache keeps by design (DEV-139).
+        tc_op::RELEASE_BLOCK_CACHE => {
+            if arg != 0 || len != 0 {
+                return err(EINVAL);
+            }
+            SyscallResult::Ok(crate::block::cache_kernel::release_clean() as u64)
+        }
         // Op 4 is reserved. There is no operation that changes the latch.
         _ => err(EINVAL),
     }

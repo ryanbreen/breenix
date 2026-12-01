@@ -290,6 +290,14 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   `settle_ms` how long the sample waited, both waits together. The proc row
   `reclaim outstanding` reports the row-owned receipt count, including reaped tombstones, receipts awaiting
   publication and receipts temporarily removed from the queues by a drain.
+- A cache's clean contents are not the suite's. Before each reading the runner releases its own
+  allocation cache and asks the kernel, through test control op 6 `RELEASE_BLOCK_CACHE`, to drop
+  the block cache's clean, unpinned entries (DEV-139). ext2 reads go through that cache as
+  512-byte device sectors, which it keeps as slab objects within its RAM/32 bound, so they count
+  in `other`: the console suite's getty and chvt cases left 610 to 635 pages of them before
+  this release. Memory the cache cannot give back (pinned, dirty or in-flight entries) and
+  the kernel's other retention still count. A refused release leaves the cache counted, and a
+  failing record's detail names it (`block_cache_release_refused=`).
 - The verdict is PASS when `free_after` is at most `allowance` pages below `free_before`.
   The allowance is `MEMORY_RECLAIM_ALLOWANCE_PAGES` in `libs/libbreenix/src/suite_memory.rs`,
   set from the measurement below; only the operator loosens it.
