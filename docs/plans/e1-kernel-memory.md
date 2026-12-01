@@ -4083,13 +4083,34 @@ after 5038 ms".
   straddling a release still makes it incomplete (EAGAIN). Overlapping releases still cannot pair
   one's free count with another's epoch. The verdict's leak cases still fail, and the wait still
   ends at `SETTLE_MS`.
-- The limit it accepts (the same as DEV-146(2)(b)'s). A live block present at the before reading
-  and gone at the after offsets live bytes in the same arena, as a transient frame offsets the free
-  count. A free inside a mapped span earns no credit against other arenas or frames outside the
-  spans, so 49 frames or another arena's 49 pages still fail beside it. An allocation still
-  growing inside a mapped span when the free count and spans have held still is counted as far as
-  the closing release saw it, as the free count reads a frame allocation that pauses for one
-  100 ms step.
+- An allocation still growing inside a mapped span when the free count and spans have held still
+  is counted as far as the closing release saw it, as the free count reads a frame allocation that
+  pauses for one 100 ms step.
+
+The review of dbb163603 (Major): a real 49-page leak in the live allocator's own arena passed.
+- Cause, from the code: both readings counted their closing release's stamps. The fixture's
+  allocator holds its 8,360-byte block at alternate releases, so it is present at the before
+  reading's closing release (its third) and absent at the after reading's (its sixth). Arena 1's
+  used pages then read 3 more at before than the suite left them, and 49 leaked pages there
+  counted as 46 against the 48-page allowance. 526d85dbc had recorded this as an accepted limit.
+- Check 8a8ccea2b: the live-settle fixture's "49 span pages in its own arena" scenario. Red at
+  dbb163603 with `reclaimed=PASS free_before=97952 free_after=97952 allowance=48`.
+- The fix (`libs/libbreenix/src/suite_memory.rs`, and the rule in `docs/suites/README.md`): a
+  reading keeps, beside its closing stamps, a floor, which is each arena's stamp with the fewest
+  block bytes among the releases it held still across (`hold`). Each of those releases recorded the
+  reading's free count and the same spans, so each describes that free count. The verdict counts
+  the before reading at its floor and the after reading at its closing stamps (`Sample::counted`),
+  and the before side's detail rows and `span_slack` print the floor, so
+  `scripts/suite-verdict.py` recomputes the same figures unchanged. The floor only lowers the
+  before side's bytes, so against the closing stamps it can only add to the counted shortfall.
+  The after reading keeps its closing stamps because the review of e2542277f's 51-page case
+  allocates after the after reading's own release.
+- What stays as DEV-146(2)(b) ruled it: the check measures each arena's net live bytes. A block
+  held at the before reading's 2 or 3 releases and absent at the after reading's is a fall in
+  those bytes, which the runner cannot tell apart from a block the suite freed in that arena, so
+  it still offsets the arena's own bytes; telling them apart needs per-allocation ownership in the
+  stamp, a data-structure change. A free inside a mapped span still earns no credit against frames
+  outside the spans or against another arena.
 
 Acceptance boot (DEV-144(2)(b)), one ARM64 QEMU boot of processes, breengel and gui-apps at
 fd30936b3, 9:01-9:07 AM ET, Dec 1. The 9737460cb figures are recounted the same way from its
@@ -4157,6 +4178,10 @@ Deviations (DEV-39(2)):
   because bytes inside a mapped span move no frame, and live kernel allocators kept the console
   suite's readings from ever holding still; the kernel, op 6, the record format and the verdict are
   unchanged.
+- The verdict counts the before reading at each arena's fewest block bytes among the releases it
+  held still across, and the after reading at its closing release (the review of dbb163603),
+  because a live allocator's block held at the before reading's closing release offset a leak in
+  its own arena; the record format, the host scorer, op 6 and the kernel are unchanged.
 
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 
