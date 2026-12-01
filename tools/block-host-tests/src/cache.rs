@@ -625,6 +625,47 @@ fn shrink_drops_clean_unpinned_entries_from_the_cold_end() {
     assert_eq!(cache.status(&*device, 13), Some(BufferStatus::Clean));
 }
 
+/// A suite's memory reading (DEV-139) first has the cache give back its
+/// clean, unpinned entries, by the shrinker's rule, over the whole LRU and
+/// not a shrinker's bounded batch. Pinned and dirty entries stay, with their
+/// charge, so memory the cache cannot give back still counts. Each released
+/// entry's buffer is dropped: the resident charge falls only when its
+/// `Buffer` does.
+#[test]
+fn release_clean_drops_every_clean_unpinned_entry() {
+    const SECTORS: u64 = 150;
+    let device = Arc::new(RecordingDevice::with_blocks(SECTORS + 1));
+    let cache = BufferCache::with_capacity(HostWait::new(device.clone()), 256 * CHARGED_SIZE);
+    let mut bytes = [0; SIZE];
+    for block in 1..=SECTORS {
+        cache.read(&*device, block, &mut bytes).unwrap();
+    }
+    // Block 1 at the cold end and block 100 within the walk are pinned; 3 is dirty.
+    let pins = [cache.pin(&*device, 1).unwrap(), cache.pin(&*device, 100).unwrap()];
+    let group = WriteGroup::hold(&*device, Arc::new(|| {}));
+    cache.write(&*device, group, 3, &[3; SIZE]).unwrap();
+    assert_eq!(cache.resident_bytes(), SECTORS as usize * CHARGED_SIZE);
+
+    assert_eq!(cache.release_clean(), SECTORS as usize - 3);
+    for block in 1..=SECTORS {
+        let status = match block {
+            1 | 100 => Some(BufferStatus::Clean),
+            3 => Some(BufferStatus::Dirty),
+            _ => None,
+        };
+        assert_eq!(cache.status(&*device, block), status, "block {block}");
+    }
+    assert_eq!(cache.resident_bytes(), 3 * CHARGED_SIZE, "a released entry kept its buffer");
+    assert!(pins.iter().all(|pin| pin.iter().all(|&byte| byte == 0)));
+
+    // Unpinned, the two clean entries go too; the dirty one stays.
+    drop(pins);
+    assert_eq!(cache.release_clean(), 2);
+    assert_eq!(cache.resident_bytes(), CHARGED_SIZE);
+    assert_eq!(cache.status(&*device, 3), Some(BufferStatus::Dirty));
+    assert_eq!(cache.release_clean(), 0);
+}
+
 /// A device of 16 KiB blocks, as BreenFS's node view is: block n holds n.
 struct Nodes;
 const NODE: usize = 16 * 1024;
