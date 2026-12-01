@@ -28,6 +28,7 @@ pub mod exec;
 pub mod file;
 pub mod mount_table;
 pub mod names;
+pub mod path_cache;
 #[cfg(not(test))]
 pub mod mount;
 #[cfg(not(test))]
@@ -409,6 +410,8 @@ pub trait FileSystem: core::any::Any + Send + Sync {
     /// Lookup and retain the child under the same namespace exclusion, so its
     /// inode number cannot be recycled between lookup and open.
     fn lookup_open(&self, dir: &VNode, name: &[u8]) -> Result<Arc<VNode>, Errno>;
+    /// Only backends that invalidate cached observations opt in.
+    fn pathname_cache(&self, _ino: u64) -> Option<&path_cache::PathCache> { None }
     /// Queue stream timestamps without I/O, allocation or blocking locks.
     /// Safe while the caller holds a FIFO entry lock, including under PM.
     fn touch(&self, node: &VNode, read: bool);

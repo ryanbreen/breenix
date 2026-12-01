@@ -521,6 +521,16 @@ Why the order is what it is:
 - F4 and F5 are small, and each removes most of one row's gap.
 - The BreenFS foundation items (F10, F11, F12) move the largest single ratios. They rank lower only because they are large, and F11 should not start until T1 has said what `unlinkat` waits on.
 
+### F10 scope after DEV-133 and DEV-134
+
+T1/T2 measured about 21 `getattr` and 10 `lookup_open` operations per path syscall at `f8100bfc5`, with a 99.8% decoded-node hit rate. F10 now caches positive pathname bindings and stat attributes before BreenFS transaction traversal. The predicted factors against the paired before half are 0.15 for `disk.stat`, 0.50 each for `disk.create` and `disk.unlink`, and 0.90–0.95 for Cargo no-op and the measured compile rows. The earlier `disk.walk` prediction depended on the decoded-metadata work. The timed directory enumeration still uses `readdir`.
+
+The remaining F11 measurement was one warm `small-files` profile at `35dc0836a`, `f10-lock-split-20261130`. The create bracket contained 10,105 creates, 10,009 writes and 33 publication completions. Over 411,696 `foreground_lock` acquisitions, lock wait totaled 172.96 ms (0.420 µs per acquisition, 17.12 µs per create) and materialization totaled 58.90 ms (0.143 µs per acquisition, 5.83 µs per create). Lock wait took 74.6% of the split. The original combined span also includes other producers and the extra profile accounting, so its total is larger. Host load was 5.11 at launch and these are elapsed spans. F10 avoids lock acquisitions on cache hits and leaves the locking and replay of remaining passes to BreenFS.
+
+The VFS stores names and inode attributes in separate bounded tables so a mode, ownership, timestamp, size or link-count edit invalidates the attribute slot shared by an inode's hard links. Directory entries retain an incarnation during a walk. File entries use weak handles, leaving orphan reclamation tied to live opens and mappings. Read-only observers and staging roots use the existing walk because they must observe external publication or serialize opens with staging detach. The stat syscall reads cached attributes through the BreenFS adapter before transaction traversal.
+
+The lock order is BreenFS mount exclusion before a cache slot. Hits only copy attrs or clone a handle. Misses release the slot before backend work and publish only at the same revision. Mount traversal continues to check the live registry, and mount-table changes advance the cache topology revision. The cache uses positive entries only.
+
 ## 7. Thin evidence, and the measurement that settles each point
 
 Each measurement is one targeted run with its prediction written first, per the code-first rule. Each is a counter read or a stamp, not a timed series.

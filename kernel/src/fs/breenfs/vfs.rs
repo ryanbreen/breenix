@@ -49,7 +49,7 @@ use crate::{
         cache::{BufferCache, Wait, WriteGroup},
         BlockDevice, BlockError,
     },
-    fs::{attrs::InodeAttrs, errno::Errno, vfs::*},
+    fs::{attrs::InodeAttrs, errno::Errno, vfs::{path_cache::PathCache, *}},
     memory::file_map::{FillBatch, FillPage, GenFrame, MapState, MapWeak},
     syscall::errno::*,
 };
@@ -737,6 +737,7 @@ pub struct BreenFs<W: Wait + 'static> {
 }
 struct Mount<W: Wait + 'static> {
     events: Arc<NodeEvents>,
+    path_cache: Arc<PathCache>,
     costs: Costs,
     state: MountLock<MountState<W>>,
     device: Arc<dyn BlockDevice>,
@@ -830,6 +831,7 @@ impl From<PublicationError> for MountFailure {
 
 struct MountState<W: Wait + 'static> {
     files: OpenFiles<W>,
+    path_cache: Arc<PathCache>,
     // N's next view as installed, while N+1's scratch changes await replay.
     // It is the seed of `next_files`, which the replay leaves unchanged
     // (DEV-88(3)).
@@ -2076,6 +2078,7 @@ impl<W: Wait> MountState<W> {
                     // becomes the open view.
                     if let Some(next) = self.next_files.take() {
                         self.memory_wait = None;
+                        self.path_cache.invalidate_view();
                         let scratch = core::mem::replace(&mut self.files.files, next);
                         self.files.log = None;
                         self.files.replay_bounds = None;
@@ -2087,6 +2090,7 @@ impl<W: Wait> MountState<W> {
                 Replayed::Failed(error) => {
                     // The next view contains only the replay prefix that succeeded.
                     if let Some(next) = self.next_files.take().or_else(|| self.replay_seed.take()) {
+                        self.path_cache.invalidate_view();
                         let scratch = core::mem::replace(&mut self.files.files, next);
                         self.files.log = None;
                         self.files.replay_bounds = None;
@@ -2172,6 +2176,7 @@ impl<W: Wait> MountState<W> {
     }
     fn fail(&mut self, branch: &'static str, failure: impl Into<MountFailure>) {
         if self.failure.is_some() { return; }
+        self.path_cache.invalidate_view();
         let (error, publication) = match failure.into() {
             MountFailure::Other(error) => (error, None),
             MountFailure::Publication(error) => (Errno(EIO), Some(error)),
@@ -2306,6 +2311,7 @@ impl<W: Wait> MountState<W> {
         let _refresh = i7::exception("refresh");
         for (index, &ino) in objects.iter().enumerate() {
             if objects[..index].contains(&ino) { continue; }
+            self.path_cache.invalidate_attrs(ino);
             self.inodes.invalidate(ino);
             let Some(entry) = self.nodes.get_mut(&ino) else { continue; };
             #[cfg(test)]
@@ -3691,6 +3697,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         let scrub_signal = Arc::try_new(CommitSignal::new()).map_err(|_| Errno(ENOMEM))?;
         let dirty_charge = DirtyMount::new(DirtyPool::for_mount()?, signal.clone())?;
         let events = Arc::try_new(NodeEvents::default()).map_err(|_| Errno(ENOMEM))?;
+        let path_cache = Arc::try_new(PathCache::new(mount)).map_err(|_| Errno(ENOMEM))?;
         let ledger = Arc::try_new(Mutex::new(Ledger::new(durable.global_reserve)))
             .map_err(|_| Errno(ENOMEM))?;
         let generation = AtomicU64::new(durable.generation + 1);
@@ -3700,9 +3707,11 @@ impl<W: Wait + 'static> BreenFs<W> {
         let mut inner = Arc::<Mount<W>>::try_new_uninit().map_err(|_| Errno(ENOMEM))?;
         Arc::get_mut(&mut inner).expect("new mount storage is unique").write(Mount {
             events: events.clone(),
+            path_cache: path_cache.clone(),
             costs: Costs::new(),
             state: MountLock::new(MountState {
                 files: OpenFiles { files, log: None, replay_bounds: None },
+                path_cache,
                 replay_seed: None,
                 next_files: None,
                 replay_cursor: ReplayCursor::default(),
@@ -3854,12 +3863,15 @@ impl<W: Wait + 'static> BreenFs<W> {
     }
     fn foreground_lock(&self) -> Result<MountGuard<'_, MountState<W>>, Errno> {
         let _wait = self.inner.costs.span(CostOp::Foreground, CostPhase::MountExclusion);
+        #[cfg(not(test))]
         #[cfg(feature = "profile")]
         let wait = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundLockWait);
         let guard = self.inner.state.lock_interruptible();
+        #[cfg(not(test))]
         #[cfg(feature = "profile")]
         drop(wait);
         let guard = guard?;
+        #[cfg(not(test))]
         #[cfg(feature = "profile")]
         let _materialize = self.inner.costs.span(CostOp::Foreground, CostPhase::ForegroundMaterialize);
         Ok(self.materialized(guard))
@@ -4811,6 +4823,7 @@ impl<W: Wait + 'static> BreenFs<W> {
         #[cfg(test)]
         measurement::part_copied();
         state.share_pages(node.ino, written);
+        state.path_cache.invalidate_attrs(node.ino);
         self.inner.costs.record_write(length);
         return Ok(WriteResult {
             offset,
@@ -5343,6 +5356,7 @@ impl<W: Wait + 'static> BreenFs<W> {
                 #[cfg(test)]
                 measurement::published();
                 let sb = prepared.superblock();
+                state.path_cache.invalidate_view();
                 if let Some(committer) = state.committer.as_mut() {
                     committer.install(sb);
                 }
@@ -6719,10 +6733,14 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok((1 << 63) - 4096)
     }
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
-        self.passes(&mut Plain {
+        let read = || self.passes(&mut Plain {
             run: |_: &Self, state: &mut MountState<W>| state.attrs(ino),
             reflects_touches: true,
-        })
+        });
+        match self.pathname_cache(ino) {
+            Some(cache) => cache.getattr(ino, read),
+            None => read(),
+        }
     }
     fn open(&self, ino: u64) -> Result<Arc<VNode>, Errno> {
         self.passes(&mut metadata(|fs: &Self, state: &mut MountState<W>| fs.open_locked(state, ino)))
@@ -6740,6 +6758,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             let ino = state.observed(result)?;
             fs.open_locked(state, ino)
         }))
+    }
+    fn pathname_cache(&self, ino: u64) -> Option<&PathCache> {
+        // A read-only observer must check for a new publication on storage
+        // access. The staging tree's opens are serialized with its detach.
+        (self.inner.writable && !staged(ino)).then_some(&self.inner.path_cache)
     }
     fn touch(&self, node: &VNode, read: bool) {
         if !self.inner.writable || self.check_node(node).is_err() {
@@ -6781,6 +6804,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             generation = current;
         }
         self.inner.events.push(&pin.touched);
+        self.inner.path_cache.invalidate_attrs(node.ino);
     }
     fn parent(&self, dir: u64) -> Result<u64, Errno> {
         self.passes(&mut metadata(|_: &Self, state: &mut MountState<W>| {
@@ -7074,11 +7098,11 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
                 return Err(Errno(EAGAIN).into());
             }
             // Match ext2's held-directory policy before testing emptiness.
-            if which.directory
-                && attrs.kind == NodeKind::Directory
-                && state.nodes.get(&victim).is_some_and(|entry| entry.node.strong_count() != 0)
-            {
-                return Err(Errno(EBUSY).into());
+            if which.directory && attrs.kind == NodeKind::Directory {
+                state.path_cache.invalidate_name(dir, name);
+                if state.nodes.get(&victim).is_some_and(|entry| entry.node.strong_count() != 0) {
+                    return Err(Errno(EBUSY).into());
+                }
             }
             state.root_change(dir, &self.inner.root_frozen)?;
             let grant = state.reserve_metadata(
@@ -7088,6 +7112,9 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             Ok((grant, victim))
         })?;
         let _edit = self.inner.costs.span(cost, CostPhase::Edit);
+        if !which.directory {
+            state.path_cache.invalidate_name(dir, name);
+        }
         let result = if which.directory {
             state.files.rmdir(dir, name, now())
         } else {
@@ -7144,6 +7171,8 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
             Ok((grant, objects, dest.map(|dest| dest.ino)))
         })?;
         let _edit = self.inner.costs.span(CostOp::Rename, CostPhase::Edit);
+        state.path_cache.invalidate_name(from_dir, from);
+        state.path_cache.invalidate_name(to_dir, to);
         let result = state.files.rename(from_dir, from, to_dir, to, now());
         state.finish_metadata(&objects, grant, result)?;
         let orphan = replaced.and_then(|ino| Self::take_orphan_cache_pin(&mut state, ino));

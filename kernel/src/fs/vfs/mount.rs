@@ -5,6 +5,7 @@ use super::{
 };
 pub use crate::fs::attrs::MountFlags;
 use crate::fs::errno::Errno;
+use crate::fs::vfs::path_cache;
 use alloc::{string::String, sync::Arc, vec::Vec};
 use spin::Mutex;
 
@@ -30,6 +31,7 @@ pub fn register(entry: MountPoint) -> Result<(), Errno> {
     let mut table = MOUNT_TABLE.lock();
     table.insert(entry)?;
     attach_virtual_parents(&mut table);
+    path_cache::topology_changed();
     Ok(())
 }
 
@@ -37,7 +39,9 @@ pub fn register(entry: MountPoint) -> Result<(), Errno> {
 /// The callback may only build entries; it must not lock or access storage.
 pub fn register_with(register: impl FnOnce(&mut MountTable<Backend>) -> Result<(), Errno>) -> Result<(), Errno> {
     let mut table = MOUNT_TABLE.lock();
-    register(&mut table)?;
+    let result = register(&mut table);
+    path_cache::topology_changed();
+    result?;
     attach_virtual_parents(&mut table);
     Ok(())
 }
@@ -141,6 +145,7 @@ pub fn mount(path: &str, kind: &'static str) -> usize {
         .insert(entry)
         .expect("virtual mount registration");
     attach_virtual_parents(&mut table);
+    path_cache::topology_changed();
     id
 }
 
@@ -262,6 +267,7 @@ pub fn bind_home_if_unmounted() {
     table
         .set_bind(id, (native, home))
         .expect("home bind target");
+    path_cache::topology_changed();
 }
 
 pub fn flags_at(path: &[u8]) -> MountFlags {
@@ -300,7 +306,17 @@ pub fn pin(id: usize) -> Result<Arc<()>, Errno> {
     MOUNT_TABLE.lock().pin(id)
 }
 pub fn unmount(id: usize, force: bool) -> Result<(), Errno> {
-    let removed = MOUNT_TABLE.lock().remove(id, force)?;
+    let removed = {
+        let mut table = MOUNT_TABLE.lock();
+        let entry = table.remove(id, force)?;
+        path_cache::topology_changed();
+        entry
+    };
+    if let Backend::Fs(fs) = &removed.backend {
+        if let Some(cache) = fs.pathname_cache(removed.root) {
+            cache.detach(id);
+        }
+    }
     drop(removed);
     Ok(())
 }
