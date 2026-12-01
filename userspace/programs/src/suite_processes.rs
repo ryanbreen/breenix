@@ -313,9 +313,6 @@ fn stack_trampoline() -> CaseResult {
 // ---------------------------------------------------------------------------
 // Everything below is the processes effort's own cases and the helpers they share.
 
-#[cfg(not(target_arch = "x86_64"))]
-mod padded_elf;
-
 #[cfg(target_arch = "x86_64")]
 mod nr {
     pub const WRITE: u64 = 1;
@@ -1438,27 +1435,6 @@ fn heap_back_within(before_kb: u64, slack_kb: u64, what: &str) -> CaseResult {
     }
 }
 
-/// Wait, for at most a second, until `pid`, which wrote its last byte before
-/// its execve at `ready_ms`, is inside the exec (true) or has ended (false).
-/// It is inside once it is seen blocked, or still running 5 ms after that
-/// byte: the few instructions from its write to its execve take far less.
-#[cfg(not(target_arch = "x86_64"))]
-fn inside_exec_or_ended(pid: i32, ready_ms: u64) -> Result<bool, CaseError> {
-    let path = format!("/proc/{pid}/status");
-    loop {
-        if let Ok(status) = std::fs::read_to_string(&path) {
-            let state = |s: &str| status.lines().any(|line| line.strip_prefix("State:\t") == Some(s));
-            if state("Blocked") || (state("Running") && now_ms().saturating_sub(ready_ms) >= 5) {
-                return Ok(true);
-            }
-            if state("Z (zombie)") { return Ok(false); }
-        }
-        check(now_ms().saturating_sub(ready_ms) < bounded(1000, CLEANUP_MS),
-            &format!("child {pid} neither entered its exec nor ended"))?;
-        process::yield_now()?;
-    }
-}
-
 /// SIGKILL children parked in a 64 KiB pipe read. Killed there, a thread used
 /// to be discarded with everything its kernel stack owned: the read's buffer
 /// and the pipe it kept alive, about 130 KiB each.
@@ -1484,126 +1460,113 @@ fn kill_readers() -> CaseResult {
     heap_back_within(before, SLACK_KB, &format!("{READERS} readers killed"))
 }
 
-/// How long reading the padded helper must take, so that an exec of it, which
-/// reads the whole file, lasts well past `inside_exec_or_ended`'s 5 ms.
+/// The kernel's exec stall (test control op 7, `STALL_EXEC`): `action` for
+/// process `pid`; `STATE` returns the state the kernel reports.
 #[cfg(not(target_arch = "x86_64"))]
-const PADDED_READ_MS: u64 = 20;
-
-/// A copy of the helper with zeros after it. exec reads PT_LOAD bytes, not the
-/// rest of the file, so the copy's ignored PT_GNU_STACK header becomes a
-/// read-only PT_LOAD of the zeros (padded_elf::padding_load), and exec reads
-/// them through the same bounded file reads as the program.
-/// claim-lint:ok: userspace/programs/src/suite_processes.rs padded_helper: read_ms reads the file with std::fs::read and the loop stops at 8 MiB or PADDED_READ_MS.
-/// The zeros double until reading
-/// the whole file takes PADDED_READ_MS, up to 8 MiB: a slow disk may need none,
-/// and how fast one writes says little about how fast it reads back what it
-/// just wrote. Written 64 KiB per call, so a kill ends the writer within one,
-/// and synced. Returns the path, the file's size and how long the last read of
-/// it took.
-#[cfg(not(target_arch = "x86_64"))]
-fn padded_helper(tmp: &Tmp) -> Result<(String, usize, u64), CaseError> {
-    const CHUNK: usize = 64 * 1024;
-    const MAX_SIZE: usize = 8 << 20;
-    let image = std::fs::read(HELPER).map_err(|e| format!("reading {HELPER}: {e}"))?;
-    let path = tmp.path("padded-helper");
-    let fd = fs::open_with_mode(&path, fs::O_CREAT | fs::O_EXCL | fs::O_WRONLY, 0o600)?;
-    let zeros = vec![0u8; CHUNK];
-    let read_ms = |size: usize| -> Result<u64, CaseError> {
-        let start = now_ms();
-        let read = std::fs::read(&path).map_err(|e| format!("reading the padded helper: {e}"))?;
-        check(read.len() == size, &format!("the padded helper read back {} of its {size} bytes", read.len()))?;
-        Ok(now_ms().saturating_sub(start))
-    };
-    let written = (|| -> Result<(usize, u64), CaseError> {
-        for chunk in image.chunks(CHUNK) { write_all(fd, chunk)?; }
-        let mut size = image.len();
-        loop {
-            let took = read_ms(size)?;
-            if took >= PADDED_READ_MS || size >= MAX_SIZE {
-                if size > image.len() { load_padding(fd, &image, size)?; }
-                return Ok((size, took));
-            }
-            let target = (size * 2).min(MAX_SIZE);
-            while size < target {
-                let n = CHUNK.min(target - size);
-                write_all(fd, &zeros[..n])?;
-                size += n;
-            }
-        }
-    })();
-    // Written back before the case measures the heap: the execs then read a
-    // file whose cached state no longer changes underneath them.
-    let synced = want("fsync of the padded helper", sc(libbreenix::syscall::nr::FSYNC, &[fd.raw()]));
-    io::close(fd)?;
-    let (size, took) = written?;
-    synced?;
-    want("chmod", chmod(&path, 0o755))?;
-    Ok((path, size, took))
+fn exec_stall(action: u32, pid: i32) -> Result<u32, CaseError> {
+    libbreenix::test_control::stall_exec(action, pid as u64)
+        .map_err(|e| CaseError::Fail(format!("test control STALL_EXEC action {action} for process {pid}: {e}")))
 }
 
-/// Replace the padded copy's PT_GNU_STACK header with the PT_LOAD of its padding.
+/// What a `STALL_EXEC` state says about the armed process's exec.
 #[cfg(not(target_arch = "x86_64"))]
-fn load_padding(fd: Fd, image: &[u8], size: usize) -> CaseResult {
-    let (offset, header) = padded_elf::padding_load(image, size as u64)
-        .map_err(|e| format!("the padded helper's padding header: {e}"))?;
-    let n = sc(libbreenix::syscall::nr::PWRITE64, &[fd.raw(), header.as_ptr() as u64, header.len() as u64, offset]);
-    check(n == header.len() as i64, &format!("pwrite of the padded helper's padding header returned {}", shown(n)))
+fn stall_state(state: u32) -> String {
+    use libbreenix::gpu::abi::stall_exec as s;
+    match state {
+        s::IDLE => "not armed".into(),
+        s::ARMED => "armed and not yet held".into(),
+        s::STALLED => "held".into(),
+        s::KILLED => "ended by a kill while held".into(),
+        s::RELEASED => "released".into(),
+        s::UNHELD => "not held: it could not park".into(),
+        other => format!("in unknown state {other}"),
+    }
 }
 
-/// Fork a child that writes a byte and then execs `path` (the helper, or
-/// `padded_helper`) to run `ran`. execve is the child's only syscall after the
-/// write, so once `inside_exec_or_ended` finds it inside the exec it is
-/// SIGKILLed there and reaped: true. False when the exec finished first and
-/// the new program exited 77, before the parent looked or before its kill
-/// arrived.
+/// Fork a child that waits for the parent's go and then execs `path` to run
+/// `ran`. Before the go, the parent arms the kernel's exec stall for the
+/// child, which holds the child's exec inside its image population, with what
+/// that exec has taken from the kernel so far. Once the kernel reports the
+/// exec held, the parent SIGKILLs the child and reaps it, and the kernel must
+/// then report that the kill ended the hold: true. False when the child's
+/// exec ran to its end without reaching the stall point (the helper's exit
+/// 77). Any other outcome fails.
 #[cfg(not(target_arch = "x86_64"))]
 fn kill_inside_exec(path: &CString, what: &str) -> Result<bool, CaseError> {
+    use libbreenix::gpu::abi::stall_exec::{ARM, ARMED, KILLED, RELEASE, STALLED, STATE};
     let argv = cargs(&strings(&["processes-exec_test", "ran"]));
     let envp = cargs(&[]);
-    let (ready_r, ready_w) = io::pipe()?;
+    let (go_r, go_w) = io::pipe()?;
     let mut child = Child::start(|| {
-        let _ = io::close(ready_r);
-        let _ = io::write(ready_w, b"x");
+        let _ = io::close(go_w);
+        let mut go = [0u8; 1];
+        if !matches!(io::read(go_r, &mut go), Ok(1)) {
+            return 126;
+        }
         sc(nr::EXECVE, &[path.as_ptr() as u64, argv.ptrs.as_ptr() as u64, envp.ptrs.as_ptr() as u64]);
         127
     })?;
-    io::close(ready_w)?;
-    let said = read_up_to(ready_r, 1, WAIT_MS);
-    let ready_ms = now_ms();
-    io::close(ready_r)?;
-    check(said?.len() == 1, &format!("{what}: the child never reached its exec"))?;
-    if inside_exec_or_ended(child.pid, ready_ms)? {
-        want("kill", kill(child.pid, SIGKILL))?;
+    io::close(go_r)?;
+    // Without the go (arming failed) the child reads end of file and exits.
+    let went = exec_stall(ARM, child.pid).and_then(|_| {
+        io::write(go_w, b"x").map(|_| ()).map_err(|e| CaseError::Fail(format!("{what}: writing the go: {e}")))
+    });
+    io::close(go_w)?;
+    went?;
+    let start = now_ms();
+    loop {
+        let state = exec_stall(STATE, child.pid)?;
+        if state == STALLED {
+            break;
+        }
+        check(state == ARMED, &format!("{what}: before its kill the kernel reports the child's exec {}", stall_state(state)))?;
+        let mut status = 0;
+        let r = wait4(child.pid, &mut status, WNOHANG);
+        if r == child.pid as i64 {
+            child.live = false;
+            exec_stall(RELEASE, child.pid)?;
+            check(exited(status) && exit_code(status) == 77,
+                &format!("{what} ended with {} before its exec was held", status_text(status)))?;
+            return Ok(false);
+        }
+        check(r == 0, &format!("{what}: waitpid returned {}", shown(r)))?;
+        check(now_ms().saturating_sub(start) < bounded(1000, CLEANUP_MS),
+            &format!("{what}: the child's exec was not held within 1 s"))?;
+        process::yield_now()?;
     }
+    want("kill", kill(child.pid, SIGKILL))?;
     let status = child.wait()?;
-    if exited(status) && exit_code(status) == 77 {
-        return Ok(false);
-    }
     check(signaled(status) && term_sig(status) == SIGKILL,
-        &format!("{what} ended with {}, expected death by SIGKILL or the helper's exit 77", status_text(status)))?;
+        &format!("{what} ended with {}, expected death by SIGKILL", status_text(status)))?;
+    let state = exec_stall(STATE, child.pid)?;
+    check(state == KILLED,
+        &format!("{what}: after its kill the kernel reports the child's exec {}, not ended by the kill while held", stall_state(state)))?;
     Ok(true)
 }
 
-/// SIGKILL children inside an exec, while it reads the new program from disk.
+/// SIGKILL children inside an exec, while it holds the new program's pages.
 /// Killed there, a thread used to leave the old image and the new one's
-/// partly read data behind, about 46 KiB each. When an exec finishes before
-/// the kill, the kill is tried again with a new child.
+/// partly read data behind, about 46 KiB each.
 ///
-/// The children exec `padded_helper`, whose read is made to last long enough
-/// to catch on any disk. Choosing between the bare helper and a copy padded for
-/// 50 ms of writes by one probe exec stopped catching any exec on Parallels and
-/// VMware once AHCI requests no longer spun on a busy port.
+/// The kernel's exec stall (test control op 7) holds each child's exec inside
+/// its image population, and each of the 16 kills counts only when the kernel
+/// reports that it ended that hold. A child whose exec ran to its end without
+/// being held is replaced by a new one, up to 4 times per kill. The 16 killed
+/// execs must leave the kernel heap within 256 KiB of where it was.
 ///
-/// Not run on x86-64, which brings up one CPU: there the parent was never
-/// seen to run while a child was inside an exec, so no kill can land in one.
+/// Until E3-3 the case lengthened each exec by padding the helper to 8 MiB
+/// and killed a child seen blocked, or still running 5 ms after its last
+/// byte before execve. Since E3-3 an exec of a resident image maps its file
+/// cache's frames, ends before that mark, and no kill landed inside it.
+///
+/// Not run on x86-64, as before this rewrite: x86 is proven on the R240, and
+/// this half has no evidence there yet.
 #[cfg(not(target_arch = "x86_64"))]
 fn kill_execs() -> CaseResult {
     const EXECS: usize = 16;
     const TRIES: usize = 4;
     const SLACK_KB: u64 = 256;
-    let tmp = Tmp::new()?;
-    let (padded, size, read_ms) = padded_helper(&tmp)?;
-    let path = cpath(&padded);
+    let path = cpath(HELPER);
     // One unmeasured exec first: the first exec of a file sets up what the
     // kernel keeps for it while it stays resident, which no kill leaves behind.
     kill_inside_exec(&path, "first exec")?;
@@ -1617,10 +1580,9 @@ fn kill_execs() -> CaseResult {
                 break;
             }
         }
-        check(killed, &format!(
-            "{what}: the exec finished before the kill in all {TRIES} tries, of a {size}-byte image that took {read_ms} ms to read"))?;
+        check(killed, &format!("{what}: the child's exec ran to its end without being held in all {TRIES} tries"))?;
     }
-    heap_back_within(before, SLACK_KB, &format!("{EXECS} execs killed"))
+    heap_back_within(before, SLACK_KB, &format!("{EXECS} execs killed while held"))
 }
 
 fn fork_kill_heap() -> CaseResult {
