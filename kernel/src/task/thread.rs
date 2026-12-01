@@ -1164,34 +1164,20 @@ impl Thread {
         }
     }
 
-    /// Atomically account each dispatched interval once, including a remote
-    /// scheduler read racing a local tick.
+    /// Account each dispatched interval once, including a remote scheduler
+    /// read racing a local tick.
     ///
     /// The interval's split between user and system mode is taken here, from
     /// the kernel-mode counter ticks the running CPU recorded at its
     /// user/kernel transitions (`switch_timer_mode`): the transitions write
     /// only this thread's own words, and the shared counters are charged
-    /// here, at a tick, a switch, a CPU-time read or the exit.
+    /// here, at a tick, a switch, a CPU-time read or the exit. One charger
+    /// at a time ends the interval and claims its kernel-mode ticks
+    /// (`ThreadSignals::charge_run`).
     fn update_timer_cpu(&self, stop: bool) {
-        let now = crate::signal::monotonic_micros();
-        let stamp = &self.signals.cpu_clock;
-        let mut old = stamp.load(Ordering::Acquire);
-        loop {
-            if old == 0 { return; }
-            let next = if stop { 0 } else { (now.max(old >> 1) << 1) | 1 };
-            match stamp.compare_exchange_weak(old, next, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => break,
-                Err(value) => old = value,
-            }
-        }
-        let ran = now.saturating_sub(old >> 1).saturating_mul(1000);
-        let system = self.signals.claim_kernel_ns(ran);
-        if stop {
-            // Not running from here: an open kernel stretch ends now and
-            // resumes at the next dispatch (`set_running`).
-            self.signals.close_kernel_stretch();
-        }
-        let user = ran - system;
+        let Some((user, system)) = crate::arch_without_interrupts(|| self.signals.charge_run(stop)) else {
+            return;
+        };
         self.signals.user_ns.fetch_add(user, Ordering::Relaxed);
         self.signals.system_ns.fetch_add(system, Ordering::Relaxed);
         if let Some(account) = &self.cpu_account {
@@ -1204,12 +1190,7 @@ impl Thread {
     /// starts its run interval at its first transition.
     #[cold]
     fn start_undispatched_clock(&self) {
-        let _ = self.signals.cpu_clock.compare_exchange(
-            0,
-            (crate::signal::monotonic_micros() << 1) | 1,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
+        crate::arch_without_interrupts(|| self.signals.start_run(true));
     }
 
     pub fn charge_timer_cpu(&self) { self.update_timer_cpu(false); }
@@ -2169,12 +2150,10 @@ impl Thread {
         #[cfg(target_arch = "aarch64")]
         self.wait_site.clear();
         self.state = ThreadState::Running;
-        // The low bit marks a running interval (the stamp is nonzero); the
-        // split between user and system mode comes from the kernel-mode
-        // stretches (`ThreadSignals::claim_kernel_ns`), one of which resumes
-        // here for a thread dispatched inside the kernel.
-        self.signals.resume_kernel_stretch();
-        self.signals.cpu_clock.store((crate::signal::monotonic_micros() << 1) | 1, Ordering::Release);
+        // The run interval opens; its split between user and system mode
+        // comes from the kernel-mode ticks counted from here on
+        // (`ThreadSignals::start_run`).
+        crate::arch_without_interrupts(|| self.signals.start_run(false));
     }
 
     /// Mark thread as ready

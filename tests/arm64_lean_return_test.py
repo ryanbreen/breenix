@@ -323,12 +323,14 @@ impl Word {
 pub struct ThreadSignals {
     pub cpu_clock: AtomicU64,
     pub in_user: AtomicBool,
-    kernel_since: Word,
-    kernel_ticks: Word,
+    kernel_mark: Word,
     kernel_charged: Word,
+    charging: AtomicBool,
     pub user_ns: AtomicU64,
     pub system_ns: AtomicU64,
 }
+
+@SIGNAL_CONSTS@
 
 impl ThreadSignals {
 @SIGNAL_METHODS@
@@ -565,6 +567,8 @@ class Arm64LeanReturn(unittest.TestCase):
         bodies = [common]
         for name in sorted(method_names_called(common) & {'enter_kernel_mode', 'leave_kernel_mode'}):
             bodies.append(item(types, f'    pub(crate) fn {name}(&self) {{') or '')
+        if 'open_kernel_stretch' in ''.join(bodies):
+            bodies.append(item(types, '    fn open_kernel_stretch(') or '')
         for forbidden in ('fetch_', 'compare_exchange', 'monotonic_micros', 'update_timer_cpu', 'user_ns',
                           'system_ns', 'cpu_account'):
             for body in bodies:
@@ -573,18 +577,22 @@ class Arm64LeanReturn(unittest.TestCase):
     def test_charges_split_user_and_system_time(self):
         thread = read(THREAD)
         types = read(TYPES)
-        signal_methods = [item(types, f'    pub(crate) fn {name}(') for name in (
-            'enter_kernel_mode', 'leave_kernel_mode', 'close_kernel_stretch', 'resume_kernel_stretch',
-            'claim_kernel_ns')]
+        signal_methods = [item(types, signature) for signature in (
+            '    pub(crate) fn enter_kernel_mode(', '    fn open_kernel_stretch(', '    pub(crate) fn leave_kernel_mode(',
+            '    fn kernel_ticks_at(', '    fn begin_charge(', '    fn end_charge(', '    pub(crate) fn start_run(',
+            '    pub(crate) fn charge_run(', '    fn ticks_ns(')]
+        consts = re.findall(r'^const KERNEL_OPEN: u64 = [^;]*;$', types, re.M)
         thread_methods = [item(thread, signature) for signature in (
             '    fn update_timer_cpu(&self, stop: bool) {', '    fn start_undispatched_clock(&self) {',
             '    pub fn charge_timer_cpu(&self) {', '    pub fn stop_timer_cpu(&self) {',
             '    fn switch_timer_mode(&self, user: bool) {')]
         set_running = item(thread, '    pub fn set_running(&mut self) {') or ''
-        if None in signal_methods or None in thread_methods or 'resume_kernel_stretch' not in set_running:
-            self.fail('no per-thread kernel-mode stretches: each transition charges the shared counters')
-        clock = set_running[set_running.index('self.signals.resume_kernel_stretch();'):set_running.rindex('}')]
+        start = 'crate::arch_without_interrupts(|| self.signals.start_run(false));'
+        if None in signal_methods or None in thread_methods or start not in set_running or len(consts) != 1:
+            self.fail('no per-thread kernel-mode word with one charger per run interval')
+        clock = set_running[set_running.index(start):set_running.rindex('}')]
         code = (ACCOUNTING_MODEL
+                .replace('@SIGNAL_CONSTS@', consts[0])
                 .replace('@SIGNAL_METHODS@', '\n'.join(signal_methods))
                 .replace('@THREAD_METHODS@', '\n'.join(thread_methods))
                 .replace('@SET_RUNNING_CLOCK@', clock)
