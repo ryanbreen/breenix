@@ -128,58 +128,54 @@ fn release_allocation_cache() {
     }
 }
 
-/// The last refused block-cache release, for the failure detail.
-static CACHE_RELEASE_FAILURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
-
-/// Have the kernel give back its block cache's clean, unpinned entries and
-/// then its slab layer's cached objects, so a reading counts what the suite retained
-/// and not the sectors the cache keeps by design within its bound, nor the
-/// slab pages their release leaves in magazines (DEV-139). Pinned, dirty and
-/// leaked memory stays counted. A refused release leaves the caches counted,
-/// which can only fail a suite, and [`cache_release_failure`] names it.
-fn release_kernel_cache() {
-    let failure = crate::test_control::release_caches().err().map(|error| std::format!("{error}"));
-    if let Ok(mut last) = CACHE_RELEASE_FAILURE.lock() {
-        *last = failure;
-    }
-}
-
-/// Why the last kernel cache release was refused, if it was.
-pub fn cache_release_failure() -> Option<String> {
-    CACHE_RELEASE_FAILURE.lock().ok().and_then(|last| last.clone())
-}
-
-/// Release the runner's allocation cache and the kernel's caches.
-fn release_caches() {
+/// Release the runner's allocation cache, then have the kernel give back its
+/// block cache's clean, unpinned entries and its slab layer's cached objects,
+/// so a reading counts what the suite retained and not the sectors the cache
+/// keeps by design within its bound, nor the slab pages their release leaves
+/// in magazines (DEV-139).
+///
+/// The kernel's release is `Err` when it was refused, or incomplete
+/// (EAGAIN: it kept an entry in use, in flight or dirty, or met a busy slab
+/// lock). What it kept, a later release could give back, and that would
+/// offset a leak between the two readings: 20 pages kept at the before
+/// reading would let a 49-page leak read 29 short (the review of #3421). So
+/// [`settled`] takes a reading only after a complete release.
+fn release_caches() -> Result<(), String> {
     release_allocation_cache();
-    release_kernel_cache();
+    crate::test_control::release_caches().map(|_| ()).map_err(|error| std::format!("{error}"))
 }
 
 /// A reading once boot's own work is over (or after [`BOOT_SETTLE_MS`]) and
 /// reclamation has settled (or after a further [`SETTLE_MS`] of waiting).
 /// `settle_ms` counts both waits. Each reading first releases the runner's
-/// allocation cache and the kernel's caches.
+/// allocation cache and the kernel's caches, and the reading holds still
+/// only when both of its last two releases were complete. A release still
+/// refused or incomplete when the wait ends is an error, so neither side of
+/// the verdict is read from it.
 pub fn settled() -> Result<Sample, String> {
     let begun = monotonic_ms();
     while !boot_settled() && monotonic_ms().saturating_sub(begun) < BOOT_SETTLE_MS {
         let _ = time::sleep_ms(SETTLE_STEP_MS);
     }
     let start = monotonic_ms();
-    release_caches();
+    let mut released = release_caches();
     let mut last = read()?;
     loop {
         let waited = monotonic_ms().saturating_sub(start);
         if waited >= SETTLE_MS {
+            released.map_err(|error| std::format!("the kernel's cache release before the reading was not complete after {waited} ms: {error}"))?;
             last.settle_ms = monotonic_ms().saturating_sub(begun);
             return Ok(last);
         }
         let _ = time::sleep_ms(SETTLE_STEP_MS);
-        release_caches();
+        let now_released = release_caches();
         let now = read()?;
-        let still = now.receipts == 0 && last.receipts == 0
+        let still = now_released.is_ok() && released.is_ok()
+            && now.receipts == 0 && last.receipts == 0
             && now.reclaim_outstanding == 0 && last.reclaim_outstanding == 0
             && now.free == last.free;
         last = now;
+        released = now_released;
         if still {
             last.settle_ms = monotonic_ms().saturating_sub(begun);
             return Ok(last);

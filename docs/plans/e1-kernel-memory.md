@@ -3749,9 +3749,25 @@ hold of the state lock. Test control op 6 `RELEASE_CACHES` (suite boots, root, `
 calls it and then `kmem::release_slab_caches` (each CPU's magazines to the depots, the depot to the slabs,
 the empty slabs to the page layer, as reclaim's `release_freed` does with no target), and
 `suite_memory::settled` calls the op beside the runner's own allocation-cache release before each
-reading. The count and the allowance do not change. Pinned, dirty and in-flight entries, and live kernel
-objects, still count. A refused release leaves the caches counted, and the failure detail names it and
-prints `/proc/breenix/kmem`.
+reading. The count and the allowance do not change. Live kernel objects still count, and the failure
+detail prints `/proc/breenix/kmem`.
+
+A reading needs a complete release (the review of #3421). What a release skips, a later one could give
+back: 20 pages kept at the before reading and freed by the after reading's release would let a 49-page
+leak read 29 short and pass the 48-page allowance. So op 6 returns EAGAIN when the release was incomplete:
+- the block cache kept an entry when its walk ended (in use, in flight or dirty), counted under the
+  same lock hold (`Release::kept`). For a dirty entry it asks the holder for a commit, as a full cache
+  does (`request_commits`), so the entry can be clean and go at the next try;
+- a CPU's lock or a depot's was busy and left a magazine with the CPU (`Kmem::drain` now returns false
+  for a busy depot too; its callers in reclaim ignore the result), or the shrinker could still give
+  pages back after the release (`Kmem::reclaimable`, `slab::reclaimable`), as a busy slab or depot lock
+  leaves them. The named caches release first, because their descriptors go back to the descriptor
+  cache `Kmem::release_cached` empties last.
+
+`suite_memory::settled` releases at each 100 ms step and holds still only after two complete releases
+in a row. A release still refused or incomplete when the 5 s wait ends is an error, so that side prints
+`SUITE <id> ERROR memory ...` and the verdict is FAIL, on either side. This replaces the earlier rule that
+a refused release left the caches counted, which hid a leak when the refusal fell on the before side.
 
 Two acceptance boots of the console suite, each 88 of 88 cases, shaped the release:
 - At adff44a42, with the cache release alone: 79 pages short. The live heap grew 51 KB, and the released
@@ -3771,15 +3787,29 @@ Deviations (DEV-39(2)):
 - Op 6 is the first op past `RESIDENT_CENSUS`. The breengel isolation case's undefined-op probe moves
   from `RESIDENT_CENSUS + 1` to `test_control::LAST + 1`, and init's absence sweep covers op 6, since a
   defined op must not be probed as undefined.
+- A dirty entry makes the release incomplete, though the cache cannot drop it without a write, because a
+  commit between the readings would make it clean and the after release would drop it. The op asks for
+  that commit rather than writing itself; under ext2's write-through use of the system cache no dirty
+  entry outlives a write.
 
 Checks:
 - `tests/suite_memory_cache_release_test.py`: the production reader and settle loop with fixture proc
-  files. 600 pages of clean cache do not count, and a 49-page leak beside them fails the 48-page
-  allowance; a refused release leaves the cache counted and is named. Red at 56ac0dc52: "the reading did
-  not ask the kernel to release its cache".
+  files, in 4 scenarios.
+  - 600 pages of clean cache do not count, and a 49-page leak beside them fails the 48-page allowance.
+    Red at 56ac0dc52: "the reading did not ask the kernel to release its cache".
+  - A release incomplete throughout the before reading, then complete, with a 49-page leak: the verdict
+    fails and the before side is an error naming EAGAIN. Red at bcd52f619: "an incomplete baseline
+    release hid a 49-page leak: ... free_before=980 free_after=951".
+  - A release busy for 3 steps: the reading waits for the complete release and counts its pages.
+  - A refused release, on the before side and then on the after side: each is an error and the verdict
+    fails.
 - `block-host-tests release_clean_drops_every_clean_unpinned_entry`: of 150 cached sectors, the 147 clean
-  and unpinned ones go across 3 batches, 2 pinned and 1 dirty stay with their charge, and the resident
-  charge falls only as each released buffer drops. It does not build at 56ac0dc52.
+  and unpinned ones go across 3 batches, 2 pinned and 1 dirty stay with their charge and are reported
+  kept, the dirty entry's holder is asked for 1 commit, and the resident charge falls only as each
+  released buffer drops. It does not build at bcd52f619.
+- `kmem-host-tests a_release_that_meets_a_busy_depot_lock_is_incomplete`: with a depot lock held, CPU 1's
+  magazines stay with it and the release reports itself incomplete; with the lock free, the release is
+  complete, the class holds 0 slabs and `Kmem::reclaimable` reads 0. It does not build at bcd52f619.
 
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 

@@ -98,7 +98,6 @@ fn exited_root_cannot_disappear_from_settling_while_a_drain_owns_it() {
         "settle sampled 44 user + 12 table pages still owned by the exited process's in-flight receipt");
     assert!(fixture::now() >= 700, "completion must precede the stable interval");
     assert!(memory::verdict("fixture", Some(&sample), Some(&sample)).1);
-    assert_eq!(memory::cache_release_failure(), None);
 }
 '''.replace('@SOURCE@', source).replace('@METHODS@', methods).replace('@CENSUS@', census))
 

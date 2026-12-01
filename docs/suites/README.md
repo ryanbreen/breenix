@@ -299,9 +299,15 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   the depot until those go back to the slabs (79 pages short with the release alone). The span
   arenas' kept spans and the page caches are not touched, so both readings hold them alike; the
   kernel's full reclaim path also gives back a kept 2 MiB span, which made one reading 546 pages
-  short. Pinned, dirty and in-flight entries, and live kernel objects, still count. A refused
-  release leaves the caches counted, and a failing record's detail names it
-  (`cache_release_refused=`) and adds `/proc/breenix/kmem`'s lines.
+  short. Live kernel objects still count.
+- A reading is taken only after a complete release. The op returns EAGAIN when the block
+  cache kept an entry (in use, in flight or dirty; it asks a dirty entry's holder for a commit)
+  or a busy slab lock left rounds or an empty slab behind. A later release could give those
+  back and offset a leak: 20 pages kept at the before reading would let a 49-page leak read
+  29 short and pass. The settle loop releases at each step and holds still only after two
+  complete releases in a row. A release still refused or incomplete when the 5-second wait
+  ends makes that side a `SUITE <id> ERROR memory ...` line, so the verdict is FAIL. A failing
+  record's detail adds `/proc/breenix/kmem`'s lines.
 - The verdict is PASS when `free_after` is at most `allowance` pages below `free_before`.
   The allowance is `MEMORY_RECLAIM_ALLOWANCE_PAGES` in `libs/libbreenix/src/suite_memory.rs`,
   set from the measurement below; only the operator loosens it.

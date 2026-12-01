@@ -1757,9 +1757,6 @@ fn gui_memory_census(action: u64) -> i64 {
 
 /// Capture ownership only after the settled reclamation verdict fails.
 fn memory_failure_detail(id: &str) {
-    if let Some(error) = memory_record::cache_release_failure() {
-        emit(&std::format!("SUITE_MEMORY_DETAIL {id} after cache_release_refused={}", plain(&error)));
-    }
     match std::fs::read_to_string("/proc/breenix/frames") {
         Ok(frames) => {
             for line in frames.lines() {

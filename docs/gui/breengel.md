@@ -1511,7 +1511,9 @@ negative control: the device reports no resource identity and it is observed as 
 - Op 6 `RELEASE_CACHES` (root) requires `arg=0` and `len=0`, else EINVAL. It drops the system
   block cache's clean, unpinned entries with no waiter, then gives the slab layer's cached objects
   back (each CPU's magazines to the depots, the depot to the slabs, the empty slabs to the page
-  layer), and returns how many entries it dropped. A suite's
+  layer), and returns how many entries it dropped. It returns EAGAIN instead when the release was
+  incomplete: the block cache kept an entry (in use, in flight or dirty, whose holder it asks for a
+  commit), or a busy slab lock left rounds or an empty slab. A suite's
   memory reading calls it first (`docs/suites/README.md`, "Memory record"; DEV-139). Op 6 is
   `test_control::LAST`, the highest defined op; an op above it returns EINVAL.
 - Points: 1 `ignore-damage` (the next composite processes the whole window), 2 `irq-hold` (the next GPU <!-- claim-lint:ok: Normative requirement in docs/gui/gpu.md section 2 and docs/gui/breengel-gpu-rulings.md; not measured lane acceptance. -->
