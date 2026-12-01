@@ -2587,7 +2587,7 @@ fn wait_event(seen: u64, wake: Option<u64>) -> Result<(), i32> {
 /// false): the sleep releases the preemption level with the signal pending, for the system
 /// call's return to deliver, and only a kill ends the wait (EINTR). Returning at once, as
 /// `wait_event` does for a caught signal, sends the caller back into its loop with its
-/// preemption level held, so on one CPU `kgpu` never runs.
+/// preemption level held, so on one CPU `kgpu` does not run.
 fn wait_event_killable(seen: u64, wake: Option<u64>) -> Result<(), i32> {
     if !publish_event_wait(seen, wake, false)? {
         return Ok(());

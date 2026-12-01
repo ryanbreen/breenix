@@ -67,12 +67,12 @@ Three Majors, each closed check-first:
   end, with no unref queued for the watchdog to bound. `Retire` now also records that the
   operation that let go has released its reference (`window_targets::release` sets it after
   `end` has published any receipt). A capture that is not the last holder waits for that, then
-  for a receipt published by then; with none published, the remaining holder is another reader,
+  for a receipt published by then; if no receipt was published, the remaining holder is another reader,
   which as the last holder frees the frames itself. Check `tests/window_target_release_test.py`.
 - **The sleep under a caught signal.** `wait_for` with `interruptible` false slept through
   `wait_event`, whose prepared sleep returns at once, before releasing the system call's
   preemption level, while a caught signal is pending; the loop then spun with the level held,
-  so on one CPU `kgpu` never ran. A non-interruptible `wait_for` now sleeps through
+  so on one CPU `kgpu` did not run (the check: 0 runs in 100,000 passes). A non-interruptible `wait_for` now sleeps through
   `wait_event_killable`, which uses the existing `blocking_io::wait_prepared_killable`: it
   releases the level with the signal pending, and only a kill ends it. That also covers the
   other non-interruptible GPU waits (the display's acquire wait, and the wait after an
@@ -81,7 +81,7 @@ Three Majors, each closed check-first:
   could not queue the unref, removed its receipt, and `Core::unsendable` kept the request and its
   backing for DMA safety; the wait then read the missing receipt as freed. While the device is
   wedged, `queue_retirement` now keeps the receipt with the request, so the wait ends with EIO.
-  On a device whose reset was confirmed, or that never wedged, the receipt goes as before.
+  On a device whose reset was confirmed, or that did not wedge, the receipt goes as before.
   Check `tests/window_target_release_test.py`, whose stand-in core now refuses to queue while
   wedged and compiles production's `unsendable`.
 
@@ -190,7 +190,9 @@ PR does not close it:
   This block is at most one page of that; the rest is named above (#3426's counting, A4's daemon
   pages).
 
-The PR is a draft until the coordinator rules on this item.
+DEV-149(3) ruled this item Minor: the capacity is a high-water mark that `create_proc` reuses,
+and giving it back returned no frame. It goes through DEV-139(3)'s owner mechanism only if
+breengel still reads over its allowance after #3426 and A4 are on main.
 
 ## Acceptance result
 
