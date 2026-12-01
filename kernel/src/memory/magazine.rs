@@ -260,6 +260,10 @@ pub struct Depot {
     /// The index in `ROUNDS` of the size new magazines get; written under
     /// the lock.
     size: AtomicUsize,
+    /// Retires in progress: each takes its rounds off `rounds` before it
+    /// puts them back in the slabs, so between the two they are in neither
+    /// count (`Kmem::class_live`).
+    retiring: AtomicUsize,
 }
 
 impl Depot {
@@ -276,6 +280,7 @@ impl Depot {
             }),
             rounds: AtomicUsize::new(0),
             size: AtomicUsize::new(0),
+            retiring: AtomicUsize::new(0),
         }
     }
 
@@ -332,6 +337,20 @@ pub struct ClassStats {
     pub cpu_rounds: usize,
     /// Rounds each new magazine of this class holds.
     pub magazine_rounds: usize,
+}
+
+/// One class's slabs, live objects and empty slabs as one state, as a suite
+/// memory reading's release stamps them (DEV-158(2)(a)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClassLive {
+    pub slabs: usize,
+    /// Objects in use: handed out by the slabs and in no magazine.
+    pub live: usize,
+    pub empty: usize,
+}
+
+impl ClassLive {
+    pub const ZERO: ClassLive = ClassLive { slabs: 0, live: 0, empty: 0 };
 }
 
 /// The slab caches of each size class, their depots, the descriptor and
@@ -553,6 +572,10 @@ impl<B: Backing> Kmem<B> {
     /// their caches. Returns the pages given back.
     unsafe fn retire(&self, class: usize, mut surplus: Surplus) -> usize {
         let mut pages = 0;
+        // Between a magazine's rounds leaving the depot's count and reaching
+        // the slabs they are in neither; a reading stamp met then is refused.
+        let depot = &self.depots[class];
+        depot.retiring.fetch_add(1, Ordering::SeqCst);
         loop {
             let magazine = unsafe { surplus.filled.pop() };
             if magazine.is_null() {
@@ -561,12 +584,13 @@ impl<B: Backing> Kmem<B> {
             // SAFETY: a detached magazine is the caller's.
             unsafe {
                 let held = rounds(magazine);
-                self.depots[class].rounds.fetch_sub(held, Ordering::Relaxed);
+                depot.rounds.fetch_sub(held, Ordering::SeqCst);
                 let objects = core::slice::from_raw_parts(round(magazine, 0), held);
                 pages += self.classes[class].put(objects, &self.backing, &self.descriptors);
                 pages += self.free_magazine(magazine);
             }
         }
+        depot.retiring.fetch_sub(1, Ordering::SeqCst);
         loop {
             let magazine = unsafe { surplus.empty.pop() };
             if magazine.is_null() {
@@ -676,6 +700,60 @@ impl<B: Backing> Kmem<B> {
     #[cfg(test)]
     pub fn hold_depot(&self, class: usize) -> impl Sized + '_ {
         self.depots[class].state.lock()
+    }
+
+    /// Hold CPU `cpu`'s magazine lock, as that CPU inside an allocation holds it.
+    #[cfg(test)]
+    pub fn hold_cpu(&self, cpu: usize) -> impl Sized + '_ {
+        self.slot(cpu).expect("a registered CPU").lock.lock()
+    }
+
+    /// Count a retire of class `class` in progress until the guard drops, as
+    /// one between its rounds leaving the depot's count and reaching the slabs.
+    #[cfg(test)]
+    pub fn hold_retire(&self, class: usize) -> impl Sized + '_ {
+        struct Retiring<'a>(&'a AtomicUsize);
+        impl Drop for Retiring<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let retiring = &self.depots[class].retiring;
+        retiring.fetch_add(1, Ordering::SeqCst);
+        Retiring(retiring)
+    }
+
+    /// Class `class`'s slabs, live objects and empty slabs as one state, for
+    /// a suite memory reading's release (DEV-158(2)(a)); `None` when a lock
+    /// it needs is busy or a retire is in progress, which leaves the
+    /// reading's release incomplete.
+    ///
+    /// Live objects are the objects the slabs handed out less the rounds in
+    /// the depot and in each CPU's magazines. The depot's lock and the
+    /// class's slab lock are held for the whole read: an object then moves
+    /// between the slabs and a magazine only on a CPU holding its own lock,
+    /// which the read takes with `try_lock`, so each CPU's rounds are read
+    /// with no move of that CPU's in progress, and a move of one CPU's rounds
+    /// changes the live count by the same amount. A retire takes its rounds
+    /// off the depot's count before the slabs get them back, outside both
+    /// locks; one in progress (`retiring`, read after the rounds) would have
+    /// the read count those rounds live, so it gives no state.
+    pub fn class_live(&self, class: usize) -> Option<ClassLive> {
+        let depot = &self.depots[class];
+        let _depot = depot.state.try_lock()?;
+        self.classes[class].read_locked(|stats| {
+            let mut held = depot.rounds.load(Ordering::SeqCst);
+            for cpu in 0..self.slot_count() {
+                let Some(caches) = self.slot(cpu) else { continue };
+                let pairs = caches.lock.try_lock()?;
+                // SAFETY: the magazines are the CPU's, under its lock.
+                held += unsafe { rounds(pairs[class].loaded) + rounds(pairs[class].previous) };
+            }
+            if depot.retiring.load(Ordering::SeqCst) != 0 {
+                return None;
+            }
+            Some(ClassLive { slabs: stats.slabs, live: stats.objects.checked_sub(held)?, empty: stats.empty })
+        })?
     }
 
     /// Return class `class`'s depot magazines to its slabs (7.2 step 3), if
