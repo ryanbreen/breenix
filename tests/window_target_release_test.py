@@ -27,8 +27,21 @@ capture's pin let go of after DESTROY; device work still holding the resource
 when DESTROY lets go. A control: a holder that is not the last one does not free
 the frames under the capture still copying them.
 
+The review of 450cfad8f added three cases:
+  - a capture whose copy ends while DESTROY, having taken the window out of the
+    registry, still holds the buffer's reference to unmap it. The capture is
+    then not the last holder, and must still return only once the frames are
+    free (a second thread plays DESTROY, which lets go once the capture has
+    finished or is waiting);
+  - a caught signal pending through the wait: the wait goes on until the frames
+    are free, so the operation never reports success with them held; a kill
+    ends it;
+  - a device whose reset failed, which keeps every receipt for DMA safety: the
+    wait ends with EIO instead of never ending.
+
 A source check requires DESTROY, CAPTURE, RESIZE and RELEASE_REMNANT
-(kernel/src/window/ops.rs) to let go through that path.
+(kernel/src/window/ops.rs) to let go through that path, and DESTROY, RESIZE
+and RELEASE_REMNANT to mark the buffers let go while they hold the registry.
 
 Run with the repository's toolchain (rust-toolchain.toml): rustc --test.
 """
@@ -67,12 +80,21 @@ present_rs = (ROOT / "kernel/src/window/present.rs").read_text()
 has_release = "pub fn release(" in targets_rs
 target_items = [block(targets_rs, "pub struct Target {"), block(targets_rs, "impl Drop for Target {"),
                 block(targets_rs, "struct Context {")]
-if "fn end(" in targets_rs:
-    target_items.append("impl Target {\n" + function(targets_rs, "end") + "\n}")
+if "struct Retire {" in targets_rs:
+    target_items.append(block(targets_rs, "struct Retire {"))
+    target_items += re.findall(r"^const (?:NOT_ENDED|NO_RECEIPT): u64 = [^;]+;", targets_rs, re.M)
+methods = [function(targets_rs, name) for name in ["end", "let_go"] if "fn " + name + "(" in targets_rs]
+if methods:
+    target_items.append("impl Target {\n" + "\n".join(methods) + "\n}")
 if has_release:
-    target_items.append(function(targets_rs, "release").replace("pub fn release(", "pub fn release(", 1))
-    if "fn wait_receipts(" in targets_rs:
-        target_items.append(function(targets_rs, "wait_receipts"))
+    target_items.append(function(targets_rs, "release"))
+    for helper in ["wait_receipts", "wait_freed", "finish_read"]:
+        if "fn " + helper + "(" in targets_rs:
+            target_items.append(function(targets_rs, helper))
+# What a capture does with its pin's reference when the copy ends.
+has_finish_read = "fn finish_read(" in targets_rs
+# Whether the release path reports how its wait ended.
+release_reports = has_release and "-> Result<" in function(targets_rs, "release").split("{", 1)[0]
 core_fns = [function(gpu_rs, name) for name in ["unhold", "free_if_unused", "retire_if_unused", "queue_retirement"]]
 destroy = function(gpu_rs, "destroy_resource")
 
@@ -88,9 +110,16 @@ for name, (source, marker) in SITES.items():
     body = block(source, marker)
     if not re.search(r"window_targets::release\(|\brelease_targets\(|\.finish\(\)", body):
         missing.append(name)
-pin_finish = "fn finish(" in present_rs and "window_targets::release(" in block(present_rs, "impl Pin {")
+pin_finish = "fn finish(" in present_rs and "window_targets::finish_read(" in block(present_rs, "impl Pin {")
 if "capture" not in missing and not pin_finish:
-    missing.append("capture (Pin::finish)")
+    missing.append("capture (Pin::finish through window_targets::finish_read)")
+# The window lets go of its buffers where it holds the registry, so a capture that ends
+# while the operation still unmaps them knows to wait.
+unmarked = []
+for name in ["destroy", "resize", "release_remnant"]:
+    source, marker = SITES[name]
+    if ".let_go()" not in block(source, marker):
+        unmarked.append(name)
 
 harness = r'''
 #![allow(dead_code, unused_imports, unused_variables, unused_mut, unexpected_cfgs, unused_parens)]
@@ -98,11 +127,19 @@ extern crate alloc;
 use alloc::sync::Arc;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
 /// Frames of every live stand-in backing.
 static FRAMES: AtomicI64 = AtomicI64::new(0);
 static POLLS: AtomicUsize = AtomicUsize::new(0);
+/// A caught signal, or a kill, pending for the waiting thread.
+static CAUGHT: AtomicBool = AtomicBool::new(false);
+static KILLED: AtomicBool = AtomicBool::new(false);
+const EINTR: i64 = 4;
+const EIO: i64 = 5;
+mod syscall {
+    pub fn fatal_signal_pending() -> bool { super::KILLED.load(super::Ordering::SeqCst) }
+}
 
 pub struct Pages(i64);
 impl Pages {
@@ -153,6 +190,11 @@ pub struct Core {
     retirement_slots: usize, backlog: VecDeque<(u64, Request)>, epoch: u64, next_serial: u64,
     /// Resources a submission in flight holds; its completion ends the hold.
     in_flight: Vec<u32>,
+    /// A reset that did not complete: the device may still use what it was given, so
+    /// nothing it holds is answered or released.
+    wedged: Option<()>,
+    /// Checks the device lets pass before it answers.
+    slow: u32,
 }
 impl Core {
     fn can_queue(&self, _req: &Request) -> bool { true }
@@ -170,6 +212,13 @@ impl Core {
     /// The device answers what it holds; `kgpu` reaps it: a submission's holds end, and an
     /// answered request is dropped (its kept backing with it) before its receipt goes.
     fn device_answers(&mut self) {
+        if self.wedged.is_some() {
+            return;
+        }
+        if self.slow > 0 {
+            self.slow -= 1;
+            return;
+        }
         for id in core::mem::take(&mut self.in_flight) {
             self.unhold(id);
         }
@@ -186,11 +235,17 @@ fn with_core<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
     CORE.lock().unwrap().as_mut().map(f)
 }
 pub enum Stop { Timeout, Interrupted }
-/// As production `wait_for`: each check first takes the device's completions.
-fn wait_for<T>(_deadline: Option<u64>, _interruptible: bool, mut f: impl FnMut(&mut Core) -> Option<T>) -> Result<T, Stop> {
-    for _ in 0..64 {
+/// As production `wait_for`: each check first takes the device's completions, and an
+/// interruptible wait ends on a caught signal or a kill (`check_signals_for_wait`). Between
+/// checks the thread yields, so another holder can run.
+fn wait_for<T>(_deadline: Option<u64>, interruptible: bool, mut f: impl FnMut(&mut Core) -> Option<T>) -> Result<T, Stop> {
+    for _ in 0..200_000 {
         POLLS.fetch_add(1, Ordering::SeqCst);
         if let Some(found) = with_core(|c| { c.device_answers(); f(c) }).flatten() { return Ok(found); }
+        if interruptible && (CAUGHT.load(Ordering::SeqCst) || KILLED.load(Ordering::SeqCst)) {
+            return Err(Stop::Interrupted);
+        }
+        std::thread::yield_now();
     }
     panic!("a wait never ended");
 }
@@ -208,9 +263,11 @@ fn window() -> (i64, [Arc<Target>; 2]) {
     let old = CORE.lock().unwrap().take();
     drop(old);
     let base = frames();
+    CAUGHT.store(false, Ordering::SeqCst);
+    KILLED.store(false, Ordering::SeqCst);
     *CORE.lock().unwrap() = Some(Core {
         resources: Rows::new(), procs: Rows::new(), syncs: Rows::new(), retirement_slots: 0,
-        backlog: VecDeque::new(), epoch: 1, next_serial: 100, in_flight: Vec::new(),
+        backlog: VecDeque::new(), epoch: 1, next_serial: 100, in_flight: Vec::new(), wedged: None, slow: 0,
     });
     let context = Arc::new(Context { owner: OWNER, handle: 1, id: 1 });
     let made = [1u32, 2].map(|id| {
@@ -231,9 +288,20 @@ fn window() -> (i64, [Arc<Target>; 2]) {
     (base, made)
 }
 
-/// What the window layer does with a reference it lets go of.
-fn let_go(target: Arc<Target>) {
+/// What the window layer does with a reference it lets go of; the error its wait ended
+/// with, if the path reports one.
+fn let_go(target: Arc<Target>) -> Option<i64> {
     @@LET_GO@@
+}
+
+/// What a capture does with its pin's reference once the copy ends.
+fn finish(target: Arc<Target>) -> Option<i64> {
+    @@FINISH@@
+}
+
+/// The window takes the buffer out of its registry (DESTROY, RESIZE, RELEASE_REMNANT).
+fn mark_let_go(target: &Target) {
+    @@MARK@@
 }
 
 fn frames() -> i64 { FRAMES.load(Ordering::SeqCst) }
@@ -253,11 +321,13 @@ fn a_capture_finishing_after_destroy_frees_the_frames() {
     let (before, [a, b]) = window();
     let pinned = a.clone();
     // DESTROY lets go of both buffers while the capture's pin still copies buffer a.
+    mark_let_go(&a);
+    mark_let_go(&b);
     let_go(a);
     let_go(b);
     assert_eq!(frames() - before, 256, "DESTROY freed the buffer a capture was still copying, or kept the other");
     // The copy ends.
-    let_go(pinned);
+    finish(pinned);
     let held = frames() - before;
     assert_eq!(held, 0, "the capture returned with {held} frames of the destroyed window's buffer still held");
 }
@@ -280,6 +350,63 @@ fn control_the_device_answer_is_what_frees_the_frames() {
     with_core(|c| c.device_answers());
     assert_eq!(frames() - before, 0, "the stand-in device does not free what it answers");
 }
+
+#[test]
+fn a_capture_finishing_while_destroy_still_unmaps_waits_for_the_frames() {
+    let (before, [a, b]) = window();
+    let pinned = a.clone();
+    // DESTROY took the window out of the registry and is unmapping its buffers: it still
+    // holds both references when the capture's copy of buffer a ends.
+    mark_let_go(&a);
+    mark_let_go(&b);
+    let polls = POLLS.load(Ordering::SeqCst);
+    let capture = std::thread::spawn(move || {
+        finish(pinned);
+        frames() - before
+    });
+    // DESTROY's unmapping ends once the capture has returned or is waiting.
+    while !capture.is_finished() && POLLS.load(Ordering::SeqCst) == polls {
+        std::thread::yield_now();
+    }
+    let_go(a);
+    let held = capture.join().unwrap();
+    assert_eq!(held, 256, "the capture returned with {} frames of buffer a still held; only buffer b's 256 are \
+        DESTROY's still", held);
+    let_go(b);
+    assert_eq!(frames() - before, 0, "DESTROY returned with buffer b's frames held");
+}
+
+#[test]
+fn a_caught_signal_does_not_end_the_wait_with_the_frames_held() {
+    let (before, [a, b]) = window();
+    // The signal is pending before the device answers each unref.
+    CAUGHT.store(true, Ordering::SeqCst);
+    with_core(|c| c.slow = 3);
+    let ended = [let_go(a), { with_core(|c| c.slow = 3); let_go(b) }];
+    let held = frames() - before;
+    assert_eq!(held, 0, "with a caught signal pending, DESTROY returned ({ended:?}) with {held} frames still held");
+}
+
+#[test]
+fn a_kill_ends_the_wait() {
+    let (before, [a, b]) = window();
+    // The device answers nothing; only the kill can end the wait.
+    with_core(|c| c.wedged = Some(()));
+    KILLED.store(true, Ordering::SeqCst);
+    let ended = let_go(a);
+    let_go(b);
+    assert!(ended.is_some() || frames() - before == 0, "a killed waiter's release reported success with frames held");
+}
+
+#[test]
+fn a_failed_reset_ends_the_wait_with_eio_and_keeps_the_frames() {
+    let (before, [a, b]) = window();
+    // The reset did not complete: every receipt stays for DMA safety, and nothing is answered.
+    with_core(|c| c.wedged = Some(()));
+    let ended = [let_go(a), let_go(b)];
+    assert_eq!(ended, [Some(EIO), Some(EIO)], "a release on a device whose reset failed must end with EIO");
+    assert_eq!(frames() - before, 512, "frames a wedged device may still use were freed");
+}
 '''
 
 target_src = "\n\n".join(target_items)
@@ -290,13 +417,19 @@ init = ", ".join(
      "bytes": "bytes: 1 << 20"}.get(f, f + ": Default::default()") for f in fields)
 target_src += "\nfn make_target(context: Arc<Context>, id: u32, handle: u64) -> Arc<Target> {\n    Arc::new(Target { " + init + " })\n}\n"
 
-let_go = "release([target]);" if has_release else "drop(target);"
+call = "release([target])" if has_release else "drop(target)"
 if has_release and "targets: impl IntoIterator" not in function(targets_rs, "release"):
-    let_go = "release(target);"
+    call = "release(target)"
+let_go = (call + ".err().map(|e| e as i64)") if release_reports else ("{ " + call + "; None }")
+# Before finish_read, a capture let go of its pin's reference the way DESTROY did.
+finish = "finish_read(target).err().map(|e| e as i64)" if has_finish_read else let_go
+mark = "target.let_go();" if "fn let_go(" in targets_rs else "let _ = target;"
 harness = (harness.replace("@@CORE_FNS@@", "\n".join(core_fns))
            .replace("@@DESTROY@@", destroy)
            .replace("@@TARGET@@", target_src)
-           .replace("@@LET_GO@@", let_go))
+           .replace("@@LET_GO@@", let_go)
+           .replace("@@FINISH@@", finish)
+           .replace("@@MARK@@", mark))
 
 with tempfile.TemporaryDirectory(prefix="breenix-window-release-") as tmp:
     test = Path(tmp) / "window_release.rs"
@@ -308,4 +441,7 @@ with tempfile.TemporaryDirectory(prefix="breenix-window-release-") as tmp:
 if missing:
     print("FAIL: these window operations let go of a buffer without waiting for its frames "
           "(no window_targets::release): " + ", ".join(missing))
-sys.exit(1 if behavior or missing else 0)
+if unmarked:
+    print("FAIL: these window operations take buffers out of the registry without marking them let go "
+          "(no .let_go()), so a capture ending meanwhile does not wait: " + ", ".join(unmarked))
+sys.exit(1 if behavior or missing or unmarked else 0)
