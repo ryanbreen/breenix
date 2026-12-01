@@ -222,6 +222,34 @@ again. With the magazines empty the copy comes from `SlabCache::take`, which tak
 magazine the allocation built and anything the move freed. Either slab release being incomplete is
 EAGAIN. tests/gpu_core_table_release_test.py (the 256-row peak given back) still passes.
 
+The check was then widened to the core's own `release_spare` over a stand-in core whose 7 tables
+(6 `Rows` and the backlog) copy into one size class, since a magazine refill after one copy can grow
+a page the later copies take rounds from. It is red at 65d531d4a's order (10 of 96 churns hold one
+or two more pages) and passes at this order: the refill's page holds copies at both readings alike.
+
+### Acceptance boot: churn still fails (not closed)
+
+One ARM64 QEMU boot at 89b20c961 (kernel and userspace as c4ef0a93a), processes, breengel and
+gui-apps in the phase 2 order, 5:24 to 5:30 PM ET, evidence in
+`~/Library/Caches/fastr-rollout/2026-12-01/churnslab/` (prediction.md written before it). Scored with
+`scripts/suite-sequence.py score processes,breengel,gui-apps`: 1 of 3 suites passed.
+
+- processes: 154 of 154, memory/reclaimed PASS (counted 38).
+- breengel: 400 of 401, memory/reclaimed PASS (counted 47). windows/churn FAILED with the third
+  pass's figure: "after 100 cycles MemFree changed by -4 kB; frames gained by allocation site: 1 at
+  memory/kmem.rs:164".
+- gui-apps: 74 of 74, memory/reclaimed FAIL, counted 55 against 48 (free_short 50; the third pass
+  counted 42). Its owners moved other +43 and user_pages +8 (third pass: +35 and +5).
+
+The prediction failed. The op 6 placement the check reproduces is a real defect, and its fix stays,
+but it is not what holds churn's page: the boot reads the same page with it fixed. The case's report
+names sites, not slab classes, and the boot's census has no row count for the core's answers table
+(`done`), so the page's class and owner are not in the records. What would settle it is a slab-class
+diff in the case's failure report (live objects and slabs per class, read beside each frames report),
+which is a change to the userspace case. That is outside this kernel lane. One boot cannot say
+whether gui-apps' 55 comes from this change: the change moves only where an exact table copy lands
+and adds a slab release, and its user_pages growth is not slab memory.
+
 ## Acceptance result
 
 The kernel and userspace trees at this branch's head match 788d634cb, the first acceptance boot's head
