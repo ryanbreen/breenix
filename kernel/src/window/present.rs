@@ -40,6 +40,14 @@ impl Pin {
     pub fn mem(&self) -> &Target {
         &self.mem
     }
+
+    /// Unpin, and when this pin held the buffer's last reference (its window destroyed or
+    /// resized meanwhile), return once its frames are free (section 17.3).
+    pub fn finish(self) {
+        let mem = self.mem.clone();
+        drop(self);
+        crate::gpu::window_targets::release([mem]);
+    }
 }
 
 impl Drop for Pin {

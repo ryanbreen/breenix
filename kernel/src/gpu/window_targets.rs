@@ -140,9 +140,64 @@ pub struct Target {
     width: u32,
     height: u32,
     bytes: u64,
+    /// The handle and the window's hold are gone (`end`).
+    ended: bool,
+}
+
+/// Let go of window buffers. The holder that lets go of a buffer's last reference waits,
+/// killably, until the device has answered the buffer's unref, so its backing frames are
+/// free when this returns: a destroyed or resized window's buffers are freed by DESTROY or
+/// RESIZE, or when the capture still copying one ends (section 17.3). A buffer that device
+/// work still holds is freed when that work ends, and the wait covers it too.
+pub fn release(targets: impl IntoIterator<Item = Arc<Target>>) {
+    let mut receipts = [0u64; 4];
+    let mut n = 0;
+    for target in targets {
+        // `into_inner` hands the value to exactly one of the holders releasing it.
+        let Some(mut target) = Arc::into_inner(target) else { continue };
+        if let Some(serial) = target.end() {
+            if n == receipts.len() {
+                wait_receipts(&receipts[..n]);
+                n = 0;
+            }
+            receipts[n] = serial;
+            n += 1;
+        }
+    }
+    wait_receipts(&receipts[..n]);
+}
+
+/// Wait until the device has answered each unref in `receipts`. Its request keeps the backing
+/// until the answer is reaped, under the core's lock, before the receipt goes. A signal ends
+/// the wait: the frames are then freed when the answer arrives.
+fn wait_receipts(receipts: &[u64]) {
+    if receipts.is_empty() {
+        return;
+    }
+    let _ = wait_for(None, true, |c| receipts.iter().all(|serial| !c.syncs.contains_key(serial)).then_some(()));
 }
 
 impl Target {
+    /// Remove the owner's handle and end the window's hold. Returns the receipt of the unref
+    /// that frees the backing: queued now when no other hold remains, or the one
+    /// reserved at creation, which the last hold's end will queue.
+    fn end(&mut self) -> Option<u64> {
+        if core::mem::replace(&mut self.ended, true) {
+            return None;
+        }
+        let _ = destroy_resource(self.context.owner, self.handle);
+        let receipt = with_core(|c| {
+            let reserved = c.resources.get_mut(&self.id).and_then(|r| {
+                r.window_owner_hold = false;
+                r.holds = r.holds.saturating_sub(1);
+                r.unref.as_ref().map(|(serial, _)| *serial)
+            });
+            c.retire_if_unused(self.id).or(reserved)
+        }).flatten();
+        notify();
+        receipt
+    }
+
     pub fn new(owner: u64, width: u32, height: u32) -> Result<Arc<Self>, i32> {
         Self::make(owner, width, height).map_err(|e| e as i32)
     }
@@ -175,7 +230,7 @@ impl Target {
                 return Err(error);
             }
         };
-        let target = Arc::try_new(Self { context, id, handle, width, height, bytes: bytes as u64 })
+        let target = Arc::try_new(Self { context, id, handle, width, height, bytes: bytes as u64, ended: false })
             .map_err(|_| ENOMEM)?;
         let pairs = with_core(|c| {
             let proc = c.procs.get(&owner).ok_or(EIO)?;
@@ -492,14 +547,10 @@ impl Target {
     }
 }
 
+/// A reference dropped rather than passed to [`release`] queues the unref without waiting.
 impl Drop for Target {
     fn drop(&mut self) {
-        let _ = destroy_resource(self.context.owner,self.handle);
-        with_core(|c| {
-            if let Some(r) = c.resources.get_mut(&self.id) { r.window_owner_hold = false; }
-            c.unhold(self.id);
-        });
-        notify();
+        let _ = self.end();
     }
 }
 
