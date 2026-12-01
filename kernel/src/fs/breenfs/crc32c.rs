@@ -101,7 +101,9 @@ macro_rules! fold {
     }};
 }
 
-/// Slicing-by-8.
+/// Slicing-by-8. Not inlined, so the routine has one address, which
+/// `routine` returns and a check compares.
+#[inline(never)]
 pub fn update_table(crc: u32, bytes: &[u8]) -> u32 {
     fold!(crc, bytes, table_word, table_byte)
 }
@@ -158,6 +160,7 @@ mod hardware {
 /// The CPU running this implements it (`hardware_available` returned true).
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 #[cfg_attr(target_arch = "aarch64", target_feature(enable = "crc"))]
+#[inline(never)]
 pub unsafe fn update_hardware(crc: u32, bytes: &[u8]) -> u32 {
     fold!(crc, bytes, hardware::word, hardware::byte)
 }
@@ -211,13 +214,24 @@ fn cpu_reports_crc32c() -> bool {
     false
 }
 
-fn update(crc: u32, bytes: &[u8]) -> u32 {
+/// A routine that advances a running CRC-32C value over bytes.
+pub type Routine = unsafe fn(u32, &[u8]) -> u32;
+
+/// The routine `Crc32c` and `checksum` run on this CPU: `update_hardware`
+/// when `hardware_available`, else `update_table`. They reach a routine only
+/// through this choice, so a check of it is a check of theirs.
+pub fn routine() -> Routine {
     #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     if hardware_available() {
-        // SAFETY: hardware_available read the CPU and found the instruction.
-        return unsafe { update_hardware(crc, bytes) };
+        return update_hardware;
     }
-    update_table(crc, bytes)
+    update_table
+}
+
+fn update(crc: u32, bytes: &[u8]) -> u32 {
+    // SAFETY: `routine` returns `update_hardware` only when
+    // `hardware_available` read the CPU and found the instruction.
+    unsafe { routine()(crc, bytes) }
 }
 
 /// An unfinished CRC-32C calculation.
