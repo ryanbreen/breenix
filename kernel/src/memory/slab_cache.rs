@@ -215,13 +215,12 @@ const _: () = assert!(core::mem::size_of::<Slab>() <= DESCRIPTOR_BYTES);
 
 struct List {
     head: *mut Slab,
-    tail: *mut Slab,
     len: usize,
 }
 
 impl List {
     const fn new() -> Self {
-        Self { head: ptr::null_mut(), tail: ptr::null_mut(), len: 0 }
+        Self { head: ptr::null_mut(), len: 0 }
     }
 
     unsafe fn link(&mut self, slab: *mut Slab, on: u32) {
@@ -231,27 +230,9 @@ impl List {
             (*slab).on = on;
             if !self.head.is_null() {
                 (*self.head).prev = slab;
-            } else {
-                self.tail = slab;
             }
         }
         self.head = slab;
-        self.len += 1;
-    }
-
-    /// Link `slab` at the list's tail.
-    unsafe fn link_tail(&mut self, slab: *mut Slab, on: u32) {
-        unsafe {
-            (*slab).prev = self.tail;
-            (*slab).next = ptr::null_mut();
-            (*slab).on = on;
-            if !self.tail.is_null() {
-                (*self.tail).next = slab;
-            } else {
-                self.head = slab;
-            }
-        }
-        self.tail = slab;
         self.len += 1;
     }
 
@@ -263,9 +244,7 @@ impl List {
             } else {
                 (*prev).next = next;
             }
-            if next.is_null() {
-                self.tail = prev;
-            } else {
+            if !next.is_null() {
                 (*next).prev = prev;
             }
         }
@@ -535,17 +514,9 @@ impl SlabCache {
                 object.cast::<*mut u8>().write((*slab).free);
                 (*slab).free = object;
                 (*slab).inuse -= 1;
-                // Keep the partial list roughly fullest first, so refills,
-                // which take its head, fill nearly full slabs and let a
-                // draining slab empty (DEV-141(3)): a slab leaving the full
-                // list is linked first, and a slab already partial that
-                // loses another object moves last.
                 if (*slab).on == FULL {
                     lists.full.remove(slab);
                     lists.partial.link(slab, PARTIAL);
-                } else if (*slab).inuse != self.reserved && lists.partial.tail != slab {
-                    lists.partial.remove(slab);
-                    lists.partial.link_tail(slab, PARTIAL);
                 }
                 if (*slab).inuse == self.reserved {
                     lists.partial.remove(slab);
