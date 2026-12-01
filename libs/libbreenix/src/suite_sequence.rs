@@ -26,8 +26,8 @@
 //!   is removed, and a recorded path that is missing or differs is named in RESET (the
 //!   runner kept no copy to restore it from). Verified appends to pre-existing regular
 //!   files under `/var/log` are running state: RESET reports them separately and leaves
-//!   them intact. UI retention bundles and their ancestor directories stay for raw-disk
-//!   scoring. Other differences remain changes. A RESET with `changed` above 0, or a RESET
+//!   them intact. Disk-only UI bundles, their markers and their ancestor directories stay
+//!   for raw-disk scoring. Other differences remain changes. A RESET with `changed` above 0, or a RESET
 //!   FAIL, means the suite did not start from the state its own boot gives it.
 //! - Before each later suite's START it also waits, up to [`TCP_DRAIN_MS`], until
 //!   `/proc/net/tcp` lists no listener or connection: an earlier suite's connections stay
@@ -64,6 +64,8 @@ use crate::types::Fd;
 pub const LIST: &str = "/etc/breenix/suite-sequence";
 /// The root filesystem as the first suite found it.
 pub const BASELINE: &str = "/etc/breenix/suite-baseline";
+pub(super) const DISK_ONLY_MARKER: &str = "retention.disk-only";
+const RETENTION_BUNDLE: &str = "retention.bundle";
 // Resolved once per process. PID 1 neither reads the private environment nor
 // changes its installed paths. A scoped sequence also owns its executable links.
 struct SequencePaths {
@@ -708,14 +710,24 @@ fn reset(root: &str) -> Result<Reset, String> {
                 new_dirs.push(String::from(path));
                 return true;
             }
-            // The artifact writer freezes one regular file per suite/category/case.
-            if meta.as_ref().is_some_and(|meta| meta.is_file())
-                && Path::new(path).strip_prefix(&ui_artifacts).is_ok_and(|relative| {
-                    relative.ends_with("retention.bundle") && relative.components().count() == 4
-                })
-            {
-                result.retained.push(String::from(path));
-                return false;
+            let file = Path::new(path);
+            if let Some(meta) = meta.filter(|meta| {
+                meta.is_file() && file.strip_prefix(&ui_artifacts)
+                    .is_ok_and(|relative| relative.components().count() == 4)
+            }) {
+                if file.ends_with(RETENTION_BUNDLE)
+                    && std::fs::symlink_metadata(file.with_file_name(DISK_ONLY_MARKER))
+                        .is_ok_and(|marker| marker.is_file() && marker.len() == 0)
+                {
+                    result.retained.push(String::from(path));
+                    return false;
+                }
+                if file.ends_with(DISK_ONLY_MARKER) && meta.len() == 0
+                    && std::fs::symlink_metadata(file.with_file_name(RETENTION_BUNDLE))
+                        .is_ok_and(|bundle| bundle.is_file())
+                {
+                    return false;
+                }
             }
             match std::fs::remove_file(path) {
                 Ok(()) => result.removed += 1,

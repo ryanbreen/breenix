@@ -544,13 +544,13 @@ Each suite starts from the state its own boot gives it:
   RESET reports these files as appended, with their count and up to eight paths separately,
   and leaves them in place. Other differences remain changes.
   <!-- claim-lint:ok: `reset()` in `libs/libbreenix/src/suite_sequence.rs` records `Comparison::Appended` without writing the file; `libs/libbreenix/src/layout.tsv` declares the empty auth.log fixture. -->
-  The reset also leaves regular files at
-  `/var/uitest/<suite>/<category>/<case>/retention.bundle` and the directories needed to
-  reach them. The stopped-image scorer reads only bundles named by
-  `EVIDENCE bundle` records with a `result=disk-only:...` status.
-  RESET reports their count as `retained` when positive and follows it with one
-  RESET_KEEP line per bundle. Other new files and directories under `/var/uitest`,
-  including the individual artifacts used to build each bundle, follow ordinary cleanup.
+  When publishing a `result=disk-only:...` evidence record for a completed UI bundle,
+  the publisher creates an empty `retention.disk-only` file beside the synced bundle.
+  The reset keeps a regular `/var/uitest/<suite>/<category>/<case>/retention.bundle` with
+  its marker and the directories needed to reach them. RESET reports the kept bundle
+  count as `retained` when positive, with one RESET_KEEP line per kept bundle.
+  Unmarked case directories and other new paths under `/var/uitest` follow ordinary
+  cleanup. The stopped-image scorer selects bundles from the disk-only serial records.
   Fixtures the launcher stages (the SDK suite's host results) are on the disk before the
   baseline, so they stay.
 - **Network.** An earlier suite's TCP connections outlive its processes: TIME_WAIT keeps a
