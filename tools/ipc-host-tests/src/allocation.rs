@@ -471,3 +471,39 @@ fn a_marked_thread_cannot_grow_the_table_past_execs_room() {
     }
     assert!(failures.is_empty(), "past exec's kill:\n{}", failures.join("\n"));
 }
+
+/// DEV-138: the table init and a spawned child start with
+/// (`FdTable::try_with_console`) holds descriptors 0, 1 and 2 on the
+/// console, the same entries `FdTable::new` makes, and no other. Short of
+/// memory at any of its allocations, it refuses with ENOMEM instead of
+/// stopping the kernel.
+#[test]
+fn a_table_with_no_parent_starts_with_the_console_descriptors() {
+    use crate::fd::{FdKind, FdTable};
+    use crate::syscall_errno::ENOMEM;
+    let mut refusals = 0;
+    let table = loop {
+        match with_budget(refusals, FdTable::try_with_console) {
+            Ok(table) => break table,
+            Err(error) => {
+                assert_eq!(error, ENOMEM, "refusal {refusals} gave {error}, not ENOMEM");
+                refusals += 1;
+                assert!(refusals < 32, "the constructor never completed");
+            }
+        }
+    };
+    // Three open file descriptions and the shared table, at least.
+    assert!(refusals >= 4, "only {refusals} allocations were refused before the table was built");
+    let boot = FdTable::new();
+    assert_eq!(table.open_fd_count(), 3, "the table holds {} descriptors, not 3", table.open_fd_count());
+    for fd in 0..3 {
+        let (made, expected) = (table.get(fd).expect("a console descriptor"), boot.get(fd).unwrap());
+        assert!(matches!(made.kind, FdKind::StdIo(n) if n == fd), "fd {fd} is {:?}, not StdIo({fd})", made.kind);
+        assert_eq!(
+            (made.flags, made.status_flags(), made.readable(), made.writable()),
+            (expected.flags, expected.status_flags(), expected.readable(), expected.writable()),
+            "fd {fd}'s flags or access differ from FdTable::new's"
+        );
+    }
+    assert!(table.get(3).is_none(), "the table holds a descriptor past stderr");
+}

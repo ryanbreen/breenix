@@ -808,6 +808,13 @@ impl FdTable {
         Self::try_from_inner(FdTableInner::try_empty()?)
     }
 
+    /// The table of a process with no table to inherit (init, and a spawned
+    /// child): descriptors 0, 1 and 2 on the console, as `new` gives, or
+    /// ENOMEM before anything is published.
+    pub(crate) fn try_with_console() -> Result<Self, i32> {
+        Self::try_from_inner(FdTableInner::try_with_console()?)
+    }
+
     fn from_inner(inner: FdTableInner) -> Self {
         Self {
             shared: Arc::new(SharedFdTable {
@@ -1097,6 +1104,16 @@ impl FdTableInner {
         table.fds[STDOUT as usize] = Some(FileDescriptor::new(FdKind::StdIo(STDOUT)));
         table.fds[STDERR as usize] = Some(FileDescriptor::new(FdKind::StdIo(STDERR)));
         table
+    }
+
+    /// `new`, giving ENOMEM rather than a panic when the slots or an open
+    /// file description cannot be allocated.
+    fn try_with_console() -> Result<Self, i32> {
+        let mut table = Self::try_empty()?;
+        table.fds[STDIN as usize] = Some(FileDescriptor::try_with_flags(FdKind::StdIo(STDIN), 0, 0)?);
+        table.fds[STDOUT as usize] = Some(FileDescriptor::try_with_flags(FdKind::StdIo(STDOUT), 0, 0)?);
+        table.fds[STDERR as usize] = Some(FileDescriptor::try_with_flags(FdKind::StdIo(STDERR), 0, 0)?);
+        Ok(table)
     }
 
     /// A table with no descriptors.

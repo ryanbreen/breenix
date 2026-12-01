@@ -1194,7 +1194,7 @@ impl ProcessManager {
         }
 
         let row_name = crate::task::fallible::try_string(&name).map_err(|_| "process allocation failed")?;
-        let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
+        let fds = crate::ipc::fd::FdTable::try_with_console().map_err(|_| "process allocation failed")?;
         let mut process = Process::try_new(pid, row_name, loaded_elf.entry_point, fds)
             .map_err(|_| "process allocation failed")?;
         // The exit's room on the reclaim queue, held from before publication (E1-13c).
@@ -1692,7 +1692,7 @@ impl ProcessManager {
         // The runtime constructor and name copy, refused before the row is
         // published (E1-13), as x86-64's build does.
         let row_name = crate::task::fallible::try_string(&name).map_err(|_| "process allocation failed")?;
-        let fds = crate::ipc::fd::FdTable::try_empty().map_err(|_| "process allocation failed")?;
+        let fds = crate::ipc::fd::FdTable::try_with_console().map_err(|_| "process allocation failed")?;
         let mut process = Process::try_new(pid, row_name, entry_point, fds)
             .map_err(|_| "process allocation failed")?;
         // The exit's room on the reclaim queue, held from before publication (E1-13c).
