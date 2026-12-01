@@ -70,7 +70,8 @@ ITEMS = [
     'struct DirectMap;', 'impl DmaMemory for DirectMap', 'struct DeviceQueue', 'impl DeviceQueue',
     'fn with_engine<R>(', 'fn drain_device(', 'fn stop_device(', 'struct TransferFailure',
     'fn request_error_reason(', "enum Data<'a>", 'fn transfer(', 'fn wait_for_slot(',
-    'pub fn write_sectors(', 'pub fn flush(', 'fn report_queue_state(', 'pub fn handle_interrupt(',
+    'pub fn write_sectors(', 'pub fn flush(', 'fn block_mmio_virt_base(',
+    'fn report_queue_state(', 'pub fn handle_interrupt(',
 ]
 # Present on some heads only.
 OPTIONAL = ['fn owner_tags(', 'fn drain_after_release(', 'fn complete_token(', 'fn wake_all_slots(']
@@ -346,7 +347,6 @@ fn report_slow_request(_: u32, _: u64) {}
 fn device_count() -> usize { 1 }
 fn irq_completion_available() -> bool { true }
 const MMIO_BASE: usize = 0x1000;
-fn block_mmio_virt_base(_: &BlockDeviceState) -> u64 { MMIO_BASE as u64 }
 static STATE: OnceLock<BlockDeviceState> = OnceLock::new();
 fn block_device_state(_: usize) -> Result<&'static BlockDeviceState, &'static str> { STATE.get().ok_or("no device") }
 
@@ -439,7 +439,8 @@ fn setup(device_features: u64) {
     let engine = BlkQueue::new(ring, SIZE, limits, &storage).expect("engine");
     let chain_bytes = engine.chain_bytes();
     *QUEUES[0].engine.lock() = Some(engine);
-    let _ = STATE.set(BlockDeviceState { base: MMIO_BASE as u64, capacity: 4096, device_features, slot: 0, chain_bytes });
+    let device = VirtioMmioDevice::probe(MMIO_BASE as u64).expect("block device");
+    let _ = STATE.set(BlockDeviceState { device, capacity: 4096, device_features, slot: 0, chain_bytes });
     *DEVICE.lock().unwrap() = Some(Device { base: base as usize, size: SIZE, avail: layout.avail, used: layout.used, seen: 0, taken: Vec::new(), used_idx: 0, disk: vec![0; 4096 * 512], log: Vec::new() });
 }
 
