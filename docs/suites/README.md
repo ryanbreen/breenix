@@ -290,6 +290,24 @@ SUITE <id> MEMORY reclaimed=PASS|FAIL free_before=<pages> free_after=<pages> all
   `settle_ms` how long the sample waited, both waits together. The proc row
   `reclaim outstanding` reports the row-owned receipt count, including reaped tombstones, receipts awaiting
   publication and receipts temporarily removed from the queues by a drain.
+- A cache's clean contents are not the suite's. Before each reading the runner releases its own
+  allocation cache and asks the kernel, through test control op 6 `RELEASE_CACHES`, to drop
+  the block cache's clean, unpinned entries and then give back the slab layer's cached objects
+  (DEV-139). ext2 reads go through that cache as 512-byte device sectors, which it keeps as slab
+  objects within its RAM/32 bound, so they count in `other`: the console suite's getty and chvt
+  cases left 610 to 635 pages of them. Released, their slab pages stay in the CPUs' magazines and
+  the depot until those go back to the slabs (79 pages short with the release alone). The span
+  arenas' kept spans and the page caches are not touched, so both readings hold them alike; the
+  kernel's full reclaim path also gives back a kept 2 MiB span, which made one reading 546 pages
+  short. Live kernel objects still count.
+- A reading is taken only after a complete release. The op returns EAGAIN when the block
+  cache kept an entry (in use, in flight or dirty; it asks a dirty entry's holder for a commit)
+  or a busy slab lock left rounds or an empty slab behind. A later release could give those
+  back and offset a leak: 20 pages kept at the before reading would let a 49-page leak read
+  29 short and pass. The settle loop releases at each step and holds still only after two
+  complete releases in a row. A release still refused or incomplete when the 5-second wait
+  ends makes that side a `SUITE <id> ERROR memory ...` line, so the verdict is FAIL. A failing
+  record's detail adds `/proc/breenix/kmem`'s lines.
 - The verdict is PASS when `free_after` is at most `allowance` pages below `free_before`.
   The allowance is `MEMORY_RECLAIM_ALLOWANCE_PAGES` in `libs/libbreenix/src/suite_memory.rs`,
   set from the measurement below; only the operator loosens it.

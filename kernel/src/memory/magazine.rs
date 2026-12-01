@@ -627,7 +627,8 @@ impl<B: Backing> Kmem<B> {
     /// Move CPU `cpu`'s magazines into the depots (7.2 steps 1 and 2). With
     /// `wait` false the CPU's lock and each depot's are taken with
     /// `try_lock`; a busy depot leaves that magazine with the CPU. Returns
-    /// false when the CPU's lock was busy.
+    /// false when the CPU's lock was busy or a busy depot left a magazine
+    /// with the CPU.
     pub fn drain(&self, cpu: usize, wait: bool) -> bool {
         let Some(caches) = self.slot(cpu) else {
             return true;
@@ -635,6 +636,7 @@ impl<B: Backing> Kmem<B> {
         let Some(mut pairs) = caches.lock.lock_if(wait) else {
             return false;
         };
+        let mut moved = true;
         for (class, pair) in pairs.iter_mut().enumerate() {
             for magazine in [&mut pair.loaded, &mut pair.previous] {
                 if magazine.is_null() {
@@ -645,10 +647,35 @@ impl<B: Backing> Kmem<B> {
                     // SAFETY: the magazine leaves this CPU for the depot.
                     unsafe { depot.accept(&mut state, *magazine) };
                     *magazine = ptr::null_mut();
+                } else {
+                    moved = false;
                 }
             }
         }
-        true
+        moved
+    }
+
+    /// Give the cached objects back with no target, for a suite's memory
+    /// reading (DEV-139): each CPU's magazines into the depots, then the
+    /// slab shrinker with no target. Its locks are taken with `try_lock`.
+    /// Returns the pages given back and whether the release was complete: a
+    /// busy lock that left a magazine with a CPU, or rounds or an empty slab
+    /// the shrinker could still give back (`reclaimable`), makes it
+    /// incomplete, since a later release could give those back and offset
+    /// a leak between two readings (the review of #3421).
+    pub fn release_cached(&self) -> (usize, bool) {
+        let mut drained = true;
+        for cpu in 0..self.slot_count() {
+            drained &= self.drain(cpu, false);
+        }
+        let pages = self.shrink(usize::MAX);
+        (pages, drained && self.reclaimable() == 0)
+    }
+
+    /// Hold class `class`'s depot lock, as another CPU inside it holds it.
+    #[cfg(test)]
+    pub fn hold_depot(&self, class: usize) -> impl Sized + '_ {
+        self.depots[class].state.lock()
     }
 
     /// Return class `class`'s depot magazines to its slabs (7.2 step 3), if

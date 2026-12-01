@@ -110,7 +110,7 @@ fn check_test_controls(pid: u64) {
     }
     let mut arg = [0u8; 32];
     let mut present = None;
-    for op in 0..=5u32 {
+    for op in 0..=libbreenix::gpu::abi::test_control::LAST {
         for (ptr, len) in [(core::ptr::null_mut(), 0usize), (arg.as_mut_ptr(), arg.len())] {
             // SAFETY: the kernel reads or writes at most `len` bytes of `arg`, a live buffer.
             let ret = unsafe { raw_call(op, ptr, len) };

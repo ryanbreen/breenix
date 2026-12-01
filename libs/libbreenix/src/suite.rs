@@ -1765,6 +1765,16 @@ fn memory_failure_detail(id: &str) {
         }
         Err(error) => emit(&std::format!("SUITE_MEMORY_DETAIL {id} after unavailable={error}")),
     }
+    // The heap's slab classes, magazines and depot: frames the heap holds
+    // with no live object show here and not in the frame owners (DEV-139).
+    match std::fs::read_to_string("/proc/breenix/kmem") {
+        Ok(kmem) => {
+            for line in kmem.lines() {
+                emit(&std::format!("SUITE_MEMORY_DETAIL {id} after kmem {line}"));
+            }
+        }
+        Err(error) => emit(&std::format!("SUITE_MEMORY_DETAIL {id} after kmem unavailable={error}")),
+    }
 }
 
 /// Write one serial line with a single write, so it is never split, starting with

@@ -1,5 +1,5 @@
 //! System cache ownership and scheduler waits (breenfs design section 1.2).
-use super::cache::{bound_for_memory, BufferCache, PressureWait, Wait};
+use super::cache::{bound_for_memory, BufferCache, PressureWait, Release, Wait};
 use crate::task::waitqueue::WaitQueueHead;
 use core::sync::atomic::{compiler_fence, AtomicU64, AtomicUsize, Ordering};
 use spin::Once;
@@ -86,6 +86,12 @@ fn shrinker_count() -> usize {
 
 fn shrinker_scan(target: usize, _ctx: crate::memory::kmem::ReclaimCtx) -> usize {
     CACHE.get().map_or(0, |cache| cache.shrink(target))
+}
+
+/// Give back the system cache's clean, unpinned entries (`release_clean`),
+/// and say what it dropped and kept: 0 and 0 before the cache exists.
+pub fn release_clean() -> Release {
+    CACHE.get().map_or(Release::default(), SystemCache::release_clean)
 }
 
 /// The block cache's reclaim hook, after the slab and span shrinkers E1-6 and

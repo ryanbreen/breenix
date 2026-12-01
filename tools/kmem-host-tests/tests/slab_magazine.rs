@@ -829,3 +829,33 @@ fn a_frame_request_with_no_frame_gets_back_pages_other_cpus_magazines_hold() {
     assert!(returned >= 1, "the slow path gave back {returned} pages");
     assert!(freed >= 1, "the slow path reported {freed} frames, so the frame allocator would not retry");
 }
+
+/// A suite's memory reading (DEV-139) counts only after a release that
+/// reached the cached objects (the review of #3421): what it skipped, a
+/// later release could give back and so offset a leak. With the 64-byte class's depot
+/// lock busy, CPU 1's magazines stay with the CPU and the release reports
+/// itself incomplete; once the lock is free, a release reaches them and
+/// leaves 0 pages the shrinker could still give back (`reclaimable`).
+#[test]
+fn a_release_that_meets_a_busy_depot_lock_is_incomplete() {
+    let world = World::registered(2);
+    let layout = bytes(64);
+    let class = class_of(64, 8).unwrap();
+    world.on(1);
+    let objects: Vec<_> = (0..100).map(|_| world.alloc(layout)).collect();
+    for object in objects {
+        world.free(object, layout);
+    }
+    {
+        let _busy = world.kmem.hold_depot(class);
+        let (_, complete) = world.kmem.release_cached();
+        assert!(!complete, "a release that skipped a busy depot reported itself complete");
+    }
+    assert!(world.kmem.class_stats(class).cpu_rounds > 0, "CPU 1's rounds left it although the depot was busy");
+    let (pages, complete) = world.kmem.release_cached();
+    assert!(complete, "a release with every lock free reported itself incomplete");
+    assert!(pages > 0);
+    let stats = world.kmem.class_stats(class);
+    assert_eq!((stats.cpu_rounds, stats.depot_rounds, stats.slabs.slabs), (0, 0, 0));
+    assert_eq!(world.kmem.reclaimable(), 0, "the release left pages the shrinker could give back");
+}

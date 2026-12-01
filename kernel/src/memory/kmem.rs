@@ -341,6 +341,28 @@ fn slab_scan(target: usize, _ctx: ReclaimCtx) -> usize {
     pages + super::slab::release_empty()
 }
 
+/// The slab layer's cached objects back to the page layer, as reclaim's
+/// `release_freed` gives them back but from each CPU and with no target:
+/// the named caches' empty slabs, then each CPU's magazines into the depots,
+/// the depot magazines to their slabs and the empty slabs
+/// (`Kmem::release_cached`). A suite's memory reading calls it after the
+/// block cache's release (DEV-139), whose freed entries otherwise stay in
+/// magazines and keep their slabs' pages. It leaves the span arenas' kept
+/// spans and the page caches alone, so both readings hold them alike.
+///
+/// Its locks are taken with `try_lock`. Returns whether the release was
+/// complete: false when a busy lock left rounds or an empty slab a later
+/// release could give back, which would offset a leak between two readings
+/// (the review of #3421). The named caches go first, because their slabs'
+/// descriptors return to the descriptor cache `release_cached` empties.
+pub fn release_slab_caches() -> bool {
+    crate::arch_without_interrupts(|| {
+        super::slab::release_empty();
+        let (_, complete) = KMEM.release_cached();
+        complete && super::slab::reclaimable() == 0
+    })
+}
+
 /// The slab shrinker, the cheapest (7.3): depot magazines back to their
 /// slabs, then empty slabs back to the page layer.
 static SLAB_SHRINKER: Shrinker = Shrinker::new("slab", 10, slab_count, slab_scan);

@@ -3725,6 +3725,92 @@ Checks:
   null stderr is not the report. Red at cece3fcc9 in 3 of 7 tests; a mutant that drops the error also
   fails 3 of 7.
 
+#### DEV-139: a suite's memory reading releases the clean block cache first
+
+After #3420 the console suite ran 88 of 88 cases, and its memory case failed 610 to 635 pages short, in
+`other`, with the kernel heap's live bytes up about 2.1 MB. One local census boot (main plus a runner that
+printed `/proc/breenix/kmem` and `/proc/breenix/frames` around the cases and the heap's live bytes after
+each case) put the growth in the chvt and getty cases, the first to run new binaries from the ext2 root,
+and in 3 slab classes: 512 bytes (+2,625 objects), 96 (+2,581) and 816 (+662). The slab frames rose from
+818 to 1,438; `buffers` and `page_cache` did not move. That is the system block cache: ext2's
+`MountDevice` reads through it keyed by the device's 512-byte sectors, and an entry under a frame keeps its
+bytes as a slab object (`Storage::Heap`), with an `Arc<Buffer>` and a share of an 8-entry index leaf, by
+design and within `bound_for_memory` (RAM/32). Neither named candidate applied: the path cache serves only
+BreenFS (`pathname_cache`) and this boot mounts only the ext2 root, and #3420 adds three descriptions per
+init or spawned table, freed at exit.
+
+The fixed 64 MiB heap hid this before E1-9: on Nov 27, suites' `heap_free_kb` fell by up to 3 MB while
+`free` held. Two commits changed the observation: 4f91621ad (E1-9, the heap grows from frames, so retained
+heap lowers MemFree) and daa37b47f (E3-10, the cache at RAM/32 with sub-frame entries as slab objects).
+
+The fix gives back what the cache keeps by design before counting. `BufferCache::release_clean` drops the
+clean, unpinned entries with no waiter, by the shrinker's rule over the whole LRU, in batches of 64 per
+hold of the state lock. Test control op 6 `RELEASE_CACHES` (suite boots, root, `arg` and `len` 0)
+calls it and then `kmem::release_slab_caches` (each CPU's magazines to the depots, the depot to the slabs,
+the empty slabs to the page layer, as reclaim's `release_freed` does with no target), and
+`suite_memory::settled` calls the op beside the runner's own allocation-cache release before each
+reading. The count and the allowance do not change. Live kernel objects still count, and the failure
+detail prints `/proc/breenix/kmem`.
+
+A reading needs a complete release (the review of #3421). What a release skips, a later one could give
+back: 20 pages kept at the before reading and freed by the after reading's release would let a 49-page
+leak read 29 short and pass the 48-page allowance. So op 6 returns EAGAIN when the release was incomplete:
+- the block cache kept an entry when its walk ended (in use, in flight or dirty), counted under the
+  same lock hold (`Release::kept`). For a dirty entry it asks the holder for a commit, as a full cache
+  does (`request_commits`), so the entry can be clean and go at the next try;
+- a CPU's lock or a depot's was busy and left a magazine with the CPU (`Kmem::drain` now returns false
+  for a busy depot too; its callers in reclaim ignore the result), or the shrinker could still give
+  pages back after the release (`Kmem::reclaimable`, `slab::reclaimable`), as a busy slab or depot lock
+  leaves them. The named caches release first, because their descriptors go back to the descriptor
+  cache `Kmem::release_cached` empties last.
+
+`suite_memory::settled` releases at each 100 ms step and holds still only after two complete releases
+in a row. A release still refused or incomplete when the 5 s wait ends is an error, so that side prints
+`SUITE <id> ERROR memory ...` and the verdict is FAIL, on either side. This replaces the earlier rule that
+a refused release left the caches counted, which hid a leak when the refusal fell on the before side.
+
+Two acceptance boots of the console suite, each 88 of 88 cases, shaped the release:
+- At adff44a42, with the cache release alone: 79 pages short. The live heap grew 51 KB, and the released
+  entries' slab pages stayed in the magazines and depot, which give them back only when reclaim runs
+  (`kmem::slab_scan`, `Magazines::shrink`).
+- At 1d31e017c, with the kernel's full reclaim path (`heap::reclaim_frames`) after the release: 546 pages
+  short. Slab frames after the suite fell from 959 to 177, but the before reading's reclaim also gave
+  back a span arena's kept empty 2 MiB span (`large.rs` `drain_retained`), and the suite's heap growth
+  mapped one again, which the after reading could not give back while it held live blocks. So the release
+  returns only the slab layer's cached objects, and the spans and page caches stay as both readings find
+  them.
+
+Deviations (DEV-39(2)):
+- DEV-139(3) names an owner the check verifies is bounded. The reading releases the cache instead,
+  because a slab object has no frame owner, and crediting the cache's charge would credit about 3.6 MB for
+  2.1 MB live (each entry is charged a whole index leaf), hiding a real leak of up to about 1.5 MB.
+- Op 6 is the first op past `RESIDENT_CENSUS`. The breengel isolation case's undefined-op probe moves
+  from `RESIDENT_CENSUS + 1` to `test_control::LAST + 1`, and init's absence sweep covers op 6, since a
+  defined op must not be probed as undefined.
+- A dirty entry makes the release incomplete, though the cache cannot drop it without a write, because a
+  commit between the readings would make it clean and the after release would drop it. The op asks for
+  that commit rather than writing itself; under ext2's write-through use of the system cache no dirty
+  entry outlives a write.
+
+Checks:
+- `tests/suite_memory_cache_release_test.py`: the production reader and settle loop with fixture proc
+  files, in 4 scenarios.
+  - 600 pages of clean cache do not count, and a 49-page leak beside them fails the 48-page allowance.
+    Red at 56ac0dc52: "the reading did not ask the kernel to release its cache".
+  - A release incomplete throughout the before reading, then complete, with a 49-page leak: the verdict
+    fails and the before side is an error naming EAGAIN. Red at bcd52f619: "an incomplete baseline
+    release hid a 49-page leak: ... free_before=980 free_after=951".
+  - A release busy for 3 steps: the reading waits for the complete release and counts its pages.
+  - A refused release, on the before side and then on the after side: each is an error and the verdict
+    fails.
+- `block-host-tests release_clean_drops_every_clean_unpinned_entry`: of 150 cached sectors, the 147 clean
+  and unpinned ones go across 3 batches, 2 pinned and 1 dirty stay with their charge and are reported
+  kept, the dirty entry's holder is asked for 1 commit, and the resident charge falls only as each
+  released buffer drops. It does not build at bcd52f619.
+- `kmem-host-tests a_release_that_meets_a_busy_depot_lock_is_incomplete`: with a depot lock held, CPU 1's
+  magazines stay with it and the release reports itself incomplete; with the lock free, the release is
+  complete, the class holds 0 slabs and `Kmem::reclaimable` reads 0. It does not build at bcd52f619.
+
 #### #3369: a published deadline needs no allocation (DEV-110(2); DEV-39(2))
 
 Issue #3369 was filed at 8faaf018e. There, `Completion::sleep` published `BlockedOnIO` with a

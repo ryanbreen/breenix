@@ -35,6 +35,15 @@ pub fn disarm_all() -> Result<u64, Error> {
     Error::from_syscall(unsafe { raw_call(tc_op::DISARM_ALL, core::ptr::null_mut(), 0) })
 }
 
+/// `RELEASE_CACHES`: have the kernel drop its block cache's clean,
+/// unpinned entries and then give its slab layer's cached objects back; how
+/// many entries it dropped.
+pub fn release_caches() -> Result<u64, Error> {
+    use crate::gpu::abi::test_control::RELEASE_CACHES;
+    // SAFETY: RELEASE_CACHES takes no argument.
+    Error::from_syscall(unsafe { raw_call(RELEASE_CACHES, core::ptr::null_mut(), 0) })
+}
+
 /// `FIRED`: how many times `point` has fired this boot.
 pub fn fired(point: u32) -> Result<u64, Error> {
     let mut f = TcFired::ZERO;

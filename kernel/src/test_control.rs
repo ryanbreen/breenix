@@ -21,7 +21,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use gpu_abi::{test_control as tc_op, test_point, Plain, TcArm, TcFired};
 
-use crate::syscall::errno::{EFAULT, EINVAL, ENOSYS, EPERM};
+use crate::syscall::errno::{EAGAIN, EFAULT, EINVAL, ENOSYS, EPERM};
 use crate::syscall::SyscallResult;
 
 mod resident_census;
@@ -226,6 +226,24 @@ pub fn sys_test_control(op: u64, arg: u64, len: u64) -> SyscallResult {
                 Ok(()) => SyscallResult::Ok(0),
                 Err(_) => err(EFAULT),
             }
+        }
+        // A suite's memory reading counts what the suite retained, not what
+        // the kernel's caches keep by design (DEV-139): the block cache's
+        // clean entries, then the slab pages their release left in the
+        // magazines. What a release skips (an entry in use, in flight or
+        // dirty, or a busy slab lock), a later one could give back and so
+        // offset a leak between two readings, so an incomplete release is
+        // EAGAIN and the runner takes no reading until one is complete.
+        tc_op::RELEASE_CACHES => {
+            if arg != 0 || len != 0 {
+                return err(EINVAL);
+            }
+            let block = crate::block::cache_kernel::release_clean();
+            let slab = crate::memory::kmem::release_slab_caches();
+            if block.kept != 0 || !slab {
+                return err(EAGAIN);
+            }
+            SyscallResult::Ok(block.released as u64)
         }
         // Op 4 is reserved. There is no operation that changes the latch.
         _ => err(EINVAL),
