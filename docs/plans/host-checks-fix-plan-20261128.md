@@ -1101,4 +1101,14 @@ The fixes follow the current production code through its original assertions.
   vector and added a conditional remove helper, and `e9fd5e742` inserted
   retirement setup at the top of `Target::make`. Extract the production
   cache and find its call within `make` because reuse, reset replacement
-  and failed adoption all exercise that cache.
+  and failed adoption exercise that cache.
+- `gt710_window_lifetime`. `24b659f45` moved `mapped_bytes` from the
+  process row to the address space, `3375e9e74` changed GPU and remnant
+  reservations, and `7ab7ee218` made the native census fallible.
+  `480a96d84` and `e9fd5e742` connected explicit buffer release to receipt
+  waits. The fixture uses the production limits functions on a modeled
+  address space because exec replaces the mapping while old device receipts
+  still own its charges. The churn case holds additional buffer references
+  through DESTROY and drops them afterwards because the current call waits
+  for buffers whose last reference it owns, and the B12 drain needs actual
+  delayed unrefs to exercise the existing timing and accounting checks.
