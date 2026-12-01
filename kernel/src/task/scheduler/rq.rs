@@ -2044,7 +2044,9 @@ pub(super) fn block_current(local: &mut Held, block: Block) -> bool {
         let Some(thread) = local.thread(tid) else {
             return false;
         };
-        if thread.must_not_sleep() {
+        // A terminated thread, or one a SIGKILL is pending for, is not
+        // published blocked: `Thread::refuses_block`.
+        if thread.refuses_block() {
             return false;
         }
         thread.charge_cpu(crate::time::get_cpu_ticks());

@@ -1253,6 +1253,25 @@ impl Thread {
         word & KILL_PENDING != 0 && word & CUSTODY_COUNT <= 1
     }
 
+    /// Whether a block primitive must refuse to publish this thread, the
+    /// running one, blocked: it is terminated, or it must not sleep
+    /// (`must_not_sleep`).
+    ///
+    /// A kill terminates a thread it claimed while that thread can still be
+    /// running on its CPU, until the exit kick switches it away. In that
+    /// window the thread can enter a syscall, find itself claimed and park
+    /// for the termination (`park_core::enter_syscall`). Its publication
+    /// would overwrite `Terminated` with a blocked state, and the claim's
+    /// wait is ended only by a withdrawal, which a kill that went on to
+    /// terminate does not make: the thread
+    /// would outlive its process, its kernel stack unreaped and its cached
+    /// root holding the process's reclaim receipt (DEV-141(2)(4)). Refused,
+    /// the wait ends as killed and the thread halts, preemptible, until the
+    /// scheduler switches the terminated thread away.
+    pub(crate) fn refuses_block(&self) -> bool {
+        self.state == ThreadState::Terminated || self.must_not_sleep()
+    }
+
     /// Whether a SIGKILL was left pending for this thread while it was inside
     /// a section (`mark_kill_pending`).
     pub(crate) fn kill_pending(&self) -> bool {

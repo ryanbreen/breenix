@@ -6392,6 +6392,21 @@ impl ProcessManager {
             !process.is_terminated() && process.cr3_value().is_some_and(&mut root_matches)
         })
     }
+
+    /// The first row `any_live_root_matches` would find, by process ID: what
+    /// holds a reclaim receipt on its live-row leg, for that receipt's row in
+    /// `/proc/breenix/frames`.
+    pub(crate) fn live_row_naming_root<F>(&self, mut root_matches: F) -> Option<u64>
+    where
+        F: FnMut(u64) -> bool,
+    {
+        self.processes
+            .iter()
+            .find(|(_, process)| {
+                !process.is_terminated() && process.cr3_value().is_some_and(&mut root_matches)
+            })
+            .map(|(pid, _)| pid.as_u64())
+    }
 }
 
 #[cfg(all(target_arch = "aarch64", feature = "boot_tests"))]

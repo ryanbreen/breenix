@@ -1391,6 +1391,12 @@ fn generate_frames() -> Result<String, i32> {
         outstanding,
         crate::boot::settled::settled() as u8
     ).map_err(oom)?;
+    // Each queued or parked receipt, with the retirement leg that holds it: a
+    // failing suite reading copies these rows into its detail (DEV-141(2)(4)).
+    let receipts = crate::task::process_task::reclaim_receipt_census().map_err(|_| OUT_OF_MEMORY)?;
+    for receipt in &receipts {
+        writeln!(text, "{receipt}").map_err(oom)?;
+    }
     Ok(text.finish())
 }
 

@@ -2025,6 +2025,17 @@ impl RetirementSnapshot {
         })
     }
 
+    /// The first CPU `fence_elapsed` finds short of `fence`, for a receipt's
+    /// row in `/proc/breenix/frames`; `None` for a fence with an empty online
+    /// mask, which `fence_elapsed` also refuses.
+    /// claim-lint:ok: `None` is the Option variant returned (kernel/src/task/receipt_census.rs Wait::Epoch).
+    pub(crate) fn first_cpu_short_of(&self, fence: &RetirementFence) -> Option<usize> {
+        (0..MAX_CPUS).find(|&cpu_id| {
+            fence.online_mask & (1 << cpu_id) != 0
+                && !epoch_reached(self.epochs[cpu_id], fence.epochs[cpu_id])
+        })
+    }
+
     pub(crate) fn all_advanced_since(&self, fence: &RetirementFence) -> bool {
         fence.online_mask != 0
             && (0..MAX_CPUS).all(|cpu_id| {
@@ -2154,6 +2165,26 @@ pub(crate) fn any_cached_root_matches(matches: impl FnMut(u64) -> bool) -> bool 
         matches
     };
     with_scheduler(|scheduler| scheduler.any_cached_ttbr0_matches(matches)).unwrap_or(false)
+}
+
+/// The first thread that has not terminated and caches a page-table root
+/// `matches` accepts, with its state: what holds a reclaim receipt on its
+/// cached-root leg, for that receipt's row in `/proc/breenix/frames`. Takes
+/// the scheduler lock on both architectures; the drain's own check
+/// (`any_cached_root_matches`) is the one kept off it on x86_64.
+pub(crate) fn cached_root_holder(mut matches: impl FnMut(u64) -> bool) -> Option<(u64, ThreadState)> {
+    with_scheduler(|scheduler| {
+        scheduler
+            .threads
+            .iter()
+            .find(|thread| {
+                thread.state != ThreadState::Terminated
+                    && thread.cached_ttbr0 != 0
+                    && matches(thread.cached_ttbr0)
+            })
+            .map(|thread| (thread.id(), thread.state))
+    })
+    .flatten()
 }
 
 /// x86_64: publish the page-table root `thread` caches for the lock-free
@@ -5465,9 +5496,10 @@ impl Scheduler {
             if let Some(wake) = &current.wake {
                 wake.cpu.store(Self::current_cpu_id(), Ordering::Release);
             }
-            // A thread a SIGKILL is pending for does not sleep here:
-            // `Thread::must_not_sleep`. Its wait goes on to its signal check.
-            if current.must_not_sleep() {
+            // A terminated thread, or one a SIGKILL is pending for, does not
+            // sleep here: `Thread::refuses_block`. Its wait goes on to its
+            // signal check.
+            if current.refuses_block() {
                 return;
             }
             // Charge elapsed CPU ticks before blocking
@@ -5866,9 +5898,9 @@ impl Scheduler {
     ) {
         if let Some(current_id) = self.cpu_state[Self::current_cpu_id()].current_thread {
             if let Some(thread) = self.get_thread_mut(current_id) {
-                // A thread a SIGKILL is pending for does not sleep here:
-                // `Thread::must_not_sleep`.
-                if thread.must_not_sleep() {
+                // A terminated thread, or one a SIGKILL is pending for, does
+                // not sleep here: `Thread::refuses_block`.
+                if thread.refuses_block() {
                     return;
                 }
                 // Charge elapsed CPU ticks before blocking
@@ -6025,9 +6057,9 @@ impl Scheduler {
     pub fn block_current_for_child_exit(&mut self) {
         if let Some(current_id) = self.cpu_state[Self::current_cpu_id()].current_thread {
             if let Some(thread) = self.get_thread_mut(current_id) {
-                // A thread a SIGKILL is pending for does not sleep here:
-                // `Thread::must_not_sleep`.
-                if thread.must_not_sleep() {
+                // A terminated thread, or one a SIGKILL is pending for, does
+                // not sleep here: `Thread::refuses_block`.
+                if thread.refuses_block() {
                     return;
                 }
                 // Charge elapsed CPU ticks before blocking
@@ -6176,9 +6208,9 @@ impl Scheduler {
                 .is_some_and(|record| record.deadline_ns == wake_time_ns && record.own_entry == TimerPop::NotPopped)
                 && heap.holds(Reverse((wake_time_ns, current_id)));
             if let Some(thread) = self.get_thread_mut(current_id) {
-                // A thread a SIGKILL is pending for does not sleep here:
-                // `Thread::must_not_sleep`.
-                if thread.must_not_sleep() {
+                // A terminated thread, or one a SIGKILL is pending for, does
+                // not sleep here: `Thread::refuses_block`.
+                if thread.refuses_block() {
                     return;
                 }
                 // Charge elapsed CPU ticks before blocking
@@ -6268,7 +6300,9 @@ impl Scheduler {
         if let Some(wake) = &thread.wake {
             wake.cpu.store(cpu, Ordering::Release);
         }
-        if thread.must_not_sleep() {
+        // A terminated thread, or one a SIGKILL is pending for, is not
+        // published blocked: `Thread::refuses_block`.
+        if thread.refuses_block() {
             return None;
         }
         thread.charge_cpu(crate::time::get_cpu_ticks());
@@ -6526,9 +6560,9 @@ impl Scheduler {
     pub fn block_current_for_compositor(&mut self, timeout_ns: u64) {
         if let Some(current_id) = self.cpu_state[Self::current_cpu_id()].current_thread {
             if let Some(thread) = self.get_thread_mut(current_id) {
-                // A thread a SIGKILL is pending for does not sleep here:
-                // `Thread::must_not_sleep`.
-                if thread.must_not_sleep() {
+                // A terminated thread, or one a SIGKILL is pending for, does
+                // not sleep here: `Thread::refuses_block`.
+                if thread.refuses_block() {
                     return;
                 }
                 // Charge elapsed CPU ticks NOW, before blocking. Otherwise the
