@@ -2,10 +2,12 @@
 //!
 //! The slicing-by-8 table and the CPU's CRC-32C instruction must agree with
 //! a bit-at-a-time reference for lengths 0 to 4096 at 16 offsets, and
-//! `checksum` must pick the routine `crc32c.rs` documents for this build.
+//! `checksum` must run the routine `crc32c.rs` documents for this build.
 //! The table cases need no instruction; only the hardware case needs the
 //! instruction.
-use breenfs_host_tests::crc32c::{checksum, hardware_available, update_hardware, update_table, Crc32c};
+use breenfs_host_tests::crc32c::{
+    checksum, hardware_available, routine, update_hardware, update_table, Crc32c, Routine,
+};
 
 /// The reference, from the definition: shift each message bit through the
 /// reflected register, XORing in the polynomial when a one falls out. It
@@ -137,13 +139,19 @@ fn random_buffers_agree_streamed_in_random_pieces() {
     }
 }
 
+/// The routine `checksum` and `Crc32c` run is the one `crc32c.rs` documents
+/// for this build. Both routines return the same values, so the values
+/// cannot show which ran; `crc32c::routine` is the only way the public path
+/// reaches a routine, and this compares its choice. A public path that ran
+/// the table where the build selects the instruction fails here, as does
+/// the reverse.
 #[test]
-fn dispatch_selects_the_builds_routine() {
-    assert_eq!(
-        hardware_available(),
-        dispatch_selects_hardware(),
-        "the dispatch chose a routine other than crc32c.rs documents for this build"
-    );
+fn checksum_runs_the_builds_routine() {
+    let hardware = dispatch_selects_hardware();
+    assert_eq!(hardware_available(), hardware, "the dispatch read the CPU differently from crc32c.rs's rule");
+    let (want, name): (Routine, &str) =
+        if hardware { (update_hardware, "update_hardware") } else { (update_table, "update_table") };
+    assert!(std::ptr::fn_addr_eq(routine(), want), "checksum and Crc32c do not run {name} in this build");
     let bytes = random_bytes(0xd15b, 3 * BLOCK + 5);
     assert_eq!(checksum(&bytes), update_bytewise(!0, &bytes) ^ !0);
 }
