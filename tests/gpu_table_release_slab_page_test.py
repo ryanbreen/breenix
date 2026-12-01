@@ -25,7 +25,9 @@ core's release, given `Kmem::release_cached` where op 6 passes `release_slab_cac
 
 For a family of churns (objects of the exact tables' class sharing their pages, transient
 objects of that class, both free orders, one or several cycles), each cycle growing every
-table by a row and removing it again, it checks:
+table by a row and removing it again, and with the reading's first op 6 either complete or
+finding its first slab release incomplete (every depot lock held for that release only, as
+another CPU would hold one, so the op answers EAGAIN and the runner asks again), it checks:
 - after a complete op 6 the slab holds no more pages than after the complete op 6 before
   the churn, whose rows were the same;
 - the release still gives every table's spare capacity back, with its rows intact.
@@ -58,15 +60,31 @@ release = block(gpu_rs, "fn release_spare(&mut self")
 takes_callback = release.index(")") > release.index("&mut self") + len("&mut self")
 problems = []
 lines = []
-for step in re.finditer(r"crate::gpu::release_table_spare\(([^)]*)\)|crate::memory::kmem::release_slab_caches\(\)", op6):
-    if step.group(0).startswith("crate::memory"):
-        lines.append("    complete &= slab_release(k);")
+# A slab release's result bound to a name, and a GPU step guarded by such a name
+# (`name && crate::gpu::release_table_spare()`), are replayed with Rust's own short circuit.
+released = set()
+STEP = (r"(?:let\s+(\w+)\s*=\s*)?(?:(\w+)\s*&&\s*)?"
+        r"(crate::gpu::release_table_spare\(([^)]*)\)|crate::memory::kmem::release_slab_caches\(\))")
+for step in re.finditer(STEP, op6):
+    name, guard, call, argument = step.groups()
+    if call.startswith("crate::memory"):
+        if guard:
+            problems.append(f"op 6 guards a slab release with {guard!r}, which this test does not model")
+        elif name:
+            released.add(name)
+            lines.append(f"    let op_{name} = slab_release(k);\n    complete &= op_{name};")
+        else:
+            lines.append("    complete &= slab_release(k);")
         continue
-    argument = step.group(1).strip()
+    if guard and guard not in released:
+        problems.append(f"op 6 guards the GPU table release with {guard!r}, not a slab release's result")
+        continue
+    prefix = f"op_{guard} && " if guard else ""
+    argument = argument.strip()
     if not takes_callback:
-        lines.append("    complete &= routed(|| core.release_spare());")
+        lines.append(f"    complete &= {prefix}routed(|| core.release_spare());")
     elif argument == "crate::memory::kmem::release_slab_caches":
-        lines.append("    complete &= routed(|| core.release_spare(&mut || slab_release(k)));")
+        lines.append(f"    complete &= {prefix}routed(|| core.release_spare(&mut || slab_release(k)));")
     else:
         problems.append(f"op 6 passes the core's release an argument this test does not model: {argument!r}")
 if not any("release_spare" in line for line in lines):
@@ -241,7 +259,19 @@ impl Core {
 @@RELEASE@@
 }
 
+thread_local! {
+    /// The next slab release finds every depot's lock held, as another CPU inside the
+    /// depots would hold them, and only that release.
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+}
+
 fn slab_release(k: &Kmem<SimPages>) -> bool {
+    if BUSY.with(|b| b.replace(false)) {
+        let held: Vec<_> = (0..slab_cache::CLASS_COUNT).map(|class| k.hold_depot(class)).collect();
+        let complete = k.release_cached().1;
+        drop(held);
+        return complete;
+    }
     k.release_cached().1
 }
 
@@ -293,6 +323,7 @@ struct Churn {
     transients: usize,
     reverse: bool,
     cycles: usize,
+    busy_first: bool,
 }
 
 /// Pages after the reading before the churn and after the reading after it.
@@ -335,6 +366,12 @@ fn readings(c: &Churn) -> (usize, usize) {
         });
     }
     routed(|| drop(transients));
+    if c.busy_first {
+        // The reading's op 6 finds its first slab release incomplete and answers EAGAIN;
+        // the runner takes no reading and asks again.
+        BUSY.with(|b| b.set(true));
+        assert!(!op6(k, &mut core), "an op 6 whose first slab release was incomplete reported complete");
+    }
     assert!(op6(k, &mut core), "the second op 6 was incomplete");
     assert_eq!(capacities(&core), [ROWS as usize; 7], "the release kept the churn's spare capacity");
     intact(&core);
@@ -351,12 +388,14 @@ fn a_release_with_the_same_rows_holds_no_more_slab_pages() {
         for transients in [0, 1, 4, 16, 20, 40] {
             for reverse in [false, true] {
                 for cycles in [1, 3] {
-                    let churn = Churn { neighbors, transients, reverse, cycles };
-                    let (before, after) = readings(&churn);
-                    cases += 1;
-                    if after > before {
-                        gained.push(format!(
-                            "neighbors={neighbors} transients={transients} reverse={reverse} cycles={cycles}: {before} -> {after} pages"));
+                    for busy_first in [false, true] {
+                        let churn = Churn { neighbors, transients, reverse, cycles, busy_first };
+                        let (before, after) = readings(&churn);
+                        cases += 1;
+                        if after > before {
+                            gained.push(format!(
+                                "neighbors={neighbors} transients={transients} reverse={reverse} cycles={cycles} busy_first={busy_first}: {before} -> {after} pages"));
+                        }
                     }
                 }
             }
