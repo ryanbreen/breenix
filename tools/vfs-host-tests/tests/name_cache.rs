@@ -97,6 +97,17 @@ impl Mount {
             })
             .map_or(0, |count| count.parse().unwrap())
     }
+
+    fn assert_entry(&self, dir: u64, name: &[u8]) -> Option<NodeAttrs> {
+        let parent = self.fs.open(dir).unwrap();
+        let expected = match self.fs.lookup_open(&parent, name) {
+            Ok(node) => Some(self.fs.read_attrs(node.ino).unwrap()),
+            Err(Errno(ENOENT)) => None,
+            Err(error) => panic!("full lookup of {name:?} failed: {error:?}"),
+        };
+        assert_eq!(terminal_attrs(&parent, name).unwrap(), expected, "{name:?}");
+        expected
+    }
 }
 
 impl Drop for Mount {
@@ -121,6 +132,131 @@ fn stat(path: &[u8], cred: &Credentials) -> Result<NodeAttrs, u64> {
     let resolved = walk(path, cred)?;
     let node = resolved.handle().ok_or(ENOENT as u64)?;
     Ok(node.filesystem.getattr(node.ino)?)
+}
+
+fn terminal_attrs(parent: &crate::vfs::VNode, name: &[u8]) -> Result<Option<NodeAttrs>, Errno> {
+    crate::vfs::path_cache::lookup_open(parent, name).map(|result| result.map(|(_, attrs)| attrs))
+}
+
+#[test]
+fn terminal_attrs_outlive_the_last_file_handle() {
+    let (_registry, root) = fixture();
+    let dir = root.dir(root.root, b"d");
+    let ino = root.file(dir, b"file");
+    let expected = root.assert_entry(dir, b"file").unwrap();
+    let parent = root.fs.open(dir).unwrap();
+    let weak = Arc::downgrade(&root.fs.open(ino).unwrap());
+    assert!(weak.upgrade().is_none());
+
+    let before = root.passes();
+    assert_eq!(terminal_attrs(&parent, b"file"), Ok(Some(expected)));
+    assert_eq!(root.passes() - before, 0, "cached stat reopened the file");
+
+    root.file(root.root, b"other");
+    root.fs.sync().unwrap();
+    let before = root.passes();
+    assert_eq!(terminal_attrs(&parent, b"file"), Ok(Some(expected)));
+    assert_eq!(root.passes() - before, 0, "commit evicted the cached stat");
+    assert_eq!(root.assert_entry(dir, b"file"), Some(expected));
+}
+
+#[test]
+fn terminal_attrs_match_full_walk_across_namespace_edits() {
+    let (_registry, root) = fixture();
+    let a = root.dir(root.root, b"a");
+    let b = root.dir(root.root, b"b");
+    let a_before = root.assert_entry(root.root, b"a");
+    assert_eq!(root.assert_entry(a, b"file"), None);
+    let file = crate::time::with_unix_time(2, || root.file(a, b"file"));
+    assert_ne!(root.assert_entry(root.root, b"a"), a_before);
+    let before = root.assert_entry(a, b"file").unwrap();
+    assert_eq!(before.ino, file);
+
+    root.fs.link(file, b, b"alias", &|_, _| Ok(())).unwrap();
+    let linked = root.assert_entry(a, b"file").unwrap();
+    assert_eq!(root.assert_entry(b, b"alias"), Some(linked));
+    assert_eq!(linked.nlink, before.nlink + 1);
+    root.remove(b, b"alias", file, false);
+    assert_eq!(root.assert_entry(b, b"alias"), None);
+    assert_eq!(root.assert_entry(a, b"file").unwrap().nlink, before.nlink);
+
+    let moved = root.dir(a, b"moved");
+    let descendant = root.file(moved, b"leaf");
+    let replaced = root.dir(b, b"target");
+    let cred = Credentials::kernel();
+    assert_eq!(stat(b"/a/moved/leaf", &cred).unwrap().ino, descendant);
+    assert_eq!(root.assert_entry(b, b"target").unwrap().ino, replaced);
+    root.fs.rename(a, b"moved", b, b"target", RenameMode::Replace, &|_, _, _, _| Ok(())).unwrap();
+    assert_eq!(root.assert_entry(a, b"moved"), None);
+    assert_eq!(root.assert_entry(b, b"target").unwrap().ino, moved);
+    assert_eq!(stat(b"/a/moved/leaf", &cred), Err(ENOENT as u64));
+    assert_eq!(Some(stat(b"/b/target/leaf", &cred).unwrap()), root.assert_entry(moved, b"leaf"));
+
+    root.remove(moved, b"leaf", descendant, false);
+    assert_eq!(root.assert_entry(moved, b"leaf"), None);
+    root.remove(b, b"target", moved, true);
+    assert_eq!(root.assert_entry(b, b"target"), None);
+    let recreated = root.dir(b, b"target");
+    assert_eq!(root.assert_entry(b, b"target").unwrap().ino, recreated);
+}
+
+#[test]
+fn terminal_attrs_match_full_walk_across_data_and_attribute_edits() {
+    let (_registry, root) = fixture();
+    let dir = root.root;
+    let ino = root.file(dir, b"file");
+    let old = root.assert_entry(dir, b"file").unwrap();
+    root.fs.setattr(ino, SetAttr { mode: Some(0o640), ..SetAttr::default() }).unwrap();
+    assert_eq!(root.assert_entry(dir, b"file").unwrap().attrs.mode & 0o777, 0o640);
+    root.fs.setattr(ino, SetAttr { uid: Some(101), gid: Some(102), ..SetAttr::default() }).unwrap();
+    let attrs = root.assert_entry(dir, b"file").unwrap().attrs;
+    assert_eq!((attrs.uid, attrs.gid), (101, 102));
+    let atime = Timestamp { sec: 42, nsec: 23 };
+    let mtime = Timestamp { sec: 64, nsec: 11 };
+    root.fs.setattr(ino, SetAttr { atime: Some(atime), mtime: Some(mtime), ..SetAttr::default() }).unwrap();
+    let times = root.assert_entry(dir, b"file").unwrap().times;
+    assert_eq!((times.atime, times.mtime), (atime, mtime));
+
+    let node = root.fs.open(ino).unwrap();
+    let req = WriteReq { at: WriteAt::Offset(0), limit: u64::MAX, clear_setid: false };
+    root.fs.write(&node, req, b"data").unwrap();
+    assert_eq!(root.assert_entry(dir, b"file").unwrap().size, old.size + 4);
+    crate::time::with_unix_time(128, || root.fs.write(&node, req, b"edit")).unwrap();
+    assert_eq!(root.assert_entry(dir, b"file").unwrap().times.mtime.sec, 128);
+    root.fs.resize(&node, 1, false, &|_| Ok(())).unwrap();
+    let before = root.assert_entry(dir, b"file").unwrap();
+    assert_eq!(before.size, 1);
+    root.fs.sync().unwrap();
+    assert_eq!(root.assert_entry(dir, b"file"), Some(before));
+}
+
+#[test]
+fn attribute_fill_does_not_undo_an_invalidation() {
+    use crate::vfs::path_cache::PathCache;
+    use std::sync::mpsc::sync_channel;
+
+    let (_registry, root) = fixture();
+    let cache = PathCache::new(root.id);
+    let old = root.fs.read_attrs(root.root).unwrap();
+    let mut new = old;
+    new.attrs.uid += 1;
+    let (reading, read_started) = sync_channel(0);
+    let (written, write_finished) = sync_channel(0);
+    std::thread::scope(|scope| {
+        let cache = &cache;
+        let reader = scope.spawn(move || {
+            cache.getattr(old.ino, || {
+                reading.send(()).unwrap();
+                write_finished.recv().unwrap();
+                Ok(old)
+            })
+        });
+        read_started.recv().unwrap();
+        cache.invalidate_attrs(old.ino);
+        written.send(()).unwrap();
+        assert_eq!(reader.join().unwrap(), Ok(old));
+    });
+    assert_eq!(cache.getattr(old.ino, || Ok(new)), Ok(new));
 }
 
 #[test]

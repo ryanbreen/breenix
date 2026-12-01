@@ -3288,6 +3288,13 @@ impl<W: Wait + 'static> Clone for BreenFs<W> {
     }
 }
 impl<W: Wait + 'static> BreenFs<W> {
+    pub(crate) fn read_attrs(&self, ino: u64) -> Result<NodeAttrs, Errno> {
+        self.passes(&mut Plain {
+            run: |_: &Self, state: &mut MountState<W>| state.attrs(ino),
+            reflects_touches: true,
+        })
+    }
+
     /// Recovery is read-only: no abandoned-slot erasure, repair or orphan work.
     pub fn mount(
         device: Arc<dyn BlockDevice>,
@@ -6733,10 +6740,7 @@ impl<W: Wait + 'static> FileSystem for BreenFs<W> {
         Ok((1 << 63) - 4096)
     }
     fn getattr(&self, ino: u64) -> Result<NodeAttrs, Errno> {
-        let read = || self.passes(&mut Plain {
-            run: |_: &Self, state: &mut MountState<W>| state.attrs(ino),
-            reflects_touches: true,
-        });
+        let read = || self.read_attrs(ino);
         match self.pathname_cache(ino) {
             Some(cache) => cache.getattr(ino, read),
             None => read(),
