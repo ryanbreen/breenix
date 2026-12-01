@@ -40,15 +40,6 @@ fn main() {
             println!("[blogd] kernel log recovered after failed attempts={failures}");
             failures = 0;
         }
-        // Each pass reads the whole kernel log ring as hex and decodes it,
-        // so its buffers grow through the allocator's size classes as the
-        // ring fills. Give the freed arena pages back before sleeping; over
-        // gui-apps they had left blogd 8 pages larger (DEV-141(3)).
-        extern "C" {
-            fn __breenix_malloc_release_cached() -> usize;
-        }
-        // SAFETY: the release works on pages outside the allocator's live slots.
-        unsafe { __breenix_malloc_release_cached() };
         let _ = libbreenix::time::sleep_ms(250);
     }
 }
